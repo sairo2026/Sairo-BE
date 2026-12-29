@@ -1,5 +1,9 @@
 package com.sairo.be.domain.billing.service;
 
+import com.sairo.be.domain.billing.entity.BillingInvoice;
+import com.sairo.be.domain.billing.entity.InvoiceStatus;
+import com.sairo.be.domain.billing.repository.BillingInvoiceRepository;
+import com.sairo.be.domain.billing.repository.HeldChargeOrders;
 import com.sairo.be.domain.billing.service.GeneralFirstPaidAccess.Reason;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -18,16 +22,28 @@ import org.springframework.stereotype.Component;
 @Component
 public class ResubscriptionAccess {
 
+  private static final List<InvoiceStatus> UNPAID =
+      List.of(InvoiceStatus.UNBILLED, InvoiceStatus.FAILED);
+
+  private static final List<InvoiceStatus> IN_PROGRESS =
+      List.of(InvoiceStatus.PROCESSING, InvoiceStatus.VERIFYING);
+
   private final JdbcClient jdbc;
   private final BillingContextService context;
+  private final HeldChargeOrders heldOrders;
+  private final BillingInvoiceRepository invoices;
   private final Set<Long> officeIds;
 
   public ResubscriptionAccess(
       JdbcClient jdbc,
       BillingContextService context,
+      HeldChargeOrders heldOrders,
+      BillingInvoiceRepository invoices,
       @Value("${sairo.billing.resubscription-office-ids:}") List<Long> officeIds) {
     this.jdbc = jdbc;
     this.context = context;
+    this.heldOrders = heldOrders;
+    this.invoices = invoices;
     this.officeIds = officeIds == null ? Set.of() : Set.copyOf(officeIds);
   }
 
@@ -50,12 +66,10 @@ public class ResubscriptionAccess {
     if (ended.otherBenefit()) {
       return Optional.of(Reason.OTHER_BENEFIT);
     }
-    if (ended.verifying()) {
+    if (ended.verifying() || heldOrders.onSubscription(ended.subscriptionId())) {
       return Optional.of(Reason.PAYMENT_VERIFYING);
     }
-    return ended.unsettled() || (ended.unpaid() && !ended.recontracted())
-        ? Optional.of(Reason.ELIGIBILITY_UNDER_REVIEW)
-        : Optional.empty();
+    return ended.unsettled() ? Optional.of(Reason.ELIGIBILITY_UNDER_REVIEW) : Optional.empty();
   }
 
   boolean recontracted(long officeId) {
@@ -72,7 +86,31 @@ public class ResubscriptionAccess {
     return recontracted(officeId) && block(officeId, now).isEmpty();
   }
 
-  int closeEarlierContracts(StaffPrincipal owner) {
+  void requirePayable(long officeId, Instant now) {
+    if (!recontracted(officeId)) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    block(officeId, now)
+        .ifPresent(
+            reason -> {
+              throw new BusinessException(
+                  reason == Reason.PAYMENT_VERIFYING
+                      ? ErrorCode.PAYMENT_VERIFYING
+                      : ErrorCode.INVALID_TRANSITION);
+            });
+  }
+
+  int closeEarlierContracts(StaffPrincipal owner, long subscriptionId) {
+    if (!invoices.findBySubscriptionIdAndStatusIn(subscriptionId, IN_PROGRESS).isEmpty()
+        || heldOrders.onSubscription(subscriptionId)) {
+      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+    }
+    List<BillingInvoice> unpaid =
+        invoices.findBySubscriptionIdAndStatusIn(subscriptionId, UNPAID).stream()
+            .filter(invoice -> "SUBSCRIPTION".equals(invoice.getInvoiceKind()))
+            .toList();
+    unpaid.forEach(BillingInvoice::markCancelled);
+    invoices.saveAllAndFlush(unpaid);
     int closed =
         jdbc.sql(
                 """
@@ -104,7 +142,7 @@ public class ResubscriptionAccess {
   private Optional<Ended> ended(long officeId) {
     return jdbc.sql(
             """
-            SELECT s.ended_at,
+            SELECT s.id AS subscription_id, s.ended_at,
                    EXISTS (
                        SELECT FROM billing_flat_rate_contract c
                         WHERE c.office_id = o.id
@@ -127,10 +165,6 @@ public class ResubscriptionAccess {
                         WHERE i.subscription_id = s.id AND i.invoice_kind = 'SUBSCRIPTION'
                           AND i.status IN ('PROCESSING', 'VERIFYING')) AS verifying,
                    EXISTS (
-                       SELECT FROM billing_invoice i
-                        WHERE i.subscription_id = s.id AND i.invoice_kind = 'SUBSCRIPTION'
-                          AND i.status IN ('UNBILLED', 'FAILED')) AS unpaid,
-                   EXISTS (
                        SELECT FROM refund_request r
                         WHERE r.office_id = o.id
                           AND r.status NOT IN ('REJECTED', 'COMPLETED', 'FAILED'))
@@ -147,22 +181,22 @@ public class ResubscriptionAccess {
         .query(
             (rs, row) ->
                 new Ended(
+                    rs.getLong("subscription_id"),
                     rs.getObject("ended_at", OffsetDateTime.class).toInstant(),
                     rs.getBoolean("contracted"),
                     rs.getBoolean("recontracted"),
                     rs.getBoolean("other_benefit"),
                     rs.getBoolean("verifying"),
-                    rs.getBoolean("unpaid"),
                     rs.getBoolean("unsettled")))
         .optional();
   }
 
   private record Ended(
+      long subscriptionId,
       Instant endedAt,
       boolean contracted,
       boolean recontracted,
       boolean otherBenefit,
       boolean verifying,
-      boolean unpaid,
       boolean unsettled) {}
 }

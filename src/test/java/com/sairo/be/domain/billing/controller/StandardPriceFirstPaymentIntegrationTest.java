@@ -2226,6 +2226,13 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertThat(currentPeriodEnd(office)).isBefore(paidFrom.plus(Duration.ofDays(32)));
     assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_benefit")).isEqualTo(1);
     assertThat(promotions.status(office.principal(), PlanCode.PERSONAL).offer()).isNull();
+
+    int charges = paymentGateway.charges().size();
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    billingJob.runRenewals(clock.instant());
+    assertThat(paymentGateway.charges()).hasSize(charges + 1);
+    assertThat(paymentGateway.charges().getLast().amount()).isEqualTo(39_000);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
   }
 
   @Test
@@ -2244,33 +2251,158 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).hasSize(charges);
   }
 
-  @Test
-  void anApprovalFoundOnTheFormerSubscriptionStopsTheNewPayment() {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aHeldOrderOfTheEndedSubscriptionBlocksTheNewContractAndItsApprovalNeverJoinsIt(
+      boolean afterTheNewPayment) throws Exception {
     Office office = readyToPay();
     StaffPrincipal principal = office.principal();
     pay(principal);
     clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
     paymentGateway.respondWith(PaymentStatus.VERIFYING);
     billingJob.runRenewals(clock.instant());
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
     String orderId = paymentGateway.charges().getLast().orderId();
+    long heldInvoice =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM billing_invoice WHERE status = 'VERIFYING'", Long.class);
+    cancelNow(office);
+    openResubscription(office);
+
+    assertOverview(overview(principal), false, Reason.PAYMENT_VERIFYING);
+    Quote quote = acceptedQuote(principal);
+    assertThatThrownBy(() -> contracts.confirm(principal, unsupported(quote), null))
+        .isInstanceOf(BusinessException.class);
+    assertBusiness(
+        () ->
+            transactionTemplate.execute(
+                status ->
+                    ReflectionTestUtils.<Integer>invokeMethod(
+                        resubscriptions,
+                        "closeEarlierContracts",
+                        principal,
+                        office.subscriptionId())),
+        ErrorCode.PAYMENT_VERIFYING);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract_closure")).isZero();
+    assertThat(invoiceStatus(heldInvoice)).isEqualTo("VERIFYING");
+
     clock.runFrom(clock.instant().plus(Duration.ofHours(2)));
     paymentGateway.forgetOrder(orderId);
-    long invoiceId = jdbcTemplate.queryForObject("SELECT max(id) FROM billing_invoice", Long.class);
-    assertThat(chargeService.reconcile(invoiceId)).isPresent();
-    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
-    clock.runFrom(clock.instant().plus(Duration.ofDays(30)));
-    billingJob.runDelinquency(clock.instant());
+    assertThat(chargeService.reconcile(heldInvoice)).isEmpty();
+    releaseByOperator();
+    assertThat(invoiceStatus(heldInvoice)).isEqualTo("FAILED");
+    List<Map<String, Object>> settled = attemptsAndPaidInvoices();
+    contractAgain(office);
+    assertThat(invoiceStatus(heldInvoice)).isEqualTo("CANCELLED");
+    assertThat(attemptsAndPaidInvoices()).isEqualTo(settled);
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+
+    if (!afterTheNewPayment) {
+      paymentGateway.recordApproval(orderId, "stub-payment-" + orderId, 39_000);
+      assertBusiness(() -> pay(principal), ErrorCode.PAYMENT_VERIFYING);
+      assertThat(paymentGateway.charges()).hasSize(2);
+      assertThat(subscriptionStatus(office)).isEqualTo("ENDED");
+      assertOverview(overview(principal), false, Reason.PAYMENT_VERIFYING);
+    } else {
+      pay(principal);
+      Instant periodEnd = currentPeriodEnd(office);
+      approveDaysLater(orderId, false);
+      assertThat(paymentGateway.charges()).hasSize(3);
+      assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+      assertThat(currentPeriodEnd(office)).isEqualTo(periodEnd);
+    }
+    assertThat(invoiceStatus(heldInvoice)).isEqualTo("CANCELLED");
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_reconciliation_entry WHERE status = 'PG_ONLY'"
+                    + " AND resolved_at IS NULL AND invoice_id = ?",
+                heldInvoice))
+        .isEqualTo(1);
+    assertHoldAlertOpen(heldInvoice, true);
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {23, 25})
+  void aResubscriptionPaymentStopsRenewalOnlyWhenItIsApprovedMoreThanADayLate(int hours) {
+    Office office = endedForNonpayment();
+    StaffPrincipal principal = office.principal();
     openResubscription(office);
     contractAgain(office);
     conversions.consent(principal, consent(conversions.status(principal)), null);
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    pay(principal);
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    int charges = paymentGateway.charges().size();
+    assertBusiness(() -> pay(principal), ErrorCode.PAYMENT_VERIFYING);
+    assertOverview(overview(principal), false, Reason.PAYMENT_VERIFYING);
 
+    clock.runFrom(clock.instant().plus(Duration.ofHours(hours)));
+    String orderId = paymentGateway.charges().getLast().orderId();
     paymentGateway.recordApproval(orderId, "stub-payment-" + orderId, 39_000);
-    assertBusiness(() -> pay(principal), ErrorCode.INVALID_TRANSITION);
+    billingJob.runReconciliation();
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    boolean late = hours > 24;
+    assertRenewalStoppedAlert(office, late);
 
-    assertThat(paymentGateway.charges()).hasSize(2);
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    billingJob.runRenewals(clock.instant());
+    assertThat(paymentGateway.charges()).hasSize(late ? charges : charges + 1);
+  }
+
+  @Test
+  void aFormerFreePeriodAndItsLateFirstPaymentNeverStopTheRenewalOfANewContract() {
+    Office office = promotionConsentedBeforeMidnight();
+    StaffPrincipal principal = office.principal();
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    payPromotion(principal);
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    String orderId = paymentGateway.charges().getFirst().orderId();
+    clock.runFrom(clock.instant().plus(Duration.ofDays(20)));
+    paymentGateway.recordApproval(orderId, "stub-payment-" + orderId, 19_500);
+    billingJob.runReconciliation();
+    assertRenewalStoppedAlert(office, true);
+    Instant freeUntil = currentPeriodEnd(office);
+    transactionTemplate.executeWithoutResult(
+        status ->
+            subscriptionRepository
+                .findById(office.subscriptionId())
+                .orElseThrow()
+                .end(clock.instant()));
+    openResubscription(office);
+    contractAgain(office);
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+    pay(principal);
+
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    assertThat(currentPeriodEnd(office)).isBefore(freeUntil);
+    assertRenewalStoppedAlert(office, false);
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    billingJob.runRenewals(clock.instant());
+    assertThat(paymentGateway.charges()).hasSize(3);
+    assertThat(paymentGateway.charges().getLast().amount()).isEqualTo(39_000);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+  }
+
+  private void cancelNow(Office office) throws Exception {
+    Cookie session =
+        sessions.cookie(
+            sessions.createMemberSession(office.principal(), clock.instant(), clock.instant()));
+    setSessionAttribute(
+        session, StepUpState.STEP_UP_UNTIL_ATTRIBUTE, clock.instant().plusSeconds(300));
+    post("/api/subscriptions/cancel", "", session).andExpect(status().isOk());
     assertThat(subscriptionStatus(office)).isEqualTo("ENDED");
-    assertThat(count("SELECT count(*) FROM billing_reconciliation_entry")).isEqualTo(1);
-    assertOverview(overview(principal), false, Reason.ELIGIBILITY_UNDER_REVIEW);
+  }
+
+  private String invoiceStatus(long invoiceId) {
+    return jdbcTemplate.queryForObject(
+        "SELECT status FROM billing_invoice WHERE id = ?", String.class, invoiceId);
+  }
+
+  private List<Map<String, Object>> attemptsAndPaidInvoices() {
+    return jdbcTemplate.queryForList(
+        "SELECT to_jsonb(a)::text AS row FROM billing_charge_attempt a UNION ALL"
+            + " SELECT to_jsonb(i)::text FROM billing_invoice i WHERE i.paid_at IS NOT NULL"
+            + " ORDER BY 1");
   }
 
   private void openResubscription(Office office) {

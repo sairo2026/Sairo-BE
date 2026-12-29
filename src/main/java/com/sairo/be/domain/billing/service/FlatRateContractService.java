@@ -220,7 +220,7 @@ public class FlatRateContractService {
     if (offer.kind() == Kind.GENERAL_FIRST_PAID) {
       access.recordCandidate(officeId);
     }
-    int round = resubscribing ? resubscriptions.closeEarlierContracts(owner) : 1;
+    int round = resubscribing ? resubscriptions.closeEarlierContracts(owner, subscriptionId) : 1;
     UUID contractId = UUID.randomUUID();
     jdbc.sql(
             """

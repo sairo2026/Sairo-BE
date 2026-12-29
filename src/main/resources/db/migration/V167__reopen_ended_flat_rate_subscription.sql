@@ -93,7 +93,12 @@ RETURNS boolean LANGUAGE sql STABLE AS $$
                 WHERE r.office_id = o.id AND r.status NOT IN ('REJECTED', 'COMPLETED', 'FAILED'))
            AND NOT EXISTS (
                SELECT FROM billing_reconciliation_entry e
-                WHERE e.office_id = o.id AND e.status = 'PG_ONLY' AND e.resolved_at IS NULL));
+                WHERE e.office_id = o.id AND e.resolved_at IS NULL
+                  AND (e.status = 'PG_ONLY'
+                       OR (e.status = 'VERIFYING' AND e.refund_request_id IS NULL
+                           AND EXISTS (
+                               SELECT FROM billing_charge_attempt a
+                                WHERE a.pg_order_id = e.pg_order_id AND a.result <> 'SUCCESS')))));
 $$;
 
 CREATE OR REPLACE FUNCTION billing_guard_flat_rate_contract() RETURNS trigger LANGUAGE plpgsql AS $$

@@ -91,9 +91,8 @@ public class DirectPaymentService {
         transactionTemplate.execute(
             status -> {
               Subscription subscription = lockedSubscription(principal.officeId());
-              if (subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT
-                  && !resubscriptions.payable(principal.officeId(), clock.instant())) {
-                throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+              if (subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT) {
+                resubscriptions.requirePayable(principal.officeId(), clock.instant());
               }
               return prepareInvoice(subscription, true, request).getId();
             });
