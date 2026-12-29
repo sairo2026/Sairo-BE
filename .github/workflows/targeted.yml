@@ -65,6 +65,7 @@ jobs:
             com.sairo.be.domain.ops.controller.RepresentativeSoloPathIntegrationTest
             com.sairo.be.domain.visit.controller.ApplyGrantIntegrationTest
             com.sairo.be.global.config.OpenApiDocumentationTest
+            com.sairo.be.scenario.LaunchScenarioBillingIntegrationTest
             com.sairo.be.global.error.ErrorCodeTest
             com.sairo.be.global.port.*
             com.sairo.be.global.support.PaymentSendLockIntegrationTest
