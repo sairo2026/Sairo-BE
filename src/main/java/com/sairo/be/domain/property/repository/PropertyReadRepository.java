@@ -313,7 +313,7 @@ public class PropertyReadRepository {
       long total = countListBounded(officeId, filter, BoundedCount.MAX_LIMIT);
       if (total > BoundedCount.MAX_LIMIT) {
         return new PropertyPage(
-            findLeadingKeywordRows(officeId, filter.keyword(), limit, offset), total);
+            findLeadingKeywordRows(officeId, filter.keyword(), null, limit, offset), total);
       }
     }
     return keywordPage(officeId, filter, limit, offset, probeLimit, false, null);
