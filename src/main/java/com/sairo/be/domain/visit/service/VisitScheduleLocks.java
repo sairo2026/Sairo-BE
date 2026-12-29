@@ -1,6 +1,5 @@
 package com.sairo.be.domain.visit.service;
 
-import com.sairo.be.domain.visit.repository.ScheduleBusyRepository;
 import com.sairo.be.domain.visit.repository.VisitLockRepository;
 import com.sairo.be.domain.visit.repository.VisitLockRepository.Head;
 import com.sairo.be.global.support.AdvisoryLock;
@@ -26,7 +25,7 @@ public class VisitScheduleLocks {
   private final OfficeMembershipLock officeLock;
   private final AdvisoryLock advisoryLock;
   private final VisitLockRepository repository;
-  private final ScheduleBusyRepository busyRepository;
+  private final FeasibilityContextFactory contextFactory;
   private final EntityManager entityManager;
 
   public VisitScheduleLocks(
@@ -34,13 +33,13 @@ public class VisitScheduleLocks {
       OfficeMembershipLock officeLock,
       AdvisoryLock advisoryLock,
       VisitLockRepository repository,
-      ScheduleBusyRepository busyRepository,
+      FeasibilityContextFactory contextFactory,
       EntityManager entityManager) {
     this.waitLimit = waitLimit;
     this.officeLock = officeLock;
     this.advisoryLock = advisoryLock;
     this.repository = repository;
-    this.busyRepository = busyRepository;
+    this.contextFactory = contextFactory;
     this.entityManager = entityManager;
   }
 
@@ -84,14 +83,32 @@ public class VisitScheduleLocks {
     return keys(repository.heads(coordinationIds), customerCoordinationId).equals(keys);
   }
 
+  @Transactional(propagation = Propagation.MANDATORY)
+  public boolean forCoordination(Long coordinationId) {
+    List<Long> ids = List.of(coordinationId);
+    return coordinations(offices(ids), ids, coordinationId);
+  }
+
+  @Transactional(propagation = Propagation.MANDATORY)
+  public boolean forApproval(Long coordinationId, Long approvalId, String... extraKeys) {
+    Set<Long> offices = offices(withPending(coordinationId, approvalId));
+    approvals(List.of(approvalId));
+    return coordinations(
+        offices, withPending(coordinationId, approvalId), coordinationId, extraKeys);
+  }
+
+  private Set<Long> withPending(Long coordinationId, Long approvalId) {
+    Set<Long> ids = new TreeSet<>(repository.pendingOfApproval(approvalId));
+    ids.add(coordinationId);
+    return ids;
+  }
+
   private Set<String> keys(List<Head> heads, Long customerCoordinationId) {
     Set<String> keys = new LinkedHashSet<>();
     for (Head head : heads) {
       keys.add(ScheduleLockKeys.manager(head.officeId(), head.managerMembershipId()));
       if (head.id().equals(customerCoordinationId) && head.customerId() != null) {
-        keys.add(
-            ScheduleLockKeys.customer(
-                head.officeId(), busyRepository.rootCustomer(head.customerId())));
+        keys.addAll(contextFactory.customerLockKeys(head.officeId(), head.id(), head.customerId()));
       }
     }
     return keys;

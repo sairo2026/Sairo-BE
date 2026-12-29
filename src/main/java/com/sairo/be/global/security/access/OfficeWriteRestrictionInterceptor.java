@@ -116,6 +116,11 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
           rule("POST", "/api/visit-coordinations/{id}/clone", NEW_VISIT_LINK),
           rule("POST", "/api/visit-coordinations/{id}/customer", NEW_VISIT_LINK),
           rule("POST", "/api/visit-coordinations/{id}/customer-link", NEW_VISIT_LINK),
+          rule("POST", "/api/visit-coordinations/{id}/customer-availability", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/visit-coordinations/{id}/companions", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/visit-coordinations/{id}/phone-confirmations", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/visit-coordinations/direct-records", NEW_VISIT_LINK),
+          rule("POST", "/api/visit-coordinations/{id}/direct-record/customers", NEW_VISIT_LINK),
           rule(
               "POST",
               "/api/properties/{id}/access-approvals/{approvalId}/approver-property-link",

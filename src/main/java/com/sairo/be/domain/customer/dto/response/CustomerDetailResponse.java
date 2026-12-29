@@ -71,7 +71,8 @@ public record CustomerDetailResponse(
       String status,
       LocalDate periodStartDate,
       LocalDate periodEndDate,
-      int candidatePropertyCount) {}
+      int candidatePropertyCount,
+      boolean directlyRecorded) {}
 
   public record TaskItem(Long taskId, String title, LocalDate dueDate, String status) {}
 }

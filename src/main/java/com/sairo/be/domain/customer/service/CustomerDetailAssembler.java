@@ -87,7 +87,8 @@ public class CustomerDetailAssembler {
                             row.status(),
                             row.periodStartDate(),
                             row.periodEndDate(),
-                            row.candidatePropertyCount()))
+                            row.candidatePropertyCount(),
+                            row.directlyRecorded()))
                 .toList();
     List<CustomerDetailResponse.TaskItem> tasks =
         merged

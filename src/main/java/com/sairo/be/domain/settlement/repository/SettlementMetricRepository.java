@@ -123,11 +123,11 @@ public class SettlementMetricRepository {
 
   private static final String VISIT_COMPLETED =
       "SELECT si.coordination_id, si.id AS schedule_item_id, vcp.property_id, p.address AS"
-          + " property_address, cu.name AS customer_name, h.actual_visited_at FROM"
+          + " property_address, coalesce(cu.name, '') AS customer_name, h.actual_visited_at FROM"
           + " visit_schedule_item_result_history h JOIN visit_schedule_item si ON si.id ="
           + " h.schedule_item_id JOIN visit_candidate_property vcp ON vcp.id ="
           + " si.candidate_property_id JOIN property p ON p.id = vcp.property_id JOIN"
-          + " visit_coordination vc ON vc.id = si.coordination_id JOIN customer cu ON cu.id ="
+          + " visit_coordination vc ON vc.id = si.coordination_id LEFT JOIN customer cu ON cu.id ="
           + " vc.customer_id WHERE si.office_id = :office AND h.result = 'COMPLETED' AND"
           + " h.actual_visited_at >= :from AND h.actual_visited_at < :to AND NOT EXISTS (SELECT 1"
           + " FROM visit_schedule_item_result_history hx WHERE hx.supersedes_history_id = h.id)";
@@ -140,10 +140,10 @@ public class SettlementMetricRepository {
           + " AS (SELECT coordination_id, min(effective_at) FILTER (WHERE to_status IN"
           + " ('VISIT_COMPLETED','VISIT_INCOMPLETE')) AS ended_at, (array_agg(to_status ORDER BY"
           + " effective_at DESC, id DESC))[1] AS end_type FROM valid GROUP BY coordination_id)"
-          + " SELECT f.coordination_id, cu.name AS customer_name, f.ended_at, f.end_type FROM"
-          + " ended f JOIN visit_coordination vc ON vc.id = f.coordination_id JOIN customer cu ON"
-          + " cu.id = vc.customer_id WHERE f.end_type IN ('VISIT_COMPLETED','VISIT_INCOMPLETE')"
-          + " AND f.ended_at >= :from AND f.ended_at < :to";
+          + " SELECT f.coordination_id, coalesce(cu.name, '') AS customer_name, f.ended_at,"
+          + " f.end_type FROM ended f JOIN visit_coordination vc ON vc.id = f.coordination_id LEFT"
+          + " JOIN customer cu ON cu.id = vc.customer_id WHERE f.end_type IN"
+          + " ('VISIT_COMPLETED','VISIT_INCOMPLETE') AND f.ended_at >= :from AND f.ended_at < :to";
 
   private static final String CONTRACT_HISTORY =
       "WITH ch AS (SELECT h.id, h.contract_id, h.to_status, h.effective_at FROM"

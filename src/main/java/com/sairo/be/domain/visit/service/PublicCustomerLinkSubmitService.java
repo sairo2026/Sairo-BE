@@ -15,6 +15,7 @@ import com.sairo.be.domain.visit.repository.VisitCustomerTimeSlotRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.TimeRules;
 import jakarta.persistence.EntityManager;
 import java.time.Clock;
@@ -51,6 +52,8 @@ public class PublicCustomerLinkSubmitService {
   private final CoordinationStatusService statusService;
   private final CustomerLinkNoticeProvider noticeProvider;
   private final GuestLinkConsentService consentService;
+  private final FeasibilityContextFactory contextFactory;
+  private final StaffCoordinationPolicy staffPolicy;
   private final Clock clock;
   private final EntityManager entityManager;
 
@@ -62,6 +65,8 @@ public class PublicCustomerLinkSubmitService {
       CoordinationStatusService statusService,
       CustomerLinkNoticeProvider noticeProvider,
       GuestLinkConsentService consentService,
+      FeasibilityContextFactory contextFactory,
+      StaffCoordinationPolicy staffPolicy,
       Clock clock,
       EntityManager entityManager) {
     this.resolver = resolver;
@@ -71,6 +76,8 @@ public class PublicCustomerLinkSubmitService {
     this.statusService = statusService;
     this.noticeProvider = noticeProvider;
     this.consentService = consentService;
+    this.contextFactory = contextFactory;
+    this.staffPolicy = staffPolicy;
     this.clock = clock;
     this.entityManager = entityManager;
   }
@@ -131,13 +138,18 @@ public class PublicCustomerLinkSubmitService {
         consentService.verify(GuestLinkConsentCatalog.Purpose.CUSTOMER, submission.consent());
     requireWithinWindow(coordination, submission.slots());
 
-    if (isRetry(idempotencyKey, link, submission.slots())) {
+    String keyHash =
+        idempotencyKey == null || idempotencyKey.isBlank()
+            ? null
+            : HmacSupport.sha256Hex(idempotencyKey);
+    boolean staffTimes = contextFactory.customerTimes(coordinationId, link).fromStaff();
+    if (isRetry(keyHash, link, submission.slots())) {
       return response(coordination, link);
     }
-    if (submission.slots().isEmpty() && !hasSubmittedSlots(link)) {
+    if (submission.slots().isEmpty() && !staffTimes && !hasSubmittedSlots(link)) {
       throw CustomerInput.invalid("timeSlots", FieldErrorCode.REQUIRED, "가능한 시간을 한 개 이상 보내야 합니다.");
     }
-    int version = link.recordResponse(now);
+    int version = link.recordResponse(now, keyHash);
     consentService.recordCustomerLink(
         consent,
         coordination.getOfficeId(),
@@ -174,8 +186,10 @@ public class PublicCustomerLinkSubmitService {
     }
   }
 
-  private boolean isRetry(String idempotencyKey, VisitCustomerLink link, Set<Slot> slots) {
-    if (idempotencyKey == null || idempotencyKey.isBlank() || link.getResponseVersion() == 0) {
+  private boolean isRetry(String keyHash, VisitCustomerLink link, Set<Slot> slots) {
+    if (keyHash == null
+        || link.getResponseVersion() == 0
+        || (staffPolicy.enabled() && !keyHash.equals(link.getResponseKeyHash()))) {
       return false;
     }
     Set<Slot> current = new LinkedHashSet<>();

@@ -120,7 +120,7 @@ class V13UpgradeTest {
 
     try (Connection conn = connect()) {
       TreeSet<String> tables = publicTables(conn);
-      assertThat(tables).hasSize(209);
+      assertThat(tables).hasSize(213);
       assertThat(tables)
           .contains(
               "visit_request",
@@ -168,6 +168,10 @@ class V13UpgradeTest {
               "internal_test_office_application",
               "import_permission_event",
               "contract_notice_timing",
+              "visit_staff_availability",
+              "visit_staff_availability_slot",
+              "visit_coordination_companion",
+              "visit_coordination_staff_event",
               "enterprise_lead_response",
               "billing_legal_withdrawal_case",
               "billing_legal_withdrawal_evidence")
@@ -180,9 +184,9 @@ class V13UpgradeTest {
                       + " t ON t.table_schema = c.table_schema AND t.table_name = c.table_name AND"
                       + " t.table_type = 'BASE TABLE' WHERE c.table_schema = 'public' AND"
                       + " c.table_name <> 'flyway_schema_history'"))
-          .isEqualTo(2383);
-      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(208);
-      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(504);
+          .isEqualTo(2415);
+      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(212);
+      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(513);
       assertThat(
               count(
                   conn,
@@ -405,7 +409,7 @@ class V13UpgradeTest {
     flyway("latest").migrate();
 
     try (Connection conn = connect()) {
-      assertThat(publicTables(conn)).hasSize(209);
+      assertThat(publicTables(conn)).hasSize(213);
 
       assertThat(count(conn, "SELECT count(*) FROM terms_agreement")).isEqualTo(1);
       assertThat(text(conn, "SELECT consent_path FROM terms_agreement")).isEqualTo("UNKNOWN");

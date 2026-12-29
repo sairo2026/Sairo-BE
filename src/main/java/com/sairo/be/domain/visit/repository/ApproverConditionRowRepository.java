@@ -9,7 +9,9 @@ import com.sairo.be.domain.visit.service.ConditionSpec.WindowType;
 import java.sql.Date;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -72,28 +74,40 @@ public class ApproverConditionRowRepository {
   }
 
   public List<Window> windowsOf(Long conditionId) {
-    return jdbcClient
+    return windowsOfAll(List.of(conditionId)).getOrDefault(conditionId, List.of());
+  }
+
+  public Map<Long, List<Window>> windowsOfAll(Collection<Long> conditionIds) {
+    Map<Long, List<Window>> found = new HashMap<>();
+    if (conditionIds.isEmpty()) {
+      return found;
+    }
+    jdbcClient
         .sql(
-            "SELECT window_type, weekday, window_date,"
+            "SELECT condition_id, window_type, weekday, window_date,"
                 + " (EXTRACT(EPOCH FROM starts_time) / 60)::int AS start_min,"
                 + " (EXTRACT(EPOCH FROM ends_time) / 60)::int AS end_min, is_exception"
-                + " FROM visit_approver_condition_window WHERE condition_id = :condition"
+                + " FROM visit_approver_condition_window WHERE condition_id IN (:conditions)"
                 + " ORDER BY window_type DESC, weekday, window_date, starts_time, id")
-        .param("condition", conditionId)
+        .param("conditions", conditionIds)
         .query(
             (rs, rowNum) -> {
               int weekday = rs.getInt("weekday");
               Integer weekdayValue = rs.wasNull() ? null : weekday;
               Date date = rs.getDate("window_date");
-              return new Window(
-                  WindowType.valueOf(rs.getString("window_type")),
-                  weekdayValue,
-                  date == null ? null : date.toLocalDate(),
-                  rs.getInt("start_min"),
-                  rs.getInt("end_min"),
-                  rs.getBoolean("is_exception"));
+              return found
+                  .computeIfAbsent(rs.getLong("condition_id"), key -> new ArrayList<>())
+                  .add(
+                      new Window(
+                          WindowType.valueOf(rs.getString("window_type")),
+                          weekdayValue,
+                          date == null ? null : date.toLocalDate(),
+                          rs.getInt("start_min"),
+                          rs.getInt("end_min"),
+                          rs.getBoolean("is_exception")));
             })
         .list();
+    return found;
   }
 
   public List<DateRule> dateRulesOf(Long conditionId) {
