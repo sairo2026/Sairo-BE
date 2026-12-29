@@ -18,6 +18,7 @@ import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.scope.RecordScope;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.WorkAssignmentEvents;
@@ -47,6 +48,7 @@ public class PropertyCommandService {
   private final IdempotentRequests idempotentRequests;
   private final OfficeMembershipLock officeLock;
   private final WorkAssignmentEvents assignmentEvents;
+  private final RecordScope recordScope;
   private final Clock clock;
 
   public PropertyCommandService(
@@ -59,6 +61,7 @@ public class PropertyCommandService {
       IdempotentRequests idempotentRequests,
       OfficeMembershipLock officeLock,
       WorkAssignmentEvents assignmentEvents,
+      RecordScope recordScope,
       Clock clock) {
     this.propertyRepository = propertyRepository;
     this.lifecycleEventRepository = lifecycleEventRepository;
@@ -69,6 +72,7 @@ public class PropertyCommandService {
     this.idempotentRequests = idempotentRequests;
     this.officeLock = officeLock;
     this.assignmentEvents = assignmentEvents;
+    this.recordScope = recordScope;
     this.clock = clock;
   }
 
@@ -154,7 +158,7 @@ public class PropertyCommandService {
       attributes = withImportDuplicateReason(principal.officeId(), attributes);
     } else {
       guard.validateManagingMember(principal.officeId(), attributes.managingMembershipId());
-      requireDuplicateReason(principal.officeId(), attributes, null);
+      requireDuplicateReason(principal, attributes, null);
     }
     Property draft = Property.draft(principal.officeId(), category.getId(), attributes);
     if (importing && activationComplete(attributes)) {
@@ -214,7 +218,7 @@ public class PropertyCommandService {
       guard.validateManagingMember(principal.officeId(), merged.managingMembershipId());
     }
     if (parsed.has("address") || parsed.has("addressDetail")) {
-      requireDuplicateReason(principal.officeId(), merged, property.getId());
+      requireDuplicateReason(principal, merged, property.getId());
     }
     property.applyAttributes(merged);
     if (parsed.activate()) {
@@ -284,7 +288,7 @@ public class PropertyCommandService {
       return new Activation("MANAGER_UNAVAILABLE", version);
     }
     if (patch.has("address")) {
-      requireDuplicateReason(officeId, attributes, propertyId);
+      requireDuplicateReason(principal, attributes, propertyId);
     }
     if (!confirm) {
       return new Activation("READY", version);
@@ -315,14 +319,19 @@ public class PropertyCommandService {
   }
 
   private void requireDuplicateReason(
-      Long officeId, PropertyAttributes attributes, Long excludePropertyId) {
+      StaffPrincipal principal, PropertyAttributes attributes, Long excludePropertyId) {
     if (attributes.address() == null || attributes.duplicateOverrideReason() != null) {
       return;
     }
+    recordScope.countDuplicateCheck(principal);
     boolean duplicated =
         !readRepository
             .findDuplicates(
-                officeId, attributes.address(), attributes.addressDetail(), excludePropertyId, true)
+                principal.officeId(),
+                attributes.address(),
+                attributes.addressDetail(),
+                excludePropertyId,
+                true)
             .isEmpty();
     if (duplicated) {
       throw BusinessException.withFieldErrors(

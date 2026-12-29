@@ -334,12 +334,27 @@ class RecordScopeIntegrationTest extends VisitIntegrationTestBase {
     assertThat(none.get("otherManagerOverlap").booleanValue()).isFalse();
     assertThat(none.has("overlapMessage")).isFalse();
 
-    for (int i = 0; i < 57; i++) {
+    String overlapping =
+        "{\"name\":\"새 매물\",\"categoryId\":"
+            + categoryIdOf("APARTMENT")
+            + ",\"address\":\"시험로 나루 매물\"}";
+    JsonNode refused =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(jsonPostAs("/api/properties", overlapping, cookie))
+                .andExpect(status().isBadRequest())
+                .andReturn());
+    assertThat(refused.toString()).doesNotContain("나루");
+
+    for (int i = 0; i < 56; i++) {
       ok(authedGet("/api/customers/duplicate-candidates?name=없음&phone=01099990000", cookie));
     }
     assertError(
         mockMvc.perform(
             authedGet("/api/customers/duplicate-candidates?name=없음&phone=01099990000", cookie)),
+        ErrorCode.RATE_LIMITED);
+    assertError(
+        mockMvc.perform(jsonPostAs("/api/properties", overlapping, cookie)),
         ErrorCode.RATE_LIMITED);
   }
 

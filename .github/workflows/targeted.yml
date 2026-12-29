@@ -62,8 +62,8 @@ jobs:
             com.sairo.be.domain.visit.controller.VisitCoordination*
             com.sairo.be.domain.visit.controller.ScheduleConflict*
             com.sairo.be.domain.visit.controller.VisitReview*
-            com.sairo.be.domain.property.controller.PropertyList*
-            com.sairo.be.domain.property.controller.PropertyDuplicate*
+            com.sairo.be.domain.property.controller.PropertyQuery*
+            com.sairo.be.domain.property.controller.PropertySlice*
             com.sairo.be.domain.legal.service.OfficeDataPurger*
             com.sairo.be.domain.auth.controller.WithdrawalHandover*
             com.sairo.be.domain.visit.controller.DeputyAssignment*
