@@ -21,6 +21,11 @@ public abstract class VisitRequestIntegrationTestBase extends ApproverIntegratio
       long candidateId,
       long approvalId) {
 
+    public RequestFixture signedIn(Cookie other) {
+      return new RequestFixture(
+          owner, other, customer, coordinationId, propertyId, candidateId, approvalId);
+    }
+
     public TestStaffRef ref() {
       return new TestStaffRef(owner.office().getId(), owner.membership().getId());
     }
