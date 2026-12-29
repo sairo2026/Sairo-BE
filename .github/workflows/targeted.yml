@@ -55,6 +55,8 @@ jobs:
             *MembershipIntegrationTest
             *MembershipNotificationIntegrationTest
             *OfficeInvitation*
+            *SupportInquiry*
+            *PrivacyRequest*
             *MembershipExpiry*
             *OfficeDataPurger*
             *Withdrawal*

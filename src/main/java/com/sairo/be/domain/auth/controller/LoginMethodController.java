@@ -109,7 +109,11 @@ public class LoginMethodController {
         authorizationService
             .resolveProviderKey(session, KakaoAuthFlow.LINK, request.code(), request.state(), null)
             .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_REQUEST));
-    return loginMethodService.linkKakao(principal.userId(), providerKey, session);
+    return loginMethodService.linkKakao(
+        principal.userId(),
+        providerKey,
+        Boolean.TRUE.equals(request.mergeUnusedAccount()),
+        session);
   }
 
   @Operation(summary = "로그인수단 해제", description = "재인증을 마친 상태에서 로그인수단을 해제한다. 마지막 남은 수단은 409다.")

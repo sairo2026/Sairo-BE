@@ -23,6 +23,7 @@ import com.sairo.be.domain.office.repository.OfficeRegistrationRepository;
 import com.sairo.be.domain.office.repository.OfficeRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.support.AccountLock;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.RequestRateLimiter;
 import java.time.Clock;
@@ -48,6 +49,7 @@ public class OfficeRegistrationService {
   private final LegalNoticeService legalNoticeService;
   private final RequestRateLimiter rateLimiter;
   private final InternalTestOfficeMembers internalTestOffices;
+  private final AccountLock accountLock;
   private final Clock clock;
 
   public OfficeRegistrationService(
@@ -59,6 +61,7 @@ public class OfficeRegistrationService {
       LegalNoticeService legalNoticeService,
       RequestRateLimiter rateLimiter,
       InternalTestOfficeMembers internalTestOffices,
+      AccountLock accountLock,
       Clock clock) {
     this.officeRepository = officeRepository;
     this.registrationRepository = registrationRepository;
@@ -68,6 +71,7 @@ public class OfficeRegistrationService {
     this.legalNoticeService = legalNoticeService;
     this.rateLimiter = rateLimiter;
     this.internalTestOffices = internalTestOffices;
+    this.accountLock = accountLock;
     this.clock = clock;
   }
 
@@ -117,6 +121,7 @@ public class OfficeRegistrationService {
 
     advisoryLock.lockForTransaction("office-registration:user:" + userId);
     advisoryLock.lockForTransaction("office-registration:business:" + businessNumber);
+    accountLock.requireActive(userId);
 
     if (registeredOffice(authority, request.realEstateLicenseNumber(), license).isPresent()) {
       throw new BusinessException(ErrorCode.OFFICE_ALREADY_EXISTS);

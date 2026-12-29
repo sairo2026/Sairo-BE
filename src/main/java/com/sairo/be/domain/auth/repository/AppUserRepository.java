@@ -40,6 +40,9 @@ public interface AppUserRepository extends JpaRepository<AppUser, Long> {
   @Query("select u.id from AppUser u where u.email = :email")
   Optional<Long> findIdByEmail(@Param("email") String email);
 
+  @Query("select u.id from AppUser u where u.kakaoProviderKey = :key")
+  Optional<Long> findIdByKakaoProviderKey(@Param("key") String key);
+
   boolean existsByIdAndEmailAndAccountStatusAndPasswordHashIsNotNull(
       Long id, String email, AccountStatus accountStatus);
 

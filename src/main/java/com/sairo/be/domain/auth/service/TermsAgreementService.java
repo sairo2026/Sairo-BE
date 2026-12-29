@@ -137,7 +137,11 @@ public class TermsAgreementService {
         && request.consentPath() != ConsentPath.RECONSENT) {
       throw invalid("consentPath", FieldErrorCode.NOT_ALLOWED, "허용되지 않는 동의 경로입니다.");
     }
-    AppUser user = appUserRepository.findForUpdate(userId).orElseThrow(this::unauthenticated);
+    AppUser user =
+        appUserRepository
+            .findForUpdate(userId)
+            .filter(AppUser::isActive)
+            .orElseThrow(this::unauthenticated);
     TermsVersionView current =
         termsCatalogService
             .findInForceByCode(request.termsCode())

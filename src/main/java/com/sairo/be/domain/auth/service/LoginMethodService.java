@@ -28,6 +28,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class LoginMethodService {
 
   private final AppUserRepository appUserRepository;
+  private final UnusedAccountMergeService unusedAccountMerge;
   private final PasswordResetTokenRepository passwordResetTokens;
   private final AdvisoryLock advisoryLock;
   private final SignedTicketService ticketService;
@@ -41,6 +42,7 @@ public class LoginMethodService {
 
   public LoginMethodService(
       AppUserRepository appUserRepository,
+      UnusedAccountMergeService unusedAccountMerge,
       PasswordResetTokenRepository passwordResetTokens,
       AdvisoryLock advisoryLock,
       SignedTicketService ticketService,
@@ -52,6 +54,7 @@ public class LoginMethodService {
       SessionEpoch sessionEpoch,
       Clock clock) {
     this.appUserRepository = appUserRepository;
+    this.unusedAccountMerge = unusedAccountMerge;
     this.passwordResetTokens = passwordResetTokens;
     this.advisoryLock = advisoryLock;
     this.ticketService = ticketService;
@@ -83,8 +86,6 @@ public class LoginMethodService {
   public LoginMethodLinkResponse linkEmail(
       Long userId, LinkEmailRequest request, HttpSession session) {
     stepUpState.require(session);
-    advisoryLock.lockForTransaction("password-reset:" + userId);
-    AppUser user = activeUser(userId);
     passwordPolicy.validateNewPassword("password", request.password());
     VerifiedTicket ticket =
         ticketService.verify(
@@ -92,8 +93,25 @@ public class LoginMethodService {
     if (!userId.equals(ticket.userId())) {
       throw new BusinessException(ErrorCode.TOKEN_INVALID);
     }
-    if (user.hasEmailLogin() || appUserRepository.existsByEmail(ticket.subject())) {
+    Long locked = null;
+    if (unusedAccountMerge.isEnabled()) {
+      locked = appUserRepository.findIdByEmail(ticket.subject()).orElse(null);
+      unusedAccountMerge.lockAccounts(userId, locked);
+    } else {
+      advisoryLock.lockForTransaction("password-reset:" + userId);
+    }
+    AppUser user = activeUser(userId);
+    if (user.hasEmailLogin()) {
       throw new BusinessException(ErrorCode.EMAIL_ALREADY_REGISTERED);
+    }
+    Long holder = appUserRepository.findIdByEmail(ticket.subject()).orElse(null);
+    if (holder != null) {
+      unusedAccountMerge.close(
+          userId,
+          locked,
+          holder,
+          Boolean.TRUE.equals(request.mergeUnusedAccount()),
+          ErrorCode.EMAIL_ALREADY_REGISTERED);
     }
     try {
       user.linkEmail(ticket.subject(), passwordHasher.hash(request.password()), clock.instant());
@@ -108,15 +126,22 @@ public class LoginMethodService {
   }
 
   @Transactional
-  public LoginMethodLinkResponse linkKakao(Long userId, String providerKey, HttpSession session) {
+  public LoginMethodLinkResponse linkKakao(
+      Long userId, String providerKey, boolean mergeUnusedAccount, HttpSession session) {
     stepUpState.require(session);
+    Long locked = null;
+    if (unusedAccountMerge.isEnabled()) {
+      locked = kakaoHolder(providerKey, userId);
+      unusedAccountMerge.lockAccounts(userId, locked);
+    }
     AppUser user = activeUser(userId);
-    if (user.hasKakaoLogin()
-        || appUserRepository
-            .findByKakaoProviderKey(providerKey)
-            .filter(other -> !other.getId().equals(userId))
-            .isPresent()) {
+    if (user.hasKakaoLogin()) {
       throw new BusinessException(ErrorCode.KAKAO_ALREADY_LINKED);
+    }
+    Long holder = kakaoHolder(providerKey, userId);
+    if (holder != null) {
+      unusedAccountMerge.close(
+          userId, locked, holder, mergeUnusedAccount, ErrorCode.KAKAO_ALREADY_LINKED);
     }
     try {
       user.linkKakao(providerKey, clock.instant());
@@ -164,6 +189,13 @@ public class LoginMethodService {
       default -> throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
     stepUpState.consume(session);
+  }
+
+  private Long kakaoHolder(String providerKey, Long userId) {
+    return appUserRepository
+        .findIdByKakaoProviderKey(providerKey)
+        .filter(id -> !id.equals(userId))
+        .orElse(null);
   }
 
   private AppUser activeUser(Long userId) {

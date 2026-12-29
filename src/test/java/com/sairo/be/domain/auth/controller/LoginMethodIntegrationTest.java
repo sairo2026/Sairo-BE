@@ -420,6 +420,31 @@ class LoginMethodIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
+  void 합치기가_꺼져_있으면_동의를_보내도_이미_연결된_계정이라고만_답한다() throws Exception {
+    AppUser unused = kakaoUser("8002009");
+    saveEmailUser("agent@example.com", null);
+    Cookie session = login("agent@example.com", PASSWORD);
+    grantStepUp(session);
+    KakaoStart start = flow.startKakao("/api/me/login-methods/kakao/start", session);
+
+    assertError(
+            mockMvc.perform(
+                jsonPost(
+                    "/api/me/login-methods/kakao",
+                    "{\"code\":\"8002009\",\"state\":\""
+                        + start.state()
+                        + "\",\"mergeUnusedAccount\":true}",
+                    session)),
+            ErrorCode.KAKAO_ALREADY_LINKED)
+        .andExpect(jsonPath("$.fieldErrors").doesNotExist());
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT account_status FROM app_user WHERE id = ?", String.class, unused.getId()))
+        .isEqualTo("ACTIVE");
+  }
+
+  @Test
   void 연결_콜백의_state가_틀리면_400이다() throws Exception {
     saveEmailUser("agent@example.com", null);
     Cookie session = login("agent@example.com", PASSWORD);

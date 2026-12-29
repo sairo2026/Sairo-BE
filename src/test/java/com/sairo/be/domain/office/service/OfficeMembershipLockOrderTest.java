@@ -133,6 +133,7 @@ class OfficeMembershipLockOrderTest {
             mock(LegalNoticeService.class),
             mock(MailSender.class),
             publisher,
+            mock(com.sairo.be.global.support.AccountLock.class),
             CLOCK,
             mock(ContractAssignments.class),
             handover,
@@ -225,6 +226,7 @@ class OfficeMembershipLockOrderTest {
             mock(LegalNoticeService.class),
             mock(MailSender.class),
             publisher,
+            mock(com.sairo.be.global.support.AccountLock.class),
             CLOCK,
             mock(ContractAssignments.class),
             handover,
@@ -259,6 +261,7 @@ class OfficeMembershipLockOrderTest {
             publisher,
             mock(com.sairo.be.global.support.RequestRateLimiter.class),
             mock(InternalTestOfficeMembers.class),
+            mock(com.sairo.be.global.support.AccountLock.class),
             CLOCK);
     MembershipRecordRepository.Row row = mock(MembershipRecordRepository.Row.class);
     when(row.officeId()).thenReturn(OFFICE);
