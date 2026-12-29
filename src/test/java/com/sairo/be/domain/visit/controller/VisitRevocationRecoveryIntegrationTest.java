@@ -65,7 +65,7 @@ class VisitRevocationRecoveryIntegrationTest extends VisitOutcomeTestBase {
             f.approvalId(),
             issueApproverToken(f.cookie(), f.propertyId(), f.approvalId()));
     second = visit(b, "14:00", "14:30");
-    third = visit(c, "16:00", "16:30");
+    third = visit(c, "15:00", "15:30");
     confirm(first);
     confirm(second);
   }
