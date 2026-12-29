@@ -70,7 +70,9 @@ class EmailDeliveryUnavailableIntegrationTest extends AuthIntegrationTestBase {
   }
 
   private static String withoutTicketValue(String response) {
-    return response.replaceFirst("\"statusTicket\":\"[^\"]+\"", "\"statusTicket\":\"\"");
+    return response
+        .replaceFirst("\"statusTicket\":\"[^\"]+\"", "\"statusTicket\":\"\"")
+        .replaceFirst("\"maskedEmail\":\"[^\"]+\"", "\"maskedEmail\":\"\"");
   }
 
   @Test
