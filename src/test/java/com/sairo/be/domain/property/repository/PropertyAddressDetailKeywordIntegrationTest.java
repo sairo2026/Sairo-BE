@@ -17,6 +17,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -238,9 +239,14 @@ class PropertyAddressDetailKeywordIntegrationTest extends PropertyIntegrationTes
               var reads =
                   TableReads.of(jdbcTemplate, () -> assertThat(search.get()).isEqualTo(expected));
               planned.queryForObject("SELECT 1", Integer.class);
-              String plan = String.join("\n", plans);
+              String plan =
+                  plans.stream()
+                      .flatMap(String::lines)
+                      .filter(line -> line.contains("(cost=") && !line.contains("pg_"))
+                      .map(line -> line.strip().replaceAll(" width=[0-9]+", ""))
+                      .collect(Collectors.joining(" | "));
+              assertThat(reads.scans().get("property")).as("%s %s", keyword, plan).isZero();
               assertThat(plan).contains("ix_property_name_trgm", "ix_property_building_name_trgm");
-              assertThat(reads.scans().get("property")).as("%s%n%s", keyword, plan).isZero();
               return reads.rows().get("property");
             })
         .toList();
