@@ -437,17 +437,38 @@ public class StoredFileRetentionRepository {
         .optional();
   }
 
+  public Optional<Timestamp> interruptedClaim(long id) {
+    return jdbc.sql(
+            "SELECT claimed_at FROM stored_file_retention WHERE id = :id AND status = 'PENDING' AND"
+                + " claimed_at < clock_timestamp() - interval '30 minutes'")
+        .param("id", id)
+        .query(Timestamp.class)
+        .optional();
+  }
+
   public int hold(long id, Instant until, String reason, long operatorId, Instant now) {
+    return hold(id, until, reason, operatorId, now, null);
+  }
+
+  public int hold(
+      long id,
+      Instant until,
+      String reason,
+      long operatorId,
+      Instant now,
+      Timestamp claimWithOriginals) {
     int updated =
         jdbc.sql(
                 "UPDATE stored_file_retention SET hold_until = :until, hold_reason = :reason,"
-                    + " hold_operator_id = :operator, updated_at = :now WHERE id = :id AND status ="
-                    + " 'PENDING' AND (claimed_at IS NULL OR claimed_at < clock_timestamp() -"
-                    + " interval '30 minutes') AND ((target_type = 'IMPORT_SOURCE_FILE' AND EXISTS"
+                    + " hold_operator_id = :operator, claimed_at = NULL, updated_at = :now WHERE id"
+                    + " = :id AND status = 'PENDING' AND (claimed_at IS NULL OR claimed_at ="
+                    + " CAST(:claim AS timestamptz)) AND ((target_type = 'IMPORT_SOURCE_FILE' AND"
+                    + " EXISTS"
                     + " (SELECT 1 FROM import_batch b WHERE b.id = target_id)) OR (target_type ="
                     + " 'REGISTRATION_EVIDENCE' AND EXISTS (SELECT 1 FROM office_registration r"
                     + " WHERE r.id = target_id)))")
             .param("until", Timestamp.from(until))
+            .param("claim", claimWithOriginals, java.sql.Types.TIMESTAMP)
             .param("reason", reason)
             .param("operator", operatorId)
             .param("now", Timestamp.from(now))

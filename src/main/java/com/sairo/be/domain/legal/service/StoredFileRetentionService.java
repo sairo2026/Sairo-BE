@@ -1,6 +1,7 @@
 package com.sairo.be.domain.legal.service;
 
 import com.sairo.be.domain.legal.service.StoredFileRetentionRepository.Item;
+import com.sairo.be.domain.legal.service.StoredFileRetentionRepository.Row;
 import com.sairo.be.global.port.MailSender;
 import com.sairo.be.global.port.MailSender.MailMessage;
 import com.sairo.be.global.port.ObjectStorage;
@@ -9,6 +10,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
@@ -236,6 +238,25 @@ public class StoredFileRetentionService {
     Timestamp claimToken = repository.claim(item, now);
     repository.hideSourceFile(item, now);
     return new Prepared(item, keys, total, false, claimToken);
+  }
+
+  public Optional<Timestamp> interruptedClaimWithOriginals(long id) {
+    Timestamp claim = repository.interruptedClaim(id).orElse(null);
+    if (claim == null) {
+      return Optional.empty();
+    }
+    Row row = repository.find(id).orElse(null);
+    if (row == null) {
+      return Optional.empty();
+    }
+    List<String> keys = repository.objectKeys(row.targetType(), row.targetId());
+    try {
+      boolean present = !keys.isEmpty() && keys.stream().allMatch(objectStorage::exists);
+      return present ? Optional.of(claim) : Optional.empty();
+    } catch (RuntimeException e) {
+      log.warn("{}_ORIGINAL_CHECK_FAILED retentionId={} reason={}", LOG_TOKEN, id, errorCode(e));
+      return Optional.empty();
+    }
   }
 
   private static String errorCode(RuntimeException e) {

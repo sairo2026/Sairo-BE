@@ -7,26 +7,24 @@ final class FileRetentionAuditDetail {
 
   private static final int MAX_REASON = 500;
   private static final String FILE = "[파일]";
-  private static final String TOKEN = "[^\\s\"'(),]";
-  private static final Pattern FILE_NAME =
+  private static final Pattern LINE_CONTROL =
+      Pattern.compile("[\\t\\n\\x0B\\f\\r\\x85\\u2028\\u2029]+");
+  private static final Pattern PHONE =
       Pattern.compile(
-          "(?iU)"
-              + TOKEN
-              + "+\\.(?:pdf|jpe?g|png|gif|webp|heic|heif|tiff?|bmp|csv|xlsx?|hwpx?|docx?"
-              + "|pptx?|txt|zip)(?![A-Za-z0-9])");
+          "(?<![0-9])(?<![0-9][-.])(?:\\+82|0)(?:[-.\\s]*[0-9]){8,10}(?![-.\\s]*[0-9])");
   private static final Pattern PATH =
       Pattern.compile(
-          "(?<!"
-              + TOKEN
-              + ")(?!\\d{2,4}/\\d{1,2}/\\d{1,2})(?:[A-Za-z]:\\\\"
-              + TOKEN
-              + "*|"
-              + TOKEN
-              + "*[/\\\\]"
-              + TOKEN
-              + "*[/\\\\]"
-              + TOKEN
-              + "*)");
+          "(?U)[A-Za-z][A-Za-z0-9+.-]*://\\S+"
+              + "|(?:(?<![A-Za-z0-9])[A-Za-z]:\\\\|\\\\\\\\)(?:[^\\\\\"<>|?*:]++\\\\)*+[^\\s\\\\\"<>|?*:]*"
+              + "|(?<!\\S)/[^\\s/]+/\\S*"
+              + "|(?<![A-Za-z0-9_./-])(?:(?:office-registration|import-batches|properties|contracts"
+              + "|exports|attachments|support-inquiries|ops)/[A-Za-z0-9_.-]+/"
+              + "|[A-Za-z][A-Za-z0-9_.-]*/(?=[A-Za-z_./-]*[0-9])[A-Za-z0-9_.-]+/)"
+              + "[A-Za-z0-9_./-]*");
+  private static final Pattern FILE_NAME =
+      Pattern.compile(
+          "(?iU)(?!\\s)(?:(?![,;.!?]\\s)[^\"“”<>|?*:]){1,255}?\\.(?:pdf|jpe?g|png|gif|webp|heic"
+              + "|heif|tiff?|bmp|csv|xlsx?|hwpx?|docx?|pptx?|txt|zip)(?![A-Za-z0-9])");
 
   private FileRetentionAuditDetail() {}
 
@@ -45,9 +43,12 @@ final class FileRetentionAuditDetail {
   }
 
   private static String clean(String reason) {
-    String masked = LogMasking.maskSensitive(reason.strip());
-    masked = FILE_NAME.matcher(masked).replaceAll(FILE);
-    masked = PATH.matcher(masked).replaceAll(FILE);
-    return LogMasking.sanitizeForLog(masked, MAX_REASON);
+    String line = LINE_CONTROL.matcher(reason.strip()).replaceAll(" ");
+    line = LogMasking.sanitizeForLog(line, line.length());
+    line = PHONE.matcher(line).replaceAll(found -> LogMasking.phone(found.group()));
+    line = LogMasking.maskSensitive(line);
+    line = PATH.matcher(line).replaceAll(FILE);
+    line = FILE_NAME.matcher(line).replaceAll(FILE);
+    return LogMasking.sanitizeForLog(line, MAX_REASON);
   }
 }
