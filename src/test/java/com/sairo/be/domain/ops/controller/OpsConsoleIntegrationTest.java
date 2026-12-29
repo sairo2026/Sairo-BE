@@ -189,11 +189,15 @@ class OpsConsoleIntegrationTest extends OpsConsoleTestBase {
     jdbcTemplate.update(
         "INSERT INTO import_support_request (office_id, source_system, status, import_batch_id,"
             + " assigned_operator_id, processing_started_at, submitted_mapping_version_id,"
-            + " submitted_at) VALUES (?, '이전', 'REVIEW', ?, ?, now(), ?, now())",
+            + " submitted_at, quote_amount, payment_order_id, payment_amount, pg_transaction_id,"
+            + " paid_at) VALUES (?, '이전', 'REVIEW', ?, ?, now(), ?, now(), 220000, ?, 220000, ?,"
+            + " now())",
         officeId,
         batchId,
         operatorId,
-        mappingId);
+        mappingId,
+        "IMPORT-HOME-" + batchId,
+        "paykey-home-" + batchId);
     jdbcTemplate.update(
         "INSERT INTO privacy_request (office_id, request_type, identity_status, legal_basis,"
             + " legal_due_at, internal_due_at, request_scope, status) VALUES (?, 'ACCESS',"
