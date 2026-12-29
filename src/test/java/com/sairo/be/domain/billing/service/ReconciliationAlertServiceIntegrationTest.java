@@ -14,6 +14,7 @@ import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.repository.OfficeMembershipRepository;
 import com.sairo.be.domain.office.repository.OfficeRepository;
 import com.sairo.be.global.port.MailDeliveryException;
+import com.sairo.be.global.port.PaymentGatewayRouter;
 import com.sairo.be.global.port.stub.StubMailSender;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
@@ -41,6 +42,7 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
 
   @Autowired private JdbcClient jdbcClient;
   @Autowired private SystemJobRunService jobRunService;
+  @Autowired private PaymentGatewayRouter router;
   @Autowired private StubMailSender mailSender;
   @Autowired private OfficeRepository officeRepository;
   @Autowired private OfficeMembershipRepository officeMembershipRepository;
@@ -56,7 +58,8 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
   void seed() {
     mailSender.clear();
     service =
-        new ReconciliationAlertService(jdbcClient, jobRunService, mailSender, "ops@sairo.test");
+        new ReconciliationAlertService(
+            jdbcClient, jobRunService, router, mailSender, "ops@sairo.test");
     fixtures = new BillingFixtures(jdbcTemplate);
     fixtures.purchaseTerms(BillingFixtures.PURCHASE_TERMS_VERSION);
     owner =
@@ -181,6 +184,7 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
         new ReconciliationAlertService(
             jdbcClient,
             jobRunService,
+            router,
             message -> {
               sends.incrementAndGet();
               throw MailDeliveryException.uncertainProviderOutcome("SES_500");
@@ -328,30 +332,36 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
   }
 
   @Test
-  void 결과가_불명확한_상태가_길어질수록_심각도가_오른다() {
+  void 결과가_불명확한_결제는_바로_긴급이고_결과가_정해지면_사라진다() {
     long invoice = invoice(33_000, "VERIFYING");
     attempt(invoice, 1, "VERIFYING", "ORDER-U1", NOW.minus(Duration.ofMinutes(30)));
-    assertThat(detect(NOW)).isEmpty();
 
-    jdbcTemplate.update(
-        "UPDATE billing_charge_attempt SET attempted_at = ?",
-        Timestamp.from(NOW.minus(Duration.ofHours(3))));
     assertThat(detect(NOW))
-        .extracting(Alert::type, Alert::severity)
+        .extracting(Alert::type, Alert::severity, Alert::subject)
         .containsExactly(
-            org.assertj.core.groups.Tuple.tuple(Type.UNDETERMINED_CHARGE, Severity.WARNING));
-    assertThat(service.scan(NOW).opened()).isZero();
-    assertThat(mailSender.sent()).isEmpty();
-
+            org.assertj.core.groups.Tuple.tuple(
+                Type.CHARGE_ORDER_ON_HOLD, Severity.CRITICAL, "invoice:" + invoice));
     jdbcTemplate.update(
-        "UPDATE billing_charge_attempt SET attempted_at = ?",
-        Timestamp.from(NOW.minus(Duration.ofHours(30))));
-    assertThat(detect(NOW)).extracting(Alert::severity).containsExactly(Severity.HIGH);
+        "INSERT INTO billing_reconciliation_entry (business_date, source_type, pg_order_id,"
+            + " invoice_id, office_id, internal_amount, status) VALUES (DATE '2027-01-05',"
+            + " 'PG_QUERY', 'ORDER-U1', ?, ?, 33000, 'VERIFYING')",
+        invoice,
+        owner.office().getId());
+    assertThat(detect(NOW))
+        .singleElement()
+        .satisfies(
+            alert ->
+                assertThat(alert.detail())
+                    .contains("/ops/billing/reconciliation?businessDate=2027-01-05 "));
+    assertThat(service.scan(NOW).opened()).isEqualTo(1);
 
+    jdbcTemplate.update("UPDATE billing_reconciliation_entry SET resolved_at = now()");
     jdbcTemplate.update(
-        "UPDATE billing_charge_attempt SET attempted_at = ?",
-        Timestamp.from(NOW.minus(Duration.ofHours(80))));
-    assertThat(detect(NOW)).extracting(Alert::severity).containsExactly(Severity.CRITICAL);
+        "UPDATE billing_charge_attempt SET result = 'FAILED', failure_category = 'OTHER',"
+            + " failure_reason = 'REJECT_CARD_COMPANY', resolved_at = ?",
+        Timestamp.from(NOW));
+    jdbcTemplate.update("UPDATE billing_invoice SET status = 'FAILED'");
+    assertThat(detect(NOW)).isEmpty();
   }
 
   @Test
@@ -472,7 +482,7 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
   @Test
   void 메일_주소가_없으면_메일은_보내지_않고_장애_건과_로그만_남긴다() {
     ReconciliationAlertService noMail =
-        new ReconciliationAlertService(jdbcClient, jobRunService, mailSender, "");
+        new ReconciliationAlertService(jdbcClient, jobRunService, router, mailSender, "");
     entry("PG_ONLY", "ORDER-N1", null, 0, 33_000);
 
     ScanResult result = noMail.scan(NOW);

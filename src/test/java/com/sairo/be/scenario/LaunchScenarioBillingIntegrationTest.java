@@ -318,6 +318,8 @@ class LaunchScenarioBillingIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).hasSize(chargesBefore + 1);
 
     paymentGateway.resolve((String) verifying.get("pg_order_id"), PaymentStatus.SUCCEEDED);
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = attempted_at - interval '5 minutes'");
     jobService.runReconciliation();
     jobService.runReconciliation();
 
@@ -342,7 +344,7 @@ class LaunchScenarioBillingIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void 시나리오08_확인_중인_갱신_결제가_PG에서_실패로_확정되면_미납_유예로_바꾸고_새_결제를_만들지_않는다() throws Exception {
+  void 시나리오08_확인_중인_갱신_결제는_PG에서_실패로_조회돼도_보류하고_새_결제를_만들지_않는다() throws Exception {
     Owner owner = renewalDue();
     int chargesBefore = paymentGateway.charges().size();
     paymentGateway.throwOnNextCharge(new IllegalStateException("timeout"));
@@ -350,18 +352,20 @@ class LaunchScenarioBillingIntegrationTest extends OpsConsoleTestBase {
     Map<String, Object> verifying = renewalInvoice(owner);
 
     paymentGateway.resolve((String) verifying.get("pg_order_id"), PaymentStatus.FAILED);
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = attempted_at - interval '5 minutes'");
     jobService.runReconciliation();
 
-    Map<String, Object> failed = renewalInvoice(owner);
-    assertThat(failed.get("status")).isEqualTo("FAILED");
-    assertThat(failed.get("result")).isEqualTo("FAILED");
-    assertThat(failed.get("pg_order_id")).isEqualTo(verifying.get("pg_order_id"));
+    Map<String, Object> held = renewalInvoice(owner);
+    assertThat(held.get("status")).isEqualTo("VERIFYING");
+    assertThat(held.get("result")).isEqualTo("VERIFYING");
+    assertThat(held.get("pg_order_id")).isEqualTo(verifying.get("pg_order_id"));
     assertThat(paymentGateway.charges()).hasSize(chargesBefore + 1);
     mockMvc
         .perform(get(CURRENT).cookie(owner.cookie()))
-        .andExpect(jsonPath("$.status").value("PAST_DUE_GRACE"))
-        .andExpect(jsonPath("$.latestInvoice.status").value("FAILED"))
-        .andExpect(jsonPath("$.canRetryPayment").value(true));
+        .andExpect(jsonPath("$.status").value("ACTIVE"))
+        .andExpect(jsonPath("$.latestInvoice.status").value("VERIFYING"))
+        .andExpect(jsonPath("$.canRetryPayment").value(false));
   }
 
   @Test

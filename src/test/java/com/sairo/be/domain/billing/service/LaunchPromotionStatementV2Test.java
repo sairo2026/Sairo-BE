@@ -292,6 +292,31 @@ class LaunchPromotionStatementV2Test {
   }
 
   @Test
+  void 끝_네_자리를_모르면_동의_문구에_끝자리를_쓰지_않는다() {
+    for (String last4 : new String[] {null, "159*", "1**4"}) {
+      assertThat(
+              LaunchPaidPromotionService.consentStatementV2(
+                  contract(3), "1.1", "국민카드", last4, FIRST_NORMAL))
+          .isEqualTo(consentV2(3).replace("국민카드 카드 끝 4자리 1234로", "국민카드 카드로"));
+      assertThat(
+              LaunchPaidPromotionService.consentStatementV2(
+                  contract(3), "1.1", null, last4, FIRST_NORMAL))
+          .isEqualTo(consentV2(3).replace("국민카드 카드 끝 4자리 1234로", "등록된 카드로"));
+      assertThat(
+              LaunchPaidPromotionService.renewalConsentStatementV2(
+                  contract(3), "1.1", "국민카드", last4))
+          .isEqualTo(renewalV2().replace("(국민카드, 끝 4자리 1234)", "(국민카드)"));
+      assertThat(
+              LaunchPaidPromotionService.renewalConsentStatementV2(contract(3), "1.1", null, last4))
+          .isEqualTo(renewalV2().replace("(국민카드, 끝 4자리 1234)", ""));
+      assertThat(
+              LaunchPaidPromotionService.renewalConsentStatement(contract(3), "1.1", "국민카드", last4))
+          .contains("결제 수단은 등록한 카드(국민카드)입니다.")
+          .doesNotContain("끝 4자리");
+    }
+  }
+
+  @Test
   void 카드사_치환은_템플릿_상수와_해시를_바꾸지_않는다() {
     String before =
         LaunchPromotionStatementV2.templateBodySha256(

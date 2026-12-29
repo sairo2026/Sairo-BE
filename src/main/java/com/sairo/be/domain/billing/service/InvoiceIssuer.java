@@ -62,6 +62,10 @@ public class InvoiceIssuer {
     return queryRepository.launchPaidPromotionApplicable(officeId, now);
   }
 
+  public boolean renewalStoppedByLateFirstPayment(Long subscriptionId) {
+    return queryRepository.renewalStoppedByLateFirstPayment(subscriptionId);
+  }
+
   public boolean launchRenewalConsentMissing(Long officeId, Instant periodStart) {
     return queryRepository.launchRenewalConsentMissing(officeId, periodStart);
   }

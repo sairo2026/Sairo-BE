@@ -358,6 +358,72 @@ class DatabaseRuntimePolicyTest {
                         + "'public.mobile_device', 'id'), 'USAGE')"))
             .isEqualTo("f");
 
+        assertThat(read(member, "SELECT public.billing_general_first_paid_open(-1)"))
+            .isEqualTo("f");
+        assertThat(
+                read(
+                    member,
+                    "SELECT public.billing_launch_paid_promotion_office_eligible(-1, true, now())"))
+            .isEqualTo("f");
+        String office =
+            read(
+                migrator,
+                """
+                WITH applicant AS (
+                    INSERT INTO public.app_user (name, kakao_provider_key)
+                    VALUES ('합성 대표', 'enrollment-role-check') RETURNING id
+                ), opened AS (
+                    INSERT INTO public.office
+                        (name, entity_type, registration_authority, real_estate_license_number,
+                         business_registration_number, representative_name, representative_phone,
+                         address)
+                    VALUES ('합성 사무소', 'INDIVIDUAL', '합성 등록관청', 'ROLE-CHECK-1',
+                            '0000000000', '합성 대표', '00000000000', '합성 주소')
+                    RETURNING *
+                )
+                INSERT INTO public.office_registration
+                    (applicant_user_id, entity_type, registration_authority,
+                     real_estate_license_number, business_registration_number,
+                     requested_office_name, requested_representative_name,
+                     requested_representative_phone, requested_address,
+                     applicant_registration_relation, status, resulting_office_id, reviewed_at)
+                SELECT a.id, o.entity_type, o.registration_authority, o.real_estate_license_number,
+                       o.business_registration_number, o.name, o.representative_name,
+                       o.representative_phone, o.address, 'OWNER', 'APPROVED', o.id,
+                       '2026-12-30T10:00:00+09:00'
+                  FROM applicant a CROSS JOIN opened o
+                RETURNING resulting_office_id
+                """);
+        try (var statement = member.createStatement()) {
+          assertThat(
+                  statement.executeUpdate(
+                      """
+                      INSERT INTO public.billing_launch_promotion_enrollment
+                          (office_id, registration_authority, real_estate_license_number,
+                           policy_version, offer, reason, status, joined_at, free_months)
+                      SELECT r.resulting_office_id, r.registration_authority,
+                             r.real_estate_license_number, 'DEC_2026_V1', 'NONE',
+                             'OUTSIDE_GENERAL_WINDOW', 'INELIGIBLE', r.reviewed_at, 0
+                        FROM public.office_registration r WHERE r.resulting_office_id = %s
+                      ON CONFLICT DO NOTHING
+                      """
+                          .formatted(office)))
+              .isEqualTo(1);
+        }
+        assertThat(
+                read(
+                    member,
+                    "SELECT concat_ws('/', policy_version, offer, initial_offer, status, reason,"
+                        + " free_months, registration_authority, real_estate_license_number,"
+                        + " joined_at = '2026-12-30T10:00:00+09:00')"
+                        + " FROM public.billing_launch_promotion_enrollment WHERE office_id = "
+                        + office))
+            .isEqualTo(
+                "DEC_2026_V1/NONE/NONE/INELIGIBLE/OUTSIDE_GENERAL_WINDOW/0/합성 등록관청"
+                    + "/ROLE-CHECK-1/t");
+        assertThat(read(member, "SELECT public.billing_general_first_paid_open(" + office + ")"))
+            .isEqualTo("t");
+
         execute(migrator, Files.readString(Path.of("deploy/db-runtime/rollback-v52.sql")));
         denied(member, "SELECT * FROM public.billing_flat_rate_contract");
         denied(
