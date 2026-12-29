@@ -286,6 +286,8 @@ class BlockedChargingTest {
             subscriptionRepository,
             customerRepository,
             queryRepository,
+            mock(BillingContextService.class),
+            consentChecker,
             gateway,
             mock(TextCipher.class),
             mock(TokenGenerator.class),

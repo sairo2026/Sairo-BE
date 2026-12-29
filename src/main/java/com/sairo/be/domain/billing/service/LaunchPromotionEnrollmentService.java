@@ -100,6 +100,30 @@ public class LaunchPromotionEnrollmentService {
         .isPresent();
   }
 
+  void lockRecordedIdentity(long officeId) {
+    jdbc.sql(
+            "SELECT registration_authority, real_estate_license_number"
+                + " FROM billing_launch_promotion_enrollment WHERE office_id = :office")
+        .param("office", officeId)
+        .query((rs, row) -> List.of(rs.getString(1), rs.getString(2)))
+        .optional()
+        .ifPresent(identity -> lockIdentity(jdbc, identity.get(0), identity.get(1)));
+  }
+
+  public static void lockIdentity(JdbcClient jdbc, String authority, String license) {
+    jdbc.sql(
+            """
+            SELECT pg_advisory_xact_lock(hashtextextended(
+                jsonb_build_array('launch-promotion', CAST(:policy AS text),
+                    CAST(:authority AS text), CAST(:license AS text))::text, 0))
+            """)
+        .param("policy", POLICY_VERSION)
+        .param("authority", authority)
+        .param("license", license)
+        .query()
+        .listOfRows();
+  }
+
   private void lockPolicy() {
     jdbc.sql("SELECT pg_advisory_xact_lock(hashtextextended('billing:launch-policy', 0))")
         .query()
