@@ -29,6 +29,7 @@ import com.sairo.be.global.port.PgRoute;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.SecurityEventLog;
 import com.sairo.be.global.support.TextCipher;
+import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.TokenGenerator;
 import java.time.Clock;
 import java.time.Duration;
@@ -50,6 +51,8 @@ public class BillingChargeService {
 
   /** 토스페이먼츠 자동결제 승인 API는 0원 승인을 지원하지 않고 100원 이상을 안내한다. */
   static final long MIN_PG_CHARGE_AMOUNT = 100;
+
+  static final Duration UNSENT_INVOICE_REUSE = Duration.ofMinutes(1);
 
   /** 토스 승인 요청 제한 시간(65초)을 넘겨도 결과를 반영하지 못한 시도는 프로세스가 중단된 것으로 본다. */
   static final Duration STALE_PROCESSING_AFTER = Duration.ofMinutes(15);
@@ -366,7 +369,19 @@ public class BillingChargeService {
 
   boolean restartsUnsent(ConfirmedFirstPayment terms, BillingInvoice invoice) {
     return (terms.general() || terms.promotion())
-        && !attemptRepository.existsByInvoiceId(invoice.getId());
+        && !attemptRepository.existsByInvoiceId(invoice.getId())
+        && !justIssuedOnTheLatestConsent(invoice);
+  }
+
+  private boolean justIssuedOnTheLatestConsent(BillingInvoice invoice) {
+    Instant now = clock.instant();
+    Instant start = invoice.getBillingPeriodStart();
+    return start.isAfter(now.minus(UNSENT_INVOICE_REUSE))
+        && TimeRules.displayDate(start).equals(TimeRules.displayDate(now))
+        && consentChecker
+            .findValid(invoice.getSubscriptionId(), invoice.getAmount())
+            .filter(consent -> consent.getId().equals(invoice.getPurchaseConsentId()))
+            .isPresent();
   }
 
   boolean matchesFirstPaymentInvoice(ConfirmedFirstPayment terms, BillingInvoice invoice) {
@@ -422,10 +437,10 @@ public class BillingChargeService {
         throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
       }
       var confirmed = confirmFirstPaymentTerms(invoice.getOfficeId(), request);
+      requireFirstPaymentStillAllowed(subscriptionId, invoice, confirmed);
       if (confirmed.isPresent() && !matchesFirstPaymentInvoice(confirmed.get(), invoice)) {
         throw new BusinessException(ErrorCode.QUOTE_SUPERSEDED);
       }
-      requireFirstPaymentStillAllowed(subscriptionId, invoice, confirmed);
     }
     if (queryRepository.hasLaunchTrialEntitlement(subscriptionId)
         && !queryRepository.isFlatRatePaidConsent(invoice.getPurchaseConsentId())) {

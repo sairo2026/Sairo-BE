@@ -75,6 +75,8 @@ import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -583,18 +585,20 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).singleElement().returns(39_000L, c -> c.amount());
   }
 
-  @Test
-  void aPromotionInvoiceRefusedBeforeMidnightStartsAtTheRealPaymentAfterMidnight()
-      throws Exception {
+  @ParameterizedTest
+  @ValueSource(longs = {1, 40 * 86_400})
+  void aPromotionInvoiceRefusedBeforeMidnightStartsAtTheRealPaymentAfterMidnight(
+      long secondsAfterMidnight) throws Exception {
     Office office = promotionConsentedBeforeMidnight();
     StaffPrincipal principal = office.principal();
+    clock.runFrom(CUTOFF.minusSeconds(30));
     assertBusiness(
         () -> whileClosing(office, () -> paidPromotion(principal)), ErrorCode.FEATURE_NOT_OPEN);
     assertInvoicedWithoutAnyCharge(office);
 
-    clock.runFrom(CUTOFF.plus(Duration.ofDays(40)));
+    clock.runFrom(CUTOFF.plusSeconds(secondsAfterMidnight));
     open(office);
-    Instant paidFrom = clock.instant().minusSeconds(1);
+    Instant paidFrom = CUTOFF.plusSeconds(secondsAfterMidnight);
     payPromotion(principal);
 
     assertPaidOnceAsOf(office, paidFrom);
