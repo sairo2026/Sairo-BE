@@ -143,17 +143,22 @@ public class ExportService {
     if (job.scope().equals("FULL")) {
       stepUpState.require(session);
     }
-    return start(principal, job.scope(), job.tableCodes(), job.from(), job.to(), job.id())
-        .orElseGet(
-            () -> {
-              Row existing = jobRepository.findRetry(job.id()).orElseThrow();
-              return new ExportCreateResponse(
-                  existing.id(),
-                  existing.status(),
-                  null,
-                  null,
-                  TimeRules.toDisplayOffset(existing.fileExpiresAt()));
-            });
+    Optional<ExportCreateResponse> started =
+        start(principal, job.scope(), job.tableCodes(), job.from(), job.to(), job.id());
+    if (started.isPresent()) {
+      jobRepository.recordEvent(
+          principal.officeId(), job.id(), principal.membershipId(), "RETRIED", now());
+    }
+    return started.orElseGet(
+        () -> {
+          Row existing = jobRepository.findRetry(job.id()).orElseThrow();
+          return new ExportCreateResponse(
+              existing.id(),
+              existing.status(),
+              null,
+              null,
+              TimeRules.toDisplayOffset(existing.fileExpiresAt()));
+        });
   }
 
   @Transactional
@@ -221,7 +226,8 @@ public class ExportService {
         job.from(),
         job.to(),
         cancellable(job),
-        retryable(job));
+        retryable(job),
+        job.scheduled());
   }
 
   private static boolean cancellable(Row job) {
@@ -234,7 +240,7 @@ public class ExportService {
   }
 
   @Transactional
-  public ExportResultResponse get(StaffPrincipal principal, Long exportId) {
+  public ExportResultResponse get(StaffPrincipal principal, HttpSession session, Long exportId) {
     Row job = visible(principal, exportId);
     Instant now = clock.instant();
     if (!now.isBefore(job.fileExpiresAt())) {
@@ -245,6 +251,9 @@ public class ExportService {
     if (job.status().equals(Status.COMPLETED.name())) {
       if (job.fileObjectKey() == null) {
         throw new BusinessException(ErrorCode.EXPORT_EXPIRED);
+      }
+      if (job.scheduled()) {
+        stepUpState.require(session);
       }
       DownloadWindow window =
           returnPeriod.downloadWindow(principal.officeId(), now, DOWNLOAD_URL_VALIDITY);
@@ -293,7 +302,8 @@ public class ExportService {
                         row.failureReason(),
                         cancellable(row),
                         retryable(row),
-                        row.createdByMembershipId()))
+                        row.createdByMembershipId(),
+                        row.scheduled()))
             .toList(),
         pageQuery.page(),
         pageQuery.size(),

@@ -17,4 +17,5 @@ public record ExportListItem(
     @Schema(nullable = true) String failureReason,
     boolean cancellable,
     boolean retryable,
-    long createdByMembershipId) {}
+    long createdByMembershipId,
+    boolean scheduled) {}

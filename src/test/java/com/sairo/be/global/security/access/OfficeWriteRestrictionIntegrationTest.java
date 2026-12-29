@@ -115,6 +115,7 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "POST /api/exports",
           "POST /api/exports/{exportId}/cancel",
           "POST /api/exports/{exportId}/retry",
+          "PUT /api/exports/schedule",
           "POST /api/import-support-requests",
           "POST /api/import-support-requests/{requestId}/accept-quote",
           "POST /api/import-support-requests/{requestId}/approve",

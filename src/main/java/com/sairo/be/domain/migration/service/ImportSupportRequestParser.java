@@ -6,6 +6,7 @@ import static com.sairo.be.domain.migration.service.ImportRequestParser.text;
 
 import com.sairo.be.domain.migration.dto.request.ExportCreateRequest;
 import com.sairo.be.domain.migration.dto.request.ExportPolicyUpdateRequest;
+import com.sairo.be.domain.migration.dto.request.ExportScheduleRequest;
 import com.sairo.be.domain.migration.dto.request.ImportSupportCreateRequest;
 import com.sairo.be.domain.migration.dto.request.ImportSupportPaymentConfirmRequest;
 import com.sairo.be.domain.migration.dto.request.ImportSupportReasonRequest;
@@ -103,6 +104,28 @@ public final class ImportSupportRequestParser {
       throw invalid("from", FieldErrorCode.OUT_OF_RANGE, "시작일이 종료일보다 늦습니다.");
     }
     return new ExportCreateRequest(scope, codes, from, to);
+  }
+
+  public static ExportScheduleRequest exportSchedule(JsonNode body) {
+    requireObject(body, Set.of("enabled", "frequency", "tables"));
+    JsonNode enabled = body.get("enabled");
+    if (enabled == null || enabled.isNull()) {
+      throw invalid("enabled", FieldErrorCode.REQUIRED, "켜짐 여부를 보내야 합니다.");
+    }
+    if (!enabled.isBoolean()) {
+      throw invalid("enabled", FieldErrorCode.TYPE_MISMATCH, "true 또는 false여야 합니다.");
+    }
+    String frequency = text(body, "frequency", "frequency", 10);
+    if (!frequency.equals("MONTHLY") && !frequency.equals("QUARTERLY")) {
+      throw invalid("frequency", FieldErrorCode.NOT_ALLOWED, "MONTHLY 또는 QUARTERLY여야 합니다.");
+    }
+    JsonNode tables = body.get("tables");
+    List<String> codes =
+        tables == null || tables.isNull() ? List.of() : tableCodes(tables, "tables");
+    if (codes.isEmpty()) {
+      throw invalid("tables", FieldErrorCode.REQUIRED, "내보낼 표를 하나 이상 보내야 합니다.");
+    }
+    return new ExportScheduleRequest(enabled.booleanValue(), frequency, codes);
   }
 
   private static LocalDate date(JsonNode body, String field) {

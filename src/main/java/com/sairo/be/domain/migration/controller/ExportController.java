@@ -76,12 +76,16 @@ public class ExportController {
 
   @Operation(
       summary = "내보내기 상태와 다운로드 URL 조회",
-      description = "다운로드 URL은 10분 유효하며 매 요청마다 권한을 다시 검사한다. 24시간이 지나면 410이다.")
+      description =
+          "다운로드 URL은 10분 유효하며 매 요청마다 권한을 다시 검사한다. 24시간이 지나면 410이다."
+              + " 정기 내보내기의 완성된 파일은 최근 10분 이내 재인증이 필요하다.")
   @GetMapping("/exports/{exportId}")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public ExportResultResponse get(
-      @PathVariable Long exportId, @AuthenticationPrincipal StaffPrincipal principal) {
-    return exportService.get(principal, exportId);
+      @PathVariable Long exportId,
+      HttpSession session,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return exportService.get(principal, session, exportId);
   }
 
   @Operation(summary = "마지막 내보낸 날과 진행 중 건수", description = "대표는 사무소 전체, 직원은 본인 생성분이다.")

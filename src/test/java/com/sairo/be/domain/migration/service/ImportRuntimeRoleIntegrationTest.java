@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.migration.repository.ImportUploadRepository;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.security.StepUpState;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ImportIntegrationTestBase;
@@ -38,11 +39,13 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.RequestBuilder;
 import org.springframework.test.web.servlet.request.AbstractMockHttpServletRequestBuilder;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @IntegrationTest
+@TestPropertySource(properties = "sairo.export.schedule-enabled=true")
 class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
 
   private static final String MEMBER = "sairo_member_runtime";
@@ -62,6 +65,7 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
   @Autowired private ImportUploadSplitter splitter;
   @Autowired private BulkJobPurger purger;
   @Autowired private ExportGenerationService exports;
+  @Autowired private ExportScheduleRunner scheduleRunner;
 
   private void admin(String sql) throws SQLException {
     try (Connection connection =
@@ -174,6 +178,7 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
     Cookie boss = cookieOf(owner);
     Cookie member = cookieOf(agent);
+    setSessionAttribute(boss, StepUpState.STEP_UP_UNTIL_ATTRIBUTE, Instant.now().plusSeconds(300));
     as(
         MEMBER,
         () -> {
@@ -222,6 +227,17 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
           mockMvc
               .perform(authedGet("/api/import-uploads/" + upload, member))
               .andExpect(jsonPath("$.status").value("COMPLETED"));
+
+          for (Object version : new Object[] {null, 1}) {
+            mockMvc
+                .perform(
+                    jsonPutAs(
+                        "/api/exports/schedule",
+                        "{\"enabled\":true,\"frequency\":\"MONTHLY\",\"tables\":[\"PROPERTY\"]}",
+                        boss,
+                        version))
+                .andExpect(status().isOk());
+          }
 
           long export =
               id(
@@ -277,6 +293,12 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
             + " now(), now())",
         owner.office().getId(),
         owner.membership().getId());
+    jdbcTemplate.update(
+        "INSERT INTO export_schedule (office_id, enabled, frequency, table_codes,"
+            + " scheduled_by_membership_id, next_run_at, version, created_at, updated_at)"
+            + " VALUES (?, true, 'MONTHLY', '[\"PROPERTY\"]'::jsonb, ?, now(), 1, now(), now())",
+        owner.office().getId(),
+        owner.membership().getId());
     as(
         OPERATOR,
         () -> {
@@ -291,7 +313,9 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
                       .recover())
               .isEqualTo(1);
           new ImportUploadScheduler(uploads, splitter, clock).purge();
-          assertThat(exports.generatePending()).isEqualTo(1);
+          assertThat(scheduleRunner.startDue()).isEqualTo(1);
+          assertThat(scheduleRunner.stopBroken()).isZero();
+          assertThat(exports.generatePending()).isEqualTo(2);
           assertThat(exports.purgeExpired()).isEqualTo(1);
         });
     assertThat(count("bulk_job")).isZero();

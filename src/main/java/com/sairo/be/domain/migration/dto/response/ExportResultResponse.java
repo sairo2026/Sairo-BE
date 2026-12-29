@@ -16,4 +16,5 @@ public record ExportResultResponse(
     @Schema(nullable = true) LocalDate from,
     @Schema(nullable = true) LocalDate to,
     boolean cancellable,
-    boolean retryable) {}
+    boolean retryable,
+    boolean scheduled) {}

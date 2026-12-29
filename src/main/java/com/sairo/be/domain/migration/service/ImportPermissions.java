@@ -96,7 +96,8 @@ public class ImportPermissions {
     }
   }
 
-  private void requireOwner(StaffPrincipal actor) {
+  @Transactional
+  public void requireOwner(StaffPrincipal actor) {
     if (actor.role() != StaffRole.OWNER || !"OWNER".equals(current(actor).role())) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }

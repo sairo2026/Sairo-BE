@@ -3,6 +3,7 @@ package com.sairo.be.domain.migration.service;
 import com.sairo.be.domain.migration.repository.ExportJobJdbcRepository;
 import com.sairo.be.domain.migration.repository.ExportJobJdbcRepository.Row;
 import com.sairo.be.global.port.ObjectStorage;
+import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.support.LogMasking;
 import com.sairo.be.global.support.TimeRules;
 import java.io.BufferedOutputStream;
@@ -92,6 +93,8 @@ public class ExportGenerationService {
   private final ExportJobJdbcRepository jobRepository;
   private final JdbcClient jdbcClient;
   private final ObjectStorage objectStorage;
+  private final OfficeWriteRestriction writeRestriction;
+  private final ExportScheduleNotices notices;
   private final TransactionTemplate writes;
   private final TransactionTemplate snapshot;
   private final Clock clock;
@@ -100,11 +103,15 @@ public class ExportGenerationService {
       ExportJobJdbcRepository jobRepository,
       JdbcClient jdbcClient,
       ObjectStorage objectStorage,
+      OfficeWriteRestriction writeRestriction,
+      ExportScheduleNotices notices,
       PlatformTransactionManager transactionManager,
       Clock clock) {
     this.jobRepository = jobRepository;
     this.jdbcClient = jdbcClient;
     this.objectStorage = objectStorage;
+    this.writeRestriction = writeRestriction;
+    this.notices = notices;
     this.writes = new TransactionTemplate(transactionManager);
     this.writes.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     this.snapshot = new TransactionTemplate(transactionManager);
@@ -142,9 +149,14 @@ public class ExportGenerationService {
   }
 
   public int generatePending() {
-    List<Long> ids = jobRepository.findPendingIds(now().minus(STALE), SWEEP_LIMIT);
-    ids.forEach(this::generate);
-    return ids.size();
+    for (int count = 0; count < SWEEP_LIMIT; count++) {
+      List<Long> next = jobRepository.findPendingIds(now().minus(STALE), 1);
+      if (next.isEmpty()) {
+        return count;
+      }
+      generate(next.getFirst());
+    }
+    return SWEEP_LIMIT;
   }
 
   public int purgeExpired() {
@@ -196,6 +208,9 @@ public class ExportGenerationService {
                       return false;
                     }
                     jobRepository.recordEvent(job.officeId(), job.id(), null, "COMPLETED", now());
+                    if (job.scheduled()) {
+                      notices.ready(job);
+                    }
                     return true;
                   }));
     } finally {
@@ -210,6 +225,9 @@ public class ExportGenerationService {
         status -> {
           if (jobRepository.failPending(job.id(), token, reason, now())) {
             jobRepository.recordEvent(job.officeId(), job.id(), null, action, now());
+            if (job.scheduled()) {
+              notices.failed(job);
+            }
           }
         });
   }
@@ -221,6 +239,10 @@ public class ExportGenerationService {
     Optional<String> role = jobRepository.activeRole(job.officeId(), job.createdByMembershipId());
     if (role.isEmpty()) {
       return false;
+    }
+    if (job.scheduled()) {
+      return role.get().equals("OWNER")
+          && !writeRestriction.businessDataWriteBlocked(job.officeId());
     }
     if (role.get().equals("OWNER")) {
       return true;

@@ -38,7 +38,8 @@ public class ExportJobJdbcRepository {
       LocalDate from,
       LocalDate to,
       boolean recheckPermission,
-      int runToken) {}
+      int runToken,
+      boolean scheduled) {}
 
   public record Event(String action, Long actorMembershipId, Instant occurredAt) {}
 
@@ -46,7 +47,8 @@ public class ExportJobJdbcRepository {
   private static final String COLUMNS =
       "id, office_id, created_by_membership_id, scope, table_codes::text, status,"
           + " file_object_key, file_expires_at, failure_reason, created_at, archive_grant_id,"
-          + " period_from, period_to, coalesce(recheck_permission, false), run_token";
+          + " period_from, period_to, coalesce(recheck_permission, false), run_token,"
+          + " scheduled_for IS NOT NULL";
 
   private static final RowMapper<Row> ROW_MAPPER = ExportJobJdbcRepository::mapRow;
 
@@ -151,7 +153,8 @@ public class ExportJobJdbcRepository {
     return jdbcClient
         .sql(
             "SELECT id FROM export_job WHERE status = 'PENDING'"
-                + " AND (worked_at IS NULL OR worked_at < :stale) ORDER BY id LIMIT :limit")
+                + " AND (worked_at IS NULL OR worked_at < :stale)"
+                + " ORDER BY scheduled_for IS NOT NULL, id LIMIT :limit")
         .param("stale", Timestamp.from(staleBefore))
         .param("limit", limit)
         .query(Long.class)
@@ -251,7 +254,10 @@ public class ExportJobJdbcRepository {
         .sql(
             "SELECT "
                 + COLUMNS
-                + " FROM export_job WHERE file_object_key IS NOT NULL AND file_expires_at <= :now"
+                + " FROM export_job j WHERE file_object_key IS NOT NULL AND (file_expires_at <="
+                + " :now OR (scheduled_for IS NOT NULL AND "
+                + ExportScheduleRepository.ENDED_OFFICE.formatted("j")
+                + "))"
                 + " ORDER BY id LIMIT :limit")
         .param("now", Timestamp.from(now))
         .param("limit", limit)
@@ -384,6 +390,7 @@ public class ExportJobJdbcRepository {
         rs.getObject(12, LocalDate.class),
         rs.getObject(13, LocalDate.class),
         rs.getBoolean(14),
-        rs.getInt(15));
+        rs.getInt(15),
+        rs.getBoolean(16));
   }
 }
