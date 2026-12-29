@@ -81,6 +81,7 @@ public class ApplyGrantService {
   private final VisitRequestNoticeRepository noticeRepository;
   private final RequestRateLimiter rateLimiter;
   private final AdvisoryLock advisoryLock;
+  private final VisitScheduleLocks locks;
   private final Clock clock;
 
   public ApplyGrantService(
@@ -95,6 +96,7 @@ public class ApplyGrantService {
       VisitRequestNoticeRepository noticeRepository,
       RequestRateLimiter rateLimiter,
       AdvisoryLock advisoryLock,
+      VisitScheduleLocks locks,
       Clock clock) {
     this.access = access;
     this.grantRepository = grantRepository;
@@ -107,6 +109,7 @@ public class ApplyGrantService {
     this.noticeRepository = noticeRepository;
     this.rateLimiter = rateLimiter;
     this.advisoryLock = advisoryLock;
+    this.locks = locks;
     this.clock = clock;
   }
 
@@ -227,7 +230,9 @@ public class ApplyGrantService {
   public int expireForRevokedApproval(Long approvalId) {
     Instant now = now();
     int closedCount = 0;
-    for (Long grantId : grantRepository.unrevokedIdsByApproval(approvalId)) {
+    List<Long> grantIds = grantRepository.unrevokedIdsByApproval(approvalId);
+    lockPendingCoordinations(grantIds);
+    for (Long grantId : grantIds) {
       List<Long> closed = closePending(grantId, REASON_EXPIRED, now);
       grantRepository.recordEvent(grantId, "EXPIRED", null, "APPROVAL_REVOKED", closed.size(), now);
       closedCount += closed.size();
@@ -243,6 +248,7 @@ public class ApplyGrantService {
   public int revokeForArchivedProperty(Long propertyId) {
     Instant now = now();
     List<Long> grantIds = grantRepository.activeIdsByProperty(propertyId, now);
+    lockPendingCoordinations(grantIds);
     for (Long grantId : grantIds) {
       grantRepository.revokeBySystem(grantId, REASON_PROPERTY_ARCHIVED, now);
       List<Long> closed = closePending(grantId, REASON_REVOKED, now);
@@ -288,6 +294,14 @@ public class ApplyGrantService {
               TimeRules.toDisplayOffset(row.conditionAppliesUntil())));
     }
     return PageResponse.of(items, pageQuery.page(), pageQuery.size(), total);
+  }
+
+  private void lockPendingCoordinations(List<Long> grantIds) {
+    locks.lockCoordinations(
+        grantIds.stream()
+            .flatMap(grantId -> grantRepository.pendingRequests(grantId).stream())
+            .map(PendingRequest::coordinationId)
+            .toList());
   }
 
   private List<Long> closePending(Long grantId, String reason, Instant now) {

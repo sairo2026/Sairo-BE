@@ -17,6 +17,8 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.CustomerScheduleLock;
 import com.sairo.be.global.support.TimeRules;
 import java.util.ArrayList;
 import java.util.List;
@@ -48,6 +50,7 @@ public class CustomerMergeService {
   private final CustomerConsultationRevisionRepository revisionRepository;
   private final CustomerReadRepository readRepository;
   private final CustomerGuard guard;
+  private final AdvisoryLock advisoryLock;
 
   public CustomerMergeService(
       CustomerRepository customerRepository,
@@ -55,13 +58,15 @@ public class CustomerMergeService {
       CustomerConsultationRepository consultationRepository,
       CustomerConsultationRevisionRepository revisionRepository,
       CustomerReadRepository readRepository,
-      CustomerGuard guard) {
+      CustomerGuard guard,
+      AdvisoryLock advisoryLock) {
     this.customerRepository = customerRepository;
     this.mergeLogRepository = mergeLogRepository;
     this.consultationRepository = consultationRepository;
     this.revisionRepository = revisionRepository;
     this.readRepository = readRepository;
     this.guard = guard;
+    this.advisoryLock = advisoryLock;
   }
 
   @Transactional
@@ -81,6 +86,10 @@ public class CustomerMergeService {
     if (primaryId.equals(mergedId)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
+    advisoryLock.lockAllForTransaction(
+        List.of(
+            CustomerScheduleLock.key(principal.officeId(), primaryId),
+            CustomerScheduleLock.key(principal.officeId(), mergedId)));
     guard.find(principal.officeId(), primaryId);
     guard.find(principal.officeId(), mergedId);
     Customer primary;

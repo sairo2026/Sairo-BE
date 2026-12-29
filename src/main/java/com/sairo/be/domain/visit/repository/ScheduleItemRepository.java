@@ -113,6 +113,17 @@ public class ScheduleItemRepository {
         .list();
   }
 
+  public List<Long> scheduledApprovalIds(Long coordinationId) {
+    return jdbcClient
+        .sql(
+            "SELECT DISTINCT r.approval_id FROM visit_schedule_item si JOIN visit_request r ON r.id"
+                + " = si.confirmed_request_id WHERE si.coordination_id = :coordination AND"
+                + " si.result = 'SCHEDULED' ORDER BY r.approval_id")
+        .param("coordination", coordinationId)
+        .query(Long.class)
+        .list();
+  }
+
   public long confirmedCandidateCount(Long coordinationId) {
     return jdbcClient
         .sql(

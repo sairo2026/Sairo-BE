@@ -17,6 +17,7 @@ import com.sairo.be.domain.visit.repository.ScheduleResultRepository.HistoryRow;
 import com.sairo.be.domain.visit.repository.ScheduleResultRepository.ItemHead;
 import com.sairo.be.domain.visit.repository.VisitCoordinationRepository;
 import com.sairo.be.domain.visit.service.ScheduleStateService.ItemState;
+import com.sairo.be.domain.visit.service.VisitScheduleLocks.Locked;
 import com.sairo.be.global.config.VisitReviewProperties;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -53,6 +54,7 @@ public class ScheduleResultService {
   private final ScheduleItemRepository itemRepository;
   private final VisitCoordinationRepository coordinationRepository;
   private final ScheduleOutcomeService outcomeService;
+  private final VisitScheduleLocks locks;
   private final ScheduleStateService stateService;
   private final MembershipNameRepository nameRepository;
   private final SettlementRecalculator settlementRecalculator;
@@ -65,6 +67,7 @@ public class ScheduleResultService {
       ScheduleItemRepository itemRepository,
       VisitCoordinationRepository coordinationRepository,
       ScheduleOutcomeService outcomeService,
+      VisitScheduleLocks locks,
       ScheduleStateService stateService,
       MembershipNameRepository nameRepository,
       SettlementRecalculator settlementRecalculator,
@@ -75,6 +78,7 @@ public class ScheduleResultService {
     this.itemRepository = itemRepository;
     this.coordinationRepository = coordinationRepository;
     this.outcomeService = outcomeService;
+    this.locks = locks;
     this.stateService = stateService;
     this.nameRepository = nameRepository;
     this.settlementRecalculator = settlementRecalculator;
@@ -104,8 +108,10 @@ public class ScheduleResultService {
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     Input input = parse(body, now);
     ItemHead preview = ownItem(principal, itemId);
+    access.view(principal, preview.coordinationId());
+    Locked locked = locks.lock(preview.coordinationId(), null);
     VisitCoordination coordination = access.lock(principal, preview.coordinationId());
-    if (coordination.getVersion() != expectedVersion) {
+    if (coordination.getVersion() != expectedVersion || !locked.unchanged()) {
       throw BusinessException.versionConflict(coordination.getVersion());
     }
     ItemHead item =
