@@ -225,6 +225,18 @@ class LaunchConversionNoticeGuardTest {
   }
 
   @Test
+  void aSubscriptionWhoseRenewalIsStoppedIsNotNoticedEvenWithTheFlagOn() {
+    arrangeOneEligibleNotice();
+    when(invoiceIssuer.renewalStoppedByLateFirstPayment(SUBSCRIPTION_ID)).thenReturn(true);
+
+    jobService(guard(false, false, List.of()), true).runLaunchRenewalNotices(NOW);
+
+    verify(invoiceIssuer).launchRenewalNotices(any(), any());
+    verify(invoiceIssuer).renewalStoppedByLateFirstPayment(SUBSCRIPTION_ID);
+    verifyNoInteractions(jobRunService, noticeDispatcher, transactionTemplate);
+  }
+
+  @Test
   void aCancelledSubscriptionOrAnAlreadyConsentedOneIsNotNoticedEvenWithTheFlagOn() {
     arrangeOneEligibleNotice();
     when(invoiceIssuer.launchRenewalConsentMissing(anyLong(), any())).thenReturn(false);
