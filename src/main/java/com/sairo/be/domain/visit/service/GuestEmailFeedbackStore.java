@@ -10,6 +10,7 @@ import java.sql.Types;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
@@ -84,6 +85,7 @@ public class GuestEmailFeedbackStore {
     }
     UUID id = UUID.randomUUID();
     Instant now = clock.instant();
+    List<Long> samePerson = mergedGroup(office, customer);
     int inserted =
         jdbc.sql(
                 """
@@ -99,8 +101,9 @@ public class GuestEmailFeedbackStore {
                   AND l.revoked_at IS NULL AND l.expires_at > :now
                   AND NOT EXISTS (
                       SELECT 1 FROM guest_email_suppression s
-                      WHERE s.office_id = c.office_id AND s.customer_id = c.id
-                        AND s.recipient_hash = :recipient
+                      WHERE s.office_id = c.office_id AND s.customer_id IN (:samePerson)
+                        AND ((:merged AND s.cause = :complaint)
+                             OR (s.customer_id, s.recipient_hash) IN (:sameAddress))
                     )
                   AND NOT EXISTS (
                       SELECT 1 FROM guest_email_delivery_feedback d
@@ -114,6 +117,14 @@ public class GuestEmailFeedbackStore {
             .param("customer", customer)
             .param("link", link)
             .param("recipient", recipientHash(office, customer, recipient))
+            .param("samePerson", samePerson)
+            .param("merged", samePerson.size() > 1)
+            .param("complaint", Outcome.COMPLAINT.rank)
+            .param(
+                "sameAddress",
+                samePerson.stream()
+                    .map(person -> new Object[] {person, recipientHash(office, person, recipient)})
+                    .toList())
             .param("currentEmail", recipient.strip().toLowerCase(Locale.ROOT))
             .param("today", TimeRules.displayDate(now))
             .param("now", Timestamp.from(now))
@@ -125,6 +136,28 @@ public class GuestEmailFeedbackStore {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
     }
     return Optional.of(id);
+  }
+
+  private List<Long> mergedGroup(Long office, Long customer) {
+    return jdbc.sql(
+            """
+            WITH RECURSIVE same_person(id) AS (
+              SELECT CAST(:customer AS bigint)
+              UNION
+              SELECT linked.id FROM same_person p CROSS JOIN LATERAL (
+                SELECT m.merged_customer_id AS id FROM customer_merge_log m
+                WHERE m.office_id = :office AND m.primary_customer_id = p.id
+                UNION ALL
+                SELECT m.primary_customer_id FROM customer_merge_log m
+                WHERE m.office_id = :office AND m.merged_customer_id = p.id
+              ) linked
+            )
+            SELECT id FROM same_person
+            """)
+        .param("office", office)
+        .param("customer", customer)
+        .query(Long.class)
+        .list();
   }
 
   void completeSafely(UUID id, String messageId, Outcome outcome) {
@@ -172,8 +205,7 @@ public class GuestEmailFeedbackStore {
             SELECT d.id, d.office_id, d.customer_id, d.recipient_hash FROM guest_email_delivery_feedback d
             JOIN customer c ON c.id = d.customer_id AND c.office_id = d.office_id
             JOIN office o ON o.id = d.office_id
-            WHERE c.deleted_at IS NULL AND o.closed_at IS NULL
-              AND
+            WHERE o.closed_at IS NULL AND
             """
                 + match
                 + " FOR UPDATE OF c");
@@ -229,9 +261,8 @@ public class GuestEmailFeedbackStore {
             """
             DELETE FROM guest_email_delivery_feedback WHERE id IN (
               SELECT d.id FROM guest_email_delivery_feedback d
-              JOIN customer c ON c.id = d.customer_id AND c.office_id = d.office_id
-              JOIN office o ON o.id = c.office_id
-              WHERE d.created_at <= :due OR c.deleted_at IS NOT NULL OR o.closed_at IS NOT NULL
+              JOIN office o ON o.id = d.office_id
+              WHERE d.created_at <= :due OR o.closed_at IS NOT NULL
               ORDER BY d.created_at, d.id LIMIT 1000
             )
             """)
@@ -241,9 +272,8 @@ public class GuestEmailFeedbackStore {
             """
             DELETE FROM guest_email_suppression WHERE (office_id, customer_id, recipient_hash) IN (
               SELECT s.office_id, s.customer_id, s.recipient_hash FROM guest_email_suppression s
-              JOIN customer c ON c.id = s.customer_id AND c.office_id = s.office_id
-              JOIN office o ON o.id = c.office_id
-              WHERE c.deleted_at IS NOT NULL OR o.closed_at IS NOT NULL
+              JOIN office o ON o.id = s.office_id
+              WHERE o.closed_at IS NOT NULL
               ORDER BY s.recorded_at LIMIT 1000
             )
             """)
