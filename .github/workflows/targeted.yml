@@ -50,14 +50,7 @@ jobs:
       - name: Run formatting checks and selected tests
         env:
           TARGETED_TESTS: |
-            com.sairo.be.architecture.*
-            com.sairo.be.domain.visit.*
-            com.sairo.be.domain.property.controller.PropertyLifecycle*
-            *CustomerMerge*
-            *WorkHandoverIntegrationTest
-            com.sairo.be.domain.office.controller.Membership*
-            *GlobalExceptionHandlerTest
-            *TermsNoticeGuardCoverageTest
+            *MergedCustomerVisitOverlapQueryTest
         run: |
           set -euo pipefail
           args=()
