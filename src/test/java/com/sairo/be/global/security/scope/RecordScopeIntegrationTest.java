@@ -447,6 +447,26 @@ class RecordScopeIntegrationTest extends VisitIntegrationTestBase {
   }
 
   @Test
+  void 담당자가_없는_매물의_이름과_주소도_가린다() throws Exception {
+    long unassigned = property("다솜 매물", them);
+    long own = contract(unassigned, me);
+    jdbcTemplate.update(
+        "UPDATE property SET managing_membership_id = NULL WHERE id = ?", unassigned);
+    narrow();
+
+    notFound(authedGet("/api/properties/" + unassigned, cookie));
+    for (String path :
+        List.of(
+            "/api/contracts",
+            "/api/contracts/" + own,
+            "/api/calendar/items?from=" + today() + "&to=" + today().plusDays(1))) {
+      assertThat(body(authedGet(path, cookie))).as(path).doesNotContain("다솜");
+    }
+    assertThat(body(authedGet("/api/contracts", cookie))).contains(HIDDEN_PROPERTY);
+    assertThat(body(authedGet("/api/contracts", ownerCookie))).contains("다솜");
+  }
+
+  @Test
   void 방문_조율은_담당자만_보고_남의_고객과_매물_이름은_가린다() throws Exception {
     long hiddenProperty = newProperty(ownerCookie);
     long own =

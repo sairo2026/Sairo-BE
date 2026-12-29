@@ -99,7 +99,7 @@ public final class RecordScopeSql {
   }
 
   private static String holder(String alias, String column, Target target, Level level) {
-    String mine = alias + "." + column + " = :scopeMember";
+    String mine = "coalesce(" + alias + "." + column + " = :scopeMember, false)";
     if (level == Level.MANAGE || target == Target.CONTRACT || target == Target.VISIT) {
       return "(" + mine + ")";
     }
