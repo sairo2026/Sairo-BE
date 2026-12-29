@@ -55,6 +55,18 @@ public class NotificationRepository {
         .single();
   }
 
+  public void markBeforePublish() {
+    jdbcClient.sql("SAVEPOINT notification_publish").update();
+  }
+
+  public void keepPublished() {
+    jdbcClient.sql("RELEASE SAVEPOINT notification_publish").update();
+  }
+
+  public void undoPublish() {
+    jdbcClient.sql("ROLLBACK TO SAVEPOINT notification_publish").update();
+  }
+
   static String countSql(boolean unreadOnly) {
     return "SELECT count(*) FROM notification n" + SCOPE + unread(unreadOnly);
   }

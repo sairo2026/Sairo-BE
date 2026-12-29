@@ -625,6 +625,57 @@ class OperatorRegistrationReviewIntegrationTest extends OpsIntegrationTestBase {
   }
 
   @Test
+  void 알림_저장이_실패해도_보완과_반려와_승인_결정은_저장된다() throws Exception {
+    AppUser first = applicant();
+    AppUser second = applicant();
+    AppUser third = applicant();
+    long supplement = submittedRegistration(first.getId(), "PENDING_REVIEW");
+    long reject = submittedRegistration(second.getId(), "PENDING_REVIEW");
+    long approve = submittedRegistration(third.getId(), "PENDING_REVIEW");
+    checkAll(approve).andExpect(status().isOk());
+    jdbcTemplate.execute(
+        "CREATE FUNCTION fail_review_notice() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE"
+            + " EXCEPTION 'synthetic'; END $$");
+    jdbcTemplate.execute(
+        "CREATE TRIGGER fail_review_notice BEFORE INSERT ON notification_delivery FOR EACH ROW"
+            + " EXECUTE FUNCTION fail_review_notice()");
+    try {
+      post(
+              "/api/ops/office-registrations/" + supplement + "/request-supplement",
+              "{\"reason\":\"보완\",\"supplementDueAt\":\""
+                  + Instant.now().plusSeconds(3 * 86400)
+                  + "\"}",
+              reviewSession)
+          .andExpect(status().isOk());
+      stepUp(reviewSession);
+      post(
+              "/api/ops/office-registrations/" + reject + "/reject",
+              "{\"reason\":\"사유\"}",
+              reviewSession)
+          .andExpect(status().isOk());
+      stepUp(reviewSession);
+      post("/api/ops/office-registrations/" + approve + "/approve", "{}", reviewSession)
+          .andExpect(status().isOk());
+    } finally {
+      jdbcTemplate.execute("DROP TRIGGER fail_review_notice ON notification_delivery");
+      jdbcTemplate.execute("DROP FUNCTION fail_review_notice()");
+    }
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT status FROM office_registration WHERE id IN (?, ?, ?) ORDER BY id",
+                String.class,
+                supplement,
+                reject,
+                approve))
+        .containsExactly("SUPPLEMENT_REQUESTED", "REJECTED", "APPROVED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM notification WHERE notification_type = 'OFFICE_REVIEW'",
+                Long.class))
+        .isZero();
+  }
+
+  @Test
   void 보완_요청은_기한이_과거이거나_사유가_비면_400이고_심사_중이_아니면_409이고_없으면_404다() throws Exception {
     long id = submittedRegistration(applicant().getId(), "PENDING_REVIEW");
     String url = "/api/ops/office-registrations/" + id + "/request-supplement";
