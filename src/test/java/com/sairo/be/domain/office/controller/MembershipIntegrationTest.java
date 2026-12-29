@@ -407,6 +407,34 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
+  void 초대_뒤_내부_시험으로_분류된_사무소의_초대는_다시_보내거나_수락할_수_없다() throws Exception {
+    AppUser invitee = plainUser();
+    long id = invitation(invitee, false, 24);
+    jdbcTemplate.update(
+        "INSERT INTO billing_internal_test_office_event (office_id, action, operator_id, reason)"
+            + " VALUES (?, 'CLASSIFY', ?, '시험')",
+        office.getId(),
+        new BillingFixtures(jdbcTemplate).creatorOperator());
+
+    assertError(
+        post("/api/memberships/" + id + "/invitation/resend", "", ownerCookie),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(
+        post("/api/memberships/" + id + "/accept-invitation", AGENT_BODY, plainCookie(invitee)),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    org.mockito.Mockito.verify(stubMail, org.mockito.Mockito.never())
+        .send(org.mockito.ArgumentMatchers.any());
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT invitation_accepted_at IS NULL AND status = 'PENDING' FROM"
+                    + " office_membership WHERE id = ?",
+                Boolean.class,
+                id))
+        .isTrue();
+    assertThat(versionOf(id)).isEqualTo(1L);
+  }
+
+  @Test
   void 시험_분류가_커밋되는_동안_들어온_일반_신청_승인은_기다린_뒤_거절한다() throws Exception {
     long id = pendingRequest(plainUser(), "AGENT");
     long operator = new BillingFixtures(jdbcTemplate).creatorOperator();

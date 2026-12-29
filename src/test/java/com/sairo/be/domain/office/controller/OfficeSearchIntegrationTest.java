@@ -19,6 +19,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.fixture.BillingFixtures;
 import com.sairo.be.support.fixture.OfficeBuilder;
 import jakarta.servlet.http.Cookie;
 import java.time.Instant;
@@ -818,6 +819,50 @@ class OfficeSearchIntegrationTest extends AuthIntegrationTestBase {
 
     assertError(lookup(), ErrorCode.RATE_LIMITED)
         .andExpect(jsonPath("$.retryAfterSeconds").isNumber());
+  }
+
+  @Test
+  void 내부_시험으로_분류한_사무소는_모든_검색과_존재_조회에서_빠지고_해제하면_다시_나온다() throws Exception {
+    Office general = verified("믿음일반공인중개사");
+    Office test = verified("믿음시험공인중개사");
+    long operator = new BillingFixtures(jdbcTemplate).creatorOperator();
+    recordClassification(test, "CLASSIFY", operator);
+
+    search("믿음", null)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[*].officeId").value(contains(general.getId().intValue())));
+    search("믿음", "강남").andExpect(jsonPath("$.totalElements").value(1));
+    suggest("믿음", null)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[*].officeId").value(contains(general.getId().intValue())));
+    searchByParam("licenseNumber", test.getRealEstateLicenseNumber())
+        .andExpect(jsonPath("$.totalElements").value(0));
+    searchByParam("businessRegistrationNumber", test.getBusinessRegistrationNumber())
+        .andExpect(jsonPath("$.totalElements").value(0));
+    lookup(test).andExpect(status().isOk()).andExpect(jsonPath("$.existingOfficeId").isEmpty());
+
+    recordClassification(test, "RELEASE", operator);
+    search("믿음", null).andExpect(jsonPath("$.totalElements").value(2));
+    lookup(test).andExpect(jsonPath("$.existingOfficeId").value(test.getId()));
+  }
+
+  private void recordClassification(Office office, String action, long operator) {
+    jdbcTemplate.update(
+        "INSERT INTO billing_internal_test_office_event (office_id, action, operator_id, reason)"
+            + " VALUES (?, ?, ?, '시험')",
+        office.getId(),
+        action,
+        operator);
+  }
+
+  private ResultActions lookup(Office office) throws Exception {
+    return mockMvc.perform(
+        get("/api/offices/lookup")
+            .param("entityType", "INDIVIDUAL")
+            .param("registrationAuthority", office.getRegistrationAuthority())
+            .param("realEstateLicenseNumber", office.getRealEstateLicenseNumber())
+            .cookie(cookie));
   }
 
   private ResultActions lookup() throws Exception {
