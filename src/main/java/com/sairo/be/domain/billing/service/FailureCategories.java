@@ -5,6 +5,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 public final class FailureCategories {
 
@@ -29,6 +30,35 @@ public final class FailureCategories {
   private static final List<String> FUNDS_CODES =
       List.of("REJECT_CARD_PAYMENT", "REJECT_ACCOUNT_PAYMENT");
 
+  private static final Set<String> CONFIRMED_DECLINE_CODES =
+      Set.of(
+          "INVALID_STOPPED_CARD",
+          "INVALID_REJECT_CARD",
+          "INVALID_CARD",
+          "INVALID_CARD_EXPIRATION",
+          "INVALID_CARD_NUMBER",
+          "INVALID_CARD_PASSWORD",
+          "INVALID_CARD_IDENTITY",
+          "INVALID_CARD_LOST_OR_STOLEN",
+          "INVALID_PASSWORD",
+          "NOT_SUPPORTED_CARD_TYPE",
+          "NOT_REGISTERED_CARD_COMPANY",
+          "REJECT_CARD_PAYMENT",
+          "REJECT_ACCOUNT_PAYMENT",
+          "REJECT_CARD_COMPANY",
+          "EXCEED_MAX_AUTH_COUNT",
+          "EXCEED_MAX_AMOUNT",
+          "EXCEED_MAX_PAYMENT_AMOUNT",
+          "EXCEED_MAX_DAILY_PAYMENT_COUNT",
+          "EXCEED_MAX_ONE_DAY_AMOUNT",
+          "EXCEED_MAX_MONTHLY_PAYMENT_AMOUNT",
+          "EXCEED_MAX_ONE_DAY_WITHDRAW_AMOUNT",
+          "EXCEED_MAX_ONE_TIME_WITHDRAW_AMOUNT",
+          "KYC_BLOCKED",
+          "FDS_ERROR",
+          "ABORTED",
+          "EXPIRED");
+
   private static final List<Duration> RETRY_OFFSETS =
       List.of(Duration.ofHours(1), Duration.ofDays(3), Duration.ofDays(7));
 
@@ -38,10 +68,7 @@ public final class FailureCategories {
   private FailureCategories() {}
 
   public static boolean isConfirmedDecline(String failureCode) {
-    FailureCategory category = from(failureCode);
-    return category == FailureCategory.CARD_UNUSABLE
-        || category == FailureCategory.INSUFFICIENT_FUNDS
-        || (failureCode != null && failureCode.startsWith("REJECT_"));
+    return failureCode != null && CONFIRMED_DECLINE_CODES.contains(failureCode);
   }
 
   public static FailureCategory from(String failureCode) {

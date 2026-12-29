@@ -658,7 +658,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"NOT_FOUND", "UNKNOWN", "INVALID_REQUEST", "REQUEST_TIMEOUT"})
+  @ValueSource(strings = {"NOT_FOUND", "UNKNOWN", "DUPLICATED_ORDER_ID", "PROVIDER_ERROR"})
   void anInvoiceWhoseFailureIsNotAConfirmedDeclineIsNeverIssuedAgain(String code) {
     publishPrices();
     pauseGeneralWindow();
@@ -681,6 +681,28 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).hasSize(3);
     assertThat(count("SELECT count(*) FROM billing_invoice WHERE status = 'FAILED'")).isEqualTo(1);
     assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"INVALID_CARD_EXPIRATION", "REJECT_CARD_COMPANY", "KYC_BLOCKED"})
+  void aDeclinedOwnerPaysRightAwayWithAnotherCard(String code) {
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+    confirmedWithCard(office);
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+    decline(() -> pay(principal), code);
+
+    clock.runFrom(clock.instant().plus(Duration.ofMinutes(5)));
+    replaceCard(office);
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+    Instant paidFrom = clock.instant().minusSeconds(1);
+    pay(principal);
+
+    assertPaidOnceAsOf(office, paidFrom, 1);
+    assertThat(paymentGateway.charges()).hasSize(2).allMatch(charge -> charge.amount() == 39_000);
   }
 
   @Test
