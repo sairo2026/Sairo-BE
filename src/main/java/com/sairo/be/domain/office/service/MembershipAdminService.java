@@ -50,6 +50,7 @@ public class MembershipAdminService {
   private final MemberDevicePurge devicePurge;
   private final JdbcClient jdbcClient;
   private final Clock clock;
+  private final CoOwnerAccess coOwners;
 
   public MembershipAdminService(
       MembershipRecordRepository repository,
@@ -63,7 +64,8 @@ public class MembershipAdminService {
       NotificationPublisher notificationPublisher,
       MemberDevicePurge devicePurge,
       JdbcClient jdbcClient,
-      Clock clock) {
+      Clock clock,
+      CoOwnerAccess coOwners) {
     this.repository = repository;
     this.historyRepository = historyRepository;
     this.sessionRefreshService = sessionRefreshService;
@@ -76,6 +78,7 @@ public class MembershipAdminService {
     this.devicePurge = devicePurge;
     this.jdbcClient = jdbcClient;
     this.clock = clock;
+    this.coOwners = coOwners;
   }
 
   @Transactional
@@ -128,6 +131,7 @@ public class MembershipAdminService {
       repository.changeRole(membershipId, role, now);
     }
     if (role == OfficeMembershipRole.DEPUTY) {
+      coOwners.end(membershipId, now);
       workHandoverService.handOverToOwner(owner.officeId(), membershipId, now);
     }
     publishToMember(
@@ -184,6 +188,7 @@ public class MembershipAdminService {
     }
     Instant now = clock.instant();
     repository.suspend(membershipId, reason.strip(), now);
+    coOwners.end(membershipId, now);
     workHandoverService.handOverToOwner(owner.officeId(), membershipId, now);
     historyRepository.insert(
         membershipId,
@@ -236,6 +241,7 @@ public class MembershipAdminService {
     }
     Instant now = clock.instant();
     repository.revoke(membershipId, "OWNER", reason.strip(), now);
+    coOwners.end(membershipId, now);
     workHandoverService.handOverToOwner(owner.officeId(), membershipId, now);
     historyRepository.insert(
         membershipId,
@@ -263,6 +269,7 @@ public class MembershipAdminService {
     requireNotLastOwner(row);
     Instant now = clock.instant();
     repository.revoke(row.id(), "SELF", null, now);
+    coOwners.end(row.id(), now);
     workHandoverService.handOverToOwner(principal.officeId(), row.id(), now);
     historyRepository.insert(
         row.id(),
@@ -305,9 +312,12 @@ public class MembershipAdminService {
   }
 
   private Row lockInOffice(StaffPrincipal owner, Long membershipId) {
-    return repository
-        .lock(membershipId)
-        .filter(found -> found.officeId() == owner.officeId())
-        .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    Row row =
+        repository
+            .lock(membershipId)
+            .filter(found -> found.officeId() == owner.officeId())
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    coOwners.requireManageable(owner, membershipId);
+    return row;
   }
 }

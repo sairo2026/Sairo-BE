@@ -10,8 +10,10 @@ import com.sairo.be.domain.office.dto.response.OwnerTransferResponse;
 import com.sairo.be.domain.office.service.EmploymentRosterService;
 import com.sairo.be.domain.office.service.OfficeMemberListService;
 import com.sairo.be.domain.office.service.OwnerTransferService;
+import com.sairo.be.global.port.CoOwnerAuthority;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
+import com.sairo.be.global.security.access.CoOwnerAllowed;
 import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.support.IfMatchVersion;
 import com.sairo.be.global.support.PageQuery;
@@ -73,6 +75,7 @@ public class OfficeMemberController {
   @Operation(summary = "고용명부 등록", description = "중개보조원 행은 한도를 넘어도 막지 않고 목록의 quota.exceeded로 알린다.")
   @PostMapping("/offices/current/employment-roster")
   @RequiresAccess(AccessPermission.OWNER)
+  @CoOwnerAllowed(CoOwnerAuthority.Permission.STAFF)
   @ResponseStatus(HttpStatus.CREATED)
   public EmploymentRosterItemResponse createRoster(
       @Valid @RequestBody EmploymentRosterCreateRequest request,
@@ -83,6 +86,7 @@ public class OfficeMemberController {
   @Operation(summary = "고용명부 목록과 중개보조원 한도")
   @GetMapping("/offices/current/employment-roster")
   @RequiresAccess(AccessPermission.OWNER)
+  @CoOwnerAllowed(CoOwnerAuthority.Permission.STAFF)
   public EmploymentRosterListResponse roster(
       @RequestParam(required = false) Integer page,
       @RequestParam(required = false) Integer size,
@@ -93,6 +97,7 @@ public class OfficeMemberController {
   @Operation(summary = "고용명부 항목 수정", description = "If-Match에 사무소 집계의 현재 version을 보낸다.")
   @PatchMapping("/offices/current/employment-roster/{rosterId}")
   @RequiresAccess(AccessPermission.OWNER)
+  @CoOwnerAllowed(CoOwnerAuthority.Permission.STAFF)
   public EmploymentRosterItemResponse updateRoster(
       @PathVariable Long rosterId,
       @RequestHeader(value = "If-Match", required = false) String ifMatch,

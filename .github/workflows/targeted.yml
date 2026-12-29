@@ -72,6 +72,9 @@ jobs:
             *domain.auth.*
             *OfficeInfoIntegrationTest
             *DeletionEffectIntegrationTest
+            *CoOwner*
+            *WorkLockOrderTest
+            *AccessInterceptor*
             *domain.legal.seed.*
             *OfficeMemberIntegrationTest
             *PublicCustomerVisitLinkIntegrationTest

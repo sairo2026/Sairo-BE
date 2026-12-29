@@ -12,6 +12,7 @@ import com.sairo.be.global.port.MemberWorkHandover.WorkKind;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import java.time.Clock;
@@ -48,6 +49,7 @@ public class WorkHandoverCommandService {
   private final IdempotentRequests idempotentRequests;
   private final NotificationPublisher notificationPublisher;
   private final Clock clock;
+  private final CoOwnerAccess coOwners;
 
   public WorkHandoverCommandService(
       MembershipRecordRepository repository,
@@ -55,13 +57,15 @@ public class WorkHandoverCommandService {
       OfficeMembershipLock officeLock,
       IdempotentRequests idempotentRequests,
       NotificationPublisher notificationPublisher,
-      Clock clock) {
+      Clock clock,
+      CoOwnerAccess coOwners) {
     this.repository = repository;
     this.workHandoverService = workHandoverService;
     this.officeLock = officeLock;
     this.idempotentRequests = idempotentRequests;
     this.notificationPublisher = notificationPublisher;
     this.clock = clock;
+    this.coOwners = coOwners;
   }
 
   @Transactional
@@ -79,7 +83,7 @@ public class WorkHandoverCommandService {
     if (caller == null
         || caller.officeId() != owner.officeId()
         || caller.status() != OfficeMembershipStatus.APPROVED
-        || caller.role() != OfficeMembershipRole.OWNER) {
+        || (caller.role() != OfficeMembershipRole.OWNER && !coOwners.managesStaff(owner))) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
     return idempotentRequests.execute(
@@ -96,6 +100,10 @@ public class WorkHandoverCommandService {
       StaffPrincipal owner, Long fromMembershipId, Long toMembershipId, Set<WorkKind> kinds) {
     Row from = inOffice(owner, fromMembershipId);
     Row to = inOffice(owner, toMembershipId);
+    coOwners.requireManageable(owner, fromMembershipId);
+    if (owner.role() != StaffRole.OWNER && from.role() == OfficeMembershipRole.OWNER) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
     if (from.status() != OfficeMembershipStatus.APPROVED) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }

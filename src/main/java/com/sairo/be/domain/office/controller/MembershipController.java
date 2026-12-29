@@ -20,8 +20,10 @@ import com.sairo.be.domain.office.service.MembershipApplicationService;
 import com.sairo.be.domain.office.service.MembershipDecisionService;
 import com.sairo.be.domain.office.service.OfficeSearchService;
 import com.sairo.be.domain.office.service.WorkHandoverCommandService;
+import com.sairo.be.global.port.CoOwnerAuthority;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
+import com.sairo.be.global.security.access.CoOwnerAllowed;
 import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.security.access.RequiresLaunchFeature;
@@ -175,6 +177,7 @@ public class MembershipController {
   @RequiresLaunchFeature(Feature.OFFICE_ADMISSION)
   @PostMapping("/memberships/{membershipId}/approve")
   @RequiresAccess(AccessPermission.OWNER)
+  @CoOwnerAllowed(CoOwnerAuthority.Permission.STAFF)
   public MembershipResultResponse approve(
       @PathVariable Long membershipId,
       @RequestBody(required = false) MembershipApproveRequest request,
@@ -195,6 +198,7 @@ public class MembershipController {
               + " Idempotency-Key 헤더를 보내면 같은 키의 재요청은 다시 넘기지 않고 첫 응답을 돌려준다.")
   @PostMapping("/offices/current/memberships/{membershipId}/work-handover")
   @RequiresAccess(AccessPermission.OWNER)
+  @CoOwnerAllowed(CoOwnerAuthority.Permission.STAFF)
   public WorkHandoverCommandService.WorkHandoverResult handOverWork(
       @PathVariable Long membershipId,
       @RequestHeader(value = IdempotentRequests.HEADER, required = false) String idempotencyKey,
@@ -210,6 +214,7 @@ public class MembershipController {
               + " 진행 중 계약 수, 방문 조율 수를 돌려준다.")
   @GetMapping("/offices/current/work-status")
   @RequiresAccess(AccessPermission.OWNER)
+  @CoOwnerAllowed(CoOwnerAuthority.Permission.STAFF)
   public MemberWorkStatusService.WorkStatusResponse workStatus(
       @AuthenticationPrincipal StaffPrincipal principal) {
     return workStatusService.status(principal);
@@ -218,6 +223,7 @@ public class MembershipController {
   @Operation(summary = "참여 요청 거절")
   @PostMapping("/memberships/{membershipId}/reject")
   @RequiresAccess(AccessPermission.OWNER)
+  @CoOwnerAllowed(CoOwnerAuthority.Permission.STAFF)
   public MembershipResultResponse reject(
       @PathVariable Long membershipId,
       @Valid @RequestBody MembershipReasonRequest request,
@@ -233,6 +239,7 @@ public class MembershipController {
   @RequiresLaunchFeature(Feature.OFFICE_ADMISSION)
   @PostMapping("/offices/current/memberships/invite")
   @RequiresAccess(AccessPermission.OWNER)
+  @CoOwnerAllowed(CoOwnerAuthority.Permission.STAFF)
   @ResponseStatus(HttpStatus.CREATED)
   public MembershipInvitationResponse invite(
       @Valid @RequestBody MembershipInviteRequest request,
@@ -243,6 +250,7 @@ public class MembershipController {
   @Operation(summary = "초대 취소")
   @PostMapping("/memberships/{membershipId}/invitation/cancel")
   @RequiresAccess(AccessPermission.OWNER)
+  @CoOwnerAllowed(CoOwnerAuthority.Permission.STAFF)
   public MembershipResultResponse cancelInvitation(
       @PathVariable Long membershipId, @AuthenticationPrincipal StaffPrincipal principal) {
     return decisionService.cancelInvitation(principal, membershipId);
@@ -255,6 +263,7 @@ public class MembershipController {
   @RequiresLaunchFeature(Feature.OFFICE_ADMISSION)
   @PostMapping("/memberships/{membershipId}/invitation/resend")
   @RequiresAccess(AccessPermission.OWNER)
+  @CoOwnerAllowed(CoOwnerAuthority.Permission.STAFF)
   public MembershipInvitationResponse resendInvitation(
       @PathVariable Long membershipId, @AuthenticationPrincipal StaffPrincipal principal) {
     return decisionService.resendInvitation(principal, membershipId);
@@ -263,6 +272,7 @@ public class MembershipController {
   @Operation(summary = "구성원 상세와 인계될 업무 건수", description = "대표 전용이다.")
   @GetMapping("/memberships/{membershipId}")
   @RequiresAccess(AccessPermission.OWNER)
+  @CoOwnerAllowed(CoOwnerAuthority.Permission.STAFF)
   public MembershipDetailResponse detail(
       @PathVariable Long membershipId, @AuthenticationPrincipal StaffPrincipal principal) {
     return decisionService.detail(principal, membershipId);
@@ -275,6 +285,7 @@ public class MembershipController {
               + " ownerConfirmed=true가 필요하다. 이 값은 대표가 입력한 확인이며 서비스가 법적 자격을 인증하지 않는다.")
   @PatchMapping("/memberships/{membershipId}/role")
   @RequiresAccess(AccessPermission.OWNER)
+  @CoOwnerAllowed(CoOwnerAuthority.Permission.STAFF)
   public MembershipRoleUpdateResponse changeRole(
       @PathVariable Long membershipId,
       @RequestHeader(value = "If-Match", required = false) String ifMatch,
@@ -300,6 +311,7 @@ public class MembershipController {
               + " 고객에게 나가는 담당자 표시는 이 값으로만 중개보조원을 정하며 NOT_ASSISTANT와 UNCONFIRMED 값은 고객 응답에 나가지 않는다.")
   @PutMapping("/offices/{officeId}/memberships/{membershipId}/legal-identity")
   @RequiresAccess(AccessPermission.OWNER)
+  @CoOwnerAllowed(CoOwnerAuthority.Permission.STAFF)
   public MembershipLegalIdentityResponse recordLegalIdentity(
       @PathVariable Long officeId,
       @PathVariable Long membershipId,
@@ -318,6 +330,7 @@ public class MembershipController {
   @Operation(summary = "접근정지")
   @PostMapping("/memberships/{membershipId}/suspend")
   @RequiresAccess(AccessPermission.OWNER)
+  @CoOwnerAllowed(CoOwnerAuthority.Permission.STAFF)
   public MembershipResultResponse suspend(
       @PathVariable Long membershipId,
       @Valid @RequestBody MembershipReasonRequest request,
@@ -328,6 +341,7 @@ public class MembershipController {
   @Operation(summary = "접근정지 해제")
   @PostMapping("/memberships/{membershipId}/reinstate")
   @RequiresAccess(AccessPermission.OWNER)
+  @CoOwnerAllowed(CoOwnerAuthority.Permission.STAFF)
   public MembershipResultResponse reinstate(
       @PathVariable Long membershipId, @AuthenticationPrincipal StaffPrincipal principal) {
     return adminService.reinstate(principal, membershipId);
@@ -336,6 +350,7 @@ public class MembershipController {
   @Operation(summary = "소속 회수", description = "재인증이 필요하고 본문에 사유를 보낸다.")
   @DeleteMapping("/memberships/{membershipId}")
   @RequiresAccess(AccessPermission.OWNER)
+  @CoOwnerAllowed(CoOwnerAuthority.Permission.STAFF)
   @ResponseStatus(HttpStatus.NO_CONTENT)
   public void revoke(
       @PathVariable Long membershipId,

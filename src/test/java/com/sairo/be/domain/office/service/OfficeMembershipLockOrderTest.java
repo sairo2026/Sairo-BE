@@ -66,7 +66,8 @@ class OfficeMembershipLockOrderTest {
         publisher,
         mock(MemberDevicePurge.class),
         jdbcClient,
-        CLOCK);
+        CLOCK,
+        mock(CoOwnerAccess.class));
   }
 
   @Test
@@ -137,6 +138,7 @@ class OfficeMembershipLockOrderTest {
             handover,
             mock(OfficeWriteRestriction.class),
             mock(InternalTestOfficeMembers.class),
+            mock(CoOwnerAccess.class),
             "http://localhost");
     when(repository.lock(TARGET)).thenReturn(Optional.empty());
     catchThrowable(() -> service.approve(owner, TARGET));
@@ -159,7 +161,8 @@ class OfficeMembershipLockOrderTest {
             jdbcClient,
             publisher,
             mock(OwnerTransferHooks.class),
-            CLOCK);
+            CLOCK,
+            mock(CoOwnerAccess.class));
     catchThrowable(
         () ->
             service.create(
@@ -190,7 +193,8 @@ class OfficeMembershipLockOrderTest {
             jdbcClient,
             publisher,
             mock(OwnerTransferHooks.class),
-            CLOCK);
+            CLOCK,
+            mock(CoOwnerAccess.class));
     catchThrowable(() -> service.complete(5L));
     InOrder order = inOrder(officeLock, advisoryLock, transfers);
     order.verify(officeLock).lockExclusive(OFFICE);
@@ -227,6 +231,7 @@ class OfficeMembershipLockOrderTest {
             handover,
             mock(OfficeWriteRestriction.class),
             mock(InternalTestOfficeMembers.class),
+            mock(CoOwnerAccess.class),
             "http://localhost");
     catchThrowable(
         () ->
