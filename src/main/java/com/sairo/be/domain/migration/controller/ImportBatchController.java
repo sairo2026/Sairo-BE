@@ -1,6 +1,8 @@
 package com.sairo.be.domain.migration.controller;
 
+import com.sairo.be.domain.migration.dto.request.GoogleSheetImportRequest;
 import com.sairo.be.domain.migration.dto.request.ImportContractEndDatesRequest;
+import com.sairo.be.domain.migration.dto.response.GoogleSheetImportResponse;
 import com.sairo.be.domain.migration.dto.response.ImportBatchDetailResponse;
 import com.sairo.be.domain.migration.dto.response.ImportBatchListResponse;
 import com.sairo.be.domain.migration.dto.response.ImportBatchStatusResponse;
@@ -13,6 +15,7 @@ import com.sairo.be.domain.migration.dto.response.ImportPreservationResponse;
 import com.sairo.be.domain.migration.dto.response.ImportPreviewResponse;
 import com.sairo.be.domain.migration.dto.response.ImportReconciliationResponse;
 import com.sairo.be.domain.migration.dto.response.ImportRowResultsResponse;
+import com.sairo.be.domain.migration.service.GoogleSheetImportService;
 import com.sairo.be.domain.migration.service.ImportCancelService;
 import com.sairo.be.domain.migration.service.ImportExecutionService;
 import com.sairo.be.domain.migration.service.ImportMappingService;
@@ -69,6 +72,7 @@ public class ImportBatchController {
   private final ImportQueryService queryService;
   private final ImportRowResultService rowResultService;
   private final ImportReconciliationService reconciliationService;
+  private final GoogleSheetImportService googleSheetService;
 
   public ImportBatchController(
       ImportPermissions permissions,
@@ -80,7 +84,9 @@ public class ImportBatchController {
       ImportCancelService cancelService,
       ImportQueryService queryService,
       ImportRowResultService rowResultService,
-      ImportReconciliationService reconciliationService) {
+      ImportReconciliationService reconciliationService,
+      GoogleSheetImportService googleSheetService) {
+    this.googleSheetService = googleSheetService;
     this.permissions = permissions;
     this.uploadService = uploadService;
     this.mappingService = mappingService;
@@ -109,6 +115,22 @@ public class ImportBatchController {
       @AuthenticationPrincipal StaffPrincipal principal) {
     permissions.require(principal, null);
     return uploadService.upload(principal, file, targetType, sessionId, idempotencyKey);
+  }
+
+  @Operation(
+      summary = "구글 시트에서 바로 가져오기",
+      description =
+          "직원이 구글 선택 창에서 고른 시트 하나를 XLSX로 한 번 읽어 파일 업로드와 같은 이전 건을 만든다. 토큰은 저장하지 않고 끝나면 구글에 철회를"
+              + " 요청한다. 원본 시트에는 쓰지 않는다. 기능이 꺼져 있으면 404다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
+  @PostMapping("/google-sheets")
+  @RequiresAccess(AccessPermission.STAFF)
+  public GoogleSheetImportResponse importGoogleSheet(
+      @RequestBody GoogleSheetImportRequest request,
+      @RequestHeader(value = IdempotentRequests.HEADER, required = false) String idempotencyKey,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    permissions.require(principal, null);
+    return googleSheetService.receive(principal, request, idempotencyKey);
   }
 
   @Operation(

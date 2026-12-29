@@ -44,6 +44,7 @@ public class ImportQueryService {
 
   private final ImportNewFields newFields;
   private final ImportSessionPolicy sessionPolicy;
+  private final GoogleSheetsPolicy googleSheetsPolicy;
 
   public ImportQueryService(
       ImportGuard guard,
@@ -53,7 +54,9 @@ public class ImportQueryService {
       ImportSupportLinkRepository supportLinkRepository,
       ImportLargeUploadPolicy largeUploadPolicy,
       ImportNewFields newFields,
-      ImportSessionPolicy sessionPolicy) {
+      ImportSessionPolicy sessionPolicy,
+      GoogleSheetsPolicy googleSheetsPolicy) {
+    this.googleSheetsPolicy = googleSheetsPolicy;
     this.sessionPolicy = sessionPolicy;
     this.newFields = newFields;
     this.largeUploadPolicy = largeUploadPolicy;
@@ -91,7 +94,8 @@ public class ImportQueryService {
           false,
           targetTypes(principal),
           sessionPolicy.enabled(),
-          largeUploadPolicy.describe());
+          largeUploadPolicy.describe(),
+          googleSheetsPolicy.describe());
     }
     return recent(principal, PageRequest.of(pageQuery.page(), pageQuery.size()), pageQuery, total);
   }
@@ -111,7 +115,8 @@ public class ImportQueryService {
           ImportMonthlyPolicy.UNLIMITED,
           targetTypes(principal),
           sessionPolicy.enabled(),
-          largeUploadPolicy.describe());
+          largeUploadPolicy.describe(),
+          googleSheetsPolicy.describe());
     }
     boolean hasNext = (long) pageQuery.page() * pageQuery.size() + items.size() < total;
     return new ImportBatchListResponse(
@@ -124,7 +129,8 @@ public class ImportQueryService {
         hasNext,
         targetTypes(principal),
         sessionPolicy.enabled(),
-        largeUploadPolicy.describe());
+        largeUploadPolicy.describe(),
+        googleSheetsPolicy.describe());
   }
 
   public List<ImportBatchListResponse.Item> toItems(List<ImportBatch> batches) {

@@ -21,7 +21,10 @@ public record ImportBatchListResponse(
     @Schema(description = "이 직원이 올릴 수 있는 자료 유형") List<String> targetTypes,
     @Schema(description = "가져오기 묶음(/api/import-sessions)을 쓸 수 있으면 true") boolean sessions,
     @Schema(nullable = true, description = "큰 파일 올리기(/api/import-uploads). 쓸 수 없으면 null")
-        LargeUpload largeUpload) {
+        LargeUpload largeUpload,
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Schema(nullable = true, description = "구글 시트에서 바로 가져오기. 쓸 수 없으면 필드가 없다")
+        GoogleSheets googleSheets) {
 
   public ImportBatchListResponse(
       List<Item> items,
@@ -29,7 +32,8 @@ public record ImportBatchListResponse(
       boolean monthlyLimitUnlimited,
       List<String> targetTypes,
       boolean sessions,
-      LargeUpload largeUpload) {
+      LargeUpload largeUpload,
+      GoogleSheets googleSheets) {
     this(
         items,
         remainingThisMonth,
@@ -40,10 +44,13 @@ public record ImportBatchListResponse(
         null,
         targetTypes,
         sessions,
-        largeUpload);
+        largeUpload,
+        googleSheets);
   }
 
   public record LargeUpload(int partBytes, long maxBytes, int maxRows, List<String> extensions) {}
+
+  public record GoogleSheets(String clientId, String pickerApiKey, String appId, String scope) {}
 
   public record Item(
       Long batchId,
