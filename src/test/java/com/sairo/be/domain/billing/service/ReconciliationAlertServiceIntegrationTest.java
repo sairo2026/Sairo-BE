@@ -332,30 +332,23 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
   }
 
   @Test
-  void 결과가_불명확한_상태가_길어질수록_심각도가_오른다() {
+  void 결과가_불명확한_결제는_바로_긴급이고_결과가_정해지면_사라진다() {
     long invoice = invoice(33_000, "VERIFYING");
     attempt(invoice, 1, "VERIFYING", "ORDER-U1", NOW.minus(Duration.ofMinutes(30)));
-    assertThat(detect(NOW)).isEmpty();
 
-    jdbcTemplate.update(
-        "UPDATE billing_charge_attempt SET attempted_at = ?",
-        Timestamp.from(NOW.minus(Duration.ofHours(3))));
     assertThat(detect(NOW))
-        .extracting(Alert::type, Alert::severity)
+        .extracting(Alert::type, Alert::severity, Alert::subject)
         .containsExactly(
-            org.assertj.core.groups.Tuple.tuple(Type.UNDETERMINED_CHARGE, Severity.WARNING));
-    assertThat(service.scan(NOW).opened()).isZero();
-    assertThat(mailSender.sent()).isEmpty();
+            org.assertj.core.groups.Tuple.tuple(
+                Type.CHARGE_ORDER_ON_HOLD, Severity.CRITICAL, "invoice:" + invoice));
+    assertThat(service.scan(NOW).opened()).isEqualTo(1);
 
     jdbcTemplate.update(
-        "UPDATE billing_charge_attempt SET attempted_at = ?",
-        Timestamp.from(NOW.minus(Duration.ofHours(30))));
-    assertThat(detect(NOW)).extracting(Alert::severity).containsExactly(Severity.HIGH);
-
-    jdbcTemplate.update(
-        "UPDATE billing_charge_attempt SET attempted_at = ?",
-        Timestamp.from(NOW.minus(Duration.ofHours(80))));
-    assertThat(detect(NOW)).extracting(Alert::severity).containsExactly(Severity.CRITICAL);
+        "UPDATE billing_charge_attempt SET result = 'FAILED', failure_category = 'OTHER',"
+            + " failure_reason = 'REJECT_CARD_COMPANY', resolved_at = ?",
+        Timestamp.from(NOW));
+    jdbcTemplate.update("UPDATE billing_invoice SET status = 'FAILED'");
+    assertThat(detect(NOW)).isEmpty();
   }
 
   @Test

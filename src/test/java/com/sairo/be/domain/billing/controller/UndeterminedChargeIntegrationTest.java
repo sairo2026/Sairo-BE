@@ -96,25 +96,28 @@ class UndeterminedChargeIntegrationTest extends PaymentTestBase {
   }
 
   @Test
-  void 주문_조회_404가_기다림_시간_뒤에도_이어지면_실패로_확정하고_같은_주문으로만_다시_결제한다() throws Exception {
+  void 주문_조회_404가_오래_이어져도_실패로_닫지_않고_다시_결제하지_않는다() throws Exception {
     Ready ready = pastDueWithFailedInvoice();
     String orderId = undeterminedRetry(ready);
     jdbcTemplate.update(
-        "UPDATE billing_charge_attempt SET attempted_at = now() - interval '2 hours'"
+        "UPDATE billing_charge_attempt SET attempted_at = now() - interval '3 days'"
             + " WHERE pg_order_id = ?",
         orderId);
 
     jobService.runReconciliation();
-    assertThat(invoiceStatus()).isEqualTo("FAILED");
+    jobService.runRetries(Instant.now().plus(Duration.ofDays(10)));
 
-    mockMvc
-        .perform(postRequest(RETRY, "").apply(cookieOf(ready.owner())))
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.paymentStatus").value("PAID"));
-    assertThat(paymentGateway.charges()).hasSize(2);
-    assertThat(paymentGateway.charges().get(1).orderId()).isEqualTo(orderId);
-    assertThat(paymentGateway.charges().get(1).idempotencyKey())
-        .isEqualTo(paymentGateway.charges().get(0).idempotencyKey());
-    assertThat(approvedAttempts()).isEqualTo(1L);
+    assertThat(invoiceStatus()).isEqualTo("VERIFYING");
+    assertError(
+        mockMvc.perform(postRequest(RETRY, "").apply(cookieOf(ready.owner()))),
+        ErrorCode.PAYMENT_VERIFYING);
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM billing_reconciliation_entry WHERE pg_order_id = ?"
+                    + " AND resolved_at IS NULL",
+                Long.class,
+                orderId))
+        .isEqualTo(1L);
   }
 }
