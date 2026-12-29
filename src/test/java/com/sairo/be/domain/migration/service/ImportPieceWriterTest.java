@@ -1,0 +1,125 @@
+package com.sairo.be.domain.migration.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.sairo.be.domain.migration.service.ImportPieceWriter.Piece;
+import com.sairo.be.domain.migration.service.parser.ParsedRow;
+import com.sairo.be.domain.migration.service.parser.ParsedSheet;
+import com.sairo.be.domain.migration.service.parser.SpreadsheetParser;
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class ImportPieceWriterTest {
+
+  @TempDir private Path directory;
+
+  private List<Piece> split(String fileName, byte[] content) throws IOException {
+    Path file = Files.write(directory.resolve("source"), content);
+    List<Piece> pieces = new ArrayList<>();
+    SpreadsheetParser.stream(file, fileName, new ImportPieceWriter(pieces::add));
+    return pieces;
+  }
+
+  private static ParsedSheet read(byte[] content, String fileName, String sheet) {
+    return SpreadsheetParser.parse(content, fileName, sheet).find(sheet).orElseThrow();
+  }
+
+  private static List<List<String>> cells(ParsedSheet sheet) {
+    return sheet.rows().stream().map(ParsedRow::cells).toList();
+  }
+
+  @Test
+  void 만_줄마다_나누고_머리글과_빈_줄_뒤의_원본_줄_번호를_지킨다() throws IOException {
+    StringBuilder text = new StringBuilder("번호;이름\n");
+    for (int index = 1; index <= 20_001; index++) {
+      text.append(index).append(";\"가람;").append(index).append("\"\n");
+      if (index == 10_000) {
+        text.append(";\n");
+      }
+    }
+
+    List<Piece> pieces = split("자료.csv", text.toString().getBytes(StandardCharsets.UTF_8));
+
+    assertThat(pieces).extracting(Piece::rowCount).containsExactly(10_000, 10_000, 1);
+    assertThat(pieces).extracting(Piece::firstRow).containsExactly(2, 10_003, 20_003);
+    assertThat(pieces).extracting(Piece::lastRow).containsExactly(10_001, 20_002, 20_003);
+    ParsedSheet last = read(pieces.get(2).bytes(), "조각.csv", "Sheet1");
+    assertThat(last.headers()).containsExactly("번호", "이름");
+    assertThat(cells(last)).containsExactly(List.of("20001", "가람;20001"));
+    assertThat(ImportUploadSplitter.pieceName("자료.csv", pieces.get(1)))
+        .isEqualTo("자료 10003-20002행.csv");
+  }
+
+  @Test
+  void 나눈_파일은_원본을_그대로_읽은_값과_같다() throws IOException {
+    String text = "이름,메모,금액,번호\n\"가, 람\",\"두 줄\n메모\",'=1+1,007\n나래,,\"따옴표 \"\"안\"\"\",-5\n";
+    for (Charset charset : List.of(StandardCharsets.UTF_8, Charset.forName("x-windows-949"))) {
+      byte[] content = text.getBytes(charset);
+      List<Piece> pieces = split("자료.csv", content);
+      assertThat(pieces).hasSize(1);
+      assertThat(cells(read(pieces.get(0).bytes(), "조각.csv", "Sheet1")))
+          .isEqualTo(cells(read(content, "자료.csv", "Sheet1")));
+    }
+  }
+
+  @Test
+  void 엑셀은_시트마다_나누고_줄이_없는_시트는_만들지_않는다() throws IOException {
+    byte[] content;
+    try (XSSFWorkbook workbook = new XSSFWorkbook();
+        var output = new java.io.ByteArrayOutputStream()) {
+      for (String name : List.of("고객", "빈 시트", "추가")) {
+        var sheet = workbook.createSheet(name);
+        sheet.createRow(0).createCell(0).setCellValue("이름");
+        if (!name.equals("빈 시트")) {
+          sheet.createRow(1).createCell(0).setCellValue("'=" + name);
+        }
+      }
+      workbook.write((OutputStream) output);
+      content = output.toByteArray();
+    }
+
+    List<Piece> pieces = split("자료.xlsx", content);
+
+    assertThat(pieces).extracting(Piece::sheetName).containsExactly("고객", "추가");
+    assertThat(cells(read(pieces.get(0).bytes(), "조각.csv", "Sheet1")))
+        .isEqualTo(cells(read(content, "자료.xlsx", "고객")));
+    assertThat(ImportUploadSplitter.pieceName("자료.xlsx", pieces.get(1)))
+        .isEqualTo("자료 추가 2-2행.csv");
+  }
+
+  @Test
+  void 닫히지_않은_따옴표는_메모리에_다_담지_않고_거절한다() {
+    byte[] content = ("이름,메모\n가람,\"" + "가".repeat(4_000_000)).getBytes(StandardCharsets.UTF_8);
+    assertThatThrownBy(() -> split("자료.csv", content))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.IMPORT_LIMIT_EXCEEDED));
+  }
+
+  @Test
+  void 받는_쪽에서_난_오류는_파일_형식_오류로_바뀌지_않는다() throws IOException {
+    Path file = Files.writeString(directory.resolve("source"), "이름\n가람\n");
+    assertThatThrownBy(
+            () ->
+                SpreadsheetParser.stream(
+                    file,
+                    "자료.csv",
+                    new ImportPieceWriter(
+                        piece -> {
+                          throw new IllegalStateException("저장 실패");
+                        })))
+        .isInstanceOf(IllegalStateException.class);
+  }
+}

@@ -40,13 +40,16 @@ public class ImportQueryService {
   private final ImportBatchJdbcRepository jdbcRepository;
   private final ImportRowResultRepository rowResultRepository;
   private final ImportSupportLinkRepository supportLinkRepository;
+  private final ImportLargeUploadPolicy largeUploadPolicy;
 
   public ImportQueryService(
       ImportGuard guard,
       ImportBatchRepository batchRepository,
       ImportBatchJdbcRepository jdbcRepository,
       ImportRowResultRepository rowResultRepository,
-      ImportSupportLinkRepository supportLinkRepository) {
+      ImportSupportLinkRepository supportLinkRepository,
+      ImportLargeUploadPolicy largeUploadPolicy) {
+    this.largeUploadPolicy = largeUploadPolicy;
     this.guard = guard;
     this.batchRepository = batchRepository;
     this.jdbcRepository = jdbcRepository;
@@ -79,7 +82,8 @@ public class ImportQueryService {
           pageQuery.size(),
           total,
           false,
-          targetTypes(principal));
+          targetTypes(principal),
+          largeUploadPolicy.describe());
     }
     return recent(principal, PageRequest.of(pageQuery.page(), pageQuery.size()), pageQuery, total);
   }
@@ -97,7 +101,8 @@ public class ImportQueryService {
           items,
           ImportMonthlyPolicy.LEGACY_REMAINING,
           ImportMonthlyPolicy.UNLIMITED,
-          targetTypes(principal));
+          targetTypes(principal),
+          largeUploadPolicy.describe());
     }
     boolean hasNext = (long) pageQuery.page() * pageQuery.size() + items.size() < total;
     return new ImportBatchListResponse(
@@ -108,10 +113,11 @@ public class ImportQueryService {
         pageQuery.size(),
         total,
         hasNext,
-        targetTypes(principal));
+        targetTypes(principal),
+        largeUploadPolicy.describe());
   }
 
-  List<ImportBatchListResponse.Item> toItems(List<ImportBatch> batches) {
+  public List<ImportBatchListResponse.Item> toItems(List<ImportBatch> batches) {
     Map<Long, ActiveRequest> support =
         supportLinkRepository.findActiveByBatchIds(
             batches.stream().map(ImportBatch::getId).toList());

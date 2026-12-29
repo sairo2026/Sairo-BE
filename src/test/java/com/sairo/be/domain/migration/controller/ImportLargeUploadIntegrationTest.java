@@ -1,0 +1,307 @@
+package com.sairo.be.domain.migration.controller;
+
+import static com.sairo.be.support.ErrorResponseAssertions.assertError;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.contains;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sairo.be.domain.migration.repository.ImportUploadRepository;
+import com.sairo.be.domain.migration.service.ImportLargeUploadPolicy;
+import com.sairo.be.domain.migration.service.ImportUploadSplitter;
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.support.HmacSupport;
+import com.sairo.be.support.AuthFlowSupport;
+import com.sairo.be.support.ImportIntegrationTestBase;
+import com.sairo.be.support.IntegrationTest;
+import jakarta.servlet.http.Cookie;
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.RequestBuilder;
+import org.springframework.test.web.servlet.ResultActions;
+import tools.jackson.databind.JsonNode;
+
+@IntegrationTest
+class ImportLargeUploadIntegrationTest extends ImportIntegrationTestBase {
+
+  private static final String UPLOADS = "/api/import-uploads";
+  private static final int PART = ImportLargeUploadPolicy.PART_BYTES;
+
+  @Autowired private ImportUploadRepository uploads;
+  @Autowired private ImportUploadSplitter splitter;
+
+  private static byte[] bigCsv(int rows) {
+    String[] lines = new String[rows];
+    String memo = "합성 메모 ".repeat(12);
+    for (int index = 0; index < rows; index++) {
+      lines[index] = "C-" + index + ",가람,,," + memo;
+    }
+    return customerCsv(lines);
+  }
+
+  private ResultActions start(Cookie cookie, byte[] content, String fileName, String sha256)
+      throws Exception {
+    return mockMvc.perform(
+        jsonPostAs(
+            UPLOADS,
+            "{\"fileName\":\""
+                + fileName
+                + "\",\"size\":"
+                + content.length
+                + ",\"sha256\":\""
+                + sha256
+                + "\",\"targetType\":\"CUSTOMER\"}",
+            cookie));
+  }
+
+  private JsonNode started(Cookie cookie, byte[] content) throws Exception {
+    return AuthFlowSupport.json(
+        start(cookie, content, "고객.csv", HmacSupport.sha256Hex(content))
+            .andExpect(status().isCreated())
+            .andReturn());
+  }
+
+  private static RequestBuilder part(Cookie cookie, long uploadId, int index, byte[] content) {
+    int from = Math.min(content.length, index * PART);
+    return raw(
+        cookie,
+        uploadId,
+        index,
+        Arrays.copyOfRange(content, from, Math.min(content.length, from + PART)));
+  }
+
+  private static RequestBuilder raw(Cookie cookie, long uploadId, int index, byte[] body) {
+    return put(UPLOADS + "/" + uploadId + "/parts/" + index)
+        .contentType(MediaType.APPLICATION_OCTET_STREAM)
+        .content(body)
+        .cookie(cookie)
+        .cookie(new Cookie("XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE))
+        .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE);
+  }
+
+  private JsonNode complete(Cookie cookie, long uploadId) throws Exception {
+    mockMvc
+        .perform(jsonPostAs(UPLOADS + "/" + uploadId + "/complete", "", cookie))
+        .andExpect(status().isOk());
+    return view(cookie, uploadId);
+  }
+
+  private JsonNode view(Cookie cookie, long uploadId) throws Exception {
+    return AuthFlowSupport.json(
+        mockMvc
+            .perform(authedGet(UPLOADS + "/" + uploadId, cookie))
+            .andExpect(status().isOk())
+            .andReturn());
+  }
+
+  @Test
+  void 조각을_순서와_상관없이_이어_받아_만_줄씩_나누고_같은_완료를_다시_불러도_늘지_않는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    byte[] content = bigCsv(20_500);
+    assertThat(content.length).isBetween(PART + 1, 2 * PART);
+    mockMvc
+        .perform(authedGet("/api/import-batches", cookie))
+        .andExpect(jsonPath("$.largeUpload.partBytes").value(PART));
+    JsonNode created = started(cookie, content);
+    long id = created.get("uploadId").longValue();
+    long sessionId = created.get("sessionId").longValue();
+    assertThat(created.get("partCount").asInt()).isEqualTo(2);
+
+    mockMvc.perform(part(cookie, id, 1, content)).andExpect(status().isNoContent());
+    mockMvc.perform(part(cookie, id, 1, content)).andExpect(status().isNoContent());
+    assertError(
+        mockMvc.perform(jsonPostAs(UPLOADS + "/" + id + "/complete", "", cookie)),
+        ErrorCode.INVALID_TRANSITION);
+    JsonNode again = started(cookie, content);
+    assertThat(again.get("uploadId").longValue()).isEqualTo(id);
+    assertThat(again.get("receivedParts").toString()).isEqualTo("[1]");
+    mockMvc.perform(part(cookie, id, 0, content)).andExpect(status().isNoContent());
+
+    JsonNode done = complete(cookie, id);
+    assertThat(done.get("status").asString()).isEqualTo("COMPLETED");
+    assertThat(done.get("totalRows").asInt()).isEqualTo(20_500);
+    assertThat(done.get("totalFiles").asInt()).isEqualTo(3);
+    assertThat(done.get("createdRows").asInt()).isEqualTo(20_500);
+    complete(cookie, id);
+    assertThat(count("import_batch")).isEqualTo(3);
+    assertThat(count("import_upload_part")).isZero();
+
+    List<Long> batches =
+        jdbcTemplate.queryForList("SELECT id FROM import_batch ORDER BY id", Long.class);
+    confirmMapping(cookie, batches.get(0), CUSTOMER_MAPPING);
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/import-sessions/" + sessionId + "/mapping",
+                "{\"batchId\":" + batches.get(0) + "}",
+                cookie))
+        .andExpect(status().isOk())
+        .andExpect(
+            jsonPath("$.applied", contains(batches.get(1).intValue(), batches.get(2).intValue())));
+    mockMvc
+        .perform(authedGet("/api/import-sessions/" + sessionId, cookie))
+        .andExpect(jsonPath("$.summary.ready").value(3))
+        .andExpect(jsonPath("$.summary.rows").value(20_500))
+        .andExpect(jsonPath("$.files[1].batch.fileName").value("고객 10002-20001행.csv"))
+        .andExpect(jsonPath("$.uploads[0].status").value("COMPLETED"));
+  }
+
+  @Test
+  void 나누다_멈춘_작업은_이미_만든_파일_다음부터_이어간다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    byte[] content = bigCsv(20_500);
+    long id = started(cookie, content).get("uploadId").longValue();
+    mockMvc.perform(part(cookie, id, 0, content)).andExpect(status().isNoContent());
+    mockMvc.perform(part(cookie, id, 1, content)).andExpect(status().isNoContent());
+    jdbcTemplate.update(
+        "UPDATE import_upload SET status = 'SPLITTING', total_rows = 20500, total_files = 3,"
+            + " created_files = 1, created_rows = 10000, run_token = 1, run_attempts = 1,"
+            + " heartbeat_at = now() WHERE id = ?",
+        id);
+    splitter.dispatch(id);
+    assertThat(count("import_batch")).isZero();
+
+    jdbcTemplate.update(
+        "UPDATE import_upload SET heartbeat_at = now() - interval '5 minutes' WHERE id = ?", id);
+    assertThat(uploads.findStalled(Instant.now().minusSeconds(180), 10)).containsExactly(id);
+    splitter.dispatch(id);
+
+    assertThat(view(cookie, id).get("status").asString()).isEqualTo("COMPLETED");
+    assertThat(view(cookie, id).get("createdRows").asInt()).isEqualTo(20_500);
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT file_name FROM import_batch ORDER BY id", String.class))
+        .containsExactly("고객 10002-20001행.csv", "고객 20002-20501행.csv");
+  }
+
+  @Test
+  void 저장소_오류는_다시_시도할_수_있고_내용이_다르거나_읽을_수_없으면_조각을_지운다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    byte[] content = customerCsv("C-1,가람,,,", "C-2,나래,,,");
+    long id = started(cookie, content).get("uploadId").longValue();
+    mockMvc.perform(part(cookie, id, 0, content)).andExpect(status().isNoContent());
+    String key =
+        jdbcTemplate.queryForObject("SELECT object_key FROM import_upload_part", String.class);
+    objectStorage.delete(key);
+    JsonNode failed = complete(cookie, id);
+    assertThat(failed.get("failureCode").asString()).isEqualTo("INTERNAL_ERROR");
+    assertThat(failed.get("retryable").asBoolean()).isTrue();
+    objectStorage.put(key, content, "application/octet-stream");
+    assertThat(complete(cookie, id).get("status").asString()).isEqualTo("COMPLETED");
+    assertThat(count("import_batch")).isEqualTo(1);
+
+    long wrong =
+        AuthFlowSupport.json(
+                start(cookie, content, "고객.csv", "0".repeat(64))
+                    .andExpect(status().isCreated())
+                    .andReturn())
+            .get("uploadId")
+            .longValue();
+    mockMvc.perform(part(cookie, wrong, 0, content)).andExpect(status().isNoContent());
+    assertThat(complete(cookie, wrong).get("failureCode").asString()).isEqualTo("CONTENT_MISMATCH");
+    byte[] empty = CUSTOMER_HEADER.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    long none = started(cookie, empty).get("uploadId").longValue();
+    mockMvc.perform(part(cookie, none, 0, empty)).andExpect(status().isNoContent());
+    assertThat(complete(cookie, none).get("failureCode").asString()).isEqualTo("NO_ROWS");
+    assertThat(count("import_upload_part")).isZero();
+    assertError(
+        mockMvc.perform(jsonPostAs(UPLOADS + "/" + none + "/complete", "", cookie)),
+        ErrorCode.INVALID_TRANSITION);
+  }
+
+  @Test
+  void 크기와_형식과_동시_두_건_한도를_지키고_취소하면_자리가_난다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    byte[] first = customerCsv("C-1,가람,,,");
+    byte[] second = customerCsv("C-2,나래,,,");
+    byte[] third = customerCsv("C-3,다온,,,");
+    assertError(
+        start(cookie, first, "고객.xls", HmacSupport.sha256Hex(first)),
+        ErrorCode.UNSUPPORTED_FILE_TYPE);
+    assertError(start(cookie, first, "고객.csv", "ABC"), ErrorCode.INVALID_REQUEST);
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(
+                UPLOADS,
+                "{\"fileName\":\"고객.csv\",\"size\":209715201,\"sha256\":\""
+                    + "0".repeat(64)
+                    + "\",\"targetType\":\"CUSTOMER\"}",
+                cookie)),
+        ErrorCode.FILE_TOO_LARGE);
+    long one = started(cookie, first).get("uploadId").longValue();
+    started(cookie, second);
+    assertError(
+        start(cookie, third, "고객.csv", HmacSupport.sha256Hex(third)), ErrorCode.RATE_LIMITED);
+
+    assertError(mockMvc.perform(raw(cookie, one, 0, new byte[] {1})), ErrorCode.INVALID_REQUEST);
+    assertError(mockMvc.perform(raw(cookie, one, 1, first)), ErrorCode.INVALID_REQUEST);
+    mockMvc.perform(raw(cookie, one, 0, first)).andExpect(status().isNoContent());
+    assertError(mockMvc.perform(raw(cookie, one, 0, second)), ErrorCode.INVALID_TRANSITION);
+
+    mockMvc.perform(deleteAs(UPLOADS + "/" + one, cookie)).andExpect(status().isNoContent());
+    assertThat(view(cookie, one).get("status").asString()).isEqualTo("CANCELLED");
+    assertThat(count("import_upload_part")).isZero();
+    assertError(mockMvc.perform(raw(cookie, one, 0, first)), ErrorCode.INVALID_TRANSITION);
+    started(cookie, third);
+  }
+
+  @Test
+  void 올린_본인만_이어_올리고_권한이_회수되면_나누지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie boss = cookieOf(owner);
+    Cookie member = cookieOf(agent);
+    byte[] content = customerCsv("C-1,가람,,,");
+    long id = started(member, content).get("uploadId").longValue();
+    for (Cookie other : List.of(boss, cookieOf(newStaff(OfficeMembershipRole.OWNER)))) {
+      assertError(
+          mockMvc.perform(authedGet(UPLOADS + "/" + id, other)), ErrorCode.RESOURCE_NOT_FOUND);
+      assertError(mockMvc.perform(part(other, id, 0, content)), ErrorCode.RESOURCE_NOT_FOUND);
+      assertError(
+          mockMvc.perform(deleteAs(UPLOADS + "/" + id, other)), ErrorCode.RESOURCE_NOT_FOUND);
+    }
+    mockMvc.perform(part(member, id, 0, content)).andExpect(status().isNoContent());
+    mockMvc
+        .perform(
+            jsonPutAs(
+                "/api/import-permissions/" + agent.membership().getId(),
+                "{\"allowed\":false}",
+                boss,
+                null))
+        .andExpect(status().isOk());
+    assertError(
+        mockMvc.perform(jsonPostAs(UPLOADS + "/" + id + "/complete", "", member)),
+        ErrorCode.FORBIDDEN);
+    jdbcTemplate.update("UPDATE import_upload SET status = 'SPLITTING' WHERE id = ?", id);
+    splitter.dispatch(id);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT failure_code FROM import_upload WHERE id = ?", String.class, id))
+        .isEqualTo("PERMISSION_REVOKED");
+    assertThat(count("import_batch")).isZero();
+  }
+
+  @Test
+  void 하루_동안_이어지지_않은_올리기는_취소하고_남은_조각을_지운다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    byte[] content = customerCsv("C-1,가람,,,");
+    long id = started(cookie, content).get("uploadId").longValue();
+    mockMvc.perform(part(cookie, id, 0, content)).andExpect(status().isNoContent());
+    Instant now = Instant.now();
+    assertThat(uploads.cancelIdle(now.minusSeconds(3600), now)).isZero();
+    assertThat(uploads.findWithLeftoverParts(now, 10)).isEmpty();
+    assertThat(uploads.cancelIdle(now.plusSeconds(60), now)).isEqualTo(1);
+    assertThat(uploads.findWithLeftoverParts(now, 10)).containsExactly(id);
+    String key =
+        jdbcTemplate.queryForObject("SELECT object_key FROM import_upload_part", String.class);
+    splitter.deleteParts(id);
+    assertThat(objectStorage.find(key)).isEmpty();
+    assertThat(count("import_upload_part")).isZero();
+  }
+}

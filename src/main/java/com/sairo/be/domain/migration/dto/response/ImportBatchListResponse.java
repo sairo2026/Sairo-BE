@@ -19,13 +19,16 @@ public record ImportBatchListResponse(
     @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true) Long totalElements,
     @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true) Boolean hasNext,
     @Schema(description = "이 직원이 올릴 수 있는 자료 유형") List<String> targetTypes,
-    @Schema(description = "가져오기 묶음(/api/import-sessions)을 쓸 수 있으면 true") boolean sessions) {
+    @Schema(description = "가져오기 묶음(/api/import-sessions)을 쓸 수 있으면 true") boolean sessions,
+    @Schema(nullable = true, description = "큰 파일 올리기(/api/import-uploads). 쓸 수 없으면 null")
+        LargeUpload largeUpload) {
 
   public ImportBatchListResponse(
       List<Item> items,
       int remainingThisMonth,
       boolean monthlyLimitUnlimited,
-      List<String> targetTypes) {
+      List<String> targetTypes,
+      LargeUpload largeUpload) {
     this(
         items,
         remainingThisMonth,
@@ -35,7 +38,7 @@ public record ImportBatchListResponse(
         null,
         null,
         targetTypes,
-        true);
+        largeUpload);
   }
 
   public ImportBatchListResponse(
@@ -46,7 +49,8 @@ public record ImportBatchListResponse(
       Integer size,
       Long totalElements,
       Boolean hasNext,
-      List<String> targetTypes) {
+      List<String> targetTypes,
+      LargeUpload largeUpload) {
     this(
         items,
         remainingThisMonth,
@@ -56,8 +60,11 @@ public record ImportBatchListResponse(
         totalElements,
         hasNext,
         targetTypes,
-        true);
+        true,
+        largeUpload);
   }
+
+  public record LargeUpload(int partBytes, long maxBytes, int maxRows, List<String> extensions) {}
 
   public record Item(
       Long batchId,

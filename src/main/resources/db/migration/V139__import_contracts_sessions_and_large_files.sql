@@ -38,3 +38,43 @@ ALTER TABLE public.import_batch
     ADD COLUMN session_id bigint REFERENCES public.import_session(id);
 
 CREATE INDEX ix_import_batch_session ON public.import_batch (session_id, id) WHERE session_id IS NOT NULL;
+
+CREATE TABLE public.import_upload (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    office_id bigint NOT NULL REFERENCES public.office(id),
+    membership_id bigint NOT NULL,
+    session_id bigint NOT NULL REFERENCES public.import_session(id),
+    target_type varchar(10) NOT NULL CHECK (target_type IN ('CUSTOMER', 'PROPERTY', 'CONTRACT')),
+    file_name varchar(255) NOT NULL,
+    file_size bigint NOT NULL CHECK (file_size > 0),
+    file_sha256 varchar(64) NOT NULL,
+    part_bytes integer NOT NULL CHECK (part_bytes > 0),
+    part_count integer NOT NULL CHECK (part_count > 0),
+    status varchar(10) NOT NULL DEFAULT 'UPLOADING'
+        CHECK (status IN ('UPLOADING', 'SPLITTING', 'COMPLETED', 'FAILED', 'CANCELLED')),
+    failure_code varchar(30),
+    total_rows integer,
+    total_files integer,
+    created_files integer NOT NULL DEFAULT 0 CHECK (created_files >= 0),
+    created_rows integer NOT NULL DEFAULT 0 CHECK (created_rows >= 0),
+    run_token integer NOT NULL DEFAULT 0,
+    run_attempts integer NOT NULL DEFAULT 0,
+    heartbeat_at timestamptz,
+    created_at timestamptz NOT NULL,
+    updated_at timestamptz NOT NULL,
+    CHECK (created_files <= total_files),
+    FOREIGN KEY (membership_id, office_id) REFERENCES public.office_membership (id, office_id)
+);
+
+CREATE INDEX ix_import_upload_office ON public.import_upload (office_id, id DESC);
+CREATE INDEX ix_import_upload_session ON public.import_upload (session_id, id DESC);
+CREATE INDEX ix_import_upload_active ON public.import_upload (id) WHERE status IN ('UPLOADING', 'SPLITTING');
+
+CREATE TABLE public.import_upload_part (
+    upload_id bigint NOT NULL REFERENCES public.import_upload(id) ON DELETE CASCADE,
+    part_no integer NOT NULL CHECK (part_no >= 0),
+    object_key varchar(500) NOT NULL,
+    part_sha256 varchar(64) NOT NULL,
+    created_at timestamptz NOT NULL,
+    PRIMARY KEY (upload_id, part_no)
+);

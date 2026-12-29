@@ -22,7 +22,10 @@ public record ImportSessionResponse(
     OffsetDateTime createdAt,
     OffsetDateTime updatedAt,
     Summary summary,
-    @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true) List<File> files) {
+    @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true) List<File> files,
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Schema(nullable = true, description = "큰 파일 올리기. 최근 20건")
+        List<ImportUploadResponse> uploads) {
 
   @Schema(description = "줄 수는 끝난 파일 기준이다.")
   public record Summary(

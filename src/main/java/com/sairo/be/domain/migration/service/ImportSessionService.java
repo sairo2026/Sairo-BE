@@ -4,15 +4,18 @@ import com.sairo.be.domain.migration.dto.response.ImportSessionListResponse;
 import com.sairo.be.domain.migration.dto.response.ImportSessionMappingResponse;
 import com.sairo.be.domain.migration.dto.response.ImportSessionMappingResponse.Skipped;
 import com.sairo.be.domain.migration.dto.response.ImportSessionResponse;
+import com.sairo.be.domain.migration.dto.response.ImportUploadResponse;
 import com.sairo.be.domain.migration.entity.ImportBatch;
 import com.sairo.be.domain.migration.entity.ImportMappingVersion;
 import com.sairo.be.domain.migration.entity.ImportSheetInfo;
+import com.sairo.be.domain.migration.mapper.ImportUploadMapper;
 import com.sairo.be.domain.migration.repository.ImportBatchJdbcRepository;
 import com.sairo.be.domain.migration.repository.ImportBatchRepository;
 import com.sairo.be.domain.migration.repository.ImportMappingVersionRepository;
 import com.sairo.be.domain.migration.repository.ImportSessionRepository;
 import com.sairo.be.domain.migration.repository.ImportSessionRepository.Session;
 import com.sairo.be.domain.migration.repository.ImportSessionRepository.Totals;
+import com.sairo.be.domain.migration.repository.ImportUploadRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
@@ -37,6 +40,7 @@ public class ImportSessionService {
 
   public static final int MAX_FILES = 200;
   private static final int NAME_MAX = 100;
+  private static final int UPLOAD_LIMIT = 20;
 
   private final ImportGuard guard;
   private final ImportSessionRepository sessions;
@@ -45,6 +49,7 @@ public class ImportSessionService {
   private final ImportMappingVersionRepository mappings;
   private final ImportQueryService queries;
   private final ImportSessionRunner runner;
+  private final ImportUploadRepository uploads;
   private final TransactionTemplate transaction;
   private final Clock clock;
 
@@ -56,6 +61,7 @@ public class ImportSessionService {
       ImportMappingVersionRepository mappings,
       ImportQueryService queries,
       ImportSessionRunner runner,
+      ImportUploadRepository uploads,
       TransactionTemplate transaction,
       Clock clock) {
     this.guard = guard;
@@ -65,6 +71,7 @@ public class ImportSessionService {
     this.mappings = mappings;
     this.queries = queries;
     this.runner = runner;
+    this.uploads = uploads;
     this.transaction = transaction;
     this.clock = clock;
   }
@@ -79,7 +86,7 @@ public class ImportSessionService {
     }
     long id =
         sessions.insert(principal.officeId(), principal.membershipId(), trimmed, clock.instant());
-    return view(own(principal, id, false), Totals.EMPTY, List.of());
+    return view(own(principal, id, false), Totals.EMPTY, List.of(), List.of());
   }
 
   @Transactional(readOnly = true)
@@ -94,7 +101,9 @@ public class ImportSessionService {
     Map<Long, Totals> totals = sessions.totals(shown.stream().map(Session::id).toList());
     return new ImportSessionListResponse(
         shown.stream()
-            .map(session -> view(session, totals.getOrDefault(session.id(), Totals.EMPTY), null))
+            .map(
+                session ->
+                    view(session, totals.getOrDefault(session.id(), Totals.EMPTY), null, null))
             .toList(),
         page.page(),
         page.size(),
@@ -274,11 +283,20 @@ public class ImportSessionService {
               items.get(index)));
     }
     Totals totals = sessions.totals(List.of(session.id())).getOrDefault(session.id(), Totals.EMPTY);
-    return view(session, totals, views);
+    List<ImportUploadResponse> large =
+        uploads.findBySession(session.id(), UPLOAD_LIMIT).stream()
+            .map(
+                upload ->
+                    ImportUploadMapper.toResponse(upload, null, ImportLargeUploadPolicy.IDLE_LIMIT))
+            .toList();
+    return view(session, totals, views, large);
   }
 
   private static ImportSessionResponse view(
-      Session session, Totals totals, List<ImportSessionResponse.File> files) {
+      Session session,
+      Totals totals,
+      List<ImportSessionResponse.File> files,
+      List<ImportUploadResponse> uploads) {
     return new ImportSessionResponse(
         session.id(),
         session.name(),
@@ -300,6 +318,7 @@ public class ImportSessionService {
             totals.succeededRows(),
             totals.failedRows(),
             totals.skippedRows()),
-        files);
+        files,
+        uploads);
   }
 }

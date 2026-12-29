@@ -125,6 +125,11 @@ public class OfficeDataPurger {
           new Step("customer_demand_condition", "customer_id IN " + CUST, null),
           new Step("import_mapping_version", "office_id = :o", null),
           new Step("import_batch", "office_id = :o", "file_object_key"),
+          new Step(
+              "import_upload_part",
+              "upload_id IN (SELECT id FROM import_upload WHERE office_id = :o)",
+              "object_key"),
+          new Step("import_upload", "office_id = :o", null),
           new Step("import_session", "office_id = :o", null),
           new Step("notification", "office_id = :o", null),
           new Step("property", "office_id = :o", null),

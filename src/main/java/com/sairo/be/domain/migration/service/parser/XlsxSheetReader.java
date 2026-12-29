@@ -2,14 +2,18 @@ package com.sairo.be.domain.migration.service.parser;
 
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import org.apache.poi.openxml4j.opc.OPCPackage;
+import org.apache.poi.openxml4j.opc.PackageAccess;
 import org.apache.poi.openxml4j.util.ZipSecureFile;
 import org.apache.poi.ss.usermodel.DataFormatter;
 import org.apache.poi.ss.usermodel.DateUtil;
@@ -36,24 +40,36 @@ final class XlsxSheetReader {
 
   private XlsxSheetReader() {}
 
-  static void read(byte[] content, SheetCollector collector) throws Exception {
-    requireWithinBudget(content);
+  static void read(byte[] content, SheetRows rows) throws Exception {
+    requireWithinBudget(new ByteArrayInputStream(content));
     try (OPCPackage pkg = OPCPackage.open(new ByteArrayInputStream(content))) {
-      ReadOnlySharedStringsTable strings = new BoundedSharedStrings(pkg);
-      XSSFReader reader = new XSSFReader(pkg);
-      StylesTable styles = reader.getStylesTable();
-      DataFormatter rawFormatter = new RawValueFormatter(uses1904Dates(reader));
-      XSSFReader.SheetIterator sheets = (XSSFReader.SheetIterator) reader.getSheetsData();
-      while (sheets.hasNext()) {
-        try (InputStream stream = sheets.next()) {
-          SheetAccumulator accumulator = collector.start(sheets.getSheetName());
-          XMLReader parser = XMLHelper.newXMLReader();
-          parser.setContentHandler(
-              new XSSFSheetXMLHandler(
-                  styles, strings, new RowCollector(accumulator), rawFormatter, false));
-          parser.parse(new InputSource(stream));
-          collector.finish(accumulator);
-        }
+      read(pkg, rows);
+    }
+  }
+
+  static void read(Path file, SheetRows rows) throws Exception {
+    try (InputStream input = new BufferedInputStream(Files.newInputStream(file))) {
+      requireWithinBudget(input);
+    }
+    try (OPCPackage pkg = OPCPackage.open(file.toFile(), PackageAccess.READ)) {
+      read(pkg, rows);
+    }
+  }
+
+  private static void read(OPCPackage pkg, SheetRows rows) throws Exception {
+    ReadOnlySharedStringsTable strings = new BoundedSharedStrings(pkg);
+    XSSFReader reader = new XSSFReader(pkg);
+    StylesTable styles = reader.getStylesTable();
+    DataFormatter rawFormatter = new RawValueFormatter(uses1904Dates(reader));
+    XSSFReader.SheetIterator sheets = (XSSFReader.SheetIterator) reader.getSheetsData();
+    while (sheets.hasNext()) {
+      try (InputStream stream = sheets.next()) {
+        rows.start(sheets.getSheetName());
+        XMLReader parser = XMLHelper.newXMLReader();
+        parser.setContentHandler(
+            new XSSFSheetXMLHandler(styles, strings, new RowCollector(rows), rawFormatter, false));
+        parser.parse(new InputSource(stream));
+        rows.end();
       }
     }
   }
@@ -86,11 +102,11 @@ final class XlsxSheetReader {
     private static final long serialVersionUID = 1L;
   }
 
-  private static void requireWithinBudget(byte[] content) throws IOException {
+  private static void requireWithinBudget(InputStream content) throws IOException {
     byte[] buffer = new byte[8192];
     long total = 0;
     int entries = 0;
-    try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(content))) {
+    try (ZipInputStream zip = new ZipInputStream(content)) {
       for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
         if (++entries > SpreadsheetParser.MAX_ZIP_ENTRIES) {
           throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
@@ -155,11 +171,11 @@ final class XlsxSheetReader {
 
   private static final class RowCollector implements SheetContentsHandler {
 
-    private final SheetAccumulator accumulator;
+    private final SheetRows rows;
     private final List<String> cells = new ArrayList<>();
 
-    private RowCollector(SheetAccumulator accumulator) {
-      this.accumulator = accumulator;
+    private RowCollector(SheetRows rows) {
+      this.rows = rows;
     }
 
     @Override
@@ -169,7 +185,7 @@ final class XlsxSheetReader {
 
     @Override
     public void endRow(int rowNum) {
-      accumulator.addRow(rowNum + 1, new ArrayList<>(cells));
+      rows.row(rowNum + 1, new ArrayList<>(cells));
     }
 
     @Override

@@ -1,0 +1,272 @@
+package com.sairo.be.domain.migration.service;
+
+import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
+
+import com.sairo.be.domain.migration.dto.request.ImportUploadCreateRequest;
+import com.sairo.be.domain.migration.dto.response.ImportUploadResponse;
+import com.sairo.be.domain.migration.entity.ImportTargetType;
+import com.sairo.be.domain.migration.mapper.ImportUploadMapper;
+import com.sairo.be.domain.migration.repository.ImportSessionRepository;
+import com.sairo.be.domain.migration.repository.ImportUploadRepository;
+import com.sairo.be.domain.migration.repository.ImportUploadRepository.NewUpload;
+import com.sairo.be.domain.migration.repository.ImportUploadRepository.Part;
+import com.sairo.be.domain.migration.repository.ImportUploadRepository.Upload;
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.port.ObjectStorage;
+import com.sairo.be.global.port.OfficeConsentRestriction;
+import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.AfterCommit;
+import com.sairo.be.global.support.HmacSupport;
+import com.sairo.be.global.support.RateLimitRule;
+import com.sairo.be.global.support.RequestRateLimiter;
+import java.io.IOException;
+import java.io.InputStream;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.regex.Pattern;
+import org.springframework.context.annotation.Profile;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+
+@Profile("!migrate")
+@Service
+public class ImportLargeUploadService {
+
+  private static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
+  private static final int SESSION_NAME_MAX = 100;
+  private static final RateLimitRule PARTS =
+      RateLimitRule.of("import-upload-part", 240, Duration.ofMinutes(1));
+
+  private final ImportLargeUploadPolicy policy;
+  private final ImportGuard guard;
+  private final ImportUploadRepository uploads;
+  private final ImportSessionRepository sessions;
+  private final ImportSessionService sessionService;
+  private final ImportUploadSplitter splitter;
+  private final OfficeConsentRestriction consentRestriction;
+  private final ObjectStorage objectStorage;
+  private final AdvisoryLock advisoryLock;
+  private final RequestRateLimiter limits;
+  private final TransactionTemplate transaction;
+  private final Clock clock;
+
+  public ImportLargeUploadService(
+      ImportLargeUploadPolicy policy,
+      ImportGuard guard,
+      ImportUploadRepository uploads,
+      ImportSessionRepository sessions,
+      ImportSessionService sessionService,
+      ImportUploadSplitter splitter,
+      OfficeConsentRestriction consentRestriction,
+      ObjectStorage objectStorage,
+      AdvisoryLock advisoryLock,
+      RequestRateLimiter limits,
+      TransactionTemplate transaction,
+      Clock clock) {
+    this.policy = policy;
+    this.guard = guard;
+    this.uploads = uploads;
+    this.sessions = sessions;
+    this.sessionService = sessionService;
+    this.splitter = splitter;
+    this.consentRestriction = consentRestriction;
+    this.objectStorage = objectStorage;
+    this.advisoryLock = advisoryLock;
+    this.limits = limits;
+    this.transaction = transaction;
+    this.clock = clock;
+  }
+
+  @Transactional
+  public ImportUploadResponse create(StaffPrincipal principal, ImportUploadCreateRequest request) {
+    guard.requirePermission(principal, null);
+    if (!policy.enabled()) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
+    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
+    ImportTargetType type = ImportUploadService.parseTargetType(request.targetType());
+    guard.requireTypeAllowed(principal, type);
+    String fileName = fileName(request.fileName());
+    if (request.size() == null || request.size() <= 0) {
+      throw ImportRequestParser.invalid(
+          "size", FieldErrorCode.OUT_OF_RANGE, "파일 크기는 1바이트 이상이어야 합니다.");
+    }
+    long size = request.size();
+    if (size > ImportLargeUploadPolicy.MAX_BYTES) {
+      throw new BusinessException(ErrorCode.FILE_TOO_LARGE);
+    }
+    String sha256 = request.sha256();
+    if (sha256 == null || !SHA256.matcher(sha256).matches()) {
+      throw ImportRequestParser.invalid(
+          "sha256", FieldErrorCode.INVALID_FORMAT, "소문자 64자리 16진수여야 합니다.");
+    }
+    advisoryLock.lockForTransaction("import-upload:" + principal.officeId());
+    Optional<Upload> resumable =
+        uploads.findResumable(principal.officeId(), principal.membershipId(), type, size, sha256);
+    if (resumable.isPresent()) {
+      return view(resumable.get());
+    }
+    if (uploads.countActive(principal.officeId())
+        >= ImportLargeUploadPolicy.MAX_ACTIVE_PER_OFFICE) {
+      throw new BusinessException(ErrorCode.RATE_LIMITED);
+    }
+    long sessionId;
+    if (request.sessionId() == null) {
+      sessionId =
+          sessions.insert(
+              principal.officeId(),
+              principal.membershipId(),
+              fileName.substring(0, Math.min(fileName.length(), SESSION_NAME_MAX)),
+              clock.instant());
+    } else {
+      sessionId = request.sessionId();
+      sessionService.requireRoom(principal, sessionId);
+    }
+    int partBytes = ImportLargeUploadPolicy.PART_BYTES;
+    long id =
+        uploads.insert(
+            new NewUpload(
+                principal.officeId(),
+                principal.membershipId(),
+                sessionId,
+                type,
+                fileName,
+                size,
+                sha256,
+                partBytes,
+                (int) ((size + partBytes - 1) / partBytes)),
+            clock.instant());
+    return view(own(principal, id, false));
+  }
+
+  public void part(
+      StaffPrincipal principal, long uploadId, int index, InputStream input, long length) {
+    guard.requirePermission(principal, null);
+    limits.hit(PARTS, String.valueOf(principal.officeId()));
+    Upload upload = own(principal, uploadId, false);
+    if (!upload.uploading()) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    if (index < 0 || index >= upload.partCount()) {
+      throw ImportRequestParser.invalid("index", FieldErrorCode.OUT_OF_RANGE, "조각 번호가 범위를 벗어났습니다.");
+    }
+    byte[] content = read(input, length, upload.sizeOf(index));
+    String sha256 = HmacSupport.sha256Hex(content);
+    if (alreadyReceived(upload, index, sha256)) {
+      return;
+    }
+    String key =
+        "import-batches/" + upload.officeId() + "/uploads/" + uploadId + "/" + UUID.randomUUID();
+    boolean stored = false;
+    try {
+      objectStorage.put(key, content, "application/octet-stream");
+      stored =
+          Boolean.TRUE.equals(
+              transaction.execute(
+                  status -> {
+                    Upload locked = own(principal, uploadId, true);
+                    if (!locked.uploading()) {
+                      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+                    }
+                    if (alreadyReceived(locked, index, sha256)) {
+                      return false;
+                    }
+                    uploads.insertPart(uploadId, new Part(index, key, sha256), clock.instant());
+                    return true;
+                  }));
+    } finally {
+      if (!stored) {
+        objectStorage.delete(key);
+      }
+    }
+  }
+
+  @Transactional(readOnly = true)
+  public ImportUploadResponse get(StaffPrincipal principal, long uploadId) {
+    return view(own(principal, uploadId, false));
+  }
+
+  @Transactional
+  public ImportUploadResponse complete(StaffPrincipal principal, long uploadId) {
+    guard.requirePermission(principal, null);
+    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
+    Upload upload = own(principal, uploadId, true);
+    if ("SPLITTING".equals(upload.status()) || "COMPLETED".equals(upload.status())) {
+      return view(upload);
+    }
+    if (!upload.uploading() && !upload.retryable()
+        || uploads.parts(uploadId).size() != upload.partCount()) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    uploads.startSplitting(uploadId, clock.instant());
+    AfterCommit.run(() -> splitter.dispatch(uploadId));
+    return view(own(principal, uploadId, false));
+  }
+
+  @Transactional
+  public void cancel(StaffPrincipal principal, long uploadId) {
+    guard.requirePermission(principal, null);
+    Upload upload = own(principal, uploadId, true);
+    if ("COMPLETED".equals(upload.status())) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    uploads.cancel(uploadId, clock.instant());
+    AfterCommit.run(() -> splitter.deleteParts(uploadId));
+  }
+
+  private boolean alreadyReceived(Upload upload, int index, String sha256) {
+    Optional<Part> received =
+        uploads.parts(upload.id()).stream().filter(part -> part.partNo() == index).findFirst();
+    if (received.isPresent() && !received.get().sha256().equals(sha256)) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    return received.isPresent();
+  }
+
+  private Upload own(StaffPrincipal principal, long uploadId, boolean lock) {
+    return uploads
+        .find(principal.officeId(), principal.membershipId(), uploadId, lock)
+        .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+  }
+
+  private ImportUploadResponse view(Upload upload) {
+    List<Integer> received = uploads.parts(upload.id()).stream().map(Part::partNo).toList();
+    return ImportUploadMapper.toResponse(upload, received, ImportLargeUploadPolicy.IDLE_LIMIT);
+  }
+
+  private static byte[] read(InputStream input, long length, int expected) {
+    byte[] content;
+    try {
+      content = length > expected ? new byte[0] : input.readNBytes(expected + 1);
+    } catch (IOException e) {
+      throw new BusinessException(ErrorCode.INVALID_REQUEST);
+    }
+    if (content.length != expected) {
+      throw ImportRequestParser.invalid(
+          "body", FieldErrorCode.OUT_OF_RANGE, "조각 크기가 " + expected + "바이트여야 합니다.");
+    }
+    return content;
+  }
+
+  private static String fileName(String input) {
+    if (input == null || input.isBlank()) {
+      throw ImportRequestParser.invalid("fileName", FieldErrorCode.REQUIRED, "필수 입력입니다.");
+    }
+    String name = ImportUploadService.cleanFileName(input);
+    int dot = name.lastIndexOf('.');
+    if (dot < 0
+        || !ImportLargeUploadPolicy.EXTENSIONS.contains(
+            name.substring(dot + 1).toLowerCase(Locale.ROOT))) {
+      throw new BusinessException(ErrorCode.UNSUPPORTED_FILE_TYPE);
+    }
+    return name;
+  }
+}

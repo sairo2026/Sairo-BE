@@ -132,7 +132,7 @@ public class ImportUploadService {
         guard.find(principal.officeId(), batchId), jdbcRepository.findSheets(batchId));
   }
 
-  ImportBatchStatusResponse createBatch(
+  public ImportBatchStatusResponse createBatch(
       StaffPrincipal principal,
       ImportTargetType targetType,
       byte[] content,
@@ -202,7 +202,7 @@ public class ImportUploadService {
     return HmacSupport.sha256Hex(String.join("\u0000", headers).getBytes(StandardCharsets.UTF_8));
   }
 
-  private static ImportTargetType parseTargetType(String input) {
+  static ImportTargetType parseTargetType(String input) {
     if (input == null || input.isBlank()) {
       throw ImportRequestParser.invalid("targetType", FieldErrorCode.REQUIRED, "필수 입력입니다.");
     }
@@ -226,6 +226,10 @@ public class ImportUploadService {
     if (original == null || original.isBlank()) {
       return "upload";
     }
+    return cleanFileName(original);
+  }
+
+  static String cleanFileName(String original) {
     String name = original.replace('\\', '/');
     name = name.substring(name.lastIndexOf('/') + 1).strip();
     if (name.length() > FILE_NAME_MAX) {
