@@ -5,7 +5,9 @@ import com.sairo.be.domain.migration.service.parser.SpreadsheetParser;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Consumer;
 import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVPrinter;
@@ -30,7 +32,11 @@ final class ImportPieceWriter implements SheetRows {
     }
   }
 
+  private final String keepSheet;
   private final Consumer<Piece> sink;
+  private final Set<String> filled = new LinkedHashSet<>();
+  private int started;
+  private boolean skipping;
   private String sheetName;
   private List<String> header;
   private StringBuilder buffer;
@@ -41,8 +47,13 @@ final class ImportPieceWriter implements SheetRows {
   private int firstRow;
   private int lastRow;
 
-  ImportPieceWriter(Consumer<Piece> sink) {
+  ImportPieceWriter(String keepSheet, Consumer<Piece> sink) {
+    this.keepSheet = keepSheet;
     this.sink = sink;
+  }
+
+  List<String> filledSheets() {
+    return List.copyOf(filled);
   }
 
   int pieces() {
@@ -55,6 +66,11 @@ final class ImportPieceWriter implements SheetRows {
 
   @Override
   public void start(String name) {
+    if (++started > SpreadsheetParser.MAX_SHEETS) {
+      throw SpreadsheetParser.limitExceeded(
+          "sheets", "시트는 " + SpreadsheetParser.MAX_SHEETS + "개까지입니다.");
+    }
+    skipping = keepSheet != null && !keepSheet.equals(name);
     sheetName = name;
     header = null;
     pieceRows = 0;
@@ -66,6 +82,14 @@ final class ImportPieceWriter implements SheetRows {
     if (width == 0) {
       return;
     }
+    if (skipping) {
+      if (header == null) {
+        header = List.of();
+      } else {
+        filled.add(sheetName);
+      }
+      return;
+    }
     if (width > SpreadsheetParser.MAX_COLUMNS) {
       throw SpreadsheetParser.limitExceeded("columns", "열은 100개까지입니다.");
     }
@@ -74,6 +98,7 @@ final class ImportPieceWriter implements SheetRows {
       header = kept;
       return;
     }
+    filled.add(sheetName);
     if (++rows > MAX_ROWS) {
       throw SpreadsheetParser.limitExceeded("rows", "한 파일은 1,000,000줄까지입니다.");
     }

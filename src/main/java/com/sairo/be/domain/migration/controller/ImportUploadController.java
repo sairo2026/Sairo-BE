@@ -1,5 +1,6 @@
 package com.sairo.be.domain.migration.controller;
 
+import com.sairo.be.domain.migration.dto.request.ImportUploadCompleteRequest;
 import com.sairo.be.domain.migration.dto.request.ImportUploadCreateRequest;
 import com.sairo.be.domain.migration.dto.response.ImportUploadResponse;
 import com.sairo.be.domain.migration.service.ImportLargeUploadService;
@@ -102,13 +103,18 @@ public class ImportUploadController {
 
   @Operation(
       summary = "다 보낸 뒤 나누기 시작",
-      description = "여러 번 불러도 한 번만 나눈다. retryable이면 다시 불러 만든 파일 다음부터 이어간다.")
+      description =
+          "여러 번 불러도 한 번만 나눈다. retryable이면 다시 불러 만든 파일 다음부터 이어간다. failureCode가 SHEET_REQUIRED면"
+              + " sheetNames 가운데 하나를 sheetName으로 보낸다.")
   @PostMapping("/{uploadId}/complete")
   @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   public ImportUploadResponse complete(
-      @PathVariable Long uploadId, @AuthenticationPrincipal StaffPrincipal principal) {
+      @PathVariable Long uploadId,
+      @org.springframework.web.bind.annotation.RequestBody(required = false)
+          ImportUploadCompleteRequest request,
+      @AuthenticationPrincipal StaffPrincipal principal) {
     permissions.require(principal, null);
-    return service.complete(principal, uploadId);
+    return service.complete(principal, uploadId, request == null ? null : request.sheetName());
   }
 
   @Operation(summary = "큰 이전 파일 올리기 취소", description = "이미 만들어진 파일은 묶음에 남는다.")

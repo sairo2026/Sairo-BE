@@ -30,6 +30,8 @@ public final class ImportUploadMapper {
         upload.failureCode(),
         upload.retryable(),
         waiting ? TimeRules.toDisplayOffset(upload.updatedAt().plus(idleLimit)) : null,
-        TimeRules.toDisplayOffset(upload.createdAt()));
+        TimeRules.toDisplayOffset(upload.createdAt()),
+        upload.selectedSheet(),
+        upload.sheetNames());
   }
 }

@@ -1,6 +1,7 @@
 package com.sairo.be.domain.migration.repository;
 
 import com.sairo.be.domain.migration.entity.ImportTargetType;
+import java.sql.Array;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -16,6 +17,7 @@ import org.springframework.stereotype.Repository;
 public class ImportUploadRepository {
 
   public static final String INTERNAL_ERROR = "INTERNAL_ERROR";
+  public static final String SHEET_REQUIRED = "SHEET_REQUIRED";
 
   public record Upload(
       long id,
@@ -36,14 +38,20 @@ public class ImportUploadRepository {
       int createdRows,
       int runAttempts,
       Instant createdAt,
-      Instant updatedAt) {
+      Instant updatedAt,
+      String selectedSheet,
+      List<String> sheetNames) {
 
     public boolean uploading() {
       return "UPLOADING".equals(status);
     }
 
     public boolean retryable() {
-      return "FAILED".equals(status) && INTERNAL_ERROR.equals(failureCode);
+      return "FAILED".equals(status) && keepsParts(failureCode);
+    }
+
+    public boolean sheetRequired() {
+      return "FAILED".equals(status) && SHEET_REQUIRED.equals(failureCode);
     }
 
     public int sizeOf(int partNo) {
@@ -62,14 +70,20 @@ public class ImportUploadRepository {
       long fileSize,
       String fileSha256,
       int partBytes,
-      int partCount) {}
+      int partCount,
+      String selectedSheet) {}
+
+  public static boolean keepsParts(String failureCode) {
+    return INTERNAL_ERROR.equals(failureCode) || SHEET_REQUIRED.equals(failureCode);
+  }
 
   public record Part(int partNo, String objectKey, String sha256) {}
 
   private static final String COLUMNS =
       "id, office_id, membership_id, session_id, target_type, file_name, file_size, file_sha256,"
           + " part_bytes, part_count, status, failure_code, total_rows, total_files,"
-          + " created_files, created_rows, run_attempts, created_at, updated_at";
+          + " created_files, created_rows, run_attempts, created_at, updated_at,"
+          + " selected_sheet_name, sheet_names";
   private static final String CLAIMED =
       " WHERE id = :id AND status = 'SPLITTING' AND run_token = :token";
 
@@ -83,9 +97,10 @@ public class ImportUploadRepository {
     return jdbc.sql(
             """
             INSERT INTO import_upload (office_id, membership_id, session_id, target_type,
-                file_name, file_size, file_sha256, part_bytes, part_count, created_at, updated_at)
+                file_name, file_size, file_sha256, part_bytes, part_count, selected_sheet_name,
+                created_at, updated_at)
             VALUES (:office, :member, :session, :type, :name, :size, :sha, :partBytes, :parts,
-                :now, :now)
+                :sheet, :now, :now)
             RETURNING id
             """)
         .param("office", upload.officeId())
@@ -97,6 +112,7 @@ public class ImportUploadRepository {
         .param("sha", upload.fileSha256())
         .param("partBytes", upload.partBytes())
         .param("parts", upload.partCount())
+        .param("sheet", upload.selectedSheet())
         .param("now", Timestamp.from(now))
         .query(Long.class)
         .single();
@@ -191,6 +207,26 @@ public class ImportUploadRepository {
     jdbc.sql("DELETE FROM import_upload_part WHERE upload_id = :id").param("id", uploadId).update();
   }
 
+  public void selectSheet(long id, String sheetName) {
+    jdbc.sql("UPDATE import_upload SET selected_sheet_name = :sheet WHERE id = :id")
+        .param("sheet", sheetName)
+        .param("id", id)
+        .update();
+  }
+
+  public boolean saveSheets(long id, int token, List<String> names, Instant now) {
+    return jdbc.sql(
+                "UPDATE import_upload SET sheet_names = :names, heartbeat_at = :now,"
+                    + " updated_at = :now"
+                    + CLAIMED)
+            .param("names", names.toArray(String[]::new))
+            .param("now", Timestamp.from(now))
+            .param("id", id)
+            .param("token", token)
+            .update()
+        == 1;
+  }
+
   public void startSplitting(long id, Instant now) {
     jdbc.sql(
             "UPDATE import_upload SET status = 'SPLITTING', failure_code = NULL, run_attempts = 0,"
@@ -234,13 +270,16 @@ public class ImportUploadRepository {
         == 1;
   }
 
-  public boolean saveTotals(long id, int token, int rows, int files, Instant now) {
+  public boolean saveTotals(
+      long id, int token, String sheetName, int rows, int files, Instant now) {
     return jdbc.sql(
                 "UPDATE import_upload SET total_rows = :rows, total_files = :files,"
+                    + " selected_sheet_name = :sheet,"
                     + " heartbeat_at = :now, updated_at = :now"
                     + CLAIMED)
             .param("rows", rows)
             .param("files", files)
+            .param("sheet", sheetName)
             .param("now", Timestamp.from(now))
             .param("id", id)
             .param("token", token)
@@ -302,9 +341,9 @@ public class ImportUploadRepository {
 
   public int expireFailed(Instant before, Instant now) {
     return jdbc.sql(
-            "UPDATE import_upload SET failure_code = 'EXPIRED', updated_at = :now"
-                + " WHERE status = 'FAILED' AND failure_code = 'INTERNAL_ERROR'"
-                + " AND updated_at < :before")
+            "UPDATE import_upload SET failure_code = 'EXPIRED', updated_at = :now WHERE status ="
+                + " 'FAILED' AND failure_code IN ('INTERNAL_ERROR', 'SHEET_REQUIRED') AND"
+                + " updated_at < :before")
         .param("now", Timestamp.from(now))
         .param("before", Timestamp.from(before))
         .update();
@@ -327,7 +366,7 @@ public class ImportUploadRepository {
             SELECT u.id FROM import_upload u
              WHERE u.id IN (SELECT upload_id FROM import_upload_part)
                AND (u.status IN ('COMPLETED', 'CANCELLED')
-                    OR (u.status = 'FAILED' AND u.failure_code <> 'INTERNAL_ERROR'))
+                    OR (u.status = 'FAILED' AND u.failure_code NOT IN ('INTERNAL_ERROR', 'SHEET_REQUIRED')))
              ORDER BY u.id LIMIT :limit
             """)
         .param("limit", limit)
@@ -355,6 +394,12 @@ public class ImportUploadRepository {
         rs.getInt("created_rows"),
         rs.getInt("run_attempts"),
         rs.getTimestamp("created_at").toInstant(),
-        rs.getTimestamp("updated_at").toInstant());
+        rs.getTimestamp("updated_at").toInstant(),
+        rs.getString("selected_sheet_name"),
+        names(rs.getArray("sheet_names")));
+  }
+
+  private static List<String> names(Array names) throws SQLException {
+    return names == null ? null : List.of((String[]) names.getArray());
   }
 }

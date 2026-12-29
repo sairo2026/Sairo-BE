@@ -22,6 +22,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
@@ -167,7 +168,7 @@ public class ImportUploadSplitter implements DisposableBean {
 
   private void finish(Upload upload, int token, String failure) {
     if (uploads.finish(upload.id(), token, failure, clock.instant())
-        && !ImportUploadRepository.INTERNAL_ERROR.equals(failure)) {
+        && !ImportUploadRepository.keepsParts(failure)) {
       deleteParts(upload.id());
     }
   }
@@ -181,14 +182,15 @@ public class ImportUploadSplitter implements DisposableBean {
     Path file = Files.createTempFile(TEMP_PREFIX, ".part");
     try {
       assemble(upload, file, progress);
-      int total = upload.totalFiles() == null ? measure(upload, token, file, progress) : -1;
-      if (total == 0) {
-        throw new Rejected("NO_ROWS");
-      }
+      String sheet =
+          upload.totalFiles() == null
+              ? measure(upload, token, file, progress)
+              : upload.selectedSheet();
       SpreadsheetParser.stream(
           file,
           upload.fileName(),
           new ImportPieceWriter(
+              sheet,
               piece -> {
                 if (piece.number() > upload.createdFiles()) {
                   store(principal, upload, token, piece);
@@ -218,18 +220,31 @@ public class ImportUploadSplitter implements DisposableBean {
     }
   }
 
-  private int measure(Upload upload, int token, Path file, Progress progress) {
-    ImportPieceWriter counter = new ImportPieceWriter(piece -> progress.tick());
+  private String measure(Upload upload, int token, Path file, Progress progress) {
+    ImportPieceWriter counter =
+        new ImportPieceWriter(upload.selectedSheet(), piece -> progress.tick());
     SpreadsheetParser.stream(file, upload.fileName(), counter);
+    List<String> filled = counter.filledSheets();
+    if (filled.isEmpty()) {
+      throw new Rejected("NO_ROWS");
+    }
+    String sheet = upload.selectedSheet();
+    if (sheet == null ? filled.size() > 1 : !filled.contains(sheet)) {
+      if (!uploads.saveSheets(upload.id(), token, filled, clock.instant())) {
+        throw new Abandoned();
+      }
+      throw new Rejected(ImportUploadRepository.SHEET_REQUIRED);
+    }
+    String chosen = sheet == null ? filled.get(0) : sheet;
     if (sessions.countFiles(upload.sessionId()) + counter.pieces()
         > ImportSessionService.MAX_FILES) {
       throw new Rejected("TOO_LARGE");
     }
     if (!uploads.saveTotals(
-        upload.id(), token, counter.rows(), counter.pieces(), clock.instant())) {
+        upload.id(), token, chosen, counter.rows(), counter.pieces(), clock.instant())) {
       throw new Abandoned();
     }
-    return counter.pieces();
+    return chosen;
   }
 
   private void store(StaffPrincipal principal, Upload upload, int token, Piece piece) {

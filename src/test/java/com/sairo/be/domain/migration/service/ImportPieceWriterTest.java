@@ -28,7 +28,7 @@ class ImportPieceWriterTest {
   private List<Piece> split(String fileName, byte[] content) throws IOException {
     Path file = Files.write(directory.resolve("source"), content);
     List<Piece> pieces = new ArrayList<>();
-    SpreadsheetParser.stream(file, fileName, new ImportPieceWriter(pieces::add));
+    SpreadsheetParser.stream(file, fileName, new ImportPieceWriter(null, pieces::add));
     return pieces;
   }
 
@@ -135,6 +135,7 @@ class ImportPieceWriterTest {
                     file,
                     "자료.csv",
                     new ImportPieceWriter(
+                        null,
                         piece -> {
                           throw new IllegalStateException("저장 실패");
                         })))

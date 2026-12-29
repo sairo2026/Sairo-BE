@@ -31,9 +31,13 @@ public record ImportUploadResponse(
               "TOO_LARGE",
               "NO_ROWS",
               "PERMISSION_REVOKED",
+              "SHEET_REQUIRED",
               "INTERNAL_ERROR"
             })
         String failureCode,
     boolean retryable,
     @Schema(nullable = true, description = "이때까지 이어서 보내지 않으면 받은 조각을 지운다") OffsetDateTime expiresAt,
-    OffsetDateTime createdAt) {}
+    OffsetDateTime createdAt,
+    @Schema(nullable = true, description = "가져올 시트") String selectedSheetName,
+    @Schema(nullable = true, description = "SHEET_REQUIRED일 때 고를 수 있는, 줄이 있는 시트")
+        List<String> sheetNames) {}

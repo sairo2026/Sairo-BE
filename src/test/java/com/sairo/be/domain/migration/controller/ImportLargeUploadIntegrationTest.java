@@ -1,6 +1,9 @@
 package com.sairo.be.domain.migration.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
+import static com.sairo.be.support.SpreadsheetFixtures.row;
+import static com.sairo.be.support.SpreadsheetFixtures.sheets;
+import static com.sairo.be.support.SpreadsheetFixtures.xlsx;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -152,6 +155,81 @@ class ImportLargeUploadIntegrationTest extends ImportIntegrationTestBase {
         .andExpect(jsonPath("$.summary.rows").value(20_500))
         .andExpect(jsonPath("$.files[1].batch.fileName").value("고객 10002-20001행.csv"))
         .andExpect(jsonPath("$.uploads[0].status").value("COMPLETED"));
+  }
+
+  private long sentWorkbook(Cookie cookie, String sheetField) throws Exception {
+    byte[] content =
+        xlsx(
+            sheets(
+                "표지",
+                List.of(row("안내"), row("합성 자료입니다")),
+                "고객",
+                List.of(row("고객번호", "성명"), row("C-1", "가람"), row("C-2", "나래")),
+                "빈 시트",
+                List.of(row("고객번호", "성명"))));
+    long id =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(
+                        jsonPostAs(
+                            UPLOADS,
+                            "{\"fileName\":\"고객.xlsx\",\"size\":"
+                                + content.length
+                                + ",\"sha256\":\""
+                                + HmacSupport.sha256Hex(content)
+                                + "\",\"targetType\":\"CUSTOMER\""
+                                + sheetField
+                                + "}",
+                            cookie))
+                    .andExpect(status().isCreated())
+                    .andReturn())
+            .get("uploadId")
+            .longValue();
+    mockMvc.perform(part(cookie, id, 0, content)).andExpect(status().isNoContent());
+    return id;
+  }
+
+  @Test
+  void 줄이_있는_시트가_여럿이면_고른_시트만_나눈다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long id = sentWorkbook(cookie, "");
+
+    JsonNode waiting = complete(cookie, id);
+    assertThat(waiting.get("status").asString()).isEqualTo("FAILED");
+    assertThat(waiting.get("failureCode").asString()).isEqualTo("SHEET_REQUIRED");
+    assertThat(waiting.get("retryable").asBoolean()).isTrue();
+    assertThat(waiting.get("sheetNames")).hasSize(2);
+    assertThat(waiting.get("sheetNames").get(1).asString()).isEqualTo("고객");
+    assertThat(count("import_batch")).isZero();
+    assertError(
+        mockMvc.perform(jsonPostAs(UPLOADS + "/" + id + "/complete", "", cookie)),
+        ErrorCode.INVALID_REQUEST);
+
+    mockMvc
+        .perform(jsonPostAs(UPLOADS + "/" + id + "/complete", "{\"sheetName\":\"고객\"}", cookie))
+        .andExpect(status().isOk());
+    JsonNode done = view(cookie, id);
+    assertThat(done.get("status").asString()).isEqualTo("COMPLETED");
+    assertThat(done.get("createdRows").asInt()).isEqualTo(2);
+    assertThat(jdbcTemplate.queryForList("SELECT file_name FROM import_batch", String.class))
+        .containsExactly("고객 고객 2-3행.csv");
+  }
+
+  @Test
+  void 처음에_고른_시트는_이어서_나눌_때도_그대로_쓴다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long id = sentWorkbook(cookie, ",\"sheetName\":\"고객\"");
+    jdbcTemplate.update(
+        "UPDATE import_upload SET status = 'SPLITTING', total_rows = 2, total_files = 1,"
+            + " run_token = 1, run_attempts = 1, heartbeat_at = now() - interval '5 minutes'"
+            + " WHERE id = ?",
+        id);
+
+    splitter.dispatch(id);
+
+    assertThat(view(cookie, id).get("status").asString()).isEqualTo("COMPLETED");
+    assertThat(jdbcTemplate.queryForList("SELECT file_name FROM import_batch", String.class))
+        .containsExactly("고객 고객 2-3행.csv");
   }
 
   @Test

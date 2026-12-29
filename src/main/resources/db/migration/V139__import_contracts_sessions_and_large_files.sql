@@ -41,6 +41,8 @@ CREATE TABLE public.import_upload (
     file_name varchar(255) NOT NULL,
     file_size bigint NOT NULL CHECK (file_size > 0),
     file_sha256 varchar(64) NOT NULL,
+    selected_sheet_name varchar(255),
+    sheet_names text[],
     part_bytes integer NOT NULL CHECK (part_bytes > 0),
     part_count integer NOT NULL CHECK (part_count > 0),
     status varchar(10) NOT NULL DEFAULT 'UPLOADING'
