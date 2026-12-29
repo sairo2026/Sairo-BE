@@ -215,7 +215,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   @MockitoSpyBean private RefundSubscriptionEndService subscriptionEnds;
 
   @Autowired
-  @Qualifier("billingKeyCipher") private TextCipher billingKeyCipher;
+  @Qualifier("billingKeyCipher")
+  private TextCipher billingKeyCipher;
 
   @DynamicPropertySource
   static void enableLaunchPaidPromotion(DynamicPropertyRegistry properties) {
@@ -339,10 +340,11 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         ErrorCode.VERIFIED_EMAIL_REQUIRED);
     assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isZero();
     setEmailVerified(principal.userId(), true);
-    assertThat(promotions.consent(principal, consentRequest(ready), "lpp-consent-" + plan).state())
-        .isEqualTo(State.READY_FOR_FIRST_PAYMENT);
-    assertThat(promotions.consent(principal, consentRequest(ready), "lpp-consent-" + plan).state())
-        .isEqualTo(State.READY_FOR_FIRST_PAYMENT);
+    PromotionStatus consented =
+        promotions.consent(principal, consentRequest(ready), "lpp-consent-" + plan);
+    assertThat(consented.state()).isEqualTo(State.READY_FOR_FIRST_PAYMENT);
+    assertThat(promotions.consent(principal, consentRequest(ready), "lpp-consent-" + plan))
+        .isEqualTo(consented);
     setEmailVerified(principal.userId(), false);
     assertThat(promotions.consent(principal, consentRequest(ready), "lpp-consent-" + plan).state())
         .isEqualTo(State.READY_FOR_FIRST_PAYMENT);

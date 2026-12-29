@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 
@@ -316,7 +317,10 @@ class ContractScheduleFollowupIntegrationTest extends ContractIntegrationTestBas
     long second = schedule(id, "BALANCE", 2, today().plusDays(25), 40_000_000);
 
     assertThat(settlement(id)).isEqualTo("PARTIAL");
-    assertThat(task("CONTRACT_BALANCE", id)).containsEntry("status", "TODO");
+    assertThat(task("CONTRACT_BALANCE", id))
+        .containsEntry("status", "TODO")
+        .containsEntry("due_date", Date.valueOf(today().plusDays(25)));
+    assertThat(balanceDue(id)).isEqualTo(today().plusDays(25).toString());
     pay(second, 40_000_000, "");
     assertThat(settlement(id)).isEqualTo("COMPLETE");
     assertThat(task("CONTRACT_BALANCE", id)).containsEntry("status", "DONE");
@@ -353,6 +357,62 @@ class ContractScheduleFollowupIntegrationTest extends ContractIntegrationTestBas
     assertThat(task("CONTRACT_INTERIM", id)).containsEntry("status", "DONE");
   }
 
+  private String balanceDue(long contractId) throws Exception {
+    for (JsonNode item :
+        getJson("/api/contracts/" + contractId + "/followup-plan", ownerCookie).get("items")) {
+      if ("BALANCE".equals(item.get("kind").asString())) {
+        return item.get("dueDate").asString();
+      }
+    }
+    return null;
+  }
+
+  private boolean waitsForUs(Future<?> other) {
+    boolean waiting = false;
+    for (int i = 0; i < 100 && !waiting && !other.isDone(); i++) {
+      jdbcTemplate.queryForList("SELECT pg_sleep(0.1)::text", String.class);
+      waiting =
+          Boolean.TRUE.equals(
+              jdbcTemplate.queryForObject(
+                  "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND"
+                      + " pg_backend_pid() = ANY (pg_blocking_pids(pid)))",
+                  Boolean.class));
+    }
+    return waiting;
+  }
+
+  private static String balanceKey(long contractId) {
+    return "contract-schedule-notice:" + contractId + ":BALANCE:0:" + today().plusDays(7) + ":D7";
+  }
+
+  private void publishBetweenChecks(long contractId, String change, Object... args)
+      throws Exception {
+    TransactionTemplate separate = new TransactionTemplate(transactionManager);
+    separate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    var pool = Executors.newSingleThreadExecutor();
+    try {
+      Future<Integer> published =
+          new TransactionTemplate(transactionManager)
+              .execute(
+                  tx -> {
+                    tx.setRollbackOnly();
+                    jdbcTemplate.update(
+                        "INSERT INTO system_job_run (job_name, office_id, idempotency_key, status,"
+                            + " scheduled_at) VALUES ('contract-schedule-notice', ?, ?,"
+                            + " 'RUNNING', now())",
+                        officeId,
+                        balanceKey(contractId));
+                    Future<Integer> submitted = pool.submit(() -> noticeService.publishDue());
+                    assertThat(waitsForUs(submitted)).isTrue();
+                    separate.executeWithoutResult(inner -> jdbcTemplate.update(change, args));
+                    return submitted;
+                  });
+      published.get(60, TimeUnit.SECONDS);
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
   private int publishWhile(String change, Object... args) throws Exception {
     var pool = Executors.newSingleThreadExecutor();
     try {
@@ -362,16 +422,7 @@ class ContractScheduleFollowupIntegrationTest extends ContractIntegrationTestBas
                   tx -> {
                     jdbcTemplate.update(change, args);
                     Future<Integer> submitted = pool.submit(() -> noticeService.publishDue());
-                    boolean waiting = false;
-                    for (int i = 0; i < 100 && !waiting && !submitted.isDone(); i++) {
-                      jdbcTemplate.queryForList("SELECT pg_sleep(0.1)::text", String.class);
-                      waiting =
-                          Boolean.TRUE.equals(
-                              jdbcTemplate.queryForObject(
-                                  "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND"
-                                      + " pg_backend_pid() = ANY (pg_blocking_pids(pid)))",
-                                  Boolean.class));
-                    }
+                    assertThat(waitsForUs(submitted)).isTrue();
                     return submitted;
                   });
       return published.get(60, TimeUnit.SECONDS);
@@ -434,5 +485,145 @@ class ContractScheduleFollowupIntegrationTest extends ContractIntegrationTestBas
         "SELECT count(*) FROM notification WHERE notification_type = 'CONTRACT_SCHEDULE_DUE' AND"
             + " recipient_user_id = ?",
         staff.user().getId());
+  }
+
+  @Test
+  void 두_번째_확인_직전에_잔금일이_바뀌었다가_되돌아오면_알림을_다시_보낸다() throws Exception {
+    long id = dueContract();
+
+    publishBetweenChecks(
+        id,
+        "UPDATE contract SET balance_due_date = ? WHERE id = ?",
+        Date.valueOf(today().plusDays(5)),
+        id);
+    assertThat(notices(id, "잔금 예정일")).isZero();
+    assertThat(text("SELECT status FROM system_job_run WHERE idempotency_key = ?", balanceKey(id)))
+        .isEqualTo("FAILED");
+
+    jdbcTemplate.update(
+        "UPDATE contract SET balance_due_date = ? WHERE id = ?",
+        Date.valueOf(today().plusDays(7)),
+        id);
+    noticeService.publishDue();
+    noticeService.publishDue();
+    assertThat(notices(id, "잔금 예정일이 7일 남았습니다")).isEqualTo(1);
+  }
+
+  @Test
+  void 두_번째_확인_직전에_잔금이_끝났다가_되돌아오면_알림을_다시_보낸다() throws Exception {
+    long id = dueContract();
+
+    publishBetweenChecks(id, "UPDATE contract SET settlement_status = 'COMPLETE' WHERE id = ?", id);
+    assertThat(notices(id, "잔금 예정일")).isZero();
+
+    jdbcTemplate.update("UPDATE contract SET settlement_status = 'SCHEDULED' WHERE id = ?", id);
+    noticeService.publishDue();
+    noticeService.publishDue();
+    assertThat(notices(id, "잔금 예정일이 7일 남았습니다")).isEqualTo(1);
+  }
+
+  @Test
+  void 두_번째_확인_직전에_담당자가_바뀌어도_새_담당자에게_보낸다() throws Exception {
+    TestData.Staff before = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    TestData.Staff after = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long id = dueContract();
+    jdbcTemplate.update(
+        "UPDATE contract SET managing_membership_id = ? WHERE id = ?",
+        before.membership().getId(),
+        id);
+
+    publishBetweenChecks(
+        id,
+        "UPDATE contract SET managing_membership_id = ? WHERE id = ?",
+        after.membership().getId(),
+        id);
+
+    assertThat(scheduleNoticesOf(before)).isZero();
+    assertThat(scheduleNoticesOf(after)).isPositive();
+  }
+
+  @Test
+  void 잔금일이_미정이면_아직_내지_않은_가장_빠른_회차의_날짜를_쓴다() throws Exception {
+    long id =
+        create(property, sale(ownerMembership, today(), ""), ownerCookie)
+            .get("contractId")
+            .longValue();
+    long first = schedule(id, "BALANCE", 1, today().plusDays(5), 60_000_000);
+    assertThat(task("CONTRACT_BALANCE", id))
+        .containsEntry("due_date", Date.valueOf(today().plusDays(5)));
+    pay(first, 60_000_000, "");
+    assertThat(task("CONTRACT_BALANCE", id)).containsEntry("status", "DONE");
+
+    long second = schedule(id, "BALANCE", 2, today().plusDays(7), 40_000_000);
+
+    assertThat(task("CONTRACT_BALANCE", id))
+        .containsEntry("status", "TODO")
+        .containsEntry("due_date", Date.valueOf(today().plusDays(7)));
+    assertThat(balanceDue(id)).isEqualTo(today().plusDays(7).toString());
+    noticeService.publishDue();
+    assertThat(notices(id, "잔금 예정일이 7일 남았습니다")).isEqualTo(1);
+    assertThat(notices(id, "잔금 예정일이 5일 남았습니다")).isZero();
+
+    pay(second, 40_000_000, "");
+    assertThat(task("CONTRACT_BALANCE", id)).containsEntry("status", "DONE");
+  }
+
+  @Test
+  void 앞_회차를_내면_끝낸_잔금_업무도_다음_회차로_다시_열린다() throws Exception {
+    long id =
+        create(property, sale(ownerMembership, today(), ""), ownerCookie)
+            .get("contractId")
+            .longValue();
+    long first = schedule(id, "BALANCE", 1, today().plusDays(5), 60_000_000);
+    schedule(id, "BALANCE", 2, today().plusDays(35), 40_000_000);
+    finishTasks(id);
+
+    pay(first, 60_000_000, "");
+
+    assertThat(task("CONTRACT_BALANCE", id))
+        .containsEntry("status", "TODO")
+        .containsEntry("due_date", Date.valueOf(today().plusDays(35)));
+  }
+
+  private void finishTasks(long contractId) {
+    jdbcTemplate.update(
+        "UPDATE task SET status = 'DONE', completed_at = now() WHERE source_id = ? AND source_type"
+            + " IN ('CONTRACT_INTERIM','CONTRACT_BALANCE')",
+        contractId);
+  }
+
+  private long correct(long scheduleId, long amount, long transactionId) throws Exception {
+    return pay(
+        scheduleId,
+        amount,
+        ",\"supersedesTransactionId\":" + transactionId + ",\"correctionReason\":\"금액 오기록\"");
+  }
+
+  @Test
+  void 대금을_정정하면_지급이_풀린_회차의_업무만_다시_연다() throws Exception {
+    long id = createJeonse(property, today().plusDays(20), today().plusYears(2));
+    long deposit = schedule(id, "DEPOSIT", 1, today(), 30_000_000);
+    long interim = schedule(id, "INTERIM", 1, today().plusDays(10), 50_000_000);
+    long balance = schedule(id, "BALANCE", 1, today().plusDays(20), 60_000_000);
+    long depositPaid = pay(deposit, 30_000_000, "");
+    finishTasks(id);
+
+    correct(deposit, 10_000_000, depositPaid);
+    assertThat(task("CONTRACT_INTERIM", id)).containsEntry("status", "DONE");
+    assertThat(task("CONTRACT_BALANCE", id)).containsEntry("status", "DONE");
+
+    long part = pay(interim, 20_000_000, "");
+    finishTasks(id);
+    long full = correct(interim, 50_000_000, part);
+    assertThat(task("CONTRACT_INTERIM", id)).containsEntry("status", "DONE");
+    correct(interim, 10_000_000, full);
+    assertThat(task("CONTRACT_INTERIM", id)).containsEntry("status", "TODO");
+    assertThat(task("CONTRACT_BALANCE", id)).containsEntry("status", "DONE");
+
+    finishTasks(id);
+    long balancePaid = pay(balance, 60_000_000, "");
+    correct(balance, 10_000_000, balancePaid);
+    assertThat(task("CONTRACT_BALANCE", id)).containsEntry("status", "TODO");
+    assertThat(task("CONTRACT_INTERIM", id)).containsEntry("status", "DONE");
   }
 }

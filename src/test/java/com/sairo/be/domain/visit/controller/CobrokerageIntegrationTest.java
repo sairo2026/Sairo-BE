@@ -389,13 +389,18 @@ class CobrokerageIntegrationTest extends VisitOutcomeTestBase {
                 "{\"granteeOfficeId\":" + f.owner().office().getId() + ",\"shareItems\":[]}",
                 f.cookie())),
         ErrorCode.APPLY_GRANT_TARGET_INVALID);
+    JsonNode[] replies = new JsonNode[2];
     for (int i = 0; i < 2; i++) {
-      mockMvc
-          .perform(
-              jsonPostAs(offersUrl(f), body(partner, ""), f.cookie())
-                  .header("Idempotency-Key", "offer-1"))
-          .andExpect(status().isCreated());
+      replies[i] =
+          AuthFlowSupport.json(
+              mockMvc
+                  .perform(
+                      jsonPostAs(offersUrl(f), body(partner, ""), f.cookie())
+                          .header("Idempotency-Key", "offer-1"))
+                  .andExpect(status().isCreated())
+                  .andReturn());
     }
+    assertThat(replies[1]).isEqualTo(replies[0]);
     assertThat(count("SELECT count(*) FROM visit_cobrokerage_offer")).isEqualTo(1);
   }
 

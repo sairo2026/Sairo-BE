@@ -67,6 +67,14 @@ jobs:
             *OfficeWriteRestrictionIntegrationTest
             *OpenApiDocumentationTest
             *IdempotentRegistrationIntegrationTest
+            com.sairo.be.domain.task.*
+            *FlatRateContractIntegrationTest
+            *FlatRateQuoteIntegrationTest
+            *LaunchPaidPromotionIntegrationTest
+            *GeneralFirstPaidAndRequoteIntegrationTest
+            *PurchaseConsentIntegrationTest
+            *ImportUploadIntegrationTest
+            *PropertyPhotoUploadIntegrationTest
             *ErrorCode*
         run: |
           set -euo pipefail

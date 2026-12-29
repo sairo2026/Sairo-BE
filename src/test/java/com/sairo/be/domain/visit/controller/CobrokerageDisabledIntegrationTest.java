@@ -7,14 +7,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
-import com.sairo.be.support.VisitRequestIntegrationTestBase;
+import com.sairo.be.support.VisitOutcomeTestBase;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.Test;
 
 @IntegrationTest
-class CobrokerageDisabledIntegrationTest extends VisitRequestIntegrationTestBase {
+class CobrokerageDisabledIntegrationTest extends VisitOutcomeTestBase {
 
   @Test
   void 스위치가_꺼져_있으면_제안을_만들_수_없고_목록은_빈_상태다() throws Exception {
@@ -131,5 +132,67 @@ class CobrokerageDisabledIntegrationTest extends VisitRequestIntegrationTestBase
                 "SELECT count(*) FROM visit_property_apply_grant WHERE revoked_at IS NOT NULL",
                 Long.class))
         .isEqualTo(1);
+  }
+
+  @Test
+  void 스위치를_끄면_제안으로_공유한_상세주소는_확정한_방문에서도_가리고_기존_허용은_그대로_보인다() throws Exception {
+    RequestFixture f = requestFixture();
+    TestData.Staff partner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(partner);
+    long partnerOffice = partner.office().getId();
+    jdbcTemplate.update(
+        "INSERT INTO office_registration (applicant_user_id, status, entity_type,"
+            + " registration_authority, real_estate_license_number, business_registration_number,"
+            + " requested_office_name, requested_representative_name,"
+            + " requested_representative_phone, requested_address, applicant_registration_relation,"
+            + " resulting_office_id, reviewed_at) VALUES (?, 'APPROVED', 'INDIVIDUAL', '서울', ?,"
+            + " '1234567890', '사무소', '홍대표', '010-0000-0000', '서울', '대표', ?, now())",
+        partner.user().getId(),
+        "LIC-" + partnerOffice,
+        partnerOffice);
+    jdbcTemplate.update(
+        "UPDATE property SET address_detail = '101동 1203호' WHERE id = ?", f.propertyId());
+    long offerId = existingOffer(f, partner, today() + "T00:00:00+09:00");
+    long id =
+        createCoordination(
+                cookie,
+                insertCustomer(partnerOffice, partner.membership().getId(), "박수요"),
+                null,
+                today(),
+                today().plusDays(10),
+                f.propertyId())
+            .get("coordinationId")
+            .longValue();
+    long candidateId =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM visit_candidate_property WHERE coordination_id = ?", Long.class, id);
+    submitCustomerSlots(cookie, id, visitDay(), 10, 16);
+    setCoordinationStatus(id, "FINAL_CONFIRMATION_REQUIRED");
+    long requestId =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(
+                        jsonPostAs(
+                            requestUrl(id),
+                            requestBody(candidateId, visitDay(), "10:00", "10:30"),
+                            cookie))
+                    .andExpect(status().isCreated())
+                    .andReturn())
+            .get("requestId")
+            .longValue();
+    selectNow(issueApproverToken(f.cookie(), f.propertyId(), f.approvalId()), requestId)
+        .andExpect(status().isOk());
+
+    mockMvc
+        .perform(authedGet(coordinationUrl(id), cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("CONFIRMED"))
+        .andExpect(jsonPath("$.candidateProperties[0].propertyAddressDetail").doesNotExist());
+
+    jdbcTemplate.update("DELETE FROM visit_cobrokerage_offer WHERE id = ?", offerId);
+    mockMvc
+        .perform(authedGet(coordinationUrl(id), cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.candidateProperties[0].propertyAddressDetail").value("101동 1203호"));
   }
 }

@@ -81,6 +81,10 @@ class StaffCoordinationIntegrationTest extends VisitSelectionTestBase {
     return ",\"customerConsentMethod\":\"PHONE\",\"customerConsentedAt\":\"" + minutesAgo(3) + "\"";
   }
 
+  private static String customerConsentNow() {
+    return ",\"customerConsentMethod\":\"PHONE\",\"customerConsentedAt\":\"" + Instant.now() + "\"";
+  }
+
   private ResultActions confirm(long coordinationId, String body, Cookie cookie) throws Exception {
     return mockMvc.perform(jsonPostAs(base(coordinationId) + "/phone-confirmations", body, cookie));
   }
@@ -282,7 +286,7 @@ class StaffCoordinationIntegrationTest extends VisitSelectionTestBase {
   void 승인자_조건_밖_시간은_예외_동의를_밝혀야_확정하고_조건이_바뀌면_다시_살핀다() throws Exception {
     RequestFixture f = requestFixture();
     LocalDate day = today().plusDays(3);
-    String consents = approverConsent() + customerConsent();
+    String consents = approverConsent() + customerConsentNow();
 
     assertError(
             confirm(
@@ -877,5 +881,325 @@ class StaffCoordinationIntegrationTest extends VisitSelectionTestBase {
     }
     assertThat(scheduleItemCount(f.coordinationId()) + scheduleItemCount(own.coordinationId()))
         .isEqualTo(1);
+  }
+
+  private String reissuedToken(Cookie cookie, long coordinationId) throws Exception {
+    return AuthFlowSupport.json(
+            mockMvc
+                .perform(jsonPostAs(base(coordinationId) + "/customer-link/reissue", "", cookie))
+                .andExpect(status().isOk())
+                .andReturn())
+        .get("token")
+        .asString();
+  }
+
+  private void requireCustomerMismatch(ResultActions result) throws Exception {
+    assertError(result, ErrorCode.APPROVER_CONDITION_VIOLATED)
+        .andExpect(jsonPath("$.violatedRules", contains("CUSTOMER_TIME_MISMATCH")));
+  }
+
+  @Test
+  void 고객이_시간을_거두거나_바꾸기_전에_받은_전화_동의로는_확정하지_않는다() throws Exception {
+    RequestFixture f = requestFixture();
+    LocalDate day = today().plusDays(4);
+    for (String answer : new String[] {"", slot(day, 13, 15)}) {
+      long id = freshCoordination(f, "김번복");
+      String token = issueToken(f.cookie(), id);
+      sendTimes(token, slot(day, 9, 11), "times-1");
+      sendTimes(token, answer, "times-2");
+      String before =
+          confirmBody(
+              candidateOf(id), day, "10:00", "10:30", approverConsent() + customerConsent());
+
+      requireCustomerMismatch(confirm(id, before, f.cookie()));
+      reissuedToken(f.cookie(), id);
+      requireCustomerMismatch(confirm(id, before, f.cookie()));
+      assertThat(scheduleItemCount(id)).isZero();
+    }
+    long agreed = freshCoordination(f, "김합의");
+    String token = issueToken(f.cookie(), agreed);
+    sendTimes(token, slot(day, 9, 11), "times-1");
+    sendTimes(token, "", "times-2");
+    confirm(
+            agreed,
+            confirmBody(
+                candidateOf(agreed),
+                day,
+                "10:00",
+                "10:30",
+                approverConsent() + customerConsentNow()),
+            f.cookie())
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.coordinationStatus").value("CONFIRMED"));
+  }
+
+  @Test
+  void 전화로_시간을_바꿔_말했으면_그_전_통화의_동의로는_확정하지_않는다() throws Exception {
+    RequestFixture f = requestFixture();
+    long id = freshCoordination(f, "김변경");
+    LocalDate day = today().plusDays(4);
+    recordTimes(id, availability(day, 13, 15, minutesAgo(1)), f.cookie())
+        .andExpect(status().isCreated());
+
+    requireCustomerMismatch(
+        confirm(
+            id,
+            confirmBody(
+                candidateOf(id), day, "10:00", "10:30", approverConsent() + customerConsent()),
+            f.cookie()));
+  }
+
+  @Test
+  void 승인자가_직접_조건을_바꾸기_전에_받은_전화_동의로는_예외_확정을_하지_않는다() throws Exception {
+    RequestFixture f = requestFixture();
+    jdbcTemplate.update(
+        "UPDATE visit_approver_condition SET source = 'DIRECT', recorded_by_membership_id = NULL,"
+            + " registered_at = now() WHERE approval_id = ?",
+        f.approvalId());
+    LocalDate day = today().plusDays(3);
+    String outside = customerConsentNow() + ",\"outsideApprovedTime\":true";
+
+    assertError(
+            confirm(
+                f.coordinationId(),
+                confirmBody(f.candidateId(), day, "19:00", "19:30", approverConsent() + outside),
+                f.cookie()),
+            ErrorCode.APPROVER_CONDITION_VIOLATED)
+        .andExpect(jsonPath("$.violatedRules", contains("WINDOW_MISMATCH")));
+    confirm(
+            f.coordinationId(),
+            confirmBody(
+                f.candidateId(),
+                day,
+                "19:00",
+                "19:30",
+                ",\"approverConsentMethod\":\"PHONE\",\"approverConsentedAt\":\""
+                    + Instant.now()
+                    + "\""
+                    + outside),
+            f.cookie())
+        .andExpect(status().isCreated());
+  }
+
+  @Test
+  void 고객이_같은_시간을_다시_보낸_뒤_늦게_적은_그_전_통화는_재응답을_덮지_않는다() throws Exception {
+    RequestFixture f = requestFixture();
+    long id = freshCoordination(f, "김재확인");
+    LocalDate day = today().plusDays(4);
+    String token = issueToken(f.cookie(), id);
+    sendTimes(token, slot(day, 9, 11), "times-1");
+    String heardAt = Instant.now().toString();
+    sendTimes(token, slot(day, 9, 11), "times-2");
+
+    recordTimes(id, availability(day, 13, 15, heardAt), f.cookie()).andExpect(status().isCreated());
+
+    get(base(id), f.cookie())
+        .andExpect(jsonPath("$.customerTimeSlots.length()").value(1))
+        .andExpect(jsonPath("$.customerTimeSlots[0].startsAt").value(day + "T09:00:00+09:00"));
+    get(base(id) + "/staff-coordination", f.cookie())
+        .andExpect(jsonPath("$.customerAvailability.inUse").value(false));
+  }
+
+  private void revokeApproval(RequestFixture f) throws Exception {
+    mockMvc
+        .perform(
+            jsonPostAs(
+                    base(f.coordinationId()) + "/access-revocations",
+                    "{\"approvalId\":"
+                        + f.approvalId()
+                        + ",\"revokedAt\":\""
+                        + minutesAgo(1)
+                        + "\",\"revocationReason\":\"점유자 요청\"}",
+                    f.cookie())
+                .header("If-Match", String.valueOf(coordinationVersion(f.coordinationId()))))
+        .andExpect(status().isOk());
+  }
+
+  private void requireRevokedReschedule(RequestFixture f, long kept) throws Exception {
+    assertThat(result(kept)).isEqualTo("SCHEDULED");
+    get(base(f.coordinationId()), f.cookie())
+        .andExpect(jsonPath("$.status").value("RESCHEDULE_REQUIRED"))
+        .andExpect(jsonPath("$.scheduleItems[0].state").value("RESCHEDULE_REQUIRED"));
+    assertThat(
+            jdbcTemplate.queryForMap(
+                "SELECT reschedule_trigger_type, reschedule_approval_id FROM visit_coordination"
+                    + " WHERE id = ?",
+                f.coordinationId()))
+        .containsEntry("reschedule_trigger_type", "ACCESS_REVOKED")
+        .containsEntry("reschedule_approval_id", f.approvalId());
+  }
+
+  @Test
+  void 되돌린_뒤_승인이_철회된_방문이_있으면_다시_건너뛰어도_전체를_확정하지_않는다() throws Exception {
+    RequestFixture f = requestFixture();
+    ExtraCandidate extra = addCandidateWithApproval(f);
+    long kept = confirmedItem(f, "10:00", "10:30");
+    skip(f.coordinationId(), extra.candidateId(), f.cookie())
+        .andExpect(jsonPath("$.status").value("CONFIRMED"));
+    restore(f.coordinationId(), extra.candidateId(), f.cookie()).andExpect(status().isOk());
+    revokeApproval(f);
+
+    skip(f.coordinationId(), extra.candidateId(), f.cookie())
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("RESCHEDULE_REQUIRED"));
+
+    requireRevokedReschedule(f, kept);
+  }
+
+  @Test
+  void 마지막_매물을_전화로_확정해도_승인이_철회된_방문이_남아_있으면_재조율로_둔다() throws Exception {
+    RequestFixture f = requestFixture();
+    ExtraCandidate extra = addCandidateWithApproval(f);
+    long kept = confirmedItem(f, "10:00", "10:30");
+    revokeApproval(f);
+
+    confirm(
+            f.coordinationId(),
+            confirmBody(
+                extra.candidateId(), today().plusDays(3), "14:00", "14:30", approverConsent()),
+            f.cookie())
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.coordinationStatus").value("RESCHEDULE_REQUIRED"));
+
+    requireRevokedReschedule(f, kept);
+  }
+
+  @Test
+  void 승인자가_마지막_매물을_골라도_승인이_철회된_방문이_남아_있으면_재조율로_둔다() throws Exception {
+    RequestFixture f = requestFixture();
+    ExtraCandidate extra = addCandidateWithApproval(f);
+    long kept = confirmedItem(f, "10:00", "10:30");
+    revokeApproval(f);
+    long requestId =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(
+                        jsonPostAs(
+                            requestUrl(f.coordinationId()),
+                            requestBody(extra.candidateId(), today().plusDays(3), "14:00", "14:30"),
+                            f.cookie()))
+                    .andExpect(status().isCreated())
+                    .andReturn())
+            .get("requestId")
+            .longValue();
+
+    selectNow(issueApproverToken(f.cookie(), extra.propertyId(), extra.approvalId()), requestId)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.requestStatus").value("CONFIRMED"));
+
+    requireRevokedReschedule(f, kept);
+  }
+
+  @Test
+  void 고객이_시간을_거두면_확정한_방문도_다시_합의해야_전체를_확정한다() throws Exception {
+    RequestFixture f = requestFixture();
+    LocalDate day = today().plusDays(3);
+    ExtraCandidate extra = addCandidateWithApproval(f);
+    String token = reissuedToken(f.cookie(), f.coordinationId());
+    sendTimes(token, slot(day, 10, 16), "times-1");
+    long kept = confirmedItem(f, "10:00", "10:30");
+    sendTimes(token, "", "times-2");
+
+    skip(f.coordinationId(), extra.candidateId(), f.cookie())
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("RESCHEDULE_REQUIRED"));
+    get(base(f.coordinationId()), f.cookie())
+        .andExpect(jsonPath("$.scheduleItems[0].state").value("RESCHEDULE_REQUIRED"));
+
+    confirm(
+            f.coordinationId(),
+            confirmBody(
+                f.candidateId(),
+                day,
+                "11:00",
+                "11:30",
+                approverConsent() + customerConsentNow() + ",\"replacesScheduleItemId\":" + kept),
+            f.cookie())
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.coordinationStatus").value("CONFIRMED"));
+  }
+
+  private ExtraCandidate skippedNext(RequestFixture f) throws Exception {
+    ExtraCandidate extra = addCandidateWithApproval(f);
+    jdbcTemplate.update(
+        "UPDATE visit_candidate_property SET travel_duration_minutes = 15 WHERE id = ?",
+        f.candidateId());
+    skip(f.coordinationId(), extra.candidateId(), f.cookie()).andExpect(status().isOk());
+    confirmedItem(f, "10:00", "10:30");
+    assertThat(coordinationStatus(f.coordinationId())).isEqualTo("CONFIRMED");
+    return extra;
+  }
+
+  @Test
+  void 매물을_되돌리면_앞서_확정한_방문의_이동시간을_다시_잡는다() throws Exception {
+    RequestFixture f = requestFixture();
+    LocalDate day = today().plusDays(3);
+    ExtraCandidate extra = skippedNext(f);
+
+    restore(f.coordinationId(), extra.candidateId(), f.cookie()).andExpect(status().isOk());
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT travel_starts_at = scheduled_end_at AND travel_ends_at = scheduled_end_at"
+                    + " + interval '15 minutes' FROM visit_schedule_item WHERE coordination_id = ?",
+                Boolean.class,
+                f.coordinationId()))
+        .isTrue();
+    long next = freshCoordination(f, "김다음");
+    assertError(
+            confirm(
+                next,
+                confirmBody(
+                    candidateOf(next),
+                    day,
+                    "10:35",
+                    "11:05",
+                    approverConsent() + customerConsentNow()),
+                f.cookie()),
+            ErrorCode.APPROVER_CONDITION_VIOLATED)
+        .andExpect(jsonPath("$.violatedRules", hasItem("TRAVEL_CONFLICT")));
+  }
+
+  @Test
+  void 되돌리면_필요한_이동시간에_다른_방문이_있으면_되돌리지_않는다() throws Exception {
+    RequestFixture f = requestFixture();
+    ExtraCandidate extra = skippedNext(f);
+    long other = freshCoordination(f, "김겹침");
+    insertBusyItem(
+        other,
+        candidateOf(other),
+        f.owner().office().getId(),
+        today().plusDays(3),
+        "10:35",
+        "11:05",
+        null);
+
+    assertError(
+            restore(f.coordinationId(), extra.candidateId(), f.cookie()),
+            ErrorCode.APPROVER_CONDITION_VIOLATED)
+        .andExpect(jsonPath("$.violatedRules", contains("TRAVEL_CONFLICT")));
+
+    assertThat(coordinationStatus(f.coordinationId())).isEqualTo("CONFIRMED");
+    get(base(f.coordinationId()) + "/staff-coordination", f.cookie())
+        .andExpect(jsonPath("$.skippedCandidates.length()").value(1));
+  }
+
+  @Test
+  void 같은_멱등_키로_보낸_고객_시간_기록은_첫_응답을_그대로_돌려준다() throws Exception {
+    RequestFixture f = requestFixture();
+    long id = freshCoordination(f, "김재전송");
+    String body = availability(today().plusDays(4), 13, 15, minutesAgo(10));
+    JsonNode[] replies = new JsonNode[2];
+    for (int i = 0; i < 2; i++) {
+      replies[i] =
+          AuthFlowSupport.json(
+              mockMvc
+                  .perform(
+                      jsonPostAs(base(id) + "/customer-availability", body, f.cookie())
+                          .header("Idempotency-Key", "heard-1"))
+                  .andExpect(status().isCreated())
+                  .andReturn());
+    }
+    assertThat(replies[1]).isEqualTo(replies[0]);
   }
 }

@@ -859,4 +859,44 @@ class ContractRecordIntegrationTest extends ContractIntegrationTestBase {
         .perform(authedGet(url, ownerCookie))
         .andExpect(jsonPath("$.items[0].paymentStatus").value("PAID"));
   }
+
+  private JsonNode replayed(String url, String body) throws Exception {
+    JsonNode first = keyedPost(url, body, "replay-1");
+    assertThat(keyedPost(url, body, "replay-1")).as(url).isEqualTo(first);
+    return first;
+  }
+
+  @Test
+  void 계약과_중개보수와_대금의_재전송은_첫_응답을_그대로_돌려준다() throws Exception {
+    replayed(
+        "/api/properties/" + property + "/contracts/drafts",
+        "{\"dealType\":\"SALE\",\"managingMembershipId\":" + ownerMembership + "}");
+    long id =
+        replayed(
+                "/api/properties/" + property + "/contracts",
+                sale(ownerMembership, today().minusDays(3), ""))
+            .get("contractId")
+            .longValue();
+    long feeId =
+        replayed(
+                "/api/contracts/" + id + "/fees",
+                feeBody(
+                    "SELLER_LANDLORD", partyId(id, "sellerLandlordParties", 0), 1_000_000, 100_000))
+            .get("feeId")
+            .longValue();
+    replayed("/api/contract-fees/" + feeId + "/transactions", txBody("RECEIPT", 500_000, ""));
+    long scheduleId =
+        replayed(
+                "/api/contracts/" + id + "/payment-schedules",
+                "{\"installmentType\":\"DEPOSIT\",\"sequenceNo\":1,\"scheduledDate\":\""
+                    + today()
+                    + "\",\"scheduledAmount\":30000000}")
+            .get("scheduleId")
+            .longValue();
+    replayed(
+        "/api/payment-schedules/" + scheduleId + "/transactions",
+        "{\"actualAmount\":30000000,\"actualDate\":\"" + today() + "\"}");
+    assertThat(longValue("SELECT count(*) FROM contract_payment_transaction")).isEqualTo(1);
+    assertThat(longValue("SELECT count(*) FROM contract_fee_transaction")).isEqualTo(1);
+  }
 }
