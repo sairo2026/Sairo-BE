@@ -132,7 +132,9 @@ public class NotificationDeliveryRepository {
     return jdbcClient
         .sql(
             "SELECT s.status, EXISTS (SELECT 1 FROM subscription_cancellation c WHERE"
-                + " c.subscription_id = s.id AND c.revoked_at IS NULL) AS cancelled FROM"
+                + " c.subscription_id = s.id AND c.revoked_at IS NULL AND NOT"
+                + " billing_cancellation_superseded(c.subscription_id, c.requested_at))"
+                + " AS cancelled FROM"
                 + " subscription s WHERE s.office_id = :office")
         .param("office", officeId)
         .query((rs, i) -> new SubscriptionState(rs.getString("status"), rs.getBoolean("cancelled")))

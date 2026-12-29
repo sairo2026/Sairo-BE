@@ -28,6 +28,7 @@ public class GeneralFirstPaidAccess {
   private final LaunchPromotionEnrollmentService enrollments;
   private final FlatRatePaidConversionService conversions;
   private final LiveChargingGuard guard;
+  private final ResubscriptionAccess resubscriptions;
 
   public GeneralFirstPaidAccess(
       JdbcClient jdbc,
@@ -37,7 +38,8 @@ public class GeneralFirstPaidAccess {
       LaunchPaidPromotionPolicyService promotionPolicies,
       LaunchPromotionEnrollmentService enrollments,
       FlatRatePaidConversionService conversions,
-      LiveChargingGuard guard) {
+      LiveChargingGuard guard,
+      ResubscriptionAccess resubscriptions) {
     this.jdbc = jdbc;
     this.context = context;
     this.queries = queries;
@@ -46,6 +48,7 @@ public class GeneralFirstPaidAccess {
     this.enrollments = enrollments;
     this.conversions = conversions;
     this.guard = guard;
+    this.resubscriptions = resubscriptions;
   }
 
   boolean contractOpenFor(long officeId, boolean globallyEnabled) {
@@ -79,7 +82,7 @@ public class GeneralFirstPaidAccess {
       StaffPrincipal owner, boolean contracted, boolean offerReady, Instant now) {
     long officeId = owner.officeId();
     if (contracted) {
-      return contractedOverview(owner);
+      return contractedOverview(owner, now);
     }
     Optional<Reason> blocked = contractBlock(officeId, now);
     if (blocked.isPresent()) {
@@ -98,13 +101,18 @@ public class GeneralFirstPaidAccess {
     return GeneralFirstPaid.step(offerReady ? Reason.CONTRACT_REQUIRED : Reason.QUOTE_REQUIRED);
   }
 
-  private GeneralFirstPaid contractedOverview(StaffPrincipal owner) {
+  private GeneralFirstPaid contractedOverview(StaffPrincipal owner, Instant now) {
     long officeId = owner.officeId();
     SubscriptionStatus status = context.requireSubscription(officeId).getStatus();
     if (FlatRatePaidConversionService.paidStatus(status)) {
       return GeneralFirstPaid.blocked(Reason.ALREADY_PAID);
     }
-    if (status != SubscriptionStatus.PRE_PAYMENT) {
+    if (status == SubscriptionStatus.ENDED && resubscriptions.openFor(officeId)) {
+      Optional<Reason> blocked = resubscriptions.block(officeId, now);
+      if (blocked.isPresent()) {
+        return GeneralFirstPaid.blocked(blocked.get());
+      }
+    } else if (status != SubscriptionStatus.PRE_PAYMENT) {
       return GeneralFirstPaid.blocked(Reason.SUBSCRIPTION_NOT_ELIGIBLE);
     }
     if (queries.hasInProgressPayment(officeId)) {
@@ -146,6 +154,9 @@ public class GeneralFirstPaidAccess {
     }
     if (context.isInternalTestOffice(officeId)) {
       return Optional.of(Reason.INTERNAL_TEST_OFFICE);
+    }
+    if (facts.status() == SubscriptionStatus.ENDED && resubscriptions.openFor(officeId)) {
+      return resubscriptions.block(officeId, now);
     }
     if (facts.promotionContract()) {
       return Optional.of(Reason.PROMOTION_CONTRACT_ACTIVE);

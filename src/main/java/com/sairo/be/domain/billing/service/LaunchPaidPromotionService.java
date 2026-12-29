@@ -1172,6 +1172,7 @@ public class LaunchPaidPromotionService {
               LEFT JOIN billing_launch_paid_promotion_withdrawal w ON w.contract_id = c.id
               LEFT JOIN billing_launch_paid_promotion_refund_closure x ON x.contract_id = c.id
              WHERE c.office_id = :office AND c.kind = 'LAUNCH_PAID_PROMOTION'
+               AND NOT billing_flat_rate_contract_ended(c.id)
             """)
         .param("office", officeId)
         .query(

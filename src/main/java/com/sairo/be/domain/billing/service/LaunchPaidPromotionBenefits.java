@@ -78,6 +78,7 @@ public class LaunchPaidPromotionBenefits {
              WHERE i.id = :invoice AND i.invoice_kind = 'SUBSCRIPTION'
                AND i.amount = c.promotion_first_amount_won
                AND NOT billing_launch_paid_promotion_withdrawn(c.id)
+               AND NOT billing_flat_rate_contract_ended(c.id)
                AND NOT EXISTS (
                    SELECT FROM billing_launch_paid_promotion_benefit b
                     WHERE b.contract_id = c.id)
@@ -127,6 +128,7 @@ public class LaunchPaidPromotionBenefits {
                  WHERE c.office_id = :office AND c.kind = 'LAUNCH_PAID_PROMOTION'
                    AND i.amount = c.promotion_first_amount_won
                    AND NOT billing_launch_paid_promotion_withdrawn(c.id)
+                   AND NOT billing_flat_rate_contract_ended(c.id)
                    AND NOT EXISTS (
                        SELECT FROM billing_launch_paid_promotion_benefit b
                         WHERE b.contract_id = c.id)
@@ -151,6 +153,7 @@ public class LaunchPaidPromotionBenefits {
                  WHERE c.office_id = :office AND c.kind = 'LAUNCH_PAID_PROMOTION'
                    AND c.promotion_first_amount_won = :amount
                    AND NOT billing_launch_paid_promotion_withdrawn(c.id)
+                   AND NOT billing_flat_rate_contract_ended(c.id)
                    AND NOT EXISTS (
                        SELECT FROM billing_launch_paid_promotion_benefit b
                         WHERE b.contract_id = c.id))

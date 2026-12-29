@@ -33,6 +33,7 @@ import com.sairo.be.domain.billing.service.GeneralFlatRateEvidence.Acknowledgeme
 import com.sairo.be.domain.billing.service.InvoiceIssuer;
 import com.sairo.be.domain.billing.service.LaunchPromotionEnrollmentService;
 import com.sairo.be.domain.billing.service.PromotionService;
+import com.sairo.be.domain.billing.service.ResubscriptionAccess;
 import com.sairo.be.domain.legal.service.TermsCatalogService;
 import com.sairo.be.domain.office.entity.Office;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
@@ -148,6 +149,7 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
   @Autowired private BillingCustomerRepository billingCustomers;
   @Autowired private BillingQueryRepository billingQueries;
   @Autowired private BillingContextService billingContext;
+  @Autowired private ResubscriptionAccess resubscriptions;
   @Autowired private PaymentGatewayRouter gatewayRouter;
   @Autowired private IdempotentRequests idempotentRequests;
   @Autowired private ObjectMapper objectMapper;
@@ -425,6 +427,7 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
             billingCustomers,
             billingQueries,
             billingContext,
+            resubscriptions,
             gatewayRouter,
             idempotentRequests,
             objectMapper,

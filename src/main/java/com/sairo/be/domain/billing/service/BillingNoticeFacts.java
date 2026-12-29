@@ -82,7 +82,8 @@ public class BillingNoticeFacts {
         Boolean.TRUE.equals(
             jdbc.sql(
                     "SELECT EXISTS (SELECT 1 FROM subscription_cancellation c WHERE"
-                        + " c.subscription_id = :subscription AND c.revoked_at IS NULL)")
+                        + " c.subscription_id = :subscription AND c.revoked_at IS NULL AND NOT"
+                        + " billing_cancellation_superseded(c.subscription_id, c.requested_at))")
                 .param("subscription", subscriptionId)
                 .query(Boolean.class)
                 .single());

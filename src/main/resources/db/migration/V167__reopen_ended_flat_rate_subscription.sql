@@ -53,6 +53,14 @@ RETURNS boolean LANGUAGE sql STABLE AS $$
         SELECT FROM billing_flat_rate_contract_closure x WHERE x.contract_id = target_contract);
 $$;
 
+CREATE FUNCTION billing_cancellation_superseded(target_subscription bigint, requested timestamptz)
+RETURNS boolean LANGUAGE sql STABLE AS $$
+    SELECT EXISTS (
+        SELECT FROM billing_flat_rate_contract c
+          JOIN subscription s ON s.office_id = c.office_id
+         WHERE s.id = target_subscription AND c.contract_round > 1 AND c.confirmed_at > requested);
+$$;
+
 CREATE FUNCTION billing_resubscription_contract_valid(n billing_flat_rate_contract)
 RETURNS boolean LANGUAGE sql STABLE AS $$
     SELECT EXISTS (

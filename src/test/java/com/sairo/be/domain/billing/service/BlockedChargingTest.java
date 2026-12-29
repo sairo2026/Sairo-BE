@@ -315,6 +315,7 @@ class BlockedChargingTest {
     DirectPaymentService service =
         new DirectPaymentService(
             mock(BillingContextService.class),
+            mock(ResubscriptionAccess.class),
             subscriptionRepository,
             invoiceRepository,
             customerRepository,

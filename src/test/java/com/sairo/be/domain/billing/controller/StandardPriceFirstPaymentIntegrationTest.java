@@ -38,6 +38,7 @@ import com.sairo.be.domain.billing.service.LaunchPromotionEnrollmentService;
 import com.sairo.be.domain.billing.service.LaunchPromotionPolicy;
 import com.sairo.be.domain.billing.service.LiveChargingGuard;
 import com.sairo.be.domain.billing.service.ReconciliationAlertService;
+import com.sairo.be.domain.billing.service.ResubscriptionAccess;
 import com.sairo.be.domain.billing.service.SubscriptionCurrentService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.ops.service.OpsBillingService;
@@ -173,6 +174,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   @Autowired private FlatRatePaidConversionService conversions;
   @Autowired private LaunchPaidPromotionService promotions;
   @Autowired private DirectPaymentService directPayment;
+  @Autowired private ResubscriptionAccess resubscriptions;
   @Autowired private BillingChargeService chargeService;
   @Autowired private BillingJobService billingJob;
   @Autowired private BillingQueryRepository billingQueries;
@@ -229,6 +231,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     ReflectionTestUtils.setField(guard, "billingProperties", originalGuard[1]);
     ReflectionTestUtils.setField(guard, "testOfficeIds", originalGuard[2]);
     ReflectionTestUtils.setField(guard, "publicLiveBillingEnabled", originalGuard[3]);
+    ReflectionTestUtils.setField(resubscriptions, "officeIds", Set.of());
     clock.runFrom(Instant.now());
     paymentGateway.reset();
   }
@@ -906,6 +909,174 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
         () -> directPayment.retryPayment(office.principal()), ErrorCode.INVALID_TRANSITION);
     assertThat(subscriptionStatus(office)).isEqualTo("ENDED");
     assertThat(paymentGateway.charges()).hasSize(charges);
+  }
+
+  @Test
+  void anEndedOfficeIsNotOfferedANewContractUntilItsResubscriptionIsOpened() {
+    Office office = endedForNonpayment();
+    StaffPrincipal principal = office.principal();
+    Quote quote = acceptedQuote(principal);
+
+    ContractStatus unchanged = contracts.status(principal, quote.quoteId());
+    assertThat(unchanged.offer()).isNull();
+    assertThat(unchanged.contract()).isNotNull();
+    assertOverview(unchanged.generalFirstPaid(), false, Reason.SUBSCRIPTION_NOT_ELIGIBLE);
+    assertBusiness(
+        () -> contracts.confirm(principal, unsupported(quote), null), ErrorCode.INVALID_TRANSITION);
+    assertThat(conversions.status(principal).state())
+        .isEqualTo(FlatRatePaidConversionService.State.NOT_AVAILABLE);
+    assertBusiness(() -> pay(principal), ErrorCode.INVALID_TRANSITION);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract_closure")).isZero();
+  }
+
+  @Test
+  void aResubscribedOfficePaysOnlyOnItsNewContractAndConsent() {
+    Office office = endedForNonpayment();
+    StaffPrincipal principal = office.principal();
+    int charges = paymentGateway.charges().size();
+    openResubscription(office);
+
+    assertBusiness(() -> directPayment.retryPayment(principal), ErrorCode.INVALID_TRANSITION);
+    assertOverview(overview(principal), true, Reason.QUOTE_REQUIRED);
+    contractAgain(office);
+    assertThat(subscriptionStatus(office)).isEqualTo("ENDED");
+    assertOverview(overview(principal), true, Reason.CONSENT_REQUIRED);
+    assertThatThrownBy(() -> pay(principal)).isInstanceOf(BusinessException.class);
+    assertBusiness(() -> directPayment.retryPayment(principal), ErrorCode.INVALID_TRANSITION);
+    assertThat(paymentGateway.charges()).hasSize(charges);
+
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+    assertThat(overview(principal))
+        .isEqualTo(new GeneralFirstPaid(true, true, null, NextAction.PAY));
+    Instant paidFrom = clock.instant().minusSeconds(1);
+    pay(principal);
+
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    assertThat(paymentGateway.charges()).hasSize(charges + 1);
+    assertThat(currentPeriodEnd(office))
+        .isBetween(paidFrom.plus(Duration.ofDays(28)), paidFrom.plus(Duration.ofDays(32)));
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_flat_rate_contract c JOIN"
+                    + " billing_flat_rate_contract_closure x ON x.contract_id = c.id"
+                    + " WHERE c.contract_round = 1"))
+        .isEqualTo(1);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract WHERE contract_round = 2"))
+        .isEqualTo(1);
+    assertBusiness(() -> pay(principal), ErrorCode.INVALID_TRANSITION);
+
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    billingJob.runRenewals(clock.instant());
+    assertThat(paymentGateway.charges()).hasSize(charges + 2);
+    assertThat(paymentGateway.charges().getLast().amount()).isEqualTo(39_000);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+  }
+
+  @Test
+  void aCancellationBeforeResubscribingDoesNotEndTheNewSubscription() {
+    Office office = readyToPay();
+    pay(office.principal());
+    endByCancellation(office);
+    openResubscription(office);
+    contractAgain(office);
+    conversions.consent(office.principal(), consent(conversions.status(office.principal())), null);
+    pay(office.principal());
+
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    billingJob.runRenewals(clock.instant());
+
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    assertThat(paymentGateway.charges()).hasSize(3).allMatch(charge -> charge.amount() == 39_000);
+    endByCancellation(office);
+    assertOverview(overview(office.principal()), true, Reason.QUOTE_REQUIRED);
+  }
+
+  @Test
+  void aPromotionOfficeResubscribesAtTheRegularPriceWithoutAnotherBenefit() {
+    Office office = promotionConsentedBeforeMidnight();
+    payPromotion(office.principal());
+    endByCancellation(office);
+    openResubscription(office);
+    contractAgain(office);
+    conversions.consent(office.principal(), consent(conversions.status(office.principal())), null);
+    Instant paidFrom = clock.instant();
+    pay(office.principal());
+
+    assertThat(paymentGateway.charges().getLast().amount()).isEqualTo(39_000);
+    assertThat(currentPeriodEnd(office)).isBefore(paidFrom.plus(Duration.ofDays(32)));
+    assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_benefit")).isEqualTo(1);
+    assertThat(promotions.status(office.principal(), PlanCode.PERSONAL).offer()).isNull();
+  }
+
+  @Test
+  void resubscribingIsRefusedThirtyDaysAfterTheEnd() {
+    Office office = endedForNonpayment();
+    StaffPrincipal principal = office.principal();
+    openResubscription(office);
+    contractAgain(office);
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+    int charges = paymentGateway.charges().size();
+
+    clock.runFrom(clock.instant().plus(Duration.ofDays(30)));
+
+    assertOverview(overview(principal), false, Reason.SUBSCRIPTION_NOT_ELIGIBLE);
+    assertBusiness(() -> pay(principal), ErrorCode.INVALID_TRANSITION);
+    assertThat(paymentGateway.charges()).hasSize(charges);
+  }
+
+  @Test
+  void anApprovalFoundOnTheFormerSubscriptionStopsTheNewPayment() {
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    pay(principal);
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    billingJob.runRenewals(clock.instant());
+    String orderId = paymentGateway.charges().getLast().orderId();
+    clock.runFrom(clock.instant().plus(Duration.ofHours(2)));
+    paymentGateway.forgetOrder(orderId);
+    long invoiceId = jdbcTemplate.queryForObject("SELECT max(id) FROM billing_invoice", Long.class);
+    assertThat(chargeService.reconcile(invoiceId)).isPresent();
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    clock.runFrom(clock.instant().plus(Duration.ofDays(30)));
+    billingJob.runDelinquency(clock.instant());
+    openResubscription(office);
+    contractAgain(office);
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+
+    paymentGateway.recordApproval(orderId, "stub-payment-" + orderId, 39_000);
+    assertBusiness(() -> pay(principal), ErrorCode.INVALID_TRANSITION);
+
+    assertThat(paymentGateway.charges()).hasSize(2);
+    assertThat(subscriptionStatus(office)).isEqualTo("ENDED");
+    assertThat(count("SELECT count(*) FROM billing_reconciliation_entry")).isEqualTo(1);
+    assertOverview(overview(principal), false, Reason.ELIGIBILITY_UNDER_REVIEW);
+  }
+
+  private void openResubscription(Office office) {
+    ReflectionTestUtils.setField(resubscriptions, "officeIds", Set.of(office.id()));
+  }
+
+  private void contractAgain(Office office) {
+    Quote quote = acceptedQuote(office.principal());
+    contracts.confirm(
+        office.principal(),
+        confirmation(contracts.status(office.principal(), quote.quoteId())),
+        null);
+  }
+
+  private void endByCancellation(Office office) {
+    Instant periodEnd = currentPeriodEnd(office);
+    jdbcTemplate.update(
+        "INSERT INTO subscription_cancellation (subscription_id, requested_at, effective_at,"
+            + " cancelled_by_membership_id) VALUES (?, ?, ?, ?)",
+        office.subscriptionId(),
+        Timestamp.from(clock.instant()),
+        Timestamp.from(periodEnd),
+        office.principal().membershipId());
+    clock.runFrom(periodEnd.plusSeconds(30));
+    billingJob.runRenewals(clock.instant());
+    assertThat(subscriptionStatus(office)).isEqualTo("ENDED");
   }
 
   private Office endedForNonpayment() {

@@ -1,6 +1,7 @@
 package com.sairo.be.domain.billing.service;
 
 import com.sairo.be.domain.billing.entity.BillingChargeAttempt;
+import com.sairo.be.domain.billing.entity.InvoiceStatus;
 import com.sairo.be.domain.billing.repository.BillingChargeAttemptRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
 import com.sairo.be.domain.billing.service.BillingChargeService.MissingOrders;
@@ -39,14 +40,18 @@ public class ClosedOrderRecheck {
   private final TransactionTemplate transactionTemplate;
   private final Clock clock;
 
-  MissingOrders recheck(Long officeId) {
+  MissingOrders recheck(Long officeId, boolean includingCancelledInvoices) {
     Long subscriptionId = subscriptionRepository.findIdByOfficeId(officeId).orElse(null);
     if (subscriptionId == null) {
       return MissingOrders.NONE;
     }
     List<BillingChargeAttempt> closed =
-        attemptRepository.findClosedOnUnpaidInvoices(
-            subscriptionId, clock.instant().minus(RECHECK_AFTER));
+        attemptRepository.findClosedOnInvoices(
+            subscriptionId,
+            includingCancelledInvoices
+                ? List.of(InvoiceStatus.FAILED, InvoiceStatus.CANCELLED)
+                : List.of(InvoiceStatus.FAILED),
+            clock.instant().minus(RECHECK_AFTER));
     Map<Long, Instant> missing = new HashMap<>();
     for (BillingChargeAttempt attempt : closed) {
       if (BillingChargeService.declined(attempt) || BillingChargeService.canceled(attempt)) {
