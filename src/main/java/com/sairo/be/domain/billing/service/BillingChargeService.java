@@ -861,6 +861,7 @@ public class BillingChargeService {
           // 출시 유료 프로모션 첫 할인 결제면 같은 트랜잭션에서 혜택 일정을 기록하고 무료 기간 끝까지 이용 기간을 늘린다.
           launchPaidPromotionBenefits.recordOnPaid(subscription, invoice, now);
           if ("SUBSCRIPTION".equals(invoice.getInvoiceKind())) {
+            attemptRepository.flush();
             notifyPaid(subscription, invoice);
           }
         }

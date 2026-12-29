@@ -18,9 +18,6 @@ public class LateFirstPayments {
              s.current_period_end
         FROM subscription s
         JOIN billing_invoice i ON i.subscription_id = s.id AND i.invoice_kind = 'SUBSCRIPTION'
-        JOIN billing_flat_rate_paid_consent pc ON pc.purchase_consent_id = i.purchase_consent_id
-        JOIN billing_flat_rate_contract c ON c.id = pc.contract_id
-         AND c.kind IN ('GENERAL_FIRST_PAID', 'LAUNCH_PAID_PROMOTION')
         LEFT JOIN billing_launch_paid_promotion_benefit b ON b.first_invoice_id = i.id
        WHERE s.status = 'ACTIVE' AND i.paid_at IS NOT NULL
          AND s.current_period_end <= COALESCE(b.free_period_ends_at, i.billing_period_end)

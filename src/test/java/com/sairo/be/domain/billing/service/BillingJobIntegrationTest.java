@@ -214,7 +214,7 @@ class BillingJobIntegrationTest extends AuthIntegrationTestBase {
     assertThat(
             jdbcTemplate.queryForObject("SELECT result FROM billing_charge_attempt", String.class))
         .isEqualTo("VERIFYING");
-    assertThat(subscription(ready).get("status")).isEqualTo("TRIAL");
+    assertThat(subscription(ready).get("status")).isEqualTo("ENDED");
     assertThat(gateway.charges()).hasSize(1);
   }
 

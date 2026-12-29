@@ -1,6 +1,7 @@
 package com.sairo.be.domain.billing.service;
 
 import com.sairo.be.domain.billing.entity.BillingCustomer;
+import com.sairo.be.domain.billing.repository.LateFirstPayments;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Optional;
@@ -21,7 +22,8 @@ public class BillingNoticeFacts {
       String cardLast4,
       Instant freeEndsAt,
       Long normalMonthlyAmount,
-      boolean cancellationScheduled) {}
+      boolean cancellationScheduled,
+      boolean renewalStopped) {}
 
   private final JdbcClient jdbc;
 
@@ -96,6 +98,7 @@ public class BillingNoticeFacts {
         card.map(value -> value[1]).orElse(null),
         benefit.map(value -> ((Timestamp) value[1]).toInstant()).orElse(null),
         benefit.map(value -> (Long) value[0]).orElse(null),
-        cancelled);
+        cancelled,
+        new LateFirstPayments(jdbc).stopsRenewal(subscriptionId));
   }
 }

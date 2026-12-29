@@ -119,8 +119,10 @@ public class BillingNoticeDispatcher {
     boolean promotion = context.freeEndsAt() != null;
     if (promotion) {
       values.put("무료 종료 일시", format(context.freeEndsAt()));
-      values.put("정상 금액", String.format("%,d", context.normalMonthlyAmount()));
-    } else if (!context.cancellationScheduled()) {
+      if (!context.renewalStopped()) {
+        values.put("정상 금액", String.format("%,d", context.normalMonthlyAmount()));
+      }
+    } else if (!context.cancellationScheduled() && !context.renewalStopped()) {
       values.put("다음 결제일", format(periodEnd));
     }
     return send(

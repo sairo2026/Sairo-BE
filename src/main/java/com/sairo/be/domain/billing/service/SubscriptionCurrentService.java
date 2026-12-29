@@ -99,7 +99,11 @@ public class SubscriptionCurrentService {
         legacyPurchaseAvailable || (!refundClosed && context.allowsNewLegacyPurchase());
     boolean hasPrice = contract.isPresent() || legacyPriceAvailable;
     Instant scheduledChargeAt =
-        promotionActive || !hasPrice ? null : nextChargeAt(subscription, cancellation.isPresent());
+        promotionActive
+                || !hasPrice
+                || queryRepository.renewalStoppedByLateFirstPayment(subscription.getId())
+            ? null
+            : nextChargeAt(subscription, cancellation.isPresent());
     Instant nextChargeAt =
         scheduledChargeAt != null
                 && contract

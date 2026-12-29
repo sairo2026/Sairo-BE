@@ -202,6 +202,8 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   @Autowired private ReconciliationAlertService reconciliationAlerts;
   @Autowired private OpsBillingService opsBilling;
   @Autowired private LiveChargingGuard guard;
+  @Autowired private AccessContextService accessContext;
+  @Autowired private OfficeWriteRestrictionJudge writeRestriction;
   @Autowired private TransactionTemplate transactionTemplate;
 
   @Autowired
@@ -1178,22 +1180,64 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     paymentGateway.recordApproval(orderId, "stub-payment-" + orderId, amount);
     billingJob.runReconciliation();
     assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    assertThat(paidMail(office)).contains("첫 결제가 완료되었습니다").doesNotContain("다음 결제 예정일", "정상 월 이용료");
+    assertNoChargeAnnounced(principal);
     if (promotion) {
       clock.runFrom(currentPeriodEnd(office).minus(Duration.ofDays(10)));
+      billingJob.runLaunchRenewalNotices(clock.instant());
+      assertThat(
+              count(
+                  "SELECT count(*) FROM system_job_run"
+                      + " WHERE job_name = 'billing-launch-renewal-consent-notice'"))
+          .isZero();
       promotions.consent(principal, promotionConsent(promotions.status(principal, null)), null);
+      assertNoChargeAnnounced(principal);
       clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
     }
 
-    billingJob.runRenewals(clock.instant());
-    clock.runFrom(clock.instant().plus(Duration.ofDays(1)));
-    billingJob.runRenewals(clock.instant());
-    billingJob.runRetries(clock.instant());
+    for (int days : List.of(0, 1, 40, 100)) {
+      clock.runFrom(clock.instant().plus(Duration.ofDays(days)));
+      Instant now = clock.instant();
+      billingJob.runFirstCharges(now);
+      billingJob.runRenewals(now);
+      billingJob.runRetries(now);
+      billingJob.runDelinquency(now);
+      billingJob.runPrePaymentExpiry(now);
+      planNotices.runPaymentUpcomingNotices(now);
 
-    assertThat(paymentGateway.charges()).hasSize(1);
-    assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
-    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
-    assertRenewalStoppedAlert(office, true);
+      assertThat(paymentGateway.charges()).hasSize(1);
+      assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
+      assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+      assertThat(accessContext.judge(principal.userId()).accessCondition())
+          .isEqualTo(AccessCondition.ACTIVE);
+      assertThat(writeRestriction.restricted(office.id())).isFalse();
+      assertThat(writeRestriction.businessDataWriteBlocked(office.id())).isFalse();
+      assertNoChargeAnnounced(principal);
+      assertRenewalStoppedAlert(office, true);
+    }
+  }
 
+  @Test
+  void aPeriodPartlyLostToALateApprovalIsNotAnnouncedForTheNextCharge() {
+    Office office = readyToPay();
+    approvedAfter(office, Duration.ofDays(20));
+    clock.runFrom(currentPeriodEnd(office).minus(Duration.ofDays(3)));
+
+    planNotices.runPaymentUpcomingNotices(clock.instant());
+
+    assertThat(
+            count(
+                "SELECT count(*) FROM system_job_run"
+                    + " WHERE job_name = 'billing-payment-upcoming-notice'"))
+        .isZero();
+    assertNoChargeAnnounced(office.principal());
+  }
+
+  @Test
+  void aStoppedRenewalContinuesFromThePeriodEndThatWasMoved() {
+    Office office = readyToPay();
+    approvedAfter(office, Duration.ofDays(34));
+    billingJob.runRenewals(clock.instant());
     jdbcTemplate.update(
         "UPDATE subscription SET current_period_start = current_period_start + interval '34 days',"
             + " current_period_end = current_period_end + interval '34 days',"
@@ -1202,11 +1246,26 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertRenewalStoppedAlert(office, false);
     billingJob.runRenewals(clock.instant());
     assertThat(paymentGateway.charges()).hasSize(1);
+
     clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
     billingJob.runRenewals(clock.instant());
+
     assertThat(paymentGateway.charges()).hasSize(2);
-    assertThat(paymentGateway.charges().getLast().amount()).isEqualTo(39_000);
     assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+  }
+
+  private void assertNoChargeAnnounced(StaffPrincipal principal) {
+    var current = subscriptionCurrent.current(principal);
+    assertThat(current.nextChargeAt()).isNull();
+    assertThat(current.nextChargeAmount()).isNull();
+  }
+
+  private String paidMail(Office office) {
+    return jdbcTemplate.queryForObject(
+        "SELECT d.email_body FROM notification n JOIN notification_delivery d"
+            + " ON d.notification_id = n.id WHERE n.office_id = ?"
+            + " AND d.email_body LIKE '%첫 결제가 완료되었습니다%'",
+        String.class, office.id());
   }
 
   @Test

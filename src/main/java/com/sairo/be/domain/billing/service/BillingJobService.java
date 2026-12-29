@@ -296,7 +296,8 @@ public class BillingJobService {
     for (var target : invoiceIssuer.launchRenewalNotices(now, now.plus(consentWindow))) {
       if ((!launchConversionNoticeEnabled
               && !liveChargingGuard.officeAllowedForScheduledRun(target.officeId()))
-          || testOffices.contains(target.officeId())) {
+          || testOffices.contains(target.officeId())
+          || invoiceIssuer.renewalStoppedByLateFirstPayment(target.subscriptionId())) {
         continue;
       }
       try {
