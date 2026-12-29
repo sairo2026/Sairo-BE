@@ -188,6 +188,7 @@ public class BillingChargeService {
 
   ChargeOutcome chargeConfirmedRetry(Long invoiceId, Runnable validateLockedSubscription) {
     liveChargingGuard.requireChargeAllowed();
+    transactionTemplate.executeWithoutResult(status -> validateLockedSubscription.run());
     try (PaymentSendLock.Held held =
         paymentSendLock.hold(PaymentSendLock.billingInvoice(invoiceId))) {
       requireReleasedOrdersStillUnpaid(invoiceId, false);
