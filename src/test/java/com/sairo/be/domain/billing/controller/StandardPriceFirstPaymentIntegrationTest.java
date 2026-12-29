@@ -564,8 +564,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
 
     addDeputy(office);
     GeneralFirstPaid larger = overview(office.principal());
-    assertThat(larger.available()).isFalse();
-    assertThat(larger.firstPaymentReady()).isFalse();
+    assertOverview(larger, false, Reason.NO_PLAN_FOR_SEATS);
     assertThat(larger.nextAction()).isEqualTo(NextAction.CONTACT_SUPPORT);
     assertBusiness(
         () -> quotes.create(office.principal(), new QuoteRequest(PlanCode.BUSINESS), null),

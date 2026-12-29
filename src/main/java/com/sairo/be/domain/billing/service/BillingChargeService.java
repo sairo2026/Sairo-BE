@@ -65,6 +65,8 @@ public class BillingChargeService {
   private final SubscriptionRepository subscriptionRepository;
   private final BillingCustomerRepository customerRepository;
   private final BillingQueryRepository queryRepository;
+  private final BillingContextService context;
+  private final ConsentChecker consentChecker;
   private final PaymentGatewayRouter paymentGatewayRouter;
   private final TextCipher billingKeyCipher;
   private final TokenGenerator tokenGenerator;
@@ -83,6 +85,8 @@ public class BillingChargeService {
       SubscriptionRepository subscriptionRepository,
       BillingCustomerRepository customerRepository,
       BillingQueryRepository queryRepository,
+      BillingContextService context,
+      ConsentChecker consentChecker,
       PaymentGatewayRouter paymentGatewayRouter,
       @Qualifier("billingKeyCipher") TextCipher billingKeyCipher,
       TokenGenerator tokenGenerator,
@@ -99,6 +103,8 @@ public class BillingChargeService {
     this.subscriptionRepository = subscriptionRepository;
     this.customerRepository = customerRepository;
     this.queryRepository = queryRepository;
+    this.context = context;
+    this.consentChecker = consentChecker;
     this.paymentGatewayRouter = paymentGatewayRouter;
     this.billingKeyCipher = billingKeyCipher;
     this.tokenGenerator = tokenGenerator;
@@ -340,11 +346,13 @@ public class BillingChargeService {
     return Optional.of(
         new ConfirmedFirstPayment(
             terms.contractId(),
+            "GENERAL_FIRST_PAID".equals(terms.kind()),
             expectedAmount,
             InvoiceIssuer.flatRatePriceVersion(terms, firstPaymentPromotion)));
   }
 
-  record ConfirmedFirstPayment(java.util.UUID contractId, long amount, String priceVersion) {}
+  record ConfirmedFirstPayment(
+      java.util.UUID contractId, boolean general, long amount, String priceVersion) {}
 
   boolean matchesFirstPaymentInvoice(ConfirmedFirstPayment terms, BillingInvoice invoice) {
     return "SUBSCRIPTION".equals(invoice.getInvoiceKind())
@@ -352,6 +360,23 @@ public class BillingChargeService {
         && terms.priceVersion().equals(invoice.getPriceVersion())
         && queryRepository.isPaidConsentForContract(
             invoice.getPurchaseConsentId(), terms.contractId());
+  }
+
+  private void requireFirstPaymentStillAllowed(
+      Long subscriptionId, BillingInvoice invoice, Optional<ConfirmedFirstPayment> confirmed) {
+    if (confirmed.filter(ConfirmedFirstPayment::general).isPresent()
+        && !context.generalFirstPaidOpenFor(invoice.getOfficeId())) {
+      throw GeneralFirstPaidAccess.notOpen(context, invoice.getOfficeId());
+    }
+    if (consentChecker
+        .findValid(subscriptionId, invoice.getAmount())
+        .filter(
+            consent ->
+                confirmed.isEmpty()
+                    || queryRepository.flatRatePaidConsentChargeable(consent.getId()))
+        .isEmpty()) {
+      throw new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED);
+    }
   }
 
   private Prepared prepare(
@@ -381,6 +406,7 @@ public class BillingChargeService {
       if (confirmed.isPresent() && !matchesFirstPaymentInvoice(confirmed.get(), invoice)) {
         throw new BusinessException(ErrorCode.QUOTE_SUPERSEDED);
       }
+      requireFirstPaymentStillAllowed(subscriptionId, invoice, confirmed);
     }
     if (queryRepository.hasLaunchTrialEntitlement(subscriptionId)
         && !queryRepository.isFlatRatePaidConsent(invoice.getPurchaseConsentId())) {

@@ -69,6 +69,7 @@ public class GeneralFirstPaidAccess {
 
   void recordCandidate(long officeId) {
     boolean recorded = candidateRecorded(officeId) || enrollments.recordWithoutBenefit(officeId);
+    enrollments.lockRecordedIdentity(officeId);
     if (!recorded || !databaseAccepts(officeId)) {
       throw refused(ErrorCode.INVALID_TRANSITION, Reason.ELIGIBILITY_UNDER_REVIEW);
     }
@@ -87,8 +88,12 @@ public class GeneralFirstPaidAccess {
     if (!context.generalFirstPaidOpenFor(officeId)) {
       return GeneralFirstPaid.blocked(Reason.OFFICE_NOT_OPENED);
     }
-    if (!basisPublished(now)) {
+    int largestPlan = largestPublishedPlan(now);
+    if (largestPlan == 0) {
       return GeneralFirstPaid.blocked(Reason.BASIS_NOT_PUBLISHED);
+    }
+    if (!offerReady && occupiedSeats(officeId) > largestPlan) {
+      return GeneralFirstPaid.blocked(Reason.NO_PLAN_FOR_SEATS);
     }
     return GeneralFirstPaid.step(offerReady ? Reason.CONTRACT_REQUIRED : Reason.QUOTE_REQUIRED);
   }
@@ -186,31 +191,38 @@ public class GeneralFirstPaidAccess {
             .single();
   }
 
-  private boolean basisPublished(Instant now) {
+  private long occupiedSeats(long officeId) {
+    return jdbc.sql("SELECT billing_count_office_seats(:office)")
+        .param("office", officeId)
+        .query(Long.class)
+        .single();
+  }
+
+  private int largestPublishedPlan(Instant now) {
     return terms
         .findInForceByCode(PurchaseConsentService.PURCHASE_TERMS_CODE)
         .map(
             inForce ->
                 jdbc.sql(
                         """
-                        SELECT EXISTS (
-                            SELECT FROM billing_flat_rate_price_version p
-                              JOIN terms_catalog t
-                                ON (t.terms_code, t.terms_version) = (p.terms_code, p.terms_version)
-                             WHERE p.effective_at <= :now AND p.terms_version = :terms
-                               AND t.content_hash = p.terms_content_hash
-                               AND NOT EXISTS (
-                                   SELECT FROM billing_flat_rate_price_version newer
-                                    WHERE newer.plan_code = p.plan_code
-                                      AND newer.effective_at <= :now
-                                      AND (newer.effective_at, newer.revision)
-                                          > (p.effective_at, p.revision)))
+                        SELECT COALESCE(max(p.member_limit), 0)
+                          FROM billing_flat_rate_price_version p
+                          JOIN terms_catalog t
+                            ON (t.terms_code, t.terms_version) = (p.terms_code, p.terms_version)
+                         WHERE p.effective_at <= :now AND p.terms_version = :terms
+                           AND t.content_hash = p.terms_content_hash
+                           AND NOT EXISTS (
+                               SELECT FROM billing_flat_rate_price_version newer
+                                WHERE newer.plan_code = p.plan_code
+                                  AND newer.effective_at <= :now
+                                  AND (newer.effective_at, newer.revision)
+                                      > (p.effective_at, p.revision))
                         """)
                     .param("now", Timestamp.from(now))
                     .param("terms", inForce.version())
-                    .query(Boolean.class)
+                    .query(Integer.class)
                     .single())
-        .orElse(false);
+        .orElse(0);
   }
 
   private boolean candidateRecorded(long officeId) {
@@ -365,6 +377,7 @@ public class GeneralFirstPaidAccess {
     OFFICE_NOT_OPENED(NextAction.WAIT_FOR_OPENING),
     INTERNAL_TEST_OFFICE(NextAction.CONTACT_SUPPORT),
     BASIS_NOT_PUBLISHED(NextAction.WAIT_FOR_PUBLICATION),
+    NO_PLAN_FOR_SEATS(NextAction.CONTACT_SUPPORT),
     REGISTRATION_NOT_VERIFIED(NextAction.CONTACT_SUPPORT),
     ELIGIBILITY_UNDER_REVIEW(NextAction.CONTACT_SUPPORT),
     PREVIOUS_PURCHASE_RECORD(NextAction.CONTACT_SUPPORT),
@@ -383,7 +396,12 @@ public class GeneralFirstPaidAccess {
   public record GeneralFirstPaid(
       @Schema(description = "정상 요금 첫 결제 절차를 지금 진행할 수 있는지") boolean available,
       @Schema(description = "계약, 카드, 동의를 모두 마쳐 첫 결제만 남았는지") boolean firstPaymentReady,
-      @Schema(description = "아직 결제할 수 없는 이유. 첫 결제만 남았으면 null", nullable = true) Reason reason,
+      @Schema(
+              description =
+                  "아직 결제할 수 없는 이유. 첫 결제만 남았으면 null. INTERNAL_TEST_OFFICE는 내부 시험 사무소라 정상 요금"
+                      + " 계약 대상이 아니라는 뜻이고, NO_PLAN_FOR_SEATS는 현재 인원을 받는 게시 요금제가 없다는 뜻이다",
+              nullable = true)
+          Reason reason,
       @Schema(description = "다음에 할 일") NextAction nextAction) {
 
     static GeneralFirstPaid blocked(Reason reason) {
