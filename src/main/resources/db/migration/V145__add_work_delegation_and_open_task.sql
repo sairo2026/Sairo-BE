@@ -36,6 +36,21 @@ CREATE TABLE work_delegation_item (
 CREATE INDEX ix_work_delegation_item_open ON work_delegation_item (delegation_id, target_type, target_id)
     WHERE closed_at IS NULL;
 
+CREATE TABLE open_task (
+    task_id bigint PRIMARY KEY REFERENCES task(id) ON DELETE CASCADE,
+    office_id bigint NOT NULL REFERENCES office(id) ON DELETE CASCADE,
+    opened_by_membership_id bigint NOT NULL,
+    opened_at timestamptz NOT NULL,
+    claimed_by_membership_id bigint,
+    claimed_at timestamptz,
+    CHECK ((claimed_by_membership_id IS NULL) = (claimed_at IS NULL)),
+    FOREIGN KEY (opened_by_membership_id, office_id) REFERENCES office_membership (id, office_id),
+    FOREIGN KEY (claimed_by_membership_id, office_id) REFERENCES office_membership (id, office_id)
+);
+
+CREATE INDEX ix_open_task_office_waiting ON open_task (office_id, task_id DESC)
+    WHERE claimed_by_membership_id IS NULL;
+
 CREATE INDEX ix_contract_office_manager_open ON contract (office_id, managing_membership_id, id DESC)
     WHERE contract_status IN ('DRAFT', 'SIGNED');
 

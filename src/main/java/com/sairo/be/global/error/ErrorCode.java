@@ -77,7 +77,8 @@ public enum ErrorCode {
   PAYMENT_VERIFYING(HttpStatus.CONFLICT, "직전 결제 결과가 확인 중이라 새 결제를 요청할 수 없음"),
   LIVE_BILLING_CLOSE_CONFIRMATION_REQUIRED(
       HttpStatus.CONFLICT,
-      "첫 결제를 마친 사무소를 닫으면 연체 시 수동 재시도 결제와 카드 재등록이 막힐 수 있습니다. 확인 후 confirmOpenPaidSubscription을 true로 보내 주세요."),
+      "첫 결제를 마친 사무소를 닫으면 연체 시 수동 재시도 결제와 카드 재등록이 막힐 수 있습니다. 확인 후 confirmOpenPaidSubscription을 true로"
+          + " 보내 주세요."),
   BILLING_AMOUNT_UNSUPPORTED(HttpStatus.CONFLICT, "PG 자동결제 최소 금액 미만은 승인 요청할 수 없음"),
   REFUND_VERIFICATION_PENDING(
       HttpStatus.CONFLICT, "같은 청구서에 PG 취소 결과를 확인하지 못한 환불이 있어 새 PG 취소를 실행할 수 없음"),
@@ -89,6 +90,7 @@ public enum ErrorCode {
   CUSTOMER_ARCHIVED(HttpStatus.CONFLICT, "보관된 고객의 일반 수정"),
   CUSTOMER_NOT_ARCHIVED(HttpStatus.CONFLICT, "보관 상태가 아닌 고객의 복원 시도"),
   DOCUMENT_VERSION_CONFLICT(HttpStatus.CONFLICT, "이미 등록된 버전입니다."),
+  TASK_ALREADY_CLAIMED(HttpStatus.CONFLICT, "다른 구성원이 먼저 맡은 업무입니다."),
   LEGAL_NOTICE_STALE(
       HttpStatus.CONFLICT, "법적 고지 문구가 바뀌었거나 확인한 내용이 현행 문구와 다릅니다. 최신 안내를 다시 확인해 주세요."),
   LEGAL_IDENTITY_ROLE_MISMATCH(
