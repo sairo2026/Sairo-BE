@@ -26,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Executors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -122,6 +123,15 @@ class OperatorRegistrationReviewIntegrationTest extends OpsIntegrationTestBase {
                 user.getId(), null, null, user.getName(), null),
             Instant.now(),
             Instant.now()));
+  }
+
+  private List<Map<String, Object>> reviewNotices(long registrationId) {
+    return jdbcTemplate.queryForList(
+        "SELECT n.recipient_user_id, n.office_id, n.message, d.event_code, d.status FROM"
+            + " notification n JOIN notification_delivery d ON d.notification_id = n.id AND"
+            + " d.channel = 'EMAIL' WHERE n.notification_type = 'OFFICE_REVIEW' AND n.target_type"
+            + " = 'OFFICE_REGISTRATION' AND n.target_id = ? ORDER BY n.id",
+        registrationId);
   }
 
   private String checklistBody(boolean checked, String... codes) {
@@ -567,6 +577,9 @@ class OperatorRegistrationReviewIntegrationTest extends OpsIntegrationTestBase {
     } finally {
       pool.shutdownNow();
     }
+    assertThat(reviewNotices(id))
+        .extracting(row -> row.get("event_code"))
+        .containsExactly("OFFICE_REGISTRATION_APPROVED");
     assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM office", Long.class))
         .isEqualTo(1L);
   }
@@ -584,6 +597,19 @@ class OperatorRegistrationReviewIntegrationTest extends OpsIntegrationTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.status").value("SUPPLEMENT_REQUESTED"))
         .andExpect(jsonPath("$.officeId").doesNotExist());
+    List<Map<String, Object>> notices = reviewNotices(id);
+    assertThat(notices).hasSize(1);
+    assertThat(notices.getFirst())
+        .containsEntry("recipient_user_id", user.getId())
+        .containsEntry("office_id", null)
+        .containsEntry("event_code", "OFFICE_REGISTRATION_SUPPLEMENT_REQUESTED")
+        .containsEntry("status", "PENDING");
+    assertThat((String) notices.getFirst().get("message")).doesNotContain("사업자등록증을 다시 올려 주세요");
+    mockMvc
+        .perform(get("/api/notifications").cookie(applicantSession))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].type").value("OFFICE_REVIEW"))
+        .andExpect(jsonPath("$.items[0].targetType").value("OFFICE_REGISTRATION"));
     mockMvc
         .perform(get("/api/office-registrations/me").cookie(applicantSession))
         .andExpect(jsonPath("$.status").value("SUPPLEMENT_REQUESTED"))
@@ -676,6 +702,15 @@ class OperatorRegistrationReviewIntegrationTest extends OpsIntegrationTestBase {
         .perform(get("/api/office-registrations/me").cookie(applicantSession))
         .andExpect(jsonPath("$.rejectionReason").value("개설등록증이 확인되지 않습니다"))
         .andExpect(jsonPath("$.resolved").value(false));
+    assertThat(reviewNotices(pending))
+        .singleElement()
+        .satisfies(
+            row -> {
+              assertThat(row)
+                  .containsEntry("recipient_user_id", user.getId())
+                  .containsEntry("event_code", "OFFICE_REGISTRATION_REJECTED");
+              assertThat((String) row.get("message")).doesNotContain("개설등록증이 확인되지 않습니다");
+            });
 
     long supplement = submittedRegistration(applicant().getId(), "SUPPLEMENT_REQUESTED");
     post(
