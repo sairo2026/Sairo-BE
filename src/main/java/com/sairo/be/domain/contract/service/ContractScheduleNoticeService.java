@@ -2,6 +2,7 @@ package com.sairo.be.domain.contract.service;
 
 import com.sairo.be.domain.billing.service.SystemJobRunService;
 import com.sairo.be.domain.billing.service.SystemJobSkipped;
+import com.sairo.be.domain.contract.entity.ContractNoticeKind;
 import com.sairo.be.domain.contract.repository.ContractExpiryNoticeRepository;
 import com.sairo.be.domain.contract.repository.ContractScheduleRepository;
 import com.sairo.be.domain.contract.repository.ContractScheduleRepository.NoticeTarget;
@@ -12,6 +13,7 @@ import com.sairo.be.global.port.NotificationPublisher.Notice;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -22,7 +24,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class ContractScheduleNoticeService {
 
   static final String JOB_NAME = "contract-schedule-notice";
-  static final List<Integer> STAGES = List.of(1, 7);
+  private static final int DEFAULT_LONGEST_LEAD = 7;
 
   private final ContractScheduleRepository schedules;
   private final ContractExpiryNoticeRepository recipients;
@@ -30,6 +32,9 @@ public class ContractScheduleNoticeService {
   private final SystemJobRunService jobRunService;
   private final ContractSupport support;
   private final TransactionTemplate transactionTemplate;
+  private final ContractNoticeTimings timings;
+
+  private record Due(NoticeTarget target, long daysLeft, int stage) {}
 
   public ContractScheduleNoticeService(
       ContractScheduleRepository schedules,
@@ -37,7 +42,9 @@ public class ContractScheduleNoticeService {
       NotificationPublisher publisher,
       SystemJobRunService jobRunService,
       ContractSupport support,
-      TransactionTemplate transactionTemplate) {
+      TransactionTemplate transactionTemplate,
+      ContractNoticeTimings timings) {
+    this.timings = timings;
     this.schedules = schedules;
     this.recipients = recipients;
     this.publisher = publisher;
@@ -52,20 +59,43 @@ public class ContractScheduleNoticeService {
     }
     Instant now = support.now();
     LocalDate today = ContractSupport.today(now);
-    int done = 0;
-    for (NoticeTarget target : schedules.noticeTargets(today, today.plusDays(STAGES.getLast()))) {
+    ContractNoticeTimings.Plan plan = timings.plan();
+    List<Due> candidates = new ArrayList<>();
+    LocalDate until = today.plusDays(plan.longestLeadDays(DEFAULT_LONGEST_LEAD));
+    for (NoticeTarget target : schedules.noticeTargets(today, until)) {
+      List<Integer> stages =
+          plan.stages(target.officeId(), ContractNoticeKind.valueOf(target.kind()));
       long daysLeft = ChronoUnit.DAYS.between(today, target.dueDate());
-      int stage = ContractExpiryNoticeService.stageOf(STAGES, daysLeft);
+      if (!stages.isEmpty() && daysLeft <= stages.getLast()) {
+        candidates.add(
+            new Due(target, daysLeft, ContractExpiryNoticeService.stageOf(stages, daysLeft)));
+      }
+    }
+    int done = 0;
+    for (Due due : plan.withoutPassed(candidates, ContractScheduleNoticeService::stage)) {
+      NoticeTarget target = due.target();
       if (jobRunService.runOnce(
           JOB_NAME,
           target.officeId(),
-          key(target, stage),
+          key(target, due.stage()),
           now,
-          () -> transactionTemplate.executeWithoutResult(status -> notify(target, daysLeft)))) {
+          () ->
+              transactionTemplate.executeWithoutResult(status -> notify(target, due.daysLeft())))) {
         done++;
       }
     }
     return done;
+  }
+
+  private static ContractNoticeTimings.Stage stage(Due due) {
+    NoticeTarget target = due.target();
+    return new ContractNoticeTimings.Stage(
+        target.officeId(),
+        ContractNoticeKind.valueOf(target.kind()),
+        target.contractId(),
+        target.dueDate(),
+        due.stage(),
+        target.scheduleCreatedAt());
   }
 
   static String key(NoticeTarget target, int stage) {

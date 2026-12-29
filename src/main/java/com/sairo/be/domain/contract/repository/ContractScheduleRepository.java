@@ -1,5 +1,7 @@
 package com.sairo.be.domain.contract.repository;
 
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import org.springframework.context.annotation.Profile;
@@ -31,7 +33,8 @@ public class ContractScheduleRepository {
       Long managingMembershipId,
       String kind,
       int sequenceNo,
-      LocalDate dueDate) {}
+      LocalDate dueDate,
+      Instant scheduleCreatedAt) {}
 
   private static final String PAID =
       "COALESCE((SELECT sum(t.actual_amount) FROM contract_payment_transaction t WHERE"
@@ -108,10 +111,11 @@ public class ContractScheduleRepository {
     return jdbcClient
         .sql(
             columns
-                + "'INTERIM' AS kind, s.sequence_no, s.scheduled_date AS due_date FROM"
-                + " contract_payment_schedule s JOIN contract c ON c.id = s.contract_id JOIN"
-                + " property p ON p.id = c.property_id WHERE s.installment_type = 'INTERIM' AND"
-                + " s.scheduled_date BETWEEN :today AND :until AND s.scheduled_amount > "
+                + "'INTERIM' AS kind, s.sequence_no, s.scheduled_date AS due_date, s.created_at AS"
+                + " schedule_created_at FROM contract_payment_schedule s JOIN contract c ON c.id ="
+                + " s.contract_id JOIN property p ON p.id = c.property_id WHERE s.installment_type"
+                + " = 'INTERIM' AND s.scheduled_date BETWEEN :today AND :until AND"
+                + " s.scheduled_amount > "
                 + PAID
                 + " AND"
                 + ACTIVE
@@ -119,16 +123,19 @@ public class ContractScheduleRepository {
                 + columns
                 + "'BALANCE' AS kind, 0 AS sequence_no, COALESCE(c.balance_due_date, (SELECT"
                 + " min(s.scheduled_date) FROM contract_payment_schedule s WHERE s.contract_id ="
-                + " c.id AND s.installment_type = 'BALANCE')) AS due_date FROM contract c JOIN"
+                + " c.id AND s.installment_type = 'BALANCE')) AS due_date, (SELECT"
+                + " max(s.created_at) FROM contract_payment_schedule s WHERE s.contract_id = c.id"
+                + " AND s.installment_type = 'BALANCE') AS schedule_created_at FROM contract c JOIN"
                 + " property p ON p.id = c.property_id WHERE c.settlement_status NOT IN"
                 + " ('COMPLETE','NONE') AND"
                 + ACTIVE
                 + ") b WHERE b.due_date BETWEEN :today AND :until UNION ALL "
                 + columns
-                + "'MOVE_IN' AS kind, 0 AS sequence_no, c.lease_start_date AS due_date FROM"
-                + " contract c JOIN property p ON p.id = c.property_id WHERE c.deal_type IN"
-                + " ('JEONSE','MONTHLY') AND c.previous_contract_id IS NULL AND c.lease_start_date"
-                + " BETWEEN :today AND :until AND"
+                + "'MOVE_IN' AS kind, 0 AS sequence_no, c.lease_start_date AS due_date, CAST(NULL"
+                + " AS TIMESTAMPTZ) AS schedule_created_at FROM contract c JOIN property p ON p.id"
+                + " = c.property_id WHERE c.deal_type IN ('JEONSE','MONTHLY') AND"
+                + " c.previous_contract_id IS NULL AND c.lease_start_date BETWEEN :today AND :until"
+                + " AND"
                 + ACTIVE
                 + " ORDER BY contract_id, kind, sequence_no")
         .param("today", today)
@@ -142,7 +149,12 @@ public class ContractScheduleRepository {
                     rs.getLong("managing_membership_id"),
                     rs.getString("kind"),
                     rs.getInt("sequence_no"),
-                    rs.getObject("due_date", LocalDate.class)))
+                    rs.getObject("due_date", LocalDate.class),
+                    instant(rs.getTimestamp("schedule_created_at"))))
         .list();
+  }
+
+  private static Instant instant(Timestamp value) {
+    return value == null ? null : value.toInstant();
   }
 }
