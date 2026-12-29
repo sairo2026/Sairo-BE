@@ -57,7 +57,7 @@ public class CobrokerageOfferRepository {
 
   private static final String STATE =
       "CASE WHEN o.status = 'PENDING' AND (o.respond_by <= :now OR a.revoked_at IS NOT NULL OR"
-          + " a.valid_until <= :now OR p.archived_at IS NOT NULL) THEN 'EXPIRED' WHEN"
+          + " a.valid_until <= :now OR p.deleted_at IS NOT NULL) THEN 'EXPIRED' WHEN"
           + " o.status = 'ACCEPTED' AND NOT (g.revoked_at IS NULL AND (g.expires_at IS NULL OR"
           + " g.expires_at > :now) AND a.revoked_at IS NULL AND a.valid_until > :now) THEN 'ENDED'"
           + " ELSE o.status END";

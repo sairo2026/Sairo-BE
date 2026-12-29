@@ -313,6 +313,22 @@ class CobrokerageIntegrationTest extends VisitOutcomeTestBase {
   }
 
   @Test
+  void 매물을_보관하면_답을_기다리던_제안은_지난_것이_된다() throws Exception {
+    RequestFixture f = owner();
+    Partner partner = partner();
+    long offerId = offer(f, body(partner, ""));
+    cancel(f.cookie(), f.coordinationId(), "{\"reason\":\"매물 거래 종료\"}").andExpect(status().isOk());
+    mockMvc
+        .perform(deleteAs("/api/properties/" + f.propertyId(), f.cookie()))
+        .andExpect(status().isNoContent());
+
+    get(RECEIVED + "/received", partner.cookie())
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].state").value("EXPIRED"));
+    assertError(respond(offerId, "accept", partner.cookie()), ErrorCode.INVALID_TRANSITION);
+  }
+
+  @Test
   void 다른_사무소와_권한_없는_구성원은_답하거나_볼_수_없다() throws Exception {
     RequestFixture f = owner();
     Partner partner = partner();
