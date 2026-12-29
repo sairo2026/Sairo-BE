@@ -45,6 +45,7 @@ import com.sairo.be.domain.billing.service.ReconciliationAlertService;
 import com.sairo.be.domain.billing.service.SubscriptionAllocationService;
 import com.sairo.be.domain.billing.service.SubscriptionAllocationService.VerificationFacts;
 import com.sairo.be.domain.billing.service.SubscriptionCurrentService;
+import com.sairo.be.domain.billing.service.SystemJobRunService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.ops.dto.request.OpsBillingRequests.ReconciliationResolveRequest;
 import com.sairo.be.domain.ops.service.OpsBillingService;
@@ -52,7 +53,10 @@ import com.sairo.be.domain.ops.service.OpsLaunchPromotionTargetService;
 import com.sairo.be.global.config.BillingProperties;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.MailSender;
+import com.sairo.be.global.port.MailSender.MailMessage;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
+import com.sairo.be.global.port.PaymentGatewayRouter;
 import com.sairo.be.global.port.stub.StubPaymentGateway;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.StaffPrincipal;
@@ -204,6 +208,8 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   @Autowired private PaymentSendLock paymentSendLock;
   @Autowired private BillingReconciliationService reconciliation;
   @Autowired private ReconciliationAlertService reconciliationAlerts;
+  @Autowired private SystemJobRunService jobRuns;
+  @Autowired private PaymentGatewayRouter paymentGatewayRouter;
   @Autowired private OpsBillingService opsBilling;
   @Autowired private LiveChargingGuard guard;
   @Autowired private AccessContextService accessContext;
@@ -1328,21 +1334,107 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   @Test
   void aLateApprovalLeavesItsAlertBeforeAnyScanRuns() {
     Office office = readyToPay();
-    String recorded = "SELECT count(*) FROM incident_log WHERE title LIKE ?";
-    String title = "%LATE_FIRST_PAYMENT_RENEWAL_STOPPED:subscription:" + office.subscriptionId();
     approvedAfter(office, Duration.ofDays(20));
 
-    assertThat(count(recorded + " AND status = 'DETECTED'", title)).isEqualTo(1);
+    long recorded = onlyStoppedIncident(office, "DETECTED");
 
-    reconciliationAlerts.scan(clock.instant());
-    reconciliationAlerts.scan(clock.instant());
-    assertThat(count(recorded, title)).isEqualTo(1);
-    assertThat(
-            count(
-                "SELECT count(*) FROM system_job_run WHERE status = 'SUCCESS'"
-                    + " AND idempotency_key LIKE ?",
-                title + ":%"))
-        .isEqualTo(1);
+    List<MailMessage> mails = new ArrayList<>();
+    ReconciliationAlertService alerts = alertsMailing(mails::add);
+    alerts.scan(clock.instant());
+    alerts.scan(clock.instant());
+    assertThat(onlyStoppedIncident(office, "DETECTED")).isEqualTo(recorded);
+    assertThat(stoppedMails(mails)).hasSize(1);
+    assertThat(stoppedMails(mails).getFirst())
+        .contains("HIGH", "첫 결제 승인이 늦게 확인돼")
+        .doesNotContain("복구");
+  }
+
+  @Test
+  void anApprovalCommittedDuringAScanKeepsTheAlertItOpened() {
+    Office office = readyToPay();
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    pay(office.principal());
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    String orderId = paymentGateway.charges().getFirst().orderId();
+    clock.runFrom(clock.instant().plus(Duration.ofDays(20)));
+    paymentGateway.recordApproval(orderId, "stub-payment-" + orderId, 39_000);
+    List<MailMessage> mails = new ArrayList<>();
+    List<Long> openedByApproval = new ArrayList<>();
+    ReconciliationAlertService alerts =
+        alertsMailing(
+            message -> {
+              mails.add(message);
+              if (openedByApproval.isEmpty()
+                  && message.subject().contains("CHARGE_ORDER_ON_HOLD")) {
+                billingJob.runReconciliation();
+                openedByApproval.add(onlyStoppedIncident(office, "DETECTED"));
+              }
+            });
+
+    alerts.scan(clock.instant());
+
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    assertThat(openedByApproval).containsExactly(onlyStoppedIncident(office, "DETECTED"));
+    assertThat(mails).noneMatch(mail -> mail.subject().contains("복구"));
+    assertThat(stoppedMails(mails)).isEmpty();
+
+    alerts.scan(clock.instant());
+
+    assertThat(openedByApproval).containsExactly(onlyStoppedIncident(office, "DETECTED"));
+    assertThat(stoppedMails(mails)).hasSize(1);
+    assertThat(stoppedMails(mails).getFirst()).contains("HIGH").doesNotContain("복구");
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aStoppedRenewalThatEndsIsReportedEvenWhenItsStartNeverWas(boolean announced) {
+    Office office = readyToPay();
+    approvedAfter(office, Duration.ofDays(34));
+    List<MailMessage> mails = new ArrayList<>();
+    ReconciliationAlertService alerts = alertsMailing(mails::add);
+    if (announced) {
+      alerts.scan(clock.instant());
+      assertThat(stoppedMails(mails)).hasSize(1);
+      mails.clear();
+    }
+    jdbcTemplate.update(
+        "UPDATE subscription SET status = 'ENDED', ended_at = ? WHERE id = ?",
+        Timestamp.from(clock.instant()),
+        office.subscriptionId());
+
+    alerts.scan(clock.instant());
+    alerts.scan(clock.instant());
+
+    onlyStoppedIncident(office, "RECOVERED");
+    assertThat(stoppedMails(mails)).hasSize(1);
+    String recovered = stoppedMails(mails).getFirst();
+    if (announced) {
+      assertThat(recovered).contains("복구").doesNotContain("발생", "첫 결제 승인이 늦게 확인돼");
+    } else {
+      assertThat(recovered).contains("발생 후 복구", "첫 결제 승인이 늦게 확인돼");
+    }
+  }
+
+  private ReconciliationAlertService alertsMailing(MailSender sender) {
+    return new ReconciliationAlertService(
+        jdbcClient, jobRuns, paymentGatewayRouter, sender, "ops@example.invalid");
+  }
+
+  private static List<String> stoppedMails(List<MailMessage> mails) {
+    return mails.stream()
+        .map(mail -> mail.subject() + "\n" + mail.body())
+        .filter(text -> text.contains("LATE_FIRST_PAYMENT_RENEWAL_STOPPED"))
+        .toList();
+  }
+
+  private long onlyStoppedIncident(Office office, String status) {
+    List<Map<String, Object>> incidents =
+        jdbcTemplate.queryForList(
+            "SELECT id, status FROM incident_log WHERE title LIKE ?",
+            "%LATE_FIRST_PAYMENT_RENEWAL_STOPPED:subscription:" + office.subscriptionId());
+    assertThat(incidents).hasSize(1);
+    assertThat(incidents.getFirst().get("status")).isEqualTo(status);
+    return ((Number) incidents.getFirst().get("id")).longValue();
   }
 
   @ParameterizedTest

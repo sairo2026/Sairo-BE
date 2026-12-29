@@ -227,18 +227,28 @@ public class ReconciliationAlertService {
     List<IncidentRow> open =
         jdbcClient
             .sql(
-                "SELECT id, title FROM incident_log WHERE title LIKE :prefix AND status IN"
+                "SELECT id, title, summary FROM incident_log WHERE title LIKE :prefix AND status IN"
                     + " ('DETECTED','CONFIRMED','RESPONDING')")
             .param("prefix", TITLE_PREFIX + "%")
-            .query((rs, n) -> new IncidentRow(rs.getLong("id"), rs.getString("title")))
+            .query(
+                (rs, n) ->
+                    new IncidentRow(
+                        rs.getLong("id"), rs.getString("title"), rs.getString("summary")))
             .list();
     Set<String> heldNow =
         heldOrders.all().stream()
             .map(order -> holdTitle(order.invoiceId()))
             .collect(Collectors.toSet());
+    Set<String> stoppedNow =
+        new LateFirstPayments(jdbcClient)
+            .all().stream()
+                .map(late -> stoppedRenewalTitle(late.subscriptionId()))
+                .collect(Collectors.toSet());
     int recovered = 0;
     for (IncidentRow row : open) {
-      if (activeTitles.contains(row.title()) || heldNow.contains(row.title())) {
+      if (activeTitles.contains(row.title())
+          || heldNow.contains(row.title())
+          || stoppedNow.contains(row.title())) {
         continue;
       }
       int closed =
@@ -253,32 +263,51 @@ public class ReconciliationAlertService {
       recovered += closed;
       log.info("{}_RESOLVED title={}", LOG_TOKEN, row.title());
       if (closed > 0) {
-        sendRecoveryMail(row.title());
+        sendRecoveryMail(row);
       }
     }
     return recovered;
   }
 
   /** 장애 건을 복구로 닫은 직후 한 번만 보낸다. 장애 건은 이미 닫혔으므로 메일이 실패해도 점검을 실패로 만들지 않고 로그만 남긴다. */
-  private void sendRecoveryMail(String title) {
+  private void sendRecoveryMail(IncidentRow row) {
     if (alertEmail.isEmpty()) {
       return;
     }
-    String subject =
-        title.startsWith(TITLE_PREFIX) ? title.substring(TITLE_PREFIX.length()) : title;
+    String subject = row.title().substring(TITLE_PREFIX.length());
+    boolean unannounced = stoppedRenewalNeverAnnounced(row, subject);
     try {
       mailSender.send(
           new MailMessage(
                   alertEmail,
-                  "[사이로 대사경보] 복구",
-                  "대상: " + subject + "\n조건이 사라져 장애 건을 자동으로 닫았습니다. 운영 콘솔 장애 목록에서 확인하세요.")
+                  "[사이로 대사경보] " + (unannounced ? "발생 후 복구" : "복구"),
+                  "대상: "
+                      + subject
+                      + (unannounced ? "\n발생을 알리기 전에 끝난 건입니다. 내용: " + row.summary() : "")
+                      + "\n조건이 사라져 장애 건을 자동으로 닫았습니다. 운영 콘솔 장애 목록에서 확인하세요.")
               .withEventCode("BILLING_RECONCILIATION_RECOVERY"));
     } catch (RuntimeException e) {
       log.warn("{}_RECOVERY_MAIL_FAILED reason={}", LOG_TOKEN, e.getClass().getSimpleName());
     }
   }
 
-  private record IncidentRow(long id, String title) {}
+  private boolean stoppedRenewalNeverAnnounced(IncidentRow row, String key) {
+    return key.startsWith(Type.LATE_FIRST_PAYMENT_RENEWAL_STOPPED.name() + ":")
+        && jdbcClient
+            .sql(
+                """
+                SELECT NOT EXISTS (
+                    SELECT 1 FROM system_job_run
+                     WHERE job_name = :job AND status = 'SUCCESS'
+                       AND starts_with(idempotency_key, :prefix))
+                """)
+            .param("job", JOB_NAME)
+            .param("prefix", "recon-alert:" + key + ":" + Severity.HIGH + ":" + row.id() + ":")
+            .query(Boolean.class)
+            .single();
+  }
+
+  private record IncidentRow(long id, String title, String summary) {}
 
   public static String holdTitle(long invoiceId) {
     return TITLE_PREFIX + Type.CHARGE_ORDER_ON_HOLD.name() + ":invoice:" + invoiceId;
