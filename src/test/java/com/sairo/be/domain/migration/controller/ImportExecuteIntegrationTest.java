@@ -309,7 +309,7 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
     long batchId = readyCustomerBatch(cookie, "C-1,홍길동,,,");
-    useUpMonthlyQuota(owner, 19);
+    useUpMonthlyQuota(owner, ImportQuotaService.MONTHLY_LIMIT - 1);
 
     executeBatch(cookie, batchId);
     long another = readyCustomerBatch(cookie, "C-9,김철수,,,");
@@ -322,8 +322,8 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 월_한도는_20회로_고정되어_있다() {
-    assertThat(ImportQuotaService.MONTHLY_LIMIT).isEqualTo(20);
+  void 월_한도는_남용만_막는_1000회이고_동시_실행은_2건이다() {
+    assertThat(ImportQuotaService.MONTHLY_LIMIT).isEqualTo(1000);
     assertThat(ImportQuotaService.MAX_EXECUTING_PER_OFFICE).isEqualTo(2);
   }
 
