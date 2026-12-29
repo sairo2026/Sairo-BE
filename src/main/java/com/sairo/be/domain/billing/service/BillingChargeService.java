@@ -34,6 +34,7 @@ import com.sairo.be.global.support.TokenGenerator;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
@@ -53,6 +54,8 @@ public class BillingChargeService {
   static final long MIN_PG_CHARGE_AMOUNT = 100;
 
   static final Duration UNSENT_INVOICE_REUSE = Duration.ofMinutes(1);
+
+  static final Duration DECLINED_INVOICE_REUSE = Duration.ofDays(1);
 
   /** 토스 승인 요청 제한 시간(65초)을 넘겨도 결과를 반영하지 못한 시도는 프로세스가 중단된 것으로 본다. */
   static final Duration STALE_PROCESSING_AFTER = Duration.ofMinutes(15);
@@ -367,17 +370,35 @@ public class BillingChargeService {
         && queryRepository.cardRegisteredAfterLatestPaidConsent(terms.contractId());
   }
 
-  boolean restartsUnsent(ConfirmedFirstPayment terms, BillingInvoice invoice) {
-    return (terms.general() || terms.promotion())
-        && !attemptRepository.existsByInvoiceId(invoice.getId())
-        && !justIssuedOnTheLatestConsent(invoice);
+  boolean replacesFirstPaymentInvoice(ConfirmedFirstPayment terms, BillingInvoice invoice) {
+    List<BillingChargeAttempt> attempts =
+        attemptRepository.findByInvoiceIdOrderByAttemptNoAsc(invoice.getId());
+    boolean unpaidForCertain = attempts.stream().allMatch(BillingChargeService::declined);
+    if (!matchesFirstPaymentInvoice(terms, invoice)) {
+      if (!unpaidForCertain) {
+        throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+      }
+      return true;
+    }
+    return unpaidForCertain
+        && (terms.general() || terms.promotion())
+        && !recentOnTheLatestConsent(invoice, attempts.isEmpty());
   }
 
-  private boolean justIssuedOnTheLatestConsent(BillingInvoice invoice) {
+  private static boolean declined(BillingChargeAttempt attempt) {
+    return attempt.getResult() == AttemptResult.FAILED
+        && FailureCategories.isConfirmedDecline(attempt.getFailureReason());
+  }
+
+  private boolean recentOnTheLatestConsent(BillingInvoice invoice, boolean unsent) {
     Instant now = clock.instant();
     Instant start = invoice.getBillingPeriodStart();
-    return start.isAfter(now.minus(UNSENT_INVOICE_REUSE))
-        && TimeRules.displayDate(start).equals(TimeRules.displayDate(now))
+    boolean recent =
+        unsent
+            ? start.isAfter(now.minus(UNSENT_INVOICE_REUSE))
+                && TimeRules.displayDate(start).equals(TimeRules.displayDate(now))
+            : start.isAfter(now.minus(DECLINED_INVOICE_REUSE));
+    return recent
         && consentChecker
             .findValid(invoice.getSubscriptionId(), invoice.getAmount())
             .filter(consent -> consent.getId().equals(invoice.getPurchaseConsentId()))

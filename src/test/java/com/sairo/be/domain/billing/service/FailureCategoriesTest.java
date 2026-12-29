@@ -61,6 +61,24 @@ class FailureCategoriesTest {
     assertThat(FailureCategories.nextRetryAt(d0, 0, FailureCategory.OTHER)).isNull();
   }
 
+  @ParameterizedTest
+  @CsvSource({
+    "REJECT_CARD_PAYMENT, true",
+    "REJECT_CARD_COMPANY, true",
+    "INVALID_STOPPED_CARD, true",
+    "EXCEED_MAX_AMOUNT, true",
+    "NOT_FOUND_BILLING_KEY, true",
+    "NOT_FOUND, false",
+    "UNKNOWN, false",
+    "INVALID_REQUEST, false",
+    "REQUEST_TIMEOUT, false",
+    "CANCELED, false",
+    ", false"
+  })
+  void 카드사가_분명히_거절한_코드만_확정_거절로_본다(String code, boolean expected) {
+    assertThat(FailureCategories.isConfirmedDecline(code)).isEqualTo(expected);
+  }
+
   @Test
   void 명확한_사용불가_카드는_자동_재시도를_멈춘다() {
     assertThat(

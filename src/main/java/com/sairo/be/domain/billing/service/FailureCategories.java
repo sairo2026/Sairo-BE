@@ -37,6 +37,13 @@ public final class FailureCategories {
 
   private FailureCategories() {}
 
+  public static boolean isConfirmedDecline(String failureCode) {
+    FailureCategory category = from(failureCode);
+    return category == FailureCategory.CARD_UNUSABLE
+        || category == FailureCategory.INSUFFICIENT_FUNDS
+        || (failureCode != null && failureCode.startsWith("REJECT_"));
+  }
+
   public static FailureCategory from(String failureCode) {
     if (failureCode == null || failureCode.isBlank()) {
       return FailureCategory.OTHER;

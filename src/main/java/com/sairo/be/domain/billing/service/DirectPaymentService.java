@@ -216,8 +216,7 @@ public class DirectPaymentService {
       List<BillingInvoice> unpaid, ConfirmedFirstPayment terms) {
     for (BillingInvoice invoice : unpaid) {
       if ("SUBSCRIPTION".equals(invoice.getInvoiceKind())
-          && (!chargeService.matchesFirstPaymentInvoice(terms, invoice)
-              || chargeService.restartsUnsent(terms, invoice))) {
+          && chargeService.replacesFirstPaymentInvoice(terms, invoice)) {
         invoice.markCancelled();
       }
     }
