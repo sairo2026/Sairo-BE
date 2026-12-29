@@ -1,15 +1,18 @@
 package com.sairo.be.domain.task.repository;
 
+import com.sairo.be.global.security.scope.RecordScopeSql;
 import com.sairo.be.global.support.WorkAssignmentEvents;
 import com.sairo.be.global.support.WorkAssignmentEvents.Attribution;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -145,13 +148,19 @@ public class WorkRepository {
   }
 
   public void insertShare(
-      long officeId, String type, long id, long membershipId, long sharedBy, Instant now) {
+      long officeId,
+      String type,
+      long id,
+      long membershipId,
+      long sharedBy,
+      boolean canEdit,
+      Instant now) {
     int inserted =
         jdbcClient
             .sql(
                 "INSERT INTO work_share (office_id, target_type, target_id, membership_id,"
-                    + " shared_by_membership_id, created_at) SELECT :office, :type, :id, :member,"
-                    + " :by, :now WHERE EXISTS (SELECT 1 FROM "
+                    + " shared_by_membership_id, created_at, can_edit) SELECT :office, :type, :id,"
+                    + " :member, :by, :now, :canEdit WHERE EXISTS (SELECT 1 FROM "
                     + WorkAssignmentEvents.targetTable(type)
                     + " WHERE id = :id AND office_id = :office) ON CONFLICT (target_type, target_id,"
                     + " membership_id) DO NOTHING")
@@ -161,6 +170,7 @@ public class WorkRepository {
             .param("member", membershipId)
             .param("by", sharedBy)
             .param("now", Timestamp.from(now))
+            .param("canEdit", canEdit)
             .update();
     if (inserted == 0 && !isParticipant(officeId, type, id, membershipId)) {
       throw new IllegalStateException("공동 담당의 대상이 현재 사무소에 없습니다.");
@@ -275,23 +285,51 @@ public class WorkRepository {
     return found;
   }
 
-  public long countCustomers(long officeId, Long manager, Long sharedWith, String q) {
+  public Map<Long, Set<Long>> shareEditors(long officeId, String type, Collection<Long> ids) {
+    Map<Long, Set<Long>> found = new HashMap<>();
+    if (ids.isEmpty()) {
+      return found;
+    }
+    jdbcClient
+        .sql(
+            "SELECT target_id, membership_id FROM work_share WHERE office_id = :office AND"
+                + " target_type = :type AND target_id IN (:ids) AND can_edit")
+        .param("office", officeId)
+        .param("type", type)
+        .param("ids", ids)
+        .query(
+            rs -> {
+              found
+                  .computeIfAbsent(rs.getLong("target_id"), key -> new HashSet<>())
+                  .add(rs.getLong("membership_id"));
+            });
+    return found;
+  }
+
+  public long countCustomers(
+      long officeId, Long manager, Long sharedWith, String q, Long visibleTo) {
     return jdbcClient
-        .sql("SELECT count(*) FROM customer c" + customerWhere(manager, sharedWith, q))
-        .params(customerParams(officeId, manager, sharedWith, q))
+        .sql("SELECT count(*) FROM customer c" + customerWhere(manager, sharedWith, q, visibleTo))
+        .params(customerParams(officeId, manager, sharedWith, q, visibleTo))
         .query(Long.class)
         .single();
   }
 
   public List<CustomerRow> customers(
-      long officeId, Long manager, Long sharedWith, String q, int limit, long offset) {
-    Map<String, Object> params = customerParams(officeId, manager, sharedWith, q);
+      long officeId,
+      Long manager,
+      Long sharedWith,
+      String q,
+      int limit,
+      long offset,
+      Long visibleTo) {
+    Map<String, Object> params = customerParams(officeId, manager, sharedWith, q, visibleTo);
     params.put("limit", limit);
     params.put("offset", offset);
     return jdbcClient
         .sql(
             "SELECT c.id, c.name, c.managing_membership_id, c.version, c.updated_at FROM customer c"
-                + customerWhere(manager, sharedWith, q)
+                + customerWhere(manager, sharedWith, q, visibleTo)
                 + " ORDER BY c.name, c.id LIMIT :limit OFFSET :offset")
         .params(params)
         .query(
@@ -305,7 +343,7 @@ public class WorkRepository {
         .list();
   }
 
-  private static String customerWhere(Long manager, Long sharedWith, String q) {
+  private static String customerWhere(Long manager, Long sharedWith, String q, Long visibleTo) {
     StringBuilder where =
         new StringBuilder(
             " WHERE c.office_id = :office AND c.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM"
@@ -319,6 +357,9 @@ public class WorkRepository {
               + " s.target_type = 'CUSTOMER' AND s.target_id = c.id AND s.membership_id ="
               + " :sharedWith)");
     }
+    if (visibleTo != null) {
+      where.append(" AND c.id IN ").append(RecordScopeSql.visibleCustomers());
+    }
     if (q != null) {
       where.append(" AND c.name ILIKE :q ESCAPE '\\'");
     }
@@ -330,8 +371,11 @@ public class WorkRepository {
   }
 
   private static Map<String, Object> customerParams(
-      long officeId, Long manager, Long sharedWith, String q) {
+      long officeId, Long manager, Long sharedWith, String q, Long visibleTo) {
     Map<String, Object> params = new HashMap<>();
+    if (visibleTo != null) {
+      RecordScopeSql.bind(params, officeId, visibleTo);
+    }
     params.put("office", officeId);
     if (manager != null) {
       params.put("manager", manager);

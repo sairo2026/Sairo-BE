@@ -1,6 +1,7 @@
 package com.sairo.be.domain.home.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -10,6 +11,7 @@ import com.sairo.be.domain.home.repository.HomeSummaryRepository;
 import com.sairo.be.domain.home.repository.HomeSummaryRepository.CalendarVisitRow;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
+import com.sairo.be.global.security.scope.RecordScope;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.LocalDate;
@@ -21,12 +23,14 @@ class HomeSummaryServiceTest {
   @Test
   void partialCalendarPagePreservesExactTotalBeyondIntegerRange() {
     var repository = mock(HomeSummaryRepository.class);
-    var service = new HomeSummaryService(repository, Clock.systemUTC());
+    var recordScope = mock(RecordScope.class);
+    when(recordScope.member(any())).thenReturn(null);
+    var service = new HomeSummaryService(repository, recordScope, Clock.systemUTC());
     var principal = new StaffPrincipal(1L, 2L, 3L, "대표", StaffRole.OWNER);
     var date = LocalDate.of(2026, 12, 18);
     var from = TimeRules.startOfDisplayDay(date);
     var to = TimeRules.endOfDisplayDayExclusive(date);
-    when(repository.calendarVisits(3L, null, from, to, 2, Integer.MAX_VALUE))
+    when(repository.calendarVisits(3L, null, from, to, 2, Integer.MAX_VALUE, null))
         .thenReturn(List.of(new CalendarVisitRow(4L, 5L, from, to, "매물", "CONFIRMED")));
 
     var result = service.dailyCalendar(principal, date, 2, Integer.MAX_VALUE);

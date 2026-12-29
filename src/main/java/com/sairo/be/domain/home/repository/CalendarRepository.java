@@ -1,5 +1,6 @@
 package com.sairo.be.domain.home.repository;
 
+import com.sairo.be.global.security.scope.RecordScopeSql;
 import com.sairo.be.global.support.TimeRules;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -48,7 +49,8 @@ public class CalendarRepository {
       LocalDate from,
       LocalDate to,
       Set<Kind> kinds,
-      boolean includeDone) {}
+      boolean includeDone,
+      Long visibleTo) {}
 
   public record Cursor(LocalDate date, int minute, int kind, long id) {}
 
@@ -242,7 +244,7 @@ public class CalendarRepository {
             "(extract(hour FROM si.scheduled_start_at AT TIME ZONE 'Asia/Seoul') * 60 +"
                 + " extract(minute FROM si.scheduled_start_at AT TIME ZONE 'Asia/Seoul'))::int",
             "si.scheduled_start_at AS start_at, si.scheduled_end_at AS end_at",
-            "coalesce(p.name, '방문')",
+            RecordScopeSql.propertyName("coalesce(p.name, '방문')", "p.id", filter.visibleTo()),
             "si.result",
             "vc.manager_membership_id",
             member ? base : "visit_schedule_item si",
@@ -253,10 +255,10 @@ public class CalendarRepository {
                 + " AND si.scheduled_start_at >= :start AND si.scheduled_start_at < :end"
                 + (member ? " AND vc.manager_membership_id = :member" : ""));
       }
-      case CONTRACT_SIGNED -> contract("c.signed_date", member);
-      case BALANCE_DUE -> contract("c.balance_due_date", member);
-      case LEASE_START -> contract("c.lease_start_date", member);
-      case LEASE_END -> contract("c.lease_end_date", member);
+      case CONTRACT_SIGNED -> contract("c.signed_date", filter);
+      case BALANCE_DUE -> contract("c.balance_due_date", filter);
+      case LEASE_START -> contract("c.lease_start_date", filter);
+      case LEASE_END -> contract("c.lease_end_date", filter);
       case PAYMENT_DUE ->
           child(
               "contract_payment_schedule s",
@@ -265,7 +267,7 @@ public class CalendarRepository {
               "s.scheduled_date",
               "c.contract_status",
               " AND s.installment_type <> 'BALANCE'",
-              member);
+              filter);
       case FEE_DUE ->
           child(
               "contract_fee f",
@@ -274,12 +276,12 @@ public class CalendarRepository {
               "f.due_at",
               "c.settlement_status",
               "",
-              member);
+              filter);
     };
   }
 
-  private static Source contract(String day, boolean member) {
-    return contractSource("c.id", day, "c.contract_status", "contract c", "", member);
+  private static Source contract(String day, Filter filter) {
+    return contractSource("c.id", day, "c.contract_status", "contract c", "", filter);
   }
 
   private static Source child(
@@ -289,20 +291,20 @@ public class CalendarRepository {
       String day,
       String status,
       String extra,
-      boolean member) {
+      Filter filter) {
     return contractSource(
-        id, day, status, table + " JOIN contract c ON c.id = " + contractId, extra, member);
+        id, day, status, table + " JOIN contract c ON c.id = " + contractId, extra, filter);
   }
 
   private static Source contractSource(
-      String id, String day, String status, String from, String extra, boolean member) {
+      String id, String day, String status, String from, String extra, Filter filter) {
     return new Source(
         id,
         "c.id",
         day,
         "-1",
         "NULL::timestamptz AS start_at, NULL::timestamptz AS end_at",
-        "p.name",
+        RecordScopeSql.propertyName("p.name", "p.id", filter.visibleTo()),
         status,
         "c.managing_membership_id",
         from,
@@ -312,7 +314,7 @@ public class CalendarRepository {
             + " BETWEEN :from AND :to"
             + CONTRACT_OPEN
             + extra
-            + (member ? " AND c.managing_membership_id = :member" : ""));
+            + (filter.memberId() != null ? " AND c.managing_membership_id = :member" : ""));
   }
 
   private static Map<String, Object> params(Filter filter, LocalDate from) {
@@ -324,6 +326,9 @@ public class CalendarRepository {
     params.put("end", Timestamp.from(TimeRules.endOfDisplayDayExclusive(filter.to())));
     if (filter.memberId() != null) {
       params.put("member", filter.memberId());
+    }
+    if (filter.visibleTo() != null) {
+      RecordScopeSql.bind(params, filter.officeId(), filter.visibleTo());
     }
     return params;
   }

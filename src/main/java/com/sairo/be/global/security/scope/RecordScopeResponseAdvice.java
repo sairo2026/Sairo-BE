@@ -1,0 +1,145 @@
+package com.sairo.be.global.security.scope;
+
+import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.scope.RecordScope.Target;
+import com.sairo.be.global.security.scope.RecordScopeRules.Rule;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.springframework.context.annotation.Profile;
+import org.springframework.core.MethodParameter;
+import org.springframework.http.MediaType;
+import org.springframework.http.converter.AbstractJacksonHttpMessageConverter;
+import org.springframework.http.converter.HttpMessageConverter;
+import org.springframework.http.server.ServerHttpRequest;
+import org.springframework.http.server.ServerHttpResponse;
+import org.springframework.http.server.ServletServerHttpRequest;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.web.bind.annotation.ControllerAdvice;
+import org.springframework.web.servlet.mvc.method.annotation.ResponseBodyAdvice;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+@Profile("!migrate")
+@ControllerAdvice
+public class RecordScopeResponseAdvice implements ResponseBodyAdvice<Object> {
+
+  private static final List<String> CUSTOMER_CONTACTS = List.of("phone", "secondaryPhone");
+  private static final List<String> PROPERTY_ADDRESSES =
+      List.of("propertyAddressDetail", "address", "addressDetail");
+
+  private record Link(ObjectNode node, long id, String name) {}
+
+  private final RecordScope scope;
+  private final JdbcClient jdbcClient;
+  private final JsonMapper jsonMapper;
+
+  public RecordScopeResponseAdvice(
+      RecordScope scope, JdbcClient jdbcClient, JsonMapper jsonMapper) {
+    this.scope = scope;
+    this.jdbcClient = jdbcClient;
+    this.jsonMapper = jsonMapper;
+  }
+
+  @Override
+  public boolean supports(
+      MethodParameter returnType, Class<? extends HttpMessageConverter<?>> converterType) {
+    return AbstractJacksonHttpMessageConverter.class.isAssignableFrom(converterType);
+  }
+
+  @Override
+  public Object beforeBodyWrite(
+      Object body,
+      MethodParameter returnType,
+      MediaType contentType,
+      Class<? extends HttpMessageConverter<?>> converterType,
+      ServerHttpRequest request,
+      ServerHttpResponse response) {
+    if (body == null
+        || !(request instanceof ServletServerHttpRequest servlet)
+        || !(servlet.getServletRequest().getAttribute(RecordScopeInterceptor.RULE)
+            instanceof Rule)) {
+      return body;
+    }
+    StaffPrincipal principal = RecordScope.current();
+    if (scope.member(principal) == null) {
+      return body;
+    }
+    JsonNode tree = jsonMapper.valueToTree(body);
+    List<Link> customers = new ArrayList<>();
+    List<Link> properties = new ArrayList<>();
+    List<Link> visits = new ArrayList<>();
+    collect(tree, customers, properties, visits);
+    resolveVisitCustomers(visits, customers);
+    Set<Long> visibleCustomers = visible(principal, Target.CUSTOMER, customers);
+    Set<Long> visibleProperties =
+        scope.readableProperties(principal, properties.stream().map(Link::id).distinct().toList());
+    customers.stream()
+        .filter(link -> !visibleCustomers.contains(link.id()))
+        .forEach(link -> hide(link, RecordScopeSql.HIDDEN_CUSTOMER, CUSTOMER_CONTACTS));
+    properties.stream()
+        .filter(link -> !visibleProperties.contains(link.id()))
+        .forEach(link -> hide(link, RecordScopeSql.HIDDEN_PROPERTY, PROPERTY_ADDRESSES));
+    return tree;
+  }
+
+  private Set<Long> visible(StaffPrincipal principal, Target target, List<Link> links) {
+    return scope.visible(principal, target, links.stream().map(Link::id).distinct().toList());
+  }
+
+  private static void hide(Link link, String label, List<String> blanks) {
+    link.node().put(link.name(), label);
+    blanks.stream().filter(link.node()::has).forEach(link.node()::putNull);
+  }
+
+  private static void collect(
+      JsonNode node, List<Link> customers, List<Link> properties, List<Link> visits) {
+    if (node instanceof ObjectNode object && !object.has("partyId")) {
+      if (!link(object, "customerId", "customerName", customers)) {
+        if (!link(object, "customerId", "name", customers) && !object.has("customerId")) {
+          link(object, "coordinationId", "customerName", visits);
+        }
+      }
+      link(object, "relatedCustomerId", "relatedCustomerName", customers);
+      link(object, "relatedPropertyId", "relatedPropertyName", properties);
+      boolean named = link(object, "propertyId", "propertyName", properties);
+      boolean addressed = link(object, "propertyId", "propertyAddress", properties);
+      if (!named && !addressed && !object.has("customerId")) {
+        link(object, "propertyId", "name", properties);
+      }
+    }
+    node.forEach(child -> collect(child, customers, properties, visits));
+  }
+
+  private static boolean link(ObjectNode node, String idKey, String nameKey, List<Link> links) {
+    JsonNode id = node.get(idKey);
+    JsonNode name = node.get(nameKey);
+    if (id == null || !id.isIntegralNumber() || name == null || name.isNull()) {
+      return false;
+    }
+    links.add(new Link(node, id.longValue(), nameKey));
+    return true;
+  }
+
+  private void resolveVisitCustomers(List<Link> visits, List<Link> customers) {
+    if (visits.isEmpty()) {
+      return;
+    }
+    Map<Long, Long> byVisit = new HashMap<>();
+    jdbcClient
+        .sql(
+            "SELECT id, customer_id FROM visit_coordination WHERE id IN (:ids) AND customer_id IS"
+                + " NOT NULL")
+        .param("ids", visits.stream().map(Link::id).distinct().toList())
+        .query(
+            rs -> {
+              byVisit.put(rs.getLong("id"), rs.getLong("customer_id"));
+            });
+    visits.stream()
+        .filter(link -> byVisit.containsKey(link.id()))
+        .forEach(link -> customers.add(new Link(link.node(), byVisit.get(link.id()), link.name())));
+  }
+}

@@ -12,6 +12,7 @@ import com.sairo.be.domain.task.dto.response.QuickRecordResponses.QuickCustomer;
 import com.sairo.be.domain.task.dto.response.QuickRecordResponses.QuickProperty;
 import com.sairo.be.domain.task.dto.response.QuickRecordResponses.SamePhoneCustomer;
 import com.sairo.be.domain.task.repository.QuickRecordRepository;
+import com.sairo.be.domain.task.repository.QuickRecordRepository.CustomerRef;
 import com.sairo.be.domain.task.repository.QuickRecordRepository.DefaultsRow;
 import com.sairo.be.domain.task.repository.QuickRecordRepository.PendingRow;
 import com.sairo.be.domain.task.repository.WorkRepository;
@@ -20,6 +21,8 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.scope.RecordScope;
+import com.sairo.be.global.security.scope.RecordScope.Target;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.MemberDisplayNames;
@@ -49,6 +52,7 @@ public class QuickRecordService {
   static final String UNKNOWN_NAME = "이름 미확인";
   static final Duration PENDING_WINDOW = Duration.ofDays(90);
   static final int SAME_PHONE_LIMIT = 5;
+  static final int SAME_PHONE_SCAN = 100;
   static final int RETENTION_MONTHS_MAX = 120;
   private static final Set<String> DEFAULT_KEYS =
       Set.of("dataSource", "processingBasis", "dataPurpose", "retentionMonths");
@@ -70,6 +74,7 @@ public class QuickRecordService {
   private final IdempotentRequests idempotentRequests;
   private final OfficeMembershipLock officeLock;
   private final MemberDisplayNames displayNames;
+  private final RecordScope recordScope;
   private final Clock clock;
 
   public QuickRecordService(
@@ -80,6 +85,7 @@ public class QuickRecordService {
       IdempotentRequests idempotentRequests,
       OfficeMembershipLock officeLock,
       MemberDisplayNames displayNames,
+      RecordScope recordScope,
       Clock clock) {
     this.repository = repository;
     this.workRepository = workRepository;
@@ -88,6 +94,7 @@ public class QuickRecordService {
     this.idempotentRequests = idempotentRequests;
     this.officeLock = officeLock;
     this.displayNames = displayNames;
+    this.recordScope = recordScope;
     this.clock = clock;
   }
 
@@ -155,6 +162,8 @@ public class QuickRecordService {
 
   private QuickCustomer doCreateCustomer(StaffPrincipal principal, JsonNode body) {
     CustomerInput.requireObject(body, CUSTOMER_KEYS);
+    recordScope.countDuplicateCheck(principal);
+    Long member = recordScope.member(principal);
     String name = CustomerInput.optionalText(body, "name", InputRules.NAME_MAX, true);
     String phone = CustomerInput.optionalText(body, "phone", 30, true);
     if (name == null && phone == null) {
@@ -176,18 +185,24 @@ public class QuickRecordService {
     repository.insert(
         principal.officeId(), created.customerId(), null, principal.membershipId(), now);
     String savedPhone = phone == null ? null : PhoneNumbers.normalize(phone).orElse(phone);
-    List<SamePhoneCustomer> samePhone =
+    List<CustomerRef> matched =
         savedPhone == null
             ? List.of()
-            : repository
-                .samePhone(
-                    principal.officeId(),
-                    savedPhone.replaceAll("\\D", ""),
-                    created.customerId(),
-                    SAME_PHONE_LIMIT)
-                .stream()
-                .map(row -> new SamePhoneCustomer(row.customerId(), row.name()))
-                .toList();
+            : repository.samePhone(
+                principal.officeId(),
+                savedPhone.replaceAll("\\D", ""),
+                created.customerId(),
+                member == null ? SAME_PHONE_LIMIT : SAME_PHONE_SCAN);
+    Set<Long> visible =
+        recordScope.visible(
+            principal, Target.CUSTOMER, matched.stream().map(CustomerRef::customerId).toList());
+    List<SamePhoneCustomer> samePhone =
+        matched.stream()
+            .filter(row -> visible.contains(row.customerId()))
+            .limit(SAME_PHONE_LIMIT)
+            .map(row -> new SamePhoneCustomer(row.customerId(), row.name()))
+            .toList();
+    Boolean overlap = member == null ? null : visible.size() < matched.size();
     return new QuickCustomer(
         created.customerId(),
         created.version(),
@@ -198,7 +213,9 @@ public class QuickRecordService {
         create.get("processingBasis").asString(),
         create.get("dataPurpose").asString(),
         LocalDate.parse(create.get("retentionUntil").asString()),
-        samePhone);
+        samePhone,
+        overlap,
+        Boolean.TRUE.equals(overlap) ? RecordScope.OVERLAP_MESSAGE : null);
   }
 
   private void fillCollection(long officeId, JsonNode body, ObjectNode create) {
@@ -271,7 +288,8 @@ public class QuickRecordService {
             mine ? principal.membershipId() : null,
             clock.instant().minus(PENDING_WINDOW),
             WorkInput.idCursor(cursor),
-            size + 1);
+            size + 1,
+            recordScope.member(principal));
     boolean hasNext = rows.size() > size;
     List<PendingRow> shown = hasNext ? rows.subList(0, size) : rows;
     Map<Long, String> names =

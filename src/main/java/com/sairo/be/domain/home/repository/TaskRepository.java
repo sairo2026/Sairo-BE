@@ -1,5 +1,6 @@
 package com.sairo.be.domain.home.repository;
 
+import com.sairo.be.global.security.scope.RecordScopeSql;
 import com.sairo.be.global.support.WithdrawnMemberDisplay;
 import com.sairo.be.global.support.WorkAssignmentEvents;
 import java.sql.ResultSet;
@@ -74,7 +75,24 @@ public class TaskRepository {
       Long relatedPropertyId,
       String keyword,
       String view,
-      Long participantMembershipId) {
+      Long participantMembershipId,
+      Long visibleTo) {
+
+    public ListFilter withoutScope() {
+      return new ListFilter(
+          officeId,
+          assigneeMembershipId,
+          statuses,
+          excludeContract,
+          assistantMembershipId,
+          sourceTypes,
+          relatedCustomerId,
+          relatedPropertyId,
+          keyword,
+          view,
+          participantMembershipId,
+          null);
+    }
 
     public ListFilter(
         Long officeId,
@@ -96,6 +114,7 @@ public class TaskRepository {
           relatedPropertyId,
           null,
           null,
+          null,
           null);
     }
 
@@ -111,6 +130,7 @@ public class TaskRepository {
           statuses,
           excludeContract,
           assistantMembershipId,
+          null,
           null,
           null,
           null,
@@ -422,6 +442,12 @@ public class TaskRepository {
     if (filter.assigneeMembershipId() != null) {
       where.append(" AND t.assignee_membership_id = :assignee");
     }
+    if (filter.visibleTo() != null) {
+      where.append(
+          " AND (t.assignee_membership_id = :scopeMember OR t.id IN (SELECT ws.target_id FROM"
+              + " work_share ws WHERE ws.office_id = :scopeOffice AND ws.membership_id ="
+              + " :scopeMember AND ws.target_type = 'TASK'))");
+    }
     if (filter.statuses() != null && !filter.statuses().isEmpty()) {
       where.append(" AND t.status IN (:statuses)");
     }
@@ -478,6 +504,9 @@ public class TaskRepository {
     params.put("office", filter.officeId());
     if (filter.assigneeMembershipId() != null) {
       params.put("assignee", filter.assigneeMembershipId());
+    }
+    if (filter.visibleTo() != null) {
+      RecordScopeSql.bind(params, filter.officeId(), filter.visibleTo());
     }
     if (filter.statuses() != null && !filter.statuses().isEmpty()) {
       params.put("statuses", filter.statuses());

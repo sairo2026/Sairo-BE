@@ -1,5 +1,6 @@
 package com.sairo.be.domain.home.repository;
 
+import com.sairo.be.global.security.scope.RecordScopeSql;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -64,19 +65,27 @@ public class HomeSummaryRepository {
   }
 
   public List<VisitRow> scheduledVisits(Long officeId, Long manager, Instant from, Instant to) {
-    return scheduledVisits(officeId, manager, from, to, null);
+    return scheduledVisits(officeId, manager, from, to, null, null);
   }
 
   public List<VisitRow> scheduledVisits(
-      Long officeId, Long manager, Instant from, Instant to, Integer limit) {
+      Long officeId, Long manager, Instant from, Instant to, Integer limit, Long visibleTo) {
     Map<String, Object> params = scope(officeId, manager);
+    if (visibleTo != null) {
+      RecordScopeSql.bind(params, officeId, visibleTo);
+    }
     if (limit != null) {
       params.put("limit", limit);
     }
     return jdbcClient
         .sql(
-            "SELECT si.id, si.coordination_id, si.scheduled_start_at, p.address, p.name AS"
-                + " property_name, c.name AS customer_name FROM visit_schedule_item si JOIN"
+            "SELECT si.id, si.coordination_id, si.scheduled_start_at, "
+                + RecordScopeSql.propertyName("p.address", "p.id", visibleTo)
+                + " AS address, "
+                + RecordScopeSql.propertyName("p.name", "p.id", visibleTo)
+                + " AS property_name, "
+                + RecordScopeSql.customerName("c.name", "c.id", visibleTo)
+                + " AS customer_name FROM visit_schedule_item si JOIN"
                 + " visit_coordination vc ON vc.id = si.coordination_id JOIN"
                 + " visit_candidate_property vcp ON vcp.id = si.candidate_property_id LEFT JOIN"
                 + " property p ON p.id = vcp.property_id AND p.office_id = si.office_id JOIN"
@@ -127,12 +136,21 @@ public class HomeSummaryRepository {
 
   public List<CalendarVisitRow> calendarVisits(
       Long officeId, Long manager, Instant from, Instant to) {
-    return calendarVisits(officeId, manager, from, to, null, 0);
+    return calendarVisits(officeId, manager, from, to, null, 0, null);
   }
 
   public List<CalendarVisitRow> calendarVisits(
-      Long officeId, Long manager, Instant from, Instant to, Integer limit, int offset) {
+      Long officeId,
+      Long manager,
+      Instant from,
+      Instant to,
+      Integer limit,
+      int offset,
+      Long visibleTo) {
     Map<String, Object> params = scope(officeId, manager);
+    if (visibleTo != null) {
+      RecordScopeSql.bind(params, officeId, visibleTo);
+    }
     if (limit != null) {
       params.put("limit", limit);
       params.put("offset", offset);
@@ -141,7 +159,7 @@ public class HomeSummaryRepository {
         .sql(
             """
             SELECT si.id, si.coordination_id, si.scheduled_start_at, si.scheduled_end_at,
-                   p.name AS property_name, si.result
+                   %s AS property_name, si.result
             FROM visit_schedule_item si
             JOIN visit_coordination vc ON vc.id = si.coordination_id AND vc.office_id = si.office_id
             JOIN visit_candidate_property vcp ON vcp.id = si.candidate_property_id
@@ -150,6 +168,7 @@ public class HomeSummaryRepository {
             WHERE si.office_id = :office AND si.result <> 'CANCELLED'
               AND si.scheduled_start_at >= :from AND si.scheduled_start_at < :to
             """
+                    .formatted(RecordScopeSql.propertyName("p.name", "p.id", visibleTo))
                 + managerClause(manager)
                 + " ORDER BY si.scheduled_start_at, si.id"
                 + (limit == null ? "" : " LIMIT :limit OFFSET :offset"))
@@ -213,14 +232,20 @@ public class HomeSummaryRepository {
   }
 
   public List<FollowupRow> openFollowups(Long officeId) {
+    return openFollowups(officeId, null);
+  }
+
+  public List<FollowupRow> openFollowups(Long officeId, Long manager) {
     return jdbcClient
         .sql(
             "SELECT f.id, f.contract_id, COALESCE(f.report_deadline, c.lease_end_date,"
                 + " (f.created_at AT TIME ZONE 'Asia/Seoul')::date) AS due_date FROM"
                 + " contract_followup_task f JOIN contract c ON c.id = f.contract_id WHERE"
                 + " c.office_id = :office AND f.submitted = false AND c.contract_status = 'SIGNED'"
-                + " AND c.duplicate_excluded_at IS NULL ORDER BY due_date, f.id")
-        .param("office", officeId)
+                + " AND c.duplicate_excluded_at IS NULL"
+                + (manager == null ? "" : " AND c.managing_membership_id = :manager")
+                + " ORDER BY due_date, f.id")
+        .params(scope(officeId, manager))
         .query(
             (rs, rowNum) ->
                 new FollowupRow(
@@ -335,16 +360,19 @@ public class HomeSummaryRepository {
       Long userId,
       Long membershipId,
       LocalDate from,
-      LocalDate until) {
+      LocalDate until,
+      boolean ownLeases) {
     Map<String, Object> params = scope(officeId, manager);
     params.put("user", userId);
     params.put("member", membershipId);
     String leases = "0::bigint";
-    if (manager == null) {
+    if (manager == null || ownLeases) {
       leases =
           "(SELECT count(*) FROM contract c WHERE c.office_id = :office AND c.contract_status"
               + " = 'SIGNED' AND c.deal_type IN ('JEONSE','MONTHLY') AND"
-              + " c.duplicate_excluded_at IS NULL AND c.lease_end_date BETWEEN :from AND :until)";
+              + " c.duplicate_excluded_at IS NULL AND c.lease_end_date BETWEEN :from AND :until"
+              + (manager == null ? "" : " AND c.managing_membership_id = :manager")
+              + ")";
       params.put("from", from);
       params.put("until", until);
     }

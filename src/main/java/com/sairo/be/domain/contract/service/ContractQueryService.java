@@ -24,6 +24,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.scope.RecordScope;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import com.sairo.be.global.support.TimeRules;
@@ -43,6 +44,7 @@ public class ContractQueryService {
 
   private final ContractRepository contracts;
   private final ContractReadRepository reads;
+  private final RecordScope recordScope;
   private final ContractPartyRepository parties;
   private final ContractHistoryRepository histories;
   private final ContractFollowupRepository followups;
@@ -51,12 +53,14 @@ public class ContractQueryService {
   public ContractQueryService(
       ContractRepository contracts,
       ContractReadRepository reads,
+      RecordScope recordScope,
       ContractPartyRepository parties,
       ContractHistoryRepository histories,
       ContractFollowupRepository followups,
       Clock clock) {
     this.contracts = contracts;
     this.reads = reads;
+    this.recordScope = recordScope;
     this.parties = parties;
     this.histories = histories;
     this.followups = followups;
@@ -92,7 +96,8 @@ public class ContractQueryService {
             keyword("partyName", partyName),
             Boolean.TRUE.equals(includeExcluded),
             leaseEndWithinDays,
-            TimeRules.displayDate(clock.instant()));
+            TimeRules.displayDate(clock.instant()),
+            recordScope.member(principal));
     long total = reads.count(filter);
     List<ContractListItem> items =
         reads.list(filter, page.size(), (long) page.page() * page.size()).stream()

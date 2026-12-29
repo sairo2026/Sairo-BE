@@ -1,5 +1,6 @@
 package com.sairo.be.domain.customer.repository;
 
+import com.sairo.be.global.security.scope.RecordScopeSql;
 import com.sairo.be.global.support.BoundedCount;
 import com.sairo.be.global.support.KeywordPageProbe;
 import com.sairo.be.global.support.ListSort;
@@ -1921,6 +1922,11 @@ public class CustomerReadRepository {
 
   public List<CandidateRow> findCandidateProperties(
       long officeId, ConditionRow condition, List<String> regions) {
+    return findCandidateProperties(officeId, condition, regions, null);
+  }
+
+  public List<CandidateRow> findCandidateProperties(
+      long officeId, ConditionRow condition, List<String> regions, Long visibleTo) {
     Map<String, Object> params = new HashMap<>();
     params.put("officeId", officeId);
     params.put("dealType", condition.dealType());
@@ -1930,6 +1936,10 @@ public class CustomerReadRepository {
                 + " o.monthly_rent_amount FROM property p JOIN property_offer o ON o.property_id"
                 + " = p.id WHERE p.office_id = :officeId AND p.deleted_at IS NULL AND o.status IN"
                 + " ('AVAILABLE','NEGOTIATING') AND o.deal_type = :dealType");
+    if (visibleTo != null) {
+      RecordScopeSql.bind(params, officeId, visibleTo);
+      sql.append(" AND p.id IN ").append(RecordScopeSql.visibleProperties());
+    }
     if (condition.categoryId() != null) {
       params.put("categoryId", condition.categoryId());
       sql.append(" AND p.category_id = :categoryId");

@@ -26,6 +26,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -37,7 +38,8 @@ import tools.jackson.databind.node.ObjectNode;
 public class WorkShareService {
 
   static final String SHARED_MESSAGE = "공동 담당으로 지정됐습니다.";
-  private static final Set<String> SHARES_KEYS = Set.of("membershipIds", "expectedMembershipIds");
+  private static final Set<String> SHARES_KEYS =
+      Set.of("membershipIds", "expectedMembershipIds", "editableMembershipIds");
   private static final Set<String> SHARED_TASK_KEYS =
       Set.of(
           "title",
@@ -106,16 +108,37 @@ public class WorkShareService {
       throw new BusinessException(ErrorCode.VERSION_CONFLICT);
     }
     requireShareable(principal, desired);
+    Set<Long> editorsNow =
+        repository
+            .shareEditors(principal.officeId(), type, List.of(targetId))
+            .getOrDefault(targetId, Set.of());
+    Set<Long> editors = editors(body, desired, editorsNow);
     Instant now = clock.instant();
     List<Long> added = new ArrayList<>();
     List<Long> removed = new ArrayList<>();
     for (Long member : desired) {
       if (!current.contains(member)) {
         repository.insertShare(
-            principal.officeId(), type, targetId, member, principal.membershipId(), now);
+            principal.officeId(),
+            type,
+            targetId,
+            member,
+            principal.membershipId(),
+            editors.contains(member),
+            now);
         events.recordShare(
             principal.officeId(), type, targetId, "SHARE", member, principal.membershipId(), now);
         added.add(member);
+      } else if (editors.contains(member) != editorsNow.contains(member)) {
+        repository.deleteShare(principal.officeId(), type, targetId, member);
+        repository.insertShare(
+            principal.officeId(),
+            type,
+            targetId,
+            member,
+            principal.membershipId(),
+            editors.contains(member),
+            now);
       }
     }
     for (Long member : current) {
@@ -129,7 +152,25 @@ public class WorkShareService {
     added.stream()
         .filter(member -> !member.equals(principal.membershipId()))
         .forEach(member -> notifyShared(principal, member, type, targetId));
-    return new SharesResult(type, targetId, members(principal, desired), added, removed);
+    return new SharesResult(
+        type,
+        targetId,
+        members(principal, desired, editors),
+        added,
+        removed,
+        desired.stream().filter(editors::contains).toList());
+  }
+
+  private static Set<Long> editors(JsonNode body, List<Long> desired, Set<Long> current) {
+    if (CustomerInput.isNull(body, "editableMembershipIds")) {
+      return current.stream().filter(desired::contains).collect(Collectors.toSet());
+    }
+    List<Long> requested = WorkInput.longs(body, "editableMembershipIds", false);
+    if (!desired.containsAll(requested)) {
+      throw CustomerInput.invalid(
+          "editableMembershipIds", FieldErrorCode.NOT_ALLOWED, "membershipIds에 있는 구성원만 보낼 수 있습니다.");
+    }
+    return Set.copyOf(requested);
   }
 
   @Transactional
@@ -162,7 +203,13 @@ public class WorkShareService {
     Instant now = clock.instant();
     for (Long member : all) {
       repository.insertShare(
-          principal.officeId(), "TASK", task.taskId(), member, principal.membershipId(), now);
+          principal.officeId(),
+          "TASK",
+          task.taskId(),
+          member,
+          principal.membershipId(),
+          false,
+          now);
       events.recordShare(
           principal.officeId(),
           "TASK",
@@ -191,9 +238,11 @@ public class WorkShareService {
     }
   }
 
-  private List<SharedMember> members(StaffPrincipal principal, List<Long> ids) {
+  private List<SharedMember> members(StaffPrincipal principal, List<Long> ids, Set<Long> editors) {
     Map<Long, String> names = displayNames.names(principal.officeId(), ids);
-    return ids.stream().map(id -> new SharedMember(id, names.get(id))).toList();
+    return ids.stream()
+        .map(id -> new SharedMember(id, names.get(id), editors.contains(id)))
+        .toList();
   }
 
   private void notifyShared(StaffPrincipal principal, Long member, String type, long targetId) {

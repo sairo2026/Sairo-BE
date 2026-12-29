@@ -1,5 +1,6 @@
 package com.sairo.be.domain.home.repository;
 
+import com.sairo.be.global.security.scope.RecordScopeSql;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -53,6 +54,7 @@ public class HomeOverviewRepository {
       long membershipId,
       Long assignee,
       boolean deputy,
+      Long visibleTo,
       LocalDate today,
       Instant from,
       Instant to,
@@ -69,6 +71,10 @@ public class HomeOverviewRepository {
     if (assignee != null) {
       params.put("assignee", assignee);
     }
+    if (visibleTo != null) {
+      RecordScopeSql.bind(params, officeId, visibleTo);
+    }
+    String customer = RecordScopeSql.customerName("c.name", "c.id", visibleTo);
     String manager = assignee == null ? "" : " AND vc.manager_membership_id = :assignee";
     String taskScope =
         (assignee == null ? "" : " AND t.assignee_membership_id = :assignee")
@@ -76,14 +82,18 @@ public class HomeOverviewRepository {
     String union =
         String.join(
             " UNION ALL ",
-            coordination("PROBLEM", "RESCHEDULE_REQUIRED", "VISIT_PROBLEM", manager),
-            todayVisits(manager),
+            coordination("PROBLEM", "RESCHEDULE_REQUIRED", "VISIT_PROBLEM", manager, customer),
+            todayVisits(
+                manager,
+                customer,
+                RecordScopeSql.propertyName("coalesce(p.name, '방문')", "p.id", visibleTo)),
             tasks("TODAY", "= :today", "DUE_TODAY", taskScope),
             tasks("OVERDUE", "< :today", "OVERDUE", taskScope),
-            coordination("WAITING", "TIME_COLLECTING", "CUSTOMER_TIME", manager),
-            coordination("WAITING", "FINAL_CONFIRMATION_REQUIRED", "VISIT_CONFIRM", manager),
-            requests(manager),
-            recent(deputy));
+            coordination("WAITING", "TIME_COLLECTING", "CUSTOMER_TIME", manager, customer),
+            coordination(
+                "WAITING", "FINAL_CONFIRMATION_REQUIRED", "VISIT_CONFIRM", manager, customer),
+            requests(manager, customer),
+            recent(deputy, visibleTo));
     return jdbcClient
         .sql(union)
         .params(params)
@@ -142,7 +152,7 @@ public class HomeOverviewRepository {
   }
 
   private static String coordination(
-      String section, String status, String reason, String managerClause) {
+      String section, String status, String reason, String managerClause, String customerName) {
     return head(
             section,
             "'COORDINATION'",
@@ -150,7 +160,7 @@ public class HomeOverviewRepository {
             "NULL::bigint",
             NO_DAY,
             "vc.created_at",
-            "c.name",
+            customerName,
             "NULL",
             "vc.status",
             "'" + reason + "'",
@@ -163,7 +173,8 @@ public class HomeOverviewRepository {
         + " ORDER BY vc.created_at, vc.id LIMIT :waitingLimit)";
   }
 
-  private static String todayVisits(String managerClause) {
+  private static String todayVisits(
+      String managerClause, String customerName, String propertyName) {
     return head(
             "TODAY",
             "'VISIT'",
@@ -171,8 +182,8 @@ public class HomeOverviewRepository {
             "si.coordination_id",
             ":today::date",
             "si.scheduled_start_at",
-            "coalesce(p.name, '방문')",
-            "c.name",
+            propertyName,
+            customerName,
             "si.result",
             "'VISIT_TODAY'",
             "vc.manager_membership_id")
@@ -206,7 +217,7 @@ public class HomeOverviewRepository {
         + " ORDER BY t.due_date, t.due_time, t.id LIMIT :limit)";
   }
 
-  private static String requests(String managerClause) {
+  private static String requests(String managerClause, String customerName) {
     return head(
             "WAITING",
             "'VISIT_REQUEST'",
@@ -214,7 +225,7 @@ public class HomeOverviewRepository {
             "r.coordination_id",
             NO_DAY,
             "r.submitted_at",
-            "c.name",
+            customerName,
             "NULL",
             "r.status",
             "'APPROVER_ANSWER'",
@@ -227,12 +238,25 @@ public class HomeOverviewRepository {
         + " ORDER BY r.submitted_at, r.id LIMIT :waitingLimit)";
   }
 
-  private static String recent(boolean deputy) {
+  private static String recent(boolean deputy, Long visibleTo) {
     String title =
         deputy
             ? "vcu.name"
             : "CASE x.target_type WHEN 'CUSTOMER' THEN cu.name WHEN 'PROPERTY' THEN pr.name WHEN"
-                + " 'CONTRACT' THEN cp.name ELSE vcu.name END";
+                + " 'CONTRACT' THEN "
+                + RecordScopeSql.propertyName("cp.name", "cp.id", visibleTo)
+                + " ELSE "
+                + RecordScopeSql.customerName("vcu.name", "vcu.id", visibleTo)
+                + " END";
+    String visible =
+        visibleTo == null
+            ? ""
+            : " AND CASE x.target_type WHEN 'CUSTOMER' THEN x.target_id IN "
+                + RecordScopeSql.visibleCustomers()
+                + " WHEN 'PROPERTY' THEN x.target_id IN "
+                + RecordScopeSql.visibleProperties()
+                + " WHEN 'CONTRACT' THEN co.managing_membership_id = :me"
+                + " ELSE rv.manager_membership_id = :me END";
     String staffJoins =
         deputy
             ? ""
@@ -254,7 +278,9 @@ public class HomeOverviewRepository {
         + " rv.office_id = x.office_id"
         + (deputy ? " AND rv.manager_membership_id = :me" : "")
         + " LEFT JOIN customer vcu ON vcu.id = rv.customer_id AND vcu.office_id = rv.office_id"
-        + " WHERE x.membership_id = :me AND x.office_id = :office) y WHERE y.title IS NOT NULL"
+        + " WHERE x.membership_id = :me AND x.office_id = :office"
+        + visible
+        + ") y WHERE y.title IS NOT NULL"
         + " ORDER BY y.at DESC, y.id DESC LIMIT :recentLimit)";
   }
 

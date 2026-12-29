@@ -8,6 +8,7 @@ import com.sairo.be.domain.customer.dto.response.CustomerListSliceResponse;
 import com.sairo.be.domain.customer.dto.response.DuplicateCustomerCheckResponse;
 import com.sairo.be.domain.customer.entity.Customer;
 import com.sairo.be.domain.customer.repository.CustomerReadRepository;
+import com.sairo.be.domain.customer.repository.ScopedCustomerRepository;
 import com.sairo.be.global.countjob.CountJobKeys;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -15,6 +16,8 @@ import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.port.AssistantAssignments;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
+import com.sairo.be.global.security.scope.RecordScope;
+import com.sairo.be.global.security.scope.RecordScope.Target;
 import com.sairo.be.global.support.BoundedCount;
 import com.sairo.be.global.support.CappedPageResponse;
 import com.sairo.be.global.support.InputRules;
@@ -42,6 +45,8 @@ public class CustomerQueryService {
   private final CustomerReadRepository readRepository;
   private final CustomerDetailAssembler assembler;
   private final AssistantAssignments assistantAssignments;
+  private final ScopedCustomerRepository scopedRepository;
+  private final RecordScope recordScope;
   private final Clock clock;
 
   public CustomerQueryService(
@@ -49,11 +54,15 @@ public class CustomerQueryService {
       CustomerReadRepository readRepository,
       CustomerDetailAssembler assembler,
       AssistantAssignments assistantAssignments,
+      ScopedCustomerRepository scopedRepository,
+      RecordScope recordScope,
       Clock clock) {
     this.guard = guard;
     this.readRepository = readRepository;
     this.assembler = assembler;
     this.assistantAssignments = assistantAssignments;
+    this.scopedRepository = scopedRepository;
+    this.recordScope = recordScope;
     this.clock = clock;
   }
 
@@ -71,8 +80,14 @@ public class CustomerQueryService {
     long officeId = principal.officeId();
     long offset = (long) page.page() * page.size();
     int fetch = page.size() + 1;
+    Long member = recordScope.member(principal);
     CustomerReadRepository.CustomerPage result;
-    if (filter.keyword() == null) {
+    if (member != null) {
+      result =
+          new CustomerReadRepository.CustomerPage(
+              scopedRepository.rows(officeId, member, filter, null, fetch, offset),
+              scopedRepository.count(officeId, member, filter, BoundedCount.MAX_LIMIT));
+    } else if (filter.keyword() == null) {
       readRepository.useCustomPlans();
       result =
           new CustomerReadRepository.CustomerPage(
@@ -103,8 +118,18 @@ public class CustomerQueryService {
     long offset = (long) page.page() * page.size();
     var navigation = SliceNavigation.of(requestedPage, cursor, edge, filter.sort(), "c.updated_at");
     readRepository.useCustomPlans();
+    Long member = recordScope.member(principal);
     List<CustomerReadRepository.ListRow> rows;
-    if (navigation.seekMode()) {
+    if (member != null) {
+      rows =
+          scopedRepository.rows(
+              officeId,
+              member,
+              filter,
+              navigation.seekMode() ? navigation.seek() : null,
+              page.size() + 1,
+              navigation.seekMode() ? 0 : offset);
+    } else if (navigation.seekMode()) {
       rows =
           readRepository.findSeekRows(
               officeId,
@@ -160,6 +185,11 @@ public class CustomerQueryService {
       StaffPrincipal principal, String keyword, String role, Boolean archived, int limit) {
     var filter = listFilter(keyword, role, archived, null);
     readRepository.useCustomPlans();
+    Long member = recordScope.member(principal);
+    if (member != null) {
+      return BoundedCount.ofProbe(
+          scopedRepository.count(principal.officeId(), member, filter, limit), limit);
+    }
     return BoundedCount.ofProbe(
         readRepository.countListBounded(principal.officeId(), filter, limit), limit);
   }
@@ -229,12 +259,21 @@ public class CustomerQueryService {
       PageQuery pageQuery) {
     String normalizedName = InputRules.requireText("name", name, 1, InputRules.NAME_MAX);
     String normalizedPhone = InputRules.requireText("phone", phone, 1, 30);
-    List<CustomerReadRepository.DuplicateRow> matched =
+    recordScope.countDuplicateCheck(principal);
+    List<CustomerReadRepository.DuplicateRow> found =
         readRepository
             .findDuplicates(principal.officeId(), normalizedName, normalizedPhone)
             .stream()
             .filter(row -> excludeCustomerId == null || row.customerId() != excludeCustomerId)
             .toList();
+    Set<Long> visible =
+        recordScope.visible(
+            principal,
+            Target.CUSTOMER,
+            found.stream().map(CustomerReadRepository.DuplicateRow::customerId).toList());
+    List<CustomerReadRepository.DuplicateRow> matched =
+        found.stream().filter(row -> visible.contains(row.customerId())).toList();
+    Boolean overlap = recordScope.member(principal) == null ? null : matched.size() < found.size();
     List<CustomerReadRepository.DuplicateRow> rows = matched;
     if (pageQuery != null) {
       long from = Math.min((long) pageQuery.page() * pageQuery.size(), matched.size());
@@ -259,7 +298,7 @@ public class CustomerQueryService {
                         row.managingMembershipId()))
             .toList();
     if (pageQuery == null) {
-      return new DuplicateCustomerCheckResponse(items);
+      return DuplicateCustomerCheckResponse.of(items, overlap);
     }
     long offset = (long) pageQuery.page() * pageQuery.size();
     return new DuplicateCustomerCheckResponse(
@@ -267,7 +306,9 @@ public class CustomerQueryService {
         pageQuery.page(),
         pageQuery.size(),
         (long) matched.size(),
-        offset + items.size() < matched.size());
+        offset + items.size() < matched.size(),
+        overlap,
+        Boolean.TRUE.equals(overlap) ? RecordScope.OVERLAP_MESSAGE : null);
   }
 
   public CustomerAssistantViewResponse assistantView(StaffPrincipal principal, Long customerId) {
@@ -292,7 +333,7 @@ public class CustomerQueryService {
             .map(CustomerReadRepository.RegionRow::regionName)
             .toList();
     return new CandidatePropertyResponse(
-        readRepository.findCandidateProperties(principal.officeId(), condition, regions).stream()
+        candidateRows(principal, condition, regions).stream()
             .map(
                 row ->
                     new CandidatePropertyResponse.Item(
@@ -303,5 +344,13 @@ public class CustomerQueryService {
                         row.salePrice(),
                         row.monthlyRentAmount()))
             .toList());
+  }
+
+  private List<CustomerReadRepository.CandidateRow> candidateRows(
+      StaffPrincipal principal,
+      CustomerReadRepository.ConditionRow condition,
+      List<String> regions) {
+    return readRepository.findCandidateProperties(
+        principal.officeId(), condition, regions, recordScope.member(principal));
   }
 }

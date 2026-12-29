@@ -12,6 +12,8 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.scope.RecordScope;
+import com.sairo.be.global.security.scope.RecordScope.Target;
 import com.sairo.be.global.support.MemberDisplayNames;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
@@ -35,21 +37,27 @@ public class WorkQueryService {
 
   private final WorkRepository repository;
   private final MemberDisplayNames displayNames;
+  private final RecordScope recordScope;
 
-  public WorkQueryService(WorkRepository repository, MemberDisplayNames displayNames) {
+  public WorkQueryService(
+      WorkRepository repository, MemberDisplayNames displayNames, RecordScope recordScope) {
     this.repository = repository;
     this.displayNames = displayNames;
+    this.recordScope = recordScope;
   }
 
   @Transactional(readOnly = true)
   public LookupResult lookup(StaffPrincipal principal, String rawType, String rawIds) {
     String type = WorkInput.type(rawType);
-    List<Long> ids = parseIds(rawIds);
+    List<Long> asked = parseIds(rawIds);
+    Set<Long> visible = recordScope.visible(principal, Target.valueOf(type), asked);
+    List<Long> ids = asked.stream().filter(visible::contains).toList();
     long officeId = principal.officeId();
     Map<Long, Long> assignees = repository.assignees(officeId, type, ids);
     Map<Long, Attribution> latest =
         repository.latestAssignments(officeId, type, assignees.keySet());
     Map<Long, List<Long>> shares = repository.sharesOf(officeId, type, assignees.keySet());
+    Map<Long, Set<Long>> editors = repository.shareEditors(officeId, type, shares.keySet());
     Set<Long> memberIds = new HashSet<>();
     assignees.forEach(
         (id, assignee) -> {
@@ -87,7 +95,14 @@ public class WorkQueryService {
               origin,
               origin == null ? null : names.get(origin),
               !shared.isEmpty(),
-              shared.stream().map(member -> new SharedMember(member, names.get(member))).toList()));
+              shared.stream()
+                  .map(
+                      member ->
+                          new SharedMember(
+                              member,
+                              names.get(member),
+                              editors.getOrDefault(id, Set.of()).contains(member)))
+                  .toList()));
     }
     return new LookupResult(items);
   }
@@ -100,10 +115,17 @@ public class WorkQueryService {
     if (q != null && q.length() > NAME_QUERY_LIMIT) {
       throw CustomerInput.invalid("q", FieldErrorCode.OUT_OF_RANGE, "검색어는 100자 이하여야 합니다.");
     }
-    long total = repository.countCustomers(officeId, manager, sharedWith, q);
+    Long visibleTo = recordScope.member(principal);
+    long total = repository.countCustomers(officeId, manager, sharedWith, q, visibleTo);
     List<CustomerRow> rows =
         repository.customers(
-            officeId, manager, sharedWith, q, page.size(), (long) page.page() * page.size());
+            officeId,
+            manager,
+            sharedWith,
+            q,
+            page.size(),
+            (long) page.page() * page.size(),
+            visibleTo);
     Map<Long, String> names =
         displayNames.names(
             officeId,

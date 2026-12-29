@@ -1,5 +1,6 @@
 package com.sairo.be.domain.task.dto.response;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -32,7 +33,10 @@ public final class QuickRecordResponses {
       String processingBasis,
       String dataPurpose,
       LocalDate retentionUntil,
-      List<SamePhoneCustomer> samePhoneCustomers) {}
+      List<SamePhoneCustomer> samePhoneCustomers,
+      @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true)
+          Boolean otherManagerOverlap,
+      @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true) String overlapMessage) {}
 
   public record QuickProperty(
       Long propertyId,

@@ -1,6 +1,7 @@
 package com.sairo.be.domain.customer.dto.response;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.sairo.be.global.security.scope.RecordScope;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -11,10 +12,21 @@ public record DuplicateCustomerCheckResponse(
     @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true) Integer page,
     @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true) Integer size,
     @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true) Long totalElements,
-    @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true) Boolean hasNext) {
+    @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true) Boolean hasNext,
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Schema(nullable = true, description = "업무 범위를 좁힌 사무소의 직원에게만 온다. 볼 수 없는 기록과 겹치면 true")
+        Boolean otherManagerOverlap,
+    @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true) String overlapMessage) {
 
-  public DuplicateCustomerCheckResponse(List<Item> items) {
-    this(items, null, null, null, null);
+  public static DuplicateCustomerCheckResponse of(List<Item> items, Boolean otherManagerOverlap) {
+    return new DuplicateCustomerCheckResponse(
+        items,
+        null,
+        null,
+        null,
+        null,
+        otherManagerOverlap,
+        Boolean.TRUE.equals(otherManagerOverlap) ? RecordScope.OVERLAP_MESSAGE : null);
   }
 
   public record Item(

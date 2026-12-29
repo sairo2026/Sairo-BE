@@ -57,6 +57,13 @@ jobs:
             com.sairo.be.global.config.OpenApiDocumentationTest
             com.sairo.be.global.error.ErrorCodeTest
             com.sairo.be.global.security.access.*
+            com.sairo.be.global.security.scope.*
+            com.sairo.be.domain.contract.controller.ContractRe*
+            com.sairo.be.domain.visit.controller.VisitCoordination*
+            com.sairo.be.domain.visit.controller.ScheduleConflict*
+            com.sairo.be.domain.visit.controller.VisitReview*
+            com.sairo.be.domain.property.controller.PropertyList*
+            com.sairo.be.domain.property.controller.PropertyDuplicate*
             com.sairo.be.domain.legal.service.OfficeDataPurger*
             com.sairo.be.domain.auth.controller.WithdrawalHandover*
             com.sairo.be.domain.visit.controller.DeputyAssignment*

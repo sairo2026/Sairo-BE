@@ -1,5 +1,6 @@
 package com.sairo.be.domain.customer.repository;
 
+import com.sairo.be.global.security.scope.RecordScopeSql;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Collection;
@@ -76,8 +77,12 @@ public class CustomerTimelineRepository {
       Collection<Long> customerIds,
       Collection<Kind> kinds,
       Cursor after,
-      int limit) {
+      int limit,
+      Long visibleTo) {
     Map<String, Object> params = new HashMap<>();
+    if (visibleTo != null) {
+      RecordScopeSql.bind(params, officeId, visibleTo);
+    }
     params.put("office", officeId);
     params.put("ids", customerIds);
     params.put("limit", limit);
@@ -88,7 +93,7 @@ public class CustomerTimelineRepository {
     }
     String union =
         kinds.stream()
-            .map(kind -> branch(kind, after != null))
+            .map(kind -> branch(kind, after != null, visibleTo))
             .collect(Collectors.joining(" UNION ALL "));
     return jdbcClient
         .sql(
@@ -112,8 +117,8 @@ public class CustomerTimelineRepository {
         .list();
   }
 
-  private static String branch(Kind kind, boolean after) {
-    Source source = source(kind);
+  private static String branch(Kind kind, boolean after, Long visibleTo) {
+    Source source = source(kind, visibleTo);
     int code = kind.ordinal();
     return "(SELECT "
         + code
@@ -151,7 +156,7 @@ public class CustomerTimelineRepository {
         + " ORDER BY 3 DESC, 2 DESC LIMIT :limit)";
   }
 
-  private static Source source(Kind kind) {
+  private static Source source(Kind kind, Long visibleTo) {
     return switch (kind) {
       case CONSULTATION ->
           new Source(
@@ -185,7 +190,7 @@ public class CustomerTimelineRepository {
               "h.id",
               "h.effective_at",
               "h.contract_id",
-              "p.name::text",
+              RecordScopeSql.propertyName("p.name::text", "p.id", visibleTo),
               NO_TEXT,
               "h.from_status::text",
               "h.to_status::text",

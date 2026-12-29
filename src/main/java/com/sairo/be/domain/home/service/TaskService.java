@@ -25,6 +25,9 @@ import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
+import com.sairo.be.global.security.scope.RecordScope;
+import com.sairo.be.global.security.scope.RecordScope.Level;
+import com.sairo.be.global.security.scope.RecordScope.Target;
 import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.MemberDisplayNames;
@@ -88,6 +91,7 @@ public class TaskService {
   private final OfficeMembershipLock officeLock;
   private final WorkAssignmentEvents assignmentEvents;
   private final MemberDisplayNames displayNames;
+  private final RecordScope recordScope;
   private final Clock clock;
 
   public TaskService(
@@ -97,6 +101,7 @@ public class TaskService {
       OfficeMembershipLock officeLock,
       WorkAssignmentEvents assignmentEvents,
       MemberDisplayNames displayNames,
+      RecordScope recordScope,
       Clock clock) {
     this.repository = repository;
     this.assistantAssignments = assistantAssignments;
@@ -104,6 +109,7 @@ public class TaskService {
     this.officeLock = officeLock;
     this.assignmentEvents = assignmentEvents;
     this.displayNames = displayNames;
+    this.recordScope = recordScope;
     this.clock = clock;
   }
 
@@ -164,7 +170,9 @@ public class TaskService {
 
   @Transactional(readOnly = true)
   public TaskListItem get(StaffPrincipal principal, Long taskId) {
-    ListFilter filter = filter(principal, null, null, null, null, null, null, null, null);
+    recordScope.require(principal, Target.TASK, taskId, Level.VIEW);
+    ListFilter filter =
+        filter(principal, null, null, null, null, null, null, null, null).withoutScope();
     TaskListRow row =
         repository
             .findListed(filter, taskId)
@@ -299,7 +307,8 @@ public class TaskService {
         relatedPropertyId,
         keyword,
         viewName,
-        participantMembershipId);
+        participantMembershipId,
+        recordScope.member(principal));
   }
 
   private List<TaskListItem> items(StaffPrincipal principal, List<TaskListRow> rows) {
