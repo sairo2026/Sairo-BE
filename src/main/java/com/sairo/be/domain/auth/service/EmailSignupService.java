@@ -119,6 +119,7 @@ public class EmailSignupService {
     legalNoticeService.record(user.getId(), legalNotice, null);
     ticketService.consume(emailTicket);
     phoneResolver.consume(phone);
+    user.recordSignupPrivacyVersion(termsAgreementService.publishedPrivacyVersion());
     termsAgreementService.recordSignupAgreements(
         user.getId(), accepted, ConsentPath.SIGNUP_EMAIL, now, true);
     loginHistoryService.record(user.getId(), AuthMethod.EMAIL, client);

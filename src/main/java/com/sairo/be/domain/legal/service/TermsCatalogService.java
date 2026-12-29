@@ -49,9 +49,17 @@ public class TermsCatalogService {
   }
 
   private Optional<TermsCatalog> publishedVersion(TermsCatalog terms) {
-    return publicationApproved(terms)
-        ? Optional.of(terms)
-        : termsCatalogRepository.findById(new TermsCatalogId("TOS", "1.1"));
+    if (publicationApproved(terms)) {
+      return Optional.of(terms);
+    }
+    Instant now = clock.instant();
+    return termsCatalogRepository
+        .findByTermsCodeOrderByEffectiveAtAsc(terms.getTermsCode())
+        .reversed()
+        .stream()
+        .filter(version -> !version.getEffectiveAt().isAfter(now))
+        .filter(this::publicationApproved)
+        .findFirst();
   }
 
   private boolean publicationApproved(TermsCatalog terms) {

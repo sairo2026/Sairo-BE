@@ -87,6 +87,7 @@ public class KakaoSignupService {
     }
     legalNoticeService.record(user.getId(), legalNotice, null);
     phoneResolver.consume(phone);
+    user.recordSignupPrivacyVersion(termsAgreementService.publishedPrivacyVersion());
     termsAgreementService.recordSignupAgreements(
         user.getId(), accepted, ConsentPath.SIGNUP_KAKAO, now, false);
     return principalFactory.create(user);

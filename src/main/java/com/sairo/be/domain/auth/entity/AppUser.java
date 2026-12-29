@@ -70,6 +70,9 @@ public class AppUser {
   @Column(name = "kakao_unlinked_at")
   private Instant kakaoUnlinkedAt;
 
+  @Column(name = "signup_privacy_version", length = 20)
+  private String signupPrivacyVersion;
+
   public static AppUser registerWithKakao(String kakaoProviderKey, String name) {
     AppUser user = new AppUser();
     user.kakaoProviderKey = kakaoProviderKey;
@@ -143,6 +146,10 @@ public class AppUser {
     this.phone = phone;
     this.phoneVerifiedAt = verifiedAt;
     this.kakaoReferenceEmail = kakaoReferenceEmail;
+  }
+
+  public void recordSignupPrivacyVersion(String version) {
+    this.signupPrivacyVersion = version;
   }
 
   public boolean isSignupCompleted() {
