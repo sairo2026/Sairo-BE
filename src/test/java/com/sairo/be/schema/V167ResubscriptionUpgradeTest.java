@@ -38,19 +38,19 @@ class V167ResubscriptionUpgradeTest {
   private static final String RELATIONS =
       """
       SELECT string_agg(line, E'\n' ORDER BY line)
-        FROM (SELECT c.relname || ' ' || c.relkind || ' ' || coalesce(c.relacl::text, '') AS line
+        FROM (SELECT c.relname || ' ' || c.relkind::text || ' ' || coalesce(c.relacl::text, '') AS line
                 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace
               UNION ALL
-              SELECT a.attrelid::regclass || ' ' || a.attname || ' '
+              SELECT a.attrelid::regclass::text || ' ' || a.attname || ' '
                      || format_type(a.atttypid, a.atttypmod) || ' ' || a.attnotnull
                 FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
                WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
                  AND a.attnum > 0 AND NOT a.attisdropped
               UNION ALL
-              SELECT k.conrelid::regclass || ' ' || k.conname || ' ' || pg_get_constraintdef(k.oid)
+              SELECT k.conrelid::regclass::text || ' ' || k.conname || ' ' || pg_get_constraintdef(k.oid)
                 FROM pg_constraint k WHERE k.connamespace = 'public'::regnamespace
               UNION ALL
-              SELECT pg_get_triggerdef(t.oid) || ' ' || t.tgenabled
+              SELECT pg_get_triggerdef(t.oid) || ' ' || t.tgenabled::text
                 FROM pg_trigger t WHERE NOT t.tgisinternal) lines
       """;
 
