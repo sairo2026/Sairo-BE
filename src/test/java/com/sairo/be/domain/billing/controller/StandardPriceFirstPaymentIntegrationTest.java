@@ -877,7 +877,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     orderMissing();
     assertStillHeld(principal, 1);
     clock.runFrom(clock.instant().plus(Duration.ofDays(2)));
-    billingJob.recoverInterruptedCharges(clock.instant());
+    chargeService.recoverStaleProcessing(clock.instant());
     orderMissing();
     assertStillHeld(principal, 1);
 
@@ -1046,8 +1046,8 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertBusiness(() -> pay(principal), ErrorCode.PAYMENT_VERIFYING);
     assertOverview(overview(principal), false, Reason.PAYMENT_VERIFYING);
     assertHoldAlertOpen(onlyInvoice(), true);
-    billingJob.recoverInterruptedCharges(clock.instant());
-    billingJob.recoverInterruptedCharges(clock.instant());
+    chargeService.recoverStaleProcessing(clock.instant());
+    chargeService.recoverStaleProcessing(clock.instant());
     releaseByOperator();
     assertThat(
             jdbcTemplate.queryForObject(
