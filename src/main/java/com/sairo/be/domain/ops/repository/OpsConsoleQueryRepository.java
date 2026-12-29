@@ -117,15 +117,26 @@ public class OpsConsoleQueryRepository {
 
   // ---- 운영 홈 ----
 
+  private static String notInternalTest(String officeId) {
+    return " AND NOT EXISTS (SELECT 1 FROM office o WHERE o.id = "
+        + officeId
+        + " AND (o.internal_test_id IS NOT NULL OR billing_internal_test_office(o.id)))";
+  }
+
   public QueueCounts queueCounts(Instant now, Instant privacyDeadline) {
     return jdbcClient
         .sql(
             "SELECT (SELECT count(*) FROM office_registration WHERE status = 'PENDING_REVIEW'),"
-                + " (SELECT count(*) FROM support_inquiry WHERE assigned_operator_id IS NULL"
-                + " AND status <> 'CLOSED'),"
-                + " (SELECT count(*) FROM billing_invoice WHERE status = 'VERIFYING'),"
-                + " (SELECT count(*) FROM refund_request WHERE status = 'FAILED'),"
-                + " (SELECT count(*) FROM import_support_request WHERE status = 'REVIEW'),"
+                + " (SELECT count(*) FROM support_inquiry i WHERE i.assigned_operator_id IS NULL"
+                + " AND i.status <> 'CLOSED'"
+                + notInternalTest("i.office_id")
+                + "), (SELECT count(*) FROM billing_invoice b WHERE b.status = 'VERIFYING'"
+                + notInternalTest("b.office_id")
+                + "), (SELECT count(*) FROM refund_request f WHERE f.status = 'FAILED'"
+                + notInternalTest("f.office_id")
+                + "), (SELECT count(*) FROM import_support_request m WHERE m.status = 'REVIEW'"
+                + notInternalTest("m.office_id")
+                + "),"
                 + " (SELECT count(*) FROM privacy_request r"
                 + " LEFT JOIN legal_guest_privacy_intake g ON g.privacy_request_id = r.id"
                 + " AND g.office_id = r.office_id AND r.handler_type = 'OFFICE'"

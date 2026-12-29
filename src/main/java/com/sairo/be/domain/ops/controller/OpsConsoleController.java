@@ -51,7 +51,8 @@ public class OpsConsoleController {
 
   @Operation(
       summary = "운영 홈 큐 요약",
-      description = "심사 대기·기한 초과, 미배정 문의, 결제 확인 중 등 큐 건수다. 경영지표는 EXEC_VIEW 역할에만 담는다.")
+      description =
+          "심사 대기·기한 초과, 미배정 문의, 결제 확인 중 등 큐 건수다. 문의·결제·환불·이전 검토는 내부 시험 사무소를 빼고 센다. 경영지표는 EXEC_VIEW 역할에만 담는다.")
   @GetMapping("/home")
   public OpsHomeResponse home(@AuthenticationPrincipal OperatorPrincipal principal) {
     return homeService.home(principal);
