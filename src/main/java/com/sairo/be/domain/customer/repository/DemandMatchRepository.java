@@ -262,15 +262,12 @@ public class DemandMatchRepository {
               AND (d.move_in_date IS NULL OR p.move_in_date IS NULL OR p.move_in_negotiable
                    OR p.move_in_date <= d.move_in_date)
               AND (:addressWords = ''
-                   OR NOT EXISTS (
-                       SELECT FROM customer_demand_region r WHERE r.demand_condition_id = d.id)
-                   OR EXISTS (
-                       SELECT FROM customer_demand_region r
-                       WHERE r.demand_condition_id = d.id
-                         AND NOT EXISTS (
-                             SELECT FROM regexp_split_to_table(
-                                 lower(btrim(r.region_name)), '\\s+') word
-                             WHERE position(' ' || word IN :addressWords) = 0)))
+                   OR coalesce((
+                       SELECT bool_or(NOT EXISTS (
+                           SELECT FROM regexp_split_to_table(
+                               lower(btrim(r.region_name)), '\\s+') word
+                           WHERE position(' ' || word IN :addressWords) = 0))
+                       FROM customer_demand_region r WHERE r.demand_condition_id = d.id), true))
             ORDER BY d.id DESC LIMIT :limit
             """
                 .formatted(withoutOffice ? CONDITION_OF_CUSTOMER_OFFICE : ""))
