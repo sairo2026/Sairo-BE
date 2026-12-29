@@ -38,6 +38,9 @@ public class EmailVerificationService {
   static final Duration STATUS_TICKET_VALIDITY = Duration.ofHours(1);
 
   private final AppUserRepository appUserRepository;
+  private static final String REASON_ALREADY_USED = "ALREADY_USED";
+  private static final String REASON_REPLACED = "REPLACED";
+
   private final EmailVerificationTokenRepository tokenRepository;
   private final EmailVerificationTokenIssuer tokenIssuer;
   private final AuthMailComposer mailComposer;
@@ -179,7 +182,8 @@ public class EmailVerificationService {
       throw new BusinessException(ErrorCode.TOKEN_INVALID);
     }
     if (!stored.isUsable()) {
-      throw new BusinessException(ErrorCode.TOKEN_INVALID);
+      throw BusinessException.tokenInvalid(
+          stored.getConsumedAt() != null ? REASON_ALREADY_USED : REASON_REPLACED, null);
     }
     if (stored.isExpiredAt(clock.instant())) {
       throw new BusinessException(ErrorCode.TOKEN_EXPIRED);
@@ -200,6 +204,6 @@ public class EmailVerificationService {
             ? appUserRepository.existsByEmailAndAccountStatus(
                 stored.getEmail(), AccountStatus.ACTIVE)
             : null;
-    return new EmailVerifyResponse(ticket.token(), existingAccountFound);
+    return new EmailVerifyResponse(ticket.token(), existingAccountFound, stored.getEmail());
   }
 }
