@@ -36,3 +36,13 @@ CREATE TABLE view_preference (
     UNIQUE (membership_id, view_key),
     FOREIGN KEY (membership_id, office_id) REFERENCES office_membership (id, office_id)
 );
+
+DO $$
+BEGIN
+    IF current_setting('sairo.defer_customer_phone_pair_backfill', true) IS DISTINCT FROM 'on' THEN
+        CREATE INDEX ix_customer_office_manager_updated
+            ON customer (office_id, managing_membership_id, updated_at DESC, id DESC)
+            WHERE deleted_at IS NULL;
+    END IF;
+END;
+$$;

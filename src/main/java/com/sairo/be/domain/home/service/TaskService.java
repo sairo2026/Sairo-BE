@@ -3,11 +3,14 @@ package com.sairo.be.domain.home.service;
 import com.sairo.be.domain.customer.service.CustomerInput;
 import com.sairo.be.domain.home.dto.response.TaskListItem;
 import com.sairo.be.domain.home.dto.response.TaskResponse;
+import com.sairo.be.domain.home.dto.response.TaskSliceResponse;
 import com.sairo.be.domain.home.entity.NotificationTargetType;
 import com.sairo.be.domain.home.entity.NotificationType;
 import com.sairo.be.domain.home.entity.TaskSourceType;
 import com.sairo.be.domain.home.entity.TaskStatus;
 import com.sairo.be.domain.home.repository.TaskRepository;
+import com.sairo.be.domain.home.repository.TaskRepository.DuePosition;
+import com.sairo.be.domain.home.repository.TaskRepository.DueRange;
 import com.sairo.be.domain.home.repository.TaskRepository.ListFilter;
 import com.sairo.be.domain.home.repository.TaskRepository.TaskAttribution;
 import com.sairo.be.domain.home.repository.TaskRepository.TaskListRow;
@@ -23,6 +26,7 @@ import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.InputRules;
+import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.MemberDisplayNames;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.PageQuery;
@@ -31,6 +35,7 @@ import com.sairo.be.global.support.StatusFilter;
 import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.WorkAssignmentEvents;
 import java.time.Clock;
+import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
@@ -141,6 +146,114 @@ public class TaskService {
       String view,
       Long participantMembershipId,
       PageQuery page) {
+    ListFilter filter =
+        filter(
+            principal,
+            status,
+            assigneeMembershipId,
+            sourceType,
+            relatedCustomerId,
+            relatedPropertyId,
+            keywordParam,
+            view,
+            participantMembershipId);
+    long total = repository.count(filter);
+    List<TaskListRow> rows = repository.list(filter, page.size(), (long) page.page() * page.size());
+    return PageResponse.of(items(principal, rows), page.page(), page.size(), total);
+  }
+
+  public record SliceCriteria(
+      String status,
+      Long assigneeMembershipId,
+      String sourceType,
+      Long relatedCustomerId,
+      Long relatedPropertyId,
+      String q,
+      String view,
+      Long participantMembershipId,
+      LocalDate dueFrom,
+      LocalDate dueTo) {
+    @Override
+    public String toString() {
+      return "SliceCriteria[redacted]";
+    }
+  }
+
+  @Transactional(readOnly = true)
+  public TaskSliceResponse slice(
+      StaffPrincipal principal, SliceCriteria criteria, String sort, String cursor, int size) {
+    ListFilter filter =
+        filter(
+            principal,
+            criteria.status(),
+            criteria.assigneeMembershipId(),
+            criteria.sourceType(),
+            criteria.relatedCustomerId(),
+            criteria.relatedPropertyId(),
+            criteria.q(),
+            criteria.view(),
+            criteria.participantMembershipId());
+    if (criteria.dueFrom() != null
+        && criteria.dueTo() != null
+        && criteria.dueFrom().isAfter(criteria.dueTo())) {
+      throw CustomerInput.invalid("dueTo", FieldErrorCode.OUT_OF_RANGE, "종료일이 시작일보다 빠를 수 없습니다.");
+    }
+    ListSort order = ListSort.parse(sort, Map.of("dueDate", "t.due_date"));
+    boolean descending = order != null && order.descending();
+    List<TaskListRow> rows =
+        repository.slice(
+            filter,
+            new DueRange(criteria.dueFrom(), criteria.dueTo()),
+            descending,
+            decode(cursor, descending),
+            size + 1);
+    boolean hasNext = rows.size() > size;
+    List<TaskListRow> shown = hasNext ? rows.subList(0, size) : rows;
+    return new TaskSliceResponse(
+        items(principal, shown),
+        hasNext ? encode(shown.get(size - 1).task(), descending) : null,
+        hasNext);
+  }
+
+  private static String encode(TaskRow task, boolean descending) {
+    int second = task.dueTime() == null ? TaskRepository.NO_TIME : task.dueTime().toSecondOfDay();
+    return (descending ? "D." : "A.") + task.dueDate() + "." + second + "." + task.id();
+  }
+
+  private static DuePosition decode(String raw, boolean descending) {
+    if (raw == null || raw.isBlank()) {
+      return null;
+    }
+    String[] parts = raw.split("\\.", -1);
+    if (raw.length() > 60 || parts.length != 4 || !parts[0].equals(descending ? "D" : "A")) {
+      throw invalidCursor();
+    }
+    try {
+      int second = Integer.parseInt(parts[2]);
+      long id = Long.parseLong(parts[3]);
+      if (second < 0 || second > TaskRepository.NO_TIME || id < 1) {
+        throw invalidCursor();
+      }
+      return new DuePosition(LocalDate.parse(parts[1]), second, id);
+    } catch (NumberFormatException | DateTimeException e) {
+      throw invalidCursor();
+    }
+  }
+
+  private static BusinessException invalidCursor() {
+    return CustomerInput.invalid("cursor", FieldErrorCode.INVALID_FORMAT, "이동 위치가 올바르지 않습니다.");
+  }
+
+  private ListFilter filter(
+      StaffPrincipal principal,
+      String status,
+      Long assigneeMembershipId,
+      String sourceType,
+      Long relatedCustomerId,
+      Long relatedPropertyId,
+      String keywordParam,
+      String view,
+      Long participantMembershipId) {
     String keyword = keyword(keywordParam);
     String viewName = parseView(view);
     Set<TaskStatus> statuses =
@@ -165,21 +278,22 @@ public class TaskService {
         throw new BusinessException(ErrorCode.FORBIDDEN);
       }
     }
-    ListFilter filter =
-        new ListFilter(
-            principal.officeId(),
-            assignee,
-            statuses.stream().map(Enum::name).collect(Collectors.toSet()),
-            deputy,
-            deputy ? principal.membershipId() : null,
-            sourceTypes,
-            relatedCustomerId,
-            relatedPropertyId,
-            keyword,
-            viewName,
-            participantMembershipId);
-    long total = repository.count(filter);
-    List<TaskListRow> rows = repository.list(filter, page.size(), (long) page.page() * page.size());
+    return new ListFilter(
+        principal.officeId(),
+        assignee,
+        statuses.stream().map(Enum::name).collect(Collectors.toSet()),
+        deputy,
+        deputy ? principal.membershipId() : null,
+        sourceTypes,
+        relatedCustomerId,
+        relatedPropertyId,
+        keyword,
+        viewName,
+        participantMembershipId);
+  }
+
+  private List<TaskListItem> items(StaffPrincipal principal, List<TaskListRow> rows) {
+    boolean deputy = principal.role() == StaffRole.DEPUTY;
     Map<Long, TaskAttribution> attributions =
         repository.attributions(
             principal.officeId(), rows.stream().map(row -> row.task().id()).toList());
@@ -192,11 +306,9 @@ public class TaskService {
               memberIds.add(found.originMembershipId());
             });
     Map<Long, String> names = displayNames.names(principal.officeId(), memberIds);
-    List<TaskListItem> items =
-        rows.stream()
-            .map(row -> listItem(row, attributions.get(row.task().id()), names, !deputy))
-            .toList();
-    return PageResponse.of(items, page.page(), page.size(), total);
+    return rows.stream()
+        .map(row -> listItem(row, attributions.get(row.task().id()), names, !deputy))
+        .toList();
   }
 
   @Transactional

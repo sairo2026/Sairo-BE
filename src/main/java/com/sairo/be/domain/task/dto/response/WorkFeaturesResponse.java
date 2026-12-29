@@ -9,6 +9,7 @@ public record WorkFeaturesResponse(
     boolean customerTimeline,
     boolean homeOverview,
     boolean viewPreferences,
+    boolean listFilters,
     boolean handoverPreview,
     boolean openTasks,
     boolean inquiryStatus,

@@ -2,6 +2,7 @@ package com.sairo.be.domain.home.controller;
 
 import com.sairo.be.domain.home.dto.response.TaskListItem;
 import com.sairo.be.domain.home.dto.response.TaskResponse;
+import com.sairo.be.domain.home.dto.response.TaskSliceResponse;
 import com.sairo.be.domain.home.service.TaskService;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
@@ -10,9 +11,15 @@ import com.sairo.be.global.support.IfMatchVersion;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
+import java.time.LocalDate;
 import org.springframework.context.annotation.Profile;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -43,11 +50,12 @@ public class TaskController {
   @Operation(
       summary = "업무 목록",
       description =
-          "status(쉼표로 여러 값)와 assigneeMembershipId로 거른다. sourceType(쉼표로 여러 값: MANUAL,"
-              + " VISIT, CONTRACT_BALANCE, CONTRACT_MATURITY), relatedCustomerId,"
-              + " relatedPropertyId로도 거를 수 있다. q(선택)는 제목과 메모에 부분 일치하며 대소문자를 가리지 않고 100자를 넘으면 400이다."
-              + " 앞뒤 공백만 있는 q는 무시한다. view(PERSONAL 본인이 만든 개인 업무, ASSIGNED 다른 사람이 배정한 업무, SHARED 공유 업무)로"
-              + " 구분하고 view=SHARED에는 participantMembershipId로 참여자를 거를 수 있다. 중개보조원은 q와 상관없이 본인 담당 업무만 본다.")
+          "status(쉼표로 여러 값)와 assigneeMembershipId로 거른다. sourceType(쉼표로 여러 값: MANUAL, VISIT,"
+              + " CONTRACT_BALANCE, CONTRACT_MATURITY), relatedCustomerId, relatedPropertyId로도 거를 수"
+              + " 있다. q(선택)는 제목과 메모에 부분 일치하며 대소문자를 가리지 않고 100자를 넘으면 400이다. 앞뒤 공백만 있는 q는 무시한다."
+              + " view(PERSONAL 본인이 만든 개인 업무, ASSIGNED 다른 사람이 배정한 업무, SHARED 공유 업무)로 구분하고"
+              + " view=SHARED에는 participantMembershipId로 참여자를 거를 수 있다. 중개보조원은 q와 상관없이 본인 담당 업무만"
+              + " 본다.")
   @GetMapping
   public PageResponse<TaskListItem> list(
       @RequestParam(required = false) String status,
@@ -72,6 +80,59 @@ public class TaskController {
         view,
         participantMembershipId,
         PageQuery.of(page, size));
+  }
+
+  @Schema(name = "TaskSliceCriteria")
+  public record TaskSliceCriteria(
+      String status,
+      Long assigneeMembershipId,
+      String sourceType,
+      Long relatedCustomerId,
+      Long relatedPropertyId,
+      String q,
+      String view,
+      Long participantMembershipId,
+      LocalDate dueFrom,
+      LocalDate dueTo) {
+    @Override
+    public String toString() {
+      return "TaskSliceCriteria[redacted]";
+    }
+  }
+
+  @Schema(name = "TaskSliceRequest")
+  public record TaskSliceRequest(
+      @NotNull TaskSliceCriteria criteria, String sort, String cursor, Integer size) {}
+
+  @Operation(
+      summary = "전체 건수를 세지 않는 업무 목록",
+      description =
+          "criteria는 업무 목록과 같은 조건에 dueFrom, dueTo(양 끝 포함)를 더한다. sort는 dueDate,asc(기본) 또는"
+              + " dueDate,desc다. nextCursor로 이어 읽는다.")
+  @PostMapping("/slice")
+  public ResponseEntity<TaskSliceResponse> slice(
+      @Valid @RequestBody TaskSliceRequest request,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    TaskSliceCriteria criteria = request.criteria();
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .body(
+            taskService.slice(
+                principal,
+                new TaskService.SliceCriteria(
+                    criteria.status(),
+                    criteria.assigneeMembershipId(),
+                    criteria.sourceType(),
+                    criteria.relatedCustomerId(),
+                    criteria.relatedPropertyId(),
+                    criteria.q(),
+                    criteria.view(),
+                    criteria.participantMembershipId(),
+                    criteria.dueFrom(),
+                    criteria.dueTo()),
+                request.sort(),
+                request.cursor(),
+                PageQuery.of(null, request.size()).size()));
   }
 
   @Operation(summary = "업무 생성", description = "수동 업무를 만든다. 중개보조원은 본인을 담당자로만 만든다.")
