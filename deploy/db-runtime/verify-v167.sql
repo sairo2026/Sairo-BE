@@ -4,6 +4,7 @@ SELECT EXISTS (
     SELECT FROM public.flyway_schema_history WHERE success AND version = '167'
 ) AND to_regclass('public.billing_flat_rate_contract_closure') IS NOT NULL
   AND to_regprocedure('public.billing_flat_rate_contract_ended(uuid)') IS NOT NULL
+  AND to_regprocedure('public.billing_cancellation_superseded(bigint, timestamptz)') IS NOT NULL
   AND EXISTS (
     SELECT FROM pg_catalog.pg_trigger t
     WHERE t.tgrelid = to_regclass('public.billing_flat_rate_contract_closure')
