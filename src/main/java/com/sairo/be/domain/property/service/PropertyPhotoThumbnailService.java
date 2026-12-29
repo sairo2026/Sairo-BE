@@ -46,12 +46,12 @@ public class PropertyPhotoThumbnailService {
 
   public Optional<Thumbnail> read(
       StaffPrincipal principal, long propertyId, long photoId, String knownEtag) {
-    findKey(principal, propertyId, photoId);
+    String key = findKey(principal, propertyId, photoId);
     if (knownEtag != null && knownEtag.contains(etag(photoId))) {
       return Optional.empty();
     }
     Thumbnail thumbnail =
-        cache.get(photoId).orElseGet(() -> makeInTurn(principal, propertyId, photoId));
+        cache.get(key).orElseGet(() -> makeInTurn(principal, propertyId, photoId));
     if (thumbnail == Thumbnail.UNAVAILABLE) {
       throw notFound();
     }
@@ -74,7 +74,7 @@ public class PropertyPhotoThumbnailService {
       }
       try {
         String key = findKey(principal, propertyId, photoId);
-        return cache.get(photoId).orElseGet(() -> make(photoId, key));
+        return cache.get(key).orElseGet(() -> make(key));
       } finally {
         worker.release();
       }
@@ -86,7 +86,7 @@ public class PropertyPhotoThumbnailService {
     }
   }
 
-  private Thumbnail make(long photoId, String key) {
+  private Thumbnail make(String key) {
     String extension = key.substring(key.lastIndexOf('.') + 1);
     boolean webp = WEBP.equals(extension);
     byte[] original =
@@ -101,7 +101,7 @@ public class PropertyPhotoThumbnailService {
             : PhotoThumbnailer.jpeg(original, extension)
                 .map(content -> new Thumbnail(content, "image/jpeg"));
     Thumbnail thumbnail = made.orElse(Thumbnail.UNAVAILABLE);
-    cache.put(photoId, thumbnail);
+    cache.put(key, thumbnail);
     return thumbnail;
   }
 

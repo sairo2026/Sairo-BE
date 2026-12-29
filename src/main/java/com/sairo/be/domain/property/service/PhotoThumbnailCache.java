@@ -18,31 +18,31 @@ final class PhotoThumbnailCache {
   private record Entry(Thumbnail thumbnail, Instant expiresAt) {}
 
   private final Clock clock;
-  private final Map<Long, Entry> entries = new LinkedHashMap<>(16, 0.75f, true);
+  private final Map<String, Entry> entries = new LinkedHashMap<>(16, 0.75f, true);
   private int totalBytes;
 
   PhotoThumbnailCache(Clock clock) {
     this.clock = clock;
   }
 
-  synchronized Optional<Thumbnail> get(long photoId) {
-    Entry entry = entries.get(photoId);
+  synchronized Optional<Thumbnail> get(String objectKey) {
+    Entry entry = entries.get(objectKey);
     if (entry == null) {
       return Optional.empty();
     }
     if (!entry.expiresAt().isAfter(clock.instant())) {
-      remove(photoId);
+      remove(objectKey);
       return Optional.empty();
     }
     return Optional.of(entry.thumbnail());
   }
 
-  synchronized void put(long photoId, Thumbnail thumbnail) {
+  synchronized void put(String objectKey, Thumbnail thumbnail) {
     if (thumbnail.content().length > MAX_ENTRY_BYTES) {
       return;
     }
-    remove(photoId);
-    entries.put(photoId, new Entry(thumbnail, clock.instant().plus(TTL)));
+    remove(objectKey);
+    entries.put(objectKey, new Entry(thumbnail, clock.instant().plus(TTL)));
     totalBytes += thumbnail.content().length;
     while (entries.size() > MAX_ENTRIES || totalBytes > MAX_TOTAL_BYTES) {
       remove(entries.keySet().iterator().next());
@@ -53,8 +53,8 @@ final class PhotoThumbnailCache {
     return totalBytes;
   }
 
-  private void remove(long photoId) {
-    Entry removed = entries.remove(photoId);
+  private void remove(String objectKey) {
+    Entry removed = entries.remove(objectKey);
     if (removed != null) {
       totalBytes -= removed.thumbnail().content().length;
     }

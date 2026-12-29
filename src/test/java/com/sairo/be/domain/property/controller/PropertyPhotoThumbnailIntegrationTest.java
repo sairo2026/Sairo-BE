@@ -163,7 +163,12 @@ class PropertyPhotoThumbnailIntegrationTest extends PropertyIntegrationTestBase 
     assertError(mockMvc.perform(authedGet(url, cookie)), ErrorCode.RESOURCE_NOT_FOUND);
     assertThat(cover(cookie).get("photoId").longValue()).isEqualTo(broken);
     assertError(mockMvc.perform(authedGet(url, cookie)), ErrorCode.RESOURCE_NOT_FOUND);
-    long wide = upload(cookie, id, PhotoThumbnailerTest.webp(1_281, 100), "image/webp");
+    long wide = upload(cookie, id, PhotoSanitizerTest.webpWithExif(), "image/webp");
+    objectStorage.put(
+        jdbcTemplate.queryForObject(
+            "SELECT object_key FROM property_photo WHERE id = ?", String.class, wide),
+        PhotoThumbnailerTest.webp(1_281, 100),
+        "image/webp");
     assertError(
         mockMvc.perform(
             authedGet("/api/properties/" + id + "/photos/" + wide + "/thumbnail", cookie)),
