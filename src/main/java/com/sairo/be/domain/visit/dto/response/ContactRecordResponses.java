@@ -21,7 +21,8 @@ public final class ContactRecordResponses {
       String approverConsentMethod,
       OffsetDateTime approverConsentedAt,
       String memo,
-      Long recordedByMembershipId,
+      @Schema(nullable = true, deprecated = true, description = "내부 번호라 값을 돌려주지 않으며 항상 null이다")
+          Long recordedByMembershipId,
       OffsetDateTime recordedAt,
       @Schema(description = "기록한 구성원의 표시 이름. 조회할 수 없으면 null", nullable = true)
           String recordedByName) {}

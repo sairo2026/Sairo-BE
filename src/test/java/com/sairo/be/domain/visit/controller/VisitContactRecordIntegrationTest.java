@@ -3,6 +3,7 @@ package com.sairo.be.domain.visit.controller;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -85,7 +86,9 @@ class VisitContactRecordIntegrationTest extends VisitIntegrationTestBase {
         .andExpect(jsonPath("$.recordKind").value("WALK_IN"))
         .andExpect(jsonPath("$.outsideApprovedTime").value(false))
         .andExpect(jsonPath("$.propertyId").value(f.property()))
-        .andExpect(jsonPath("$.memo").value("현장 방문"));
+        .andExpect(jsonPath("$.memo").value("현장 방문"))
+        .andExpect(jsonPath("$.recordedByName").isNotEmpty())
+        .andExpect(jsonPath("$.recordedByMembershipId").value(nullValue()));
 
     assertThat(count(f.coordinationId())).isEqualTo(1);
     assertThat(

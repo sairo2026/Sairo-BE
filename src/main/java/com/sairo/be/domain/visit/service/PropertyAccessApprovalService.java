@@ -130,7 +130,7 @@ public class PropertyAccessApprovalService {
         TimeRules.toDisplayOffset(saved.getValidUntil()),
         List.of(),
         saved.getSource().name(),
-        saved.getRecordedByMembershipId(),
+        null,
         proxy ? principal.name() : null,
         offset(saved.getConfirmedAt()),
         TimeRules.toDisplayOffset(saved.getRecordedAt()),
@@ -173,7 +173,7 @@ public class PropertyAccessApprovalService {
         TimeRules.toDisplayOffset(approval.getValidFrom()),
         TimeRules.toDisplayOffset(approval.getValidUntil()),
         approval.getSource().name(),
-        approval.getRecordedByMembershipId(),
+        null,
         TimeRules.toDisplayOffset(approval.getRecordedAt()),
         offset(approval.getConfirmedAt()),
         approval.getRecordedByMembershipId() == null
@@ -183,7 +183,7 @@ public class PropertyAccessApprovalService {
         offset(approval.getRevokedAt()),
         approval.getRevocationReason(),
         offset(approval.getRevocationRecordedAt()),
-        approval.getRevokedByUserId());
+        null);
   }
 
   private static OffsetDateTime offset(Instant instant) {

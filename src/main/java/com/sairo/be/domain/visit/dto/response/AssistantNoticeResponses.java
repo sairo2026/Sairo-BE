@@ -20,7 +20,8 @@ public final class AssistantNoticeResponses {
       @Schema(nullable = true) String followupAction,
       OffsetDateTime recordedAt,
       Long recordedByMembershipId,
-      @Schema(nullable = true) Long confirmedByMembershipId,
+      @Schema(nullable = true, deprecated = true, description = "내부 번호라 값을 돌려주지 않으며 항상 null이다")
+          Long confirmedByMembershipId,
       @Schema(nullable = true) OffsetDateTime confirmedAt,
       @Schema(nullable = true) String supervisorAdditionalNotice,
       @Schema(nullable = true) OffsetDateTime supervisorAdditionalNoticedAt) {}

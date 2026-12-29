@@ -3,6 +3,7 @@ package com.sairo.be.domain.visit.controller;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -153,6 +154,12 @@ class PropertyAccessApprovalIntegrationTest extends ApproverIntegrationTestBase 
         first);
 
     registerApproval(f.cookie(), f.propertyId(), "PRIMARY", 1, 30);
+    mockMvc
+        .perform(authedGet(approvalsUrl(f.propertyId()), f.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[1].approvalId").value(first))
+        .andExpect(jsonPath("$.items[1].revocationReason").value("철회"))
+        .andExpect(jsonPath("$.items[1].revokedByUserId").value(nullValue()));
   }
 
   @Test
@@ -228,7 +235,7 @@ class PropertyAccessApprovalIntegrationTest extends ApproverIntegrationTestBase 
         .andExpect(jsonPath("$.source").value("PROXY"))
         .andExpect(jsonPath("$.approverPhone").doesNotExist())
         .andExpect(jsonPath("$.recordedByName").value(f.owner().user().getName()))
-        .andExpect(jsonPath("$.recordedByMembershipId").value(f.owner().membership().getId()));
+        .andExpect(jsonPath("$.recordedByMembershipId").value(nullValue()));
     Object hash =
         jdbcTemplate.queryForObject(
             "SELECT approver_phone_hash FROM property_access_approval WHERE property_id = ?",

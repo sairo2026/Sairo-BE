@@ -253,7 +253,7 @@ public class AssistantNoticeService {
         row.followupAction(),
         TimeRules.toDisplayOffset(row.createdAt()),
         row.deputyMembershipId(),
-        row.confirmedByMembershipId(),
+        null,
         TimeRules.toDisplayOffset(row.confirmedAt()),
         row.supervisorAdditionalNotice(),
         TimeRules.toDisplayOffset(row.supervisorAdditionalNoticedAt()));

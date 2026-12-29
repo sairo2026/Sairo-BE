@@ -237,7 +237,7 @@ public class PublicConfirmedScheduleService {
               TimeRules.toDisplayOffset(row.endAt()),
               row.result(),
               state == null ? ScheduleStateService.VALID : state.state(),
-              row.requestId(),
+              null,
               offices.computeIfAbsent(row.applicantOfficeId(), this::officeName),
               brokers.getOrDefault(row.applicantMembershipId(), ""),
               row.applicantOfficeId().equals(row.propertyOfficeId())

@@ -2,6 +2,7 @@ package com.sairo.be.domain.visit.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -91,7 +92,7 @@ class ApproverPortalSessionIntegrationTest extends ApproverAccountTestBase {
 
     portalGet(base + "/confirmed-schedules", cookie)
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.items[0].confirmedRequestId").value(s.requestId()))
+        .andExpect(jsonPath("$.items[0].confirmedRequestId").value(nullValue()))
         .andExpect(jsonPath("$.items[0].customerName").doesNotExist());
   }
 
