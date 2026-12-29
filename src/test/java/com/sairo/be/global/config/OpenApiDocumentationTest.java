@@ -720,6 +720,8 @@ class OpenApiDocumentationTest {
           Map.entry("POST /api/customers/{customerId}/demand-conditions", Set.of("201")),
           Map.entry("PATCH /api/demand-conditions/{conditionId}", Set.of("200")),
           Map.entry("GET /api/demand-conditions/{conditionId}/candidate-properties", Set.of("200")),
+          Map.entry("GET /api/demand-conditions/{conditionId}/matching-properties", Set.of("200")),
+          Map.entry("GET /api/properties/{propertyId}/matching-customers", Set.of("200")),
           Map.entry("GET /api/properties", Set.of("200")),
           Map.entry("POST /api/properties/search", Set.of("200")),
           Map.entry("POST /api/properties/slice", Set.of("200")),

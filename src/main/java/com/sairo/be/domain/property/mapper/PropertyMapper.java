@@ -94,7 +94,7 @@ public final class PropertyMapper {
         coverPhoto(cover));
   }
 
-  private static PropertyListItemResponse.CoverPhoto coverPhoto(
+  public static PropertyListItemResponse.CoverPhoto coverPhoto(
       PropertyReadRepository.CoverPhotoRow cover) {
     if (cover == null) {
       return null;

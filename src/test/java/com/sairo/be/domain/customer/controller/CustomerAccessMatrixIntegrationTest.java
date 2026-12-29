@@ -205,6 +205,12 @@ class CustomerAccessMatrixIntegrationTest extends CustomerIntegrationTestBase {
     map.put(
         "GET /api/demand-conditions/{id}/candidate-properties",
         c -> authedGet("/api/demand-conditions/" + ids.condition() + "/candidate-properties", c));
+    map.put(
+        "GET /api/demand-conditions/{id}/matching-properties",
+        c -> authedGet("/api/demand-conditions/" + ids.condition() + "/matching-properties", c));
+    map.put(
+        "GET /api/properties/{id}/matching-customers",
+        c -> authedGet("/api/properties/" + ids.property() + "/matching-customers", c));
     map.put("DELETE /api/customers/{id}", c -> deleteAs("/api/customers/" + ids.customer(), c));
     return map;
   }
@@ -255,16 +261,15 @@ class CustomerAccessMatrixIntegrationTest extends CustomerIntegrationTestBase {
 
   private String rowsOf(Ids ids) {
     return jdbcTemplate.queryForObject(
-        "SELECT (SELECT c.version || ':' || c.updated_at::text || ':'"
-            + " || coalesce(c.deleted_at::text, '-') || ':' || c.name FROM customer c WHERE c.id = ?)"
-            + " || '|' || (SELECT coalesce(string_agg(o.id || ':' || o.role || ':'"
-            + " || coalesce(o.end_date::text, '-'), ',' ORDER BY o.id), '-')"
-            + " FROM property_owner_occupant o WHERE o.customer_id = ?)"
-            + " || '|' || (SELECT coalesce(string_agg(i.id || ':' || coalesce(i.note, '-'), ','"
-            + " ORDER BY i.id), '-') FROM customer_property_interest i WHERE i.customer_id = ?)"
-            + " || '|' || (SELECT coalesce(string_agg(d.id || ':' || coalesce(d.rent_max::text,"
-            + " '-'), ',' ORDER BY d.id), '-') FROM customer_demand_condition d"
-            + " WHERE d.customer_id = ?)",
+        "SELECT (SELECT c.version || ':' || c.updated_at::text || ':' ||"
+            + " coalesce(c.deleted_at::text, '-') || ':' || c.name FROM customer c WHERE c.id = ?)"
+            + " || '|' || (SELECT coalesce(string_agg(o.id || ':' || o.role || ':' ||"
+            + " coalesce(o.end_date::text, '-'), ',' ORDER BY o.id), '-') FROM"
+            + " property_owner_occupant o WHERE o.customer_id = ?) || '|' || (SELECT"
+            + " coalesce(string_agg(i.id || ':' || coalesce(i.note, '-'), ',' ORDER BY i.id), '-')"
+            + " FROM customer_property_interest i WHERE i.customer_id = ?) || '|' || (SELECT"
+            + " coalesce(string_agg(d.id || ':' || coalesce(d.rent_max::text, '-'), ',' ORDER BY"
+            + " d.id), '-') FROM customer_demand_condition d WHERE d.customer_id = ?)",
         String.class,
         ids.customer(),
         ids.customer(),

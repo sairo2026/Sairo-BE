@@ -53,6 +53,8 @@ jobs:
             *domain.property.*
             *OfficeDataPurger*
             *ListSortTest
+            *DemandMatch*
+            *MatchScanTest
             *CustomerRelationIntegrationTest
             *CustomerAccessMatrixIntegrationTest
             *OpenApiDocumentationTest

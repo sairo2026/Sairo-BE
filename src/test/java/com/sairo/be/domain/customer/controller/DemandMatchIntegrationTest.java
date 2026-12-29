@@ -1,0 +1,325 @@
+package com.sairo.be.domain.customer.controller;
+
+import static com.sairo.be.support.ErrorResponseAssertions.assertError;
+import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.support.AuthFlowSupport;
+import com.sairo.be.support.CustomerIntegrationTestBase;
+import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.fixture.TestData;
+import jakarta.servlet.http.Cookie;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
+
+@IntegrationTest
+class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
+
+  @Autowired private PlatformTransactionManager transactions;
+
+  private TestData.Staff owner;
+  private Cookie cookie;
+  private long office;
+  private long manager;
+
+  @BeforeEach
+  void setUp() {
+    owner = newStaff(OfficeMembershipRole.OWNER);
+    cookie = cookieOf(owner);
+    office = owner.office().getId();
+    manager = owner.membership().getId();
+  }
+
+  private long property(String name, String address, String area, String moveIn) {
+    Long id =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO property (office_id, category_id, name, address, occupancy_status,"
+                + " managing_membership_id, registration_stage, exclusive_area_sqm, move_in_date)"
+                + " VALUES (?, ?, ?, ?, 'VACANT', ?, 'ACTIVE', ?, ?) RETURNING id",
+            Long.class,
+            office,
+            categoryIdOf("OFFICETEL"),
+            name,
+            address,
+            manager,
+            area == null ? null : new BigDecimal(area),
+            moveIn == null ? null : LocalDate.parse(moveIn));
+    return id == null ? -1 : id;
+  }
+
+  private long condition(long customer, String body) throws Exception {
+    return AuthFlowSupport.json(
+            mockMvc
+                .perform(
+                    jsonPostAs("/api/customers/" + customer + "/demand-conditions", body, cookie))
+                .andExpect(status().isCreated())
+                .andReturn())
+        .get("conditionId")
+        .longValue();
+  }
+
+  private JsonNode get(String url) throws Exception {
+    return AuthFlowSupport.json(
+        mockMvc.perform(authedGet(url, cookie)).andExpect(status().isOk()).andReturn());
+  }
+
+  private JsonNode properties(long condition) throws Exception {
+    return get("/api/demand-conditions/" + condition + "/matching-properties");
+  }
+
+  private JsonNode customers(long property) throws Exception {
+    return get("/api/properties/" + property + "/matching-customers");
+  }
+
+  private static List<Long> ids(JsonNode page, String field) {
+    List<Long> ids = new ArrayList<>();
+    page.get("items").forEach(item -> ids.add(item.get(field).longValue()));
+    return ids;
+  }
+
+  private static Map<String, String> reasons(JsonNode item) {
+    Map<String, String> reasons = new LinkedHashMap<>();
+    item.get("reasons")
+        .forEach(
+            reason ->
+                reasons.put(reason.get("criterion").asString(), reason.get("result").asString()));
+    return reasons;
+  }
+
+  @Test
+  void 양쪽_방향이_같은_짝과_같은_이유를_돌려주고_어긋난_조건은_빠지며_모르는_값은_확인으로_표시한다() throws Exception {
+    long exact = property("모두 맞음", "서울특별시 마포구 합정동 1", "40.00", "2027-01-15");
+    long unknown = property("값 없음", "서울 마포구 망원동 2", null, null);
+    long late = property("늦은 입주", "서울 마포구 3", "40.00", "2027-06-01");
+    long negotiable = property("협의 입주", "서울 마포구 4", "40.00", "2027-06-01");
+    jdbcTemplate.update("UPDATE property SET move_in_negotiable = true WHERE id = ?", negotiable);
+    long small = property("좁음", "서울 마포구 5", "20.00", "2027-01-15");
+    long region = property("다른 구", "서울 성동구 6", "40.00", "2027-01-15");
+    long price = property("비쌈", "서울 마포구 7", "40.00", "2027-01-15");
+    long closed = property("거래 완료", "서울 마포구 8", "40.00", "2027-01-15");
+    long draft = property("임시저장", "서울 마포구 9", "40.00", "2027-01-15");
+    long gone = property("보관", "서울 마포구 10", "40.00", "2027-01-15");
+    for (long id : List.of(exact, late, negotiable, small, region, draft, gone)) {
+      insertOffer(id, "MONTHLY", "AVAILABLE", null, 20_000_000L, 900_000L);
+    }
+    insertOffer(unknown, "MONTHLY", "NEGOTIATING", null, 20_000_000L, null);
+    insertOffer(price, "MONTHLY", "AVAILABLE", null, 90_000_000L, 900_000L);
+    insertOffer(closed, "MONTHLY", "COMPLETED", null, 20_000_000L, 900_000L);
+    insertOffer(closed, "SALE", "AVAILABLE", 1L, null, null);
+    jdbcTemplate.update("UPDATE property SET registration_stage = 'DRAFT' WHERE id = ?", draft);
+    archive(gone);
+
+    long customer = createCustomer(cookie, "희망 고객", "010-1234-5678", manager);
+    long wanted =
+        condition(
+            customer,
+            "{\"dealType\":\"MONTHLY\",\"categoryId\":"
+                + categoryIdOf("OFFICETEL")
+                + ",\"depositMin\":10000000,\"depositMax\":30000000,\"rentMax\":1000000,"
+                + "\"areaMin\":30,\"areaMax\":50,\"moveInDate\":\"2027-02-01\","
+                + "\"regions\":[\"부산\",\"서울 마포구\"]}");
+
+    JsonNode found = properties(wanted);
+    assertThat(ids(found, "propertyId")).containsExactlyInAnyOrder(exact, unknown, negotiable);
+    assertThat(found.get("hasNext").asBoolean()).isFalse();
+    Map<Long, Map<String, String>> forward = new LinkedHashMap<>();
+    found
+        .get("items")
+        .forEach(item -> forward.put(item.get("propertyId").longValue(), reasons(item)));
+    assertThat(forward.get(exact))
+        .containsOnlyKeys(
+            "DEAL_TYPE", "CATEGORY", "DEPOSIT", "MONTHLY_RENT", "AREA", "REGION", "MOVE_IN")
+        .allSatisfy((criterion, result) -> assertThat(result).isEqualTo("MATCH"));
+    assertThat(forward.get(unknown))
+        .containsEntry("DEPOSIT", "MATCH")
+        .containsEntry("MONTHLY_RENT", "CHECK")
+        .containsEntry("AREA", "CHECK")
+        .containsEntry("REGION", "MATCH")
+        .containsEntry("MOVE_IN", "CHECK");
+    assertThat(forward.get(negotiable)).containsEntry("MOVE_IN", "CHECK");
+
+    for (long id : List.of(exact, unknown, negotiable)) {
+      JsonNode reverse = customers(id);
+      assertThat(ids(reverse, "conditionId")).containsExactly(wanted);
+      JsonNode item = reverse.get("items").get(0);
+      assertThat(reasons(item)).isEqualTo(forward.get(id));
+      assertThat(item.get("customerId").longValue()).isEqualTo(customer);
+      assertThat(item.get("customerName").asString()).isEqualTo("희망 고객");
+      assertThat(item.get("regions").size()).isEqualTo(2);
+    }
+    for (long id : List.of(late, small, region, price, closed)) {
+      JsonNode reverse = customers(id);
+      assertThat(reverse.get("items").size()).as("매물 %d", id).isZero();
+      assertThat(reverse.path("unavailableReason").asString("")).isEmpty();
+    }
+    assertThat(customers(draft).get("unavailableReason").asString()).isEqualTo("DRAFT");
+    assertThat(customers(gone).get("unavailableReason").asString()).isEqualTo("ARCHIVED");
+    long bare = property("제안 없음", "서울 마포구 11", null, null);
+    assertThat(customers(bare).get("unavailableReason").asString()).isEqualTo("NO_OPEN_OFFER");
+  }
+
+  @Test
+  void 병합된_고객은_대표로_나오고_보관한_고객과_다른_사무소_조건은_빠진다() throws Exception {
+    long target = property("매물", "서울 마포구 1", null, null);
+    insertOffer(target, "SALE", "AVAILABLE", 500_000_000L, null, null);
+    long primary = createCustomer(cookie, "대표", "010-1111-1111", manager);
+    long merged = createCustomer(cookie, "합쳐진 고객", "010-2222-2222", manager);
+    long archived = createCustomer(cookie, "보관 고객", "010-3333-3333", manager);
+    long mergedCondition = condition(merged, "{\"dealType\":\"SALE\"}");
+    condition(archived, "{\"dealType\":\"SALE\"}");
+    mergeRow(primary, merged, manager);
+    jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", archived);
+
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    Cookie otherCookie = cookieOf(other);
+    long foreign =
+        createCustomer(otherCookie, "다른 사무소", "010-4444-4444", other.membership().getId());
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/customers/" + foreign + "/demand-conditions",
+                "{\"dealType\":\"SALE\"}",
+                otherCookie))
+        .andExpect(status().isCreated());
+
+    JsonNode found = customers(target);
+    assertThat(ids(found, "conditionId")).containsExactly(mergedCondition);
+    assertThat(found.get("items").get(0).get("customerId").longValue()).isEqualTo(primary);
+    assertThat(found.get("items").get(0).get("customerName").asString()).isEqualTo("대표");
+    assertError(
+        mockMvc.perform(
+            authedGet("/api/properties/" + target + "/matching-customers", otherCookie)),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(
+        mockMvc.perform(
+            authedGet(
+                "/api/demand-conditions/" + mergedCondition + "/matching-properties", otherCookie)),
+        ErrorCode.RESOURCE_NOT_FOUND);
+  }
+
+  @Test
+  void 두_방향_모두_이동_표지로_이어서_찾아도_빠짐과_겹침이_없고_잘못된_표지는_400이다() throws Exception {
+    jdbcTemplate.update(
+        """
+        WITH created AS (
+            INSERT INTO property (office_id, category_id, name, address, occupancy_status,
+                                  managing_membership_id, registration_stage, updated_at)
+            SELECT ?, ?, '매물 ' || g, '서울 마포구', 'VACANT', ?, 'ACTIVE',
+                   timestamptz '2026-01-01 00:00:00+00' + (g / 4) * interval '1 second'
+            FROM generate_series(1, 90) g RETURNING id)
+        INSERT INTO property_offer (property_id, deal_type, status, sale_price)
+        SELECT id, 'SALE', 'AVAILABLE', CASE WHEN id % 3 = 0 THEN 900 ELSE 100 END FROM created
+        """,
+        office, categoryIdOf("OFFICETEL"), manager);
+    long customer = createCustomer(cookie, "희망", null, manager);
+    long wanted = condition(customer, "{\"dealType\":\"SALE\",\"priceMax\":500}");
+    jdbcTemplate.update(
+        "INSERT INTO customer_demand_condition (customer_id, deal_type, price_max)"
+            + " SELECT ?, 'SALE', CASE WHEN g % 3 = 0 THEN 50 ELSE 500 END"
+            + " FROM generate_series(1, 89) g",
+        customer);
+
+    List<Long> expected =
+        jdbcTemplate.queryForList(
+            "SELECT p.id FROM property p JOIN property_offer o ON o.property_id = p.id"
+                + " WHERE p.office_id = ? AND o.sale_price <= 500"
+                + " ORDER BY p.updated_at DESC, p.id DESC",
+            Long.class,
+            office);
+    assertThat(walk("/api/demand-conditions/" + wanted + "/matching-properties", "propertyId"))
+        .containsExactlyElementsOf(expected);
+    List<Long> conditions =
+        jdbcTemplate.queryForList(
+            "SELECT id FROM customer_demand_condition WHERE customer_id = ? AND price_max >= 100"
+                + " ORDER BY id DESC",
+            Long.class,
+            customer);
+    assertThat(
+            walk("/api/properties/" + expected.getFirst() + "/matching-customers", "conditionId"))
+        .containsExactlyElementsOf(conditions);
+
+    for (String url :
+        List.of(
+            "/api/demand-conditions/" + wanted + "/matching-properties",
+            "/api/properties/" + expected.getFirst() + "/matching-customers")) {
+      assertFieldError(
+          mockMvc.perform(authedGet(url, cookie).param("cursor", "x")), "cursor", "INVALID_FORMAT");
+      assertFieldError(
+          mockMvc.perform(authedGet(url, cookie).param("size", "26")), "size", "NOT_ALLOWED");
+    }
+  }
+
+  private List<Long> walk(String url, String field) throws Exception {
+    List<Long> all = new ArrayList<>();
+    JsonNode page = get(url);
+    all.addAll(ids(page, field));
+    while (page.get("hasNext").asBoolean()) {
+      page = get(url + "?cursor=" + page.get("nextCursor").asString());
+      all.addAll(ids(page, field));
+    }
+    return all;
+  }
+
+  @Test
+  void 희망조건에는_고객의_사무소가_저장되고_두_방향의_구간은_색인_순서로_읽는다() throws Exception {
+    long customer = createCustomer(cookie, "희망", null, manager);
+    long wanted = condition(customer, "{\"dealType\":\"SALE\"}");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT office_id FROM customer_demand_condition WHERE id = ?", Long.class, wanted))
+        .isEqualTo(office);
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              jdbcTemplate.update(
+                  """
+                  INSERT INTO property (office_id, category_id, name, address, occupancy_status,
+                                        managing_membership_id, registration_stage, updated_at)
+                  SELECT ?, ?, '매물 ' || g, '서울', 'VACANT', ?,
+                         CASE WHEN g % 5 = 0 THEN 'ACTIVE' ELSE 'DRAFT' END,
+                         now() - g * interval '1 minute'
+                  FROM generate_series(1, 5000) g
+                  """,
+                  office, categoryIdOf("OFFICETEL"), manager);
+              jdbcTemplate.update(
+                  "INSERT INTO customer_demand_condition (customer_id, deal_type)"
+                      + " SELECT ?, 'SALE' FROM generate_series(1, 5000)",
+                  customer);
+              jdbcTemplate.execute("ANALYZE property");
+              jdbcTemplate.execute("ANALYZE customer_demand_condition");
+              assertThat(
+                      plan(
+                          "SELECT p.updated_at, p.id FROM property p WHERE p.office_id = ?"
+                              + " AND p.deleted_at IS NULL AND p.registration_stage = 'ACTIVE'"
+                              + " ORDER BY p.updated_at DESC, p.id DESC OFFSET 199 LIMIT 1"))
+                  .contains("ix_property_office_listed_updated")
+                  .doesNotContain("Sort");
+              assertThat(
+                      plan(
+                          "SELECT d.id FROM customer_demand_condition d WHERE d.office_id = ?"
+                              + " AND d.id < 9223372036854775807"
+                              + " ORDER BY d.id DESC OFFSET 199 LIMIT 1"))
+                  .contains("ix_customer_demand_condition_office_recent")
+                  .doesNotContain("Sort");
+            });
+  }
+
+  private String plan(String sql) {
+    return String.join(
+        "\n", jdbcTemplate.queryForList("EXPLAIN (COSTS OFF) " + sql, String.class, office));
+  }
+}
