@@ -61,10 +61,16 @@ class EmailDeliveryUnavailableIntegrationTest extends AuthIntegrationTestBase {
               .andReturn()
               .getResponse()
               .getContentAsString();
-      assertThat(existingResponse).isEqualTo(unknownResponse).doesNotContain(failure.code());
+      assertThat(existingResponse).contains("\"statusTicket\":\"").doesNotContain(failure.code());
+      assertThat(withoutTicketValue(existingResponse))
+          .isEqualTo(withoutTicketValue(unknownResponse));
       verify(stubMail, times(2)).send(any());
       org.mockito.Mockito.reset(stubMail);
     }
+  }
+
+  private static String withoutTicketValue(String response) {
+    return response.replaceFirst("\"statusTicket\":\"[^\"]+\"", "\"statusTicket\":\"\"");
   }
 
   @Test
