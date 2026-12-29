@@ -364,10 +364,11 @@ public class BillingReconciliationService {
         continue;
       }
       Entry entry = chargeEntry(charge, lookup(orderId, charge.provenance()));
-      if (entry == null && heldOrders.byOrder(orderId).isPresent()) {
+      boolean nothingLeft = entry == null || cancelledAndReleased(entry);
+      if (nothingLeft && heldOrders.byOrder(orderId).isPresent()) {
         continue;
       }
-      if (entry == null) {
+      if (nothingLeft) {
         entry =
             new Entry(
                 charge.orderId(),

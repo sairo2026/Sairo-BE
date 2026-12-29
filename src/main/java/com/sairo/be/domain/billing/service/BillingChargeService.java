@@ -576,22 +576,26 @@ public class BillingChargeService {
     PaymentResult found = inquire(order.orderId(), order.provenance(), order.amount());
     if (found.status() == PaymentStatus.SUCCEEDED) {
       log.error("해소한 주문의 승인을 찾아 새 결제를 막습니다. invoiceId={}", order.invoiceId());
-      transactionTemplate.executeWithoutResult(
-          status -> {
-            advisoryLock.lockForTransaction("billing:subscription:" + order.subscriptionId());
-            heldOrders.approvalFound(
-                order.orderId(),
-                order.invoiceId(),
-                order.officeId(),
-                order.amount(),
-                TimeRules.displayDate(clock.instant()));
-          });
+      recordApproval(order);
     }
     return found.status();
   }
 
+  private void recordApproval(HeldChargeOrders.Order order) {
+    transactionTemplate.executeWithoutResult(
+        status -> {
+          advisoryLock.lockForTransaction("billing:subscription:" + order.subscriptionId());
+          heldOrders.approvalFound(
+              order.orderId(),
+              order.invoiceId(),
+              order.officeId(),
+              order.amount(),
+              TimeRules.displayDate(clock.instant()));
+        });
+  }
+
   public void requireReleasable(HeldChargeOrders.Order order) {
-    if (clock.instant().isBefore(order.attemptedAt().plus(ORDER_RELEASE_AFTER))) {
+    if (clock.instant().isBefore(order.attemptedAt().plus(SEND_WITHIN).plus(ORDER_RELEASE_AFTER))) {
       throw notReleasable("TOO_SOON", "마지막 전송 뒤 1시간이 지나야 해소할 수 있습니다.");
     }
     if (!isFromCurrentSource(paymentGatewayRouter, order)) {
@@ -599,6 +603,7 @@ public class BillingChargeService {
     }
     PaymentResult found = inquire(order.orderId(), order.provenance(), order.amount());
     if (found.status() == PaymentStatus.SUCCEEDED) {
+      recordApproval(order);
       throw notReleasable("APPROVAL_FOUND", "결제대행사에 승인 기록이 있습니다.");
     }
     if (found.status() == PaymentStatus.VERIFYING

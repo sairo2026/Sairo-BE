@@ -172,7 +172,7 @@ public class ReconciliationAlertService {
         .alertType(alert.type())
         .log();
     if (alertEmail.isEmpty()) {
-      return;
+      throw new SystemJobSkipped(SystemJobSkipped.NOT_CONFIGURED);
     }
     try {
       mailSender.send(
@@ -251,6 +251,17 @@ public class ReconciliationAlertService {
           || stoppedNow.contains(row.title())) {
         continue;
       }
+      boolean unannounced;
+      try {
+        unannounced = stoppedRenewalNeverAnnounced(row);
+      } catch (RuntimeException e) {
+        log.warn(
+            "{}_RECOVERY_DEFERRED title={} reason={}",
+            LOG_TOKEN,
+            row.title(),
+            e.getClass().getSimpleName());
+        continue;
+      }
       int closed =
           jdbcClient
               .sql(
@@ -263,19 +274,18 @@ public class ReconciliationAlertService {
       recovered += closed;
       log.info("{}_RESOLVED title={}", LOG_TOKEN, row.title());
       if (closed > 0) {
-        sendRecoveryMail(row);
+        sendRecoveryMail(row, unannounced);
       }
     }
     return recovered;
   }
 
   /** 장애 건을 복구로 닫은 직후 한 번만 보낸다. 장애 건은 이미 닫혔으므로 메일이 실패해도 점검을 실패로 만들지 않고 로그만 남긴다. */
-  private void sendRecoveryMail(IncidentRow row) {
+  private void sendRecoveryMail(IncidentRow row, boolean unannounced) {
     if (alertEmail.isEmpty()) {
       return;
     }
     String subject = row.title().substring(TITLE_PREFIX.length());
-    boolean unannounced = stoppedRenewalNeverAnnounced(row, subject);
     try {
       mailSender.send(
           new MailMessage(
@@ -283,7 +293,7 @@ public class ReconciliationAlertService {
                   "[사이로 대사경보] " + (unannounced ? "발생 후 복구" : "복구"),
                   "대상: "
                       + subject
-                      + (unannounced ? "\n발생을 알리기 전에 끝난 건입니다. 내용: " + row.summary() : "")
+                      + (unannounced ? unannouncedStoppedRenewal(row) : "")
                       + "\n조건이 사라져 장애 건을 자동으로 닫았습니다. 운영 콘솔 장애 목록에서 확인하세요.")
               .withEventCode("BILLING_RECONCILIATION_RECOVERY"));
     } catch (RuntimeException e) {
@@ -291,14 +301,20 @@ public class ReconciliationAlertService {
     }
   }
 
-  private boolean stoppedRenewalNeverAnnounced(IncidentRow row, String key) {
+  private static String unannouncedStoppedRenewal(IncidentRow row) {
+    return "\n첫 결제 승인이 늦게 확인돼 자동 갱신을 멈췄던 건입니다. 발생을 알리기 전에 끝났습니다."
+        + (row.summary() == null ? "" : "\n장애 기록: " + row.summary());
+  }
+
+  private boolean stoppedRenewalNeverAnnounced(IncidentRow row) {
+    String key = row.title().substring(TITLE_PREFIX.length());
     return key.startsWith(Type.LATE_FIRST_PAYMENT_RENEWAL_STOPPED.name() + ":")
         && jdbcClient
             .sql(
                 """
                 SELECT NOT EXISTS (
                     SELECT 1 FROM system_job_run
-                     WHERE job_name = :job AND status = 'SUCCESS'
+                     WHERE job_name = :job AND status = 'SUCCESS' AND error_code IS NULL
                        AND starts_with(idempotency_key, :prefix))
                 """)
             .param("job", JOB_NAME)
