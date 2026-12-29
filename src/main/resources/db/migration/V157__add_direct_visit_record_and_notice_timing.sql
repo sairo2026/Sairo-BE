@@ -13,10 +13,6 @@ ALTER TABLE public.visit_coordination
         record_origin IS NULL
         OR (record_origin = 'STAFF_DIRECT'
             AND status IN ('VISIT_COMPLETED', 'VISIT_INCOMPLETE'))) NOT VALID;
-ALTER TABLE public.visit_coordination
-    VALIDATE CONSTRAINT ck_visit_coordination_deferred_customer;
-ALTER TABLE public.visit_coordination
-    VALIDATE CONSTRAINT ck_visit_coordination_record_origin;
 
 CREATE OR REPLACE FUNCTION public.sairo_guard_visit_customer_attachment() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER
