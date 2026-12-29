@@ -130,6 +130,20 @@ class DeletionEffectIntegrationTest extends CustomerIntegrationTestBase {
           .andExpect(status().isNoContent());
       property(cookie, linked.getKey()).andExpect(jsonPath("$.effect").value("ALREADY_ARCHIVED"));
     }
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM task WHERE related_property_id = ? AND title = '전화'",
+                Long.class,
+                withTask))
+        .isEqualTo(1);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM visit_contact_record WHERE property_id = ? AND"
+                    + " coordination_id = ?",
+                Long.class,
+                withRecord,
+                coordination))
+        .isEqualTo(1);
   }
 
   @Test

@@ -50,42 +50,12 @@ jobs:
       - name: Run formatting checks and selected tests
         env:
           TARGETED_TESTS: |
-            *OfficeSearchIntegrationTest
-            *OfficeRegistrationIntegrationTest
-            *MembershipIntegrationTest
-            *MembershipNotificationIntegrationTest
-            *OfficeMembershipLockOrderTest
-            *InternalTestOfficeApplicationIntegrationTest
-            *OpsInternalTestIntegrationTest
+            *LaunchPromotionEnrollmentIntegrationTest
             *LaunchPaidPromotionIntegrationTest
-            *OpsLaunchPromotionPolicyIntegrationTest
+            *LoginMethodIntegrationTest
+            *DeletionEffect*
+            *OfficeRegistrationIntegrationTest
             *OpenApiDocumentationTest
-            *ArchitectureConventionTest
-            *NotificationEmailRecipientIntegrationTest
-            *NotificationDeliveryServiceTest
-            *HomeTaskNotificationIntegrationTest
-            *OperatorRegistrationReviewIntegrationTest
-            *DatabaseRuntimePolicyTest
-            *V13UpgradeTest
-            *OfficeSubprocessing*
-            *SubprocessingConsent*
-            *domain.auth.*
-            *OfficeInfoIntegrationTest
-            *DeletionEffectIntegrationTest
-            *domain.legal.seed.*
-            *OfficeMemberIntegrationTest
-            *PublicCustomerVisitLinkIntegrationTest
-            *PublicConfirmedScheduleIntegrationTest
-            *ApproverAccountIntegrationTest
-            *DeletionEffectCrossOfficeIntegrationTest
-            *PropertyDraftReferenceIntegrationTest
-            *PropertyLifecycleIntegrationTest
-            *PropertyRegistrationIntegrationTest
-            *ImportLifecycle*
-            *LicenseNumbersTest
-            *VisitRequestCrossOfficeIntegrationTest
-            *MigrateProfileContextTest
-            *domain.customer.controller.CustomerRegistrationIntegrationTest
         run: |
           set -euo pipefail
           args=()
