@@ -93,7 +93,8 @@ public class OfficeRegistrationService {
                     authority,
                     LicenseNumbers.comparisonKey(license),
                     LicenseNumbers.DASHES,
-                    LicenseNumbers.HYPHENS));
+                    LicenseNumbers.HYPHENS,
+                    LicenseNumbers.IGNORED));
   }
 
   @Transactional

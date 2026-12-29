@@ -10,10 +10,18 @@ final class LicenseNumbers {
   static final String DASHES = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\u2500\uFE58\uFE63\uFF0D";
   static final String HYPHENS = "-".repeat(DASHES.length());
 
+  static final String IGNORED =
+      "[\\u0001-\\u0020\\u007F-\\u00A0\\u00AD\\u0600-\\u0605\\u061C\\u06DD\\u070F\\u0890\\u0891"
+          + "\\u08E2\\u1680\\u180E\\u2000-\\u200F\\u2028-\\u202F\\u205F-\\u2064\\u2066-\\u206F"
+          + "\\u3000\\uFEFF\\uFFF9-\\uFFFB"
+          + "\uD804\uDCBD\uD804\uDCCD\uD80D\uDC30-\uD80D\uDC3F\uD82F\uDCA0-\uD82F\uDCA3"
+          + "\uD834\uDD73-\uD834\uDD7A\uDB40\uDC01\uDB40\uDC20-\uDB40\uDC7F]";
+
   private static final String FIELD = "realEstateLicenseNumber";
   private static final int MAX_LENGTH = 30;
   private static final Pattern ANY_DASH = Pattern.compile("[" + DASHES + "]");
   private static final Pattern INVISIBLE = Pattern.compile("[\\p{Cc}\\p{Cf}&&[^\\s]]");
+  private static final Pattern IGNORED_CHARACTERS = Pattern.compile(IGNORED);
   private static final Pattern SPACES = Pattern.compile("[\\s\\p{Z}]+");
   private static final Pattern AROUND_HYPHEN = Pattern.compile(" ?- ?");
   private static final Pattern COMMON_FORMAT =
@@ -49,6 +57,6 @@ final class LicenseNumbers {
   }
 
   static String comparisonKey(String normalized) {
-    return normalized.replace(" ", "");
+    return IGNORED_CHARACTERS.matcher(normalized).replaceAll("");
   }
 }

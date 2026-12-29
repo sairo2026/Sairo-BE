@@ -9,14 +9,23 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class PropertyArchiveRepository {
 
-  private static final String[] REFERENCE_TABLES = {
-    "property_owner_occupant",
-    "customer_property_interest",
-    "visit_candidate_property",
-    "contract",
-    "property_access_approval",
-    "visit_property_apply_grant"
-  };
+  static final List<String> REFERENCE_TABLES =
+      List.of(
+          "property_owner_occupant",
+          "customer_property_interest",
+          "visit_candidate_property",
+          "contract",
+          "property_access_approval",
+          "visit_property_apply_grant",
+          "visit_request");
+
+  static final List<String> DRAFT_ROW_TABLES =
+      List.of("property_offer", "property_field_value", "property_photo", "entity_lifecycle_event");
+
+  private static final String OFFICE_REFERENCES =
+      "SELECT EXISTS (SELECT 1 FROM task WHERE office_id = :officeId AND related_property_id ="
+          + " :propertyId) OR EXISTS (SELECT 1 FROM visit_contact_record WHERE office_id ="
+          + " :officeId AND property_id = :propertyId)";
 
   private final JdbcClient jdbcClient;
 
@@ -44,7 +53,7 @@ public class PropertyArchiveRepository {
         propertyId);
   }
 
-  public boolean hasReferences(long propertyId) {
+  public boolean hasReferences(long officeId, long propertyId) {
     for (String table : REFERENCE_TABLES) {
       Boolean found =
           jdbcClient
@@ -56,13 +65,11 @@ public class PropertyArchiveRepository {
         return true;
       }
     }
-    return false;
+    return exists(OFFICE_REFERENCES, officeId, propertyId);
   }
 
   public void deleteDraftRows(long propertyId) {
-    for (String table :
-        List.of(
-            "property_offer", "property_field_value", "property_photo", "entity_lifecycle_event")) {
+    for (String table : DRAFT_ROW_TABLES) {
       jdbcClient
           .sql("DELETE FROM " + table + " WHERE property_id = :propertyId")
           .param("propertyId", propertyId)

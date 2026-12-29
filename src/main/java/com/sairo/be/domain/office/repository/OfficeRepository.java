@@ -18,7 +18,7 @@ public interface OfficeRepository extends JpaRepository<Office, Long> {
           SELECT o.id FROM office o
            WHERE o.registration_authority = :authority
              AND regexp_replace(translate(normalize(o.real_estate_license_number, NFKC),
-                                          :dashes, :hyphens), '\\s+', '', 'g') = :licenseKey
+                                          :dashes, :hyphens), :ignored, '', 'g') = :licenseKey
            ORDER BY o.id
            LIMIT 1
           """)
@@ -26,7 +26,8 @@ public interface OfficeRepository extends JpaRepository<Office, Long> {
       @Param("authority") String authority,
       @Param("licenseKey") String licenseKey,
       @Param("dashes") String dashes,
-      @Param("hyphens") String hyphens);
+      @Param("hyphens") String hyphens,
+      @Param("ignored") String ignored);
 
   boolean existsByBusinessRegistrationNumber(String businessRegistrationNumber);
 }

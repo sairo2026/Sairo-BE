@@ -1,10 +1,12 @@
 package com.sairo.be.domain.legal.service;
 
+import com.sairo.be.domain.customer.repository.CustomerReadRepository;
 import com.sairo.be.domain.legal.dto.response.DeletionEffectResponse;
 import com.sairo.be.domain.legal.dto.response.DeletionEffectResponse.Effect;
 import com.sairo.be.domain.legal.dto.response.DeletionEffectResponse.Link;
 import com.sairo.be.domain.legal.repository.DeletionEffectRepository;
 import com.sairo.be.domain.legal.repository.DeletionEffectRepository.Target;
+import com.sairo.be.domain.property.repository.PropertyArchiveRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
@@ -56,7 +58,12 @@ public class DeletionEffectService {
   private static final List<Source> PROPERTY_LINKS =
       List.of(
           new Source(
-              "VISIT", "방문", "SELECT 1 FROM visit_candidate_property WHERE property_id = :id"),
+              "VISIT",
+              "방문",
+              "SELECT 1 FROM visit_candidate_property cp JOIN visit_coordination vc ON vc.id ="
+                  + " cp.coordination_id WHERE cp.property_id = :id AND (vc.office_id = :officeId"
+                  + " OR EXISTS (SELECT 1 FROM visit_request vr WHERE vr.property_id = :id AND"
+                  + " vr.candidate_property_id = cp.id AND vr.status <> 'SELECTED'))"),
           new Source(
               "CONTRACT",
               "계약",
@@ -76,7 +83,16 @@ public class DeletionEffectService {
           new Source(
               "VISIT_GRANT",
               "방문 신청 허용",
-              "SELECT 1 FROM visit_property_apply_grant WHERE property_id = :id"));
+              "SELECT 1 FROM visit_property_apply_grant WHERE property_id = :id"),
+          new Source(
+              "TASK",
+              "할 일",
+              "SELECT 1 FROM task WHERE office_id = :officeId AND related_property_id = :id"),
+          new Source(
+              "CONTACT_RECORD",
+              "방문 연락 기록",
+              "SELECT 1 FROM visit_contact_record WHERE office_id = :officeId AND property_id ="
+                  + " :id"));
 
   private static final List<Source> CUSTOMER_LINKS =
       List.of(
@@ -108,9 +124,16 @@ public class DeletionEffectService {
               "SELECT 1 FROM customer_merge_log WHERE primary_customer_id IN (:ids)"));
 
   private final DeletionEffectRepository repository;
+  private final PropertyArchiveRepository propertyArchive;
+  private final CustomerReadRepository customers;
 
-  public DeletionEffectService(DeletionEffectRepository repository) {
+  public DeletionEffectService(
+      DeletionEffectRepository repository,
+      PropertyArchiveRepository propertyArchive,
+      CustomerReadRepository customers) {
     this.repository = repository;
+    this.propertyArchive = propertyArchive;
+    this.customers = customers;
   }
 
   public DeletionEffectResponse property(StaffPrincipal principal, long propertyId) {
@@ -124,12 +147,17 @@ public class DeletionEffectService {
     if (target.archived()) {
       return archived(target, links);
     }
-    List<Link> blockers = links(PROPERTY_BLOCKERS, params);
-    if (!blockers.isEmpty()) {
+    if (propertyArchive.hasActiveCoordination(officeId, propertyId)
+        || propertyArchive.hasSignedContract(officeId, propertyId)) {
       return new DeletionEffectResponse(
-          Effect.BLOCKED, target.version(), false, PROPERTY_BLOCKED_MESSAGE, blockers, links);
+          Effect.BLOCKED,
+          target.version(),
+          false,
+          PROPERTY_BLOCKED_MESSAGE,
+          links(PROPERTY_BLOCKERS, params),
+          links);
     }
-    if (target.draft() && links.isEmpty()) {
+    if (target.draft() && !propertyArchive.hasReferences(officeId, propertyId)) {
       return deleted(target);
     }
     return new DeletionEffectResponse(
@@ -151,12 +179,12 @@ public class DeletionEffectService {
           List.of(new Link("MERGED_INTO_OTHER", "합쳐진 고객", 1, false)),
           List.of());
     }
-    List<Link> links =
-        links(CUSTOMER_LINKS, Map.of("ids", repository.customerWithMerged(officeId, customerId)));
+    List<Long> members = customers.mergedSet(officeId, customerId);
+    List<Link> links = links(CUSTOMER_LINKS, Map.of("ids", members));
     if (target.archived()) {
       return archived(target, links);
     }
-    if (links.isEmpty()) {
+    if (customers.isDeletable(members)) {
       return deleted(target);
     }
     return new DeletionEffectResponse(

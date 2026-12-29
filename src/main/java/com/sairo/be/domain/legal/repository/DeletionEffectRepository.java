@@ -1,6 +1,5 @@
 package com.sairo.be.domain.legal.repository;
 
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
@@ -34,20 +33,6 @@ public class DeletionEffectRepository {
             + " customer c WHERE c.id = :id AND c.office_id = :officeId",
         officeId,
         customerId);
-  }
-
-  public List<Long> customerWithMerged(long officeId, long customerId) {
-    return jdbcClient
-        .sql(
-            "WITH RECURSIVE members(id) AS (SELECT c.id FROM customer c WHERE c.id = :id AND"
-                + " c.office_id = :officeId UNION SELECT child.id FROM members JOIN"
-                + " customer_merge_log edge ON edge.primary_customer_id = members.id JOIN customer"
-                + " child ON child.id = edge.merged_customer_id AND child.office_id = :officeId)"
-                + " SELECT id FROM members")
-        .param("officeId", officeId)
-        .param("id", customerId)
-        .query(Long.class)
-        .list();
   }
 
   public int count(String rows, Map<String, ?> params, int limit) {

@@ -32,13 +32,12 @@ public final class OfficeMapper {
         office.getInternalTestId() != null,
         businessPhone,
         businessPhone != null ? businessPhone : representativePhone,
-        customerContactSource(office));
+        businessPhone != null ? "BUSINESS" : sourceWithoutBusiness(office),
+        representativePhone,
+        sourceWithoutBusiness(office));
   }
 
-  private static String customerContactSource(Office office) {
-    if (office.getBusinessContactPhone() != null) {
-      return "BUSINESS";
-    }
+  private static String sourceWithoutBusiness(Office office) {
     return office.getRepresentativePhone() != null ? "REPRESENTATIVE" : "NONE";
   }
 
