@@ -94,6 +94,12 @@ public class OfficeDataPurger {
               "delegation_id IN (SELECT id FROM work_delegation WHERE office_id = :o)",
               null),
           new Step("work_delegation", "office_id = :o", null),
+          new Step(
+              "customer_inquiry_event",
+              "inquiry_id IN (SELECT id FROM customer_inquiry WHERE office_id = :o)",
+              null),
+          new Step("customer_inquiry", "office_id = :o", null),
+          new Step("customer_contact_hours", "office_id = :o", null),
           new Step("quick_record", "office_id = :o", null),
           new Step("recent_record", "office_id = :o", null),
           new Step("view_preference", "office_id = :o", null),

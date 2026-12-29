@@ -1,0 +1,67 @@
+package com.sairo.be.domain.customer.dto.response;
+
+import io.swagger.v3.oas.annotations.media.Schema;
+import java.time.OffsetDateTime;
+import java.util.List;
+
+public final class CustomerInquiryResponses {
+
+  private CustomerInquiryResponses() {}
+
+  @Schema(name = "CustomerInquiry", description = "고객의 문의 한 건과 진행 상태")
+  public record Inquiry(
+      long inquiryId,
+      @Schema(allowableValues = {"DEMAND", "OWNER", "OCCUPANT"}) String role,
+      @Schema(nullable = true) String title,
+      @Schema(nullable = true) Long demandConditionId,
+      @Schema(
+              nullable = true,
+              allowableValues = {"SALE", "JEONSE", "MONTHLY"})
+          String dealType,
+      @Schema(nullable = true) Long propertyId,
+      @Schema(nullable = true) String propertyName,
+      @Schema(
+              allowableValues = {
+                "INQUIRY",
+                "CONTACTED",
+                "RECOMMENDED",
+                "VISITED",
+                "CONTRACTED",
+                "ON_HOLD",
+                "FAILED"
+              })
+          String status,
+      @Schema(nullable = true) String statusNote,
+      OffsetDateTime statusChangedAt,
+      OffsetDateTime createdAt,
+      OffsetDateTime updatedAt,
+      long version) {}
+
+  @Schema(name = "CustomerInquiryList")
+  public record Inquiries(Long customerId, List<Inquiry> items, boolean hasMore) {}
+
+  @Schema(name = "CustomerInquiryStatusChange")
+  public record StatusChange(
+      String fromStatus,
+      String toStatus,
+      Long changedByMembershipId,
+      String changedByName,
+      OffsetDateTime at) {}
+
+  @Schema(name = "CustomerInquiryHistory")
+  public record InquiryHistory(List<StatusChange> items) {}
+
+  @Schema(name = "CustomerContactWindow")
+  public record ContactWindow(
+      @Schema(allowableValues = {"MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"}) String day,
+      @Schema(description = "HH:mm") String from,
+      @Schema(description = "HH:mm. 자정은 24:00") String to) {}
+
+  @Schema(name = "CustomerContactHours", description = "연락 가능 시간. 안내용이며 연락을 막지 않는다.")
+  public record ContactHours(
+      Long customerId,
+      List<ContactWindow> windows,
+      @Schema(nullable = true) String note,
+      @Schema(nullable = true) OffsetDateTime updatedAt,
+      long version) {}
+}

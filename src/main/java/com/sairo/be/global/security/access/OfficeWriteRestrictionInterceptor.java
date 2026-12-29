@@ -98,6 +98,8 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
           rule("POST", "/api/customers", CUSTOMER_DATA_SAVE),
           rule("POST", "/api/quick-records/customers", CUSTOMER_DATA_SAVE),
           rule("POST", "/api/customers/{id}/consultations", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/customers/{id}/inquiries", CUSTOMER_DATA_SAVE),
+          rule("PUT", "/api/customers/{id}/contact-hours", CUSTOMER_DATA_SAVE),
           rule("POST", "/api/customers/{id}/demand-conditions", CUSTOMER_DATA_SAVE),
           rule("POST", "/api/customers/{id}/property-interests", CUSTOMER_DATA_SAVE),
           rule("POST", "/api/customers/{id}/restore", CUSTOMER_DATA_SAVE),
