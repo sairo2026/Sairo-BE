@@ -60,7 +60,8 @@ public class FlatRateContractService {
   private final BillingNoticeDispatcher noticeDispatcher;
   private final GeneralFlatRateEvidence generalEvidence;
   private final boolean enabled;
-  private final boolean generalFirstPaidEnabled;
+  private final BillingContextService context;
+  private final GeneralFirstPaidAccess access;
 
   public FlatRateContractService(
       JdbcClient jdbc,
@@ -72,9 +73,9 @@ public class FlatRateContractService {
       ObjectMapper mapper,
       BillingNoticeDispatcher noticeDispatcher,
       GeneralFlatRateEvidence generalEvidence,
-      @Value("${sairo.billing.flat-rate-contract-confirmation-enabled:false}") boolean enabled,
-      @Value("${sairo.billing.flat-rate-general-first-paid-enabled:false}")
-          boolean generalFirstPaidEnabled) {
+      BillingContextService context,
+      GeneralFirstPaidAccess access,
+      @Value("${sairo.billing.flat-rate-contract-confirmation-enabled:false}") boolean enabled) {
     this.jdbc = jdbc;
     this.clock = clock;
     this.locks = locks;
@@ -84,8 +85,9 @@ public class FlatRateContractService {
     this.mapper = mapper;
     this.noticeDispatcher = noticeDispatcher;
     this.generalEvidence = generalEvidence;
+    this.context = context;
+    this.access = access;
     this.enabled = enabled;
-    this.generalFirstPaidEnabled = generalFirstPaidEnabled;
   }
 
   @Transactional(readOnly = true)
@@ -93,19 +95,29 @@ public class FlatRateContractService {
     if (!hasActiveOwner(owner)) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
-    Optional<Stored> existing = stored(owner.officeId());
-    if (existing.isPresent()) {
-      return new ContractStatus(enabled, existing.get().contract(), null, false, false);
-    }
-    if (!enabled) {
-      return new ContractStatus(false, null, null, false, false);
-    }
     Instant now = now();
-    try {
+    boolean open = access.contractOpenFor(owner.officeId(), enabled);
+    Optional<Contract> existing = stored(owner.officeId()).map(Stored::contract);
+    if (existing.isPresent()) {
+      boolean general = existing.get().kind() == Kind.GENERAL_FIRST_PAID;
       return new ContractStatus(
-          true, null, requireDraft(owner, quoteId, now).offer(), false, false);
+          open, existing.get(), null, false, false, access.overview(owner, general, false, now));
+    }
+    Offer offer = open ? offerOrNull(owner, quoteId, now) : null;
+    return new ContractStatus(
+        open,
+        null,
+        offer,
+        false,
+        enabled && offer == null && newQuoteRequired(owner.officeId(), now),
+        access.overview(owner, false, offer != null, now));
+  }
+
+  private Offer offerOrNull(StaffPrincipal owner, UUID quoteId, Instant now) {
+    try {
+      return requireDraft(owner, quoteId, now).offer();
     } catch (BusinessException e) {
-      return new ContractStatus(true, null, null, false, newQuoteRequired(owner.officeId(), now));
+      return null;
     }
   }
 
@@ -123,8 +135,12 @@ public class FlatRateContractService {
 
   @Transactional
   public Contract confirm(StaffPrincipal owner, ConfirmRequest request, String idempotencyKey) {
-    if (!enabled) {
-      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    if (!enabled
+        && (owner == null
+            || owner.officeId() == null
+            || !access.contractOpenFor(owner.officeId(), false))) {
+      throw GeneralFirstPaidAccess.refused(
+          ErrorCode.FEATURE_NOT_OPEN, GeneralFirstPaidAccess.Reason.OFFICE_NOT_OPENED);
     }
     requireOwner(owner);
     if (request == null || request.quoteId() == null || !request.confirmed()) {
@@ -186,6 +202,9 @@ public class FlatRateContractService {
     }
     if (!offer.checkItems().isEmpty()) {
       GeneralFlatRateEvidence.requireChecks(offer.checkItems(), request.acknowledgedCheckItems());
+    }
+    if (offer.kind() == Kind.GENERAL_FIRST_PAID) {
+      access.recordCandidate(officeId);
     }
     UUID contractId = UUID.randomUUID();
     jdbc.sql(
@@ -278,9 +297,10 @@ public class FlatRateContractService {
       seatRevision = binding.seatRevision();
       eligibleAt = binding.endsAt();
     } else {
-      if (requestedQuote == null || !isGeneralPaidCandidate(officeId, now)) {
+      if (requestedQuote == null) {
         throw new BusinessException(ErrorCode.INVALID_TRANSITION);
       }
+      access.requireContractable(officeId, now);
       kind = Kind.GENERAL_FIRST_PAID;
       quoteId = requestedQuote;
       seatRevision = null;
@@ -427,40 +447,6 @@ public class FlatRateContractService {
         .optional();
   }
 
-  private boolean isGeneralPaidCandidate(long officeId, Instant now) {
-    return jdbc.sql(
-            """
-            SELECT EXISTS (
-                       SELECT FROM billing_launch_promotion_enrollment e
-                         JOIN subscription s ON s.office_id = e.office_id
-                        WHERE e.office_id = :office AND e.policy_version = :policy
-                          AND e.status = 'INELIGIBLE' AND e.offer = 'NONE'
-                          AND s.status = 'PRE_PAYMENT' AND s.promotion_campaign_id IS NULL
-                          AND s.current_period_start IS NULL AND s.cycle_anchor_at IS NULL
-                          AND s.ended_at IS NULL
-                          AND (s.trial_ends_at IS NULL OR s.trial_ends_at <= :now))
-               AND NOT EXISTS (SELECT FROM billing_launch_trial_entitlement WHERE office_id = :office)
-               AND NOT EXISTS (SELECT FROM promotion_grant WHERE office_id = :office)
-               AND NOT EXISTS (
-                   SELECT FROM billing_start_customer_agreement WHERE office_id = :office)
-               AND NOT EXISTS (SELECT FROM billing_office_seat_term WHERE office_id = :office)
-               AND NOT EXISTS (
-                   SELECT FROM subscription_purchase_consent pc
-                     JOIN subscription s ON s.id = pc.subscription_id
-                    WHERE s.office_id = :office)
-               AND NOT EXISTS (
-                   SELECT FROM billing_flat_rate_contract c
-                    WHERE c.office_id = :office AND c.kind = 'LAUNCH_PAID_PROMOTION'
-                      AND NOT billing_launch_paid_promotion_withdrawn(c.id))
-               AND billing_general_first_paid_open(:office)
-            """)
-        .param("office", officeId)
-        .param("policy", LaunchPromotionEnrollmentService.POLICY_VERSION)
-        .param("now", Timestamp.from(now))
-        .query(Boolean.class)
-        .single();
-  }
-
   private QuoteTerms requireQuoteTerms(StaffPrincipal owner, UUID quoteId, Instant now) {
     QuoteTerms quote =
         jdbc.sql(
@@ -515,6 +501,7 @@ public class FlatRateContractService {
   }
 
   private Optional<Stored> stored(long officeId) {
+    boolean generalOpen = context.generalFirstPaidOpenFor(officeId);
     return jdbc.sql(
             """
             SELECT c.id, c.kind, c.quote_id, c.confirmed_by_membership_id, c.plan_code,
@@ -551,8 +538,7 @@ public class FlatRateContractService {
                         rs.getString("statement_text"),
                         rs.getString("statement_hash").trim(),
                         toDisplayOffset(instant(rs, "confirmed_at")),
-                        Kind.GENERAL_FIRST_PAID.name().equals(rs.getString("kind"))
-                                && !generalFirstPaidEnabled
+                        Kind.GENERAL_FIRST_PAID.name().equals(rs.getString("kind")) && !generalOpen
                             ? null
                             : toDisplayOffset(instant(rs, "charge_not_before")),
                         rs.getString("status"),
@@ -856,5 +842,6 @@ public class FlatRateContractService {
       Contract contract,
       Offer offer,
       boolean chargeEnabled,
-      boolean newQuoteRequired) {}
+      boolean newQuoteRequired,
+      GeneralFirstPaidAccess.GeneralFirstPaid generalFirstPaid) {}
 }

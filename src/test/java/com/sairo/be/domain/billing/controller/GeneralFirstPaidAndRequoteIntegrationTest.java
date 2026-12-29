@@ -430,7 +430,6 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
             objectMapper,
             new GeneralFlatRateEvidence(jdbcClient, objectMapper),
             true,
-            true,
             true);
 
     Conversion refused = transactionTemplate.execute(tx -> production.status(principal));

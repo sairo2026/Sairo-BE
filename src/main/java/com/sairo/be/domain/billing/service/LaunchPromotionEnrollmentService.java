@@ -72,21 +72,51 @@ public class LaunchPromotionEnrollmentService {
     }
     VerifiedOffice office = verified.get();
     var revision = policies.effectiveAt(office.joinedAt()).orElse(null);
+    insert(officeId, office, offerFor(office, revision), revision, verifiedLegacyEndsAt);
+    return findStored(officeId)
+        .map(stored -> activateIfReady(officeId, stored, verifiedLegacyEndsAt));
+  }
+
+  @Transactional(readOnly = true)
+  public boolean hasNoBenefit(long officeId) {
+    return findVerifiedOffice(officeId)
+        .filter(office -> offerWithoutRecord(office) == Offer.NONE)
+        .isPresent();
+  }
+
+  @Transactional
+  public boolean recordWithoutBenefit(long officeId) {
+    if (!hasNoBenefit(officeId)) {
+      return false;
+    }
+    insert(officeId, findVerifiedOffice(officeId).orElseThrow(), Offer.NONE, null, null);
+    return findStored(officeId)
+        .filter(stored -> stored.enrollment().status() == Status.INELIGIBLE)
+        .isPresent();
+  }
+
+  private Offer offerWithoutRecord(VerifiedOffice office) {
+    return offerFor(office, policies.effectiveAt(office.joinedAt()).orElse(null));
+  }
+
+  private Offer offerFor(VerifiedOffice office, LaunchPromotionPolicyService.Revision revision) {
     var generalWindow =
         revision != null
                 && revision.isActive()
                 && (revision.capacity() == null || policies.remainingCapacity(revision) > 0)
             ? revision.window()
             : null;
-    Offer offer =
-        LaunchPromotionPolicy.evaluate(
-                generalWindow,
-                office.joinedAt(),
-                office.interview(),
-                office.outreach(),
-                null,
-                verifiedLegacyEndsAt)
-            .offer();
+    return LaunchPromotionPolicy.evaluate(
+            generalWindow, office.joinedAt(), office.interview(), office.outreach(), null, null)
+        .offer();
+  }
+
+  private void insert(
+      long officeId,
+      VerifiedOffice office,
+      Offer offer,
+      LaunchPromotionPolicyService.Revision revision,
+      Instant verifiedLegacyEndsAt) {
     int freeMonths = offer == Offer.GENERAL ? revision.freeMonths() : offer.freeMonths();
     jdbc.sql(
             """
@@ -110,8 +140,6 @@ public class LaunchPromotionEnrollmentService {
         .param("policyRevisionId", offer == Offer.GENERAL ? revision.id() : null)
         .param("freeMonths", freeMonths)
         .update();
-    return findStored(officeId)
-        .map(stored -> activateIfReady(officeId, stored, verifiedLegacyEndsAt));
   }
 
   /** Looks up the recorded decision for a caller-authorized office. */

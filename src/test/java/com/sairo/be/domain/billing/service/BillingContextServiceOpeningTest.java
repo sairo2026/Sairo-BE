@@ -1,5 +1,6 @@
 package com.sairo.be.domain.billing.service;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
@@ -104,6 +105,40 @@ class BillingContextServiceOpeningTest {
         .isInstanceOf(BusinessException.class)
         .extracting(error -> ((BusinessException) error).getErrorCode())
         .isEqualTo(ErrorCode.FEATURE_NOT_OPEN);
+  }
+
+  @Test
+  void 정상_요금_첫_결제_경로도_연_사무소만_통과하고_시험_사무소는_승인까지_필요하다() {
+    when(queries.findFlatRateTerms(OFFICE))
+        .thenReturn(
+            Optional.of(
+                new FlatRateTerms(
+                    UUID.randomUUID(),
+                    "GENERAL_FIRST_PAID",
+                    "PERSONAL",
+                    1,
+                    1,
+                    39_000L,
+                    3_545L,
+                    1000,
+                    "v1")));
+    BillingContextService service = service(true, List.of(OFFICE));
+    assertThat(service.generalFirstPaidOpenFor(OFFICE)).isFalse();
+    assertThatThrownBy(() -> service.requirePaidRouteAvailable(subscription))
+        .isInstanceOf(BusinessException.class)
+        .extracting(error -> ((BusinessException) error).getErrorCode())
+        .isEqualTo(ErrorCode.FEATURE_NOT_OPEN);
+
+    when(openings.isOpen(OFFICE)).thenReturn(true);
+    assertThat(service.generalFirstPaidOpenFor(OFFICE)).isTrue();
+    assertThat(service.generalFirstPaidOfficeOpen(21L)).isFalse();
+    assertThatCode(() -> service.requirePaidRouteAvailable(subscription))
+        .doesNotThrowAnyException();
+
+    when(openings.isNewInternalTestOffice(OFFICE)).thenReturn(true);
+    assertThat(service.generalFirstPaidOpenFor(OFFICE)).isFalse();
+    when(openings.internalTestManualPaymentOpen(OFFICE)).thenReturn(true);
+    assertThat(service.generalFirstPaidOpenFor(OFFICE)).isTrue();
   }
 
   @Test
