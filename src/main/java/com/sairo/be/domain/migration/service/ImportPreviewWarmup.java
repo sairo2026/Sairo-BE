@@ -32,6 +32,7 @@ public class ImportPreviewWarmup implements ApplicationRunner {
   private static final Logger log = LoggerFactory.getLogger(ImportPreviewWarmup.class);
   static final int ROWS = 2_000;
   private static final long ABSENT_ID = -1L;
+  private static final String SHEET_NAME = "Sheet1";
   private static final String SOURCE_SYSTEM = "WARMUP";
   private static final Map<String, String> COLUMN_BY_FIELD = columns();
 
@@ -88,7 +89,7 @@ public class ImportPreviewWarmup implements ApplicationRunner {
   }
 
   private int preview(byte[] csv) {
-    ParsedSheet sheet = SpreadsheetParser.parse(csv, "warmup.csv", null).sheets().getFirst();
+    ParsedSheet sheet = SpreadsheetParser.parse(csv, "warmup.csv", SHEET_NAME).find(SHEET_NAME).orElseThrow();
     var headers = new ImportSensitiveColumns.PreviewHeaders();
     List<NormalizedRow> rows = new ArrayList<>(sheet.rows().size());
     for (ParsedRow row : sheet.rows()) {
