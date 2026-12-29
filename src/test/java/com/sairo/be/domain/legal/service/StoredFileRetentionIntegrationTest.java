@@ -624,12 +624,12 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
                 "DELETE FROM operator_role_assignment WHERE operator_account_id = ?", unassigned),
         () -> opsService.release(unassigned, retentionId, null, steppedUp()),
         ErrorCode.FORBIDDEN);
-    assertRejectedAfterWaiting(
+    assertRejectedWhileAccountIsLocked(
+        suspended,
         () ->
             jdbcTemplate.update(
                 "UPDATE operator_account SET status = 'DISABLED' WHERE id = ?", suspended),
-        () ->
-            opsService.hold(suspended, retentionId, new HoldRequest("덮어쓰기", 1, null), steppedUp()),
+        () -> opsService.release(suspended, retentionId, null, steppedUp()),
         ErrorCode.FORBIDDEN);
 
     assertThat(heldReason(retentionId)).isEqualTo("분쟁");
