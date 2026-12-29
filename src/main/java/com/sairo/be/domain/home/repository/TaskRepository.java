@@ -267,6 +267,12 @@ public class TaskRepository {
     return rows(filter, filterParams(filter), "", DUE_ORDER, limit, offset);
   }
 
+  public Optional<TaskListRow> findListed(ListFilter filter, long taskId) {
+    Map<String, Object> params = filterParams(filter);
+    params.put("taskId", taskId);
+    return rows(filter, params, " AND t.id = :taskId", DUE_ORDER, 1, 0).stream().findFirst();
+  }
+
   private List<TaskListRow> rows(
       ListFilter filter,
       Map<String, Object> params,

@@ -839,6 +839,7 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/home/calendar", Set.of("200")),
           Map.entry("GET /api/tasks", Set.of("200")),
           Map.entry("POST /api/tasks", Set.of("201")),
+          Map.entry("GET /api/tasks/{taskId}", Set.of("200")),
           Map.entry("PATCH /api/tasks/{taskId}", Set.of("200")),
           Map.entry("DELETE /api/tasks/{taskId}", Set.of("204")),
           Map.entry("GET /api/notifications", Set.of("200")),

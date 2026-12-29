@@ -144,6 +144,15 @@ public class TaskController {
   }
 
   @Operation(
+      summary = "업무 한 건",
+      description = "업무 목록의 한 항목과 같은 필드를 준다. 목록에서 볼 수 없는 업무와 다른 사무소의 업무, 없는 번호는 모두 404다.")
+  @GetMapping("/{taskId}")
+  public TaskListItem get(
+      @PathVariable Long taskId, @AuthenticationPrincipal StaffPrincipal principal) {
+    return taskService.get(principal, taskId);
+  }
+
+  @Operation(
       summary = "업무 수정",
       description = "변경할 필드만 보낸다. 자동 생성 업무는 완료 처리, 완료 취소, 메모만 바꿀 수 있다. If-Match에 현재 version을 보낸다.")
   @PatchMapping("/{taskId}")

@@ -162,6 +162,16 @@ public class TaskService {
     return PageResponse.of(items(principal, rows), page.page(), page.size(), total);
   }
 
+  @Transactional(readOnly = true)
+  public TaskListItem get(StaffPrincipal principal, Long taskId) {
+    ListFilter filter = filter(principal, null, null, null, null, null, null, null, null);
+    TaskListRow row =
+        repository
+            .findListed(filter, taskId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    return items(principal, List.of(row)).getFirst();
+  }
+
   public record SliceCriteria(
       String status,
       Long assigneeMembershipId,
