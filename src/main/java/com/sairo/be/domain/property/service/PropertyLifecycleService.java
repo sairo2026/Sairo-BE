@@ -24,6 +24,7 @@ import com.sairo.be.global.support.OfficeMembershipLock;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -80,7 +81,7 @@ public class PropertyLifecycleService {
 
   @Transactional
   public void delete(StaffPrincipal principal, Long propertyId, Long expectedVersion) {
-    officeLock.lockShared(principal.officeId());
+    Set<Long> grantIds = applyGrants.lockForArchive(principal.officeId(), propertyId);
     Property property = guard.lockProperty(principal.officeId(), propertyId);
     edits.requireEditor(
         principal, "PROPERTY", propertyId, property.getManagingMembershipId(), true);
@@ -106,7 +107,7 @@ public class PropertyLifecycleService {
     }
     Instant now = clock.instant();
     property.archive(now);
-    applyGrants.revokeForArchivedProperty(propertyId);
+    applyGrants.revokeForArchivedProperty(propertyId, grantIds);
     lifecycleEventRepository.save(
         EntityLifecycleEvent.propertyArchived(
             principal.officeId(), propertyId, now, principal.membershipId()));

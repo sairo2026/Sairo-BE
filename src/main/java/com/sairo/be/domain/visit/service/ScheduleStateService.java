@@ -21,6 +21,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -113,6 +114,14 @@ public class ScheduleStateService {
           item.id(), new ItemState(item.id(), item.candidatePropertyId(), VALID, null));
     }
     return result;
+  }
+
+  public boolean breaksCondition(Long coordinationId, Collection<Long> approvalIds) {
+    Instant now = clock.instant();
+    return approvalIds.stream()
+        .distinct()
+        .flatMap(approvalId -> violationsOf(approvalId, now).stream())
+        .anyMatch(violation -> violation.visit().coordinationId().equals(coordinationId));
   }
 
   public boolean hasAffected(Map<Long, ItemState> states) {

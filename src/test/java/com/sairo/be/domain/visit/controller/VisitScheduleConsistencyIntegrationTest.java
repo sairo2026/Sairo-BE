@@ -36,8 +36,7 @@ class VisitScheduleConsistencyIntegrationTest extends VisitOutcomeTestBase {
   private static final String CANCELLED =
       "{\"result\":\"CANCELLED\",\"cancelReasonCode\":\"CUSTOMER_REASON\"}";
 
-  private static final String REVOKED_IN_USE =
-      "SELECT a.id FROM visit_schedule_item si JOIN visit_request r";
+  private static final String RECHECK = "a.revoked_at IS NOT NULL OR c.status";
 
   private static final String AFTERNOONS =
       IntStream.rangeClosed(1, 7)
@@ -71,7 +70,7 @@ class VisitScheduleConsistencyIntegrationTest extends VisitOutcomeTestBase {
   }
 
   @Test
-  void 마지막_확정은_철회된_승인을_조회_한_번으로_찾고_조건은_다시_읽지_않는다() throws Exception {
+  void 마지막_확정은_철회와_바뀐_조건을_조회_한_번으로_찾고_그대로면_조건을_평가하지_않는다() throws Exception {
     RequestFixture f = requestFixture();
     ExtraCandidate extra = addCandidateWithApproval(f);
     long first = submit(f);
@@ -83,11 +82,11 @@ class VisitScheduleConsistencyIntegrationTest extends VisitOutcomeTestBase {
         statements(issueApproverToken(f.cookie(), extra.propertyId(), extra.approvalId()), last);
 
     assertThat(coordinationStatus(f.coordinationId())).isEqualTo("CONFIRMED");
-    assertThat(containing(earlier, REVOKED_IN_USE)).isZero();
-    assertThat(containing(concluding, REVOKED_IN_USE)).isEqualTo(1);
+    assertThat(containing(earlier, RECHECK)).isZero();
+    assertThat(containing(concluding, RECHECK)).isEqualTo(1);
     assertThat(containing(earlier, "visit_approver_condition")).isPositive();
     assertThat(containing(concluding, "visit_approver_condition"))
-        .isEqualTo(containing(earlier, "visit_approver_condition"));
+        .isEqualTo(containing(earlier, "visit_approver_condition") + 1);
   }
 
   private List<String> statements(String token, long requestId) throws Exception {
@@ -145,7 +144,13 @@ class VisitScheduleConsistencyIntegrationTest extends VisitOutcomeTestBase {
     selectNow(last.token(), last.requestId())
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.requestStatus").value("CONFIRMED"));
+    requireConditionReschedule(f.coordinationId());
 
+    putCondition(last, Map.of());
+    assertThat(coordinationStatus(f.coordinationId())).isEqualTo("CONFIRMED");
+
+    putCondition(last, Map.of("windows", AFTERNOONS, "impactAcknowledged", "true"));
+    requireConditionReschedule(f.coordinationId());
     putCondition(last, Map.of());
 
     assertThat(coordinationStatus(f.coordinationId())).isEqualTo("CONFIRMED");
@@ -154,6 +159,52 @@ class VisitScheduleConsistencyIntegrationTest extends VisitOutcomeTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.state").value("VALID"))
         .andExpect(jsonPath("$.items.length()").value(2));
+  }
+
+  private void requireConditionReschedule(long coordinationId) {
+    assertThat(rescheduleOf(coordinationId))
+        .containsEntry("status", "RESCHEDULE_REQUIRED")
+        .containsEntry("reschedule_trigger_type", "SCHEDULE_CHANGED")
+        .containsEntry("reschedule_approval_id", null);
+  }
+
+  @Test
+  void 조건을_바꾸는_사이_그_방문이_취소되면_재조율로_두지_않는다() throws Exception {
+    LastVisit last = lastVisit();
+    RequestFixture f = last.base();
+    selectNow(last.token(), last.requestId()).andExpect(status().isOk());
+    long item = itemOfCandidate(f.coordinationId(), f.candidateId());
+    long version = coordinationVersion(f.coordinationId());
+
+    waiting(
+            () ->
+                quietly(
+                    () ->
+                        patchResultAsScheduled(f.cookie(), item, CANCELLED, version)
+                            .andExpect(status().isOk())),
+            () -> condition(last, Map.of("windows", AFTERNOONS)))
+        .andExpect(status().isOk());
+
+    assertThat(coordinationStatus(f.coordinationId())).isEqualTo("CONFIRMED");
+  }
+
+  @Test
+  void 점유자_변경으로_둔_재조율은_조건을_다시_저장해도_풀리지_않는다() throws Exception {
+    LastVisit last = lastVisit();
+    RequestFixture f = last.base();
+    selectNow(last.token(), last.requestId()).andExpect(status().isOk());
+    postVersioned(
+            coordinationUrl(f.coordinationId()) + "/reschedule",
+            "{}",
+            f.cookie(),
+            coordinationVersion(f.coordinationId()))
+        .andExpect(status().isOk());
+
+    putCondition(last, Map.of());
+
+    assertThat(rescheduleOf(f.coordinationId()))
+        .containsEntry("status", "RESCHEDULE_REQUIRED")
+        .containsEntry("reschedule_trigger_type", "OCCUPANT_CHANGED");
   }
 
   @Test
@@ -239,11 +290,12 @@ class VisitScheduleConsistencyIntegrationTest extends VisitOutcomeTestBase {
   }
 
   private void putCondition(LastVisit last, Map<String, String> overrides) throws Exception {
-    mockMvc
-        .perform(
-            jsonPutAs(
-                conditionsUrl(last.firstToken()), conditionJson(false, overrides), null, null))
-        .andExpect(status().isOk());
+    condition(last, overrides).andExpect(status().isOk());
+  }
+
+  private ResultActions condition(LastVisit last, Map<String, String> overrides) throws Exception {
+    return mockMvc.perform(
+        jsonPutAs(conditionsUrl(last.firstToken()), conditionJson(false, overrides), null, null));
   }
 
   private void requireRevokedReschedule(long coordinationId, long approvalId) {
