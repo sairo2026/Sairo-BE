@@ -57,6 +57,7 @@ jobs:
             *OfficeMembershipLockOrderTest
             *InternalTestOfficeApplicationIntegrationTest
             *OpsInternalTestIntegrationTest
+            *OpsConsoleIntegrationTest
             *LaunchPaidPromotionIntegrationTest
             *OpsLaunchPromotionPolicyIntegrationTest
             *OpenApiDocumentationTest

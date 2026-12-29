@@ -13,8 +13,10 @@ import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.PrincipalSessions;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.OpsConsoleTestBase;
+import com.sairo.be.support.fixture.BillingFixtures;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.time.Duration;
 import java.time.Instant;
 import org.junit.jupiter.api.Test;
 
@@ -138,6 +140,113 @@ class OpsConsoleIntegrationTest extends OpsConsoleTestBase {
         .andExpect(jsonPath("$.execSummary.trialOfficeCount").value(0))
         .andExpect(jsonPath("$.execSummary.netCollectedAmount").value(0))
         .andExpect(jsonPath("$.execSummary.asOf").exists());
+  }
+
+  private void openWork(TestData.Staff owner, BillingFixtures fixtures) {
+    long officeId = owner.office().getId();
+    long operatorId = fixtures.creatorOperator();
+    Instant now = Instant.now();
+    insertInquiry(officeId, owner.user().getId());
+    long subscriptionId =
+        fixtures
+            .subscription(officeId)
+            .status("ACTIVE")
+            .period(now.minus(Duration.ofDays(10)), now.plus(Duration.ofDays(20)))
+            .insert();
+    long consentId =
+        fixtures.consent(subscriptionId, owner.user().getId(), officeId, 33_000, 3_000, 33_000);
+    long invoiceId =
+        fixtures
+            .invoice(officeId, subscriptionId, consentId)
+            .amount(33_000)
+            .status("VERIFYING")
+            .period(now.minus(Duration.ofDays(10)), now.plus(Duration.ofDays(20)))
+            .insert();
+    jdbcTemplate.update(
+        "INSERT INTO refund_request (office_id, invoice_id, reason_code, reason_event_type,"
+            + " reason_event_id, status) VALUES (?, ?, 'INCORRECT_CHARGE', 'INVOICE', ?,"
+            + " 'FAILED')",
+        officeId,
+        invoiceId,
+        invoiceId);
+    long batchId =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO import_batch (office_id, uploaded_by_membership_id, source_system,"
+                + " target_type, file_object_key, file_name, status) VALUES (?, ?, '이전',"
+                + " 'CUSTOMER', 'k', 'f.csv', 'PREVIEW') RETURNING id",
+            Long.class,
+            officeId,
+            owner.membership().getId());
+    long mappingId =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO import_mapping_version (import_batch_id, office_id, version_no,"
+                + " source_system, target_type, confirmed_by_type, confirmed_by_operator_id)"
+                + " VALUES (?, ?, 1, '이전', 'CUSTOMER', 'OPERATOR', ?) RETURNING id",
+            Long.class,
+            batchId,
+            officeId,
+            operatorId);
+    jdbcTemplate.update(
+        "INSERT INTO import_support_request (office_id, source_system, status, import_batch_id,"
+            + " assigned_operator_id, processing_started_at, submitted_mapping_version_id,"
+            + " submitted_at) VALUES (?, '이전', 'REVIEW', ?, ?, now(), ?, now())",
+        officeId,
+        batchId,
+        operatorId,
+        mappingId);
+    jdbcTemplate.update(
+        "INSERT INTO privacy_request (office_id, request_type, identity_status, legal_basis,"
+            + " legal_due_at, internal_due_at, request_scope, status) VALUES (?, 'ACCESS',"
+            + " 'VERIFIED', '근거', now(), now(), '범위', 'RECEIVED')",
+        officeId);
+    jdbcTemplate.update(
+        "INSERT INTO deletion_queue (target_type, target_id, office_id, reason, scheduled_at,"
+            + " result) VALUES ('OFFICE_DATA', ?, ?, '폐쇄', now(), 'FAILED')",
+        officeId,
+        officeId);
+  }
+
+  private void recordInternalTest(long officeId, String action, BillingFixtures fixtures) {
+    jdbcTemplate.update(
+        "INSERT INTO billing_internal_test_office_event (office_id, action, operator_id, reason)"
+            + " VALUES (?, ?, ?, '시험')",
+        officeId,
+        action,
+        fixtures.creatorOperator());
+  }
+
+  private void assertHomeCounts(Cookie cookie, int business, int obligations) throws Exception {
+    mockMvc
+        .perform(get("/api/ops/home").cookie(cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.unassignedInquiryCount").value(business + 1))
+        .andExpect(jsonPath("$.paymentPendingCount").value(business))
+        .andExpect(jsonPath("$.refundFailedCount").value(business))
+        .andExpect(jsonPath("$.migrationReviewPendingCount").value(business))
+        .andExpect(jsonPath("$.privacyDeadlineApproachingCount").value(obligations))
+        .andExpect(jsonPath("$.deletionFailedCount").value(obligations));
+  }
+
+  @Test
+  void 운영_홈_업무_건수는_내부_시험_사무소를_빼고_기한과_파기_실패는_그대로_센다() throws Exception {
+    BillingFixtures fixtures = new BillingFixtures(jdbcTemplate);
+    fixtures.purchaseTerms(BillingFixtures.PURCHASE_TERMS_VERSION);
+    TestData.Staff customer = staff(OfficeMembershipRole.OWNER);
+    TestData.Staff test = staff(OfficeMembershipRole.OWNER);
+    openWork(customer, fixtures);
+    openWork(test, fixtures);
+    jdbcTemplate.update(
+        "INSERT INTO support_inquiry (requester_user_id, category, status, content,"
+            + " response_due_at) VALUES (?, 'BUG', 'OPEN', '사무소 없는 문의', now() + interval '2"
+            + " days')",
+        customer.user().getId());
+    Cookie cookie = sessionOf(operator("운영", OperatorRole.OPS));
+
+    assertHomeCounts(cookie, 2, 2);
+    recordInternalTest(test.office().getId(), "CLASSIFY", fixtures);
+    assertHomeCounts(cookie, 1, 2);
+    recordInternalTest(test.office().getId(), "RELEASE", fixtures);
+    assertHomeCounts(cookie, 2, 2);
   }
 
   @Test
