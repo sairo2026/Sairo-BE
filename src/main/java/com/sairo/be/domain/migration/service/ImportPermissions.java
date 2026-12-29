@@ -74,18 +74,23 @@ public class ImportPermissions {
     if (!granted(actor.officeId(), me)) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
-    if (batchId != null
-        && !jdbc.sql(
+    if (batchId == null) {
+      return;
+    }
+    String type =
+        jdbc.sql(
                 """
-                SELECT EXISTS (SELECT FROM import_batch
-                 WHERE id = :id AND office_id = :office AND uploaded_by_membership_id = :member)
+                SELECT target_type FROM import_batch
+                 WHERE id = :id AND office_id = :office AND uploaded_by_membership_id = :member
                 """)
             .param("id", batchId)
             .param("office", actor.officeId())
             .param("member", me.id())
-            .query(Boolean.class)
-            .single()) {
-      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+            .query(String.class)
+            .optional()
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    if ("DEPUTY".equals(me.role()) && "CONTRACT".equals(type)) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
     }
   }
 
