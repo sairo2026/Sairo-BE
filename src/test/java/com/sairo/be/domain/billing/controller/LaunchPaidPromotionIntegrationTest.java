@@ -845,7 +845,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void aV2FirstPurchaseConsentIsRefusedWhenTheRegisteredCardHasNoLastFourDigits() {
+  void aV2FirstPurchaseConsentNamesOnlyTheIssuerWhenEveryLastDigitIsMasked() {
     seedPolicy(
         databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
     publishPrices();
@@ -854,17 +854,21 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     StaffPrincipal principal = office.principal();
     txContract(
         v2, principal, contractRequest(v2.status(principal, PlanCode.PERSONAL).offer(), true), "k");
-    PromotionStatus ready = v2.status(principal, null);
+    PromotionStatus described = v2.status(principal, null);
     jdbcTemplate.update(
         "UPDATE billing_customer SET card_last4 = NULL WHERE office_id = ?", office.officeId());
 
     PromotionStatus withoutLast4 = v2.status(principal, null);
-    assertThat(withoutLast4.consent().statement()).isNull();
-    assertThat(withoutLast4.consent().statementHash()).isNull();
+    assertThat(withoutLast4.consent().statement())
+        .contains("첫 결제를 직접 승인하면 국민카드 카드로 19,500원")
+        .doesNotContain("끝 4자리");
     assertBusiness(
-        () -> txConsent(v2, principal, consentRequest(ready, true), "v2-no-last4"),
-        ErrorCode.PAYMENT_METHOD_REQUIRED);
+        () -> txConsent(v2, principal, consentRequest(described, true), "v2-other-card-text"),
+        ErrorCode.CONSENT_TERMS_MISMATCH);
     assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isZero();
+    txConsent(v2, principal, consentRequest(withoutLast4, true), "v2-no-last4");
+    firstPayment(principal);
+    assertThat(paymentGateway.charges()).singleElement().returns(19_500L, c -> c.amount());
   }
 
   @Test
