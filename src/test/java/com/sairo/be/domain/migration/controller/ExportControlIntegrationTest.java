@@ -28,6 +28,9 @@ class ExportControlIntegrationTest extends ExportIntegrationTestBase {
   private static final Map<String, Set<String>> INTERNAL_COLUMNS =
       Map.ofEntries(
           Map.entry("property", Set.of("office_id", "version")),
+          Map.entry("property_category", Set.of("office_id")),
+          Map.entry("property_custom_field_definition", Set.of("office_id")),
+          Map.entry("visit_candidate_property", Set.of("office_id", "property_office_id")),
           Map.entry("property_owner_occupant", Set.of("office_id")),
           Map.entry("property_photo", Set.of("object_key")),
           Map.entry("customer", Set.of("office_id", "version", "has_role_relation")),

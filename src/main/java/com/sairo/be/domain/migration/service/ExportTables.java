@@ -16,6 +16,23 @@ public enum ExportTables {
               + " reference_lease_end_source, managing_membership_id, duplicate_override_reason,"
               + " registration_stage, created_at, updated_at, deleted_at"),
       child(
+          "property_offer",
+          "id, property_id, deal_type, status, sale_price, deposit_amount, monthly_rent_amount,"
+              + " premium_amount, created_at, updated_at",
+          " JOIN property p ON p.id = t.property_id",
+          "p"),
+      reference("property_category", "id, code, name, is_system, active, created_at"),
+      reference(
+          "property_custom_field_definition",
+          "id, category_id, field_name, field_type, number_kind, unit, min_value, max_value,"
+              + " active, created_at"),
+      child(
+          "property_field_value",
+          "id, property_id, field_definition_id, value_text, value_number, value_boolean,"
+              + " value_date, is_archived, created_at",
+          " JOIN property p ON p.id = t.property_id",
+          "p"),
+      child(
           "property_owner_occupant",
           "id, property_id, customer_id, role, start_date, end_date, confirmed_by_membership_id,"
               + " confirmed_at, created_at",
@@ -49,6 +66,12 @@ public enum ExportTables {
           "id, customer_id, deal_type, category_id, price_min, price_max, deposit_min,"
               + " deposit_max, rent_min, rent_max, area_min, area_max, move_in_date, created_at",
           " JOIN customer c ON c.id = t.customer_id",
+          "c"),
+      child(
+          "customer_demand_region",
+          "id, demand_condition_id, region_name",
+          " JOIN customer_demand_condition d ON d.id = t.demand_condition_id"
+              + " JOIN customer c ON c.id = d.customer_id",
           "c")),
   CONTRACT(
       "계약",
@@ -114,6 +137,12 @@ public enum ExportTables {
               + " cancelled_at, cancel_reason, reschedule_trigger_type, reschedule_reason,"
               + " reschedule_raised_at, created_at, updated_at"),
       child(
+          "visit_candidate_property",
+          "id, coordination_id, property_id, sort_order, visit_duration_minutes,"
+              + " travel_duration_minutes, suggested_start_at",
+          " JOIN visit_coordination v ON v.id = t.coordination_id",
+          "v"),
+      child(
           "visit_schedule_item",
           "id, coordination_id, candidate_property_id, scheduled_start_at, scheduled_end_at,"
               + " travel_starts_at, travel_ends_at, sort_order, result, result_recorded_at,"
@@ -123,23 +152,33 @@ public enum ExportTables {
           "v"));
 
   public record Source(
-      String table, List<String> columns, String joins, String owner, String condition) {
+      String table,
+      List<String> columns,
+      String joins,
+      String owner,
+      String condition,
+      boolean reference) {
 
     public String fileName() {
       return table + ".csv";
     }
 
     public Source where(String extra) {
-      return new Source(table, columns, joins, owner, extra);
+      return new Source(table, columns, joins, owner, extra, reference);
     }
 
     public String sql(boolean from, boolean until) {
-      return "SELECT "
-          + columns.stream().map(column -> "t." + column).collect(Collectors.joining(", "))
-          + " FROM "
-          + table
-          + " t"
-          + joins
+      String select =
+          "SELECT "
+              + columns.stream().map(column -> "t." + column).collect(Collectors.joining(", "))
+              + " FROM "
+              + table
+              + " t"
+              + joins;
+      if (reference) {
+        return select + " WHERE t.office_id = :officeId OR t.office_id IS NULL ORDER BY t.id";
+      }
+      return select
           + " WHERE "
           + owner
           + ".office_id = :officeId"
@@ -187,6 +226,10 @@ public enum ExportTables {
   }
 
   private static Source child(String table, String columns, String joins, String owner) {
-    return new Source(table, List.of(columns.split(", ")), joins, owner, "");
+    return new Source(table, List.of(columns.split(", ")), joins, owner, "", false);
+  }
+
+  private static Source reference(String table, String columns) {
+    return new Source(table, List.of(columns.split(", ")), "", "t", "", true);
   }
 }
