@@ -23,8 +23,10 @@ import java.time.Duration;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
@@ -348,7 +350,7 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
-  void 남의_고객은_맞는_조건이_여러_쪽에_걸쳐도_한_번만_나온다() throws Exception {
+  void 남의_고객은_맞는_조건이_많아도_한_쪽에서_한_번만_나오고_빠지지_않는다() throws Exception {
     Cookie agentCookie = cookieOf(staffIn(owner.office(), OfficeMembershipRole.AGENT));
     long target = property("매물", "서울 마포구 1", null, null);
     insertOffer(target, "SALE", "AVAILABLE", 500L, null, null);
@@ -367,11 +369,13 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
           customer);
     }
     String url = "/api/properties/" + target + "/matching-customers";
-    List<Long> seen = new ArrayList<>();
+    Set<Long> seen = new LinkedHashSet<>();
     JsonNode page = get(url, agentCookie);
+    assertThat(ids(page, "customerId")).containsExactlyElementsOf(expected.subList(0, 25));
     seen.addAll(ids(page, "customerId"));
     while (page.get("hasNext").asBoolean()) {
       page = get(url + "?cursor=" + page.get("nextCursor").asString(), agentCookie);
+      assertThat(ids(page, "customerId")).doesNotHaveDuplicates();
       seen.addAll(ids(page, "customerId"));
     }
     assertThat(seen).containsExactlyElementsOf(expected);

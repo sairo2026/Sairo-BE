@@ -13,6 +13,7 @@ import com.sairo.be.domain.customer.repository.FieldSearchRepository.PropertyRow
 import com.sairo.be.domain.property.mapper.PropertyMapper;
 import com.sairo.be.domain.property.repository.PropertyReadRepository;
 import com.sairo.be.domain.property.repository.PropertyReadRepository.CoverPhotoRow;
+import com.sairo.be.domain.property.repository.UnitSpelling;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.RateLimitRule;
 import com.sairo.be.global.support.RequestRateLimiter;
@@ -21,6 +22,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -131,18 +133,34 @@ public class FieldSearchService {
     var people = read(detailsUntil, () -> linkedPeople.of(officeId, ids, today, LINKS));
     var links = read(detailsUntil, () -> links(officeId, matches.customers(), today));
     var contracts = read(detailsUntil, () -> contracts(principal, ids, query));
+    var linked = links.orElse(new Linked(matches.customers(), Map.of()));
+    Set<Long> shown = new HashSet<>(ids);
+    linked.properties().values().stream()
+        .flatMap(List::stream)
+        .map(LinkedProperty::propertyId)
+        .forEach(shown::add);
+    var listed =
+        read(
+            Math.max(detailsUntil, System.nanoTime() + budget / 10),
+            () -> searchRepository.findListed(officeId, shown));
+    Set<Long> alive = listed.orElse(Set.of());
+    List<Long> listedIds = ids.stream().filter(alive::contains).toList();
     incomplete |= cards.isEmpty() || people.isEmpty() || links.isEmpty() || contracts.isEmpty();
+    incomplete |= listed.isEmpty();
     boolean moreProperties = found.size() > LIMIT;
     boolean moreContracts = contracts.orElse(List.of()).size() > LIMIT;
     incomplete |= moreProperties;
-    var linked = links.orElse(new Linked(matches.customers(), Map.of()));
     return new FieldSearchResponse(
-        propertyHits(ids, cards.orElse(new Cards(Map.of(), Map.of())), people.orElse(Map.of())),
+        propertyHits(
+            listedIds, cards.orElse(new Cards(Map.of(), Map.of())), people.orElse(Map.of())),
         moreProperties,
-        customerHits(linked.customers(), linked.properties()),
+        customerHits(linked.customers(), linked.properties(), alive),
         matches.more(),
         incomplete,
-        contracts.orElse(List.of()).stream().limit(LIMIT).toList(),
+        contracts.orElse(List.of()).stream()
+            .limit(LIMIT)
+            .filter(hit -> !ids.contains(hit.propertyId()) || alive.contains(hit.propertyId()))
+            .toList(),
         moreContracts);
   }
 
@@ -195,10 +213,7 @@ public class FieldSearchService {
     var rows =
         unit != null && unit.explicit()
             ? propertyRepository.findUnitKeywordSlice(
-                officeId,
-                query.text(),
-                FieldSearchRepository.unitPattern(unit.dong(), unit.ho()),
-                LIMIT + 1)
+                officeId, query.text(), UnitSpelling.pattern(unit.dong(), unit.ho()), LIMIT + 1)
             : propertyRepository.findKeywordSlice(
                 officeId,
                 new PropertyReadRepository.ListFilter(
@@ -313,18 +328,21 @@ public class FieldSearchService {
   }
 
   private static List<CustomerHit> customerHits(
-      List<FinalCustomer> customers, Map<Long, List<LinkedProperty>> links) {
+      List<FinalCustomer> customers, Map<Long, List<LinkedProperty>> links, Set<Long> alive) {
     return customers.stream()
         .map(
-            customer ->
-                new CustomerHit(
-                    customer.customerId(),
-                    customer.name(),
-                    customer.phone(),
-                    links.getOrDefault(customer.customerId(), List.of()).stream()
-                        .limit(LINKS)
-                        .toList(),
-                    links.getOrDefault(customer.customerId(), List.of()).size() > LINKS))
+            customer -> {
+              var listed =
+                  links.getOrDefault(customer.customerId(), List.of()).stream()
+                      .filter(link -> alive.contains(link.propertyId()))
+                      .toList();
+              return new CustomerHit(
+                  customer.customerId(),
+                  customer.name(),
+                  customer.phone(),
+                  listed.stream().limit(LINKS).toList(),
+                  listed.size() > LINKS);
+            })
         .toList();
   }
 }

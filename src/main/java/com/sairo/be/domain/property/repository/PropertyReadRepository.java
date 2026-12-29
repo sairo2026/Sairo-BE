@@ -59,8 +59,10 @@ public class PropertyReadRepository {
       "lower(regexp_replace(coalesce(p.address_detail, ''), '\\s+', '', 'g'))";
   private static final String UNIT_BOUNDARY =
       " AND (lower(coalesce(p.address, '')) LIKE :keyword ESCAPE '\\' OR "
-          + ADDRESS_DETAIL_KEY
-          + " ~ :unitPattern OR regexp_replace(lower(p.name), '\\s+', '', 'g') ~ :unitPattern)";
+          + UnitSpelling.matches("p.address_detail")
+          + " OR "
+          + UnitSpelling.matches("p.name")
+          + ")";
 
   private static final long MATERIALIZED_PAGE_LIMIT = 50_000;
   private static final long KEYWORD_SLICE_PREFIX_LIMIT = 256;
@@ -422,7 +424,7 @@ public class PropertyReadRepository {
                 ), recent_page AS MATERIALIZED (
                     SELECT ARRAY(
                         SELECT p.id FROM recent p
-                        WHERE %s OR lower(p.building_name) LIKE :keyword ESCAPE '\\' OR EXISTS (
+                        WHERE %s OR %s OR EXISTS (
                             SELECT 1 FROM property_owner_occupant oo
                             WHERE oo.property_id = p.id AND oo.office_id = :officeId
                               AND (
@@ -467,7 +469,8 @@ public class PropertyReadRepository {
                         .formatted(
                             recentColumns,
                             directMatch,
-                            propertiesByCustomerOrBuilding(),
+                            buildingMatches("p", unitPattern != null),
+                            propertiesByCustomerOrBuilding(unitPattern != null),
                             projectedPage,
                             directMatch)
                     + LIST_COLUMNS
@@ -636,7 +639,7 @@ public class PropertyReadRepository {
                   .formatted(
                       propertyFieldKeywordMatches(
                           "lower(p.name)", "lower(coalesce(p.address, ''))", true),
-                      propertiesByCustomerOrBuilding()))
+                      propertiesByCustomerOrBuilding(false)))
           .params(params)
           .query(Long.class)
           .single();
@@ -686,12 +689,12 @@ public class PropertyReadRepository {
             ) END
             """
                 .formatted(
-                    propertiesByCustomerOrBuilding(),
+                    propertiesByCustomerOrBuilding(false),
                     directMatch,
                     directMatch,
                     propertyFieldKeywordMatches(
                         "lower(p.name)", "lower(coalesce(p.address, ''))", false),
-                    propertiesByCustomerOrBuilding()))
+                    propertiesByCustomerOrBuilding(false)))
         .params(params)
         .query(Long.class)
         .single();
@@ -834,14 +837,21 @@ public class PropertyReadRepository {
     return "%" + escapeLike(unitKey) + "%";
   }
 
-  private static String propertiesByCustomerOrBuilding() {
+  private static String buildingMatches(String property, boolean unit) {
+    String building = property + ".building_name";
+    String named = "lower(" + building + ") LIKE :keyword ESCAPE '\\'";
+    return unit ? "(" + named + " AND " + UnitSpelling.matches(building) + ")" : named;
+  }
+
+  private static String propertiesByCustomerOrBuilding(boolean unit) {
     return propertiesByCustomer()
         + """
            UNION ALL
            SELECT named.id FROM property named
            WHERE named.office_id = :officeId AND named.building_name IS NOT NULL
-             AND lower(named.building_name) LIKE :keyword ESCAPE '\\'
-        """;
+             AND %s
+        """
+            .formatted(buildingMatches("named", unit));
   }
 
   private static String propertiesByCustomer() {

@@ -252,7 +252,7 @@ class FieldSearchIntegrationTest extends CustomerIntegrationTestBase {
     long lot = property(office, "바온집", "서울 마포구 가상로 11-23", null);
     assertThat(properties("101동 12호")).containsExactlyInAnyOrder(unit, named);
     assertThat(properties("101동 12")).containsExactlyInAnyOrder(unit, named);
-    assertThat(properties("101동12호")).containsExactly(unit);
+    assertThat(properties("101동12호")).containsExactlyInAnyOrder(unit, named);
     assertThat(properties("101동")).containsExactlyInAnyOrder(unit, named, longer);
     assertThat(properties("1-23")).containsExactlyInAnyOrder(dashed, lot);
   }

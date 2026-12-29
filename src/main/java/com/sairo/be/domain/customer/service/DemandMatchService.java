@@ -23,10 +23,11 @@ import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.SliceCursor;
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -171,6 +172,7 @@ public class DemandMatchService {
       return unavailable(pageSize, UnavailableReason.NO_OPEN_OFFER);
     }
     boolean withoutOffice = matchRepository.hasConditionsWithoutOffice();
+    Set<Long> listed = new HashSet<>();
     var slice =
         MatchScan.collect(
             new MatchScan.Source<Long, DemandRow>() {
@@ -190,7 +192,13 @@ public class DemandMatchService {
             start,
             pageSize,
             row -> row.condition().conditionId(),
-            rows -> shown(principal, propertyId, withFinalCustomers(officeId, rows)),
+            rows ->
+                withFinalCustomers(officeId, rows).stream()
+                    .filter(
+                        row ->
+                            seesDemand(principal, row.getValue())
+                                || listed.add(row.getValue().customerId()))
+                    .toList(),
             budget::halfSpent);
     Map<Long, List<String>> regions =
         customerReadRepository
@@ -231,28 +239,6 @@ public class DemandMatchService {
 
   private static boolean seesDemand(StaffPrincipal principal, FinalCustomer customer) {
     return seesDemand(principal, customer.managingMembershipId());
-  }
-
-  private List<Map.Entry<DemandRow, FinalCustomer>> shown(
-      StaffPrincipal principal, long propertyId, List<Map.Entry<DemandRow, FinalCustomer>> rows) {
-    Map<Long, Long> latest =
-        matchRepository.findLatestMatches(
-            principal.officeId(),
-            propertyId,
-            rows.stream()
-                .map(Map.Entry::getValue)
-                .filter(customer -> !seesDemand(principal, customer))
-                .map(FinalCustomer::customerId)
-                .distinct()
-                .toList());
-    return rows.stream()
-        .filter(
-            row ->
-                seesDemand(principal, row.getValue())
-                    || Objects.equals(
-                        latest.get(row.getValue().customerId()),
-                        row.getKey().condition().conditionId()))
-        .toList();
   }
 
   private List<Map.Entry<DemandRow, FinalCustomer>> withFinalCustomers(

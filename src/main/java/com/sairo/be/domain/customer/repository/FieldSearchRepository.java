@@ -1,12 +1,15 @@
 package com.sairo.be.domain.customer.repository;
 
+import com.sairo.be.domain.property.repository.UnitSpelling;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -17,7 +20,6 @@ public class FieldSearchRepository {
 
   private static final String DETAIL_KEY =
       "lower(regexp_replace(coalesce(p.address_detail, ''), '\\s+', '', 'g'))";
-  private static final String NAME_KEY = "regexp_replace(lower(p.name), '\\s+', '', 'g')";
   private static final String CURRENT_LINK =
       "oo.start_date <= :today AND (oo.end_date IS NULL OR oo.end_date >= :today)";
   private static final int INDEXED_WORD_LENGTH = 3;
@@ -84,11 +86,17 @@ public class FieldSearchRepository {
               .formatted(key, key, key));
     }
     if (dong != null || ho != null) {
-      params.put("unitPattern", unitPattern(dong, ho));
+      params.put("unitPattern", UnitSpelling.pattern(dong, ho));
       where.append(" AND ((").append(unitLike(dong, ho, words.isEmpty(), params)).append(") AND ");
-      where.append(DETAIL_KEY).append(" ~ :unitPattern");
-      if (indexed) {
-        where.append(" OR ").append(NAME_KEY).append(" ~ :unitPattern");
+      where.append(UnitSpelling.matches("p.address_detail"));
+      if (dong != null && !indexed) {
+        params.put("unitDong", "%" + dong + "동%");
+      }
+      if (dong != null || indexed) {
+        for (String column : List.of("p.name", "p.building_name")) {
+          where.append(" OR (").append(UnitSpelling.matches(column));
+          where.append(indexed ? ")" : " AND lower(" + column + ") LIKE :unitDong)");
+        }
       }
       where.append(')');
     }
@@ -116,14 +124,6 @@ public class FieldSearchRepository {
     params.put("unitNamed", "%" + dong + "동%" + (ho == null ? "" : ho + "%"));
     params.put("unitDashed", "%" + dong + "-%" + (ho == null ? "" : ho + "%"));
     return DETAIL_KEY + " LIKE :unitNamed OR " + DETAIL_KEY + " LIKE :unitDashed";
-  }
-
-  public static String unitPattern(String dong, String ho) {
-    if (dong == null) {
-      return "(^|[^0-9])0*" + ho + "([^0-9동층]|$)";
-    }
-    String prefix = "(^|[^0-9])0*" + dong;
-    return ho == null ? prefix + "(동|-)" : prefix + "(동(.*[^0-9])?|-)0*" + ho + "([^0-9동층]|$)";
   }
 
   public List<Long> findByLastDigits(long officeId, String digits, String name, int limit) {
@@ -179,6 +179,21 @@ public class FieldSearchRepository {
         .list()
         .forEach(row -> rows.put(row.propertyId(), row));
     return rows;
+  }
+
+  public Set<Long> findListed(long officeId, Collection<Long> ids) {
+    if (ids.isEmpty()) {
+      return Set.of();
+    }
+    return new HashSet<>(
+        jdbcClient
+            .sql(
+                "SELECT id FROM property WHERE office_id = :officeId AND deleted_at IS NULL"
+                    + " AND id IN (:ids)")
+            .param("officeId", officeId)
+            .param("ids", ids)
+            .query(Long.class)
+            .list());
   }
 
   public List<PersonLink> findPeople(Collection<Long> propertyIds, LocalDate today, int limit) {

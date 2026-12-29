@@ -27,7 +27,10 @@ public class DemandMatchRepository {
 
   private static final String LISTED =
       "p.office_id = :officeId AND p.deleted_at IS NULL AND p.registration_stage = 'ACTIVE'";
-  private static final String WORD_BREAKS = "(),\t\n\f\r\u00a0\u3000";
+  private static final String SPACES =
+      "\t\n\13\f\r\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007"
+          + "\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000";
+  private static final String WORD_BREAKS = "()," + SPACES;
   private static final String ADDRESS_WORDS =
       """
        CROSS JOIN LATERAL (
@@ -41,12 +44,14 @@ public class DemandMatchRepository {
       """
       (btrim(place.words) = '' OR coalesce((
           SELECT bool_or(NOT EXISTS (
-              SELECT FROM regexp_split_to_table(lower(btrim(region.name)), '\\s+') word
+              SELECT FROM regexp_split_to_table(
+                  lower(btrim(translate(region.name, '%s', '%s'))), ' +') word
               WHERE position(' ' || word IN place.words) = 0))
           FROM unnest(ARRAY(
               SELECT r.region_name FROM customer_demand_region r
-              WHERE r.demand_condition_id = %s)) region(name)), true))
-      """;
+              WHERE r.demand_condition_id = %%s)) region(name)), true))
+      """
+          .formatted(SPACES, " ".repeat(SPACES.length()));
   private static final String MATCHED_PROPERTY =
       """
        JOIN property p ON p.id = :propertyId AND p.office_id = :officeId
@@ -310,38 +315,6 @@ public class DemandMatchRepository {
                     rs.getString("wanted_category_name"),
                     propertyRow(rs, i)))
         .list();
-  }
-
-  public Map<Long, Long> findLatestMatches(
-      long officeId, long propertyId, Collection<Long> finalCustomerIds) {
-    if (finalCustomerIds.isEmpty()) {
-      return Map.of();
-    }
-    Map<Long, Long> latest = new HashMap<>();
-    jdbcClient
-        .sql(
-            """
-            WITH RECURSIVE members(root, id) AS (
-                SELECT c.id, c.id FROM customer c
-                WHERE c.office_id = :officeId AND c.id IN (:ids)
-                UNION
-                SELECT members.root, child.id FROM members
-                JOIN customer_merge_log edge ON edge.primary_customer_id = members.id
-                JOIN customer child ON child.id = edge.merged_customer_id
-                    AND child.office_id = :officeId
-            )
-            SELECT members.root, max(d.id) AS condition_id FROM members
-            JOIN customer_demand_condition d ON d.customer_id = members.id %s
-            WHERE %s GROUP BY members.root
-            """
-                .formatted(MATCHED_PROPERTY, CONDITION_MATCHES))
-        .param("officeId", officeId)
-        .param("propertyId", propertyId)
-        .param("ids", finalCustomerIds)
-        .query((rs, i) -> Map.entry(rs.getLong("root"), rs.getLong("condition_id")))
-        .list()
-        .forEach(entry -> latest.put(entry.getKey(), entry.getValue()));
-    return latest;
   }
 
   public Map<Long, FinalCustomer> findActiveFinalCustomers(
