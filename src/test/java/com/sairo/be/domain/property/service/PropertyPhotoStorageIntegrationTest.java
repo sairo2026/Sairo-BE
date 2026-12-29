@@ -12,6 +12,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.port.stub.InMemoryObjectStorage;
 import com.sairo.be.global.support.OfficeMembershipLock;
+import com.sairo.be.global.support.RecordChangeEvents;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.PropertyIntegrationTestBase;
 import java.time.Clock;
@@ -35,6 +36,7 @@ class PropertyPhotoStorageIntegrationTest extends PropertyIntegrationTestBase {
   @Autowired PropertyRepository properties;
   @Autowired PropertyPhotoRepository photos;
   @Autowired PropertyGuard guard;
+  @Autowired RecordChangeEvents changeEvents;
   @Autowired PropertyViewAssembler assembler;
   @Autowired Clock clock;
   @Autowired PlatformTransactionManager transactions;
@@ -61,6 +63,7 @@ class PropertyPhotoStorageIntegrationTest extends PropertyIntegrationTestBase {
         properties,
         photos,
         guard,
+        changeEvents,
         assembler,
         storage,
         clock,

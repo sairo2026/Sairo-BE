@@ -77,6 +77,7 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/work/handover/delegations", Set.of("200")),
           Map.entry("POST /api/work/handover/delegations/{delegationId}/return", Set.of("200")),
           Map.entry("GET /api/work/history", Set.of("200")),
+          Map.entry("GET /api/work/changes", Set.of("200")),
           Map.entry("GET /api/tasks/open", Set.of("200")),
           Map.entry("GET /api/customers/{customerId}/inquiries", Set.of("200")),
           Map.entry("POST /api/customers/{customerId}/inquiries", Set.of("201")),

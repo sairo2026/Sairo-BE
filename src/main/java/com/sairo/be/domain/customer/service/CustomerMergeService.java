@@ -17,9 +17,11 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.RecordChangeEvents;
 import com.sairo.be.global.support.TimeRules;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -48,6 +50,7 @@ public class CustomerMergeService {
   private final CustomerConsultationRevisionRepository revisionRepository;
   private final CustomerReadRepository readRepository;
   private final CustomerGuard guard;
+  private final RecordChangeEvents changeEvents;
 
   public CustomerMergeService(
       CustomerRepository customerRepository,
@@ -55,13 +58,15 @@ public class CustomerMergeService {
       CustomerConsultationRepository consultationRepository,
       CustomerConsultationRevisionRepository revisionRepository,
       CustomerReadRepository readRepository,
-      CustomerGuard guard) {
+      CustomerGuard guard,
+      RecordChangeEvents changeEvents) {
     this.customerRepository = customerRepository;
     this.mergeLogRepository = mergeLogRepository;
     this.consultationRepository = consultationRepository;
     this.revisionRepository = revisionRepository;
     this.readRepository = readRepository;
     this.guard = guard;
+    this.changeEvents = changeEvents;
   }
 
   @Transactional
@@ -108,11 +113,17 @@ public class CustomerMergeService {
         || readRepository.hasScheduleOverlap(mergedSet, primarySet)) {
       throw new BusinessException(ErrorCode.SCHEDULE_CONFLICT);
     }
+    Map<String, Object> before = mergeFields(primary);
     adopt(primary, merged, merging);
     primary.touch();
     merged.touch();
     customerRepository.saveAndFlush(merged);
     Customer savedPrimary = customerRepository.saveAndFlush(primary);
+    changeEvents.record(
+        principal,
+        RecordChangeEvents.CUSTOMER,
+        primaryId,
+        RecordChangeEvents.changed(before, mergeFields(savedPrimary)));
     CustomerMergeLog log =
         mergeLogRepository.saveAndFlush(
             CustomerMergeLog.record(primaryId, mergedId, principal.membershipId(), note));
@@ -153,6 +164,12 @@ public class CustomerMergeService {
           consultation.getOccurredAt(), consultation.getContent(), ConsultationType.FOLLOWUP);
       consultationRepository.saveAndFlush(consultation);
     }
+  }
+
+  private static Map<String, Object> mergeFields(Customer customer) {
+    Map<String, Object> fields = CustomerChangeFields.of(customer);
+    fields.put("managingMembershipId", customer.getManagingMembershipId());
+    return fields;
   }
 
   private static void adopt(Customer primary, Customer merged, Set<String> merging) {

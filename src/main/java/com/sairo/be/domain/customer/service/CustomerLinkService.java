@@ -19,9 +19,11 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.RecordChangeEvents;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.LocalDate;
+import java.util.Objects;
 import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -39,12 +41,15 @@ public class CustomerLinkService {
       Set.of("propertyId", "startDate", "endDate", "note");
   private static final Set<String> INTEREST_UPDATE_KEYS = Set.of("endDate", "note");
   private static final int NOTE_MAX = 500;
+  private static final Set<String> OWNER_OCCUPANTS = Set.of("ownerOccupants");
+  private static final Set<String> INTERESTS = Set.of("propertyInterests");
 
   private final CustomerRepository customerRepository;
   private final OwnerOccupantRepository ownerOccupantRepository;
   private final CustomerPropertyInterestRepository interestRepository;
   private final PropertyRepository propertyRepository;
   private final CustomerGuard guard;
+  private final RecordChangeEvents changeEvents;
   private final OfficeConsentRestriction consentRestriction;
   private final Clock clock;
 
@@ -54,6 +59,7 @@ public class CustomerLinkService {
       CustomerPropertyInterestRepository interestRepository,
       PropertyRepository propertyRepository,
       CustomerGuard guard,
+      RecordChangeEvents changeEvents,
       OfficeConsentRestriction consentRestriction,
       Clock clock) {
     this.customerRepository = customerRepository;
@@ -61,6 +67,7 @@ public class CustomerLinkService {
     this.interestRepository = interestRepository;
     this.propertyRepository = propertyRepository;
     this.guard = guard;
+    this.changeEvents = changeEvents;
     this.consentRestriction = consentRestriction;
     this.clock = clock;
   }
@@ -90,6 +97,7 @@ public class CustomerLinkService {
                 confirmer,
                 clock.instant()));
     customer.touch();
+    recordOwnerOccupant(principal, link);
     return ownerResponse(link, customerRepository.saveAndFlush(customer));
   }
 
@@ -109,9 +117,13 @@ public class CustomerLinkService {
     guard.requireNotArchived(customer);
     guard.requireVersion(customer, expectedVersion);
     requireRange(link.getStartDate(), endDate);
+    boolean changed = !Objects.equals(link.getEndDate(), endDate);
     link.changeEndDate(endDate);
     ownerOccupantRepository.saveAndFlush(link);
     customer.touch();
+    if (changed) {
+      recordOwnerOccupant(principal, link);
+    }
     return ownerResponse(link, customerRepository.saveAndFlush(customer));
   }
 
@@ -138,6 +150,7 @@ public class CustomerLinkService {
                 endDate,
                 note));
     customer.touch();
+    changeEvents.record(principal, RecordChangeEvents.CUSTOMER, customer.getId(), INTERESTS);
     return interestResponse(interest, customerRepository.saveAndFlush(customer));
   }
 
@@ -166,10 +179,24 @@ public class CustomerLinkService {
             || CustomerTextConsent.addsIdentifier(previousNote, note))) {
       consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     }
-    interest.change(finalEnd, has(body, "note") ? note : previousNote);
+    String finalNote = has(body, "note") ? note : previousNote;
+    boolean changed =
+        !Objects.equals(interest.getEndDate(), finalEnd)
+            || !Objects.equals(previousNote, finalNote);
+    interest.change(finalEnd, finalNote);
     interestRepository.saveAndFlush(interest);
     customer.touch();
+    if (changed) {
+      changeEvents.record(principal, RecordChangeEvents.CUSTOMER, customer.getId(), INTERESTS);
+    }
     return interestResponse(interest, customerRepository.saveAndFlush(customer));
+  }
+
+  private void recordOwnerOccupant(StaffPrincipal principal, PropertyOwnerOccupant link) {
+    changeEvents.record(
+        principal, RecordChangeEvents.CUSTOMER, link.getCustomerId(), OWNER_OCCUPANTS);
+    changeEvents.record(
+        principal, RecordChangeEvents.PROPERTY, link.getPropertyId(), OWNER_OCCUPANTS);
   }
 
   private Property requireProperty(Long officeId, Long propertyId) {

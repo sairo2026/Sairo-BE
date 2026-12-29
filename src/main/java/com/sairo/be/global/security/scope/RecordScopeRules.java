@@ -251,7 +251,11 @@ public final class RecordScopeRules {
         rules,
         record(RecordSource.WORK_PATH, MANAGE),
         "PUT /api/work/shares/{targetType}/{targetId}");
-    put(rules, record(RecordSource.WORK_QUERY, VIEW), "GET /api/work/history");
+    put(
+        rules,
+        record(RecordSource.WORK_QUERY, VIEW),
+        "GET /api/work/history",
+        "GET /api/work/changes");
   }
 
   private static void contracts(Map<String, Rule> rules) {

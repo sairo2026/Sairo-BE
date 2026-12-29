@@ -67,6 +67,7 @@ public class WorkFeatureController {
         true,
         taskKinds.siteVisitEnabled(),
         true,
+        true,
         recordScope.narrowed(principal) ? "ASSIGNED_AND_SHARED" : "ALL");
   }
 }

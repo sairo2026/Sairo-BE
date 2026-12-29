@@ -21,6 +21,7 @@ import com.sairo.be.global.port.ApplyGrantPort;
 import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.OfficeMembershipLock;
+import com.sairo.be.global.support.RecordChangeEvents;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
@@ -41,6 +42,7 @@ public class PropertyLifecycleService {
   private final PropertyPhotoRepository photoRepository;
   private final PropertyFieldValueRepository fieldValueRepository;
   private final PropertyGuard guard;
+  private final RecordChangeEvents changeEvents;
   private final PropertyViewAssembler assembler;
   private final ManagingMemberDirectory managingMemberDirectory;
   private final ObjectStorage objectStorage;
@@ -55,6 +57,7 @@ public class PropertyLifecycleService {
       PropertyPhotoRepository photoRepository,
       PropertyFieldValueRepository fieldValueRepository,
       PropertyGuard guard,
+      RecordChangeEvents changeEvents,
       PropertyViewAssembler assembler,
       ManagingMemberDirectory managingMemberDirectory,
       ObjectStorage objectStorage,
@@ -67,6 +70,7 @@ public class PropertyLifecycleService {
     this.photoRepository = photoRepository;
     this.fieldValueRepository = fieldValueRepository;
     this.guard = guard;
+    this.changeEvents = changeEvents;
     this.assembler = assembler;
     this.managingMemberDirectory = managingMemberDirectory;
     this.objectStorage = objectStorage;
@@ -153,6 +157,7 @@ public class PropertyLifecycleService {
             principal.membershipId()));
     fieldValueRepository.flush();
     Property saved = propertyRepository.saveAndFlush(property);
+    changeEvents.record(principal, RecordChangeEvents.PROPERTY, propertyId, List.of("categoryId"));
     return PropertyMapper.toUpdate(assembler.assemble(saved, false));
   }
 
