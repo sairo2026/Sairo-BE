@@ -306,4 +306,54 @@ class OpenTaskIntegrationTest extends CustomerIntegrationTestBase {
             "originName");
     assertThat(openRows(id)).isZero();
   }
+
+  private JsonNode openState(long id) throws Exception {
+    JsonNode one =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(authedGet("/api/tasks/" + id, cookieOf(owner)))
+                .andExpect(status().isOk())
+                .andReturn());
+    JsonNode listed =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(authedGet("/api/tasks", cookieOf(owner)))
+                    .andExpect(status().isOk())
+                    .andReturn())
+            .get("items");
+    for (JsonNode item : listed) {
+      if (item.get("taskId").longValue() == id) {
+        assertThat(item.get("openTask")).isEqualTo(one.get("openTask"));
+      }
+    }
+    return one.get("openTask");
+  }
+
+  @Test
+  void 업무_목록과_한_건에서_올린_업무의_상태와_맡은_사람을_본다() throws Exception {
+    long id = create();
+    JsonNode waiting = openState(id);
+    assertThat(waiting.get("state").asString()).isEqualTo("WAITING");
+    assertThat(waiting.get("openedByMembershipId").longValue())
+        .isEqualTo(opener.membership().getId());
+    assertThat(waiting.get("openedByName").asString()).isNotBlank();
+    assertThat(waiting.get("claimedByMembershipId").isNull()).isTrue();
+
+    act(id + "/take", cookieOf(taker), 1).andExpect(status().isOk());
+    JsonNode claimed = openState(id);
+    assertThat(claimed.get("state").asString()).isEqualTo("CLAIMED");
+    assertThat(claimed.get("claimedByMembershipId").longValue())
+        .isEqualTo(taker.membership().getId());
+    assertThat(claimed.get("claimedByName").asString()).isNotBlank();
+
+    mockMvc
+        .perform(
+            jsonPatchAs(
+                "/api/tasks/" + id,
+                "{\"assigneeMembershipId\":" + owner.membership().getId() + "}",
+                cookieOf(owner),
+                (int) version(id)))
+        .andExpect(status().isOk());
+    assertThat(openState(id)).isNull();
+  }
 }

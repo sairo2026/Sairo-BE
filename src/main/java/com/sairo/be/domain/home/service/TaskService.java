@@ -323,6 +323,8 @@ public class TaskService {
             found -> {
               memberIds.add(found.actorMembershipId());
               memberIds.add(found.originMembershipId());
+              memberIds.add(found.openedByMembershipId());
+              memberIds.add(found.claimedByMembershipId());
             });
     Map<Long, String> names = displayNames.names(principal.officeId(), memberIds);
     return rows.stream()
@@ -598,6 +600,23 @@ public class TaskService {
     return value;
   }
 
+  private static TaskListItem.OpenTask openTask(
+      TaskAttribution attribution, Map<Long, String> names) {
+    if (attribution == null || attribution.openedByMembershipId() == null) {
+      return null;
+    }
+    Long claimed = attribution.claimedByMembershipId();
+    if (claimed == null && attribution.shared()) {
+      return null;
+    }
+    return new TaskListItem.OpenTask(
+        claimed == null ? "WAITING" : "CLAIMED",
+        attribution.openedByMembershipId(),
+        names.get(attribution.openedByMembershipId()),
+        claimed,
+        claimed == null ? null : names.get(claimed));
+  }
+
   private static TaskListItem listItem(
       TaskListRow listRow,
       TaskAttribution attribution,
@@ -647,7 +666,8 @@ public class TaskService {
             ? null
             : TimeRules.toDisplayOffset(attribution.createdAt()),
         origin,
-        origin == null ? null : names.get(origin));
+        origin == null ? null : names.get(origin),
+        revealWho ? openTask(attribution, names) : null);
   }
 
   private static String keyword(String raw) {
