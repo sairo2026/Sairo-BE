@@ -339,10 +339,11 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         ErrorCode.VERIFIED_EMAIL_REQUIRED);
     assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isZero();
     setEmailVerified(principal.userId(), true);
-    assertThat(promotions.consent(principal, consentRequest(ready), "lpp-consent-" + plan).state())
-        .isEqualTo(State.READY_FOR_FIRST_PAYMENT);
-    assertThat(promotions.consent(principal, consentRequest(ready), "lpp-consent-" + plan).state())
-        .isEqualTo(State.READY_FOR_FIRST_PAYMENT);
+    PromotionStatus consented =
+        promotions.consent(principal, consentRequest(ready), "lpp-consent-" + plan);
+    assertThat(consented.state()).isEqualTo(State.READY_FOR_FIRST_PAYMENT);
+    assertThat(promotions.consent(principal, consentRequest(ready), "lpp-consent-" + plan))
+        .isEqualTo(consented);
     setEmailVerified(principal.userId(), false);
     assertThat(promotions.consent(principal, consentRequest(ready), "lpp-consent-" + plan).state())
         .isEqualTo(State.READY_FOR_FIRST_PAYMENT);
@@ -638,9 +639,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(contracted.state()).isEqualTo(State.READY_FOR_CONSENT);
     assertThat(contracted.contract().statementVersion())
         .isEqualTo("LAUNCH_PAID_PROMOTION_CONTRACT_V2");
-    PromotionStatus replay = txContract(v2, principal, contractRequest(offer, true), "v2-ok");
-    assertThat(replay.state()).isEqualTo(contracted.state());
-    assertThat(replay.contract().contractId()).isEqualTo(contracted.contract().contractId());
+    assertThat(txContract(v2, principal, contractRequest(offer, true), "v2-ok"))
+        .isEqualTo(contracted);
     assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isEqualTo(1);
     assertThat(
             count(
@@ -1269,13 +1269,12 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     offsetClock.advanceTo(now.plus(2, ChronoUnit.HOURS));
     Owner winner = office();
     Offer offer = offerFor(winner, PlanCode.PRO);
-    promotions.contract(winner.principal(), contractRequest(offer), "lpp-capacity");
-    assertThat(
-            promotions
-                .contract(winner.principal(), contractRequest(offer), "lpp-capacity")
-                .contract()
-                .contractId())
+    PromotionStatus won =
+        promotions.contract(winner.principal(), contractRequest(offer), "lpp-capacity");
+    assertThat(won.contract().contractId())
         .isEqualTo(promotions.status(winner.principal(), null).contract().contractId());
+    assertThat(promotions.contract(winner.principal(), contractRequest(offer), "lpp-capacity"))
+        .isEqualTo(won);
     assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isEqualTo(1);
     assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_claim")).isEqualTo(1);
 
@@ -1830,10 +1829,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(withdrawn.unavailableReason()).isEqualTo("WITHDRAWN");
     assertThat(withdrawn.contract().withdrawnAt()).isNotNull();
     assertThat(
-            promotions
-                .withdraw(first.principal(), new WithdrawRequest(contractId, true), "lpp-wd")
-                .unavailableReason())
-        .isEqualTo("WITHDRAWN");
+            promotions.withdraw(first.principal(), new WithdrawRequest(contractId, true), "lpp-wd"))
+        .isEqualTo(withdrawn);
     assertThat(
             promotions
                 .withdraw(first.principal(), new WithdrawRequest(contractId, true), "lpp-wd-2")
