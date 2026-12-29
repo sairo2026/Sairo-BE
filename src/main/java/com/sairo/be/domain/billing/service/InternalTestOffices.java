@@ -9,10 +9,7 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 
-/**
- * 운영자가 내부 시험으로 분류한 사무소다. 실청구 허용 목록과 별개이며 자동 청구·안내 배치의 대상에서 빼는 데만 쓴다. 청구와 분류는 구독, 청구서, 개방, 분류 순으로
- * 잠근다.
- */
+/** 운영자가 내부 시험으로 분류한 사무소다. 실청구 허용 목록과 별개이며 자동 청구·안내 배치의 대상에서 빼는 데만 쓴다. */
 @Profile("!migrate")
 @Component
 public class InternalTestOffices {

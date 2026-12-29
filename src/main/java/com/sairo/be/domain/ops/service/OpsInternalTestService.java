@@ -3,6 +3,7 @@ package com.sairo.be.domain.ops.service;
 import static com.sairo.be.global.support.TimeRules.toDisplayOffset;
 
 import com.sairo.be.domain.billing.service.InternalTestOffices;
+import com.sairo.be.domain.migration.repository.ImportSupportPaymentRepository;
 import com.sairo.be.domain.ops.dto.request.OpsInternalTestRequests.InternalTestAnnotationRequest;
 import com.sairo.be.domain.ops.dto.request.OpsInternalTestRequests.InternalTestOfficeRequest;
 import com.sairo.be.domain.ops.repository.OpsAuditLogRepository;
@@ -32,6 +33,7 @@ public class OpsInternalTestService {
 
   private final JdbcClient jdbcClient;
   private final InternalTestOffices internalTestOffices;
+  private final ImportSupportPaymentRepository importSupportPayments;
   private final OpsAuditLogRepository auditLog;
   private final OperatorStepUpState stepUp;
   private final AdvisoryLock advisoryLock;
@@ -41,6 +43,7 @@ public class OpsInternalTestService {
   public OpsInternalTestService(
       JdbcClient jdbcClient,
       InternalTestOffices internalTestOffices,
+      ImportSupportPaymentRepository importSupportPayments,
       OpsAuditLogRepository auditLog,
       OperatorStepUpState stepUp,
       AdvisoryLock advisoryLock,
@@ -49,6 +52,7 @@ public class OpsInternalTestService {
           List<Long> classifiableOfficeIds) {
     this.jdbcClient = jdbcClient;
     this.internalTestOffices = internalTestOffices;
+    this.importSupportPayments = importSupportPayments;
     this.auditLog = auditLog;
     this.stepUp = stepUp;
     this.advisoryLock = advisoryLock;
@@ -105,6 +109,8 @@ public class OpsInternalTestService {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
     lockSubscription(officeId);
+    requireSettledPayments(officeId);
+    requireInvoicesIdle(officeId);
     advisoryLock.lockForTransaction(InternalTestOffices.LOCK_PREFIX + officeId);
     boolean classified = internalTestOffices.isInternalTest(officeId);
     if (classified == "CLASSIFY".equals(action)) {
@@ -190,6 +196,20 @@ public class OpsInternalTestService {
         .ifPresent(id -> advisoryLock.lockForTransaction("billing:subscription:" + id));
   }
 
+  private void requireInvoicesIdle(long officeId) {
+    List<Long> invoiceIds =
+        jdbcClient
+            .sql("SELECT id FROM billing_invoice WHERE office_id = :office ORDER BY id")
+            .param("office", officeId)
+            .query(Long.class)
+            .list();
+    for (Long invoiceId : invoiceIds) {
+      if (!advisoryLock.tryLockForTransaction("billing:invoice:" + invoiceId)) {
+        throw new BusinessException(ErrorCode.REFUND_VERIFICATION_PENDING);
+      }
+    }
+  }
+
   private void requireSettledPayments(long officeId) {
     boolean charging =
         exists(
@@ -203,7 +223,7 @@ public class OpsInternalTestService {
                                       AND a.result IN ('PROCESSING', 'VERIFYING'))))
             """,
             officeId);
-    if (charging) {
+    if (charging || importSupportPayments.hasUnsettled(officeId)) {
       throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
     }
     boolean refunding =

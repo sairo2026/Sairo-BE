@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.billing.service.LiveChargingGuard;
+import com.sairo.be.domain.migration.service.ImportSupportPaymentService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.ops.dto.request.OpsInternalTestRequests.InternalTestOfficeRequest;
 import com.sairo.be.domain.ops.service.OpsInternalTestService;
@@ -46,6 +47,7 @@ class ImportSupportPaymentLockIntegrationTest extends SupportIntegrationTestBase
   private static final String CLASSIFICATION = "billing:internal-test-office:";
   private static final String OPENING = "billing:live-office-opening:";
 
+  @Autowired private ImportSupportPaymentService payments;
   @Autowired private OpsInternalTestService internalTests;
   @Autowired private OperatorStepUpState operatorStepUp;
   @MockitoSpyBean private StubPaymentGateway spiedGateway;
@@ -208,5 +210,73 @@ class ImportSupportPaymentLockIntegrationTest extends SupportIntegrationTestBase
     confirm().andExpect(status().isOk()).andExpect(jsonPath("$.status").value("PAID"));
     assertThat(spiedGateway.confirms()).hasSize(1);
     assertError(confirm(), ErrorCode.INVALID_TRANSITION);
+  }
+
+  private void agePayment() {
+    jdbcTemplate.update(
+        "UPDATE system_job_run SET started_at = now() - interval '2 hours'"
+            + " WHERE job_name = 'import-support-payment'");
+  }
+
+  @Test
+  void 고객이_다시_호출하지_않아도_배치가_원주문_조회로_확정한다() throws Exception {
+    paymentGateway.throwOnNextCharge(new IllegalStateException("timeout"));
+    assertError(confirm(), ErrorCode.PAYMENT_VERIFYING);
+    assertThat(payments.settleUnfinished()).isZero();
+
+    paymentGateway.resolve(orderId(), PaymentStatus.SUCCEEDED);
+    assertThat(payments.settleUnfinished()).isEqualTo(1);
+    assertThat(payments.settleUnfinished()).isZero();
+
+    assertThat(supportStatus(requestId)).isEqualTo("PAID");
+    assertThat(spiedGateway.confirms()).hasSize(1);
+  }
+
+  @Test
+  void 주문이_조회되지_않으면_한_시간_동안_확인_중이고_그_뒤에만_실패로_확정한다() throws Exception {
+    paymentGateway.throwOnNextCharge(new IllegalStateException("timeout"));
+    assertError(confirm(), ErrorCode.PAYMENT_VERIFYING);
+    paymentGateway.forgetOrder(orderId());
+    assertError(confirm(), ErrorCode.PAYMENT_VERIFYING);
+
+    agePayment();
+    assertError(confirm(), ErrorCode.PAYMENT_FAILED);
+    assertThat(spiedGateway.confirms()).hasSize(1);
+
+    confirm().andExpect(status().isOk());
+    assertThat(spiedGateway.confirms()).hasSize(2);
+  }
+
+  @Test
+  void 도입_지원_결제를_보내는_작업자가_살아_있으면_실패로_확정하지_않는다() throws Exception {
+    AtomicInteger settled = new AtomicInteger(-1);
+    doAnswer(
+            invocation -> {
+              agePayment();
+              settled.set(
+                  CompletableFuture.supplyAsync(payments::settleUnfinished)
+                      .get(5, TimeUnit.SECONDS));
+              return invocation.callRealMethod();
+            })
+        .when(spiedGateway)
+        .confirm(any());
+
+    confirm().andExpect(status().isOk()).andExpect(jsonPath("$.status").value("PAID"));
+
+    assertThat(settled).hasValue(0);
+    assertThat(spiedGateway.confirms()).hasSize(1);
+  }
+
+  @Test
+  void 확인_중인_결제가_실패로_확정되면_신청을_취소할_수_있다() throws Exception {
+    paymentGateway.throwOnNextCharge(new IllegalStateException("timeout"));
+    assertError(confirm(), ErrorCode.PAYMENT_VERIFYING);
+    paymentGateway.resolve(orderId(), PaymentStatus.FAILED);
+
+    assertThat(payments.settleUnfinished()).isEqualTo(1);
+
+    assertThat(classify()).isNull();
+    cancel().andExpect(status().isOk());
+    assertThat(supportStatus(requestId)).isEqualTo("CANCELLED");
   }
 }
