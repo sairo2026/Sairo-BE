@@ -290,6 +290,74 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void 등록번호_표기가_달라도_특별_혜택_대상과_신청이_맞고_저장된_대상은_바뀌지_않는다() {
+    var before = staff(OfficeMembershipRole.OWNER);
+    var after = staff(OfficeMembershipRole.OWNER);
+    var again = staff(OfficeMembershipRole.OWNER);
+    var proposer = operator("Target proposer", OperatorRole.OPS);
+    var reviewer = operator("Target reviewer", OperatorRole.BILLING);
+    Instant joinedAt = Instant.parse("2027-03-30T16:00:00Z");
+    identify(before, "표기 시험구", "11110-2026-00001");
+    identify(after, "표기 시험구", "11110-2026-00002");
+    identify(again, "표기 시험구", "11110 - 2026-00001");
+    for (var owner : new TestData.Staff[] {before, after, again}) {
+      recordVerifiedRegistration(owner, joinedAt);
+    }
+    String targetSpelling = "11110 \u2013 2026 \u2013 00001";
+    long target = insertProposedTarget("표기 시험구", targetSpelling, Offer.INTERVIEW, proposer.id());
+    approveTarget(target, reviewer.id());
+
+    var special = enrollments.observeVerifiedOffice(before.office().getId(), null).orElseThrow();
+    assertThat(special.offer()).isEqualTo(Offer.INTERVIEW);
+    assertThat(special.status()).isEqualTo(Status.PENDING);
+    assertThat(storedLicense("billing_launch_promotion_target", "id", target))
+        .isEqualTo(targetSpelling);
+    assertThat(storedLicense("office", "id", before.office().getId()))
+        .isEqualTo("11110-2026-00001");
+    assertThat(enrollments.observeVerifiedOffice(again.office().getId(), null)).isEmpty();
+
+    assertThat(
+            enrollments.observeVerifiedOffice(after.office().getId(), null).orElseThrow().offer())
+        .isEqualTo(Offer.GENERAL);
+    approveTarget(
+        insertProposedTarget(
+            "표기 시험구", "11110\uFF0D2026\uFF0D00002", Offer.INTERVIEW, proposer.id()),
+        reviewer.id());
+    assertThat(enrollments.findByOffice(after.office().getId()).orElseThrow().offer())
+        .isEqualTo(Offer.INTERVIEW);
+    assertThat(count("SELECT count(*) FROM billing_launch_promotion_enrollment")).isEqualTo(2);
+  }
+
+  @Test
+  void 표기만_다른_대상은_승인되기_전에는_특별_혜택이_되지_않는다() {
+    var owner = staff(OfficeMembershipRole.OWNER);
+    var proposer = operator("Target proposer", OperatorRole.OPS);
+    identify(owner, "표기 시험구", "11110-2026-00003");
+    recordVerifiedRegistration(owner, Instant.parse("2027-03-30T16:00:00Z"));
+    insertProposedTarget("표기 시험구", "11110\u20102026\u201000003", Offer.INTERVIEW, proposer.id());
+
+    assertThat(
+            enrollments.observeVerifiedOffice(owner.office().getId(), null).orElseThrow().offer())
+        .isEqualTo(Offer.GENERAL);
+  }
+
+  private void identify(TestData.Staff owner, String authority, String license) {
+    jdbcTemplate.update(
+        "UPDATE office SET registration_authority = ?, real_estate_license_number = ? WHERE id ="
+            + " ?",
+        authority,
+        license,
+        owner.office().getId());
+  }
+
+  private String storedLicense(String table, String column, long id) {
+    return jdbcTemplate.queryForObject(
+        "SELECT real_estate_license_number FROM " + table + " WHERE " + column + " = ?",
+        String.class,
+        id);
+  }
+
+  @Test
   void operatorApprovalRequiresStepUpSeparateActorsAndIndependentProof() throws Exception {
     var office = staff(OfficeMembershipRole.OWNER).office();
     var proposer = operator("Target proposer", OperatorRole.OPS, OperatorRole.BILLING);
@@ -780,6 +848,12 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
   }
 
   private long insertProposedTarget(Office office, Offer offer, long proposerId) {
+    return insertProposedTarget(
+        office.getRegistrationAuthority(), office.getRealEstateLicenseNumber(), offer, proposerId);
+  }
+
+  private long insertProposedTarget(
+      String authority, String license, Offer offer, long proposerId) {
     return jdbcTemplate.queryForObject(
         """
         INSERT INTO billing_launch_promotion_target
@@ -789,8 +863,8 @@ class LaunchPromotionEnrollmentIntegrationTest extends OpsConsoleTestBase {
         """,
         Long.class,
         POLICY_VERSION,
-        office.getRegistrationAuthority(),
-        office.getRealEstateLicenseNumber(),
+        authority,
+        license,
         offer.name(),
         EVIDENCE,
         proposerId);

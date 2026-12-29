@@ -24,6 +24,8 @@ import java.time.Instant;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.MvcResult;
@@ -337,38 +339,37 @@ class OfficeRegistrationIntegrationTest extends AuthIntegrationTestBase {
         ErrorCode.OFFICE_ALREADY_EXISTS);
   }
 
-  @Test
-  void 보이지_않는_문자가_섞여_저장된_사무소도_같은_번호로_찾는다() throws Exception {
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "\u200B",
+        "\uFEFF",
+        "\u2060",
+        "\u00AD",
+        "\u202A",
+        "\u180E",
+        "\u00A0",
+        "\u3000",
+        "\u2028",
+        "\t",
+        "\uDB40\uDC20"
+      })
+  void 보이지_않는_문자가_섞여_저장된_사무소도_같은_번호로_찾는다(String hidden) throws Exception {
     long officeId = testData().approvedStaff(OfficeMembershipRole.OWNER).office().getId();
-    for (String hidden :
-        new String[] {
-          "\u200B",
-          "\uFEFF",
-          "\u2060",
-          "\u00AD",
-          "\u202A",
-          "\u180E",
-          "\u00A0",
-          "\u3000",
-          "\u2028",
-          "\t",
-          "\uDB40\uDC20"
-        }) {
-      jdbcTemplate.update(
-          "UPDATE office SET registration_authority = '서울특별시 종로구', real_estate_license_number = ?"
-              + " WHERE id = ?",
-          hidden + "11110-20" + hidden + "19-00007" + hidden,
-          officeId);
-      mockMvc
-          .perform(
-              get("/api/offices/lookup")
-                  .param("entityType", "INDIVIDUAL")
-                  .param("registrationAuthority", "서울특별시 종로구")
-                  .param("realEstateLicenseNumber", "11110-2019-00007")
-                  .cookie(session))
-          .andExpect(status().isOk())
-          .andExpect(jsonPath("$.existingOfficeId").value(officeId));
-    }
+    jdbcTemplate.update(
+        "UPDATE office SET registration_authority = '서울특별시 종로구', real_estate_license_number = ?"
+            + " WHERE id = ?",
+        hidden + "11110-20" + hidden + "19-00007" + hidden,
+        officeId);
+    mockMvc
+        .perform(
+            get("/api/offices/lookup")
+                .param("entityType", "INDIVIDUAL")
+                .param("registrationAuthority", "서울특별시 종로구")
+                .param("realEstateLicenseNumber", "11110-2019-00007")
+                .cookie(session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.existingOfficeId").value(officeId));
   }
 
   @Test

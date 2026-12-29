@@ -115,7 +115,7 @@ public class LaunchPromotionEnrollmentService {
             """
             SELECT pg_advisory_xact_lock(hashtextextended(
                 jsonb_build_array('launch-promotion', CAST(:policy AS text),
-                    CAST(:authority AS text), CAST(:license AS text))::text, 0))
+                    CAST(:authority AS text), office_license_key(CAST(:license AS text)))::text, 0))
             """)
         .param("policy", POLICY_VERSION)
         .param("authority", authority)
@@ -248,11 +248,11 @@ public class LaunchPromotionEnrollmentService {
                        SELECT FROM billing_launch_promotion_target t
                         WHERE t.policy_version = :policyVersion AND t.approved_at <= :now
                           AND t.registration_authority = r.registration_authority
-                          AND t.real_estate_license_number = r.real_estate_license_number))
+                          AND office_license_key(t.real_estate_license_number) = office_license_key(r.real_estate_license_number)))
                    AND NOT EXISTS (
                      SELECT FROM billing_launch_promotion_enrollment e WHERE e.office_id = o.id
-                       OR (e.registration_authority, e.real_estate_license_number)
-                        = (r.registration_authority, r.real_estate_license_number))
+                       OR (e.registration_authority, office_license_key(e.real_estate_license_number))
+                        = (r.registration_authority, office_license_key(r.real_estate_license_number)))
                  ORDER BY r.reviewed_at, o.id
                  LIMIT 100
                 """)
@@ -277,7 +277,7 @@ public class LaunchPromotionEnrollmentService {
               LEFT JOIN billing_launch_promotion_target t
                 ON t.policy_version = :policyVersion
                AND t.registration_authority = r.registration_authority
-               AND t.real_estate_license_number = r.real_estate_license_number
+               AND office_license_key(t.real_estate_license_number) = office_license_key(r.real_estate_license_number)
                AND t.approved_at <= :now
              WHERE r.resulting_office_id = :officeId AND r.status = 'APPROVED'
                AND r.reviewed_at IS NOT NULL

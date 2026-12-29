@@ -189,13 +189,19 @@ public class AuthSessionController {
 
   @Operation(
       summary = "이메일 인증 상태 조회",
-      description = "발송 응답의 statusTicket이나 메일 링크의 token으로 링크 상태를 조회한다. 인증 티켓은 돌려주지 않는다.")
+      description =
+          "발송 응답의 statusTicket이나 메일 링크의 token으로 링크 상태를 조회한다. 연결·변경용 링크는 로그인한 본인 계정의 것만 답하고 아니면 무효한 토큰과 같은 답이다. 인증 티켓은 돌려주지 않는다.")
   @RequiresAccess(AccessPermission.PUBLIC)
   @PostMapping("/email-verification/status")
   public EmailVerificationStatusResponse emailVerificationStatus(
-      @Valid @RequestBody EmailVerificationStatusRequest request, HttpServletRequest httpRequest) {
+      @Valid @RequestBody EmailVerificationStatusRequest request,
+      @AuthenticationPrincipal StaffPrincipal principal,
+      HttpServletRequest httpRequest) {
     return emailVerificationService.status(
-        request.statusTicket(), request.token(), ClientRequestInfo.from(httpRequest).ipAddress());
+        principal == null ? null : principal.userId(),
+        request.statusTicket(),
+        request.token(),
+        ClientRequestInfo.from(httpRequest).ipAddress());
   }
 
   @Operation(summary = "휴대폰 인증번호 발송", description = "가입과 휴대폰 변경 공용 인증번호 문자를 발송한다.")

@@ -135,7 +135,7 @@ public class EmailVerificationService {
 
   @Transactional(readOnly = true)
   public EmailVerificationStatusResponse status(
-      String statusTicket, String token, String clientIp) {
+      Long userId, String statusTicket, String token, String clientIp) {
     rateLimiter.hit(AuthRateLimits.EMAIL_STATUS_IP, clientIp);
     boolean byTicket = statusTicket != null && !statusTicket.isBlank();
     boolean byToken = token != null && !token.isBlank();
@@ -153,6 +153,10 @@ public class EmailVerificationService {
     EmailVerificationToken stored =
         tokenRepository
             .findByTokenHash(tokenHash)
+            .filter(
+                found ->
+                    found.getPurpose() == EmailVerificationPurpose.SIGNUP
+                        || (userId != null && userId.equals(found.getUserId())))
             .orElseThrow(() -> new BusinessException(ErrorCode.TOKEN_INVALID));
     return new EmailVerificationStatusResponse(
         stored.stateAt(clock.instant()).name(), TimeRules.toDisplayOffset(stored.getExpiresAt()));

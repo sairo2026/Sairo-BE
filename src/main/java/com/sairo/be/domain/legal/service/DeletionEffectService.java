@@ -30,6 +30,12 @@ public class DeletionEffectService {
       "보관됩니다. 목록에서 빠지고 연결된 기록은 그대로 남습니다. 보관 목록에서 복원할 수 있습니다.";
   private static final String PROPERTY_ARCHIVE_MESSAGE =
       "보관됩니다. 목록에서 빠지고 연결된 기록은 그대로 남습니다. 보관 목록에서 복원할 수 있지만, 다른 사무소에 준 방문 신청 허용은 다시 주어야 합니다.";
+  private static final String PENDING_REQUEST_MESSAGE =
+      " 다른 사무소가 보낸 대기 중인 방문 신청은 만료되며 복원해도 되살아나지 않습니다.";
+  private static final String PENDING_REQUEST_ROWS =
+      "SELECT 1 FROM visit_request vr JOIN visit_property_apply_grant g ON g.id ="
+          + " vr.access_grant_id WHERE g.property_id = :id AND g.revoked_at IS NULL AND"
+          + " (g.expires_at IS NULL OR g.expires_at > now()) AND vr.status = 'PENDING'";
   private static final String ARCHIVED_MESSAGE = "이미 보관된 기록입니다. 복원할 수 있습니다.";
   private static final String PROPERTY_BLOCKED_MESSAGE =
       "진행 중인 방문이나 체결된 계약이 있어 삭제하거나 보관할 수 없습니다. 먼저 정리해 주세요.";
@@ -160,8 +166,16 @@ public class DeletionEffectService {
     if (target.draft() && !propertyArchive.hasReferences(officeId, propertyId)) {
       return deleted(target);
     }
+    boolean pendingRequests = repository.count(PENDING_REQUEST_ROWS, params, 1) > 0;
     return new DeletionEffectResponse(
-        Effect.ARCHIVE, target.version(), true, PROPERTY_ARCHIVE_MESSAGE, List.of(), links);
+        Effect.ARCHIVE,
+        target.version(),
+        true,
+        pendingRequests
+            ? PROPERTY_ARCHIVE_MESSAGE + PENDING_REQUEST_MESSAGE
+            : PROPERTY_ARCHIVE_MESSAGE,
+        List.of(),
+        links);
   }
 
   public DeletionEffectResponse customer(StaffPrincipal principal, long customerId) {

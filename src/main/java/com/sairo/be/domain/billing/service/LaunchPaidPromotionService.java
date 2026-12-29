@@ -1123,18 +1123,18 @@ public class LaunchPaidPromotionService {
                     SELECT FROM office_registration r
                      WHERE r.resulting_office_id = o.id AND r.status = 'APPROVED'
                        AND r.reviewed_at IS NOT NULL AND r.reviewed_at <= :at
-                       AND (r.registration_authority, r.real_estate_license_number)
-                           = (o.registration_authority, o.real_estate_license_number))
+                       AND (r.registration_authority, office_license_key(r.real_estate_license_number))
+                           = (o.registration_authority, office_license_key(o.real_estate_license_number)))
                     AS unverified,
                 EXISTS (
                     SELECT FROM billing_launch_paid_promotion_claim c
-                     WHERE (c.registration_authority, c.real_estate_license_number)
-                           = (o.registration_authority, o.real_estate_license_number))
+                     WHERE (c.registration_authority, office_license_key(c.real_estate_license_number))
+                           = (o.registration_authority, office_license_key(o.real_estate_license_number)))
                     AS claimed,
                 :exclude AND EXISTS (
                     SELECT FROM billing_launch_promotion_target t
-                     WHERE (t.registration_authority, t.real_estate_license_number)
-                           = (o.registration_authority, o.real_estate_license_number))
+                     WHERE (t.registration_authority, office_license_key(t.real_estate_license_number))
+                           = (o.registration_authority, office_license_key(o.real_estate_license_number)))
                     AS special,
                 EXISTS (SELECT FROM billing_launch_trial_entitlement WHERE office_id = o.id)
                     OR EXISTS (SELECT FROM promotion_grant WHERE office_id = o.id)
@@ -1143,8 +1143,8 @@ public class LaunchPaidPromotionService {
                     OR EXISTS (
                         SELECT FROM billing_launch_promotion_enrollment e
                          WHERE (e.office_id = o.id
-                                OR (e.registration_authority, e.real_estate_license_number)
-                                   = (o.registration_authority, o.real_estate_license_number))
+                                OR (e.registration_authority, office_license_key(e.real_estate_license_number))
+                                   = (o.registration_authority, office_license_key(o.real_estate_license_number)))
                            AND e.offer <> 'NONE')
                     AS other_benefit
               FROM office o WHERE o.id = :office
