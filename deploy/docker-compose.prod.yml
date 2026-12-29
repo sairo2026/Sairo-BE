@@ -7,7 +7,7 @@ x-api-slot: &api-slot
   image: ${ECR_REPOSITORY_URI}:${IMAGE_TAG}
   restart: unless-stopped
   # Lets in-flight requests finish after SIGTERM (server.shutdown=graceful).
-  stop_grace_period: 40s
+  stop_grace_period: 150s
   # The app runs as a non-root user and binds an unprivileged port, so it needs
   # no Linux capabilities and must not gain privileges through setuid binaries.
   security_opt:
@@ -63,7 +63,7 @@ services:
     ports:
       - "127.0.0.1:8081:8080"
 
-  api-ops:
+  api-ops: &api-ops-slot
     <<: *api-slot
     profiles: ["db-split"]
     mem_limit: 900m
@@ -73,6 +73,11 @@ services:
         required: false
     ports:
       - "127.0.0.1:8082:8080"
+
+  api-ops-alt:
+    <<: *api-ops-slot
+    ports:
+      - "127.0.0.1:8083:8080"
 
   # Session and short-lived login state store. Not published to the host;
   # only the api container reaches it over the compose network. The image is
@@ -137,6 +142,7 @@ services:
       - ALL
     environment:
       SPRING_PROFILES_ACTIVE: migrate
+      SPRING_FLYWAY_INIT_SQLS: "SET statement_timeout = '900s'"
     env_file:
       - path: ./env/migrate.env
         format: raw

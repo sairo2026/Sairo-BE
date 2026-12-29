@@ -94,7 +94,7 @@ class UndeterminedChargeIntegrationTest extends PaymentTestBase {
   }
 
   @Test
-  void 주문_조회_404가_기다림_시간_뒤에도_이어지면_실패로_확정하고_새_주문으로_다시_결제할_수_있다() throws Exception {
+  void 주문_조회_404가_기다림_시간_뒤에도_이어지면_실패로_확정하고_같은_주문으로만_다시_결제한다() throws Exception {
     Ready ready = pastDueWithFailedInvoice();
     String orderId = undeterminedRetry(ready);
     jdbcTemplate.update(
@@ -110,7 +110,9 @@ class UndeterminedChargeIntegrationTest extends PaymentTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.paymentStatus").value("PAID"));
     assertThat(paymentGateway.charges()).hasSize(2);
-    assertThat(paymentGateway.charges().get(1).orderId()).isNotEqualTo(orderId);
+    assertThat(paymentGateway.charges().get(1).orderId()).isEqualTo(orderId);
+    assertThat(paymentGateway.charges().get(1).idempotencyKey())
+        .isEqualTo(paymentGateway.charges().get(0).idempotencyKey());
     assertThat(approvedAttempts()).isEqualTo(1L);
   }
 }

@@ -276,6 +276,7 @@ public class BillingJobService {
                   .isPresent()) {
             return;
           }
+          internalTestOffices.requireAutomaticBillingAllowed(subscription.getOfficeId());
           if (launchTrial) {
             noticeDispatcher.launchTrialEnding(subscription.getOfficeId(), endsAt, days + "일");
           } else {
@@ -321,6 +322,7 @@ public class BillingJobService {
                       .isEmpty()
                   && invoiceIssuer.launchRenewalConsentMissing(
                       target.officeId(), target.effectiveAt())) {
+                internalTestOffices.requireAutomaticBillingAllowed(target.officeId());
                 // 알림과 작업 완료를 같은 트랜잭션에 기록해 재시작 시 중복과 누락을 막는다.
                 jobRunService.runOnce(
                     "billing-launch-renewal-consent-notice",
@@ -610,6 +612,7 @@ public class BillingJobService {
               Subscription subscription = lockedSubscription(subscriptionId);
               liveChargingGuard.requireScheduledFirstChargeOfficeAllowed(
                   subscription.getOfficeId());
+              internalTestOffices.requireAutomaticBillingAllowed(subscription.getOfficeId());
               if (promotions.preventsAutomaticCharge(subscriptionId)) {
                 return ChargeStart.NOT_CHARGED;
               }
@@ -724,6 +727,7 @@ public class BillingJobService {
             status -> {
               Subscription subscription = lockedSubscription(subscriptionId);
               liveChargingGuard.requireScheduledOfficeAllowed(subscription.getOfficeId());
+              internalTestOffices.requireAutomaticBillingAllowed(subscription.getOfficeId());
               if (subscription.getStatus() != SubscriptionStatus.ACTIVE
                   || subscription.getCurrentPeriodEnd().isAfter(now)) {
                 return ChargeStart.NOT_CHARGED;
@@ -855,6 +859,7 @@ public class BillingJobService {
                   Subscription subscription = lockedSubscription(subscriptionId);
                   BillingInvoice invoice = invoiceRepository.findById(invoiceId).orElseThrow();
                   liveChargingGuard.requireScheduledOfficeAllowed(invoice.getOfficeId());
+                  internalTestOffices.requireAutomaticBillingAllowed(invoice.getOfficeId());
                   if (invoice.getStatus() != InvoiceStatus.FAILED
                       || (subscription.getStatus() != SubscriptionStatus.PAST_DUE_GRACE
                           && subscription.getStatus() != SubscriptionStatus.PAST_DUE_RESTRICTED)) {
@@ -884,6 +889,7 @@ public class BillingJobService {
     Long officeId = subscription.getOfficeId();
     advisoryLock.lockSharedForTransaction(LiveBillingOpenings.LOCK_PREFIX + officeId);
     liveChargingGuard.requireScheduledOfficeAllowed(officeId);
+    internalTestOffices.requireAutomaticBillingAllowed(officeId);
   }
 
   private void restrict(Long subscriptionId, Instant since) {
@@ -913,6 +919,7 @@ public class BillingJobService {
               return;
             }
             liveChargingGuard.requireScheduledFirstChargeOfficeAllowed(subscription.getOfficeId());
+            internalTestOffices.requireAutomaticBillingAllowed(subscription.getOfficeId());
           } else {
             if ((subscription.getStatus() != SubscriptionStatus.PAST_DUE_GRACE
                     && subscription.getStatus() != SubscriptionStatus.PAST_DUE_RESTRICTED)

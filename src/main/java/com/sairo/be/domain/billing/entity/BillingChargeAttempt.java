@@ -1,5 +1,6 @@
 package com.sairo.be.domain.billing.entity;
 
+import com.sairo.be.global.port.PaymentGateway;
 import com.sairo.be.global.port.PgEnvironment;
 import com.sairo.be.global.port.PgProvenance;
 import jakarta.persistence.Column;
@@ -31,7 +32,7 @@ public class BillingChargeAttempt {
   @Column(name = "attempt_no", nullable = false, updatable = false)
   private int attemptNo;
 
-  @Column(name = "attempted_at", nullable = false, updatable = false)
+  @Column(name = "attempted_at", nullable = false)
   private Instant attemptedAt;
 
   @Enumerated(EnumType.STRING)
@@ -122,6 +123,21 @@ public class BillingChargeAttempt {
 
   public PgProvenance provenance() {
     return PgProvenance.of(pgEnvironment, pgMerchantId, pgCredentialRef);
+  }
+
+  public boolean isOrderNotFound() {
+    return result == AttemptResult.FAILED && PaymentGateway.ORDER_NOT_FOUND.equals(failureReason);
+  }
+
+  public void resend(Instant now) {
+    if (!isOrderNotFound()) {
+      throw new IllegalStateException("only an order the gateway never received can be sent again");
+    }
+    this.result = AttemptResult.PROCESSING;
+    this.attemptedAt = now;
+    this.failureCategory = null;
+    this.failureReason = null;
+    this.resolvedAt = null;
   }
 
   public boolean isInFlight() {
