@@ -6,6 +6,7 @@ import com.sairo.be.domain.contract.entity.ContractStatus;
 import com.sairo.be.domain.contract.repository.ContractFollowupRepository;
 import com.sairo.be.domain.contract.repository.ContractFollowupRepository.FollowupRow;
 import com.sairo.be.domain.contract.repository.ContractRepository;
+import com.sairo.be.domain.contract.repository.ContractScheduleRepository;
 import com.sairo.be.domain.customer.service.CustomerInput;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -14,6 +15,7 @@ import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import org.springframework.context.annotation.Profile;
@@ -30,20 +32,24 @@ import tools.jackson.databind.JsonNode;
 @Service
 public class ContractFollowupService {
 
+  private static final int EXTENDED_BATCH = 2_000;
   private static final Set<String> UPDATE_KEYS = Set.of("submitted");
 
   private final ContractRepository contracts;
   private final ContractFollowupRepository followups;
+  private final ContractScheduleRepository schedules;
   private final ContractSupport support;
   private final TransactionTemplate transactionTemplate;
 
   public ContractFollowupService(
       ContractRepository contracts,
       ContractFollowupRepository followups,
+      ContractScheduleRepository schedules,
       ContractSupport support,
       TransactionTemplate transactionTemplate) {
     this.contracts = contracts;
     this.followups = followups;
+    this.schedules = schedules;
     this.support = support;
     this.transactionTemplate = transactionTemplate;
   }
@@ -109,8 +115,21 @@ public class ContractFollowupService {
   public int createDue() {
     Instant now = support.now();
     LocalDate limit = ContractSupport.today(now).plusDays(ContractSupport.D90_WINDOW_DAYS);
+    return createEach(followups.d90Targets(limit), now);
+  }
+
+  public int createExtendedDue() {
+    if (!support.extendedFollowups()) {
+      return 0;
+    }
+    Instant now = support.now();
+    return createEach(
+        schedules.missingWorkTargets(ContractSupport.today(now), EXTENDED_BATCH), now);
+  }
+
+  private int createEach(List<Long> contractIds, Instant now) {
     int done = 0;
-    for (Long id : followups.d90Targets(limit)) {
+    for (Long id : contractIds) {
       Boolean created =
           transactionTemplate.execute(
               status -> {

@@ -15,21 +15,26 @@ public class LeasePeriodScheduler {
   private final ContractFollowupService followupService;
   private final LeasePeriodService leasePeriodService;
   private final ContractExpiryNoticeService expiryNoticeService;
+  private final ContractScheduleNoticeService scheduleNoticeService;
 
   public LeasePeriodScheduler(
       ContractFollowupService followupService,
       LeasePeriodService leasePeriodService,
-      ContractExpiryNoticeService expiryNoticeService) {
+      ContractExpiryNoticeService expiryNoticeService,
+      ContractScheduleNoticeService scheduleNoticeService) {
     this.followupService = followupService;
     this.leasePeriodService = leasePeriodService;
     this.expiryNoticeService = expiryNoticeService;
+    this.scheduleNoticeService = scheduleNoticeService;
   }
 
   @Scheduled(cron = "${sairo.batch.lease-period-scan.cron:0 0 0 * * *}", zone = "Asia/Seoul")
   @SchedulerLock(name = "lease-period-scan", lockAtMostFor = "PT1H", lockAtLeastFor = "PT5M")
   public void run() {
     followupService.createDue();
+    followupService.createExtendedDue();
     leasePeriodService.refreshAll();
     expiryNoticeService.publishDue();
+    scheduleNoticeService.publishDue();
   }
 }
