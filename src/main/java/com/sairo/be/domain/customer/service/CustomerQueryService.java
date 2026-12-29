@@ -287,6 +287,9 @@ public class CustomerQueryService {
             .findCondition(conditionId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     guard.find(principal.officeId(), condition.customerId());
+    if (condition.endedAt() != null) {
+      return new CandidatePropertyResponse(List.of());
+    }
     List<String> regions =
         readRepository.findRegions(List.of(conditionId)).stream()
             .map(CustomerReadRepository.RegionRow::regionName)

@@ -246,6 +246,7 @@ public class DemandMatchRepository {
             JOIN property_category pc ON pc.id = p.category_id
             LEFT JOIN property_category wanted ON wanted.id = d.category_id
             WHERE (d.office_id = :officeId%s) AND d.id < :after AND d.id >= :through
+              AND d.ended_at IS NULL AND d.deleted_at IS NULL
               AND (d.category_id IS NULL OR d.category_id = p.category_id)
               AND (o.sale_price IS NULL
                    OR (o.sale_price >= coalesce(d.price_min, o.sale_price)
@@ -294,7 +295,9 @@ public class DemandMatchRepository {
                         rs.getBigDecimal("area_min"),
                         rs.getBigDecimal("area_max"),
                         rs.getObject("wanted_move_in_date", LocalDate.class),
-                        instant(rs, "created_at")),
+                        instant(rs, "created_at"),
+                        null,
+                        null),
                     rs.getString("wanted_category_name"),
                     propertyRow(rs, i)))
         .list();

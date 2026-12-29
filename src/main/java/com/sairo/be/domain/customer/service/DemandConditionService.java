@@ -6,6 +6,7 @@ import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SA
 import com.sairo.be.domain.customer.dto.response.DemandConditionResponse;
 import com.sairo.be.domain.customer.entity.Customer;
 import com.sairo.be.domain.customer.entity.CustomerDemandCondition;
+import com.sairo.be.domain.customer.entity.DemandEndReason;
 import com.sairo.be.domain.customer.repository.CustomerDemandConditionRepository;
 import com.sairo.be.domain.customer.repository.CustomerReadRepository;
 import com.sairo.be.domain.customer.repository.CustomerRepository;
@@ -18,6 +19,7 @@ import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.InputRules;
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -56,6 +58,7 @@ public class DemandConditionService {
   private final CustomerDetailAssembler assembler;
 
   private final OfficeConsentRestriction consentRestriction;
+  private final Clock clock;
 
   public DemandConditionService(
       CustomerRepository customerRepository,
@@ -64,7 +67,9 @@ public class DemandConditionService {
       PropertyCategoryRepository categoryRepository,
       CustomerGuard guard,
       CustomerDetailAssembler assembler,
-      OfficeConsentRestriction consentRestriction) {
+      OfficeConsentRestriction consentRestriction,
+      Clock clock) {
+    this.clock = clock;
     this.consentRestriction = consentRestriction;
     this.customerRepository = customerRepository;
     this.conditionRepository = conditionRepository;
@@ -98,13 +103,9 @@ public class DemandConditionService {
     if (!body.propertyNames().iterator().hasNext()) {
       throw CustomerInput.invalid("body", FieldErrorCode.REQUIRED, "변경할 필드를 하나 이상 보내야 합니다.");
     }
-    CustomerDemandCondition condition =
-        conditionRepository
-            .findById(conditionId)
-            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    Customer customer = guard.lockFinal(principal.officeId(), condition.getCustomerId());
-    guard.requireNotArchived(customer);
-    guard.requireVersion(customer, expectedVersion);
+    Customer customer = lockCustomerOf(principal, conditionId);
+    CustomerDemandCondition condition = present(conditionId);
+    requireWritable(customer, expectedVersion);
     CustomerDemandCondition.Values merged = values(body, condition.values());
     List<String> regions = has(body, "regions") ? regions(body) : null;
     requireCategory(principal.officeId(), merged.categoryId());
@@ -115,6 +116,74 @@ public class DemandConditionService {
     }
     customer.touch();
     return response(customerRepository.saveAndFlush(customer), conditionId);
+  }
+
+  @Transactional
+  public DemandConditionResponse end(
+      StaffPrincipal principal, Long conditionId, long expectedVersion, JsonNode body) {
+    CustomerInput.requireObject(body, Set.of("reason"));
+    DemandEndReason reason = CustomerInput.requiredEnum(body, "reason", DemandEndReason.class);
+    Customer customer = lockCustomerOf(principal, conditionId);
+    CustomerDemandCondition condition = present(conditionId);
+    if (condition.getEndReason() == reason) {
+      return response(customer, conditionId);
+    }
+    requireWritable(customer, expectedVersion);
+    condition.end(reason, principal.membershipId(), clock.instant());
+    return saved(customer, condition);
+  }
+
+  @Transactional
+  public DemandConditionResponse reopen(
+      StaffPrincipal principal, Long conditionId, long expectedVersion) {
+    Customer customer = lockCustomerOf(principal, conditionId);
+    CustomerDemandCondition condition = present(conditionId);
+    if (condition.getEndedAt() == null) {
+      return response(customer, conditionId);
+    }
+    requireWritable(customer, expectedVersion);
+    condition.reopen();
+    return saved(customer, condition);
+  }
+
+  @Transactional
+  public void delete(StaffPrincipal principal, Long conditionId, long expectedVersion) {
+    Customer customer = lockCustomerOf(principal, conditionId);
+    CustomerDemandCondition condition = conditionRepository.findById(conditionId).orElseThrow();
+    if (condition.isDeleted()) {
+      return;
+    }
+    requireWritable(customer, expectedVersion);
+    condition.delete(principal.membershipId(), clock.instant());
+    conditionRepository.saveAndFlush(condition);
+    customer.touch();
+    customerRepository.saveAndFlush(customer);
+  }
+
+  private Customer lockCustomerOf(StaffPrincipal principal, Long conditionId) {
+    Long customerId =
+        conditionRepository
+            .findCustomerId(conditionId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    return guard.lockFinal(principal.officeId(), customerId);
+  }
+
+  private CustomerDemandCondition present(Long conditionId) {
+    return conditionRepository
+        .findById(conditionId)
+        .filter(condition -> !condition.isDeleted())
+        .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+  }
+
+  private void requireWritable(Customer customer, long expectedVersion) {
+    guard.requireNotArchived(customer);
+    guard.requireVersion(customer, expectedVersion);
+  }
+
+  private DemandConditionResponse saved(Customer customer, CustomerDemandCondition condition) {
+    conditionRepository.saveAndFlush(condition);
+    customer.touch();
+    return response(customerRepository.saveAndFlush(customer), condition.getId());
   }
 
   private DemandConditionResponse response(Customer customer, Long conditionId) {

@@ -194,7 +194,9 @@ public class CustomerDetailAssembler {
         TimeRules.toDisplayOffset(row.createdAt()),
         customer.getOfficeId(),
         TimeRules.toDisplayOffset(customer.getUpdatedAt()),
-        customer.getVersion());
+        customer.getVersion(),
+        TimeRules.toDisplayOffset(row.endedAt()),
+        row.endReason());
   }
 
   private static CustomerDetailResponse.RelatedProperty relatedItem(

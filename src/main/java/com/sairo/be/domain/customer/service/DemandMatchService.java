@@ -77,6 +77,9 @@ public class DemandMatchService {
             .findCondition(conditionId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     guard.find(officeId, condition.customerId());
+    if (condition.endedAt() != null) {
+      return new MatchingPropertySliceResponse(List.of(), pageSize, false, null);
+    }
     List<String> regionNames =
         customerReadRepository.findRegions(List.of(conditionId)).stream()
             .map(CustomerReadRepository.RegionRow::regionName)

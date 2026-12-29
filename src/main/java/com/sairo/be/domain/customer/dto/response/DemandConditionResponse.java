@@ -24,7 +24,10 @@ public record DemandConditionResponse(
     OffsetDateTime createdAt,
     Long officeId,
     OffsetDateTime updatedAt,
-    Long version) {
+    Long version,
+    @Schema(description = "끝낸 시각. 진행 중이면 null이다.", nullable = true) OffsetDateTime endedAt,
+    @Schema(description = "CONTRACTED, FAILED, OTHER 중 하나. 진행 중이면 null이다.", nullable = true)
+        String endReason) {
 
   public record Region(Long regionId, Long demandConditionId, String regionName) {}
 }

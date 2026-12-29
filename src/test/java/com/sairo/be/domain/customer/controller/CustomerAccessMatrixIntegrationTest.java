@@ -203,6 +203,22 @@ class CustomerAccessMatrixIntegrationTest extends CustomerIntegrationTestBase {
         "PATCH /api/demand-conditions/{id}",
         c -> jsonPatchAs("/api/demand-conditions/" + ids.condition(), "{\"rentMax\":1}", c, 9));
     map.put(
+        "POST /api/demand-conditions/{id}/end",
+        c ->
+            jsonPostAs(
+                    "/api/demand-conditions/" + ids.condition() + "/end",
+                    "{\"reason\":\"FAILED\"}",
+                    c)
+                .header("If-Match", 9));
+    map.put(
+        "POST /api/demand-conditions/{id}/reopen",
+        c ->
+            jsonPostAs("/api/demand-conditions/" + ids.condition() + "/reopen", "{}", c)
+                .header("If-Match", 9));
+    map.put(
+        "DELETE /api/demand-conditions/{id}",
+        c -> deleteAs("/api/demand-conditions/" + ids.condition(), c).header("If-Match", 9));
+    map.put(
         "GET /api/demand-conditions/{id}/candidate-properties",
         c -> authedGet("/api/demand-conditions/" + ids.condition() + "/candidate-properties", c));
     map.put(
