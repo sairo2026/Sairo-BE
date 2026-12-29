@@ -2025,14 +2025,25 @@ public class CustomerReadRepository {
         .optional();
   }
 
+  private static String visitsOf(String customers) {
+    return "SELECT id FROM visit_coordination WHERE customer_id IN (:"
+        + customers
+        + ") UNION SELECT coordination_id FROM visit_coordination_companion WHERE customer_id IN (:"
+        + customers
+        + ")";
+  }
+
   public boolean hasScheduleOverlap(Collection<Long> first, Collection<Long> second) {
     return Boolean.TRUE.equals(
         jdbcClient
             .sql(
                 "SELECT EXISTS (SELECT 1 FROM visit_schedule_item x JOIN visit_coordination cx ON"
                     + " cx.id = x.coordination_id JOIN visit_schedule_item y ON y.id <> x.id JOIN"
-                    + " visit_coordination cy ON cy.id = y.coordination_id WHERE cx.customer_id IN"
-                    + " (:first) AND cy.customer_id IN (:second) AND x.result = 'SCHEDULED' AND"
+                    + " visit_coordination cy ON cy.id = y.coordination_id WHERE cx.id IN ("
+                    + visitsOf("first")
+                    + ") AND cy.id IN ("
+                    + visitsOf("second")
+                    + ") AND x.result = 'SCHEDULED' AND"
                     + " y.result = 'SCHEDULED' AND x.scheduled_start_at IS NOT NULL AND"
                     + " y.scheduled_start_at IS NOT NULL AND x.scheduled_end_at IS NOT NULL AND"
                     + " y.scheduled_end_at IS NOT NULL AND x.scheduled_start_at <"
