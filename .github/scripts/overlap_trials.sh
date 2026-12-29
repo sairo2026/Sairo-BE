@@ -420,7 +420,7 @@ SQL
   unset PERF_JVM_ARGS PERF_REQUEST_PROBE
   if [[ ",$TRIAL_ORDER," == *,[uv],* ]]; then
     export PERF_REQUEST_PROBE=true
-    export PERF_JVM_ARGS="-Xlog:gc*:file=$result/gc.log:time,uptime"
+    export PERF_JVM_ARGS="-Xlog:gc*:file=$result/gc.log:time,uptime -Xlog:jit+compilation=debug:file=$result/jit.log:time,uptime:filecount=0"
   fi
   if [[ "$DIAGNOSTICS" == "true" ]]; then
     export PERF_PGSS=true

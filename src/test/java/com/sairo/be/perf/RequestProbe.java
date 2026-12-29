@@ -33,6 +33,8 @@ final class RequestProbe {
   private static final Map<String, String> STATEMENTS = new ConcurrentHashMap<>();
   private static final ConcurrentLinkedQueue<String> ROWS = new ConcurrentLinkedQueue<>();
   private static final ConcurrentLinkedQueue<String> JVM = new ConcurrentLinkedQueue<>();
+  private static final ConcurrentLinkedQueue<String> THREADS = new ConcurrentLinkedQueue<>();
+  private static final Map<String, Long> THREAD_CPU = new ConcurrentHashMap<>();
   private static volatile long began;
 
   private RequestProbe() {}
@@ -55,6 +57,16 @@ final class RequestProbe {
     var process = ManagementFactory.getPlatformMXBean(OperatingSystemMXBean.class);
     Thread.ofPlatform()
         .daemon()
+        .name("perf-cpu-probe")
+        .start(
+            () -> {
+              while (System.nanoTime() - startedAt < 40_000_000_000L) {
+                sampleThreads(startedAt);
+                LockSupport.parkNanos(500_000_000L);
+              }
+            });
+    Thread.ofPlatform()
+        .daemon()
         .name("perf-jvm-probe")
         .start(
             () -> {
@@ -74,6 +86,26 @@ final class RequestProbe {
                 LockSupport.parkNanos(100_000_000L);
               }
             });
+  }
+
+  private static void sampleThreads(long startedAt) {
+    try (DirectoryStream<Path> tasks = Files.newDirectoryStream(Path.of("/proc/self/task"))) {
+      for (Path task : tasks) {
+        try {
+          String name = Files.readString(task.resolve("comm")).strip().replaceAll("[#0-9,-]+", "");
+          long run = Long.parseLong(Files.readString(task.resolve("schedstat")).split(" ")[0]);
+          THREAD_CPU.merge(name + "," + task.getFileName(), run, Math::max);
+        } catch (IOException ignored) {
+          continue;
+        }
+      }
+    } catch (IOException e) {
+      throw new java.io.UncheckedIOException(e);
+    }
+    Map<String, Long> groups = new java.util.TreeMap<>();
+    THREAD_CPU.forEach((key, run) -> groups.merge(key.split(",")[0], run, Long::sum));
+    String at = String.format(Locale.ROOT, "%.1f", (System.nanoTime() - startedAt) / 1e6);
+    groups.forEach((name, run) -> THREADS.add(at + "," + name + "," + run / 1_000_000));
   }
 
   static void kind(Cookie cookie, String kind) {
@@ -126,6 +158,8 @@ final class RequestProbe {
     PerfReport.write(
         "request-probe-jvm.csv",
         "at_ms,jit_ms,process_cpu_ms,gc_ms,active,pending\n" + String.join("\n", JVM) + "\n");
+    PerfReport.write(
+        "request-probe-threads.csv", "at_ms,threads,cpu_ms\n" + String.join("\n", THREADS) + "\n");
     StringBuilder statements = new StringBuilder("key,sql\n");
     STATEMENTS.forEach(
         (key, sql) -> statements.append(key).append(",\"").append(sql).append("\"\n"));
