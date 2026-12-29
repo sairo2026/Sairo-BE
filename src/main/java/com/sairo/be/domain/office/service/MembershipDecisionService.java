@@ -3,7 +3,6 @@ package com.sairo.be.domain.office.service;
 import com.sairo.be.domain.legal.dto.request.LegalNoticeConfirmationInput;
 import com.sairo.be.domain.legal.service.LegalNoticeCatalog.LegalNotice;
 import com.sairo.be.domain.legal.service.LegalNoticeService;
-import com.sairo.be.domain.office.dto.request.MembershipInviteRequest;
 import com.sairo.be.domain.office.dto.response.MembershipDetailResponse;
 import com.sairo.be.domain.office.dto.response.MembershipInvitationResponse;
 import com.sairo.be.domain.office.dto.response.MembershipResultResponse;
@@ -18,8 +17,6 @@ import com.sairo.be.domain.office.repository.OfficeMembershipHistoryRepository;
 import com.sairo.be.domain.office.repository.OfficeMembershipHistoryRepository.Actor;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
-import com.sairo.be.global.error.FieldErrorCode;
-import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.port.ContractAssignments;
 import com.sairo.be.global.port.MailSender;
 import com.sairo.be.global.port.MailSender.MailMessage;
@@ -36,7 +33,6 @@ import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.WithdrawnMemberDisplay;
 import java.time.Clock;
 import java.time.Instant;
-import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -63,6 +59,7 @@ public class MembershipDecisionService {
   private final OfficeWriteRestriction writeRestriction;
   private final Clock clock;
   private final String frontendBaseUrl;
+  private final boolean hideUnaccepted;
   private final InternalTestOfficeMembers internalTestOffices;
   private final CoOwnerAccess coOwners;
 
@@ -83,7 +80,8 @@ public class MembershipDecisionService {
       OfficeWriteRestriction writeRestriction,
       InternalTestOfficeMembers internalTestOffices,
       CoOwnerAccess coOwners,
-      @Value("${app.frontend-base-url:http://localhost:3000}") String frontendBaseUrl) {
+      @Value("${app.frontend-base-url:http://localhost:3000}") String frontendBaseUrl,
+      @Value("${sairo.office.hide-unaccepted-invitations:false}") boolean hideUnaccepted) {
     this.repository = repository;
     this.historyRepository = historyRepository;
     this.quotaService = quotaService;
@@ -101,6 +99,7 @@ public class MembershipDecisionService {
     this.internalTestOffices = internalTestOffices;
     this.coOwners = coOwners;
     this.frontendBaseUrl = frontendBaseUrl;
+    this.hideUnaccepted = hideUnaccepted;
   }
 
   @Transactional
@@ -213,88 +212,6 @@ public class MembershipDecisionService {
     return MembershipMapper.toResult(repository.find(membershipId).orElseThrow());
   }
 
-  @Transactional
-  public MembershipInvitationResponse invite(
-      StaffPrincipal owner, MembershipInviteRequest request) {
-    officeLock.lockExclusive(owner.officeId());
-    requireApprovedOwner(owner);
-    requireWritable(owner);
-    OfficeMembershipRole role = MembershipRules.invitedRole(request.role());
-    advisoryLock.lockSharedForTransaction("billing:internal-test-office:" + owner.officeId());
-    Long targetUserId =
-        jdbcClient
-            .sql(
-                "SELECT id FROM app_user WHERE lower(email) = lower(:email) AND account_status ="
-                    + " 'ACTIVE' AND email_verified_at IS NOT NULL")
-            .param("email", request.email().strip())
-            .query(Long.class)
-            .optional()
-            .orElseThrow(MembershipDecisionService::inviteeNotFound);
-    if (internalTestOffices.isInternalTest(owner.officeId())
-        && (!MembershipRules.isGenericStaff(request.role())
-            || !internalTestOffices.isDesignatedStaff(owner.officeId(), targetUserId))) {
-      throw inviteeNotFound();
-    }
-    advisoryLock.lockForTransaction("membership:user:" + targetUserId);
-    Long open =
-        jdbcClient
-            .sql(
-                "SELECT count(*) FROM office_membership WHERE user_id = :user AND status IN"
-                    + " ('APPROVED','PENDING','SUSPENDED')")
-            .param("user", targetUserId)
-            .query(Long.class)
-            .single();
-    if (open > 0) {
-      throw new BusinessException(ErrorCode.PENDING_MEMBERSHIP_EXISTS);
-    }
-    Instant now = clock.instant();
-    repository
-        .unresolvedRejection(owner.officeId(), targetUserId)
-        .ifPresent(rejected -> repository.resolve(rejected, now));
-    long id;
-    try {
-      id =
-          repository.insertPending(
-              owner.officeId(),
-              targetUserId,
-              role,
-              OfficeRequestSource.INVITE,
-              now.plus(MembershipRules.INVITATION_VALIDITY),
-              null,
-              null,
-              null,
-              now);
-    } catch (DataIntegrityViolationException e) {
-      throw new BusinessException(ErrorCode.PENDING_MEMBERSHIP_EXISTS);
-    }
-    historyRepository.insert(
-        id, null, OfficeMembershipStatus.PENDING, Actor.OWNER, owner.membershipId(), null, now);
-    sendInvitationMail(request.email().strip(), owner.officeId());
-    publishInvitation(id, owner.officeId(), targetUserId, role);
-    return MembershipMapper.toInvitation(repository.find(id).orElseThrow());
-  }
-
-  private static BusinessException inviteeNotFound() {
-    return BusinessException.withFieldErrors(
-        ErrorCode.RESOURCE_NOT_FOUND,
-        List.of(
-            new FieldErrorItem(
-                "email",
-                FieldErrorCode.INVALID_VALUE,
-                "이 주소로는 초대할 수 없습니다. 상대방이 가입할 때 인증한 이메일인지 확인하거나, "
-                    + "상대방에게 사무소를 검색해 참여를 요청해 달라고 알려 주세요.")));
-  }
-
-  private void requireApprovedOwner(StaffPrincipal owner) {
-    Row caller = repository.find(owner.membershipId()).orElse(null);
-    if (caller == null
-        || caller.officeId() != owner.officeId()
-        || caller.status() != OfficeMembershipStatus.APPROVED
-        || (caller.role() != OfficeMembershipRole.OWNER && !coOwners.managesStaff(owner))) {
-      throw new BusinessException(ErrorCode.FORBIDDEN);
-    }
-  }
-
   private void requireWritable(StaffPrincipal owner) {
     if (writeRestriction.restricted(owner.officeId())) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
@@ -351,6 +268,7 @@ public class MembershipDecisionService {
         repository
             .find(membershipId)
             .filter(found -> found.officeId() == owner.officeId())
+            .filter(found -> !hideUnaccepted || !isUnacceptedInvitation(found))
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     var user =
         jdbcClient
@@ -396,19 +314,6 @@ public class MembershipDecisionService {
             row.status().name(), row.role().name(), row.legalIdentity()));
   }
 
-  private void publishInvitation(
-      long membershipId, Long officeId, Long userId, OfficeMembershipRole role) {
-    notificationPublisher.publishToMembership(
-        membershipId,
-        new Notice(
-            officeId,
-            userId,
-            "INVITATION",
-            MembershipNotices.invitation(officeName(officeId), role),
-            "MEMBERSHIP",
-            membershipId));
-  }
-
   private void publishResult(
       Long officeId, long userId, String message, String eventCode, String emailSubject) {
     notificationPublisher.publish(
@@ -433,18 +338,8 @@ public class MembershipDecisionService {
   }
 
   private void sendInvitationMail(String email, Long officeId) {
-    String officeName = officeName(officeId);
     MailMessage message =
-        new MailMessage(
-                email,
-                "[사이로] " + officeName + " 사무소에서 초대를 보냈습니다",
-                officeName
-                    + " 사무소가 구성원으로 초대했습니다. 로그인한 뒤 "
-                    + frontendBaseUrl
-                    + "/memberships 에서 "
-                    + MembershipRules.INVITATION_VALIDITY.toDays()
-                    + "일 안에 수락해 주세요. 이 메일을 받은 주소로 로그인하는 계정에서만 초대가 보입니다.")
-            .withEventCode("OFFICE_MEMBERSHIP_INVITATION");
+        MembershipNotices.invitationMail(email, officeName(officeId), frontendBaseUrl);
     AfterCommit.run(() -> mailSender.send(message));
   }
 
@@ -456,6 +351,12 @@ public class MembershipDecisionService {
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     coOwners.requireManageable(owner, membershipId);
     return row;
+  }
+
+  private static boolean isUnacceptedInvitation(Row row) {
+    return row.requestSource() == OfficeRequestSource.INVITE
+        && row.status() == OfficeMembershipStatus.PENDING
+        && row.invitationAcceptedAt() == null;
   }
 
   private void requireDecidable(Row row, Instant now) {

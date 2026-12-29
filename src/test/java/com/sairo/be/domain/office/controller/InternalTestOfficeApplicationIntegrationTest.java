@@ -147,7 +147,9 @@ class InternalTestOfficeApplicationIntegrationTest extends OpsConsoleTestBase {
         {"email":"%s","role":"STAFF"}
         """
             .formatted(other.getEmail());
-    assertError(post(MEMBER_INVITE, wrongInvite, applicantSession), ErrorCode.RESOURCE_NOT_FOUND);
+    post(MEMBER_INVITE, wrongInvite, applicantSession).andExpect(status().isCreated());
+    assertThat(count("SELECT count(*) FROM office_membership WHERE user_id = ?", other.getId()))
+        .isZero();
     assertError(mockMvc.perform(get(STAFF).cookie(otherSession)), ErrorCode.RESOURCE_NOT_FOUND);
     mockMvc
         .perform(get(STAFF).cookie(targetStaffSession))
@@ -255,7 +257,9 @@ class InternalTestOfficeApplicationIntegrationTest extends OpsConsoleTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.name").value(TEST_OFFICE_NAME));
     String staffInvite = "{\"email\":\"" + other.getEmail() + "\",\"role\":\"STAFF\"}";
-    assertError(post(MEMBER_INVITE, staffInvite, applicantSession), ErrorCode.RESOURCE_NOT_FOUND);
+    post(MEMBER_INVITE, staffInvite, applicantSession).andExpect(status().isCreated());
+    assertThat(count("SELECT count(*) FROM office_membership WHERE user_id = ?", other.getId()))
+        .isZero();
     assertError(
         mockMvc.perform(get(STAFF).cookie(kakaoSessionFor(other))), ErrorCode.RESOURCE_NOT_FOUND);
   }

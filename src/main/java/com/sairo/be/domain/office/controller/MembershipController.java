@@ -18,6 +18,7 @@ import com.sairo.be.domain.office.service.MemberWorkStatusService;
 import com.sairo.be.domain.office.service.MembershipAdminService;
 import com.sairo.be.domain.office.service.MembershipApplicationService;
 import com.sairo.be.domain.office.service.MembershipDecisionService;
+import com.sairo.be.domain.office.service.MembershipInvitationService;
 import com.sairo.be.domain.office.service.OfficeSearchService;
 import com.sairo.be.domain.office.service.WorkHandoverCommandService;
 import com.sairo.be.global.port.CoOwnerAuthority;
@@ -61,6 +62,7 @@ public class MembershipController {
   private final OfficeSearchService searchService;
   private final MembershipApplicationService applicationService;
   private final MembershipDecisionService decisionService;
+  private final MembershipInvitationService invitationService;
   private final MembershipAdminService adminService;
   private final WorkHandoverCommandService workHandoverService;
   private final MemberWorkStatusService workStatusService;
@@ -69,12 +71,14 @@ public class MembershipController {
       OfficeSearchService searchService,
       MembershipApplicationService applicationService,
       MembershipDecisionService decisionService,
+      MembershipInvitationService invitationService,
       MembershipAdminService adminService,
       WorkHandoverCommandService workHandoverService,
       MemberWorkStatusService workStatusService) {
     this.searchService = searchService;
     this.applicationService = applicationService;
     this.decisionService = decisionService;
+    this.invitationService = invitationService;
     this.adminService = adminService;
     this.workHandoverService = workHandoverService;
     this.workStatusService = workStatusService;
@@ -234,8 +238,8 @@ public class MembershipController {
   @Operation(
       summary = "구성원 초대",
       description =
-          "사이로에 가입된 계정의 이메일로 대기 소속을 만들고 안내 메일을 보낸다. 메일은 저장 후 발송하므로 발송에 실패하면 초대는 저장된 채 503(EMAIL_DELIVERY_UNAVAILABLE)을"
-              + " 돌려주며, 이때는 재발송을 사용한다.")
+          "주소로 초대를 접수한다. 상대가 가입했는지, 이미 소속이 있는지와 관계없이 같은 응답이고 처리와 메일 발송은 응답 뒤에 한다."
+              + " 같은 주소로 다시 부르면 재발송이다. 진행 상태는 보낸 초대 목록에서 확인한다.")
   @RequiresLaunchFeature(Feature.OFFICE_ADMISSION)
   @PostMapping("/offices/current/memberships/invite")
   @RequiresAccess(AccessPermission.OWNER)
@@ -244,7 +248,7 @@ public class MembershipController {
   public MembershipInvitationResponse invite(
       @Valid @RequestBody MembershipInviteRequest request,
       @AuthenticationPrincipal StaffPrincipal principal) {
-    return decisionService.invite(principal, request);
+    return invitationService.invite(principal, request);
   }
 
   @Operation(summary = "초대 취소")

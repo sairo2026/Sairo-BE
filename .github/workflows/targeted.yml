@@ -73,6 +73,12 @@ jobs:
             *OfficeInfoIntegrationTest
             *DeletionEffectIntegrationTest
             *CoOwner*
+            *OfficeInvitation*
+            *OfficeWriteRestrictionIntegrationTest
+            *AccessInterceptorIntegrationTest
+            *StaffOwnerOnlyBoundaryIntegrationTest
+            *ScheduledLockDeclarationTest
+            *BatchSchedulerWiringTest
             *WorkLockOrderTest
             *AccessInterceptor*
             *domain.legal.seed.*

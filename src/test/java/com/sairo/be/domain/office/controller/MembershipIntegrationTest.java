@@ -48,6 +48,9 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
   @Autowired private OfficeRepository officeRepository;
   @Autowired private OfficeMembershipRepository officeMembershipRepository;
   @Autowired private MembershipExpiryService expiryService;
+
+  @Autowired private com.sairo.be.domain.office.service.MembershipInvitationRunner invitationRunner;
+
   @Autowired private PlatformTransactionManager transactionManager;
 
   @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
@@ -117,6 +120,19 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
 
   private ResultActions post(String url, String body) throws Exception {
     return post(url, body, null);
+  }
+
+  private long invitedMembership(AppUser user) {
+    return jdbcTemplate.queryForObject(
+        "SELECT id FROM office_membership WHERE user_id = ? AND request_source = 'INVITE' AND"
+            + " status = 'PENDING'",
+        Long.class,
+        user.getId());
+  }
+
+  private long membershipCount(AppUser user) {
+    return jdbcTemplate.queryForObject(
+        "SELECT count(*) FROM office_membership WHERE user_id = ?", Long.class, user.getId());
   }
 
   private long pendingRequest(AppUser user, String role) {
@@ -639,7 +655,7 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
-  void 초대_메일_발송이_실패하면_커밋된_초대를_남기고_503을_돌려주며_재발송으로_다시_보낼_수_있다() throws Exception {
+  void 초대_메일_발송이_실패해도_같은_접수_응답이고_예약_작업이_메일만_다시_보낸다() throws Exception {
     AppUser target = plainUser();
     String invite = "{\"email\":\"" + target.getEmail() + "\",\"role\":\"AGENT\"}";
     org.mockito.Mockito.doThrow(
@@ -647,20 +663,23 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
         .when(stubMail)
         .send(org.mockito.ArgumentMatchers.any());
 
-    assertError(
-        post("/api/offices/current/memberships/invite", invite, ownerCookie),
-        ErrorCode.EMAIL_DELIVERY_UNAVAILABLE);
+    post("/api/offices/current/memberships/invite", invite, ownerCookie)
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.membershipId").value(0));
 
-    Long id =
-        jdbcTemplate.queryForObject(
-            "SELECT id FROM office_membership WHERE user_id = ? AND status = 'PENDING'",
-            Long.class,
-            target.getId());
-    assertThat(id).isNotNull();
+    long id = invitedMembership(target);
     org.mockito.Mockito.reset(stubMail);
-    post("/api/memberships/" + id + "/invitation/resend", "", ownerCookie)
-        .andExpect(status().isOk());
-    assertThat(mailSender.sent()).anyMatch(mail -> mail.to().equals(target.getEmail()));
+    invitationRunner.runDue();
+    assertThat(mailSender.sent()).noneMatch(mail -> mail.to().equals(target.getEmail()));
+    jdbcTemplate.update(
+        "UPDATE office_membership_invitation SET next_attempt_at = now()"
+            + " - interval '1 minute'");
+    invitationRunner.runDue();
+    invitationRunner.runDue();
+    assertThat(mailSender.sent())
+        .filteredOn(mail -> mail.to().equals(target.getEmail()))
+        .hasSize(1);
+    assertThat(invitedMembership(target)).isEqualTo(id);
   }
 
   @Test
@@ -668,13 +687,11 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
     AppUser target = plainUser();
     Cookie targetCookie = plainCookie(target);
     String invite = "{\"email\":\"" + target.getEmail() + "\",\"role\":\"AGENT\"}";
-    var result =
-        post("/api/offices/current/memberships/invite", invite, ownerCookie)
-            .andExpect(status().isCreated())
-            .andExpect(jsonPath("$.status").value("PENDING"))
-            .andExpect(jsonPath("$.expiresAt").exists())
-            .andReturn();
-    long id = com.sairo.be.support.AuthFlowSupport.json(result).get("membershipId").asLong();
+    post("/api/offices/current/memberships/invite", invite, ownerCookie)
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.status").value("PENDING"))
+        .andExpect(jsonPath("$.expiresAt").exists());
+    long id = invitedMembership(target);
     assertThat(mailSender.sent()).anyMatch(mail -> mail.to().equals(target.getEmail()));
     assertThat(
             jdbcTemplate.queryForObject(
@@ -720,24 +737,20 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
-  void 초대는_없는_계정이면_404_이미_소속이_있으면_409_대표_역할이면_400_권한이_없으면_403이다() throws Exception {
+  void 초대는_없는_계정이나_이미_소속이_있는_계정도_접수하고_대표_역할이면_400_권한이_없으면_403이다() throws Exception {
     AppUser target = plainUser();
     String url = "/api/offices/current/memberships/invite";
-    assertError(
-            post(url, "{\"email\":\"none@example.com\",\"role\":\"AGENT\"}", ownerCookie),
-            ErrorCode.RESOURCE_NOT_FOUND)
-        .andExpect(jsonPath("$.fieldErrors[0].field").value("email"))
-        .andExpect(jsonPath("$.fieldErrors[0].message").isNotEmpty());
+    post(url, "{\"email\":\"none@example.com\",\"role\":\"AGENT\"}", ownerCookie)
+        .andExpect(status().isCreated());
     AppUser reference = plainUser();
     jdbcTemplate.update(
         "UPDATE app_user SET email = NULL, password_hash = NULL, email_verified_at = NULL,"
             + " kakao_provider_key = 'reference-only', kakao_reference_email ="
             + " 'reference@example.com' WHERE id = ?",
         reference.getId());
-    assertError(
-            post(url, "{\"email\":\"reference@example.com\",\"role\":\"AGENT\"}", ownerCookie),
-            ErrorCode.RESOURCE_NOT_FOUND)
-        .andExpect(jsonPath("$.fieldErrors[0].field").value("email"));
+    post(url, "{\"email\":\"reference@example.com\",\"role\":\"AGENT\"}", ownerCookie)
+        .andExpect(status().isCreated());
+    assertThat(membershipCount(reference)).isZero();
     assertError(
         post(url, "{\"email\":\"" + target.getEmail() + "\",\"role\":\"OWNER\"}", ownerCookie),
         ErrorCode.INVALID_REQUEST);
@@ -745,9 +758,9 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
         post(url, "{\"email\":\"bad\",\"role\":\"AGENT\"}", ownerCookie),
         ErrorCode.INVALID_REQUEST);
     pendingRequest(target, "AGENT");
-    assertError(
-        post(url, "{\"email\":\"" + target.getEmail() + "\",\"role\":\"AGENT\"}", ownerCookie),
-        ErrorCode.PENDING_MEMBERSHIP_EXISTS);
+    post(url, "{\"email\":\"" + target.getEmail() + "\",\"role\":\"AGENT\"}", ownerCookie)
+        .andExpect(status().isCreated());
+    assertThat(membershipCount(target)).isEqualTo(1);
     Cookie agent = cookieOf(staffIn(OfficeMembershipRole.AGENT));
     assertError(
         post(url, "{\"email\":\"a@b.com\",\"role\":\"AGENT\"}", agent), ErrorCode.FORBIDDEN);
@@ -1331,14 +1344,12 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
   @Test
   void 초대를_취소하면_초대_알림을_알림함에서_거둔다() throws Exception {
     AppUser target = plainUser();
-    var result =
-        post(
-                "/api/offices/current/memberships/invite",
-                "{\"email\":\"" + target.getEmail() + "\",\"role\":\"AGENT\"}",
-                ownerCookie)
-            .andExpect(status().isCreated())
-            .andReturn();
-    long id = com.sairo.be.support.AuthFlowSupport.json(result).get("membershipId").asLong();
+    post(
+            "/api/offices/current/memberships/invite",
+            "{\"email\":\"" + target.getEmail() + "\",\"role\":\"AGENT\"}",
+            ownerCookie)
+        .andExpect(status().isCreated());
+    long id = invitedMembership(target);
     assertThat(invitationNoticeCount(id)).isEqualTo(1);
     post("/api/memberships/" + id + "/invitation/cancel", "", ownerCookie)
         .andExpect(status().isOk());
@@ -1370,15 +1381,13 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
     long rejected = pendingRequest(target, "AGENT");
     post("/api/memberships/" + rejected + "/reject", "{\"reason\":\"사유\"}", ownerCookie)
         .andExpect(status().isOk());
-    var result =
-        post(
-                "/api/offices/current/memberships/invite",
-                "{\"email\":\"" + target.getEmail() + "\",\"role\":\"AGENT\"}",
-                ownerCookie)
-            .andExpect(status().isCreated())
-            .andExpect(jsonPath("$.status").value("PENDING"))
-            .andReturn();
-    long invited = com.sairo.be.support.AuthFlowSupport.json(result).get("membershipId").asLong();
+    post(
+            "/api/offices/current/memberships/invite",
+            "{\"email\":\"" + target.getEmail() + "\",\"role\":\"AGENT\"}",
+            ownerCookie)
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.status").value("PENDING"));
+    long invited = invitedMembership(target);
     assertThat(invited).isNotEqualTo(rejected);
     assertThat(statusOf(rejected)).isEqualTo("REJECTED");
     assertThat(
@@ -1387,12 +1396,12 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
                 Boolean.class,
                 rejected))
         .isTrue();
-    assertError(
-        post(
+    post(
             "/api/offices/current/memberships/invite",
             "{\"email\":\"" + target.getEmail() + "\",\"role\":\"AGENT\"}",
-            ownerCookie),
-        ErrorCode.PENDING_MEMBERSHIP_EXISTS);
+            ownerCookie)
+        .andExpect(status().isCreated());
+    assertThat(membershipCount(target)).isEqualTo(2);
   }
 
   private long revokedMembership(AppUser user, String revokedBy) {
@@ -1446,16 +1455,16 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
-  void 회수_이력이_있어도_열린_소속이_있으면_초대는_여전히_409다() throws Exception {
+  void 회수_이력이_있어도_열린_소속이_있으면_초대는_접수만_하고_새_소속을_만들지_않는다() throws Exception {
     AppUser target = plainUser();
     revokedMembership(target, "OWNER");
     pendingRequest(target, "AGENT");
-    assertError(
-        post(
+    post(
             "/api/offices/current/memberships/invite",
             "{\"email\":\"" + target.getEmail() + "\",\"role\":\"AGENT\"}",
-            ownerCookie),
-        ErrorCode.PENDING_MEMBERSHIP_EXISTS);
+            ownerCookie)
+        .andExpect(status().isCreated());
+    assertThat(membershipCount(target)).isEqualTo(2);
   }
 
   @Test
@@ -1655,14 +1664,12 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
   @Test
   void 중개보조원_초대를_일반_수락할_때_입력한_자격번호는_버려지지_않는다() throws Exception {
     AppUser target = plainUser();
-    var invited =
-        post(
-                "/api/offices/current/memberships/invite",
-                "{\"email\":\"" + target.getEmail() + "\",\"role\":\"DEPUTY\"}",
-                ownerCookie)
-            .andExpect(status().isCreated())
-            .andReturn();
-    long id = com.sairo.be.support.AuthFlowSupport.json(invited).get("membershipId").asLong();
+    post(
+            "/api/offices/current/memberships/invite",
+            "{\"email\":\"" + target.getEmail() + "\",\"role\":\"DEPUTY\"}",
+            ownerCookie)
+        .andExpect(status().isCreated());
+    long id = invitedMembership(target);
     post(
             "/api/memberships/" + id + "/accept-invitation",
             "{\"qualificationNumber\":\"서울-2020-0011\","
@@ -1765,20 +1772,13 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
     String url = "/api/offices/current/memberships/invite";
     AppUser withNumber = plainUser();
     AppUser withoutNumber = plainUser();
-    var first =
-        post(url, "{\"email\":\"" + withNumber.getEmail() + "\"}", ownerCookie)
-            .andExpect(status().isCreated())
-            .andExpect(jsonPath("$.roleGroup").value("STAFF"))
-            .andReturn();
-    var second =
-        post(
-                url,
-                "{\"email\":\"" + withoutNumber.getEmail() + "\",\"role\":\"STAFF\"}",
-                ownerCookie)
-            .andExpect(status().isCreated())
-            .andReturn();
-    long firstId = com.sairo.be.support.AuthFlowSupport.json(first).get("membershipId").asLong();
-    long secondId = com.sairo.be.support.AuthFlowSupport.json(second).get("membershipId").asLong();
+    post(url, "{\"email\":\"" + withNumber.getEmail() + "\"}", ownerCookie)
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.roleGroup").value("STAFF"));
+    post(url, "{\"email\":\"" + withoutNumber.getEmail() + "\",\"role\":\"STAFF\"}", ownerCookie)
+        .andExpect(status().isCreated());
+    long firstId = invitedMembership(withNumber);
+    long secondId = invitedMembership(withoutNumber);
     assertThat(roleOf(firstId)).isEqualTo("AGENT");
     assertThat(roleOf(secondId)).isEqualTo("AGENT");
 
@@ -1807,14 +1807,12 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
   @Test
   void 역할을_생략한_초대를_번호_없이_수락해도_AGENT라_중개보조원_5배_한도에_막히지_않는다() throws Exception {
     AppUser target = plainUser();
-    var invited =
-        post(
-                "/api/offices/current/memberships/invite",
-                "{\"email\":\"" + target.getEmail() + "\"}",
-                ownerCookie)
-            .andExpect(status().isCreated())
-            .andReturn();
-    long id = com.sairo.be.support.AuthFlowSupport.json(invited).get("membershipId").asLong();
+    post(
+            "/api/offices/current/memberships/invite",
+            "{\"email\":\"" + target.getEmail() + "\"}",
+            ownerCookie)
+        .andExpect(status().isCreated());
+    long id = invitedMembership(target);
     post("/api/memberships/" + id + "/accept-invitation", "{}", plainCookie(target))
         .andExpect(status().isOk());
     for (int i = 0; i < 5; i++) {
@@ -1828,14 +1826,12 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
   @Test
   void 명시한_중개보조원_초대를_수락해도_5배_한도는_승인에서_막는다() throws Exception {
     AppUser target = plainUser();
-    var invited =
-        post(
-                "/api/offices/current/memberships/invite",
-                "{\"email\":\"" + target.getEmail() + "\",\"role\":\"DEPUTY\"}",
-                ownerCookie)
-            .andExpect(status().isCreated())
-            .andReturn();
-    long id = com.sairo.be.support.AuthFlowSupport.json(invited).get("membershipId").asLong();
+    post(
+            "/api/offices/current/memberships/invite",
+            "{\"email\":\"" + target.getEmail() + "\",\"role\":\"DEPUTY\"}",
+            ownerCookie)
+        .andExpect(status().isCreated());
+    long id = invitedMembership(target);
     post("/api/memberships/" + id + "/accept-invitation", "{}", plainCookie(target))
         .andExpect(status().isOk());
     for (int i = 0; i < 5; i++) {
@@ -1868,15 +1864,13 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
   @Test
   void 명시한_중개보조원_초대는_일반_수락에서도_올라가지_않고_명시_DEPUTY_수락에_번호를_주면_400이다() throws Exception {
     AppUser target = plainUser();
-    var invited =
-        post(
-                "/api/offices/current/memberships/invite",
-                "{\"email\":\"" + target.getEmail() + "\",\"role\":\"DEPUTY\"}",
-                ownerCookie)
-            .andExpect(status().isCreated())
-            .andExpect(jsonPath("$.role").value("DEPUTY"))
-            .andReturn();
-    long id = com.sairo.be.support.AuthFlowSupport.json(invited).get("membershipId").asLong();
+    post(
+            "/api/offices/current/memberships/invite",
+            "{\"email\":\"" + target.getEmail() + "\",\"role\":\"DEPUTY\"}",
+            ownerCookie)
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.role").value("DEPUTY"));
+    long id = invitedMembership(target);
     assertError(
         post(
             "/api/memberships/" + id + "/accept-invitation",
@@ -1896,14 +1890,12 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
   @Test
   void 수락_본문의_모르는_역할은_400이고_AGENT_초대는_역할을_생략하고_번호가_없어도_AGENT로_남는다() throws Exception {
     AppUser target = plainUser();
-    var invited =
-        post(
-                "/api/offices/current/memberships/invite",
-                "{\"email\":\"" + target.getEmail() + "\",\"role\":\"AGENT\"}",
-                ownerCookie)
-            .andExpect(status().isCreated())
-            .andReturn();
-    long id = com.sairo.be.support.AuthFlowSupport.json(invited).get("membershipId").asLong();
+    post(
+            "/api/offices/current/memberships/invite",
+            "{\"email\":\"" + target.getEmail() + "\",\"role\":\"AGENT\"}",
+            ownerCookie)
+        .andExpect(status().isCreated());
+    long id = invitedMembership(target);
     assertError(
         post(
             "/api/memberships/" + id + "/accept-invitation",
@@ -1922,14 +1914,12 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
   @Test
   void 명시한_AGENT_수락은_이전처럼_번호가_없으면_400이고_저장_역할을_따른다() throws Exception {
     AppUser target = plainUser();
-    var invited =
-        post(
-                "/api/offices/current/memberships/invite",
-                "{\"email\":\"" + target.getEmail() + "\"}",
-                ownerCookie)
-            .andExpect(status().isCreated())
-            .andReturn();
-    long id = com.sairo.be.support.AuthFlowSupport.json(invited).get("membershipId").asLong();
+    post(
+            "/api/offices/current/memberships/invite",
+            "{\"email\":\"" + target.getEmail() + "\"}",
+            ownerCookie)
+        .andExpect(status().isCreated());
+    long id = invitedMembership(target);
     assertError(
         post(
             "/api/memberships/" + id + "/accept-invitation",

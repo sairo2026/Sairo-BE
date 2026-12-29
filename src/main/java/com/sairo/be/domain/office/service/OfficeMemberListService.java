@@ -20,6 +20,7 @@ import java.time.Duration;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -33,12 +34,21 @@ public class OfficeMemberListService {
       "lower(CASE WHEN u.account_status = 'WITHDRAWN' THEN :withdrawnPrefix ||"
           + " coalesce(' ' || m.withdrawn_alias_no, '') ELSE u.name END) LIKE :keyword ESCAPE '\\'";
 
+  private static final String ACCEPTED_ONLY =
+      " AND NOT (m.status = 'PENDING' AND m.request_source = 'INVITE' AND"
+          + " m.invitation_accepted_at IS NULL)";
+
   private final JdbcClient jdbcClient;
   private final CoOwnerAccess coOwners;
+  private final String visibleFilter;
 
-  public OfficeMemberListService(JdbcClient jdbcClient, CoOwnerAccess coOwners) {
+  public OfficeMemberListService(
+      JdbcClient jdbcClient,
+      CoOwnerAccess coOwners,
+      @Value("${sairo.office.hide-unaccepted-invitations:false}") boolean hideUnaccepted) {
     this.jdbcClient = jdbcClient;
     this.coOwners = coOwners;
+    this.visibleFilter = hideUnaccepted ? ACCEPTED_ONLY : "";
   }
 
   @Transactional(readOnly = true)
@@ -61,7 +71,7 @@ public class OfficeMemberListService {
     }
     String keyword = keyword(keywordParam);
     String inList = String.join(",", statuses.stream().map(s -> "'" + s.name() + "'").toList());
-    String keywordFilter = keyword == null ? "" : " AND " + DISPLAY_NAME_MATCH;
+    String keywordFilter = visibleFilter + (keyword == null ? "" : " AND " + DISPLAY_NAME_MATCH);
     long total =
         bind(
                 jdbcClient.sql(

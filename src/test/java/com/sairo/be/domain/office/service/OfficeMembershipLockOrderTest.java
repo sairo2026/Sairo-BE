@@ -139,7 +139,8 @@ class OfficeMembershipLockOrderTest {
             mock(OfficeWriteRestriction.class),
             mock(InternalTestOfficeMembers.class),
             mock(CoOwnerAccess.class),
-            "http://localhost");
+            "http://localhost",
+            false);
     when(repository.lock(TARGET)).thenReturn(Optional.empty());
     catchThrowable(() -> service.approve(owner, TARGET));
     InOrder order = inOrder(officeLock, advisoryLock, repository);
@@ -214,33 +215,47 @@ class OfficeMembershipLockOrderTest {
 
   @Test
   void 초대는_사무소_락을_가장_먼저_잡고_호출자를_다시_확인한_뒤_사용자_락을_잡는다() {
-    MembershipDecisionService service =
-        new MembershipDecisionService(
+    var invitations =
+        mock(com.sairo.be.domain.office.repository.MembershipInvitationRepository.class);
+    when(invitations.officeOf(5L)).thenReturn(Optional.of(OFFICE));
+    when(invitations.lock(5L))
+        .thenReturn(
+            Optional.of(
+                new com.sairo.be.domain.office.repository.MembershipInvitationRepository.Row(
+                    5L,
+                    OFFICE,
+                    "a@example.com",
+                    OfficeMembershipRole.AGENT,
+                    true,
+                    20L,
+                    null,
+                    CLOCK.instant(),
+                    CLOCK.instant().plusSeconds(600),
+                    CLOCK.instant().minusSeconds(1),
+                    null,
+                    null,
+                    null,
+                    null,
+                    null)));
+    when(repository.find(20L)).thenReturn(Optional.empty());
+    MembershipInvitationProcessor processor =
+        new MembershipInvitationProcessor(
+            invitations,
             repository,
             history,
-            quota,
-            sessions,
-            jdbcClient,
-            advisoryLock,
             officeLock,
-            mock(LegalNoticeService.class),
-            mock(MailSender.class),
-            publisher,
-            CLOCK,
-            mock(ContractAssignments.class),
-            handover,
-            mock(OfficeWriteRestriction.class),
+            advisoryLock,
             mock(InternalTestOfficeMembers.class),
             mock(CoOwnerAccess.class),
+            mock(OfficeWriteRestriction.class),
+            publisher,
+            jdbcClient,
+            CLOCK,
             "http://localhost");
-    catchThrowable(
-        () ->
-            service.invite(
-                owner,
-                new com.sairo.be.domain.office.dto.request.MembershipInviteRequest(
-                    "a@example.com", null)));
-    InOrder order = inOrder(officeLock, repository);
+    processor.prepare(5L);
+    InOrder order = inOrder(officeLock, invitations, repository);
     order.verify(officeLock).lockExclusive(OFFICE);
+    order.verify(invitations).lock(5L);
     order.verify(repository).find(20L);
     org.mockito.Mockito.verify(advisoryLock, org.mockito.Mockito.never())
         .lockForTransaction(org.mockito.ArgumentMatchers.startsWith("membership:user:"));

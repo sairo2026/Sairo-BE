@@ -79,6 +79,17 @@ public class OfficeWithdrawalService {
     handOverWork(userId, now);
     revokeApprovedMemberships(userId, at);
     assignWithdrawnAliases(userId);
+    forgetInvitations(userId);
+  }
+
+  private void forgetInvitations(Long userId) {
+    jdbcClient
+        .sql(
+            "DELETE FROM office_membership_invitation WHERE email = (SELECT lower(email) FROM"
+                + " app_user WHERE id = :userId) OR membership_id IN (SELECT id FROM"
+                + " office_membership WHERE user_id = :userId)")
+        .param("userId", userId)
+        .update();
   }
 
   private void cancelOpenRegistrations(Long userId, Timestamp at) {

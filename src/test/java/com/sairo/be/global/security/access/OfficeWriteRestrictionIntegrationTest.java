@@ -37,6 +37,7 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
    */
   private static final Set<String> EXEMPT_CONTROLLERS =
       Set.of(
+          "AccountNotificationController",
           "AccountSettingsController",
           "AppSessionController",
           "ApplyGrantController",
@@ -103,6 +104,7 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "DELETE /api/devices/{deviceId}",
           "DELETE /api/properties/count-jobs/{jobId}",
           "DELETE /api/memberships/{membershipId}",
+          "DELETE /api/offices/current/co-owners/{membershipId}",
           "DELETE /api/subscriptions/billing-key",
           "PATCH /api/memberships/{membershipId}/role",
           "PATCH /api/offices/current",
@@ -128,7 +130,10 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "POST /api/office-change-requests",
           "POST /api/billing/promotion-periods/redeem",
           "POST /api/offices/current/close",
+          "POST /api/offices/current/co-owners/{membershipId}/resume",
+          "POST /api/offices/current/co-owners/{membershipId}/suspend",
           "POST /api/offices/current/employment-roster",
+          "POST /api/offices/current/invitations/{invitationId}/cancel",
           "POST /api/offices/current/memberships/invite",
           "POST /api/offices/current/owner-transfer",
           "POST /api/offices/current/subprocessing-consent",
@@ -159,6 +164,7 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "POST /api/visit-request-notices/read-all",
           "POST /api/visit-request-notices/{noticeId}/read",
           "PUT /api/billing/tax-recipient",
+          "PUT /api/offices/current/co-owners/{membershipId}",
           "PUT /api/offices/{officeId}/memberships/{membershipId}/legal-identity",
           "PUT /api/offices/current/export-policy");
 

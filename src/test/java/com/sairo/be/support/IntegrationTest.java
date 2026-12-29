@@ -28,6 +28,7 @@ import org.springframework.test.context.TestPropertySource;
       "kakao.app-id=1234567",
       "sairo.migration.import-executor=sync",
       "sairo.support.scan-dispatch=manual",
+      "sairo.office.invitation-dispatch=sync",
       "sairo.count-job.office-interval-seconds=0"
     })
 public @interface IntegrationTest {}
