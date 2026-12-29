@@ -123,16 +123,16 @@ class PropertyPhotoStorageIntegrationTest extends PropertyIntegrationTestBase {
         });
     assertThat(objectStorage.find(kept.objectKey())).isPresent();
     assertThat(photos.existsById(kept.photoId())).isTrue();
-    assertThat(pendingDeletions(kept.photoId())).isZero();
+    assertThat(pendingDeletions(kept.objectKey())).isZero();
     assertThat(propertyVersion(id)).isEqualTo(2);
   }
 
-  private int pendingDeletions(long photoId) {
+  private int pendingDeletions(String key) {
     return jdbcTemplate.queryForObject(
         "SELECT count(*) FROM deletion_pending_object WHERE target_type = 'PROPERTY_PHOTO'"
-            + " AND target_id = ?",
+            + " AND object_key = ?",
         Integer.class,
-        photoId);
+        key);
   }
 
   @Test
@@ -154,13 +154,13 @@ class PropertyPhotoStorageIntegrationTest extends PropertyIntegrationTestBase {
 
     assertThat(photos.existsById(photo.photoId())).isFalse();
     assertThat(objectStorage.find(photo.objectKey())).isPresent();
-    assertThat(pendingDeletions(photo.photoId())).isOne();
+    assertThat(pendingDeletions(photo.objectKey())).isOne();
     new PropertyPhotoDeletionScheduler(deletions, broken).deletePending();
-    assertThat(pendingDeletions(photo.photoId())).isOne();
+    assertThat(pendingDeletions(photo.objectKey())).isOne();
 
     new PropertyPhotoDeletionScheduler(deletions, objectStorage).deletePending();
     assertThat(objectStorage.find(photo.objectKey())).isEmpty();
-    assertThat(pendingDeletions(photo.photoId())).isZero();
+    assertThat(pendingDeletions(photo.objectKey())).isZero();
   }
 
   @Test
