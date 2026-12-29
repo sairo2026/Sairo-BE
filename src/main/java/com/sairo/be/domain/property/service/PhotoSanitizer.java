@@ -5,18 +5,31 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
+import java.util.zip.CRC32;
 
 public final class PhotoSanitizer {
 
   public static final long MAX_BYTES = 10L * 1024 * 1024;
 
-  private static final Set<String> PNG_DROPPED = Set.of("eXIf", "tEXt", "zTXt", "iTXt");
-  private static final Set<String> WEBP_DROPPED = Set.of("EXIF", "XMP ");
+  private static final Set<String> PNG_KEPT =
+      Set.of(
+          "tRNS", "gAMA", "cHRM", "sRGB", "iCCP", "cICP", "mDCV", "cLLI", "sBIT", "bKGD", "hIST",
+          "sPLT", "pHYs", "acTL", "fcTL", "fdAT");
+  private static final Set<String> WEBP_KEPT =
+      Set.of("VP8X", "VP8 ", "VP8L", "ALPH", "ANIM", "ANMF", "ICCP");
+  private static final int JPEG_APP0 = 0xE0;
   private static final int JPEG_APP1 = 0xE1;
-  private static final int JPEG_APP13 = 0xED;
+  private static final int JPEG_APP2 = 0xE2;
+  private static final int JPEG_APP14 = 0xEE;
+  private static final int JPEG_APP15 = 0xEF;
+  private static final int WEBP_EXIF_FLAG = 0x08;
+  private static final int WEBP_XMP_FLAG = 0x04;
+  private static final int ORIENTATION_ROOM = 64;
   private static final int JPEG_COMMENT = 0xFE;
 
   public record Sanitized(String extension, String contentType, byte[] content) {}
@@ -49,8 +62,9 @@ public final class PhotoSanitizer {
   }
 
   private static byte[] stripJpeg(byte[] data) {
-    ByteArrayOutputStream out = new ByteArrayOutputStream(data.length);
+    ByteArrayOutputStream out = new ByteArrayOutputStream(data.length + ORIENTATION_ROOM);
     out.write(data, 0, 2);
+    int orientation = PhotoOrientation.UPRIGHT;
     int pos = 2;
     boolean scanned = false;
     while (pos < data.length) {
@@ -95,13 +109,35 @@ public final class PhotoSanitizer {
         scanned = true;
         continue;
       }
-      boolean dropped = marker == JPEG_APP1 || marker == JPEG_APP13 || marker == JPEG_COMMENT;
-      if (!dropped) {
+      if (keptSegment(data, marker, pos + 2, segmentEnd)) {
         out.write(data, markerStart, segmentEnd - markerStart);
+      } else if (marker == JPEG_APP1
+          && !scanned
+          && orientation == PhotoOrientation.UPRIGHT
+          && PhotoOrientation.startsWith(data, pos + 2, segmentEnd, "Exif\0")) {
+        orientation = PhotoOrientation.read(data, pos + 2, segmentEnd);
+        if (orientation != PhotoOrientation.UPRIGHT) {
+          out.writeBytes(PhotoOrientation.jpegSegment(orientation));
+        }
       }
       pos = segmentEnd;
     }
     throw invalid("손상된 이미지입니다.");
+  }
+
+  private static boolean keptSegment(byte[] data, int marker, int start, int end) {
+    if (marker == JPEG_COMMENT) {
+      return false;
+    }
+    if (marker < JPEG_APP0 || marker > JPEG_APP15) {
+      return true;
+    }
+    return switch (marker) {
+      case JPEG_APP0 -> PhotoOrientation.startsWith(data, start, end, "JFIF\0");
+      case JPEG_APP2 -> PhotoOrientation.startsWith(data, start, end, "ICC_PROFILE\0");
+      case JPEG_APP14 -> PhotoOrientation.startsWith(data, start, end, "Adobe");
+      default -> false;
+    };
   }
 
   // Progressive JPEG는 스캔 사이에도 메타데이터를 담을 수 있다. FF00과 재시작 마커는 스캔에 남긴다.
@@ -136,8 +172,9 @@ public final class PhotoSanitizer {
   }
 
   private static byte[] stripPng(byte[] data) {
-    ByteArrayOutputStream out = new ByteArrayOutputStream(data.length);
+    ByteArrayOutputStream out = new ByteArrayOutputStream(data.length + ORIENTATION_ROOM);
     out.write(data, 0, 8);
+    int orientation = PhotoOrientation.UPRIGHT;
     int pos = 8;
     boolean ended = false;
     boolean hasData = false;
@@ -157,8 +194,13 @@ public final class PhotoSanitizer {
       if (type.equals("IDAT") && length > 0) {
         hasData = true;
       }
-      if (!PNG_DROPPED.contains(type)) {
+      if (Character.isUpperCase(type.charAt(0)) || PNG_KEPT.contains(type)) {
         out.write(data, pos, (int) (chunkEnd - pos));
+      } else if (type.equals("eXIf") && orientation == PhotoOrientation.UPRIGHT) {
+        orientation = PhotoOrientation.read(data, pos + 8, (int) chunkEnd - 4);
+        if (orientation != PhotoOrientation.UPRIGHT) {
+          writePngOrientation(out, orientation);
+        }
       }
       pos = (int) chunkEnd;
       if (type.equals("IEND")) {
@@ -172,13 +214,25 @@ public final class PhotoSanitizer {
     return out.toByteArray();
   }
 
+  private static void writePngOrientation(ByteArrayOutputStream out, int orientation) {
+    byte[] tiff = PhotoOrientation.tiff(orientation);
+    ByteBuffer chunk = ByteBuffer.allocate(12 + tiff.length);
+    chunk.putInt(tiff.length).put("eXIf".getBytes(StandardCharsets.US_ASCII)).put(tiff);
+    CRC32 crc = new CRC32();
+    crc.update(chunk.array(), 4, 4 + tiff.length);
+    chunk.putInt((int) crc.getValue());
+    out.writeBytes(chunk.array());
+  }
+
   private static byte[] stripWebp(byte[] data) {
     long declared = readInt(data, 4, true);
     if (declared + 8 > data.length || declared < 4) {
       throw invalid("손상된 이미지입니다.");
     }
     int end = (int) (declared + 8);
-    byte[] out = new byte[end];
+    byte[] out = new byte[end + ORIENTATION_ROOM];
+    int orientation = PhotoOrientation.UPRIGHT;
+    int flags = 0;
     System.arraycopy(data, 0, out, 0, 12);
     int written = 12;
     boolean hasData = false;
@@ -200,11 +254,22 @@ public final class PhotoSanitizer {
       if (size > 0 && (type.equals("VP8 ") || type.equals("VP8L") || type.equals("ANMF"))) {
         hasData = true;
       }
-      if (!WEBP_DROPPED.contains(type)) {
+      if (type.equals("EXIF") && flags > 0 && orientation == PhotoOrientation.UPRIGHT) {
+        orientation = PhotoOrientation.read(data, pos + 8, (int) (pos + 8 + size));
+        if (orientation != PhotoOrientation.UPRIGHT) {
+          byte[] tiff = PhotoOrientation.tiff(orientation);
+          System.arraycopy(data, pos, out, written, 4);
+          out[written + 4] = (byte) tiff.length;
+          System.arraycopy(tiff, 0, out, written + 8, tiff.length);
+          written += 8 + tiff.length;
+          out[flags] |= WEBP_EXIF_FLAG;
+        }
+      } else if (WEBP_KEPT.contains(type)) {
         int length = (int) chunkEnd - pos;
         System.arraycopy(data, pos, out, written, length);
         if (type.equals("VP8X")) {
-          out[written + 8] &= ~0x0C;
+          flags = written + 8;
+          out[flags] &= ~(WEBP_EXIF_FLAG | WEBP_XMP_FLAG);
         }
         written += length;
       }
@@ -216,7 +281,7 @@ public final class PhotoSanitizer {
     for (int i = 0; i < 4; i++) {
       out[4 + i] = (byte) ((written - 8) >>> (8 * i));
     }
-    return written == end ? out : Arrays.copyOf(out, written);
+    return Arrays.copyOf(out, written);
   }
 
   private static long readInt(byte[] data, int offset, boolean littleEndian) {
@@ -229,7 +294,7 @@ public final class PhotoSanitizer {
   }
 
   private static String ascii(byte[] data, int offset, int length) {
-    return new String(data, offset, length, java.nio.charset.StandardCharsets.ISO_8859_1);
+    return new String(data, offset, length, StandardCharsets.ISO_8859_1);
   }
 
   private static BusinessException invalid(String message) {

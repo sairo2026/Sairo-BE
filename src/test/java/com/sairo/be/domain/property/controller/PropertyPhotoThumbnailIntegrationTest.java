@@ -7,6 +7,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.domain.property.service.PhotoOrientationTest;
 import com.sairo.be.domain.property.service.PhotoSanitizerTest;
 import com.sairo.be.domain.property.service.PhotoThumbnailerTest;
 import com.sairo.be.global.error.ErrorCode;
@@ -16,6 +17,7 @@ import com.sairo.be.support.PropertyIntegrationTestBase;
 import jakarta.servlet.http.Cookie;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
@@ -169,6 +171,32 @@ class PropertyPhotoThumbnailIntegrationTest extends PropertyIntegrationTestBase 
         .perform(authedGet("/api/properties/" + id + "/photos/" + webp + "/thumbnail", cookie))
         .andExpect(status().isOk())
         .andExpect(content().contentType("image/webp"));
+  }
+
+  @Test
+  void 눕혀_찍은_사진은_방향만_남겨_저장하고_작은_그림은_바로_세우며_저장된_사진은_바꾸지_않는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long id = createProperty(cookie, "방향", categoryIdOf("OFFICETEL"));
+    byte[] camera = PhotoOrientationTest.jpeg(800, 400, 6);
+    long photo = upload(cookie, id, camera, "image/jpeg");
+    String key =
+        jdbcTemplate.queryForObject(
+            "SELECT object_key FROM property_photo WHERE id = ?", String.class, photo);
+    byte[] stored = objectStorage.find(key).orElseThrow();
+    assertThat(new String(stored, StandardCharsets.ISO_8859_1))
+        .contains("Exif")
+        .doesNotContain("SECRET");
+    byte[] small =
+        mockMvc
+            .perform(authedGet("/api/properties/" + id + "/photos/" + photo + "/thumbnail", cookie))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsByteArray();
+    var image = ImageIO.read(new ByteArrayInputStream(small));
+    assertThat(image.getWidth()).isEqualTo(160);
+    assertThat(image.getHeight()).isEqualTo(320);
+    assertThat(objectStorage.find(key).orElseThrow()).isEqualTo(stored);
   }
 
   @Test

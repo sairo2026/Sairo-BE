@@ -44,7 +44,9 @@ final class PhotoThumbnailer {
       int step = Math.max(1, Math.max(width, height) / (MAX_EDGE * 2));
       ImageReadParam param = reader.getDefaultReadParam();
       param.setSourceSubsampling(step, step, 0, 0);
-      return Optional.of(encode(shrink(reader.read(0, param))));
+      BufferedImage small = shrink(reader.read(0, param));
+      return Optional.of(
+          encode(PhotoOrientation.upright(small, PhotoOrientation.of(source, extension))));
     } catch (IOException | RuntimeException e) {
       return Optional.empty();
     } finally {
