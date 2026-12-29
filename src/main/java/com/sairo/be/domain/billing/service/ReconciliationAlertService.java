@@ -1,18 +1,12 @@
 package com.sairo.be.domain.billing.service;
 
+import com.sairo.be.domain.billing.repository.HeldChargeOrders;
 import com.sairo.be.global.port.MailDeliveryException;
 import com.sairo.be.global.port.MailSender;
 import com.sairo.be.global.port.MailSender.MailMessage;
-import com.sairo.be.global.port.PaymentGateway;
 import com.sairo.be.global.port.PaymentGatewayRouter;
-import com.sairo.be.global.port.PgAccess;
-import com.sairo.be.global.port.PgEnvironment;
-import com.sairo.be.global.port.PgProvenance;
-import com.sairo.be.global.port.PgRoute;
 import com.sairo.be.global.support.SecurityEventLog;
 import com.sairo.be.global.support.TimeRules;
-import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
@@ -21,6 +15,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
@@ -83,7 +79,6 @@ public class ReconciliationAlertService {
     DUPLICATE_SUCCESS,
     REFUND_OVER_LIMIT,
     LEGAL_WITHDRAWAL_PENDING,
-    UNDETERMINED_CHARGE,
     CHARGE_ORDER_ON_HOLD,
     UNDETERMINED_REFUND,
     UNDETERMINED_ENTRY,
@@ -108,6 +103,7 @@ public class ReconciliationAlertService {
   private final JdbcClient jdbcClient;
   private final SystemJobRunService jobRunService;
   private final PaymentGatewayRouter paymentGatewayRouter;
+  private final HeldChargeOrders heldOrders;
   private final MailSender mailSender;
   private final String alertEmail;
 
@@ -120,6 +116,7 @@ public class ReconciliationAlertService {
     this.jdbcClient = jdbcClient;
     this.jobRunService = jobRunService;
     this.paymentGatewayRouter = paymentGatewayRouter;
+    this.heldOrders = new HeldChargeOrders(jdbcClient);
     this.mailSender = mailSender;
     this.alertEmail = alertEmail == null ? "" : alertEmail.strip();
   }
@@ -150,24 +147,6 @@ public class ReconciliationAlertService {
     }
     int recovered = recoverCleared(alerts, now);
     return new ScanResult(alerts.size(), sent, opened, recovered);
-  }
-
-  void open(String orderId, Instant now) {
-    approvedElsewhere(orderId, now).forEach(alert -> openIncident(alert, now));
-  }
-
-  void send(String orderId, Instant now) {
-    approvedElsewhere(orderId, now)
-        .forEach(alert -> sendOnce(alert, openIncident(alert, now), now));
-  }
-
-  private List<Alert> approvedElsewhere(String orderId, Instant now) {
-    List<Alert> alerts = new ArrayList<>();
-    entryAlerts(now, alerts);
-    return alerts.stream()
-        .filter(alert -> alert.type() == Type.PG_ONLY_TRANSACTION)
-        .filter(alert -> alert.subject().equals(subject(orderId, null)))
-        .toList();
   }
 
   private boolean sendOnce(Alert alert, OpenedIncident incident, Instant now) {
@@ -305,11 +284,10 @@ public class ReconciliationAlertService {
     duplicateSuccess(alerts);
     refundOverLimit(alerts);
     legalWithdrawalPending(now, alerts);
-    undeterminedCharges(now, alerts);
-    chargeOrdersOnHold(alerts);
-    canceledOrdersOnHold(alerts);
+    List<HeldChargeOrders.Order> held = heldOrders.all();
+    chargeOrdersOnHold(held, alerts);
     undeterminedRefunds(now, alerts);
-    undeterminedEntries(now, alerts);
+    undeterminedEntries(now, held, alerts);
     launchPaidBenefitUnrecorded(alerts);
     jobAlerts(now, alerts);
     return alerts;
@@ -439,99 +417,35 @@ public class ReconciliationAlertService {
     }
   }
 
-  private void undeterminedCharges(Instant now, List<Alert> alerts) {
-    List<Map<String, Object>> rows =
-        jdbcClient
-            .sql(
-                "SELECT i.id, (SELECT max(a.attempted_at) FROM billing_charge_attempt a WHERE"
-                    + " a.invoice_id = i.id) AS since FROM billing_invoice i WHERE i.status ="
-                    + " 'VERIFYING' ORDER BY i.id")
-            .query()
-            .listOfRows();
-    for (Map<String, Object> row : rows) {
-      Timestamp since = (Timestamp) row.get("since");
-      if (since == null) {
-        continue;
-      }
-      undetermined(Type.UNDETERMINED_CHARGE, "invoice:" + row.get("id"), since.toInstant(), now)
-          .ifPresent(alerts::add);
-    }
-  }
-
-  private void chargeOrdersOnHold(List<Alert> alerts) {
-    jdbcClient
-        .sql(
-            """
-            SELECT i.id, a.pg_environment, a.pg_merchant_id, a.pg_credential_ref,
-                   c.billing_key_pg_environment, c.billing_key_pg_merchant_id,
-                   c.billing_key_pg_credential_ref
-              FROM billing_invoice i
-              JOIN billing_customer c
-                ON c.office_id = i.office_id AND c.billing_key_encrypted IS NOT NULL
-              JOIN LATERAL (
-                   SELECT l.* FROM billing_charge_attempt l
-                    WHERE l.invoice_id = i.id ORDER BY l.attempt_no DESC LIMIT 1) a ON TRUE
-             WHERE i.status = 'FAILED' AND a.result = 'FAILED' AND a.failure_reason = :missing
-             ORDER BY i.id
-            """)
-        .param("missing", PaymentGateway.ORDER_NOT_FOUND)
-        .query(
-            (row, n) -> {
-              PgProvenance sent = provenance(row, "pg_");
-              PgRoute route =
-                  paymentGatewayRouter.forRecorded(
-                      provenance(row, "billing_key_pg_"), PgAccess.CHARGE);
-              return route.isUsable() && !sent.equals(route.provenance()) ? row.getLong("id") : 0L;
-            })
-        .list()
-        .stream()
-        .filter(invoiceId -> invoiceId > 0)
-        .map(
-            invoiceId ->
+  private void chargeOrdersOnHold(List<HeldChargeOrders.Order> held, List<Alert> alerts) {
+    Map<Long, List<HeldChargeOrders.Order>> byInvoice =
+        held.stream()
+            .collect(
+                Collectors.groupingBy(
+                    HeldChargeOrders.Order::invoiceId, LinkedHashMap::new, Collectors.toList()));
+    byInvoice.forEach(
+        (invoiceId, orders) ->
+            alerts.add(
                 new Alert(
                     Type.CHARGE_ORDER_ON_HOLD,
                     Severity.CRITICAL,
                     "invoice:" + invoiceId,
-                    "주문 없음으로 닫힌 결제의 상점·자격 증명이 지금과 달라 재결제를 보류함. 원래 상점에서 승인 여부를 확인해야 함"))
-        .forEach(alerts::add);
+                    "승인 여부가 확정되지 않아 새 결제를 보류함. 결제대행사에서 확인하고 대사 항목을 해소해야 다시 결제할 수 있음. "
+                        + orders.stream().map(this::describe).collect(Collectors.joining(", ")))));
   }
 
-  private void canceledOrdersOnHold(List<Alert> alerts) {
-    jdbcClient
-        .sql(
-            """
-            SELECT i.id
-              FROM billing_invoice i
-              JOIN LATERAL (
-                   SELECT l.* FROM billing_charge_attempt l
-                    WHERE l.invoice_id = i.id ORDER BY l.attempt_no DESC LIMIT 1) a ON TRUE
-             WHERE i.status = 'FAILED' AND a.result = 'FAILED' AND a.failure_reason = :canceled
-               AND NOT (SELECT COALESCE(bool_and(e.resolved_at IS NOT NULL), false)
-                          FROM billing_reconciliation_entry e
-                         WHERE e.pg_order_id = a.pg_order_id AND e.status = 'PG_ONLY'
-                           AND e.refund_request_id IS NULL)
-             ORDER BY i.id
-            """)
-        .param("canceled", FailureCategories.ORDER_CANCELED)
-        .query(Long.class)
-        .list()
-        .stream()
-        .map(
-            invoiceId ->
-                new Alert(
-                    Type.CHARGE_ORDER_ON_HOLD,
-                    Severity.CRITICAL,
-                    "invoice:" + invoiceId,
-                    "승인 뒤 취소된 결제라 재결제를 보류함. 취소를 확인하고 대사 항목을 해소해야 다시 결제할 수 있음"))
-        .forEach(alerts::add);
-  }
-
-  private static PgProvenance provenance(ResultSet row, String prefix) throws SQLException {
-    String environment = row.getString(prefix + "environment");
-    return PgProvenance.of(
-        environment == null ? null : PgEnvironment.valueOf(environment),
-        row.getString(prefix + "merchant_id"),
-        row.getString(prefix + "credential_ref"));
+  private String describe(HeldChargeOrders.Order order) {
+    String entry =
+        order.entryId() == null
+            ? "대사 항목 없음"
+            : "영업일 " + order.entryDate() + " 대사 항목 " + order.entryId();
+    return entry
+        + " 결제액 "
+        + order.amount()
+        + "원"
+        + (BillingChargeService.isFromCurrentSource(paymentGatewayRouter, order)
+            ? ""
+            : " (보낸 상점·자격 증명이 지금과 달라 보낸 상점에서 확인해야 하며 해소할 수 없음)");
   }
 
   private void legalWithdrawalPending(Instant now, List<Alert> alerts) {
@@ -610,7 +524,10 @@ public class ReconciliationAlertService {
   }
 
   /** 가장 최근 대사 항목이 확인 중으로 남은 채 오래된 경우다. 재조회로도 확정하지 못한 항목이다. */
-  private void undeterminedEntries(Instant now, List<Alert> alerts) {
+  private void undeterminedEntries(
+      Instant now, List<HeldChargeOrders.Order> held, List<Alert> alerts) {
+    Set<String> heldOrderIds =
+        held.stream().map(HeldChargeOrders.Order::orderId).collect(Collectors.toSet());
     List<Map<String, Object>> rows =
         jdbcClient
             .sql(
@@ -624,6 +541,9 @@ public class ReconciliationAlertService {
             .listOfRows();
     for (Map<String, Object> row : rows) {
       Long refundId = (Long) row.get("refund_request_id");
+      if (refundId == null && heldOrderIds.contains((String) row.get("pg_order_id"))) {
+        continue;
+      }
       undetermined(
               Type.UNDETERMINED_ENTRY,
               subject((String) row.get("pg_order_id"), refundId),

@@ -58,8 +58,10 @@ public class BillingNoticeFacts {
         jdbc.sql(
                 "SELECT card_issuer, card_last4, billing_key_registered_at FROM billing_customer"
                     + " WHERE office_id = :office AND billing_key_encrypted IS NOT NULL"
-                    + " AND COALESCE(billing_key_registered_at <= (SELECT max(a.attempted_at)"
-                    + " FROM billing_charge_attempt a WHERE a.invoice_id = :invoice), true)")
+                    + " AND (NOT EXISTS (SELECT 1 FROM billing_charge_attempt a"
+                    + " WHERE a.invoice_id = :invoice)"
+                    + " OR billing_key_registered_at <= (SELECT max(a.attempted_at)"
+                    + " FROM billing_charge_attempt a WHERE a.invoice_id = :invoice))")
             .param("office", officeId)
             .param("invoice", invoiceId)
             .query(

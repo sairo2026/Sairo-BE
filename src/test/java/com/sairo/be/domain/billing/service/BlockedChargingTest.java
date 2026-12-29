@@ -21,6 +21,7 @@ import com.sairo.be.domain.billing.repository.BillingCustomerRepository;
 import com.sairo.be.domain.billing.repository.BillingInvoiceRepository;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository.PriceScheduleRow;
+import com.sairo.be.domain.billing.repository.HeldChargeOrders;
 import com.sairo.be.domain.billing.repository.PriceChangeNoticeRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionCancellationRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
@@ -301,6 +302,7 @@ class BlockedChargingTest {
             mock(LaunchPaidPromotionBenefits.class),
             mock(InternalTestOffices.class),
             mock(PaymentSendLock.class),
+            mock(HeldChargeOrders.class),
             CLOCK);
 
     assertThatThrownBy(() -> service.charge(1L))
@@ -322,7 +324,7 @@ class BlockedChargingTest {
             invoiceIssuer,
             consentChecker,
             chargeService,
-            mock(ClosedOrderRecheck.class),
+            mock(HeldChargeOrders.class),
             liveGuard(false),
             advisoryLock,
             transactionTemplate,

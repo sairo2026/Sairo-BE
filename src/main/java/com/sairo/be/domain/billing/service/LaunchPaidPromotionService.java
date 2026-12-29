@@ -15,6 +15,7 @@ import com.sairo.be.domain.billing.entity.SubscriptionPurchaseConsent;
 import com.sairo.be.domain.billing.entity.SubscriptionStatus;
 import com.sairo.be.domain.billing.repository.BillingCustomerRepository;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
+import com.sairo.be.domain.billing.repository.HeldChargeOrders;
 import com.sairo.be.domain.billing.repository.SubscriptionPurchaseConsentRepository;
 import com.sairo.be.domain.billing.service.FlatRateQuoteService.PlanCode;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionPolicyService.Revision;
@@ -1226,15 +1227,16 @@ public class LaunchPaidPromotionService {
   }
 
   private boolean paymentInProgress(long subscriptionId) {
-    return jdbc.sql(
-            """
+    return new HeldChargeOrders(jdbc).onSubscription(subscriptionId)
+        || jdbc.sql(
+                """
             SELECT EXISTS (SELECT FROM billing_invoice
                             WHERE subscription_id = :subscription
                               AND status IN ('PROCESSING', 'VERIFYING'))
             """)
-        .param("subscription", subscriptionId)
-        .query(Boolean.class)
-        .single();
+            .param("subscription", subscriptionId)
+            .query(Boolean.class)
+            .single();
   }
 
   private boolean termsCoverContract(String agreedVersion, String contractVersion) {

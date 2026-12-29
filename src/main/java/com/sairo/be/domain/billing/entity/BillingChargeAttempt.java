@@ -1,6 +1,5 @@
 package com.sairo.be.domain.billing.entity;
 
-import com.sairo.be.global.port.PaymentGateway;
 import com.sairo.be.global.port.PgEnvironment;
 import com.sairo.be.global.port.PgProvenance;
 import jakarta.persistence.Column;
@@ -29,10 +28,10 @@ public class BillingChargeAttempt {
   @Column(name = "invoice_id", nullable = false, updatable = false)
   private Long invoiceId;
 
-  @Column(name = "attempt_no", nullable = false)
+  @Column(name = "attempt_no", nullable = false, updatable = false)
   private int attemptNo;
 
-  @Column(name = "attempted_at", nullable = false)
+  @Column(name = "attempted_at", nullable = false, updatable = false)
   private Instant attemptedAt;
 
   @Enumerated(EnumType.STRING)
@@ -55,7 +54,7 @@ public class BillingChargeAttempt {
   @Column(name = "pg_order_id", nullable = false, length = 64, updatable = false)
   private String pgOrderId;
 
-  @Column(name = "idempotency_key", nullable = false, length = 36)
+  @Column(name = "idempotency_key", nullable = false, length = 36, updatable = false)
   private String idempotencyKey;
 
   @Column(name = "resolved_at")
@@ -123,27 +122,6 @@ public class BillingChargeAttempt {
 
   public PgProvenance provenance() {
     return PgProvenance.of(pgEnvironment, pgMerchantId, pgCredentialRef);
-  }
-
-  public boolean isOrderNotFound() {
-    return result == AttemptResult.FAILED && PaymentGateway.ORDER_NOT_FOUND.equals(failureReason);
-  }
-
-  public void resendWithNewKey(String newIdempotencyKey, Instant now) {
-    resend(now);
-    this.idempotencyKey = newIdempotencyKey;
-  }
-
-  public void resend(Instant now) {
-    if (!isOrderNotFound()) {
-      throw new IllegalStateException("only an order the gateway never received can be sent again");
-    }
-    this.result = AttemptResult.PROCESSING;
-    this.attemptNo++;
-    this.attemptedAt = now;
-    this.failureCategory = null;
-    this.failureReason = null;
-    this.resolvedAt = null;
   }
 
   public boolean isInFlight() {

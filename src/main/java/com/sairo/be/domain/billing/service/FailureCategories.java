@@ -30,11 +30,11 @@ public final class FailureCategories {
   private static final List<String> FUNDS_CODES =
       List.of("REJECT_CARD_PAYMENT", "REJECT_ACCOUNT_PAYMENT");
 
-  static final String ORDER_CANCELED = "CANCELED";
+  public static final String RELEASED_BY_OPERATOR = "RELEASED_BY_OPERATOR";
 
   private static final Set<String> CONFIRMED_DECLINE_CODES =
       Set.of(
-          BillingChargeService.CHARGE_REFUSED_NOT_FOUND,
+          RELEASED_BY_OPERATOR,
           "INVALID_STOPPED_CARD",
           "INVALID_REJECT_CARD",
           "INVALID_CARD",
@@ -68,7 +68,6 @@ public final class FailureCategories {
           "REJECT_CARD_COMPANY",
           "EXCEED_MAX_AUTH_COUNT",
           "EXCEED_MAX_AMOUNT",
-          "EXCEED_UNKNOWN_CASE",
           "EXCEED_MAX_PAYMENT_AMOUNT",
           "EXCEED_MAX_DAILY_PAYMENT_COUNT",
           "EXCEED_MAX_ONE_DAY_AMOUNT",
@@ -76,7 +75,6 @@ public final class FailureCategories {
           "EXCEED_MAX_ONE_DAY_WITHDRAW_AMOUNT",
           "EXCEED_MAX_ONE_TIME_WITHDRAW_AMOUNT",
           "KYC_BLOCKED",
-          "FDS_ERROR",
           "STUB_DECLINED",
           "ABORTED",
           "EXPIRED");
@@ -91,6 +89,10 @@ public final class FailureCategories {
 
   public static boolean isConfirmedDecline(String failureCode) {
     return failureCode != null && CONFIRMED_DECLINE_CODES.contains(failureCode);
+  }
+
+  public static Set<String> confirmedDeclineCodes() {
+    return CONFIRMED_DECLINE_CODES;
   }
 
   public static FailureCategory from(String failureCode) {
