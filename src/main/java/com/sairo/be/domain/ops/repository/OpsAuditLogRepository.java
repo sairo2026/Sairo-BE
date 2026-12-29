@@ -1,5 +1,6 @@
 package com.sairo.be.domain.ops.repository;
 
+import com.sairo.be.domain.office.service.InternalTestOfficeAudit;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -12,7 +13,7 @@ import org.springframework.stereotype.Repository;
 
 @Profile("!migrate")
 @Repository
-public class OpsAuditLogRepository {
+public class OpsAuditLogRepository implements InternalTestOfficeAudit {
 
   private final JdbcClient jdbcClient;
 
@@ -20,6 +21,7 @@ public class OpsAuditLogRepository {
     this.jdbcClient = jdbcClient;
   }
 
+  @Override
   public void insert(
       long operatorId,
       String actionType,

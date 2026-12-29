@@ -11,6 +11,7 @@ import com.sairo.be.domain.property.service.PropertyReferenceService.PropertySum
 import com.sairo.be.domain.visit.dto.response.ScheduleOutcomeResponses;
 import com.sairo.be.domain.visit.dto.response.ScheduleOutcomeResponses.VisitCoordinationCloneResponse;
 import com.sairo.be.domain.visit.dto.response.VisitCoordinationCreateResponse;
+import com.sairo.be.domain.visit.dto.response.VisitCustomerAttachResponse;
 import com.sairo.be.domain.visit.entity.CoordinationStatus;
 import com.sairo.be.domain.visit.entity.StatusChangeSource;
 import com.sairo.be.domain.visit.entity.VisitCandidateProperty;
@@ -62,6 +63,7 @@ public class VisitCoordinationCommandService {
   private final Clock clock;
 
   private final OfficeConsentRestriction consentRestriction;
+  private final DeferredCustomerPolicy deferredCustomer;
 
   public VisitCoordinationCommandService(
       VisitCoordinationRepository coordinationRepository,
@@ -74,7 +76,9 @@ public class VisitCoordinationCommandService {
       CoordinationAccess access,
       DeputyAssignmentGate assignmentGate,
       Clock clock,
-      OfficeConsentRestriction consentRestriction) {
+      OfficeConsentRestriction consentRestriction,
+      DeferredCustomerPolicy deferredCustomer) {
+    this.deferredCustomer = deferredCustomer;
     this.consentRestriction = consentRestriction;
     this.coordinationRepository = coordinationRepository;
     this.candidateRepository = candidateRepository;
@@ -92,7 +96,10 @@ public class VisitCoordinationCommandService {
   public VisitCoordinationCreateResponse create(StaffPrincipal principal, JsonNode body) {
     consentRestriction.requireWriteAllowed(principal.officeId(), NEW_VISIT_LINK);
     CustomerInput.requireObject(body, CREATE_KEYS);
-    Long customerId = CustomerInput.requiredLong(body, "customerId");
+    Long customerId =
+        deferredCustomer.enabled()
+            ? CustomerInput.optionalLong(body, "customerId")
+            : CustomerInput.requiredLong(body, "customerId");
     List<Long> propertyIds = propertyIds(body);
     Long requestedManager = CustomerInput.optionalLong(body, "managerMembershipId");
     LocalDate start = CustomerInput.requiredDate(body, "periodStartDate");
@@ -112,22 +119,20 @@ public class VisitCoordinationCommandService {
     if (propertyIds.size() > VisitCandidateProperty.MAX_PER_COORDINATION) {
       throw new BusinessException(ErrorCode.CANDIDATE_LIMIT_EXCEEDED);
     }
-    CustomerSummary customer = customerReferences.resolveFinal(principal.officeId(), customerId);
-    if (customer.archived()) {
-      throw new BusinessException(ErrorCode.CUSTOMER_ARCHIVED);
-    }
+    Long finalCustomerId = resolveCustomer(principal, customerId);
     requireAssignableManager(principal.officeId(), managerId);
     List<PropertySummary> properties = new ArrayList<>();
     for (Long propertyId : propertyIds) {
       properties.add(candidateAdmission.admit(principal, propertyId));
     }
-    assignmentGate.requireAssignedCustomer(principal, customerId, customer.customerId());
+    if (finalCustomerId != null) {
+      assignmentGate.requireAssignedCustomer(principal, customerId, finalCustomerId);
+    }
     assignmentGate.requireAssignedProperties(principal, propertyIds);
 
     VisitCoordination coordination =
         coordinationRepository.saveAndFlush(
-            VisitCoordination.open(
-                principal.officeId(), customer.customerId(), managerId, start, end));
+            VisitCoordination.open(principal.officeId(), finalCustomerId, managerId, start, end));
     statusService.recordOpening(coordination, StatusChangeSource.STAFF, principal.membershipId());
     List<VisitCoordinationCreateResponse.Candidate> saved = new ArrayList<>();
     int order = 1;
@@ -180,11 +185,7 @@ public class VisitCoordinationCommandService {
     }
     Long managerId = source.getManagerMembershipId();
     requireDeputyAllowed(principal, managerId);
-    CustomerSummary customer =
-        customerReferences.resolveFinal(principal.officeId(), source.getCustomerId());
-    if (customer.archived()) {
-      throw new BusinessException(ErrorCode.CUSTOMER_ARCHIVED);
-    }
+    Long finalCustomerId = resolveCustomer(principal, source.getCustomerId());
     requireAssignableManager(principal.officeId(), managerId);
     List<VisitCandidateProperty> sourceCandidates = new ArrayList<>();
     List<PropertySummary> properties = new ArrayList<>();
@@ -203,14 +204,14 @@ public class VisitCoordinationCommandService {
     if (sourceCandidates.isEmpty()) {
       throw new BusinessException(ErrorCode.CANDIDATE_NOT_ALLOWED);
     }
-    assignmentGate.requireAssignedCustomer(
-        principal, source.getCustomerId(), customer.customerId());
+    if (finalCustomerId != null) {
+      assignmentGate.requireAssignedCustomer(principal, source.getCustomerId(), finalCustomerId);
+    }
     assignmentGate.requireAssignedProperties(
         principal, sourceCandidates.stream().map(VisitCandidateProperty::getPropertyId).toList());
     VisitCoordination coordination =
         coordinationRepository.saveAndFlush(
-            VisitCoordination.open(
-                principal.officeId(), customer.customerId(), managerId, start, end));
+            VisitCoordination.open(principal.officeId(), finalCustomerId, managerId, start, end));
     statusService.recordOpening(coordination, StatusChangeSource.STAFF, principal.membershipId());
     List<ScheduleOutcomeResponses.CandidateRef> saved = new ArrayList<>();
     for (int index = 0; index < properties.size(); index++) {
@@ -240,6 +241,59 @@ public class VisitCoordinationCommandService {
         TimeRules.toDisplayOffset(coordination.getCreatedAt()),
         TimeRules.toDisplayOffset(coordination.getUpdatedAt()),
         coordination.getVersion());
+  }
+
+  private Long resolveCustomer(StaffPrincipal principal, Long customerId) {
+    if (customerId == null) {
+      if (!deferredCustomer.enabled()) {
+        throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+      }
+      return null;
+    }
+    CustomerSummary customer = customerReferences.resolveFinal(principal.officeId(), customerId);
+    if (customer.archived()) {
+      throw new BusinessException(ErrorCode.CUSTOMER_ARCHIVED);
+    }
+    return customer.customerId();
+  }
+
+  @Transactional
+  public VisitCustomerAttachResponse attachCustomer(
+      StaffPrincipal principal, Long coordinationId, long expectedVersion, JsonNode body) {
+    consentRestriction.requireWriteAllowed(principal.officeId(), NEW_VISIT_LINK);
+    if (!deferredCustomer.enabled()) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
+    CustomerInput.requireObject(body, Set.of("customerId"));
+    Long requestedId = CustomerInput.requiredLong(body, "customerId");
+    VisitCoordination coordination = access.lock(principal, coordinationId);
+    if (coordination.getVersion() != expectedVersion) {
+      throw BusinessException.versionConflict(coordination.getVersion());
+    }
+    if (coordination.getCustomerId() != null
+        || coordination.getStatus() != CoordinationStatus.TIME_COLLECTING
+        || coordination.getPeriodEndDate().isBefore(TimeRules.displayDate(clock.instant()))) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    requireDeputyAllowed(principal, coordination.getManagerMembershipId());
+    requireAssignableManager(principal.officeId(), coordination.getManagerMembershipId());
+    List<Long> ids =
+        candidateRepository.findByCoordinationIdOrderBySortOrderAscIdAsc(coordinationId).stream()
+            .map(VisitCandidateProperty::getPropertyId)
+            .toList();
+    if (ids.isEmpty()) {
+      throw new BusinessException(ErrorCode.CANDIDATE_NOT_ALLOWED);
+    }
+    assignmentGate.requireAssignedProperties(principal, ids);
+    for (Long id : ids) {
+      candidateAdmission.admit(principal, id);
+    }
+    Long finalId = customerReferences.lockActiveFinalId(principal.officeId(), requestedId);
+    assignmentGate.requireAssignedCustomer(principal, requestedId, finalId);
+    coordination.attachCustomer(finalId, clock.instant());
+    VisitCoordination saved = coordinationRepository.saveAndFlush(coordination);
+    return new VisitCustomerAttachResponse(
+        saved.getId(), saved.getCustomerId(), saved.getVersion());
   }
 
   private void requireDeputyAllowed(StaffPrincipal principal, Long managerId) {

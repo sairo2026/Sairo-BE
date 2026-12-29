@@ -62,12 +62,18 @@ class VisitScheduleIntegrationTest extends VisitSelectionTestBase {
     return s.coordinationId();
   }
 
-  private long coordinationWithBusyItem(
+  private void coordinationWithBusyItem(
       SelectionFixture s, String from, String to, String travelEnd) throws Exception {
-    long property = newProperty(s.cookie());
     long customer =
         insertCustomer(
             s.base().owner().office().getId(), s.base().owner().membership().getId(), "박다른");
+    coordinationWithBusyItem(s, customer, from, to, travelEnd);
+  }
+
+  private void coordinationWithBusyItem(
+      SelectionFixture s, long customer, String from, String to, String travelEnd)
+      throws Exception {
+    long property = newProperty(s.cookie());
     long coordination =
         createCoordination(s.cookie(), customer, null, today(), today().plusDays(10), property)
             .get("coordinationId")
@@ -85,7 +91,6 @@ class VisitScheduleIntegrationTest extends VisitSelectionTestBase {
         from,
         to,
         travelEnd);
-    return coordination;
   }
 
   @Test
@@ -275,11 +280,7 @@ class VisitScheduleIntegrationTest extends VisitSelectionTestBase {
   void 충돌_사전_확인은_담당자_고객_매물_충돌을_구분하고_접근_밖_상대는_가린다() throws Exception {
     SelectionFixture s = selectionFixture();
     coordinationWithBusyItem(s, "10:10", "10:40", null);
-    long customerOverlap = coordinationWithBusyItem(s, "10:20", "10:50", null);
-    jdbcTemplate.update(
-        "UPDATE visit_coordination SET customer_id = ? WHERE id = ?",
-        s.base().customer(),
-        customerOverlap);
+    coordinationWithBusyItem(s, s.base().customer(), "10:20", "10:50", null);
     var other = newStaff(OfficeMembershipRole.OWNER);
     long otherCustomer = insertCustomer(other.office().getId(), other.membership().getId(), "외부고객");
     TestStaffRef otherRef = new TestStaffRef(other.office().getId(), other.membership().getId());

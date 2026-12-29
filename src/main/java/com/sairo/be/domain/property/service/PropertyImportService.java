@@ -54,7 +54,7 @@ public class PropertyImportService {
         .toList();
   }
 
-  @Transactional(readOnly = true)
+  @Transactional
   public ImportedRecordState inspect(long officeId, long propertyId) {
     return importRepository.inspect(officeId, propertyId);
   }

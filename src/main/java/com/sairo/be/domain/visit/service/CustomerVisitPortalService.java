@@ -710,7 +710,7 @@ public class CustomerVisitPortalService {
             .findById(coordinationId)
             .orElseThrow(() -> new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND));
     if (!coordination.getOfficeId().equals(scope.officeId())
-        || !coordination.getCustomerId().equals(scope.customerId())) {
+        || !scope.customerId().equals(coordination.getCustomerId())) {
       throw new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND);
     }
     VisitCustomerLink link =
@@ -767,7 +767,7 @@ public class CustomerVisitPortalService {
             .findById(coordinationId)
             .orElseThrow(() -> new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND));
     if (!coordination.getOfficeId().equals(scope.officeId())
-        || !coordination.getCustomerId().equals(scope.customerId())
+        || !scope.customerId().equals(coordination.getCustomerId())
         || !coordination.getStatus().acceptsCustomerResponse()) {
       throw new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND);
     }
@@ -794,7 +794,7 @@ public class CustomerVisitPortalService {
             .findById(current.getCoordinationId())
             .orElseThrow(() -> new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND));
     if (!target.getOfficeId().equals(scope.officeId())
-        || !target.getCustomerId().equals(scope.customerId())) {
+        || !scope.customerId().equals(target.getCustomerId())) {
       throw new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND);
     }
     if (!target.getStatus().acceptsCustomerResponse()) {
@@ -894,6 +894,7 @@ public class CustomerVisitPortalService {
     VisitCoordination coordination =
         coordinations
             .findById(link.getCoordinationId())
+            .filter(found -> found.getCustomerId() != null)
             .orElseThrow(() -> new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND));
     Customer customer =
         customers
@@ -925,6 +926,7 @@ public class CustomerVisitPortalService {
     VisitCoordination coordination =
         coordinations
             .findById(link.getCoordinationId())
+            .filter(found -> found.getCustomerId() != null)
             .orElseThrow(() -> new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND));
     Customer customer =
         customers

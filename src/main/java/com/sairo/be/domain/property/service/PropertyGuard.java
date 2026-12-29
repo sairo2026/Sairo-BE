@@ -85,4 +85,17 @@ public class PropertyGuard {
                   "승인된 대표 또는 직원만 담당자로 지정할 수 있습니다.")));
     }
   }
+
+  public Long approvedOwner(Long officeId) {
+    return managingMemberDirectory.approvedOwner(officeId).orElse(null);
+  }
+
+  public boolean canManage(Long officeId, Long membershipId) {
+    return membershipId != null
+        && managingMemberDirectory
+            .find(membershipId)
+            .filter(member -> officeId.equals(member.officeId()))
+            .filter(ManagingMemberDirectory.ManagingMember::canManageProperty)
+            .isPresent();
+  }
 }

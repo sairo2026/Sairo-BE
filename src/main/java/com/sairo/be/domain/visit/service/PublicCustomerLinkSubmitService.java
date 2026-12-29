@@ -112,7 +112,9 @@ public class PublicCustomerLinkSubmitService {
     // 포털이 잠금 전에 엔티티를 읽었을 수 있으므로 조정 건과 링크를 잠근 뒤 최신 상태로 다시 읽는다.
     entityManager.refresh(coordination);
     entityManager.refresh(link);
-    if (link.isRevoked()) throw new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND);
+    if (coordination.getCustomerId() == null || link.isRevoked()) {
+      throw new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND);
+    }
     if (link.isExpiredAt(now)) throw new BusinessException(ErrorCode.PUBLIC_LINK_EXPIRED);
     if (officeId != null
         && (!officeId.equals(coordination.getOfficeId())

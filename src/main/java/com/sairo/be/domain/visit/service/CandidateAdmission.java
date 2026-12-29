@@ -24,8 +24,7 @@ public class CandidateAdmission {
   public PropertySummary admit(StaffPrincipal principal, Long propertyId) {
     PropertySummary property =
         propertyReferences
-            .find(propertyId)
-            .filter(found -> !found.archived() && !found.listingClosed())
+            .findVisitCandidate(propertyId)
             .orElseThrow(() -> new BusinessException(ErrorCode.CANDIDATE_NOT_ALLOWED));
     if (property.officeId().equals(principal.officeId())) {
       return property;

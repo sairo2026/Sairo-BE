@@ -45,6 +45,7 @@ public class SubscriptionCurrentService {
   private final TermsCatalogService termsCatalogService;
   private final PromotionRepository promotionRepository;
   private final VatCalculator vatCalculator;
+  private final BillingKeyService billingKeyService;
 
   public SubscriptionCurrentService(
       BillingContextService context,
@@ -56,7 +57,8 @@ public class SubscriptionCurrentService {
       TermsAgreementRepository termsAgreementRepository,
       TermsCatalogService termsCatalogService,
       PromotionRepository promotionRepository,
-      VatCalculator vatCalculator) {
+      VatCalculator vatCalculator,
+      BillingKeyService billingKeyService) {
     this.context = context;
     this.priceSelector = priceSelector;
     this.purchaseQuote = purchaseQuote;
@@ -67,6 +69,7 @@ public class SubscriptionCurrentService {
     this.termsCatalogService = termsCatalogService;
     this.promotionRepository = promotionRepository;
     this.vatCalculator = vatCalculator;
+    this.billingKeyService = billingKeyService;
   }
 
   public SubscriptionCurrentResponse current(StaffPrincipal principal) {
@@ -188,6 +191,7 @@ public class SubscriptionCurrentService {
             : null;
 
     Optional<LatestInvoiceRow> latest = queryRepository.findLatestInvoice(officeId);
+    ErrorCode blockedReason = billingKeyService.registrationBlockedReason(officeId);
 
     return new SubscriptionCurrentResponse(
         status.name(),
@@ -229,7 +233,9 @@ public class SubscriptionCurrentService {
         new SubscriptionCurrentResponse.Readiness(
             hasPrice && hasValidConsent(subscription, consentAmount),
             hasBillingKey,
-            legacyPurchaseAvailable),
+            legacyPurchaseAvailable,
+            blockedReason == null,
+            blockedReason == null ? null : blockedReason.name()),
         inReturnPeriod,
         inReturnPeriod
             ? toDisplayOffset(BillingPeriods.returnPeriodEnd(subscription.getEndedAt()))

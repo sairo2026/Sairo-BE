@@ -1,5 +1,6 @@
 package com.sairo.be.domain.visit.dto.response;
 
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -11,11 +12,12 @@ public record VisitCoordinationListResponse(
     int page,
     int size,
     long totalElements,
-    Long filteredCustomerId) {
+    Long filteredCustomerId,
+    boolean deferredCustomerEnabled) {
 
   public record Item(
       Long coordinationId,
-      Long customerId,
+      @Schema(nullable = true) Long customerId,
       String customerName,
       int candidatePropertyCount,
       String managerName,

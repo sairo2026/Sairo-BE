@@ -27,6 +27,32 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
   @Autowired private JdbcClient jdbcClient;
 
   @Test
+  void 대형_숫자_후보에서_이름의_특수문자와_대소문자를_검사하고_두_전화번호를_검색한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long manager = owner.membership().getId();
+    long exact = insertCustomer(office, manager, "고객 A%_\\ 00981 이름");
+    long primary = insertCustomer(office, manager, "기본 번호");
+    long secondary = insertCustomer(office, manager, "보조 번호");
+    long root = insertCustomer(office, manager, "병합 대표");
+    long leaf = insertCustomer(office, manager, "a%_\\ 00981");
+    mergeRow(root, leaf, manager);
+    insertCustomer(office, manager, "고객 Axx\\ 00981 이름");
+    insertCustomer(office, manager, "고객 A%_ 00981 이름");
+    jdbcTemplate.update("UPDATE customer SET phone = '00981' WHERE id = ?", primary);
+    jdbcTemplate.update("UPDATE customer SET secondary_phone = '00-98 1' WHERE id = ?", secondary);
+
+    var large = new CustomerReadRepository(jdbcClient, 100, 20_000, -1, 0);
+    var filter = new CustomerReadRepository.ListFilter("a%_\\ 00981", null, false, null);
+    var expected = large.findKeywordPage(office, filter, 10, 0);
+    assertThat(ids(expected.rows())).containsExactlyInAnyOrder(exact, primary, secondary, root);
+    assertThat(ids(large.findKeywordSlice(office, filter, 10, 0))).isEqualTo(ids(expected.rows()));
+    var page = large.findKeywordPageBounded(office, filter, 2, 1);
+    assertThat(ids(page.rows())).isEqualTo(window(ids(expected.rows()), 1, 2));
+    assertThat(page.total()).isEqualTo(expected.total());
+  }
+
+  @Test
   void 대형_사무소의_희소_검색은_삭제된_병합_멤버를_포함하고_대표를_한번만_센다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var other = newStaff(OfficeMembershipRole.OWNER);
@@ -66,6 +92,36 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
   }
 
   @Test
+  void 기타_역할_상한_건수는_병합된_고객의_이름_원문과_보조_전화_및_역할을_확인한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long manager = owner.membership().getId();
+    long byName = insertCustomer(office, manager, "이름 대표");
+    long leaf = insertCustomer(office, manager, "A%_\\ 00981");
+    long byPhone = insertCustomer(office, manager, "전화 대표");
+    long phone = insertCustomer(office, manager, "이전 고객");
+    long near = insertCustomer(office, manager, "다른 대표");
+    long wildcard = insertCustomer(office, manager, "Axx\\ 00981");
+    mergeRow(byName, leaf, manager);
+    mergeRow(byPhone, phone, manager);
+    mergeRow(near, wildcard, manager);
+    jdbcTemplate.update(
+        "UPDATE customer SET secondary_phone = '00-98 1', deleted_at = now() WHERE id = ?", phone);
+    insertCustomer(other.office().getId(), other.membership().getId(), "A%_\\ 00981");
+
+    var repository = new CustomerReadRepository(jdbcClient);
+    var filter = new CustomerReadRepository.ListFilter("a%_\\ 00981", "OTHER", false, null);
+    assertThat(repository.countListBounded(office, filter, 10)).isEqualTo(2);
+    assertThat(repository.countListBounded(office, filter, 0)).isEqualTo(1);
+    assertThat(repository.countListBounded(other.office().getId(), filter, 10)).isEqualTo(1);
+    jdbcTemplate.update(
+        "INSERT INTO customer_demand_condition (customer_id, deal_type) VALUES (?, 'SALE')", leaf);
+    assertThat(repository.countListBounded(office, filter, 10)).isEqualTo(1);
+    assertThat(repository.countList(office, filter)).isEqualTo(1);
+  }
+
+  @Test
   void 중형_사무소의_병합_검색은_여러_단계의_하위_번호와_이름을_대표로_한번만_반환한다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var other = newStaff(OfficeMembershipRole.OWNER);
@@ -99,6 +155,41 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
   }
 
   @Test
+  void 중형_검색의_전화_조각은_기본과_보조_번호를_이어붙이거나_순서를_바꾸지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long manager = owner.membership().getId();
+    long byName = insertCustomer(office, manager, "Case 00981");
+    long primary = insertCustomer(office, manager, "연락처");
+    long secondary = insertCustomer(office, manager, "보조 연락처");
+    long split = insertCustomer(office, manager, "나뉜 조각");
+    long reversed = insertCustomer(office, manager, "순서 변경");
+    jdbcTemplate.update("UPDATE customer SET phone = '00-98 1' WHERE id = ?", primary);
+    jdbcTemplate.update("UPDATE customer SET secondary_phone = '00-981' WHERE id = ?", secondary);
+    jdbcTemplate.update(
+        "UPDATE customer SET phone = '009', secondary_phone = '81' WHERE id = ?", split);
+    jdbcTemplate.update("UPDATE customer SET phone = '81-900' WHERE id = ?", reversed);
+
+    var scoped = new CustomerReadRepository(jdbcClient, 100, 20_000, 20_000, 0);
+    var filter = new CustomerReadRepository.ListFilter("case 00981", null, false, null);
+    List<Long> expected = oracle(office, filter.keyword(), false, true);
+    assertThat(expected).containsExactlyInAnyOrder(byName, primary, secondary);
+    var defaultProbe = new CustomerReadRepository(jdbcClient);
+    assertThat(ids(defaultProbe.findKeywordSlice(office, filter, 2, 1)))
+        .isEqualTo(window(expected, 1, 2));
+    assertThat(defaultProbe.countListBounded(office, filter, 1)).isEqualTo(2);
+    assertThat(defaultProbe.countListBounded(office, filter, 10)).isEqualTo(expected.size());
+    assertThat(ids(scoped.findKeywordSlice(office, filter, 10, 0))).isEqualTo(expected);
+    var page = scoped.findKeywordPageBounded(office, filter, 1, 1);
+    assertThat(ids(page.rows())).isEqualTo(window(expected, 1, 1));
+    assertThat(page.total()).isEqualTo(expected.size());
+    jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", primary);
+    jdbcTemplate.update("UPDATE customer SET secondary_phone = NULL WHERE id = ?", secondary);
+    assertThat(ids(scoped.findKeywordSlice(office, filter, 10, 0))).containsExactly(byName);
+    assertThat(defaultProbe.countListBounded(office, filter, 10)).isEqualTo(1);
+  }
+
+  @Test
   void 전화번호_검색은_구분자가_있는_보조_번호와_병합_고객에도_같은_결과를_낸다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var other = newStaff(OfficeMembershipRole.OWNER);
@@ -124,6 +215,45 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
     assertThat(ids(repository.findKeywordSlice(office, filter, 10, 0))).isEqualTo(expected);
     assertThat(ids(repository.findKeywordPage(office, filter, 10, 0).rows())).isEqualTo(expected);
     assertThat(repository.countList(office, filter)).isEqualTo(expected.size());
+  }
+
+  @Test
+  void 중형_한_자리_상한_건수는_원본과_병합_대표를_한_번씩만_센다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long manager = owner.membership().getId();
+    long byName = insertCustomer(office, manager, "Case 0");
+    long byPhone = insertCustomer(office, manager, "기본");
+    long bySecondary = insertCustomer(office, manager, "보조");
+    long root = insertCustomer(office, manager, "대표");
+    long member = insertCustomer(office, manager, "병합 원본");
+    long archived = insertCustomer(office, manager, "Case 0");
+    insertCustomer(other.office().getId(), other.membership().getId(), "Case 0");
+    jdbcTemplate.update(
+        "UPDATE customer SET phone = NULL, secondary_phone = NULL WHERE office_id = ?", office);
+    jdbcTemplate.update("UPDATE customer SET phone = '12-03' WHERE id = ?", byPhone);
+    jdbcTemplate.update(
+        "UPDATE customer SET secondary_phone = '34 05' WHERE id IN (?, ?)", bySecondary, member);
+    jdbcTemplate.update(
+        "UPDATE customer SET deleted_at = now() WHERE id IN (?, ?)", archived, member);
+    mergeRow(root, member, manager);
+
+    var filter = new CustomerReadRepository.ListFilter("case 0", null, false, null);
+    var small = new CustomerReadRepository(jdbcClient, 100, 20_000, 20_000, 0);
+    var large = new CustomerReadRepository(jdbcClient, 100, 20_000, -1, 0);
+    var expected = oracle(office, filter.keyword(), false, true);
+    assertThat(expected).containsExactlyInAnyOrder(byName, byPhone, bySecondary, root);
+    for (int limit : List.of(0, 1, 2, 3, 4, 10_000)) {
+      long probe = Math.min(limit + 1, expected.size());
+      assertThat(small.countListBounded(office, filter, limit)).isEqualTo(probe);
+      assertThat(large.countListBounded(office, filter, limit)).isEqualTo(probe);
+    }
+    jdbcTemplate.update("UPDATE customer SET name = 'Case 0' WHERE id = ?", root);
+    assertThat(small.countListBounded(office, filter, 10)).isEqualTo(4);
+    jdbcTemplate.update("UPDATE customer SET secondary_phone = NULL WHERE id = ?", bySecondary);
+    assertThat(small.countListBounded(office, filter, 10)).isEqualTo(3);
+    assertThat(small.countListBounded(other.office().getId(), filter, 10)).isEqualTo(1);
   }
 
   @Test
@@ -736,7 +866,8 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
     long foreign =
         insertCustomer(other.office().getId(), other.membership().getId(), "가상고객 12 타 사무소");
     jdbcTemplate.update(
-        "UPDATE customer SET phone = NULL, secondary_phone = NULL WHERE id IN (?, ?, ?, ?, ?, ?, ?)",
+        "UPDATE customer SET phone = NULL, secondary_phone = NULL WHERE id IN (?, ?, ?, ?, ?, ?,"
+            + " ?)",
         root,
         member,
         both,

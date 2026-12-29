@@ -297,6 +297,9 @@ public class LaunchPaidPromotionService {
 
   /** 전체 스위치가 꺼져 있어도 시험 사무소 목록에 있는 사무소는 대표 시험을 위해 연다. 공개 응답과 다른 사무소에는 영향이 없다. 서버가 사무소 id로만 판정한다. */
   private boolean openFor(long officeId) {
+    if (openings != null && openings.isNewInternalTestOffice(officeId)) {
+      return openings.internalTestManualPaymentOpen(officeId);
+    }
     return enabled
         || testOfficeIds.contains(officeId)
         || (openings != null && openings.isOpen(officeId));
@@ -1800,7 +1803,8 @@ public class LaunchPaidPromotionService {
       @JsonInclude(JsonInclude.Include.NON_NULL) List<CheckItem> checkItems) {
     @Schema(
         description =
-            "월 이용료(정상가)의 공급가액·부가세·합계 분해. totalAmount는 monthlyAmountWon, vatAmount는 vatAmountWon과 같다")
+            "월 이용료(정상가)의 공급가액·부가세·합계 분해. totalAmount는 monthlyAmountWon, vatAmount는 vatAmountWon과"
+                + " 같다")
     @JsonProperty(value = "amountBreakdown", access = JsonProperty.Access.READ_ONLY)
     public AmountBreakdown amountBreakdown() {
       return AmountBreakdown.ofStoredVat(monthlyAmountWon, vatAmountWon);
@@ -1808,7 +1812,8 @@ public class LaunchPaidPromotionService {
 
     @Schema(
         description =
-            "첫 결제 금액의 공급가액·부가세·합계 분해. totalAmount가 실제 첫 결제액이며 firstPaymentAmountWon, vatAmount는 firstPaymentVatAmountWon과 같다")
+            "첫 결제 금액의 공급가액·부가세·합계 분해. totalAmount가 실제 첫 결제액이며 firstPaymentAmountWon, vatAmount는"
+                + " firstPaymentVatAmountWon과 같다")
     @JsonProperty(value = "firstPaymentBreakdown", access = JsonProperty.Access.READ_ONLY)
     public AmountBreakdown firstPaymentBreakdown() {
       return AmountBreakdown.ofStoredVat(firstPaymentAmountWon, firstPaymentVatAmountWon);
@@ -1840,7 +1845,8 @@ public class LaunchPaidPromotionService {
       OffsetDateTime withdrawnAt) {
     @Schema(
         description =
-            "월 이용료(정상가)의 공급가액·부가세·합계 분해. totalAmount는 monthlyAmountWon, vatAmount는 vatAmountWon과 같다")
+            "월 이용료(정상가)의 공급가액·부가세·합계 분해. totalAmount는 monthlyAmountWon, vatAmount는 vatAmountWon과"
+                + " 같다")
     @JsonProperty(value = "amountBreakdown", access = JsonProperty.Access.READ_ONLY)
     public AmountBreakdown amountBreakdown() {
       return AmountBreakdown.ofStoredVat(monthlyAmountWon, vatAmountWon);
@@ -1848,7 +1854,8 @@ public class LaunchPaidPromotionService {
 
     @Schema(
         description =
-            "첫 결제 금액의 공급가액·부가세·합계 분해. totalAmount가 실제 첫 결제액이며 firstPaymentAmountWon, vatAmount는 firstPaymentVatAmountWon과 같다")
+            "첫 결제 금액의 공급가액·부가세·합계 분해. totalAmount가 실제 첫 결제액이며 firstPaymentAmountWon, vatAmount는"
+                + " firstPaymentVatAmountWon과 같다")
     @JsonProperty(value = "firstPaymentBreakdown", access = JsonProperty.Access.READ_ONLY)
     public AmountBreakdown firstPaymentBreakdown() {
       return AmountBreakdown.ofStoredVat(firstPaymentAmountWon, firstPaymentVatAmountWon);

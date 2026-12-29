@@ -64,7 +64,18 @@ public abstract class VisitIntegrationTestBase extends CustomerIntegrationTestBa
 
   protected long newProperty(Cookie cookie) throws Exception {
     propertySequence++;
-    return createProperty(cookie, "후보 매물 " + propertySequence, categoryIdOf("APARTMENT"));
+    long propertyId =
+        createProperty(cookie, "후보 매물 " + propertySequence, categoryIdOf("APARTMENT"));
+    jdbcTemplate.update(
+        """
+        UPDATE property p SET registration_stage = 'ACTIVE', address = ?,
+            managing_membership_id = (SELECT m.id FROM office_membership m
+              WHERE m.office_id = p.office_id AND m.role = 'OWNER' AND m.status = 'APPROVED' LIMIT 1)
+          WHERE p.id = ?
+        """,
+        "시험로 " + propertyId,
+        propertyId);
+    return propertyId;
   }
 
   protected String createBody(

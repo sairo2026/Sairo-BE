@@ -8,7 +8,7 @@ import java.util.List;
 public record VisitCoordinationDetailResponse(
     Long coordinationId,
     String status,
-    Long customerId,
+    @Schema(nullable = true) Long customerId,
     String customerName,
     Long managerMembershipId,
     String managerName,

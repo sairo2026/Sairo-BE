@@ -65,7 +65,9 @@ public class PropertyImportRepository {
   public ImportedRecordState inspect(long officeId, long propertyId) {
     return jdbcClient
         .sql(
-            "SELECT p.version, p.deleted_at IS NOT NULL, p.registration_stage <> 'DRAFT',"
+            "SELECT p.version, p.deleted_at IS NOT NULL, p.registration_stage <> 'DRAFT'"
+                + " AND NOT EXISTS (SELECT 1 FROM entity_lifecycle_event e WHERE e.property_id = p.id"
+                + " AND e.office_id = p.office_id AND e.creation_source = 'IMPORT' AND e.event_type = 'CREATED'),"
                 + " EXISTS (SELECT 1 FROM contract WHERE property_id = p.id),"
                 + " EXISTS (SELECT 1 FROM visit_candidate_property WHERE property_id = p.id)"
                 + " OR EXISTS (SELECT 1 FROM property_access_approval WHERE property_id = p.id)"
@@ -76,7 +78,7 @@ public class PropertyImportRepository {
                 + " OR EXISTS (SELECT 1 FROM property_field_value WHERE property_id = p.id)"
                 + " OR EXISTS (SELECT 1 FROM property_photo WHERE property_id = p.id)"
                 + " OR EXISTS (SELECT 1 FROM task WHERE related_property_id = p.id)"
-                + " FROM property p WHERE p.id = :id AND p.office_id = :officeId")
+                + " FROM property p WHERE p.id = :id AND p.office_id = :officeId FOR UPDATE OF p")
         .param("id", propertyId)
         .param("officeId", officeId)
         .query(

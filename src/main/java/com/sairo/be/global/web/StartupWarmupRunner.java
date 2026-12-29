@@ -100,6 +100,12 @@ public class StartupWarmupRunner implements ApplicationRunner {
               "POST", "/api/customers/count", "{\"criteria\":{\"keyword\":\"예열\"},\"limit\":1000}"),
           new Call(
               "POST",
+              "/api/customers/count",
+              "{\"criteria\":{\"keyword\":\"예열\",\"role\":\"OTHER\"},\"limit\":1000}"),
+          new Call("GET", "/api/notifications?unreadOnly=true&page=0&size=25", null),
+          new Call("POST", "/api/properties/slice", "{\"criteria\":{},\"page\":0,\"size\":25}"),
+          new Call(
+              "POST",
               "/api/properties/slice",
               "{\"criteria\":{\"keyword\":\"예열\"},\"page\":0,\"size\":25}"),
           new Call(
@@ -122,8 +128,8 @@ public class StartupWarmupRunner implements ApplicationRunner {
       SessionRepository sessions,
       Clock clock,
       @Value("${sairo.db.runtime-mode:LEGACY}") String runtimeMode,
-      @Value("${sairo.warmup.rounds:40}") int rounds,
-      @Value("${sairo.warmup.budget:PT25S}") Duration budget) {
+      @Value("${sairo.warmup.rounds:200}") int rounds,
+      @Value("${sairo.warmup.budget:PT45S}") Duration budget) {
     this.context = context;
     this.sessions = sessions;
     this.clock = clock;

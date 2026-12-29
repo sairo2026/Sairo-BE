@@ -119,7 +119,7 @@ public class PropertyReadRepository {
   }
 
   public record ManualSearch(
-      List<String> regionPatterns, MoveInType moveInType, LocalDate moveInBy) {}
+      List<String> regionPatterns, MoveInType moveInType, LocalDate moveInBy, boolean visit) {}
 
   public record ListRow(
       long propertyId,
@@ -337,63 +337,70 @@ public class PropertyReadRepository {
         unitKey == null
             ? "p.id, p.updated_at, p.name, p.address"
             : "p.id, p.updated_at, p.name, p.address, p.address_detail";
+    // 정렬 앞부분에 일치가 모자랄 때만 검사한다. 호실은 상세 주소 원본이 필요하다.
+    String projectedPage = unitKey == null ? projectedKeywordPage() : "";
     // 앞부분만으로 쪽을 채우지 못하면 직접·관계 일치에서 각자 필요한 순위까지 합친다.
     // 직접 일치는 조건에 맞는 행부터 읽어, 희소 검색이 사무소 정렬 색인 전체를 읽지 않게 한다.
     var statement =
         jdbcClient
             .sql(
                 """
-            WITH recent AS MATERIALIZED (
-                SELECT %s
-                FROM property p
-                WHERE p.office_id = :officeId AND p.deleted_at IS NULL
-                ORDER BY p.updated_at DESC, p.id DESC LIMIT :prefix
-            ), recent_page AS MATERIALIZED (
-                SELECT ARRAY(
-                    SELECT p.id FROM recent p
-                    WHERE %s OR EXISTS (
-                        SELECT 1 FROM property_owner_occupant oo
-                        WHERE oo.property_id = p.id AND oo.office_id = :officeId
-                          AND (
-                            EXISTS (SELECT 1 FROM customer cu
-                                    WHERE cu.id = oo.customer_id AND cu.office_id = :officeId
-                                      AND lower(cu.name) LIKE :keyword ESCAPE '\\')
-                            OR EXISTS (SELECT 1 FROM customer_merge_log ml
-                                       JOIN customer cu ON cu.id = ml.merged_customer_id
-                                       WHERE ml.primary_customer_id = oo.customer_id
-                                         AND cu.office_id = :officeId
-                                         AND lower(cu.name) LIKE :keyword ESCAPE '\\')
-                          )
-                    )
-                    ORDER BY p.updated_at DESC, p.id DESC LIMIT :limit OFFSET :offset
-                ) AS ids
-            ), page AS MATERIALIZED (
-                SELECT unnest(CASE WHEN cardinality(ids) = :limit THEN ids ELSE ARRAY(
-                    SELECT hit.id FROM (
-                        (SELECT matched.id, matched.updated_at FROM (
-                             SELECT p.id, p.updated_at FROM property p
-                             WHERE p.office_id = :officeId AND p.deleted_at IS NULL AND %s
-                             OFFSET 0
-                         ) matched
-                         ORDER BY matched.updated_at DESC, matched.id DESC LIMIT :matchRows)
-                        UNION
-                        (SELECT p.id, p.updated_at FROM property p
-                         JOIN (SELECT DISTINCT property_id FROM (%s) links) related
-                           ON related.property_id = p.id
-                         WHERE p.office_id = :officeId AND p.deleted_at IS NULL
-                         ORDER BY p.updated_at DESC, p.id DESC LIMIT :matchRows)
-                    ) hit
-                    ORDER BY hit.updated_at DESC, hit.id DESC LIMIT :limit OFFSET :offset
-                ) END) AS id
-                FROM recent_page
-            )
-            SELECT
-            """
+                WITH recent AS MATERIALIZED (
+                    SELECT %s
+                    FROM property p
+                    WHERE p.office_id = :officeId AND p.deleted_at IS NULL
+                    ORDER BY p.updated_at DESC, p.id DESC LIMIT :prefix
+                ), recent_page AS MATERIALIZED (
+                    SELECT ARRAY(
+                        SELECT p.id FROM recent p
+                        WHERE %s OR EXISTS (
+                            SELECT 1 FROM property_owner_occupant oo
+                            WHERE oo.property_id = p.id AND oo.office_id = :officeId
+                              AND (
+                                EXISTS (SELECT 1 FROM customer cu
+                                        WHERE cu.id = oo.customer_id AND cu.office_id = :officeId
+                                          AND lower(cu.name) LIKE :keyword ESCAPE '\\')
+                                OR EXISTS (SELECT 1 FROM customer_merge_log ml
+                                           JOIN customer cu ON cu.id = ml.merged_customer_id
+                                           WHERE ml.primary_customer_id = oo.customer_id
+                                             AND cu.office_id = :officeId
+                                             AND lower(cu.name) LIKE :keyword ESCAPE '\\')
+                              )
+                        )
+                        ORDER BY p.updated_at DESC, p.id DESC LIMIT :limit OFFSET :offset
+                    ) AS ids
+                ), linked AS MATERIALIZED (
+                    SELECT DISTINCT property_id FROM (%s) links
+                ), page AS MATERIALIZED (
+                    SELECT unnest(CASE WHEN cardinality(ids) = :limit THEN ids
+                    %s
+                    ELSE ARRAY(
+                        SELECT hit.id FROM (
+                            (SELECT matched.id, matched.updated_at FROM (
+                                 SELECT p.id, p.updated_at FROM property p
+                                 WHERE p.office_id = :officeId AND p.deleted_at IS NULL AND %s
+                                 OFFSET 0
+                             ) matched
+                             ORDER BY matched.updated_at DESC, matched.id DESC LIMIT :matchRows)
+                            UNION
+                            (SELECT p.id, p.updated_at FROM property p
+                             JOIN linked related
+                               ON related.property_id = p.id
+                             WHERE p.office_id = :officeId AND p.deleted_at IS NULL
+                             ORDER BY p.updated_at DESC, p.id DESC LIMIT :matchRows)
+                        ) hit
+                        ORDER BY hit.updated_at DESC, hit.id DESC LIMIT :limit OFFSET :offset
+                    ) END) AS id
+                    FROM recent_page
+                )
+                SELECT
+                """
                         .formatted(
                             recentColumns,
                             directMatch,
-                            directMatch,
-                            propertiesLinkedToMatchingCustomers())
+                            propertiesLinkedToMatchingCustomers(),
+                            projectedPage,
+                            directMatch)
                     + LIST_COLUMNS
                     + LIST_JOINS
                     + " JOIN page ON page.id = p.id WHERE p.office_id = :officeId"
@@ -408,6 +415,31 @@ public class PropertyReadRepository {
       statement = statement.param("unitKeyword", unitKeyword(unitKey));
     }
     return statement.query(this::mapListRow).list();
+  }
+
+  // 중소 사무소에서는 같은 트랜잭션에서 갱신하는 이름·주소 투영을 한 번 읽는다.
+  // 연락처로 일치한 매물을 합친 뒤 원본 정렬을 적용하며, 건수는 경로 선택에만 쓴다.
+  private static String projectedKeywordPage() {
+    return """
+    WHEN (SELECT active_count FROM property_active_count WHERE office_id = :officeId)
+         <= 20000 THEN ARRAY(
+        SELECT p.id
+        FROM (
+            SELECT r.id FROM property_exact_search_row r
+            WHERE r.office_id = :officeId
+              AND (r.name_folded LIKE :keyword ESCAPE '\\'
+                   OR r.address_folded LIKE :keyword ESCAPE '\\')
+            UNION
+            SELECT property_id FROM linked
+        ) hits
+        CROSS JOIN LATERAL (
+            SELECT id, updated_at FROM property
+            WHERE office_id = :officeId AND id = hits.id AND deleted_at IS NULL
+            OFFSET 0
+        ) p
+        ORDER BY p.updated_at DESC, p.id DESC LIMIT :limit OFFSET :offset
+    )
+    """;
   }
 
   private PropertyPage keywordPage(
@@ -580,7 +612,7 @@ public class PropertyReadRepository {
                       AND p.id IN (%s)
                 ) matched
             ) END
-                """
+            """
                 .formatted(
                     propertiesLinkedToMatchingCustomers(),
                     directMatch,
@@ -650,7 +682,13 @@ public class PropertyReadRepository {
     if (filter.manualSearch() != null) {
       appendManualSearch(where, filter.manualSearch(), params);
     }
-    if (filter.manualSearch() != null || filter.dealType() != null) {
+    if (filter.manualSearch() != null && filter.manualSearch().visit()) {
+      where
+          .append(" AND p.registration_stage = 'ACTIVE' AND NOT ")
+          .append(PropertyOfferRepository.CLOSED_LISTING);
+    }
+    if ((filter.manualSearch() != null && !filter.manualSearch().visit())
+        || filter.dealType() != null) {
       where
           .append(" AND EXISTS (SELECT 1 FROM property_offer o WHERE o.property_id = p.id")
           .append(offerConditions(filter, params))
@@ -722,24 +760,24 @@ public class PropertyReadRepository {
 
   private static String propertiesLinkedToMatchingCustomers() {
     return """
-           WITH matching_names AS MATERIALIZED (
-             SELECT cu.id FROM customer cu
-             WHERE cu.office_id = :officeId AND lower(cu.name) LIKE :keyword ESCAPE '\\'
-           )
-           SELECT link.property_id
-           FROM (
-             SELECT id FROM matching_names
-             UNION
-             SELECT ml.primary_customer_id
-             FROM matching_names mc
-             JOIN customer_merge_log ml ON ml.merged_customer_id = mc.id
-           ) matched_customer
-           CROSS JOIN LATERAL (
-             SELECT oo.property_id FROM property_owner_occupant oo
-             WHERE oo.office_id = :officeId AND oo.customer_id = matched_customer.id
-             OFFSET 0
-           ) link
-        """;
+       WITH matching_names AS MATERIALIZED (
+         SELECT cu.id FROM customer cu
+         WHERE cu.office_id = :officeId AND lower(cu.name) LIKE :keyword ESCAPE '\\'
+       )
+       SELECT link.property_id
+       FROM (
+         SELECT id FROM matching_names
+         UNION
+         SELECT ml.primary_customer_id
+         FROM matching_names mc
+         JOIN customer_merge_log ml ON ml.merged_customer_id = mc.id
+       ) matched_customer
+       CROSS JOIN LATERAL (
+         SELECT oo.property_id FROM property_owner_occupant oo
+         WHERE oo.office_id = :officeId AND oo.customer_id = matched_customer.id
+         OFFSET 0
+       ) link
+    """;
   }
 
   private static void appendManualSearch(
@@ -995,9 +1033,9 @@ public class PropertyReadRepository {
   public List<CoordinationRow> findActiveCoordinations(long officeId, long propertyId) {
     return jdbcClient
         .sql(
-            "SELECT vc.id, vc.status, cu.name FROM visit_candidate_property cp"
+            "SELECT vc.id, vc.status, coalesce(cu.name, '') FROM visit_candidate_property cp"
                 + " JOIN visit_coordination vc ON vc.id = cp.coordination_id"
-                + " JOIN customer cu ON cu.id = vc.customer_id"
+                + " LEFT JOIN customer cu ON cu.id = vc.customer_id AND cu.office_id = vc.office_id"
                 + " WHERE cp.property_id = :propertyId AND vc.office_id = :officeId"
                 + " AND vc.status NOT IN ('VISIT_COMPLETED','VISIT_INCOMPLETE','CANCELLED')"
                 + " ORDER BY vc.id")

@@ -166,6 +166,12 @@ public class MembershipApplicationService {
   @Transactional
   public MembershipInvitationAcceptResponse acceptInvitation(
       Long userId, Long membershipId, MembershipCreateRequest request) {
+    Row peek =
+        repository
+            .find(membershipId)
+            .filter(found -> found.userId() == userId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    advisoryLock.lockSharedForTransaction("billing:internal-test-office:" + peek.officeId());
     Row row = lockOwned(userId, membershipId);
     Instant now = clock.instant();
     if (row.requestSource() != OfficeRequestSource.INVITE || row.invitationAcceptedAt() != null) {
@@ -178,6 +184,13 @@ public class MembershipApplicationService {
     OfficeMembershipRole acceptedRole = row.role();
     if (!MembershipRules.isGenericStaff(request.role())) {
       MembershipRules.requestedRole(request.role(), request.qualificationNumber());
+    }
+    if (internalTestOffice(row.officeId())
+        && (!MembershipRules.isGenericStaff(request.role())
+            || MembershipRules.hasQualificationNumber(request.qualificationNumber())
+            || request.employmentReportConfirmed() != null
+            || request.trainingConfirmed() != null)) {
+      throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
     MembershipRules.requireQualification(
         request.role(),
@@ -217,6 +230,8 @@ public class MembershipApplicationService {
         legalNoticeService.requireMatch(
             LegalNoticeRoute.STAFF_REQUEST, request.legalNoticeConfirmation());
     officeLock.lockExclusive(officeId);
+    advisoryLock.lockSharedForTransaction("billing:internal-test-office:" + officeId);
+    requireVerifiedOffice(officeId);
     advisoryLock.lockForTransaction("membership:user:" + userId);
     List<String> open =
         jdbcClient
@@ -278,13 +293,25 @@ public class MembershipApplicationService {
             .sql(
                 "SELECT count(*) FROM office_registration r JOIN office o ON o.id ="
                     + " r.resulting_office_id WHERE r.resulting_office_id = :id AND r.status ="
-                    + " 'APPROVED' AND o.closed_at IS NULL")
+                    + " 'APPROVED' AND o.closed_at IS NULL AND o.internal_test_id IS NULL AND NOT"
+                    + " billing_internal_test_office(o.id)")
             .param("id", officeId)
             .query(Long.class)
             .single();
     if (found == 0) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
+  }
+
+  private boolean internalTestOffice(long officeId) {
+    return jdbcClient
+        .sql(
+            "SELECT internal_test_id IS NOT NULL OR billing_internal_test_office(id) FROM office"
+                + " WHERE id = :office")
+        .param("office", officeId)
+        .query(Boolean.class)
+        .optional()
+        .orElse(false);
   }
 
   private Row lockOwned(Long userId, Long membershipId) {

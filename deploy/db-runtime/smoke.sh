@@ -207,6 +207,7 @@ role_check=$(sed -n "/^DB_SPLIT_ROLE_CHECK_SQL=\$(cat <<'SQL'\$/,/^SQL\$/p" "$wo
 coverage_check=$(sed -n "/^DB_SPLIT_COVERAGE_SQL=\$(cat <<'SQL'\$/,/^SQL\$/p" "$workdir/../deploy.sh" | sed '1d;$d')
 [[ -n $role_check && -n $coverage_check ]]
 [[ $(migrator <<<"$coverage_check") == f ]]
+bash "$workdir/test-split-status.sh"
 apply_split_grants
 if [[ $(migrator -c "SELECT to_regclass('public.billing_general_flat_rate_evidence') IS NOT NULL") == t ]]; then
     [[ $(migrator -c "SELECT has_table_privilege('sairo_member_runtime','public.billing_general_flat_rate_evidence','INSERT')
@@ -571,6 +572,71 @@ if [[ "$v127_installed" == 1 ]]; then
         SELECT count(*) = 1 FROM row") == t ]]
     echo "SQL_PASS V127 work assignment event and share tables and runtime grants"
 fi
+# Test both the result and the exit status. An interrupted psql may already
+# have printed 't' before the connection failed.
+expect_sql() {
+    local expected=$1 actual
+    shift
+    actual=$("$@") || return 1
+    [[ "$actual" == "$expected" ]]
+}
+installed_tail=$(migrator -c "
+    SELECT count(*) FILTER (WHERE version = '129'),
+           count(*) FILTER (WHERE version = '130'),
+           count(*) FILTER (WHERE version = '131'),
+           count(*) FILTER (WHERE version = '132'),
+           count(*) FILTER (WHERE success IS NOT TRUE)
+      FROM public.flyway_schema_history")
+case "$installed_tail" in
+    '0|0|0|0|0'|'0|1|0|0|0'|'0|1|1|0|0'|'0|1|1|1|0') ;;
+    *) echo "Unexpected Flyway history through V132" >&2; exit 1 ;;
+esac
+IFS='|' read -r _ v130_installed v131_installed v132_installed _ <<<"$installed_tail"
+if [[ "$v130_installed" == 1 ]]; then
+    expect_sql t migrator < "$workdir/verify-v130.sql"
+    migrator -c "GRANT UPDATE (decision) ON public.internal_test_office_application TO sairo_member_runtime"
+    expect_sql f migrator < "$workdir/verify-v130.sql"
+    migrator < "$workdir/apply-v130.sql"
+    expect_sql t migrator < "$workdir/verify-v130.sql"
+    migrator -c "REVOKE UPDATE (reviewed_at) ON public.internal_test_office_application FROM sairo_operator_runtime"
+    expect_sql f migrator < "$workdir/verify-v130.sql"
+    migrator < "$workdir/apply-v130.sql"
+    expect_sql t migrator < "$workdir/verify-v130.sql"
+    expect_sql f sql sairo_member_runtime isolated-member -c "SELECT public.billing_internal_test_office(-1)"
+    expect_sql f sql sairo_operator_runtime isolated-operator -c "SELECT public.billing_internal_test_office(-1)"
+    if sql sairo_member_runtime isolated-member -c \
+        "SELECT 1 FROM public.billing_internal_test_office_event LIMIT 0" >/dev/null 2>&1; then
+        echo "V130 exposed the internal test history to the member runtime" >&2
+        exit 1
+    fi
+    migrator < "$workdir/apply-v89.sql"
+    expect_sql f migrator -c "SELECT bool_or(has_table_privilege('sairo_member_runtime', t, 'DELETE'))
+        FROM unnest(ARRAY['public.application_mail_feedback',
+                          'public.application_mail_suppression']) t"
+    echo "SQL_PASS V130 internal office admission grants"
+fi
+
+if [[ "$v131_installed" == 1 ]]; then
+    expect_sql t migrator < "$workdir/verify-v131.sql"
+    migrator -c "ALTER TABLE public.visit_customer_link DISABLE TRIGGER sairo_require_visit_link_customer"
+    expect_sql f migrator < "$workdir/verify-v131.sql"
+    migrator -c "ALTER TABLE public.visit_customer_link ENABLE TRIGGER sairo_require_visit_link_customer"
+    expect_sql t migrator < "$workdir/verify-v131.sql"
+    echo "SQL_PASS V131 deferred visits require a linked customer before customer links"
+fi
+if [[ "$v132_installed" == 1 ]]; then
+    expect_sql t migrator < "$workdir/verify-v132.sql"
+    migrator -c "GRANT UPDATE ON public.import_permission_event TO sairo_member_runtime"
+    expect_sql f migrator < "$workdir/verify-v132.sql"
+    migrator < "$workdir/apply-v132.sql"
+    expect_sql t migrator < "$workdir/verify-v132.sql"
+    migrator -c "GRANT SELECT ON public.import_permission_event TO sairo_operator_runtime"
+    expect_sql f migrator < "$workdir/verify-v132.sql"
+    migrator < "$workdir/apply-v132.sql"
+    expect_sql t migrator < "$workdir/verify-v132.sql"
+    echo "SQL_PASS V132 append-only import permissions and operator isolation"
+fi
+
 v128_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '128'")
 if [[ "$v128_installed" == 1 ]]; then
@@ -1218,6 +1284,106 @@ if [[ "$v122_installed" == 1 ]]; then
     [[ $(migrator < "$workdir/verify-v122.sql") == t ]]
     echo "ROLLBACK_PASS V122 되돌리기 SQL이 확인 기록 표를 지운 뒤 다시 적용됩니다"
 fi
+# Refusal probes run in a transaction that never commits the fixture, even
+# when an inadvertently weakened guard lets a reversal proceed.
+expect_tail_refusal() {
+    local version=$1 expected=$2 result
+    if result=$({
+        echo 'BEGIN;'
+        cat
+        sed -e '/^BEGIN;$/d' -e 's/^COMMIT;$/ROLLBACK;/' "$workdir/rollback-v$version.sql"
+    } | migrator 2>&1); then
+        echo "V$version reversal unexpectedly accepted protected data" >&2
+        exit 1
+    fi
+    if [[ "$result" != *"$expected"* ]]; then
+        echo "V$version reversal failed before the protected data guard" >&2
+        if [[ "$result" =~ (constraint|relation|column)[[:space:]]+\"([a-z_0-9]+)\" ]]; then
+            echo "V$version fixture object: ${BASH_REMATCH[2]}" >&2
+        fi
+        exit 1
+    fi
+    expect_sql t migrator < "$workdir/verify-v$version.sql"
+    echo "ROLLBACK_GUARD_PASS V$version protected data preserved"
+}
+if [[ "$v132_installed" == 1 ]]; then
+    v132_sql="$workdir/../../src/main/resources/db/migration/V132__staff_import_permissions.sql"
+    expect_tail_refusal 132 'V132 permission history exists' <<'SQL'
+WITH synthetic_user AS (
+    INSERT INTO public.app_user (name, kakao_provider_key)
+    VALUES ('Synthetic permission probe', 'test:permission-probe') RETURNING id
+), actor AS (
+    SELECT id, office_id FROM public.office_membership
+    WHERE role = 'OWNER' AND status = 'APPROVED' ORDER BY id LIMIT 1
+), staff AS (
+    INSERT INTO public.office_membership (user_id, office_id, role, status)
+    SELECT synthetic_user.id, actor.office_id, 'AGENT', 'PENDING'
+    FROM synthetic_user CROSS JOIN actor RETURNING id, office_id, version
+)
+INSERT INTO public.import_permission_event
+    (office_id, membership_id, membership_version, allowed, actor_membership_id)
+SELECT staff.office_id, staff.id, staff.version, false, actor.id FROM staff CROSS JOIN actor;
+SQL
+    migrator < "$workdir/rollback-v132.sql"
+    v132_absent="SELECT to_regclass('public.import_permission_event') IS NULL
+        AND to_regclass('public.import_permission_event_id_seq') IS NULL
+        AND to_regclass('public.ix_import_permission_latest') IS NULL"
+    expect_sql t migrator -c "$v132_absent"
+fi
+if [[ "$v131_installed" == 1 ]]; then
+    v131_sql="$workdir/../../src/main/resources/db/migration/V131__defer_visit_customer_until_link.sql"
+    expect_tail_refusal 131 'V131 unlinked visit data exists' <<'SQL'
+INSERT INTO public.visit_coordination
+    (office_id, customer_id, manager_membership_id, status, period_start_date, period_end_date)
+SELECT office_id, NULL, id, 'TIME_COLLECTING', current_date, current_date + 1
+FROM public.office_membership WHERE role = 'OWNER' AND status = 'APPROVED' ORDER BY id LIMIT 1;
+SQL
+    migrator < "$workdir/rollback-v131.sql"
+    v131_absent="SELECT to_regprocedure('public.sairo_guard_visit_customer_attachment()') IS NULL
+        AND to_regprocedure('public.sairo_require_visit_link_customer()') IS NULL
+        AND NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'public.visit_coordination'::regclass
+            AND conname = 'ck_visit_coordination_deferred_customer')
+        AND EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'public.visit_coordination'::regclass
+            AND attname = 'customer_id' AND attnotnull AND NOT attisdropped)"
+    expect_sql t migrator -c "$v131_absent"
+fi
+
+# Undo the dependent V130 objects before exercising older schema rollbacks.
+if [[ "$v130_installed" == 1 ]]; then
+    v130_sql="$workdir/../../src/main/resources/db/migration/V130__add_internal_test_office_admission.sql"
+    # Exercise each refusal independently. Never commit the synthetic row,
+    # even if the guard accidentally allows the rollback to continue.
+    expect_v130_refusal() {
+        local result
+        if result=$({
+            echo 'BEGIN;'
+            echo "$1"
+            sed -e '/^BEGIN;$/d' -e 's/^COMMIT;$/ROLLBACK;/' "$workdir/rollback-v130.sql"
+        } | migrator 2>&1); then
+            echo "V130 reversal unexpectedly accepted admission data" >&2
+            exit 1
+        fi
+        [[ "$result" == *"V130 admission data exists"* ]]
+        expect_sql t migrator < "$workdir/verify-v130.sql"
+    }
+    expect_v130_refusal "INSERT INTO public.office (name, entity_type, internal_test_id)
+        VALUES ('synthetic reversal probe', 'INDIVIDUAL', gen_random_uuid());"
+    expect_v130_refusal "INSERT INTO public.internal_test_office_application
+        (applicant_user_id, office_name, invited_by_operator_id, invited_at, expires_at)
+        SELECT min(id), 'synthetic reversal probe', (SELECT min(id) FROM public.operator_account),
+               now(), now() + interval '1 hour' FROM public.app_user;"
+    migrator < "$workdir/rollback-v130.sql"
+    expect_sql f migrator < "$workdir/verify-v130.sql"
+    v130_absent="SELECT to_regclass('public.internal_test_office_application') IS NULL
+        AND to_regprocedure('public.sairo_guard_internal_test_office_membership()') IS NULL
+        AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'public.office'::regclass
+            AND attname = 'internal_test_id' AND NOT attisdropped)
+        AND (SELECT count(*) FROM pg_attribute WHERE attrelid = 'public.office'::regclass
+            AND attnotnull AND NOT attisdropped AND attname IN ('registration_authority',
+                'real_estate_license_number','business_registration_number',
+                'representative_name','representative_phone','address')) = 6"
+    expect_sql t migrator -c "$v130_absent"
+fi
 if [[ "$v123_installed" == 1 ]]; then
     v123_sql="$workdir/../../src/main/resources/db/migration/V123__record_member_legal_identity.sql"
     migrator < "$workdir/rollback-v123.sql"
@@ -1307,6 +1473,39 @@ if [[ "$v128_installed" == 1 ]]; then
     echo "ROLLBACK_PASS V128 되돌리기 SQL이 기기 표를 지운 뒤 다시 적용됩니다"
 fi
 
+if [[ "$v130_installed" == 1 ]]; then
+    if { echo 'BEGIN;'; cat "$v130_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
+        echo "V130 unexpected success with injected migration error" >&2
+        exit 1
+    fi
+    expect_sql t migrator -c "$v130_absent"
+    { echo 'BEGIN;'; cat "$v130_sql"; echo 'COMMIT;'; } | migrator
+    migrator < "$workdir/apply-v130.sql"
+    expect_sql t migrator < "$workdir/verify-v130.sql"
+    echo "ROLLBACK_PASS V130 isolated empty schema reversal and reapplication"
+fi
+
+reapply_tail() {
+    local version=$1 source=$2 absence_check=$3
+    if { echo 'BEGIN;'; cat "$source"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
+        echo "V$version unexpected success with injected migration error" >&2
+        exit 1
+    fi
+    expect_sql t migrator -c "$absence_check"
+    { echo 'BEGIN;'; cat "$source"; echo 'COMMIT;'; } | migrator
+    if [[ "$version" == 132 ]]; then
+        migrator < "$workdir/apply-v132.sql"
+    fi
+    expect_sql t migrator < "$workdir/verify-v$version.sql"
+    echo "ROLLBACK_PASS V$version guarded isolated reversal and reapplication"
+}
+if [[ "$v131_installed" == 1 ]]; then
+    reapply_tail 131 "$v131_sql" "$v131_absent"
+fi
+if [[ "$v132_installed" == 1 ]]; then
+    reapply_tail 132 "$v132_sql" "$v132_absent"
+fi
+
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
         -X -qAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -d boundary_restore -U boundary_admin "$@"
@@ -1382,5 +1581,14 @@ if [[ "$v127_installed" == 1 ]]; then
 fi
 if [[ "$v128_installed" == 1 ]]; then
     [[ $(restore_sql < "$workdir/verify-v128.sql") == t ]]
+fi
+if [[ "$v130_installed" == 1 ]]; then
+    expect_sql t restore_sql < "$workdir/verify-v130.sql"
+fi
+if [[ "$v131_installed" == 1 ]]; then
+    expect_sql t restore_sql < "$workdir/verify-v131.sql"
+fi
+if [[ "$v132_installed" == 1 ]]; then
+    expect_sql t restore_sql < "$workdir/verify-v132.sql"
 fi
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"

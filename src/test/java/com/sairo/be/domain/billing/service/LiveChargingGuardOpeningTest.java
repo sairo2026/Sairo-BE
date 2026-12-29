@@ -6,7 +6,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.sairo.be.global.config.BillingProperties;
@@ -54,22 +54,44 @@ class LiveChargingGuardOpeningTest {
   }
 
   @Test
-  void 환경_허용_목록에_있는_사무소는_DB를_조회하지_않는다() {
+  void 환경_허용_목록에_있는_일반_사무소는_개방_이력을_조회하지_않는다() {
     LiveChargingGuard listed = guard(true, LIVE_KEY, false, List.of(4L));
     LiveChargingGuard everyone = guard(true, LIVE_KEY, true, List.of());
 
     assertThat(listed.officeAllowed(4L)).isTrue();
     assertThat(everyone.officeAllowed(9L)).isTrue();
-    verifyNoInteractions(openings);
+    verify(openings, never()).isOpen(anyLong());
   }
 
   @Test
-  void 라이브_키가_없으면_DB를_조회하지_않고_모두_허용한다() {
+  void 라이브_키가_없으면_일반_사무소를_기존대로_허용한다() {
     LiveChargingGuard test = guard(false, "", false, List.of());
 
     assertThat(test.officeAllowed(9L)).isTrue();
     assertThat(test.officeAllowed(null)).isTrue();
-    verifyNoInteractions(openings);
+    verify(openings, never()).isOpen(anyLong());
+  }
+
+  @Test
+  void 신규_내부_시험은_공개_또는_일반_목록과_별개로_별도_승인과_개방을_요구한다() {
+    long officeId = 5L;
+    when(openings.isNewInternalTestOffice(officeId)).thenReturn(true);
+    var guard = guard(true, LIVE_KEY, true, List.of(officeId));
+    assertThat(guard.officeAllowed(officeId)).isFalse();
+    assertThatThrownBy(() -> guard.requireEligibleInternalTestOpening(officeId))
+        .isInstanceOf(BusinessException.class)
+        .extracting("errorCode")
+        .isEqualTo(ErrorCode.FEATURE_NOT_OPEN);
+
+    when(openings.internalTestPaymentApproved(officeId)).thenReturn(true);
+    guard.requireEligibleInternalTestOpening(officeId);
+    assertThat(guard.officeAllowed(officeId)).isFalse();
+
+    when(openings.internalTestManualPaymentOpen(officeId)).thenReturn(true);
+    assertThat(guard.officeAllowed(officeId)).isTrue();
+    guard.requireChargeAllowed(officeId);
+    assertThat(guard.officeAllowedForScheduledRun(officeId)).isFalse();
+    assertThat(guard.officeAllowedForScheduledFirstCharge(officeId)).isFalse();
   }
 
   @Test
@@ -184,7 +206,8 @@ class LiveChargingGuardOpeningTest {
 
     assertThat(test.canRunScheduledCharges()).isTrue();
     assertThat(test.officeAllowedForScheduledRun(3L)).isTrue();
-    verifyNoInteractions(openings);
+    verify(openings).isNewInternalTestOffice(3L);
+    verifyNoMoreInteractions(openings);
   }
 
   @Test
@@ -234,6 +257,8 @@ class LiveChargingGuardOpeningTest {
 
     assertThat(guard.allowedByEnvironment(4L)).isTrue();
     assertThat(guard.allowedByEnvironment(7L)).isFalse();
-    verifyNoInteractions(openings);
+    verify(openings).isNewInternalTestOffice(4L);
+    verify(openings).isNewInternalTestOffice(7L);
+    verifyNoMoreInteractions(openings);
   }
 }

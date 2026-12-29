@@ -16,6 +16,7 @@ import com.sairo.be.domain.property.service.PropertyImportService;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.OfficeConsentRestriction;
+import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
@@ -37,6 +38,7 @@ public class ImportRunTransactions {
     LINKED
   }
 
+  private final ImportPermissions permissions;
   private final ImportBatchRepository batchRepository;
   private final ImportRecordLinkRepository linkRepository;
   private final ImportRowResultRepository rowResultRepository;
@@ -45,8 +47,10 @@ public class ImportRunTransactions {
   private final ImportRecordBodyBuilder bodyBuilder;
   private final Clock clock;
   private final OfficeConsentRestriction consentRestriction;
+  private final OfficeWriteRestriction writeRestriction;
 
   public ImportRunTransactions(
+      ImportPermissions permissions,
       ImportBatchRepository batchRepository,
       ImportRecordLinkRepository linkRepository,
       ImportRowResultRepository rowResultRepository,
@@ -54,7 +58,9 @@ public class ImportRunTransactions {
       PropertyImportService propertyImportService,
       ImportRecordBodyBuilder bodyBuilder,
       Clock clock,
-      OfficeConsentRestriction consentRestriction) {
+      OfficeConsentRestriction consentRestriction,
+      OfficeWriteRestriction writeRestriction) {
+    this.permissions = permissions;
     this.batchRepository = batchRepository;
     this.linkRepository = linkRepository;
     this.rowResultRepository = rowResultRepository;
@@ -63,6 +69,7 @@ public class ImportRunTransactions {
     this.bodyBuilder = bodyBuilder;
     this.clock = clock;
     this.consentRestriction = consentRestriction;
+    this.writeRestriction = writeRestriction;
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -73,8 +80,13 @@ public class ImportRunTransactions {
       NormalizedRow normalized,
       int rowNumber,
       boolean resultRecorded,
+      Long managingMembershipId,
       Instant generation) {
     requireOwnedExecution(batch.getId(), generation);
+    permissions.require(principal, batch.getId());
+    if (writeRestriction.businessDataWriteBlocked(batch.getOfficeId())) {
+      throw new BusinessException(ErrorCode.OFFICE_WRITE_RESTRICTED);
+    }
     consentRestriction.requireWriteAllowed(batch.getOfficeId(), CUSTOMER_DATA_SAVE);
     ImportTargetType type = batch.getTargetType();
     String sourceId = normalized.sourceId();
@@ -92,7 +104,7 @@ public class ImportRunTransactions {
           resultRecorded);
       return RowDisposition.LINKED;
     }
-    long targetId = create(principal, type, normalized);
+    long targetId = create(principal, type, normalized, managingMembershipId);
     linkRepository.save(
         ImportRecordLink.of(
             batch.getId(), batch.getOfficeId(), sourceSystem, type, sourceId, targetId));
@@ -102,6 +114,7 @@ public class ImportRunTransactions {
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public void recordSkipped(
+      StaffPrincipal principal,
       ImportBatch batch,
       int rowNumber,
       ImportSkipReason reason,
@@ -109,14 +122,21 @@ public class ImportRunTransactions {
       boolean resultRecorded,
       Instant generation) {
     requireOwnedExecution(batch.getId(), generation);
+    permissions.require(principal, batch.getId());
     saveResult(
         batch, rowNumber, ImportRowOutcome.SKIPPED, null, reason, matchedEntityId, resultRecorded);
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public void recordFailure(
-      ImportBatch batch, int rowNumber, String reason, boolean resultRecorded, Instant generation) {
+      StaffPrincipal principal,
+      ImportBatch batch,
+      int rowNumber,
+      String reason,
+      boolean resultRecorded,
+      Instant generation) {
     requireOwnedExecution(batch.getId(), generation);
+    permissions.require(principal, batch.getId());
     saveResult(batch, rowNumber, ImportRowOutcome.FAILED, reason, null, null, resultRecorded);
   }
 
@@ -196,7 +216,11 @@ public class ImportRunTransactions {
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 
-  private long create(StaffPrincipal principal, ImportTargetType type, NormalizedRow normalized) {
+  private long create(
+      StaffPrincipal principal,
+      ImportTargetType type,
+      NormalizedRow normalized,
+      Long managingMembershipId) {
     return switch (type) {
       case CUSTOMER -> {
         LocalDate retention =
@@ -207,7 +231,7 @@ public class ImportRunTransactions {
       }
       case PROPERTY ->
           propertyImportService.create(
-              principal, bodyBuilder.property(principal, normalized.values()));
+              principal, bodyBuilder.property(normalized.values(), managingMembershipId));
       case CONTRACT -> throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     };
   }

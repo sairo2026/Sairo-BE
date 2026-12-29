@@ -46,7 +46,8 @@ public final class OpsConsoleResponses {
       long approvedMembershipCount,
       OffsetDateTime createdAt,
       OffsetDateTime updatedAt,
-      long version) {}
+      long version,
+      boolean internalTest) {}
 
   @Schema(description = "고객사 상세")
   public record OperatorOfficeDetailResponse(
@@ -69,7 +70,8 @@ public final class OpsConsoleResponses {
       ReturnGrantSummary returnGrant,
       ArchiveGrantSummary archiveGrant,
       OffsetDateTime updatedAt,
-      long version) {}
+      long version,
+      boolean internalTest) {}
 
   public record RegistrationHistoryItem(
       String fromStatus,

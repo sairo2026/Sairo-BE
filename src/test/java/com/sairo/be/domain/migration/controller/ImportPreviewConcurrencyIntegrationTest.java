@@ -119,7 +119,7 @@ class ImportPreviewConcurrencyIntegrationTest extends ImportIntegrationTestBase 
   }
 
   @Test
-  void 서로_다른_배치의_미리보기는_최대_두_건을_계산하고_사무소가_섞이지_않는다() throws Exception {
+  void 서로_다른_배치의_미리보기는_한_건씩_계산하고_모두_응답하며_사무소가_섞이지_않는다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var other = newStaff(OfficeMembershipRole.OWNER);
     Cookie ownerCookie = cookieOf(owner);
@@ -145,7 +145,7 @@ class ImportPreviewConcurrencyIntegrationTest extends ImportIntegrationTestBase 
     }
 
     verify(fileReader, times(3)).load(any(), any());
-    assertThat(peak.get()).isEqualTo(2);
+    assertThat(peak.get()).isEqualTo(1);
     assertThat(responses).allSatisfy(response -> assertThat(response.getStatus()).isEqualTo(200));
     assertThat(responses.get(0).getContentAsString()).contains("홍길동").doesNotContain("김철수");
     assertThat(responses.get(1).getContentAsString()).contains("김철수").doesNotContain("홍길동");

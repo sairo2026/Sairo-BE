@@ -115,9 +115,16 @@ public class MembershipDecisionService {
     boolean declaredAssistant = legalIdentity == MemberLegalIdentity.ASSISTANT;
     officeLock.lockExclusive(owner.officeId());
     advisoryLock.lockForTransaction("membership-quota:" + owner.officeId());
+    advisoryLock.lockSharedForTransaction("billing:internal-test-office:" + owner.officeId());
     Row row = lockInOffice(owner, membershipId);
     Instant now = clock.instant();
     requireDecidable(row, now);
+    if (internalTestOffice(owner.officeId())
+        && (row.requestSource() != OfficeRequestSource.INVITE
+            || !designatedInternalTestStaff(owner.officeId(), row.userId())
+            || (legalIdentity != null && legalIdentity != MemberLegalIdentity.UNCONFIRMED))) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
     LegalIdentityRules.requireApprovalRoleMatch(legalIdentity, row.role());
     LegalNotice legalNotice =
         legalNoticeService.requireFirstApprovalMatch(
@@ -192,6 +199,7 @@ public class MembershipDecisionService {
     requireApprovedOwner(owner);
     requireWritable(owner);
     OfficeMembershipRole role = MembershipRules.invitedRole(request.role());
+    advisoryLock.lockSharedForTransaction("billing:internal-test-office:" + owner.officeId());
     Long targetUserId =
         jdbcClient
             .sql(
@@ -201,6 +209,11 @@ public class MembershipDecisionService {
             .query(Long.class)
             .optional()
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    if (internalTestOffice(owner.officeId())
+        && (!MembershipRules.isGenericStaff(request.role())
+            || !designatedInternalTestStaff(owner.officeId(), targetUserId))) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
     advisoryLock.lockForTransaction("membership:user:" + targetUserId);
     Long open =
         jdbcClient
@@ -238,6 +251,30 @@ public class MembershipDecisionService {
     sendInvitationMail(request.email().strip(), owner.officeId());
     publishInvitation(id, owner.officeId(), targetUserId, role);
     return MembershipMapper.toInvitation(repository.find(id).orElseThrow());
+  }
+
+  private boolean internalTestOffice(long officeId) {
+    return jdbcClient
+        .sql(
+            "SELECT internal_test_id IS NOT NULL OR billing_internal_test_office(id) FROM office"
+                + " WHERE id = :office")
+        .param("office", officeId)
+        .query(Boolean.class)
+        .optional()
+        .orElse(false);
+  }
+
+  private boolean designatedInternalTestStaff(long officeId, long userId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (SELECT 1 FROM internal_test_office_application
+              WHERE office_id = :office AND staff_user_id = :user AND decision = 'APPROVED')
+            """)
+        .param("office", officeId)
+        .param("user", userId)
+        .query(Boolean.class)
+        .single();
   }
 
   private void requireApprovedOwner(StaffPrincipal owner) {

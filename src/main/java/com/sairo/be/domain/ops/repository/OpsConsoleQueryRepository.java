@@ -52,7 +52,8 @@ public class OpsConsoleQueryRepository {
       long approvedMembershipCount,
       Instant createdAt,
       Instant updatedAt,
-      long version) {}
+      long version,
+      boolean internalTest) {}
 
   public record HistoryRow(
       String fromStatus, String toStatus, String changedByType, String reason, Instant createdAt) {}
@@ -103,9 +104,10 @@ public class OpsConsoleQueryRepository {
           + REGISTRATION_STATUS
           + " AS registration_status, s.status AS subscription_status, (SELECT count(*) FROM"
           + " office_membership m WHERE m.office_id = o.id AND m.status = 'APPROVED') AS"
-          + " approved_count, o.created_at, o.updated_at, o.version FROM office o"
-          + " LEFT JOIN office_registration reg ON reg.resulting_office_id = o.id"
-          + " LEFT JOIN subscription s ON s.office_id = o.id";
+          + " approved_count, o.created_at, o.updated_at, o.version, ((o.internal_test_id IS NOT"
+          + " NULL OR billing_internal_test_office(o.id))) AS internal_test FROM office o LEFT JOIN"
+          + " office_registration reg ON reg.resulting_office_id = o.id LEFT JOIN subscription s ON"
+          + " s.office_id = o.id";
 
   private final JdbcClient jdbcClient;
 
@@ -210,9 +212,11 @@ public class OpsConsoleQueryRepository {
     return jdbcClient
         .sql(
             "SELECT count(*) FILTER (WHERE status = 'TRIAL'), count(*) FILTER (WHERE status ="
-                + " 'ACTIVE'), count(*) FILTER (WHERE status IN ('PAST_DUE_GRACE',"
-                + "'PAST_DUE_RESTRICTED')), count(*) FILTER (WHERE status = 'ENDED') FROM"
-                + " subscription")
+                + " 'ACTIVE'), count(*) FILTER (WHERE status IN"
+                + " ('PAST_DUE_GRACE','PAST_DUE_RESTRICTED')), count(*) FILTER (WHERE status ="
+                + " 'ENDED') FROM subscription s WHERE NOT EXISTS (SELECT 1 FROM office o WHERE"
+                + " o.id = s.office_id AND (o.internal_test_id IS NOT NULL OR"
+                + " billing_internal_test_office(o.id)))")
         .query(
             (rs, i) ->
                 new SubscriptionCounts(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4)))
@@ -223,10 +227,12 @@ public class OpsConsoleQueryRepository {
   public long netCollected(Instant from, Instant to) {
     return jdbcClient
         .sql(
-            "SELECT COALESCE((SELECT sum(amount) FROM billing_invoice WHERE paid_at >= :from"
-                + " AND paid_at < :to), 0) - COALESCE((SELECT sum(refund_amount) FROM"
-                + " refund_request WHERE status = 'COMPLETED' AND resolved_at >= :from AND"
-                + " resolved_at < :to), 0)")
+            "SELECT COALESCE((SELECT sum(i.amount) FROM billing_invoice i JOIN office o ON o.id ="
+                + " i.office_id WHERE i.paid_at >= :from AND i.paid_at < :to AND o.internal_test_id"
+                + " IS NULL AND NOT billing_internal_test_office(o.id)), 0) - COALESCE((SELECT"
+                + " sum(r.refund_amount) FROM refund_request r JOIN office o ON o.id = r.office_id"
+                + " WHERE r.status = 'COMPLETED' AND r.resolved_at >= :from AND r.resolved_at < :to"
+                + " AND o.internal_test_id IS NULL AND NOT billing_internal_test_office(o.id)), 0)")
         .param("from", Timestamp.from(from))
         .param("to", Timestamp.from(to))
         .query(Long.class)
@@ -599,6 +605,7 @@ public class OpsConsoleQueryRepository {
         rs.getLong("approved_count"),
         rs.getTimestamp("created_at").toInstant(),
         rs.getTimestamp("updated_at").toInstant(),
-        rs.getLong("version"));
+        rs.getLong("version"),
+        rs.getBoolean("internal_test"));
   }
 }

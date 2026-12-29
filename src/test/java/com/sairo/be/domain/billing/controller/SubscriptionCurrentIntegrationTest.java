@@ -74,6 +74,7 @@ class SubscriptionCurrentIntegrationTest extends BillingIntegrationTestBase {
         .andExpect(jsonPath("$.paymentMethod").value(nullValue()))
         .andExpect(jsonPath("$.readiness.hasValidConsent").value(false))
         .andExpect(jsonPath("$.readiness.hasBillingKey").value(false))
+        .andExpect(jsonPath("$.readiness.cardRegistrationAvailable").isBoolean())
         .andExpect(jsonPath("$.isInReturnPeriod").value(false))
         .andExpect(jsonPath("$.returnPeriodEndsAt").value(nullValue()))
         .andExpect(jsonPath("$.officeId").value(owner.office().getId()))

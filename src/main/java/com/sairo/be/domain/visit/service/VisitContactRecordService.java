@@ -122,7 +122,8 @@ public class VisitContactRecordService {
           "memo", FieldErrorCode.INVALID_VALUE, "전화번호 같은 개인정보는 메모에 적지 않습니다.");
     }
     VisitCoordination coordination = access.view(principal, coordinationId);
-    if (coordination.getStatus() == CoordinationStatus.CANCELLED) {
+    if (coordination.getStatus() == CoordinationStatus.CANCELLED
+        || (coordination.getCustomerId() == null && !"APPROVER".equals(party))) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     if (principal.role() == StaffRole.DEPUTY && (outside || consentMethod != null)) {

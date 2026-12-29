@@ -382,6 +382,9 @@ SAIRO_SUPPORT_ENTERPRISE_LEAD_INTAKE_ENABLED=$(jq -er 'if has("enterpriseLeadInt
 SAIRO_WARMUP_ENABLED=$(jq -er 'if has("startupWarmupEnabled") then
   (.startupWarmupEnabled | if type == "boolean" then tostring else error("startupWarmupEnabled must be a boolean") end)
   else "true" end' <<<"${APP_SECRETS_JSON}")
+SAIRO_VISIT_DEFERRED_CUSTOMER_ENABLED=$(jq -er 'if has("visitDeferredCustomerEnabled") then
+  (.visitDeferredCustomerEnabled | if type == "boolean" then tostring else error("visitDeferredCustomerEnabled must be a boolean") end)
+  else "false" end' <<<"${APP_SECRETS_JSON}")
 SAIRO_SMS_PROVIDER=$(jq -r '.smsProvider // "none"' <<<"${APP_SECRETS_JSON}")
 if [[ "${SAIRO_MAIL_PROVIDER}" != "ses" && "${SAIRO_MAIL_PROVIDER}" != "resend" ]]; then
   echo "[deploy] mailProvider must be ses or resend" >&2
@@ -749,6 +752,7 @@ umask 077
   echo "SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED=${SAIRO_SUPPORT_ENTERPRISE_QUOTE_ACCEPTANCE_ENABLED}"
   echo "SAIRO_SUPPORT_ENTERPRISE_LEAD_INTAKE_ENABLED=${SAIRO_SUPPORT_ENTERPRISE_LEAD_INTAKE_ENABLED}"
   echo "SAIRO_WARMUP_ENABLED=${SAIRO_WARMUP_ENABLED}"
+  echo "SAIRO_VISIT_DEFERRED_CUSTOMER_ENABLED=${SAIRO_VISIT_DEFERRED_CUSTOMER_ENABLED}"
   echo "SAIRO_MAIL_FEEDBACK_QUEUE_URL=${SAIRO_MAIL_FEEDBACK_QUEUE_URL}"
   echo "SAIRO_MAIL_FEEDBACK_TOPIC_ARN=${SAIRO_MAIL_FEEDBACK_TOPIC_ARN}"
   echo "SAIRO_SMS_PROVIDER=${SAIRO_SMS_PROVIDER}"
@@ -1094,10 +1098,10 @@ db_split_can_resume_v115() {
   local result target floor starting=-1 minimum=115 recorded_target recorded_tag extra
   [ "${SAIRO_SSM_RUNTIME_SCHEMA_GUARD:-}" = "1" ] || return 1
   target="$(runtime_schema_through "${IMAGE_TAG}")" || return 1
-  [[ "${target}" =~ ^(11[5-9]|12[0-8])$ ]] || return 1
+  [[ "${target}" =~ ^(11[5-9]|12[0-8]|13[0-2])$ ]] || return 1
   [ -f "${RUNTIME_SCHEMA_FLOOR_FILE}" ] || return 1
   floor="$(cat "${RUNTIME_SCHEMA_FLOOR_FILE}")" || return 1
-  [[ "${floor}" =~ ^(11[5-9]|12[0-8])$ ]] || return 1
+  [[ "${floor}" =~ ^(11[5-9]|12[0-8]|13[0-2])$ ]] || return 1
   [ "${floor}" -le "${target}" ] || return 1
   if [ -e "${PENDING_SPLIT_SCHEMA_FILE}" ]; then
     read -r starting recorded_target recorded_tag extra < "${PENDING_SPLIT_SCHEMA_FILE}" || return 1

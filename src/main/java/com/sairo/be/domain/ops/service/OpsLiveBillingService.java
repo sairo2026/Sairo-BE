@@ -115,6 +115,7 @@ public class OpsLiveBillingService {
     requireBilling(operatorId);
     stepUp.require(session);
     requireOpenableOffice(officeId);
+    guard.requireEligibleInternalTestOpening(officeId);
     advisoryLock.lockForTransaction(LOCK_PREFIX + officeId);
     if (read(officeId).open()) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
@@ -188,9 +189,22 @@ public class OpsLiveBillingService {
   }
 
   private void requireOpenableOffice(long officeId) {
+    // 인증 회수와 같은 신청 행에서 직렬화한다. 전용 내부 시험 사무소는 별도 승인 경로를 쓴다.
+    boolean revoked =
+        jdbcClient
+            .sql(
+                "SELECT status <> 'APPROVED' FROM office_registration WHERE resulting_office_id"
+                    + " = :id FOR UPDATE")
+            .param("id", officeId)
+            .query(Boolean.class)
+            .optional()
+            .orElse(false);
+    if (revoked) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
     Boolean closed =
         jdbcClient
-            .sql("SELECT closed_at IS NOT NULL FROM office WHERE id = :id")
+            .sql("SELECT closed_at IS NOT NULL FROM office WHERE id = :id FOR SHARE")
             .param("id", officeId)
             .query(Boolean.class)
             .optional()

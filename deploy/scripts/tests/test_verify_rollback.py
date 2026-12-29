@@ -14,9 +14,11 @@ class ReviewedPins(unittest.TestCase):
         pin = Path(target.__file__).resolve().parents[1] / "db-runtime" / "compat-runtime-sha"
         self.assertEqual(pin.read_text().strip(), target.REVISION)
         self.assertRegex(target.REVISION, r"^[a-f0-9]{40}$")
-        self.assertRegex(target.MANIFEST, r"^sha256:[a-f0-9]{64}$")
-        self.assertRegex(target.CONFIG, r"^sha256:[a-f0-9]{64}$")
-        self.assertNotEqual(target.MANIFEST, target.CONFIG)
+        self.assertEqual(bool(target.MANIFEST), bool(target.CONFIG))
+        if target.MANIFEST:
+            self.assertRegex(target.MANIFEST, r"^sha256:[a-f0-9]{64}$")
+            self.assertRegex(target.CONFIG, r"^sha256:[a-f0-9]{64}$")
+            self.assertNotEqual(target.MANIFEST, target.CONFIG)
 
 
 class RollbackVerification(unittest.TestCase):
@@ -54,6 +56,21 @@ class RollbackVerification(unittest.TestCase):
         self.image["imageManifest"] += " "
         with self.assertRaises(ValueError):
             target.verify(self.response, target.REVISION)
+
+    def test_first_publication_requires_the_locally_built_config(self):
+        config = json.loads(self.image["imageManifest"])["config"]["digest"]
+        with patch.multiple(target, CONFIG="", MANIFEST=""):
+            digest = target.verify(self.response, target.REVISION, config)
+            self.assertEqual(digest, self.image["imageId"]["imageDigest"])
+            for wrong in ("", "sha256:" + "b" * 64):
+                with self.assertRaises(ValueError):
+                    target.verify(self.response, target.REVISION, wrong)
+
+    def test_partial_or_conflicting_pins(self):
+        with patch.object(target, "MANIFEST", ""), self.assertRaises(ValueError):
+            target.verify(self.response, target.REVISION)
+        with self.assertRaises(ValueError):
+            target.verify(self.response, target.REVISION, "sha256:" + "b" * 64)
 
     def test_wrong_config_pin(self):
         with patch.object(target, "CONFIG", "sha256:" + "b" * 64), self.assertRaises(ValueError):

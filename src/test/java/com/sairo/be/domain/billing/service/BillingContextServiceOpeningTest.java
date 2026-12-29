@@ -3,7 +3,9 @@ package com.sairo.be.domain.billing.service;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.sairo.be.domain.billing.entity.Subscription;
@@ -76,12 +78,22 @@ class BillingContextServiceOpeningTest {
   }
 
   @Test
-  void 환경이_허용한_사무소는_DB를_조회하지_않고_통과한다() {
+  void 환경이_허용한_일반_사무소는_시험_분류만_확인한다() {
     assertThatCode(() -> service(true, List.of()).requirePaidRouteAvailable(subscription))
         .doesNotThrowAnyException();
     assertThatCode(() -> service(false, List.of(OFFICE)).requirePaidRouteAvailable(subscription))
         .doesNotThrowAnyException();
-    verifyNoInteractions(openings);
+    verify(openings, times(2)).isNewInternalTestOffice(OFFICE);
+    verifyNoMoreInteractions(openings);
+  }
+
+  @Test
+  void 시험_사무소는_환경_개방만으로_프로모션_첫_결제를_허용하지_않는다() {
+    when(openings.isNewInternalTestOffice(OFFICE)).thenReturn(true);
+    assertThatThrownBy(() -> service(true, List.of(OFFICE)).requirePaidRouteAvailable(subscription))
+        .isInstanceOf(BusinessException.class)
+        .extracting(error -> ((BusinessException) error).getErrorCode())
+        .isEqualTo(ErrorCode.FEATURE_NOT_OPEN);
   }
 
   @Test

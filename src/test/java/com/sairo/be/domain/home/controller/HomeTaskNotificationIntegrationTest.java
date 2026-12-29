@@ -756,6 +756,7 @@ class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
         createTask(s.cookie(), ownerMembership, "지난 업무", today().minusDays(1))
             .get("taskId")
             .longValue();
+    createTask(s.cookie(), ownerMembership, "오늘 업무", today());
 
     mockMvc
         .perform(authedGet("/api/home", s.cookie()))
@@ -770,7 +771,7 @@ class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
         .andExpect(jsonPath("$.coordinationStatusCounts[4].status").value("CONFIRMED"))
         .andExpect(jsonPath("$.coordinationStatusCounts[4].count").value(1))
         .andExpect(jsonPath("$.coordinationStatusCounts[0].count").value(0))
-        .andExpect(jsonPath("$.openTasks.length()").value(1))
+        .andExpect(jsonPath("$.openTasks.length()").value(2))
         .andExpect(jsonPath("$.openTasks[0].taskId").value(overdue))
         .andExpect(jsonPath("$.openTasks[0].overdue").value(true))
         .andExpect(jsonPath("$.openTasks[0].sourceType").value("MANUAL"))
@@ -778,11 +779,19 @@ class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
         .andExpect(jsonPath("$.openTasks[0].assigneeMembershipId").value(ownerMembership))
         .andExpect(jsonPath("$.openFollowupTasks.length()").value(0))
         .andExpect(jsonPath("$.leaseExpiringWithin90DaysCount").value(0))
-        .andExpect(jsonPath("$.calendarDays[?(@.date == '" + today() + "')].visitCount").value(1));
+        .andExpect(jsonPath("$.calendarDays[?(@.date == '" + today() + "')].visitCount").value(1))
+        .andExpect(jsonPath("$.calendarDays[?(@.date == '" + today() + "')].taskCount").value(1));
 
-    Cookie deputy = cookieOf(staffIn(s.base().owner().office(), OfficeMembershipRole.DEPUTY));
+    var deputyStaff = staffIn(s.base().owner().office(), OfficeMembershipRole.DEPUTY);
+    Cookie deputy = cookieOf(deputyStaff);
+    long deputyId = deputyStaff.user().getId();
+    insertNotification(s.base().owner().office().getId(), deputyId, "NOTICE", "NONE", null);
+    insertNotification(null, deputyId, "SECURITY_ALERT", "NONE", null);
+    insertNotification(
+        newStaff(OfficeMembershipRole.OWNER).office().getId(), deputyId, "NOTICE", "NONE", null);
     mockMvc
         .perform(authedGet("/api/home", deputy))
+        .andExpect(jsonPath("$.unreadNotificationCount").value(2))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.todayScheduledVisits.length()").value(0))
         .andExpect(jsonPath("$.activeCoordinationCount").value(0))

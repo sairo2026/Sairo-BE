@@ -101,7 +101,8 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
         org.mockito.Mockito.mock(com.sairo.be.domain.migration.entity.ImportBatch.class);
     org.mockito.Mockito.when(staleBatch.getId()).thenReturn(stuck);
     org.assertj.core.api.Assertions.assertThatThrownBy(
-            () -> importRunTransactions.recordFailure(staleBatch, 1, "x", false, oldGeneration))
+            () ->
+                importRunTransactions.recordFailure(null, staleBatch, 1, "x", false, oldGeneration))
         .isInstanceOf(
             com.sairo.be.domain.migration.service.ImportRunTransactions.StaleExecutionException
                 .class);
@@ -170,7 +171,7 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 새_매물은_초안으로_만들고_단위를_변환해_저장하며_IMPORT_생성_사건을_남긴다() throws Exception {
+  void 유효한_매물은_활성화하고_단위를_변환해_저장하며_IMPORT_생성_사건을_남긴다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
     long batchId = readyPropertyBatch(cookie, "P1,역삼 빌딩,서울 강남구 1,101호,30,5,2026.3.5,공실");
@@ -182,7 +183,7 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
         .containsEntry("name", "역삼 빌딩")
         .containsEntry("address", "서울 강남구 1")
         .containsEntry("address_detail", "101호")
-        .containsEntry("registration_stage", "DRAFT")
+        .containsEntry("registration_stage", "ACTIVE")
         .containsEntry("occupancy_status", "VACANT")
         .containsEntry("maintenance_fee_amount", 50_000L)
         .containsEntry("managing_membership_id", owner.membership().getId());

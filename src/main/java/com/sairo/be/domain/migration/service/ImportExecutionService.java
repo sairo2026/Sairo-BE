@@ -6,6 +6,7 @@ import com.sairo.be.domain.migration.dto.response.ImportExecuteResponse;
 import com.sairo.be.domain.migration.entity.ImportBatch;
 import com.sairo.be.domain.migration.entity.ImportBatchStatus;
 import com.sairo.be.domain.migration.entity.ImportRowOutcome;
+import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.domain.migration.mapper.ImportBatchMapper;
 import com.sairo.be.domain.migration.repository.ImportBatchRepository;
 import com.sairo.be.domain.migration.repository.ImportRowResultRepository;
@@ -59,9 +60,16 @@ public class ImportExecutionService {
   @Transactional
   public ImportExecuteResponse execute(
       StaffPrincipal principal, Long batchId, Long expectedVersion) {
+    return execute(principal, batchId, expectedVersion, null);
+  }
+
+  @Transactional
+  public ImportExecuteResponse execute(
+      StaffPrincipal principal, Long batchId, Long expectedVersion, Long managingMembershipId) {
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     advisoryLock.lockForTransaction("import-quota:" + principal.officeId());
     ImportBatch batch = guard.lock(principal.officeId(), batchId);
+    guard.requirePermission(principal, batchId);
     guard.requireNotManagedBySupport(batchId);
     if (batch.getStatus() != ImportBatchStatus.MAPPING
         && batch.getStatus() != ImportBatchStatus.PREVIEW) {
@@ -72,21 +80,35 @@ public class ImportExecutionService {
     quotaService.requireAvailable(principal.officeId());
     quotaService.requireExecutionSlot(principal.officeId());
     fileReader.requireNoSensitiveMapping(fileReader.latestMapping(batch));
+    if (managingMembershipId != null
+        && (managingMembershipId <= 0 || batch.getTargetType() != ImportTargetType.PROPERTY)) {
+      throw new BusinessException(ErrorCode.INVALID_REQUEST);
+    }
     batch.startExecution();
     ImportBatch saved = batchRepository.saveAndFlush(batch);
     Instant generation = batchRepository.findUpdatedAtById(batchId);
     AfterCommit.run(
         () ->
-            jobExecutor.submit(() -> runService.run(batchId, principal, false, null, generation)));
+            jobExecutor.submit(
+                () ->
+                    runService.run(
+                        batchId, principal, false, null, generation, managingMembershipId)));
     return ImportBatchMapper.toExecute(saved);
   }
 
   @Transactional
   public ImportExecuteResponse retryFailed(
       StaffPrincipal principal, Long batchId, Long expectedVersion) {
+    return retryFailed(principal, batchId, expectedVersion, null);
+  }
+
+  @Transactional
+  public ImportExecuteResponse retryFailed(
+      StaffPrincipal principal, Long batchId, Long expectedVersion, Long managingMembershipId) {
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     advisoryLock.lockForTransaction("import-quota:" + principal.officeId());
     ImportBatch batch = guard.lock(principal.officeId(), batchId);
+    guard.requirePermission(principal, batchId);
     guard.requireNotManagedBySupport(batchId);
     if (batch.getStatus() != ImportBatchStatus.COMPLETED
         && batch.getStatus() != ImportBatchStatus.FAILED) {
@@ -102,11 +124,19 @@ public class ImportExecutionService {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     quotaService.requireExecutionSlot(principal.officeId());
+    if (managingMembershipId != null
+        && (managingMembershipId <= 0 || batch.getTargetType() != ImportTargetType.PROPERTY)) {
+      throw new BusinessException(ErrorCode.INVALID_REQUEST);
+    }
     batch.startExecution();
     ImportBatch saved = batchRepository.saveAndFlush(batch);
     Instant generation = batchRepository.findUpdatedAtById(batchId);
     AfterCommit.run(
-        () -> jobExecutor.submit(() -> runService.run(batchId, principal, true, null, generation)));
+        () ->
+            jobExecutor.submit(
+                () ->
+                    runService.run(
+                        batchId, principal, true, null, generation, managingMembershipId)));
     return ImportBatchMapper.toExecute(saved);
   }
 }

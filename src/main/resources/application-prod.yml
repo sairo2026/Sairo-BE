@@ -60,6 +60,7 @@ sairo:
         enabled: ${SAIRO_PRIVACY_RETENTION_EXTENDED_TARGETS_ENABLED:false}
       max-rows-per-run: ${SAIRO_PRIVACY_RETENTION_MAX_ROWS_PER_RUN:10000}
   visit:
+    deferred-customer-enabled: ${SAIRO_VISIT_DEFERRED_CUSTOMER_ENABLED:false}
     review:
       enabled: ${SAIRO_VISIT_REVIEW_ENABLED:false}
   support:

@@ -266,7 +266,11 @@ public class PropertyQueryService {
       }
       return null;
     }
-    if (!"AVAILABLE".equals(scope)) {
+    boolean visit = "VISIT".equals(scope);
+    if (visit && "DRAFT".equals(request.registrationStage())) {
+      throw invalid("registrationStage", FieldErrorCode.NOT_ALLOWED, "임시저장 매물은 방문 후보로 선택할 수 없습니다.");
+    }
+    if (!visit && !"AVAILABLE".equals(scope)) {
       throw invalid("searchScope", FieldErrorCode.NOT_ALLOWED, "지원하는 검색 범위가 아닙니다.");
     }
     if (Boolean.TRUE.equals(request.archived())) {
@@ -281,7 +285,7 @@ public class PropertyQueryService {
     if (request.moveInBy() != null && type != null && type != MoveInType.FIXED) {
       throw invalid("moveInBy", FieldErrorCode.NOT_ALLOWED, "입주 기한은 입주일이 지정된 매물에만 적용합니다.");
     }
-    return new ManualSearch(regions, type, request.moveInBy());
+    return new ManualSearch(regions, type, request.moveInBy(), visit);
   }
 
   private static <E extends Enum<E>> E enumValue(String field, String raw, Class<E> type) {

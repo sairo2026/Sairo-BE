@@ -26,7 +26,8 @@ public final class OfficeMapper {
         office.getAddress(),
         TimeRules.toDisplayOffset(office.getCreatedAt()),
         TimeRules.toDisplayOffset(office.getUpdatedAt()),
-        office.getVersion());
+        office.getVersion(),
+        office.getInternalTestId() != null);
   }
 
   public static OfficeChangeRequestResponse toChangeResponse(

@@ -66,6 +66,9 @@ public class VisitCustomerLinkService {
   public CustomerLinkIssueResponse issue(StaffPrincipal principal, Long coordinationId) {
     consentRestriction.requireWriteAllowed(principal.officeId(), NEW_VISIT_LINK);
     VisitCoordination coordination = access.lock(principal, coordinationId);
+    if (coordination.getCustomerId() == null) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
     requireIssuable(coordination);
     if (linkRepository.findFirstByCoordinationIdAndRevokedAtIsNull(coordinationId).isPresent()) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
@@ -83,6 +86,9 @@ public class VisitCustomerLinkService {
   @Transactional
   public CustomerLinkReissueResponse reissue(StaffPrincipal principal, Long coordinationId) {
     VisitCoordination coordination = access.lock(principal, coordinationId);
+    if (coordination.getCustomerId() == null) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
     if (coordination.getStatus() != CoordinationStatus.APPLYING) {
       requireIssuable(coordination);
     }

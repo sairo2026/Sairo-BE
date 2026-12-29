@@ -21,16 +21,20 @@ import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.AppUserBuilder;
+import com.sairo.be.support.fixture.BillingFixtures;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
 class MembershipIntegrationTest extends AuthIntegrationTestBase {
@@ -44,6 +48,7 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
   @Autowired private OfficeRepository officeRepository;
   @Autowired private OfficeMembershipRepository officeMembershipRepository;
   @Autowired private MembershipExpiryService expiryService;
+  @Autowired private PlatformTransactionManager transactionManager;
 
   @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
   private com.sairo.be.global.port.stub.StubMailSender stubMail;
@@ -381,6 +386,71 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
                 Long.class,
                 owner.membership().getId()))
         .isEqualTo(1L);
+  }
+
+  @Test
+  void 참여_신청_뒤_내부_시험으로_분류된_사무소의_일반_신청은_승인할_수_없다() throws Exception {
+    long id = pendingRequest(plainUser(), "AGENT");
+    jdbcTemplate.update(
+        "INSERT INTO billing_internal_test_office_event (office_id, action, operator_id, reason)"
+            + " VALUES (?, 'CLASSIFY', ?, '시험')",
+        office.getId(),
+        new BillingFixtures(jdbcTemplate).creatorOperator());
+    for (String body : new String[] {"", "{\"legalStatus\":\"UNCONFIRMED\"}"}) {
+      assertError(
+          post("/api/memberships/" + id + "/approve", body, ownerCookie), ErrorCode.FORBIDDEN);
+    }
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM office_membership WHERE id = ?", String.class, id))
+        .isEqualTo("PENDING");
+  }
+
+  @Test
+  void 시험_분류가_커밋되는_동안_들어온_일반_신청_승인은_기다린_뒤_거절한다() throws Exception {
+    long id = pendingRequest(plainUser(), "AGENT");
+    long operator = new BillingFixtures(jdbcTemplate).creatorOperator();
+    var pool = Executors.newSingleThreadExecutor();
+    try {
+      var approval =
+          new TransactionTemplate(transactionManager)
+              .execute(
+                  tx -> {
+                    jdbcTemplate.update(
+                        "INSERT INTO billing_internal_test_office_event (office_id, action,"
+                            + " operator_id, reason) VALUES (?, 'CLASSIFY', ?, '시험')",
+                        office.getId(),
+                        operator);
+                    var submitted =
+                        pool.submit(
+                            () ->
+                                post("/api/memberships/" + id + "/approve", "", ownerCookie)
+                                    .andReturn()
+                                    .getResponse()
+                                    .getStatus());
+                    boolean waiting = false;
+                    for (int i = 0; i < 100 && !waiting && !submitted.isDone(); i++) {
+                      jdbcTemplate.queryForList("SELECT pg_sleep(0.1)::text", String.class);
+                      waiting =
+                          Boolean.TRUE.equals(
+                              jdbcTemplate.queryForObject(
+                                  "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory'"
+                                      + " AND NOT granted AND pg_backend_pid() = ANY"
+                                      + " (pg_blocking_pids(pid)))",
+                                  Boolean.class));
+                    }
+                    assertThat(waiting).isTrue();
+                    assertThat(submitted.isDone()).isFalse();
+                    return submitted;
+                  });
+      assertThat(approval.get(60, TimeUnit.SECONDS)).isEqualTo(403);
+    } finally {
+      pool.shutdownNow();
+    }
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM office_membership WHERE id = ?", String.class, id))
+        .isEqualTo("PENDING");
   }
 
   @Test

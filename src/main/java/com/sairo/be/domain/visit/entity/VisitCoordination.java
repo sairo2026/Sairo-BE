@@ -30,7 +30,7 @@ public class VisitCoordination {
   @Column(name = "office_id", nullable = false, updatable = false)
   private Long officeId;
 
-  @Column(name = "customer_id", nullable = false, updatable = false)
+  @Column(name = "customer_id")
   private Long customerId;
 
   @Column(name = "manager_membership_id", nullable = false)
@@ -106,6 +106,9 @@ public class VisitCoordination {
     if (next == CoordinationStatus.RESCHEDULE_REQUIRED) {
       throw new IllegalStateException("재조율 필요 전이는 경보 정보와 함께 전용 메서드로만 한다.");
     }
+    if (customerId == null && next != CoordinationStatus.CANCELLED) {
+      throw new IllegalStateException("고객 연결 후에만 조율을 진행할 수 있습니다.");
+    }
     if (!status.canMoveTo(next)) {
       throw new IllegalStateException("허용되지 않는 조율 상태 전이다: " + status + " -> " + next);
     }
@@ -160,6 +163,16 @@ public class VisitCoordination {
         source,
         reason,
         at);
+  }
+
+  public void attachCustomer(Long customerId, Instant at) {
+    if (this.customerId != null
+        || customerId == null
+        || status != CoordinationStatus.TIME_COLLECTING) {
+      throw new IllegalStateException("시간 수집 중인 고객 미연결 조율에만 고객을 연결할 수 있습니다.");
+    }
+    this.customerId = customerId;
+    touch(at);
   }
 
   public void changeManager(Long membershipId, Instant at) {

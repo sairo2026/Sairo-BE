@@ -23,6 +23,31 @@ import tools.jackson.databind.JsonNode;
 class VisitCoordinationCreateIntegrationTest extends VisitIntegrationTestBase {
 
   @Test
+  void 기능_비활성_운영에서는_기존_고객_필수_계약을_유지한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long property = newProperty(cookie);
+    String body =
+        """
+        {"customerId":null,"candidatePropertyIds":[%d],"periodStartDate":"%s","periodEndDate":"%s"}
+        """
+            .formatted(property, today(), today().plusDays(1));
+    mockMvc
+        .perform(authedGet("/api/visit-coordinations", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.deferredCustomerEnabled").value(false));
+    assertFieldError(
+        mockMvc.perform(jsonPostAs("/api/visit-coordinations", body, cookie)),
+        "customerId",
+        "REQUIRED");
+    assertError(
+        mockMvc.perform(
+            jsonPostAs("/api/visit-coordinations/1/customer", "{\"customerId\":1}", cookie)
+                .header("If-Match", 1)),
+        ErrorCode.FEATURE_NOT_OPEN);
+  }
+
+  @Test
   void 대표가_조율을_만들면_시간_수집_중_상태와_후보_순서와_이력이_저장된다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);

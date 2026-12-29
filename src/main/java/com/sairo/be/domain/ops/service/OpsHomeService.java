@@ -222,7 +222,8 @@ public class OpsHomeService {
         returnGrant,
         archiveGrant,
         toDisplayOffset(office.updatedAt()),
-        office.version());
+        office.version(),
+        office.internalTest());
   }
 
   private static String displayPlan(SubscriptionRow row, int memberCount) {
@@ -246,6 +247,7 @@ public class OpsHomeService {
         row.approvedMembershipCount(),
         toDisplayOffset(row.createdAt()),
         toDisplayOffset(row.updatedAt()),
-        row.version());
+        row.version(),
+        row.internalTest());
   }
 }

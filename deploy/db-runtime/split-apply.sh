@@ -2,7 +2,7 @@
 set -euo pipefail
 
 workdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-COVERED_THROUGH=128
+COVERED_THROUGH=132
 DB_CHECK_IMAGE="postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193"
 
 usage() {
@@ -42,11 +42,57 @@ migrator() {
     "${SAIRO_DB_MIGRATOR_PASSWORD:?SAIRO_DB_MIGRATOR_PASSWORD is required}" "$@"
 }
 
-verify() {
-  if [ "$(migrator < "${workdir}/verify-split.sql")" != "t" ]; then
-    echo "[split] runtime roles, PUBLIC privileges or grants are not as required" >&2
-    exit 1
+# One snapshot. V129 has no authorization. A gap, duplicate, failed migration,
+# unknown version or partial stdout from a failed client must stop the transition.
+reviewed_schema() {
+  local counts version
+  counts=$(migrator <<'SQL'
+SELECT count(*) FILTER (WHERE version = '129'),
+       count(*) FILTER (WHERE version = '130'),
+       count(*) FILTER (WHERE version = '131'),
+       count(*) FILTER (WHERE version = '132'),
+       count(*) FILTER (WHERE success IS NOT TRUE),
+       coalesce(max(version::integer) FILTER (WHERE version ~ '^[0-9]+$'), 0)
+FROM public.flyway_schema_history;
+SQL
+  ) || return 1
+  case "$counts" in
+    '0|1|1|1|0|132'|'0|1|1|0|0|131'|'0|1|0|0|0|130') ;;
+    '0|0|0|0|0|'*)
+      version=${counts##*|}
+      if [[ "$counts" != "0|0|0|0|0|$version" || ! "$version" =~ ^([5-9][0-9]|1[0-2][0-9])$ ]] ||
+         (( version < 52 || version > 128 )); then
+        echo "[split] invalid or unsupported Flyway history" >&2
+        return 1
+      fi
+      ;;
+    *) echo "[split] invalid Flyway result or unreviewed V129 migration" >&2; return 1 ;;
+  esac
+  echo "${counts##*|}"
+}
+
+require_verified() {
+  local check=$1 result
+  result=$(migrator < "$workdir/verify-$check.sql") || return 1
+  if [[ "$result" != t ]]; then
+    echo "[split] runtime roles, objects or grants for $check differ" >&2
+    return 1
   fi
+}
+
+verify() {
+  local reviewed version
+  reviewed=$(reviewed_schema) || return 1
+  if [[ -n "${1:-}" && "$reviewed" != "${1:-}" ]]; then
+    echo "[split] Flyway changed while applying the grants" >&2
+    return 1
+  fi
+  require_verified split || return 1
+  for version in 130 131 132; do
+    if (( reviewed >= version )); then
+      require_verified "v$version" || return 1
+    fi
+  done
   echo "[split] runtime roles and grants verified"
 }
 
@@ -89,12 +135,13 @@ FROM public.flyway_schema_history WHERE success AND version ~ '^[0-9]+$';
 SQL
 )
     IFS='|' read -r max_version commerce paid trusted promotion representative contact_record lead_notification refund_closure consent_event guest_consent_event <<<"${info}"
-    if [ "${max_version}" -lt 52 ]; then
-      echo "[split] V52 must be installed before the split grants" >&2
+    reviewed=$(reviewed_schema)
+    if [[ ! "$info" =~ ^[0-9]+(\|[0-9]+){10}$ || "$max_version" != "$reviewed" ]]; then
+      echo "[split] inconsistent Flyway version, verify the migration history" >&2
       exit 1
     fi
-    if [ "${max_version}" -gt "${COVERED_THROUGH}" ]; then
-      echo "[split] V${max_version} is newer than the reviewed grants (V${COVERED_THROUGH}); add its grant script first" >&2
+    if (( max_version > COVERED_THROUGH )); then
+      echo "[split] target exceeds the reviewed grant scripts" >&2
       exit 1
     fi
     if { [ "${max_version}" -ge 53 ] && [ "${trusted}" != 1 ]; }       || { [ "${max_version}" -ge 54 ] && [ "${commerce}" != 3 ]; }       || { [ "${max_version}" -ge 57 ] && [ "${paid}" != 1 ]; }       || { [ "${max_version}" -ge 61 ] && [ "${promotion}" != 1 ]; }       || { [ "${max_version}" -ge 62 ] && [ "${representative}" != 1 ]; } || { [ "${max_version}" -ge 64 ] && [ "${contact_record}" != 1 ]; } \
@@ -409,9 +456,17 @@ SQL
         exit 1
       fi
     fi
-    verify
-    migrator -v covered="${max_version}" < "${workdir}/mark-split.sql"
-    if [ "$(migrator -c "SELECT obj_description('public.flyway_schema_history'::regclass, 'pg_class')")" != "sairo-split-grants-through=${max_version}" ]; then
+    if (( max_version >= 130 )); then
+      migrator < "$workdir/apply-v130.sql"
+    fi
+    # V131 changes the constraints on existing APP tables. No new grant.
+    if (( max_version >= 132 )); then
+      migrator < "$workdir/apply-v132.sql"
+    fi
+    verify "$max_version"
+    migrator -v covered="$max_version" < "$workdir/mark-split.sql"
+    marker=$(migrator -c "SELECT obj_description('public.flyway_schema_history'::regclass, 'pg_class')")
+    if [[ "$marker" != "sairo-split-grants-through=$max_version" ]]; then
       echo "[split] Flyway advanced while applying the grants; reapply the reviewed grant scripts" >&2
       exit 1
     fi
@@ -421,6 +476,11 @@ SQL
     verify
     ;;
   rollback)
+    reviewed=$(reviewed_schema)
+    if (( reviewed >= 130 )); then
+      echo "[split] legacy runtime downgrade is not reviewed for V130+; keep the split roles" >&2
+      exit 1
+    fi
     migrator < "${workdir}/rollback-v52.sql"
     migrator <<<"COMMENT ON TABLE public.flyway_schema_history IS NULL;"
     echo "[split] runtime grants revoked and the coverage marker cleared"

@@ -121,11 +121,29 @@ public class LiveChargingGuard {
   }
 
   public boolean officeAllowed(Long officeId) {
-    return allowedByEnvironment(officeId)
-        || (officeId != null && openings != null && openings.isOpen(officeId));
+    if (isNewInternalTestOffice(officeId)) {
+      return openings.internalTestManualPaymentOpen(officeId);
+    }
+    return ordinaryEnvironmentAllowance(officeId) || officeOpened(officeId);
   }
 
   public boolean allowedByEnvironment(Long officeId) {
+    return isNewInternalTestOffice(officeId)
+        ? openings.internalTestPaymentApproved(officeId)
+        : ordinaryEnvironmentAllowance(officeId);
+  }
+
+  public void requireEligibleInternalTestOpening(Long officeId) {
+    if (isNewInternalTestOffice(officeId) && !openings.internalTestPaymentApproved(officeId)) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
+  }
+
+  private boolean isNewInternalTestOffice(Long officeId) {
+    return officeId != null && openings != null && openings.isNewInternalTestOffice(officeId);
+  }
+
+  private boolean ordinaryEnvironmentAllowance(Long officeId) {
     if (!liveKey) {
       return true;
     }
@@ -135,14 +153,20 @@ public class LiveChargingGuard {
   }
 
   public boolean officeAllowedForScheduledRun(Long officeId) {
+    if (isNewInternalTestOffice(officeId)) {
+      return false;
+    }
     if (!liveKey) {
       return true;
     }
-    return publicLiveBillingEnabled ? allowedByEnvironment(officeId) : officeOpened(officeId);
+    return publicLiveBillingEnabled
+        ? ordinaryEnvironmentAllowance(officeId)
+        : officeOpened(officeId);
   }
 
   public boolean officeAllowedForScheduledFirstCharge(Long officeId) {
-    return !liveKey || (publicLiveBillingEnabled && allowedByEnvironment(officeId));
+    return !isNewInternalTestOffice(officeId)
+        && (!liveKey || (publicLiveBillingEnabled && ordinaryEnvironmentAllowance(officeId)));
   }
 
   public void requireScheduledOfficeAllowed(Long officeId) {

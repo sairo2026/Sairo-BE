@@ -3,27 +3,33 @@ import hashlib
 import json
 import sys
 
-# Review these three values together after publishing a new rollback baseline.
-REVISION = "53e18d695d07c3e721554b1d8e7b881578fb2237"
-MANIFEST = "sha256:6630fbd52d3dbe6f1b74bf054ed67696d5e7f69c689a5ed56f7a4c27a333eda0"
-CONFIG = "sha256:237d532b1f2ae7d4ddfbf1c384d4afe27b7198f4c98515d72fd6ebde934e8331"
+# 새 복귀 기준은 main 배포가 처음 게시한다. 게시 뒤 MANIFEST와 CONFIG를 함께 고정한다.
+REVISION = "1cc9d84b7e9dc00dce8a62f0d7dda4c7cf656528"
+MANIFEST = ""
+CONFIG = ""
 
 
-def verify(result, revision):
+def verify(result, revision, reviewed_config=""):
+    if bool(MANIFEST) != bool(CONFIG) or (CONFIG and reviewed_config not in ("", CONFIG)):
+        raise ValueError("Inconsistent rollback pins")
+    config = CONFIG or reviewed_config
+    if not config.startswith("sha256:") or len(config) != 71:
+        raise ValueError("Rollback config digest is not reviewed")
     if revision != REVISION or result["failures"] or len(result["images"]) != 1:
         raise ValueError("Missing or ambiguous rollback image")
     image = result["images"][0]
     identity = image["imageId"]
     if (image["repositoryName"] != "sairo-be" or identity["imageTag"] != REVISION
-            or identity["imageDigest"] != MANIFEST):
+            or (MANIFEST and identity["imageDigest"] != MANIFEST)):
         raise ValueError("Unexpected rollback image identity")
     body = image["imageManifest"]
-    if "sha256:" + hashlib.sha256(body.encode("utf-8")).hexdigest() != MANIFEST:
+    if "sha256:" + hashlib.sha256(body.encode("utf-8")).hexdigest() != identity["imageDigest"]:
         raise ValueError("Rollback manifest digest mismatch")
-    if json.loads(body)["config"]["digest"] != CONFIG:
+    if json.loads(body)["config"]["digest"] != config:
         raise ValueError("Rollback config digest mismatch")
+    return identity["imageDigest"]
 
 
 if __name__ == "__main__":
-    verify(json.load(sys.stdin), sys.argv[1])
-    print(f"Verified rollback image {REVISION} digest {MANIFEST}")
+    digest = verify(json.load(sys.stdin), *sys.argv[1:3])
+    print(f"Verified rollback image {REVISION} digest {digest}")

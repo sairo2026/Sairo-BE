@@ -18,7 +18,7 @@ public class VisitCoordinationReadRepository {
 
   public record ListRow(
       long id,
-      long customerId,
+      Long customerId,
       String customerName,
       long managerMembershipId,
       CoordinationStatus status,
@@ -62,7 +62,7 @@ public class VisitCoordinationReadRepository {
             (rs, rowNum) ->
                 new ListRow(
                     rs.getLong("id"),
-                    rs.getLong("customer_id"),
+                    rs.getObject("customer_id", Long.class),
                     rs.getString("customer_name"),
                     rs.getLong("manager_membership_id"),
                     CoordinationStatus.valueOf(rs.getString("status")),

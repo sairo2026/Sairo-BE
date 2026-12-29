@@ -36,7 +36,8 @@ public record SubscriptionCurrentResponse(
     Long subscriptionId,
     @Schema(
             description =
-                "다음 결제 금액(nextChargeAmount)의 공급가액·부가세·합계 분해. 계약·청구서에 저장된 부가세를 쓰고, nextChargeAmount가 null이면 null. totalAmount는 nextChargeAmount와 같다",
+                "다음 결제 금액(nextChargeAmount)의 공급가액·부가세·합계 분해. 계약·청구서에 저장된 부가세를 쓰고, nextChargeAmount가"
+                    + " null이면 null. totalAmount는 nextChargeAmount와 같다",
             nullable = true)
         AmountBreakdown nextChargeBreakdown) {
 
@@ -48,5 +49,13 @@ public record SubscriptionCurrentResponse(
   public record PaymentMethod(String cardIssuer, String cardLast4, OffsetDateTime registeredAt) {}
 
   public record Readiness(
-      boolean hasValidConsent, boolean hasBillingKey, boolean legacyPurchaseConsentAvailable) {}
+      boolean hasValidConsent,
+      boolean hasBillingKey,
+      boolean legacyPurchaseConsentAvailable,
+      @Schema(description = "조회 시점의 카드 등록창 이용 가능 여부. 등록과 결제 시 재인증 및 권한을 별도 확인한다.")
+          boolean cardRegistrationAvailable,
+      @Schema(
+              description = "카드 등록 제한 사유. FEATURE_NOT_OPEN 또는 PAYMENT_SYSTEM_UNAVAILABLE",
+              nullable = true)
+          String cardRegistrationBlockedReason) {}
 }

@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Profile("!migrate")
@@ -36,6 +37,15 @@ public class CustomerReferenceService {
         guard.find(officeId, readRepository.finalCustomerId(officeId, customerId));
     return new CustomerSummary(
         finalCustomer.getId(), finalCustomer.getName(), finalCustomer.isArchived());
+  }
+
+  /** 연결 작업이 끝날 때까지 최종 고객의 보관·삭제·병합과 직렬화한다. */
+  @Transactional(propagation = Propagation.MANDATORY)
+  public Long lockActiveFinalId(Long officeId, Long customerId) {
+    Customer customer = guard.lockFinal(officeId, customerId);
+    guard.requireNotMerged(customer.getId());
+    guard.requireNotArchived(customer);
+    return customer.getId();
   }
 
   public Map<Long, String> names(Collection<Long> customerIds) {

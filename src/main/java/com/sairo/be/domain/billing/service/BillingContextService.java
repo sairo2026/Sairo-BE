@@ -188,6 +188,9 @@ public class BillingContextService {
   }
 
   private boolean launchPaidPromotionOpenFor(Long officeId) {
+    if (openings != null && openings.isNewInternalTestOffice(officeId)) {
+      return openings.internalTestManualPaymentOpen(officeId);
+    }
     return launchPaidPromotionEnabled
         || (officeId != null && launchPaidPromotionTestOfficeIds.contains(officeId))
         || (officeId != null && openings != null && openings.isOpen(officeId));

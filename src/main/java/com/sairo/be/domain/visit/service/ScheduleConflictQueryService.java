@@ -66,6 +66,9 @@ public class ScheduleConflictQueryService {
 
   public ScheduleConflictResponse conflicts(StaffPrincipal principal, Long coordinationId) {
     VisitCoordination coordination = access.view(principal, coordinationId);
+    if (coordination.getCustomerId() == null) {
+      return new ScheduleConflictResponse(List.of());
+    }
     List<VisitCandidateProperty> candidates =
         candidateRepository.findByCoordinationIdOrderBySortOrderAscIdAsc(coordinationId);
     List<BusyVisit> manager = busyRepository.forManager(coordination.getManagerMembershipId());

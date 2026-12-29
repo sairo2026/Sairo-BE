@@ -80,6 +80,7 @@ public class PublicCustomerTimeReuseService {
     VisitCoordination source = coordination(previous);
     if (target.getId().equals(source.getId())
         || !target.getOfficeId().equals(source.getOfficeId())
+        || target.getCustomerId() == null
         || !target.getCustomerId().equals(source.getCustomerId())) {
       throw new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND);
     }

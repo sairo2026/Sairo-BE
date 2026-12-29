@@ -176,6 +176,7 @@ public class ImportMappingService {
     return transactionTemplate.execute(
         status -> {
           ImportBatch batch = guard.lock(principal.officeId(), batchId);
+          guard.requirePermission(principal, batchId);
           requireMemberMapping(batch, expectedVersion);
           if (!Objects.equals(source.getFileObjectKey(), batch.getFileObjectKey())
               || !Objects.equals(source.getSelectedSheetName(), batch.getSelectedSheetName())) {
@@ -299,7 +300,8 @@ public class ImportMappingService {
               new FieldErrorItem(
                   "mappings[].targetField",
                   FieldErrorCode.INVALID_VALUE,
-                  "제외 사유는 EXCLUDED:EMPTY, EXCLUDED:DUPLICATE, EXCLUDED:NOT_NEEDED, EXCLUDED:SENSITIVE 중 하나여야 합니다."));
+                  "제외 사유는 EXCLUDED:EMPTY, EXCLUDED:DUPLICATE, EXCLUDED:NOT_NEEDED,"
+                      + " EXCLUDED:SENSITIVE 중 하나여야 합니다."));
         }
       } else if (!allowed.contains(target)) {
         errors.add(
