@@ -25,6 +25,7 @@ import com.sairo.be.domain.visit.repository.ApproverProfileRepository;
 import com.sairo.be.domain.visit.repository.ConfirmedVisitRepository;
 import com.sairo.be.domain.visit.repository.ConsentGuestNoticeAckRepository;
 import com.sairo.be.domain.visit.repository.PropertyAccessApprovalRepository;
+import com.sairo.be.domain.visit.repository.RequestNoticeWriter;
 import com.sairo.be.domain.visit.repository.VisitApproverConditionRepository;
 import com.sairo.be.domain.visit.repository.VisitApproverPropertyLinkRepository;
 import com.sairo.be.domain.visit.repository.VisitApproverPropertyLinkRepository.LinkHead;
@@ -68,6 +69,7 @@ public class ApproverConditionService {
   private final ApproverConditionRowRepository rowRepository;
   private final VisitApproverPropertyLinkRepository linkRepository;
   private final ConfirmedVisitRepository confirmedVisits;
+  private final RequestNoticeWriter noticeWriter;
   private final VisitCoordinationRepository coordinationRepository;
   private final CoordinationStatusService statusService;
   private final ConsentGuestNoticeAckRepository ackRepository;
@@ -91,6 +93,7 @@ public class ApproverConditionService {
       ApproverConditionRowRepository rowRepository,
       VisitApproverPropertyLinkRepository linkRepository,
       ConfirmedVisitRepository confirmedVisits,
+      RequestNoticeWriter noticeWriter,
       VisitCoordinationRepository coordinationRepository,
       CoordinationStatusService statusService,
       ConsentGuestNoticeAckRepository ackRepository,
@@ -113,6 +116,7 @@ public class ApproverConditionService {
     this.rowRepository = rowRepository;
     this.linkRepository = linkRepository;
     this.confirmedVisits = confirmedVisits;
+    this.noticeWriter = noticeWriter;
     this.coordinationRepository = coordinationRepository;
     this.statusService = statusService;
     this.ackRepository = ackRepository;
@@ -492,8 +496,7 @@ public class ApproverConditionService {
     TreeSet<Long> coordinationIds = new TreeSet<>();
     for (Violation violation : violations) {
       coordinationIds.add(violation.visit().coordinationId());
-      confirmedVisits.recordConditionChangeNotice(
-          violation.visit().requestId(), violation.visit().applicantMembershipId());
+      noticeWriter.recordConditionChange(violation.visit().requestId());
     }
     for (Long coordinationId : coordinationIds) {
       VisitCoordination coordination =

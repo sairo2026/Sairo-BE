@@ -56,8 +56,6 @@ public class ScheduleResultRepository {
       Long supersedesHistoryId,
       String cancelReasonCode) {}
 
-  public record ClosedRequest(Long requestId, Long applicantMembershipId) {}
-
   public record ApprovalScheduleRow(
       Long itemId,
       Long coordinationId,
@@ -192,18 +190,16 @@ public class ScheduleResultRepository {
         .single();
   }
 
-  public List<ClosedRequest> timeClosedOverlapping(Long propertyId, Instant start, Instant end) {
+  public List<Long> timeClosedOverlapping(Long propertyId, Instant start, Instant end) {
     return jdbcClient
         .sql(
-            "SELECT id, applicant_membership_id FROM visit_request WHERE property_id = :property"
+            "SELECT id FROM visit_request WHERE property_id = :property"
                 + " AND status = 'TIME_CLOSED' AND requested_start_at < :end AND"
                 + " requested_end_at > :start ORDER BY id")
         .param("property", propertyId)
         .param("start", timestamp(start))
         .param("end", timestamp(end))
-        .query(
-            (rs, rowNum) ->
-                new ClosedRequest(rs.getLong("id"), rs.getLong("applicant_membership_id")))
+        .query(Long.class)
         .list();
   }
 

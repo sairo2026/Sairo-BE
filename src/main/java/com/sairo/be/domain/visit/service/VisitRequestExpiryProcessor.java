@@ -5,9 +5,8 @@ import com.sairo.be.domain.visit.entity.RequestStatus;
 import com.sairo.be.domain.visit.entity.RequestStatusSource;
 import com.sairo.be.domain.visit.entity.VisitCoordination;
 import com.sairo.be.domain.visit.entity.VisitRequest;
-import com.sairo.be.domain.visit.entity.VisitRequestNotice;
+import com.sairo.be.domain.visit.repository.RequestNoticeWriter;
 import com.sairo.be.domain.visit.repository.VisitCoordinationRepository;
-import com.sairo.be.domain.visit.repository.VisitRequestNoticeRepository;
 import com.sairo.be.domain.visit.repository.VisitRequestReadRepository;
 import com.sairo.be.domain.visit.repository.VisitRequestReadRepository.OverdueRow;
 import com.sairo.be.domain.visit.repository.VisitRequestRepository;
@@ -26,7 +25,7 @@ public class VisitRequestExpiryProcessor {
   private final VisitCoordinationRepository coordinationRepository;
   private final VisitRequestRepository requestRepository;
   private final VisitRequestReadRepository readRepository;
-  private final VisitRequestNoticeRepository noticeRepository;
+  private final RequestNoticeWriter noticeWriter;
   private final VisitRequestStatusService statusService;
   private final Clock clock;
 
@@ -34,13 +33,13 @@ public class VisitRequestExpiryProcessor {
       VisitCoordinationRepository coordinationRepository,
       VisitRequestRepository requestRepository,
       VisitRequestReadRepository readRepository,
-      VisitRequestNoticeRepository noticeRepository,
+      RequestNoticeWriter noticeWriter,
       VisitRequestStatusService statusService,
       Clock clock) {
     this.coordinationRepository = coordinationRepository;
     this.requestRepository = requestRepository;
     this.readRepository = readRepository;
-    this.noticeRepository = noticeRepository;
+    this.noticeWriter = noticeWriter;
     this.statusService = statusService;
     this.clock = clock;
   }
@@ -69,12 +68,7 @@ public class VisitRequestExpiryProcessor {
         null,
         row.reason());
     if (row.reason().startsWith("GRANT_")) {
-      noticeRepository.save(
-          VisitRequestNotice.of(
-              requestId,
-              request.get().getApplicantMembershipId(),
-              RequestNoticeType.GRANT_REVOKED,
-              now));
+      noticeWriter.record(requestId, RequestNoticeType.GRANT_REVOKED, now);
     }
     return true;
   }

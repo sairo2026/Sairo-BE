@@ -11,14 +11,13 @@ import com.sairo.be.domain.visit.entity.RequestStatus;
 import com.sairo.be.domain.visit.entity.RequestStatusSource;
 import com.sairo.be.domain.visit.entity.VisitCoordination;
 import com.sairo.be.domain.visit.entity.VisitRequest;
-import com.sairo.be.domain.visit.entity.VisitRequestNotice;
 import com.sairo.be.domain.visit.repository.ApplyGrantRepository;
 import com.sairo.be.domain.visit.repository.ApplyGrantRepository.GrantRow;
 import com.sairo.be.domain.visit.repository.ApplyGrantRepository.PendingRequest;
 import com.sairo.be.domain.visit.repository.ApplyGrantRepository.ReceivedRow;
 import com.sairo.be.domain.visit.repository.MembershipNameRepository;
+import com.sairo.be.domain.visit.repository.RequestNoticeWriter;
 import com.sairo.be.domain.visit.repository.VisitCoordinationRepository;
-import com.sairo.be.domain.visit.repository.VisitRequestNoticeRepository;
 import com.sairo.be.domain.visit.repository.VisitRequestRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -78,7 +77,7 @@ public class ApplyGrantService {
   private final VisitCoordinationRepository coordinationRepository;
   private final VisitRequestRepository requestRepository;
   private final VisitRequestStatusService requestStatus;
-  private final VisitRequestNoticeRepository noticeRepository;
+  private final RequestNoticeWriter noticeWriter;
   private final RequestRateLimiter rateLimiter;
   private final AdvisoryLock advisoryLock;
   private final Clock clock;
@@ -92,7 +91,7 @@ public class ApplyGrantService {
       VisitCoordinationRepository coordinationRepository,
       VisitRequestRepository requestRepository,
       VisitRequestStatusService requestStatus,
-      VisitRequestNoticeRepository noticeRepository,
+      RequestNoticeWriter noticeWriter,
       RequestRateLimiter rateLimiter,
       AdvisoryLock advisoryLock,
       Clock clock) {
@@ -104,7 +103,7 @@ public class ApplyGrantService {
     this.coordinationRepository = coordinationRepository;
     this.requestRepository = requestRepository;
     this.requestStatus = requestStatus;
-    this.noticeRepository = noticeRepository;
+    this.noticeWriter = noticeWriter;
     this.rateLimiter = rateLimiter;
     this.advisoryLock = advisoryLock;
     this.clock = clock;
@@ -308,12 +307,7 @@ public class ApplyGrantService {
           RequestStatusSource.SYSTEM,
           null,
           reason);
-      noticeRepository.save(
-          VisitRequestNotice.of(
-              pending.requestId(),
-              request.get().getApplicantMembershipId(),
-              RequestNoticeType.GRANT_REVOKED,
-              now));
+      noticeWriter.record(pending.requestId(), RequestNoticeType.GRANT_REVOKED, now);
       closed.add(pending.requestId());
     }
     return closed;

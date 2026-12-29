@@ -7,15 +7,13 @@ import com.sairo.be.domain.visit.entity.RequestStatusSource;
 import com.sairo.be.domain.visit.entity.StatusChangeSource;
 import com.sairo.be.domain.visit.entity.VisitCoordination;
 import com.sairo.be.domain.visit.entity.VisitRequest;
-import com.sairo.be.domain.visit.entity.VisitRequestNotice;
+import com.sairo.be.domain.visit.repository.RequestNoticeWriter;
 import com.sairo.be.domain.visit.repository.ScheduleItemRepository;
 import com.sairo.be.domain.visit.repository.ScheduleItemRepository.ItemRow;
 import com.sairo.be.domain.visit.repository.ScheduleResultRepository;
-import com.sairo.be.domain.visit.repository.ScheduleResultRepository.ClosedRequest;
 import com.sairo.be.domain.visit.repository.ScheduleResultRepository.HistoryInsert;
 import com.sairo.be.domain.visit.repository.ScheduleResultRepository.ItemHead;
 import com.sairo.be.domain.visit.repository.VisitCustomerLinkRepository;
-import com.sairo.be.domain.visit.repository.VisitRequestNoticeRepository;
 import com.sairo.be.domain.visit.repository.VisitRequestRepository;
 import com.sairo.be.domain.visit.repository.VisitRequestStatusHistoryRepository;
 import com.sairo.be.domain.visit.service.VisitRequestChecker.Slot;
@@ -42,7 +40,7 @@ public class ScheduleOutcomeService {
   private final ScheduleItemRepository itemRepository;
   private final VisitRequestRepository requestRepository;
   private final VisitRequestStatusHistoryRepository historyRepository;
-  private final VisitRequestNoticeRepository noticeRepository;
+  private final RequestNoticeWriter noticeWriter;
   private final VisitCustomerLinkRepository linkRepository;
   private final CoordinationStatusService statusService;
   private final ScheduleStateService stateService;
@@ -53,7 +51,7 @@ public class ScheduleOutcomeService {
       ScheduleItemRepository itemRepository,
       VisitRequestRepository requestRepository,
       VisitRequestStatusHistoryRepository historyRepository,
-      VisitRequestNoticeRepository noticeRepository,
+      RequestNoticeWriter noticeWriter,
       VisitCustomerLinkRepository linkRepository,
       CoordinationStatusService statusService,
       ScheduleStateService stateService,
@@ -62,7 +60,7 @@ public class ScheduleOutcomeService {
     this.itemRepository = itemRepository;
     this.requestRepository = requestRepository;
     this.historyRepository = historyRepository;
-    this.noticeRepository = noticeRepository;
+    this.noticeWriter = noticeWriter;
     this.linkRepository = linkRepository;
     this.statusService = statusService;
     this.stateService = stateService;
@@ -130,16 +128,11 @@ public class ScheduleOutcomeService {
     }
     Set<Long> notified = new LinkedHashSet<>();
     for (Slot slot : freed) {
-      for (ClosedRequest closed :
+      for (Long requestId :
           resultRepository.timeClosedOverlapping(
               item.propertyId(), slot.startsAt(), slot.endsAt())) {
-        if (notified.add(closed.requestId())) {
-          noticeRepository.save(
-              VisitRequestNotice.of(
-                  closed.requestId(),
-                  closed.applicantMembershipId(),
-                  RequestNoticeType.SLOT_REOPENED,
-                  now));
+        if (notified.add(requestId)) {
+          noticeWriter.record(requestId, RequestNoticeType.SLOT_REOPENED, now);
         }
       }
     }
