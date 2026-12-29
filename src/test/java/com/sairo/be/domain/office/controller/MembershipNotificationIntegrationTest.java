@@ -23,9 +23,11 @@ import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.ResultActions;
 
 @IntegrationTest
+@TestPropertySource(properties = "sairo.membership.result-notice.enabled=true")
 class MembershipNotificationIntegrationTest extends AuthIntegrationTestBase {
 
   private static final String AGENT_BODY =
@@ -179,8 +181,10 @@ class MembershipNotificationIntegrationTest extends AuthIntegrationTestBase {
     List<Map<String, Object>> rows = notificationsOf("MEMBERSHIP_RESULT");
     assertThat(rows).extracting(this::recipientOf).containsExactly(applicant.getId());
     Map<String, Object> row = rows.getFirst();
-    assertThat(((Number) row.get("office_id")).longValue()).isEqualTo(office.getId());
-    assertThat(row).containsEntry("target_type", "NONE").containsEntry("target_id", null);
+    assertThat(row)
+        .containsEntry("office_id", null)
+        .containsEntry("target_type", "NONE")
+        .containsEntry("target_id", null);
     assertThat((String) row.get("message")).contains(office.getName()).contains("승인");
     assertThat(pendingEmailDeliveries(row)).isEqualTo(1L);
 
@@ -233,6 +237,36 @@ class MembershipNotificationIntegrationTest extends AuthIntegrationTestBase {
 
     deliveryService.deliverDue();
     assertThat(deliveryStatusOf(row)).isEqualTo("DELIVERED");
+  }
+
+  @Test
+  void 결과_알림_저장이_실패해도_승인과_거절_결정과_이력은_남는다() throws Exception {
+    long approved = requestedMembership(plainUser());
+    long rejected = requestedMembership(plainUser());
+    jdbcTemplate.execute(
+        "CREATE FUNCTION fail_result_notice() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE"
+            + " EXCEPTION 'synthetic'; END $$");
+    jdbcTemplate.execute(
+        "CREATE TRIGGER fail_result_notice BEFORE INSERT ON notification_delivery FOR EACH ROW"
+            + " EXECUTE FUNCTION fail_result_notice()");
+    try {
+      post("/api/memberships/" + approved + "/approve", "", ownerCookie).andExpect(status().isOk());
+      post("/api/memberships/" + rejected + "/reject", "{\"reason\":\"사유\"}", ownerCookie)
+          .andExpect(status().isOk());
+    } finally {
+      jdbcTemplate.execute("DROP TRIGGER fail_result_notice ON notification_delivery");
+      jdbcTemplate.execute("DROP FUNCTION fail_result_notice()");
+    }
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT m.status || '/' || h.to_status FROM office_membership m JOIN"
+                    + " office_membership_status_history h ON h.membership_id = m.id AND h.from_status ="
+                    + " 'PENDING' WHERE m.id IN (?, ?) ORDER BY m.id",
+                String.class,
+                approved,
+                rejected))
+        .containsExactly("APPROVED/APPROVED", "REJECTED/REJECTED");
+    assertThat(notificationsOf("MEMBERSHIP_RESULT")).isEmpty();
   }
 
   @Test
