@@ -32,8 +32,7 @@ public class PropertyBuildingController {
 
   public record PropertyBuildingUnitsRequest(
       @NotBlank @Size(max = 300) String address,
-      @Schema(description = "비우면 전체, 빈 문자열이면 동을 알 수 없는 매물이다.", nullable = true) @Size(max = 10)
-          String dong) {}
+      @Schema(description = "비우면 전체, 빈 문자열이면 동을 알 수 없는 매물이다.", nullable = true) @Size(max = 10) String dong) {}
 
   private final PropertyBuildingService buildingService;
 
