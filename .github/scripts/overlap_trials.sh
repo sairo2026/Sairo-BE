@@ -416,7 +416,7 @@ SQL
     prefix_budget=',"warmup":{"import-budget":"PT0S"}'
   fi
   if [[ "$variant" =~ ^[stur]$ ]]; then
-    prefix_budget+=',"privacy":{"subprocessing-consent":{"enabled":true,"customer-email-gate":true,"launch-guard":true}}'
+    prefix_budget+=',"privacy":{"subprocessing-consent":{"enabled":true,"customer-email-gate":true,"launch-guard":true,"post-grace-policy":"RESTRICT_NEW_CUSTOMER_DATA_WRITES","grace-ends-on":"2026-01-01","effective-on":"2026-01-01"}}'
   fi
   printf -v SPRING_APPLICATION_JSON '{"sairo":{"launch":{"customer-intake":true}%s},"spring":{"data":{"redis":{"database":%d}}}}' "$prefix_budget" "$index"
   export PERF_PGSS=false
