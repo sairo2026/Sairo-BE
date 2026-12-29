@@ -60,6 +60,8 @@ jobs:
           com.sairo.be.domain.office.controller.InternalTestOfficeApplicationIntegrationTest
           com.sairo.be.domain.ops.controller.OperatorRegistrationReviewIntegrationTest
           com.sairo.be.domain.ops.controller.OpsLiveBillingIntegrationTest
+          com.sairo.be.domain.ops.controller.RepresentativeAuthorityIntegrationTest
+          com.sairo.be.domain.ops.controller.RepresentativeSoloPathIntegrationTest
           TESTS
           [[ "${#args[@]}" -gt 0 ]]
           bash deploy/scripts/run-ci-gradle.sh spotlessCheck test "${args[@]}" --no-daemon --continue -PtestMaxHeapSize=2g
