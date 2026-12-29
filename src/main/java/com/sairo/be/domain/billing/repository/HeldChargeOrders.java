@@ -1,6 +1,7 @@
 package com.sairo.be.domain.billing.repository;
 
 import com.sairo.be.domain.billing.service.FailureCategories;
+import com.sairo.be.domain.billing.service.ReconciliationAlertService;
 import com.sairo.be.global.port.PgEnvironment;
 import com.sairo.be.global.port.PgProvenance;
 import com.sairo.be.global.support.TimeRules;
@@ -27,7 +28,8 @@ public class HeldChargeOrders {
       """
       SELECT a.id AS attempt_id, i.id AS invoice_id, i.subscription_id, i.office_id, i.amount,
              a.pg_order_id, a.attempted_at, a.pg_environment, a.pg_merchant_id,
-             a.pg_credential_ref, open_entry.id AS entry_id, open_entry.business_date
+             a.pg_credential_ref, open_entry.id AS entry_id, open_entry.business_date,
+             COALESCE(open_entry.status = 'PG_ONLY', FALSE) AS approval_recorded
         FROM billing_charge_attempt a
         JOIN billing_invoice i ON i.id = a.invoice_id
         LEFT JOIN LATERAL (
@@ -40,7 +42,7 @@ public class HeldChargeOrders {
   private static final String HELD =
       """
        WHERE (a.result = 'VERIFYING'
-              OR (a.result = 'FAILED' AND open_entry.status = 'PG_ONLY')
+              OR (a.result <> 'SUCCESS' AND open_entry.status = 'PG_ONLY')
               OR (a.result = 'FAILED' AND i.status IN ('FAILED', 'CANCELLED')
                   AND COALESCE(a.failure_reason, '') NOT IN (:closed)))
       """;
@@ -57,7 +59,8 @@ public class HeldChargeOrders {
       Instant attemptedAt,
       PgProvenance provenance,
       Long entryId,
-      LocalDate entryDate) {}
+      LocalDate entryDate,
+      boolean approvalRecorded) {}
 
   public List<Order> all() {
     return held("", 0);
@@ -122,7 +125,15 @@ public class HeldChargeOrders {
     return released(" AND i.subscription_id = :id", subscriptionId);
   }
 
-  private List<Order> released(String scope, long id) {
+  public List<Order> released() {
+    return released("", 0);
+  }
+
+  public List<Order> releasedSince(Instant since) {
+    return released(" AND a.resolved_at >= :id", Timestamp.from(since));
+  }
+
+  private List<Order> released(String scope, Object id) {
     return jdbcClient
         .sql(
             ORDER_COLUMNS
@@ -153,7 +164,20 @@ public class HeldChargeOrders {
 
   public void approvalFound(
       String orderId, long invoiceId, long officeId, Long approvedAmount, LocalDate date) {
+    if (isSettledAsPaid(orderId)) {
+      return;
+    }
     insertUnlessOpen("PG_ONLY", orderId, invoiceId, officeId, null, approvedAmount, date);
+  }
+
+  private boolean isSettledAsPaid(String orderId) {
+    return jdbcClient
+        .sql(
+            "SELECT EXISTS (SELECT 1 FROM billing_charge_attempt WHERE pg_order_id = :order"
+                + " AND result = 'SUCCESS')")
+        .param("order", orderId)
+        .query(Boolean.class)
+        .single();
   }
 
   private void insertUnlessOpen(
@@ -199,23 +223,78 @@ public class HeldChargeOrders {
     if (inserted != 1) {
       throw new IllegalStateException("charge order hold was not recorded");
     }
+    recordIncident(
+        invoiceId,
+        ("PG_ONLY".equals(status) ? "승인이 확인됐지만 성공으로 처리하지 않은 결제가 있음." : "결과를 모르는 결제가 있음.")
+            + " 새 결제를 보류함. 주문 "
+            + orderId
+            + " 이동 /ops/billing/reconciliation?businessDate="
+            + date);
   }
 
-  public void closeOpen(String orderId, String reason, String evidence, Instant now) {
+  private void recordIncident(long invoiceId, String line) {
+    String title = ReconciliationAlertService.holdTitle(invoiceId);
+    int updated =
+        jdbcClient
+            .sql(
+                """
+                UPDATE incident_log SET summary = concat_ws(' | ', summary, CAST(:line AS text))
+                 WHERE id = (SELECT max(id) FROM incident_log
+                              WHERE title = :title
+                                AND status IN ('DETECTED', 'CONFIRMED', 'RESPONDING'))
+                """)
+            .param("line", line)
+            .param("title", title)
+            .update();
+    if (updated == 0) {
+      jdbcClient
+          .sql(
+              """
+              INSERT INTO incident_log (title, affected_services, status, detected_at, summary)
+              VALUES (:title, :services, 'DETECTED', now(), :summary)
+              """)
+          .param("title", title)
+          .param("services", ReconciliationAlertService.AFFECTED_SERVICES)
+          .param("summary", ReconciliationAlertService.Severity.CRITICAL + " " + line)
+          .update();
+    }
+  }
+
+  public List<Long> openEntryIds(String orderId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT id FROM billing_reconciliation_entry
+             WHERE pg_order_id = :order AND refund_request_id IS NULL
+               AND status IN ('PG_ONLY', 'VERIFYING') AND resolved_at IS NULL
+             ORDER BY id
+            """)
+        .param("order", orderId)
+        .query(Long.class)
+        .list();
+  }
+
+  public void closeEntries(List<Long> ids, String reason, String evidence, Instant now) {
+    if (ids.isEmpty()) {
+      return;
+    }
     jdbcClient
         .sql(
             """
             UPDATE billing_reconciliation_entry
                SET resolved_at = :now, difference_reason = :reason,
                    resolution_evidence = :evidence
-             WHERE pg_order_id = :order AND refund_request_id IS NULL
-               AND status IN ('PG_ONLY', 'VERIFYING') AND resolved_at IS NULL
+             WHERE id IN (:ids) AND resolved_at IS NULL
             """)
         .param("now", Timestamp.from(now))
         .param("reason", reason)
         .param("evidence", evidence)
-        .param("order", orderId)
+        .param("ids", ids)
         .update();
+  }
+
+  public void closeOpen(String orderId, String reason, String evidence, Instant now) {
+    closeEntries(openEntryIds(orderId), reason, evidence, now);
   }
 
   private static Order map(ResultSet row, int n) throws SQLException {
@@ -233,6 +312,7 @@ public class HeldChargeOrders {
             row.getString("pg_merchant_id"),
             row.getString("pg_credential_ref")),
         row.getObject("entry_id", Long.class),
-        row.getObject("business_date", LocalDate.class));
+        row.getObject("business_date", LocalDate.class),
+        row.getBoolean("approval_recorded"));
   }
 }

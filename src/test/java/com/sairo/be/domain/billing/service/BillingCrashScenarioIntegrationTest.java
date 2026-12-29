@@ -13,6 +13,7 @@ import com.sairo.be.domain.billing.service.SystemJobRunService.RerunOutcome;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.repository.OfficeMembershipRepository;
 import com.sairo.be.domain.office.repository.OfficeRepository;
+import com.sairo.be.domain.ops.dto.request.OpsBillingRequests.ReconciliationResolveRequest;
 import com.sairo.be.domain.ops.service.OpsBillingService;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -173,6 +174,19 @@ class BillingCrashScenarioIntegrationTest extends AuthIntegrationTestBase {
     return due;
   }
 
+  private void releaseHeldOrder() {
+    long operatorId = fixtures.approverOperator();
+    jdbcTemplate.update(
+        "INSERT INTO operator_role_assignment (operator_account_id, role) VALUES (?, 'BILLING')",
+        operatorId);
+    opsBillingService.resolve(
+        operatorId,
+        count(
+            "SELECT id FROM billing_reconciliation_entry"
+                + " WHERE status = 'VERIFYING' AND resolved_at IS NULL"),
+        new ReconciliationResolveRequest("승인 여부를 알 수 없었음", "결제대행사 거래 조회 확인", null));
+  }
+
   private <T> List<Object> runConcurrently(int threads, Callable<T> task) throws Exception {
     CyclicBarrier barrier = new CyclicBarrier(threads);
     List<Future<Object>> futures = new ArrayList<>();
@@ -196,17 +210,23 @@ class BillingCrashScenarioIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
-  void 호출_전_중단은_실패로_확정돼도_안내는_한_번이고_첫_재시도가_같은_주문으로_한_번만_청구해_구독을_복구한다() {
+  void 호출_전_중단은_주문이_없어도_보류하고_해소한_뒤에만_새_주문으로_한_번_청구해_구독을_복구한다() {
     Due due = crashBeforePgCall(Duration.ofHours(2));
     String crashedOrder = lastOrderId();
     long before = notices(due);
 
     jobService.recoverInterruptedCharges(Instant.now());
     jobService.runReconciliation();
+    jobService.runRetries(Instant.now().plus(Duration.ofDays(8)));
 
+    assertThat(invoiceStatus()).isEqualTo("VERIFYING");
+    assertThat(subscriptionStatus(due)).isEqualTo("ACTIVE");
+    assertThat(gateway.charges()).isEmpty();
+    assertThat(notices(due)).isEqualTo(before);
+
+    releaseHeldOrder();
     assertThat(invoiceStatus()).isEqualTo("FAILED");
     assertThat(subscriptionStatus(due)).isEqualTo("PAST_DUE_GRACE");
-    assertThat(gateway.charges()).isEmpty();
     assertThat(notices(due)).isEqualTo(before + 1);
     Instant dueAt =
         jdbcTemplate
@@ -229,9 +249,13 @@ class BillingCrashScenarioIntegrationTest extends AuthIntegrationTestBase {
     jobService.runRetries(Instant.now());
 
     assertThat(gateway.charges()).hasSize(1);
-    assertThat(gateway.charges().getFirst().orderId()).isEqualTo(crashedOrder);
-    assertThat(count("SELECT count(*) FROM billing_charge_attempt")).isEqualTo(1);
-    assertThat(count("SELECT attempt_no FROM billing_charge_attempt")).isEqualTo(2);
+    assertThat(gateway.charges().getFirst().orderId()).isNotEqualTo(crashedOrder);
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT concat_ws(':', attempt_no, result, failure_reason)"
+                    + " FROM billing_charge_attempt ORDER BY attempt_no",
+                String.class))
+        .containsExactly("1:FAILED:RELEASED_BY_OPERATOR", "2:SUCCESS");
     assertThat(invoiceStatus()).isEqualTo("PAID");
     assertThat(subscriptionStatus(due)).isEqualTo("ACTIVE");
     assertThat(notices(due)).isEqualTo(before + 2);

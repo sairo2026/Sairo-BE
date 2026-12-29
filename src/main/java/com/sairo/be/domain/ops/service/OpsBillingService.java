@@ -70,9 +70,11 @@ import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -126,6 +128,7 @@ public class OpsBillingService {
   private final BillingChargeService charges;
   private final TransactionTemplate transactionTemplate;
   private final Clock clock;
+  private final boolean heldOrderReleaseEnabled;
 
   public OpsBillingService(
       OpsBillingRepository billing,
@@ -139,7 +142,8 @@ public class OpsBillingService {
       HeldChargeOrders heldOrders,
       BillingChargeService charges,
       TransactionTemplate transactionTemplate,
-      Clock clock) {
+      Clock clock,
+      @Value("${sairo.billing.held-order-release-enabled:false}") boolean heldOrderReleaseEnabled) {
     this.billing = billing;
     this.refunds = refunds;
     this.legalWithdrawals = legalWithdrawals;
@@ -152,6 +156,7 @@ public class OpsBillingService {
     this.charges = charges;
     this.transactionTemplate = transactionTemplate;
     this.clock = clock;
+    this.heldOrderReleaseEnabled = heldOrderReleaseEnabled;
   }
 
   // 청구서
@@ -754,10 +759,19 @@ public class OpsBillingService {
       long operatorId, long entryId, ReconciliationResolveRequest body) {
     ReconciliationRow entry = billing.entry(entryId).orElseThrow(OpsBillingService::notFound);
     long assignee = requireResolvable(entry, operatorId, body);
+    List<Long> openEntries =
+        entry.pgOrderId() == null ? List.of() : heldOrders.openEntryIds(entry.pgOrderId());
     Optional<HeldChargeOrders.Order> held = heldOrder(entry);
-    held.ifPresent(charges::requireReleasable);
+    if (held.isPresent()) {
+      if (!heldOrderReleaseEnabled) {
+        throw BusinessException.withDetails(
+            ErrorCode.PAYMENT_VERIFYING,
+            Map.of("reason", "RELEASE_DISABLED", "reasonText", "보류한 결제의 해소를 아직 열지 않았습니다."));
+      }
+      charges.requireReleasable(held.get());
+    }
     return transactionTemplate.execute(
-        status -> resolveLocked(operatorId, assignee, entryId, body, held));
+        status -> resolveLocked(operatorId, assignee, entryId, body, held, openEntries));
   }
 
   private ReconciliationResolveResponse resolveLocked(
@@ -765,8 +779,9 @@ public class OpsBillingService {
       long assignee,
       long entryId,
       ReconciliationResolveRequest body,
-      Optional<HeldChargeOrders.Order> held) {
-    String previousReason = held.map(charges::release).orElse(null);
+      Optional<HeldChargeOrders.Order> held,
+      List<Long> openEntries) {
+    String previousReason = held.map(order -> charges.release(order, openEntries)).orElse(null);
     ReconciliationRow entry = billing.lockEntry(entryId).orElseThrow(OpsBillingService::notFound);
     requireResolvable(entry, operatorId, body);
     if (held.isEmpty() && heldOrder(entry).isPresent()) {
@@ -781,7 +796,9 @@ public class OpsBillingService {
         previousReason == null ? evidence : evidence + " (이전 실패 사유 " + previousReason + ")",
         assignee,
         now);
-    held.ifPresent(order -> heldOrders.closeOpen(order.orderId(), reason, evidence, now));
+    if (held.isPresent()) {
+      heldOrders.closeEntries(openEntries, reason, evidence, now);
+    }
     auditLog.insert(
         operatorId, "RECONCILIATION_RESOLVED", "RECONCILIATION_ENTRY", entryId, reason, now);
     return new ReconciliationResolveResponse(

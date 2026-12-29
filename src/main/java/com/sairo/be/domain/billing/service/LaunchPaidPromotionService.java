@@ -419,6 +419,14 @@ public class LaunchPaidPromotionService {
         .param("office", officeId)
         .query(Long.class)
         .single();
+    jdbc.sql("SELECT id FROM office_registration WHERE resulting_office_id = :office FOR KEY SHARE")
+        .param("office", officeId)
+        .query(Long.class)
+        .list();
+    context.lockOpeningForTransaction(officeId);
+    if (!enabled && !openFor(officeId)) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
     Optional<StoredContract> existing = storedContract(officeId);
     if (existing.isPresent()) {
       StoredContract stored = existing.get();
@@ -660,6 +668,7 @@ public class LaunchPaidPromotionService {
     }
     Subscription subscription = context.requireSubscription(officeId);
     locks.lockForTransaction("billing:subscription:" + subscription.getId());
+    context.lockOpeningForTransaction(officeId);
     locks.lockForTransaction(BillingKeyService.lockKey(officeId));
     boolean reconsent = paidStatus(subscription) && contract.benefitRecorded();
     Instant now = now();

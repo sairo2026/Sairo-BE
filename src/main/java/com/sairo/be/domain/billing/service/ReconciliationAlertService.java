@@ -38,6 +38,7 @@ public class ReconciliationAlertService {
   static final String MAIL_OUTCOME_UNKNOWN = "ALERT_MAIL_OUTCOME_UNKNOWN";
   static final String TITLE_PREFIX = "[대사경보] ";
   static final String LOG_TOKEN = "RECON_ALERT";
+  public static final String AFFECTED_SERVICES = "결제·환불 거래 대사";
 
   /** 확인 중(결과 불명확) 상태가 이 시간을 넘으면 주의, 아래 시간을 넘으면 높음·긴급으로 올린다. */
   static final Duration UNDETERMINED_WARNING_AFTER = Duration.ofHours(2);
@@ -208,7 +209,7 @@ public class ReconciliationAlertService {
                 "INSERT INTO incident_log (title, affected_services, status, detected_at, summary)"
                     + " VALUES (:title, :services, 'DETECTED', :now, :summary) RETURNING id")
             .param("title", title)
-            .param("services", "결제·환불 거래 대사")
+            .param("services", AFFECTED_SERVICES)
             .param("now", Timestamp.from(now))
             .param("summary", alert.severity() + " " + alert.detail())
             .query(Long.class)
@@ -229,9 +230,13 @@ public class ReconciliationAlertService {
             .param("prefix", TITLE_PREFIX + "%")
             .query((rs, n) -> new IncidentRow(rs.getLong("id"), rs.getString("title")))
             .list();
+    Set<String> heldNow =
+        heldOrders.all().stream()
+            .map(order -> holdTitle(order.invoiceId()))
+            .collect(Collectors.toSet());
     int recovered = 0;
     for (IncidentRow row : open) {
-      if (activeTitles.contains(row.title())) {
+      if (activeTitles.contains(row.title()) || heldNow.contains(row.title())) {
         continue;
       }
       int closed =
@@ -272,6 +277,10 @@ public class ReconciliationAlertService {
   }
 
   private record IncidentRow(long id, String title) {}
+
+  public static String holdTitle(long invoiceId) {
+    return TITLE_PREFIX + Type.CHARGE_ORDER_ON_HOLD.name() + ":invoice:" + invoiceId;
+  }
 
   static String title(Alert alert) {
     return TITLE_PREFIX + alert.key();

@@ -240,6 +240,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
 
   @AfterEach
   void restore() {
+    ReflectionTestUtils.setField(opsBilling, "heldOrderReleaseEnabled", true);
     ReflectionTestUtils.setField(guard, "liveKey", originalGuard[0]);
     ReflectionTestUtils.setField(guard, "billingProperties", originalGuard[1]);
     ReflectionTestUtils.setField(guard, "testOfficeIds", originalGuard[2]);
@@ -926,6 +927,13 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     paymentGateway.respondWith(PaymentStatus.VERIFYING);
     pay(principal);
     long invoiceId = onlyInvoice();
+    assertThat(
+            count(
+                "SELECT count(*) FROM incident_log WHERE status = 'DETECTED' AND title LIKE ?"
+                    + " AND summary LIKE ?",
+                "%CHARGE_ORDER_ON_HOLD:invoice:" + invoiceId,
+                "%" + paymentGateway.charges().getFirst().orderId() + "%"))
+        .isEqualTo(1);
     assertHoldAlertOpen(invoiceId, true);
     clock.runFrom(clock.instant().plus(Duration.ofDays(32)));
     orderMissing();
@@ -1057,6 +1065,141 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
       paymentGateway.recordApproval(orderId, "stub-payment-" + orderId, 39_000);
     }
     assertThat(reconciliation.run(TimeRules.displayDate(approvedAt))).isTrue();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void theFrequentCheckRecordsALateApprovalAndALaterMissingOrderNeverClearsIt(boolean released) {
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    if (released) {
+      releasedOrder(principal);
+    } else {
+      paymentGateway.respondWith(PaymentStatus.VERIFYING);
+      pay(principal);
+      clock.runFrom(clock.instant().plus(Duration.ofHours(2)));
+      orderMissing();
+      jdbcTemplate.update(
+          "UPDATE billing_charge_attempt SET result = 'FAILED', failure_category = 'OTHER',"
+              + " failure_reason = 'NOT_FOUND', resolved_at = ?",
+          Timestamp.from(clock.instant()));
+      jdbcTemplate.update("UPDATE billing_invoice SET status = 'FAILED'");
+    }
+    String orderId = paymentGateway.charges().getFirst().orderId();
+    paymentGateway.recordApproval(orderId, "stub-payment-" + orderId, 39_000);
+
+    billingJob.runReconciliation();
+    billingJob.runReconciliation();
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_reconciliation_entry WHERE status = 'PG_ONLY'"
+                    + " AND resolved_at IS NULL"))
+        .isEqualTo(1);
+
+    paymentGateway.forgetOrder(orderId);
+    billingJob.runReconciliation();
+    assertBusiness(() -> pay(principal), ErrorCode.PAYMENT_VERIFYING);
+    if (released) {
+      assertReleaseRefused("LOOKUP_UNDETERMINED");
+    }
+    assertThat(paymentGateway.charges()).hasSize(1);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void withoutOperatorReleasesNoPathSendsAnotherOrder(boolean canceled) {
+    ReflectionTestUtils.setField(opsBilling, "heldOrderReleaseEnabled", false);
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    pay(principal);
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    long invoiceId = onlyInvoice();
+    String orderId = paymentGateway.charges().getFirst().orderId();
+    if (canceled) {
+      paymentGateway.recordCanceledApproval(orderId, 39_000);
+    } else {
+      paymentGateway.forgetOrder(orderId);
+    }
+
+    for (Duration later : List.of(Duration.ofHours(2), Duration.ofDays(1), Duration.ofDays(32))) {
+      clock.runFrom(clock.instant().plus(later));
+      Instant now = clock.instant();
+      chargeService.recoverStaleProcessing(now);
+      billingJob.runReconciliation();
+      billingJob.runFirstCharges(now);
+      billingJob.runRenewals(now);
+      billingJob.runRetries(now);
+      billingJob.runDelinquency(now);
+      reconciliation.runForPreviousDay(now);
+      replaceCard(office);
+      conversions.consent(principal, consent(conversions.status(principal)), null);
+      assertBusiness(() -> chargeService.charge(invoiceId), ErrorCode.PAYMENT_VERIFYING);
+      assertThatThrownBy(() -> directPayment.retryPayment(principal))
+          .isInstanceOf(BusinessException.class);
+      assertStillHeld(principal, 1);
+      assertReleaseRefused("RELEASE_DISABLED");
+    }
+
+    paymentGateway.recordApproval(orderId, "stub-payment-" + orderId, 39_000);
+    billingJob.runReconciliation();
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    assertThat(count(UNRESOLVED_ENTRIES)).isZero();
+    assertThat(paymentGateway.charges()).hasSize(1);
+  }
+
+  @Test
+  void aCloseCommittedDuringAPromotionRequestLeavesNoContractOrConsent() throws Exception {
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+    clock.runFrom(CUTOFF.minusSeconds(600));
+    var contract = promotionContract(promotions.status(principal, PlanCode.PERSONAL).offer());
+    assertBusiness(
+        () -> whileClosing(office, () -> promotions.contract(principal, contract, null)),
+        ErrorCode.FEATURE_NOT_OPEN);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isZero();
+
+    open(office);
+    promotions.contract(principal, contract, null);
+    registerCard(office);
+    var consent = promotionConsent(promotions.status(principal, null));
+    assertBusiness(
+        () -> whileClosing(office, () -> promotions.consent(principal, consent, null)),
+        ErrorCode.FEATURE_NOT_OPEN);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isZero();
+
+    open(office);
+    promotions.consent(principal, consent, null);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isEqualTo(1);
+  }
+
+  @Test
+  void aReplacedCardIsShownAsNeedingANewConsentLikeTheFirstPayment() {
+    Office general = readyToPay();
+    assertThat(consentShown(general)).isTrue();
+    replaceCard(general);
+    assertThat(consentShown(general)).isFalse();
+    conversions.consent(
+        general.principal(), consent(conversions.status(general.principal())), null);
+    assertThat(consentShown(general)).isTrue();
+  }
+
+  @Test
+  void aReplacedCardIsShownAsNeedingANewPromotionConsent() {
+    Office office = promotionConsentedBeforeMidnight();
+    assertThat(consentShown(office)).isTrue();
+    replaceCard(office);
+    assertThat(consentShown(office)).isFalse();
+    promotions.consent(
+        office.principal(), promotionConsent(promotions.status(office.principal(), null)), null);
+    assertThat(consentShown(office)).isTrue();
+  }
+
+  private boolean consentShown(Office office) {
+    return subscriptionCurrent.current(office.principal()).readiness().hasValidConsent();
   }
 
   @Test
@@ -1374,7 +1517,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     if (masked) {
       assertThat(body).contains("39,000원").doesNotContain("159").doesNotContain("끝자리");
     } else {
-      assertThat(body).contains("결제수단은 국민카드 끝자리 1234");
+      assertThat(body).contains("39,000원", "결제수단은 국민카드 끝자리 1234");
     }
   }
 

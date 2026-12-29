@@ -599,13 +599,7 @@ public class BillingJobService {
   }
 
   public void runReconciliation() {
-    for (BillingInvoice invoice : invoiceRepository.findByStatus(InvoiceStatus.VERIFYING)) {
-      try {
-        chargeService.reconcile(invoice.getId());
-      } catch (RuntimeException e) {
-        log.warn("결제 결과 확인에 실패했습니다. invoiceId={}", invoice.getId(), e);
-      }
-    }
+    chargeService.reconcileHeldOrders();
   }
 
   /** 확인 중인 환불을 PG 결제 조회로 완료·실패 확정한다. 취소를 다시 보내지 않는다. 실패해도 다음 주기에 다시 시도한다. */

@@ -209,6 +209,7 @@ public class BillingReconciliationService {
         entries.add(entry);
       }
     }
+    entries.addAll(recheckReleasedOrders());
     entries.addAll(recheckVerifyingEntries(businessDate));
     entries.addAll(recheckVerifyingRefundEntries(businessDate));
     for (RefundRow refund : refunds(from, to)) {
@@ -262,6 +263,7 @@ public class BillingReconciliationService {
     if (approvedByOrder.isEmpty()) {
       return List.of();
     }
+    List<Entry> unknown = new java.util.ArrayList<>(approvalsNotSucceeded(approvedByOrder));
     List<String> known =
         jdbcClient
             .sql(
@@ -271,7 +273,6 @@ public class BillingReconciliationService {
             .param("ids", List.copyOf(approvedByOrder.keySet()))
             .query(String.class)
             .list();
-    List<Entry> unknown = new java.util.ArrayList<>();
     for (java.util.Map.Entry<String, Long> order : approvedByOrder.entrySet()) {
       if (known.contains(order.getKey()) || alreadyReportedOnly(order.getKey())) {
         continue;
@@ -279,6 +280,52 @@ public class BillingReconciliationService {
       unknown.add(new Entry(order.getKey(), null, null, null, null, order.getValue(), "PG_ONLY"));
     }
     return unknown;
+  }
+
+  private List<Entry> approvalsNotSucceeded(java.util.Map<String, Long> approvedByOrder) {
+    List<ChargeRow> charges =
+        jdbcClient
+            .sql(CHARGE_SELECT + " WHERE a.result <> 'SUCCESS' AND a.pg_order_id IN (:ids)")
+            .param("ids", List.copyOf(approvedByOrder.keySet()))
+            .query(BillingReconciliationService::mapCharge)
+            .list();
+    List<Entry> entries = new java.util.ArrayList<>();
+    for (ChargeRow charge : charges) {
+      TransactionSnapshot snapshot = lookup(charge.orderId(), charge.provenance());
+      Entry entry =
+          snapshot.status() == PaymentStatus.SUCCEEDED
+              ? chargeEntry(charge, snapshot)
+              : new Entry(
+                  charge.orderId(),
+                  charge.invoiceId(),
+                  null,
+                  charge.officeId(),
+                  null,
+                  approvedByOrder.get(charge.orderId()),
+                  "PG_ONLY");
+      if (snapshot.status() != PaymentStatus.SUCCEEDED || !cancelledAndReleased(entry)) {
+        entries.add(entry);
+      }
+    }
+    return entries;
+  }
+
+  private List<Entry> recheckReleasedOrders() {
+    List<Entry> entries = new java.util.ArrayList<>();
+    for (HeldChargeOrders.Order order : heldOrders.released()) {
+      ChargeRow charge = chargeByOrder(order.orderId());
+      if (charge == null) {
+        continue;
+      }
+      Entry entry = chargeEntry(charge, lookup(order.orderId(), order.provenance()));
+      if (entry == null
+          || cancelledAndReleased(entry)
+          || ("VERIFYING".equals(entry.status()) && order.entryId() != null)) {
+        continue;
+      }
+      entries.add(entry);
+    }
+    return entries;
   }
 
   private static final java.util.regex.Pattern LISTED_ORDER_PREFIX =

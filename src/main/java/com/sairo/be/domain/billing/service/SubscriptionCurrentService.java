@@ -235,7 +235,9 @@ public class SubscriptionCurrentService {
         latestInvoice(latest, onHold),
         paymentMethod,
         new SubscriptionCurrentResponse.Readiness(
-            hasPrice && hasValidConsent(subscription, consentAmount),
+            hasPrice
+                && hasValidConsent(subscription, consentAmount)
+                && !needsConsentForThisCard(subscription, contract),
             hasBillingKey,
             legacyPurchaseAvailable,
             blockedReason == null,
@@ -318,6 +320,21 @@ public class SubscriptionCurrentService {
               : subscription.getSuspendedAt().plus(BillingPeriods.RETURN_PERIOD);
       case ENDED -> subscription.getEndedAt();
     };
+  }
+
+  private boolean needsConsentForThisCard(
+      Subscription subscription, Optional<FlatRateTerms> contract) {
+    if (subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT || contract.isEmpty()) {
+      return false;
+    }
+    boolean chargeable =
+        consentRepository
+            .findFirstBySubscriptionIdOrderByIdDesc(subscription.getId())
+            .filter(consent -> queryRepository.flatRatePaidConsentChargeable(consent.getId()))
+            .isPresent();
+    return !chargeable
+        || (LaunchPaidPromotionService.KIND.equals(contract.get().kind())
+            && queryRepository.cardRegisteredAfterLatestPaidConsent(contract.get().contractId()));
   }
 
   private boolean hasValidConsent(Subscription subscription, Long expectedAmount) {

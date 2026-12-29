@@ -56,6 +56,16 @@ class PaymentUpcomingNoticeGateIntegrationTest extends PaymentTestBase {
     List<String> notices = payments(userId);
     assertThat(notices).hasSize(1);
     assertThat(notices.getFirst()).contains("결제됩니다");
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT d.email_body FROM notification n JOIN notification_delivery d"
+                    + " ON d.notification_id = n.id WHERE n.recipient_user_id = ?"
+                    + " AND d.email_body IS NOT NULL",
+                String.class,
+                userId))
+        .singleElement()
+        .asString()
+        .contains("39,900원");
   }
 
   @Test
