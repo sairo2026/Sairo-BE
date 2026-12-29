@@ -36,6 +36,7 @@ import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.WithdrawRe
 import com.sairo.be.domain.billing.service.LaunchPromotionEnrollmentService;
 import com.sairo.be.domain.billing.service.LaunchPromotionPolicy;
 import com.sairo.be.domain.billing.service.LiveChargingGuard;
+import com.sairo.be.domain.billing.service.SubscriptionCurrentService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.config.BillingProperties;
 import com.sairo.be.global.error.BusinessException;
@@ -83,6 +84,8 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 @IntegrationTest
 @Import(StandardPriceFirstPaymentIntegrationTest.OffsetClockConfig.class)
@@ -165,6 +168,8 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   @Autowired private BillingQueryRepository billingQueries;
   @Autowired private SubscriptionRepository subscriptionRepository;
   @Autowired private ConsentWithdrawals consentWithdrawals;
+  @Autowired private SubscriptionCurrentService subscriptionCurrent;
+  @Autowired private ObjectMapper objectMapper;
   @Autowired private LaunchPromotionEnrollmentService enrollments;
   @Autowired private JdbcClient jdbcClient;
   @Autowired private StubPaymentGateway paymentGateway;
@@ -1111,6 +1116,54 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
       pool.shutdownNow();
     }
     return succeeded;
+  }
+
+  @Test
+  void thePlanCountedFromMembersIsToldApartFromTheContractedPlan() {
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+
+    JsonNode before = objectMapper.valueToTree(subscriptionCurrent.current(principal));
+    assertThat(before.path("plan").asString()).isEqualTo("SOLO");
+    assertThat(before.path("planBasis").asString()).isEqualTo("MEMBER_COUNT");
+    assertThat(before.path("contractPlan").isNull()).isTrue();
+
+    confirmedWithCard(office);
+    JsonNode after = objectMapper.valueToTree(subscriptionCurrent.current(principal));
+    assertThat(after.path("planBasis").asString()).isEqualTo("MEMBER_COUNT");
+    assertThat(after.path("contractPlan").asString()).isEqualTo("PERSONAL");
+  }
+
+  @Test
+  void aCardWithMaskedLastDigitsCompletesTheFirstPaymentWithoutClaimingThem() {
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+    confirmedWithCard(office);
+    jdbcTemplate.update(
+        "UPDATE billing_customer SET card_last4 = '159*' WHERE office_id = ?", office.id());
+
+    assertOverview(overview(principal), true, Reason.CONSENT_REQUIRED);
+    Conversion ready = conversions.status(principal);
+    assertThat(ready.state()).isEqualTo(FlatRatePaidConversionService.State.READY_FOR_CONSENT);
+    assertThat(ready.statement())
+        .contains("대표가 등록한 카드로 첫 결제를 직접 승인하고")
+        .doesNotContain("159")
+        .doesNotContain("끝 네 자리");
+    conversions.consent(principal, consent(ready), null);
+    pay(principal);
+
+    assertThat(paymentGateway.charges()).singleElement().returns(39_000L, c -> c.amount());
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT message FROM notification WHERE office_id = ?", String.class, office.id()))
+        .isNotEmpty()
+        .noneMatch(message -> message.contains("159"));
   }
 
   private void whileClosing(Office office, Callable<?> request) throws Exception {

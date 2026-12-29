@@ -868,6 +868,34 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void aCardWhoseLastDigitsAreMaskedIsNeverDescribedByThemInANewConsent() {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    LaunchPaidPromotionService v2 = serviceWithStatementVersion("V2");
+    Owner office = office();
+    StaffPrincipal principal = office.principal();
+    txContract(
+        v2, principal, contractRequest(v2.status(principal, PlanCode.PERSONAL).offer(), true), "k");
+    jdbcTemplate.update(
+        "UPDATE billing_customer SET card_last4 = '159*' WHERE office_id = ?", office.officeId());
+
+    PromotionStatus ready = v2.status(principal, null);
+    assertThat(ready.consent().statement())
+        .contains("첫 결제를 직접 승인하면 국민카드 카드로 19,500원")
+        .doesNotContain("159")
+        .doesNotContain("끝 4자리");
+    assertThat(txConsent(v2, principal, consentRequest(ready, true), "masked").state())
+        .isEqualTo(State.READY_FOR_FIRST_PAYMENT);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT statement_text FROM billing_flat_rate_paid_consent WHERE office_id = ?",
+                String.class,
+                office.officeId()))
+        .isEqualTo(ready.consent().statement());
+  }
+
+  @Test
   void aRequestBodyWithoutTheFieldIsAcceptedByTheDefaultV1Server() throws Exception {
     seedPolicy(
         databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
