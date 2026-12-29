@@ -241,6 +241,7 @@ public class PlanNoticeJobService {
               || !liveChargingGuard.officeAllowedForScheduledRun(subscription.getOfficeId())) {
             throw new SystemJobFailure("OFFICE_NOT_OPEN");
           }
+          internalTestOffices.requireAutomaticBillingAllowed(subscription.getOfficeId());
           UpcomingPlan plan = plan(subscription, chargeAt);
           if (plan.kind() != expected) {
             return;

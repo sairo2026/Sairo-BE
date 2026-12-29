@@ -104,11 +104,13 @@ public class OpsInternalTestService {
     if ("CLASSIFY".equals(action) && !classifiableOfficeIds.contains(officeId)) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
-    advisoryLock.lockForTransaction("billing:internal-test-office:" + officeId);
+    lockSubscription(officeId);
+    advisoryLock.lockForTransaction(InternalTestOffices.LOCK_PREFIX + officeId);
     boolean classified = internalTestOffices.isInternalTest(officeId);
     if (classified == "CLASSIFY".equals(action)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
+    requireSettledPayments(officeId);
     jdbcClient
         .sql(
             """
@@ -177,6 +179,49 @@ public class OpsInternalTestService {
         body.targetId(),
         body.note().strip(),
         toDisplayOffset(clock.instant()));
+  }
+
+  private void lockSubscription(long officeId) {
+    jdbcClient
+        .sql("SELECT id FROM subscription WHERE office_id = :office")
+        .param("office", officeId)
+        .query(Long.class)
+        .optional()
+        .ifPresent(id -> advisoryLock.lockForTransaction("billing:subscription:" + id));
+  }
+
+  private void requireSettledPayments(long officeId) {
+    boolean charging =
+        exists(
+            """
+            SELECT EXISTS (
+                SELECT FROM billing_invoice i
+                 WHERE i.office_id = :office
+                   AND (i.status IN ('PROCESSING', 'VERIFYING')
+                        OR EXISTS (SELECT FROM billing_charge_attempt a
+                                    WHERE a.invoice_id = i.id
+                                      AND a.result IN ('PROCESSING', 'VERIFYING'))))
+            """,
+            officeId);
+    if (charging) {
+      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+    }
+    boolean refunding =
+        exists(
+            """
+            SELECT EXISTS (
+                SELECT FROM refund_request
+                 WHERE office_id = :office AND status IN ('PROCESSING', 'VERIFYING'))
+            """,
+            officeId);
+    if (refunding) {
+      throw new BusinessException(ErrorCode.REFUND_VERIFICATION_PENDING);
+    }
+  }
+
+  private boolean exists(String sql, long officeId) {
+    return Boolean.TRUE.equals(
+        jdbcClient.sql(sql).param("office", officeId).query(Boolean.class).single());
   }
 
   private void requireOffice(long officeId) {

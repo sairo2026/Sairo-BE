@@ -17,6 +17,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.port.PaymentGatewayRouter;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.AdvisoryLock;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -44,6 +45,7 @@ class ImportSupportPaymentGuardTest {
             mock(ImportPreviewService.class),
             gateway,
             mock(LiveChargingGuard.class),
+            mock(AdvisoryLock.class),
             CLOCK,
             false,
             mock(OfficeConsentRestriction.class));
@@ -81,6 +83,7 @@ class ImportSupportPaymentGuardTest {
             mock(ImportPreviewService.class),
             gateway,
             guard,
+            mock(AdvisoryLock.class),
             CLOCK,
             true,
             mock(OfficeConsentRestriction.class));

@@ -76,8 +76,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
   @MockitoSpyBean private TokenGenerator tokenGenerator;
 
   @Autowired
-  @Qualifier("billingKeyCipher")
-  private TextCipher cipher;
+  @Qualifier("billingKeyCipher") private TextCipher cipher;
 
   private BillingFixtures fixtures;
   private ExecutorService executor;
