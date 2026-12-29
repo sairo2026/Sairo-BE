@@ -72,7 +72,6 @@ public class FlatRatePaidConversionService {
   private final GeneralFlatRateEvidence generalEvidence;
   private final boolean enabled;
   private final boolean requireLiveCard;
-  private final boolean generalFirstPaidEnabled;
 
   public FlatRatePaidConversionService(
       JdbcClient jdbc,
@@ -91,9 +90,7 @@ public class FlatRatePaidConversionService {
       GeneralFlatRateEvidence generalEvidence,
       @Value("${sairo.billing.flat-rate-paid-conversion-enabled:false}") boolean enabled,
       @Value("#{environment.acceptsProfiles(T(org.springframework.core.env.Profiles).of('prod'))}")
-          boolean requireLiveCard,
-      @Value("${sairo.billing.flat-rate-general-first-paid-enabled:false}")
-          boolean generalFirstPaidEnabled) {
+          boolean requireLiveCard) {
     this.jdbc = jdbc;
     this.clock = clock;
     this.locks = locks;
@@ -110,7 +107,6 @@ public class FlatRatePaidConversionService {
     this.generalEvidence = generalEvidence;
     this.enabled = enabled;
     this.requireLiveCard = requireLiveCard;
-    this.generalFirstPaidEnabled = generalFirstPaidEnabled;
   }
 
   @Transactional(readOnly = true)
@@ -118,8 +114,12 @@ public class FlatRatePaidConversionService {
     requireActiveOwner(owner);
     Instant now = now();
     Optional<FlatRateTerms> found = queries.findFlatRateTerms(owner.officeId());
-    if (!enabled || found.isEmpty() || !routeOpen(found.get())) {
-      return Conversion.unavailable(enabled);
+    if (found.isEmpty() || !routeOpen(found.get(), owner.officeId())) {
+      return Conversion.unavailable(
+          enabled,
+          found.filter(terms -> GENERAL_KIND.equals(terms.kind())).isPresent()
+              ? GeneralFirstPaidAccess.Reason.OFFICE_NOT_OPENED.name()
+              : null);
     }
     FlatRateTerms contract = found.get();
     Subscription subscription = context.requireSubscription(owner.officeId());
@@ -210,9 +210,23 @@ public class FlatRatePaidConversionService {
             : toDisplayOffset(customer.orElseThrow().getBillingKeyRegisteredAt()));
   }
 
-  private boolean routeOpen(FlatRateTerms contract) {
-    return LAUNCH_KIND.equals(contract.kind())
-        || (generalFirstPaidEnabled && GENERAL_KIND.equals(contract.kind()));
+  private boolean routeOpen(FlatRateTerms contract, long officeId) {
+    if (LAUNCH_KIND.equals(contract.kind())) {
+      return enabled;
+    }
+    return GENERAL_KIND.equals(contract.kind())
+        && ((enabled && context.generalFirstPaidOpenFor(officeId))
+            || context.generalFirstPaidOfficeOpen(officeId)
+            || paidStatus(context.requireSubscription(officeId)));
+  }
+
+  private boolean conversionOpenFor(StaffPrincipal owner) {
+    return owner != null
+        && owner.officeId() != null
+        && queries
+            .findFlatRateTerms(owner.officeId())
+            .filter(contract -> routeOpen(contract, owner.officeId()))
+            .isPresent();
   }
 
   private boolean generalOpen(long officeId) {
@@ -242,8 +256,9 @@ public class FlatRatePaidConversionService {
 
   @Transactional
   public Conversion consent(StaffPrincipal owner, ConsentRequest request, String idempotencyKey) {
-    if (!enabled) {
-      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    if (!enabled && !conversionOpenFor(owner)) {
+      throw GeneralFirstPaidAccess.refused(
+          ErrorCode.FEATURE_NOT_OPEN, GeneralFirstPaidAccess.Reason.OFFICE_NOT_OPENED);
     }
     requireOwner(owner);
     if (request == null || request.contractId() == null || !request.confirmed()) {
@@ -265,8 +280,14 @@ public class FlatRatePaidConversionService {
     FlatRateTerms contract =
         queries
             .findFlatRateTerms(officeId)
-            .filter(this::routeOpen)
             .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
+    if (!routeOpen(contract, officeId)) {
+      if (GENERAL_KIND.equals(contract.kind())) {
+        throw GeneralFirstPaidAccess.refused(
+            ErrorCode.FEATURE_NOT_OPEN, GeneralFirstPaidAccess.Reason.OFFICE_NOT_OPENED);
+      }
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
     Subscription subscription = context.requireSubscription(officeId);
     locks.lockForTransaction("billing:subscription:" + subscription.getId());
     if (!contract.contractId().equals(request.contractId())) {
@@ -420,9 +441,13 @@ public class FlatRatePaidConversionService {
   }
 
   private static boolean paidStatus(Subscription subscription) {
-    return subscription.getStatus() == SubscriptionStatus.ACTIVE
-        || subscription.getStatus() == SubscriptionStatus.PAST_DUE_GRACE
-        || subscription.getStatus() == SubscriptionStatus.PAST_DUE_RESTRICTED;
+    return paidStatus(subscription.getStatus());
+  }
+
+  static boolean paidStatus(SubscriptionStatus status) {
+    return status == SubscriptionStatus.ACTIVE
+        || status == SubscriptionStatus.PAST_DUE_GRACE
+        || status == SubscriptionStatus.PAST_DUE_RESTRICTED;
   }
 
   private Statement generalPaymentStatement(
@@ -673,7 +698,7 @@ public class FlatRatePaidConversionService {
       return AmountBreakdown.ofStoredVat(monthlyAmountWon, vatAmountWon);
     }
 
-    static Conversion unavailable(boolean enabled) {
+    static Conversion unavailable(boolean enabled, String unavailableReason) {
       return new Conversion(
           enabled,
           State.NOT_AVAILABLE,
@@ -695,7 +720,7 @@ public class FlatRatePaidConversionService {
           false,
           true,
           null,
-          null,
+          unavailableReason,
           null,
           List.of(),
           null);

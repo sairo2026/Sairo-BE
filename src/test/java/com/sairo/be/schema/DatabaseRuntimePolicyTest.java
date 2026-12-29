@@ -358,6 +358,25 @@ class DatabaseRuntimePolicyTest {
                         + "'public.mobile_device', 'id'), 'USAGE')"))
             .isEqualTo("f");
 
+        assertThat(read(member, "SELECT public.billing_general_first_paid_open(-1)"))
+            .isEqualTo("f");
+        assertThat(
+                read(
+                    member,
+                    "SELECT public.billing_launch_paid_promotion_office_eligible(-1, true, now())"))
+            .isEqualTo("f");
+        execute(
+            member,
+            "INSERT INTO public.billing_launch_promotion_enrollment (office_id,"
+                + " registration_authority, real_estate_license_number, policy_version, offer,"
+                + " reason, status, joined_at, free_months) SELECT r.resulting_office_id,"
+                + " r.registration_authority, r.real_estate_license_number, 'DEC_2026_V1', 'NONE',"
+                + " 'OUTSIDE_GENERAL_WINDOW', 'INELIGIBLE', r.reviewed_at, 0"
+                + " FROM public.office_registration r WHERE EXISTS (SELECT FROM"
+                + " public.billing_launch_promotion_target t WHERE (t.registration_authority,"
+                + " t.real_estate_license_number) = (r.registration_authority,"
+                + " r.real_estate_license_number)) ON CONFLICT DO NOTHING");
+
         execute(migrator, Files.readString(Path.of("deploy/db-runtime/rollback-v52.sql")));
         denied(member, "SELECT * FROM public.billing_flat_rate_contract");
         denied(
