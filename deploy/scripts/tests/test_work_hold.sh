@@ -15,16 +15,20 @@ as_role() {
 }
 "${compose[@]}" up -d --wait db
 as_role boundary_admin isolated-admin <<'SQL'
+CREATE ROLE boundary_hold_owner NOLOGIN;
+GRANT boundary_hold_owner TO boundary_migrator;
+ALTER ROLE boundary_migrator SET role = 'boundary_hold_owner';
+GRANT USAGE ON SCHEMA public TO boundary_hold_owner;
 CREATE TABLE public.shedlock (name varchar(64) PRIMARY KEY, lock_until timestamp NOT NULL, locked_at timestamp NOT NULL, locked_by varchar(255) NOT NULL);
 CREATE TABLE public.import_batch (id bigint, status text, updated_at timestamptz);
 CREATE TABLE public.import_row_result (batch_id bigint, updated_at timestamptz);
 CREATE TABLE public.billing_charge_attempt (result text, attempted_at timestamptz);
 CREATE TABLE public.refund_request (status text, pg_requested_at timestamptz);
-ALTER TABLE public.shedlock OWNER TO boundary_migrator;
-ALTER TABLE public.import_batch OWNER TO boundary_migrator;
-ALTER TABLE public.import_row_result OWNER TO boundary_migrator;
-ALTER TABLE public.billing_charge_attempt OWNER TO boundary_migrator;
-ALTER TABLE public.refund_request OWNER TO boundary_migrator;
+ALTER TABLE public.shedlock OWNER TO boundary_hold_owner;
+ALTER TABLE public.import_batch OWNER TO boundary_hold_owner;
+ALTER TABLE public.import_row_result OWNER TO boundary_hold_owner;
+ALTER TABLE public.billing_charge_attempt OWNER TO boundary_hold_owner;
+ALTER TABLE public.refund_request OWNER TO boundary_hold_owner;
 GRANT USAGE ON SCHEMA public TO sairo_operator_runtime;
 GRANT SELECT, INSERT, UPDATE ON public.shedlock, public.refund_request TO sairo_operator_runtime;
 SQL
@@ -57,6 +61,7 @@ stop_service() {
     done
 }
 
+[[ $(as_role boundary_migrator isolated-migrator -c "SELECT current_user || ':' || session_user") == "boundary_hold_owner:boundary_migrator" ]]
 [[ $(running_work "'hold-host'") == "$IDLE_WORK" ]]
 stop_without_new_jobs held-service "'hold-host'"
 [[ $stops == 1 && $blocked == 4 ]]
