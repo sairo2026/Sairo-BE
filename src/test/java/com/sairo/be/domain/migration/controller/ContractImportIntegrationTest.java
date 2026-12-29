@@ -45,7 +45,8 @@ class ContractImportIntegrationTest extends ImportIntegrationTestBase {
           new String[] {"임대인고객번호", "contractSellerSourceId"},
           new String[] {"임차인", "contractBuyerName"},
           new String[] {"임차인연락처", "contractBuyerPhone"},
-          new String[] {"종료여부", "contractEnded"});
+          new String[] {"종료여부", "contractEnded"},
+          new String[] {"해지일", "contractEndedDate"});
 
   private final LocalDate today = TimeRules.displayDate(Instant.now());
 
@@ -87,7 +88,7 @@ class ContractImportIntegrationTest extends ImportIntegrationTestBase {
         + today.minusDays(90)
         + ","
         + today.plusDays(600)
-        + ",홍길동,,C-1,김임차,010-3333-4444,";
+        + ",홍길동,,C-1,김임차,010-3333-4444,,";
   }
 
   private String ended(String id, String address, String detail) {
@@ -104,7 +105,8 @@ class ContractImportIntegrationTest extends ImportIntegrationTestBase {
         + today.minusDays(880)
         + ","
         + today.minusDays(150)
-        + ",홍길동,010-1111-2222,,박임차,,예";
+        + ",홍길동,010-1111-2222,,박임차,,예,"
+        + today.minusDays(150);
   }
 
   private JsonNode get(Cookie cookie, String url) throws Exception {
@@ -142,7 +144,7 @@ class ContractImportIntegrationTest extends ImportIntegrationTestBase {
     assertThat(preview.get("rows").get(0).get("relationMatches").get(0).get("targetId").longValue())
         .isEqualTo(propertyOf("P1"));
     assertThat(preview.get("rows").get(1).get("warnings").toString())
-        .contains("CONTRACT_END_DATE_FROM_TERM", "CUSTOMER_NOT_LINKED");
+        .contains("CUSTOMER_NOT_LINKED");
     assertThat(preview.get("rows").get(2).get("warnings").toString())
         .contains("PROPERTY_NOT_FOUND");
     assertThat(preview.get("rows").get(3).get("warnings").toString())
@@ -309,14 +311,48 @@ class ContractImportIntegrationTest extends ImportIntegrationTestBase {
     JsonNode rows =
         get(cookie, "/api/import-batches/" + batchId + "/preview?page=0&size=25").get("rows");
     assertThat(rows.get(0).get("warnings").toString()).contains("CONTRACT_END_UNCLEAR");
+    assertThat(rows.get(1).get("warnings").toString()).contains("CONTRACT_END_DATE_REQUIRED");
     assertThat(rows.get(2).get("warnings").toString()).contains("CONTRACT_END_DATE_REQUIRED");
     executeBatch(cookie, batchId);
 
+    assertThat(contracts()).containsExactly("SIGNED " + today.plusDays(300));
+
+    String url = "/api/import-batches/" + batchId;
+    mockMvc
+        .perform(
+            jsonPostAs(
+                url + "/rows/contract-end-dates",
+                "{\"source\":\"TERM\",\"rowNumbers\":[3,4]}",
+                cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.applied").value(1))
+        .andExpect(jsonPath("$.skipped").value(1));
+    mockMvc.perform(jsonPostAs(url + "/retry-failed", "", cookie)).andExpect(status().isOk());
+    assertThat(contracts())
+        .containsExactly("SIGNED " + today.plusDays(300), "ENDED " + today.minusDays(150));
+
+    mockMvc
+        .perform(
+            jsonPutAs(
+                url + "/rows/4/correction",
+                "{\"values\":{\"contractEndedDate\":\"" + today.minusDays(3) + "\"}}",
+                cookie,
+                null))
+        .andExpect(status().isOk());
+    mockMvc.perform(jsonPostAs(url + "/retry-failed", "", cookie)).andExpect(status().isOk());
+    assertThat(contracts()).hasSize(3).contains("ENDED " + today.plusDays(300));
     assertThat(
             jdbcTemplate.queryForList(
-                "SELECT contract_status || ' ' || lease_end_date FROM contract ORDER BY id",
+                "SELECT (effective_at AT TIME ZONE 'Asia/Seoul')::date::text"
+                    + " FROM contract_status_history WHERE to_status = 'ENDED'"
+                    + " AND track = 'CONTRACT' ORDER BY id",
                 String.class))
-        .containsExactly("ENDED " + today.minusDays(150), "SIGNED " + today.plusDays(300));
+        .containsExactly(today.minusDays(150).toString(), today.minusDays(3).toString());
+  }
+
+  private List<String> contracts() {
+    return jdbcTemplate.queryForList(
+        "SELECT contract_status || ' ' || lease_end_date FROM contract ORDER BY id", String.class);
   }
 
   private String lease(String id, String property, int signed, LocalDate end, String ended) {

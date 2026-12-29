@@ -43,9 +43,34 @@ public class ImportRowCorrectionJdbcRepository {
     return findByBatch(batchId).getOrDefault(rowNumber, Map.of());
   }
 
-  public void save(long batchId, int rowNumber, Map<String, String> values) {
+  public void saveAll(long batchId, Map<Integer, Map<String, String>> valuesByRow) {
+    if (valuesByRow.isEmpty()) {
+      return;
+    }
+    jdbcClient
+        .sql(
+            "UPDATE import_row_result r SET corrected_values = v.body, updated_at = now()"
+                + " FROM (SELECT unnest(:rows) AS row_no, unnest(:bodies)::jsonb AS body) v"
+                + " WHERE r.batch_id = :batchId AND r.source_row_number = v.row_no"
+                + " AND r.result = 'FAILED'")
+        .param("rows", valuesByRow.keySet().toArray(Integer[]::new))
+        .param(
+            "bodies",
+            valuesByRow.values().stream()
+                .map(values -> json(values).toString())
+                .toArray(String[]::new))
+        .param("batchId", batchId)
+        .update();
+  }
+
+  private static ObjectNode json(Map<String, String> values) {
     ObjectNode node = MAPPER.createObjectNode();
     values.forEach(node::put);
+    return node;
+  }
+
+  public void save(long batchId, int rowNumber, Map<String, String> values) {
+    ObjectNode node = json(values);
     jdbcClient
         .sql(
             "UPDATE import_row_result SET corrected_values = CAST(:values AS jsonb),"

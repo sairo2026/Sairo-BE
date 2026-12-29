@@ -1,5 +1,7 @@
 package com.sairo.be.domain.migration.service;
 
+import com.sairo.be.domain.migration.dto.request.ImportContractEndDatesRequest;
+import com.sairo.be.domain.migration.dto.response.ImportContractEndDatesResponse;
 import com.sairo.be.domain.migration.dto.response.ImportRowResultsResponse;
 import com.sairo.be.domain.migration.dto.response.ImportRowResultsResponse.FieldValue;
 import com.sairo.be.domain.migration.dto.response.ImportRowResultsResponse.Issue;
@@ -13,12 +15,16 @@ import com.sairo.be.domain.migration.repository.ImportRecordLinkRepository;
 import com.sairo.be.domain.migration.repository.ImportRowCorrectionJdbcRepository;
 import com.sairo.be.domain.migration.repository.ImportRowResultRepository;
 import com.sairo.be.domain.migration.service.parser.ParsedRow;
+import com.sairo.be.domain.migration.service.parser.SpreadsheetParser;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.PhoneNumbers;
+import com.sairo.be.global.support.TimeRules;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -39,6 +45,8 @@ import tools.jackson.databind.JsonNode;
 @Service
 public class ImportRowResultService {
 
+  private static final String TERM = "TERM";
+
   public static final int DEFAULT_SIZE = 50;
   public static final int MAX_SIZE = 100;
   private static final int VALUE_MAX = 10_000;
@@ -56,6 +64,7 @@ public class ImportRowResultService {
   private final ImportRowCorrectionJdbcRepository correctionRepository;
   private final ImportFileReader fileReader;
   private final ImportRowNormalizer normalizer;
+  private final Clock clock;
 
   public ImportRowResultService(
       ImportGuard guard,
@@ -63,7 +72,9 @@ public class ImportRowResultService {
       ImportRecordLinkRepository linkRepository,
       ImportRowCorrectionJdbcRepository correctionRepository,
       ImportFileReader fileReader,
-      ImportRowNormalizer normalizer) {
+      ImportRowNormalizer normalizer,
+      Clock clock) {
+    this.clock = clock;
     this.guard = guard;
     this.rowResultRepository = rowResultRepository;
     this.linkRepository = linkRepository;
@@ -172,7 +183,9 @@ public class ImportRowResultService {
           throw ImportRequestParser.invalid(
               "values." + field, FieldErrorCode.NOT_ALLOWED, "고칠 수 있는 열이 아닙니다.");
         }
-      } else if (!mapped.contains(field) || data.columnsOf(field).size() > 1) {
+      } else if (!mapped.contains(field)
+              && !ImportTargetFields.isConfirmable(batch.getTargetType(), field)
+          || data.columnsOf(field).size() > 1) {
         throw ImportRequestParser.invalid(
             "values." + field, FieldErrorCode.NOT_ALLOWED, "이 이전에서 연결하지 않은 항목입니다.");
       }
@@ -192,7 +205,7 @@ public class ImportRowResultService {
                 return false;
               }
               if (existingColumn == null) {
-                return true;
+                return !ImportTargetFields.isConfirmable(batch.getTargetType(), key);
               }
               if (ImportTargetFields.isIdentityChecked(key)) {
                 return ImportSensitiveColumns.looksLikeSecretFor(key, existingColumn, value);
@@ -204,6 +217,64 @@ public class ImportRowResultService {
     merged.putAll(input);
     correctionRepository.save(batchId, rowNumber, merged);
     return toRow(batch, data, result, rowsByNumber(data).get(rowNumber), merged);
+  }
+
+  @Transactional
+  public ImportContractEndDatesResponse useTermAsEndDate(
+      StaffPrincipal principal, Long batchId, ImportContractEndDatesRequest request) {
+    if (request == null || !TERM.equals(request.source())) {
+      throw ImportRequestParser.invalid("source", FieldErrorCode.NOT_ALLOWED, "허용되지 않는 값입니다.");
+    }
+    List<Integer> rowNumbers = request.rowNumbers();
+    if (rowNumbers != null
+        && (rowNumbers.isEmpty() || rowNumbers.size() > SpreadsheetParser.MAX_ROWS)) {
+      throw ImportRequestParser.invalid(
+          "rowNumbers",
+          FieldErrorCode.OUT_OF_RANGE,
+          "줄은 1개 이상 " + SpreadsheetParser.MAX_ROWS + "개 이하로 골라 주세요.");
+    }
+    ImportBatch batch = guard.lock(principal.officeId(), batchId);
+    guard.requirePermission(principal, batchId);
+    guard.requireNotManagedBySupport(batchId);
+    guard.requireFileAvailable(batch);
+    if (batch.getTargetType() != ImportTargetType.CONTRACT
+        || (batch.getStatus() != ImportBatchStatus.COMPLETED
+            && batch.getStatus() != ImportBatchStatus.FAILED)) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    ImportLoadedData data =
+        fileReader.loadWithCompletedMapping(batch).withSensitiveColumnsExcluded();
+    Map<Integer, ParsedRow> byNumber = rowsByNumber(data);
+    Map<Integer, Map<String, String>> corrections = correctionRepository.findByBatch(batchId);
+    LocalDate today = TimeRules.displayDate(clock.instant());
+    Set<Integer> chosen = rowNumbers == null ? null : new HashSet<>(rowNumbers);
+    Map<Integer, Map<String, String>> changed = new LinkedHashMap<>();
+    for (ImportRowResult result : rowResultRepository.findFailed(batchId)) {
+      int rowNumber = result.getSourceRowNumber();
+      ParsedRow parsed = byNumber.get(rowNumber);
+      if (parsed == null || (chosen != null && !chosen.contains(rowNumber))) {
+        continue;
+      }
+      Map<String, String> before = corrections.getOrDefault(rowNumber, Map.of());
+      NormalizedRow normalized =
+          normalizer.normalize(
+              ImportTargetType.CONTRACT,
+              data.rawByField(parsed, before),
+              data.columnByFieldMarked(),
+              ImportTargetFields.autoSourceId(batchId, rowNumber),
+              data.extras(parsed, before));
+      ContractImportLinker.usableTermEnd(normalized, today)
+          .ifPresent(
+              day -> {
+                Map<String, String> merged = new LinkedHashMap<>(before);
+                merged.put(ImportTargetFields.CONTRACT_ENDED, "예");
+                merged.put(ImportTargetFields.CONTRACT_ENDED_DATE, day.toString());
+                changed.put(rowNumber, merged);
+              });
+    }
+    correctionRepository.saveAll(batchId, changed);
+    return new ImportContractEndDatesResponse(
+        changed.size(), chosen == null ? 0 : chosen.size() - changed.size());
   }
 
   @Transactional
@@ -340,6 +411,12 @@ public class ImportRowResultService {
       return fields;
     }
     for (ImportTargetField target : ImportTargetFields.forType(type)) {
+      if (data.columnsOf(target.field()).isEmpty()
+          && ImportTargetFields.isConfirmable(type, target.field())) {
+        String value = corrections.get(target.field());
+        fields.add(new FieldValue(target.field(), target.label(), value, value != null, null));
+        continue;
+      }
       if (data.columnByField().containsKey(target.field())
           && data.columnsOf(target.field()).size() == 1) {
         String value =

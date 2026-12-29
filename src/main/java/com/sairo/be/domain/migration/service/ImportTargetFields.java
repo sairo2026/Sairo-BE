@@ -184,6 +184,11 @@ public final class ImportTargetFields {
 
   private ImportTargetFields() {}
 
+  static boolean isConfirmable(ImportTargetType type, String field) {
+    return type == ImportTargetType.CONTRACT
+        && (CONTRACT_ENDED.equals(field) || CONTRACT_ENDED_DATE.equals(field));
+  }
+
   static boolean isNew(String field) {
     return NEW_FIELDS.contains(field);
   }

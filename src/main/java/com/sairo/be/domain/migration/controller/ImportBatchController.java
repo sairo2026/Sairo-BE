@@ -1,9 +1,11 @@
 package com.sairo.be.domain.migration.controller;
 
+import com.sairo.be.domain.migration.dto.request.ImportContractEndDatesRequest;
 import com.sairo.be.domain.migration.dto.response.ImportBatchDetailResponse;
 import com.sairo.be.domain.migration.dto.response.ImportBatchListResponse;
 import com.sairo.be.domain.migration.dto.response.ImportBatchStatusResponse;
 import com.sairo.be.domain.migration.dto.response.ImportCancelResponse;
+import com.sairo.be.domain.migration.dto.response.ImportContractEndDatesResponse;
 import com.sairo.be.domain.migration.dto.response.ImportExecuteResponse;
 import com.sairo.be.domain.migration.dto.response.ImportMappingConfirmResponse;
 import com.sairo.be.domain.migration.dto.response.ImportMappingSuggestionResponse;
@@ -294,6 +296,21 @@ public class ImportBatchController {
       @AuthenticationPrincipal StaffPrincipal principal) {
     permissions.require(principal, batchId);
     return rowResultService.correct(principal, batchId, rowNumber, body);
+  }
+
+  @Operation(
+      summary = "만기일을 계약 종료일로 쓰기",
+      description =
+          "직원이 고른 실패한 줄에 임대는 만기일, 매매는 잔금일을 실제 종료일로 적어 둔다. 저장만 하며 이어서 실패한 줄만 다시" + " 처리를 호출해야 반영된다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
+  @PostMapping("/{batchId}/rows/contract-end-dates")
+  @RequiresAccess(AccessPermission.STAFF)
+  public ImportContractEndDatesResponse useTermAsEndDate(
+      @PathVariable Long batchId,
+      @RequestBody ImportContractEndDatesRequest request,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    permissions.require(principal, batchId);
+    return rowResultService.useTermAsEndDate(principal, batchId, request);
   }
 
   @Operation(

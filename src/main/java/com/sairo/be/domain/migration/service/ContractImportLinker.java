@@ -19,6 +19,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.regex.Pattern;
@@ -250,38 +251,45 @@ public class ContractImportLinker {
       }
       return stated;
     }
-    String field =
-        "SALE".equals(row.values().get(ImportTargetFields.CONTRACT_DEAL_TYPE))
-            ? ImportTargetFields.CONTRACT_BALANCE_DUE_DATE
-            : ImportTargetFields.CONTRACT_LEASE_END;
-    LocalDate last = date(row, field);
     if (Boolean.TRUE.equals(ended)) {
-      if (last != null && between(signed, last, today)) {
-        added.add(
-            issue(
-                "CONTRACT_END_DATE_FROM_TERM",
-                field,
-                "실제 종료일이 따로 없어 이 날짜를 종료일로 저장합니다.",
-                Severity.WARNING));
-        return last;
-      }
       added.add(
           issue(
               "CONTRACT_END_DATE_REQUIRED",
               ImportTargetFields.CONTRACT_ENDED_DATE,
-              "끝난 계약인데 언제 끝났는지 알 수 없습니다.",
+              "끝난 계약인데 실제로 언제 끝났는지 적혀 있지 않습니다.",
               Severity.ERROR));
       return null;
     }
-    if (last != null && last.isBefore(today)) {
+    boolean unreadable =
+        row.warnings().stream()
+            .anyMatch(warning -> ImportTargetFields.CONTRACT_ENDED.equals(warning.field()));
+    LocalDate last = termEnd(row);
+    if (unreadable || (last != null && last.isBefore(today))) {
       added.add(
           issue(
               "CONTRACT_END_UNCLEAR",
               ImportTargetFields.CONTRACT_ENDED,
-              "날짜는 지났는데 끝난 계약인지 적혀 있지 않습니다.",
+              unreadable ? "끝난 계약인지 읽을 수 없습니다." : "날짜는 지났는데 끝난 계약인지 적혀 있지 않습니다.",
               Severity.ERROR));
     }
     return null;
+  }
+
+  static Optional<LocalDate> usableTermEnd(NormalizedRow row, LocalDate today) {
+    if (Boolean.FALSE.equals(row.values().get(ImportTargetFields.CONTRACT_ENDED))
+        || row.values().get(ImportTargetFields.CONTRACT_ENDED_DATE) != null) {
+      return Optional.empty();
+    }
+    LocalDate signed = date(row, ImportTargetFields.CONTRACT_SIGNED_DATE);
+    return Optional.ofNullable(termEnd(row)).filter(last -> between(signed, last, today));
+  }
+
+  private static LocalDate termEnd(NormalizedRow row) {
+    return date(
+        row,
+        "SALE".equals(row.values().get(ImportTargetFields.CONTRACT_DEAL_TYPE))
+            ? ImportTargetFields.CONTRACT_BALANCE_DUE_DATE
+            : ImportTargetFields.CONTRACT_LEASE_END);
   }
 
   private static boolean between(LocalDate signed, LocalDate day, LocalDate today) {
