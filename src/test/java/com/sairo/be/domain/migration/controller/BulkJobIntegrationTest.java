@@ -15,7 +15,7 @@ import com.sairo.be.global.support.VersionedId;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
-import com.sairo.be.support.TestData;
+import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.time.Instant;
 import java.util.List;
