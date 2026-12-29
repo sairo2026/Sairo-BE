@@ -1,0 +1,171 @@
+package com.sairo.be.domain.customer.controller;
+
+import static com.sairo.be.support.ErrorResponseAssertions.assertError;
+import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.support.AuthFlowSupport;
+import com.sairo.be.support.CustomerIntegrationTestBase;
+import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.TestData;
+import jakarta.servlet.http.Cookie;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+
+@IntegrationTest
+class CustomerTimelineIntegrationTest extends CustomerIntegrationTestBase {
+
+  private JsonNode timeline(long customer, String query, Cookie cookie) throws Exception {
+    return AuthFlowSupport.json(
+        mockMvc
+            .perform(authedGet("/api/customers/" + customer + "/timeline" + query, cookie))
+            .andExpect(status().isOk())
+            .andReturn());
+  }
+
+  private static List<String> kinds(JsonNode timeline) {
+    List<String> kinds = new ArrayList<>();
+    timeline.get("items").forEach(item -> kinds.add(item.get("kind").asString()));
+    return kinds;
+  }
+
+  private void consultation(TestData.Staff staff, long customer, String content, String at) {
+    jdbcTemplate.update(
+        "INSERT INTO customer_consultation (customer_id, occurred_at, author_membership_id,"
+            + " content, consultation_type) VALUES (?, CAST(? AS timestamptz), ?, ?, 'FOLLOWUP')",
+        customer,
+        at,
+        staff.membership().getId(),
+        content);
+  }
+
+  @Test
+  void 병합된_고객까지_여러_기록을_한_시간순으로_돌려준다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie cookie = cookieOf(owner);
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    long primary = insertCustomer(office, member, "남는 고객");
+    long merged = insertCustomer(office, member, "합친 고객");
+    jdbcTemplate.update("UPDATE customer SET created_at = '2026-01-01T00:00:00Z'");
+    consultation(owner, merged, "가".repeat(300), "2026-02-01T00:00:00Z");
+    jdbcTemplate.update(
+        "INSERT INTO task (office_id, title, assignee_membership_id, due_date, related_customer_id,"
+            + " status, created_at, completed_at) VALUES (?, '확인 전화', ?, '2026-03-05', ?, 'DONE',"
+            + " '2026-03-01T00:00:00Z', '2026-03-04T00:00:00Z')",
+        office,
+        member,
+        primary);
+    jdbcTemplate.update(
+        "INSERT INTO work_assignment_event (office_id, target_type, target_id, action,"
+            + " from_membership_id, to_membership_id, actor_membership_id, created_at) VALUES (?,"
+            + " 'CUSTOMER', ?, 'ASSIGN', ?, ?, ?, '2026-03-02T00:00:00Z')",
+        office,
+        primary,
+        member,
+        agent.membership().getId(),
+        member);
+    long coordination =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO visit_coordination (office_id, customer_id, manager_membership_id, status,"
+                + " period_start_date, period_end_date) VALUES (?, ?, ?, 'COORDINATABLE',"
+                + " '2026-04-01', '2026-04-05') RETURNING id",
+            Long.class,
+            office,
+            merged,
+            member);
+    jdbcTemplate.update(
+        "INSERT INTO visit_coordination_status_history (coordination_id, from_status, to_status,"
+            + " source, effective_at) VALUES (?, 'TIME_COLLECTING', 'COORDINATABLE', 'STAFF',"
+            + " '2026-03-20T00:00:00Z')",
+        coordination);
+    long property = createProperty(cookie, "타임라인 매물", categoryIdOf("APARTMENT"));
+    long contract =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO contract (office_id, property_id, deal_type, managing_membership_id)"
+                + " VALUES (?, ?, 'SALE', ?) RETURNING id",
+            Long.class,
+            office,
+            property,
+            member);
+    jdbcTemplate.update(
+        "INSERT INTO contract_party (contract_id, side, sequence_no, name, customer_id) VALUES (?,"
+            + " 'BUYER_TENANT', 1, '당사자', ?)",
+        contract,
+        primary);
+    jdbcTemplate.update(
+        "INSERT INTO contract_status_history (contract_id, track, to_status, effective_at) VALUES"
+            + " (?, 'CONTRACT', 'DRAFT', '2026-04-10T00:00:00Z')",
+        contract);
+    mergeRow(primary, merged, member);
+
+    JsonNode all = timeline(merged, "", cookie);
+
+    assertThat(all.get("customerId").longValue()).isEqualTo(primary);
+    assertThat(kinds(all))
+        .containsExactly(
+            "CUSTOMER_MERGED",
+            "CONTRACT_STATUS",
+            "VISIT_STATUS",
+            "TASK_DONE",
+            "ASSIGNMENT",
+            "TASK_CREATED",
+            "CONSULTATION",
+            "CUSTOMER_CREATED",
+            "CUSTOMER_CREATED");
+    JsonNode items = all.get("items");
+    assertThat(items.get(1).get("title").asString()).isEqualTo("타임라인 매물");
+    assertThat(items.get(2).get("toStatus").asString()).isEqualTo("COORDINATABLE");
+    assertThat(items.get(4).get("subjectName").asString()).isNotBlank();
+    assertThat(items.get(6).get("detail").asString()).hasSize(200);
+    assertThat(kinds(timeline(primary, "?types=TASK&types=VISIT", cookie)))
+        .containsExactly("VISIT_STATUS", "TASK_DONE", "TASK_CREATED");
+  }
+
+  @Test
+  void 같은_시각의_기록도_쪽을_넘겨_모두_한_번씩_보인다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long customer = insertCustomer(owner.office().getId(), owner.membership().getId(), "쪽 고객");
+    for (int i = 0; i < 60; i++) {
+      consultation(owner, customer, "문의 " + i, "2026-05-0" + (1 + i / 20) + "T00:00:00Z");
+    }
+    List<Long> seen = new ArrayList<>();
+    String cursor = "";
+    for (int page = 0; page < 3; page++) {
+      JsonNode result = timeline(customer, "?types=CONSULTATION&size=25" + cursor, cookie);
+      result.get("items").forEach(item -> seen.add(item.get("sourceId").longValue()));
+      if (page < 2) {
+        cursor = "&cursor=" + result.get("nextCursor").asString();
+      } else {
+        assertThat(result.get("hasNext").booleanValue()).isFalse();
+      }
+    }
+    assertThat(seen).hasSize(60).doesNotHaveDuplicates();
+  }
+
+  @Test
+  void 다른_사무소와_중개보조원은_보지_못하고_잘못된_조건을_알린다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long customer = insertCustomer(owner.office().getId(), owner.membership().getId(), "권한 고객");
+    String url = "/api/customers/" + customer + "/timeline";
+    assertError(mockMvc.perform(authedGet(url, cookieOf(other))), ErrorCode.RESOURCE_NOT_FOUND);
+    mockMvc.perform(authedGet(url, cookieOf(deputy))).andExpect(status().isForbidden());
+    assertFieldError(
+        mockMvc.perform(authedGet(url + "?types=SECRET", cookieOf(owner))),
+        "types",
+        "INVALID_FORMAT");
+    assertFieldError(
+        mockMvc.perform(authedGet(url + "?cursor=9.9", cookieOf(owner))),
+        "cursor",
+        "INVALID_FORMAT");
+  }
+}
