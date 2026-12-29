@@ -53,19 +53,40 @@ class PortStubTest {
   @Test
   void 결제_스텁은_응답_상태를_바꿀_수_있고_요청을_기록한다() {
     StubPaymentGateway gateway = new StubPaymentGateway();
-    ChargeCommand command =
-        new ChargeCommand("billing", "customer", "order-1", 10_000, "구독", "key-1");
 
-    assertThat(gateway.charge(command).status()).isEqualTo(PaymentStatus.SUCCEEDED);
+    assertThat(gateway.charge(charge("order-1", "key-1")).status())
+        .isEqualTo(PaymentStatus.SUCCEEDED);
     gateway.respondWith(PaymentStatus.FAILED);
-    var failed = gateway.charge(command);
+    var failed = gateway.charge(charge("order-2", "key-2"));
     assertThat(failed.status()).isEqualTo(PaymentStatus.FAILED);
     assertThat(failed.failureCode()).isNotNull();
     gateway.respondWith(PaymentStatus.VERIFYING);
-    assertThat(gateway.charge(command).status()).isEqualTo(PaymentStatus.VERIFYING);
+    assertThat(gateway.charge(charge("order-3", "key-3")).status())
+        .isEqualTo(PaymentStatus.VERIFYING);
     assertThat(gateway.charges()).hasSize(3);
     gateway.reset();
     assertThat(gateway.charges()).isEmpty();
+  }
+
+  @Test
+  void 결제_스텁은_이미_승인한_주문을_다시_승인하지_않고_승인_횟수를_따로_센다() {
+    StubPaymentGateway gateway = new StubPaymentGateway();
+    gateway.charge(charge("order-1", "key-1"));
+    gateway.respondWith(PaymentStatus.FAILED);
+
+    assertThat(gateway.charge(charge("order-1", "key-1")).status())
+        .isEqualTo(PaymentStatus.SUCCEEDED);
+    assertThat(gateway.charge(charge("order-1", "key-2")).status())
+        .isEqualTo(PaymentStatus.VERIFYING);
+
+    assertThat(gateway.charges()).hasSize(3);
+    assertThat(gateway.approvals()).isEqualTo(1);
+    gateway.reset();
+    assertThat(gateway.approvals()).isZero();
+  }
+
+  private static ChargeCommand charge(String orderId, String idempotencyKey) {
+    return new ChargeCommand("billing", "customer", orderId, 10_000, "구독", idempotencyKey);
   }
 
   @Test
