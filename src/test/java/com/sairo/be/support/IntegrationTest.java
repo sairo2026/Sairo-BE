@@ -27,6 +27,7 @@ import org.springframework.test.context.TestPropertySource;
       "kakao.admin-key=test-admin-key",
       "kakao.app-id=1234567",
       "sairo.migration.import-executor=sync",
+      "sairo.migration.new-fields-enabled=true",
       "sairo.support.scan-dispatch=manual",
       "sairo.count-job.office-interval-seconds=0"
     })

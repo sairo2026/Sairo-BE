@@ -42,13 +42,17 @@ public class ImportQueryService {
   private final ImportSupportLinkRepository supportLinkRepository;
   private final ImportLargeUploadPolicy largeUploadPolicy;
 
+  private final ImportNewFields newFields;
+
   public ImportQueryService(
       ImportGuard guard,
       ImportBatchRepository batchRepository,
       ImportBatchJdbcRepository jdbcRepository,
       ImportRowResultRepository rowResultRepository,
       ImportSupportLinkRepository supportLinkRepository,
-      ImportLargeUploadPolicy largeUploadPolicy) {
+      ImportLargeUploadPolicy largeUploadPolicy,
+      ImportNewFields newFields) {
+    this.newFields = newFields;
     this.largeUploadPolicy = largeUploadPolicy;
     this.guard = guard;
     this.batchRepository = batchRepository;
@@ -139,8 +143,9 @@ public class ImportQueryService {
         .toList();
   }
 
-  private static List<String> targetTypes(StaffPrincipal principal) {
+  private List<String> targetTypes(StaffPrincipal principal) {
     return Stream.of(ImportTargetType.values())
+        .filter(newFields::allows)
         .filter(type -> type != ImportTargetType.CONTRACT || principal.role() != StaffRole.DEPUTY)
         .map(Enum::name)
         .toList();

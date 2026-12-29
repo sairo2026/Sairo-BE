@@ -54,6 +54,7 @@ public class ImportUploadService {
 
   private final OfficeConsentRestriction consentRestriction;
   private final ImportSessionService sessionService;
+  private final ImportNewFields newFields;
 
   public ImportUploadService(
       ImportBatchRepository batchRepository,
@@ -62,7 +63,9 @@ public class ImportUploadService {
       ObjectStorage objectStorage,
       IdempotentRequests idempotentRequests,
       OfficeConsentRestriction consentRestriction,
-      ImportSessionService sessionService) {
+      ImportSessionService sessionService,
+      ImportNewFields newFields) {
+    this.newFields = newFields;
     this.sessionService = sessionService;
     this.consentRestriction = consentRestriction;
     this.batchRepository = batchRepository;
@@ -88,6 +91,7 @@ public class ImportUploadService {
     guard.requirePermission(principal, null);
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     ImportTargetType targetType = parseTargetType(targetTypeInput);
+    newFields.requireAllowed(targetType);
     guard.requireTypeAllowed(principal, targetType);
     if (idempotencyKey != null && !RECEIPT_KEY.matcher(idempotencyKey).matches()) {
       throw ImportRequestParser.invalid(

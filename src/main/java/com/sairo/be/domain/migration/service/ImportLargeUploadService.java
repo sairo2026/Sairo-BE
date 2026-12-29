@@ -62,6 +62,7 @@ public class ImportLargeUploadService {
   private final RequestRateLimiter limits;
   private final TransactionTemplate transaction;
   private final Clock clock;
+  private final ImportNewFields newFields;
 
   public ImportLargeUploadService(
       ImportLargeUploadPolicy policy,
@@ -76,7 +77,9 @@ public class ImportLargeUploadService {
       IdempotentRequests idempotentRequests,
       RequestRateLimiter limits,
       TransactionTemplate transaction,
-      Clock clock) {
+      Clock clock,
+      ImportNewFields newFields) {
+    this.newFields = newFields;
     this.policy = policy;
     this.guard = guard;
     this.uploads = uploads;
@@ -101,6 +104,7 @@ public class ImportLargeUploadService {
     }
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     ImportTargetType type = ImportUploadService.parseTargetType(request.targetType());
+    newFields.requireAllowed(type);
     guard.requireTypeAllowed(principal, type);
     String fileName = fileName(request.fileName());
     if (request.size() == null || request.size() <= 0) {

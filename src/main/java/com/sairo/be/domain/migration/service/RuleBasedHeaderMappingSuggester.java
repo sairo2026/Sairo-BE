@@ -1,6 +1,5 @@
 package com.sairo.be.domain.migration.service;
 
-import com.sairo.be.domain.migration.entity.ImportTargetType;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -155,8 +154,7 @@ public class RuleBasedHeaderMappingSuggester implements HeaderMappingSuggester {
   private static final Score NONE = new Score(0, "NONE");
 
   @Override
-  public List<Suggestion> suggest(ImportTargetType targetType, List<String> headers) {
-    List<ImportTargetField> fields = ImportTargetFields.forType(targetType);
+  public List<Suggestion> suggest(List<ImportTargetField> fields, List<String> headers) {
     List<Candidate> candidates = new ArrayList<>();
     for (int index = 0; index < headers.size(); index++) {
       String normalized = normalize(headers.get(index));
