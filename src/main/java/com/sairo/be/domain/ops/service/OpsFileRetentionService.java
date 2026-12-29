@@ -11,10 +11,8 @@ import com.sairo.be.domain.ops.dto.response.OpsFileRetentionResponses.Summary;
 import com.sairo.be.domain.ops.repository.OpsAuditLogRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
-import com.sairo.be.global.error.TraceIds;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.OperatorStepUpState;
-import com.sairo.be.global.support.LogMasking;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import com.sairo.be.global.support.TimeRules;
@@ -23,13 +21,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Function;
-import java.util.function.Supplier;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
-import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -38,7 +30,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 public class OpsFileRetentionService {
 
-  private static final Logger log = LoggerFactory.getLogger(OpsFileRetentionService.class);
   private static final Set<String> STATES =
       Set.of("PENDING", "OVERDUE", "HELD", "FAILED", "DELETED");
   private static final Set<String> TYPES =
@@ -107,7 +98,9 @@ public class OpsFileRetentionService {
     stepUp.require(session);
     long seenVersion = seenVersion(id, request.holdVersion());
     OriginalCheck check = retentionService.checkOriginals(id);
-    return changeAfterLock(
+    return LockedChange.execute(
+        transaction,
+        "FILE_RETENTION_LOCK_DISCONNECTED",
         () -> lockUnchanged(operatorId, id, seenVersion, session),
         current -> hold(operatorId, id, request, current, check));
   }
@@ -147,7 +140,9 @@ public class OpsFileRetentionService {
 
   public Item release(long operatorId, long id, ReleaseRequest request, HttpSession session) {
     stepUp.require(session);
-    return changeAfterLock(
+    return LockedChange.execute(
+        transaction,
+        "FILE_RETENTION_LOCK_DISCONNECTED",
         () ->
             lockUnchanged(
                 operatorId,
@@ -185,35 +180,6 @@ public class OpsFileRetentionService {
 
   private long seenVersion(long id, Long requested) {
     return requested != null ? requested : row(id).holdVersion();
-  }
-
-  private Item changeAfterLock(Supplier<Row> lock, Function<Row, Item> change) {
-    AtomicReference<String> disconnected = new AtomicReference<>();
-    try {
-      return transaction.execute(
-          status -> {
-            Row current;
-            try {
-              current = lock.get();
-            } catch (DataAccessException e) {
-              String state = LogMasking.sqlState(e);
-              if (state.startsWith("08") || state.startsWith("57P0")) {
-                disconnected.set(state);
-              }
-              throw e;
-            }
-            return change.apply(current);
-          });
-    } catch (RuntimeException e) {
-      if (disconnected.get() == null) {
-        throw e;
-      }
-      log.warn(
-          "FILE_RETENTION_LOCK_DISCONNECTED traceId={} sqlState={}",
-          TraceIds.currentOrNew(),
-          disconnected.get());
-      throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE);
-    }
   }
 
   private Row lockUnchanged(long operatorId, long id, long seenVersion, HttpSession session) {

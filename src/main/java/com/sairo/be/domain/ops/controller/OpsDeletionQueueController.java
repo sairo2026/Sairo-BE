@@ -90,7 +90,9 @@ public class OpsDeletionQueueController {
     return service.exclude(principal.operatorId(), queueId, request, session);
   }
 
-  @Operation(summary = "보존 예외 독립 승인", description = "지명된 개인정보담당이 5분 이내 재인증하고 확인한 요청 버전을 승인한다.")
+  @Operation(
+      summary = "보존 예외 독립 승인",
+      description = "지명된 개인정보담당이 5분 이내 재인증하고 확인한 요청 버전을 승인한다. 잠금을 얻다가 DB 연결이 끊기면 503이고 바뀐 것은 없다.")
   @PostMapping("/{queueId}/exclude/approve")
   public DeletionQueueExcludeResponse approveHold(
       @PathVariable Long queueId,
@@ -102,7 +104,8 @@ public class OpsDeletionQueueController {
 
   @Operation(
       summary = "파기 실행",
-      description = "5분 재인증이 필요하다. 예정 시각이 지난 대기 건만 실행하고 검증 전에는 result가 비어 있다.")
+      description =
+          "5분 재인증이 필요하다. 예정 시각이 지난 대기 건만 실행하고 검증 전에는 result가 비어 있다. 지우기 전에 DB 연결이 끊기거나 지울 연결을 얻지 못하면 503이고 바뀐 것은 없다.")
   @PostMapping("/{queueId}/execute")
   @ResponseStatus(HttpStatus.ACCEPTED)
   public DeletionQueueExecuteResponse execute(
