@@ -210,6 +210,22 @@ class RecordScopeEnforcementIntegrationTest extends VisitIntegrationTestBase {
   }
 
   @Test
+  void 함께_볼_수_있게_올린_업무는_범위를_좁혀도_열리고_올리지_않은_남의_업무는_열리지_않는다() throws Exception {
+    long opened = manualTask("올린 업무", them, myCustomer);
+    long kept = manualTask("남의 업무", them, myCustomer);
+    jdbcTemplate.update(
+        "INSERT INTO open_task (task_id, office_id, opened_by_membership_id, opened_at) VALUES"
+            + " (?, ?, ?, now())",
+        opened,
+        office,
+        them);
+    narrow();
+
+    assertThat(body(authedGet("/api/tasks/" + opened, cookie))).contains("올린 업무");
+    mockMvc.perform(authedGet("/api/tasks/" + kept, cookie)).andExpect(status().isNotFound());
+  }
+
+  @Test
   void 만기_알림은_범위를_좁히면_볼_수_없는_매물_이름과_남의_계약을_보여_주지_않는다() throws Exception {
     long kept = lease(property("나루 매물", them), me);
     long moved = lease(property("다솜 매물", them), me);
