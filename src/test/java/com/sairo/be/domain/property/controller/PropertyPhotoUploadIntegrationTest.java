@@ -85,7 +85,13 @@ class PropertyPhotoUploadIntegrationTest extends PropertyIntegrationTestBase {
     transfer(id, cookie, content);
     assertThat(confirm(id, cookie, content).get("photoId")).isEqualTo(first.get("photoId"));
     mockMvc.perform(withSession(request(id, "cancel"), cookie)).andExpect(status().isNoContent());
-    String stored = first.get("objectKey").asString();
+    assertThat(first.get("objectKey").asString())
+        .isEqualTo("photo-" + first.get("photoId").longValue());
+    String stored =
+        jdbcTemplate.queryForObject(
+            "SELECT object_key FROM property_photo WHERE id = ?",
+            String.class,
+            first.get("photoId").longValue());
     assertThat(objectStorage.find(stored).orElseThrow())
         .isEqualTo(com.sairo.be.domain.property.service.PhotoSanitizer.sanitize(jpeg).content());
     assertThat(propertyVersion(id)).isEqualTo(2);
