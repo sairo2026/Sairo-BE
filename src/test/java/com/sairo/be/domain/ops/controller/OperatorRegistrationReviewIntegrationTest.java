@@ -606,7 +606,7 @@ class OperatorRegistrationReviewIntegrationTest extends OpsIntegrationTestBase {
         .containsEntry("status", "PENDING");
     assertThat((String) notices.getFirst().get("message")).doesNotContain("사업자등록증을 다시 올려 주세요");
     mockMvc
-        .perform(get("/api/notifications").cookie(applicantSession))
+        .perform(get("/api/me/notifications").cookie(applicantSession))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.items[0].type").value("OFFICE_REVIEW"))
         .andExpect(jsonPath("$.items[0].targetType").value("OFFICE_REGISTRATION"));

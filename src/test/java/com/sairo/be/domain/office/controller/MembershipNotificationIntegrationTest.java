@@ -208,11 +208,28 @@ class MembershipNotificationIntegrationTest extends AuthIntegrationTestBase {
         .contains(office.getName())
         .contains("거절")
         .doesNotContain("재직을 확인할 수 없습니다");
+    Cookie applicantCookie = cookieOf(applicant);
     mockMvc
-        .perform(get("/api/notifications").cookie(cookieOf(applicant)))
+        .perform(get("/api/notifications").cookie(applicantCookie))
+        .andExpect(status().isForbidden());
+    mockMvc
+        .perform(get("/api/me/notifications").cookie(applicantCookie))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.items.length()").value(1))
-        .andExpect(jsonPath("$.items[0].type").value("MEMBERSHIP_RESULT"));
+        .andExpect(jsonPath("$.items[0].type").value("MEMBERSHIP_RESULT"))
+        .andExpect(jsonPath("$.items[0].read").value(false));
+    long notificationId = ((Number) row.get("id")).longValue();
+    post("/api/me/notifications/" + notificationId + "/read", "", ownerCookie)
+        .andExpect(status().isNotFound());
+    post("/api/me/notifications/" + notificationId + "/read", "", applicantCookie)
+        .andExpect(status().isNoContent());
+    mockMvc
+        .perform(get("/api/me/notifications").param("unreadOnly", "true").cookie(applicantCookie))
+        .andExpect(jsonPath("$.items.length()").value(0));
+    mockMvc
+        .perform(get("/api/me/notifications").cookie(ownerCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(0));
 
     deliveryService.deliverDue();
     assertThat(deliveryStatusOf(row)).isEqualTo("DELIVERED");
