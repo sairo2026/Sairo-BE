@@ -1,6 +1,10 @@
 package com.sairo.be.global.port;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
@@ -8,6 +12,14 @@ import java.util.Optional;
 public interface ObjectStorage {
 
   void put(String key, byte[] content, String contentType);
+
+  default void putFile(String key, Path file, String contentType) {
+    try {
+      put(key, Files.readAllBytes(file), contentType);
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+  }
 
   Optional<byte[]> find(String key);
 

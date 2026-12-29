@@ -10,6 +10,8 @@ import com.sairo.be.domain.migration.dto.request.ImportSupportCreateRequest;
 import com.sairo.be.domain.migration.dto.request.ImportSupportPaymentConfirmRequest;
 import com.sairo.be.domain.migration.dto.request.ImportSupportReasonRequest;
 import com.sairo.be.global.error.FieldErrorCode;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -70,7 +72,7 @@ public final class ImportSupportRequestParser {
   }
 
   public static ExportCreateRequest exportCreate(JsonNode body) {
-    requireObject(body, Set.of("scope", "tables"));
+    requireObject(body, Set.of("scope", "tables", "from", "to"));
     String scope = text(body, "scope", "scope", 10);
     if (!scope.equals("FULL") && !scope.equals("TABLES")) {
       throw invalid("scope", FieldErrorCode.NOT_ALLOWED, "FULL 또는 TABLES여야 합니다.");
@@ -81,7 +83,12 @@ public final class ImportSupportRequestParser {
       if (!absent) {
         throw invalid("tables", FieldErrorCode.NOT_ALLOWED, "FULL에서는 표를 지정할 수 없습니다.");
       }
-      return new ExportCreateRequest(scope, List.of());
+      for (String field : List.of("from", "to")) {
+        if (body.hasNonNull(field)) {
+          throw invalid(field, FieldErrorCode.NOT_ALLOWED, "FULL에서는 기간을 지정할 수 없습니다.");
+        }
+      }
+      return new ExportCreateRequest(scope, List.of(), null, null);
     }
     if (absent) {
       throw invalid("tables", FieldErrorCode.REQUIRED, "내보낼 표를 하나 이상 보내야 합니다.");
@@ -90,7 +97,31 @@ public final class ImportSupportRequestParser {
     if (codes.isEmpty()) {
       throw invalid("tables", FieldErrorCode.REQUIRED, "내보낼 표를 하나 이상 보내야 합니다.");
     }
-    return new ExportCreateRequest(scope, codes);
+    LocalDate from = date(body, "from");
+    LocalDate to = date(body, "to");
+    if (from != null && to != null && from.isAfter(to)) {
+      throw invalid("from", FieldErrorCode.OUT_OF_RANGE, "시작일이 종료일보다 늦습니다.");
+    }
+    return new ExportCreateRequest(scope, codes, from, to);
+  }
+
+  private static LocalDate date(JsonNode body, String field) {
+    JsonNode value = body.get(field);
+    if (value == null || value.isNull()) {
+      return null;
+    }
+    if (!value.isString()) {
+      throw invalid(field, FieldErrorCode.TYPE_MISMATCH, "문자열이어야 합니다.");
+    }
+    try {
+      LocalDate parsed = LocalDate.parse(value.asString());
+      if (parsed.getYear() >= 1900 && parsed.getYear() <= 9998) {
+        return parsed;
+      }
+    } catch (DateTimeParseException exception) {
+      throw invalid(field, FieldErrorCode.INVALID_FORMAT, "YYYY-MM-DD 형식이어야 합니다.");
+    }
+    throw invalid(field, FieldErrorCode.OUT_OF_RANGE, "허용 범위를 벗어난 날짜입니다.");
   }
 
   public static ExportPolicyUpdateRequest exportPolicy(JsonNode body) {

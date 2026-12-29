@@ -4,8 +4,10 @@ import com.sairo.be.domain.migration.dto.request.ExportCreateRequest;
 import com.sairo.be.domain.migration.dto.request.ExportPolicyUpdateRequest;
 import com.sairo.be.domain.migration.dto.response.ExportAllowedTablesResponse;
 import com.sairo.be.domain.migration.dto.response.ExportCreateResponse;
+import com.sairo.be.domain.migration.dto.response.ExportEventsResponse;
 import com.sairo.be.domain.migration.dto.response.ExportListItem;
 import com.sairo.be.domain.migration.dto.response.ExportResultResponse;
+import com.sairo.be.domain.migration.dto.response.ExportSummaryResponse;
 import com.sairo.be.domain.migration.repository.ExportJobJdbcRepository;
 import com.sairo.be.domain.migration.repository.ExportJobJdbcRepository.Row;
 import com.sairo.be.global.error.BusinessException;
@@ -25,10 +27,12 @@ import jakarta.servlet.http.HttpSession;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -42,10 +46,13 @@ public class ExportService {
   public static final Duration FILE_RETENTION = Duration.ofHours(24);
   public static final Duration DOWNLOAD_URL_VALIDITY = Duration.ofMinutes(10);
 
+  private static final int EVENT_LIMIT = 200;
+
   public enum Status {
     PENDING,
     COMPLETED,
-    FAILED
+    FAILED,
+    CANCELLED
   }
 
   private final ExportJobJdbcRepository jobRepository;
@@ -85,37 +92,144 @@ public class ExportService {
     } else if (!owner) {
       requireAllowed(principal.officeId(), request.tables());
     }
+    return start(principal, request.scope(), request.tables(), request.from(), request.to(), null)
+        .orElseThrow();
+  }
+
+  private Optional<ExportCreateResponse> start(
+      StaffPrincipal principal,
+      String scope,
+      List<String> tables,
+      LocalDate from,
+      LocalDate to,
+      Long retryOfId) {
     Instant created = now();
-    long id =
-        jobRepository.insert(
+    return jobRepository
+        .insert(
             principal.officeId(),
             principal.membershipId(),
-            request.scope(),
-            request.scope().equals("FULL") ? null : request.tables(),
+            scope,
+            scope.equals("FULL") ? null : tables,
+            from,
+            to,
+            retryOfId,
             created,
-            created.plus(FILE_RETENTION));
-    dispatcher.dispatch(id);
-    return new ExportCreateResponse(
-        id,
-        Status.PENDING.name(),
-        null,
-        null,
-        TimeRules.toDisplayOffset(created.plus(FILE_RETENTION)));
+            created.plus(FILE_RETENTION))
+        .map(
+            id -> {
+              jobRepository.recordEvent(
+                  principal.officeId(), id, principal.membershipId(), "REQUESTED", created);
+              dispatcher.dispatch(id);
+              return new ExportCreateResponse(
+                  id,
+                  Status.PENDING.name(),
+                  null,
+                  null,
+                  TimeRules.toDisplayOffset(created.plus(FILE_RETENTION)));
+            });
+  }
+
+  @Transactional
+  public ExportCreateResponse retry(StaffPrincipal principal, HttpSession session, Long exportId) {
+    Row job = visible(principal, exportId);
+    if (!job.status().equals(Status.FAILED.name())
+        && !job.status().equals(Status.CANCELLED.name())) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    if (job.scope().equals("FULL")) {
+      stepUpState.require(session);
+    }
+    return start(principal, job.scope(), job.tableCodes(), job.from(), job.to(), job.id())
+        .orElseGet(
+            () -> {
+              Row existing = jobRepository.findRetry(job.id()).orElseThrow();
+              return new ExportCreateResponse(
+                  existing.id(),
+                  existing.status(),
+                  null,
+                  null,
+                  TimeRules.toDisplayOffset(existing.fileExpiresAt()));
+            });
+  }
+
+  @Transactional
+  public ExportResultResponse cancel(StaffPrincipal principal, Long exportId) {
+    Row job = visible(principal, exportId);
+    if (jobRepository.cancelPending(exportId, now())) {
+      jobRepository.recordEvent(
+          principal.officeId(), exportId, principal.membershipId(), "CANCELLED", now());
+    }
+    Row current = visible(principal, job.id());
+    if (!current.status().equals(Status.CANCELLED.name())) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    return toResult(current, null, null);
   }
 
   @Transactional(readOnly = true)
-  public ExportResultResponse get(StaffPrincipal principal, Long exportId) {
+  public ExportSummaryResponse summary(StaffPrincipal principal) {
+    Long creator = principal.role() == StaffRole.OWNER ? null : principal.membershipId();
+    return new ExportSummaryResponse(
+        TimeRules.toDisplayOffset(
+            jobRepository.lastCompleted(principal.officeId(), creator).orElse(null)),
+        jobRepository.countPending(principal.officeId(), creator));
+  }
+
+  @Transactional(readOnly = true)
+  public ExportEventsResponse events(StaffPrincipal principal, Long exportId) {
+    Row job = visible(principal, exportId);
+    return new ExportEventsResponse(
+        jobRepository.events(job.id(), EVENT_LIMIT).stream()
+            .map(
+                event ->
+                    new ExportEventsResponse.Item(
+                        event.action(),
+                        event.actorMembershipId(),
+                        TimeRules.toDisplayOffset(event.occurredAt())))
+            .toList());
+  }
+
+  private Row visible(StaffPrincipal principal, Long exportId) {
     Row job =
         jobRepository
             .findByIdAndOffice(exportId, principal.officeId())
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    boolean owner = principal.role() == StaffRole.OWNER;
-    if (!owner) {
+    if (principal.role() != StaffRole.OWNER) {
       if (job.createdByMembershipId() != principal.membershipId() || job.scope().equals("FULL")) {
         throw new BusinessException(ErrorCode.FORBIDDEN);
       }
       requireAllowed(principal.officeId(), job.tableCodes());
     }
+    return job;
+  }
+
+  private static ExportResultResponse toResult(Row job, String url, Instant urlExpiresAt) {
+    return new ExportResultResponse(
+        job.id(),
+        job.status(),
+        url,
+        TimeRules.toDisplayOffset(urlExpiresAt),
+        TimeRules.toDisplayOffset(job.fileExpiresAt()),
+        job.failureReason(),
+        job.tableCodes(),
+        job.from(),
+        job.to(),
+        cancellable(job),
+        retryable(job));
+  }
+
+  private static boolean cancellable(Row job) {
+    return job.status().equals(Status.PENDING.name());
+  }
+
+  private static boolean retryable(Row job) {
+    return job.status().equals(Status.FAILED.name())
+        || job.status().equals(Status.CANCELLED.name());
+  }
+
+  @Transactional
+  public ExportResultResponse get(StaffPrincipal principal, Long exportId) {
+    Row job = visible(principal, exportId);
     Instant now = clock.instant();
     if (!now.isBefore(job.fileExpiresAt())) {
       throw new BusinessException(ErrorCode.EXPORT_EXPIRED);
@@ -134,14 +248,9 @@ public class ExportService {
         throw new BusinessException(ErrorCode.EXPORT_EXPIRED);
       }
       urlExpiresAt = window.expiresAt();
+      recordDownload(principal, job.id(), now);
     }
-    return new ExportResultResponse(
-        job.id(),
-        job.status(),
-        url,
-        TimeRules.toDisplayOffset(urlExpiresAt),
-        TimeRules.toDisplayOffset(job.fileExpiresAt()),
-        job.failureReason());
+    return toResult(job, url, urlExpiresAt);
   }
 
   @Transactional(readOnly = true)
@@ -170,7 +279,14 @@ public class ExportService {
                         row.scope(),
                         row.status(),
                         TimeRules.toDisplayOffset(row.createdAt()),
-                        TimeRules.toDisplayOffset(row.fileExpiresAt())))
+                        TimeRules.toDisplayOffset(row.fileExpiresAt()),
+                        row.tableCodes(),
+                        row.from(),
+                        row.to(),
+                        row.failureReason(),
+                        cancellable(row),
+                        retryable(row),
+                        row.createdByMembershipId()))
             .toList(),
         pageQuery.page(),
         pageQuery.size(),
@@ -200,6 +316,14 @@ public class ExportService {
                     new ExportAllowedTablesResponse.Table(
                         table.name(), table.label(), allowed.contains(table.name())))
             .toList());
+  }
+
+  private void recordDownload(StaffPrincipal principal, long exportId, Instant now) {
+    if (!jobRepository.hasEventSince(
+        exportId, principal.membershipId(), "DOWNLOAD_ISSUED", now.minus(DOWNLOAD_URL_VALIDITY))) {
+      jobRepository.recordEvent(
+          principal.officeId(), exportId, principal.membershipId(), "DOWNLOAD_ISSUED", now());
+    }
   }
 
   private void requireAllowed(Long officeId, List<String> tables) {

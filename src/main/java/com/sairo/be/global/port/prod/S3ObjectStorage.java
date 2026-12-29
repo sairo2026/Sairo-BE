@@ -2,6 +2,7 @@ package com.sairo.be.global.port.prod;
 
 import com.sairo.be.global.port.ObjectStorage;
 import java.net.URI;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
@@ -41,6 +42,13 @@ class S3ObjectStorage implements ObjectStorage {
     client.putObject(
         PutObjectRequest.builder().bucket(bucket).key(key).contentType(contentType).build(),
         RequestBody.fromBytes(content));
+  }
+
+  @Override
+  public void putFile(String key, Path file, String contentType) {
+    client.putObject(
+        PutObjectRequest.builder().bucket(bucket).key(key).contentType(contentType).build(),
+        RequestBody.fromFile(file));
   }
 
   @Override
