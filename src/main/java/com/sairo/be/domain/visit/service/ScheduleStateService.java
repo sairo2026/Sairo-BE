@@ -115,6 +115,35 @@ public class ScheduleStateService {
     return result;
   }
 
+  public Optional<Long> revokedApproval(List<ItemRow> items, Map<Long, ItemState> states) {
+    return items.stream()
+        .filter(item -> item.confirmedRequestId() != null && states.get(item.id()).affected())
+        .flatMap(item -> requestRepository.findById(item.confirmedRequestId()).stream())
+        .flatMap(request -> approvalRepository.findById(request.getApprovalId()).stream())
+        .filter(PropertyAccessApproval::isRevoked)
+        .map(PropertyAccessApproval::getId)
+        .findFirst();
+  }
+
+  public boolean breaksCondition(List<ItemRow> items) {
+    Instant now = clock.instant();
+    Map<Long, List<Violation>> violationCache = new HashMap<>();
+    return items.stream()
+        .filter(item -> "SCHEDULED".equals(item.result()) && item.confirmedRequestId() != null)
+        .filter(item -> item.endAt() != null && item.endAt().isAfter(now))
+        .anyMatch(
+            item ->
+                requestRepository
+                    .findById(item.confirmedRequestId())
+                    .map(
+                        request ->
+                            violationCache.computeIfAbsent(
+                                request.getApprovalId(), id -> violationsOf(id, now)))
+                    .orElse(List.of())
+                    .stream()
+                    .anyMatch(violation -> violation.visit().scheduleItemId().equals(item.id())));
+  }
+
   public boolean hasAffected(Map<Long, ItemState> states) {
     return states.values().stream().anyMatch(ItemState::affected);
   }
