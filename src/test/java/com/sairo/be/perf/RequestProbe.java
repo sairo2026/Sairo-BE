@@ -20,7 +20,6 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.locks.LockSupport;
-import org.postgresql.PGConnection;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 final class RequestProbe {
@@ -135,10 +134,11 @@ final class RequestProbe {
 
   private static long[] backend(Connection connection) {
     try {
-      int pid = connection.unwrap(PGConnection.class).getBackendPID();
+      Class<?> driver = Class.forName("org.postgresql.PGConnection");
+      int pid = (int) driver.getMethod("getBackendPID").invoke(connection.unwrap(driver));
       Path path = BACKENDS.computeIfAbsent(pid, RequestProbe::hostSchedstat);
       return schedstat(path);
-    } catch (java.sql.SQLException e) {
+    } catch (java.sql.SQLException | ReflectiveOperationException e) {
       throw new IllegalStateException(e);
     }
   }
