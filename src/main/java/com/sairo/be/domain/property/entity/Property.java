@@ -43,6 +43,9 @@ public class Property {
   @Column(name = "address_detail", length = 100)
   private String addressDetail;
 
+  @Column(name = "building_name", length = 100)
+  private String buildingName;
+
   @Column(name = "exclusive_area_sqm", precision = 12, scale = 2)
   private BigDecimal exclusiveAreaSqm;
 
@@ -122,6 +125,7 @@ public class Property {
     this.name = attributes.name();
     this.address = attributes.address();
     this.addressDetail = attributes.addressDetail();
+    this.buildingName = attributes.buildingName();
     this.managingMembershipId = attributes.managingMembershipId();
     this.exclusiveAreaSqm = attributes.exclusiveAreaSqm();
     this.commonAreaSqm = attributes.commonAreaSqm();
@@ -145,6 +149,7 @@ public class Property {
         name,
         address,
         addressDetail,
+        buildingName,
         managingMembershipId,
         exclusiveAreaSqm,
         commonAreaSqm,

@@ -128,6 +128,31 @@ class PropertyAddressDetailKeywordIntegrationTest extends PropertyIntegrationTes
   }
 
   @Test
+  void 건물명으로도_모든_목록_경로에서_같은_건수로_찾는다() {
+    jdbcTemplate.update(
+        "UPDATE property SET building_name = '가상 Tower' WHERE id IN (?, ?, ?, ?)",
+        spaced,
+        lowFloor,
+        archived,
+        otherOfficeUnit);
+    jdbcTemplate.update("UPDATE property SET building_name = '래미안' WHERE id = ?", unspaced);
+    assertEveryPath("가상 tower", spaced, lowFloor);
+    assertEveryPath("TOWER", spaced, lowFloor);
+    assertEveryPath("래미안", spaced, unspaced);
+    assertEveryPath("tow_r");
+    jdbcTemplate.update(
+        "INSERT INTO property (office_id, category_id, name, address, occupancy_status,"
+            + " managing_membership_id, registration_stage) SELECT ?, ?, '채움 ' || n, '서울시',"
+            + " 'VACANT', ?, 'ACTIVE' FROM generate_series(1, 300) n",
+        office,
+        category,
+        owner.membership().getId());
+    assertEveryPath("가상 tower", spaced, lowFloor);
+    assertThat(new PropertyReadRepository(jdbcClient).countList(office, filter("tower", true)))
+        .isEqualTo(1);
+  }
+
+  @Test
   void 와일드카드_문자는_글자로_비교하고_보관_매물과_다른_사무소는_제외한다() {
     assertEveryPath("1_1동");
     assertEveryPath("100%동");

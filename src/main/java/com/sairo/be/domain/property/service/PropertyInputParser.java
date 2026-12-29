@@ -25,6 +25,7 @@ public final class PropertyInputParser {
           "name",
           "address",
           "addressDetail",
+          "buildingName",
           "managingMembershipId",
           "exclusiveAreaSqm",
           "commonAreaSqm",
@@ -96,6 +97,7 @@ public final class PropertyInputParser {
             null,
             null,
             null,
+            null,
             false,
             null,
             null,
@@ -113,6 +115,7 @@ public final class PropertyInputParser {
         pick(values, "name", base.name()),
         pick(values, "address", base.address()),
         pick(values, "addressDetail", base.addressDetail()),
+        pick(values, "buildingName", base.buildingName()),
         pick(values, "managingMembershipId", base.managingMembershipId()),
         pick(values, "exclusiveAreaSqm", base.exclusiveAreaSqm()),
         pick(values, "commonAreaSqm", base.commonAreaSqm()),
@@ -162,7 +165,7 @@ public final class PropertyInputParser {
     return switch (key) {
       case "name" -> text(key, node, 1, InputRules.NAME_MAX);
       case "address" -> isNull ? null : text(key, node, 1, 300);
-      case "addressDetail" -> isNull ? null : text(key, node, 1, 100);
+      case "addressDetail", "buildingName" -> isNull ? null : text(key, node, 1, 100);
       case "maintenanceFeeItems" -> isNull ? null : text(key, node, 1, InputRules.SHORT_MEMO_MAX);
       case "description", "memo" -> isNull ? null : text(key, node, 1, InputRules.BODY_MEMO_MAX);
       case "referenceLeaseEndSource" -> isNull ? null : text(key, node, 1, 200);

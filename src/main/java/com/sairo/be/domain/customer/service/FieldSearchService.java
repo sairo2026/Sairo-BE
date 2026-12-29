@@ -180,6 +180,7 @@ public class FieldSearchService {
                     row.name(),
                     row.address(),
                     row.addressDetail(),
+                    row.buildingName(),
                     row.registrationStage(),
                     row.exclusiveArea(),
                     PropertyMapper.coverPhoto(cards.covers().get(row.propertyId())),

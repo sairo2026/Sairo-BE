@@ -101,6 +101,27 @@ class FieldSearchIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
+  void 건물명과_호실을_함께_적어_찾고_다른_사무소와_보관_매물은_빼준다() throws Exception {
+    long unit = property(office, "전세", "서울 마포구 가상로 1", "101동 1203호");
+    long neighbour = property(office, "월세", "서울 마포구 가상로 1", "101동 1204호");
+    long archived = property(office, "보관", "서울 마포구 가상로 1", "101동 1203호");
+    long foreign =
+        property(newStaff(OfficeMembershipRole.OWNER).office().getId(), "타 사무소", "가상로 1", "1203호");
+    jdbcTemplate.update(
+        "UPDATE property SET building_name = '가상타워' WHERE id IN (?, ?, ?, ?)",
+        unit,
+        neighbour,
+        archived,
+        foreign);
+    jdbcTemplate.update("UPDATE property SET deleted_at = now() WHERE id = ?", archived);
+    assertThat(properties("가상타워")).containsExactlyInAnyOrder(unit, neighbour);
+    assertThat(properties("가상타워 101동 1203호")).containsExactly(unit);
+    assertThat(properties("마포구 가상타워")).containsExactlyInAnyOrder(unit, neighbour);
+    assertThat(search("가상타워 1204호").get("properties").get(0).get("buildingName").asString())
+        .isEqualTo("가상타워");
+  }
+
+  @Test
   void 기본_제한_시간에_걸린_쪽만_비우고_찾은_것은_주며_없음과_구분해_알린다() throws Exception {
     long customer = createCustomer(cookie, "늦은집", "010-1234-5678", manager);
     long unit = property(office, "늦은집", "서울 마포구 합정동 1", "1203호");

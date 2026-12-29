@@ -32,6 +32,7 @@ public class FieldSearchRepository {
       String name,
       String address,
       String addressDetail,
+      String buildingName,
       String registrationStage,
       BigDecimal exclusiveArea) {}
 
@@ -63,8 +64,11 @@ public class FieldSearchRepository {
       params.put(key, "%" + escapeLike(word) + "%");
       indexed |= word.length() >= INDEXED_WORD_LENGTH;
       where.append(
-          " AND (lower(p.name) LIKE :%s OR lower(coalesce(p.address, '')) LIKE :%s)"
-              .formatted(key, key));
+          (" AND (lower(p.name) LIKE :%s OR lower(coalesce(p.address, '')) LIKE :%s"
+                  + " OR p.id = ANY(ARRAY(SELECT named.id FROM property named"
+                  + " WHERE named.office_id = :officeId AND named.building_name IS NOT NULL"
+                  + " AND lower(named.building_name) LIKE :%s)))")
+              .formatted(key, key, key));
     }
     if (dong != null || ho != null) {
       params.put("unitPattern", unitPattern(dong, ho));
@@ -137,7 +141,8 @@ public class FieldSearchRepository {
     }
     jdbcClient
         .sql(
-            "SELECT id, name, address, address_detail, registration_stage, exclusive_area_sqm"
+            "SELECT id, name, address, address_detail, building_name, registration_stage,"
+                + " exclusive_area_sqm"
                 + " FROM property WHERE office_id = :officeId AND id IN (:ids)")
         .param("officeId", officeId)
         .param("ids", ids)
@@ -148,6 +153,7 @@ public class FieldSearchRepository {
                     rs.getString("name"),
                     rs.getString("address"),
                     rs.getString("address_detail"),
+                    rs.getString("building_name"),
                     rs.getString("registration_stage"),
                     rs.getBigDecimal("exclusive_area_sqm")))
         .list()

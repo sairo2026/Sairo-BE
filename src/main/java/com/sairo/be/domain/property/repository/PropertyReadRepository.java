@@ -30,7 +30,7 @@ public class PropertyReadRepository {
   private static final String ACTIVE_OFFER_STATUSES = "('AVAILABLE','NEGOTIATING')";
 
   private static final String LIST_COLUMNS =
-      "p.id, p.office_id, p.name, p.address, p.address_detail, p.category_id,"
+      "p.id, p.office_id, p.name, p.address, p.address_detail, p.building_name, p.category_id,"
           + " c.name AS category_name, p.registration_stage, p.managing_membership_id,"
           + " u.name AS manager_name, (u.account_status = 'WITHDRAWN') AS manager_withdrawn,"
           + " m.withdrawn_alias_no, p.occupancy_status, p.reference_lease_end_date,"
@@ -129,6 +129,7 @@ public class PropertyReadRepository {
       String name,
       String address,
       String addressDetail,
+      String buildingName,
       long categoryId,
       String categoryName,
       String registrationStage,
@@ -345,8 +346,8 @@ public class PropertyReadRepository {
             "lower(p.name)", "lower(coalesce(p.address, ''))", unitKey != null);
     String recentColumns =
         unitKey == null
-            ? "p.id, p.updated_at, p.name, p.address"
-            : "p.id, p.updated_at, p.name, p.address, p.address_detail";
+            ? "p.id, p.updated_at, p.name, p.address, p.building_name"
+            : "p.id, p.updated_at, p.name, p.address, p.building_name, p.address_detail";
     // 정렬 앞부분에 일치가 모자랄 때만 검사한다. 호실은 상세 주소 원본이 필요하다.
     String projectedPage = unitKey == null ? projectedKeywordPage() : "";
     // 앞부분만으로 쪽을 채우지 못하면 직접·관계 일치에서 각자 필요한 순위까지 합친다.
@@ -363,7 +364,7 @@ public class PropertyReadRepository {
                 ), recent_page AS MATERIALIZED (
                     SELECT ARRAY(
                         SELECT p.id FROM recent p
-                        WHERE %s OR EXISTS (
+                        WHERE %s OR lower(p.building_name) LIKE :keyword ESCAPE '\\' OR EXISTS (
                             SELECT 1 FROM property_owner_occupant oo
                             WHERE oo.property_id = p.id AND oo.office_id = :officeId
                               AND (
@@ -408,7 +409,7 @@ public class PropertyReadRepository {
                         .formatted(
                             recentColumns,
                             directMatch,
-                            propertiesLinkedToMatchingCustomers(),
+                            propertiesByCustomerOrBuilding(),
                             projectedPage,
                             directMatch)
                     + LIST_COLUMNS
@@ -574,7 +575,7 @@ public class PropertyReadRepository {
                   .formatted(
                       propertyFieldKeywordMatches(
                           "lower(p.name)", "lower(coalesce(p.address, ''))", true),
-                      propertiesLinkedToMatchingCustomers()))
+                      propertiesByCustomerOrBuilding()))
           .params(params)
           .query(Long.class)
           .single();
@@ -624,12 +625,12 @@ public class PropertyReadRepository {
             ) END
             """
                 .formatted(
-                    propertiesLinkedToMatchingCustomers(),
+                    propertiesByCustomerOrBuilding(),
                     directMatch,
                     directMatch,
                     propertyFieldKeywordMatches(
                         "lower(p.name)", "lower(coalesce(p.address, ''))", false),
-                    propertiesLinkedToMatchingCustomers()))
+                    propertiesByCustomerOrBuilding()))
         .params(params)
         .query(Long.class)
         .single();
@@ -711,7 +712,7 @@ public class PropertyReadRepository {
     return "("
         + propertyFieldKeywordMatches(nameKey, addressKey, unit)
         + " OR p.id = ANY(ARRAY("
-        + propertiesLinkedToMatchingCustomers()
+        + propertiesByCustomerOrBuilding()
         + ")))";
   }
 
@@ -768,7 +769,7 @@ public class PropertyReadRepository {
     return "%" + escapeLike(unitKey) + "%";
   }
 
-  private static String propertiesLinkedToMatchingCustomers() {
+  private static String propertiesByCustomerOrBuilding() {
     return """
        WITH matching_names AS MATERIALIZED (
          SELECT cu.id FROM customer cu
@@ -787,6 +788,10 @@ public class PropertyReadRepository {
          WHERE oo.office_id = :officeId AND oo.customer_id = matched_customer.id
          OFFSET 0
        ) link
+       UNION ALL
+       SELECT named.id FROM property named
+       WHERE named.office_id = :officeId AND named.building_name IS NOT NULL
+         AND lower(named.building_name) LIKE :keyword ESCAPE '\\'
     """;
   }
 
@@ -867,6 +872,7 @@ public class PropertyReadRepository {
         rs.getString("name"),
         rs.getString("address"),
         rs.getString("address_detail"),
+        rs.getString("building_name"),
         rs.getLong("category_id"),
         rs.getString("category_name"),
         rs.getString("registration_stage"),

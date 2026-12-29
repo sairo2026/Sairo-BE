@@ -12,6 +12,7 @@ public record PropertyDetailResponse(
     String name,
     @Schema(nullable = true) String address,
     @Schema(nullable = true) String addressDetail,
+    @Schema(nullable = true) String buildingName,
     Long categoryId,
     String categoryName,
     @Schema(nullable = true) Long managingMembershipId,

@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.PropertyIntegrationTestBase;
 import jakarta.servlet.http.Cookie;
@@ -56,11 +57,11 @@ class PropertyRegistrationIntegrationTest extends PropertyIntegrationTestBase {
             + "\"managingMembershipId\":"
             + owner.membership().getId()
             + ",\"exclusiveAreaSqm\":59.8,\"commonAreaSqm\":15.4,\"supplyAreaSqm\":75.2,\"landAreaSqm\":10,"
-            + "\"grossFloorAreaSqm\":980.45,\"moveInDate\":\"2026-11-01\","
-            + "\"maintenanceFeeAmount\":150000,\"maintenanceFeeItems\":\"수도·인터넷 포함\","
-            + "\"occupancyStatus\":\"TENANT_OCCUPIED\",\"description\":\"역세권 풀옵션\","
-            + "\"memo\":\"오후 연락\",\"referenceLeaseEndDate\":\"2027-02-28\","
-            + "\"referenceLeaseEndSource\":\"임차인 구두 확인\"";
+            + "\"grossFloorAreaSqm\":980.45,\"moveInDate\":\"2026-11-01\",\"maintenanceFeeAmount\":150000,\"maintenanceFeeItems\":\"수도·인터넷"
+            + " 포함\",\"occupancyStatus\":\"TENANT_OCCUPIED\",\"description\":\"역세권"
+            + " 풀옵션\",\"memo\":\"오후"
+            + " 연락\",\"referenceLeaseEndDate\":\"2027-02-28\",\"referenceLeaseEndSource\":\"임차인 구두"
+            + " 확인\"";
     long propertyId = Long.parseLong(extractId(cookie, draftBody(categoryId, extra)));
     mockMvc
         .perform(authedGet("/api/properties/" + propertyId, cookie))
@@ -310,7 +311,8 @@ class PropertyRegistrationIntegrationTest extends PropertyIntegrationTestBase {
         .perform(
             jsonPatchAs(
                 "/api/properties/" + propertyId,
-                "{\"name\":\"바뀐 이름\",\"memo\":\"메모\",\"supplyAreaSqm\":84.2,\"commonAreaSqm\":12.3}",
+                "{\"name\":\"바뀐"
+                    + " 이름\",\"memo\":\"메모\",\"supplyAreaSqm\":84.2,\"commonAreaSqm\":12.3}",
                 cookie,
                 1))
         .andExpect(status().isOk())
@@ -478,5 +480,57 @@ class PropertyRegistrationIntegrationTest extends PropertyIntegrationTestBase {
                 1))
         .andExpect(status().isOk());
     assertThat(List.of(first, second)).hasSize(2);
+  }
+
+  @Test
+  void 건물명은_선택_값이고_보낸_때만_바뀐다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long category = categoryIdOf("OFFICETEL");
+    long plain = createProperty(cookie, "건물명 없음", category);
+    mockMvc
+        .perform(authedGet("/api/properties/" + plain, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.buildingName").doesNotExist());
+
+    long id =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(
+                        jsonPostAs(
+                            "/api/properties",
+                            "{\"name\":\"매물\",\"buildingName\":\"가상타워\",\"categoryId\":"
+                                + category
+                                + "}",
+                            cookie))
+                    .andExpect(status().isCreated())
+                    .andReturn())
+            .get("propertyId")
+            .longValue();
+    mockMvc
+        .perform(jsonPatchAs("/api/properties/" + id, "{\"memo\":\"메모\"}", cookie, 1))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.buildingName").value("가상타워"));
+    mockMvc
+        .perform(authedGet("/api/properties/" + id, cookie))
+        .andExpect(jsonPath("$.buildingName").value("가상타워"));
+    mockMvc
+        .perform(authedGet("/api/properties", cookie).param("keyword", "가상타워"))
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].propertyId").value(id))
+        .andExpect(jsonPath("$.items[0].buildingName").value("가상타워"));
+    assertFieldError(
+        mockMvc.perform(
+            jsonPatchAs(
+                "/api/properties/" + id,
+                "{\"buildingName\":\"" + "가".repeat(101) + "\"}",
+                cookie,
+                2)),
+        "buildingName",
+        "TOO_LONG");
+    mockMvc
+        .perform(jsonPatchAs("/api/properties/" + id, "{\"buildingName\":null}", cookie, 2))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.buildingName").doesNotExist());
   }
 }

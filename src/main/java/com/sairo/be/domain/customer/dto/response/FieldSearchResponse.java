@@ -17,6 +17,7 @@ public record FieldSearchResponse(
       String name,
       @Schema(nullable = true) String address,
       @Schema(nullable = true) String addressDetail,
+      @Schema(nullable = true) String buildingName,
       String registrationStage,
       @Schema(nullable = true) BigDecimal exclusiveAreaSqm,
       @Schema(nullable = true) PropertyListItemResponse.CoverPhoto coverPhoto,
