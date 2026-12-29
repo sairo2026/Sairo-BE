@@ -61,6 +61,7 @@ jobs:
             com.sairo.be.domain.office.service.OfficeMembershipLock*
             com.sairo.be.domain.office.controller.MembershipIntegration*
             com.sairo.be.domain.contract.controller.ContractRe*
+            com.sairo.be.domain.contract.controller.ContractExpiryNotice*
             com.sairo.be.domain.visit.controller.VisitCoordination*
             com.sairo.be.domain.visit.controller.ScheduleConflict*
             com.sairo.be.domain.visit.controller.VisitReview*
