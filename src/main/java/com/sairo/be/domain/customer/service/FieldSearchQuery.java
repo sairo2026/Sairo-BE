@@ -18,7 +18,8 @@ record FieldSearchQuery(String text, List<String> words, Unit unit, String digit
 
   record Unit(String dong, String ho, boolean explicit) {}
 
-  private static final Pattern SPACES = Pattern.compile("\\s+", Pattern.UNICODE_CHARACTER_CLASS);
+  private static final Pattern SPACES =
+      Pattern.compile("[\\s\\p{Cntrl}]+", Pattern.UNICODE_CHARACTER_CLASS);
   private static final Pattern NUMBERS_ONLY = Pattern.compile("[0-9][0-9 .-]*");
   private static final Pattern NAMED_UNIT =
       Pattern.compile("(?:^|(?<= ))(?:제?(?<dong>[0-9]{1,4})동 ?)?(?:제?(?<ho>[0-9]{1,5})호?)?$");
@@ -33,8 +34,9 @@ record FieldSearchQuery(String text, List<String> words, Unit unit, String digit
         raw == null
             ? ""
             : SPACES
-                .matcher(Normalizer.normalize(raw, Normalizer.Form.NFKC).strip())
+                .matcher(Normalizer.normalize(raw, Normalizer.Form.NFKC))
                 .replaceAll(" ")
+                .strip()
                 .toLowerCase(Locale.ROOT);
     String solid = text.replace(" ", "");
     if (solid.codePointCount(0, solid.length()) < MIN_LENGTH) {

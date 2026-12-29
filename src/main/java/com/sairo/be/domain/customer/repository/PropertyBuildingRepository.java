@@ -84,7 +84,7 @@ public class PropertyBuildingRepository {
             """
                 .formatted(ADDRESS_KEY))
         .param("officeId", officeId)
-        .param("address", address)
+        .param("address", address.replace("\0", ""))
         .param("limit", limit)
         .query(
             (rs, i) ->

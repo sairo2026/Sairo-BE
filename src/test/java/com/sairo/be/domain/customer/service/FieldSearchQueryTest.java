@@ -37,6 +37,7 @@ class FieldSearchQueryTest {
     assertThat(FieldSearchQuery.parse("010 1234 5678").needsWordSearch()).isFalse();
     assertThat(FieldSearchQuery.parse(" 김하늘  5678 ").nameAndLastDigits())
         .isEqualTo(new FieldSearchQuery.NameAndDigits("김하늘", "5678"));
+    assertThat(FieldSearchQuery.parse("김하늘\u0000").text()).isEqualTo("김하늘");
     assertThat(FieldSearchQuery.parse("김하늘").unit()).isNull();
     assertThat(FieldSearchQuery.parse("합정동").words()).isEqualTo(List.of("합정동"));
     assertThat(FieldSearchQuery.parse("행복빌라 201호").searchesPeopleByText()).isFalse();
