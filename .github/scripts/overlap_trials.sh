@@ -33,6 +33,41 @@ esac
 
 psql -X -v ON_ERROR_STOP=1 -d sairo -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements'
 
+psql -X -v ON_ERROR_STOP=1 -d postgres -c 'ALTER SYSTEM SET track_io_timing = on' \
+  -c 'SELECT pg_reload_conf()' || exit 1
+
+read_bps=27561467
+data_path="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Source}}{{end}}{{end}}' pgcontainer)"
+[[ -n "$data_path" ]] || exit 1
+partition="$(sudo findmnt -no MAJ:MIN -T "$data_path" | tr -d ' ')"
+disk_path="$(readlink -f "/sys/dev/block/$partition")"
+if [[ -e "$disk_path/partition" ]]; then disk_path="$(dirname "$disk_path")"; fi
+disk_device="$(cat "$disk_path/dev")"
+[[ "$disk_device" =~ ^[0-9]+:[0-9]+$ ]] || exit 1
+
+check_read_limit() {
+  local probe="/sys/fs/cgroup/sairo-io-probe-$$" file started finished elapsed code=0
+  file="$(sudo mktemp -p "$(dirname "$data_path")" io-probe.XXXXXX)" || return 1
+  sudo dd if=/dev/zero of="$file" bs=1M count=64 oflag=direct status=none || return 1
+  sudo mkdir "$probe" || return 1
+  sudo chmod o+w "$probe/io.max" || return 1
+  printf '%s rbps=%s\n' "$disk_device" "$read_bps" > "$probe/io.max" || return 1
+  grep -qF "$disk_device rbps=$read_bps " "$probe/io.max" || return 1
+  started="$(date +%s%3N)"
+  sudo bash -c 'echo $$ > "$1/cgroup.procs"; exec dd if="$2" of=/dev/null bs=1M iflag=direct status=none' \
+    _ "$probe" "$file" || code=1
+  finished="$(date +%s%3N)"
+  elapsed=$((finished - started))
+  printf '읽기 상한 근거: 이전 9V74 후보 시도 4개의 초반 2.5초 대기 49.16, 45.98, 30.77, 26.27ms/MB 평균 38.05ms/MB\n' \
+    >> "$PUBLISH/environment.txt"
+  printf '디스크 %s 읽기 상한 %s바이트/초 확인: 64MB %sms(계산값 2435ms)\n' \
+    "$disk_device" "$read_bps" "$elapsed" >> "$PUBLISH/environment.txt"
+  sudo rm -f "$file"
+  sudo rmdir "$probe" || code=1
+  (( code == 0 && elapsed >= 1900 && elapsed <= 4000 ))
+}
+check_read_limit || { echo "디스크 읽기 상한이 적용되지 않았다" >&2; cat "$PUBLISH/environment.txt" >&2; exit 1; }
+
 if [[ "$DIAGNOSTICS" == "true" ]]; then
   psql -X -v ON_ERROR_STOP=1 -d postgres <<'SQL'
 ALTER SYSTEM SET auto_explain.log_min_duration = '100ms';
@@ -318,6 +353,7 @@ if (( cpu_cap > 0 )); then
   done
   echo "$$" | sudo tee "$cap_root/cgroup.procs" >/dev/null || exit 1
   grep -qxF "0::${cap_root#/sys/fs/cgroup}" "/proc/$$/cgroup" || exit 1
+  sudo chmod o+w "$cap_root/io.max" || exit 1
   printf 'CPU 상한 %s%% (cgroup cpu.max %s, PG PID %s, Redis PID %s)\n' \
     "$cpu_cap" "$quota" "$postgres_pid" "$redis_pid" >> "$PUBLISH/environment.txt"
 fi
@@ -445,9 +481,16 @@ SQL
   sampler=$!
   pressure=""
   if [[ -n "$cap_root" ]]; then
-    python3 "$HEAD_DIR/.github/scripts/pressure_sampler.py" "$cap_root" "$result/pressure.csv" 2> "$result/pressure-error.txt" &
+    python3 "$HEAD_DIR/.github/scripts/pressure_sampler.py" "$cap_root" "$result/pressure.csv" "$disk_device" 2> "$result/pressure-error.txt" &
     pressure=$!
   fi
+  psql -X -v ON_ERROR_STOP=1 -d "sairo_trial_${index}" \
+    -c 'CREATE EXTENSION IF NOT EXISTS pg_buffercache' > /dev/null || exit 1
+  psql -X -At -v ON_ERROR_STOP=1 -d "sairo_trial_${index}" \
+    -f "$HEAD_DIR/src/test/resources/perf/io-snapshot.sql" > "$result/io-boot.txt" || exit 1
+  [[ -s "$result/io-boot.txt" ]] || exit 1
+  export PERF_IO_SNAPSHOT=true PERF_IO_MAX_FILE="$cap_root/io.max"
+  export PERF_IO_MAX="$disk_device rbps=$read_bps"
   started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   code=0
   (cd "$dir" && ./gradlew perfTest --no-daemon \
@@ -464,6 +507,10 @@ SQL
     wait "$pending_sampler" 2>/dev/null || true
     unset pending_sampler
   fi
+  cat "$cap_root/io.max" > "$result/io-max.txt"
+  printf '%s rbps=max\n' "$disk_device" > "$cap_root/io.max" || exit 1
+  unset PERF_IO_SNAPSHOT PERF_IO_MAX_FILE PERF_IO_MAX
+  grep -qF "$disk_device rbps=$read_bps " "$result/io-max.txt" || status=1
   printf '%s\n' "$code" > "$result/exit-code.txt"
   if [[ -n "$cap_root" ]]; then
     cat "$cap_root/cpu.stat" > "$result/cpu-cap.stat"

@@ -175,6 +175,35 @@ class ScalePerformanceTest {
     }
   }
 
+  private static void ioSnapshot(String label) {
+    if (!Boolean.parseBoolean(env("PERF_IO_SNAPSHOT", "false"))) {
+      return;
+    }
+    StringBuilder out = new StringBuilder();
+    try (var connection =
+            java.sql.DriverManager.getConnection(
+                env("SPRING_DATASOURCE_URL", ""), env("SPRING_DATASOURCE_USERNAME", ""), "");
+        var statement = connection.createStatement();
+        var rows =
+            statement.executeQuery(
+                new org.springframework.core.io.ClassPathResource("perf/io-snapshot.sql")
+                    .getContentAsString(StandardCharsets.UTF_8))) {
+      while (rows.next()) {
+        out.append(rows.getString(1)).append('\n');
+      }
+    } catch (java.sql.SQLException | java.io.IOException e) {
+      throw new IllegalStateException("디스크 읽기 기록 실패: " + label, e);
+    }
+    PerfReport.write("io-" + label + ".txt", out.toString());
+  }
+
+  private static void limitDiskReads() throws java.io.IOException {
+    String file = env("PERF_IO_MAX_FILE", "");
+    if (!file.isEmpty()) {
+      java.nio.file.Files.writeString(java.nio.file.Path.of(file), env("PERF_IO_MAX", ""));
+    }
+  }
+
   private interface ThrowingRunnable {
     void run() throws Exception;
   }
@@ -185,6 +214,7 @@ class ScalePerformanceTest {
     guard(
         "seed",
         () -> {
+          ioSnapshot("ready");
           PerfReport.section("시험 환경");
           int schemaVersion =
               jdbc.queryForObject(
@@ -1206,9 +1236,15 @@ class ScalePerformanceTest {
           if (postImportActions > 0) {
             PerfReport.line("- 반입 완료 뒤 같은 세션당 혼합 요청 " + postImportActions + "회 추가.");
           }
+          ioSnapshot("load");
+          limitDiskReads();
           long beganEpochMillis = System.currentTimeMillis();
           long began = System.nanoTime();
           mixedBegan = began;
+          var ioProbe = Executors.newSingleThreadScheduledExecutor();
+          var ioAfterThreeSeconds =
+              ioProbe.schedule(() -> ioSnapshot("3s"), 3000, TimeUnit.MILLISECONDS);
+          ioProbe.shutdown();
           long requestNanos;
           List<MixedSample> samples = new ArrayList<>();
           List<MixedSample> sweepSamples = Collections.synchronizedList(new ArrayList<>());
@@ -1366,6 +1402,7 @@ class ScalePerformanceTest {
               PerfReport.line("- 대형 경로 순회 표본 " + sweepSamples.size() + "개. 사용자 표본과 따로 판정한다.");
             }
             requestNanos = System.nanoTime() - began;
+            ioAfterThreeSeconds.get();
             for (var burst : previewBurst) {
               burst.get(3, TimeUnit.MINUTES);
             }
