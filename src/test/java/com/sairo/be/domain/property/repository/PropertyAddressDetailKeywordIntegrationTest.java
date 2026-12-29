@@ -202,8 +202,7 @@ class PropertyAddressDetailKeywordIntegrationTest extends PropertyIntegrationTes
     jdbcTemplate.execute("ANALYZE property");
   }
 
-  private List<Long> searches(String keyword, int expected) {
-    List<String> plans = new ArrayList<>();
+  private JdbcTemplate explaining(List<String> plans) {
     var planned =
         new JdbcTemplate(jdbcTemplate.getDataSource()) {
           @Override
@@ -218,6 +217,13 @@ class PropertyAddressDetailKeywordIntegrationTest extends PropertyIntegrationTes
     jdbcTemplate.execute("LOAD 'auto_explain'");
     jdbcTemplate.execute("SET LOCAL auto_explain.log_min_duration = 0");
     jdbcTemplate.execute("SET LOCAL auto_explain.log_level = 'notice'");
+    jdbcTemplate.execute("SET LOCAL plan_cache_mode = 'force_custom_plan'");
+    return planned;
+  }
+
+  private List<Long> searches(String keyword, int expected) {
+    List<String> plans = new ArrayList<>();
+    var planned = explaining(plans);
     var client = JdbcClient.create(planned);
     var repository = new PropertyReadRepository(client);
     var fields = new FieldSearchRepository(client);
@@ -225,7 +231,6 @@ class PropertyAddressDetailKeywordIntegrationTest extends PropertyIntegrationTes
     var narrowed =
         new PropertyReadRepository.ListFilter(
             keyword, category, null, null, null, null, null, null, null, null, false, null, null);
-    jdbcTemplate.execute("SET LOCAL plan_cache_mode = 'force_custom_plan'");
     List<Supplier<Integer>> searches =
         List.of(
             () -> repository.findKeywordSlice(office, plain, 26, 0).size(),
@@ -234,27 +239,87 @@ class PropertyAddressDetailKeywordIntegrationTest extends PropertyIntegrationTes
             () -> fields.findByWordsAndUnit(office, List.of(keyword), null, null, 26).size());
     return searches.stream()
         .map(
-            search -> {
-              plans.clear();
-              var reads =
-                  TableReads.of(
-                      jdbcTemplate,
-                      () -> {
-                        assertThat(search.get()).isEqualTo(expected);
-                        planned.queryForObject("SELECT 1", Integer.class);
-                      });
-              String plan =
-                  plans.stream()
-                      .filter(text -> !text.contains("pg_stat_xact_user_tables"))
-                      .flatMap(String::lines)
-                      .filter(line -> line.contains("(cost="))
-                      .map(line -> line.strip().replaceAll(" width=[0-9]+", ""))
-                      .collect(Collectors.joining(" | "));
-              assertThat(reads.scans().get("property")).as("%s %s", keyword, plan).isZero();
-              assertThat(plan).contains("ix_property_name_trgm", "ix_property_building_name_trgm");
-              return reads.rows().get("property");
-            })
+            search ->
+                rowsRead(
+                    planned,
+                    plans,
+                    search,
+                    expected,
+                    "ix_property_name_trgm",
+                    "ix_property_building_name_trgm"))
         .toList();
+  }
+
+  private long rowsRead(
+      JdbcTemplate planned,
+      List<String> plans,
+      Supplier<Integer> search,
+      int expected,
+      String... indexes) {
+    plans.clear();
+    var reads =
+        TableReads.of(
+            jdbcTemplate,
+            () -> {
+              assertThat(search.get()).isEqualTo(expected);
+              planned.queryForObject("SELECT 1", Integer.class);
+            });
+    String plan =
+        plans.stream()
+            .filter(text -> !text.contains("pg_stat_xact_user_tables"))
+            .flatMap(String::lines)
+            .filter(line -> line.contains("(cost="))
+            .map(line -> line.strip().replaceAll(" width=[0-9]+", ""))
+            .collect(Collectors.joining(" | "));
+    assertThat(reads.scans().get("property")).as(plan).isZero();
+    assertThat(plan).contains(indexes);
+    return reads.rows().get("property");
+  }
+
+  @Test
+  void 건물명과_동_호를_함께_찾아도_색인으로_찾은_매물만_읽는다() {
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              jdbcTemplate.execute("SET LOCAL statement_timeout = 0");
+              jdbcTemplate.update(
+                  "INSERT INTO property (office_id, category_id, name, address, address_detail,"
+                      + " building_name, occupancy_status, managing_membership_id,"
+                      + " registration_stage) SELECT ?, ?, '매물 ' || n, '서울시 ' || n, n || '호',"
+                      + " '건물 ' || n, 'VACANT', ?, 'ACTIVE' FROM generate_series(1, 40000) n",
+                  office,
+                  category,
+                  owner.membership().getId());
+              jdbcTemplate.update(
+                  "UPDATE property SET building_name = '가상타워', address_detail = '101동 1203호'"
+                      + " WHERE id = ?",
+                  lowFloor);
+              settle();
+              List<String> plans = new ArrayList<>();
+              var planned = explaining(plans);
+              var fields = new FieldSearchRepository(JdbcClient.create(planned));
+              record Case(List<String> words, String dong, String ho, int expected) {}
+              for (var search :
+                  List.of(
+                      new Case(List.of("가상타워"), "101", "1203", 1),
+                      new Case(List.of("매물"), null, "1234", 1),
+                      new Case(List.of(), "101", "1203", 2))) {
+                assertThat(
+                        rowsRead(
+                            planned,
+                            plans,
+                            () ->
+                                fields
+                                    .findByWordsAndUnit(
+                                        office, search.words(), search.dong(), search.ho(), 11)
+                                    .size(),
+                            search.expected(),
+                            "trgm"))
+                    .as("%s", search)
+                    .isLessThan(1_000);
+              }
+            });
   }
 
   @Test

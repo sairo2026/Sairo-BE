@@ -156,6 +156,31 @@ class PropertyAreaRoundTripIntegrationTest extends PropertyIntegrationTestBase {
   }
 
   @Test
+  void 출처를_모르는_서버가_면적만_고치면_공식_자료로_보이지_않는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long id = createProperty(cookie, "함께 도는 서버", categoryIdOf("OFFICETEL"));
+    String official =
+        "{\"exclusiveAreaSqm\":84.97,\"supplyAreaSqm\":110.5,\"areaSource\":\"OFFICIAL\","
+            + "\"areaSourceDate\":\"2026-11-05\"}";
+    for (String change :
+        List.of(
+            "exclusive_area_sqm = 59.99",
+            "supply_area_sqm = NULL",
+            "land_area_sqm = 110.5, supply_area_sqm = NULL")) {
+      assertPatched(cookie, id, official, "OFFICIAL", "2026-11-05");
+      jdbcTemplate.update(
+          "UPDATE property SET " + change + ", version = version + 1 WHERE id = ?", id);
+      assertSource(ok(authedGet("/api/properties/" + id, cookie)), null, null);
+      assertPatched(cookie, id, "{\"memo\":\"메모만\"}", null, null);
+      jdbcTemplate.update("UPDATE property SET land_area_sqm = NULL WHERE id = ?", id);
+    }
+    assertPatched(cookie, id, official, "OFFICIAL", "2026-11-05");
+    jdbcTemplate.update(
+        "UPDATE property SET memo = '다른 항목', version = version + 1 WHERE id = ?", id);
+    assertSource(ok(authedGet("/api/properties/" + id, cookie)), "OFFICIAL", "2026-11-05");
+  }
+
+  @Test
   void 다섯_면적은_하나씩_고치고_지워도_활성화와_모든_조회에서_나머지와_소수를_지킨다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);

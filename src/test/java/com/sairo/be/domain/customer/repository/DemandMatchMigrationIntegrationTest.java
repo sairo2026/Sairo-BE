@@ -64,6 +64,23 @@ class DemandMatchMigrationIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
+  void 큰_표의_검사_조건은_검증하지_않고_더하며_나중에_따로_검증한다() {
+    String states =
+        "SELECT string_agg(convalidated::text, ',') FROM pg_constraint WHERE conname IN"
+            + " ('ck_customer_demand_condition_end', 'ck_property_area_source')";
+    assertThat(jdbcTemplate.queryForObject(states, String.class)).isEqualTo("false,false");
+    rolledBack(
+        () -> {
+          jdbcTemplate.execute(
+              "ALTER TABLE public.customer_demand_condition"
+                  + " VALIDATE CONSTRAINT ck_customer_demand_condition_end");
+          jdbcTemplate.execute(
+              "ALTER TABLE public.property VALIDATE CONSTRAINT ck_property_area_source");
+          assertThat(jdbcTemplate.queryForObject(states, String.class)).isEqualTo("true,true");
+        });
+  }
+
+  @Test
   void 다시_실행해도_그대로이고_미루면_건너뛰며_다른_정의의_색인은_거부한다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     long customer = createCustomer(cookieOf(owner), "희망", null, owner.membership().getId());

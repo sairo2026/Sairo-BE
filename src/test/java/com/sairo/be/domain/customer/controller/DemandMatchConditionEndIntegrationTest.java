@@ -18,10 +18,12 @@ import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.ResultActions;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
+@TestPropertySource(properties = "sairo.demand-condition-end-enabled=true")
 class DemandMatchConditionEndIntegrationTest extends CustomerIntegrationTestBase {
 
   private TestData.Staff owner;
@@ -116,6 +118,7 @@ class DemandMatchConditionEndIntegrationTest extends CustomerIntegrationTestBase
     JsonNode shown = get("/api/customers/" + customer).get("demandConditions");
     assertThat(shown.size()).isEqualTo(1);
     assertThat(shown.get(0).get("endReason").asString()).isEqualTo("CONTRACTED");
+    assertThat(shown.get(0).path("endSupported").asBoolean()).isTrue();
     assertThat(roles()).contains("DEMAND");
 
     mockMvc

@@ -710,6 +710,56 @@ class PropertyQueryIntegrationTest extends PropertyIntegrationTestBase {
         staff.membership().getId());
   }
 
+  private void signedLease(TestData.Staff staff, long propertyId, long deposit, Long rent) {
+    jdbcTemplate.update(
+        "INSERT INTO contract (office_id, property_id, deal_type, managing_membership_id,"
+            + " contract_status, seller_landlord_name, buyer_tenant_name, signed_date,"
+            + " balance_due_date, lease_start_date, lease_end_date, deposit_amount,"
+            + " monthly_rent_amount) VALUES (?, ?, ?, ?, 'SIGNED', '갑', '을', '2026-01-01',"
+            + " '2026-02-01', '2026-02-01', '2028-01-31', ?, ?)",
+        staff.office().getId(),
+        propertyId,
+        rent == null ? "JEONSE" : "MONTHLY",
+        staff.membership().getId(),
+        deposit,
+        rent);
+  }
+
+  @Test
+  void 완료_거래의_가격은_체결된_계약의_금액으로도_찾는다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long category = categoryIdOf("APARTMENT");
+    long sale = createProperty(cookie, "매매 계약", category);
+    long jeonse = createProperty(cookie, "전세 계약", category);
+    long monthly = createProperty(cookie, "월세 계약", category);
+    signedSale(owner, sale);
+    jdbcTemplate.update("UPDATE contract SET sale_price = 500 WHERE property_id = ?", sale);
+    signedLease(owner, jeonse, 300, null);
+    signedLease(owner, monthly, 100, 70L);
+    record Deal(String type, long property, int price) {}
+    for (var deal :
+        List.of(
+            new Deal("SALE", sale, 500),
+            new Deal("JEONSE", jeonse, 300),
+            new Deal("MONTHLY", monthly, 70))) {
+      for (int[] range : new int[][] {{0, 0}, {-1, 1}, {1, 2}, {-2, -1}}) {
+        boolean inside = range[0] <= 0 && range[1] >= 0;
+        assertDealStatus(
+            cookie,
+            inside ? List.of(deal.property()) : List.of(),
+            "dealStatus",
+            "COMPLETED",
+            "dealType",
+            deal.type(),
+            "priceMin",
+            String.valueOf(deal.price() + range[0]),
+            "priceMax",
+            String.valueOf(deal.price() + range[1]));
+      }
+    }
+  }
+
   private void assertDealStatus(Cookie cookie, List<Long> expected, String... criteria)
       throws Exception {
     var slice =

@@ -185,6 +185,7 @@ class FieldSearchIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(hidden.get("buyerTenantName").isNull()).isTrue();
     assertThat(hidden.get("propertyName").asString()).isEqualTo("가상빌라");
     assertThat(hidden.get("contractStatus").asString()).isEqualTo("SIGNED");
+    assertThat(hidden.has("leaseStartDate")).isFalse();
     JsonNode shown = found.get("contracts").get(1);
     assertThat(shown.get("assignedToMe").asBoolean()).isTrue();
     assertThat(shown.get("sellerLandlordName").asString()).isEqualTo("김매도");
@@ -197,6 +198,40 @@ class FieldSearchIntegrationTest extends CustomerIntegrationTestBase {
     for (String query : List.of("최매수", "박매도", "3434", "010-8888-34")) {
       assertThat(search(query).get("contracts").size()).as(query).isZero();
     }
+  }
+
+  @Test
+  void 매물이_열_건을_넘어_계약을_다_살피지_못했으면_빠졌을_수_있다고_알린다() throws Exception {
+    long oldest = property(office, "묶음상가 0", "서울 마포구 가상로 9", "1호");
+    jdbcTemplate.update("UPDATE property SET updated_at = '2026-01-01' WHERE id = ?", oldest);
+    contract(office, oldest, manager, "김매도", "이매수", null);
+    for (int i = 1; i < 10; i++) {
+      property(office, "묶음상가 " + i, "서울 마포구 가상로 9", null);
+    }
+    JsonNode whole = search("묶음상가");
+    assertThat(whole.get("contracts").size()).isEqualTo(1);
+    assertThat(whole.get("incomplete").asBoolean()).isFalse();
+
+    property(office, "묶음상가 10", "서울 마포구 가상로 9", null);
+    JsonNode cut = search("묶음상가");
+    assertThat(cut.get("moreProperties").asBoolean()).isTrue();
+    assertThat(cut.get("contracts").size()).isZero();
+    assertThat(cut.get("incomplete").asBoolean()).isTrue();
+  }
+
+  @Test
+  void 한_계약의_두_당사자가_함께_맞아도_계약은_한_번만_나온다() throws Exception {
+    long unit = property(office, "가상빌라", "서울 마포구 가상로 7", "201호");
+    long joint = contract(office, unit, manager, "공동 매도인", "공동 매수인", null);
+    assertThat(ids(search("공동").get("contracts"), "contractId")).containsExactly(joint);
+  }
+
+  @Test
+  void 동과_함께_적은_호실은_층_번호와_맞추지_않는다() throws Exception {
+    property(office, "가온집", "서울 마포구 1", "101동 12층 1205호");
+    long unit = property(office, "나래집", "서울 마포구 2", "102동 12층 12호");
+    assertThat(properties("101동 12호")).isEmpty();
+    assertThat(properties("102동 12호")).containsExactly(unit);
   }
 
   @Test
