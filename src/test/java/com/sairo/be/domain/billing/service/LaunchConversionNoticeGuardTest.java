@@ -217,6 +217,7 @@ class LaunchConversionNoticeGuardTest {
         .findRegisteredCardLast4(OFFICE_ID, BillingCustomer.LAST_FOUR_TRUSTED_SINCE);
     verifyNoMoreInteractions(customerRepository);
     verify(invoiceIssuer).launchRenewalNotices(any(), any());
+    verify(invoiceIssuer).renewalStoppedByLateFirstPayment(SUBSCRIPTION_ID);
     verify(invoiceIssuer).launchRenewalConsentMissing(OFFICE_ID, EFFECTIVE_AT);
     verify(subscriptionRepository).findById(SUBSCRIPTION_ID);
     verify(subscriptionRepository, never()).save(any());
