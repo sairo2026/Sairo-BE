@@ -127,7 +127,7 @@ class AdPostingIntegrationTest extends AdIntegrationTestBase {
     assertError(
             mockMvc.perform(request(posting, "export", "", agentCookie)),
             ErrorCode.AD_EXPORT_BLOCKED)
-        .andExpect(jsonPath("$.details.blockers[0]").value("PRIVATE_DATA"));
+        .andExpect(jsonPath("$.blockers[0]").value("PRIVATE_DATA"));
   }
 
   @Test
@@ -142,19 +142,19 @@ class AdPostingIntegrationTest extends AdIntegrationTestBase {
                 jsonPostAs(
                     "/api/ad-postings", body.replace("[\"BUILDING_DONG\"]", "[]"), agentCookie)),
             ErrorCode.AD_EXPORT_BLOCKED)
-        .andExpect(jsonPath("$.details.blockers[0]").value("ACKNOWLEDGE_REQUIRED"))
-        .andExpect(jsonPath("$.details.notices[0]").value("BUILDING_DONG"));
+        .andExpect(jsonPath("$.blockers[0]").value("ACKNOWLEDGE_REQUIRED"))
+        .andExpect(jsonPath("$.notices[0]").value("BUILDING_DONG"));
     changeRent(700_000);
     assertError(
             mockMvc.perform(jsonPostAs("/api/ad-postings", body, agentCookie)),
             ErrorCode.AD_EXPORT_BLOCKED)
-        .andExpect(jsonPath("$.details.blockers[0]").value("CONTENT_CHANGED"));
+        .andExpect(jsonPath("$.blockers[0]").value("CONTENT_CHANGED"));
     jdbcTemplate.update("DELETE FROM ad_contact WHERE office_id = ?", officeId);
     assertError(
             mockMvc.perform(
                 jsonPostAs("/api/ad-postings", confirmBody(property, channel), agentCookie)),
             ErrorCode.AD_EXPORT_BLOCKED)
-        .andExpect(jsonPath("$.details.blockers[0]").value("OFFICE_PHONE"));
+        .andExpect(jsonPath("$.blockers[0]").value("OFFICE_PHONE"));
     assertThat(count("ad_posting")).isZero();
   }
 
@@ -176,7 +176,7 @@ class AdPostingIntegrationTest extends AdIntegrationTestBase {
     assertError(
             mockMvc.perform(request(posting, "export", "", ownerCookie)),
             ErrorCode.AD_EXPORT_BLOCKED)
-        .andExpect(jsonPath("$.details.blockers[0]").value("MANAGER_CHANGED"));
+        .andExpect(jsonPath("$.blockers[0]").value("MANAGER_CHANGED"));
     act(posting, "reconfirm", reconfirmBody(posting), ownerCookie);
     act(posting, "export", "", ownerCookie);
   }
@@ -189,7 +189,7 @@ class AdPostingIntegrationTest extends AdIntegrationTestBase {
     assertError(
             mockMvc.perform(jsonPostAs("/api/ad-postings", body, agentCookie)),
             ErrorCode.AD_POSTING_DUPLICATED)
-        .andExpect(jsonPath("$.details.postingId").value(posting));
+        .andExpect(jsonPath("$.postingId").value(posting));
     confirmed(property, newChannel("채널 나", "SHORT_TEXT"));
 
     long twin = listedProperty("같은 집", "서울특별시 시험구 시험동 100-1");
@@ -199,7 +199,7 @@ class AdPostingIntegrationTest extends AdIntegrationTestBase {
             mockMvc.perform(
                 jsonPostAs("/api/ad-postings", confirmBody(twin, channel), agentCookie)),
             ErrorCode.AD_EXPORT_BLOCKED)
-        .andExpect(jsonPath("$.details.blockers[0]").value("ACKNOWLEDGE_REQUIRED"));
+        .andExpect(jsonPath("$.blockers[0]").value("ACKNOWLEDGE_REQUIRED"));
     mockMvc
         .perform(
             jsonPostAs(
@@ -234,7 +234,7 @@ class AdPostingIntegrationTest extends AdIntegrationTestBase {
     assertError(
             mockMvc.perform(request(posting, "export", "", agentCookie)),
             ErrorCode.AD_EXPORT_BLOCKED)
-        .andExpect(jsonPath("$.details.blockers[0]").value("CONTENT_CHANGED"));
+        .andExpect(jsonPath("$.blockers[0]").value("CONTENT_CHANGED"));
 
     act(posting, "reconfirm", reconfirmBody(posting), agentCookie);
     act(posting, "export", "", agentCookie);
@@ -431,9 +431,13 @@ class AdPostingIntegrationTest extends AdIntegrationTestBase {
         ErrorCode.FORBIDDEN);
     saveProfile(property);
     long posting = confirmed(property, channel);
-    jdbcTemplate.update(
-        "UPDATE office_membership SET status = 'SUSPENDED' WHERE id = ?",
-        agent.membership().getId());
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/memberships/" + agent.membership().getId() + "/suspend",
+                "{\"reason\":\"점검\"}",
+                ownerCookie))
+        .andExpect(status().isOk());
     mockMvc
         .perform(request(posting, "export", "", agentCookie))
         .andExpect(status().is4xxClientError());
