@@ -1,5 +1,6 @@
 package com.sairo.be.domain.billing.repository;
 
+import com.sairo.be.domain.billing.service.ReconciliationAlertService;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -38,6 +39,20 @@ public class UnapprovedOfficeCharges {
                             AND approved.id > revoked.id AND approved.created_at <= due.at)))
       """;
 
+  private static final String REVOKED =
+      """
+      SELECT s.office_id, s.status AS subscription_status, r.revoked_at
+        FROM subscription s
+        JOIN office_registration r ON r.resulting_office_id = s.office_id
+       WHERE r.status = 'REVOKED' AND s.status <> 'ENDED'
+         AND NOT billing_internal_test_office(s.office_id)
+         AND NOT EXISTS (
+             SELECT 1 FROM incident_log handled
+              WHERE handled.title = CAST(:title AS text) || s.office_id
+                AND handled.status IN ('RECOVERED', 'CLOSED')
+                AND handled.detected_at >= r.revoked_at)
+      """;
+
   private final JdbcClient jdbcClient;
 
   public record StoppedCharge(
@@ -52,6 +67,52 @@ public class UnapprovedOfficeCharges {
           + " 청구 기준 시각 "
           + dueAt;
     }
+  }
+
+  public record RevokedOffice(long officeId, String subscriptionStatus, Instant revokedAt) {
+
+    public String detail() {
+      return "사무소 인증을 취소해 직접 처리가 필요함. 남은 기간 환불 안내가 대표에게 나감. 환불 접수와 구독 처리를 확인해야 함. 사무소 "
+          + officeId
+          + " 구독 상태 "
+          + subscriptionStatus;
+    }
+  }
+
+  public List<RevokedOffice> revokedOffices() {
+    return jdbcClient
+        .sql(REVOKED + " ORDER BY s.office_id")
+        .param("title", ReconciliationAlertService.REVOKED_OFFICE_TITLE)
+        .query((row, n) -> revokedOffice(row))
+        .list();
+  }
+
+  public void recordRevocation(long officeId) {
+    jdbcClient
+        .sql(REVOKED + " AND s.office_id = :office")
+        .param("title", ReconciliationAlertService.REVOKED_OFFICE_TITLE)
+        .param("office", officeId)
+        .query((row, n) -> revokedOffice(row))
+        .optional()
+        .ifPresent(this::insertIncident);
+  }
+
+  private void insertIncident(RevokedOffice revoked) {
+    jdbcClient
+        .sql(
+            """
+            INSERT INTO incident_log (title, affected_services, status, detected_at, summary)
+            SELECT CAST(:title AS text), CAST(:services AS text), 'DETECTED',
+                   CAST(:revoked AS timestamptz), CAST(:summary AS text)
+             WHERE NOT EXISTS (
+                   SELECT 1 FROM incident_log
+                    WHERE title = :title AND status IN ('DETECTED', 'CONFIRMED', 'RESPONDING'))
+            """)
+        .param("title", ReconciliationAlertService.REVOKED_OFFICE_TITLE + revoked.officeId())
+        .param("services", ReconciliationAlertService.AFFECTED_SERVICES)
+        .param("revoked", Timestamp.from(revoked.revokedAt()))
+        .param("summary", ReconciliationAlertService.Severity.HIGH + " " + revoked.detail())
+        .update();
   }
 
   public Set<Long> subscriptionIds() {
@@ -76,6 +137,13 @@ public class UnapprovedOfficeCharges {
         .param("now", Timestamp.from(now))
         .query((row, n) -> stoppedCharge(row))
         .list();
+  }
+
+  private static RevokedOffice revokedOffice(ResultSet row) throws SQLException {
+    return new RevokedOffice(
+        row.getLong("office_id"),
+        row.getString("subscription_status"),
+        row.getTimestamp("revoked_at").toInstant());
   }
 
   private static StoppedCharge stoppedCharge(ResultSet row) throws SQLException {

@@ -42,6 +42,10 @@ public class BillingQueryRepository {
     return new UnapprovedOfficeCharges(jdbcClient).stops(subscriptionId);
   }
 
+  public void recordOfficeRevocation(long officeId) {
+    new UnapprovedOfficeCharges(jdbcClient).recordRevocation(officeId);
+  }
+
   public Set<Long> subscriptionsStoppedByUnapprovedOffice() {
     return new UnapprovedOfficeCharges(jdbcClient).subscriptionIds();
   }

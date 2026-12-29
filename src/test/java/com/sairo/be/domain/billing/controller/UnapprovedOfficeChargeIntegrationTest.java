@@ -240,11 +240,7 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
     Ready unregistered = activeDue(-1);
     open(unregistered);
     Ready internal = renewalDue(-1);
-    jdbcTemplate.update(
-        "INSERT INTO billing_internal_test_office_event (office_id, action, operator_id, reason)"
-            + " VALUES (?, 'CLASSIFY', ?, '시험')",
-        officeId(internal),
-        fixtures.creatorOperator());
+    classifyAsInternalTest(internal);
     revoke(internal);
 
     jobs.runRenewals(Instant.now());
@@ -253,6 +249,109 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
     assertUntouched(internal, "ACTIVE");
     alerts.scan(Instant.now());
     assertThat(openIncidents(internal)).isZero();
+  }
+
+  @Test
+  void 인증을_취소하면_청구일과_상관없이_바로_직접_처리_경보를_한_번_남긴다() {
+    Ready ready = renewalDue(20);
+
+    revoke(ready);
+
+    assertThat(revocationIncidents(ready, "DETECTED")).isEqualTo(1);
+    String summary =
+        jdbcTemplate.queryForObject(
+            "SELECT summary FROM incident_log WHERE title LIKE ?",
+            String.class,
+            revocationTitle(ready));
+    assertThat(summary)
+        .contains("사무소 " + officeId(ready) + " 구독 상태 ACTIVE")
+        .doesNotContain(ready.owner().office().getName());
+    assertThatThrownBy(() -> revoke(ready)).isInstanceOf(BusinessException.class);
+    alerts.scan(Instant.now());
+    alerts.scan(Instant.now());
+    assertThat(revocationIncidents(ready, "DETECTED")).isEqualTo(1);
+    assertThat(revocationMails(ready)).isEqualTo(1);
+
+    jdbcTemplate.update(
+        "UPDATE incident_log SET status = 'CLOSED', closed_at = now() WHERE title LIKE ?",
+        revocationTitle(ready));
+    alerts.scan(Instant.now());
+    assertThat(revocationIncidents(ready, "DETECTED")).isZero();
+
+    approveAgain(ready, Instant.now());
+    revoke(ready);
+    assertThat(revocationIncidents(ready, "DETECTED")).isEqualTo(1);
+    approveAgain(ready, Instant.now());
+    alerts.scan(Instant.now());
+    assertThat(revocationIncidents(ready, "DETECTED")).isZero();
+    assertThat(revocationIncidents(ready, "RECOVERED")).isEqualTo(1);
+  }
+
+  @Test
+  void 직접_처리_경보를_저장하지_못해도_취소와_청구_차단은_되고_다음_점검이_경보를_만든다() {
+    Ready ready = renewalDue(-1);
+    jdbcTemplate.execute(
+        "ALTER TABLE incident_log ADD CONSTRAINT refuse_revocation_alert"
+            + " CHECK (title NOT LIKE '%OFFICE_REVOKED_HANDLING_REQUIRED%') NOT VALID");
+    try {
+      revoke(ready);
+      jobs.runRenewals(Instant.now());
+    } finally {
+      jdbcTemplate.execute("ALTER TABLE incident_log DROP CONSTRAINT refuse_revocation_alert");
+    }
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM office_registration WHERE id = ?",
+                String.class,
+                registrationId(ready)))
+        .isEqualTo("REVOKED");
+    assertUntouched(ready, "ACTIVE");
+    assertThat(revocationIncidents(ready, "DETECTED")).isZero();
+    alerts.scan(Instant.now());
+    assertThat(revocationIncidents(ready, "DETECTED")).isEqualTo(1);
+  }
+
+  @Test
+  void 구독이_끝난_사무소와_내부_시험_사무소의_인증_취소에는_직접_처리_경보를_남기지_않는다() {
+    Ready ended = ready(seed -> seed.status("ENDED").endedAt(daysFromNow(-2)), false, false);
+    register(ended);
+    Ready internal = renewalDue(20);
+    classifyAsInternalTest(internal);
+
+    revoke(ended);
+    revoke(internal);
+
+    alerts.scan(Instant.now());
+    assertThat(revocationIncidents(ended, "DETECTED")).isZero();
+    assertThat(revocationIncidents(internal, "DETECTED")).isZero();
+  }
+
+  private void classifyAsInternalTest(Ready ready) {
+    jdbcTemplate.update(
+        "INSERT INTO billing_internal_test_office_event (office_id, action, operator_id, reason)"
+            + " VALUES (?, 'CLASSIFY', ?, '시험')",
+        officeId(ready),
+        fixtures.creatorOperator());
+  }
+
+  private static String revocationTitle(Ready ready) {
+    return "%OFFICE_REVOKED_HANDLING_REQUIRED:office:" + officeId(ready);
+  }
+
+  private long revocationIncidents(Ready ready, String status) {
+    return jdbcTemplate.queryForObject(
+        "SELECT count(*) FROM incident_log WHERE title LIKE ? AND status = ?",
+        Long.class,
+        revocationTitle(ready),
+        status);
+  }
+
+  private long revocationMails(Ready ready) {
+    return number(
+        "SELECT count(*) FROM system_job_run WHERE status = 'SUCCESS' AND"
+            + " starts_with(idempotency_key, ?)",
+        "recon-alert:OFFICE_REVOKED_HANDLING_REQUIRED:office:" + officeId(ready) + ":");
   }
 
   private void live(boolean publicLive) {

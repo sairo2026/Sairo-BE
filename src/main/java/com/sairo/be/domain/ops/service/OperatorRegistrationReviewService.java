@@ -1,5 +1,6 @@
 package com.sairo.be.domain.ops.service;
 
+import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.service.BillingNoticeDispatcher;
 import com.sairo.be.domain.billing.service.SubscriptionAllocationService;
 import com.sairo.be.domain.billing.service.SubscriptionAllocationService.VerificationFacts;
@@ -52,13 +53,16 @@ import java.time.LocalDate;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
+import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Sort;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+@Slf4j
 @Profile("!migrate")
 @Service
 public class OperatorRegistrationReviewService {
@@ -79,6 +83,7 @@ public class OperatorRegistrationReviewService {
   private final JdbcClient jdbcClient;
   private final OpsConsoleQueryRepository consoleQueries;
   private final BillingNoticeDispatcher noticeDispatcher;
+  private final BillingQueryRepository billingQueries;
   private final Clock clock;
 
   public OperatorRegistrationReviewService(
@@ -95,6 +100,7 @@ public class OperatorRegistrationReviewService {
       JdbcClient jdbcClient,
       OpsConsoleQueryRepository consoleQueries,
       BillingNoticeDispatcher noticeDispatcher,
+      BillingQueryRepository billingQueries,
       Clock clock) {
     this.registrationRepository = registrationRepository;
     this.recordRepository = recordRepository;
@@ -109,6 +115,7 @@ public class OperatorRegistrationReviewService {
     this.jdbcClient = jdbcClient;
     this.consoleQueries = consoleQueries;
     this.noticeDispatcher = noticeDispatcher;
+    this.billingQueries = billingQueries;
     this.clock = clock;
   }
 
@@ -398,6 +405,7 @@ public class OperatorRegistrationReviewService {
         request.reason().strip(),
         now);
     auditLogRepository.insert(operatorId, "OFFICE_REVOKED", "OFFICE", officeId, null, now);
+    recordRevocationAlert(officeId);
     List<Long> memberUserIds =
         jdbcClient
             .sql(
@@ -410,6 +418,20 @@ public class OperatorRegistrationReviewService {
     noticeDispatcher.authSuspended(officeId, registration.getId(), null);
     return new OpsOfficeRevokeResponse(
         officeId, registration.getId(), registration.getStatus().name());
+  }
+
+  private void recordRevocationAlert(long officeId) {
+    jdbcClient.sql("SAVEPOINT office_revocation_alert").update();
+    try {
+      billingQueries.recordOfficeRevocation(officeId);
+      jdbcClient.sql("RELEASE SAVEPOINT office_revocation_alert").update();
+    } catch (DataAccessException e) {
+      jdbcClient.sql("ROLLBACK TO SAVEPOINT office_revocation_alert").update();
+      log.error(
+          "사무소 인증 취소 경보를 저장하지 못했습니다. 다음 경보 점검이 다시 만듭니다. officeId={} reason={}",
+          officeId,
+          e.getClass().getSimpleName());
+    }
   }
 
   private OfficeRegistration find(Long registrationId) {
