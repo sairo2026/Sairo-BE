@@ -50,17 +50,18 @@ jobs:
       - name: Run formatting checks and selected tests
         env:
           TARGETED_TESTS: |
-            *IdempotentRegistrationIntegrationTest
+            com.sairo.be.domain.contract.*
+            com.sairo.be.domain.home.*
+            com.sairo.be.domain.settlement.*
             com.sairo.be.domain.task.*
-            *FlatRateContractIntegrationTest
-            *FlatRateQuoteIntegrationTest
-            *LaunchPaidPromotionIntegrationTest
-            *GeneralFirstPaidAndRequoteIntegrationTest
-            *PurchaseConsentIntegrationTest
-            *ImportUploadIntegrationTest
-            *PropertyPhotoUploadIntegrationTest
-            *ContractRecordIntegrationTest
+            com.sairo.be.domain.legal.*
             com.sairo.be.architecture.*
+            com.sairo.be.schema.*
+            com.sairo.be.demo.*
+            *OfficeWriteRestrictionIntegrationTest
+            *OpenApiDocumentationTest
+            *IdempotentRegistrationIntegrationTest
+            *ErrorCode*
         run: |
           set -euo pipefail
           args=()
