@@ -14,6 +14,7 @@ import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.scope.RecordScope;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.WorkAssignmentEvents;
@@ -21,11 +22,13 @@ import com.sairo.be.global.support.WorkAssignmentEvents.Attribution;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -48,6 +51,7 @@ public class WorkAssignmentService {
   private final OfficeMembershipLock officeLock;
   private final IdempotentRequests idempotentRequests;
   private final NotificationPublisher notificationPublisher;
+  private final RecordScope recordScope;
   private final Clock clock;
 
   public WorkAssignmentService(
@@ -56,12 +60,14 @@ public class WorkAssignmentService {
       OfficeMembershipLock officeLock,
       IdempotentRequests idempotentRequests,
       NotificationPublisher notificationPublisher,
+      RecordScope recordScope,
       Clock clock) {
     this.repository = repository;
     this.events = events;
     this.officeLock = officeLock;
     this.idempotentRequests = idempotentRequests;
     this.notificationPublisher = notificationPublisher;
+    this.recordScope = recordScope;
     this.clock = clock;
   }
 
@@ -174,9 +180,26 @@ public class WorkAssignmentService {
         }
       }
     }
+    Map<String, Set<Long>> visible = new HashMap<>();
+    found.stream()
+        .collect(
+            Collectors.groupingBy(
+                ConflictItem::targetType,
+                Collectors.mapping(ConflictItem::targetId, Collectors.toSet())))
+        .forEach(
+            (type, ids) ->
+                visible.put(
+                    type, recordScope.visible(principal, RecordScope.Target.valueOf(type), ids)));
+    List<ConflictItem> shown =
+        found.stream()
+            .filter(item -> visible.get(item.targetType()).contains(item.targetId()))
+            .toList();
     Map<String, Object> details = new LinkedHashMap<>(first.getDetails());
-    details.put("conflicts", found);
-    details.put("hiddenConflictCount", 0);
+    if (!shown.contains(found.getFirst())) {
+      details.remove("currentVersion");
+    }
+    details.put("conflicts", shown);
+    details.put("hiddenConflictCount", found.size() - shown.size());
     return BusinessException.withDetails(first.getErrorCode(), details);
   }
 

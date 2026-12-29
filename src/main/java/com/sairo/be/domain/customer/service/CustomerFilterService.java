@@ -8,6 +8,7 @@ import com.sairo.be.domain.customer.repository.CustomerFilterRepository.Position
 import com.sairo.be.domain.customer.repository.CustomerReadRepository;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.scope.RecordScope;
 import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.MemberDisplayNames;
@@ -51,16 +52,19 @@ public class CustomerFilterService {
   private final CustomerFilterRepository repository;
   private final CustomerReadRepository readRepository;
   private final MemberDisplayNames displayNames;
+  private final RecordScope recordScope;
   private final int budget;
 
   public CustomerFilterService(
       CustomerFilterRepository repository,
       CustomerReadRepository readRepository,
       MemberDisplayNames displayNames,
+      RecordScope recordScope,
       @Value("${sairo.customer.filter-scan-budget:20000}") int budget) {
     this.repository = repository;
     this.readRepository = readRepository;
     this.displayNames = displayNames;
+    this.recordScope = recordScope;
     this.budget = budget;
   }
 
@@ -68,7 +72,7 @@ public class CustomerFilterService {
   public CustomerFilterResponse filter(
       StaffPrincipal principal, Criteria criteria, String requestedSort, String cursor, int size) {
     long officeId = principal.officeId();
-    Filter filter = parse(officeId, criteria);
+    Filter filter = parse(officeId, criteria, recordScope.member(principal));
     ListSort sort = Objects.requireNonNullElse(ListSort.parse(requestedSort, SORTS), DEFAULT_SORT);
     Position after = decode(cursor, sort);
     readRepository.useCustomPlans();
@@ -82,10 +86,12 @@ public class CustomerFilterService {
     String emptyReason = null;
     if (shown.isEmpty() && next.isEmpty() && after == null) {
       emptyReason =
-          repository.anyCustomer(officeId, filter.archived()) ? "NO_MATCH" : "NO_CUSTOMERS";
+          filter.visibleTo() != null || repository.anyCustomer(officeId, filter.archived())
+              ? "NO_MATCH"
+              : "NO_CUSTOMERS";
     }
     return new CustomerFilterResponse(
-        items(officeId, shown),
+        items(officeId, shown, filter.visibleTo()),
         next.map(position -> SliceCursor.encode(false, sort, position.at(), position.id()))
             .orElse(null),
         next.isPresent(),
@@ -93,14 +99,16 @@ public class CustomerFilterService {
         emptyReason);
   }
 
-  private List<CustomerFilterResponse.Item> items(long officeId, List<FilterRow> rows) {
+  private List<CustomerFilterResponse.Item> items(
+      long officeId, List<FilterRow> rows, Long visibleTo) {
     Map<Long, CustomerReadRepository.RoleFlags> roles =
         readRepository.findRoles(officeId, rows.stream().map(FilterRow::id).toList());
+    Map<Long, CustomerReadRepository.ContactDates> contacts =
+        readRepository.findContactDates(
+            officeId, rows.stream().map(FilterRow::id).toList(), visibleTo);
     Map<Long, String> names =
         displayNames.names(
             officeId, rows.stream().map(FilterRow::managerId).collect(Collectors.toSet()));
-    Map<Long, CustomerReadRepository.ContactDates> contacts =
-        readRepository.findContactDates(officeId, rows.stream().map(FilterRow::id).toList());
     return rows.stream()
         .map(
             row ->
@@ -121,7 +129,7 @@ public class CustomerFilterService {
         .toList();
   }
 
-  private static Filter parse(long officeId, Criteria criteria) {
+  private static Filter parse(long officeId, Criteria criteria, Long visibleTo) {
     if (criteria.role() != null && !ROLES.contains(criteria.role())) {
       throw CustomerInput.invalid("role", FieldErrorCode.NOT_ALLOWED, "허용되지 않는 값입니다.");
     }
@@ -152,7 +160,8 @@ public class CustomerFilterService {
         criteria.budgetMin(),
         criteria.budgetMax(),
         text("keyword", criteria.keyword()),
-        criteria.archived());
+        criteria.archived(),
+        visibleTo);
   }
 
   private static String text(String field, String value) {

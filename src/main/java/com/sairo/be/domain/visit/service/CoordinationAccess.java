@@ -6,6 +6,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
+import com.sairo.be.global.security.scope.RecordScope;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -14,9 +15,11 @@ import org.springframework.stereotype.Component;
 public class CoordinationAccess {
 
   private final VisitCoordinationRepository repository;
+  private final RecordScope recordScope;
 
-  public CoordinationAccess(VisitCoordinationRepository repository) {
+  public CoordinationAccess(VisitCoordinationRepository repository, RecordScope recordScope) {
     this.repository = repository;
+    this.recordScope = recordScope;
   }
 
   public VisitCoordination view(StaffPrincipal principal, Long coordinationId) {
@@ -38,7 +41,9 @@ public class CoordinationAccess {
   }
 
   public Long managerScope(StaffPrincipal principal) {
-    return principal.role() == StaffRole.DEPUTY ? principal.membershipId() : null;
+    return principal.role() == StaffRole.DEPUTY
+        ? principal.membershipId()
+        : recordScope.member(principal);
   }
 
   private void requireInScope(StaffPrincipal principal, VisitCoordination coordination) {

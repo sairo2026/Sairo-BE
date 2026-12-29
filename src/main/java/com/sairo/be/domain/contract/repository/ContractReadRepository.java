@@ -1,6 +1,7 @@
 package com.sairo.be.domain.contract.repository;
 
 import com.sairo.be.domain.contract.entity.ContractRow;
+import com.sairo.be.global.security.scope.RecordScopeSql;
 import com.sairo.be.global.support.WithdrawnMemberDisplay;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -25,7 +26,8 @@ public class ContractReadRepository {
       String partyName,
       boolean includeExcluded,
       Integer leaseEndWithinDays,
-      LocalDate today) {}
+      LocalDate today,
+      Long visibleTo) {}
 
   public record ListRow(
       ContractRow contract,
@@ -82,7 +84,10 @@ public class ContractReadRepository {
         .sql(
             "SELECT "
                 + ContractRepository.COLUMNS
-                + ", COALESCE(p.address, p.name) AS property_address, c.seller_landlord_name,"
+                + ", "
+                + RecordScopeSql.propertyName(
+                    "COALESCE(p.address, p.name)", "p.id", filter.visibleTo())
+                + " AS property_address, c.seller_landlord_name,"
                 + " c.buyer_tenant_name, u.name AS manager_name, (u.account_status ="
                 + " 'WITHDRAWN') AS withdrawn, m.withdrawn_alias_no, (SELECT count(*) FROM"
                 + " contract_party cp WHERE cp.contract_id = c.id AND cp.removed_at IS NULL AND"
@@ -161,6 +166,10 @@ public class ContractReadRepository {
   private static String where(ListFilter filter, Map<String, Object> params) {
     StringBuilder where = new StringBuilder(" WHERE c.office_id = :office");
     params.put("office", filter.officeId());
+    if (filter.visibleTo() != null) {
+      RecordScopeSql.bind(params, filter.officeId(), filter.visibleTo());
+      where.append(" AND c.managing_membership_id = :scopeMember");
+    }
     if (!filter.includeExcluded()) {
       where.append(" AND c.duplicate_excluded_at IS NULL");
     }
@@ -169,6 +178,9 @@ public class ContractReadRepository {
       params.put("status", filter.contractStatus());
     }
     if (filter.propertyAddress() != null) {
+      if (filter.visibleTo() != null) {
+        where.append(" AND p.id IN ").append(RecordScopeSql.visibleProperties());
+      }
       where.append(
           " AND (strpos(lower(COALESCE(p.address, '')), lower(:address)) > 0 OR"
               + " strpos(lower(COALESCE(p.address_detail, '')), lower(:address)) > 0)");

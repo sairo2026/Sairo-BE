@@ -4,6 +4,8 @@ import com.sairo.be.domain.customer.dto.response.CustomerDetailResponse;
 import com.sairo.be.domain.customer.dto.response.DemandConditionResponse;
 import com.sairo.be.domain.customer.entity.Customer;
 import com.sairo.be.domain.customer.repository.CustomerReadRepository;
+import com.sairo.be.global.security.scope.RecordScope;
+import com.sairo.be.global.security.scope.RecordScope.Target;
 import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.WithdrawnMemberDisplay;
 import java.time.Clock;
@@ -21,10 +23,13 @@ public class CustomerDetailAssembler {
   private static final Set<String> OPEN_CONTRACT_STATUSES = Set.of("DRAFT", "SIGNED");
 
   private final CustomerReadRepository readRepository;
+  private final RecordScope recordScope;
   private final Clock clock;
 
-  public CustomerDetailAssembler(CustomerReadRepository readRepository, Clock clock) {
+  public CustomerDetailAssembler(
+      CustomerReadRepository readRepository, RecordScope recordScope, Clock clock) {
     this.readRepository = readRepository;
+    this.recordScope = recordScope;
     this.clock = clock;
   }
 
@@ -79,7 +84,12 @@ public class CustomerDetailAssembler {
     List<CustomerDetailResponse.VisitItem> visits =
         merged
             ? List.of()
-            : readRepository.findVisits(customer.getOfficeId(), ids).stream()
+            : recordScope
+                .readable(
+                    Target.VISIT,
+                    readRepository.findVisits(customer.getOfficeId(), ids),
+                    CustomerReadRepository.VisitRow::coordinationId)
+                .stream()
                 .map(
                     row ->
                         new CustomerDetailResponse.VisitItem(
@@ -92,14 +102,18 @@ public class CustomerDetailAssembler {
     List<CustomerDetailResponse.TaskItem> tasks =
         merged
             ? List.of()
-            : readRepository.findTasks(customer.getOfficeId(), ids).stream()
+            : readRepository
+                .findTasks(customer.getOfficeId(), ids, recordScope.currentMember())
+                .stream()
                 .map(
                     row ->
                         new CustomerDetailResponse.TaskItem(
                             row.taskId(), row.title(), row.dueDate(), row.status()))
                 .toList();
     CustomerReadRepository.ContactDates contact =
-        readRepository.findContactDates(customer.getOfficeId(), List.of(id)).get(id);
+        readRepository
+            .findContactDates(customer.getOfficeId(), List.of(id), recordScope.currentMember())
+            .get(id);
     String status = merged ? "MERGED" : customer.isArchived() ? "ARCHIVED" : "ACTIVE";
     return new CustomerDetailResponse(
         id,

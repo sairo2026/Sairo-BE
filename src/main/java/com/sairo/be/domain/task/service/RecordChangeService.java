@@ -7,6 +7,9 @@ import com.sairo.be.domain.task.repository.RecordChangeRepository.ChangeRow;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.scope.RecordScope;
+import com.sairo.be.global.security.scope.RecordScope.Level;
+import com.sairo.be.global.security.scope.RecordScope.Target;
 import com.sairo.be.global.support.MemberDisplayNames;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.RecordChangeEvents;
@@ -28,14 +31,17 @@ public class RecordChangeService {
   private final RecordChangeRepository repository;
   private final CustomerReadRepository customerReadRepository;
   private final MemberDisplayNames displayNames;
+  private final RecordScope recordScope;
 
   public RecordChangeService(
       RecordChangeRepository repository,
       CustomerReadRepository customerReadRepository,
-      MemberDisplayNames displayNames) {
+      MemberDisplayNames displayNames,
+      RecordScope recordScope) {
     this.repository = repository;
     this.customerReadRepository = customerReadRepository;
     this.displayNames = displayNames;
+    this.recordScope = recordScope;
   }
 
   @Transactional(readOnly = true)
@@ -51,6 +57,7 @@ public class RecordChangeService {
     List<Long> targets = List.of(targetId);
     if (RecordChangeEvents.CUSTOMER.equals(type)) {
       long finalId = customerReadRepository.finalCustomerId(officeId, targetId);
+      recordScope.require(principal, Target.CUSTOMER, finalId, Level.VIEW);
       targets = customerReadRepository.mergedSet(officeId, finalId);
     }
     List<ChangeRow> rows = repository.changes(officeId, type, targets, before, limit + 1);

@@ -215,7 +215,7 @@ class RecordChangeIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
-  void 다른_사무소와_보조원은_막고_영구_삭제하면_함께_지운다() throws Exception {
+  void 다른_사무소와_보조원과_볼_수_없는_기록은_막고_영구_삭제하면_함께_지운다() throws Exception {
     long customer = createCustomer(cookie, "대표 고객", "010-1111-2222", member);
     patchCustomer(customer, "{\"memo\":\"변경\"}");
     var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
@@ -228,6 +228,12 @@ class RecordChangeIntegrationTest extends CustomerIntegrationTestBase {
     assertError(mockMvc.perform(authedGet(url, cookieOf(deputy))), ErrorCode.FORBIDDEN);
     assertFieldError(
         mockMvc.perform(authedGet(url("TASK", 1, ""), cookie)), "targetType", "NOT_ALLOWED");
+    jdbcTemplate.update(
+        "INSERT INTO office_record_scope (office_id, staff_scope, changed_by_membership_id,"
+            + " changed_at) VALUES (?, 'ASSIGNED_AND_SHARED', ?, now())",
+        office,
+        member);
+    assertError(mockMvc.perform(authedGet(url, cookieOf(agent))), ErrorCode.RESOURCE_NOT_FOUND);
 
     mockMvc
         .perform(

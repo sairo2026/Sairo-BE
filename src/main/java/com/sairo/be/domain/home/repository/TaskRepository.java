@@ -1,5 +1,6 @@
 package com.sairo.be.domain.home.repository;
 
+import com.sairo.be.global.security.scope.RecordScopeSql;
 import com.sairo.be.global.support.WithdrawnMemberDisplay;
 import com.sairo.be.global.support.WorkAssignmentEvents;
 import java.sql.ResultSet;
@@ -105,7 +106,24 @@ public class TaskRepository {
       Long relatedPropertyId,
       String keyword,
       String view,
-      Long participantMembershipId) {
+      Long participantMembershipId,
+      Long visibleTo) {
+
+    private ListFilter withoutScope() {
+      return new ListFilter(
+          officeId,
+          assigneeMembershipId,
+          statuses,
+          excludeContract,
+          assistantMembershipId,
+          sourceTypes,
+          relatedCustomerId,
+          relatedPropertyId,
+          keyword,
+          view,
+          participantMembershipId,
+          null);
+    }
 
     public ListFilter(
         Long officeId,
@@ -346,7 +364,7 @@ public class TaskRepository {
   public Optional<TaskListRow> findReadable(ListFilter filter, long taskId) {
     Map<String, Object> params = filterParams(filter);
     params.put("taskId", taskId);
-    String where = where(filter) + " AND t.id = :taskId";
+    String where = where(filter.withoutScope()) + " AND t.id = :taskId";
     return rows(filter, params, where, DUE_ORDER, 1, 0).stream().findFirst();
   }
 
@@ -363,7 +381,8 @@ public class TaskRepository {
     return jdbcClient
         .sql(
             "SELECT "
-                + COLUMNS
+                + COLUMNS.replace(
+                    "t.title,", RecordScopeSql.taskTitle(filter.visibleTo()) + " AS title,")
                 + ", u.name AS assignee_name, (u.account_status = 'WITHDRAWN') AS withdrawn,"
                 + " m.withdrawn_alias_no, "
                 + customerName(filter)
@@ -505,6 +524,7 @@ public class TaskRepository {
     if (filter.assigneeMembershipId() != null) {
       where.append(" AND t.assignee_membership_id = :assignee");
     }
+    where.append(RecordScopeSql.visibleTask(filter.visibleTo()));
     if (filter.statuses() != null && !filter.statuses().isEmpty()) {
       where.append(" AND t.status IN (:statuses)");
     }
@@ -522,7 +542,9 @@ public class TaskRepository {
     }
     if (filter.keyword() != null) {
       where.append(
-          " AND (lower(t.title) LIKE :keyword ESCAPE '\\' OR lower(coalesce(t.memo, '')) LIKE"
+          " AND (lower("
+              + RecordScopeSql.taskTitle(filter.visibleTo())
+              + ") LIKE :keyword ESCAPE '\\' OR lower(coalesce(t.memo, '')) LIKE"
               + " :keyword ESCAPE '\\')");
     }
     where.append(viewCondition(filter));
@@ -561,6 +583,9 @@ public class TaskRepository {
     params.put("office", filter.officeId());
     if (filter.assigneeMembershipId() != null) {
       params.put("assignee", filter.assigneeMembershipId());
+    }
+    if (filter.visibleTo() != null) {
+      RecordScopeSql.bind(params, filter.officeId(), filter.visibleTo());
     }
     if (filter.statuses() != null && !filter.statuses().isEmpty()) {
       params.put("statuses", filter.statuses());

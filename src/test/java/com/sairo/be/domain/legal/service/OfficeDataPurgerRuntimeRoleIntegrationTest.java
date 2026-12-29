@@ -23,6 +23,9 @@ class OfficeDataPurgerRuntimeRoleIntegrationTest extends VisitOutcomeTestBase {
   private static final List<String> ADDED =
       List.of(
           "open_task",
+          "office_record_scope_member",
+          "office_record_scope_history",
+          "office_record_scope",
           "work_delegation_item",
           "work_delegation",
           "customer_inquiry_event",
@@ -60,6 +63,21 @@ class OfficeDataPurgerRuntimeRoleIntegrationTest extends VisitOutcomeTestBase {
         "INSERT INTO open_task (task_id, office_id, opened_by_membership_id, opened_at) VALUES (?,"
             + " ?, ?, now())",
         task,
+        office,
+        member);
+    jdbcTemplate.update(
+        "INSERT INTO office_record_scope (office_id, staff_scope, changed_by_membership_id,"
+            + " changed_at) VALUES (?, 'ALL', ?, now())",
+        office,
+        member);
+    jdbcTemplate.update(
+        "INSERT INTO office_record_scope_member (membership_id, office_id, staff_scope) VALUES (?,"
+            + " ?, 'ALL')",
+        agent,
+        office);
+    jdbcTemplate.update(
+        "INSERT INTO office_record_scope_history (office_id, changed_by_membership_id, changed_at,"
+            + " version, before_value, after_value) VALUES (?, ?, now(), 1, '{}', '{}')",
         office,
         member);
     long event =

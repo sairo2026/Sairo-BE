@@ -3,11 +3,14 @@ package com.sairo.be.domain.contract.service;
 import com.sairo.be.domain.billing.service.SystemJobRunService;
 import com.sairo.be.domain.billing.service.SystemJobSkipped;
 import com.sairo.be.domain.contract.repository.ContractExpiryNoticeRepository;
+import com.sairo.be.domain.contract.repository.ContractExpiryNoticeRepository.Recipient;
 import com.sairo.be.domain.contract.repository.ContractExpiryNoticeRepository.Target;
 import com.sairo.be.domain.home.entity.NotificationTargetType;
 import com.sairo.be.domain.home.entity.NotificationType;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
+import com.sairo.be.global.security.scope.RecordScope;
+import com.sairo.be.global.security.scope.RecordScopeSql;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
@@ -37,6 +40,7 @@ public class ContractExpiryNoticeService {
   private final NotificationPublisher publisher;
   private final SystemJobRunService jobRunService;
   private final ContractSupport support;
+  private final RecordScope recordScope;
   private final TransactionTemplate transactionTemplate;
 
   public ContractExpiryNoticeService(
@@ -44,11 +48,13 @@ public class ContractExpiryNoticeService {
       NotificationPublisher publisher,
       SystemJobRunService jobRunService,
       ContractSupport support,
+      RecordScope recordScope,
       TransactionTemplate transactionTemplate) {
     this.repository = repository;
     this.publisher = publisher;
     this.jobRunService = jobRunService;
     this.support = support;
+    this.recordScope = recordScope;
     this.transactionTemplate = transactionTemplate;
   }
 
@@ -98,19 +104,24 @@ public class ContractExpiryNoticeService {
   }
 
   private void notify(Target target, long daysLeft) {
-    List<Long> recipients =
-        repository.recipientUserIds(target.officeId(), target.managingMembershipId());
+    List<Recipient> recipients =
+        repository.recipients(target.officeId(), target.managingMembershipId());
     if (recipients.isEmpty()) {
       throw new SystemJobSkipped("NO_RECIPIENT");
     }
     String message = message(target.propertyName(), daysLeft);
-    for (Long userId : recipients) {
+    String staffMessage =
+        recordScope.hidesProperty(
+                target.officeId(), target.managingMembershipId(), target.propertyId())
+            ? message(RecordScopeSql.HIDDEN_PROPERTY, daysLeft)
+            : message;
+    for (Recipient recipient : recipients) {
       publisher.publish(
           new Notice(
               target.officeId(),
-              userId,
+              recipient.userId(),
               NotificationType.CONTRACT_EXPIRY.name(),
-              message,
+              recipient.staffManager() ? staffMessage : message,
               NotificationTargetType.CONTRACT.name(),
               target.contractId()));
     }

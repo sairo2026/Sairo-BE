@@ -21,6 +21,8 @@ import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
+import com.sairo.be.global.security.scope.RecordScope;
+import com.sairo.be.global.security.scope.RecordScopeSql;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import com.sairo.be.global.support.TimeRules;
@@ -48,6 +50,7 @@ public class VisitTrustService {
 
   private final TrustSummaryRepository trustRepository;
   private final VisitReviewRepository reviewRepository;
+  private final RecordScope recordScope;
   private final MembershipNameRepository nameRepository;
   private final PropertyReferenceService propertyReferences;
   private final BusinessDayRepository businessDays;
@@ -57,6 +60,7 @@ public class VisitTrustService {
   public VisitTrustService(
       TrustSummaryRepository trustRepository,
       VisitReviewRepository reviewRepository,
+      RecordScope recordScope,
       MembershipNameRepository nameRepository,
       PropertyReferenceService propertyReferences,
       BusinessDayRepository businessDays,
@@ -64,6 +68,7 @@ public class VisitTrustService {
       Clock clock) {
     this.trustRepository = trustRepository;
     this.reviewRepository = reviewRepository;
+    this.recordScope = recordScope;
     this.nameRepository = nameRepository;
     this.propertyReferences = propertyReferences;
     this.businessDays = businessDays;
@@ -136,7 +141,8 @@ public class VisitTrustService {
                       review.id(),
                       review.itemId(),
                       TimeRules.toDisplayOffset(row.actualVisitedAt()),
-                      properties.computeIfAbsent(row.propertyId(), this::propertyName),
+                      properties.computeIfAbsent(
+                          row.propertyId(), id -> propertyName(principal, id)),
                       names.getOrDefault(review.reviewedMembershipId(), ""),
                       review.status(),
                       ApproverReviewService.answers(review),
@@ -202,6 +208,12 @@ public class VisitTrustService {
             businessDays.dueAfter(
                 now, reviewPolicy.disputeTargetBusinessDays(), reviewPolicy.disputeDueTime())),
         "DISPUTED");
+  }
+
+  private String propertyName(StaffPrincipal principal, Long propertyId) {
+    return recordScope.readableProperties(principal, List.of(propertyId)).contains(propertyId)
+        ? propertyName(propertyId)
+        : RecordScopeSql.HIDDEN_PROPERTY;
   }
 
   private static void requireAgentOrOwner(StaffPrincipal principal) {

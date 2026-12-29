@@ -9,6 +9,7 @@ import org.springframework.test.context.TestPropertySource;
       "sairo.customer.inquiry-enabled=false",
       "sairo.quick-record.enabled=false",
       "sairo.quick-record.unclassified-property-enabled=false",
+      "sairo.record-scope.settings-enabled=false",
       "sairo.task.create-retry-enabled=false",
       "sairo.task.site-visit-kind-enabled=false",
       "sairo.work.handoff-enabled=false"

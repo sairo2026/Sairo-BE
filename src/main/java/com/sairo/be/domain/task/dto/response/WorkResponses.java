@@ -24,7 +24,7 @@ public final class WorkResponses {
   @Schema(description = "일괄 재배정·회수·맡기 결과. 하나라도 실패하면 아무것도 바뀌지 않는다.")
   public record ChangeResult(int changed, int unchanged, List<ChangeItem> items) {}
 
-  public record SharedMember(Long membershipId, String name) {}
+  public record SharedMember(Long membershipId, String name, boolean canEdit) {}
 
   @Schema(description = "공동 담당 대상 설정 결과")
   public record SharesResult(
@@ -32,7 +32,8 @@ public final class WorkResponses {
       long targetId,
       List<SharedMember> members,
       List<Long> addedMembershipIds,
-      List<Long> removedMembershipIds) {}
+      List<Long> removedMembershipIds,
+      @Schema(description = "수정까지 허락한 공동 담당자") List<Long> editableMembershipIds) {}
 
   @Schema(description = "공유 업무 생성 결과")
   public record SharedTaskResult(TaskResponse task, List<Long> participantMembershipIds) {}

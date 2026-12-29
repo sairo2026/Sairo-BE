@@ -3,6 +3,7 @@ package com.sairo.be.domain.property.repository;
 import com.sairo.be.domain.property.entity.AreaType;
 import com.sairo.be.domain.property.entity.DealType;
 import com.sairo.be.domain.property.entity.RegistrationStage;
+import com.sairo.be.global.security.scope.RecordScopeSql;
 import com.sairo.be.global.support.BoundedCount;
 import com.sairo.be.global.support.KeywordPageProbe;
 import com.sairo.be.global.support.ListSort;
@@ -92,6 +93,23 @@ public class PropertyReadRepository {
           && managingMembershipId == null
           && registrationStage == null
           && manualSearch == null;
+    }
+
+    ListFilter withoutKeyword() {
+      return new ListFilter(
+          null,
+          categoryId,
+          dealType,
+          priceMin,
+          priceMax,
+          areaType,
+          areaMin,
+          areaMax,
+          managingMembershipId,
+          registrationStage,
+          archived,
+          sort,
+          manualSearch);
     }
 
     public ListFilter withoutSort() {
@@ -204,6 +222,70 @@ public class PropertyReadRepository {
   }
 
   public record PropertyPage(List<ListRow> rows, long total) {}
+
+  public List<ListRow> findVisibleRows(
+      long officeId, long visibleTo, ListFilter filter, Seek seek, int limit, long offset) {
+    Map<String, Object> params = new HashMap<>();
+    String where = visibleWhere(officeId, visibleTo, filter, params);
+    params.put("limit", limit);
+    params.put("offset", offset);
+    if (seek != null) {
+      seek.bind(params);
+    }
+    return jdbcClient
+        .sql(
+            "SELECT "
+                + LIST_COLUMNS
+                + LIST_JOINS
+                + where
+                + (seek == null ? "" : seekPredicate(seek))
+                + " ORDER BY "
+                + (seek == null ? orderBy(filter) : seek.orderBy("p.id"))
+                + " LIMIT :limit OFFSET :offset")
+        .params(params)
+        .query(this::mapListRow)
+        .list();
+  }
+
+  public long countVisible(long officeId, long visibleTo, ListFilter filter, long limit) {
+    Map<String, Object> params = new HashMap<>();
+    String where = visibleWhere(officeId, visibleTo, filter, params);
+    params.put("countProbe", limit + 1);
+    return jdbcClient
+        .sql(
+            "SELECT count(*) FROM (SELECT 1 FROM property p"
+                + where
+                + " LIMIT :countProbe) bounded_hits")
+        .params(params)
+        .query(Long.class)
+        .single();
+  }
+
+  private String visibleWhere(
+      long officeId, long visibleTo, ListFilter filter, Map<String, Object> params) {
+    RecordScopeSql.bind(params, officeId, visibleTo);
+    String where =
+        whereClause(officeId, filter.withoutKeyword(), params)
+            + " AND p.id IN "
+            + RecordScopeSql.visibleProperties();
+    if (filter.keyword() == null) {
+      return where;
+    }
+    params.put("keyword", "%" + escapeLike(filter.keyword().toLowerCase()) + "%");
+    String unitKey = unitKey(filter.keyword());
+    if (unitKey != null) {
+      params.put("unitKeyword", unitKeyword(unitKey));
+    }
+    return where
+        + " AND ("
+        + propertyFieldKeywordMatches(
+            "lower(p.name)", "lower(coalesce(p.address, ''))", unitKey != null)
+        + " OR EXISTS (SELECT 1 FROM property_owner_occupant oo JOIN customer cu ON cu.id ="
+        + " oo.customer_id WHERE oo.property_id = p.id AND oo.office_id = :officeId AND"
+        + " lower(cu.name) LIKE :keyword ESCAPE '\\' AND "
+        + RecordScopeSql.visibleCustomer("cu.id")
+        + "))";
+  }
 
   public List<ListRow> findSliceRows(long officeId, ListFilter filter, int limit, long offset) {
     Map<String, Object> params = new HashMap<>();
@@ -922,13 +1004,24 @@ public class PropertyReadRepository {
 
   public Map<Long, List<String>> findCurrentPartyNames(
       Collection<Long> propertyIds, String role, LocalDate today) {
+    return findCurrentPartyNames(propertyIds, role, today, 0, null);
+  }
+
+  public Map<Long, List<String>> findCurrentPartyNames(
+      Collection<Long> propertyIds, String role, LocalDate today, long officeId, Long visibleTo) {
+    Map<String, Object> params = new HashMap<>();
+    if (visibleTo != null) {
+      RecordScopeSql.bind(params, officeId, visibleTo);
+    }
     Map<Long, List<String>> grouped = new HashMap<>();
     if (propertyIds.isEmpty()) {
       return grouped;
     }
     jdbcClient
         .sql(
-            "SELECT oo.property_id, cu.name FROM property_owner_occupant oo"
+            "SELECT oo.property_id, "
+                + RecordScopeSql.customerName("cu.name", "cu.id", visibleTo)
+                + " FROM property_owner_occupant oo"
                 + " JOIN customer cu ON cu.id = oo.customer_id"
                 + " WHERE oo.property_id IN (:ids) AND oo.role = :role AND oo.start_date <= :today"
                 + " AND (oo.end_date IS NULL OR oo.end_date >= :today)"
@@ -936,6 +1029,7 @@ public class PropertyReadRepository {
         .param("ids", propertyIds)
         .param("role", role)
         .param("today", today)
+        .params(params)
         .query((rs, rowNum) -> Map.entry(rs.getLong(1), rs.getString(2)))
         .list()
         .forEach(

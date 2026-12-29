@@ -14,6 +14,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
+import com.sairo.be.global.security.scope.RecordScope;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.LocalDate;
@@ -54,10 +55,13 @@ public class HomeSummaryService {
   static final int LEASE_WINDOW_DAYS = 90;
 
   private final HomeSummaryRepository repository;
+  private final RecordScope recordScope;
   private final Clock clock;
 
-  public HomeSummaryService(HomeSummaryRepository repository, Clock clock) {
+  public HomeSummaryService(
+      HomeSummaryRepository repository, RecordScope recordScope, Clock clock) {
     this.repository = repository;
+    this.recordScope = recordScope;
     this.clock = clock;
   }
 
@@ -74,7 +78,8 @@ public class HomeSummaryService {
     }
     boolean deputy = principal.role() == StaffRole.DEPUTY;
     Long officeId = principal.officeId();
-    Long scope = deputy ? principal.membershipId() : null;
+    Long visibleTo = recordScope.member(principal);
+    Long scope = deputy ? principal.membershipId() : visibleTo;
     LocalDate today = TimeRules.displayDate(clock.instant());
 
     List<TodayVisit> visits =
@@ -84,7 +89,8 @@ public class HomeSummaryService {
                 scope,
                 TimeRules.startOfDisplayDay(today),
                 TimeRules.endOfDisplayDayExclusive(today),
-                todayVisitLimit)
+                todayVisitLimit,
+                visibleTo)
             .stream()
             .map(
                 row ->
@@ -99,14 +105,14 @@ public class HomeSummaryService {
     List<FollowupTask> followups =
         deputy
             ? List.of()
-            : repository.openFollowups(officeId).stream()
+            : repository.openFollowups(officeId, visibleTo).stream()
                 .map(
                     row ->
                         new FollowupTask(row.id(), FOLLOWUP_TITLE, row.dueDate(), row.contractId()))
                 .toList();
 
     List<OpenTask> openTasks =
-        repository.openTasks(officeId, scope, today, deputy, OPEN_TASK_LIMIT).stream()
+        repository.openTasks(officeId, scope, today, deputy, OPEN_TASK_LIMIT, visibleTo).stream()
             .map(
                 row ->
                     new OpenTask(
@@ -139,7 +145,8 @@ public class HomeSummaryService {
             principal.userId(),
             principal.membershipId(),
             today,
-            today.plusDays(LEASE_WINDOW_DAYS));
+            today.plusDays(LEASE_WINDOW_DAYS),
+            visibleTo != null);
 
     long visitCount =
         todayVisitLimit == null || visits.size() < todayVisitLimit
@@ -212,7 +219,8 @@ public class HomeSummaryService {
     int offset = visitOffset == null ? 0 : visitOffset;
     boolean deputy = principal.role() == StaffRole.DEPUTY;
     Long office = principal.officeId();
-    Long scope = deputy ? principal.membershipId() : null;
+    Long visibleTo = recordScope.member(principal);
+    Long scope = deputy ? principal.membershipId() : visibleTo;
     var visits =
         repository
             .calendarVisits(
@@ -221,7 +229,8 @@ public class HomeSummaryService {
                 TimeRules.startOfDisplayDay(date),
                 TimeRules.endOfDisplayDayExclusive(date),
                 visitLimit,
-                offset)
+                offset,
+                visibleTo)
             .stream()
             .map(
                 row ->
@@ -234,7 +243,7 @@ public class HomeSummaryService {
                         row.status()))
             .toList();
     var tasks =
-        repository.calendarTasks(office, scope, date, deputy).stream()
+        repository.calendarTasks(office, scope, date, deputy, visibleTo).stream()
             .map(
                 row ->
                     new HomeCalendarResponse.Task(

@@ -278,6 +278,27 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(numbers(all, "parentId")).containsExactlyInAnyOrder(theirVisit, ownVisit);
   }
 
+  @Test
+  void 범위를_좁힌_직원에게는_볼_수_있는_방문의_번호만_준다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long customer = insertCustomer(owner.office().getId(), owner.membership().getId(), "고객");
+    long property = createProperty(cookieOf(owner), "매물", categoryIdOf("APARTMENT"));
+    visitTask(agent, coordination(owner, customer, "CONFIRMED"), property);
+    long ownVisit = coordination(agent, customer, "CONFIRMED");
+    long own = visitTask(agent, ownVisit, property);
+    jdbcTemplate.update(
+        "INSERT INTO office_record_scope (office_id, staff_scope, changed_by_membership_id,"
+            + " changed_at) VALUES (?, 'ASSIGNED_AND_SHARED', ?, now())",
+        owner.office().getId(),
+        owner.membership().getId());
+
+    JsonNode items = overview(cookieOf(agent), "").get("today").get("items");
+    assertThat(values(items, "sourceType")).containsExactly("VISIT", "VISIT");
+    assertThat(numbers(items, "sourceId")).containsExactly(own);
+    assertThat(numbers(items, "parentId")).containsExactly(ownVisit);
+  }
+
   private static List<Long> numbers(JsonNode items, String field) {
     List<Long> numbers = new ArrayList<>();
     items.forEach(
@@ -331,7 +352,7 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
-  void 오늘까지_연락할_업무를_오래된_것부터_따로_모으고_보조원에게는_고객_이름을_가린다() throws Exception {
+  void 오늘까지_연락할_업무를_오래된_것부터_따로_모으고_볼_수_없는_이름은_가린다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
     var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
@@ -358,6 +379,15 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
     JsonNode assisted = overview(cookieOf(deputy), "").at("/recontact/items");
     assertThat(values(assisted, "title")).containsExactly("보조원 전화");
     assertThat(assisted.get(0).get("subtitle").isNull()).isTrue();
+
+    jdbcTemplate.update(
+        "INSERT INTO office_record_scope (office_id, staff_scope, changed_by_membership_id,"
+            + " changed_at) VALUES (?, 'ASSIGNED_AND_SHARED', ?, now())",
+        office,
+        owner.membership().getId());
+    JsonNode narrowed = overview(cookieOf(agent), "").at("/recontact/items");
+    assertThat(values(narrowed, "title")).containsExactly("지난 전화", "다른 고객 전화");
+    assertThat(narrowed.toString()).contains("담당 고객").doesNotContain("대표 고객");
   }
 
   @Test

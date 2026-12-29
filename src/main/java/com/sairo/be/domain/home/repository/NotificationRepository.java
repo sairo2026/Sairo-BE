@@ -1,8 +1,11 @@
 package com.sairo.be.domain.home.repository;
 
+import com.sairo.be.global.security.scope.RecordScopeSql;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -55,30 +58,66 @@ public class NotificationRepository {
         .single();
   }
 
-  static String countSql(boolean unreadOnly) {
-    return "SELECT count(*) FROM notification n" + SCOPE + unread(unreadOnly);
+  private static final String HELD_EXPIRY =
+      " AND NOT (n.notification_type = 'CONTRACT_EXPIRY' AND n.target_type = 'CONTRACT' AND NOT"
+          + " EXISTS (SELECT 1 FROM contract held WHERE held.id = n.target_id AND held.office_id ="
+          + " :office AND held.managing_membership_id = :member))";
+  private static final String EXPIRY_TEXT = "'^.*( 계약의 임대차 만기가 .*)$'";
+
+  static String countSql(boolean unreadOnly, boolean narrowed) {
+    return "SELECT count(*) FROM notification n"
+        + SCOPE
+        + unread(unreadOnly)
+        + (narrowed ? HELD_EXPIRY : "");
   }
 
-  public long count(Long userId, Long officeId, boolean unreadOnly) {
+  private static String message(Long visibleTo) {
+    return visibleTo == null
+        ? "n.message"
+        : "CASE WHEN n.notification_type = 'CONTRACT_EXPIRY' AND n.target_type = 'CONTRACT' AND "
+            + RecordScopeSql.hiddenProperty(
+                "(SELECT held.property_id FROM contract held WHERE held.id = n.target_id)")
+            + " THEN CASE WHEN n.message ~ "
+            + EXPIRY_TEXT
+            + " THEN regexp_replace(n.message, "
+            + EXPIRY_TEXT
+            + ", '"
+            + RecordScopeSql.HIDDEN_PROPERTY
+            + "\\1') ELSE '임대차 만기가 다가온 계약이 있습니다' END ELSE n.message END";
+  }
+
+  private static Map<String, Object> params(Long userId, Long officeId, Long visibleTo) {
+    Map<String, Object> params = new HashMap<>();
+    params.put("user", userId);
+    params.put("office", officeId);
+    if (visibleTo != null) {
+      params.put("member", visibleTo);
+      RecordScopeSql.bind(params, officeId, visibleTo);
+    }
+    return params;
+  }
+
+  public long count(Long userId, Long officeId, boolean unreadOnly, Long visibleTo) {
     return jdbcClient
-        .sql(countSql(unreadOnly))
-        .param("user", userId)
-        .param("office", officeId)
+        .sql(countSql(unreadOnly, visibleTo != null))
+        .params(params(userId, officeId, visibleTo))
         .query(Long.class)
         .single();
   }
 
   public List<NotificationRow> page(
-      Long userId, Long officeId, boolean unreadOnly, int limit, long offset) {
+      Long userId, Long officeId, boolean unreadOnly, int limit, long offset, Long visibleTo) {
     return jdbcClient
         .sql(
-            "SELECT n.id, n.notification_type, n.message, n.read_at, n.target_type, n.target_id,"
-                + " n.created_at FROM notification n"
+            "SELECT n.id, n.notification_type, "
+                + message(visibleTo)
+                + " AS message, n.read_at, n.target_type, n.target_id, n.created_at FROM"
+                + " notification n"
                 + SCOPE
                 + unread(unreadOnly)
+                + (visibleTo == null ? "" : HELD_EXPIRY)
                 + " ORDER BY n.created_at DESC, n.id DESC LIMIT :limit OFFSET :offset")
-        .param("user", userId)
-        .param("office", officeId)
+        .params(params(userId, officeId, visibleTo))
         .param("limit", limit)
         .param("offset", offset)
         .query(
@@ -95,32 +134,33 @@ public class NotificationRepository {
   }
 
   /** 본인 알림이면 읽음 시각을 처음 한 번만 남기고 true를 돌려준다. 이미 읽은 알림도 true다. */
-  public boolean markRead(Long notificationId, Long userId, Long officeId, Instant now) {
+  public boolean markRead(
+      Long notificationId, Long userId, Long officeId, Instant now, Long visibleTo) {
     int matched =
         jdbcClient
             .sql(
                 "UPDATE notification n SET read_at = COALESCE(n.read_at, :now), updated_at ="
                     + " CASE WHEN n.read_at IS NULL THEN :now ELSE n.updated_at END"
                     + SCOPE
-                    + " AND n.id = :id")
+                    + " AND n.id = :id"
+                    + (visibleTo == null ? "" : HELD_EXPIRY))
+            .params(params(userId, officeId, visibleTo))
             .param("now", Timestamp.from(now))
-            .param("user", userId)
-            .param("office", officeId)
             .param("id", notificationId)
             .update();
     return matched > 0;
   }
 
   /** 본인의 읽지 않은 알림을 모두 읽음 처리하고 처리한 건수를 돌려준다. */
-  public int markAllRead(Long userId, Long officeId, Instant now) {
+  public int markAllRead(Long userId, Long officeId, Instant now, Long visibleTo) {
     return jdbcClient
         .sql(
             "UPDATE notification n SET read_at = :now, updated_at = :now"
                 + SCOPE
-                + " AND n.read_at IS NULL")
+                + " AND n.read_at IS NULL"
+                + (visibleTo == null ? "" : HELD_EXPIRY))
+        .params(params(userId, officeId, visibleTo))
         .param("now", Timestamp.from(now))
-        .param("user", userId)
-        .param("office", officeId)
         .update();
   }
 

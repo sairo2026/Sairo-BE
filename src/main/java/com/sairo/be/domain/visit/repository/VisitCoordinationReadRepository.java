@@ -1,6 +1,7 @@
 package com.sairo.be.domain.visit.repository;
 
 import com.sairo.be.domain.visit.entity.CoordinationStatus;
+import com.sairo.be.global.security.scope.RecordScopeSql;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -74,19 +75,26 @@ public class VisitCoordinationReadRepository {
         .list();
   }
 
-  public List<CandidateRow> findCandidates(long officeId, List<Long> coordinationIds) {
+  public List<CandidateRow> findCandidates(
+      long officeId, List<Long> coordinationIds, Long visibleTo) {
     if (coordinationIds.isEmpty()) {
       return List.of();
+    }
+    Map<String, Object> params = new HashMap<>();
+    if (visibleTo != null) {
+      RecordScopeSql.bind(params, officeId, visibleTo);
     }
     return jdbcClient
         .sql(
             """
-            SELECT v.coordination_id, v.id, coalesce(p.name, '') AS property_name
+            SELECT v.coordination_id, v.id, %s AS property_name
             FROM visit_candidate_property v
             LEFT JOIN property p ON p.id = v.property_id AND p.office_id = v.property_office_id
             WHERE v.office_id = :officeId AND v.coordination_id IN (:coordinationIds)
             ORDER BY v.sort_order, v.id
-            """)
+            """
+                .formatted(RecordScopeSql.propertyName("coalesce(p.name, '')", "p.id", visibleTo)))
+        .params(params)
         .param("officeId", officeId)
         .param("coordinationIds", coordinationIds)
         .query(

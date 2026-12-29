@@ -1,5 +1,6 @@
 package com.sairo.be.domain.customer.repository;
 
+import com.sairo.be.global.security.scope.RecordScopeSql;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.SliceCursor;
 import java.sql.Timestamp;
@@ -26,7 +27,8 @@ public class CustomerFilterRepository {
       Long budgetMin,
       Long budgetMax,
       String keyword,
-      boolean archived) {
+      boolean archived,
+      Long visibleTo) {
 
     boolean demand() {
       return dealType != null
@@ -138,6 +140,7 @@ public class CustomerFilterRepository {
     return " FROM customer c WHERE c.office_id = :office AND c.deleted_at"
         + (filter.archived() ? " IS NOT NULL" : " IS NULL")
         + (filter.managerId() == null ? "" : " AND c.managing_membership_id = :manager")
+        + (filter.visibleTo() == null ? "" : " AND c.id IN " + RecordScopeSql.visibleCustomers())
         + (after == null
             ? ""
             : " AND ("
@@ -153,6 +156,9 @@ public class CustomerFilterRepository {
     params.put("office", filter.officeId());
     if (filter.managerId() != null) {
       params.put("manager", filter.managerId());
+    }
+    if (filter.visibleTo() != null) {
+      RecordScopeSql.bind(params, filter.officeId(), filter.visibleTo());
     }
     if (after != null) {
       params.put("afterAt", Timestamp.from(after.at()));
