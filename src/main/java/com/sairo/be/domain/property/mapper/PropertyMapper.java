@@ -172,7 +172,8 @@ public final class PropertyMapper {
                         row.customerName(),
                         row.role(),
                         row.startDate(),
-                        row.endDate()))
+                        row.endDate(),
+                        row.phone()))
             .toList(),
         linked.visits().stream()
             .map(

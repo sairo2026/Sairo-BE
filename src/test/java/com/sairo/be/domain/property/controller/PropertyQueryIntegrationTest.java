@@ -3,6 +3,7 @@ package com.sairo.be.domain.property.controller;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -568,6 +569,32 @@ class PropertyQueryIntegrationTest extends PropertyIntegrationTestBase {
         .andExpect(jsonPath("$.deletedAt").doesNotExist())
         .andExpect(jsonPath("$.officeId").value(officeId))
         .andExpect(jsonPath("$.version").value(3));
+  }
+
+  @Test
+  void 상세의_소유_점유자_전화번호는_고객_상세와_같고_없으면_null이다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long officeId = owner.office().getId();
+    long membershipId = owner.membership().getId();
+    long id = createProperty(cookie, "연락처", categoryIdOf("OFFICETEL"));
+    long landlord = insertCustomer(officeId, membershipId, "김소유");
+    long tenant = insertCustomer(officeId, membershipId, "박점유");
+    jdbcTemplate.update(
+        "UPDATE customer SET phone = '010-0000-0001', deleted_at = now() WHERE id = ?", landlord);
+    linkOwnerOccupant(officeId, id, landlord, "OWNER", "2024-02-01");
+    linkOwnerOccupant(officeId, id, tenant, "OCCUPANT", "2024-01-01");
+    mockMvc
+        .perform(authedGet("/api/customers/" + landlord, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.phone").value("010-0000-0001"));
+    mockMvc
+        .perform(authedGet("/api/properties/" + id, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.ownerOccupants[0].customerId").value(landlord))
+        .andExpect(jsonPath("$.ownerOccupants[0].phone").value("010-0000-0001"))
+        .andExpect(jsonPath("$.ownerOccupants[1].customerId").value(tenant))
+        .andExpect(jsonPath("$.ownerOccupants[1].phone").value(nullValue()));
   }
 
   @Test

@@ -86,7 +86,8 @@ public record PropertyDetailResponse(
       String customerName,
       String role,
       LocalDate startDate,
-      @Schema(nullable = true) LocalDate endDate) {}
+      @Schema(nullable = true) LocalDate endDate,
+      @Schema(nullable = true) String phone) {}
 
   public record VisitItem(
       Long scheduleItemId,

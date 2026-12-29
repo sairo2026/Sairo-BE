@@ -168,7 +168,8 @@ public class PropertyReadRepository {
       String customerName,
       String role,
       LocalDate startDate,
-      LocalDate endDate) {}
+      LocalDate endDate,
+      String phone) {}
 
   public record VisitRow(
       long scheduleItemId,
@@ -1003,7 +1004,7 @@ public class PropertyReadRepository {
     return jdbcClient
         .sql(
             "SELECT oo.property_id, oo.id, oo.customer_id, cu.name, oo.role, oo.start_date,"
-                + " oo.end_date FROM property_owner_occupant oo"
+                + " oo.end_date, cu.phone FROM property_owner_occupant oo"
                 + " JOIN customer cu ON cu.id = oo.customer_id WHERE oo.property_id = :propertyId"
                 + " ORDER BY oo.start_date DESC, oo.id DESC")
         .param("propertyId", propertyId)
@@ -1016,7 +1017,8 @@ public class PropertyReadRepository {
                     rs.getString(4),
                     rs.getString(5),
                     rs.getObject(6, LocalDate.class),
-                    rs.getObject(7, LocalDate.class)))
+                    rs.getObject(7, LocalDate.class),
+                    rs.getString(8)))
         .list();
   }
 
