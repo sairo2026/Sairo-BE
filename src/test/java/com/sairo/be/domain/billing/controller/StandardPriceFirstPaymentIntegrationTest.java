@@ -1192,6 +1192,74 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).hasSize(1);
     assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
     assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    assertRenewalStoppedAlert(office, true);
+
+    jdbcTemplate.update(
+        "UPDATE subscription SET current_period_start = current_period_start + interval '34 days',"
+            + " current_period_end = current_period_end + interval '34 days',"
+            + " cycle_anchor_at = cycle_anchor_at + interval '34 days' WHERE id = ?",
+        office.subscriptionId());
+    assertRenewalStoppedAlert(office, false);
+    billingJob.runRenewals(clock.instant());
+    assertThat(paymentGateway.charges()).hasSize(1);
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    billingJob.runRenewals(clock.instant());
+    assertThat(paymentGateway.charges()).hasSize(2);
+    assertThat(paymentGateway.charges().getLast().amount()).isEqualTo(39_000);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+  }
+
+  @Test
+  void aRenewalStoppedByALateFirstPaymentStillEndsWhenTheOwnerCancelled() {
+    Office office = readyToPay();
+    approvedAfter(office, Duration.ofDays(34));
+    billingJob.runRenewals(clock.instant());
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    jdbcTemplate.update(
+        "INSERT INTO subscription_cancellation (subscription_id, requested_at, effective_at,"
+            + " cancelled_by_membership_id) VALUES (?, ?, ?, ?)",
+        office.subscriptionId(),
+        Timestamp.from(clock.instant().minusSeconds(60)),
+        Timestamp.from(clock.instant().minusSeconds(30)),
+        office.principal().membershipId());
+
+    billingJob.runRenewals(clock.instant());
+
+    assertThat(subscriptionStatus(office)).isEqualTo("ENDED");
+    assertThat(paymentGateway.charges()).hasSize(1);
+  }
+
+  @Test
+  void aFirstPaymentApprovedWithinADayIsRenewedAsUsual() {
+    Office office = readyToPay();
+    approvedAfter(office, Duration.ofHours(23));
+    assertRenewalStoppedAlert(office, false);
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+
+    billingJob.runRenewals(clock.instant());
+
+    assertThat(paymentGateway.charges()).hasSize(2);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+  }
+
+  private void approvedAfter(Office office, Duration held) {
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    pay(office.principal());
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    String orderId = paymentGateway.charges().getFirst().orderId();
+    clock.runFrom(clock.instant().plus(held));
+    paymentGateway.recordApproval(orderId, "stub-payment-" + orderId, 39_000);
+    billingJob.runReconciliation();
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+  }
+
+  private void assertRenewalStoppedAlert(Office office, boolean open) {
+    reconciliationAlerts.scan(clock.instant());
+    assertThat(
+            count(
+                "SELECT count(*) FROM incident_log WHERE title LIKE ? AND status = 'DETECTED'",
+                "%LATE_FIRST_PAYMENT_RENEWAL_STOPPED:subscription:" + office.subscriptionId()))
+        .isEqualTo(open ? 1 : 0);
   }
 
   @Test

@@ -196,7 +196,7 @@ class BillingJobIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
-  void 확인_중인_결제가_실패로_확인되면_청구서와_시도를_실패로_바꾸고_진행_중이면_그대로_둔다() {
+  void 확인_중인_결제는_조회에서_거절이_나와도_실패로_닫지_않고_보류한다() {
     Ready ready = trialDue(true, true);
     gateway.respondWith(PaymentStatus.VERIFYING);
     jobService.runFirstCharges(Instant.now());
@@ -210,11 +210,12 @@ class BillingJobIntegrationTest extends AuthIntegrationTestBase {
         "UPDATE billing_charge_attempt SET attempted_at = attempted_at - interval '5 minutes'");
     jobService.runReconciliation();
     assertThat(jdbcTemplate.queryForObject("SELECT status FROM billing_invoice", String.class))
-        .isEqualTo("FAILED");
+        .isEqualTo("VERIFYING");
     assertThat(
             jdbcTemplate.queryForObject("SELECT result FROM billing_charge_attempt", String.class))
-        .isEqualTo("FAILED");
-    assertThat(subscription(ready).get("status")).isEqualTo("ENDED");
+        .isEqualTo("VERIFYING");
+    assertThat(subscription(ready).get("status")).isEqualTo("TRIAL");
+    assertThat(gateway.charges()).hasSize(1);
   }
 
   @Test

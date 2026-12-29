@@ -546,13 +546,13 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     jobService.runRenewals(Instant.now());
     long invoiceId = onlyInvoice();
     String firstOrder = orderOf(invoiceId);
-    gateway.resolve(firstOrder, PaymentStatus.FAILED);
+    gateway.forgetOrder(firstOrder);
     AtomicBoolean once = new AtomicBoolean();
     doAnswer(
             invocation -> {
               Object late = invocation.callRealMethod();
               if (once.compareAndSet(false, true)) {
-                assertThat(chargeService.reconcile(invoiceId)).isPresent();
+                releaseOrder();
                 assertThat(invoiceStatus(invoiceId)).isEqualTo("FAILED");
                 jdbcTemplate.update(
                     "UPDATE billing_invoice SET next_retry_at = now() - interval '1 minute'");
@@ -564,7 +564,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
         .when(gateway)
         .inquire(any());
 
-    ageAttempts(Duration.ofMinutes(5));
+    ageAttempts(Duration.ofHours(2));
     chargeService.reconcile(invoiceId);
 
     String secondOrder = orderOf(invoiceId);

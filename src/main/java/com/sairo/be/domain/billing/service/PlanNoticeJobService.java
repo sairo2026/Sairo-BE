@@ -291,7 +291,8 @@ public class PlanNoticeJobService {
         || cancellationRepository
             .findFirstBySubscriptionIdAndRevokedAtIsNullOrderByIdDesc(subscriptionId)
             .isPresent()
-        || endsWithoutConsent(subscriptionId, chargeAt)) {
+        || endsWithoutConsent(subscriptionId, chargeAt)
+        || invoiceIssuer.renewalStoppedByLateFirstPayment(subscriptionId)) {
       return UpcomingPlan.NONE;
     }
     long officeId = subscription.getOfficeId();

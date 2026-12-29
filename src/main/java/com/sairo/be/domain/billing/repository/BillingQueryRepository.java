@@ -29,6 +29,10 @@ public class BillingQueryRepository {
     this.jdbcClient = jdbcClient;
   }
 
+  public boolean renewalStoppedByLateFirstPayment(long subscriptionId) {
+    return new LateFirstPayments(jdbcClient).stopsRenewal(subscriptionId);
+  }
+
   public boolean isOfficeClosed(long officeId) {
     return jdbcClient
         .sql("SELECT closed_at IS NOT NULL FROM office WHERE id = :officeId")

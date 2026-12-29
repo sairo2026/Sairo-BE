@@ -292,6 +292,7 @@ public class FlatRatePaidConversionService {
     if (general) {
       context.lockOpeningForTransaction(officeId);
     }
+    locks.lockForTransaction(BillingKeyService.lockKey(officeId));
     if (!routeOpen(contract, officeId)) {
       throw general
           ? GeneralFirstPaidAccess.notOpen(context, officeId)

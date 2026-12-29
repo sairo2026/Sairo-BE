@@ -1,6 +1,7 @@
 package com.sairo.be.domain.billing.service;
 
 import com.sairo.be.domain.billing.repository.HeldChargeOrders;
+import com.sairo.be.domain.billing.repository.LateFirstPayments;
 import com.sairo.be.global.port.MailDeliveryException;
 import com.sairo.be.global.port.MailSender;
 import com.sairo.be.global.port.MailSender.MailMessage;
@@ -84,6 +85,7 @@ public class ReconciliationAlertService {
     UNDETERMINED_REFUND,
     UNDETERMINED_ENTRY,
     LAUNCH_PAID_BENEFIT_UNRECORDED,
+    LATE_FIRST_PAYMENT_RENEWAL_STOPPED,
     JOB_FAILED,
     JOB_REPEATED_FAILURE,
     JOB_MISSING,
@@ -298,6 +300,7 @@ public class ReconciliationAlertService {
     undeterminedRefunds(now, alerts);
     undeterminedEntries(now, held, alerts);
     launchPaidBenefitUnrecorded(alerts);
+    renewalsStoppedByLateFirstPayment(alerts);
     jobAlerts(now, alerts);
     return alerts;
   }
@@ -385,6 +388,25 @@ public class ReconciliationAlertService {
                 subject,
                 "해결되지 않은 대사 불일치가 " + LONG_UNRESOLVED_AFTER.toHours() + "시간을 넘음. " + detail));
       }
+    }
+  }
+
+  private void renewalsStoppedByLateFirstPayment(List<Alert> alerts) {
+    for (LateFirstPayments.LatePayment late : new LateFirstPayments(jdbcClient).all()) {
+      alerts.add(
+          new Alert(
+              Type.LATE_FIRST_PAYMENT_RENEWAL_STOPPED,
+              Severity.HIGH,
+              "subscription:" + late.subscriptionId(),
+              "첫 결제 승인이 늦게 확인돼 자동 갱신을 멈춤. 청구서 "
+                  + late.invoiceId()
+                  + " 이용 시작 "
+                  + late.periodStart()
+                  + " 승인 확인 "
+                  + late.paidAt()
+                  + " 이용 종료 "
+                  + late.currentPeriodEnd()
+                  + ". 쓰지 못한 기간만큼 이용 기간을 옮겨야 함"));
     }
   }
 
