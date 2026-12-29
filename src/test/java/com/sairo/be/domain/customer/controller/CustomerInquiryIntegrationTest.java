@@ -14,6 +14,7 @@ import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -245,5 +246,47 @@ class CustomerInquiryIntegrationTest extends CustomerIntegrationTestBase {
         .perform(authedGet(history, cookie))
         .andExpect(jsonPath("$.items.length()").value(50))
         .andExpect(jsonPath("$.hasMore").value(true));
+  }
+
+  @Test
+  void 문의마다_방문_방법을_고르고_지우며_고객과_매물_상세에는_나가지_않는다() throws Exception {
+    long property = createProperty(cookie, "내놓은 집", categoryIdOf("APARTMENT"));
+    long inquiry =
+        create(
+            customer,
+            "{\"role\":\"OCCUPANT\",\"propertyId\":"
+                + property
+                + ",\"visitMethod\":\"OCCUPANT_PRESENT\"}");
+    long unset = create(customer, "{\"role\":\"DEMAND\"}");
+    String path = url(customer) + "/" + inquiry;
+    mockMvc
+        .perform(authedGet(url(customer), cookie))
+        .andExpect(
+            jsonPath("$.items[?(@.inquiryId == " + inquiry + ")].visitMethod")
+                .value("OCCUPANT_PRESENT"))
+        .andExpect(
+            jsonPath("$.items[?(@.inquiryId == " + unset + ")].visitMethod").value((Object) null));
+    mockMvc
+        .perform(jsonPatchAs(path, "{\"status\":\"CONTACTED\"}", cookie, 1))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.visitMethod").value("OCCUPANT_PRESENT"));
+    for (String detail : List.of("/api/properties/" + property, "/api/customers/" + customer)) {
+      assertThat(
+              mockMvc
+                  .perform(authedGet(detail, cookie))
+                  .andExpect(status().isOk())
+                  .andReturn()
+                  .getResponse()
+                  .getContentAsString())
+          .doesNotContain("visitMethod", "OCCUPANT_PRESENT");
+    }
+    assertFieldError(
+        mockMvc.perform(jsonPatchAs(path, "{\"visitMethod\":\"PASSWORD\"}", cookie, 2)),
+        "visitMethod",
+        "NOT_ALLOWED");
+    mockMvc
+        .perform(jsonPatchAs(path, "{\"visitMethod\":null}", cookie, 2))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.visitMethod").value((Object) null));
   }
 }

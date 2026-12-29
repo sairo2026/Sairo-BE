@@ -32,6 +32,16 @@ public final class CustomerInquiryResponses {
               })
           String status,
       @Schema(nullable = true) String statusNote,
+      @Schema(
+              nullable = true,
+              allowableValues = {
+                "CONTACT_FIRST",
+                "OCCUPANT_PRESENT",
+                "STAFF_ACCOMPANIED",
+                "ANYTIME"
+              },
+              description = "이 문의의 매물에 방문하는 방법. 정하지 않았으면 null")
+          String visitMethod,
       OffsetDateTime statusChangedAt,
       OffsetDateTime createdAt,
       OffsetDateTime updatedAt,

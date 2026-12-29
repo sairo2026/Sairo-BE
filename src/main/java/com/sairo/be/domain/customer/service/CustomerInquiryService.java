@@ -56,6 +56,13 @@ public class CustomerInquiryService {
     FAILED
   }
 
+  enum VisitMethod {
+    CONTACT_FIRST,
+    OCCUPANT_PRESENT,
+    STAFF_ACCOMPANIED,
+    ANYTIME
+  }
+
   static final int MAX_INQUIRIES = 100;
   private static final int MAX_EVENTS = 50;
   private static final int MAX_WINDOWS = 14;
@@ -65,9 +72,16 @@ public class CustomerInquiryService {
   private static final List<String> DAYS = List.of("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN");
   private static final Pattern TIME = Pattern.compile("(?:[01]\\d|2[0-3]):[0-5]\\d|24:00");
   private static final Set<String> UPDATE_KEYS =
-      Set.of("title", "demandConditionId", "propertyId", "status", "statusNote");
+      Set.of("title", "demandConditionId", "propertyId", "status", "statusNote", "visitMethod");
   private static final Set<String> CREATE_KEYS =
-      Set.of("role", "title", "demandConditionId", "propertyId", "status", "statusNote");
+      Set.of(
+          "role",
+          "title",
+          "demandConditionId",
+          "propertyId",
+          "status",
+          "statusNote",
+          "visitMethod");
 
   private final CustomerInquiryRepository repository;
   private final CustomerReadRepository readRepository;
@@ -118,7 +132,7 @@ public class CustomerInquiryService {
     requireEnabled();
     CustomerInput.requireObject(body, CREATE_KEYS);
     Role role = CustomerInput.requiredEnum(body, "role", Role.class);
-    Values values = values(body, new Values(null, null, null, Status.INQUIRY.name(), null));
+    Values values = values(body, new Values(null, null, null, Status.INQUIRY.name(), null, null));
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     Long inquiryId =
         idempotentRequests.execute(
@@ -304,7 +318,14 @@ public class CustomerInquiryService {
             : base.status(),
         CustomerInput.has(body, "statusNote")
             ? CustomerInput.optionalText(body, "statusNote", STATUS_NOTE_MAX, true)
-            : base.statusNote());
+            : base.statusNote(),
+        CustomerInput.has(body, "visitMethod") ? visitMethod(body) : base.visitMethod());
+  }
+
+  private static String visitMethod(JsonNode body) {
+    return CustomerInput.isNull(body, "visitMethod")
+        ? null
+        : CustomerInput.enumValue(body, "visitMethod", VisitMethod.class).name();
   }
 
   private static List<ContactWindow> windows(JsonNode body) {
@@ -346,6 +367,7 @@ public class CustomerInquiryService {
         row.propertyName(),
         row.values().status(),
         row.values().statusNote(),
+        row.values().visitMethod(),
         TimeRules.toDisplayOffset(row.statusChangedAt()),
         TimeRules.toDisplayOffset(row.createdAt()),
         TimeRules.toDisplayOffset(row.updatedAt()),
