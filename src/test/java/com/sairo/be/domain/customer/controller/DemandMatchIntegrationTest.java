@@ -28,6 +28,8 @@ import tools.jackson.databind.JsonNode;
 @IntegrationTest
 class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
 
+  private static final int MATCH_SCAN_ROWS = 10_000;
+
   @Autowired private PlatformTransactionManager transactions;
 
   private TestData.Staff owner;
@@ -271,6 +273,41 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
       all.addAll(ids(page, field));
     }
     return all;
+  }
+
+  @Test
+  void 사무소를_채우기_전의_예전_조건도_빠뜨리지_않고_덜_살폈으면_없음으로_끝내지_않는다() throws Exception {
+    long target = property("매물", "서울 마포구 1", null, null);
+    insertOffer(target, "SALE", "AVAILABLE", 500_000_000L, null, null);
+    long customer = createCustomer(cookie, "예전 고객", null, manager);
+    long oldest = condition(customer, "{\"dealType\":\"SALE\"}");
+    long older = condition(customer, "{\"dealType\":\"SALE\"}");
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long foreign = createCustomer(cookieOf(other), "다른 사무소", null, other.membership().getId());
+    jdbcTemplate.update(
+        "INSERT INTO customer_demand_condition (customer_id, deal_type)"
+            + " SELECT ?, 'SALE' FROM generate_series(1, ?)",
+        foreign,
+        MATCH_SCAN_ROWS + 1);
+    jdbcTemplate.update("UPDATE customer_demand_condition SET office_id = NULL");
+
+    JsonNode first = customers(target);
+    assertThat(first.get("items").size()).isZero();
+    assertThat(first.get("hasNext").asBoolean()).isTrue();
+    String url = "/api/properties/" + target + "/matching-customers";
+    assertThat(walk(url, "conditionId")).containsExactly(older, oldest);
+
+    long recent = condition(customer, "{\"dealType\":\"SALE\"}");
+    assertThat(walk(url, "conditionId")).containsExactly(recent, older, oldest);
+    jdbcTemplate.update(
+        "UPDATE customer_demand_condition SET office_id = ? WHERE id = ?", office, older);
+    assertThat(walk(url, "conditionId")).containsExactly(recent, older, oldest);
+    jdbcTemplate.update(
+        "UPDATE customer_demand_condition d SET office_id = c.office_id FROM customer c"
+            + " WHERE c.id = d.customer_id");
+    JsonNode filled = customers(target);
+    assertThat(ids(filled, "conditionId")).containsExactly(recent, older, oldest);
+    assertThat(filled.get("hasNext").asBoolean()).isFalse();
   }
 
   @Test

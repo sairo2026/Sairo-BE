@@ -28,6 +28,10 @@ public class DemandMatchRepository {
   private static final String ADDRESS_WORDS =
       "' ' || lower(translate(coalesce(p.address, ''), '(),', '   '))";
 
+  private static final String CONDITION_OF_CUSTOMER_OFFICE =
+      " OR (d.office_id IS NULL AND EXISTS (SELECT FROM customer c"
+          + " WHERE c.id = d.customer_id AND c.office_id = :officeId))";
+
   private final JdbcClient jdbcClient;
 
   public DemandMatchRepository(JdbcClient jdbcClient) {
@@ -199,11 +203,20 @@ public class DemandMatchRepository {
         .single();
   }
 
-  public Optional<Long> conditionWindowEnd(long officeId, Long after, int window) {
+  public boolean hasConditionsWithoutOffice() {
+    return jdbcClient
+        .sql("SELECT EXISTS (SELECT FROM customer_demand_condition WHERE office_id IS NULL)")
+        .query(Boolean.class)
+        .single();
+  }
+
+  public Optional<Long> conditionWindowEnd(
+      long officeId, Long after, int window, boolean withoutOffice) {
     return jdbcClient
         .sql(
-            "SELECT d.id FROM customer_demand_condition d WHERE d.office_id = :officeId"
-                + " AND d.id < :after ORDER BY d.id DESC OFFSET :skip LIMIT 1")
+            "SELECT d.id FROM customer_demand_condition d WHERE (d.office_id = :officeId"
+                + (withoutOffice ? " OR d.office_id IS NULL" : "")
+                + ") AND d.id < :after ORDER BY d.id DESC OFFSET :skip LIMIT 1")
         .param("officeId", officeId)
         .param("after", after == null ? Long.MAX_VALUE : after)
         .param("skip", window - 1)
@@ -212,7 +225,13 @@ public class DemandMatchRepository {
   }
 
   public List<DemandRow> findConditions(
-      long officeId, long propertyId, String addressWords, Long after, Long through, int limit) {
+      long officeId,
+      long propertyId,
+      String addressWords,
+      Long after,
+      Long through,
+      int limit,
+      boolean withoutOffice) {
     return jdbcClient
         .sql(
             """
@@ -225,13 +244,13 @@ public class DemandMatchRepository {
                    p.move_in_date, p.move_in_negotiable, p.updated_at, o.deal_type, o.sale_price,
                    o.deposit_amount, o.monthly_rent_amount
             FROM customer_demand_condition d
-            JOIN property p ON p.id = :propertyId AND p.office_id = d.office_id
+            JOIN property p ON p.id = :propertyId AND p.office_id = :officeId
                 AND p.deleted_at IS NULL AND p.registration_stage = 'ACTIVE'
             JOIN property_offer o ON o.property_id = p.id AND o.deal_type = d.deal_type
                 AND o.status IN ('AVAILABLE','NEGOTIATING')
             JOIN property_category pc ON pc.id = p.category_id
             LEFT JOIN property_category wanted ON wanted.id = d.category_id
-            WHERE d.office_id = :officeId AND d.id < :after AND d.id >= :through
+            WHERE (d.office_id = :officeId%s) AND d.id < :after AND d.id >= :through
               AND (d.category_id IS NULL OR d.category_id = p.category_id)
               AND (o.sale_price IS NULL
                    OR (o.sale_price >= coalesce(d.price_min, o.sale_price)
@@ -258,7 +277,8 @@ public class DemandMatchRepository {
                                  lower(btrim(r.region_name)), '\\s+') word
                              WHERE position(' ' || word IN :addressWords) = 0)))
             ORDER BY d.id DESC LIMIT :limit
-            """)
+            """
+                .formatted(withoutOffice ? CONDITION_OF_CUSTOMER_OFFICE : ""))
         .param("officeId", officeId)
         .param("propertyId", propertyId)
         .param("addressWords", addressWords)

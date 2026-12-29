@@ -148,18 +148,20 @@ public class DemandMatchService {
     }
     String addressWords = DemandMatchRules.addressWords(property.getAddress());
     matchRepository.useCustomPlans();
+    boolean withoutOffice = matchRepository.hasConditionsWithoutOffice();
     var slice =
         MatchScan.collect(
             new MatchScan.Source<Long, DemandRow>() {
               @Override
               public Optional<Long> windowEnd(Long after) {
-                return matchRepository.conditionWindowEnd(officeId, after, MatchScan.WINDOW);
+                return matchRepository.conditionWindowEnd(
+                    officeId, after, MatchScan.WINDOW, withoutOffice);
               }
 
               @Override
               public List<DemandRow> rows(Long after, Long through, int limit) {
                 return matchRepository.findConditions(
-                    officeId, propertyId, addressWords, after, through, limit);
+                    officeId, propertyId, addressWords, after, through, limit, withoutOffice);
               }
             },
             start,
