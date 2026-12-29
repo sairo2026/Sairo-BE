@@ -24,18 +24,20 @@ CREATE TABLE public.import_batch (id bigint, status text, updated_at timestamptz
 CREATE TABLE public.import_row_result (batch_id bigint, updated_at timestamptz);
 CREATE TABLE public.billing_charge_attempt (result text, attempted_at timestamptz);
 CREATE TABLE public.refund_request (status text, pg_requested_at timestamptz);
+CREATE TABLE public.system_job_run (job_name text, status text, started_at timestamptz);
 ALTER TABLE public.shedlock OWNER TO boundary_hold_owner;
 ALTER TABLE public.import_batch OWNER TO boundary_hold_owner;
 ALTER TABLE public.import_row_result OWNER TO boundary_hold_owner;
 ALTER TABLE public.billing_charge_attempt OWNER TO boundary_hold_owner;
 ALTER TABLE public.refund_request OWNER TO boundary_hold_owner;
+ALTER TABLE public.system_job_run OWNER TO boundary_hold_owner;
 GRANT USAGE ON SCHEMA public TO sairo_operator_runtime;
 GRANT SELECT, INSERT, UPDATE ON public.shedlock, public.refund_request TO sairo_operator_runtime;
 SQL
 start_job="SET lock_timeout = '2s'; INSERT INTO public.shedlock (name, lock_until, locked_at, locked_by)
     VALUES ('hold-probe', timezone('utc', now()) + interval '1 minute', timezone('utc', now()), 'hold-host')"
 
-for name in work_query running_work stop_without_new_jobs; do
+for name in work_query running_work stop_without_new_jobs billing_cycle_state; do
     definition=$(sed -n "/^${name}() {\$/,/^}\$/p" "$deploy_script" | tr -d '\r')
     [[ -n $definition ]]
     eval "$definition"
@@ -44,6 +46,7 @@ DB_MIGRATOR_USERNAME=boundary_migrator
 SPLIT_MIGRATOR_PASSWORD=isolated-migrator
 db_split_query() { as_role "$1" "$2" -f -; }
 OPEN_TRANSACTION_SECONDS=3
+WAIT_QUERY_LIMIT_SECONDS=30
 IDLE_WORK="imports:0;locks:0;charges:0"
 stops=0
 blocked=0
@@ -52,7 +55,7 @@ stop_service() {
     if ! as_role sairo_operator_runtime isolated-operator -c "$start_job" 2>/dev/null; then
         blocked=$((blocked + 1))
     fi
-    for table in import_batch billing_charge_attempt refund_request; do
+    for table in import_batch billing_charge_attempt refund_request system_job_run; do
         if ! as_role boundary_migrator isolated-migrator 2>/dev/null \
             -c "SET lock_timeout = '1s'; BEGIN; LOCK TABLE public.$table IN ROW EXCLUSIVE MODE; ROLLBACK"; then
             blocked=$((blocked + 1))
@@ -64,12 +67,33 @@ stop_service() {
 [[ $(as_role boundary_migrator isolated-migrator -c "SELECT current_user || ':' || session_user") == "boundary_hold_owner:boundary_migrator" ]]
 [[ $(running_work "'hold-host'") == "$IDLE_WORK" ]]
 stop_without_new_jobs held-service "'hold-host'"
-[[ $stops == 1 && $blocked == 4 ]]
+[[ $stops == 1 && $blocked == 5 ]]
 as_role sairo_operator_runtime isolated-operator -c "$start_job"
 outcome=0
 stop_without_new_jobs busy-service "'hold-host'" || outcome=$?
 [[ $outcome == 1 && $stops == 1 ]]
 [[ $(as_role boundary_migrator isolated-migrator -c "WITH gone AS (DELETE FROM public.shedlock WHERE name = 'hold-probe' RETURNING 1) SELECT count(*) FROM gone") == 1 ]]
+as_role boundary_migrator isolated-migrator -c "INSERT INTO public.system_job_run
+    VALUES ('import-support-payment', 'SUCCESS', now()), ('other-job', 'RUNNING', now()),
+           ('import-support-payment', 'RUNNING', now() - interval '3 hours')"
+[[ $(running_work "'hold-host'") == "$IDLE_WORK" ]]
+as_role boundary_migrator isolated-migrator \
+    -c "INSERT INTO public.system_job_run VALUES ('import-support-payment', 'RUNNING', now() - interval '65 minutes')"
+[[ $(running_work "'hold-host'") == "imports:0;locks:0;charges:1" ]]
+outcome=0
+stop_without_new_jobs paying-service "'hold-host'" || outcome=$?
+[[ $outcome == 1 && $stops == 1 ]]
+as_role boundary_migrator isolated-migrator -c "DELETE FROM public.system_job_run"
+[[ $(billing_cycle_state) == "billing-cycle:idle" ]]
+for sample in "10 minutes|20 minutes|billing-cycle:running:1200" "31 minutes|-1 minutes|billing-cycle:overrun" \
+    "10 minutes|-9 minutes|billing-cycle:idle" "180 minutes|-150 minutes|billing-cycle:idle"; do
+    IFS='|' read -r started remaining expected <<<"$sample"
+    as_role boundary_migrator isolated-migrator -c "INSERT INTO public.shedlock (name, lock_until, locked_at, locked_by)
+        VALUES ('billing-cycle', timezone('utc', now()) + interval '$remaining', timezone('utc', now()) - interval '$started', 'old-host')"
+    state=$(billing_cycle_state)
+    [[ $state == "$expected" || ( $expected == *:running:* && $state =~ ^billing-cycle:running:1[12][0-9][0-9]$ ) ]]
+    as_role boundary_migrator isolated-migrator -c "DELETE FROM public.shedlock WHERE name = 'billing-cycle'"
+done
 for statement in "SELECT 1" "LOCK TABLE public.refund_request IN ROW EXCLUSIVE MODE"; do
     as_role sairo_operator_runtime isolated-operator \
         -c "BEGIN" -c "$statement" -c "SELECT pg_sleep(12)" -c "COMMIT" >/dev/null &
@@ -82,7 +106,7 @@ for statement in "SELECT 1" "LOCK TABLE public.refund_request IN ROW EXCLUSIVE M
     stops=0
     blocked=0
     stop_without_new_jobs after-transaction "'hold-host'"
-    [[ $stops == 1 && $blocked == 4 ]]
+    [[ $stops == 1 && $blocked == 5 ]]
     as_role boundary_migrator isolated-migrator -c "DELETE FROM public.shedlock WHERE name = 'hold-probe'"
 done
 echo "JOB_HOLD_PASS no job, import, charge or refund can start while an instance is being stopped"

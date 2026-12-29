@@ -130,10 +130,12 @@ DEPLOY_MODE="${DEPLOY_MODE:-auto}"
 OVERLAP_MIN_AVAILABLE_MB="${OVERLAP_MIN_AVAILABLE_MB:-900}"
 DRAIN_SECONDS="${DRAIN_SECONDS:-5}"
 DRAIN_MAX_SECONDS="${DRAIN_MAX_SECONDS:-120}"
-WORK_DRAIN_SECONDS="${WORK_DRAIN_SECONDS:-600}"
+WORK_DRAIN_SECONDS="${WORK_DRAIN_SECONDS:-390}"
+BILLING_CYCLE_WAIT_SECONDS="${BILLING_CYCLE_WAIT_SECONDS:-60}"
 REQUEST_SETTLE_SECONDS=70
 OPEN_TRANSACTION_SECONDS=3
 MIGRATION_LIMIT_SECONDS=1200
+WAIT_QUERY_LIMIT_SECONDS=30
 IDLE_WORK="imports:0;locks:0;charges:0"
 NGINX_UNCERTAIN=false
 NGINX_REVISION=0
@@ -142,8 +144,9 @@ if [[ "${DEPLOY_MODE}" != "auto" && "${DEPLOY_MODE}" != "in-place" ]]; then
   exit 1
 fi
 if [[ ! "${OVERLAP_MIN_AVAILABLE_MB}" =~ ^[0-9]+$ || ! "${DRAIN_SECONDS}" =~ ^[0-9]+$ \
-  || ! "${DRAIN_MAX_SECONDS}" =~ ^[0-9]+$ || ! "${WORK_DRAIN_SECONDS}" =~ ^[0-9]+$ ]]; then
-  echo "[deploy] OVERLAP_MIN_AVAILABLE_MB, DRAIN_SECONDS, DRAIN_MAX_SECONDS and WORK_DRAIN_SECONDS must be non-negative integers" >&2
+  || ! "${DRAIN_MAX_SECONDS}" =~ ^[0-9]+$ || ! "${WORK_DRAIN_SECONDS}" =~ ^[0-9]+$ \
+  || ! "${BILLING_CYCLE_WAIT_SECONDS}" =~ ^[0-9]+$ ]]; then
+  echo "[deploy] OVERLAP_MIN_AVAILABLE_MB, DRAIN_SECONDS, DRAIN_MAX_SECONDS, WORK_DRAIN_SECONDS and BILLING_CYCLE_WAIT_SECONDS must be non-negative integers" >&2
   exit 1
 fi
 
@@ -641,6 +644,7 @@ LAUNCH_ENV_LINES=$(jq -er --arg routing "${TOSS_LIVE_ROUTING_ENABLED}" --arg cha
   "SAIRO_BILLING_PUBLIC_LIVE_BILLING_ENABLED=\(allowed("publicLiveBillingEnabled"))",
   "SAIRO_BILLING_LIVE_BILLING_TEST_OFFICE_IDS=\(test_office_ids("liveBillingTestOfficeIds"))",
   "SAIRO_BILLING_REFUND_SUBSCRIPTION_END_ENABLED=\(allowed("refundSubscriptionEndEnabled"))",
+  "SAIRO_BILLING_HELD_ORDER_RELEASE_ENABLED=\(allowed("heldOrderReleaseEnabled"))",
   "SAIRO_BILLING_INTERNAL_TEST_OFFICE_CLASSIFIABLE_IDS=\(test_office_ids("internalTestOfficeClassifiableIds"))",
   "SAIRO_BILLING_LAUNCH_CONVERSION_NOTICE_ENABLED=\(allowed("launchConversionNoticeEnabled"))",
   "SAIRO_BILLING_LAUNCH_PAID_PROMOTION_STATEMENT_VERSION=\(statement_version("launchPaidPromotionStatementVersion"))",
@@ -1332,8 +1336,9 @@ operator_slot_ready() {
 }
 
 drain_connections() {
-  local port="$1" waited=0 listing active
+  local port="$1" waited=0 started listing active
   sleep "${DRAIN_SECONDS}"
+  started="${SECONDS}"
   while :; do
     if ! listing="$(ss -Htn state established dst "127.0.0.1:${port}" 2>/dev/null)"; then
       echo "[deploy] open connections to port ${port} could not be checked" >&2
@@ -1344,6 +1349,7 @@ drain_connections() {
       sleep "${REQUEST_SETTLE_SECONDS}"
       return 0
     fi
+    waited="$(longer_wait "${waited}" "${started}")"
     if [ "${waited}" -ge "${DRAIN_MAX_SECONDS}" ]; then
       echo "[deploy] ${active} connections to port ${port} remain after ${waited}s" >&2
       return 1
@@ -1362,15 +1368,57 @@ SELECT 'imports:' || (SELECT count(*) FROM public.import_batch b
                          WHERE r.batch_id = b.id AND r.updated_at >= now() - interval '60 minutes'))) ||
        ';locks:' || (SELECT count(*) FROM public.shedlock l
          WHERE l.locked_by IN ($1) AND l.lock_until > timezone('utc', now())) ||
-       ';charges:' || (SELECT count(*) FROM public.billing_charge_attempt a
+       ';charges:' || ((SELECT count(*) FROM public.billing_charge_attempt a
          WHERE a.result = 'PROCESSING' AND a.attempted_at >= now() - interval '2 minutes') +
        (SELECT count(*) FROM public.refund_request f
-         WHERE f.status = 'PROCESSING' AND f.pg_requested_at >= now() - interval '2 minutes');
+         WHERE f.status = 'PROCESSING' AND f.pg_requested_at >= now() - interval '2 minutes') +
+       (SELECT count(*) FROM public.system_job_run j
+         WHERE j.job_name = 'import-support-payment' AND j.status = 'RUNNING'
+           AND j.started_at >= now() - interval '70 minutes'));
 SQL
 }
 
+longer_wait() {
+  local elapsed=$((SECONDS - $2))
+  if [ "${elapsed}" -gt "$1" ]; then echo "${elapsed}"; else echo "$1"; fi
+}
+
+billing_cycle_state() {
+  DB_QUERY_LIMIT_SECONDS="${WAIT_QUERY_LIMIT_SECONDS}" db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}" <<'SQL'
+SELECT 'billing-cycle:' || COALESCE((SELECT CASE
+         WHEN l.lock_until > timezone('utc', now())
+           THEN 'running:' || ceil(extract(epoch FROM l.lock_until - timezone('utc', now())))::int
+         WHEN l.lock_until - l.locked_at >= interval '29 minutes'
+           AND l.lock_until > timezone('utc', now()) - interval '60 minutes' THEN 'overrun'
+         ELSE 'idle' END
+  FROM public.shedlock l WHERE l.name = 'billing-cycle'), 'idle');
+SQL
+}
+
+wait_for_billing_cycle() {
+  local waited=0 started="${SECONDS}" state
+  while :; do
+    state="$(billing_cycle_state || true)"
+    waited="$(longer_wait "${waited}" "${started}")"
+    case "${state}" in
+      billing-cycle:idle) return 0 ;;
+      billing-cycle:running:* | billing-cycle:overrun) ;;
+      *)
+        echo "[deploy] the previous billing cycle could not be checked" >&2
+        return 1
+        ;;
+    esac
+    if [ "${waited}" -ge "${BILLING_CYCLE_WAIT_SECONDS}" ]; then
+      echo "[deploy] the previous billing cycle has not ended after ${waited}s (${state})" >&2
+      return 1
+    fi
+    sleep 5
+    waited=$((waited + 5))
+  done
+}
+
 running_work() {
-  work_query "$1" | db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}"
+  work_query "$1" | DB_QUERY_LIMIT_SECONDS="${WAIT_QUERY_LIMIT_SECONDS}" db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}"
 }
 
 # Scheduled jobs, imports, charges and refunds each commit a row before their
@@ -1382,12 +1430,12 @@ running_work() {
 stop_without_new_jobs() {
   local service="$1" hosts="$2" answer="" opened="" remaining="" status=1 fence_pid fence_in fence_out
   trap '' PIPE
-  coproc WORK_FENCE { DB_QUERY_LIMIT_SECONDS=180 db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}"; }
+  coproc WORK_FENCE { DB_QUERY_LIMIT_SECONDS=300 db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}"; }
   fence_pid="${WORK_FENCE_PID}"
   exec {fence_out}<&"${WORK_FENCE[0]}" {fence_in}>&"${WORK_FENCE[1]}"
   eval "exec ${WORK_FENCE[1]}>&-"
   { {
-    echo "BEGIN; SET LOCAL idle_in_transaction_session_timeout = '170s'; LOCK TABLE public.shedlock, public.import_batch, public.billing_charge_attempt, public.refund_request IN SHARE ROW EXCLUSIVE MODE NOWAIT;"
+    echo "BEGIN; SET LOCAL idle_in_transaction_session_timeout = '200s'; LOCK TABLE public.shedlock, public.import_batch, public.billing_charge_attempt, public.refund_request, public.system_job_run IN SHARE ROW EXCLUSIVE MODE NOWAIT;"
     work_query "${hosts}"
     echo "SELECT 'opened:' || COALESCE(string_agg(quote_literal(l.virtualtransaction), ','), quote_literal('none')) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE l.locktype = 'virtualxid' AND l.granted AND a.datname = current_database() AND a.usename NOT IN (session_user, 'rdsadmin');"
   } >&"${fence_in}"; } 2>/dev/null || true
@@ -1416,7 +1464,7 @@ stop_without_new_jobs() {
 
 
 drain_work_and_stop() {
-  local service="$1" containers="$2" purpose="$3" waited=0 outcome answer first=true container host hosts=""
+  local service="$1" containers="$2" purpose="$3" waited=0 started="${SECONDS}" outcome answer first=true container host hosts=""
   while IFS= read -r container; do
     [ -n "${container}" ] || continue
     host="$(docker inspect --format '{{.Config.Hostname}}' "${container}")" || return 1
@@ -1430,7 +1478,7 @@ drain_work_and_stop() {
       return 1
     fi
     if [ "${answer}" = "${IDLE_WORK}" ]; then
-      if [ "${purpose}" != "recovery" ] && ! require_change_window 120 "stopping ${service}"; then
+      if [ "${purpose}" != "recovery" ] && ! require_change_window 240 "stopping ${service}"; then
         return 1
       fi
       outcome=0
@@ -1443,6 +1491,7 @@ drain_work_and_stop() {
       echo "[deploy] waiting for running imports, scheduled jobs and charges to finish"
       first=false
     fi
+    waited="$(longer_wait "${waited}" "${started}")"
     if [ "${waited}" -ge "${WORK_DRAIN_SECONDS}" ]; then
       echo "[deploy] running imports, scheduled jobs or charges remain after ${waited}s" >&2
       return 1
@@ -1938,6 +1987,10 @@ split_flow() {
     OPS_ACTIVE_PORT="$(nginx_current_ops_port || true)"
     if [ -z "${CONFIRMED_ROUTE}" ] || [ "${ACTIVE_PORT}:${OPS_ACTIVE_PORT}" != "${CONFIRMED_ROUTE}" ]; then
       echo "[deploy] the live route no longer matches the confirmed one, current containers untouched" >&2
+      exit 1
+    fi
+    if ! wait_for_billing_cycle; then
+      echo "[deploy] the new operator instance was not started, current containers untouched" >&2
       exit 1
     fi
   elif [ "${ACTIVE_PORT}" != "${SLOT_PRIMARY_PORT}" ] && [ "${ACTIVE_PORT}" != "${SLOT_ALT_PORT}" ]; then
