@@ -16,7 +16,7 @@ import tools.jackson.databind.JsonNode;
 public class CustomerImportService {
 
   public record MatchCandidate(
-      long customerId, String normalizedName, String phoneDigits, String secondaryPhoneDigits) {}
+      long customerId, String normalizedName, String phone, String secondaryPhone) {}
 
   public record ExistingMatch(
       long customerId,
@@ -60,10 +60,7 @@ public class CustomerImportService {
         .map(
             row ->
                 new MatchCandidate(
-                    row.customerId(),
-                    row.normalizedName(),
-                    row.phoneDigits(),
-                    row.secondaryPhoneDigits()))
+                    row.customerId(), row.normalizedName(), row.phone(), row.secondaryPhone()))
         .toList();
   }
 

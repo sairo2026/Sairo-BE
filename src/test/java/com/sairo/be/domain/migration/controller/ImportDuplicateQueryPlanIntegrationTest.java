@@ -145,9 +145,20 @@ class ImportDuplicateQueryPlanIntegrationTest extends ImportIntegrationTestBase 
     assertThat(
             rows.stream()
                 .filter(row -> row.normalizedName().equals("박민수"))
-                .map(CustomerImportRepository.MatchRow::phoneDigits)
+                .map(CustomerImportRepository.MatchRow::phone)
                 .toList())
-        .containsExactly("01000000000", "01000000001", "01000000002", "01000000003");
+        .containsExactly("010-0000-0000", "010-0000-0001", "010-0000-0002", "010-0000-0003");
+  }
+
+  @Test
+  void 전화번호에서_숫자만_남기는_결과가_질의와_자바에서_같다() {
+    for (String phone :
+        List.of("010-1234-5678", "+82 10.1234", "０１０-1234", "٠١٠-12", "①②3", "", "내선 7", "१२3")) {
+      assertThat(
+              jdbcTemplate.queryForObject(
+                  "SELECT regexp_replace(?, '\\D', '', 'g')", String.class, phone))
+          .isEqualTo(phone.replaceAll("\\D", ""));
+    }
   }
 
   @Test
@@ -204,11 +215,9 @@ class ImportDuplicateQueryPlanIntegrationTest extends ImportIntegrationTestBase 
     for (int limit : new int[] {1, 2, 4, 50}) {
       List<CustomerImportRepository.MatchRow> expected =
           jdbcTemplate.query(
-              "SELECT ranked.id, ranked.name_key, ranked.phone_digits, ranked.secondary_digits"
+              "SELECT ranked.id, ranked.name_key, ranked.phone, ranked.secondary_phone"
                   + " FROM (SELECT c.id, lower(regexp_replace(c.name, '\\s+', '', 'g')) AS"
-                  + " name_key, regexp_replace(coalesce(c.phone, ''), '\\D', '', 'g') AS"
-                  + " phone_digits, regexp_replace(coalesce(c.secondary_phone, ''), '\\D', '',"
-                  + " 'g') AS secondary_digits, row_number() OVER (PARTITION BY"
+                  + " name_key, c.phone, c.secondary_phone, row_number() OVER (PARTITION BY"
                   + " lower(regexp_replace(c.name, '\\s+', '', 'g')) ORDER BY c.id) AS name_rank"
                   + " FROM customer c WHERE c.office_id = ? AND c.deleted_at IS NULL AND NOT"
                   + " EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id ="
