@@ -17,11 +17,15 @@ public record ImportBatchListResponse(
     @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true) Integer page,
     @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true) Integer size,
     @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true) Long totalElements,
-    @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true) Boolean hasNext) {
+    @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true) Boolean hasNext,
+    @Schema(description = "이 직원이 올릴 수 있는 자료 유형") List<String> targetTypes) {
 
   public ImportBatchListResponse(
-      List<Item> items, int remainingThisMonth, boolean monthlyLimitUnlimited) {
-    this(items, remainingThisMonth, monthlyLimitUnlimited, null, null, null, null);
+      List<Item> items,
+      int remainingThisMonth,
+      boolean monthlyLimitUnlimited,
+      List<String> targetTypes) {
+    this(items, remainingThisMonth, monthlyLimitUnlimited, null, null, null, null, targetTypes);
   }
 
   public record Item(

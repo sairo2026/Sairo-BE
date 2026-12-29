@@ -190,6 +190,15 @@ public class ImportDuplicateClassifier {
       if (id != null && createdIds.contains(id)) {
         return new Judgement(ImportSkipReason.DUPLICATE_IN_FILE, null, false);
       }
+      if (type == ImportTargetType.CONTRACT && row.contract() != null) {
+        Long matched = row.contract().existingContractId();
+        if (matched != null) {
+          return new Judgement(ImportSkipReason.DUPLICATE_EXISTING, matched, false);
+        }
+        if (createdKeys.contains(ContractImportLinker.duplicateKey(row))) {
+          return new Judgement(ImportSkipReason.DUPLICATE_IN_FILE, null, false);
+        }
+      }
       if (type == ImportTargetType.CUSTOMER) {
         Set<String> keys = customerKeys(row);
         for (String key : keys) {
@@ -214,6 +223,9 @@ public class ImportDuplicateClassifier {
       }
       if (type == ImportTargetType.CUSTOMER) {
         createdKeys.addAll(customerKeys(row));
+      }
+      if (type == ImportTargetType.CONTRACT && row.contract() != null) {
+        createdKeys.add(ContractImportLinker.duplicateKey(row));
       }
     }
   }

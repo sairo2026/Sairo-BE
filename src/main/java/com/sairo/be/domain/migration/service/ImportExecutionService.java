@@ -80,10 +80,11 @@ public class ImportExecutionService {
     }
     guard.requireFileAvailable(batch);
     guard.requireVersionIfPresent(batch, expectedVersion);
+    guard.requireTypeAllowed(principal, batch.getTargetType());
     technicalProtection.requireExecutionSlot(principal.officeId());
     fileReader.requireNoSensitiveMapping(fileReader.latestMapping(batch));
     if (managingMembershipId != null
-        && (managingMembershipId <= 0 || batch.getTargetType() != ImportTargetType.PROPERTY)) {
+        && (managingMembershipId <= 0 || batch.getTargetType() == ImportTargetType.CUSTOMER)) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
     batch.startExecution(principal.membershipId(), managingMembershipId, null, clock.instant());
@@ -120,9 +121,10 @@ public class ImportExecutionService {
     if (total - finished <= 0) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
+    guard.requireTypeAllowed(principal, batch.getTargetType());
     technicalProtection.requireExecutionSlot(principal.officeId());
     if (managingMembershipId != null
-        && (managingMembershipId <= 0 || batch.getTargetType() != ImportTargetType.PROPERTY)) {
+        && (managingMembershipId <= 0 || batch.getTargetType() == ImportTargetType.CUSTOMER)) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
     batch.startExecution(principal.membershipId(), managingMembershipId, null, clock.instant());

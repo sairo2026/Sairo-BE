@@ -48,7 +48,9 @@ public class ImportBatchJdbcRepository {
           case PROPERTY ->
               "SELECT id FROM property WHERE office_id = :officeId AND id IN (:ids)"
                   + " ORDER BY id FOR UPDATE";
-          default -> throw new IllegalArgumentException("Unsupported import target");
+          case CONTRACT ->
+              "SELECT id FROM contract WHERE office_id = :officeId AND id IN (:ids)"
+                  + " ORDER BY id FOR UPDATE";
         };
     return Set.copyOf(
         jdbcClient.sql(sql).param("officeId", officeId).param("ids", ids).query(Long.class).list());

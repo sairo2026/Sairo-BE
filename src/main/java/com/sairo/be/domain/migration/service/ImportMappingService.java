@@ -149,7 +149,8 @@ public class ImportMappingService {
             List.of(
                 ImportTargetFields.CUSTOMER_MEMO,
                 ImportTargetFields.PROPERTY_MEMO,
-                ImportTargetFields.PROPERTY_DESCRIPTION),
+                ImportTargetFields.PROPERTY_DESCRIPTION,
+                ImportTargetFields.CONTRACT_MEMO),
             InputRules.BODY_MEMO_MAX));
   }
 

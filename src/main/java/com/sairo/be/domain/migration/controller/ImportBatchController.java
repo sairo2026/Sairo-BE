@@ -9,6 +9,7 @@ import com.sairo.be.domain.migration.dto.response.ImportMappingConfirmResponse;
 import com.sairo.be.domain.migration.dto.response.ImportMappingSuggestionResponse;
 import com.sairo.be.domain.migration.dto.response.ImportPreservationResponse;
 import com.sairo.be.domain.migration.dto.response.ImportPreviewResponse;
+import com.sairo.be.domain.migration.dto.response.ImportReconciliationResponse;
 import com.sairo.be.domain.migration.dto.response.ImportRowResultsResponse;
 import com.sairo.be.domain.migration.service.ImportCancelService;
 import com.sairo.be.domain.migration.service.ImportExecutionService;
@@ -17,6 +18,7 @@ import com.sairo.be.domain.migration.service.ImportPermissions;
 import com.sairo.be.domain.migration.service.ImportPreservationService;
 import com.sairo.be.domain.migration.service.ImportPreviewService;
 import com.sairo.be.domain.migration.service.ImportQueryService;
+import com.sairo.be.domain.migration.service.ImportReconciliationService;
 import com.sairo.be.domain.migration.service.ImportRowResultService;
 import com.sairo.be.domain.migration.service.ImportUploadService;
 import com.sairo.be.global.security.StaffPrincipal;
@@ -64,6 +66,7 @@ public class ImportBatchController {
   private final ImportCancelService cancelService;
   private final ImportQueryService queryService;
   private final ImportRowResultService rowResultService;
+  private final ImportReconciliationService reconciliationService;
 
   public ImportBatchController(
       ImportPermissions permissions,
@@ -74,7 +77,8 @@ public class ImportBatchController {
       ImportExecutionService executionService,
       ImportCancelService cancelService,
       ImportQueryService queryService,
-      ImportRowResultService rowResultService) {
+      ImportRowResultService rowResultService,
+      ImportReconciliationService reconciliationService) {
     this.permissions = permissions;
     this.uploadService = uploadService;
     this.mappingService = mappingService;
@@ -84,6 +88,7 @@ public class ImportBatchController {
     this.cancelService = cancelService;
     this.queryService = queryService;
     this.rowResultService = rowResultService;
+    this.reconciliationService = reconciliationService;
   }
 
   @Operation(
@@ -162,6 +167,17 @@ public class ImportBatchController {
       @PathVariable Long batchId, @AuthenticationPrincipal StaffPrincipal principal) {
     permissions.require(principal, batchId);
     return preservationService.report(principal, batchId);
+  }
+
+  @Operation(
+      summary = "원본과 저장 결과 대사",
+      description = "줄 수와 저장한 기록 수를 맞춰 본다. 계약은 거래유형별 금액 합계와 고객 연결 수도 돌려준다.")
+  @GetMapping("/{batchId}/reconciliation")
+  @RequiresAccess(AccessPermission.STAFF)
+  public ImportReconciliationResponse reconciliation(
+      @PathVariable Long batchId, @AuthenticationPrincipal StaffPrincipal principal) {
+    permissions.require(principal, batchId);
+    return reconciliationService.report(principal, batchId);
   }
 
   @Operation(summary = "매핑 확정", description = "확정할 때마다 새 매핑 버전이 쌓인다. If-Match에 현재 version을 보낸다.")

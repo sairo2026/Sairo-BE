@@ -163,7 +163,7 @@ class ImportMappingIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 이미_있는_계약_유형_실행_단위는_허용_목록이_없어_대상_항목이_빈_배열이다() throws Exception {
+  void 계약_유형은_계약_항목만_연결할_수_있다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
     long batchId = uploadBatch(cookie, "c.csv", csv("계약번호,당사자", "1,홍길동"), "CUSTOMER");
@@ -172,8 +172,9 @@ class ImportMappingIntegrationTest extends ImportIntegrationTestBase {
     mockMvc
         .perform(authedGet("/api/import-batches/" + batchId + "/mapping-suggestion", cookie))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.availableTargetFields.length()").value(0))
-        .andExpect(jsonPath("$.suggestedMappings.length()").value(0))
+        .andExpect(jsonPath("$.availableTargetFields.length()").value(20))
+        .andExpect(jsonPath("$.availableTargetFields[0].field").value("contractSourceId"))
+        .andExpect(jsonPath("$.suggestedMappings.length()").value(1))
         .andExpect(jsonPath("$.sourceColumns.length()").value(2));
     assertFieldError(
         mockMvc.perform(

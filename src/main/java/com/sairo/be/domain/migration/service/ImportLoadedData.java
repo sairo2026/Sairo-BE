@@ -240,23 +240,18 @@ public record ImportLoadedData(
     }
     if (target != null
         && !ImportTargetFields.isIdentityChecked(target)
-        && !ImportTargetFields.CUSTOMER_PHONE.equals(target)
-        && !ImportTargetFields.CUSTOMER_SECONDARY_PHONE.equals(target)
+        && !ImportTargetFields.isPhone(target)
         && ImportSensitiveColumns.holdsStrayNumber(value)) {
       return HIDDEN_VALUE;
     }
-    if ((ImportTargetFields.CUSTOMER_NAME.equals(target)
-            || ImportTargetFields.PROPERTY_NAME.equals(target))
-        && ImportSensitiveColumns.looksSensitive(null, value)) {
+    if (ImportTargetFields.isName(target) && ImportSensitiveColumns.looksSensitive(null, value)) {
       return HIDDEN_VALUE;
     }
     if (ImportSensitiveColumns.isMergedColumn(header)
         || value.contains(ImportTargetFields.EXTRA_INFO_HEADING)) {
       return ImportSensitiveColumns.mergedTextHoldsSecret(value) ? HIDDEN_VALUE : value;
     }
-    if (target != null
-        && (ImportTargetFields.CUSTOMER_PHONE.equals(target)
-            || ImportTargetFields.CUSTOMER_SECONDARY_PHONE.equals(target))
+    if (ImportTargetFields.isPhone(target)
         && value.replaceAll("\\D", "").length() >= 9
         && !PhoneNumbers.isContactNumber(value)) {
       return HIDDEN_VALUE;

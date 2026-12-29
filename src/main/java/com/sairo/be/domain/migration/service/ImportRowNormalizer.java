@@ -72,7 +72,18 @@ public class ImportRowNormalizer {
           Map.entry(ImportTargetFields.PROPERTY_ADDRESS_DETAIL, 100),
           Map.entry(ImportTargetFields.MAINTENANCE_FEE_ITEMS, 500),
           Map.entry(ImportTargetFields.PROPERTY_DESCRIPTION, 10_000),
-          Map.entry(ImportTargetFields.PROPERTY_MEMO, 10_000));
+          Map.entry(ImportTargetFields.PROPERTY_MEMO, 10_000),
+          Map.entry(ImportTargetFields.CONTRACT_SOURCE_ID, 200),
+          Map.entry(ImportTargetFields.CONTRACT_PROPERTY_SOURCE_ID, 200),
+          Map.entry(ImportTargetFields.CONTRACT_SELLER_SOURCE_ID, 200),
+          Map.entry(ImportTargetFields.CONTRACT_BUYER_SOURCE_ID, 200),
+          Map.entry(ImportTargetFields.CONTRACT_PROPERTY_ADDRESS, 300),
+          Map.entry(ImportTargetFields.CONTRACT_PROPERTY_ADDRESS_DETAIL, 100),
+          Map.entry(ImportTargetFields.CONTRACT_SELLER_NAME, 50),
+          Map.entry(ImportTargetFields.CONTRACT_BUYER_NAME, 50),
+          Map.entry(ImportTargetFields.CONTRACT_SELLER_PHONE, 30),
+          Map.entry(ImportTargetFields.CONTRACT_BUYER_PHONE, 30),
+          Map.entry(ImportTargetFields.CONTRACT_MEMO, 2_000));
 
   private static final Set<String> SENSITIVE_CHECKED =
       Set.of(
@@ -86,12 +97,23 @@ public class ImportRowNormalizer {
           ImportTargetFields.PROPERTY_MEMO,
           ImportTargetFields.PROPERTY_DESCRIPTION,
           ImportTargetFields.PROPERTY_ADDRESS_DETAIL,
-          ImportTargetFields.MAINTENANCE_FEE_ITEMS);
+          ImportTargetFields.MAINTENANCE_FEE_ITEMS,
+          ImportTargetFields.CONTRACT_PROPERTY_ADDRESS,
+          ImportTargetFields.CONTRACT_PROPERTY_ADDRESS_DETAIL,
+          ImportTargetFields.CONTRACT_SELLER_NAME,
+          ImportTargetFields.CONTRACT_BUYER_NAME,
+          ImportTargetFields.CONTRACT_SELLER_PHONE,
+          ImportTargetFields.CONTRACT_BUYER_PHONE,
+          ImportTargetFields.CONTRACT_MEMO);
 
   private static final String ORIGINAL_SUFFIX = "(원본값)";
 
   private static final Set<String> TRUE_VALUES =
       Set.of("true", "t", "y", "yes", "1", "예", "네", "맞음", "o", "법인", "가능");
+  private static final Map<String, String> ENDED_VALUES =
+      Map.of(
+          "종료", "y", "종료됨", "y", "만료", "y", "끝남", "y", "진행", "n", "진행중", "n", "계약중", "n", "유효",
+          "n");
   private static final Set<String> FALSE_VALUES =
       Set.of("false", "f", "n", "no", "0", "아니오", "아니요", "x", "개인", "불가");
 
@@ -129,7 +151,6 @@ public class ImportRowNormalizer {
     List<RowWarning> warnings = new ArrayList<>();
     List<ImportExtraValue> dropped = new ArrayList<>();
     String sourceIdField = ImportTargetFields.sourceIdField(type);
-    String nameField = ImportTargetFields.nameField(type);
     for (ImportTargetField target : ImportTargetFields.forType(type)) {
       String field = target.field();
       if (!rawByField.containsKey(field)) {
@@ -138,7 +159,7 @@ public class ImportRowNormalizer {
       String raw = clean(rawByField.get(field));
       if (raw == null) {
         values.put(field, null);
-        if (field.equals(nameField)) {
+        if (target.required()) {
           warnings.add(error("REQUIRED_VALUE_MISSING", field, "필수 값이 비어 있습니다."));
         }
         continue;
@@ -161,7 +182,18 @@ public class ImportRowNormalizer {
       values.put(field, value);
     }
     if (type == ImportTargetType.PROPERTY) {
-      splitExplicitPropertyUnit(values, warnings);
+      splitExplicitPropertyUnit(
+          values,
+          warnings,
+          ImportTargetFields.PROPERTY_ADDRESS,
+          ImportTargetFields.PROPERTY_ADDRESS_DETAIL);
+    } else if (type == ImportTargetType.CONTRACT) {
+      splitExplicitPropertyUnit(
+          values,
+          warnings,
+          ImportTargetFields.CONTRACT_PROPERTY_ADDRESS,
+          ImportTargetFields.CONTRACT_PROPERTY_ADDRESS_DETAIL);
+      checkContract(values, warnings);
     }
     List<ImportExtraValue> preserved = new ArrayList<>(extras == null ? List.of() : extras);
     preserved.addAll(dropped);
@@ -269,9 +301,11 @@ public class ImportRowNormalizer {
   }
 
   private static void splitExplicitPropertyUnit(
-      Map<String, Object> values, List<RowWarning> warnings) {
-    if (values.get(ImportTargetFields.PROPERTY_ADDRESS_DETAIL) != null
-        || !(values.get(ImportTargetFields.PROPERTY_ADDRESS) instanceof String address)) {
+      Map<String, Object> values,
+      List<RowWarning> warnings,
+      String addressField,
+      String detailField) {
+    if (values.get(detailField) != null || !(values.get(addressField) instanceof String address)) {
       return;
     }
     Matcher matcher = PROPERTY_UNIT_SUFFIX.matcher(address);
@@ -281,13 +315,9 @@ public class ImportRowNormalizer {
               + "동 "
               + Normalizer.normalize(matcher.group(3), Normalizer.Form.NFKC)
               + "호";
-      values.put(ImportTargetFields.PROPERTY_ADDRESS, matcher.group(1));
-      values.put(ImportTargetFields.PROPERTY_ADDRESS_DETAIL, unit);
-      warnings.add(
-          warning(
-              "ADDRESS_UNIT_SEPARATED",
-              ImportTargetFields.PROPERTY_ADDRESS_DETAIL,
-              "주소에 적힌 동·호를 상세 주소로 옮겼습니다."));
+      values.put(addressField, matcher.group(1));
+      values.put(detailField, unit);
+      warnings.add(warning("ADDRESS_UNIT_SEPARATED", detailField, "주소에 적힌 동·호를 상세 주소로 옮겼습니다."));
     }
   }
 
@@ -301,6 +331,9 @@ public class ImportRowNormalizer {
     if (ImportTargetFields.OCCUPANCY_STATUS.equals(field)) {
       return occupancy(raw, warnings, dropped, column);
     }
+    if (ImportTargetFields.CONTRACT_DEAL_TYPE.equals(field)) {
+      return dealType(raw, warnings);
+    }
     int max = MAX_LENGTH.getOrDefault(field, 500);
     if (InputRules.containsHtml(raw)) {
       warnings.add(error("HTML_NOT_ALLOWED", field, "HTML은 입력할 수 없습니다."));
@@ -310,8 +343,7 @@ public class ImportRowNormalizer {
       warnings.add(error("VALUE_TOO_LONG", field, max + "자 이하여야 합니다."));
       return raw;
     }
-    if (ImportTargetFields.CUSTOMER_PHONE.equals(field)
-        || ImportTargetFields.CUSTOMER_SECONDARY_PHONE.equals(field)) {
+    if (ImportTargetFields.isPhone(field)) {
       if (PhoneNumbers.missingMobileLeadingZero(raw)) {
         boolean mayBeSensitive =
             SensitiveDataDetector.detect(raw) || raw.replaceAll("\\D", "").length() >= 10;
@@ -336,8 +368,7 @@ public class ImportRowNormalizer {
       warnings.add(error("SENSITIVE_DATA_DETECTED", field, SENSITIVE_MESSAGE));
       return raw;
     }
-    if (ImportTargetFields.CUSTOMER_PHONE.equals(field)
-        || ImportTargetFields.CUSTOMER_SECONDARY_PHONE.equals(field)) {
+    if (ImportTargetFields.isPhone(field)) {
       return PhoneNumbers.normalize(raw)
           .orElseGet(
               () -> {
@@ -357,6 +388,83 @@ public class ImportRowNormalizer {
       warnings.add(error("INVALID_EMAIL_FORMAT", field, "이메일 형식이 올바르지 않습니다."));
     }
     return SENSITIVE_CHECKED.contains(field) ? grouped : raw;
+  }
+
+  private Object dealType(String raw, List<RowWarning> warnings) {
+    return switch (raw.replaceAll("\\s+", "").toLowerCase(Locale.ROOT)) {
+      case "매매", "sale" -> "SALE";
+      case "전세", "jeonse" -> "JEONSE";
+      case "월세", "반전세", "monthly" -> "MONTHLY";
+      default -> {
+        warnings.add(
+            error(
+                "INVALID_DEAL_TYPE",
+                ImportTargetFields.CONTRACT_DEAL_TYPE,
+                "매매, 전세, 월세 중 하나로 읽을 수 없습니다."));
+        yield null;
+      }
+    };
+  }
+
+  private static void checkContract(Map<String, Object> values, List<RowWarning> warnings) {
+    Object dealType = values.get(ImportTargetFields.CONTRACT_DEAL_TYPE);
+    if (dealType == null) {
+      return;
+    }
+    boolean sale = dealType.equals("SALE");
+    List<String> money =
+        List.of(
+            ImportTargetFields.CONTRACT_SALE_PRICE,
+            ImportTargetFields.CONTRACT_DEPOSIT,
+            ImportTargetFields.CONTRACT_MONTHLY_RENT);
+    Set<String> required =
+        switch (dealType.toString()) {
+          case "SALE" -> Set.of(ImportTargetFields.CONTRACT_SALE_PRICE);
+          case "JEONSE" ->
+              Set.of(
+                  ImportTargetFields.CONTRACT_DEPOSIT,
+                  ImportTargetFields.CONTRACT_LEASE_START,
+                  ImportTargetFields.CONTRACT_LEASE_END);
+          default ->
+              Set.of(
+                  ImportTargetFields.CONTRACT_DEPOSIT,
+                  ImportTargetFields.CONTRACT_MONTHLY_RENT,
+                  ImportTargetFields.CONTRACT_LEASE_START,
+                  ImportTargetFields.CONTRACT_LEASE_END);
+        };
+    for (String field : required.stream().sorted().toList()) {
+      if (values.get(field) == null
+          && warnings.stream()
+              .noneMatch(w -> field.equals(w.field()) && w.severity() == Severity.ERROR)) {
+        warnings.add(error("REQUIRED_VALUE_MISSING", field, "이 거래유형에 필요한 값이 비어 있습니다."));
+      }
+    }
+    for (String field : money) {
+      if (required.contains(field) || !(values.get(field) instanceof Number amount)) {
+        continue;
+      }
+      if (amount.longValue() == 0) {
+        values.put(field, null);
+      } else {
+        warnings.add(error("CONTRACT_VALUE_MISMATCH", field, "이 거래유형에는 쓰지 않는 금액입니다."));
+      }
+    }
+    if (sale) {
+      for (String field :
+          List.of(ImportTargetFields.CONTRACT_LEASE_START, ImportTargetFields.CONTRACT_LEASE_END)) {
+        if (values.get(field) != null) {
+          warnings.add(error("CONTRACT_VALUE_MISMATCH", field, "매매 계약에는 임대 기간을 쓰지 않습니다."));
+        }
+      }
+    } else if (values.get(ImportTargetFields.CONTRACT_LEASE_START) instanceof LocalDate start
+        && values.get(ImportTargetFields.CONTRACT_LEASE_END) instanceof LocalDate end
+        && end.isBefore(start)) {
+      warnings.add(
+          error(
+              "LEASE_PERIOD_REVERSED",
+              ImportTargetFields.CONTRACT_LEASE_END,
+              "임대 만기일이 시작일보다 이릅니다."));
+    }
   }
 
   private Object occupancy(
@@ -386,6 +494,9 @@ public class ImportRowNormalizer {
       List<ImportExtraValue> dropped,
       String column) {
     String key = raw.strip().toLowerCase(Locale.ROOT);
+    if (ImportTargetFields.CONTRACT_ENDED.equals(field)) {
+      key = ENDED_VALUES.getOrDefault(key.replaceAll("\\s+", ""), key);
+    }
     if (TRUE_VALUES.contains(key)) {
       return Boolean.TRUE;
     }
@@ -476,7 +587,7 @@ public class ImportRowNormalizer {
       List<UnitConversion> conversions,
       List<RowWarning> warnings,
       List<ImportExtraValue> dropped) {
-    boolean money = ImportTargetFields.MAINTENANCE_FEE_AMOUNT.equals(field);
+    boolean money = ImportTargetFields.isMoney(field);
     String trimmed = raw.strip();
     boolean malformed = DIGIT_GAP.matcher(trimmed).find() || !validCommas(trimmed);
     String compact = trimmed.replace(",", "").replaceAll("\\s+", "");

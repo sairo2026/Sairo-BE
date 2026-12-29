@@ -6,6 +6,7 @@ import com.sairo.be.domain.migration.entity.ImportBatch;
 import com.sairo.be.domain.migration.entity.ImportBatchStatus;
 import com.sairo.be.domain.migration.entity.ImportRowOutcome;
 import com.sairo.be.domain.migration.entity.ImportSkipReason;
+import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.domain.migration.mapper.ImportBatchMapper;
 import com.sairo.be.domain.migration.repository.ImportBatchJdbcRepository;
 import com.sairo.be.domain.migration.repository.ImportBatchJdbcRepository.RowCounts;
@@ -19,6 +20,7 @@ import com.sairo.be.global.support.PageQuery;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 import org.springframework.context.annotation.Profile;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -76,7 +78,8 @@ public class ImportQueryService {
           pageQuery.page(),
           pageQuery.size(),
           total,
-          false);
+          false,
+          targetTypes(principal));
     }
     return recent(principal, PageRequest.of(pageQuery.page(), pageQuery.size()), pageQuery, total);
   }
@@ -110,7 +113,10 @@ public class ImportQueryService {
             .toList();
     if (pageQuery == null) {
       return new ImportBatchListResponse(
-          items, ImportMonthlyPolicy.LEGACY_REMAINING, ImportMonthlyPolicy.UNLIMITED);
+          items,
+          ImportMonthlyPolicy.LEGACY_REMAINING,
+          ImportMonthlyPolicy.UNLIMITED,
+          targetTypes(principal));
     }
     boolean hasNext = (long) pageQuery.page() * pageQuery.size() + items.size() < total;
     return new ImportBatchListResponse(
@@ -120,7 +126,15 @@ public class ImportQueryService {
         pageQuery.page(),
         pageQuery.size(),
         total,
-        hasNext);
+        hasNext,
+        targetTypes(principal));
+  }
+
+  private static List<String> targetTypes(StaffPrincipal principal) {
+    return Stream.of(ImportTargetType.values())
+        .filter(type -> type != ImportTargetType.CONTRACT || principal.role() != StaffRole.DEPUTY)
+        .map(Enum::name)
+        .toList();
   }
 
   @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)

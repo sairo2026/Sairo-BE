@@ -41,6 +41,7 @@ import tools.jackson.databind.json.JsonMapper;
 class ContractSupport {
 
   static final String TRACK_CONTRACT = "CONTRACT";
+  static final String IMPORTED_END_REASON = "가져온 자료에서 이미 끝난 계약";
   static final String TRACK_LEASE = "LEASE_PERIOD";
   static final String TRACK_SETTLEMENT = "SETTLEMENT";
 
@@ -198,6 +199,39 @@ class ContractSupport {
   /** 체결 기록이다. 계약 트랙 SIGNED 사건(효력시각은 체결일 0시), 임대기간 사건, 1번 버전을 남기고 같은 거래유형의 활성 거래제안을 완료로 바꾼다. */
   void recordSigning(ContractRow row, String fromStatus, Long actorMembershipId, Instant now) {
     ContractValues values = row.values();
+    insertSigned(row, fromStatus, actorMembershipId, now);
+    contracts.completeOffers(row.propertyId(), values.dealType(), now);
+    recalculate(row.officeId(), affectedTimes(values));
+    syncFollowups(row.officeId(), row.id(), now);
+  }
+
+  void recordImported(ContractRow row, Instant endedAt, Long actorMembershipId, Instant now) {
+    insertSigned(row, null, actorMembershipId, now);
+    if (endedAt != null) {
+      histories.insertStatus(
+          row.id(),
+          TRACK_CONTRACT,
+          "SIGNED",
+          "ENDED",
+          IMPORTED_END_REASON,
+          actorMembershipId,
+          endedAt,
+          null,
+          now);
+    }
+    recalculate(row.officeId(), recordedTimes(row));
+    syncFollowups(row.officeId(), row.id(), now);
+  }
+
+  List<Instant> recordedTimes(ContractRow row) {
+    List<Instant> times = new ArrayList<>(affectedTimes(row.values()));
+    histories.validContractEvents(row.id()).forEach(event -> times.add(event.effectiveAt()));
+    return times;
+  }
+
+  private void insertSigned(
+      ContractRow row, String fromStatus, Long actorMembershipId, Instant now) {
+    ContractValues values = row.values();
     histories.insertStatus(
         row.id(),
         TRACK_CONTRACT,
@@ -231,9 +265,6 @@ class ContractSupport {
         null,
         null,
         now);
-    contracts.completeOffers(row.propertyId(), values.dealType(), now);
-    recalculate(row.officeId(), affectedTimes(values));
-    syncFollowups(row.officeId(), row.id(), now);
   }
 
   void recalculate(Long officeId, Collection<Instant> times) {

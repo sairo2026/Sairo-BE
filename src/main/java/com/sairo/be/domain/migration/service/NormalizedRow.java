@@ -1,5 +1,6 @@
 package com.sairo.be.domain.migration.service;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -8,7 +9,8 @@ public record NormalizedRow(
     List<UnitConversion> unitConversions,
     List<RowWarning> warnings,
     String sourceId,
-    boolean autoSourceId) {
+    boolean autoSourceId,
+    ContractImportLink contract) {
 
   public NormalizedRow(
       Map<String, Object> values,
@@ -16,6 +18,21 @@ public record NormalizedRow(
       List<RowWarning> warnings,
       String sourceId) {
     this(values, unitConversions, warnings, sourceId, false);
+  }
+
+  public NormalizedRow(
+      Map<String, Object> values,
+      List<UnitConversion> unitConversions,
+      List<RowWarning> warnings,
+      String sourceId,
+      boolean autoSourceId) {
+    this(values, unitConversions, warnings, sourceId, autoSourceId, null);
+  }
+
+  NormalizedRow withContract(ContractImportLink link, List<RowWarning> added) {
+    List<RowWarning> all = new ArrayList<>(warnings);
+    all.addAll(added);
+    return new NormalizedRow(values, unitConversions, all, sourceId, autoSourceId, link);
   }
 
   /** 시스템이 붙인 번호는 사용자에게 원본 번호로 보여 주지 않는다. */

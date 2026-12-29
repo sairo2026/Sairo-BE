@@ -56,7 +56,8 @@ public final class ImportSensitiveColumns {
           Pattern.CASE_INSENSITIVE);
   private static final Pattern DOOR_SENTENCE =
       Pattern.compile(
-          "(?:공동\\s*현관|현관|대문|게이트|gate|인터폰|도어락|출입(?:문|구)?|키\\s*박스|열쇠)[^\\n0-9]{0,20}?(?<![0-9A-Za-z])(?<![A-Za-z]{1,3}\\s?)(?!(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])(?![0-9A-Za-z])(?!\\s*(?:을|를)?\\s*(?:누르|눌|입력|치세|치면|입니다)))[0-9*#]{4,8}(?![0-9A-Za-z]|[가-힣](?<!번)|번[가-힣](?<![을를이은는])|[-./:]\\d|\\s*(?:동|호|층|번지|호실|개|명|대|평|원|년|월|일)(?![가-힣]))",
+          "(?:공동\\s*현관|현관|대문|게이트|gate|인터폰|도어락|출입(?:문|구)?|키\\s*박스|열쇠)[^\\n"
+              + "0-9]{0,20}?(?<![0-9A-Za-z])(?<![A-Za-z]{1,3}\\s?)(?!(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])(?![0-9A-Za-z])(?!\\s*(?:을|를)?\\s*(?:누르|눌|입력|치세|치면|입니다)))[0-9*#]{4,8}(?![0-9A-Za-z]|[가-힣](?<!번)|번[가-힣](?<![을를이은는])|[-./:]\\d|\\s*(?:동|호|층|번지|호실|개|명|대|평|원|년|월|일)(?![가-힣]))",
           Pattern.CASE_INSENSITIVE);
   private static final Pattern PORTAL_ID_HEADER =
       Pattern.compile(
@@ -434,7 +435,7 @@ public final class ImportSensitiveColumns {
     boolean separated =
         value != null && (value.indexOf('-') >= 0 || CONTAINS_WHITESPACE.matcher(value).matches());
     return separated
-        && (!ImportTargetFields.MAINTENANCE_FEE_AMOUNT.equals(field)
+        && (!ImportTargetFields.isMoney(field)
             || (holdsStrayNumber(value) && !THOUSANDS_GROUPED.matcher(value.strip()).matches()))
         && looksSensitive(null, value);
   }

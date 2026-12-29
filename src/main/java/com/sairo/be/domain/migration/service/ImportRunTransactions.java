@@ -2,6 +2,7 @@ package com.sairo.be.domain.migration.service;
 
 import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
 
+import com.sairo.be.domain.contract.service.ContractImportService;
 import com.sairo.be.domain.customer.service.CustomerImportService;
 import com.sairo.be.domain.migration.entity.ImportBatch;
 import com.sairo.be.domain.migration.entity.ImportRecordLink;
@@ -47,6 +48,7 @@ public class ImportRunTransactions {
   private final ImportRowResultRepository rowResultRepository;
   private final CustomerImportService customerImportService;
   private final PropertyImportService propertyImportService;
+  private final ContractImportService contractImportService;
   private final ImportRecordBodyBuilder bodyBuilder;
   private final Clock clock;
   private final OfficeConsentRestriction consentRestriction;
@@ -59,6 +61,7 @@ public class ImportRunTransactions {
       ImportRowResultRepository rowResultRepository,
       CustomerImportService customerImportService,
       PropertyImportService propertyImportService,
+      ContractImportService contractImportService,
       ImportRecordBodyBuilder bodyBuilder,
       Clock clock,
       OfficeConsentRestriction consentRestriction,
@@ -69,6 +72,7 @@ public class ImportRunTransactions {
     this.rowResultRepository = rowResultRepository;
     this.customerImportService = customerImportService;
     this.propertyImportService = propertyImportService;
+    this.contractImportService = contractImportService;
     this.bodyBuilder = bodyBuilder;
     this.clock = clock;
     this.consentRestriction = consentRestriction;
@@ -92,6 +96,9 @@ public class ImportRunTransactions {
     }
     consentRestriction.requireWriteAllowed(batch.getOfficeId(), CUSTOMER_DATA_SAVE);
     ImportTargetType type = batch.getTargetType();
+    if (type == ImportTargetType.CONTRACT) {
+      permissions.requireAgentOrOwner(principal);
+    }
     String sourceId = normalized.sourceId();
     Optional<ImportRecordLink> existing =
         linkRepository.findByOfficeIdAndSourceSystemAndSourceTypeAndSourceId(
@@ -271,7 +278,13 @@ public class ImportRunTransactions {
       case PROPERTY ->
           propertyImportService.create(
               principal, bodyBuilder.property(normalized.values(), managingMembershipId));
-      case CONTRACT -> throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+      case CONTRACT ->
+          contractImportService.create(
+              principal,
+              normalized.contract().propertyId(),
+              bodyBuilder.contract(
+                  principal, normalized.values(), normalized.contract(), managingMembershipId),
+              normalized.contract().endedOn());
     };
   }
 

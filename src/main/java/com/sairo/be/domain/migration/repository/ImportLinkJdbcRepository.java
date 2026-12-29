@@ -1,0 +1,109 @@
+package com.sairo.be.domain.migration.repository;
+
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import org.springframework.context.annotation.Profile;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+
+@Profile("!migrate")
+@Repository
+public class ImportLinkJdbcRepository {
+
+  public record SavedContracts(
+      String dealType,
+      long contracts,
+      long ended,
+      long sellerLinked,
+      long buyerLinked,
+      long salePrice,
+      long depositAmount,
+      long monthlyRentAmount) {}
+
+  private final JdbcClient jdbcClient;
+
+  public ImportLinkJdbcRepository(JdbcClient jdbcClient) {
+    this.jdbcClient = jdbcClient;
+  }
+
+  public Map<String, Long> findActiveProperties(
+      long officeId, String sourceSystem, Collection<String> sourceIds) {
+    return find("PROPERTY", "property", officeId, sourceSystem, sourceIds);
+  }
+
+  public Map<String, Long> findActiveCustomers(
+      long officeId, String sourceSystem, Collection<String> sourceIds) {
+    return find("CUSTOMER", "customer", officeId, sourceSystem, sourceIds);
+  }
+
+  private Map<String, Long> find(
+      String type, String table, long officeId, String sourceSystem, Collection<String> sourceIds) {
+    Map<String, Long> found = new HashMap<>();
+    if (sourceIds.isEmpty()) {
+      return found;
+    }
+    jdbcClient
+        .sql(
+            "SELECT l.source_id, e.id FROM import_record_link l JOIN "
+                + table
+                + " e ON e.id = l.target_entity_id AND e.office_id = l.office_id"
+                + " AND e.deleted_at IS NULL WHERE l.office_id = :officeId"
+                + " AND l.source_system = :sourceSystem AND l.source_type = :type"
+                + " AND l.source_id = ANY(CAST(:ids AS text[]))")
+        .param("officeId", officeId)
+        .param("sourceSystem", sourceSystem)
+        .param("type", type)
+        .param("ids", sourceIds.toArray(String[]::new))
+        .query(
+            rs -> {
+              found.put(rs.getString(1), rs.getLong(2));
+            });
+    return found;
+  }
+
+  public long countByBatch(long batchId) {
+    return jdbcClient
+        .sql("SELECT count(*) FROM import_record_link WHERE batch_id = :batchId")
+        .param("batchId", batchId)
+        .query(Long.class)
+        .single();
+  }
+
+  public List<SavedContracts> sumContracts(long batchId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT r.current_snapshot->>'dealType', count(*),
+                   count(*) FILTER (WHERE c.contract_status = 'ENDED'),
+                   count(*) FILTER (WHERE EXISTS (SELECT 1 FROM contract_party p
+                       WHERE p.contract_id = c.id AND p.side = 'SELLER_LANDLORD'
+                         AND p.removed_at IS NULL AND p.customer_id IS NOT NULL)),
+                   count(*) FILTER (WHERE EXISTS (SELECT 1 FROM contract_party p
+                       WHERE p.contract_id = c.id AND p.side = 'BUYER_TENANT'
+                         AND p.removed_at IS NULL AND p.customer_id IS NOT NULL)),
+                   coalesce(sum(CAST(r.current_snapshot->>'salePrice' AS bigint)), 0),
+                   coalesce(sum(CAST(r.current_snapshot->>'depositAmount' AS bigint)), 0),
+                   coalesce(sum(CAST(r.current_snapshot->>'monthlyRentAmount' AS bigint)), 0)
+              FROM import_record_link l
+              JOIN contract c ON c.id = l.target_entity_id AND c.office_id = l.office_id
+              JOIN contract_revision r ON r.contract_id = c.id AND r.revision_no = 1
+             WHERE l.batch_id = :batchId AND l.target_entity_type = 'CONTRACT'
+             GROUP BY 1 ORDER BY 1
+            """)
+        .param("batchId", batchId)
+        .query(
+            (rs, rowNum) ->
+                new SavedContracts(
+                    rs.getString(1),
+                    rs.getLong(2),
+                    rs.getLong(3),
+                    rs.getLong(4),
+                    rs.getLong(5),
+                    rs.getLong(6),
+                    rs.getLong(7),
+                    rs.getLong(8)))
+        .list();
+  }
+}

@@ -800,6 +800,7 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/exports", Set.of("200")),
           Map.entry("GET /api/exports/allowed-tables", Set.of("200")),
           Map.entry("GET /api/exports/summary", Set.of("200")),
+          Map.entry("GET /api/import-batches/{batchId}/reconciliation", Set.of("200")),
           Map.entry("POST /api/exports/{exportId}/cancel", Set.of("200")),
           Map.entry("POST /api/exports/{exportId}/retry", Set.of("201")),
           Map.entry("GET /api/exports/{exportId}/events", Set.of("200")),

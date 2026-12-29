@@ -159,8 +159,7 @@ public class ImportRowResultService {
       }
       if (!identityOnly
           && ((column != null && ImportSensitiveColumns.blocksExtra(column, entry.getValue()))
-              || (!ImportTargetFields.CUSTOMER_PHONE.equals(field)
-                  && !ImportTargetFields.CUSTOMER_SECONDARY_PHONE.equals(field)
+              || (!ImportTargetFields.isPhone(field)
                   && ImportSensitiveColumns.holdsStrayNumber(entry.getValue())))) {
         throw ImportRequestParser.invalid(
             "values." + field,
@@ -198,8 +197,7 @@ public class ImportRowResultService {
                 return ImportSensitiveColumns.looksLikeSecretFor(key, existingColumn, value);
               }
               return ImportSensitiveColumns.blocksExtra(existingColumn, value)
-                  || (!ImportTargetFields.CUSTOMER_PHONE.equals(key)
-                      && !ImportTargetFields.CUSTOMER_SECONDARY_PHONE.equals(key)
+                  || (!ImportTargetFields.isPhone(key)
                       && ImportSensitiveColumns.holdsStrayNumber(value));
             });
     merged.putAll(input);

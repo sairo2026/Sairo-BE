@@ -43,8 +43,6 @@ public class ImportUploadService {
       Pattern.compile(
           "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
           Pattern.CASE_INSENSITIVE);
-  private static final List<ImportTargetType> UPLOADABLE_TARGET_TYPES =
-      List.of(ImportTargetType.CUSTOMER, ImportTargetType.PROPERTY);
 
   private final ImportBatchRepository batchRepository;
   private final ImportBatchJdbcRepository jdbcRepository;
@@ -75,6 +73,7 @@ public class ImportUploadService {
     guard.requirePermission(principal, null);
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     ImportTargetType targetType = parseTargetType(targetTypeInput);
+    guard.requireTypeAllowed(principal, targetType);
     if (idempotencyKey != null && !RECEIPT_KEY.matcher(idempotencyKey).matches()) {
       throw ImportRequestParser.invalid(
           IdempotentRequests.HEADER, FieldErrorCode.INVALID_FORMAT, "UUID v4 형식이어야 합니다.");
@@ -171,16 +170,11 @@ public class ImportUploadService {
     if (input == null || input.isBlank()) {
       throw ImportRequestParser.invalid("targetType", FieldErrorCode.REQUIRED, "필수 입력입니다.");
     }
-    ImportTargetType targetType;
     try {
-      targetType = ImportTargetType.valueOf(input.strip());
+      return ImportTargetType.valueOf(input.strip());
     } catch (IllegalArgumentException e) {
       throw ImportRequestParser.invalid("targetType", FieldErrorCode.NOT_ALLOWED, "허용되지 않는 값입니다.");
     }
-    if (!UPLOADABLE_TARGET_TYPES.contains(targetType)) {
-      throw ImportRequestParser.invalid("targetType", FieldErrorCode.NOT_ALLOWED, "허용되지 않는 값입니다.");
-    }
-    return targetType;
   }
 
   private static byte[] read(MultipartFile file) {

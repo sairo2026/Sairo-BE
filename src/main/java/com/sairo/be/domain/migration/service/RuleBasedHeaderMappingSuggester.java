@@ -110,6 +110,36 @@ public class RuleBasedHeaderMappingSuggester implements HeaderMappingSuggester {
     weak(ImportTargetFields.PROPERTY_DESCRIPTION, "특징");
     strong(ImportTargetFields.PROPERTY_MEMO, "매물메모", "특이사항", "propertymemo");
     weak(ImportTargetFields.PROPERTY_MEMO, "메모", "비고", "참고", "memo", "note");
+
+    strong(ImportTargetFields.CONTRACT_SOURCE_ID, "계약번호", "계약id", "계약코드", "contractid");
+    weak(ImportTargetFields.CONTRACT_SOURCE_ID, "번호", "id", "no", "일련번호", "관리번호");
+    strong(ImportTargetFields.CONTRACT_PROPERTY_SOURCE_ID, "매물번호", "매물id", "물건번호", "propertyid");
+    strong(
+        ImportTargetFields.CONTRACT_PROPERTY_ADDRESS, "주소", "매물주소", "소재지", "물건지", "목적물주소", "도로명주소");
+    strong(ImportTargetFields.CONTRACT_PROPERTY_ADDRESS_DETAIL, "상세주소", "매물상세주소", "동호수");
+    weak(ImportTargetFields.CONTRACT_PROPERTY_ADDRESS_DETAIL, "호수", "호", "상세");
+    strong(ImportTargetFields.CONTRACT_DEAL_TYPE, "거래유형", "거래종류", "계약유형", "계약종류", "거래구분");
+    weak(ImportTargetFields.CONTRACT_DEAL_TYPE, "구분", "유형");
+    strong(ImportTargetFields.CONTRACT_SIGNED_DATE, "체결일", "계약일", "계약일자", "계약체결일");
+    strong(ImportTargetFields.CONTRACT_SALE_PRICE, "매매가", "매매금액", "매매대금", "거래금액");
+    strong(ImportTargetFields.CONTRACT_DEPOSIT, "보증금", "임대보증금", "전세금", "전세보증금");
+    strong(ImportTargetFields.CONTRACT_MONTHLY_RENT, "월세", "월차임", "차임", "월임대료");
+    weak(ImportTargetFields.CONTRACT_MONTHLY_RENT, "임대료");
+    strong(ImportTargetFields.CONTRACT_BALANCE_DUE_DATE, "잔금일", "잔금예정일", "잔금일자");
+    strong(ImportTargetFields.CONTRACT_LEASE_START, "임대시작일", "계약시작일", "임대개시일");
+    weak(ImportTargetFields.CONTRACT_LEASE_START, "시작일", "입주일");
+    strong(ImportTargetFields.CONTRACT_LEASE_END, "임대만기일", "만기일", "계약만기일", "계약종료일", "임대종료일");
+    weak(ImportTargetFields.CONTRACT_LEASE_END, "종료일", "만기");
+    strong(ImportTargetFields.CONTRACT_ENDED, "종료여부", "계약종료여부");
+    weak(ImportTargetFields.CONTRACT_ENDED, "계약상태", "상태");
+    strong(ImportTargetFields.CONTRACT_SELLER_NAME, "매도인", "임대인", "매도인임대인", "집주인", "임대인명");
+    strong(ImportTargetFields.CONTRACT_SELLER_PHONE, "임대인연락처", "매도인연락처", "임대인전화번호");
+    strong(ImportTargetFields.CONTRACT_SELLER_SOURCE_ID, "임대인고객번호", "매도인고객번호");
+    strong(ImportTargetFields.CONTRACT_BUYER_NAME, "매수인", "임차인", "매수인임차인", "세입자", "임차인명");
+    strong(ImportTargetFields.CONTRACT_BUYER_PHONE, "임차인연락처", "매수인연락처", "임차인전화번호");
+    strong(ImportTargetFields.CONTRACT_BUYER_SOURCE_ID, "임차인고객번호", "매수인고객번호");
+    strong(ImportTargetFields.CONTRACT_MEMO, "계약메모", "특약", "특약사항", "특이사항");
+    weak(ImportTargetFields.CONTRACT_MEMO, "메모", "비고", "참고", "memo", "note");
   }
 
   private record Candidate(int index, String field, double confidence, String reason) {}
@@ -164,8 +194,7 @@ public class RuleBasedHeaderMappingSuggester implements HeaderMappingSuggester {
   }
 
   private static boolean isSourceIdField(String field) {
-    return ImportTargetFields.CUSTOMER_SOURCE_ID.equals(field)
-        || ImportTargetFields.PROPERTY_SOURCE_ID.equals(field);
+    return ImportTargetFields.isSourceId(field);
   }
 
   private static Score score(String header, String field) {

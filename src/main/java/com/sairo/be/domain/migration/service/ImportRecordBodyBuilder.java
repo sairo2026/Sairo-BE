@@ -21,6 +21,7 @@ public class ImportRecordBodyBuilder {
   public static final String PROCESSING_BASIS = "LEGITIMATE_INTEREST";
   public static final String DATA_PURPOSE = "기존 업무 자료를 사이로로 이전";
   public static final int RETENTION_YEARS = 3;
+  private static final String NO_BALANCE_DATE = "가져온 자료에 잔금 예정일이 없습니다.";
 
   private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
@@ -100,6 +101,65 @@ public class ImportRecordBodyBuilder {
     putText(body, "description", values.get(ImportTargetFields.PROPERTY_DESCRIPTION));
     putText(body, "memo", values.get(ImportTargetFields.PROPERTY_MEMO));
     return body;
+  }
+
+  public ObjectNode contract(
+      StaffPrincipal principal,
+      Map<String, Object> values,
+      ContractImportLink link,
+      Long managingMembershipId) {
+    ObjectNode body = MAPPER.createObjectNode();
+    body.put(
+        "managingMembershipId",
+        managingMembershipId == null ? customerManager(principal) : managingMembershipId);
+    putText(body, "dealType", values.get(ImportTargetFields.CONTRACT_DEAL_TYPE));
+    putAmount(body, "salePrice", values.get(ImportTargetFields.CONTRACT_SALE_PRICE));
+    putAmount(body, "depositAmount", values.get(ImportTargetFields.CONTRACT_DEPOSIT));
+    putAmount(body, "monthlyRentAmount", values.get(ImportTargetFields.CONTRACT_MONTHLY_RENT));
+    putDate(body, "signedDate", values.get(ImportTargetFields.CONTRACT_SIGNED_DATE));
+    putDate(body, "leaseStartDate", values.get(ImportTargetFields.CONTRACT_LEASE_START));
+    putDate(body, "leaseEndDate", values.get(ImportTargetFields.CONTRACT_LEASE_END));
+    Object balance = values.get(ImportTargetFields.CONTRACT_BALANCE_DUE_DATE);
+    putDate(body, "balanceDueDate", balance);
+    if (balance == null) {
+      body.put("balanceDueDatePendingReason", NO_BALANCE_DATE);
+    }
+    putText(body, "memo", values.get(ImportTargetFields.CONTRACT_MEMO));
+    putParty(
+        body,
+        "sellerLandlordParties",
+        values.get(ImportTargetFields.CONTRACT_SELLER_NAME),
+        values.get(ImportTargetFields.CONTRACT_SELLER_PHONE),
+        link.sellerCustomerId());
+    putParty(
+        body,
+        "buyerTenantParties",
+        values.get(ImportTargetFields.CONTRACT_BUYER_NAME),
+        values.get(ImportTargetFields.CONTRACT_BUYER_PHONE),
+        link.buyerCustomerId());
+    return body;
+  }
+
+  private static void putParty(
+      ObjectNode body, String key, Object name, Object phone, Long customerId) {
+    ObjectNode party = body.putArray(key).addObject();
+    putText(party, "name", name);
+    putText(party, "phone", phone);
+    if (customerId != null) {
+      party.put("customerId", customerId);
+    }
+  }
+
+  private static void putAmount(ObjectNode body, String key, Object value) {
+    if (value instanceof Number amount) {
+      body.put(key, amount.longValue());
+    }
+  }
+
+  private static void putDate(ObjectNode body, String key, Object value) {
+    if (value != null) {
+      body.put(key, value.toString());
+    }
   }
 
   private static void putText(ObjectNode body, String key, Object value) {

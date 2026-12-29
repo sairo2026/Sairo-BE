@@ -1,6 +1,7 @@
 package com.sairo.be.domain.migration.service;
 
 import com.sairo.be.domain.migration.entity.ImportBatch;
+import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.domain.migration.repository.ImportBatchRepository;
 import com.sairo.be.domain.migration.repository.ImportSupportLinkRepository;
 import com.sairo.be.global.error.BusinessException;
@@ -28,6 +29,12 @@ public class ImportGuard {
 
   public void requirePermission(StaffPrincipal principal, Long batchId) {
     permissions.require(principal, batchId);
+  }
+
+  public void requireTypeAllowed(StaffPrincipal principal, ImportTargetType type) {
+    if (type == ImportTargetType.CONTRACT) {
+      permissions.requireAgentOrOwner(principal);
+    }
   }
 
   public ImportBatch find(Long officeId, Long batchId) {

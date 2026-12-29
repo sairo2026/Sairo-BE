@@ -59,6 +59,8 @@ jobs:
             com.sairo.be.domain.legal.*
             com.sairo.be.global.security.access.*
             *CustomerQuery*
+            com.sairo.be.domain.contract.*
+            com.sairo.be.domain.home.*
             *ArchiveGrant*
             *ReturnGrant*
             *OpsDeletionQueue*

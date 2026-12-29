@@ -38,6 +38,7 @@ public class ImportRunService {
   private final ImportDuplicateClassifier classifier;
   private final ImportRowCorrectionJdbcRepository correctionRepository;
   private final OfficeConsentRestriction consentRestriction;
+  private final ContractImportLinker contractLinker;
 
   public ImportRunService(
       ImportBatchRepository batchRepository,
@@ -47,7 +48,8 @@ public class ImportRunService {
       ImportRunTransactions transactions,
       ImportDuplicateClassifier classifier,
       ImportRowCorrectionJdbcRepository correctionRepository,
-      OfficeConsentRestriction consentRestriction) {
+      OfficeConsentRestriction consentRestriction,
+      ContractImportLinker contractLinker) {
     this.batchRepository = batchRepository;
     this.rowResultRepository = rowResultRepository;
     this.fileReader = fileReader;
@@ -56,6 +58,7 @@ public class ImportRunService {
     this.classifier = classifier;
     this.correctionRepository = correctionRepository;
     this.consentRestriction = consentRestriction;
+    this.contractLinker = contractLinker;
   }
 
   private ImportLoadedData loadData(ImportBatch batch, Long mappingVersionId) {
@@ -120,6 +123,9 @@ public class ImportRunService {
                 ImportTargetFields.autoSourceId(batch.getId(), row.rowNumber()),
                 data.extras(row, rowCorrections)));
       }
+      normalizedRows =
+          contractLinker.link(
+              batch.getOfficeId(), batch.getTargetType(), sourceSystem, normalizedRows);
       ImportDuplicateClassifier.Session session =
           classifier.open(batch.getOfficeId(), batch.getTargetType(), sourceSystem, normalizedRows);
       for (int index = 0; index < rows.size(); index++) {
