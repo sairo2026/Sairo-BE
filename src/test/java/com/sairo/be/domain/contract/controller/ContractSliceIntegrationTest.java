@@ -106,6 +106,8 @@ class ContractSliceIntegrationTest extends ContractIntegrationTestBase {
     assertThat(ids("\"signedFrom\":\"2026-06-02\"")).containsExactly(undated);
     assertThat(ids("\"balanceDueTo\":\"2026-07-01\",\"sort\":\"balanceDueDate,desc\""))
         .containsExactly(mine);
+    assertThat(ids("\"balanceDueFrom\":\"2026-06-01\",\"sort\":\"signedDate,desc\""))
+        .containsExactly(theirs, mine);
     assertThat(
             ids(
                 "\"managingMembershipId\":"

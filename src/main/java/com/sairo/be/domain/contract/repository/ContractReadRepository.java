@@ -35,7 +35,14 @@ public class ContractReadRepository {
       LocalDate signedFrom,
       LocalDate signedTo,
       LocalDate balanceDueFrom,
-      LocalDate balanceDueTo) {}
+      LocalDate balanceDueTo) {
+
+    boolean requires(String column) {
+      return ContractSliceSort.SIGNED_DATE.equals(column)
+          ? signedFrom != null || signedTo != null
+          : balanceDueFrom != null || balanceDueTo != null;
+    }
+  }
 
   public record ListRow(
       ContractRow contract,
@@ -131,9 +138,13 @@ public class ContractReadRepository {
   private List<ListRow> undated(
       ListFilter filter, SliceFilter extra, Seek seek, Seek.Position position, int limit) {
     String column = seek.sort().column();
+    if (extra.requires(column)) {
+      return List.of();
+    }
     String direction = seek.reverse() ? " ASC" : " DESC";
     Map<String, Object> params = new HashMap<>();
-    String where = where(filter, params) + where(extra, params) + " AND " + column + " IS NULL";
+    String where =
+        where(filter, params) + where(extra, params) + ContractSliceSort.undatedCondition(column);
     if (position != null) {
       where += seek.reverse() ? " AND c.id > :seekId" : " AND c.id < :seekId";
       params.put(Seek.ID, position.id());

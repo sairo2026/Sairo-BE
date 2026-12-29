@@ -39,6 +39,12 @@ public final class ContractSliceSort {
     return !CREATED_AT.equals(sort.column());
   }
 
+  static String undatedCondition(String column) {
+    return SIGNED_DATE.equals(column)
+        ? " AND c.signed_date IS NULL AND c.contract_status = 'DRAFT'"
+        : " AND " + column + " IS NULL";
+  }
+
   static boolean undated(Seek.Position position) {
     return UNDATED.equals(position.value());
   }
