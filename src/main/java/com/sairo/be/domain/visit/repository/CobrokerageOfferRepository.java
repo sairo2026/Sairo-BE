@@ -4,8 +4,11 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -167,6 +170,35 @@ public class CobrokerageOfferRepository {
       query = query.param("state", state);
     }
     return query.query((rs, rowNum) -> offer(rs)).list();
+  }
+
+  public Set<Long> addressDetailSharedRequests(Collection<Long> requestIds, Instant now) {
+    if (requestIds.isEmpty()) {
+      return Set.of();
+    }
+    return new HashSet<>(
+        jdbcClient
+            .sql(
+                "SELECT r.id FROM visit_request r JOIN visit_property_apply_grant g ON g.id ="
+                    + " r.access_grant_id JOIN property_access_approval a ON a.id = g.approval_id"
+                    + " LEFT JOIN visit_cobrokerage_offer o ON o.grant_id = g.id WHERE r.id IN"
+                    + " (:requests) AND (o.id IS NULL OR (o.share_address_detail AND"
+                    + ApplyGrantRepository.ACTIVE
+                    + "))")
+            .param("requests", requestIds)
+            .param("now", Timestamp.from(now))
+            .query(Long.class)
+            .list());
+  }
+
+  public List<Long> expirePendingOfProperty(Long propertyId) {
+    return jdbcClient
+        .sql(
+            "UPDATE visit_cobrokerage_offer SET status = 'EXPIRED' WHERE property_id = :property"
+                + " AND status = 'PENDING' RETURNING id")
+        .param("property", propertyId)
+        .query(Long.class)
+        .list();
   }
 
   public void accept(Long offerId, Long grantId, Long membershipId, Instant now) {

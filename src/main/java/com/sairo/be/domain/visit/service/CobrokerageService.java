@@ -123,9 +123,7 @@ public class CobrokerageService {
       String idempotencyKey,
       JsonNode body) {
     access.requireAgentOrOwner(principal);
-    if (!policy.acceptanceRequired()) {
-      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
-    }
+    requireOpen();
     access.view(principal, propertyId, approvalId);
     rateLimiter.hit(ApplyGrantService.CREATE_USER_LIMIT, String.valueOf(principal.userId()));
     rateLimiter.hit(ApplyGrantService.CREATE_OFFICE_LIMIT, String.valueOf(principal.officeId()));
@@ -202,6 +200,9 @@ public class CobrokerageService {
       StaffPrincipal principal, Long propertyId, Long approvalId, PageQuery page) {
     access.requireAgentOrOwner(principal);
     access.view(principal, propertyId, approvalId);
+    if (!policy.acceptanceRequired()) {
+      return new CobrokerageOfferPage(false, List.of(), page.page(), page.size(), false);
+    }
     List<OfferRow> rows =
         offerRepository.pageByApproval(
             approvalId, clock.instant(), page.size() + 1, (long) page.page() * page.size());
@@ -209,7 +210,7 @@ public class CobrokerageService {
         names.displayNames(
             rows.stream().map(OfferRow::offeredByMembershipId).collect(Collectors.toSet()));
     return new CobrokerageOfferPage(
-        policy.acceptanceRequired(),
+        true,
         rows.stream().limit(page.size()).map(row -> ownerItem(row, memberNames)).toList(),
         page.page(),
         page.size(),
@@ -272,6 +273,9 @@ public class CobrokerageService {
     if (filter != null && !STATES.contains(filter)) {
       throw CustomerInput.invalid("state", FieldErrorCode.NOT_ALLOWED, "허용되지 않는 state 값입니다.");
     }
+    if (!policy.acceptanceRequired()) {
+      return new ReceivedCobrokeragePage(false, List.of(), page.page(), page.size(), false);
+    }
     List<OfferRow> rows =
         offerRepository.pageReceived(
             principal.officeId(),
@@ -281,7 +285,7 @@ public class CobrokerageService {
             page.size() + 1,
             (long) page.page() * page.size());
     return new ReceivedCobrokeragePage(
-        policy.acceptanceRequired(),
+        true,
         rows.stream().limit(page.size()).map(row -> receivedItem(principal, row)).toList(),
         page.page(),
         page.size(),
@@ -291,6 +295,7 @@ public class CobrokerageService {
   @Transactional
   public ReceivedCobrokerageOffer accept(StaffPrincipal principal, Long offerId) {
     OfferRow preview = respondable(principal, offerId);
+    requireOpen();
     advisoryLock.lockForTransaction(ApprovalAccess.lockKey(preview.approvalId()));
     Instant now = now();
     OfferRow row = lockedOffer(offerId, now);
@@ -376,6 +381,7 @@ public class CobrokerageService {
   @Transactional(readOnly = true)
   public SharedPropertyResponse sharedProperty(StaffPrincipal principal, Long offerId) {
     OfferRow row = receivedOffer(principal, offerId);
+    requireOpen();
     if (!"ACCEPTED".equals(row.state())) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
@@ -397,6 +403,12 @@ public class CobrokerageService {
                         row.sharePrice() ? deal.deposit() : null,
                         row.sharePrice() ? deal.monthlyRent() : null))
             .toList());
+  }
+
+  private void requireOpen() {
+    if (!policy.acceptanceRequired()) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
   }
 
   private OfferRow lockedOffer(Long offerId, Instant now) {

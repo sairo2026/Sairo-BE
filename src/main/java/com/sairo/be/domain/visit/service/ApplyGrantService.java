@@ -16,6 +16,7 @@ import com.sairo.be.domain.visit.repository.ApplyGrantRepository;
 import com.sairo.be.domain.visit.repository.ApplyGrantRepository.GrantRow;
 import com.sairo.be.domain.visit.repository.ApplyGrantRepository.PendingRequest;
 import com.sairo.be.domain.visit.repository.ApplyGrantRepository.ReceivedRow;
+import com.sairo.be.domain.visit.repository.CobrokerageOfferRepository;
 import com.sairo.be.domain.visit.repository.MembershipNameRepository;
 import com.sairo.be.domain.visit.repository.VisitCoordinationRepository;
 import com.sairo.be.domain.visit.repository.VisitRequestNoticeRepository;
@@ -73,6 +74,7 @@ public class ApplyGrantService {
 
   private final ApprovalAccess access;
   private final ApplyGrantRepository grantRepository;
+  private final CobrokerageOfferRepository offerRepository;
   private final OfficeDirectory officeDirectory;
   private final OfficeWriteRestriction writeRestriction;
   private final MembershipNameRepository names;
@@ -88,6 +90,7 @@ public class ApplyGrantService {
   public ApplyGrantService(
       ApprovalAccess access,
       ApplyGrantRepository grantRepository,
+      CobrokerageOfferRepository offerRepository,
       OfficeDirectory officeDirectory,
       OfficeWriteRestriction writeRestriction,
       MembershipNameRepository names,
@@ -101,6 +104,7 @@ public class ApplyGrantService {
       Clock clock) {
     this.access = access;
     this.grantRepository = grantRepository;
+    this.offerRepository = offerRepository;
     this.officeDirectory = officeDirectory;
     this.writeRestriction = writeRestriction;
     this.names = names;
@@ -292,6 +296,9 @@ public class ApplyGrantService {
   @Transactional(propagation = Propagation.MANDATORY)
   public int revokeForArchivedProperty(Long propertyId) {
     Instant now = now();
+    for (Long offerId : offerRepository.expirePendingOfProperty(propertyId)) {
+      offerRepository.recordEvent(offerId, "EXPIRED", "SYSTEM", null, now);
+    }
     List<Long> grantIds = grantRepository.activeIdsByProperty(propertyId, now);
     for (Long grantId : grantIds) {
       grantRepository.revokeBySystem(grantId, REASON_PROPERTY_ARCHIVED, now);
