@@ -615,6 +615,22 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void aCloseAfterThePromotionInvoiceStopsTheFirstChargeOfAnEnvironmentAllowedOffice()
+      throws Exception {
+    Office office = promotionConsentedBeforeMidnight();
+    ReflectionTestUtils.setField(guard, "testOfficeIds", Set.of(office.id()));
+    StaffPrincipal principal = office.principal();
+
+    assertBusiness(
+        () -> whileClosing(office, () -> paidPromotion(principal)), ErrorCode.FEATURE_NOT_OPEN);
+    assertInvoicedWithoutAnyCharge(office);
+
+    open(office);
+    payPromotion(principal);
+    assertThat(paymentGateway.charges()).singleElement().returns(19_500L, c -> c.amount());
+  }
+
+  @Test
   void termsThatNeedANewConsentAfterTheInvoiceStopTheFirstCharge() throws Exception {
     publishPrices();
     pauseGeneralWindow();
@@ -1148,6 +1164,36 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).hasSize(1);
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aFirstPaymentApprovedDaysLaterIsNeverRenewedForThePeriodNobodyCouldUse(boolean promotion) {
+    long amount = promotion ? 19_500 : 39_000;
+    Office office = promotion ? promotionConsentedBeforeMidnight() : readyToPay();
+    StaffPrincipal principal = office.principal();
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    pay(principal, amount);
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    String orderId = paymentGateway.charges().getFirst().orderId();
+    clock.runFrom(clock.instant().plus(Duration.ofDays(34)));
+    paymentGateway.recordApproval(orderId, "stub-payment-" + orderId, amount);
+    billingJob.runReconciliation();
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    if (promotion) {
+      clock.runFrom(currentPeriodEnd(office).minus(Duration.ofDays(10)));
+      promotions.consent(principal, promotionConsent(promotions.status(principal, null)), null);
+      clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    }
+
+    billingJob.runRenewals(clock.instant());
+    clock.runFrom(clock.instant().plus(Duration.ofDays(1)));
+    billingJob.runRenewals(clock.instant());
+    billingJob.runRetries(clock.instant());
+
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+  }
+
   @Test
   void aCloseCommittedDuringAPromotionRequestLeavesNoContractOrConsent() throws Exception {
     publishPrices();
@@ -1407,6 +1453,22 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
 
     assertThat(paymentGateway.charges()).hasSize(1);
     assertThat(subscriptionStatus(office)).isEqualTo("PAST_DUE_GRACE");
+  }
+
+  @Test
+  void aConsentWaitsForTheCardBeingReplacedAndNeverCoversIt() throws Exception {
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+    confirmedWithCard(office);
+    FlatRatePaidConversionService.ConsentRequest consent = consent(conversions.status(principal));
+
+    assertBusiness(
+        () -> whileReplacingTheCard(office, () -> conversions.consent(principal, consent, null)),
+        ErrorCode.CONSENT_TERMS_MISMATCH);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isZero();
   }
 
   @Test

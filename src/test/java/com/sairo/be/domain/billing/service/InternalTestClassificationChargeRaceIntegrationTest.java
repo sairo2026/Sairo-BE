@@ -880,6 +880,33 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
   }
 
   @Test
+  void 확인_중으로_바뀐_뒤_늦게_온_거절은_보류를_풀지_않고_새_주문도_만들지_않는다() {
+    Due due = renewalDue();
+    long invoiceId = invoice(due, "UNBILLED");
+    gateway.respondWith(PaymentStatus.FAILED);
+    gateway.failWithCode("REJECT_CARD_COMPANY");
+    beforeFirstChargeIsSent(() -> loseLockAndHoldTheOrder(invoiceId));
+
+    chargeService.chargeScheduledRenewal(invoiceId);
+    gateway.respondWith(PaymentStatus.SUCCEEDED);
+    jobService.runReconciliation();
+    makeRetryDue();
+    jobService.runRetries(Instant.now());
+
+    assertThat(gateway.charges()).hasSize(1);
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("VERIFYING");
+    assertThat(unresolvedEntries()).hasSize(1);
+    assertThat(ordersOnHold()).containsExactly("CHARGE_ORDER_ON_HOLD:invoice:" + invoiceId);
+
+    String order = orderOf(invoiceId);
+    gateway.recordApproval(order, "late-payment-key", 39_900);
+    jobService.runReconciliation();
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("PAID");
+    assertThat(unresolvedEntries()).isEmpty();
+    assertThat(gateway.charges()).hasSize(1);
+  }
+
+  @Test
   void 해소한_뒤_늦게_도착한_승인은_버리지_않고_미해소로_남겨_새_주문을_막는다() {
     Due due = renewalDue();
     long invoiceId = invoice(due, "UNBILLED");
