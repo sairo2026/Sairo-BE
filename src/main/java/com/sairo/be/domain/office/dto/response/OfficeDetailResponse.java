@@ -17,4 +17,10 @@ public record OfficeDetailResponse(
     OffsetDateTime createdAt,
     OffsetDateTime updatedAt,
     Long version,
-    boolean internalTest) {}
+    boolean internalTest,
+    @Schema(description = "고객에게 보이는 업무 연락처. 정하지 않았으면 null", nullable = true)
+        String businessContactPhone,
+    @Schema(description = "지금 고객 화면에 나가는 연락처. 중개보조원에게는 대표 연락처를 주지 않는다", nullable = true)
+        String customerContactPhone,
+    @Schema(description = "고객에게 나가는 연락처의 출처. BUSINESS, REPRESENTATIVE, NONE 중 하나")
+        String customerContactSource) {}
