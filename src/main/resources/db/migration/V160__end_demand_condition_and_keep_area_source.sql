@@ -63,3 +63,26 @@ ALTER TABLE public.property
 
 COMMENT ON COLUMN public.property.area_source IS '면적 출처: OFFICIAL 건축물대장, MANUAL 직접 입력. 모르면 NULL이다.';
 COMMENT ON COLUMN public.property.area_source_date IS '건축물대장 자료의 기준일. 출처가 OFFICIAL일 때만 있다.';
+
+DO $$
+DECLARE
+    existing oid;
+    expected text := 'CREATE INDEX ix_property_offer_property_status'
+        || ' ON public.property_offer USING btree (property_id, status)';
+BEGIN
+    IF current_setting('sairo.defer_customer_phone_pair_backfill', true) IS DISTINCT FROM 'on' THEN
+        existing := to_regclass('public.ix_property_offer_property_status');
+        IF existing IS NULL THEN
+            EXECUTE expected;
+        ELSIF NOT EXISTS (
+            SELECT FROM pg_catalog.pg_index i
+            WHERE i.indexrelid = existing
+              AND i.indrelid = 'public.property_offer'::regclass
+              AND i.indisvalid AND i.indisready
+              AND pg_get_indexdef(i.indexrelid) = expected
+        ) THEN
+            RAISE EXCEPTION 'ix_property_offer_property_status is invalid or unexpected';
+        END IF;
+    END IF;
+END;
+$$;

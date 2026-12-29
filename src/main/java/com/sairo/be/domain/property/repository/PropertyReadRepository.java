@@ -1,6 +1,7 @@
 package com.sairo.be.domain.property.repository;
 
 import com.sairo.be.domain.property.entity.AreaType;
+import com.sairo.be.domain.property.entity.DealStatus;
 import com.sairo.be.domain.property.entity.DealType;
 import com.sairo.be.domain.property.entity.RegistrationStage;
 import com.sairo.be.global.support.BoundedCount;
@@ -28,6 +29,14 @@ import org.springframework.stereotype.Repository;
 public class PropertyReadRepository {
 
   private static final String ACTIVE_OFFER_STATUSES = "('AVAILABLE','NEGOTIATING')";
+
+  private static final String NOT_SIGNED_OFFER =
+      """
+       AND NOT EXISTS (SELECT 1 FROM contract signed
+         WHERE signed.office_id = :officeId AND signed.property_id = o.property_id
+           AND signed.deal_type = o.deal_type AND signed.contract_status = 'SIGNED'
+           AND signed.duplicate_excluded_at IS NULL)
+      """;
 
   private static final String LIST_COLUMNS =
       "p.id, p.office_id, p.name, p.address, p.address_detail, p.building_name, p.category_id,"
@@ -78,7 +87,39 @@ public class PropertyReadRepository {
       RegistrationStage registrationStage,
       boolean archived,
       ListSort sort,
-      ManualSearch manualSearch) {
+      ManualSearch manualSearch,
+      DealStatus dealStatus) {
+
+    public ListFilter(
+        String keyword,
+        Long categoryId,
+        DealType dealType,
+        Long priceMin,
+        Long priceMax,
+        AreaType areaType,
+        BigDecimal areaMin,
+        BigDecimal areaMax,
+        Long managingMembershipId,
+        RegistrationStage registrationStage,
+        boolean archived,
+        ListSort sort,
+        ManualSearch manualSearch) {
+      this(
+          keyword,
+          categoryId,
+          dealType,
+          priceMin,
+          priceMax,
+          areaType,
+          areaMin,
+          areaMax,
+          managingMembershipId,
+          registrationStage,
+          archived,
+          sort,
+          manualSearch,
+          null);
+    }
 
     public boolean unfiltered() {
       return keyword == null && attributesUnfiltered();
@@ -93,7 +134,8 @@ public class PropertyReadRepository {
           && areaMax == null
           && managingMembershipId == null
           && registrationStage == null
-          && manualSearch == null;
+          && manualSearch == null
+          && dealStatus == null;
     }
 
     public ListFilter withoutSort() {
@@ -110,7 +152,8 @@ public class PropertyReadRepository {
           registrationStage,
           archived,
           null,
-          manualSearch);
+          manualSearch,
+          dealStatus);
     }
   }
 
@@ -698,8 +741,11 @@ public class PropertyReadRepository {
           .append(" AND p.registration_stage = 'ACTIVE' AND NOT ")
           .append(PropertyOfferRepository.CLOSED_LISTING);
     }
+    if (filter.dealStatus() != null) {
+      where.append(dealStatusClause(filter, params));
+    }
     if ((filter.manualSearch() != null && !filter.manualSearch().visit())
-        || filter.dealType() != null) {
+        || (filter.dealType() != null && filter.dealStatus() == null)) {
       where
           .append(" AND EXISTS (SELECT 1 FROM property_offer o WHERE o.property_id = p.id")
           .append(offerConditions(filter, params))
@@ -816,17 +862,68 @@ public class PropertyReadRepository {
     }
   }
 
-  private static String offerConditions(ListFilter filter, Map<String, Object> params) {
-    var offer = new StringBuilder(" AND o.status IN ").append(ACTIVE_OFFER_STATUSES);
-    if (filter.manualSearch() != null) {
-      offer.append(
-          """
-           AND NOT EXISTS (SELECT 1 FROM contract signed
-             WHERE signed.office_id = :officeId AND signed.property_id = o.property_id
-               AND signed.deal_type = o.deal_type AND signed.contract_status = 'SIGNED'
-               AND signed.duplicate_excluded_at IS NULL)
-          """);
+  private static String dealStatusClause(ListFilter filter, Map<String, Object> params) {
+    String offer = " EXISTS (SELECT 1 FROM property_offer o WHERE o.property_id = p.id";
+    String priced = dealConditions(filter, params);
+    if (filter.dealStatus().open()) {
+      return " AND"
+          + offer
+          + " AND o.status = '"
+          + filter.dealStatus()
+          + "'"
+          + NOT_SIGNED_OFFER
+          + priced
+          + ")";
     }
+    String type = filter.dealType() == null ? "" : " AND o.deal_type = :dealType";
+    String signed =
+        " EXISTS (SELECT 1 FROM contract signed WHERE signed.office_id = :officeId"
+            + " AND signed.property_id = p.id AND signed.contract_status = 'SIGNED'"
+            + " AND signed.duplicate_excluded_at IS NULL"
+            + (filter.dealType() == null ? "" : " AND signed.deal_type = :dealType")
+            + ")";
+    String closed =
+        " AND NOT"
+            + offer
+            + " AND o.status IN "
+            + ACTIVE_OFFER_STATUSES
+            + NOT_SIGNED_OFFER
+            + type
+            + ")";
+    if (filter.dealStatus() == DealStatus.WITHDRAWN) {
+      return closed
+          + " AND NOT"
+          + signed
+          + " AND NOT"
+          + offer
+          + " AND o.status = 'COMPLETED'"
+          + type
+          + ") AND"
+          + offer
+          + " AND o.status = 'WITHDRAWN'"
+          + priced
+          + ")";
+    }
+    boolean byPrice = filter.priceMin() != null || filter.priceMax() != null;
+    return closed
+        + " AND ("
+        + offer
+        + " AND o.status = 'COMPLETED'"
+        + priced
+        + ")"
+        + (byPrice ? "" : " OR" + signed)
+        + ")";
+  }
+
+  private static String offerConditions(ListFilter filter, Map<String, Object> params) {
+    return " AND o.status IN "
+        + ACTIVE_OFFER_STATUSES
+        + (filter.manualSearch() == null ? "" : NOT_SIGNED_OFFER)
+        + dealConditions(filter, params);
+  }
+
+  private static String dealConditions(ListFilter filter, Map<String, Object> params) {
+    var offer = new StringBuilder();
     if (filter.dealType() != null) {
       params.put("dealType", filter.dealType().name());
       offer.append(" AND o.deal_type = :dealType");

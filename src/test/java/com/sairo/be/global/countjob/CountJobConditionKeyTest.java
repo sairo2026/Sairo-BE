@@ -29,6 +29,7 @@ class CountJobConditionKeyTest {
         null,
         null,
         null,
+        null,
         null);
   }
 

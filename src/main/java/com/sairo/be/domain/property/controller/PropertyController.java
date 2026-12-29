@@ -93,7 +93,8 @@ public class PropertyController {
       description =
           "키워드, 카테고리, 거래유형, 가격·면적 범위, 담당자, 등록 단계, 보관 여부로 거른다. sort(updatedAt, name, createdAt 뒤에"
               + " ,asc 또는 ,desc)로 정렬한다. searchScope=VISIT는 같은 사무소의 미마감 활성 매물을 조회한다."
-              + " searchScope=AVAILABLE에서는 활성 거래 제안과 region, moveInType, moveInBy를 사용할 수 있다.")
+              + " searchScope=AVAILABLE에서는 활성 거래 제안과 region, moveInType, moveInBy를 사용할 수 있다."
+              + " dealStatus(AVAILABLE, NEGOTIATING, COMPLETED, WITHDRAWN)로 거래 상태를 거른다.")
   @GetMapping
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public CappedPageResponse<PropertyListItemResponse> list(
@@ -114,6 +115,7 @@ public class PropertyController {
       @RequestParam(required = false) String moveInType,
       @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
           LocalDate moveInBy,
+      @RequestParam(required = false) String dealStatus,
       @RequestParam(required = false) Integer page,
       @RequestParam(required = false) Integer size,
       @AuthenticationPrincipal StaffPrincipal principal) {
@@ -135,7 +137,8 @@ public class PropertyController {
             searchScope,
             region,
             moveInType,
-            moveInBy),
+            moveInBy,
+            dealStatus),
         PageQuery.of(page, size));
   }
 

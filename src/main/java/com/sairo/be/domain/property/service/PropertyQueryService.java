@@ -6,6 +6,7 @@ import com.sairo.be.domain.property.dto.response.PropertyDuplicateCheckResponse;
 import com.sairo.be.domain.property.dto.response.PropertyListItemResponse;
 import com.sairo.be.domain.property.dto.response.PropertyListSliceResponse;
 import com.sairo.be.domain.property.entity.AreaType;
+import com.sairo.be.domain.property.entity.DealStatus;
 import com.sairo.be.domain.property.entity.DealType;
 import com.sairo.be.domain.property.entity.Property;
 import com.sairo.be.domain.property.entity.RegistrationStage;
@@ -220,6 +221,10 @@ public class PropertyQueryService {
     AreaType areaType = enumValue("areaType", request.areaType(), AreaType.class);
     RegistrationStage stage =
         enumValue("registrationStage", request.registrationStage(), RegistrationStage.class);
+    DealStatus dealStatus = enumValue("dealStatus", request.dealStatus(), DealStatus.class);
+    if (dealStatus != null && !dealStatus.open() && request.searchScope() != null) {
+      throw invalid("dealStatus", FieldErrorCode.NOT_ALLOWED, "이 검색 범위에는 진행 중인 거래 상태만 쓸 수 있습니다.");
+    }
     if ((request.priceMin() != null || request.priceMax() != null) && dealType == null) {
       throw invalid("dealType", FieldErrorCode.REQUIRED, "가격 범위에는 거래유형이 필요합니다.");
     }
@@ -257,7 +262,8 @@ public class PropertyQueryService {
         stage,
         Boolean.TRUE.equals(request.archived()),
         ListSort.parse(request.sort(), SORT_COLUMNS),
-        manualSearch(request));
+        manualSearch(request),
+        dealStatus);
   }
 
   private static ManualSearch manualSearch(PropertyListRequest request) {
