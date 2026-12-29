@@ -18,6 +18,9 @@ public final class WorkResponses {
       long version,
       boolean changed) {}
 
+  @Schema(description = "일괄 재배정을 막은 항목. code는 그 항목만 보냈을 때의 오류 코드다")
+  public record ConflictItem(String targetType, long targetId, String code) {}
+
   @Schema(description = "일괄 재배정·회수·맡기 결과. 하나라도 실패하면 아무것도 바뀌지 않는다.")
   public record ChangeResult(int changed, int unchanged, List<ChangeItem> items) {}
 

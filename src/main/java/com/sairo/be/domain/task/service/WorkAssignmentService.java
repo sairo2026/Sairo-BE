@@ -3,6 +3,7 @@ package com.sairo.be.domain.task.service;
 import com.sairo.be.domain.customer.service.CustomerInput;
 import com.sairo.be.domain.task.dto.response.WorkResponses.ChangeItem;
 import com.sairo.be.domain.task.dto.response.WorkResponses.ChangeResult;
+import com.sairo.be.domain.task.dto.response.WorkResponses.ConflictItem;
 import com.sairo.be.domain.task.repository.WorkRepository;
 import com.sairo.be.domain.task.repository.WorkRepository.Member;
 import com.sairo.be.domain.task.repository.WorkRepository.Target;
@@ -13,6 +14,7 @@ import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.scope.RecordScope;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.WorkAssignmentEvents;
@@ -20,10 +22,15 @@ import com.sairo.be.global.support.WorkAssignmentEvents.Attribution;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import org.springframework.context.annotation.Profile;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.JsonNode;
@@ -44,6 +51,7 @@ public class WorkAssignmentService {
   private final OfficeMembershipLock officeLock;
   private final IdempotentRequests idempotentRequests;
   private final NotificationPublisher notificationPublisher;
+  private final RecordScope recordScope;
   private final Clock clock;
 
   public WorkAssignmentService(
@@ -52,12 +60,14 @@ public class WorkAssignmentService {
       OfficeMembershipLock officeLock,
       IdempotentRequests idempotentRequests,
       NotificationPublisher notificationPublisher,
+      RecordScope recordScope,
       Clock clock) {
     this.repository = repository;
     this.events = events;
     this.officeLock = officeLock;
     this.idempotentRequests = idempotentRequests;
     this.notificationPublisher = notificationPublisher;
+    this.recordScope = recordScope;
     this.clock = clock;
   }
 
@@ -122,8 +132,14 @@ public class WorkAssignmentService {
     Instant now = clock.instant();
     List<ChangeItem> result = new ArrayList<>();
     int changed = 0;
-    for (Ref ref : items) {
-      Target target = lockUsable(principal, ref);
+    for (int i = 0; i < items.size(); i++) {
+      Ref ref = items.get(i);
+      Target target;
+      try {
+        target = lockUsable(principal, ref);
+      } catch (BusinessException e) {
+        throw withConflicts(principal, items.subList(i, items.size()), e);
+      }
       if (to.equals(target.assignee())) {
         result.add(item(ref, target.assignee(), to, target.version(), false));
         continue;
@@ -145,6 +161,53 @@ public class WorkAssignmentService {
       notify(principal, to, ASSIGNED_MESSAGE);
     }
     return new ChangeResult(changed, items.size() - changed, result);
+  }
+
+  private BusinessException withConflicts(
+      StaffPrincipal principal, List<Ref> items, BusinessException first) {
+    if (!isConflict(first)) {
+      return first;
+    }
+    List<ConflictItem> found = new ArrayList<>();
+    found.add(conflict(items.getFirst(), first));
+    for (Ref ref : items.subList(1, items.size())) {
+      try {
+        lockUsable(principal, ref);
+      } catch (BusinessException e) {
+        if (isConflict(e)) {
+          found.add(conflict(ref, e));
+        }
+      }
+    }
+    Map<String, Set<Long>> visible = new HashMap<>();
+    found.stream()
+        .collect(
+            Collectors.groupingBy(
+                ConflictItem::targetType,
+                Collectors.mapping(ConflictItem::targetId, Collectors.toSet())))
+        .forEach(
+            (type, ids) ->
+                visible.put(
+                    type, recordScope.visible(principal, RecordScope.Target.valueOf(type), ids)));
+    List<ConflictItem> shown =
+        found.stream()
+            .filter(item -> visible.get(item.targetType()).contains(item.targetId()))
+            .toList();
+    Map<String, Object> details = new LinkedHashMap<>(first.getDetails());
+    if (!shown.contains(found.getFirst())) {
+      details.remove("currentVersion");
+    }
+    details.put("conflicts", shown);
+    details.put("hiddenConflictCount", found.size() - shown.size());
+    return BusinessException.withDetails(first.getErrorCode(), details);
+  }
+
+  private static boolean isConflict(BusinessException e) {
+    return e.getErrorCode().getStatus() == HttpStatus.CONFLICT;
+  }
+
+  private static ConflictItem conflict(Ref ref, BusinessException e) {
+    return new ConflictItem(ref.type(), ref.id(), e.getErrorCode().name());
   }
 
   private ChangeResult doRecall(StaffPrincipal principal, Member caller, List<Ref> items) {

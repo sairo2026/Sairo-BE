@@ -17,6 +17,7 @@ import com.sairo.be.domain.office.repository.MembershipRecordRepository;
 import com.sairo.be.domain.office.repository.MembershipRecordRepository.Row;
 import com.sairo.be.domain.office.service.MemberWorkHandoverService;
 import com.sairo.be.domain.office.service.WorkHandoverCommandService;
+import com.sairo.be.domain.task.dto.response.WorkResponses.ConflictItem;
 import com.sairo.be.domain.task.repository.WorkRepository;
 import com.sairo.be.domain.task.repository.WorkRepository.Member;
 import com.sairo.be.global.error.BusinessException;
@@ -24,12 +25,15 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
+import com.sairo.be.global.security.scope.RecordScope;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.WorkAssignmentEvents;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
@@ -128,7 +132,13 @@ class WorkLockOrderTest {
         .thenReturn(Optional.of(new Member(CALLER, "OWNER", "APPROVED")));
     WorkAssignmentService service =
         new WorkAssignmentService(
-            work, mock(WorkAssignmentEvents.class), officeLock, idempotent, publisher, CLOCK);
+            work,
+            mock(WorkAssignmentEvents.class),
+            officeLock,
+            idempotent,
+            publisher,
+            mock(RecordScope.class),
+            CLOCK);
     String item = "{\"targetType\":\"TASK\",\"targetId\":3,\"version\":0}";
 
     catchThrowable(
@@ -161,7 +171,13 @@ class WorkLockOrderTest {
         .thenReturn(Optional.of(new Member(CALLER, "AGENT", "SUSPENDED")));
     WorkAssignmentService service =
         new WorkAssignmentService(
-            work, mock(WorkAssignmentEvents.class), officeLock, idempotent, publisher, CLOCK);
+            work,
+            mock(WorkAssignmentEvents.class),
+            officeLock,
+            idempotent,
+            publisher,
+            mock(RecordScope.class),
+            CLOCK);
 
     Throwable thrown =
         catchThrowable(
@@ -195,7 +211,13 @@ class WorkLockOrderTest {
         .thenAnswer(call -> ((Supplier<?>) call.getArgument(6)).get());
     WorkAssignmentService service =
         new WorkAssignmentService(
-            work, mock(WorkAssignmentEvents.class), officeLock, idempotent, publisher, CLOCK);
+            work,
+            mock(WorkAssignmentEvents.class),
+            officeLock,
+            idempotent,
+            publisher,
+            mock(RecordScope.class),
+            CLOCK);
 
     service.reassign(
         owner,
@@ -210,5 +232,54 @@ class WorkLockOrderTest {
     order.verify(work).lock(OFFICE, "TASK", 3L);
     order.verify(work).lock(OFFICE, "CUSTOMER", 4L);
     order.verify(work).lock(OFFICE, "PROPERTY", 9L);
+  }
+
+  @Test
+  void 볼_수_없는_충돌_항목은_번호와_버전_없이_개수만_알린다() {
+    when(work.member(anyLong(), eq(CALLER)))
+        .thenReturn(Optional.of(new Member(CALLER, "AGENT", "APPROVED")));
+    when(work.member(anyLong(), eq(22L)))
+        .thenReturn(Optional.of(new Member(22L, "AGENT", "APPROVED")));
+    when(work.lock(anyLong(), any(), anyLong()))
+        .thenReturn(Optional.of(new WorkRepository.Target(CALLER, 9L, true, false)));
+    when(idempotent.execute(
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            org.mockito.ArgumentMatchers.anyInt(),
+            any(Supplier.class)))
+        .thenAnswer(call -> ((Supplier<?>) call.getArgument(6)).get());
+    RecordScope scope = mock(RecordScope.class);
+    when(scope.visible(any(), eq(RecordScope.Target.TASK), any())).thenReturn(Set.of());
+    when(scope.visible(any(), eq(RecordScope.Target.CUSTOMER), any())).thenReturn(Set.of(4L));
+    WorkAssignmentService service =
+        new WorkAssignmentService(
+            work,
+            mock(WorkAssignmentEvents.class),
+            officeLock,
+            idempotent,
+            publisher,
+            scope,
+            CLOCK);
+
+    Throwable thrown =
+        catchThrowable(
+            () ->
+                service.reassign(
+                    owner,
+                    "k",
+                    json(
+                        "{\"toMembershipId\":22,\"items\":["
+                            + "{\"targetType\":\"CUSTOMER\",\"targetId\":4,\"version\":1},"
+                            + "{\"targetType\":\"TASK\",\"targetId\":3,\"version\":1}]}")));
+
+    BusinessException refused = (BusinessException) thrown;
+    assertThat(refused.getErrorCode()).isEqualTo(ErrorCode.VERSION_CONFLICT);
+    assertThat(refused.getDetails())
+        .containsEntry("hiddenConflictCount", 1)
+        .containsEntry("conflicts", List.of(new ConflictItem("CUSTOMER", 4L, "VERSION_CONFLICT")))
+        .doesNotContainKey("currentVersion");
   }
 }

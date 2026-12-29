@@ -424,6 +424,52 @@ class WorkHandoverIntegrationTest extends PropertyIntegrationTestBase {
   }
 
   @Test
+  void 재배정이_409면_막힌_항목의_종류와_번호를_모두_알리고_아무것도_바꾸지_않는다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff b = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long officeId = owner.office().getId();
+    long ownerId = owner.membership().getId();
+    long task = insertTask(officeId, ownerId, "TODO", "MANUAL");
+    long stale = insertCustomer(officeId, ownerId, "비공개 이름");
+    long archived = insertCustomer(officeId, ownerId, "보관 이름");
+    long archivedVersion = version("customer", archived);
+    jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", archived);
+    String items =
+        "{\"toMembershipId\":%d,\"items\":[{\"targetType\":\"TASK\",\"targetId\":%d,\"version\":%d},"
+            + "{\"targetType\":\"CUSTOMER\",\"targetId\":%d,\"version\":%d},"
+            + "{\"targetType\":\"CUSTOMER\",\"targetId\":%d,\"version\":%d}]}";
+
+    JsonNode refused =
+        AuthFlowSupport.json(
+            post(
+                    "/api/work/reassign",
+                    items.formatted(
+                        b.membership().getId(),
+                        task,
+                        version("task", task),
+                        stale,
+                        version("customer", stale) + 5,
+                        archived,
+                        archivedVersion),
+                    cookieOf(owner),
+                    "conflicts")
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("VERSION_CONFLICT"))
+                .andExpect(jsonPath("$.currentVersion").value(version("customer", stale)))
+                .andExpect(jsonPath("$.conflicts.length()").value(2))
+                .andExpect(jsonPath("$.conflicts[0].targetType").value("CUSTOMER"))
+                .andExpect(jsonPath("$.conflicts[0].targetId").value(stale))
+                .andExpect(jsonPath("$.conflicts[0].code").value("VERSION_CONFLICT"))
+                .andExpect(jsonPath("$.conflicts[1].targetId").value(archived))
+                .andExpect(jsonPath("$.conflicts[1].code").value("CUSTOMER_ARCHIVED"))
+                .andExpect(jsonPath("$.hiddenConflictCount").value(0))
+                .andReturn());
+
+    assertThat(refused.toString()).doesNotContain("이름", "전화");
+    assertThat(managerOf("task", "assignee_membership_id", task)).isEqualTo(ownerId);
+  }
+
+  @Test
   void 자동_생성_업무와_보관_고객은_재배정할_수_없다() throws Exception {
     TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
     TestData.Staff b = staffIn(owner.office(), OfficeMembershipRole.AGENT);
