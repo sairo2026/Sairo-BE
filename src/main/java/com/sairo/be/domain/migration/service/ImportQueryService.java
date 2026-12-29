@@ -43,6 +43,7 @@ public class ImportQueryService {
   private final ImportLargeUploadPolicy largeUploadPolicy;
 
   private final ImportNewFields newFields;
+  private final ImportSessionPolicy sessionPolicy;
 
   public ImportQueryService(
       ImportGuard guard,
@@ -51,7 +52,9 @@ public class ImportQueryService {
       ImportRowResultRepository rowResultRepository,
       ImportSupportLinkRepository supportLinkRepository,
       ImportLargeUploadPolicy largeUploadPolicy,
-      ImportNewFields newFields) {
+      ImportNewFields newFields,
+      ImportSessionPolicy sessionPolicy) {
+    this.sessionPolicy = sessionPolicy;
     this.newFields = newFields;
     this.largeUploadPolicy = largeUploadPolicy;
     this.guard = guard;
@@ -87,6 +90,7 @@ public class ImportQueryService {
           total,
           false,
           targetTypes(principal),
+          sessionPolicy.enabled(),
           largeUploadPolicy.describe());
     }
     return recent(principal, PageRequest.of(pageQuery.page(), pageQuery.size()), pageQuery, total);
@@ -106,6 +110,7 @@ public class ImportQueryService {
           ImportMonthlyPolicy.LEGACY_REMAINING,
           ImportMonthlyPolicy.UNLIMITED,
           targetTypes(principal),
+          sessionPolicy.enabled(),
           largeUploadPolicy.describe());
     }
     boolean hasNext = (long) pageQuery.page() * pageQuery.size() + items.size() < total;
@@ -118,6 +123,7 @@ public class ImportQueryService {
         total,
         hasNext,
         targetTypes(principal),
+        sessionPolicy.enabled(),
         largeUploadPolicy.describe());
   }
 

@@ -136,6 +136,30 @@ public class BulkJobRepository {
     return id;
   }
 
+  public void settleMismatchedVersions(long officeId, long id, String targetType, Instant now) {
+    String table = "CUSTOMER".equals(targetType) ? "customer" : "property";
+    int conflicts =
+        jdbc.sql(
+                "UPDATE bulk_job_item i SET result = 'FAILED', reason = :conflict,"
+                    + " processed_at = :now FROM "
+                    + table
+                    + " t WHERE i.job_id = :job AND t.id = i.target_id AND t.office_id = :office"
+                    + " AND t.version <> i.target_version")
+            .param("conflict", CONFLICT)
+            .param("now", Timestamp.from(now))
+            .param("job", id)
+            .param("office", officeId)
+            .update();
+    if (conflicts > 0) {
+      jdbc.sql(
+              "UPDATE bulk_job SET failed_count = :conflicts, conflict_count = :conflicts"
+                  + " WHERE id = :job")
+          .param("conflicts", conflicts)
+          .param("job", id)
+          .update();
+    }
+  }
+
   public Optional<Job> find(long officeId, long id) {
     return jdbc.sql("SELECT " + COLUMNS + " FROM bulk_job WHERE id = :id AND office_id = :office")
         .param("id", id)
@@ -391,9 +415,9 @@ public class BulkJobRepository {
             SELECT reason, count(*) FROM (
               SELECT CASE
                        WHEN p.id IS NULL THEN 'RESOURCE_NOT_FOUND'
+                       WHEN p.version <> target.version THEN 'VERSION_CONFLICT'
                        WHEN p.deleted_at IS NOT NULL THEN 'PROPERTY_ARCHIVED'
                        WHEN p.registration_stage = 'ACTIVE' THEN 'ALREADY_ACTIVE'
-                       WHEN p.version <> target.version THEN 'VERSION_CONFLICT'
                        WHEN p.managing_membership_id IS NULL AND NOT :managerAvailable
                          THEN 'MANAGER_UNAVAILABLE'
                        WHEN nullif(btrim(p.address), '') IS NULL THEN 'ADDRESS_REQUIRED'

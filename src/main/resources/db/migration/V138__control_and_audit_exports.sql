@@ -13,8 +13,6 @@ ALTER TABLE public.export_job
         CHECK (status IN ('PENDING', 'COMPLETED', 'FAILED', 'CANCELLED')),
     ADD CONSTRAINT ck_export_job_period CHECK (period_from <= period_to);
 
-CREATE UNIQUE INDEX uq_export_job_retry ON public.export_job (retry_of_id) WHERE retry_of_id IS NOT NULL;
-
 CREATE TABLE public.export_audit_event (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     office_id bigint NOT NULL REFERENCES public.office(id),

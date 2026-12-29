@@ -37,8 +37,7 @@ AND NOT EXISTS (
 )
 AND NOT EXISTS (
     SELECT FROM (VALUES
-        ('ix_export_schedule_due', 'CREATE INDEX ix_export_schedule_due ON public.export_schedule USING btree (next_run_at) WHERE enabled'),
-        ('uq_export_job_schedule', 'CREATE UNIQUE INDEX uq_export_job_schedule ON public.export_job USING btree (office_id, scheduled_for) WHERE (scheduled_for IS NOT NULL)')
+        ('ix_export_schedule_due', 'CREATE INDEX ix_export_schedule_due ON public.export_schedule USING btree (next_run_at) WHERE enabled')
     ) AS want(name, definition)
     WHERE NOT EXISTS (
         SELECT FROM pg_index i

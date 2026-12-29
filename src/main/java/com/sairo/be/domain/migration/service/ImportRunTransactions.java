@@ -18,6 +18,7 @@ import com.sairo.be.domain.property.service.PropertyImportService.ImportedOffer;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Instant;
@@ -59,6 +60,7 @@ public class ImportRunTransactions {
   private final ImportBatchJdbcRepository batches;
   private final ImportLinkJdbcRepository links;
   private final PropertyManagerLinker managers;
+  private final OfficeMembershipLock officeLock;
 
   public ImportRunTransactions(
       ImportPermissions permissions,
@@ -73,7 +75,8 @@ public class ImportRunTransactions {
       ImportWriteGate gate,
       ImportBatchJdbcRepository batches,
       ImportLinkJdbcRepository links,
-      PropertyManagerLinker managers) {
+      PropertyManagerLinker managers,
+      OfficeMembershipLock officeLock) {
     this.permissions = permissions;
     this.batchRepository = batchRepository;
     this.linkRepository = linkRepository;
@@ -87,6 +90,7 @@ public class ImportRunTransactions {
     this.batches = batches;
     this.links = links;
     this.managers = managers;
+    this.officeLock = officeLock;
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -100,6 +104,7 @@ public class ImportRunTransactions {
       Long managingMembershipId,
       Instant generation) {
     requireOwnedExecution(batch.getId(), generation);
+    officeLock.lockShared(batch.getOfficeId());
     requireWritable(principal, batch);
     ImportTargetType type = batch.getTargetType();
     String sourceId = normalized.sourceId();

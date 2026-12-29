@@ -28,6 +28,7 @@ public record ImportBatchListResponse(
       int remainingThisMonth,
       boolean monthlyLimitUnlimited,
       List<String> targetTypes,
+      boolean sessions,
       LargeUpload largeUpload) {
     this(
         items,
@@ -38,29 +39,7 @@ public record ImportBatchListResponse(
         null,
         null,
         targetTypes,
-        largeUpload);
-  }
-
-  public ImportBatchListResponse(
-      List<Item> items,
-      int remainingThisMonth,
-      boolean monthlyLimitUnlimited,
-      Integer page,
-      Integer size,
-      Long totalElements,
-      Boolean hasNext,
-      List<String> targetTypes,
-      LargeUpload largeUpload) {
-    this(
-        items,
-        remainingThisMonth,
-        monthlyLimitUnlimited,
-        page,
-        size,
-        totalElements,
-        hasNext,
-        targetTypes,
-        true,
+        sessions,
         largeUpload);
   }
 

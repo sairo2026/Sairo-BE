@@ -721,6 +721,9 @@ public class ImportRowNormalizer {
       boolean manWon = unit.startsWith("만") || (unit.isEmpty() && hint.contains("만원"));
       if (manWon) {
         BigDecimal exact = number.multiply(MAN_WON);
+        if (belowWon(field, exact, warnings)) {
+          return null;
+        }
         if (exact.stripTrailingZeros().scale() > 0) {
           dropped.add(ImportExtraValue.originalNumber(label(column, field), raw));
         }
@@ -738,6 +741,9 @@ public class ImportRowNormalizer {
       }
       if (number.compareTo(MAX_MONEY) > 0) {
         warnings.add(error("OUT_OF_RANGE", field, "금액이 너무 큽니다."));
+        return null;
+      }
+      if (belowWon(field, number, warnings)) {
         return null;
       }
       if (number.stripTrailingZeros().scale() > 0 && !manWon) {
@@ -768,6 +774,15 @@ public class ImportRowNormalizer {
       return null;
     }
     return area.stripTrailingZeros().scale() < 0 ? area.setScale(0) : area;
+  }
+
+  private static boolean belowWon(String field, BigDecimal amount, List<RowWarning> warnings) {
+    if (ImportTargetFields.MAINTENANCE_FEE_AMOUNT.equals(field)
+        || amount.stripTrailingZeros().scale() <= 0) {
+      return false;
+    }
+    warnings.add(error("AMOUNT_NOT_WHOLE_WON", field, "원 단위로 떨어지지 않는 금액이라 저장하지 않았습니다."));
+    return true;
   }
 
   private void crossCheck(Map<String, Object> values, List<RowWarning> warnings) {

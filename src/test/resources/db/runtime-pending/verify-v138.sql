@@ -48,7 +48,6 @@ AND NOT EXISTS (
 )
 AND NOT EXISTS (
     SELECT FROM (VALUES
-        ('uq_export_job_retry', 'CREATE UNIQUE INDEX uq_export_job_retry ON public.export_job USING btree (retry_of_id) WHERE (retry_of_id IS NOT NULL)'),
         ('ix_export_audit_event_job', 'CREATE INDEX ix_export_audit_event_job ON public.export_audit_event USING btree (export_job_id, id)'),
         ('ix_export_audit_event_office', 'CREATE INDEX ix_export_audit_event_office ON public.export_audit_event USING btree (office_id)')
     ) AS want(name, definition)

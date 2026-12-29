@@ -211,20 +211,28 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
 
   @Test
   void 배포에_옮길_색인_SQL은_없는_색인을_모두_다시_만든다() throws Exception {
-    List<String> builds =
-        Files.readString(PENDING.resolve("build-v140.sql"))
+    rebuild("build-v140.sql", 7, "verify-v140-index.sql");
+    rebuild("build-v162.sql", 2, "verify-v162.sql");
+  }
+
+  private void rebuild(String script, int expected, String verification) throws Exception {
+    Pattern create =
+        Pattern.compile("^CREATE (?:UNIQUE )?INDEX CONCURRENTLY IF NOT EXISTS (\\w+) .*");
+    List<Matcher> builds =
+        Files.readString(PENDING.resolve(script))
             .lines()
-            .filter(line -> line.startsWith("CREATE INDEX CONCURRENTLY "))
+            .map(create::matcher)
+            .filter(Matcher::matches)
             .toList();
-    assertThat(builds).hasSize(7);
-    for (String build : builds) {
-      admin("DROP INDEX public." + build.split(" ")[6]);
+    assertThat(builds).hasSize(expected);
+    for (Matcher build : builds) {
+      admin("DROP INDEX public." + build.group(1));
     }
-    assertThat(verified(PENDING.resolve("verify-v140-index.sql"))).isFalse();
-    for (String build : builds) {
-      admin(build);
+    assertThat(verified(PENDING.resolve(verification))).isFalse();
+    for (Matcher build : builds) {
+      admin(build.group());
     }
-    assertThat(verified(PENDING.resolve("verify-v140-index.sql"))).isTrue();
+    assertThat(verified(PENDING.resolve(verification))).isTrue();
   }
 
   @Test

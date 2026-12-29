@@ -32,6 +32,7 @@ public final class ImportFailureDescriber {
           Map.entry("INVALID_DATE", "2026-01-31 형식의 실제 있는 날짜로 고쳐 주세요."),
           Map.entry("INVALID_NUMBER", "숫자만 입력해 주세요. 단위는 평, ㎡, 만원, 원만 붙일 수 있습니다."),
           Map.entry("AMOUNT_UNIT_UNCLEAR", "50000원이나 5만원처럼 칸에 단위까지 적어 주세요."),
+          Map.entry("AMOUNT_NOT_WHOLE_WON", "원본과 대조해 원 단위까지 정확한 금액을 적어 주세요."),
           Map.entry("OUT_OF_RANGE", "허용 범위 안의 값으로 고쳐 주세요."),
           Map.entry("MOVE_IN_CONFLICT", "입주일 협의 가능 여부를 아니오로 바꾸거나 입주 가능일을 비워 주세요."),
           Map.entry(

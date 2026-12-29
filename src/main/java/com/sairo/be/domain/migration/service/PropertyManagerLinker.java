@@ -32,7 +32,7 @@ public class PropertyManagerLinker {
     if (rows.stream().noneMatch(row -> name(row) != null)) {
       return rows;
     }
-    Map<String, List<NamedMember>> byName = membersByName(officeId);
+    Map<String, List<NamedMember>> byName = byName(members.findNamedMembers(officeId));
     return rows.stream()
         .map(
             row ->
@@ -49,7 +49,9 @@ public class PropertyManagerLinker {
     }
     officeLock.lockShared(officeId);
     NormalizedRow again =
-        link(row, membersByName(officeId).getOrDefault(compact(name(row)), List.of()));
+        link(
+            row,
+            byName(members.lockNamedMembers(officeId)).getOrDefault(compact(name(row)), List.of()));
     if (again.hasError()) {
       throw new ImportRowRejectedException(again.errorSummary());
     }
@@ -60,9 +62,9 @@ public class PropertyManagerLinker {
     }
   }
 
-  private Map<String, List<NamedMember>> membersByName(long officeId) {
+  private Map<String, List<NamedMember>> byName(List<NamedMember> found) {
     Map<String, List<NamedMember>> byName = new HashMap<>();
-    for (NamedMember member : members.findNamedMembers(officeId)) {
+    for (NamedMember member : found) {
       byName.computeIfAbsent(compact(member.name()), key -> new ArrayList<>()).add(member);
     }
     return byName;

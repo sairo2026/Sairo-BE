@@ -642,9 +642,9 @@ class BulkJobIntegrationTest extends ImportIntegrationTestBase {
             + ","
             + item(drafts.get(1).id(), drafts.get(1).version())
             + ","
-            + item(drafts.get(2).id(), drafts.get(2).version() + 7)
+            + item(drafts.get(2).id(), propertyVersion(drafts.get(2).id()))
             + ","
-            + item(drafts.get(3).id(), drafts.get(3).version() + 7)
+            + item(drafts.get(3).id(), propertyVersion(drafts.get(3).id()))
             + ","
             + item(drafts.get(4).id(), drafts.get(4).version() + 7)
             + ","

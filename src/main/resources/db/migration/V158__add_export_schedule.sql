@@ -21,18 +21,15 @@ CREATE INDEX ix_export_schedule_due ON public.export_schedule (next_run_at) WHER
 
 ALTER TABLE public.export_job ADD COLUMN scheduled_for timestamptz;
 
-CREATE UNIQUE INDEX uq_export_job_schedule
-    ON public.export_job (office_id, scheduled_for) WHERE scheduled_for IS NOT NULL;
-
 ALTER TABLE public.export_audit_event
     ALTER COLUMN export_job_id DROP NOT NULL,
     DROP CONSTRAINT export_audit_event_action_check,
     ADD CONSTRAINT export_audit_event_action_check
         CHECK (action IN ('REQUESTED', 'SCHEDULED', 'RETRIED', 'COMPLETED', 'FAILED', 'PERMISSION_REVOKED',
                           'CANCELLED', 'DOWNLOAD_ISSUED', 'FILE_DELETED', 'SCHEDULE_SAVED',
-                          'SCHEDULE_STOPPED')),
+                          'SCHEDULE_STOPPED')) NOT VALID,
     ADD CONSTRAINT ck_export_audit_event_job
-        CHECK ((export_job_id IS NULL) = (action IN ('SCHEDULE_SAVED', 'SCHEDULE_STOPPED')));
+        CHECK ((export_job_id IS NULL) = (action IN ('SCHEDULE_SAVED', 'SCHEDULE_STOPPED'))) NOT VALID;
 
 ALTER TABLE public.notification
     DROP CONSTRAINT notification_notification_type_check,
@@ -44,4 +41,3 @@ ALTER TABLE public.notification
             'RETURN_SCHEDULED', 'DELETION_SCHEDULED', 'SUPPORT_REPLY', 'TERMS_CHANGED', 'CONTRACT_EXPIRY',
             'OWNER_TRANSFER', 'PRIVACY_REQUEST', 'CONTRACT_SCHEDULE_DUE', 'COBROKERAGE', 'MEMBERSHIP_RESULT',
             'EXPORT_SCHEDULE')) NOT VALID;
-ALTER TABLE public.notification VALIDATE CONSTRAINT notification_notification_type_check;

@@ -140,18 +140,32 @@ public class ImportUploadRepository {
   }
 
   public Optional<Upload> findResumable(
-      long officeId, long membershipId, ImportTargetType type, long size, String sha256) {
+      long officeId,
+      long membershipId,
+      ImportTargetType type,
+      long size,
+      String sha256,
+      Long sessionId,
+      String sheetName) {
     return jdbc.sql(
             "SELECT "
                 + COLUMNS
-                + " FROM import_upload WHERE office_id = :office AND membership_id = :member"
+                + " FROM import_upload u WHERE office_id = :office AND membership_id = :member"
                 + " AND status = 'UPLOADING' AND target_type = :type AND file_size = :size"
-                + " AND file_sha256 = :sha ORDER BY id DESC LIMIT 1")
+                + " AND file_sha256 = :sha"
+                + " AND selected_sheet_name IS NOT DISTINCT FROM CAST(:sheet AS varchar)"
+                + (sessionId == null
+                    ? " AND EXISTS (SELECT 1 FROM import_session s WHERE s.id = u.session_id"
+                        + " AND s.name = left(u.file_name, 100))"
+                    : " AND session_id = :session")
+                + " ORDER BY id DESC LIMIT 1")
         .param("office", officeId)
         .param("member", membershipId)
         .param("type", type.name())
         .param("size", size)
         .param("sha", sha256)
+        .param("sheet", sheetName)
+        .param("session", sessionId)
         .query(ImportUploadRepository::map)
         .optional();
   }
@@ -207,11 +221,14 @@ public class ImportUploadRepository {
     jdbc.sql("DELETE FROM import_upload_part WHERE upload_id = :id").param("id", uploadId).update();
   }
 
-  public void selectSheet(long id, String sheetName) {
-    jdbc.sql("UPDATE import_upload SET selected_sheet_name = :sheet WHERE id = :id")
-        .param("sheet", sheetName)
-        .param("id", id)
-        .update();
+  public boolean selectSheet(long id, String sheetName) {
+    return jdbc.sql(
+                "UPDATE import_upload SET selected_sheet_name = :sheet WHERE id = :id"
+                    + " AND status IN ('UPLOADING', 'FAILED') AND total_files IS NULL")
+            .param("sheet", sheetName)
+            .param("id", id)
+            .update()
+        == 1;
   }
 
   public boolean saveSheets(long id, int token, List<String> names, Instant now) {

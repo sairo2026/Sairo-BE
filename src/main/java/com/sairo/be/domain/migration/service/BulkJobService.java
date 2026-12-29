@@ -52,7 +52,7 @@ public class BulkJobService {
   static final int MAX_LISTED_ITEMS = 1_000;
   private static final int RETRY_AFTER_SECONDS = 30;
 
-  private record Plan(BulkJobKind kind, Long batchId, List<VersionedId> targets) {}
+  private record Plan(BulkJobKind kind, Long batchId, List<VersionedId> targets, boolean listed) {}
 
   private final BulkJobRepository repository;
   private final BulkJobProcessor processor;
@@ -150,6 +150,9 @@ public class BulkJobService {
                 principal.role().name()),
             plan.targets(),
             clock.instant());
+    if (plan.listed()) {
+      repository.settleMismatchedVersions(officeId, id, plan.kind().targetType(), clock.instant());
+    }
     AfterCommit.run(() -> runner.dispatch(id));
     return BulkJobMapper.toResponse(repository.find(officeId, id).orElseThrow());
   }
@@ -286,7 +289,7 @@ public class BulkJobService {
           FieldErrorCode.OUT_OF_RANGE,
           "한 번에 " + maxItems + "건까지 처리할 수 있습니다. 조건을 좁혀 주세요.");
     }
-    return new Plan(kind, batchId, targets);
+    return new Plan(kind, batchId, targets, "ITEMS".equals(selection.type()));
   }
 
   private void validateOptions(long officeId, BulkJobKind kind, BulkJobRequest request) {

@@ -21,6 +21,20 @@ AND NOT EXISTS (
 )
 AND NOT EXISTS (
     SELECT FROM (VALUES
+        ('notification', 'notification_notification_type_check', 'EXPORT_SCHEDULE'),
+        ('export_audit_event', 'export_audit_event_action_check', 'SCHEDULE_STOPPED'),
+        ('export_audit_event', 'ck_export_audit_event_job', 'SCHEDULE_STOPPED')
+    ) AS want(relation, name, value)
+    WHERE NOT EXISTS (
+        SELECT FROM pg_constraint c
+        WHERE c.conrelid = to_regclass('public.' || want.relation) AND c.conname = want.name
+          AND c.contype = 'c' AND c.convalidated
+          AND strpos(pg_get_constraintdef(c.oid), want.value) > 0)
+)
+AND NOT EXISTS (
+    SELECT FROM (VALUES
+        ('uq_export_job_retry', 'CREATE UNIQUE INDEX uq_export_job_retry ON public.export_job USING btree (retry_of_id) WHERE (retry_of_id IS NOT NULL)'),
+        ('uq_export_job_schedule', 'CREATE UNIQUE INDEX uq_export_job_schedule ON public.export_job USING btree (office_id, scheduled_for) WHERE (scheduled_for IS NOT NULL)'),
         ('ix_import_upload_document_open', 'CREATE INDEX ix_import_upload_document_open ON public.import_upload USING btree (user_id, id DESC) WHERE (((kind)::text <> ''IMPORT''::text) AND ((status)::text = ''UPLOADING''::text))')
     ) AS want(name, definition)
     WHERE NOT EXISTS (

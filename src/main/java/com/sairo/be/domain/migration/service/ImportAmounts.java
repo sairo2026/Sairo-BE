@@ -24,6 +24,16 @@ final class ImportAmounts {
           "(단위)?([십백천]?[만억]|만억|[십백천])원?(단위)?|.*([십백천]?만|[십백천만]?억|[십백천])원"
               + "|\\$|달러|usd|엔|엔화|jpy|유로|eur|위안|cny");
 
+  private static final String UNIT_END = "(?=단위|당|대|씩|정|[^가-힣a-z]|$)";
+  private static final Pattern NUMBERED_UNIT =
+      Pattern.compile(
+          "\\p{Nd}[\\p{Nd},.]*\\s*([십백천만억]+원?|원|krw|won)"
+              + UNIT_END
+              + "|(?<![가-힣])[일이삼사오육칠팔구][십백천만억]+\\s*원"
+              + UNIT_END
+              + "|(?<![a-z])[x×*]\\s*\\p{Nd}|단위\\s*[:：]?\\s*\\p{Nd}|\\p{Nd}\\s*\\^"
+              + "|[(\\[（]\\s*1[0,]{2,}\\s*[)\\]）]");
+
   private ImportAmounts() {}
 
   static boolean headerUnitUnclear(String header) {
@@ -31,6 +41,9 @@ final class ImportAmounts {
       return false;
     }
     String lower = header.toLowerCase(Locale.ROOT);
+    if (NUMBERED_UNIT.matcher(lower).find()) {
+      return true;
+    }
     String text = PLAIN_MAN_WON.matcher(lower).replaceAll(" ");
     boolean manWon = !text.equals(lower);
     return HEADER_WORD

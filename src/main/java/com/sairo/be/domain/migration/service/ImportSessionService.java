@@ -36,6 +36,8 @@ import java.util.Map;
 import java.util.Objects;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -58,6 +60,8 @@ public class ImportSessionService {
   private final ImportUploadRepository uploads;
   private final IdempotentRequests idempotentRequests;
   private final TransactionTemplate transaction;
+  private final TransactionTemplate snapshot;
+  private final ImportSessionPolicy policy;
   private final Clock clock;
 
   public ImportSessionService(
@@ -70,7 +74,8 @@ public class ImportSessionService {
       ImportSessionRunner runner,
       ImportUploadRepository uploads,
       IdempotentRequests idempotentRequests,
-      TransactionTemplate transaction,
+      PlatformTransactionManager transactionManager,
+      ImportSessionPolicy policy,
       Clock clock) {
     this.guard = guard;
     this.sessions = sessions;
@@ -81,22 +86,31 @@ public class ImportSessionService {
     this.runner = runner;
     this.uploads = uploads;
     this.idempotentRequests = idempotentRequests;
-    this.transaction = transaction;
+    this.transaction = new TransactionTemplate(transactionManager);
+    this.snapshot = new TransactionTemplate(transactionManager);
+    this.snapshot.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+    this.snapshot.setReadOnly(true);
+    this.policy = policy;
     this.clock = clock;
   }
 
   record Receipt(long id) {}
 
-  @Transactional
   public ImportSessionResponse create(StaffPrincipal principal, String name, String key) {
+    policy.requireEnabled();
+    long id = transaction.execute(status -> insert(principal, name, key));
+    return get(principal, id);
+  }
+
+  private long insert(StaffPrincipal principal, String name, String key) {
     guard.requirePermission(principal, null);
     String trimmed = name == null || name.isBlank() ? null : name.strip();
     if (trimmed != null && trimmed.length() > NAME_MAX) {
       throw ImportRequestParser.invalid(
           "name", FieldErrorCode.OUT_OF_RANGE, NAME_MAX + "자 이하여야 합니다.");
     }
-    Receipt receipt =
-        idempotentRequests.execute(
+    return idempotentRequests
+        .execute(
             principal,
             "import-session-create",
             key,
@@ -105,8 +119,8 @@ public class ImportSessionService {
             () ->
                 new Receipt(
                     sessions.insert(
-                        principal.officeId(), principal.membershipId(), trimmed, clock.instant())));
-    return detail(principal, own(principal, receipt.id(), false));
+                        principal.officeId(), principal.membershipId(), trimmed, clock.instant())))
+        .id();
   }
 
   @Transactional(readOnly = true)
@@ -135,9 +149,8 @@ public class ImportSessionService {
         found.size() > page.size());
   }
 
-  @Transactional(readOnly = true)
   public ImportSessionResponse get(StaffPrincipal principal, long sessionId) {
-    return detail(principal, own(principal, sessionId, false));
+    return snapshot.execute(status -> detail(principal, own(principal, sessionId, false)));
   }
 
   @Transactional
@@ -157,6 +170,7 @@ public class ImportSessionService {
 
   public ImportSessionMappingResponse applyMapping(
       StaffPrincipal principal, long sessionId, Long sourceBatchId) {
+    policy.requireEnabled();
     guard.requirePermission(principal, sourceBatchId);
     if (sourceBatchId == null) {
       throw ImportRequestParser.invalid("batchId", FieldErrorCode.REQUIRED, "필수 입력입니다.");
@@ -235,18 +249,28 @@ public class ImportSessionService {
     return null;
   }
 
-  @Transactional
   public ImportSessionResponse execute(
       StaffPrincipal principal, long sessionId, Long managingMembershipId, String key) {
     return start(principal, sessionId, ImportSessionRepository.EXECUTE, managingMembershipId, key);
   }
 
-  @Transactional
   public ImportSessionResponse retryFailed(StaffPrincipal principal, long sessionId, String key) {
     return start(principal, sessionId, ImportSessionRepository.RETRY, null, key);
   }
 
   private ImportSessionResponse start(
+      StaffPrincipal principal,
+      long sessionId,
+      String mode,
+      Long managingMembershipId,
+      String key) {
+    policy.requireEnabled();
+    transaction.executeWithoutResult(
+        status -> request(principal, sessionId, mode, managingMembershipId, key));
+    return get(principal, sessionId);
+  }
+
+  private void request(
       StaffPrincipal principal,
       long sessionId,
       String mode,
@@ -264,7 +288,6 @@ public class ImportSessionService {
         Receipt.class,
         200,
         () -> begin(principal, sessionId, mode, managingMembershipId));
-    return detail(principal, own(principal, sessionId, false));
   }
 
   private Receipt begin(
@@ -284,14 +307,16 @@ public class ImportSessionService {
     return new Receipt(sessionId);
   }
 
-  @Transactional
   public ImportSessionResponse stop(StaffPrincipal principal, long sessionId) {
-    guard.requirePermission(principal, null);
-    if (!own(principal, sessionId, true).running()) {
-      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
-    }
-    sessions.stop(sessionId, ImportSessionRunner.STOPPED, null, clock.instant());
-    return detail(principal, own(principal, sessionId, false));
+    transaction.executeWithoutResult(
+        status -> {
+          guard.requirePermission(principal, null);
+          if (!own(principal, sessionId, true).running()) {
+            throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+          }
+          sessions.stop(sessionId, ImportSessionRunner.STOPPED, null, clock.instant());
+        });
+    return get(principal, sessionId);
   }
 
   @Transactional

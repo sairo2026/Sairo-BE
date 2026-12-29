@@ -31,6 +31,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.springframework.context.annotation.Profile;
@@ -226,8 +227,13 @@ public class ImportRowResultService {
       throw ImportRequestParser.invalid("source", FieldErrorCode.NOT_ALLOWED, "허용되지 않는 값입니다.");
     }
     List<Integer> rowNumbers = request.rowNumbers();
-    if (rowNumbers != null
-        && (rowNumbers.isEmpty() || rowNumbers.size() > SpreadsheetParser.MAX_ROWS)) {
+    if (rowNumbers == null
+        || rowNumbers.isEmpty()
+        || rowNumbers.stream().anyMatch(Objects::isNull)) {
+      throw ImportRequestParser.invalid(
+          "rowNumbers", FieldErrorCode.REQUIRED, "종료일을 적을 줄을 하나 이상 골라 주세요.");
+    }
+    if (rowNumbers.size() > SpreadsheetParser.MAX_ROWS) {
       throw ImportRequestParser.invalid(
           "rowNumbers",
           FieldErrorCode.OUT_OF_RANGE,
@@ -247,12 +253,12 @@ public class ImportRowResultService {
     Map<Integer, ParsedRow> byNumber = rowsByNumber(data);
     Map<Integer, Map<String, String>> corrections = correctionRepository.findByBatch(batchId);
     LocalDate today = TimeRules.displayDate(clock.instant());
-    Set<Integer> chosen = rowNumbers == null ? null : new HashSet<>(rowNumbers);
+    Set<Integer> chosen = new HashSet<>(rowNumbers);
     Map<Integer, Map<String, String>> changed = new LinkedHashMap<>();
     for (ImportRowResult result : rowResultRepository.findFailed(batchId)) {
       int rowNumber = result.getSourceRowNumber();
       ParsedRow parsed = byNumber.get(rowNumber);
-      if (parsed == null || (chosen != null && !chosen.contains(rowNumber))) {
+      if (parsed == null || !chosen.contains(rowNumber)) {
         continue;
       }
       Map<String, String> before = corrections.getOrDefault(rowNumber, Map.of());
@@ -273,8 +279,7 @@ public class ImportRowResultService {
               });
     }
     correctionRepository.saveAll(batchId, changed);
-    return new ImportContractEndDatesResponse(
-        changed.size(), chosen == null ? 0 : chosen.size() - changed.size());
+    return new ImportContractEndDatesResponse(changed.size(), chosen.size() - changed.size());
   }
 
   @Transactional

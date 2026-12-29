@@ -55,6 +55,7 @@ public class ImportUploadService {
   private final OfficeConsentRestriction consentRestriction;
   private final ImportSessionService sessionService;
   private final ImportNewFields newFields;
+  private final ImportSessionPolicy sessionPolicy;
 
   public ImportUploadService(
       ImportBatchRepository batchRepository,
@@ -64,7 +65,9 @@ public class ImportUploadService {
       IdempotentRequests idempotentRequests,
       OfficeConsentRestriction consentRestriction,
       ImportSessionService sessionService,
-      ImportNewFields newFields) {
+      ImportNewFields newFields,
+      ImportSessionPolicy sessionPolicy) {
+    this.sessionPolicy = sessionPolicy;
     this.newFields = newFields;
     this.sessionService = sessionService;
     this.consentRestriction = consentRestriction;
@@ -109,6 +112,7 @@ public class ImportUploadService {
     }
     String fileName = fileName(file);
     if (sessionId != null) {
+      sessionPolicy.requireEnabled();
       sessionService.requireRoom(principal, sessionId);
     }
     if (idempotencyKey == null) {

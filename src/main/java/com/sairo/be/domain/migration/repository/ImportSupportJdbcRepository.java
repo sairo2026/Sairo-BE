@@ -29,13 +29,21 @@ public class ImportSupportJdbcRepository {
   }
 
   public List<NamedMember> findNamedMembers(long officeId) {
+    return namedMembers(officeId, " ORDER BY m.id");
+  }
+
+  public List<NamedMember> lockNamedMembers(long officeId) {
+    return namedMembers(officeId, " ORDER BY u.id, m.id FOR SHARE OF u");
+  }
+
+  private List<NamedMember> namedMembers(long officeId, String tail) {
     return jdbcClient
         .sql(
             "SELECT m.id, m.user_id, u.name, m.status = 'APPROVED' AND m.role IN ('OWNER', 'AGENT')"
                 + " AND u.account_status = 'ACTIVE' FROM office_membership m"
                 + " JOIN app_user u ON u.id = m.user_id WHERE m.office_id = :officeId"
                 + " AND m.status NOT IN ('PENDING', 'REJECTED', 'CANCELLED') AND u.name IS NOT NULL"
-                + " ORDER BY m.id")
+                + tail)
         .param("officeId", officeId)
         .query(
             (rs, rowNum) ->

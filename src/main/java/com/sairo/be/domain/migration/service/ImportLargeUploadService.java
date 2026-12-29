@@ -153,19 +153,20 @@ public class ImportLargeUploadService {
       long size,
       String sha256,
       String sheetName) {
-    advisoryLock.lockForTransaction("import-upload:" + principal.officeId());
+    lockSlots(principal);
     Optional<Upload> resumable =
-        uploads.findResumable(principal.officeId(), principal.membershipId(), type, size, sha256);
+        uploads.findResumable(
+            principal.officeId(),
+            principal.membershipId(),
+            type,
+            size,
+            sha256,
+            requestedSessionId,
+            sheetName);
     if (resumable.isPresent()) {
-      if (sheetName != null) {
-        uploads.selectSheet(resumable.get().id(), sheetName);
-      }
       return resumable.get().id();
     }
-    if (uploads.countActive(principal.officeId())
-        >= ImportLargeUploadPolicy.MAX_ACTIVE_PER_OFFICE) {
-      throw new BusinessException(ErrorCode.RATE_LIMITED);
-    }
+    requireSlot(principal);
     long sessionId;
     if (requestedSessionId == null) {
       sessionId =
@@ -192,6 +193,17 @@ public class ImportLargeUploadService {
             (int) ((size + partBytes - 1) / partBytes),
             sheetName),
         clock.instant());
+  }
+
+  private void lockSlots(StaffPrincipal principal) {
+    advisoryLock.lockForTransaction("import-upload:" + principal.officeId());
+  }
+
+  private void requireSlot(StaffPrincipal principal) {
+    if (uploads.countActive(principal.officeId())
+        >= ImportLargeUploadPolicy.MAX_ACTIVE_PER_OFFICE) {
+      throw new BusinessException(ErrorCode.RATE_LIMITED);
+    }
   }
 
   public void part(
@@ -246,23 +258,29 @@ public class ImportLargeUploadService {
       StaffPrincipal principal, long uploadId, String requestedSheet) {
     guard.requirePermission(principal, null);
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
+    String sheetName = sheetName(requestedSheet);
+    lockSlots(principal);
     Upload upload = own(principal, uploadId, true);
     if ("SPLITTING".equals(upload.status()) || "COMPLETED".equals(upload.status())) {
+      if (sheetName != null && !sheetName.equals(upload.selectedSheet())) {
+        throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+      }
       return view(upload);
     }
     if (!upload.uploading() && !upload.retryable()
         || uploads.parts(uploadId).size() != upload.partCount()) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    String sheetName = sheetName(requestedSheet);
     if (sheetName == null && upload.sheetRequired()) {
       throw ImportRequestParser.invalid("sheetName", FieldErrorCode.REQUIRED, "가져올 시트를 골라 주세요.");
     }
-    if (sheetName != null && !sheetName.equals(upload.selectedSheet())) {
-      if (upload.totalFiles() != null) {
-        throw new BusinessException(ErrorCode.INVALID_TRANSITION);
-      }
-      uploads.selectSheet(uploadId, sheetName);
+    if (sheetName != null
+        && !sheetName.equals(upload.selectedSheet())
+        && !uploads.selectSheet(uploadId, sheetName)) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    if (!upload.uploading()) {
+      requireSlot(principal);
     }
     uploads.startSplitting(uploadId, clock.instant());
     AfterCommit.run(() -> splitter.dispatch(uploadId));

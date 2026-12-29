@@ -20,8 +20,9 @@ public class ImportLargeUploadPolicy {
   private final boolean enabled;
 
   public ImportLargeUploadPolicy(
-      @Value("${sairo.import.large-upload-enabled:true}") boolean enabled) {
-    this.enabled = enabled;
+      @Value("${sairo.import.large-upload-enabled:true}") boolean enabled,
+      ImportSessionPolicy sessions) {
+    this.enabled = enabled && sessions.enabled();
   }
 
   public boolean enabled() {
