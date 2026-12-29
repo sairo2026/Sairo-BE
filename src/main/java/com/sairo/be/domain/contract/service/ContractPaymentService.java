@@ -5,19 +5,25 @@ import com.sairo.be.domain.contract.dto.response.ContractPaymentScheduleResponse
 import com.sairo.be.domain.contract.dto.response.ContractPaymentScheduleResponse.PaymentTransactionItem;
 import com.sairo.be.domain.contract.entity.ContractRow;
 import com.sairo.be.domain.contract.entity.DealType;
+import com.sairo.be.domain.contract.entity.SettlementStatus;
+import com.sairo.be.domain.contract.repository.ContractHistoryRepository;
 import com.sairo.be.domain.contract.repository.ContractPaymentRepository;
 import com.sairo.be.domain.contract.repository.ContractPaymentRepository.PaymentRow;
 import com.sairo.be.domain.contract.repository.ContractPaymentRepository.ScheduleRow;
 import com.sairo.be.domain.contract.repository.ContractRepository;
+import com.sairo.be.domain.contract.repository.ContractScheduleRepository;
+import com.sairo.be.domain.contract.repository.ContractScheduleRepository.Installment;
 import com.sairo.be.domain.customer.service.CustomerInput;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.port.ContractWorkHooks.Reopen;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -35,6 +41,7 @@ import tools.jackson.databind.JsonNode;
 public class ContractPaymentService {
 
   static final String AMOUNT_MISMATCH = "AMOUNT_MISMATCH";
+  static final String AUTO_SETTLEMENT_REASON = "잔금 지급 기록에 따라 변경";
   private static final int TEXT_MAX = 2_000;
   private static final Set<String> SCHEDULE_KEYS =
       Set.of(
@@ -55,18 +62,23 @@ public class ContractPaymentService {
   private final ContractRepository contracts;
   private final ContractPaymentRepository payments;
   private final ContractSupport support;
-
+  private final ContractScheduleRepository installments;
+  private final ContractHistoryRepository histories;
   private final IdempotentRequests idempotentRequests;
 
   public ContractPaymentService(
       ContractRepository contracts,
       ContractPaymentRepository payments,
       ContractSupport support,
+      ContractScheduleRepository installments,
+      ContractHistoryRepository histories,
       IdempotentRequests idempotentRequests) {
     this.idempotentRequests = idempotentRequests;
     this.contracts = contracts;
     this.payments = payments;
     this.support = support;
+    this.installments = installments;
+    this.histories = histories;
   }
 
   @Transactional
@@ -118,6 +130,12 @@ public class ContractPaymentService {
       contracts.updatePaymentMismatchReason(contractId, reason);
     }
     contracts.bumpVersion(contractId, now);
+    if (support.extendedFollowups()) {
+      if (type == InstallmentType.BALANCE) {
+        applySettlement(principal, contractId, false, true, now);
+      }
+      support.paymentChanged(contractId, reopenOf(type));
+    }
     ContractRow updated = reload(principal, contractId);
     return new ContractPaymentScheduleResponse(
         scheduleId,
@@ -184,10 +202,17 @@ public class ContractPaymentService {
       throw CustomerInput.invalid(
           "correctionReason", FieldErrorCode.NOT_ALLOWED, "정정 거래에만 사유를 받습니다.");
     }
+    PaymentState before = support.extendedFollowups() ? state(contractId, scheduleId) : null;
     Long id =
         payments.insertPayment(
             scheduleId, amount, actualDate, supersedes, principal.membershipId(), reason, now);
     contracts.bumpVersion(contractId, now);
+    if (before != null) {
+      applySettlement(principal, contractId, true, supersedes != null, now);
+      support.paymentChanged(
+          contractId,
+          state(contractId, scheduleId).reopens(before) ? reopenOf(before.type()) : Reopen.NONE);
+    }
     ContractRow row = reload(principal, contractId);
     return new ContractPaymentScheduleResponse.PaymentResult(
         id,
@@ -197,6 +222,101 @@ public class ContractPaymentService {
         TimeRules.toDisplayOffset(now),
         row.officeId(),
         row.version());
+  }
+
+  private record PaymentState(InstallmentType type, boolean paid, Integer nextUnpaid) {
+
+    boolean reopens(PaymentState before) {
+      return (before.paid && !paid)
+          || (nextUnpaid != null && !nextUnpaid.equals(before.nextUnpaid));
+    }
+  }
+
+  private PaymentState state(Long contractId, Long scheduleId) {
+    ScheduleRow schedule = schedule(contractId, scheduleId);
+    List<Installment> same =
+        installments.installments(contractId).stream()
+            .filter(i -> i.installmentType().equals(schedule.installmentType()))
+            .toList();
+    return new PaymentState(
+        InstallmentType.valueOf(schedule.installmentType()),
+        same.stream().anyMatch(i -> i.sequenceNo() == schedule.sequenceNo() && i.paid()),
+        same.stream()
+            .filter(i -> !i.paid() && i.scheduledDate() != null)
+            .min(
+                Comparator.comparing(Installment::scheduledDate)
+                    .thenComparing(Installment::sequenceNo))
+            .map(Installment::sequenceNo)
+            .orElse(null));
+  }
+
+  private static Reopen reopenOf(InstallmentType type) {
+    return switch (type) {
+      case DEPOSIT -> Reopen.NONE;
+      case INTERIM -> Reopen.INTERIM;
+      case BALANCE -> Reopen.BALANCE;
+    };
+  }
+
+  private ScheduleRow schedule(Long contractId, Long scheduleId) {
+    return payments.schedules(contractId).stream()
+        .filter(row -> row.id().equals(scheduleId))
+        .findFirst()
+        .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+  }
+
+  private void applySettlement(
+      StaffPrincipal principal,
+      Long contractId,
+      boolean raiseAllowed,
+      boolean lowerAllowed,
+      Instant now) {
+    List<Installment> balances =
+        installments.installments(contractId).stream()
+            .filter(i -> InstallmentType.BALANCE.name().equals(i.installmentType()))
+            .toList();
+    if (balances.isEmpty()) {
+      return;
+    }
+    ContractRow row = reload(principal, contractId);
+    SettlementStatus current = row.settlementStatus();
+    SettlementStatus derived = derive(balances);
+    boolean raise =
+        raiseAllowed
+            && current != SettlementStatus.NONE
+            && derived != SettlementStatus.SCHEDULED
+            && derived.ordinal() > current.ordinal();
+    boolean lower =
+        lowerAllowed
+            && current != SettlementStatus.NONE
+            && derived.ordinal() < current.ordinal()
+            && histories
+                .latestSettlementReason(contractId)
+                .filter(AUTO_SETTLEMENT_REASON::equals)
+                .isPresent();
+    if (!raise && !lower) {
+      return;
+    }
+    histories.insertStatus(
+        contractId,
+        ContractSupport.TRACK_SETTLEMENT,
+        current.name(),
+        derived.name(),
+        AUTO_SETTLEMENT_REASON,
+        principal.membershipId(),
+        now,
+        null,
+        now);
+    contracts.updateStatus(contractId, row.contractStatus(), row.leasePeriodStatus(), derived, now);
+  }
+
+  static SettlementStatus derive(List<Installment> balances) {
+    if (balances.stream().allMatch(Installment::paid)) {
+      return SettlementStatus.COMPLETE;
+    }
+    return balances.stream().anyMatch(i -> i.paidAmount() > 0)
+        ? SettlementStatus.PARTIAL
+        : SettlementStatus.SCHEDULED;
   }
 
   @Transactional(readOnly = true)

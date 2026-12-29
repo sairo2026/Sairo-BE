@@ -161,6 +161,45 @@ class ContractFollowupIntegrationTest extends ContractIntegrationTestBase {
   }
 
   @Test
+  void 확장_후속업무를_열지_않으면_지급을_기록해도_새_업무와_잔금_상태_변경이_없다() throws Exception {
+    long id = createJeonse(property, today().plusDays(5), today().plusYears(2));
+    long scheduleId =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(
+                        jsonPostAs(
+                            "/api/contracts/" + id + "/payment-schedules",
+                            "{\"installmentType\":\"BALANCE\",\"sequenceNo\":1,"
+                                + "\"scheduledDate\":\""
+                                + today().plusDays(5)
+                                + "\",\"scheduledAmount\":1000000}",
+                            ownerCookie))
+                    .andExpect(status().isCreated())
+                    .andReturn())
+            .get("scheduleId")
+            .longValue();
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/payment-schedules/" + scheduleId + "/transactions",
+                "{\"actualAmount\":1000000,\"actualDate\":\"" + today() + "\"}",
+                ownerCookie))
+        .andExpect(status().isCreated());
+
+    assertThat(followupService.createExtendedDue()).isZero();
+    assertThat(taskStatus("CONTRACT_INTERIM", id)).isNull();
+    assertThat(taskStatus("CONTRACT_MOVE_IN", id)).isNull();
+    assertThat(taskStatus("CONTRACT_BALANCE", id)).isEqualTo("TODO");
+    assertThat(text("SELECT settlement_status FROM contract WHERE id = ?", id))
+        .isEqualTo("UNDECIDED");
+    mockMvc
+        .perform(authedGet("/api/contracts/" + id + "/followup-plan", ownerCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.extendedTasksEnabled").value(false))
+        .andExpect(jsonPath("$.items.length()").value(3));
+  }
+
+  @Test
   void 후속업무_제출은_계약_버전을_검사하고_다시_보내면_그대로_돌려준다() throws Exception {
     long id = createJeonse(property, today().minusDays(5), today().plusDays(40));
     long taskId = longValue("SELECT id FROM contract_followup_task WHERE contract_id = ?", id);

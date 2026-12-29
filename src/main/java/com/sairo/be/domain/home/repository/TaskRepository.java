@@ -191,6 +191,20 @@ public class TaskRepository {
         .optional();
   }
 
+  public Optional<TaskRow> lockBySource(Long officeId, String sourceType, Long sourceId) {
+    return jdbcClient
+        .sql(
+            "SELECT "
+                + COLUMNS
+                + " FROM task t WHERE t.office_id = :office AND t.source_type = :type AND"
+                + " t.source_id = :source ORDER BY t.id LIMIT 1 FOR UPDATE")
+        .param("office", officeId)
+        .param("type", sourceType)
+        .param("source", sourceId)
+        .query((rs, rowNum) -> row(rs))
+        .optional();
+  }
+
   public void update(Long taskId, TaskValues values, Instant now) {
     jdbcClient
         .sql(
@@ -369,7 +383,9 @@ public class TaskRepository {
       where.append(" AND t.status IN (:statuses)");
     }
     if (filter.excludeContract()) {
-      where.append(" AND t.source_type NOT IN ('CONTRACT_BALANCE','CONTRACT_MATURITY')");
+      where.append(
+          " AND t.source_type NOT IN ('CONTRACT_BALANCE','CONTRACT_MATURITY','CONTRACT_INTERIM',"
+              + "'CONTRACT_MOVE_IN')");
     }
     if (filter.sourceTypes() != null && !filter.sourceTypes().isEmpty()) {
       where.append(" AND t.source_type IN (:sourceTypes)");
