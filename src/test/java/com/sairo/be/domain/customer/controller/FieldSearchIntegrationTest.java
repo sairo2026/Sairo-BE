@@ -1,0 +1,179 @@
+package com.sairo.be.domain.customer.controller;
+
+import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.support.AuthFlowSupport;
+import com.sairo.be.support.CustomerIntegrationTestBase;
+import com.sairo.be.support.IntegrationTest;
+import jakarta.servlet.http.Cookie;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+
+@IntegrationTest
+class FieldSearchIntegrationTest extends CustomerIntegrationTestBase {
+
+  private Cookie cookie;
+  private long office;
+  private long manager;
+
+  @BeforeEach
+  void setUp() {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    cookie = cookieOf(owner);
+    office = owner.office().getId();
+    manager = owner.membership().getId();
+  }
+
+  private long property(long officeId, String name, String address, String detail) {
+    Long id =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO property (office_id, category_id, name, address, address_detail,"
+                + " occupancy_status, registration_stage)"
+                + " VALUES (?, ?, ?, ?, ?, 'VACANT', 'DRAFT') RETURNING id",
+            Long.class,
+            officeId,
+            categoryIdOf("OFFICETEL"),
+            name,
+            address,
+            detail);
+    return id == null ? -1 : id;
+  }
+
+  private void link(long property, long customer, String role, String start, String end) {
+    jdbcTemplate.update(
+        "INSERT INTO property_owner_occupant (office_id, property_id, customer_id, role,"
+            + " start_date, end_date) VALUES (?, ?, ?, ?, ?::date, ?::date)",
+        office,
+        property,
+        customer,
+        role,
+        start,
+        end);
+  }
+
+  private JsonNode search(String query) throws Exception {
+    return AuthFlowSupport.json(
+        mockMvc
+            .perform(jsonPostAs("/api/field-search", "{\"query\":\"" + query + "\"}", cookie))
+            .andExpect(status().isOk())
+            .andReturn());
+  }
+
+  private List<Long> properties(String query) throws Exception {
+    JsonNode found = search(query);
+    assertThat(found.get("incomplete").asBoolean()).isFalse();
+    return ids(found.get("properties"), "propertyId");
+  }
+
+  private List<Long> customers(String query) throws Exception {
+    JsonNode found = search(query);
+    assertThat(found.get("incomplete").asBoolean()).isFalse();
+    return ids(found.get("customers"), "customerId");
+  }
+
+  private static List<Long> ids(JsonNode items, String field) {
+    List<Long> ids = new ArrayList<>();
+    items.forEach(item -> ids.add(item.get(field).longValue()));
+    return ids;
+  }
+
+  @Test
+  void 주소와_건물_이름과_동호를_어떤_모양으로_넣어도_그_매물을_찾는다() throws Exception {
+    long unit = property(office, "햇살아파트", "서울 마포구 합정동 1", "101동 1203호");
+    long dashed = property(office, "햇살아파트", "서울 마포구 합정동 1", "101-1203");
+    long near = property(office, "햇살아파트", "서울 마포구 합정동 1", "101동 11203호");
+    long other = property(office, "달빛빌라 201호", "서울 성동구 성수동 2", null);
+    long archived = property(office, "햇살아파트", "서울 마포구 합정동 1", "101동 1203호");
+    archive(archived);
+
+    for (String query :
+        List.of(
+            "101동 1203호",
+            "101동1203호",
+            "101-1203",
+            "햇살아파트 1203호",
+            "햇살아파트101동1203호",
+            "합정동 101동 1203호")) {
+      assertThat(properties(query)).as(query).containsExactlyInAnyOrder(unit, dashed);
+    }
+    List<Long> byHo = properties("1203호");
+    assertThat(byHo).containsExactlyInAnyOrder(unit, dashed, near);
+    assertThat(byHo.getLast()).isEqualTo(near);
+    assertThat(properties("합정")).containsExactlyInAnyOrder(unit, dashed, near);
+    assertThat(properties("햇살")).containsExactlyInAnyOrder(unit, dashed, near);
+    assertThat(properties("마포 햇살")).containsExactlyInAnyOrder(unit, dashed, near);
+    assertThat(properties("달빛빌라 201호")).containsExactly(other);
+    assertThat(properties("달빛빌라201호")).containsExactly(other);
+    assertThat(properties("달빛빌라 203호")).isEmpty();
+    assertThat(properties("%_")).isEmpty();
+  }
+
+  @Test
+  void 이름과_전화번호_끝자리로_고객과_연결된_매물을_함께_준다() throws Exception {
+    long sky = createCustomer(cookie, "김하늘", "010-1234-5678", manager);
+    long same = createCustomer(cookie, "박바다", "010-5678-0000", manager);
+    long merged = createCustomer(cookie, "합친이", "010-9999-4321", manager);
+    long archived = createCustomer(cookie, "김보관", "010-1111-5678", manager);
+    mergeRow(sky, merged, manager);
+    jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", archived);
+    jdbcTemplate.update("UPDATE customer SET secondary_phone = '010-2222-7777' WHERE id = ?", same);
+    long owned = property(office, "푸른집", "서울 마포구 1", "1호");
+    long rented = property(office, "옛집", "서울 마포구 2", "2호");
+    long past = property(office, "지난집", "서울 마포구 3", "3호");
+    link(owned, sky, "OWNER", "2024-01-01", null);
+    link(rented, merged, "OCCUPANT", "2023-01-01", null);
+    link(past, sky, "OWNER", "2020-01-01", "2021-01-01");
+
+    assertThat(customers("5678")).containsExactly(sky);
+    assertThat(customers("김하늘 5678")).containsExactly(sky);
+    assertThat(customers("박바다 5678")).isEmpty();
+    assertThat(customers("4321")).containsExactly(sky);
+    assertThat(customers("7777")).containsExactly(same);
+    assertThat(customers("010-1234-5678")).containsExactly(sky);
+    assertThat(customers("하늘")).containsExactly(sky);
+    JsonNode hit = search("5678").get("customers").get(0);
+    assertThat(ids(hit.get("properties"), "propertyId")).containsExactly(owned, rented);
+    assertThat(hit.get("properties").get(1).get("role").asString()).isEqualTo("OCCUPANT");
+
+    JsonNode found = search("옛집").get("properties").get(0);
+    assertThat(found.get("propertyId").longValue()).isEqualTo(rented);
+    assertThat(found.get("registrationStage").asString()).isEqualTo("DRAFT");
+    assertThat(found.get("people").size()).isEqualTo(1);
+    assertThat(found.get("people").get(0).get("customerId").longValue()).isEqualTo(sky);
+    assertThat(found.get("people").get(0).get("name").asString()).isEqualTo("김하늘");
+    assertThat(search("지난집").get("properties").get(0).get("people").size()).isZero();
+  }
+
+  @Test
+  void 열_건까지만_주고_다른_사무소_자료는_나오지_않으며_짧은_검색어는_400이다() throws Exception {
+    for (int i = 0; i < 11; i++) {
+      property(office, "묶음집 " + i, "서울 마포구 " + i, null);
+      createCustomer(cookie, "묶음집 사람" + i, null, manager);
+    }
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    property(other.office().getId(), "남의집", "서울 마포구 9", "909호");
+    createCustomer(cookieOf(other), "남의집 사람", "010-3333-9090", other.membership().getId());
+
+    JsonNode found = search("묶음집");
+    assertThat(found.get("properties").size()).isEqualTo(10);
+    assertThat(found.get("moreProperties").asBoolean()).isTrue();
+    assertThat(found.get("customers").size()).isEqualTo(10);
+    assertThat(found.get("moreCustomers").asBoolean()).isTrue();
+    for (String query : List.of("남의집", "909호", "9090")) {
+      assertThat(properties(query)).as(query).isEmpty();
+      assertThat(customers(query)).as(query).isEmpty();
+    }
+    assertFieldError(
+        mockMvc.perform(jsonPostAs("/api/field-search", "{\"query\":\"가 \"}", cookie)),
+        "query",
+        "TOO_SHORT");
+    assertFieldError(
+        mockMvc.perform(jsonPostAs("/api/field-search", "{}", cookie)), "query", "TOO_SHORT");
+  }
+}

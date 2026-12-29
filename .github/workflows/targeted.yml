@@ -55,6 +55,7 @@ jobs:
             *ListSortTest
             *DemandMatch*
             *MatchScanTest
+            *FieldSearch*
             *CustomerRelationIntegrationTest
             *CustomerAccessMatrixIntegrationTest
             *OpenApiDocumentationTest
