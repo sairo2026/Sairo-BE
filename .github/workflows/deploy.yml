@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
   id-token: write
 
 concurrency:
@@ -22,11 +23,17 @@ env:
 jobs:
   build-and-deploy:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 210
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require the production change window
+        run: python3 deploy/scripts/change_window.py --need-minutes 60 --step "require the production change window"
 
       - name: Require reviewed rollback image before deployment
         run: |
@@ -57,8 +64,21 @@ jobs:
           printf '%s\n' "$version"
           grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
 
+      - name: Look up CI for the identical merged tree
+        id: tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 deploy/scripts/verified_tree.py
+
       - name: Run tests and package application
-        run: bash deploy/scripts/run-ci-gradle.sh test bootJar --no-daemon -PtestMaxHeapSize=2g
+        env:
+          VERIFIED: ${{ steps.tree.outputs.verified }}
+        run: |
+          tasks=(test bootJar)
+          if [[ "$VERIFIED" == "true" ]]; then
+            tasks=(bootJar)
+          fi
+          bash deploy/scripts/run-ci-gradle.sh "${tasks[@]}" --no-daemon -PtestMaxHeapSize=2g
 
       - name: Pin the reviewed rollback source for split deployment
         id: rollback
@@ -94,6 +114,9 @@ jobs:
           docker build --pull --build-context build=./build/image-context \
             --label "org.opencontainers.image.revision=$ROLLBACK_SHA" \
             -t "sairo-be:$ROLLBACK_SHA" .
+
+      - name: Recheck the window before the deployment role
+        run: python3 deploy/scripts/change_window.py --need-minutes 20 --step "recheck the window before the deployment role"
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
@@ -131,6 +154,9 @@ jobs:
           else
             python3 deploy/scripts/verify_rollback.py "$ROLLBACK_SHA" <<< "$result" >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      - name: Recheck the window before publishing
+        run: python3 deploy/scripts/change_window.py --need-minutes 15 --step "recheck the window before publishing"
 
       - name: Build and push image
         env:
@@ -175,9 +201,14 @@ jobs:
             echo "staged=false" >> "${GITHUB_OUTPUT}"
           fi
 
+      - name: Recheck the window before replacing servers
+        if: steps.rollout-mode.outputs.staged == 'false'
+        run: python3 deploy/scripts/change_window.py --need-minutes 65 --step "recheck the window before replacing servers"
+
       - name: Deploy via SSM
         if: steps.rollout-mode.outputs.staged == 'false'
         env:
+          DEPLOY_ROLE_ARN: arn:aws:iam::632154834220:role/sairo-be-github-actions-deploy-role
           IMAGE_TAG: ${{ github.sha }}
         run: |
           set -euo pipefail
@@ -198,21 +229,49 @@ jobs:
 
           echo "SSM command ID: ${command_id}"
 
-          for attempt in $(seq 1 100); do
+          identity_file="$(mktemp)"
+          chmod 600 "${identity_file}"
+          trap 'rm -f "${identity_file}"' EXIT
+          identity_at=-1000
+          unanswered=0
+          fresh_aws() {
+            env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
+              AWS_ROLE_ARN="${DEPLOY_ROLE_ARN}" AWS_ROLE_SESSION_NAME="gha-${GITHUB_RUN_ID}" \
+              AWS_WEB_IDENTITY_TOKEN_FILE="${identity_file}" aws "$@"
+          }
+          refresh_identity() {
+            if [ $((SECONDS - identity_at)) -ge 240 ]; then
+              curl -fsS --max-time 20 -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+                "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" | jq -r .value > "${identity_file}" || return 1
+              identity_at="${SECONDS}"
+            fi
+          }
+
+          for attempt in $(seq 1 1100); do
+            refresh_identity || true
             status="$(
-              aws ssm get-command-invocation \
+              fresh_aws ssm get-command-invocation \
                 --command-id "${command_id}" \
                 --instance-id "${EC2_INSTANCE_ID}" \
                 --query "Status" \
-                --output text 2>/dev/null || echo "Pending"
+                --output text 2>/dev/null || echo "Unknown"
             )"
+            if [ "${status}" = "Unknown" ]; then
+              unanswered=$((unanswered + 1))
+            else
+              unanswered=0
+            fi
+            if [ "${unanswered}" -ge 60 ]; then
+              echo "::error::The result of SSM command ${command_id} is unknown and it may still be running. Check it before any new deployment."
+              exit 1
+            fi
 
-            echo "Attempt ${attempt}/100: ${status}"
+            echo "Attempt ${attempt}/1100: ${status}"
 
             case "${status}" in
               Success)
                 echo "---- deployment output ----"
-                aws ssm get-command-invocation \
+                fresh_aws ssm get-command-invocation \
                   --command-id "${command_id}" \
                   --instance-id "${EC2_INSTANCE_ID}" \
                   --query "StandardOutputContent" \
@@ -221,14 +280,14 @@ jobs:
                 ;;
               Failed|Cancelled|TimedOut)
                 echo "---- stdout ----"
-                aws ssm get-command-invocation \
+                fresh_aws ssm get-command-invocation \
                   --command-id "${command_id}" \
                   --instance-id "${EC2_INSTANCE_ID}" \
                   --query "StandardOutputContent" \
                   --output text || true
 
                 echo "---- stderr ----"
-                aws ssm get-command-invocation \
+                fresh_aws ssm get-command-invocation \
                   --command-id "${command_id}" \
                   --instance-id "${EC2_INSTANCE_ID}" \
                   --query "StandardErrorContent" \
@@ -240,5 +299,5 @@ jobs:
             sleep 10
           done
 
-          echo "Timed out waiting for SSM command."
+          echo "::error::Stopped waiting for SSM command ${command_id}, it may still be running."
           exit 1

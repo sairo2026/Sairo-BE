@@ -14,9 +14,16 @@ mainSteps:
   - action: aws:runShellScript
     name: installAndDeploy
     inputs:
+      timeoutSeconds: "10800"
       runCommand:
         - set -eu
         - install_dir=/opt/sairo
+        - clock_header="$(curl -sSI --max-time 5 https://sts.ap-northeast-2.amazonaws.com/ 2>/dev/null | tr -d '\r' | sed -n 's/^[Dd][Aa][Tt][Ee]:[ ]*//p')"
+        - clock_remote="$(date -u -d "${clock_header:-invalid}" +%s 2>/dev/null)" || { echo "[ssm] refusing, the production change window clock is unavailable" >&2; exit 1; }
+        - clock_local="$(date -u +%s)"
+        - clock_skew=$((clock_remote - clock_local))
+        - test "${clock_skew#-}" -le 60 || { echo "[ssm] refusing, the production change window clocks disagree" >&2; exit 1; }
+        - for clock in "${clock_remote}" "${clock_local}"; do test $((25200 - (clock + 32400) % 86400)) -ge 3600 || { echo "[ssm] refusing, production changes need 60 minutes left between 00:00 and 07:00 KST" >&2; exit 1; }; done
         - deploy_temp="$(mktemp "${install_dir}/deploy.sh.XXXXXX")"
         - compose_temp="$(mktemp "${install_dir}/docker-compose.prod.yml.XXXXXX")"
         - cleanup() { rm -f "${deploy_temp}" "${compose_temp}"; }
@@ -28,6 +35,7 @@ mainSteps:
         - grep -Fq 'LAUNCH_GATE_LABEL="agency.sairo.launch-access-gate"' "${deploy_temp}" && grep -Fq 'launch_gate_allows "${IMAGE_TAG}"' "${deploy_temp}" || { echo "[ssm] refusing a deploy script without the launch access image guard" >&2; exit 1; }
         - grep -Fq 'DB_SPLIT_LABEL="agency.sairo.db-runtime-split"' "${deploy_temp}" && grep -Fq 'db_split_preflight; then' "${deploy_temp}" && grep -Fq 'split_flow' "${deploy_temp}" || { echo "[ssm] refusing a deploy script without the database runtime split guard" >&2; exit 1; }
         - if [ -e "${install_dir}/minimum-runtime-schema" ] || [ -L "${install_dir}/minimum-runtime-schema" ]; then grep -Fq 'RUNTIME_SCHEMA_FLOOR_FILE="${COMPOSE_DIR}/minimum-runtime-schema"' "${deploy_temp}" && grep -Fq 'runtime_schema_allows "${IMAGE_TAG}"' "${deploy_temp}" && grep -Fq 'runtime_schema_allows "${ROLLBACK_TAG}"' "${deploy_temp}" || { echo "[ssm] refusing a deploy script without the runtime schema deployment and rollback guard" >&2; exit 1; }; fi
+        - grep -Fqx 'CHANGE_WINDOW_RULE="kst-0000-0700"' "${deploy_temp}" && grep -Fqx 'if ! require_change_window 3600 "deployment start"; then' "${deploy_temp}" || { echo "[ssm] refusing a deploy script without the production change window guard" >&2; exit 1; }
         - ECR_REPOSITORY_URI=validation.invalid/sairo-be IMAGE_TAG=validation docker compose -f "${compose_temp}" config --quiet
         - chmod 700 "${deploy_temp}"
         - chmod 600 "${compose_temp}"
