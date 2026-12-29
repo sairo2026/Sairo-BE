@@ -38,7 +38,7 @@ public class OperatorDecisionGuard {
         new TransactionSynchronization() {
           @Override
           public void beforeCommit(boolean readOnly) {
-            flush();
+            flushChanges();
             confirm(operatorId, session, roles);
           }
         });
@@ -58,7 +58,7 @@ public class OperatorDecisionGuard {
     return roles;
   }
 
-  private void flush() {
+  private void flushChanges() {
     try {
       entityManager.flush();
     } catch (RuntimeException e) {

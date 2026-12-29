@@ -54,6 +54,7 @@ jobs:
             *FileRetentionAuditDetailTest
             *StoredFileRetentionIntegrationTest
             *OpsDeletionQueueIntegrationTest
+            *OperatorDecisionGuardTest
             *OpsStepUpRequiredIntegrationTest
             *OpsImportExecuteStepUpIntegrationTest
             *OpsImportSupportIntegrationTest

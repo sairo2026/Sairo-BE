@@ -95,19 +95,23 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
   private static final Lock HOLD_SCOPE = Lock.advisory("deletion-hold-scope");
 
   private StoredFileRetentionService tracked(Set<Integer> backends) {
-    TransactionTemplate recording =
+    return startingEachTransactionWith(() -> backends.add(backend()));
+  }
+
+  private StoredFileRetentionService startingEachTransactionWith(Runnable first) {
+    TransactionTemplate prepared =
         new TransactionTemplate(transaction.getTransactionManager()) {
           @Override
           public <T> T execute(TransactionCallback<T> action) {
             return super.execute(
                 status -> {
-                  backends.add(backend());
+                  first.run();
                   return action.doInTransaction(status);
                 });
           }
         };
     return new StoredFileRetentionService(
-        repository, storage, recording, jdbc, mailSender, clock, true, "");
+        repository, storage, prepared, jdbc, mailSender, clock, true, "");
   }
 
   private int backend() {
@@ -493,7 +497,9 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
 
   private StoredFileRetentionService.Outcome processElsewhere(long retentionId) {
     try (var pool = Executors.newSingleThreadExecutor()) {
-      return pool.submit(() -> service(true).process(retentionId, clock.instant()))
+      var impatient =
+          startingEachTransactionWith(() -> jdbcTemplate.execute("SET LOCAL lock_timeout = '5s'"));
+      return pool.submit(() -> impatient.process(retentionId, clock.instant()))
           .get(60, TimeUnit.SECONDS);
     } catch (Exception e) {
       throw new AssertionError(e);

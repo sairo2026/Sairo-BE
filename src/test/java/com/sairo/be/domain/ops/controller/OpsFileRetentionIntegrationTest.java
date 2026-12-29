@@ -6,30 +6,44 @@ import static com.sairo.be.support.AuthFlowSupport.withCsrf;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.reset;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.legal.service.DeletionHoldService;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.LockWaits;
+import com.sairo.be.support.LockWaits.Lock;
 import com.sairo.be.support.OpsConsoleTestBase;
 import com.sairo.be.support.fixture.AppUserBuilder;
 import jakarta.servlet.http.Cookie;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
 class OpsFileRetentionIntegrationTest extends OpsConsoleTestBase {
 
   private static final String HOLD = "{\"reason\":\"정산 확인\",\"days\":30}";
+
+  @Autowired private TransactionTemplate transaction;
+  @MockitoSpyBean private DeletionHoldService holds;
 
   private Operator operator;
   private Cookie session;
@@ -319,5 +333,92 @@ class OpsFileRetentionIntegrationTest extends OpsConsoleTestBase {
     post(path("release"), "{}", session).andExpect(status().isOk());
     assertError(post(path("release"), "{}", session), ErrorCode.RESOURCE_NOT_FOUND);
     assertThat(auditCount("FILE_RETENTION_RELEASED")).isEqualTo(1);
+  }
+
+  private String snapshot() {
+    return jdbcTemplate.queryForObject(
+        "SELECT to_jsonb(t)::text || (SELECT count(*) FROM stored_file_retention_event) || ' ' ||"
+            + " (SELECT count(*) FROM ops_audit_log) FROM stored_file_retention t WHERE t.id = ?",
+        String.class,
+        targetId);
+  }
+
+  private void disconnect(int backend) {
+    assertThat(
+            jdbcTemplate.queryForObject("SELECT pg_terminate_backend(?)", Boolean.class, backend))
+        .isTrue();
+  }
+
+  private ResultActions disconnectedWhileWaiting(String action, String body, Lock lock)
+      throws Exception {
+    try (var pool = Executors.newSingleThreadExecutor()) {
+      Future<ResultActions> response =
+          transaction.execute(
+              status -> {
+                lock.hold(jdbcTemplate);
+                var running = pool.submit(() -> post(path(action), body, session));
+                disconnect(LockWaits.awaitWaiter(jdbcTemplate, running, lock));
+                return running;
+              });
+      return response.get(60, TimeUnit.SECONDS);
+    }
+  }
+
+  private ResultActions disconnectedAtFileLock(String action, String body) throws Exception {
+    doAnswer(
+            call -> {
+              int backend = jdbcTemplate.queryForObject("SELECT pg_backend_pid()", Integer.class);
+              var elsewhere = new TransactionTemplate(transaction.getTransactionManager());
+              elsewhere.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+              elsewhere.executeWithoutResult(status -> disconnect(backend));
+              return call.callRealMethod();
+            })
+        .when(holds)
+        .storedFileDeletionInFlight(targetId);
+    try {
+      return post(path(action), body, session);
+    } finally {
+      reset(holds);
+    }
+  }
+
+  @Test
+  void 대상_잠금을_얻다가_DB_연결이_끊기면_503이고_바뀐_것이_없어_그대로_다시_할_수_있다() throws Exception {
+    stepUp(session);
+    for (Lock lock :
+        List.of(
+            Lock.row("operator_account", operator.id()),
+            Lock.advisory("deletion-hold-scope"),
+            Lock.row("stored_file_retention", targetId))) {
+      unavailableThenAccepted("hold", HOLD, () -> disconnectedWhileWaiting("hold", HOLD, lock));
+      unavailableThenAccepted(
+          "release", "{}", () -> disconnectedWhileWaiting("release", "{}", lock));
+    }
+    unavailableThenAccepted("hold", HOLD, () -> disconnectedAtFileLock("hold", HOLD));
+    unavailableThenAccepted("release", "{}", () -> disconnectedAtFileLock("release", "{}"));
+  }
+
+  private void unavailableThenAccepted(
+      String action, String body, Callable<ResultActions> disconnected) throws Exception {
+    String before = snapshot();
+    assertError(disconnected.call(), ErrorCode.SERVICE_UNAVAILABLE);
+    assertThat(snapshot()).isEqualTo(before);
+    post(path(action), body, session).andExpect(status().isOk());
+  }
+
+  @Test
+  void 변경을_쓴_뒤에_DB_연결이_끊기면_503으로_단정하지_않는다() throws Exception {
+    stepUp(session);
+    String before = snapshot();
+    assertError(
+        disconnectedWhileWaiting("hold", HOLD, Lock.inserts("ops_audit_log")),
+        ErrorCode.INTERNAL_ERROR);
+    assertThat(snapshot()).isEqualTo(before);
+    holdDirectly("분쟁");
+    before = snapshot();
+    assertError(
+        disconnectedWhileWaiting("release", "{}", Lock.inserts("ops_audit_log")),
+        ErrorCode.INTERNAL_ERROR);
+    assertThat(snapshot()).isEqualTo(before);
   }
 }
