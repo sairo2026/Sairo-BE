@@ -58,6 +58,7 @@ public class WorkFeatureController {
         false,
         false,
         true,
+        false,
         recordScope.narrowed(principal) ? "ASSIGNED_AND_SHARED" : "ALL");
   }
 }

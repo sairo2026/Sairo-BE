@@ -41,6 +41,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -159,14 +160,17 @@ public class WorkHandoverService {
     }
     officeLock.lockExclusive(principal.officeId());
     requireOwner(principal);
-    return idempotentRequests.execute(
-        principal,
-        "POST /api/work/handover/transfer",
-        idempotencyKey,
-        body,
-        TransferResult.class,
-        200,
-        () -> doTransfer(principal, from, to, leave, returnOn, delegationId, items));
+    TransferResult result =
+        idempotentRequests.execute(
+            principal,
+            "POST /api/work/handover/transfer",
+            idempotencyKey,
+            body,
+            TransferResult.class,
+            200,
+            () -> doTransfer(principal, from, to, leave, returnOn, delegationId, items));
+    return new TransferResult(
+        result.moved(), result.failed(), result.delegationId(), titled(principal, result.items()));
   }
 
   private TransferResult doTransfer(
@@ -191,7 +195,7 @@ public class WorkHandoverService {
     int moved = 0;
     for (Ref ref : items) {
       if (!allowed.contains(ref.type())) {
-        results.add(new MoveResult(ref.type(), ref.id(), "NOT_TRANSFERABLE", null));
+        results.add(new MoveResult(ref.type(), ref.id(), "NOT_RETURNABLE", null, null));
         continue;
       }
       Moved outcome = move(move, ref.type(), ref.id(), ref.version(), null);
@@ -247,14 +251,21 @@ public class WorkHandoverService {
       StaffPrincipal principal, Long delegationId, String idempotencyKey) {
     officeLock.lockExclusive(principal.officeId());
     requireOwner(principal);
-    return idempotentRequests.execute(
-        principal,
-        "POST /api/work/handover/delegations/" + delegationId + "/return",
-        idempotencyKey,
-        null,
-        ReturnResult.class,
-        200,
-        () -> doReturn(principal, delegationId));
+    ReturnResult result =
+        idempotentRequests.execute(
+            principal,
+            "POST /api/work/handover/delegations/" + delegationId + "/return",
+            idempotencyKey,
+            null,
+            ReturnResult.class,
+            200,
+            () -> doReturn(principal, delegationId));
+    return new ReturnResult(
+        result.moved(),
+        result.failed(),
+        result.remaining(),
+        result.status(),
+        titled(principal, result.items()));
   }
 
   private ReturnResult doReturn(StaffPrincipal principal, long delegationId) {
@@ -376,6 +387,20 @@ public class WorkHandoverService {
         hasNext);
   }
 
+  private List<MoveResult> titled(StaffPrincipal principal, List<MoveResult> items) {
+    Map<String, Map<Long, String>> titles = new HashMap<>();
+    items.stream()
+        .collect(
+            Collectors.groupingBy(
+                MoveResult::targetType,
+                Collectors.mapping(MoveResult::targetId, Collectors.toList())))
+        .forEach(
+            (type, ids) -> titles.put(type, repository.titles(principal.officeId(), type, ids)));
+    return items.stream()
+        .map(item -> item.withTitle(titles.get(item.targetType()).get(item.targetId())))
+        .toList();
+  }
+
   private Set<String> acceptable(StaffPrincipal principal, Member member) {
     Set<String> types = new HashSet<>();
     if (member.approved()) {
@@ -405,25 +430,26 @@ public class WorkHandoverService {
                     move.to(),
                     move.principal().membershipId(),
                     move.now()));
-        MoveResult result = new MoveResult(type, id, outcome.result().name(), outcome.version());
+        MoveResult result =
+            new MoveResult(type, id, outcome.result().name(), outcome.version(), null);
         return new Moved(result, moved(result) ? recordMove(move, type, id) : null);
       }
     }
     Target target = workRepository.lock(officeId, type, id).orElse(null);
     if (target == null) {
-      return new Moved(new MoveResult(type, id, "NOT_FOUND", null), null);
+      return new Moved(new MoveResult(type, id, "NOT_FOUND", null, null), null);
     }
     String refusal = refusal(move, target, version);
     if (refusal == null && eventId != null && !events.isLatest(officeId, type, id, eventId)) {
       refusal = "ASSIGNEE_CHANGED";
     }
     if (refusal != null) {
-      return new Moved(new MoveResult(type, id, refusal, target.version()), null);
+      return new Moved(new MoveResult(type, id, refusal, target.version(), null), null);
     }
     workRepository.setAssignee(officeId, type, id, move.to(), move.now());
     workRepository.endOpen(type, id);
     long recorded = recordMove(move, type, id);
-    return new Moved(new MoveResult(type, id, MOVED, target.version() + 1), recorded);
+    return new Moved(new MoveResult(type, id, MOVED, target.version() + 1, null), recorded);
   }
 
   private static String refusal(Move move, Target target, Long version) {

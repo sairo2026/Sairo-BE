@@ -277,6 +277,37 @@ class HandoverTransferIntegrationTest extends CustomerIntegrationTestBase {
     return ",\"returnOn\":\"" + today().plusDays(5) + "\"";
   }
 
+  @Test
+  void 돌려받은_항목의_제목은_저장하지_않고_다시_부를_때마다_읽는다() throws Exception {
+    long customer = insertCustomer(office, fromId(), "위임한 고객");
+    long delegation =
+        ok(TRANSFER, body("LEAVE", leave(), item("CUSTOMER", customer, customerVersion(customer))))
+            .get("delegationId")
+            .longValue();
+    String url = "/api/work/handover/delegations/" + delegation + "/return";
+
+    JsonNode first = keyed(url);
+    assertThat(first.get("items").get(0).get("title").asString()).isEqualTo("위임한 고객");
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT row_to_json(r)::text FROM idempotency_record r", String.class))
+        .isNotEmpty()
+        .noneMatch(row -> row.contains("위임한 고객"));
+    jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", customer);
+
+    JsonNode again = keyed(url);
+    assertThat(again.get("moved").intValue()).isEqualTo(1);
+    assertThat(again.get("items").get(0).get("title").isNull()).isTrue();
+  }
+
+  private JsonNode keyed(String url) throws Exception {
+    return AuthFlowSupport.json(
+        mockMvc
+            .perform(jsonPostAs(url, "", cookie).header("Idempotency-Key", "handover-return-key-1"))
+            .andExpect(status().isOk())
+            .andReturn());
+  }
+
   private JsonNode giveBack(long delegation) throws Exception {
     return ok("/api/work/handover/delegations/" + delegation + "/return", "");
   }
@@ -363,7 +394,8 @@ class HandoverTransferIntegrationTest extends CustomerIntegrationTestBase {
 
     JsonNode response =
         ok(TRANSFER, body("LEAVE", leave(), item("CUSTOMER", refused, customerVersion(refused))));
-    assertThat(results(response)).containsEntry("CUSTOMER" + refused, "NOT_TRANSFERABLE");
+    assertThat(results(response)).containsEntry("CUSTOMER" + refused, "NOT_RETURNABLE");
+    assertThat(response.get("items").get(0).get("title").asString()).isEqualTo("남은 고객");
     assertThat(response.get("delegationId").isNull()).isTrue();
     assertThat(manager("customer", "managing_membership_id", refused)).isEqualTo(fromId());
     assertError(

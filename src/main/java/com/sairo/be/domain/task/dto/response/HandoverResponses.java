@@ -32,10 +32,17 @@ public final class HandoverResponses {
                 "VERSION_CONFLICT",
                 "CLOSED",
                 "NOT_TRANSFERABLE",
+                "NOT_RETURNABLE",
                 "NOT_FOUND"
               })
           String result,
-      @Schema(nullable = true) Long version) {}
+      @Schema(nullable = true) Long version,
+      @Schema(nullable = true) String title) {
+
+    public MoveResult withTitle(String value) {
+      return new MoveResult(targetType, targetId, result, version, value);
+    }
+  }
 
   @Schema(description = "항목별 이관 결과. 실패한 항목이 있어도 나머지는 저장된다.")
   public record TransferResult(

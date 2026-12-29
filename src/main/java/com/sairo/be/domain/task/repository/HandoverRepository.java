@@ -155,6 +155,25 @@ public class HandoverRepository implements TransferableTaskCounter {
         .list();
   }
 
+  public Map<Long, String> titles(long officeId, String type, List<Long> ids) {
+    Source source = source(type);
+    boolean archivable = "CUSTOMER".equals(type) || "PROPERTY".equals(type);
+    Map<Long, String> titles = new HashMap<>();
+    jdbcClient
+        .sql(
+            "SELECT x.id, "
+                + source.columns()
+                + " AS title FROM "
+                + source.from()
+                + " WHERE x.office_id = :office AND x.id IN (:ids)"
+                + (archivable ? " AND x.deleted_at IS NULL" : ""))
+        .param("office", officeId)
+        .param("ids", ids)
+        .query((rs, rowNum) -> titles.put(rs.getLong("id"), rs.getString("title")))
+        .list();
+    return titles;
+  }
+
   public long createDelegation(
       long officeId, long from, long to, LocalDate returnOn, long actor, Instant now) {
     return jdbcClient

@@ -22,6 +22,7 @@ public record WorkFeaturesResponse(
     boolean matchExclusion,
     boolean propertyBuildingName,
     boolean taskDetail,
+    @Schema(description = "삭제 전 안내 조회 제공 여부. true일 때의 404는 없는 기록이다") boolean deletionEffects,
     @Schema(
             allowableValues = {"ALL", "ASSIGNED_AND_SHARED"},
             description = "지금 로그인한 사람에게 적용되는 기록 범위. 대표는 항상 ALL")
