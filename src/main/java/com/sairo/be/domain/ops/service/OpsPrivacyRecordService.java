@@ -309,7 +309,7 @@ public class OpsPrivacyRecordService {
   public AuthorityRequestResponse closeAuthorityRequest(
       long operatorId, long requestId, AuthorityRequestCloseRequest body, HttpSession session) {
     boolean providing = PROVIDING.contains(body.decision());
-    decisions.begin(operatorId, session, providing ? PROVIDERS : CLOSERS);
+    decisions.begin(operatorId, session, CLOSERS);
     String providedItems = blankToNull(body.providedItems());
     Instant now = clock.instant();
     Instant providedAt = body.providedAt() == null ? null : body.providedAt().toInstant();
@@ -337,8 +337,11 @@ public class OpsPrivacyRecordService {
     if (row.closedAt() != null) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    if (providing && row.recordedByOperatorId() == operatorId) {
-      throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
+    if (providing) {
+      if (row.recordedByOperatorId() == operatorId) {
+        throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
+      }
+      decisions.begin(operatorId, session, PROVIDERS);
     }
     LocalDate retentionUntil =
         TimeRules.displayDate(now)
