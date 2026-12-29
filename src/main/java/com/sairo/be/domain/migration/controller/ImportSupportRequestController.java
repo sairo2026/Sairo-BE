@@ -8,6 +8,7 @@ import com.sairo.be.domain.migration.dto.response.ImportSupportListItem;
 import com.sairo.be.domain.migration.dto.response.ImportSupportPaymentConfirmResponse;
 import com.sairo.be.domain.migration.dto.response.ImportSupportQuoteAcceptResponse;
 import com.sairo.be.domain.migration.dto.response.ImportSupportStatusResponse;
+import com.sairo.be.domain.migration.service.ImportSupportPaymentService;
 import com.sairo.be.domain.migration.service.ImportSupportService;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
@@ -37,9 +38,12 @@ import tools.jackson.databind.JsonNode;
 public class ImportSupportRequestController {
 
   private final ImportSupportService supportService;
+  private final ImportSupportPaymentService paymentService;
 
-  public ImportSupportRequestController(ImportSupportService supportService) {
+  public ImportSupportRequestController(
+      ImportSupportService supportService, ImportSupportPaymentService paymentService) {
     this.supportService = supportService;
+    this.paymentService = paymentService;
   }
 
   @Operation(
@@ -83,14 +87,18 @@ public class ImportSupportRequestController {
     return supportService.acceptQuote(principal, requestId);
   }
 
-  @Operation(summary = "일반결제 확정", description = "ACCEPTED에서 PAID로 바꾼다. 주문 ID와 금액을 견적 수락 때 값과 대조한다.")
+  @Operation(
+      summary = "일반결제 확정",
+      description =
+          "ACCEPTED에서 PAID로 바꾼다. 주문 ID와 금액을 견적 수락 때 값과 대조한다. 앞선 결제 결과가 확인 중이면 승인을 다시 보내지 않고 그 주문을"
+              + " 조회한다.")
   @PostMapping("/{requestId}/payment/confirm")
   @RequiresAccess(AccessPermission.OWNER)
   public ImportSupportPaymentConfirmResponse confirmPayment(
       @PathVariable Long requestId,
       @RequestBody JsonNode body,
       @AuthenticationPrincipal StaffPrincipal principal) {
-    return supportService.confirmPayment(principal, requestId, body);
+    return paymentService.confirm(principal, requestId, body);
   }
 
   @Operation(summary = "검수 제출된 매핑 승인", description = "REVIEW에서만 가능하다. If-Match에 현재 version을 보낸다.")

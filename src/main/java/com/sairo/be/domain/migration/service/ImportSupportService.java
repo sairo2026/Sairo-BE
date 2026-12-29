@@ -2,18 +2,14 @@ package com.sairo.be.domain.migration.service;
 
 import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
 
-import com.sairo.be.domain.billing.service.InternalTestOffices;
-import com.sairo.be.domain.billing.service.LiveBillingOpenings;
 import com.sairo.be.domain.billing.service.LiveChargingGuard;
 import com.sairo.be.domain.migration.dto.request.ImportSupportCreateRequest;
-import com.sairo.be.domain.migration.dto.request.ImportSupportPaymentConfirmRequest;
 import com.sairo.be.domain.migration.dto.request.ImportSupportReasonRequest;
 import com.sairo.be.domain.migration.dto.response.ImportSupportApproveResponse;
 import com.sairo.be.domain.migration.dto.response.ImportSupportCancelResponse;
 import com.sairo.be.domain.migration.dto.response.ImportSupportChangeResponse;
 import com.sairo.be.domain.migration.dto.response.ImportSupportDetailResponse;
 import com.sairo.be.domain.migration.dto.response.ImportSupportListItem;
-import com.sairo.be.domain.migration.dto.response.ImportSupportPaymentConfirmResponse;
 import com.sairo.be.domain.migration.dto.response.ImportSupportQuoteAcceptResponse;
 import com.sairo.be.domain.migration.dto.response.ImportSupportStatusResponse;
 import com.sairo.be.domain.migration.entity.ImportBatch;
@@ -28,19 +24,12 @@ import com.sairo.be.domain.migration.repository.ImportMappingVersionRepository;
 import com.sairo.be.domain.migration.repository.ImportRowResultRepository;
 import com.sairo.be.domain.migration.repository.ImportSupportJdbcRepository;
 import com.sairo.be.domain.migration.repository.ImportSupportLinkRepository;
+import com.sairo.be.domain.migration.repository.ImportSupportPaymentRepository;
 import com.sairo.be.domain.migration.repository.ImportSupportRequestRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
-import com.sairo.be.global.error.FieldErrorCode;
-import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.port.OfficeConsentRestriction;
-import com.sairo.be.global.port.PaymentGateway.ConfirmCommand;
-import com.sairo.be.global.port.PaymentGateway.PaymentResult;
-import com.sairo.be.global.port.PaymentGatewayRouter;
-import com.sairo.be.global.port.PgProvenance;
-import com.sairo.be.global.port.PgRoute;
 import com.sairo.be.global.security.StaffPrincipal;
-import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import com.sairo.be.global.support.StatusFilter;
@@ -65,8 +54,6 @@ import tools.jackson.databind.JsonNode;
 @Service
 public class ImportSupportService {
 
-  private static final int PG_KEY_MAX = 200;
-
   private final ImportSupportRequestRepository requestRepository;
   private final ImportSupportLinkRepository linkRepository;
   private final ImportSupportJdbcRepository jdbcRepository;
@@ -75,9 +62,8 @@ public class ImportSupportService {
   private final ImportMappingItemRepository itemRepository;
   private final ImportRowResultRepository rowResultRepository;
   private final ImportPreviewService previewService;
-  private final PaymentGatewayRouter paymentGatewayRouter;
+  private final ImportSupportPaymentRepository payments;
   private final LiveChargingGuard liveChargingGuard;
-  private final AdvisoryLock advisoryLock;
   private final Clock clock;
   private final boolean paymentEnabled;
 
@@ -92,9 +78,8 @@ public class ImportSupportService {
       ImportMappingItemRepository itemRepository,
       ImportRowResultRepository rowResultRepository,
       ImportPreviewService previewService,
-      PaymentGatewayRouter paymentGatewayRouter,
+      ImportSupportPaymentRepository payments,
       LiveChargingGuard liveChargingGuard,
-      AdvisoryLock advisoryLock,
       Clock clock,
       @Value("${sairo.migration.support-payment-enabled:false}") boolean paymentEnabled,
       OfficeConsentRestriction consentRestriction) {
@@ -107,9 +92,8 @@ public class ImportSupportService {
     this.itemRepository = itemRepository;
     this.rowResultRepository = rowResultRepository;
     this.previewService = previewService;
-    this.paymentGatewayRouter = paymentGatewayRouter;
+    this.payments = payments;
     this.liveChargingGuard = liveChargingGuard;
-    this.advisoryLock = advisoryLock;
     this.clock = clock;
     this.paymentEnabled = paymentEnabled;
   }
@@ -176,50 +160,6 @@ public class ImportSupportService {
   }
 
   @Transactional
-  public ImportSupportPaymentConfirmResponse confirmPayment(
-      StaffPrincipal principal, Long requestId, JsonNode body) {
-    requirePaymentEnabled();
-    liveChargingGuard.requireChargeAllowed(principal.officeId());
-    ImportSupportPaymentConfirmRequest command = ImportSupportRequestParser.paymentConfirm(body);
-    ImportSupportRequest request = lock(principal, requestId);
-    if (request.getStatus() != ImportSupportStatus.ACCEPTED) {
-      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
-    }
-    requireSameOrder(request, command);
-    PgRoute route = paymentGatewayRouter.forNewPayment();
-    if (!route.isUsable()) {
-      throw new BusinessException(ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
-    }
-    Long officeId = principal.officeId();
-    advisoryLock.lockSharedForTransaction(LiveBillingOpenings.LOCK_PREFIX + officeId);
-    advisoryLock.lockSharedForTransaction(InternalTestOffices.LOCK_PREFIX + officeId);
-    liveChargingGuard.requireChargeAllowed(officeId);
-    PaymentResult result;
-    try {
-      result =
-          route
-              .gateway()
-              .confirm(
-                  new ConfirmCommand(command.paymentKey(), command.orderId(), command.amount()));
-    } catch (RuntimeException e) {
-      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
-    }
-    switch (result.status()) {
-      case FAILED -> throw new BusinessException(ErrorCode.PAYMENT_FAILED);
-      case VERIFYING -> throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
-      case SUCCEEDED -> {}
-    }
-    PgProvenance provenance = route.provenance().withReportedMerchant(result.merchantId());
-    if (provenance == null) {
-      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
-    }
-    String pgKey = result.paymentKey() == null ? command.paymentKey() : result.paymentKey();
-    request.markPaid(
-        pgKey.length() > PG_KEY_MAX ? pgKey.substring(0, PG_KEY_MAX) : pgKey, now(), provenance);
-    return ImportSupportMapper.toPaymentConfirm(requestRepository.saveAndFlush(request));
-  }
-
-  @Transactional
   public ImportSupportApproveResponse approve(
       StaffPrincipal principal, Long requestId, long expectedVersion) {
     ImportSupportRequest request = lock(principal, requestId);
@@ -250,6 +190,9 @@ public class ImportSupportService {
     ImportSupportReasonRequest reason = ImportSupportRequestParser.optionalReason(body);
     ImportSupportRequest request = lock(principal, requestId);
     requireVersion(request, expectedVersion);
+    if (payments.findRunning(requestId).isPresent()) {
+      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+    }
     request.cancel(principal.membershipId(), reason.reason(), now());
     return ImportSupportMapper.toCancel(requestRepository.saveAndFlush(request));
   }
@@ -269,22 +212,6 @@ public class ImportSupportService {
   private static void requireVersion(ImportSupportRequest request, long expectedVersion) {
     if (request.getVersion() != expectedVersion) {
       throw BusinessException.versionConflict(request.getVersion());
-    }
-  }
-
-  private static void requireSameOrder(
-      ImportSupportRequest request, ImportSupportPaymentConfirmRequest command) {
-    List<FieldErrorItem> errors = new ArrayList<>();
-    if (!command.orderId().equals(request.getPaymentOrderId())) {
-      errors.add(
-          new FieldErrorItem("orderId", FieldErrorCode.INVALID_VALUE, "견적 수락 때 받은 주문 ID와 다릅니다."));
-    }
-    if (request.getPaymentAmount() == null || command.amount() != request.getPaymentAmount()) {
-      errors.add(
-          new FieldErrorItem("amount", FieldErrorCode.INVALID_VALUE, "견적 수락 때 정한 결제 금액과 다릅니다."));
-    }
-    if (!errors.isEmpty()) {
-      throw BusinessException.withFieldErrors(ErrorCode.INVALID_REQUEST, errors);
     }
   }
 
