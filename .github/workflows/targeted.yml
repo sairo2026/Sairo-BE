@@ -70,6 +70,11 @@ jobs:
             *OfficeSubprocessing*
             *SubprocessingConsent*
             *domain.auth.*
+            *LaunchAccessIntegrationTest
+            *SecurityHeadersTest
+            *OpsDeletionQueueIntegrationTest
+            *RetentionGroupPurgerIntegrationTest
+            *LegalRetentionBatchIntegrationTest
             *OfficeInfoIntegrationTest
             *DeletionEffectIntegrationTest
             *CoOwner*
