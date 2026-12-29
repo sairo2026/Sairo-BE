@@ -51,23 +51,41 @@ jobs:
         env:
           TARGETED_TESTS: |
             com.sairo.be.architecture.*
+            com.sairo.be.demo.DemoEnvironment*
+            com.sairo.be.domain.auth.controller.WithdrawalHandover*
+            com.sairo.be.domain.contract.controller.ContractRe*
             com.sairo.be.domain.customer.*
             com.sairo.be.domain.home.*
+            com.sairo.be.domain.legal.service.OfficeDataPurger*
+            com.sairo.be.domain.office.controller.MembershipIntegration*
+            com.sairo.be.domain.office.service.OfficeMembershipLock*
+            com.sairo.be.domain.property.controller.PropertyCategory*
+            com.sairo.be.domain.property.controller.PropertyField*
+            com.sairo.be.domain.property.controller.PropertyLifecycle*
+            com.sairo.be.domain.property.controller.PropertyOffer*
+            com.sairo.be.domain.property.controller.PropertyPhoto*
+            com.sairo.be.domain.property.controller.PropertyQuery*
+            com.sairo.be.domain.property.controller.PropertyRegistration*
+            com.sairo.be.domain.property.controller.PropertySlice*
+            com.sairo.be.domain.property.entity.*
+            com.sairo.be.domain.property.service.PropertyPhoto*
             com.sairo.be.domain.task.*
+            com.sairo.be.domain.visit.controller.DeputyAssignment*
+            com.sairo.be.domain.visit.controller.ScheduleConflict*
+            com.sairo.be.domain.visit.controller.VisitCoordination*
+            com.sairo.be.domain.visit.controller.VisitReview*
+            com.sairo.be.domain.visit.service.GuestEmailFeedback*
             com.sairo.be.global.config.OpenApiDocumentationTest
             com.sairo.be.global.error.ErrorCodeTest
             com.sairo.be.global.security.access.*
-            com.sairo.be.support.ExistingAnswers*
-            com.sairo.be.domain.legal.service.OfficeDataPurger*
-            com.sairo.be.domain.legal.seed.TermsNoticeGuardCoverageTest
-            com.sairo.be.demo.DemoEnvironment*
-            com.sairo.be.domain.property.entity.*
-            com.sairo.be.domain.property.controller.Property*
-            com.sairo.be.domain.migration.controller.ImportCancel*
-            com.sairo.be.schema.DatabaseRuntimePolicyTest
-            com.sairo.be.schema.V13UpgradeTest
-            com.sairo.be.schema.LargeTableMigrationTest
+            com.sairo.be.global.support.Idempotent*
             com.sairo.be.schema.CustomerReferenceIndexTest
+            com.sairo.be.schema.DatabaseRuntimePolicyTest
+            com.sairo.be.schema.LargeTableMigrationTest
+            com.sairo.be.schema.V13UpgradeTest
+            com.sairo.be.domain.migration.controller.ImportCancel*
+            com.sairo.be.support.ExistingAnswers*
+            com.sairo.be.domain.legal.seed.TermsNoticeGuardCoverageTest
         run: |
           set -euo pipefail
           args=()
