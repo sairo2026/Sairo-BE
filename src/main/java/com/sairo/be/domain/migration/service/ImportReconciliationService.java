@@ -12,7 +12,7 @@ import com.sairo.be.domain.migration.repository.ImportLinkJdbcRepository.SavedCo
 import com.sairo.be.domain.migration.repository.ImportRowCorrectionJdbcRepository;
 import com.sairo.be.domain.migration.repository.ImportRowResultRepository;
 import com.sairo.be.domain.migration.service.parser.ParsedRow;
-import com.sairo.be.global.security.principal.StaffPrincipal;
+import com.sairo.be.global.security.StaffPrincipal;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;

@@ -8,7 +8,7 @@ import com.sairo.be.domain.contract.repository.ContractImportRepository;
 import com.sairo.be.domain.contract.repository.ContractRepository;
 import com.sairo.be.domain.contract.repository.ContractRepository.PropertyRef;
 import com.sairo.be.domain.contract.service.ContractInput.Parsed;
-import com.sairo.be.global.security.principal.StaffPrincipal;
+import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.ImportedRecordState;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Instant;
