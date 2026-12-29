@@ -153,8 +153,7 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
   @Autowired private ObjectMapper objectMapper;
 
   @Autowired
-  @Qualifier("billingKeyCipher")
-  private TextCipher billingKeyCipher;
+  @Qualifier("billingKeyCipher") private TextCipher billingKeyCipher;
 
   @DynamicPropertySource
   static void enableGeneralFirstPaid(DynamicPropertyRegistry properties) {
@@ -216,8 +215,7 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
     assertPostgresRejects(
         () ->
             jdbcTemplate.update(
-                "UPDATE office_membership SET status = 'APPROVED', approved_at = now() WHERE id ="
-                    + " ?",
+                "UPDATE office_membership SET status = 'APPROVED', approved_at = now() WHERE id = ?",
                 deputy),
         "23P50",
         SEAT_LIMIT);
@@ -262,9 +260,8 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
     assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isEqualTo(1);
     assertThat(
             count(
-                "SELECT count(*) FROM billing_general_flat_rate_evidence WHERE"
-                    + " check_items->1->>'code' IN"
-                    + " ('FLAT_CONTRACT_REFUND_ACK_V2','FLAT_CONVERSION_REFUND_ACK_V2')"))
+                "SELECT count(*) FROM billing_general_flat_rate_evidence"
+                    + " WHERE check_items->1->>'code' IN ('FLAT_CONTRACT_REFUND_ACK_V2','FLAT_CONVERSION_REFUND_ACK_V2')"))
         .isEqualTo(2);
     assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
     assertThat(paymentGateway.charges()).isEmpty();
@@ -296,8 +293,7 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).hasSize(2);
     assertThat(
             count(
-                "SELECT count(*) FROM billing_invoice WHERE status = 'PAID' AND"
-                    + " billing_period_start = ?",
+                "SELECT count(*) FROM billing_invoice WHERE status = 'PAID' AND billing_period_start = ?",
                 Timestamp.from(periodEnd)))
         .isEqualTo(1);
 
@@ -406,8 +402,7 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
     assertThat(conversions.status(principal).state()).isEqualTo(State.CONSENTED);
     assertThat(
             count(
-                "SELECT count(*) FROM billing_general_flat_rate_evidence WHERE paid_consent_id IS"
-                    + " NOT NULL"))
+                "SELECT count(*) FROM billing_general_flat_rate_evidence WHERE paid_consent_id IS NOT NULL"))
         .isEqualTo(2);
   }
 
@@ -450,9 +445,9 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
 
     conversions.consent(principal, consentRequest(conversions.status(principal)), null);
     jdbcTemplate.update(
-        "UPDATE billing_customer SET billing_key_encrypted = ?, billing_key_pg_environment ="
-            + " 'LIVE', billing_key_pg_merchant_id = 'live-merchant', billing_key_pg_credential_ref"
-            + " = 'live-credential' WHERE office_id = ?",
+        "UPDATE billing_customer SET billing_key_encrypted = ?, billing_key_pg_environment = 'LIVE',"
+            + " billing_key_pg_merchant_id = 'live-merchant',"
+            + " billing_key_pg_credential_ref = 'live-credential' WHERE office_id = ?",
         billingKeyCipher.encrypt("plain-billing-key-live"),
         office.officeId());
     assertBusiness(() -> firstPayment(principal), ErrorCode.PAYMENT_METHOD_REQUIRED);
@@ -498,9 +493,9 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
         .andExpect(jsonPath("$.monthlyAmountWon").value(42000));
     assertThat(
             count(
-                "SELECT count(*) FROM billing_flat_rate_contract WHERE office_id = ? AND quote_id ="
-                    + " ? AND monthly_amount_won = 42000 AND terms_version = 'v-next' AND"
-                    + " first_charge_eligible_at = ?",
+                "SELECT count(*) FROM billing_flat_rate_contract WHERE office_id = ? AND quote_id = ?"
+                    + " AND monthly_amount_won = 42000 AND terms_version = 'v-next'"
+                    + " AND first_charge_eligible_at = ?",
                 trial.officeId(),
                 java.util.UUID.fromString(quoteId),
                 Timestamp.from(trial.endsAt())))
