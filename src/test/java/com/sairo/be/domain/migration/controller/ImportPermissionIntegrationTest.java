@@ -82,7 +82,7 @@ class ImportPermissionIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 다른_사무소의_권한을_설정하지_못하고_소속_버전이_바뀌어도_대표가_끈_권한은_꺼져_있다() throws Exception {
+  void 중개보조원은_허용받아야_하고_소속_버전이_바뀌어도_대표가_끈_권한은_꺼져_있다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var employee = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
     Cookie boss = cookieOf(owner);
@@ -92,17 +92,35 @@ class ImportPermissionIntegrationTest extends ImportIntegrationTestBase {
     assertError(
         mockMvc.perform(jsonPutAs(PERMISSIONS + id, "{\"allowed\":true}", other, null)),
         ErrorCode.RESOURCE_NOT_FOUND);
-    change(boss, id, false);
     assertError(mockMvc.perform(authedGet(BATCHES, member)), ErrorCode.FORBIDDEN);
-    jdbcTemplate.update("UPDATE office_membership SET version = version + 1 WHERE id = ?", id);
-    assertError(mockMvc.perform(authedGet(BATCHES, member)), ErrorCode.FORBIDDEN);
-    mockMvc
-        .perform(authedGet(PERMISSIONS + "me", member))
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.allowed").value(false));
     change(boss, id, true);
-    jdbcTemplate.update("UPDATE office_membership SET version = version + 1 WHERE id = ?", id);
     mockMvc.perform(authedGet(BATCHES, member)).andExpect(status().isOk());
+    jdbcTemplate.update("UPDATE office_membership SET version = version + 1 WHERE id = ?", id);
+    assertError(mockMvc.perform(authedGet(BATCHES, member)), ErrorCode.FORBIDDEN);
+
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie agentCookie = cookieOf(agent);
+    long agentId = agent.membership().getId();
+    change(boss, agentId, false);
+    jdbcTemplate.update("UPDATE office_membership SET version = version + 1 WHERE id = ?", agentId);
+    assertError(mockMvc.perform(authedGet(BATCHES, agentCookie)), ErrorCode.FORBIDDEN);
+    change(boss, agentId, true);
+    jdbcTemplate.update("UPDATE office_membership SET version = version + 1 WHERE id = ?", agentId);
+    mockMvc.perform(authedGet(BATCHES, agentCookie)).andExpect(status().isOk());
+  }
+
+  @Test
+  void 유료_이전_지원으로_처리된_직원의_가져오기는_그_직원이_취소할_수_없다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie agentCookie = cookieOf(agent);
+    long batch = readyCustomerBatch(agentCookie, "C-1,합성고객,,,");
+    executeBatch(agentCookie, batch);
+    insertSupportRequest(owner.office().getId(), batch, "REQUESTED");
+    assertError(
+        mockMvc.perform(jsonPostAs(BATCHES + "/" + batch + "/cancel", "", agentCookie)),
+        ErrorCode.IMPORT_MANAGED_BY_SUPPORT);
+    assertThat(count("customer")).isEqualTo(1);
   }
 
   @Test
@@ -112,6 +130,7 @@ class ImportPermissionIntegrationTest extends ImportIntegrationTestBase {
     var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
     Cookie agentCookie = cookieOf(agent);
     Cookie deputyCookie = cookieOf(deputy);
+    change(cookieOf(owner), deputy.membership().getId(), true);
     executeBatch(agentCookie, readyPropertyBatch(agentCookie, "A-1,직원매물,시험로 1,,,,,"));
     executeBatch(deputyCookie, readyPropertyBatch(deputyCookie, "D-1,보조원매물,시험로 2,,,,,"));
     assertThat(

@@ -177,20 +177,18 @@ class ImportQueryIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 대표가_권한을_끈_직원은_모든_이전_엔드포인트를_호출할_수_없다() throws Exception {
+  void 대표가_권한을_끈_직원과_중개보조원은_모든_이전_엔드포인트를_호출할_수_없다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
     var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
-    for (var staff : java.util.List.of(agent, deputy)) {
-      mockMvc
-          .perform(
-              jsonPutAs(
-                  "/api/import-permissions/" + staff.membership().getId(),
-                  "{\"allowed\":false}",
-                  cookieOf(owner),
-                  null))
-          .andExpect(status().isOk());
-    }
+    mockMvc
+        .perform(
+            jsonPutAs(
+                "/api/import-permissions/" + agent.membership().getId(),
+                "{\"allowed\":false}",
+                cookieOf(owner),
+                null))
+        .andExpect(status().isOk());
     long batchId = readyCustomerBatch(cookieOf(owner), "C-1,홍길동,,,");
     String base = "/api/import-batches/" + batchId;
     Map<String, Function<Cookie, RequestBuilder>> endpoints = new LinkedHashMap<>();
