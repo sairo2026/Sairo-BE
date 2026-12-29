@@ -11,6 +11,7 @@ import com.sairo.be.domain.office.dto.response.OfficeRegistrationCancelResponse;
 import com.sairo.be.domain.office.dto.response.OfficeRegistrationCreateResponse;
 import com.sairo.be.domain.office.dto.response.OfficeRegistrationStatusResponse;
 import com.sairo.be.domain.office.dto.response.ReapplicationStartResponse;
+import com.sairo.be.domain.office.entity.Office;
 import com.sairo.be.domain.office.entity.OfficeMembershipStatus;
 import com.sairo.be.domain.office.entity.OfficeRegistration;
 import com.sairo.be.domain.office.entity.RegistrationActor;
@@ -26,6 +27,7 @@ import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.RequestRateLimiter;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.Optional;
 import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -72,14 +74,26 @@ public class OfficeRegistrationService {
   @Transactional(readOnly = true)
   public OfficeLookupResponse lookup(Long userId, OfficeLookupRequest request) {
     rateLimiter.hit(OfficeRateLimits.LOOKUP_USER, String.valueOf(userId));
+    String license = LicenseNumbers.normalize(request.realEstateLicenseNumber());
     Long existing =
-        officeRepository
-            .findByRegistrationAuthorityAndRealEstateLicenseNumber(
-                request.registrationAuthority().strip(), request.realEstateLicenseNumber().strip())
-            .map(office -> office.getId())
+        registeredOffice(
+                request.registrationAuthority().strip(), request.realEstateLicenseNumber(), license)
             .filter(officeId -> !internalTestOffices.isInternalTest(officeId))
             .orElse(null);
-    return new OfficeLookupResponse(existing);
+    return new OfficeLookupResponse(existing, LicenseNumbers.notice(license));
+  }
+
+  private Optional<Long> registeredOffice(String authority, String raw, String license) {
+    return officeRepository
+        .findByRegistrationAuthorityAndRealEstateLicenseNumber(authority, raw.strip())
+        .map(Office::getId)
+        .or(
+            () ->
+                officeRepository.findIdByLicenseKey(
+                    authority,
+                    LicenseNumbers.comparisonKey(license),
+                    LicenseNumbers.DASHES,
+                    LicenseNumbers.HYPHENS));
   }
 
   @Transactional
@@ -92,7 +106,8 @@ public class OfficeRegistrationService {
         OfficeInputRules.phone(
             "requestedRepresentativePhone", request.requestedRepresentativePhone());
     String authority = request.registrationAuthority().strip();
-    String license = request.realEstateLicenseNumber().strip();
+    String license =
+        LicenseNumbers.requireRegistrable(request.realEstateLicenseNumber(), businessNumber);
 
     rateLimiter.hit(OfficeRateLimits.REGISTRATION_ATTEMPT_USER, String.valueOf(userId));
     LegalNotice legalNotice =
@@ -102,9 +117,7 @@ public class OfficeRegistrationService {
     advisoryLock.lockForTransaction("office-registration:user:" + userId);
     advisoryLock.lockForTransaction("office-registration:business:" + businessNumber);
 
-    if (officeRepository
-        .findByRegistrationAuthorityAndRealEstateLicenseNumber(authority, license)
-        .isPresent()) {
+    if (registeredOffice(authority, request.realEstateLicenseNumber(), license).isPresent()) {
       throw new BusinessException(ErrorCode.OFFICE_ALREADY_EXISTS);
     }
     if (registrationRepository.existsByApplicantUserIdAndStatusIn(
@@ -142,7 +155,8 @@ public class OfficeRegistrationService {
         officeRepository.existsByBusinessRegistrationNumber(businessNumber)
             ? "DUPLICATE_BUSINESS_NUMBER"
             : null;
-    return OfficeRegistrationMapper.toCreateResponse(registration, warning);
+    return OfficeRegistrationMapper.toCreateResponse(
+        registration, warning, LicenseNumbers.notice(license));
   }
 
   @Transactional(readOnly = true)

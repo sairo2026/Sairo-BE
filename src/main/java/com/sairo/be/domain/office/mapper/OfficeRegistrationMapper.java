@@ -14,7 +14,7 @@ public final class OfficeRegistrationMapper {
   private OfficeRegistrationMapper() {}
 
   public static OfficeRegistrationCreateResponse toCreateResponse(
-      OfficeRegistration registration, String warning) {
+      OfficeRegistration registration, String warning, String licenseNumberNotice) {
     return new OfficeRegistrationCreateResponse(
         registration.getId(),
         registration.getStatus().name(),
@@ -22,7 +22,8 @@ public final class OfficeRegistrationMapper {
         TimeRules.toDisplayOffset(registration.getCreatedAt()),
         TimeRules.toDisplayOffset(registration.getUpdatedAt()),
         registration.getVersion(),
-        warning);
+        warning,
+        licenseNumberNotice);
   }
 
   public static OfficeRegistrationEvidenceResponse toEvidenceResponse(
