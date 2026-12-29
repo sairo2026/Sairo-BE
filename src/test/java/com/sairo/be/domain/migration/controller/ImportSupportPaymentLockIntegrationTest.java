@@ -23,6 +23,10 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.PaymentGateway;
 import com.sairo.be.global.port.PaymentGateway.PaymentResult;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
+import com.sairo.be.global.port.PaymentGatewayRouter;
+import com.sairo.be.global.port.PgEnvironment;
+import com.sairo.be.global.port.PgProvenance;
+import com.sairo.be.global.port.PgRoute;
 import com.sairo.be.global.port.stub.StubPaymentGateway;
 import com.sairo.be.global.security.OperatorStepUpState;
 import com.sairo.be.global.support.PaymentSendLock;
@@ -65,6 +69,7 @@ class ImportSupportPaymentLockIntegrationTest extends SupportIntegrationTestBase
   @MockitoSpyBean private StubPaymentGateway spiedGateway;
   @MockitoSpyBean private LiveChargingGuard liveChargingGuard;
   @MockitoSpyBean private ImportSupportPaymentRepository attempts;
+  @MockitoSpyBean private PaymentGatewayRouter router;
 
   private Object originalClassifiable;
   private Cookie cookie;
@@ -332,6 +337,67 @@ class ImportSupportPaymentLockIntegrationTest extends SupportIntegrationTestBase
     agePayment();
     assertThat(payments.settleUnfinished()).isEqualTo(1);
     confirm().andExpect(status().isOk()).andExpect(jsonPath("$.status").value("PAID"));
+    assertThat(spiedGateway.confirms()).hasSize(1);
+  }
+
+  @Test
+  void 도입_지원_승인을_기다리는_동안_잠금_접속이_끊기면_조회된_성공도_확정하지_않고_분류도_거절한다() throws Exception {
+    AtomicInteger settled = new AtomicInteger(-1);
+    AtomicReference<Optional<ErrorCode>> refused = new AtomicReference<>();
+    doAnswer(
+            invocation -> {
+              CompletableFuture.runAsync(
+                      () -> {
+                        loseSendLock();
+                        paymentGateway.resolve(orderId(), PaymentStatus.SUCCEEDED);
+                        settled.set(payments.settleUnfinished());
+                        refused.set(Optional.ofNullable(classify()));
+                      })
+                  .join();
+              return invocation.callRealMethod();
+            })
+        .when(spiedGateway)
+        .confirm(any());
+
+    confirm().andExpect(status().isOk()).andExpect(jsonPath("$.status").value("PAID"));
+
+    assertThat(settled).hasValue(0);
+    assertThat(refused.get()).contains(ErrorCode.PAYMENT_VERIFYING);
+    assertThat(classify()).isEqualTo(ErrorCode.PAYMENT_VERIFYING);
+    agePayment();
+    assertThat(classify()).isNull();
+  }
+
+  @Test
+  void 신규_결제가_닫혀도_원래_상점을_읽어_도입_지원_결제를_확정한다() throws Exception {
+    paymentGateway.throwOnNextCharge(new IllegalStateException("timeout"));
+    assertError(confirm(), ErrorCode.PAYMENT_VERIFYING);
+    paymentGateway.resolve(orderId(), PaymentStatus.SUCCEEDED);
+    agePayment();
+    doReturn(new PgRoute(PgRoute.Decision.LIVE_NOT_ENABLED, null, PgProvenance.UNKNOWN))
+        .when(router)
+        .forNewPayment();
+
+    assertThat(payments.settleUnfinished()).isEqualTo(1);
+
+    assertThat(supportStatus(requestId)).isEqualTo("PAID");
+    assertThat(spiedGateway.confirms()).hasSize(1);
+  }
+
+  @Test
+  void 도입_지원_결제를_보낸_상점을_찾을_수_없으면_확인_중으로_둔다() throws Exception {
+    paymentGateway.throwOnNextCharge(new IllegalStateException("timeout"));
+    assertError(confirm(), ErrorCode.PAYMENT_VERIFYING);
+    paymentGateway.resolve(orderId(), PaymentStatus.SUCCEEDED);
+    agePayment();
+    doReturn(new PgProvenance(PgEnvironment.TEST, "another-merchant", "another-credential"))
+        .when(spiedGateway)
+        .provenance();
+
+    assertThat(payments.settleUnfinished()).isZero();
+    assertError(confirm(), ErrorCode.PAYMENT_VERIFYING);
+
+    assertThat(supportStatus(requestId)).isEqualTo("ACCEPTED");
     assertThat(spiedGateway.confirms()).hasSize(1);
   }
 
