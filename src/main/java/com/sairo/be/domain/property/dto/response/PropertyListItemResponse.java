@@ -32,7 +32,13 @@ public record PropertyListItemResponse(
     @Schema(nullable = true) BigDecimal commonAreaSqm,
     @Schema(nullable = true) BigDecimal supplyAreaSqm,
     @Schema(nullable = true) BigDecimal landAreaSqm,
-    @Schema(nullable = true) BigDecimal grossFloorAreaSqm) {
+    @Schema(nullable = true) BigDecimal grossFloorAreaSqm,
+    @Schema(nullable = true) CoverPhoto coverPhoto) {
+
+  public record CoverPhoto(
+      Long photoId,
+      @Schema(description = "같은 출처의 작은 그림 경로이다. 만들 수 없는 사진이면 null이다.", nullable = true)
+          String thumbnailUrl) {}
 
   public record ActiveOfferSummary(
       String dealType,

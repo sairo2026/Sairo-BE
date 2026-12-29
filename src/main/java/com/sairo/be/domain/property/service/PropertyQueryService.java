@@ -156,6 +156,7 @@ public class PropertyQueryService {
             ? readRepository.findActiveOffers(ids)
             : readRepository.findMatchingOffers(officeId, ids, filter);
     Map<Long, LocalDate> leaseEnds = readRepository.findContractLeaseEnds(ids);
+    Map<Long, PropertyReadRepository.CoverPhotoRow> covers = readRepository.findCoverPhotos(ids);
     return rows.stream()
         .map(
             row ->
@@ -164,7 +165,8 @@ public class PropertyQueryService {
                     owners.getOrDefault(row.propertyId(), List.of()),
                     occupants.getOrDefault(row.propertyId(), List.of()),
                     offers.getOrDefault(row.propertyId(), List.of()),
-                    leaseEnds.get(row.propertyId())))
+                    leaseEnds.get(row.propertyId()),
+                    covers.get(row.propertyId())))
         .toList();
   }
 

@@ -41,7 +41,8 @@ public final class PropertyMapper {
       List<String> ownerNames,
       List<String> occupantNames,
       List<PropertyReadRepository.OfferRow> activeOffers,
-      java.time.LocalDate contractLeaseEnd) {
+      java.time.LocalDate contractLeaseEnd,
+      PropertyReadRepository.CoverPhotoRow cover) {
     String leaseSource = null;
     java.time.LocalDate leaseEnd = null;
     if (contractLeaseEnd != null) {
@@ -89,7 +90,20 @@ public final class PropertyMapper {
         row.commonAreaSqm(),
         row.supplyAreaSqm(),
         row.landAreaSqm(),
-        row.grossFloorAreaSqm());
+        row.grossFloorAreaSqm(),
+        coverPhoto(cover));
+  }
+
+  private static PropertyListItemResponse.CoverPhoto coverPhoto(
+      PropertyReadRepository.CoverPhotoRow cover) {
+    if (cover == null) {
+      return null;
+    }
+    String url =
+        cover.thumbnailAvailable()
+            ? "/api/properties/" + cover.propertyId() + "/photos/" + cover.photoId() + "/thumbnail"
+            : null;
+    return new PropertyListItemResponse.CoverPhoto(cover.photoId(), url);
   }
 
   public static PropertyDetailResponse toDetail(PropertyView view) {

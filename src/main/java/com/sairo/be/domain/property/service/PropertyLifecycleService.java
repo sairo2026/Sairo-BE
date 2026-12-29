@@ -5,13 +5,12 @@ import com.sairo.be.domain.property.entity.EntityLifecycleEvent;
 import com.sairo.be.domain.property.entity.Property;
 import com.sairo.be.domain.property.entity.PropertyCategory;
 import com.sairo.be.domain.property.entity.PropertyFieldValue;
-import com.sairo.be.domain.property.entity.PropertyPhoto;
 import com.sairo.be.domain.property.entity.RegistrationStage;
 import com.sairo.be.domain.property.mapper.PropertyMapper;
 import com.sairo.be.domain.property.repository.EntityLifecycleEventRepository;
 import com.sairo.be.domain.property.repository.PropertyArchiveRepository;
 import com.sairo.be.domain.property.repository.PropertyFieldValueRepository;
-import com.sairo.be.domain.property.repository.PropertyPhotoRepository;
+import com.sairo.be.domain.property.repository.PropertyPhotoThumbnailRepository;
 import com.sairo.be.domain.property.repository.PropertyRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -37,7 +36,7 @@ public class PropertyLifecycleService {
   private final PropertyRepository propertyRepository;
   private final PropertyArchiveRepository archiveRepository;
   private final EntityLifecycleEventRepository lifecycleEventRepository;
-  private final PropertyPhotoRepository photoRepository;
+  private final PropertyPhotoThumbnailRepository photoFiles;
   private final PropertyFieldValueRepository fieldValueRepository;
   private final PropertyGuard guard;
   private final PropertyViewAssembler assembler;
@@ -50,7 +49,7 @@ public class PropertyLifecycleService {
       PropertyRepository propertyRepository,
       PropertyArchiveRepository archiveRepository,
       EntityLifecycleEventRepository lifecycleEventRepository,
-      PropertyPhotoRepository photoRepository,
+      PropertyPhotoThumbnailRepository photoFiles,
       PropertyFieldValueRepository fieldValueRepository,
       PropertyGuard guard,
       PropertyViewAssembler assembler,
@@ -61,7 +60,7 @@ public class PropertyLifecycleService {
     this.propertyRepository = propertyRepository;
     this.archiveRepository = archiveRepository;
     this.lifecycleEventRepository = lifecycleEventRepository;
-    this.photoRepository = photoRepository;
+    this.photoFiles = photoFiles;
     this.fieldValueRepository = fieldValueRepository;
     this.guard = guard;
     this.assembler = assembler;
@@ -86,10 +85,7 @@ public class PropertyLifecycleService {
     }
     if (property.getRegistrationStage() == RegistrationStage.DRAFT
         && !archiveRepository.hasReferences(propertyId)) {
-      List<String> keys =
-          photoRepository.findByPropertyIdOrderBySortOrderAscIdAsc(propertyId).stream()
-              .map(PropertyPhoto::getObjectKey)
-              .toList();
+      List<String> keys = photoFiles.lockObjectKeys(propertyId);
       archiveRepository.deleteDraftRows(propertyId);
       afterCommit(() -> keys.forEach(objectStorage::delete));
       return;

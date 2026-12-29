@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.property.entity.PropertyPhoto;
 import com.sairo.be.domain.property.repository.PropertyPhotoRepository;
+import com.sairo.be.domain.property.repository.PropertyPhotoThumbnailRepository;
 import com.sairo.be.domain.property.repository.PropertyRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -34,6 +35,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 class PropertyPhotoStorageIntegrationTest extends PropertyIntegrationTestBase {
   @Autowired PropertyRepository properties;
   @Autowired PropertyPhotoRepository photos;
+  @Autowired PropertyPhotoThumbnailRepository thumbnails;
   @Autowired PropertyGuard guard;
   @Autowired PropertyViewAssembler assembler;
   @Autowired Clock clock;
@@ -60,6 +62,7 @@ class PropertyPhotoStorageIntegrationTest extends PropertyIntegrationTestBase {
     return new PropertyPhotoService(
         properties,
         photos,
+        thumbnails,
         guard,
         assembler,
         storage,

@@ -126,19 +126,21 @@ class OfficeDataPurgerIntegrationTest extends VisitOutcomeTestBase {
   void 지운_행의_파일은_저장소에서도_지운다() {
     long property = visit.base().propertyId();
     objectStorage.put("photos/a", new byte[] {1}, "image/png");
+    objectStorage.put("photos/a-small", new byte[] {1}, "image/jpeg");
     jdbcTemplate.update(
-        "INSERT INTO property_photo (property_id, object_key, sort_order) VALUES (?, 'photos/a',"
-            + " 1)",
+        "INSERT INTO property_photo (property_id, object_key, thumbnail_object_key, sort_order)"
+            + " VALUES (?, 'photos/a', 'photos/a-small', 1)",
         property);
 
     closeOffice();
     assertThat(targetService.plan("OFFICE_DATA", officeId, Instant.now()).fileTargets())
-        .containsExactly("photos/a");
+        .containsExactlyInAnyOrder("photos/a", "photos/a-small");
     targetService.execute(
         "OFFICE_DATA", officeId, targetService.plan("OFFICE_DATA", officeId, Instant.now()));
 
     assertThat(count("property_photo", "property_id = " + property)).isZero();
     assertThat(objectStorage.find("photos/a")).isEmpty();
+    assertThat(objectStorage.find("photos/a-small")).isEmpty();
   }
 
   @Test

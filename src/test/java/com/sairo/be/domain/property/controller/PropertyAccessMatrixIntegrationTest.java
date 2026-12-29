@@ -58,6 +58,9 @@ class PropertyAccessMatrixIntegrationTest extends PropertyIntegrationTestBase {
                 "image/png",
                 null));
     map.put(
+        "GET /api/properties/{id}/photos/{photoId}/thumbnail",
+        c -> authedGet("/api/properties/" + propertyId + "/photos/" + photoId + "/thumbnail", c));
+    map.put(
         "PATCH /api/properties/{id}/photos/{photoId}",
         c ->
             jsonPatchAs(
@@ -216,10 +219,11 @@ class PropertyAccessMatrixIntegrationTest extends PropertyIntegrationTestBase {
 
   private String rowsOf(long propertyId) {
     return jdbcTemplate.queryForObject(
-        "SELECT (SELECT p.version || ':' || p.updated_at::text || ':'"
-            + " || coalesce(p.deleted_at::text, '-') || ':' || p.occupancy_status FROM property p"
-            + " WHERE p.id = ?) || '|' || (SELECT coalesce(string_agg(ph.id || ':' || ph.sort_order,"
-            + " ',' ORDER BY ph.id), '-') FROM property_photo ph WHERE ph.property_id = ?)",
+        "SELECT (SELECT p.version || ':' || p.updated_at::text || ':' ||"
+            + " coalesce(p.deleted_at::text, '-') || ':' || p.occupancy_status FROM property p"
+            + " WHERE p.id = ?) || '|' || (SELECT coalesce(string_agg(ph.id || ':' ||"
+            + " ph.sort_order, ',' ORDER BY ph.id), '-') FROM property_photo ph WHERE"
+            + " ph.property_id = ?)",
         String.class,
         propertyId,
         propertyId);

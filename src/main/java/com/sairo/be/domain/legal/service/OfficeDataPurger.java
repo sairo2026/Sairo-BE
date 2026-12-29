@@ -2,6 +2,8 @@ package com.sairo.be.domain.legal.service;
 
 import com.sairo.be.global.support.TimeRules;
 import java.sql.Date;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -84,7 +86,7 @@ public class OfficeDataPurger {
           new Step("property_field_value", "property_id IN " + PROP, null),
           new Step("property_offer", "property_id IN " + PROP, null),
           new Step("property_owner_occupant", "office_id = :o", null),
-          new Step("property_photo", "property_id IN " + PROP, "object_key"),
+          new Step("property_photo", "property_id IN " + PROP, "object_key, thumbnail_object_key"),
           new Step("task", "office_id = :o", null),
           new Step("work_assignment_event", "office_id = :o", null),
           new Step("work_share", "office_id = :o", null),
@@ -267,11 +269,9 @@ public class OfficeDataPurger {
           .sql("SELECT " + step.fileColumn() + " FROM " + step.table() + " WHERE " + step.where())
           .param("o", officeId)
           .param("today", today)
-          .query(String.class)
+          .query(OfficeDataPurger::fileKeys)
           .list()
-          .stream()
-          .filter(java.util.Objects::nonNull)
-          .forEach(keys::add);
+          .forEach(keys::addAll);
     }
     return List.copyOf(keys);
   }
@@ -283,19 +283,25 @@ public class OfficeDataPurger {
     if (step.fileColumn() == null) {
       return jdbcClient.sql(sql).param("o", officeId).param("today", today).update();
     }
-    List<String> keys =
+    List<List<String>> rows =
         jdbcClient
             .sql(sql + " RETURNING " + step.fileColumn())
             .param("o", officeId)
             .param("today", today)
-            .query(String.class)
+            .query(OfficeDataPurger::fileKeys)
             .list();
-    for (String key : keys) {
-      if (key != null) {
-        files.add(key);
+    rows.forEach(files::addAll);
+    return rows.size();
+  }
+
+  private static List<String> fileKeys(ResultSet rs, int rowNum) throws SQLException {
+    List<String> keys = new ArrayList<>();
+    for (int column = 1; column <= rs.getMetaData().getColumnCount(); column++) {
+      if (rs.getString(column) != null) {
+        keys.add(rs.getString(column));
       }
     }
-    return keys.size();
+    return keys;
   }
 
   static String guard(String table, List<Reference> refs) {

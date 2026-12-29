@@ -51,6 +51,7 @@ jobs:
         env:
           TARGETED_TESTS: |
             *domain.property.*
+            *OfficeDataPurger*
             *ListSortTest
             *CustomerRelationIntegrationTest
             *CustomerAccessMatrixIntegrationTest

@@ -149,6 +149,8 @@ public class PropertyReadRepository {
       BigDecimal landAreaSqm,
       BigDecimal grossFloorAreaSqm) {}
 
+  public record CoverPhotoRow(long propertyId, long photoId, boolean thumbnailAvailable) {}
+
   public record OfferRow(
       long propertyId,
       long offerId,
@@ -883,6 +885,28 @@ public class PropertyReadRepository {
         rs.getBigDecimal("supply_area_sqm"),
         rs.getBigDecimal("land_area_sqm"),
         rs.getBigDecimal("gross_floor_area_sqm"));
+  }
+
+  public Map<Long, CoverPhotoRow> findCoverPhotos(Collection<Long> propertyIds) {
+    if (propertyIds.isEmpty()) {
+      return Map.of();
+    }
+    Map<Long, CoverPhotoRow> covers = new HashMap<>();
+    jdbcClient
+        .sql(
+            "SELECT DISTINCT ON (property_id) property_id, id,"
+                + " thumbnail_unavailable_at IS NULL AS thumbnail_available FROM property_photo"
+                + " WHERE property_id IN (:ids) ORDER BY property_id, sort_order, id")
+        .param("ids", propertyIds)
+        .query(
+            (rs, i) ->
+                new CoverPhotoRow(
+                    rs.getLong("property_id"),
+                    rs.getLong("id"),
+                    rs.getBoolean("thumbnail_available")))
+        .list()
+        .forEach(row -> covers.put(row.propertyId(), row));
+    return covers;
   }
 
   public Map<Long, List<OfferRow>> findActiveOffers(Collection<Long> propertyIds) {
