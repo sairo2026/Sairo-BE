@@ -76,7 +76,7 @@ public class OfficeRegistrationService {
         officeRepository
             .findByRegistrationAuthorityAndRealEstateLicenseNumber(
                 request.registrationAuthority().strip(), request.realEstateLicenseNumber().strip())
-            .map(Office::getId)
+            .map(office -> office.getId())
             .filter(officeId -> !internalTestOffices.isInternalTest(officeId))
             .orElse(null);
     return new OfficeLookupResponse(existing);
