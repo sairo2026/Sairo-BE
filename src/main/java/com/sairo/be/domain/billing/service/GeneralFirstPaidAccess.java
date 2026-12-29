@@ -268,8 +268,8 @@ public class GeneralFirstPaidAccess {
                            SELECT FROM billing_launch_promotion_enrollment e
                             WHERE e.offer <> 'NONE'
                               AND (e.office_id = o.id
-                                   OR (e.registration_authority, e.real_estate_license_number)
-                                      = (o.registration_authority, o.real_estate_license_number)))
+                                   OR (e.registration_authority, office_license_key(e.real_estate_license_number))
+                                      = (o.registration_authority, office_license_key(o.real_estate_license_number))))
                        AS other_benefit,
                    EXISTS (
                        SELECT FROM subscription_purchase_consent pc WHERE pc.subscription_id = s.id)
@@ -290,20 +290,20 @@ public class GeneralFirstPaidAccess {
                    EXISTS (
                        SELECT FROM billing_launch_promotion_enrollment e
                         WHERE e.office_id <> o.id
-                          AND (e.registration_authority, e.real_estate_license_number)
-                              = (o.registration_authority, o.real_estate_license_number))
+                          AND (e.registration_authority, office_license_key(e.real_estate_license_number))
+                              = (o.registration_authority, office_license_key(o.real_estate_license_number)))
                        AS identity_recorded_elsewhere,
                    EXISTS (
                        SELECT FROM office_registration r
                         WHERE r.resulting_office_id = o.id AND r.status = 'APPROVED'
                           AND r.reviewed_at IS NOT NULL AND r.reviewed_at <= :now
-                          AND (r.registration_authority, r.real_estate_license_number)
-                              = (o.registration_authority, o.real_estate_license_number))
+                          AND (r.registration_authority, office_license_key(r.real_estate_license_number))
+                              = (o.registration_authority, office_license_key(o.real_estate_license_number)))
                        AS verified,
                    EXISTS (
                        SELECT FROM billing_launch_promotion_target t
-                        WHERE (t.registration_authority, t.real_estate_license_number)
-                              = (o.registration_authority, o.real_estate_license_number))
+                        WHERE (t.registration_authority, office_license_key(t.real_estate_license_number))
+                              = (o.registration_authority, office_license_key(o.real_estate_license_number)))
                        AS special_target
               FROM office o
               JOIN subscription s ON s.office_id = o.id

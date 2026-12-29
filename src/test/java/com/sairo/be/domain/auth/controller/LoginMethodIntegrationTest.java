@@ -356,6 +356,39 @@ class LoginMethodIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
+  void 연결_링크의_상태는_링크를_받은_본인에게만_답한다() throws Exception {
+    Cookie owner = kakaoSessionFor(kakaoUser("8001018"));
+    Cookie other = kakaoSessionFor(kakaoUser("8001019"));
+    MvcResult sent =
+        mockMvc
+            .perform(
+                jsonPost(
+                    "/api/me/login-methods/email/verification",
+                    "{\"email\":\"link@example.com\"}",
+                    owner))
+            .andExpect(status().isAccepted())
+            .andReturn();
+    String ticket = AuthFlowSupport.json(sent).get("statusTicket").asString();
+
+    for (String body :
+        new String[] {
+          "{\"token\":\"" + flow.lastMailToken("link@example.com") + "\"}",
+          "{\"statusTicket\":\"" + ticket + "\"}"
+        }) {
+      assertError(
+          mockMvc.perform(jsonPost("/api/auth/email-verification/status", body)),
+          ErrorCode.TOKEN_INVALID);
+      assertError(
+          mockMvc.perform(jsonPost("/api/auth/email-verification/status", body, other)),
+          ErrorCode.TOKEN_INVALID);
+      mockMvc
+          .perform(jsonPost("/api/auth/email-verification/status", body, owner))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.state").value("PENDING"));
+    }
+  }
+
+  @Test
   void 가입_목적_토큰은_연결_인증에_쓸_수_없다() throws Exception {
     Cookie session = kakaoSessionFor(kakaoUser("8001008"));
     mockMvc.perform(

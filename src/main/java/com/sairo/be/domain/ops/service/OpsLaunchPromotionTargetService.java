@@ -147,7 +147,7 @@ public class OpsLaunchPromotionTargetService {
                        SET approved_by_operator_id = :actor
                      WHERE id = :id AND policy_version = :policyVersion AND approved_at IS NULL
                        AND (proposed_by_operator_id <> :actor OR :representative)
-                       AND registration_authority = :authority AND real_estate_license_number = :license
+                       AND registration_authority = :authority AND office_license_key(real_estate_license_number) = office_license_key(:license)
                        AND offer = :offer AND evidence_reference = :evidence
                     RETURNING id, policy_version, offer, proposed_at, approved_at
                     """),
@@ -183,7 +183,7 @@ public class OpsLaunchPromotionTargetService {
                     SELECT id, policy_version, offer, proposed_at, approved_at
                       FROM billing_launch_promotion_target
                      WHERE id = :id AND policy_version = :policyVersion
-                       AND registration_authority = :authority AND real_estate_license_number = :license
+                       AND registration_authority = :authority AND office_license_key(real_estate_license_number) = office_license_key(:license)
                        AND offer = :offer AND evidence_reference = :evidence
                     """),
                 confirmedIdentity)
