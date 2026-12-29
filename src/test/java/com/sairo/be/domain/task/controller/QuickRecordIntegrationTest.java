@@ -12,8 +12,10 @@ import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
+import java.time.OffsetDateTime;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 @IntegrationTest
 class QuickRecordIntegrationTest extends CustomerIntegrationTestBase {
@@ -116,6 +118,10 @@ class QuickRecordIntegrationTest extends CustomerIntegrationTestBase {
     saveDefaults(cookie);
     JsonNode first = created("/customers", "{\"name\":\"재전송\"}", cookie, "quick-1");
     JsonNode second = created("/customers", "{\"name\":\"재전송\"}", cookie, "quick-1");
+    assertThat(OffsetDateTime.parse(second.get("createdAt").asString()).toInstant())
+        .isEqualTo(OffsetDateTime.parse(first.get("createdAt").asString()).toInstant());
+    ((ObjectNode) first).remove("createdAt");
+    ((ObjectNode) second).remove("createdAt");
     assertThat(second).isEqualTo(first);
     assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM customer", Long.class))
         .isEqualTo(1);
