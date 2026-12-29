@@ -95,10 +95,6 @@ class PropertyPhotoStorageIntegrationTest extends PropertyIntegrationTestBase {
     assertThat(propertyVersion(id)).isEqualTo(1);
   }
 
-  private String storedKey(long photoId) {
-    return photos.findById(photoId).orElseThrow().getObjectKey();
-  }
-
   @Test
   void 등록은_외부_롤백에서_객체를_회수하고_삭제는_커밋될_때만_객체를_지운다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
@@ -108,10 +104,9 @@ class PropertyPhotoStorageIntegrationTest extends PropertyIntegrationTestBase {
         tx.execute(
             status -> {
               var uploaded = service.upload(owner.principal(), id, png(), null, null);
-              String stored = storedKey(uploaded.photoId());
-              assertThat(objectStorage.find(stored)).isPresent();
+              assertThat(objectStorage.find(uploaded.objectKey())).isPresent();
               status.setRollbackOnly();
-              return stored;
+              return uploaded.objectKey();
             });
     assertThat(objectStorage.find(key)).isEmpty();
     assertThat(photos.countByPropertyId(id)).isZero();
@@ -122,7 +117,7 @@ class PropertyPhotoStorageIntegrationTest extends PropertyIntegrationTestBase {
           service.delete(owner.principal(), id, kept.photoId());
           status.setRollbackOnly();
         });
-    assertThat(objectStorage.find(storedKey(kept.photoId()))).isPresent();
+    assertThat(objectStorage.find(kept.objectKey())).isPresent();
     assertThat(photos.existsById(kept.photoId())).isTrue();
     assertThat(propertyVersion(id)).isEqualTo(2);
   }
@@ -174,7 +169,7 @@ class PropertyPhotoStorageIntegrationTest extends PropertyIntegrationTestBase {
               BusinessException.class,
               ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
       assertThat(objectStorage.find(key.get())).isEmpty();
-      assertThat(objectStorage.find(storedKey(kept.photoId()))).isPresent();
+      assertThat(objectStorage.find(kept.objectKey())).isPresent();
       assertThat(photos.countByPropertyId(id)).isOne();
       assertThat(propertyVersion(id)).isEqualTo(2);
     }

@@ -138,7 +138,7 @@ public final class PropertyMapper {
                 photo ->
                     new PropertyDetailResponse.PhotoItem(
                         photo.getId(),
-                        photoKey(photo),
+                        photo.getObjectKey(),
                         photo.getDescription(),
                         photo.getSortOrder(),
                         view.photoUrls().get(photo.getId()),
@@ -237,7 +237,7 @@ public final class PropertyMapper {
                 photo ->
                     new PropertyUpdateResponse.PhotoItem(
                         photo.getId(),
-                        photoKey(photo),
+                        photo.getObjectKey(),
                         photo.getDescription(),
                         photo.getSortOrder()))
             .toList(),
@@ -281,15 +281,11 @@ public final class PropertyMapper {
         .toList();
   }
 
-  private static String photoKey(PropertyPhoto photo) {
-    return "photo-" + photo.getId();
-  }
-
   public static PropertyPhotoResponse toPhotoResponse(
       PropertyPhoto photo, Property property, String url, Instant urlExpiresAt) {
     return new PropertyPhotoResponse(
         photo.getId(),
-        photoKey(photo),
+        photo.getObjectKey(),
         photo.getDescription(),
         photo.getSortOrder(),
         url,

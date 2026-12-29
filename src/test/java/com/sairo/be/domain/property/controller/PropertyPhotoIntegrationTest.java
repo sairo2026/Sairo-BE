@@ -50,7 +50,8 @@ class PropertyPhotoIntegrationTest extends PropertyIntegrationTestBase {
         .andExpect(jsonPath("$.officeId").value(owner.office().getId()))
         .andExpect(jsonPath("$.version").value(2))
         .andExpect(
-            jsonPath("$.objectKey").value(org.hamcrest.Matchers.matchesPattern("photo-[0-9]+")));
+            jsonPath("$.objectKey")
+                .value(org.hamcrest.Matchers.startsWith("properties/" + id + "/")));
     String key =
         jdbcTemplate.queryForObject(
             "SELECT object_key FROM property_photo WHERE property_id = ?", String.class, id);

@@ -43,8 +43,5 @@ public record PropertyUpdateResponse(
     Long version) {
 
   public record PhotoItem(
-      Long photoId,
-      @Schema(description = "사진을 구분하는 값이다. 저장 위치가 아니다.") String objectKey,
-      @Schema(nullable = true) String description,
-      int sortOrder) {}
+      Long photoId, String objectKey, @Schema(nullable = true) String description, int sortOrder) {}
 }
