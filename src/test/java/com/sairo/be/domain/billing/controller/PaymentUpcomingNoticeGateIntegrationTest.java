@@ -59,6 +59,22 @@ class PaymentUpcomingNoticeGateIntegrationTest extends PaymentTestBase {
   }
 
   @Test
+  void 끝_네_자리를_모르는_카드의_결제_예정_안내에는_가려진_번호를_쓰지_않는다() {
+    Ready ready = dueInThreeDays(true, true);
+    jdbcTemplate.update(
+        "UPDATE billing_customer SET card_last4 = '159*' WHERE office_id = ?",
+        ready.owner().office().getId());
+    planNoticeJobs.runPaymentUpcomingNotices(Instant.now());
+
+    assertThat(payments(ready.owner().user().getId()))
+        .singleElement()
+        .asString()
+        .contains("결제됩니다")
+        .doesNotContain("159")
+        .doesNotContain("끝자리");
+  }
+
+  @Test
   void 청구가_닫혀_있으면_아무것도_보내지_않고_열린_뒤_같은_기간_안에_한_번_보낸다() {
     Ready ready = dueInThreeDays(true, true);
     long userId = ready.owner().user().getId();
