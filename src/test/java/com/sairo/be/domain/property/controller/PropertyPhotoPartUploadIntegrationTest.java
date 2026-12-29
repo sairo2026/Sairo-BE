@@ -2,6 +2,12 @@ package com.sairo.be.domain.property.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -12,30 +18,49 @@ import com.sairo.be.domain.migration.service.ImportLargeUploadPolicy;
 import com.sairo.be.domain.migration.service.ImportUploadScheduler;
 import com.sairo.be.domain.migration.service.ImportUploadSplitter;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
-import com.sairo.be.domain.property.service.PhotoSanitizer;
+import com.sairo.be.domain.property.dto.response.PropertyPhotoResponse;
 import com.sairo.be.domain.property.service.PhotoSanitizerTest;
+import com.sairo.be.domain.property.service.PropertyPhotoPartUploadService;
+import com.sairo.be.domain.property.service.PropertyPhotoService;
+import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.PartUploads;
 import com.sairo.be.global.support.HmacSupport;
+import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.PropertyIntegrationTestBase;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.Arrays;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.web.multipart.MultipartFile;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 @IntegrationTest
-@TestPropertySource(properties = "sairo.property-photo-part-upload-enabled=true")
+@TestPropertySource(
+    properties = {
+      "sairo.property-photo-part-upload-enabled=true",
+      "sairo.document-part-upload-enabled=true",
+      "sairo.part-upload-receive-slots=1"
+    })
 class PropertyPhotoPartUploadIntegrationTest extends PropertyIntegrationTestBase {
 
   private static final int PART = ImportLargeUploadPolicy.PART_BYTES;
@@ -43,6 +68,10 @@ class PropertyPhotoPartUploadIntegrationTest extends PropertyIntegrationTestBase
 
   @Autowired private ImportUploadRepository uploads;
   @Autowired private ImportUploadSplitter splitter;
+  @Autowired private PartUploads parts;
+  @Autowired private PropertyPhotoService photos;
+  @Autowired private IdempotentRequests idempotency;
+  @Autowired private ObjectMapper mapper;
 
   private TestData.Staff owner;
   private Cookie cookie;
@@ -123,7 +152,7 @@ class PropertyPhotoPartUploadIntegrationTest extends PropertyIntegrationTestBase
     assertThat(photo.get("description").asString()).isEqualTo("거실");
     assertThat(photo.get("sortOrder").intValue()).isEqualTo(7);
     assertThat(objectStorage.find(photo.get("objectKey").asString()).orElseThrow())
-        .isEqualTo(PhotoSanitizer.sanitize(content).content());
+        .isEqualTo(PhotoSanitizerTest.jpegWithoutExif());
     assertThat(count("import_upload_part")).isZero();
     mockMvc
         .perform(authedGet(url + "/" + id, cookie))
@@ -216,5 +245,178 @@ class PropertyPhotoPartUploadIntegrationTest extends PropertyIntegrationTestBase
                 "SELECT status FROM import_upload WHERE kind = 'REGISTRATION_EVIDENCE'",
                 String.class))
         .isEqualTo("UPLOADING");
+  }
+
+  private PropertyPhotoPartUploadService afterRead(Runnable action) {
+    PartUploads interrupted = mock(PartUploads.class, delegatesTo(parts));
+    doAnswer(
+            call -> {
+              MultipartFile file = parts.read(call.getArgument(0), call.getArgument(1));
+              action.run();
+              return file;
+            })
+        .when(interrupted)
+        .read(any(), anyLong());
+    return new PropertyPhotoPartUploadService(interrupted, photos, idempotency, mapper);
+  }
+
+  private PropertyPhotoResponse complete(PropertyPhotoPartUploadService service, long uploadId) {
+    return service.complete(owner.principal(), propertyId, uploadId, "거실", 7);
+  }
+
+  private long uploaded(int existingPhotos) throws Exception {
+    for (int photo = 1; photo <= existingPhotos; photo++) {
+      jdbcTemplate.update(
+          "INSERT INTO property_photo (property_id, object_key, sort_order) VALUES (?, ?, ?)",
+          propertyId,
+          "properties/" + propertyId + "/" + photo,
+          photo);
+    }
+    byte[] content = jpeg(5_000);
+    long id = started(content).get("uploadId").longValue();
+    part(cookie, id, 0, content).andExpect(status().isNoContent());
+    return id;
+  }
+
+  @Test
+  void 열아홉_장에서_같은_완료_요청이_먼저_끝나도_뒤의_요청은_같은_사진을_받는다() throws Exception {
+    long id = uploaded(19);
+    var first = new AtomicReference<PropertyPhotoResponse>();
+    var plain = afterRead(() -> {});
+
+    PropertyPhotoResponse second = complete(afterRead(() -> first.set(complete(plain, id))), id);
+
+    assertThat(second.photoId()).isEqualTo(first.get().photoId());
+    assertThat(count("property_photo")).isEqualTo(20);
+    assertThat(objectStorage.find(first.get().objectKey())).isPresent();
+  }
+
+  @Test
+  void 열아홉_장에서_같은_완료_요청_두_개가_동시에_끝나도_한_장만_늘고_둘_다_같은_사진을_받는다() throws Exception {
+    long id = uploaded(19);
+    var bothRead = new CyclicBarrier(2);
+    var service =
+        afterRead(
+            () -> {
+              try {
+                bothRead.await(10, TimeUnit.SECONDS);
+              } catch (Exception e) {
+                throw new AssertionError(e);
+              }
+            });
+    try (var pool = Executors.newFixedThreadPool(2)) {
+      var first = pool.submit(() -> complete(service, id));
+      var second = pool.submit(() -> complete(service, id));
+      assertThat(second.get(20, TimeUnit.SECONDS).photoId())
+          .isEqualTo(first.get(20, TimeUnit.SECONDS).photoId());
+    }
+    assertThat(count("property_photo")).isEqualTo(20);
+    assertThat(count("import_upload_part")).isZero();
+  }
+
+  @Test
+  void 스무_장이_찬_매물에는_다른_올리기를_완료해도_등록하지_않는다() throws Exception {
+    long id = uploaded(19);
+    uploadedPhoto();
+    assertError(complete(cookie, id), ErrorCode.INVALID_REQUEST)
+        .andExpect(jsonPath("$.fieldErrors[0].field").value("file"))
+        .andExpect(jsonPath("$.fieldErrors[0].code").value("OUT_OF_RANGE"));
+    assertThat(count("property_photo")).isEqualTo(20);
+  }
+
+  private void uploadedPhoto() {
+    jdbcTemplate.update(
+        "INSERT INTO property_photo (property_id, object_key) VALUES (?, 'properties/last')",
+        propertyId);
+  }
+
+  @Test
+  void 완료하는_사이에_취소하거나_기한이_지나_정리되면_사진을_등록하지_않는다() throws Exception {
+    PartUploads.Target target =
+        new PartUploads.Target(
+            PartUploads.Kind.PROPERTY_PHOTO,
+            propertyId,
+            owner.principal().userId(),
+            owner.principal().officeId(),
+            owner.principal().membershipId());
+    var scheduler = new ImportUploadScheduler(uploads, splitter, Clock.systemUTC());
+    uploaded(0);
+    for (Runnable interruption :
+        new Runnable[] {
+          () -> parts.cancel(target, latestUpload()),
+          () -> {
+            jdbcTemplate.update(
+                "UPDATE import_upload SET updated_at = now() - interval '61 minutes'");
+            scheduler.purge();
+          }
+        }) {
+      long id = latestUpload();
+      assertThatThrownBy(() -> complete(afterRead(interruption), id))
+          .isInstanceOfSatisfying(
+              BusinessException.class,
+              e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.INVALID_TRANSITION));
+      assertThat(count("property_photo")).isZero();
+      assertThat(count("import_upload_part")).isZero();
+      assertThat(propertyVersion(propertyId)).isEqualTo(1);
+      uploaded(0);
+    }
+  }
+
+  private long latestUpload() {
+    return jdbcTemplate.queryForObject("SELECT max(id) FROM import_upload", Long.class);
+  }
+
+  @Test
+  void 동시에_받는_조각_수를_넘으면_본문을_읽지_않고_잠시_뒤에_다시_보내게_한다() throws Exception {
+    byte[] content = jpeg(5_000);
+    long photo = started(content).get("uploadId").longValue();
+    PartUploads.Target photoTarget =
+        new PartUploads.Target(
+            PartUploads.Kind.PROPERTY_PHOTO,
+            propertyId,
+            owner.principal().userId(),
+            owner.principal().officeId(),
+            owner.principal().membershipId());
+    PartUploads.Target documentTarget =
+        new PartUploads.Target(
+            PartUploads.Kind.CONTRACT_DOCUMENT,
+            1,
+            owner.principal().userId(),
+            owner.principal().officeId(),
+            owner.principal().membershipId());
+    long document =
+        parts
+            .start(
+                documentTarget,
+                new PartUploads.Start(
+                    "a.pdf", (long) content.length, HmacSupport.sha256Hex(content)))
+            .uploadId();
+    var unread = new ByteArrayInputStream(content);
+    var asked = new AtomicBoolean();
+    var rejected = new AtomicReference<BusinessException>();
+    InputStream slow =
+        new ByteArrayInputStream(content) {
+          @Override
+          public synchronized int read(byte[] buffer, int offset, int length) {
+            if (asked.compareAndSet(false, true)) {
+              try {
+                parts.receive(documentTarget, document, 0, unread, content.length);
+              } catch (BusinessException e) {
+                rejected.set(e);
+              }
+            }
+            return super.read(buffer, offset, length);
+          }
+        };
+
+    parts.receive(photoTarget, photo, 0, slow, content.length);
+
+    assertThat(rejected.get()).isNotNull();
+    assertThat(rejected.get().getErrorCode()).isEqualTo(ErrorCode.RATE_LIMITED);
+    assertThat(rejected.get().getDetails()).containsEntry("retryAfterSeconds", 2L);
+    assertThat(unread.available()).isEqualTo(content.length);
+    assertThat(parts.progress(photoTarget, photo).receivedParts()).containsExactly(0);
+    parts.receive(documentTarget, document, 0, unread, content.length);
+    assertThat(parts.progress(documentTarget, document).receivedParts()).containsExactly(0);
   }
 }
