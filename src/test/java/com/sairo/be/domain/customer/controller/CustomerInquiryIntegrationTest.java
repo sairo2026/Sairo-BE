@@ -178,6 +178,34 @@ class CustomerInquiryIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
+  void 합친_고객의_연락_가능_시간이_스무_건을_넘으면_더_있다고_알린다() throws Exception {
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    String hours = "/api/customers/" + customer + "/contact-hours";
+    for (int i = 0; i < 21; i++) {
+      long merged = insertCustomer(office, member, "합친 고객 " + i);
+      mergeRow(customer, merged, member);
+      jdbcTemplate.update(
+          "INSERT INTO customer_contact_hours (customer_id, office_id, windows, updated_at) VALUES"
+              + " (?, ?, '[]', now())",
+          merged,
+          office);
+    }
+    mockMvc
+        .perform(authedGet(hours, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.mergedHours.length()").value(20))
+        .andExpect(jsonPath("$.mergedHoursHasMore").value(false));
+
+    saveHours(customer, "FRI", "남는 고객");
+    mockMvc
+        .perform(authedGet(hours, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.mergedHours.length()").value(20))
+        .andExpect(jsonPath("$.mergedHoursHasMore").value(true));
+  }
+
+  @Test
   void 합친_뒤에도_연락_가능_시간이_사라지지_않고_남은_고객의_값을_먼저_보인다() throws Exception {
     long office = owner.office().getId();
     long member = owner.membership().getId();

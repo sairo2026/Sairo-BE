@@ -289,11 +289,12 @@ public class CustomerInquiryService {
     List<Long> merged = new ArrayList<>(readRepository.mergedSet(officeId, customerId));
     merged.remove(customerId);
     List<HoursRow> history =
-        merged.isEmpty() ? List.of() : repository.hours(officeId, merged, MAX_MERGED_HOURS + 1);
+        merged.isEmpty() ? List.of() : repository.hours(officeId, merged, MAX_MERGED_HOURS + 2);
     HoursRow shown = own != null || history.isEmpty() ? own : history.getFirst();
+    List<HoursRow> rest = history.stream().filter(row -> row != shown).toList();
+    boolean hasMore = rest.size() > MAX_MERGED_HOURS;
     List<MergedContactHours> others =
-        history.stream()
-            .filter(row -> row != shown)
+        rest.stream()
             .limit(MAX_MERGED_HOURS)
             .map(
                 row ->
@@ -304,7 +305,7 @@ public class CustomerInquiryService {
                         TimeRules.toDisplayOffset(row.updatedAt())))
             .toList();
     if (shown == null) {
-      return new ContactHours(customerId, List.of(), null, null, 0, null, others);
+      return new ContactHours(customerId, List.of(), null, null, 0, null, others, hasMore);
     }
     return new ContactHours(
         customerId,
@@ -313,7 +314,8 @@ public class CustomerInquiryService {
         TimeRules.toDisplayOffset(shown.updatedAt()),
         own == null ? 0 : own.version(),
         own == null ? shown.customerId() : null,
-        others);
+        others,
+        hasMore);
   }
 
   private List<ContactWindow> windowsOf(HoursRow row) {
