@@ -1,6 +1,7 @@
 package com.sairo.be.global.security.scope;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.SoftAssertions.assertSoftly;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.support.CustomerIntegrationTestBase;
@@ -146,6 +147,7 @@ class RecordScopeClosedIntegrationTest extends CustomerIntegrationTestBase {
             ? response
                 .getContentAsString(StandardCharsets.UTF_8)
                 .replaceAll("\"traceId\":\"[^\"]*\"", "")
+                .replaceAll("\"asOf\":\"[^\"T]*T[^\"]*\"", "\"asOf\":\"\"")
             : type);
   }
 
@@ -204,6 +206,11 @@ class RecordScopeClosedIntegrationTest extends CustomerIntegrationTestBase {
 
     Map<String, String> after = answers();
 
-    before.forEach((route, answer) -> assertThat(after.get(route)).as(route).isEqualTo(answer));
+    assertThat(after).containsOnlyKeys(before.keySet());
+    assertSoftly(
+        softly ->
+            before.forEach(
+                (route, answer) ->
+                    softly.assertThat(after.get(route)).as(route).isEqualTo(answer)));
   }
 }
