@@ -162,9 +162,9 @@ class StaffWorkOverlapIntegrationTest extends ImportIntegrationTestBase {
   }
 
   private long drafts(Cookie cookie) throws Exception {
-    long batch =
-        readyPropertyBatch(cookie, "P-1,가람,시험로 1,,,,,", "P-2,나래,시험로 2,,,,,", "P-3,다온,시험로 3,,,,,");
+    long batch = readyPropertyBatch(cookie, "P-1,가람,,,,,,", "P-2,나래,,,,,,", "P-3,다온,,,,,,");
     executeBatch(cookie, batch);
+    jdbcTemplate.update("UPDATE property SET address = '시험로 ' || id");
     return batch;
   }
 

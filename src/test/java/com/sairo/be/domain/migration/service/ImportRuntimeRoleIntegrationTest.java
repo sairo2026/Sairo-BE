@@ -177,9 +177,10 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     as(
         MEMBER,
         () -> {
-          long batch = readyPropertyBatch(member, "P-1,합성하나,시험로 1,,,,,", "P-2,합성둘,시험로 2,,,,,");
+          long batch = readyPropertyBatch(member, "P-1,합성하나,,,,,,", "P-2,합성둘,,,,,,");
           executeBatch(member, batch);
           assertThat(batchStatus(batch)).isEqualTo("COMPLETED");
+          jdbcTemplate.update("UPDATE property SET address = '시험로 ' || id");
           long job =
               id(
                   jsonPostAs(
@@ -238,8 +239,9 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
   void 운영_서버_권한으로는_정리만_하고_직원의_가져오기_권한은_읽지_못한다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie boss = cookieOf(owner);
-    long batch = readyPropertyBatch(boss, "P-1,합성하나,시험로 1,,,,,");
+    long batch = readyPropertyBatch(boss, "P-1,합성하나,,,,,,");
     executeBatch(boss, batch);
+    jdbcTemplate.update("UPDATE property SET address = '시험로 ' || id");
     long job =
         id(
             jsonPostAs(
