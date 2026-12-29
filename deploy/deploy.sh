@@ -66,17 +66,8 @@ fi
 
 CHANGE_WINDOW_RULE="kst-0000-0700"
 CHANGE_WINDOW_CLOCK_URL="https://sts.${AWS_REGION}.amazonaws.com/"
-if [[ "$(readlink -m "${COMPOSE_DIR}")" == "/opt/sairo" && -n "${SAIRO_DEPLOY_NOW_EPOCH:-}" ]]; then
-  echo "[deploy] SAIRO_DEPLOY_NOW_EPOCH is not accepted on the production host" >&2
-  exit 1
-fi
-
 change_window_now() {
   local header remote current skew
-  if [[ -n "${SAIRO_DEPLOY_NOW_EPOCH:-}" ]]; then
-    printf '%s %s\n' "${SAIRO_DEPLOY_NOW_EPOCH}" "${SAIRO_DEPLOY_NOW_EPOCH}"
-    return 0
-  fi
   header="$(curl -sSI --max-time 5 "${CHANGE_WINDOW_CLOCK_URL}" 2>/dev/null \
     | tr -d '\r' | sed -n 's/^[Dd][Aa][Tt][Ee]: *//p' || true)"
   [[ -n "${header}" ]] || return 1
@@ -140,7 +131,7 @@ OVERLAP_MIN_AVAILABLE_MB="${OVERLAP_MIN_AVAILABLE_MB:-900}"
 DRAIN_SECONDS="${DRAIN_SECONDS:-5}"
 DRAIN_MAX_SECONDS="${DRAIN_MAX_SECONDS:-120}"
 WORK_DRAIN_SECONDS="${WORK_DRAIN_SECONDS:-600}"
-ALLOW_INTERRUPTION="${SAIRO_ALLOW_INTERRUPTION:-false}"
+STOP_GRACE_SECONDS=1860
 NGINX_UNCERTAIN=false
 NGINX_REVISION=0
 if [[ "${DEPLOY_MODE}" != "auto" && "${DEPLOY_MODE}" != "in-place" ]]; then
@@ -1230,6 +1221,9 @@ deploy_tag() {
   echo "[deploy] pulling ${tag} for ${service}"
   IMAGE_TAG="${tag}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
     docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" pull "${service}"
+  if [ "${tag}" = "${IMAGE_TAG}" ] && ! require_change_window $((HEALTH_WAIT_SECONDS + 120)) "starting ${service}"; then
+    return 1
+  fi
   echo "[deploy] starting ${tag} as ${service}"
   IMAGE_TAG="${tag}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
     docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" up -d "${service}"
@@ -1387,14 +1381,15 @@ drain_work() {
 }
 
 retire_service() {
-  local port="$1" service="$2" containers
+  local port="$1" service="$2" purpose="${3:-release}" containers
   if [ "${NGINX_UNCERTAIN}" != "true" ] \
-    && containers="$(compose_run ps --status running -q "${service}")"; then
+    && containers="$(compose_run ps --status running --status restarting --status paused -q "${service}")"; then
     if [ -z "${containers}" ]; then
       return 0
     fi
     if drain_connections "${port}" && drain_work "${containers}" \
-      && require_change_window 30 "stopping ${service}" && stop_service "${service}"; then
+      && { [ "${purpose}" = "recovery" ] || require_change_window 120 "stopping ${service}"; } \
+      && stop_service "${service}"; then
       return 0
     fi
   fi
@@ -1408,7 +1403,7 @@ stop_service() {
     return 1
   fi
   IMAGE_TAG="${IMAGE_TAG}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
-    docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" stop "$@"
+    docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" stop -t "${STOP_GRACE_SECONDS}" "$@"
 }
 
 service_for_port() {
@@ -1752,7 +1747,6 @@ FIRST_SPLIT_ABANDONED=false
 if [ "${SPLIT_FLOW}" = "split" ] && [ "${SPLIT_ACTIVE}" != "true" ]; then
   FIRST_SPLIT=true
 fi
-OPS_ROUTE_DOWN=false
 OPS_SWITCHED=false
 OPS_ACTIVE_PORT="${OPS_PORT}"
 OPS_ACTIVE_SERVICE="${OPS_SERVICE}"
@@ -1765,28 +1759,42 @@ split_overlap_requested() {
 }
 
 split_preflight() {
-  local available needed port
+  local available needed member_port ops_port idle_member="" idle_ops="" idle_ops_port="" leftover
   if [ "${SPLIT_FLOW}" != "split" ] || [ "${SPLIT_ACTIVE}" != "true" ]; then
     return 0
   fi
   if ! split_overlap_requested; then
-    if [ "${ALLOW_INTERRUPTION}" = "true" ]; then
-      return 0
-    fi
     echo "[deploy] an in-place replacement interrupts the live runtimes and is not allowed" >&2
     return 1
   fi
-  port="$(nginx_current_port || true)"
-  if [ "${port}" = "${SLOT_PRIMARY_PORT}" ] || [ "${port}" = "${SLOT_ALT_PORT}" ]; then
-    port="$(other_port "${port}")"
-    retire_service "${port}" "$(service_for_port "${port}")" || return 1
+  member_port="$(nginx_current_port || true)"
+  ops_port="$(nginx_current_ops_port || true)"
+  if [ "${member_port}" = "${SLOT_PRIMARY_PORT}" ] || [ "${member_port}" = "${SLOT_ALT_PORT}" ]; then
+    idle_member="$(service_for_port "$(other_port "${member_port}")")"
   fi
-  port="$(nginx_current_ops_port || true)"
-  if [ "${port}" = "${OPS_PORT}" ]; then
-    retire_service "${OPS_ALT_PORT}" "${OPS_ALT_SERVICE}" || return 1
-  elif [ "${port}" = "${OPS_ALT_PORT}" ]; then
-    retire_service "${OPS_PORT}" "${OPS_SERVICE}" || return 1
+  case "${ops_port}" in
+    "${OPS_PORT}") idle_ops="${OPS_ALT_SERVICE}" idle_ops_port="${OPS_ALT_PORT}" ;;
+    "${OPS_ALT_PORT}") idle_ops="${OPS_SERVICE}" idle_ops_port="${OPS_PORT}" ;;
+  esac
+  if [ -z "${idle_member}" ] || [ -z "${idle_ops}" ]; then
+    echo "[deploy] the live member and operator ports could not be read from nginx" >&2
+    return 1
   fi
+  if ! { probe_slot "${member_port}" /api/me 401 && probe_slot "${ops_port}" /api/ops/me 401; }; then
+    leftover="$(compose_run ps --status running --status restarting --status paused -q "${idle_member}" "${idle_ops}")" \
+      || return 1
+    if [ -n "${leftover}" ]; then
+      echo "[deploy] a routed instance does not answer while an idle instance runs, the live route is ambiguous" >&2
+      return 1
+    fi
+  fi
+  OPS_ROUTE_PORT="${ops_port}"
+  if ! nginx_apply "${member_port}" "" "" split; then
+    echo "[deploy] the live nginx route could not be confirmed" >&2
+    return 1
+  fi
+  retire_service "$(other_port "${member_port}")" "${idle_member}" || return 1
+  retire_service "${idle_ops_port}" "${idle_ops}" || return 1
   needed=$((OPS_OVERLAP_MIN_AVAILABLE_MB + SPLIT_OVERLAP_MIN_AVAILABLE_MB))
   available="$(available_memory_mb)"
   if [[ ! "${available}" =~ ^[0-9]+$ ]] || [ "${available}" -lt "${needed}" ]; then
@@ -1801,7 +1809,7 @@ revert_operator_slot() {
   if nginx_apply "${ACTIVE_PORT}" "" "" split; then
     OPS_SWITCHED=false
     echo "[deploy] nginx routes the operator paths back to ${OPS_ACTIVE_SERVICE}" >&2
-    retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" || true
+    retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" recovery || true
   else
     echo "[deploy] ACTION REQUIRED: the operator paths stay on ${OPS_TARGET_SERVICE}, both operator instances are left running" >&2
     OPS_SWITCHED=false
@@ -1814,22 +1822,13 @@ restore_split_routing() {
   if [ "${exit_code}" -ne 0 ] && [ "${FIRST_SPLIT}" = "true" ] && [ "${FIRST_SPLIT_COMMITTED}" != "true" ]; then
     abandon_first_split
   fi
-  if [ "${OPS_ROUTE_DOWN}" = "true" ]; then
-    if nginx_apply "${ACTIVE_PORT}" "" "" split; then
-      OPS_ROUTE_DOWN=false
-      MAINTENANCE_ACTIVE=false
-      echo "[deploy] nginx routes the operator paths to ${OPS_ACTIVE_SERVICE} again"
-    else
-      echo "[deploy] WARNING: nginx still marks the operator route down, deploy again or restore ${NGINX_ROUTE_CONF} by hand" >&2
-    fi
-  fi
   leave_maintenance "${ACTIVE_PORT}"
 }
 
 abandon_first_split() {
   if [ "${FIRST_SPLIT}" = "true" ] && [ "${FIRST_SPLIT_ABANDONED}" != "true" ]; then
     FIRST_SPLIT_ABANDONED=true
-    retire_service "${OPS_PORT}" "${OPS_SERVICE}" || true
+    retire_service "${OPS_PORT}" "${OPS_SERVICE}" recovery || true
     if [ -f "${LEGACY_ENV_FILE}" ]; then
       cp -p "${LEGACY_ENV_FILE}" "${ENV_FILE}"
     fi
@@ -1897,58 +1896,31 @@ split_flow() {
       if ! operator_slot_ready "${OPS_TARGET_PORT}"; then
         echo "[deploy] ${OPS_TARGET_SERVICE} never became ready for ${IMAGE_TAG}, ${OPS_ACTIVE_SERVICE} and ${ACTIVE_SERVICE} keep serving" >&2
         compose_run logs --tail 80 "${OPS_TARGET_SERVICE}" >&2 || true
-        retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" || true
+        retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" recovery || true
         exit 1
       fi
       if ! require_change_window $((HEALTH_WAIT_SECONDS + 240)) "operator switch"; then
-        retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" || true
+        retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" recovery || true
         exit 1
       fi
       OPS_ROUTE_PORT="${OPS_TARGET_PORT}"
       if ! nginx_apply "${ACTIVE_PORT}" "" "" split; then
         OPS_ROUTE_PORT="${OPS_ACTIVE_PORT}"
         echo "[deploy] nginx kept the operator paths on ${OPS_ACTIVE_SERVICE}, stopping ${OPS_TARGET_SERVICE}" >&2
-        retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" || true
+        retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" recovery || true
         exit 1
       fi
       OPS_SWITCHED=true
       echo "[deploy] ${OPS_TARGET_SERVICE} serves the operator paths, ${OPS_ACTIVE_SERVICE} stays until the member switch succeeds"
     else
-      if [ "${SPLIT_ACTIVE}" = "true" ]; then
-        if ! nginx_apply "${ACTIVE_PORT}" "" down split; then
-          echo "[deploy] could not mark the operator route down, aborting before replacing ${OPS_TARGET_SERVICE}" >&2
-          exit 1
-        fi
-        OPS_ROUTE_DOWN=true
-      fi
       deploy_tag "${IMAGE_TAG}" "${OPS_TARGET_SERVICE}"
       echo "[deploy] waiting up to ${HEALTH_WAIT_SECONDS}s for the ${OPS_TARGET_SERVICE} health check"
-      if ! wait_for_healthy "${OPS_TARGET_PORT}"; then
+      if ! operator_slot_ready "${OPS_TARGET_PORT}"; then
         echo "[deploy] ${OPS_TARGET_SERVICE} health check failed for ${IMAGE_TAG}" >&2
         compose_run logs --tail 80 "${OPS_TARGET_SERVICE}" >&2 || true
-        if [ "${FIRST_SPLIT}" = "true" ]; then
-          abandon_first_split
-        elif [ -n "${ROLLBACK_TAG}" ] && [ "${ROLLBACK_TAG}" != "${IMAGE_TAG}" ] \
-          && split_rollback_allows "${ROLLBACK_TAG}"; then
-          echo "[deploy] rolling ${OPS_TARGET_SERVICE} back to ${ROLLBACK_TAG}"
-          deploy_tag "${ROLLBACK_TAG}" "${OPS_TARGET_SERVICE}"
-          if wait_for_healthy "${OPS_TARGET_PORT}"; then
-            echo "[deploy] ${OPS_TARGET_SERVICE} rollback to ${ROLLBACK_TAG} is healthy"
-          else
-            echo "[deploy] ${OPS_TARGET_SERVICE} rollback failed health check" >&2
-          fi
-        else
-          echo "[deploy] no usable rollback target for ${OPS_TARGET_SERVICE}, ${IMAGE_TAG} is left running for inspection" >&2
-        fi
+        abandon_first_split
         echo "[deploy] the member slot ${ACTIVE_SERVICE} was not touched" >&2
         exit 1
-      fi
-      if [ "${OPS_ROUTE_DOWN}" = "true" ]; then
-        if ! nginx_apply "${ACTIVE_PORT}" "" "" split; then
-          echo "[deploy] could not route the operator paths to ${OPS_TARGET_SERVICE} again, the member slot was not touched" >&2
-          exit 1
-        fi
-        OPS_ROUTE_DOWN=false
       fi
     fi
   fi
@@ -1990,16 +1962,21 @@ split_flow() {
       abandon_first_split
       exit 1
     fi
+    if ! retire_service "${ACTIVE_PORT}" "${ACTIVE_SERVICE}"; then
+      echo "[deploy] aborting before recreating the live member container" >&2
+      abandon_first_split
+      exit 1
+    fi
   fi
 
   deploy_tag "${IMAGE_TAG}" "${TARGET_SERVICE}"
   echo "[deploy] waiting up to ${HEALTH_WAIT_SECONDS}s for health check"
-  if member_slot_ready "${TARGET_PORT}" && { [ "${USE_BLUE_GREEN}" != "true" ] || require_change_window 120 "member switch"; }; then
+  if member_slot_ready "${TARGET_PORT}" && { [ "${USE_BLUE_GREEN}" != "true" ] || require_change_window 300 "member switch"; }; then
     echo "[deploy] ${TARGET_SERVICE} is ready, applying the ${routing} routing on port ${TARGET_PORT}"
     if ! nginx_apply "${TARGET_PORT}" "" "" "${routing}"; then
       if [ "${USE_BLUE_GREEN}" = "true" ]; then
         echo "[deploy] nginx switch failed, stopping ${TARGET_SERVICE}; ${ACTIVE_SERVICE} keeps serving the previous version" >&2
-        stop_service "${TARGET_SERVICE}" || true
+        retire_service "${TARGET_PORT}" "${TARGET_SERVICE}" recovery || true
         abandon_first_split
       else
         echo "[deploy] ACTION REQUIRED: ${TARGET_SERVICE} runs ${IMAGE_TAG} but nginx kept the previous routing; deploy again" >&2
@@ -2010,6 +1987,12 @@ split_flow() {
     MAINTENANCE_ACTIVE=false
     local operator_replaced="${OPS_SWITCHED}"
     OPS_SWITCHED=false
+    echo "[deploy] healthy, recording ${IMAGE_TAG} as last-good"
+    echo "${IMAGE_TAG}" > "${LAST_GOOD_FILE}"
+    echo "${IMAGE_TAG}" > "${VERIFIED_GOOD_FILE}"
+    if image_has_consent_rule "${IMAGE_TAG}"; then
+      touch "${CONSENT_RULE_MARKER}"
+    fi
     if [ "${USE_BLUE_GREEN}" = "true" ]; then
       retire_service "${ACTIVE_PORT}" "${ACTIVE_SERVICE}" || true
       if [ "${operator_replaced}" = "true" ]; then
@@ -2021,12 +2004,6 @@ split_flow() {
       retire_service "${OPS_PORT}" "${OPS_SERVICE}" || true
       retire_service "${OPS_ALT_PORT}" "${OPS_ALT_SERVICE}" || true
       rm -f "${OPS_ENV_FILE}" "${LEGACY_ENV_FILE}"
-    fi
-    echo "[deploy] healthy, recording ${IMAGE_TAG} as last-good"
-    echo "${IMAGE_TAG}" > "${LAST_GOOD_FILE}"
-    echo "${IMAGE_TAG}" > "${VERIFIED_GOOD_FILE}"
-    if image_has_consent_rule "${IMAGE_TAG}"; then
-      touch "${CONSENT_RULE_MARKER}"
     fi
     report_runtime "${TARGET_SERVICE}"
     if [ "${SPLIT_FLOW}" = "split" ]; then
@@ -2047,8 +2024,6 @@ split_flow() {
     stop_service "${TARGET_SERVICE}" || true
     if [ "${FIRST_SPLIT}" = "true" ]; then
       abandon_first_split
-    elif [ "${SPLIT_FLOW}" = "split" ] && [ "${OPS_SWITCHED}" != "true" ]; then
-      echo "[deploy] ${OPS_TARGET_SERVICE} already runs ${IMAGE_TAG}; the previous member version must stay compatible with it" >&2
     fi
     exit 1
   fi
@@ -2144,6 +2119,9 @@ fi
 
 if [ -f "${API_DISABLED_FILE}" ]; then
   echo "[deploy] migration applied, api deployment is disabled by ${API_DISABLED_FILE}"
+  if ! require_change_window 300 "stopping every api instance"; then
+    exit 1
+  fi
   stop_service "${SLOT_PRIMARY_SERVICE}" "${SLOT_ALT_SERVICE}"
   if [ "${SPLIT_FLOW}" != "none" ]; then
     stop_service "${OPS_SERVICE}" "${OPS_ALT_SERVICE}"

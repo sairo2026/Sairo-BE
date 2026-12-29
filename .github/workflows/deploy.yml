@@ -228,7 +228,7 @@ jobs:
 
           echo "SSM command ID: ${command_id}"
 
-          for attempt in $(seq 1 100); do
+          for attempt in $(seq 1 1000); do
             status="$(
               aws ssm get-command-invocation \
                 --command-id "${command_id}" \
@@ -237,7 +237,7 @@ jobs:
                 --output text 2>/dev/null || echo "Pending"
             )"
 
-            echo "Attempt ${attempt}/100: ${status}"
+            echo "Attempt ${attempt}/1000: ${status}"
 
             case "${status}" in
               Success)

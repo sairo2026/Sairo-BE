@@ -14,6 +14,7 @@ mainSteps:
   - action: aws:runShellScript
     name: installAndDeploy
     inputs:
+      timeoutSeconds: "10800"
       runCommand:
         - set -eu
         - install_dir=/opt/sairo
