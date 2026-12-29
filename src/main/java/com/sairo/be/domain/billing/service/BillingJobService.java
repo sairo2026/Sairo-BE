@@ -731,11 +731,12 @@ public class BillingJobService {
   }
 
   /**
-   * 금액 오류와 결제 시스템 설정 문제는 고객이 해결할 수 없으므로 작업을 실패로 남겨 다음 주기나 운영자 재실행으로 다시 시도하게 한다. 성공으로 남기면 같은 키로 다시
-   * 실행되지 않아 구독이 청구도 미납 전환도 없이 멈춘다.
+   * 결과를 모르는 결제 때문에 보내지 않았거나, 금액 오류와 결제 시스템 설정 문제로 막혔으면 고객이 해결할 수 없으므로 작업을 실패로 남겨 다음 주기나 운영자 재실행으로
+   * 다시 시도하게 한다. 성공으로 남기면 같은 키로 다시 실행되지 않아 구독이 청구도 미납 전환도 없이 멈춘다.
    */
   private static boolean stopsChargeJob(BusinessException e) {
-    return e.getErrorCode() == ErrorCode.BILLING_AMOUNT_UNSUPPORTED
+    return e.getErrorCode() == ErrorCode.PAYMENT_VERIFYING
+        || e.getErrorCode() == ErrorCode.BILLING_AMOUNT_UNSUPPORTED
         || e.getErrorCode() == ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE
         || e.getErrorCode() == ErrorCode.FEATURE_NOT_OPEN;
   }
@@ -887,6 +888,10 @@ public class BillingJobService {
                   BillingInvoice invoice = invoiceRepository.findById(invoiceId).orElseThrow();
                   liveChargingGuard.requireScheduledOfficeAllowed(invoice.getOfficeId());
                   internalTestOffices.requireAutomaticBillingAllowed(invoice.getOfficeId());
+                  if (invoice.getStatus() == InvoiceStatus.PROCESSING
+                      || invoice.getStatus() == InvoiceStatus.VERIFYING) {
+                    throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+                  }
                   if (invoice.getStatus() != InvoiceStatus.FAILED
                       || (subscription.getStatus() != SubscriptionStatus.PAST_DUE_GRACE
                           && subscription.getStatus() != SubscriptionStatus.PAST_DUE_RESTRICTED)) {
