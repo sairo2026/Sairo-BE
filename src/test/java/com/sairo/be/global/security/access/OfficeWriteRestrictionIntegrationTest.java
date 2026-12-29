@@ -128,6 +128,8 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "POST /api/notifications/{notificationId}/read",
           "POST /api/office-change-requests",
           "POST /api/billing/promotion-periods/redeem",
+          "POST /api/cobrokerage-offers/{offerId}/decline",
+          "POST /api/cobrokerage-offers/{offerId}/withdraw",
           "POST /api/offices/current/close",
           "POST /api/offices/current/employment-roster",
           "POST /api/offices/current/memberships/invite",

@@ -317,10 +317,10 @@ class DirectVisitRecordIntegrationTest extends VisitSelectionTestBase {
     String visits = visit(property, ago(10), ago(1));
 
     assertError(record(body(visits, "", customer), o.cookie()), ErrorCode.SCHEDULE_CONFLICT)
-        .andExpect(jsonPath("$.details.overlaps.length()").value(1))
-        .andExpect(jsonPath("$.details.overlaps[0].scheduleItemId").value(item))
+        .andExpect(jsonPath("$.overlaps.length()").value(1))
+        .andExpect(jsonPath("$.overlaps[0].scheduleItemId").value(item))
         .andExpect(
-            jsonPath("$.details.overlaps[0].kinds")
+            jsonPath("$.overlaps[0].kinds")
                 .value(containsInAnyOrder("MANAGER", "CUSTOMER", "PROPERTY")));
     assertThat(count("SELECT count(*) FROM visit_coordination")).isEqualTo(1);
 
@@ -351,9 +351,9 @@ class DirectVisitRecordIntegrationTest extends VisitSelectionTestBase {
     assertError(
             record(body(visit(property, ago(10), ago(1)), ""), o.cookie()),
             ErrorCode.SCHEDULE_CONFLICT)
-        .andExpect(jsonPath("$.details.overlaps[0].kinds").value(contains("PROPERTY")))
-        .andExpect(jsonPath("$.details.overlaps[0].coordinationId").value(nullValue()))
-        .andExpect(jsonPath("$.details.overlaps[0].scheduleItemId").value(nullValue()));
+        .andExpect(jsonPath("$.overlaps[0].kinds").value(contains("PROPERTY")))
+        .andExpect(jsonPath("$.overlaps[0].coordinationId").doesNotExist())
+        .andExpect(jsonPath("$.overlaps[0].scheduleItemId").doesNotExist());
   }
 
   @Test
