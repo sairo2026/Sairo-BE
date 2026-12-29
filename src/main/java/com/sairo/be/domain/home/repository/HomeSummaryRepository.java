@@ -210,14 +210,16 @@ public class HomeSummaryRepository {
   }
 
   public List<CalendarTaskRow> calendarTasks(
-      Long officeId, Long assignee, LocalDate date, boolean excludeContract) {
+      Long officeId, Long assignee, LocalDate date, boolean excludeContract, Long visibleTo) {
     return jdbcClient
         .sql(
-            "SELECT t.id, t.title, t.due_date, t.due_time, t.source_type, t.source_id FROM task t"
+            "SELECT t.id, "
+                + RecordScopeSql.taskTitle(visibleTo)
+                + " AS title, t.due_date, t.due_time, t.source_type, t.source_id FROM task t"
                 + " WHERE t.office_id = :office AND t.status = 'TODO' AND t.due_date = :date"
                 + taskScope(assignee, excludeContract)
                 + " ORDER BY t.due_time NULLS LAST, t.id")
-        .params(taskParams(officeId, assignee))
+        .params(taskParams(officeId, assignee, visibleTo))
         .param("date", date)
         .query(
             (rs, rowNum) ->
@@ -274,10 +276,17 @@ public class HomeSummaryRepository {
   }
 
   public List<OpenTaskRow> openTasks(
-      Long officeId, Long assignee, LocalDate until, boolean excludeContract, int limit) {
+      Long officeId,
+      Long assignee,
+      LocalDate until,
+      boolean excludeContract,
+      int limit,
+      Long visibleTo) {
     return jdbcClient
         .sql(
-            "SELECT t.id, t.title, t.due_date, t.status, t.source_type, t.source_id,"
+            "SELECT t.id, "
+                + RecordScopeSql.taskTitle(visibleTo)
+                + " AS title, t.due_date, t.status, t.source_type, t.source_id,"
                 + " t.assignee_membership_id, u.name AS"
                 + " assignee_name, (u.account_status = 'WITHDRAWN') AS withdrawn,"
                 + " m.withdrawn_alias_no FROM task t JOIN office_membership m ON m.id ="
@@ -285,7 +294,7 @@ public class HomeSummaryRepository {
                 + " t.office_id = :office AND t.status = 'TODO' AND t.due_date <= :until"
                 + taskScope(assignee, excludeContract)
                 + " ORDER BY t.due_date, t.due_time NULLS LAST, t.id LIMIT :limit")
-        .params(taskParams(officeId, assignee))
+        .params(taskParams(officeId, assignee, visibleTo))
         .param("until", until)
         .param("limit", limit)
         .query(
@@ -396,7 +405,10 @@ public class HomeSummaryRepository {
             WHERE r.applicant_office_id = :office
               AND r.status IN ('PENDING','REVALIDATION_FAILED','TIME_CLOSED')
             """
-                .formatted(NotificationRepository.countSql(true), leases, managerClause(manager)))
+                .formatted(
+                    NotificationRepository.countSql(true, ownLeases),
+                    leases,
+                    managerClause(manager)))
         .params(params)
         .query(
             (rs, rowNum) ->
@@ -429,6 +441,14 @@ public class HomeSummaryRepository {
       clause += " AND t.source_type NOT IN ('CONTRACT_BALANCE','CONTRACT_MATURITY')";
     }
     return clause;
+  }
+
+  private static Map<String, Object> taskParams(Long officeId, Long assignee, Long visibleTo) {
+    Map<String, Object> params = taskParams(officeId, assignee);
+    if (visibleTo != null) {
+      RecordScopeSql.bind(params, officeId, visibleTo);
+    }
+    return params;
   }
 
   private static Map<String, Object> taskParams(Long officeId, Long assignee) {

@@ -18,10 +18,13 @@ public class ContractExpiryNoticeRepository {
   public record Target(
       Long contractId,
       Long officeId,
+      Long propertyId,
       String propertyName,
       Long managingMembershipId,
       LocalDate leaseEndDate,
       List<Integer> leadDays) {}
+
+  public record Recipient(Long userId, boolean staffManager) {}
 
   private final JdbcClient jdbcClient;
 
@@ -33,8 +36,8 @@ public class ContractExpiryNoticeRepository {
   public List<Target> targets(LocalDate today, LocalDate limit) {
     return jdbcClient
         .sql(
-            "SELECT c.id, c.office_id, p.name, c.managing_membership_id, c.lease_end_date,"
-                + " o.expiry_notice_lead_days FROM contract c JOIN property p ON p.id ="
+            "SELECT c.id, c.office_id, c.property_id, p.name, c.managing_membership_id,"
+                + " c.lease_end_date, o.expiry_notice_lead_days FROM contract c JOIN property p ON p.id ="
                 + " c.property_id JOIN office o ON o.id = c.office_id WHERE c.contract_status ="
                 + " 'SIGNED' AND c.deal_type IN ('JEONSE','MONTHLY') AND c.duplicate_excluded_at"
                 + " IS NULL AND c.lease_end_date BETWEEN :today AND :limit ORDER BY c.id")
@@ -45,6 +48,7 @@ public class ContractExpiryNoticeRepository {
                 new Target(
                     rs.getLong("id"),
                     rs.getLong("office_id"),
+                    rs.getLong("property_id"),
                     rs.getString("name"),
                     rs.getLong("managing_membership_id"),
                     rs.getObject("lease_end_date", LocalDate.class),
@@ -76,14 +80,15 @@ public class ContractExpiryNoticeRepository {
   }
 
   /** 담당 중개사와 사무소의 승인된 대표 사용자를 겹치지 않게 돌려준다. */
-  public List<Long> recipientUserIds(Long officeId, Long managingMembershipId) {
+  public List<Recipient> recipients(Long officeId, Long managingMembershipId) {
     return jdbcClient
         .sql(
-            "SELECT DISTINCT user_id FROM office_membership WHERE office_id = :office AND status"
-                + " = 'APPROVED' AND (id = :manager OR role = 'OWNER') ORDER BY user_id")
+            "SELECT user_id, bool_and(role <> 'OWNER') AS staff_manager FROM office_membership"
+                + " WHERE office_id = :office AND status = 'APPROVED' AND (id = :manager OR role"
+                + " = 'OWNER') GROUP BY user_id ORDER BY user_id")
         .param("office", officeId)
         .param("manager", managingMembershipId)
-        .query(Long.class)
+        .query((rs, rowNum) -> new Recipient(rs.getLong("user_id"), rs.getBoolean("staff_manager")))
         .list();
   }
 

@@ -263,7 +263,7 @@ public class CalendarRepository {
               "coalesce(extract(hour FROM t.due_time) * 60 + extract(minute FROM t.due_time),"
                   + " -1)::int",
               "NULL::timestamptz AS start_at, NULL::timestamptz AS end_at",
-              "t.title",
+              RecordScopeSql.taskTitle(filter.visibleTo()),
               "t.status",
               "t.assignee_membership_id",
               "task t",

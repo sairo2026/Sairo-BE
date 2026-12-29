@@ -206,8 +206,9 @@ public class CustomerTimelineRepository {
               "h.actor_membership_id",
               NO_ID,
               "visit_coordination vc JOIN visit_coordination_status_history h ON h.coordination_id"
-                  + " = vc.id WHERE vc.customer_id IN (:ids) AND vc.office_id = :office AND NOT"
-                  + " EXISTS (SELECT 1 FROM visit_coordination_status_history x WHERE"
+                  + " = vc.id WHERE vc.customer_id IN (:ids) AND vc.office_id = :office"
+                  + visibleVisit(visibleTo)
+                  + " AND NOT EXISTS (SELECT 1 FROM visit_coordination_status_history x WHERE"
                   + " x.supersedes_history_id = h.id)");
       case CONTRACT_STATUS ->
           new Source(
@@ -227,8 +228,9 @@ public class CustomerTimelineRepository {
                   + (visibleTo == null ? "" : " AND c.managing_membership_id = :scopeMember")
                   + " AND NOT EXISTS (SELECT 1 FROM"
                   + " contract_status_history x WHERE x.supersedes_history_id = h.id)");
-      case TASK_CREATED -> task("t.created_at", "t.status <> 'CANCELLED'");
-      case TASK_DONE -> task("t.completed_at", "t.status = 'DONE' AND t.completed_at IS NOT NULL");
+      case TASK_CREATED -> task("t.created_at", "t.status <> 'CANCELLED'", visibleTo);
+      case TASK_DONE ->
+          task("t.completed_at", "t.status = 'DONE' AND t.completed_at IS NOT NULL", visibleTo);
       case ASSIGNMENT ->
           new Source(
               "w.id",
@@ -284,22 +286,29 @@ public class CustomerTimelineRepository {
                   + " :office AND si.scheduled_start_at IS NOT NULL AND NOT (si.result ="
                   + " 'CANCELLED' AND EXISTS (SELECT 1 FROM visit_schedule_item n WHERE"
                   + " n.coordination_id = si.coordination_id AND n.candidate_property_id ="
-                  + " si.candidate_property_id AND n.id > si.id))");
+                  + " si.candidate_property_id AND n.id > si.id))"
+                  + visibleVisit(visibleTo));
     };
   }
 
-  private static Source task(String at, String condition) {
+  private static Source task(String at, String condition, Long visibleTo) {
     return new Source(
         "t.id",
         at,
         "t.id",
-        "t.title::text",
+        "(" + RecordScopeSql.taskTitle(visibleTo) + ")::text",
         NO_TEXT,
         NO_TEXT,
         NO_TEXT,
         NO_ID,
         "t.assignee_membership_id",
         "t.task_kind::text",
-        "task t WHERE t.related_customer_id IN (:ids) AND t.office_id = :office AND " + condition);
+        "task t WHERE t.related_customer_id IN (:ids) AND t.office_id = :office AND "
+            + condition
+            + RecordScopeSql.visibleTask(visibleTo));
+  }
+
+  private static String visibleVisit(Long visibleTo) {
+    return visibleTo == null ? "" : " AND vc.manager_membership_id = :scopeMember";
   }
 }

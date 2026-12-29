@@ -13,6 +13,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.ToLongFunction;
 import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
@@ -69,21 +70,53 @@ public class RecordScope {
         && request.getAttribute(key, RequestAttributes.SCOPE_REQUEST) instanceof Boolean known) {
       return known;
     }
-    boolean narrowed =
-        jdbcClient
-            .sql(
-                "SELECT coalesce((SELECT staff_scope FROM office_record_scope_member WHERE"
-                    + " membership_id = :member AND office_id = :office), (SELECT staff_scope FROM"
-                    + " office_record_scope WHERE office_id = :office), 'ALL') ="
-                    + " 'ASSIGNED_AND_SHARED'")
-            .param("member", principal.membershipId())
-            .param("office", principal.officeId())
-            .query(Boolean.class)
-            .single();
+    boolean narrowed = narrowed(principal.officeId(), principal.membershipId());
     if (request != null) {
       request.setAttribute(key, narrowed, RequestAttributes.SCOPE_REQUEST);
     }
     return narrowed;
+  }
+
+  private boolean narrowed(long officeId, long membershipId) {
+    return jdbcClient
+        .sql(
+            "SELECT coalesce((SELECT staff_scope FROM office_record_scope_member WHERE"
+                + " membership_id = :member AND office_id = :office), (SELECT staff_scope FROM"
+                + " office_record_scope WHERE office_id = :office), 'ALL') ="
+                + " 'ASSIGNED_AND_SHARED'")
+        .param("member", membershipId)
+        .param("office", officeId)
+        .query(Boolean.class)
+        .single();
+  }
+
+  public boolean hidesProperty(long officeId, long membershipId, long propertyId) {
+    return enabled
+        && jdbcClient
+            .sql(
+                "SELECT EXISTS (SELECT 1 FROM office_membership WHERE id = :member AND office_id ="
+                    + " :office AND role = 'AGENT')")
+            .param("member", membershipId)
+            .param("office", officeId)
+            .query(Boolean.class)
+            .single()
+        && narrowed(officeId, membershipId)
+        && allowed(officeId, membershipId, Target.PROPERTY, List.of(propertyId), Level.VIEW)
+            .isEmpty();
+  }
+
+  public Long currentMember() {
+    return member(current());
+  }
+
+  public <T> List<T> readable(Target target, List<T> rows, ToLongFunction<T> id) {
+    StaffPrincipal principal = current();
+    if (member(principal) == null) {
+      return rows;
+    }
+    Set<Long> visible =
+        visible(principal, target, rows.stream().map(id::applyAsLong).distinct().toList());
+    return rows.stream().filter(row -> visible.contains(id.applyAsLong(row))).toList();
   }
 
   public Long member(StaffPrincipal principal) {
@@ -117,11 +150,16 @@ public class RecordScope {
 
   private Set<Long> allowed(
       StaffPrincipal principal, Target target, Collection<Long> ids, Level level) {
+    return allowed(principal.officeId(), principal.membershipId(), target, ids, level);
+  }
+
+  private Set<Long> allowed(
+      long officeId, long membershipId, Target target, Collection<Long> ids, Level level) {
     if (ids.isEmpty()) {
       return Set.of();
     }
     Map<String, Object> params = new HashMap<>();
-    RecordScopeSql.bind(params, principal.officeId(), principal.membershipId());
+    RecordScopeSql.bind(params, officeId, membershipId);
     params.put(
         "scopeIds", ids.stream().map(String::valueOf).collect(Collectors.joining(",", "{", "}")));
     return new HashSet<>(

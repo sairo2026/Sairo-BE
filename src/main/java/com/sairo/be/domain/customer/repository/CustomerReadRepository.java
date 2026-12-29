@@ -1867,11 +1867,20 @@ public class CustomerReadRepository {
         .list();
   }
 
-  public List<TaskRow> findTasks(long officeId, Collection<Long> customerIds) {
+  public List<TaskRow> findTasks(long officeId, Collection<Long> customerIds, Long visibleTo) {
+    Map<String, Object> scope = new HashMap<>();
+    if (visibleTo != null) {
+      RecordScopeSql.bind(scope, officeId, visibleTo);
+    }
     return jdbcClient
         .sql(
-            "SELECT id, title, due_date, status FROM task WHERE related_customer_id IN (:ids) AND"
-                + " office_id = :officeId AND status <> 'CANCELLED' ORDER BY due_date, id")
+            "SELECT t.id, "
+                + RecordScopeSql.taskTitle(visibleTo)
+                + ", t.due_date, t.status FROM task t WHERE t.related_customer_id IN (:ids) AND"
+                + " t.office_id = :officeId AND t.status <> 'CANCELLED'"
+                + RecordScopeSql.visibleTask(visibleTo)
+                + " ORDER BY t.due_date, t.id")
+        .params(scope)
         .param("ids", customerIds)
         .param("officeId", officeId)
         .query(

@@ -31,6 +31,7 @@ import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.security.scope.RecordScope;
 import com.sairo.be.global.security.scope.RecordScope.Level;
 import com.sairo.be.global.security.scope.RecordScope.Target;
+import com.sairo.be.global.security.scope.RecordScopeSql;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.ListSort;
@@ -401,7 +402,7 @@ public class TaskService {
     if (row.version() > 1) {
       get(principal, taskId);
     }
-    return response(row);
+    return response(principal, row);
   }
 
   @Transactional
@@ -452,7 +453,7 @@ public class TaskService {
           now);
     }
     notifyAssignee(principal, assignee, ASSIGNED_MESSAGE);
-    return response(repository.find(principal.officeId(), id).orElseThrow());
+    return response(principal, repository.find(principal.officeId(), id).orElseThrow());
   }
 
   @Transactional
@@ -540,7 +541,7 @@ public class TaskService {
           now);
       notifyAssignee(principal, assignee, REASSIGNED_MESSAGE);
     }
-    return response(repository.find(principal.officeId(), taskId).orElseThrow());
+    return response(principal, repository.find(principal.officeId(), taskId).orElseThrow());
   }
 
   @Transactional
@@ -656,11 +657,16 @@ public class TaskService {
     return time == null ? null : time.format(HH_MM);
   }
 
-  private TaskResponse response(TaskRow row) {
+  private TaskResponse response(StaffPrincipal principal, TaskRow row) {
+    boolean hidden =
+        recordScope.member(principal) != null
+            && !TaskSourceType.MANUAL.name().equals(row.sourceType())
+            && row.relatedPropertyId() != null
+            && !recordScope.allows(principal, Target.PROPERTY, row.relatedPropertyId(), Level.VIEW);
     return new TaskResponse(
         row.id(),
         row.officeId(),
-        row.title(),
+        hidden ? RecordScopeSql.hiddenTaskTitle(row.sourceType()) : row.title(),
         row.assigneeMembershipId(),
         row.dueDate(),
         formatTime(row.dueTime()),

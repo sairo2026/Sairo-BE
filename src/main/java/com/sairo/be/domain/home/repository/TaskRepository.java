@@ -380,7 +380,8 @@ public class TaskRepository {
     return jdbcClient
         .sql(
             "SELECT "
-                + COLUMNS
+                + COLUMNS.replace(
+                    "t.title,", RecordScopeSql.taskTitle(filter.visibleTo()) + " AS title,")
                 + ", u.name AS assignee_name, (u.account_status = 'WITHDRAWN') AS withdrawn,"
                 + " m.withdrawn_alias_no, "
                 + customerName(filter)
@@ -523,12 +524,7 @@ public class TaskRepository {
     if (filter.assigneeMembershipId() != null) {
       where.append(" AND t.assignee_membership_id = :assignee");
     }
-    if (filter.visibleTo() != null) {
-      where.append(
-          " AND (t.assignee_membership_id = :scopeMember OR t.id IN (SELECT ws.target_id FROM"
-              + " work_share ws WHERE ws.office_id = :scopeOffice AND ws.membership_id ="
-              + " :scopeMember AND ws.target_type = 'TASK'))");
-    }
+    where.append(RecordScopeSql.visibleTask(filter.visibleTo()));
     if (filter.statuses() != null && !filter.statuses().isEmpty()) {
       where.append(" AND t.status IN (:statuses)");
     }
@@ -546,7 +542,9 @@ public class TaskRepository {
     }
     if (filter.keyword() != null) {
       where.append(
-          " AND (lower(t.title) LIKE :keyword ESCAPE '\\' OR lower(coalesce(t.memo, '')) LIKE"
+          " AND (lower("
+              + RecordScopeSql.taskTitle(filter.visibleTo())
+              + ") LIKE :keyword ESCAPE '\\' OR lower(coalesce(t.memo, '')) LIKE"
               + " :keyword ESCAPE '\\')");
     }
     where.append(viewCondition(filter));

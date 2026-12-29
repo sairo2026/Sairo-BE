@@ -9,6 +9,11 @@ public final class RecordScopeSql {
   public static final String HIDDEN_CUSTOMER = "권한 없는 고객";
   public static final String HIDDEN_PROPERTY = "권한 없는 매물";
 
+  private static final Map<String, String> AUTO_TITLES =
+      Map.of(
+          "VISIT", "방문 안내 · ",
+          "CONTRACT_BALANCE", "잔금 예정 · ",
+          "CONTRACT_MATURITY", "임대 만기 · ");
   private static final String OFFICE = "scopeOffice";
   private static final String MEMBER = "scopeMember";
 
@@ -54,15 +59,60 @@ public final class RecordScopeSql {
   public static String propertyName(String name, String propertyId, Long member) {
     return member == null
         ? name
-        : "CASE WHEN EXISTS (SELECT 1 FROM property hidden WHERE hidden.id = "
-            + propertyId
-            + " AND hidden.office_id = :scopeOffice AND NOT "
-            + holder("hidden", "managing_membership_id", Target.PROPERTY, Level.VIEW)
-            + ") THEN '"
+        : "CASE WHEN "
+            + hiddenProperty(propertyId)
+            + " THEN '"
             + HIDDEN_PROPERTY
             + "' ELSE "
             + name
             + " END";
+  }
+
+  public static String hiddenProperty(String propertyId) {
+    return "EXISTS (SELECT 1 FROM property hidden WHERE hidden.id = "
+        + propertyId
+        + " AND hidden.office_id = :scopeOffice AND NOT "
+        + holder("hidden", "managing_membership_id", Target.PROPERTY, Level.VIEW)
+        + ")";
+  }
+
+  public static String visibleCustomer(String customerId) {
+    return allowed(Target.CUSTOMER, customerId, Level.VIEW);
+  }
+
+  public static String visibleTask(Long member) {
+    return member == null
+        ? ""
+        : " AND (t.assignee_membership_id = :scopeMember OR t.id IN (SELECT ws.target_id FROM"
+            + " work_share ws WHERE ws.office_id = :scopeOffice AND ws.membership_id ="
+            + " :scopeMember AND ws.target_type = 'TASK'))";
+  }
+
+  public static String taskTitle(Long member) {
+    if (member == null) {
+      return "t.title";
+    }
+    StringBuilder label = new StringBuilder("CASE t.source_type");
+    AUTO_TITLES.forEach(
+        (type, prefix) ->
+            label
+                .append(" WHEN '")
+                .append(type)
+                .append("' THEN '")
+                .append(prefix)
+                .append(HIDDEN_PROPERTY)
+                .append("'"));
+    return "CASE WHEN t.source_type <> 'MANUAL' AND "
+        + hiddenProperty("t.related_property_id")
+        + " THEN coalesce("
+        + label
+        + " END, '"
+        + HIDDEN_PROPERTY
+        + "') ELSE t.title END";
+  }
+
+  public static String hiddenTaskTitle(String sourceType) {
+    return AUTO_TITLES.getOrDefault(sourceType, "") + HIDDEN_PROPERTY;
   }
 
   public static String hiddenFrom(Target target, String alias, String column, String member) {

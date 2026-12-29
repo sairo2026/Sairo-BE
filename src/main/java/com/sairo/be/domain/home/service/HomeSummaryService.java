@@ -112,7 +112,7 @@ public class HomeSummaryService {
                 .toList();
 
     List<OpenTask> openTasks =
-        repository.openTasks(officeId, scope, today, deputy, OPEN_TASK_LIMIT).stream()
+        repository.openTasks(officeId, scope, today, deputy, OPEN_TASK_LIMIT, visibleTo).stream()
             .map(
                 row ->
                     new OpenTask(
@@ -243,7 +243,7 @@ public class HomeSummaryService {
                         row.status()))
             .toList();
     var tasks =
-        repository.calendarTasks(office, scope, date, deputy).stream()
+        repository.calendarTasks(office, scope, date, deputy, visibleTo).stream()
             .map(
                 row ->
                     new HomeCalendarResponse.Task(

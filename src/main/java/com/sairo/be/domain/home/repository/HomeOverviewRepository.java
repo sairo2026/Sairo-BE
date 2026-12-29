@@ -87,6 +87,7 @@ public class HomeOverviewRepository {
     String taskScope =
         (assignee == null ? "" : " AND t.assignee_membership_id = :assignee")
             + (deputy ? " AND t.source_type NOT IN ('CONTRACT_BALANCE','CONTRACT_MATURITY')" : "");
+    String title = RecordScopeSql.taskTitle(visibleTo);
     String source = deputy ? ownVisit("si.id") : "t.source_id";
     String visit =
         deputy
@@ -101,8 +102,8 @@ public class HomeOverviewRepository {
                 manager,
                 customer,
                 RecordScopeSql.propertyName("coalesce(p.name, '방문')", "p.id", visibleTo)),
-            tasks("TODAY", "= :today", "DUE_TODAY", taskScope, source, visit),
-            tasks("OVERDUE", "< :today", "OVERDUE", taskScope, source, visit),
+            tasks("TODAY", "= :today", "DUE_TODAY", title, taskScope, source, visit),
+            tasks("OVERDUE", "< :today", "OVERDUE", title, taskScope, source, visit),
             coordination("WAITING", "TIME_COLLECTING", "CUSTOMER_TIME", manager, customer),
             coordination(
                 "WAITING", "FINAL_CONFIRMATION_REQUIRED", "VISIT_CONFIRM", manager, customer),
@@ -111,13 +112,21 @@ public class HomeOverviewRepository {
             dueTasks(
                 "RECONTACT",
                 "t.task_kind = 'RECONTACT'",
+                title,
                 deputy ? "NULL" : customerOf(customer),
                 taskScope,
                 source,
                 visit,
                 ":limit"),
             dueTasks(
-                "HIGH", "t.importance = 1", "NULL", taskScope, source, visit, ":priorityLimit"));
+                "HIGH",
+                "t.importance = 1",
+                title,
+                "NULL",
+                taskScope,
+                source,
+                visit,
+                ":priorityLimit"));
     return jdbcClient
         .sql(union)
         .params(params)
@@ -236,7 +245,13 @@ public class HomeOverviewRepository {
   }
 
   private static String tasks(
-      String section, String due, String reason, String scope, String source, String visit) {
+      String section,
+      String due,
+      String reason,
+      String title,
+      String scope,
+      String source,
+      String visit) {
     return head(
             section,
             "'TASK'",
@@ -244,7 +259,7 @@ public class HomeOverviewRepository {
             visit,
             "t.due_date",
             "(t.due_date + t.due_time) AT TIME ZONE 'Asia/Seoul'",
-            "t.title",
+            title,
             "NULL",
             "t.status",
             "'" + reason + "'",
@@ -267,6 +282,7 @@ public class HomeOverviewRepository {
   private static String dueTasks(
       String section,
       String condition,
+      String title,
       String subtitle,
       String scope,
       String source,
@@ -279,7 +295,7 @@ public class HomeOverviewRepository {
             visit,
             "t.due_date",
             "(t.due_date + t.due_time) AT TIME ZONE 'Asia/Seoul'",
-            "t.title",
+            title,
             subtitle,
             "t.status",
             "(CASE WHEN t.due_date < :today THEN 'OVERDUE' ELSE 'DUE_TODAY' END)",
@@ -331,8 +347,8 @@ public class HomeOverviewRepository {
     String visible =
         visibleTo == null
             ? ""
-            : " AND CASE x.target_type WHEN 'CUSTOMER' THEN x.target_id IN "
-                + RecordScopeSql.visibleCustomers()
+            : " AND CASE x.target_type WHEN 'CUSTOMER' THEN "
+                + RecordScopeSql.visibleCustomer("x.target_id")
                 + " WHEN 'PROPERTY' THEN x.target_id IN "
                 + RecordScopeSql.visibleProperties()
                 + " WHEN 'CONTRACT' THEN co.managing_membership_id = :me"
