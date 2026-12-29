@@ -52,6 +52,8 @@ jobs:
           TARGETED_TESTS: |
             *domain.property.*
             *OfficeDataPurger*
+            *V13UpgradeTest
+            *TermsNoticeGuardCoverageTest
             *ListSortTest
             *DemandMatch*
             *MatchScanTest
