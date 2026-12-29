@@ -24,8 +24,6 @@ import java.time.Instant;
 import java.util.HexFormat;
 import java.util.Locale;
 import java.util.Optional;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.context.annotation.Profile;
@@ -91,8 +89,7 @@ public class ImportUploadSplitter implements DisposableBean {
   private final ObjectStorage objectStorage;
   private final TransactionTemplate transaction;
   private final Clock clock;
-  private final ImportJobExecutor importExecutor;
-  private final ExecutorService worker;
+  private final StaffWorkQueue queue;
 
   public ImportUploadSplitter(
       ImportUploadRepository uploads,
@@ -115,34 +112,16 @@ public class ImportUploadSplitter implements DisposableBean {
     this.transaction = new TransactionTemplate(transactionManager);
     this.transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     this.clock = clock;
-    this.importExecutor = importExecutor;
-    this.worker =
-        Executors.newSingleThreadExecutor(
-            runnable -> {
-              Thread thread = new Thread(runnable, "import-split");
-              thread.setDaemon(true);
-              return thread;
-            });
+    this.queue = new StaffWorkQueue("import-split", importExecutor);
   }
 
   public void dispatch(long uploadId) {
-    Runnable guarded =
+    queue.submit(
+        uploadId,
         () -> {
-          try {
-            split(uploadId);
-          } catch (RuntimeException exception) {
-            log.error(
-                "큰 파일 나누기가 중단됐습니다. 잠시 뒤 이어서 처리합니다. uploadId={} failureType={} sqlState={}",
-                uploadId,
-                exception.getClass().getSimpleName(),
-                LogMasking.sqlState(exception));
-          }
-        };
-    if (importExecutor instanceof SynchronousImportJobExecutor) {
-      importExecutor.submit(guarded);
-    } else {
-      worker.execute(guarded);
-    }
+          split(uploadId);
+          return false;
+        });
   }
 
   public void deleteParts(long uploadId) {
@@ -307,6 +286,6 @@ public class ImportUploadSplitter implements DisposableBean {
 
   @Override
   public void destroy() {
-    worker.shutdown();
+    queue.shutdown();
   }
 }

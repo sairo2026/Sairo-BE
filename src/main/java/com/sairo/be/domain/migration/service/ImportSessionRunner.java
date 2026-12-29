@@ -13,6 +13,7 @@ import java.time.Clock;
 import java.util.List;
 import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.DisposableBean;
 import org.springframework.context.annotation.Profile;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
@@ -23,7 +24,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Slf4j
 @Profile("!migrate")
 @Component
-public class ImportSessionRunner {
+public class ImportSessionRunner implements DisposableBean {
 
   static final String PERMISSION_REVOKED = "PERMISSION_REVOKED";
   static final String FILE_DELETED = "FILE_DELETED";
@@ -49,6 +50,7 @@ public class ImportSessionRunner {
   private final StaffWorkRuntime runtime;
   private final TransactionTemplate transaction;
   private final Clock clock;
+  private final StaffWorkQueue queue;
 
   public ImportSessionRunner(
       ImportSessionRepository sessions,
@@ -57,7 +59,9 @@ public class ImportSessionRunner {
       ImportWriteGate gate,
       StaffWorkRuntime runtime,
       PlatformTransactionManager transactionManager,
-      Clock clock) {
+      Clock clock,
+      ImportJobExecutor importExecutor) {
+    this.queue = new StaffWorkQueue("import-session", importExecutor);
     this.sessions = sessions;
     this.members = members;
     this.executionService = executionService;
@@ -73,7 +77,21 @@ public class ImportSessionRunner {
     if (!runtime.canRunStaffWork()) {
       return;
     }
-    advanceAll(sessions.runningInOfficeOf(event.batchId(), OFFICE_LIMIT));
+    sessions.runningInOfficeOf(event.batchId(), OFFICE_LIMIT).forEach(this::dispatch);
+  }
+
+  public void dispatch(long sessionId) {
+    queue.submit(
+        sessionId,
+        () -> {
+          advanceAll(List.of(sessionId));
+          return false;
+        });
+  }
+
+  @Override
+  public void destroy() {
+    queue.shutdown();
   }
 
   public void advanceAll(List<Long> sessionIds) {

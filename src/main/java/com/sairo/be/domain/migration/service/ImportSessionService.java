@@ -6,8 +6,10 @@ import com.sairo.be.domain.migration.dto.response.ImportSessionMappingResponse.S
 import com.sairo.be.domain.migration.dto.response.ImportSessionResponse;
 import com.sairo.be.domain.migration.dto.response.ImportUploadResponse;
 import com.sairo.be.domain.migration.entity.ImportBatch;
+import com.sairo.be.domain.migration.entity.ImportBatchStatus;
 import com.sairo.be.domain.migration.entity.ImportMappingVersion;
 import com.sairo.be.domain.migration.entity.ImportSheetInfo;
+import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.domain.migration.mapper.ImportUploadMapper;
 import com.sairo.be.domain.migration.repository.ImportBatchJdbcRepository;
 import com.sairo.be.domain.migration.repository.ImportBatchRepository;
@@ -160,15 +162,8 @@ public class ImportSessionService {
       throw ImportRequestParser.invalid("batchId", FieldErrorCode.REQUIRED, "필수 입력입니다.");
     }
     own(principal, sessionId, false);
-    ImportBatch source = guard.find(principal.officeId(), sourceBatchId);
-    if (!Objects.equals(source.getSessionId(), sessionId)) {
-      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
-    }
-    ImportMappingVersion mapping =
-        mappings
-            .findFirstByImportBatchIdOrderByVersionNoDesc(sourceBatchId)
-            .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
-    String header = headerHash(source, source.getSelectedSheetName());
+    Confirmed confirmed =
+        transaction.execute(status -> confirmed(principal, sessionId, sourceBatchId));
     List<Long> applied = new ArrayList<>();
     List<Skipped> skipped = new ArrayList<>();
     for (ImportBatch target : batches.findBySessionIdOrderById(sessionId)) {
@@ -176,8 +171,7 @@ public class ImportSessionService {
         continue;
       }
       String reason =
-          transaction.execute(
-              status -> applyTo(principal, sessionId, target.getId(), source, mapping, header));
+          transaction.execute(status -> applyTo(principal, sessionId, target.getId(), confirmed));
       if (reason == null) {
         applied.add(target.getId());
       } else {
@@ -187,13 +181,30 @@ public class ImportSessionService {
     return new ImportSessionMappingResponse(applied, skipped);
   }
 
+  private record Confirmed(
+      ImportTargetType type, long mappingId, String sourceSystem, String header) {}
+
+  private Confirmed confirmed(StaffPrincipal principal, long sessionId, long batchId) {
+    ImportBatch source = guard.lock(principal.officeId(), batchId);
+    if (!Objects.equals(source.getSessionId(), sessionId)) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
+    if (source.getStatus() == ImportBatchStatus.UPLOADED) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    ImportMappingVersion mapping =
+        mappings
+            .findFirstByImportBatchIdOrderByVersionNoDesc(batchId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
+    return new Confirmed(
+        source.getTargetType(),
+        mapping.getId(),
+        mapping.getSourceSystem(),
+        headerHash(source, source.getSelectedSheetName()));
+  }
+
   private String applyTo(
-      StaffPrincipal principal,
-      long sessionId,
-      long batchId,
-      ImportBatch source,
-      ImportMappingVersion mapping,
-      String header) {
+      StaffPrincipal principal, long sessionId, long batchId, Confirmed confirmed) {
     guard.requirePermission(principal, batchId);
     ImportBatch batch = guard.lock(principal.officeId(), batchId);
     if (!Objects.equals(batch.getSessionId(), sessionId)
@@ -202,11 +213,13 @@ public class ImportSessionService {
         || guard.managedBySupport(batchId)) {
       return "NOT_EDITABLE";
     }
-    if (batch.getTargetType() != source.getTargetType()) {
+    if (batch.getTargetType() != confirmed.type()) {
       return "TYPE_MISMATCH";
     }
     ImportSheetInfo sheet = sheet(batch, batch.getSelectedSheetName());
-    if (header == null || sheet == null || !header.equals(sheet.headerHash())) {
+    if (confirmed.header() == null
+        || sheet == null
+        || !confirmed.header().equals(sheet.headerHash())) {
       return "HEADER_MISMATCH";
     }
     ImportMappingVersion copied =
@@ -214,10 +227,10 @@ public class ImportSessionService {
             ImportMappingVersion.byMembership(
                 batch,
                 mappings.findMaxVersionNo(batchId) + 1,
-                mapping.getSourceSystem(),
+                confirmed.sourceSystem(),
                 principal.membershipId()));
-    sessions.copyMapping(mapping.getId(), copied.getId());
-    batch.confirmMapping(mapping.getSourceSystem(), sheet.rowCount());
+    sessions.copyMapping(confirmed.mappingId(), copied.getId());
+    batch.confirmMapping(confirmed.sourceSystem(), sheet.rowCount());
     batches.saveAndFlush(batch);
     return null;
   }
@@ -267,7 +280,7 @@ public class ImportSessionService {
     }
     sessions.start(
         sessionId, mode, principal.membershipId(), managingMembershipId, clock.instant());
-    AfterCommit.run(() -> runner.advanceAll(List.of(sessionId)));
+    AfterCommit.run(() -> runner.dispatch(sessionId));
     return new Receipt(sessionId);
   }
 

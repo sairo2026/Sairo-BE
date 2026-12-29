@@ -32,6 +32,10 @@ public class ImportRunResumer {
     this.members = members;
   }
 
+  public boolean hasLostRuns() {
+    return !batches.findLostRuns(HEARTBEAT_LOST, 1).isEmpty();
+  }
+
   public int resume() {
     return resume(HEARTBEAT_LOST);
   }

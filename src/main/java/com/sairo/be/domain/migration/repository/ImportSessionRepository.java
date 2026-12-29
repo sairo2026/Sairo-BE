@@ -135,7 +135,7 @@ public class ImportSessionRepository {
     Map<Long, Totals> totals = new HashMap<>();
     jdbc.sql(
             """
-            SELECT session_id, count(*),
+            SELECT b.session_id, count(*),
                    count(*) FILTER (WHERE status = 'UPLOADED'),
                    count(*) FILTER (WHERE status IN ('MAPPING', 'PREVIEW')),
                    count(*) FILTER (WHERE status = 'EXECUTING'),
@@ -143,10 +143,20 @@ public class ImportSessionRepository {
                    count(*) FILTER (WHERE status = 'FAILED'),
                    count(*) FILTER (WHERE status = 'CANCELLED'),
                    COALESCE(sum(row_count), 0),
-                   COALESCE(sum(succeeded_count), 0),
-                   COALESCE(sum(failed_count), 0),
-                   COALESCE(sum(skipped_duplicate_count), 0)
-              FROM import_batch WHERE session_id IN (:ids) GROUP BY session_id
+                   COALESCE(sum(CASE WHEN status = 'EXECUTING' THEN r.succeeded
+                                     ELSE succeeded_count END), 0),
+                   COALESCE(sum(CASE WHEN status = 'EXECUTING' THEN r.failed
+                                     ELSE failed_count END), 0),
+                   COALESCE(sum(CASE WHEN status = 'EXECUTING' THEN r.skipped
+                                     ELSE skipped_duplicate_count END), 0)
+              FROM import_batch b
+              LEFT JOIN LATERAL (
+                SELECT count(*) FILTER (WHERE result = 'SUCCEEDED') AS succeeded,
+                       count(*) FILTER (WHERE result = 'FAILED') AS failed,
+                       count(*) FILTER (WHERE result = 'SKIPPED') AS skipped
+                  FROM import_row_result WHERE batch_id = b.id AND b.status = 'EXECUTING'
+              ) r ON TRUE
+             WHERE b.session_id IN (:ids) GROUP BY b.session_id
             """)
         .param("ids", sessionIds)
         .query(
