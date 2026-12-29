@@ -27,6 +27,7 @@ public class GeneralFirstPaidAccess {
   private final LaunchPaidPromotionPolicyService promotionPolicies;
   private final LaunchPromotionEnrollmentService enrollments;
   private final FlatRatePaidConversionService conversions;
+  private final LiveChargingGuard guard;
 
   public GeneralFirstPaidAccess(
       JdbcClient jdbc,
@@ -35,7 +36,8 @@ public class GeneralFirstPaidAccess {
       TermsCatalogService terms,
       LaunchPaidPromotionPolicyService promotionPolicies,
       LaunchPromotionEnrollmentService enrollments,
-      FlatRatePaidConversionService conversions) {
+      FlatRatePaidConversionService conversions,
+      LiveChargingGuard guard) {
     this.jdbc = jdbc;
     this.context = context;
     this.queries = queries;
@@ -43,6 +45,7 @@ public class GeneralFirstPaidAccess {
     this.promotionPolicies = promotionPolicies;
     this.enrollments = enrollments;
     this.conversions = conversions;
+    this.guard = guard;
   }
 
   boolean contractOpenFor(long officeId, boolean globallyEnabled) {
@@ -109,7 +112,10 @@ public class GeneralFirstPaidAccess {
     return switch (conversion.state()) {
       case CARD_REQUIRED -> GeneralFirstPaid.step(Reason.CARD_REQUIRED);
       case READY_FOR_CONSENT -> GeneralFirstPaid.step(Reason.CONSENT_REQUIRED);
-      case CONSENTED -> GeneralFirstPaid.ready();
+      case CONSENTED ->
+          guard.canCharge() && guard.officeAllowed(officeId)
+              ? GeneralFirstPaid.ready()
+              : GeneralFirstPaid.blocked(Reason.OFFICE_NOT_OPENED);
       case PAID -> GeneralFirstPaid.blocked(Reason.ALREADY_PAID);
       case FREE_PERIOD -> GeneralFirstPaid.blocked(Reason.OTHER_BENEFIT);
       case NOT_AVAILABLE -> {
@@ -132,6 +138,9 @@ public class GeneralFirstPaidAccess {
     Facts facts = found.get();
     if (FlatRatePaidConversionService.paidStatus(facts.status())) {
       return Optional.of(Reason.ALREADY_PAID);
+    }
+    if (context.isInternalTestOffice(officeId)) {
+      return Optional.of(Reason.INTERNAL_TEST_OFFICE);
     }
     if (facts.promotionContract()) {
       return Optional.of(Reason.PROMOTION_CONTRACT_ACTIVE);
@@ -306,6 +315,14 @@ public class GeneralFirstPaidAccess {
         .optional();
   }
 
+  static BusinessException notOpen(BillingContextService context, Long officeId) {
+    return refused(
+        ErrorCode.FEATURE_NOT_OPEN,
+        context.isInternalTestOffice(officeId)
+            ? Reason.INTERNAL_TEST_OFFICE
+            : Reason.OFFICE_NOT_OPENED);
+  }
+
   static BusinessException refused(ErrorCode code, Reason reason) {
     return BusinessException.withDetails(
         code, Map.of("reason", reason.name(), "nextAction", reason.nextAction.name()));
@@ -346,6 +363,7 @@ public class GeneralFirstPaidAccess {
     PROMOTION_AVAILABLE(NextAction.APPLY_PROMOTION),
     PROMOTION_CONTRACT_ACTIVE(NextAction.CONTINUE_PROMOTION),
     OFFICE_NOT_OPENED(NextAction.WAIT_FOR_OPENING),
+    INTERNAL_TEST_OFFICE(NextAction.CONTACT_SUPPORT),
     BASIS_NOT_PUBLISHED(NextAction.WAIT_FOR_PUBLICATION),
     REGISTRATION_NOT_VERIFIED(NextAction.CONTACT_SUPPORT),
     ELIGIBILITY_UNDER_REVIEW(NextAction.CONTACT_SUPPORT),

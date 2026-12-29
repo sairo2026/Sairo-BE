@@ -80,11 +80,10 @@ public class FlatRateQuoteService {
 
   @Transactional
   public Quote accept(StaffPrincipal owner, UUID id, AcceptRequest request) {
-    if (!acceptanceOpenFor(owner.officeId())) {
-      throw GeneralFirstPaidAccess.refused(
-          ErrorCode.FEATURE_NOT_OPEN, GeneralFirstPaidAccess.Reason.OFFICE_NOT_OPENED);
-    }
+    requireAcceptanceOpen(owner.officeId());
     lockSeats(owner.officeId());
+    context.lockOpeningForTransaction(owner.officeId());
+    requireAcceptanceOpen(owner.officeId());
     StoredQuote stored = requireQuote(owner.officeId(), id);
     Quote quote = stored.quote();
     if (stored.membershipId() != owner.membershipId()) {
@@ -113,6 +112,12 @@ public class FlatRateQuoteService {
         .param("office", owner.officeId())
         .update();
     return requireQuote(owner.officeId(), id).quote();
+  }
+
+  private void requireAcceptanceOpen(Long officeId) {
+    if (!acceptanceOpenFor(officeId)) {
+      throw GeneralFirstPaidAccess.notOpen(context, officeId);
+    }
   }
 
   private boolean acceptanceOpenFor(Long officeId) {

@@ -62,9 +62,7 @@ public class LaunchPromotionEnrollmentService {
       return Optional.of(activateIfReady(officeId, existing.get(), verifiedLegacyEndsAt));
     }
 
-    jdbc.sql("SELECT pg_advisory_xact_lock(hashtextextended('billing:launch-policy', 0))")
-        .query()
-        .listOfRows();
+    lockPolicy();
 
     Optional<VerifiedOffice> verified = findVerifiedOffice(officeId);
     if (verified.isEmpty()) {
@@ -86,13 +84,26 @@ public class LaunchPromotionEnrollmentService {
 
   @Transactional
   public boolean recordWithoutBenefit(long officeId) {
-    if (!hasNoBenefit(officeId)) {
-      return false;
+    lockPolicy();
+    if (findStored(officeId).isEmpty()) {
+      Optional<VerifiedOffice> office =
+          findVerifiedOffice(officeId).filter(found -> offerWithoutRecord(found) == Offer.NONE);
+      if (office.isEmpty()) {
+        return false;
+      }
+      insert(officeId, office.get(), Offer.NONE, null, null);
     }
-    insert(officeId, findVerifiedOffice(officeId).orElseThrow(), Offer.NONE, null, null);
     return findStored(officeId)
-        .filter(stored -> stored.enrollment().status() == Status.INELIGIBLE)
+        .map(StoredEnrollment::enrollment)
+        .filter(recorded -> recorded.status() == Status.INELIGIBLE)
+        .filter(recorded -> POLICY_VERSION.equals(recorded.policyVersion()))
         .isPresent();
+  }
+
+  private void lockPolicy() {
+    jdbc.sql("SELECT pg_advisory_xact_lock(hashtextextended('billing:launch-policy', 0))")
+        .query()
+        .listOfRows();
   }
 
   private Offer offerWithoutRecord(VerifiedOffice office) {

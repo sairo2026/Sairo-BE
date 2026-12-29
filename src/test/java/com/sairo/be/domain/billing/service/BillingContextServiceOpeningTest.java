@@ -108,7 +108,7 @@ class BillingContextServiceOpeningTest {
   }
 
   @Test
-  void 정상_요금_첫_결제_경로도_연_사무소만_통과하고_시험_사무소는_승인까지_필요하다() {
+  void 정상_요금_첫_결제_경로도_연_사무소만_통과하고_내부_시험_사무소는_제외한다() {
     when(queries.findFlatRateTerms(OFFICE))
         .thenReturn(
             Optional.of(
@@ -137,8 +137,7 @@ class BillingContextServiceOpeningTest {
 
     when(openings.isNewInternalTestOffice(OFFICE)).thenReturn(true);
     assertThat(service.generalFirstPaidOpenFor(OFFICE)).isFalse();
-    when(openings.internalTestManualPaymentOpen(OFFICE)).thenReturn(true);
-    assertThat(service.generalFirstPaidOpenFor(OFFICE)).isTrue();
+    assertThat(service.generalFirstPaidOfficeOpen(OFFICE)).isFalse();
   }
 
   @Test

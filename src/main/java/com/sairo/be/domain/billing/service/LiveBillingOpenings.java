@@ -1,5 +1,6 @@
 package com.sairo.be.domain.billing.service;
 
+import com.sairo.be.global.support.AdvisoryLock;
 import java.util.List;
 import java.util.Set;
 import org.springframework.beans.factory.annotation.Value;
@@ -15,15 +16,22 @@ public class LiveBillingOpenings {
   public static final String LOCK_PREFIX = "billing:live-office-opening:";
 
   private final JdbcClient jdbcClient;
+  private final AdvisoryLock advisoryLock;
   private final Set<Long> internalTestPaymentOfficeIds;
 
   public LiveBillingOpenings(
       JdbcClient jdbcClient,
+      AdvisoryLock advisoryLock,
       @Value("${sairo.billing.internal-test-payment-office-ids:}")
           List<Long> internalTestPaymentOfficeIds) {
     this.jdbcClient = jdbcClient;
+    this.advisoryLock = advisoryLock;
     this.internalTestPaymentOfficeIds =
         internalTestPaymentOfficeIds == null ? Set.of() : Set.copyOf(internalTestPaymentOfficeIds);
+  }
+
+  public void lockSharedForTransaction(Long officeId) {
+    advisoryLock.lockSharedForTransaction(LOCK_PREFIX + officeId);
   }
 
   public boolean isNewInternalTestOffice(Long officeId) {
