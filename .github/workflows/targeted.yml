@@ -58,6 +58,13 @@ jobs:
             com.sairo.be.schema.*
             com.sairo.be.demo.*
             com.sairo.be.domain.legal.*
+            com.sairo.be.domain.property.controller.PropertyLifecycleIntegrationTest
+            com.sairo.be.domain.property.controller.PropertyQueryIntegrationTest
+            com.sairo.be.domain.property.controller.PropertyAccessMatrixIntegrationTest
+            com.sairo.be.domain.customer.controller.CustomerRelationIntegrationTest
+            com.sairo.be.domain.customer.controller.CustomerMergeIntegrationTest
+            com.sairo.be.domain.customer.controller.CustomerAccessMatrixIntegrationTest
+            *OfficeWriteRestrictionIntegrationTest
             *OpenApiDocumentationTest
             *ErrorCode*
         run: |

@@ -482,6 +482,10 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/customers/{customerId}/assistant-view", Set.of("200")),
           Map.entry("POST /api/visit-coordinations", Set.of("201")),
           Map.entry("GET /api/visit-coordinations", Set.of("200")),
+          Map.entry("POST /api/visit-coordinations/direct-records", Set.of("201")),
+          Map.entry(
+              "POST /api/visit-coordinations/{coordinationId}/direct-record/customers",
+              Set.of("200")),
           Map.entry("GET /api/visit-coordinations/{coordinationId}", Set.of("200")),
           Map.entry("GET /api/visit-coordinations/{coordinationId}/contact-records", Set.of("200")),
           Map.entry(
@@ -834,6 +838,8 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/offices/current/subprocessing-consent/events", Set.of("200")),
           Map.entry("GET /api/offices/current/expiry-notice-policy", Set.of("200")),
           Map.entry("PUT /api/offices/current/expiry-notice-policy", Set.of("200")),
+          Map.entry("GET /api/offices/current/contract-notice-timings", Set.of("200")),
+          Map.entry("PUT /api/offices/current/contract-notice-timings/{kind}", Set.of("200")),
           Map.entry("GET /api/home", Set.of("200")),
           Map.entry("GET /api/home/calendar", Set.of("200")),
           Map.entry("GET /api/tasks", Set.of("200")),
