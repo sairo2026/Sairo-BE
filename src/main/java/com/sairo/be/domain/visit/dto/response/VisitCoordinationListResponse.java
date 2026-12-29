@@ -13,7 +13,8 @@ public record VisitCoordinationListResponse(
     int size,
     long totalElements,
     Long filteredCustomerId,
-    boolean deferredCustomerEnabled) {
+    boolean deferredCustomerEnabled,
+    boolean directRecordEnabled) {
 
   public record Item(
       Long coordinationId,
@@ -29,7 +30,8 @@ public record VisitCoordinationListResponse(
       OffsetDateTime createdAt,
       Long officeId,
       OffsetDateTime updatedAt,
-      Long version) {}
+      Long version,
+      @Schema(description = "조율 없이 직원이 직접 기록한 방문이다.") boolean directlyRecorded) {}
 
   public record Candidate(Long candidatePropertyId, String propertyName) {}
 }

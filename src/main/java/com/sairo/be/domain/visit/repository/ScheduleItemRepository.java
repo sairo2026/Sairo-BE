@@ -67,6 +67,34 @@ public class ScheduleItemRepository {
         .single();
   }
 
+  public Long insertCompleted(
+      Long coordinationId,
+      Long officeId,
+      Long candidateId,
+      Instant visitedAt,
+      Instant endedAt,
+      int sortOrder,
+      Long recorderMembershipId,
+      Instant recordedAt) {
+    return jdbcClient
+        .sql(
+            "INSERT INTO visit_schedule_item (coordination_id, office_id, candidate_property_id,"
+                + " scheduled_start_at, scheduled_end_at, sort_order, result, actual_visited_at,"
+                + " result_recorded_at, result_recorded_by_membership_id) VALUES (:coordination,"
+                + " :office, :candidate, :visited, :ended, :sort, 'COMPLETED', :visited,"
+                + " :recorded, :recorder) RETURNING id")
+        .param("coordination", coordinationId)
+        .param("office", officeId)
+        .param("candidate", candidateId)
+        .param("visited", Timestamp.from(visitedAt))
+        .param("ended", Timestamp.from(endedAt))
+        .param("sort", sortOrder)
+        .param("recorded", Timestamp.from(recordedAt))
+        .param("recorder", recorderMembershipId)
+        .query(Long.class)
+        .single();
+  }
+
   public List<ItemRow> listByCoordination(Long coordinationId) {
     return jdbcClient
         .sql(

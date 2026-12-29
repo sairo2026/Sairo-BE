@@ -26,7 +26,8 @@ public class VisitCoordinationReadRepository {
       LocalDate periodEndDate,
       Instant createdAt,
       Instant updatedAt,
-      long version) {}
+      long version,
+      boolean directlyRecorded) {}
 
   public record CandidateRow(long coordinationId, long id, String propertyName) {}
 
@@ -51,12 +52,12 @@ public class VisitCoordinationReadRepository {
         .sql(
             "SELECT page.*, coalesce(c.name, '') AS customer_name FROM ("
                 + "SELECT id, office_id, customer_id, manager_membership_id, status,"
-                + " period_start_date, period_end_date, created_at, updated_at, version"
-                + " FROM visit_coordination"
+                + " period_start_date, period_end_date, created_at, updated_at, version,"
+                + " record_origin IS NOT NULL AS directly_recorded FROM visit_coordination"
                 + where
-                + " ORDER BY updated_at DESC, id DESC LIMIT :limit OFFSET :offset) page"
-                + " LEFT JOIN customer c ON c.id = page.customer_id AND c.office_id = page.office_id"
-                + " ORDER BY page.updated_at DESC, page.id DESC")
+                + " ORDER BY updated_at DESC, id DESC LIMIT :limit OFFSET :offset) page LEFT JOIN"
+                + " customer c ON c.id = page.customer_id AND c.office_id = page.office_id ORDER BY"
+                + " page.updated_at DESC, page.id DESC")
         .params(params)
         .query(
             (rs, rowNum) ->
@@ -70,7 +71,8 @@ public class VisitCoordinationReadRepository {
                     rs.getObject("period_end_date", LocalDate.class),
                     toInstant(rs.getTimestamp("created_at")),
                     toInstant(rs.getTimestamp("updated_at")),
-                    rs.getLong("version")))
+                    rs.getLong("version"),
+                    rs.getBoolean("directly_recorded")))
         .list();
   }
 

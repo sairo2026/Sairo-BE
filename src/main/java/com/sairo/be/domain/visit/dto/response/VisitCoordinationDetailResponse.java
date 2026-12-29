@@ -25,7 +25,9 @@ public record VisitCoordinationDetailResponse(
     OffsetDateTime createdAt,
     OffsetDateTime updatedAt,
     Long version,
-    Long officeId) {
+    Long officeId,
+    @Schema(nullable = true, description = "직원이 직접 기록한 방문이 아니면 null이다.")
+        DirectVisitRecordResponses.DirectRecord directRecord) {
 
   public record CustomerLink(
       Long linkId,

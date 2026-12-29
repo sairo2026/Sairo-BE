@@ -72,6 +72,8 @@ public class VisitCoordinationQueryService {
   private final ApplyGrantRepository grantRepository;
   private final Clock clock;
   private final DeferredCustomerPolicy deferredCustomer;
+  private final DirectVisitRecordPolicy directRecord;
+  private final DirectVisitRecordView directRecordView;
 
   public VisitCoordinationQueryService(
       CoordinationAccess access,
@@ -91,7 +93,11 @@ public class VisitCoordinationQueryService {
       ScheduleStateService stateService,
       ApplyGrantRepository grantRepository,
       Clock clock,
-      DeferredCustomerPolicy deferredCustomer) {
+      DeferredCustomerPolicy deferredCustomer,
+      DirectVisitRecordPolicy directRecord,
+      DirectVisitRecordView directRecordView) {
+    this.directRecord = directRecord;
+    this.directRecordView = directRecordView;
     this.deferredCustomer = deferredCustomer;
     this.access = access;
     this.readRepository = readRepository;
@@ -155,7 +161,8 @@ public class VisitCoordinationQueryService {
         pageQuery,
         total,
         customerId,
-        deferredCustomer.enabled());
+        deferredCustomer.enabled(),
+        directRecord.enabled());
   }
 
   public VisitCoordinationDetailResponse detail(
@@ -238,7 +245,8 @@ public class VisitCoordinationQueryService {
         states,
         alternatives,
         grants,
-        availabilities);
+        availabilities,
+        directRecordView.of(coordination));
   }
 
   private Map<Long, ApproverAvailability> approverAvailabilities(

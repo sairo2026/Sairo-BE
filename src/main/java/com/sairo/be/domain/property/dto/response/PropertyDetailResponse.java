@@ -45,7 +45,9 @@ public record PropertyDetailResponse(
     OffsetDateTime createdAt,
     OffsetDateTime updatedAt,
     Long officeId,
-    Long version) {
+    Long version,
+    @Schema(description = "고객을 아직 연결하지 않은 방문이다. 고객을 연결하면 visits로 옮겨 간다.")
+        List<UnlinkedVisitItem> unlinkedVisits) {
 
   public record PhotoItem(
       Long photoId,
@@ -95,7 +97,16 @@ public record PropertyDetailResponse(
       String customerName,
       @Schema(nullable = true) OffsetDateTime scheduledStartAt,
       String result,
-      @Schema(nullable = true) OffsetDateTime actualVisitedAt) {}
+      @Schema(nullable = true) OffsetDateTime actualVisitedAt,
+      boolean directlyRecorded) {}
+
+  public record UnlinkedVisitItem(
+      Long scheduleItemId,
+      Long coordinationId,
+      @Schema(nullable = true) OffsetDateTime scheduledStartAt,
+      String result,
+      @Schema(nullable = true) OffsetDateTime actualVisitedAt,
+      boolean directlyRecorded) {}
 
   public record ContractItem(
       Long contractId,

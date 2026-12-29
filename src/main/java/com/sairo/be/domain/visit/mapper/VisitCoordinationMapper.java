@@ -1,6 +1,7 @@
 package com.sairo.be.domain.visit.mapper;
 
 import com.sairo.be.domain.property.service.PropertyReferenceService.PropertySummary;
+import com.sairo.be.domain.visit.dto.response.DirectVisitRecordResponses;
 import com.sairo.be.domain.visit.dto.response.VisitCoordinationDetailResponse;
 import com.sairo.be.domain.visit.dto.response.VisitCoordinationListResponse;
 import com.sairo.be.domain.visit.entity.CoordinationStatus;
@@ -61,7 +62,8 @@ public final class VisitCoordinationMapper {
       PageQuery pageQuery,
       long total,
       Long filteredCustomerId,
-      boolean deferredCustomerEnabled) {
+      boolean deferredCustomerEnabled,
+      boolean directRecordEnabled) {
     Map<String, Long> statusCounts = new LinkedHashMap<>();
     for (CoordinationStatus status : CoordinationStatus.values()) {
       statusCounts.put(status.name(), counts.getOrDefault(status, 0L));
@@ -86,7 +88,8 @@ public final class VisitCoordinationMapper {
                       TimeRules.toDisplayOffset(row.createdAt()),
                       officeId,
                       TimeRules.toDisplayOffset(row.updatedAt()),
-                      row.version());
+                      row.version(),
+                      row.directlyRecorded());
                 })
             .toList();
     return new VisitCoordinationListResponse(
@@ -96,7 +99,8 @@ public final class VisitCoordinationMapper {
         pageQuery.size(),
         total,
         filteredCustomerId,
-        deferredCustomerEnabled);
+        deferredCustomerEnabled,
+        directRecordEnabled);
   }
 
   public static VisitCoordinationDetailResponse toDetail(
@@ -114,7 +118,8 @@ public final class VisitCoordinationMapper {
       Map<Long, ItemState> states,
       List<ScheduleStateService.Alternative> alternatives,
       Map<Long, CandidateGrant> grants,
-      Map<Long, ApproverAvailability> availabilities) {
+      Map<Long, ApproverAvailability> availabilities,
+      DirectVisitRecordResponses.DirectRecord directRecord) {
     java.util.Set<Long> confirmedCandidates = new java.util.HashSet<>();
     for (ItemRow item : items) {
       if (item.confirmedRequestId() != null && item.kept()) {
@@ -152,7 +157,8 @@ public final class VisitCoordinationMapper {
         TimeRules.toDisplayOffset(coordination.getCreatedAt()),
         TimeRules.toDisplayOffset(coordination.getUpdatedAt()),
         coordination.getVersion(),
-        coordination.getOfficeId());
+        coordination.getOfficeId(),
+        directRecord);
   }
 
   private static VisitCoordinationDetailResponse.CustomerLink customerLink(VisitCustomerLink link) {

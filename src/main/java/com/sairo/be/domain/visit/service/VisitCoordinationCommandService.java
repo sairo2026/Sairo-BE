@@ -5,8 +5,6 @@ import static com.sairo.be.global.port.OfficeConsentRestriction.NEW_VISIT_LINK;
 import com.sairo.be.domain.customer.service.CustomerInput;
 import com.sairo.be.domain.customer.service.CustomerReferenceService;
 import com.sairo.be.domain.customer.service.CustomerReferenceService.CustomerSummary;
-import com.sairo.be.domain.office.service.DeputyQuotaService;
-import com.sairo.be.domain.property.service.ManagingMemberDirectory;
 import com.sairo.be.domain.property.service.PropertyReferenceService.PropertySummary;
 import com.sairo.be.domain.visit.dto.response.ScheduleOutcomeResponses;
 import com.sairo.be.domain.visit.dto.response.ScheduleOutcomeResponses.VisitCoordinationCloneResponse;
@@ -23,7 +21,6 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
-import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.LocalDate;
@@ -56,8 +53,7 @@ public class VisitCoordinationCommandService {
   private final CoordinationStatusService statusService;
   private final CandidateAdmission candidateAdmission;
   private final CustomerReferenceService customerReferences;
-  private final ManagingMemberDirectory memberDirectory;
-  private final DeputyQuotaService deputyQuotaService;
+  private final VisitManagerGate managerGate;
   private final CoordinationAccess access;
   private final DeputyAssignmentGate assignmentGate;
   private final Clock clock;
@@ -71,8 +67,7 @@ public class VisitCoordinationCommandService {
       CoordinationStatusService statusService,
       CandidateAdmission candidateAdmission,
       CustomerReferenceService customerReferences,
-      ManagingMemberDirectory memberDirectory,
-      DeputyQuotaService deputyQuotaService,
+      VisitManagerGate managerGate,
       CoordinationAccess access,
       DeputyAssignmentGate assignmentGate,
       Clock clock,
@@ -85,8 +80,7 @@ public class VisitCoordinationCommandService {
     this.statusService = statusService;
     this.candidateAdmission = candidateAdmission;
     this.customerReferences = customerReferences;
-    this.memberDirectory = memberDirectory;
-    this.deputyQuotaService = deputyQuotaService;
+    this.managerGate = managerGate;
     this.access = access;
     this.assignmentGate = assignmentGate;
     this.clock = clock;
@@ -112,7 +106,7 @@ public class VisitCoordinationCommandService {
       throw CustomerInput.invalid("periodEndDate", FieldErrorCode.OUT_OF_RANGE, "시작일 이후여야 합니다.");
     }
     Long managerId = requestedManager == null ? principal.membershipId() : requestedManager;
-    requireDeputyAllowed(principal, managerId);
+    managerGate.requireDeputyAllowed(principal, managerId);
     if (end.isAfter(today.plusDays(MAX_PERIOD_DAYS))) {
       throw new BusinessException(ErrorCode.PERIOD_TOO_LONG);
     }
@@ -120,7 +114,7 @@ public class VisitCoordinationCommandService {
       throw new BusinessException(ErrorCode.CANDIDATE_LIMIT_EXCEEDED);
     }
     Long finalCustomerId = resolveCustomer(principal, customerId);
-    requireAssignableManager(principal.officeId(), managerId);
+    managerGate.requireAssignable(principal.officeId(), managerId);
     List<PropertySummary> properties = new ArrayList<>();
     for (Long propertyId : propertyIds) {
       properties.add(candidateAdmission.admit(principal, propertyId));
@@ -184,9 +178,9 @@ public class VisitCoordinationCommandService {
       throw new BusinessException(ErrorCode.PERIOD_TOO_LONG);
     }
     Long managerId = source.getManagerMembershipId();
-    requireDeputyAllowed(principal, managerId);
+    managerGate.requireDeputyAllowed(principal, managerId);
     Long finalCustomerId = resolveCustomer(principal, source.getCustomerId());
-    requireAssignableManager(principal.officeId(), managerId);
+    managerGate.requireAssignable(principal.officeId(), managerId);
     List<VisitCandidateProperty> sourceCandidates = new ArrayList<>();
     List<PropertySummary> properties = new ArrayList<>();
     for (VisitCandidateProperty candidate :
@@ -273,8 +267,8 @@ public class VisitCoordinationCommandService {
         || coordination.getPeriodEndDate().isBefore(TimeRules.displayDate(clock.instant()))) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    requireDeputyAllowed(principal, coordination.getManagerMembershipId());
-    requireAssignableManager(principal.officeId(), coordination.getManagerMembershipId());
+    managerGate.requireDeputyAllowed(principal, coordination.getManagerMembershipId());
+    managerGate.requireAssignable(principal.officeId(), coordination.getManagerMembershipId());
     List<Long> ids =
         candidateRepository
             .findByCoordinationIdAndSkippedAtIsNullOrderBySortOrderAscIdAsc(coordinationId)
@@ -294,33 +288,6 @@ public class VisitCoordinationCommandService {
     VisitCoordination saved = coordinationRepository.saveAndFlush(coordination);
     return new VisitCustomerAttachResponse(
         saved.getId(), saved.getCustomerId(), saved.getVersion());
-  }
-
-  private void requireDeputyAllowed(StaffPrincipal principal, Long managerId) {
-    if (principal.role() != StaffRole.DEPUTY) {
-      return;
-    }
-    if (!principal.membershipId().equals(managerId)) {
-      throw new BusinessException(ErrorCode.FORBIDDEN);
-    }
-    if (deputyQuotaService.current(principal.officeId()).exceeded()) {
-      throw new BusinessException(ErrorCode.DEPUTY_VISIT_LOCKED);
-    }
-  }
-
-  private void requireAssignableManager(Long officeId, Long managerId) {
-    ManagingMemberDirectory.ManagingMember member =
-        memberDirectory
-            .find(managerId)
-            .filter(found -> found.officeId().equals(officeId))
-            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    if (!"APPROVED".equals(member.status())) {
-      throw CustomerInput.invalid(
-          "managerMembershipId", FieldErrorCode.NOT_ALLOWED, "승인된 소속만 담당자로 지정할 수 있습니다.");
-    }
-    if ("DEPUTY".equals(member.role()) && deputyQuotaService.current(officeId).exceeded()) {
-      throw new BusinessException(ErrorCode.DEPUTY_VISIT_LOCKED);
-    }
   }
 
   private static List<Long> propertyIds(JsonNode body) {

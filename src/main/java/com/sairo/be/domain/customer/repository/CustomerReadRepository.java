@@ -299,7 +299,8 @@ public class CustomerReadRepository {
       String status,
       LocalDate periodStartDate,
       LocalDate periodEndDate,
-      int candidatePropertyCount) {}
+      int candidatePropertyCount,
+      boolean directlyRecorded) {}
 
   public record TaskRow(long taskId, String title, LocalDate dueDate, String status) {}
 
@@ -1812,9 +1813,11 @@ public class CustomerReadRepository {
     return jdbcClient
         .sql(
             "SELECT vc.id, vc.status, vc.period_start_date, vc.period_end_date, (SELECT count(*)"
-                + " FROM visit_candidate_property cp WHERE cp.coordination_id = vc.id) FROM"
-                + " visit_coordination vc WHERE vc.customer_id IN (:ids) AND vc.office_id ="
-                + " :officeId ORDER BY vc.id DESC")
+                + " FROM visit_candidate_property cp WHERE cp.coordination_id = vc.id),"
+                + " vc.record_origin IS NOT NULL FROM visit_coordination vc WHERE vc.id IN (SELECT"
+                + " own.id FROM visit_coordination own WHERE own.customer_id IN (:ids) UNION SELECT"
+                + " m.coordination_id FROM visit_coordination_companion m WHERE m.customer_id IN"
+                + " (:ids)) AND vc.office_id = :officeId ORDER BY vc.id DESC")
         .param("ids", customerIds)
         .param("officeId", officeId)
         .query(
@@ -1824,7 +1827,8 @@ public class CustomerReadRepository {
                     rs.getString(2),
                     rs.getObject(3, LocalDate.class),
                     rs.getObject(4, LocalDate.class),
-                    rs.getInt(5)))
+                    rs.getInt(5),
+                    rs.getBoolean(6)))
         .list();
   }
 
