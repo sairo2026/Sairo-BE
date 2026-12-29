@@ -384,24 +384,26 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
     long retentionId = retentionId("REGISTRATION_EVIDENCE", id);
     long operatorId = operatorId();
     try (var pool = Executors.newSingleThreadExecutor()) {
-      Future<StoredFileRetentionService.SweepResult> sweep =
+      Future<StoredFileRetentionService.Outcome> deletion =
           transaction.execute(
               status -> {
                 opsService.hold(
                     operatorId, retentionId, new HoldRequest("분쟁", 30, 0L), steppedUp());
-                var running = pool.submit(() -> service(true).sweep());
+                var running =
+                    pool.submit(() -> service(true).process(retentionId, clock.instant()));
                 assertThatThrownBy(() -> running.get(2, TimeUnit.SECONDS))
                     .isInstanceOf(TimeoutException.class);
                 return running;
               });
-      assertThat(sweep.get(60, TimeUnit.SECONDS).deleted()).isZero();
+      assertThat(deletion.get(60, TimeUnit.SECONDS))
+          .isEqualTo(StoredFileRetentionService.Outcome.SKIPPED);
     }
     assertThat(objectStorage.find("reg/hold-first.pdf")).isPresent();
     assertThat(retentionStatus("REGISTRATION_EVIDENCE", id)).isEqualTo("PENDING");
   }
 
   @Test
-  void 해제가_끝나기_전의_삭제는_건너뛰고_해제가_끝난_뒤에만_지운다() throws Exception {
+  void 해제가_끝나기_전의_삭제는_기다렸다가_해제가_끝난_뒤에만_지운다() throws Exception {
     long id = registration(applicant(), 40, "reg/release-first.pdf");
     service(false).sweep();
     long retentionId = retentionId("REGISTRATION_EVIDENCE", id);
@@ -411,20 +413,20 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
             .hold(operatorId, retentionId, new HoldRequest("분쟁", 30, null), steppedUp())
             .holdVersion();
     try (var pool = Executors.newSingleThreadExecutor()) {
-      transaction.executeWithoutResult(
-          status -> {
-            opsService.release(
-                operatorId, retentionId, new ReleaseRequest("끝", version), steppedUp());
-            try {
-              assertThat(pool.submit(() -> service(true).sweep()).get(60, TimeUnit.SECONDS).due())
-                  .isZero();
-            } catch (Exception e) {
-              throw new IllegalStateException(e);
-            }
-          });
+      Future<StoredFileRetentionService.SweepResult> sweep =
+          transaction.execute(
+              status -> {
+                opsService.release(
+                    operatorId, retentionId, new ReleaseRequest("끝", version), steppedUp());
+                var running = pool.submit(() -> service(true).sweep());
+                assertThatThrownBy(() -> running.get(2, TimeUnit.SECONDS))
+                    .isInstanceOf(TimeoutException.class);
+                assertThat(objectStorage.find("reg/release-first.pdf")).isPresent();
+                return running;
+              });
+      assertThat(sweep.get(60, TimeUnit.SECONDS).deleted()).isEqualTo(1);
     }
-    assertThat(objectStorage.find("reg/release-first.pdf")).isPresent();
-    assertThat(service(true).sweep().deleted()).isEqualTo(1);
+    assertThat(objectStorage.find("reg/release-first.pdf")).isEmpty();
   }
 
   @Test
