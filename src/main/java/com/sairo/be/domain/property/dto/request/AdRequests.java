@@ -55,8 +55,7 @@ public final class AdRequests {
       @Min(0) @Max(100) Integer bathrooms,
       Boolean immediateMoveIn,
       @Min(0) @Max(100_000) Integer parkingTotal,
-      @DecimalMin("0") @DecimalMax("100") @Digits(integer = 3, fraction = 2)
-          BigDecimal parkingPerHousehold,
+      @DecimalMin("0") @DecimalMax("100") @Digits(integer = 3, fraction = 2) BigDecimal parkingPerHousehold,
       AdMaintenanceType maintenanceType,
       Map<AdMaintenanceItem, Long> maintenanceItems,
       Boolean maintenanceUnverified) {}
