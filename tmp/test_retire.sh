@@ -60,7 +60,7 @@ docker() {
             elif ! as_role sairo_operator_runtime isolated-operator -c "$start_job" 2>/dev/null; then
                 echo blocked >> "$calls"
             fi
-            echo false > "$calls.state" ;;
+            echo "false false ${EXIT_CODE:-143}" > "$calls.state" ;;
     esac
 }
 reset() { : > "$calls"; echo true > "$calls.state"; }
@@ -81,3 +81,9 @@ echo "PASS an open transaction is left alone"
 reset; LOSE_HOLD=true; outcome=0; retire || outcome=$?; LOSE_HOLD=false
 [[ $outcome == 2 && $(paste -sd, "$calls") == stop ]]; echo "PASS a lost hold stops the procedure"
 reset; retire; [[ $(paste -sd, "$calls") == stop,blocked ]]; echo "PASS works again afterwards"
+clear_jobs
+as_role boundary_migrator isolated-migrator -c "INSERT INTO public.shedlock VALUES ('notification-delivery-retry', timezone('utc', now()) - interval '1 minute', timezone('utc', now()) - interval '11 minutes', 'hold-host')"
+reset; outcome=0; TRIES=1 retire || outcome=$?; [[ $outcome == 1 && ! -s $calls ]]; clear_jobs; echo "PASS an overrun job is left alone"
+as_role boundary_migrator isolated-migrator -c "INSERT INTO public.shedlock VALUES ('billing-cycle', timezone('utc', now()) - interval '1 minute', timezone('utc', now()) - interval '2 minutes', 'hold-host')"
+reset; retire; [[ $(paste -sd, "$calls") == stop,blocked ]]; clear_jobs; echo "PASS a finished job does not block"
+reset; outcome=0; EXIT_CODE=137 retire || outcome=$?; [[ $outcome == 2 ]]; echo "PASS a killed container stops the procedure"
