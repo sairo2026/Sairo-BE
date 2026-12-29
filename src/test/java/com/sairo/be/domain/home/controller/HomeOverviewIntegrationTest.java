@@ -235,6 +235,7 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
     JsonNode body = overview(cookie, "");
 
     assertThat(values(body.get("priority"), "title")).containsExactly("다음 매물");
+    assertThat(body.get("priorityHasMore").booleanValue()).isFalse();
     assertThat(body.get("today").get("items")).hasSize(20);
     assertThat(values(body.get("today").get("items"), "title")).containsOnly("지난 매물");
     assertThat(body.get("today").get("hasMore").booleanValue()).isTrue();

@@ -95,9 +95,7 @@ public class HomeOverviewService {
     return new HomeOverviewResponse(
         today,
         priority.stream().limit(PRIORITY_LIMIT).map(row -> item(row, names)).toList(),
-        priority.size() > PRIORITY_LIMIT
-            || todayRows.size() > TODAY_LIMIT
-            || overdue.size() > TODAY_LIMIT,
+        priority.size() > PRIORITY_LIMIT,
         section(todayRows, TODAY_LIMIT, names),
         section(overdue, TODAY_LIMIT, names),
         section(sorted(sections, Section.WAITING, BY_TIME), WAITING_LIMIT, names),

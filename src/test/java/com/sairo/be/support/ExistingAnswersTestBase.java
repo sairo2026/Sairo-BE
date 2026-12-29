@@ -441,6 +441,7 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
           2);
     }
     assertMonthDays(deputy, "/api/home", "calendarDays", today(), 0, 1, 0, 0);
+    assertMonthDays(deputy, "/api/home/calendar?date=" + today(), "monthDays", today(), 0, 1, 0, 0);
   }
 
   private void assertMonthDays(
