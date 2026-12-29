@@ -241,6 +241,7 @@ public class PlanNoticeJobService {
               || !liveChargingGuard.officeAllowedForScheduledRun(subscription.getOfficeId())) {
             throw new SystemJobFailure("OFFICE_NOT_OPEN");
           }
+          internalTestOffices.requireAutomaticBillingAllowed(subscription.getOfficeId());
           UpcomingPlan plan = plan(subscription, chargeAt);
           if (plan.kind() != expected) {
             return;
@@ -262,7 +263,7 @@ public class PlanNoticeJobService {
   private void sendUpcoming(
       long officeId, Instant chargeAt, UpcomingPlan plan, Optional<BillingCustomer> customer) {
     String cardIssuer = customer.map(BillingCustomer::getCardIssuer).orElse(null);
-    String last4 = customer.map(BillingCustomer::getCardLast4).orElse(null);
+    String last4 = customer.map(BillingCustomer::trustedLastFour).orElse(null);
     if (plan.contract().isPresent()) {
       BillingQueryRepository.FlatRateTerms contract = plan.contract().get();
       noticeDispatcher.paymentUpcomingFlatRate(

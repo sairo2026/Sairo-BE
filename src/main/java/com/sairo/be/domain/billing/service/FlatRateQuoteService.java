@@ -43,6 +43,7 @@ public class FlatRateQuoteService {
   private final IdempotentRequests idempotency;
   private final ObjectMapper mapper;
   private final Clock clock;
+  private final BillingContextService context;
   private final boolean acceptanceEnabled;
 
   public FlatRateQuoteService(
@@ -51,6 +52,7 @@ public class FlatRateQuoteService {
       IdempotentRequests idempotency,
       ObjectMapper mapper,
       Clock clock,
+      BillingContextService context,
       @Value("${sairo.billing.flat-rate-quote-acceptance-enabled:false}")
           boolean acceptanceEnabled) {
     this.jdbc = jdbc;
@@ -58,6 +60,7 @@ public class FlatRateQuoteService {
     this.idempotency = idempotency;
     this.mapper = mapper;
     this.clock = clock;
+    this.context = context;
     this.acceptanceEnabled = acceptanceEnabled;
   }
 
@@ -77,10 +80,10 @@ public class FlatRateQuoteService {
 
   @Transactional
   public Quote accept(StaffPrincipal owner, UUID id, AcceptRequest request) {
-    if (!acceptanceEnabled) {
-      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
-    }
+    requireAcceptanceOpen(owner.officeId());
     lockSeats(owner.officeId());
+    context.lockOpeningForTransaction(owner.officeId());
+    requireAcceptanceOpen(owner.officeId());
     StoredQuote stored = requireQuote(owner.officeId(), id);
     Quote quote = stored.quote();
     if (stored.membershipId() != owner.membershipId()) {
@@ -109,6 +112,21 @@ public class FlatRateQuoteService {
         .param("office", owner.officeId())
         .update();
     return requireQuote(owner.officeId(), id).quote();
+  }
+
+  private void requireAcceptanceOpen(Long officeId) {
+    if (!acceptanceOpenFor(officeId)) {
+      throw GeneralFirstPaidAccess.notOpen(context, officeId);
+    }
+  }
+
+  private boolean acceptanceOpenFor(Long officeId) {
+    return acceptanceEnabled || context.generalFirstPaidOfficeOpen(officeId);
+  }
+
+  private static BusinessException basisNotPublished() {
+    return GeneralFirstPaidAccess.refused(
+        ErrorCode.FEATURE_NOT_OPEN, GeneralFirstPaidAccess.Reason.BASIS_NOT_PUBLISHED);
   }
 
   private Quote quote(StaffPrincipal owner, PlanCode plan) {
@@ -148,7 +166,7 @@ public class FlatRateQuoteService {
     String currentTerms =
         terms
             .findInForceByCode(PURCHASE_TERMS)
-            .orElseThrow(() -> new BusinessException(ErrorCode.FEATURE_NOT_OPEN))
+            .orElseThrow(FlatRateQuoteService::basisNotPublished)
             .version();
     return jdbc.sql(
             """
@@ -165,7 +183,7 @@ public class FlatRateQuoteService {
             (rs, number) -> {
               if (!rs.getBoolean("hash_matches")
                   || !currentTerms.equals(rs.getString("terms_version"))) {
-                throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+                throw basisNotPublished();
               }
               return new Price(
                   rs.getInt("revision"),
@@ -174,10 +192,11 @@ public class FlatRateQuoteService {
                   rs.getInt("vat_rate_bp"));
             })
         .optional()
-        .orElseThrow(() -> new BusinessException(ErrorCode.FEATURE_NOT_OPEN));
+        .orElseThrow(FlatRateQuoteService::basisNotPublished);
   }
 
   private StoredQuote requireQuote(long officeId, UUID id) {
+    boolean acceptanceOpen = acceptanceOpenFor(officeId);
     return jdbc.sql(SELECT_QUOTE)
         .param("id", id)
         .param("office", officeId)
@@ -201,7 +220,7 @@ public class FlatRateQuoteService {
                         rs.getObject("quoted_at", OffsetDateTime.class),
                         rs.getObject("expires_at", OffsetDateTime.class),
                         rs.getObject("accepted_at", OffsetDateTime.class),
-                        acceptanceEnabled,
+                        acceptanceOpen,
                         false)))
         .optional()
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));

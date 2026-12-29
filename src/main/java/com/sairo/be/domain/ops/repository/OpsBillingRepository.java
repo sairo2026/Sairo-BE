@@ -373,6 +373,14 @@ public class OpsBillingRepository {
     return where.toString();
   }
 
+  public Optional<ReconciliationRow> entry(long entryId) {
+    return jdbcClient
+        .sql(ENTRY_COLUMNS + " WHERE id = :id")
+        .param("id", entryId)
+        .query(OpsBillingRepository::mapEntry)
+        .optional();
+  }
+
   public Optional<ReconciliationRow> lockEntry(long entryId) {
     return jdbcClient
         .sql(ENTRY_COLUMNS + " WHERE id = :id FOR UPDATE")

@@ -1,5 +1,8 @@
 package com.sairo.be.domain.billing.service;
 
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.support.AdvisoryLock;
 import java.util.HashSet;
 import java.util.Set;
 import org.springframework.context.annotation.Profile;
@@ -11,10 +14,21 @@ import org.springframework.stereotype.Component;
 @Component
 public class InternalTestOffices {
 
-  private final JdbcClient jdbcClient;
+  public static final String LOCK_PREFIX = "billing:internal-test-office:";
 
-  public InternalTestOffices(JdbcClient jdbcClient) {
+  private final JdbcClient jdbcClient;
+  private final AdvisoryLock advisoryLock;
+
+  public InternalTestOffices(JdbcClient jdbcClient, AdvisoryLock advisoryLock) {
     this.jdbcClient = jdbcClient;
+    this.advisoryLock = advisoryLock;
+  }
+
+  public void requireAutomaticBillingAllowed(long officeId) {
+    advisoryLock.lockSharedForTransaction(LOCK_PREFIX + officeId);
+    if (isInternalTest(officeId)) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
   }
 
   public Set<Long> ids() {

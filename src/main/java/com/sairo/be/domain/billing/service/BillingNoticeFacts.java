@@ -1,5 +1,6 @@
 package com.sairo.be.domain.billing.service;
 
+import com.sairo.be.domain.billing.entity.BillingCustomer;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Optional;
@@ -55,10 +56,22 @@ public class BillingNoticeFacts {
             .optional();
     Optional<String[]> card =
         jdbc.sql(
-                "SELECT card_issuer, card_last4 FROM billing_customer WHERE office_id = :office AND"
-                    + " billing_key_encrypted IS NOT NULL")
+                "SELECT card_issuer, card_last4, billing_key_registered_at FROM billing_customer"
+                    + " WHERE office_id = :office AND billing_key_encrypted IS NOT NULL"
+                    + " AND (NOT EXISTS (SELECT 1 FROM billing_charge_attempt a"
+                    + " WHERE a.invoice_id = :invoice)"
+                    + " OR billing_key_registered_at <= (SELECT max(a.attempted_at)"
+                    + " FROM billing_charge_attempt a WHERE a.invoice_id = :invoice))")
             .param("office", officeId)
-            .query((rs, i) -> new String[] {rs.getString(1), rs.getString(2)})
+            .param("invoice", invoiceId)
+            .query(
+                (rs, i) ->
+                    new String[] {
+                      rs.getString(1),
+                      BillingCustomer.trustedLastFour(
+                          rs.getString(2),
+                          rs.getTimestamp(3) == null ? null : rs.getTimestamp(3).toInstant())
+                    })
             .optional();
     Optional<Object[]> benefit =
         jdbc.sql(

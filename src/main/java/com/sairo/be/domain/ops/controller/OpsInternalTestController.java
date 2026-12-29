@@ -50,7 +50,7 @@ public class OpsInternalTestController {
 
   @Operation(
       summary = "내부 시험 사무소로 분류",
-      description = "5분 안의 재인증이 필요하다. 이미 분류된 사무소는 409다. 분류 이력은 지우거나 고칠 수 없다.")
+      description = "5분 안의 재인증이 필요하다. 이미 분류됐거나 결과를 확인 중인 결제·환불이 있으면 409다. 분류 이력은 지우거나 고칠 수 없다.")
   @PostMapping("/internal-test-offices/{officeId}/classify")
   public OfficeClassification classify(
       @PathVariable Long officeId,
@@ -62,7 +62,8 @@ public class OpsInternalTestController {
 
   @Operation(
       summary = "내부 시험 사무소 분류 해제",
-      description = "5분 안의 재인증이 필요하다. 분류되지 않은 사무소는 409다. 해제하면 자동 청구·안내 대상에 다시 들어간다.")
+      description =
+          "5분 안의 재인증이 필요하다. 분류되지 않았거나 결과를 확인 중인 결제·환불이 있으면 409다. 해제하면 자동 청구·안내 대상에 다시 들어간다.")
   @PostMapping("/internal-test-offices/{officeId}/release")
   public OfficeClassification release(
       @PathVariable Long officeId,
