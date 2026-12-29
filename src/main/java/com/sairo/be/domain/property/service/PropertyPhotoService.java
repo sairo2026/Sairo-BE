@@ -1,5 +1,6 @@
 package com.sairo.be.domain.property.service;
 
+import com.sairo.be.domain.property.dto.response.PropertyPhotoOrderResponse;
 import com.sairo.be.domain.property.dto.response.PropertyPhotoResponse;
 import com.sairo.be.domain.property.entity.Property;
 import com.sairo.be.domain.property.entity.PropertyPhoto;
@@ -18,6 +19,7 @@ import com.sairo.be.global.support.OfficeMembershipLock;
 import java.io.IOException;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Function;
@@ -300,6 +302,37 @@ public class PropertyPhotoService {
     PropertyPhoto saved = photoRepository.saveAndFlush(photo);
     property.touch();
     return toResponse(saved, propertyRepository.saveAndFlush(property));
+  }
+
+  @Transactional
+  public PropertyPhotoOrderResponse makeCover(
+      StaffPrincipal principal, Long propertyId, Long photoId, long expectedVersion) {
+    Property property = guard.lockProperty(principal.officeId(), propertyId);
+    guard.requireNotArchived(property);
+    List<PropertyPhoto> photos =
+        new ArrayList<>(photoRepository.findByPropertyIdOrderBySortOrderAscIdAsc(propertyId));
+    PropertyPhoto cover =
+        photos.stream()
+            .filter(photo -> photo.getId().equals(photoId))
+            .findFirst()
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    if (photos.getFirst() != cover) {
+      guard.requireVersion(property, expectedVersion);
+      photos.remove(cover);
+      photos.addFirst(cover);
+      for (int i = 0; i < photos.size(); i++) {
+        photos.get(i).changeSortOrder(i + 1);
+      }
+      photoRepository.saveAllAndFlush(photos);
+      property.touch();
+      property = propertyRepository.saveAndFlush(property);
+    }
+    return new PropertyPhotoOrderResponse(
+        propertyId,
+        photos.stream()
+            .map(photo -> new PropertyPhotoOrderResponse.Item(photo.getId(), photo.getSortOrder()))
+            .toList(),
+        property.getVersion());
   }
 
   @Transactional

@@ -1,5 +1,6 @@
 package com.sairo.be.domain.property.controller;
 
+import com.sairo.be.domain.property.dto.request.PropertyCoverPhotoRequest;
 import com.sairo.be.domain.property.dto.request.PropertyListRequest;
 import com.sairo.be.domain.property.dto.response.PropertyCreateResponse;
 import com.sairo.be.domain.property.dto.response.PropertyDetailResponse;
@@ -7,6 +8,7 @@ import com.sairo.be.domain.property.dto.response.PropertyDuplicateCheckResponse;
 import com.sairo.be.domain.property.dto.response.PropertyFieldValueResponse;
 import com.sairo.be.domain.property.dto.response.PropertyListItemResponse;
 import com.sairo.be.domain.property.dto.response.PropertyListSliceResponse;
+import com.sairo.be.domain.property.dto.response.PropertyPhotoOrderResponse;
 import com.sairo.be.domain.property.dto.response.PropertyPhotoResponse;
 import com.sairo.be.domain.property.dto.response.PropertyUpdateResponse;
 import com.sairo.be.domain.property.service.PropertyCommandService;
@@ -333,6 +335,22 @@ public class PropertyController {
       @RequestBody JsonNode body,
       @AuthenticationPrincipal StaffPrincipal principal) {
     return photoService.update(principal, propertyId, photoId, IfMatchVersion.parse(ifMatch), body);
+  }
+
+  @Operation(
+      summary = "매물 대표 사진 지정",
+      description =
+          "사진 하나를 맨 앞으로 옮기고 나머지는 지금 순서를 지킨다. If-Match에 현재 매물 version을 보낸다."
+              + " 이미 맨 앞이면 version과 관계없이 바꾸지 않고 지금 순서를 돌려준다.")
+  @PutMapping("/{propertyId}/cover-photo")
+  @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
+  public PropertyPhotoOrderResponse setCoverPhoto(
+      @PathVariable Long propertyId,
+      @RequestHeader(value = "If-Match", required = false) String ifMatch,
+      @Valid @RequestBody PropertyCoverPhotoRequest body,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return photoService.makeCover(
+        principal, propertyId, body.photoId(), IfMatchVersion.parse(ifMatch));
   }
 
   @Operation(summary = "매물 사진 삭제")

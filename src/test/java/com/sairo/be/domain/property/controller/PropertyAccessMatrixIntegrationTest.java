@@ -66,6 +66,14 @@ class PropertyAccessMatrixIntegrationTest extends PropertyIntegrationTestBase {
             jsonPatchAs(
                 "/api/properties/" + propertyId + "/photos/" + photoId, "{\"sortOrder\":2}", c, 2));
     map.put(
+        "PUT /api/properties/{id}/cover-photo",
+        c ->
+            jsonPutAs(
+                "/api/properties/" + propertyId + "/cover-photo",
+                "{\"photoId\":" + photoId + "}",
+                c,
+                2));
+    map.put(
         "DELETE /api/properties/{id}/photos/{photoId}",
         c -> deleteAs("/api/properties/" + propertyId + "/photos/" + photoId, c));
     map.put(
