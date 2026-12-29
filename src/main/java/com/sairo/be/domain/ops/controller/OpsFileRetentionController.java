@@ -80,7 +80,6 @@ public class OpsFileRetentionController {
       @Valid @RequestBody(required = false) ReleaseRequest request,
       @AuthenticationPrincipal OperatorPrincipal principal,
       HttpSession session) {
-    return service.release(
-        principal.operatorId(), id, request == null ? null : request.reason(), session);
+    return service.release(principal.operatorId(), id, request, session);
   }
 }

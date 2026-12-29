@@ -74,7 +74,8 @@ public class StoredFileRetentionRepository {
       String lastErrorCode,
       Instant deletedAt,
       Instant holdUntil,
-      String holdReason) {}
+      String holdReason,
+      long holdVersion) {}
 
   private final JdbcClient jdbc;
 
@@ -389,6 +390,12 @@ public class StoredFileRetentionRepository {
         .single();
   }
 
+  private static final String SELECT_ROW =
+      "SELECT stored_file_retention.*, COALESCE((SELECT e.id FROM stored_file_retention_event e"
+          + " WHERE e.retention_id = stored_file_retention.id AND e.event_type IN ('HELD',"
+          + " 'RELEASED') ORDER BY e.id DESC LIMIT 1), 0) AS hold_version FROM"
+          + " stored_file_retention";
+
   private static final String FILTER =
       " WHERE (CAST(:type AS varchar) IS NULL OR target_type = :type) AND (CAST(:state AS varchar)"
           + " IS NULL OR (:state = 'DELETED' AND status = 'DELETED') OR (:state = 'PENDING' AND"
@@ -397,10 +404,7 @@ public class StoredFileRetentionRepository {
           + " 'FAILED' AND status = 'PENDING' AND last_error_code IS NOT NULL))";
 
   public List<Row> list(String targetType, String state, Instant now, int limit, long offset) {
-    return jdbc.sql(
-            "SELECT * FROM stored_file_retention"
-                + FILTER
-                + " ORDER BY id DESC LIMIT :limit OFFSET :offset")
+    return jdbc.sql(SELECT_ROW + FILTER + " ORDER BY id DESC LIMIT :limit OFFSET :offset")
         .param("type", targetType, java.sql.Types.VARCHAR)
         .param("state", state, java.sql.Types.VARCHAR)
         .param("now", Timestamp.from(now))
@@ -420,9 +424,16 @@ public class StoredFileRetentionRepository {
   }
 
   public Optional<Row> find(long id) {
-    return jdbc.sql("SELECT * FROM stored_file_retention WHERE id = :id")
+    return jdbc.sql(SELECT_ROW + " WHERE id = :id")
         .param("id", id)
         .query(StoredFileRetentionRepository::map)
+        .optional();
+  }
+
+  public void lockRow(long id) {
+    jdbc.sql("SELECT id FROM stored_file_retention WHERE id = :id FOR UPDATE")
+        .param("id", id)
+        .query(Long.class)
         .optional();
   }
 
@@ -479,7 +490,8 @@ public class StoredFileRetentionRepository {
         rs.getString("last_error_code"),
         instant(rs, "deleted_at"),
         instant(rs, "hold_until"),
-        rs.getString("hold_reason"));
+        rs.getString("hold_reason"),
+        rs.getLong("hold_version"));
   }
 
   private static Instant instant(java.sql.ResultSet rs, String column)

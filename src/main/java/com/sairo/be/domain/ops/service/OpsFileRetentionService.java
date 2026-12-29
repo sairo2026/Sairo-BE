@@ -4,6 +4,7 @@ import com.sairo.be.domain.legal.service.StoredFileRetentionRepository;
 import com.sairo.be.domain.legal.service.StoredFileRetentionRepository.Row;
 import com.sairo.be.domain.legal.service.StoredFileRetentionService;
 import com.sairo.be.domain.ops.dto.request.OpsFileRetentionRequests.HoldRequest;
+import com.sairo.be.domain.ops.dto.request.OpsFileRetentionRequests.ReleaseRequest;
 import com.sairo.be.domain.ops.dto.response.OpsFileRetentionResponses.Item;
 import com.sairo.be.domain.ops.dto.response.OpsFileRetentionResponses.Summary;
 import com.sairo.be.domain.ops.repository.OpsAuditLogRepository;
@@ -87,9 +88,8 @@ public class OpsFileRetentionService {
   @Transactional
   public Item hold(long operatorId, long id, HoldRequest request, HttpSession session) {
     stepUp.require(session);
-    holds.lock();
+    Row current = lockUnchanged(id, request.holdVersion());
     Instant now = clock.instant();
-    String previousReason = holdReason(id);
     if (repository.hold(
             id,
             now.plus(Duration.ofDays(request.days())),
@@ -97,27 +97,23 @@ public class OpsFileRetentionService {
             operatorId,
             now)
         == 0) {
-      throw new BusinessException(
-          repository.find(id).isPresent()
-              ? ErrorCode.INVALID_TRANSITION
-              : ErrorCode.RESOURCE_NOT_FOUND);
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     auditLogRepository.insert(
         operatorId,
         "FILE_RETENTION_HELD",
         "FILE_RETENTION",
         id,
-        FileRetentionAuditDetail.held(request.days(), request.reason(), previousReason),
+        FileRetentionAuditDetail.held(request.days(), request.reason(), current.holdReason()),
         now);
     return find(id);
   }
 
   @Transactional
-  public Item release(long operatorId, long id, String reason, HttpSession session) {
+  public Item release(long operatorId, long id, ReleaseRequest request, HttpSession session) {
     stepUp.require(session);
-    holds.lock();
+    Row current = lockUnchanged(id, request == null ? null : request.holdVersion());
     Instant now = clock.instant();
-    String previousReason = holdReason(id);
     if (repository.release(id, operatorId, now) == 0) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
@@ -126,13 +122,21 @@ public class OpsFileRetentionService {
         "FILE_RETENTION_RELEASED",
         "FILE_RETENTION",
         id,
-        FileRetentionAuditDetail.released(reason, previousReason),
+        FileRetentionAuditDetail.released(
+            request == null ? null : request.reason(), current.holdReason()),
         now);
     return find(id);
   }
 
-  private String holdReason(long id) {
-    return repository.find(id).map(Row::holdReason).orElse(null);
+  private Row lockUnchanged(long id, Long seenVersion) {
+    holds.lock();
+    repository.lockRow(id);
+    Row row =
+        repository.find(id).orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    if (seenVersion != null && seenVersion != row.holdVersion()) {
+      throw BusinessException.versionConflict(row.holdVersion());
+    }
+    return row;
   }
 
   private Item find(long id) {
@@ -162,6 +166,7 @@ public class OpsFileRetentionService {
         row.lastErrorCode(),
         TimeRules.toDisplayOffset(row.deletedAt()),
         TimeRules.toDisplayOffset(row.holdUntil()),
-        row.holdReason());
+        row.holdReason(),
+        row.holdVersion());
   }
 }
