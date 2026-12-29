@@ -1,0 +1,23 @@
+name: Targeted
+on:
+  push:
+    branches: ["work-1229/hold-repro"]
+permissions:
+  contents: read
+jobs:
+  hold:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: The previous script must fail with the production role setup
+        run: |
+          cp deploy/deploy.sh /tmp/fixed.sh
+          git show c5d3b4d84199eb1ed2e3afc37f32a50d40fecb22:deploy/deploy.sh > deploy/deploy.sh
+          if bash -x deploy/scripts/tests/test_work_hold.sh > /tmp/before.log 2>&1; then echo "UNEXPECTED PASS"; tail -20 /tmp/before.log; exit 1; fi
+          tail -25 /tmp/before.log
+          cp /tmp/fixed.sh deploy/deploy.sh
+      - name: The fixed script must pass
+        run: bash deploy/scripts/tests/test_work_hold.sh
