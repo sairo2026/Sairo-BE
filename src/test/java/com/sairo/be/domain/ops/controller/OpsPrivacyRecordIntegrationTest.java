@@ -40,8 +40,10 @@ class OpsPrivacyRecordIntegrationTest extends OpsConsoleTestBase {
   void setUp() {
     privacy = operator("최개인", OperatorRole.PRIVACY);
     privacySession = sessionOf(privacy);
+    stepUp(privacySession);
     security = operator("정보안", OperatorRole.SECURITY_ADMIN);
     securitySession = sessionOf(security);
+    stepUp(securitySession);
     owner = staff(OfficeMembershipRole.OWNER);
   }
 
@@ -462,6 +464,7 @@ class OpsPrivacyRecordIntegrationTest extends OpsConsoleTestBase {
   void 제공_결정은_기록자와_다른_보안관리자만_한다() throws Exception {
     Operator both = operator("한겸직", OperatorRole.PRIVACY, OperatorRole.SECURITY_ADMIN);
     Cookie bothSession = sessionOf(both);
+    stepUp(bothSession);
     long id = recordAuthority(bothSession);
     String path = AUTHORITY + "/" + id + "/close";
     String provide =

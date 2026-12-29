@@ -35,6 +35,7 @@ class RawAccessIntegrationTest extends OpsConsoleTestBase {
     requesterSession = sessionOf(requester);
     privacy = operator("최개인", OperatorRole.PRIVACY);
     privacySession = sessionOf(privacy);
+    stepUp(privacySession);
     owner = staff(OfficeMembershipRole.OWNER);
   }
 

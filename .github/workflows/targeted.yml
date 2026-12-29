@@ -54,6 +54,20 @@ jobs:
             *FileRetentionAuditDetailTest
             *StoredFileRetentionIntegrationTest
             *OpsDeletionQueueIntegrationTest
+            *OpsStepUpRequiredIntegrationTest
+            *OpsImportExecuteStepUpIntegrationTest
+            *OpsImportSupportIntegrationTest
+            *OperatorOfficeChangeIntegrationTest
+            *OperatorRegistrationReviewIntegrationTest
+            *RawAccess*IntegrationTest
+            *OpsPrivacyRecordIntegrationTest
+            *OpsPricingIntegrationTest
+            *OpsTrialPriceIntegrationTest
+            *OpsBillingIntegrationTest
+            *Refund*IntegrationTest
+            *Representative*IntegrationTest
+            *LaunchScenarioOpsIntegrationTest
+            *LaunchScenarioBillingIntegrationTest
             *OperatorLoginIntegrationTest
             *OperatorManagementIntegrationTest
             *AccessInterceptor*

@@ -59,8 +59,10 @@ class OpsTrialPriceIntegrationTest extends OpsConsoleTestBase {
     stepUp(billingApproverSession);
     ops = operator("최운영", OperatorRole.OPS);
     opsSession = sessionOf(ops);
+    stepUp(opsSession);
     opsApprover = operator("한운영", OperatorRole.OPS);
     opsApproverSession = sessionOf(opsApprover);
+    stepUp(opsApproverSession);
     now = Instant.now();
   }
 

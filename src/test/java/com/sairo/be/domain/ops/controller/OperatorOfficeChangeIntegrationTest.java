@@ -33,6 +33,7 @@ class OperatorOfficeChangeIntegrationTest extends OpsIntegrationTestBase {
   @BeforeEach
   void setUp() {
     reviewSession = operatorSession(createOperator("8101001", "김심사", OperatorRole.REVIEW));
+    stepUp(reviewSession);
     owner =
         new TestData(appUserRepository, officeRepository, officeMembershipRepository)
             .approvedStaff(OfficeMembershipRole.OWNER);
