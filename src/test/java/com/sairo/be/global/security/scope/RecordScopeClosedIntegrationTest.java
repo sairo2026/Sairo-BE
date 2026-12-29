@@ -147,7 +147,7 @@ class RecordScopeClosedIntegrationTest extends CustomerIntegrationTestBase {
             ? response
                 .getContentAsString(StandardCharsets.UTF_8)
                 .replaceAll("\"traceId\":\"[^\"]*\"", "")
-                .replaceAll("\"asOf\":\"[^\"T]*T[^\"]*\"", "\"asOf\":\"\"")
+                .replaceAll("\"(asOf|countedAt)\":\"[^\"T]*T[^\"]*\"", "\"$1\":\"\"")
             : type);
   }
 
