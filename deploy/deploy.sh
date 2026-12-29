@@ -2065,7 +2065,7 @@ split_flow() {
     fi
     FIRST_SPLIT_COMMITTED=true
     MAINTENANCE_ACTIVE=false
-    local operator_replaced="${OPS_SWITCHED}"
+    local operator_replaced="${OPS_SWITCHED}" unfinished=false
     OPS_SWITCHED=false
     echo "[deploy] healthy, recording ${IMAGE_TAG} as last-good"
     echo "${IMAGE_TAG}" > "${LAST_GOOD_FILE}"
@@ -2074,15 +2074,15 @@ split_flow() {
       touch "${CONSENT_RULE_MARKER}"
     fi
     if [ "${USE_BLUE_GREEN}" = "true" ]; then
-      retire_service "${ACTIVE_PORT}" "${ACTIVE_SERVICE}" || true
+      retire_service "${ACTIVE_PORT}" "${ACTIVE_SERVICE}" || unfinished=true
       if [ "${operator_replaced}" = "true" ]; then
-        retire_service "${OPS_ACTIVE_PORT}" "${OPS_ACTIVE_SERVICE}" || true
+        retire_service "${OPS_ACTIVE_PORT}" "${OPS_ACTIVE_SERVICE}" || unfinished=true
       fi
     fi
     if [ "${SPLIT_FLOW}" = "unsplit" ]; then
       echo "[deploy] every route is served by the legacy database runtime"
-      retire_service "${OPS_PORT}" "${OPS_SERVICE}" || true
-      retire_service "${OPS_ALT_PORT}" "${OPS_ALT_SERVICE}" || true
+      retire_service "${OPS_PORT}" "${OPS_SERVICE}" || unfinished=true
+      retire_service "${OPS_ALT_PORT}" "${OPS_ALT_SERVICE}" || unfinished=true
       rm -f "${OPS_ENV_FILE}" "${LEGACY_ENV_FILE}"
     fi
     report_runtime "${TARGET_SERVICE}"
@@ -2093,6 +2093,10 @@ split_flow() {
       prune_old_images "${IMAGE_TAG}" "${PREVIOUS_TAG}" "${ROLLBACK_TAG}"
     fi
     restore_split_routing
+    if [ "${unfinished}" = "true" ]; then
+      echo "[deploy] ACTION REQUIRED: ${IMAGE_TAG} serves every route but a previous instance still runs and may run scheduled jobs; this deployment is not finished" >&2
+      exit 3
+    fi
     exit 0
   fi
 

@@ -3952,7 +3952,9 @@ class DeployScriptTests(unittest.TestCase):
                     extra_env={"WORK_DRAIN_SECONDS": "10", "DRAIN_MAX_SECONDS": "5"}
                 )
 
-                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn("this deployment is not finished", result.stderr)
+                self.assertEqual(self.read("last-good-tag"), NEW_TAG)
                 self.assertIn("ACTION REQUIRED: api is left running", result.stderr)
                 self.assertIn("ACTION REQUIRED: api-ops is left running", result.stderr)
                 self.assertEqual(self.stopped(), [])
@@ -4100,7 +4102,7 @@ class DeployScriptTests(unittest.TestCase):
 
         result = self.run_deploy(extra_env={"WORK_DRAIN_SECONDS": "10"})
 
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.returncode, 3, result.stderr)
         self.assertEqual(self.stopped(), [])
         self.assertIn("is left running", result.stderr)
 
@@ -4375,8 +4377,8 @@ class SsmDocumentTests(unittest.TestCase):
         for now, clock, allowed in (
             (kst_epoch(2026, 12, 29, 23, 59, 59), True, False),
             (kst_epoch(2026, 12, 30, 0, 0, 0), True, True),
-            (kst_epoch(2026, 12, 30, 6, 40, 0), True, True),
-            (kst_epoch(2026, 12, 30, 6, 40, 1), True, False),
+            (kst_epoch(2026, 12, 30, 6, 0, 0), True, True),
+            (kst_epoch(2026, 12, 30, 6, 0, 1), True, False),
             (kst_epoch(2026, 12, 30, 7, 0, 0), True, False),
             (kst_epoch(2026, 12, 30, 1, 0, 0), False, False),
         ):
