@@ -69,7 +69,9 @@ public class ResubscriptionAccess {
     if (ended.verifying() || heldOrders.onSubscription(ended.subscriptionId())) {
       return Optional.of(Reason.PAYMENT_VERIFYING);
     }
-    return ended.unsettled() ? Optional.of(Reason.ELIGIBILITY_UNDER_REVIEW) : Optional.empty();
+    return ended.unsettled() || (ended.freeUntil() != null && ended.freeUntil().isAfter(now))
+        ? Optional.of(Reason.ELIGIBILITY_UNDER_REVIEW)
+        : Optional.empty();
   }
 
   boolean recontracted(long officeId) {
@@ -171,7 +173,12 @@ public class ResubscriptionAccess {
                        OR EXISTS (
                            SELECT FROM billing_reconciliation_entry e
                             WHERE e.office_id = o.id AND e.status = 'PG_ONLY'
-                              AND e.resolved_at IS NULL) AS unsettled
+                              AND e.resolved_at IS NULL) AS unsettled,
+                   (SELECT max(b.free_period_ends_at)
+                      FROM billing_launch_paid_promotion_benefit b
+                     WHERE b.office_id = o.id
+                       AND NOT billing_launch_paid_promotion_refund_closed(b.contract_id)
+                       AND NOT billing_flat_rate_contract_ended(b.contract_id)) AS free_until
               FROM office o
               JOIN subscription s ON s.office_id = o.id
              WHERE o.id = :office AND o.closed_at IS NULL
@@ -187,7 +194,10 @@ public class ResubscriptionAccess {
                     rs.getBoolean("recontracted"),
                     rs.getBoolean("other_benefit"),
                     rs.getBoolean("verifying"),
-                    rs.getBoolean("unsettled")))
+                    rs.getBoolean("unsettled"),
+                    Optional.ofNullable(rs.getObject("free_until", OffsetDateTime.class))
+                        .map(OffsetDateTime::toInstant)
+                        .orElse(null)))
         .optional();
   }
 
@@ -198,5 +208,6 @@ public class ResubscriptionAccess {
       boolean recontracted,
       boolean otherBenefit,
       boolean verifying,
-      boolean unsettled) {}
+      boolean unsettled,
+      Instant freeUntil) {}
 }

@@ -85,6 +85,10 @@ RETURNS boolean LANGUAGE sql STABLE AS $$
            AND NOT EXISTS (SELECT FROM billing_start_customer_agreement WHERE office_id = o.id)
            AND NOT EXISTS (SELECT FROM billing_office_seat_term WHERE office_id = o.id)
            AND NOT EXISTS (
+               SELECT FROM billing_launch_paid_promotion_benefit b
+                WHERE b.office_id = o.id AND b.free_period_ends_at > n.confirmed_at
+                  AND NOT billing_launch_paid_promotion_refund_closed(b.contract_id))
+           AND NOT EXISTS (
                SELECT FROM billing_invoice i
                 WHERE i.invoice_kind = 'SUBSCRIPTION' AND i.subscription_id = s.id
                   AND i.status IN ('UNBILLED', 'PROCESSING', 'VERIFYING', 'FAILED'))
@@ -240,6 +244,22 @@ RETURNS boolean LANGUAGE sql STABLE AS $$
            AND (EXISTS (SELECT FROM billing_launch_paid_promotion_benefit b WHERE b.contract_id = c.id)
                 OR billing_launch_paid_promotion_first_payment_deadline(c.id) IS NULL
                 OR billing_launch_paid_promotion_first_payment_deadline(c.id) > clock_timestamp()));
+$$;
+
+CREATE OR REPLACE FUNCTION billing_block_launch_paid_promotion_free_period_invoice() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.invoice_kind = 'SUBSCRIPTION' AND EXISTS (
+        SELECT FROM billing_launch_paid_promotion_benefit b
+         WHERE b.office_id = NEW.office_id AND b.first_invoice_id <> NEW.id
+           AND NEW.billing_period_start < b.free_period_ends_at
+           AND NEW.billing_period_end > b.paid_period_ends_at
+           AND NOT billing_flat_rate_contract_ended(b.contract_id)) THEN
+        RAISE EXCEPTION USING ERRCODE = '23514',
+            MESSAGE = 'launch paid promotion free period cannot be invoiced';
+    END IF;
+    RETURN NEW;
+END;
 $$;
 
 CREATE OR REPLACE FUNCTION billing_block_legacy_purchase_for_flat_rate_contract()

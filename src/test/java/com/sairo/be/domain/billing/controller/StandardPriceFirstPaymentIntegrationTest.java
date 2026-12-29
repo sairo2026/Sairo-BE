@@ -11,6 +11,8 @@ import com.sairo.be.domain.auth.entity.AccessCondition;
 import com.sairo.be.domain.auth.service.AccessContextService;
 import com.sairo.be.domain.auth.service.OfficeWriteRestrictionJudge;
 import com.sairo.be.domain.billing.dto.request.FirstPaymentRequest;
+import com.sairo.be.domain.billing.dto.request.RefundRequestCreateRequest;
+import com.sairo.be.domain.billing.entity.RefundReasonCode;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
 import com.sairo.be.domain.billing.service.BillingChargeService;
@@ -42,6 +44,10 @@ import com.sairo.be.domain.billing.service.LaunchPromotionPolicy;
 import com.sairo.be.domain.billing.service.LiveChargingGuard;
 import com.sairo.be.domain.billing.service.PlanNoticeJobService;
 import com.sairo.be.domain.billing.service.ReconciliationAlertService;
+import com.sairo.be.domain.billing.service.RefundProcessingService;
+import com.sairo.be.domain.billing.service.RefundProcessingService.ReviewCommand;
+import com.sairo.be.domain.billing.service.RefundRequestService;
+import com.sairo.be.domain.billing.service.RefundSubscriptionEndService;
 import com.sairo.be.domain.billing.service.ResubscriptionAccess;
 import com.sairo.be.domain.billing.service.SubscriptionAllocationService;
 import com.sairo.be.domain.billing.service.SubscriptionAllocationService.VerificationFacts;
@@ -213,6 +219,9 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   @Autowired private SystemJobRunService jobRuns;
   @Autowired private PaymentGatewayRouter paymentGatewayRouter;
   @Autowired private OpsBillingService opsBilling;
+  @Autowired private RefundRequestService refundRequests;
+  @Autowired private RefundProcessingService refundProcessing;
+  @Autowired private RefundSubscriptionEndService refundEnds;
   @Autowired private LiveChargingGuard guard;
   @Autowired private AccessContextService accessContext;
   @Autowired private OfficeWriteRestrictionJudge writeRestriction;
@@ -261,6 +270,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     ReflectionTestUtils.setField(guard, "publicLiveBillingEnabled", originalGuard[3]);
     ReflectionTestUtils.setField(conversions, "enabled", originalConversionEnabled);
     ReflectionTestUtils.setField(resubscriptions, "officeIds", Set.of());
+    ReflectionTestUtils.setField(refundEnds, "enabled", false);
     clock.runFrom(Instant.now());
     paymentGateway.reset();
   }
@@ -2362,12 +2372,19 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     billingJob.runReconciliation();
     assertRenewalStoppedAlert(office, true);
     Instant freeUntil = currentPeriodEnd(office);
-    transactionTemplate.executeWithoutResult(
-        status ->
-            subscriptionRepository
-                .findById(office.subscriptionId())
-                .orElseThrow()
-                .end(clock.instant()));
+    ReflectionTestUtils.setField(refundEnds, "enabled", true);
+    long refundId =
+        refundRequests
+            .create(
+                principal,
+                new RefundRequestCreateRequest(
+                    onlyInvoice(), RefundReasonCode.FIRST_PAYMENT_FULL_REFUND, null, null))
+            .body()
+            .refundId();
+    long refundOperator = new BillingFixtures(jdbcTemplate).creatorOperator();
+    refundProcessing.review(refundId, refundOperator, new ReviewCommand(true, null, null, null));
+    refundProcessing.execute(refundId, refundOperator);
+    assertThat(subscriptionStatus(office)).isEqualTo("ENDED");
     openResubscription(office);
     contractAgain(office);
     conversions.consent(principal, consent(conversions.status(principal)), null);
@@ -2381,6 +2398,28 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).hasSize(3);
     assertThat(paymentGateway.charges().getLast().amount()).isEqualTo(39_000);
     assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+  }
+
+  @Test
+  void aFreePeriodThatWasPromisedAndNotRefundedIsNeverReplacedByAPaidContract() {
+    Office office = promotionConsentedBeforeMidnight();
+    StaffPrincipal principal = office.principal();
+    payPromotion(principal);
+    clock.runFrom(clock.instant().plus(Duration.ofDays(40)));
+    transactionTemplate.executeWithoutResult(
+        status ->
+            subscriptionRepository
+                .findById(office.subscriptionId())
+                .orElseThrow()
+                .end(clock.instant()));
+    openResubscription(office);
+
+    assertOverview(overview(principal), false, Reason.ELIGIBILITY_UNDER_REVIEW);
+    Quote quote = acceptedQuote(principal);
+    assertThatThrownBy(() -> contracts.confirm(principal, unsupported(quote), null))
+        .isInstanceOf(BusinessException.class);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract_closure")).isZero();
+    assertThat(paymentGateway.charges()).hasSize(1);
   }
 
   private void cancelNow(Office office) throws Exception {
