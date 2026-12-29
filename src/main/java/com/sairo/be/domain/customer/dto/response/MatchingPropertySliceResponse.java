@@ -9,6 +9,7 @@ import java.util.List;
 public record MatchingPropertySliceResponse(
     List<Item> items, int size, boolean hasNext, @Schema(nullable = true) String nextCursor) {
 
+  @Schema(name = "MatchingPropertyItem")
   public record Item(
       Long propertyId,
       String name,

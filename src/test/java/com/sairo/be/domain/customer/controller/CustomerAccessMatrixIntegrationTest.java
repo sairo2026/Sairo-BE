@@ -213,6 +213,12 @@ class CustomerAccessMatrixIntegrationTest extends CustomerIntegrationTestBase {
         c -> authedGet("/api/properties/" + ids.property() + "/matching-customers", c));
     map.put(
         "POST /api/field-search", c -> jsonPostAs("/api/field-search", "{\"query\":\"없는 검색\"}", c));
+    map.put(
+        "POST /api/property-buildings/slice",
+        c -> jsonPostAs("/api/property-buildings/slice", "{}", c));
+    map.put(
+        "POST /api/property-buildings/units",
+        c -> jsonPostAs("/api/property-buildings/units", "{\"address\":\"없는 주소\"}", c));
     map.put("DELETE /api/customers/{id}", c -> deleteAs("/api/customers/" + ids.customer(), c));
     return map;
   }

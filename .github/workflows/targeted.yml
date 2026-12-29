@@ -56,6 +56,8 @@ jobs:
             *DemandMatch*
             *MatchScanTest
             *FieldSearch*
+            *PropertyBuildingUnits*
+            *UnitAddressTest
             *CustomerRelationIntegrationTest
             *CustomerAccessMatrixIntegrationTest
             *OpenApiDocumentationTest

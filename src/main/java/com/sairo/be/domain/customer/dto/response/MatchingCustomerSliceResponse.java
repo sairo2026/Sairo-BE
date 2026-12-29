@@ -18,6 +18,7 @@ public record MatchingCustomerSliceResponse(
     NO_OPEN_OFFER
   }
 
+  @Schema(name = "MatchingCustomerItem")
   public record Item(
       Long conditionId,
       Long customerId,
