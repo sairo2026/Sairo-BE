@@ -8,6 +8,8 @@ import com.sairo.be.global.error.ErrorCode;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -21,6 +23,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class ContractNoticeTimings {
 
+  static final String SETTING_CHANGED = "SETTING_CHANGED";
   private static final int REVISION_BATCH = 1000;
 
   record Stage(
@@ -29,7 +32,12 @@ public class ContractNoticeTimings {
       Long contractId,
       LocalDate dueDate,
       int leadDays,
-      Instant scheduleCreatedAt) {}
+      Instant scheduleCreatedAt) {
+
+    boolean followsContractDate() {
+      return scheduleCreatedAt == null && kind.contractDateKey() != null;
+    }
+  }
 
   private record Key(Long officeId, ContractNoticeKind kind) {}
 
@@ -53,10 +61,12 @@ public class ContractNoticeTimings {
     }
   }
 
-  Plan plan() {
+  Plan plan(Collection<Long> officeIds) {
     Map<Key, TimingRow> rows = new HashMap<>();
     if (enabled) {
-      repository.findAll().forEach(row -> rows.put(new Key(row.officeId(), row.kind()), row));
+      repository
+          .findByOffices(officeIds)
+          .forEach(row -> rows.put(new Key(row.officeId(), row.kind()), row));
     }
     return new Plan(rows);
   }
@@ -75,45 +85,42 @@ public class ContractNoticeTimings {
           row == null || row.leadDays() == null ? kind.defaultLeadDays() : row.leadDays());
     }
 
-    int longestLeadDays(int fallback) {
-      return rows.values().stream()
-          .filter(row -> row.leadDays() != null)
-          .flatMap(row -> row.leadDays().stream())
-          .reduce(fallback, Math::max);
-    }
-
     <T> List<T> withoutPassed(List<T> items, Function<T, Stage> stageOf) {
       if (rows.isEmpty()) {
         return items;
       }
-      TreeSet<Long> suspects = new TreeSet<>();
+      Map<ContractNoticeKind, TreeSet<Long>> suspects = new EnumMap<>(ContractNoticeKind.class);
       for (T item : items) {
         Stage stage = stageOf.apply(item);
-        if (passedBeforeChange(stage)) {
-          suspects.add(stage.contractId());
+        if (passedBeforeChange(stage) && stage.followsContractDate()) {
+          suspects.computeIfAbsent(stage.kind(), kind -> new TreeSet<>()).add(stage.contractId());
         }
       }
-      if (suspects.isEmpty()) {
-        return items;
-      }
-      Map<Long, Instant> revisedAt = new HashMap<>();
-      List<Long> ids = List.copyOf(suspects);
-      for (int from = 0; from < ids.size(); from += REVISION_BATCH) {
-        revisedAt.putAll(
-            repository.latestRevisionAt(
-                ids.subList(from, Math.min(from + REVISION_BATCH, ids.size()))));
-      }
+      Map<ContractNoticeKind, Map<Long, Instant>> changed = new EnumMap<>(ContractNoticeKind.class);
+      suspects.forEach((kind, ids) -> changed.put(kind, dateChangedAt(kind, List.copyOf(ids))));
       List<T> kept = new ArrayList<>();
       for (T item : items) {
         Stage stage = stageOf.apply(item);
         if (!passedBeforeChange(stage)
-            || !revisedAt
+            || !changed
+                .getOrDefault(stage.kind(), Map.of())
                 .getOrDefault(stage.contractId(), Instant.MIN)
                 .isBefore(changedAt(stage))) {
           kept.add(item);
         }
       }
       return kept;
+    }
+
+    private Map<Long, Instant> dateChangedAt(ContractNoticeKind kind, List<Long> ids) {
+      Map<Long, Instant> result = new HashMap<>();
+      for (int from = 0; from < ids.size(); from += REVISION_BATCH) {
+        result.putAll(
+            repository.dateChangedAt(
+                ids.subList(from, Math.min(from + REVISION_BATCH, ids.size())),
+                kind.contractDateKey()));
+      }
+      return result;
     }
 
     private boolean passedBeforeChange(Stage stage) {

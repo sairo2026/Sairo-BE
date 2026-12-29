@@ -14,6 +14,7 @@ import com.sairo.be.domain.contract.repository.ContractPartyRepository;
 import com.sairo.be.domain.contract.repository.ContractRepository;
 import com.sairo.be.domain.contract.repository.ContractRepository.PropertyRef;
 import com.sairo.be.domain.customer.service.CustomerInput;
+import com.sairo.be.global.config.ContractFollowupSettings;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
@@ -29,7 +30,6 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
@@ -54,7 +54,7 @@ class ContractSupport {
   private final SettlementRecalculator recalculator;
   private final ContractWorkHooks workHooks;
   private final Clock clock;
-  private final boolean extendedFollowups;
+  private final ContractFollowupSettings settings;
 
   ContractSupport(
       ContractRepository contracts,
@@ -64,7 +64,7 @@ class ContractSupport {
       SettlementRecalculator recalculator,
       ContractWorkHooks workHooks,
       Clock clock,
-      @Value("${sairo.contract.followup-extended-enabled:false}") boolean extendedFollowups) {
+      ContractFollowupSettings settings) {
     this.contracts = contracts;
     this.parties = parties;
     this.histories = histories;
@@ -72,7 +72,7 @@ class ContractSupport {
     this.recalculator = recalculator;
     this.workHooks = workHooks;
     this.clock = clock;
-    this.extendedFollowups = extendedFollowups;
+    this.settings = settings;
   }
 
   static final long D90_WINDOW_DAYS = 90;
@@ -100,7 +100,7 @@ class ContractSupport {
   }
 
   boolean extendedFollowups() {
-    return extendedFollowups;
+    return settings.extended();
   }
 
   void paymentChanged(Long contractId, ContractWorkHooks.Reopen reopen) {

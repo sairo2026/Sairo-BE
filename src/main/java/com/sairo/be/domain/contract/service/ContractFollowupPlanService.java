@@ -5,7 +5,6 @@ import com.sairo.be.domain.contract.dto.response.ContractFollowupPlanResponse.Pl
 import com.sairo.be.domain.contract.dto.response.ContractFollowupPlanResponse.SettlementMonths;
 import com.sairo.be.domain.contract.entity.ContractRow;
 import com.sairo.be.domain.contract.entity.ContractStatus;
-import com.sairo.be.domain.contract.entity.SettlementStatus;
 import com.sairo.be.domain.contract.repository.ContractRepository;
 import com.sairo.be.domain.contract.repository.ContractScheduleRepository;
 import com.sairo.be.domain.contract.repository.ContractScheduleRepository.Installment;
@@ -13,6 +12,8 @@ import com.sairo.be.domain.contract.repository.ContractScheduleRepository.WorkTa
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.ContractDues;
+import com.sairo.be.global.support.ContractDues.Due;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.temporal.ChronoUnit;
@@ -21,7 +22,6 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.springframework.context.annotation.Profile;
@@ -35,12 +35,17 @@ public class ContractFollowupPlanService {
   private final ContractRepository contracts;
   private final ContractScheduleRepository schedules;
   private final ContractSupport support;
+  private final ContractDues dues;
 
   public ContractFollowupPlanService(
-      ContractRepository contracts, ContractScheduleRepository schedules, ContractSupport support) {
+      ContractRepository contracts,
+      ContractScheduleRepository schedules,
+      ContractSupport support,
+      ContractDues dues) {
     this.contracts = contracts;
     this.schedules = schedules;
     this.support = support;
+    this.dues = dues;
   }
 
   @Transactional(readOnly = true)
@@ -76,14 +81,7 @@ public class ContractFollowupPlanService {
             .collect(
                 Collectors.toMap(WorkTask::sourceType, Function.identity(), (first, next) -> next));
     List<PlanItem> items = new ArrayList<>();
-    Installment nextInterim =
-        installments.stream()
-            .filter(i -> "INTERIM".equals(i.installmentType()))
-            .filter(i -> !i.paid() && i.scheduledDate() != null)
-            .min(
-                Comparator.comparing(Installment::scheduledDate)
-                    .thenComparing(Installment::sequenceNo))
-            .orElse(null);
+    Due due = dues.find(row.id(), today);
     for (Installment interim : installments) {
       if ("INTERIM".equals(interim.installmentType())) {
         items.add(
@@ -92,15 +90,20 @@ public class ContractFollowupPlanService {
                 interim.sequenceNo(),
                 interim.scheduledDate(),
                 interim.paid(),
-                Objects.equals(interim, nextInterim) ? tasks.get("CONTRACT_INTERIM") : null,
+                Objects.equals(interim.sequenceNo(), due.interimSequence())
+                    ? tasks.get("CONTRACT_INTERIM")
+                    : null,
                 today));
       }
     }
-    LocalDate balance = balanceDate(row.values().balanceDueDate(), installments);
-    boolean settled =
-        row.settlementStatus() == SettlementStatus.COMPLETE
-            || row.settlementStatus() == SettlementStatus.NONE;
-    items.add(item("BALANCE", null, balance, settled, tasks.get("CONTRACT_BALANCE"), today));
+    items.add(
+        item(
+            "BALANCE",
+            null,
+            due.balanceDate(),
+            !due.balanceOpen(),
+            tasks.get("CONTRACT_BALANCE"),
+            today));
     if (row.dealType().isLease()) {
       WorkTask moveIn = tasks.get("CONTRACT_MOVE_IN");
       if (row.previousContractId() == null) {
@@ -140,24 +143,6 @@ public class ContractFollowupPlanService {
         state,
         task == null ? null : task.taskId(),
         task == null ? null : task.status());
-  }
-
-  private static LocalDate balanceDate(LocalDate contractDate, List<Installment> installments) {
-    List<Installment> balances =
-        installments.stream().filter(i -> "BALANCE".equals(i.installmentType())).toList();
-    return balances.stream()
-        .filter(i -> !i.paid())
-        .map(Installment::scheduledDate)
-        .filter(Objects::nonNull)
-        .min(Comparator.naturalOrder())
-        .or(() -> Optional.ofNullable(contractDate))
-        .or(
-            () ->
-                balances.stream()
-                    .map(Installment::scheduledDate)
-                    .filter(Objects::nonNull)
-                    .max(Comparator.naturalOrder()))
-        .orElse(null);
   }
 
   private static LocalDate firstBalanceDate(List<Installment> installments) {

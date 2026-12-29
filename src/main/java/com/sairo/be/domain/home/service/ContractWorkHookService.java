@@ -3,12 +3,14 @@ package com.sairo.be.domain.home.service;
 import com.sairo.be.domain.home.entity.TaskSourceType;
 import com.sairo.be.domain.home.entity.TaskStatus;
 import com.sairo.be.domain.home.repository.ContractTaskSourceRepository;
-import com.sairo.be.domain.home.repository.ContractTaskSourceRepository.ContractSchedule;
 import com.sairo.be.domain.home.repository.ContractTaskSourceRepository.ContractSource;
 import com.sairo.be.domain.home.repository.TaskRepository;
 import com.sairo.be.domain.home.repository.TaskRepository.TaskRow;
 import com.sairo.be.domain.home.repository.TaskRepository.TaskValues;
+import com.sairo.be.global.config.ContractFollowupSettings;
 import com.sairo.be.global.port.ContractWorkHooks;
+import com.sairo.be.global.support.ContractDues;
+import com.sairo.be.global.support.ContractDues.Due;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Instant;
@@ -16,7 +18,6 @@ import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.Objects;
 import java.util.Optional;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -38,17 +39,20 @@ public class ContractWorkHookService implements ContractWorkHooks {
   private final ContractTaskSourceRepository sourceRepository;
   private final TaskRepository taskRepository;
   private final Clock clock;
-  private final boolean extended;
+  private final ContractDues dues;
+  private final ContractFollowupSettings settings;
 
   public ContractWorkHookService(
       ContractTaskSourceRepository sourceRepository,
       TaskRepository taskRepository,
       Clock clock,
-      @Value("${sairo.contract.followup-extended-enabled:false}") boolean extended) {
+      ContractDues dues,
+      ContractFollowupSettings settings) {
     this.sourceRepository = sourceRepository;
     this.taskRepository = taskRepository;
     this.clock = clock;
-    this.extended = extended;
+    this.dues = dues;
+    this.settings = settings;
   }
 
   @Override
@@ -60,7 +64,7 @@ public class ContractWorkHookService implements ContractWorkHooks {
   @Override
   @Transactional
   public void contractPaymentChanged(Long contractId, Reopen reopen) {
-    if (extended) {
+    if (settings.extended()) {
       synchronize(contractId, true, reopen);
     }
   }
@@ -74,7 +78,7 @@ public class ContractWorkHookService implements ContractWorkHooks {
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     LocalDate today = TimeRules.displayDate(now);
     boolean active = "SIGNED".equals(source.contractStatus()) && !source.excluded();
-    ContractSchedule schedule = extended ? sourceRepository.schedule(contractId) : null;
+    Due schedule = settings.extended() ? dues.find(contractId, today) : null;
     LocalDate balance = active ? source.balanceDueDate() : null;
     LocalDate maturity =
         active
@@ -83,45 +87,43 @@ public class ContractWorkHookService implements ContractWorkHooks {
                 && !source.leaseEndDate().isAfter(today.plusDays(MATURITY_WINDOW_DAYS))
             ? source.leaseEndDate()
             : null;
-    if (active && schedule != null && schedule.balanceSettled()) {
+    if (active && schedule != null && !schedule.balanceOpen()) {
       finish(source, TaskSourceType.CONTRACT_BALANCE, now);
     } else {
       LocalDate due = active && schedule != null ? schedule.balanceDate() : balance;
       TaskSourceType type = TaskSourceType.CONTRACT_BALANCE;
       boolean open = reopen == Reopen.BALANCE || (paymentChanged && movedLater(source, type, due));
-      sync(source, type, BALANCE_PREFIX, due, now, open);
+      sync(source, type, BALANCE_PREFIX, due, now, open, schedule == null || creatable(due));
     }
-    sync(source, TaskSourceType.CONTRACT_MATURITY, MATURITY_PREFIX, maturity, now, false);
+    sync(source, TaskSourceType.CONTRACT_MATURITY, MATURITY_PREFIX, maturity, now, false, true);
     if (schedule != null) {
-      syncSchedule(source, schedule, active, today, now, reopen == Reopen.INTERIM);
+      syncSchedule(source, schedule, active, now, reopen == Reopen.INTERIM);
     }
   }
 
   private void syncSchedule(
-      ContractSource source,
-      ContractSchedule schedule,
-      boolean active,
-      LocalDate today,
-      Instant now,
-      boolean reopen) {
+      ContractSource source, Due schedule, boolean active, Instant now, boolean reopen) {
     TaskSourceType interim = TaskSourceType.CONTRACT_INTERIM;
-    if (active && schedule.interimScheduled() && schedule.interimDate() == null) {
+    if (active && schedule.interimSettled()) {
       finish(source, interim, now);
     } else {
       LocalDate due = active ? schedule.interimDate() : null;
       boolean open = reopen || movedLater(source, interim, due);
-      sync(source, interim, interimPrefix(schedule.interimSequence()), due, now, open);
+      String prefix = interimPrefix(schedule.interimSequence());
+      sync(source, interim, prefix, due, now, open, creatable(due));
     }
-    TaskSourceType moveIn = TaskSourceType.CONTRACT_MOVE_IN;
-    LocalDate moveInDate = active ? schedule.moveInDate() : null;
-    if (moveInDate != null
-        && moveInDate.isBefore(today)
-        && taskRepository
-            .lockBySource(source.officeId(), moveIn.name(), source.contractId())
-            .isEmpty()) {
-      return;
-    }
-    sync(source, moveIn, MOVE_IN_PREFIX, moveInDate, now, false);
+    sync(
+        source,
+        TaskSourceType.CONTRACT_MOVE_IN,
+        MOVE_IN_PREFIX,
+        active ? schedule.moveInDate() : null,
+        now,
+        false,
+        schedule.moveInExpected());
+  }
+
+  private boolean creatable(LocalDate due) {
+    return due != null && !due.isBefore(settings.from());
   }
 
   private boolean movedLater(ContractSource source, TaskSourceType type, LocalDate due) {
@@ -149,7 +151,8 @@ public class ContractWorkHookService implements ContractWorkHooks {
       String prefix,
       LocalDate due,
       Instant now,
-      boolean reopen) {
+      boolean reopen,
+      boolean creatable) {
     Optional<TaskRow> existing =
         taskRepository.lockBySource(source.officeId(), type.name(), source.contractId());
     if (due == null) {
@@ -159,6 +162,9 @@ public class ContractWorkHookService implements ContractWorkHooks {
       return;
     }
     String title = title(prefix, source.propertyName());
+    if (existing.isEmpty() && !creatable) {
+      return;
+    }
     if (existing.isEmpty()) {
       taskRepository.insert(
           source.officeId(),

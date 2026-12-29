@@ -1,11 +1,15 @@
 package com.sairo.be.domain.contract.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.reset;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.contract.service.ContractFollowupService;
 import com.sairo.be.domain.contract.service.ContractScheduleNoticeService;
+import com.sairo.be.domain.home.service.NotificationPublisherService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
@@ -13,6 +17,7 @@ import com.sairo.be.support.fixture.TestData;
 import java.sql.Date;
 import java.time.LocalDate;
 import java.time.YearMonth;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
@@ -23,18 +28,24 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
-@TestPropertySource(properties = "sairo.contract.followup-extended-enabled=true")
+@TestPropertySource(
+    properties = {
+      "sairo.contract.followup-extended-enabled=true",
+      "sairo.contract.followup-extended-from=2020-01-01"
+    })
 class ContractScheduleFollowupIntegrationTest extends ContractIntegrationTestBase {
 
   @Autowired private ContractFollowupService followupService;
   @Autowired private ContractScheduleNoticeService noticeService;
   @Autowired private PlatformTransactionManager transactionManager;
+  @MockitoSpyBean private NotificationPublisherService publisher;
 
   private long schedule(long contractId, String type, int sequence, LocalDate date, long amount)
       throws Exception {
@@ -298,11 +309,15 @@ class ContractScheduleFollowupIntegrationTest extends ContractIntegrationTestBas
   }
 
   private void settle(long contractId, String status) throws Exception {
+    settle(contractId, status, "현장에서 확인");
+  }
+
+  private void settle(long contractId, String status, String reason) throws Exception {
     mockMvc
         .perform(
             jsonPatchAs(
                 "/api/contracts/" + contractId + "/settlement-status",
-                "{\"toStatus\":\"" + status + "\",\"reason\":\"현장에서 확인\"}",
+                "{\"toStatus\":\"" + status + "\",\"reason\":\"" + reason + "\"}",
                 ownerCookie,
                 contractVersion(contractId)))
         .andExpect(status().isOk());
@@ -339,6 +354,188 @@ class ContractScheduleFollowupIntegrationTest extends ContractIntegrationTestBas
 
     assertThat(settlement(id)).isEqualTo("COMPLETE");
     assertThat(task("CONTRACT_BALANCE", id)).containsEntry("status", "DONE");
+  }
+
+  @Test
+  void 직원이_되돌린_잔금_상태는_계약금을_내도_그대로이고_업무도_열려_있다() throws Exception {
+    long id = createJeonse(property, today().plusDays(20), today().plusYears(2));
+    long deposit = schedule(id, "DEPOSIT", 1, today(), 30_000_000);
+    long balance = schedule(id, "BALANCE", 1, today().plusDays(20), 60_000_000);
+    pay(balance, 60_000_000, "");
+    assertThat(settlement(id)).isEqualTo("COMPLETE");
+    settle(id, "PARTIAL");
+
+    pay(deposit, 30_000_000, "");
+
+    assertThat(settlement(id)).isEqualTo("PARTIAL");
+    assertThat(task("CONTRACT_BALANCE", id)).containsEntry("status", "TODO");
+    assertThat(followupService.createExtendedDue()).isZero();
+    assertThat(task("CONTRACT_BALANCE", id)).containsEntry("status", "TODO");
+    assertThat(balanceDue(id)).isEqualTo(today().plusDays(20).toString());
+  }
+
+  @Test
+  void 직원이_자동_변경과_같은_사유로_끝낸_잔금은_회차를_더해도_그대로_둔다() throws Exception {
+    long id = createJeonse(property, today().plusDays(20), today().plusYears(2));
+    long first = schedule(id, "BALANCE", 1, today().plusDays(20), 60_000_000);
+    pay(first, 10_000_000, "");
+    settle(id, "COMPLETE", "잔금 지급 기록에 따라 변경");
+
+    schedule(id, "BALANCE", 2, today().plusDays(25), 40_000_000);
+
+    assertThat(settlement(id)).isEqualTo("COMPLETE");
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT change_origin FROM contract_status_history WHERE contract_id = ? AND track"
+                    + " = 'SETTLEMENT' ORDER BY id",
+                String.class,
+                id))
+        .containsExactly("AUTO", null);
+  }
+
+  @Test
+  void 배치는_쪽을_끝까지_넘기고_잠긴_계약은_건너뛴_뒤_다음_실행에서_만든다() throws Exception {
+    List<Long> ids = new ArrayList<>();
+    for (int i = 0; i < 3; i++) {
+      long place = addressedProperty(ownerCookie, "쪽 매물 " + i, "서울시 마포구 합정동 3" + i);
+      ids.add(createJeonse(place, today().plusDays(i * 5L), today().plusYears(2)));
+    }
+    jdbcTemplate.update("DELETE FROM task WHERE source_type = 'CONTRACT_MOVE_IN'");
+    long locked = ids.get(1);
+    var pool = Executors.newSingleThreadExecutor();
+    try {
+      Integer created =
+          new TransactionTemplate(transactionManager)
+              .execute(
+                  tx -> {
+                    jdbcTemplate.queryForList(
+                        "SELECT id FROM contract WHERE id = ? FOR UPDATE", locked);
+                    try {
+                      return pool.submit(() -> followupService.createExtendedDue(1))
+                          .get(60, TimeUnit.SECONDS);
+                    } catch (Exception e) {
+                      throw new IllegalStateException(e);
+                    }
+                  });
+      assertThat(created).isEqualTo(2);
+    } finally {
+      pool.shutdownNow();
+    }
+    assertThat(task("CONTRACT_MOVE_IN", ids.get(0))).isNotNull();
+    assertThat(task("CONTRACT_MOVE_IN", locked)).isNull();
+    assertThat(task("CONTRACT_MOVE_IN", ids.get(2))).isNotNull();
+
+    assertThat(followupService.createExtendedDue(1)).isEqualTo(1);
+    assertThat(task("CONTRACT_MOVE_IN", locked)).isNotNull();
+  }
+
+  @Test
+  void 며칠_전에_빠진_입주_업무는_일주일_안이면_다시_만든다() throws Exception {
+    long recent = createJeonse(property, today().plusDays(1), today().plusYears(2));
+    long oldProperty = addressedProperty(ownerCookie, "오래된 매물", "서울시 마포구 합정동 4");
+    long old = createJeonse(oldProperty, today().plusDays(1), today().plusYears(2));
+    moveInPassed(recent, 3);
+    moveInPassed(old, 8);
+
+    assertThat(followupService.createExtendedDue()).isEqualTo(1);
+
+    assertThat(taskDate("CONTRACT_MOVE_IN", recent)).isEqualTo(today().minusDays(3));
+    assertThat(task("CONTRACT_MOVE_IN", old)).isNull();
+  }
+
+  private void moveInPassed(long contractId, int days) {
+    jdbcTemplate.update(
+        "DELETE FROM task WHERE source_type = 'CONTRACT_MOVE_IN' AND source_id = ?", contractId);
+    jdbcTemplate.update(
+        "UPDATE contract SET lease_start_date = ?, created_at = now() - interval '30 days' WHERE"
+            + " id = ?",
+        Date.valueOf(today().minusDays(days)),
+        contractId);
+  }
+
+  @Test
+  void 중단된_발송은_회수해_다시_보내고_진행_중인_발송은_건드리지_않는다() throws Exception {
+    long id = dueContract();
+    startedBefore(id, "10 minutes");
+    noticeService.publishDue();
+    assertThat(notices(id, "잔금 예정일")).isZero();
+
+    startedBefore(id, "2 hours");
+    noticeService.publishDue();
+    noticeService.publishDue();
+
+    assertThat(notices(id, "잔금 예정일이 7일 남았습니다")).isEqualTo(1);
+    assertThat(text("SELECT status FROM system_job_run WHERE idempotency_key = ?", balanceKey(id)))
+        .isEqualTo("SUCCESS");
+  }
+
+  private void startedBefore(long contractId, String age) {
+    jdbcTemplate.update(
+        "INSERT INTO system_job_run (job_name, office_id, idempotency_key, status, scheduled_at,"
+            + " started_at) VALUES ('contract-schedule-notice', ?, ?, 'RUNNING', now(), now() -"
+            + " ?::interval) ON CONFLICT (idempotency_key) DO UPDATE SET started_at ="
+            + " excluded.started_at",
+        officeId,
+        balanceKey(contractId),
+        age);
+  }
+
+  @Test
+  void 받는_사람_한_명에게라도_저장하지_못하면_아무에게도_남기지_않고_다음에_한_번씩_보낸다() throws Exception {
+    TestData.Staff agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long id = dueContract();
+    jdbcTemplate.update(
+        "UPDATE contract SET managing_membership_id = ? WHERE id = ?",
+        agent.membership().getId(),
+        id);
+    doThrow(new IllegalStateException("저장 실패"))
+        .when(publisher)
+        .publish(argThat(n -> n != null && agent.user().getId().equals(n.recipientUserId())));
+
+    noticeService.publishDue();
+
+    assertThat(notices(id, "")).isZero();
+    assertThat(text("SELECT status FROM system_job_run WHERE idempotency_key = ?", balanceKey(id)))
+        .isEqualTo("FAILED");
+
+    reset(publisher);
+    noticeService.publishDue();
+    noticeService.publishDue();
+    assertThat(notices(id, "잔금 예정일이 7일 남았습니다")).isEqualTo(2);
+  }
+
+  @Test
+  void 받은_일정_알림은_역할이_바뀐_뒤에도_알림함에_보인다() throws Exception {
+    TestData.Staff agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long membership = agent.membership().getId();
+    long id = dueContract();
+    jdbcTemplate.update(
+        "UPDATE contract SET managing_membership_id = ? WHERE id = ?", membership, id);
+    noticeService.publishDue();
+    List<Long> before = scheduleNoticeIds(agent);
+    assertThat(before).isNotEmpty();
+
+    grantStepUp(ownerCookie);
+    mockMvc
+        .perform(
+            jsonPatchAs(
+                "/api/memberships/" + membership + "/role",
+                "{\"role\":\"DEPUTY\"}",
+                ownerCookie,
+                longValue("SELECT version FROM office_membership WHERE id = ?", membership)))
+        .andExpect(status().isOk());
+
+    assertThat(scheduleNoticeIds(agent)).isEqualTo(before);
+  }
+
+  private List<Long> scheduleNoticeIds(TestData.Staff staff) throws Exception {
+    List<Long> ids = new ArrayList<>();
+    for (JsonNode item : getJson("/api/notifications", cookieOf(staff)).get("items")) {
+      if ("CONTRACT_SCHEDULE_DUE".equals(item.get("type").asString())) {
+        ids.add(item.get("notificationId").longValue());
+      }
+    }
+    return ids;
   }
 
   @Test

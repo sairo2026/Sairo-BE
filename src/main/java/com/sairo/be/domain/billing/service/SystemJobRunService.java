@@ -2,7 +2,9 @@ package com.sairo.be.domain.billing.service;
 
 import com.sairo.be.global.error.BusinessException;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
@@ -162,6 +164,52 @@ public class SystemJobRunService {
       finishAttempt(key, attempt, "FAILED", errorCode(e));
       return false;
     }
+  }
+
+  public boolean runOnceAtomically(
+      String jobName,
+      Long officeId,
+      String key,
+      Instant scheduledAt,
+      TransactionTemplate transaction,
+      Runnable work) {
+    Optional<Integer> started = tryStart(jobName, officeId, key, scheduledAt);
+    if (started.isEmpty()) {
+      return false;
+    }
+    int attempt = started.get();
+    try {
+      return Boolean.TRUE.equals(
+          transaction.execute(
+              status -> {
+                if (!finishAttempt(key, attempt, "SUCCESS", null)) {
+                  return false;
+                }
+                work.run();
+                return true;
+              }));
+    } catch (SystemJobSkipped e) {
+      log.info("배치 작업을 건너뛰었습니다. job={} key={} reason={}", jobName, key, e.code());
+      return finishAttempt(key, attempt, "SUCCESS", e.code());
+    } catch (RuntimeException e) {
+      log.warn("배치 작업이 실패했습니다. job={} key={}", jobName, key, e);
+      finishAttempt(key, attempt, "FAILED", errorCode(e));
+      return false;
+    }
+  }
+
+  public Set<String> succeededKeys(Collection<String> keys) {
+    if (keys.isEmpty()) {
+      return Set.of();
+    }
+    return Set.copyOf(
+        jdbcClient
+            .sql(
+                "SELECT idempotency_key FROM system_job_run WHERE idempotency_key IN (:keys) AND"
+                    + " status = 'SUCCESS'")
+            .param("keys", keys)
+            .query(String.class)
+            .list());
   }
 
   private boolean finishAttempt(String key, int attempt, String status, String errorCode) {

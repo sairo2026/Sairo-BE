@@ -31,8 +31,15 @@ public class ContractNoticeTimingRepository {
     this.jdbcClient = jdbcClient;
   }
 
-  public List<TimingRow> findAll() {
-    return jdbcClient.sql(SELECT).query((rs, rowNum) -> row(rs)).list();
+  public List<TimingRow> findByOffices(Collection<Long> officeIds) {
+    if (officeIds.isEmpty()) {
+      return List.of();
+    }
+    return jdbcClient
+        .sql(SELECT + " WHERE office_id IN (:offices)")
+        .param("offices", officeIds)
+        .query((rs, rowNum) -> row(rs))
+        .list();
   }
 
   public List<TimingRow> findByOffice(Long officeId) {
@@ -68,7 +75,7 @@ public class ContractNoticeTimingRepository {
         .update();
   }
 
-  public Map<Long, Instant> latestRevisionAt(Collection<Long> contractIds) {
+  public Map<Long, Instant> dateChangedAt(Collection<Long> contractIds, String snapshotKey) {
     Map<Long, Instant> result = new HashMap<>();
     if (contractIds.isEmpty()) {
       return result;
@@ -76,8 +83,10 @@ public class ContractNoticeTimingRepository {
     jdbcClient
         .sql(
             "SELECT contract_id, max(recorded_at) AS revised_at FROM contract_revision WHERE"
-                + " contract_id IN (:ids) GROUP BY contract_id")
+                + " contract_id IN (:ids) AND previous_snapshot ->> CAST(:key AS text) IS"
+                + " DISTINCT FROM current_snapshot ->> CAST(:key AS text) GROUP BY contract_id")
         .param("ids", contractIds)
+        .param("key", snapshotKey)
         .query(
             rs -> {
               result.put(rs.getLong("contract_id"), rs.getTimestamp("revised_at").toInstant());

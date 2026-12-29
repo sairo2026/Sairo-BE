@@ -79,14 +79,37 @@ public class ContractHistoryRepository {
         .single();
   }
 
-  public Optional<String> latestSettlementReason(Long contractId) {
+  public void insertAutomaticSettlement(
+      Long contractId,
+      String fromStatus,
+      String toStatus,
+      String reason,
+      Long changedBy,
+      Instant now) {
+    jdbcClient
+        .sql(
+            "INSERT INTO contract_status_history (contract_id, track, from_status, to_status,"
+                + " reason, changed_by_membership_id, effective_at, created_at, change_origin)"
+                + " VALUES (:contract, 'SETTLEMENT', :from, :to, :reason, :by, :now, :now,"
+                + " 'AUTO')")
+        .param("contract", contractId)
+        .param("from", fromStatus)
+        .param("to", toStatus)
+        .param("reason", reason)
+        .param("by", changedBy)
+        .param("now", Timestamp.from(now))
+        .update();
+  }
+
+  public boolean settlementChangedAutomatically(Long contractId) {
     return jdbcClient
         .sql(
-            "SELECT COALESCE(reason, '') FROM contract_status_history WHERE contract_id = :contract"
-                + " AND track = 'SETTLEMENT' ORDER BY id DESC LIMIT 1")
+            "SELECT COALESCE(change_origin = 'AUTO', false) FROM contract_status_history WHERE"
+                + " contract_id = :contract AND track = 'SETTLEMENT' ORDER BY id DESC LIMIT 1")
         .param("contract", contractId)
-        .query(String.class)
-        .optional();
+        .query(Boolean.class)
+        .optional()
+        .orElse(false);
   }
 
   public Optional<StatusHistoryRow> findStatus(Long contractId, Long historyId) {

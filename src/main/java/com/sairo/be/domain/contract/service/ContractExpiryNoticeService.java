@@ -1,5 +1,6 @@
 package com.sairo.be.domain.contract.service;
 
+import com.sairo.be.domain.billing.service.SystemJobFailure;
 import com.sairo.be.domain.billing.service.SystemJobRunService;
 import com.sairo.be.domain.billing.service.SystemJobSkipped;
 import com.sairo.be.domain.contract.entity.ContractNoticeKind;
@@ -14,6 +15,8 @@ import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -73,7 +76,10 @@ public class ContractExpiryNoticeService {
       candidates.add(new Due(target, daysLeft, stageOf(stages, daysLeft)));
     }
     int done = 0;
-    for (Due due : timings.plan().withoutPassed(candidates, ContractExpiryNoticeService::stage)) {
+    Set<Long> offices =
+        candidates.stream().map(due -> due.target().officeId()).collect(Collectors.toSet());
+    for (Due due :
+        timings.plan(offices).withoutPassed(candidates, ContractExpiryNoticeService::stage)) {
       Target target = due.target();
       boolean started =
           jobRunService.runOnce(
@@ -83,12 +89,25 @@ public class ContractExpiryNoticeService {
               now,
               () ->
                   transactionTemplate.executeWithoutResult(
-                      status -> notify(target, due.daysLeft())));
+                      status -> {
+                        requireCurrentStage(due);
+                        notify(target, due.daysLeft());
+                      }));
       if (started) {
         done++;
       }
     }
     return done;
+  }
+
+  private void requireCurrentStage(Due due) {
+    if (!timings.enabled()) {
+      return;
+    }
+    List<Integer> stages = stagesOf(repository.findLeadDays(due.target().officeId()));
+    if (due.daysLeft() > stages.getLast() || stageOf(stages, due.daysLeft()) != due.stage()) {
+      throw new SystemJobFailure(ContractNoticeTimings.SETTING_CHANGED);
+    }
   }
 
   private static ContractNoticeTimings.Stage stage(Due due) {

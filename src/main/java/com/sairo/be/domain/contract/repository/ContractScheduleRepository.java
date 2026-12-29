@@ -1,9 +1,12 @@
 package com.sairo.be.domain.contract.repository;
 
+import com.sairo.be.global.config.ContractFollowupSettings;
+import com.sairo.be.global.support.ContractDues;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -36,38 +39,22 @@ public class ContractScheduleRepository {
       LocalDate dueDate,
       Instant scheduleCreatedAt) {}
 
-  private static final String PAID =
-      "COALESCE((SELECT sum(t.actual_amount) FROM contract_payment_transaction t WHERE"
-          + " t.schedule_id = s.id AND NOT EXISTS (SELECT 1 FROM contract_payment_transaction x"
-          + " WHERE x.supersedes_transaction_id = t.id)), 0)";
-
-  private static final String BALANCE_INSTALLMENTS =
-      " FROM contract_payment_schedule s WHERE s.contract_id = c.id AND s.installment_type ="
-          + " 'BALANCE'";
-
-  private static final String BALANCE_DATE =
-      "COALESCE((SELECT min(s.scheduled_date)"
-          + BALANCE_INSTALLMENTS
-          + " AND s.scheduled_amount > "
-          + PAID
-          + "), c.balance_due_date, (SELECT max(s.scheduled_date)"
-          + BALANCE_INSTALLMENTS
-          + "))";
-
   private static final String ACTIVE =
       " c.contract_status = 'SIGNED' AND c.duplicate_excluded_at IS NULL";
 
   private final JdbcClient jdbcClient;
+  private final ContractFollowupSettings settings;
 
-  public ContractScheduleRepository(JdbcClient jdbcClient) {
+  public ContractScheduleRepository(JdbcClient jdbcClient, ContractFollowupSettings settings) {
     this.jdbcClient = jdbcClient;
+    this.settings = settings;
   }
 
   public List<Installment> installments(Long contractId) {
     return jdbcClient
         .sql(
             "SELECT s.installment_type, s.sequence_no, s.scheduled_date, s.scheduled_amount, "
-                + PAID
+                + ContractDues.PAID
                 + " AS paid_amount FROM contract_payment_schedule s WHERE s.contract_id = :contract"
                 + " ORDER BY s.installment_type, s.sequence_no")
         .param("contract", contractId)
@@ -96,25 +83,58 @@ public class ContractScheduleRepository {
         .list();
   }
 
-  public List<Long> missingWorkTargets(LocalDate today, int limit) {
+  public Optional<Long> pageEnd(long after, int size) {
     return jdbcClient
         .sql(
-            "SELECT c.id FROM contract c WHERE"
+            "SELECT max(p.id) FROM (SELECT c.id FROM contract c WHERE c.id > :after ORDER BY c.id"
+                + " LIMIT :size) p HAVING max(p.id) IS NOT NULL")
+        .param("after", after)
+        .param("size", size)
+        .query(Long.class)
+        .optional();
+  }
+
+  public List<Long> workTargets(long after, long last, LocalDate today, boolean dueOnly) {
+    return jdbcClient
+        .sql(
+            "SELECT c.id FROM contract c"
+                + ContractDues.LATERAL
+                + task("b", "CONTRACT_BALANCE")
+                + task("i", "CONTRACT_INTERIM")
+                + task("m", "CONTRACT_MOVE_IN")
+                + " WHERE c.id > :after AND c.id <= :last AND"
                 + ACTIVE
-                + " AND ((c.deal_type IN ('JEONSE','MONTHLY') AND c.previous_contract_id IS NULL"
-                + " AND c.lease_start_date >= :today AND NOT EXISTS (SELECT 1 FROM task t WHERE"
-                + " t.office_id = c.office_id AND t.source_type = 'CONTRACT_MOVE_IN' AND"
-                + " t.source_id = c.id)) OR (EXISTS (SELECT 1 FROM contract_payment_schedule s"
-                + " WHERE s.contract_id = c.id AND s.installment_type = 'INTERIM' AND"
-                + " s.scheduled_date IS NOT NULL AND s.scheduled_amount > "
-                + PAID
-                + ") AND NOT EXISTS (SELECT 1 FROM task t WHERE t.office_id = c.office_id AND"
-                + " t.source_type = 'CONTRACT_INTERIM' AND t.source_id = c.id))) ORDER BY c.id"
-                + " LIMIT :limit")
+                + " AND ((b.id IS NULL AND due.balance_open AND due.balance_date >= :from)"
+                + " OR (b.status = 'TODO' AND (NOT due.balance_open OR b.due_date <>"
+                + " due.balance_date))"
+                + " OR (i.id IS NULL AND pay.interim_date >= :from)"
+                + " OR (i.status = 'TODO' AND (due.interim_settled OR i.due_date <>"
+                + " pay.interim_date))"
+                + " OR (m.id IS NULL AND due.move_in_date IS NOT NULL AND due.move_in_expected)"
+                + " OR (m.status = 'TODO' AND m.due_date <> due.move_in_date))"
+                + " AND (NOT CAST(:dueOnly AS boolean) OR LEAST(due.balance_date,"
+                + " pay.interim_date, due.move_in_date) <= CAST(:today AS date)) ORDER BY c.id")
+        .param("after", after)
+        .param("last", last)
+        .param("from", settings.from())
         .param("today", today)
-        .param("limit", limit)
+        .param("dueOnly", dueOnly)
         .query(Long.class)
         .list();
+  }
+
+  private static String task(String alias, String sourceType) {
+    return " LEFT JOIN task "
+        + alias
+        + " ON "
+        + alias
+        + ".source_id = c.id AND "
+        + alias
+        + ".source_type = '"
+        + sourceType
+        + "' AND "
+        + alias
+        + ".office_id = c.office_id";
   }
 
   public boolean lockContract(Long contractId) {
@@ -126,52 +146,36 @@ public class ContractScheduleRepository {
         .isPresent();
   }
 
-  public List<NoticeTarget> noticeTargets(LocalDate today, LocalDate until) {
-    return noticeTargets(null, today, until);
-  }
-
-  public List<NoticeTarget> noticeTargets(Long contractId, LocalDate today, LocalDate until) {
-    String scope = contractId == null ? ACTIVE : ACTIVE + " AND c.id = :contract";
-    String columns =
-        "SELECT c.id AS contract_id, c.office_id, p.name AS property_name,"
-            + " c.managing_membership_id, ";
-    var query =
-        jdbcClient
-            .sql(
-                columns
-                    + "'INTERIM' AS kind, s.sequence_no, s.scheduled_date AS due_date, s.created_at"
-                    + " AS schedule_created_at FROM contract_payment_schedule s JOIN contract c ON"
-                    + " c.id = s.contract_id JOIN property p ON p.id = c.property_id WHERE"
-                    + " s.installment_type = 'INTERIM' AND s.scheduled_date BETWEEN :today AND"
-                    + " :until AND s.scheduled_amount > "
-                    + PAID
-                    + " AND"
-                    + scope
-                    + " UNION ALL SELECT b.* FROM ("
-                    + columns
-                    + "'BALANCE' AS kind, 0 AS sequence_no, "
-                    + BALANCE_DATE
-                    + " AS due_date, (SELECT"
-                    + " max(s.created_at) FROM contract_payment_schedule s WHERE s.contract_id ="
-                    + " c.id AND s.installment_type = 'BALANCE') AS schedule_created_at FROM"
-                    + " contract c JOIN property p ON p.id = c.property_id WHERE"
-                    + " c.settlement_status NOT IN ('COMPLETE','NONE') AND"
-                    + scope
-                    + ") b WHERE b.due_date BETWEEN :today AND :until UNION ALL "
-                    + columns
-                    + "'MOVE_IN' AS kind, 0 AS sequence_no, c.lease_start_date AS due_date,"
-                    + " CAST(NULL AS TIMESTAMPTZ) AS schedule_created_at FROM contract c JOIN"
-                    + " property p ON p.id = c.property_id WHERE c.deal_type IN"
-                    + " ('JEONSE','MONTHLY') AND c.previous_contract_id IS NULL AND"
-                    + " c.lease_start_date BETWEEN :today AND :until AND"
-                    + scope
-                    + " ORDER BY contract_id, kind, sequence_no")
-            .param("today", today)
-            .param("until", until);
-    if (contractId != null) {
-      query = query.param("contract", contractId);
-    }
-    return query
+  public List<NoticeTarget> noticeTargets(
+      long after, long last, LocalDate today, boolean officeTimings, int defaultLeadDays) {
+    return jdbcClient
+        .sql(
+            "SELECT c.id AS contract_id, c.office_id, p.name AS property_name,"
+                + " c.managing_membership_id, d.kind, d.sequence_no, d.due_date,"
+                + " d.schedule_created_at FROM contract c JOIN property p ON p.id ="
+                + " c.property_id"
+                + ContractDues.LATERAL
+                + " CROSS JOIN LATERAL (SELECT 'INTERIM' AS kind, s.sequence_no, s.scheduled_date"
+                + " AS due_date, s.created_at AS schedule_created_at FROM"
+                + " contract_payment_schedule s WHERE s.contract_id = c.id AND s.installment_type"
+                + " = 'INTERIM' AND s.scheduled_amount > "
+                + ContractDues.PAID
+                + " UNION ALL SELECT 'BALANCE', 0, due.balance_date, pay.balance_created_at WHERE"
+                + " due.balance_open UNION ALL SELECT 'MOVE_IN', 0, due.move_in_date,"
+                + " CAST(NULL AS timestamptz)) d LEFT JOIN contract_notice_timing n ON"
+                + " CAST(:timings AS boolean) AND n.office_id = c.office_id AND n.notice_kind ="
+                + " d.kind WHERE c.id > :after AND c.id <= :last AND"
+                + ACTIVE
+                + " AND d.due_date >= CAST(:today AS date) AND d.due_date >= CAST(:from AS date)"
+                + " AND d.due_date <= CAST(:today AS date) + CASE WHEN n.lead_days IS NULL THEN"
+                + " CAST(:lead AS integer) ELSE (SELECT max(l.days) FROM unnest(n.lead_days) AS"
+                + " l(days)) END ORDER BY c.id, d.kind, d.sequence_no")
+        .param("after", after)
+        .param("last", last)
+        .param("from", settings.from())
+        .param("today", today)
+        .param("timings", officeTimings)
+        .param("lead", defaultLeadDays)
         .query(
             (rs, i) ->
                 new NoticeTarget(

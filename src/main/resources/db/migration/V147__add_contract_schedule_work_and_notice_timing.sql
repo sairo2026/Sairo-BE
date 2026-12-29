@@ -34,3 +34,17 @@ CREATE TABLE public.contract_notice_timing (
                AND 1 <= ALL (lead_days)
                AND 90 >= ALL (lead_days)))
 );
+
+ALTER TABLE public.contract_status_history
+    ADD COLUMN change_origin VARCHAR(10);
+
+ALTER TABLE public.contract_status_history
+    ADD CONSTRAINT ck_contract_status_history_change_origin
+        CHECK (change_origin IN ('AUTO')) NOT VALID;
+
+CREATE INDEX ix_contract_payment_transaction_schedule
+    ON public.contract_payment_transaction (schedule_id);
+
+CREATE INDEX ix_task_source
+    ON public.task (source_id, source_type)
+    WHERE source_id IS NOT NULL;

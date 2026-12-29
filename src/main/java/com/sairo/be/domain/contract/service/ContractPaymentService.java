@@ -19,11 +19,12 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.port.ContractWorkHooks.Reopen;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.ContractDues;
+import com.sairo.be.global.support.ContractDues.Due;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -64,6 +65,7 @@ public class ContractPaymentService {
   private final ContractSupport support;
   private final ContractScheduleRepository installments;
   private final ContractHistoryRepository histories;
+  private final ContractDues dues;
   private final IdempotentRequests idempotentRequests;
 
   public ContractPaymentService(
@@ -72,6 +74,7 @@ public class ContractPaymentService {
       ContractSupport support,
       ContractScheduleRepository installments,
       ContractHistoryRepository histories,
+      ContractDues dues,
       IdempotentRequests idempotentRequests) {
     this.idempotentRequests = idempotentRequests;
     this.contracts = contracts;
@@ -79,6 +82,7 @@ public class ContractPaymentService {
     this.support = support;
     this.installments = installments;
     this.histories = histories;
+    this.dues = dues;
   }
 
   @Transactional
@@ -202,16 +206,20 @@ public class ContractPaymentService {
       throw CustomerInput.invalid(
           "correctionReason", FieldErrorCode.NOT_ALLOWED, "정정 거래에만 사유를 받습니다.");
     }
-    PaymentState before = support.extendedFollowups() ? state(contractId, scheduleId) : null;
+    PaymentState before = support.extendedFollowups() ? state(contractId, scheduleId, now) : null;
     Long id =
         payments.insertPayment(
             scheduleId, amount, actualDate, supersedes, principal.membershipId(), reason, now);
     contracts.bumpVersion(contractId, now);
     if (before != null) {
-      applySettlement(principal, contractId, true, supersedes != null, now);
+      if (before.type() == InstallmentType.BALANCE) {
+        applySettlement(principal, contractId, true, supersedes != null, now);
+      }
       support.paymentChanged(
           contractId,
-          state(contractId, scheduleId).reopens(before) ? reopenOf(before.type()) : Reopen.NONE);
+          state(contractId, scheduleId, now).reopens(before)
+              ? reopenOf(before.type())
+              : Reopen.NONE);
     }
     ContractRow row = reload(principal, contractId);
     return new ContractPaymentScheduleResponse.PaymentResult(
@@ -232,22 +240,22 @@ public class ContractPaymentService {
     }
   }
 
-  private PaymentState state(Long contractId, Long scheduleId) {
+  private PaymentState state(Long contractId, Long scheduleId, Instant now) {
     ScheduleRow schedule = schedule(contractId, scheduleId);
-    List<Installment> same =
+    InstallmentType type = InstallmentType.valueOf(schedule.installmentType());
+    boolean paid =
         installments.installments(contractId).stream()
             .filter(i -> i.installmentType().equals(schedule.installmentType()))
-            .toList();
+            .anyMatch(i -> i.sequenceNo() == schedule.sequenceNo() && i.paid());
+    Due due = dues.find(contractId, ContractSupport.today(now));
     return new PaymentState(
-        InstallmentType.valueOf(schedule.installmentType()),
-        same.stream().anyMatch(i -> i.sequenceNo() == schedule.sequenceNo() && i.paid()),
-        same.stream()
-            .filter(i -> !i.paid() && i.scheduledDate() != null)
-            .min(
-                Comparator.comparing(Installment::scheduledDate)
-                    .thenComparing(Installment::sequenceNo))
-            .map(Installment::sequenceNo)
-            .orElse(null));
+        type,
+        paid,
+        switch (type) {
+          case DEPOSIT -> null;
+          case INTERIM -> due.interimSequence();
+          case BALANCE -> due.balanceSequence();
+        });
   }
 
   private static Reopen reopenOf(InstallmentType type) {
@@ -290,22 +298,16 @@ public class ContractPaymentService {
         lowerAllowed
             && current != SettlementStatus.NONE
             && derived.ordinal() < current.ordinal()
-            && histories
-                .latestSettlementReason(contractId)
-                .filter(AUTO_SETTLEMENT_REASON::equals)
-                .isPresent();
+            && histories.settlementChangedAutomatically(contractId);
     if (!raise && !lower) {
       return;
     }
-    histories.insertStatus(
+    histories.insertAutomaticSettlement(
         contractId,
-        ContractSupport.TRACK_SETTLEMENT,
         current.name(),
         derived.name(),
         AUTO_SETTLEMENT_REASON,
         principal.membershipId(),
-        now,
-        null,
         now);
     contracts.updateStatus(contractId, row.contractStatus(), row.leasePeriodStatus(), derived, now);
   }

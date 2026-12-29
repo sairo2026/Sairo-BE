@@ -3,29 +3,45 @@ package com.sairo.be.domain.contract.controller;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.contract.repository.ContractScheduleRepository;
+import com.sairo.be.domain.contract.repository.ContractScheduleRepository.NoticeTarget;
 import com.sairo.be.domain.contract.service.ContractExpiryNoticeService;
 import com.sairo.be.domain.contract.service.ContractScheduleNoticeService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.sql.Date;
 import java.time.LocalDate;
+import java.time.YearMonth;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.node.ObjectNode;
 
 @IntegrationTest
 @TestPropertySource(
     properties = {
       "sairo.contract.notice-timing-enabled=true",
-      "sairo.contract.followup-extended-enabled=true"
+      "sairo.contract.followup-extended-enabled=true",
+      "sairo.contract.followup-extended-from=2020-01-01"
     })
 class ContractNoticeTimingIntegrationTest extends ContractIntegrationTestBase {
 
@@ -34,6 +50,9 @@ class ContractNoticeTimingIntegrationTest extends ContractIntegrationTestBase {
 
   @Autowired private ContractExpiryNoticeService expiryNotices;
   @Autowired private ContractScheduleNoticeService scheduleNotices;
+
+  @Autowired private ContractScheduleRepository schedules;
+  @Autowired private PlatformTransactionManager transactionManager;
 
   private int sequence;
 
@@ -160,6 +179,183 @@ class ContractNoticeTimingIntegrationTest extends ContractIntegrationTestBase {
     expiryNotices.publishDue();
     expiryNotices.publishDue();
     assertThat(expiry(id)).isEqualTo(1);
+  }
+
+  @Test
+  void 이름만_정정하면_지나간_단계를_다시_보내지_않고_만기일을_정정하면_보낸다() throws Exception {
+    long id = endingIn(40);
+    changed("LEASE_EXPIRY", "[60]");
+    ObjectNode names = correctionOf(id);
+    ((ObjectNode) names.get("buyerTenantParties").get(0)).put("name", "이정정");
+    correct(id, names);
+    expiryNotices.publishDue();
+    assertThat(expiry(id)).isZero();
+
+    ObjectNode dates = correctionOf(id);
+    dates.put("leaseEndDate", today().plusDays(35).toString());
+    correct(id, dates);
+    expiryNotices.publishDue();
+    expiryNotices.publishDue();
+    assertThat(expiry(id)).isEqualTo(1);
+  }
+
+  @Test
+  void 입주일만_정정하면_지나간_입주_단계만_다시_보낸다() throws Exception {
+    long id = contract(today().plusDays(20), today().plusYears(2));
+    changed("BALANCE", "[30]");
+    changed("MOVE_IN", "[30]");
+    ObjectNode body = correctionOf(id);
+    body.put("leaseStartDate", today().plusDays(21).toString());
+    correct(id, body);
+
+    scheduleNotices.publishDue();
+
+    assertThat(scheduled(id, "입주 예정일이 21일")).isEqualTo(1);
+    assertThat(scheduled(id, "잔금 예정일")).isZero();
+  }
+
+  private void correct(long contractId, ObjectNode body) throws Exception {
+    mockMvc
+        .perform(
+            jsonPostAs(
+                    "/api/contracts/" + contractId + "/corrections", body.toString(), ownerCookie)
+                .header("If-Match", contractVersion(contractId)))
+        .andExpect(status().isCreated());
+  }
+
+  @Test
+  void 배치가_도는_중에_알림을_끄면_보내지_않는다() throws Exception {
+    long id = contract(today().plusDays(20), today().plusYears(2));
+    interim(id, today().plusDays(5));
+    var pool = Executors.newSingleThreadExecutor();
+    try {
+      Future<Integer> published =
+          new TransactionTemplate(transactionManager)
+              .execute(
+                  tx -> {
+                    jdbcTemplate.queryForList(
+                        "SELECT id FROM contract WHERE id = ? FOR UPDATE", id);
+                    Future<Integer> submitted = pool.submit(() -> scheduleNotices.publishDue());
+                    assertThat(waitsForUs(submitted)).isTrue();
+                    try {
+                      changed("INTERIM", "[]");
+                    } catch (Exception e) {
+                      throw new IllegalStateException(e);
+                    }
+                    return submitted;
+                  });
+      assertThat(published.get(60, TimeUnit.SECONDS)).isZero();
+    } finally {
+      pool.shutdownNow();
+    }
+    assertThat(scheduled(id, "")).isZero();
+    assertThat(
+            text(
+                "SELECT status FROM system_job_run WHERE idempotency_key LIKE ?",
+                "contract-schedule-notice:" + id + ":INTERIM:%"))
+        .isEqualTo("FAILED");
+  }
+
+  private boolean waitsForUs(Future<?> other) {
+    boolean waiting = false;
+    for (int i = 0; i < 100 && !waiting && !other.isDone(); i++) {
+      jdbcTemplate.queryForList("SELECT pg_sleep(0.1)::text", String.class);
+      waiting =
+          Boolean.TRUE.equals(
+              jdbcTemplate.queryForObject(
+                  "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND"
+                      + " pg_backend_pid() = ANY (pg_blocking_pids(pid)))",
+                  Boolean.class));
+    }
+    return waiting;
+  }
+
+  @Test
+  void 긴_기간을_고른_사무소가_있어도_다른_사무소의_먼_계약은_읽어_오지_않는다() throws Exception {
+    long mine = contract(today().plusDays(60), today().plusYears(2));
+    TestData.Staff other = newStaff(OfficeMembershipRole.OWNER);
+    Cookie otherCookie = cookieOf(other);
+    long far =
+        create(
+                addressedProperty(otherCookie, "다른 매물", "서울시 마포구 합정동 900"),
+                jeonse(
+                    other.membership().getId(),
+                    today(),
+                    today().plusDays(60),
+                    today().plusYears(2),
+                    ""),
+                otherCookie)
+            .get("contractId")
+            .longValue();
+    changed("MOVE_IN", "[90]");
+
+    assertThat(schedules.noticeTargets(mine - 1, far, today(), true, 7))
+        .extracting(NoticeTarget::contractId, NoticeTarget::kind)
+        .containsExactly(tuple(mine, "MOVE_IN"));
+  }
+
+  @Test
+  void 한_쪽을_읽을_때_그_쪽의_계약과_대금만_읽는다() throws Exception {
+    List<Long> ids = new ArrayList<>();
+    for (int i = 0; i < 9; i++) {
+      long id = contract(today().plusDays(5), today().plusYears(2));
+      interim(id, today().plusDays(3));
+      ids.add(id);
+    }
+    long last = ids.get(2);
+
+    new TransactionTemplate(transactionManager)
+        .executeWithoutResult(
+            tx -> {
+              jdbcTemplate.execute("SET LOCAL enable_seqscan = off");
+              assertThat(schedules.pageEnd(ids.get(0) - 1, 3)).contains(last);
+              Map<String, Long> before = rowsRead();
+              assertThat(schedules.noticeTargets(ids.get(0) - 1, last, today(), true, 7))
+                  .hasSize(9);
+              assertThat(schedules.workTargets(ids.get(0) - 1, last, today(), false)).isEmpty();
+              Map<String, Long> after = rowsRead();
+              assertThat(after.get("contract") - before.get("contract")).isBetween(3L, 6L);
+              assertThat(
+                      after.get("contract_payment_schedule")
+                          - before.get("contract_payment_schedule"))
+                  .isBetween(6L, 9L);
+              assertThat(after.get("task") - before.get("task")).isBetween(9L, 12L);
+            });
+  }
+
+  private Map<String, Long> rowsRead() {
+    Map<String, Long> rows = new HashMap<>();
+    jdbcTemplate.query(
+        "SELECT relname, seq_tup_read + COALESCE(idx_tup_fetch, 0) FROM"
+            + " pg_stat_xact_user_tables",
+        rs -> {
+          rows.put(rs.getString(1), rs.getLong(2));
+        });
+    return rows;
+  }
+
+  @Test
+  void 월말_일정도_남은_날짜를_그대로_세고_지난_날짜는_보내지_않는다() throws Exception {
+    long id = contract(today().plusDays(5), today().plusYears(2));
+    LocalDate monthEnd = YearMonth.from(today()).plusMonths(2).atEndOfMonth();
+    jdbcTemplate.update(
+        "UPDATE contract SET lease_start_date = ?, balance_due_date = ? WHERE id = ?",
+        Date.valueOf(monthEnd),
+        Date.valueOf(monthEnd.plusDays(1)),
+        id);
+
+    assertThat(kinds(id, monthEnd.minusDays(8))).isEmpty();
+    assertThat(kinds(id, monthEnd.minusDays(7))).containsExactly("MOVE_IN");
+    assertThat(kinds(id, monthEnd.minusDays(6))).containsExactly("BALANCE", "MOVE_IN");
+    assertThat(kinds(id, monthEnd)).containsExactly("BALANCE", "MOVE_IN");
+    assertThat(kinds(id, monthEnd.plusDays(1))).containsExactly("BALANCE");
+    assertThat(kinds(id, monthEnd.plusDays(2))).isEmpty();
+  }
+
+  private List<String> kinds(long contractId, LocalDate day) {
+    return schedules.noticeTargets(contractId - 1, contractId, day, true, 7).stream()
+        .map(NoticeTarget::kind)
+        .toList();
   }
 
   @Test
