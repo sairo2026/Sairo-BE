@@ -9,11 +9,11 @@ FROM unnest(ARRAY['sairo_member_runtime', 'sairo_operator_runtime']) AS role_nam
 WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = role_name) \gexec
 
 SELECT format(
-    'ALTER ROLE sairo_member_runtime WITH LOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 35 PASSWORD %L',
+    'ALTER ROLE sairo_member_runtime WITH LOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 25 PASSWORD %L',
     :'member_verifier') \gexec
 
 SELECT format(
-    'ALTER ROLE sairo_operator_runtime WITH LOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 25 PASSWORD %L',
+    'ALTER ROLE sairo_operator_runtime WITH LOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 10 PASSWORD %L',
     :'operator_verifier') \gexec
 
 SELECT format('GRANT CONNECT ON DATABASE %I TO sairo_member_runtime, sairo_operator_runtime', current_database()) \gexec
