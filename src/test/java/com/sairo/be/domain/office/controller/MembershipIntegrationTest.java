@@ -1954,6 +1954,28 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
+  void 가입_여부를_감추는_초대가_꺼져_있으면_새_주소는_404이고_초대_응답에_접수_번호가_없다() throws Exception {
+    assertError(
+        mockMvc.perform(get("/api/offices/current/invitations").cookie(ownerCookie)),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(
+        post("/api/offices/current/invitations/1/cancel", "", ownerCookie),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    AppUser invitee = plainUser();
+    post(
+            "/api/offices/current/memberships/invite",
+            "{\"role\":\"AGENT\",\"email\":\"" + invitee.getEmail() + "\"}",
+            ownerCookie)
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.membershipId").isNumber())
+        .andExpect(jsonPath("$.invitationId").doesNotExist());
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM office_membership_invitation", Long.class))
+        .isZero();
+  }
+
+  @Test
   void 검증_오류_메시지는_요청_언어와_관계없이_한국어다() throws Exception {
     for (String language : new String[] {"en-US", "ko-KR"}) {
       mockMvc

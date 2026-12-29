@@ -35,9 +35,11 @@ public class OfficeMemberListService {
           + " coalesce(' ' || m.withdrawn_alias_no, '') ELSE u.name END) LIKE :keyword ESCAPE '\\'";
 
   private final JdbcClient jdbcClient;
+  private final InvitationPrivacy invitationPrivacy;
 
-  public OfficeMemberListService(JdbcClient jdbcClient) {
+  public OfficeMemberListService(JdbcClient jdbcClient, InvitationPrivacy invitationPrivacy) {
     this.jdbcClient = jdbcClient;
+    this.invitationPrivacy = invitationPrivacy;
   }
 
   @Transactional(readOnly = true)
@@ -60,7 +62,8 @@ public class OfficeMemberListService {
     }
     String keyword = keyword(keywordParam);
     String inList = String.join(",", statuses.stream().map(s -> "'" + s.name() + "'").toList());
-    String keywordFilter = keyword == null ? "" : " AND " + DISPLAY_NAME_MATCH;
+    String keywordFilter =
+        invitationPrivacy.visibleFilter() + (keyword == null ? "" : " AND " + DISPLAY_NAME_MATCH);
     long total =
         bind(
                 jdbcClient.sql(

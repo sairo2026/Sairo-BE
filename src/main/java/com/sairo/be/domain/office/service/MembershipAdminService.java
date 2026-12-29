@@ -48,6 +48,7 @@ public class MembershipAdminService {
   private final DeputyQuotaService quotaService;
   private final NotificationPublisher notificationPublisher;
   private final MemberDevicePurge devicePurge;
+  private final InvitationPrivacy invitationPrivacy;
   private final JdbcClient jdbcClient;
   private final Clock clock;
 
@@ -62,6 +63,7 @@ public class MembershipAdminService {
       DeputyQuotaService quotaService,
       NotificationPublisher notificationPublisher,
       MemberDevicePurge devicePurge,
+      InvitationPrivacy invitationPrivacy,
       JdbcClient jdbcClient,
       Clock clock) {
     this.repository = repository;
@@ -74,6 +76,7 @@ public class MembershipAdminService {
     this.quotaService = quotaService;
     this.notificationPublisher = notificationPublisher;
     this.devicePurge = devicePurge;
+    this.invitationPrivacy = invitationPrivacy;
     this.jdbcClient = jdbcClient;
     this.clock = clock;
   }
@@ -308,6 +311,7 @@ public class MembershipAdminService {
     return repository
         .lock(membershipId)
         .filter(found -> found.officeId() == owner.officeId())
+        .filter(invitationPrivacy::visible)
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 }

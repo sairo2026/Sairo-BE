@@ -122,6 +122,7 @@ public class MembershipApplicationService {
 
   @Transactional
   public MembershipResultResponse cancel(Long userId, Long membershipId) {
+    officeLock.lockExclusive(owned(userId, membershipId).officeId());
     Row row = lockOwned(userId, membershipId);
     Instant now = clock.instant();
     MembershipRules.requireLivePending(row, now);
@@ -143,11 +144,7 @@ public class MembershipApplicationService {
   @Transactional
   public MembershipResultResponse startReapplication(
       Long userId, Long membershipId, MembershipCreateRequest request) {
-    Row peek =
-        repository
-            .find(membershipId)
-            .filter(found -> found.userId() == userId)
-            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    Row peek = owned(userId, membershipId);
     officeLock.lockExclusive(peek.officeId());
     Row row = lockOwned(userId, membershipId);
     if (row.status() != OfficeMembershipStatus.REJECTED || row.resolvedAt() != null) {
@@ -169,15 +166,12 @@ public class MembershipApplicationService {
   @Transactional
   public MembershipInvitationAcceptResponse acceptInvitation(
       Long userId, Long membershipId, MembershipCreateRequest request) {
-    Row peek =
-        repository
-            .find(membershipId)
-            .filter(found -> found.userId() == userId)
-            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    Row peek = owned(userId, membershipId);
+    officeLock.lockExclusive(peek.officeId());
     advisoryLock.lockSharedForTransaction("billing:internal-test-office:" + peek.officeId());
     Row row = lockOwned(userId, membershipId);
     Instant now = clock.instant();
-    if (row.requestSource() != OfficeRequestSource.INVITE || row.invitationAcceptedAt() != null) {
+    if (!MembershipRules.awaitsAcceptance(row)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     MembershipRules.requireLivePending(row, now);
@@ -308,6 +302,13 @@ public class MembershipApplicationService {
     if (found == 0) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
+  }
+
+  private Row owned(Long userId, Long membershipId) {
+    return repository
+        .find(membershipId)
+        .filter(found -> found.userId() == userId)
+        .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 
   private Row lockOwned(Long userId, Long membershipId) {

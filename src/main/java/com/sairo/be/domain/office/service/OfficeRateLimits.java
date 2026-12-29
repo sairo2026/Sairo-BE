@@ -20,5 +20,10 @@ public final class OfficeRateLimits {
   public static final RateLimitRule MEMBERSHIP_APPLY_USER =
       RateLimitRule.of("membership-apply-user", 30, Duration.ofMinutes(10));
 
+  public static final RateLimitRule INVITE_OFFICE =
+      RateLimitRule.of("membership-invite-office", 30, Duration.ofHours(1));
+  public static final RateLimitRule INVITE_ADDRESS =
+      RateLimitRule.of("membership-invite-address", 5, Duration.ofHours(1));
+
   private OfficeRateLimits() {}
 }

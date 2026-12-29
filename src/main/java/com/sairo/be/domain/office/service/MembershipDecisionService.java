@@ -64,6 +64,7 @@ public class MembershipDecisionService {
   private final Clock clock;
   private final String frontendBaseUrl;
   private final InternalTestOfficeMembers internalTestOffices;
+  private final InvitationPrivacy invitationPrivacy;
   private final boolean resultNoticeEnabled;
 
   public MembershipDecisionService(
@@ -82,8 +83,10 @@ public class MembershipDecisionService {
       MemberWorkHandoverService workHandoverService,
       OfficeWriteRestriction writeRestriction,
       InternalTestOfficeMembers internalTestOffices,
+      InvitationPrivacy invitationPrivacy,
       @Value("${app.frontend-base-url:http://localhost:3000}") String frontendBaseUrl,
       @Value("${sairo.membership.result-notice.enabled:false}") boolean resultNoticeEnabled) {
+    this.invitationPrivacy = invitationPrivacy;
     this.resultNoticeEnabled = resultNoticeEnabled;
     this.repository = repository;
     this.historyRepository = historyRepository;
@@ -301,9 +304,15 @@ public class MembershipDecisionService {
 
   @Transactional
   public MembershipResultResponse cancelInvitation(StaffPrincipal owner, Long membershipId) {
+    officeLock.lockExclusive(owner.officeId());
     Row row = lockInOffice(owner, membershipId);
     requireInvitePending(row);
-    Instant now = clock.instant();
+    cancelInvitation(owner, row, clock.instant());
+    return MembershipMapper.toResult(repository.find(membershipId).orElseThrow());
+  }
+
+  void cancelInvitation(StaffPrincipal owner, Row row, Instant now) {
+    long membershipId = row.id();
     repository.cancel(membershipId, now);
     historyRepository.insert(
         membershipId,
@@ -314,12 +323,12 @@ public class MembershipDecisionService {
         null,
         now);
     notificationPublisher.retract("INVITATION", "MEMBERSHIP", membershipId);
-    return MembershipMapper.toResult(repository.find(membershipId).orElseThrow());
   }
 
   @Transactional
   public MembershipInvitationResponse resendInvitation(StaffPrincipal owner, Long membershipId) {
     requireWritable(owner);
+    officeLock.lockExclusive(owner.officeId());
     advisoryLock.lockSharedForTransaction("billing:internal-test-office:" + owner.officeId());
     Row row = lockInOffice(owner, membershipId);
     requireInvitePending(row);
@@ -349,6 +358,7 @@ public class MembershipDecisionService {
         repository
             .find(membershipId)
             .filter(found -> found.officeId() == owner.officeId())
+            .filter(invitationPrivacy::visible)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     var user =
         jdbcClient
@@ -433,18 +443,8 @@ public class MembershipDecisionService {
   }
 
   private void sendInvitationMail(String email, Long officeId) {
-    String officeName = officeName(officeId);
     MailMessage message =
-        new MailMessage(
-                email,
-                "[사이로] " + officeName + " 사무소에서 초대를 보냈습니다",
-                officeName
-                    + " 사무소가 구성원으로 초대했습니다. 로그인한 뒤 "
-                    + frontendBaseUrl
-                    + "/memberships 에서 "
-                    + MembershipRules.INVITATION_VALIDITY.toDays()
-                    + "일 안에 수락해 주세요. 이 메일을 받은 주소로 로그인하는 계정에서만 초대가 보입니다.")
-            .withEventCode("OFFICE_MEMBERSHIP_INVITATION");
+        MembershipNotices.invitationMail(email, officeName(officeId), frontendBaseUrl);
     AfterCommit.run(() -> mailSender.send(message));
   }
 
@@ -452,6 +452,7 @@ public class MembershipDecisionService {
     return repository
         .lock(membershipId)
         .filter(found -> found.officeId() == owner.officeId())
+        .filter(invitationPrivacy::visible)
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 
@@ -464,7 +465,8 @@ public class MembershipDecisionService {
 
   private void requireInvitePending(Row row) {
     if (row.requestSource() != OfficeRequestSource.INVITE
-        || row.status() != OfficeMembershipStatus.PENDING) {
+        || row.status() != OfficeMembershipStatus.PENDING
+        || (invitationPrivacy.enabled() && !MembershipRules.awaitsAcceptance(row))) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
   }

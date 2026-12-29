@@ -42,7 +42,9 @@ public class OfficeWithdrawalService {
           jdbcClient
               .sql(
                   "SELECT DISTINCT office_id FROM office_membership WHERE user_id = :userId"
-                      + " AND status IN ('PENDING','APPROVED','SUSPENDED') ORDER BY office_id")
+                      + " AND (status IN ('PENDING','APPROVED','SUSPENDED') OR EXISTS (SELECT 1"
+                      + " FROM office_membership_invitation i WHERE i.membership_id ="
+                      + " office_membership.id)) ORDER BY office_id")
               .param("userId", userId)
               .query(Long.class)
               .list()
@@ -79,6 +81,17 @@ public class OfficeWithdrawalService {
     handOverWork(userId, now);
     revokeApprovedMemberships(userId, at);
     assignWithdrawnAliases(userId);
+    forgetAcceptedInvitations(userId);
+  }
+
+  private void forgetAcceptedInvitations(Long userId) {
+    jdbcClient
+        .sql(
+            "DELETE FROM office_membership_invitation WHERE membership_id IN (SELECT id FROM"
+                + " office_membership WHERE user_id = :userId AND invitation_accepted_at IS NOT"
+                + " NULL)")
+        .param("userId", userId)
+        .update();
   }
 
   private void cancelOpenRegistrations(Long userId, Timestamp at) {

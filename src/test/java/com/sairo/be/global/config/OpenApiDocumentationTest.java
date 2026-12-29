@@ -806,6 +806,8 @@ class OpenApiDocumentationTest {
           Map.entry("PATCH /api/tasks/{taskId}", Set.of("200")),
           Map.entry("DELETE /api/tasks/{taskId}", Set.of("204")),
           Map.entry("GET /api/notifications", Set.of("200")),
+          Map.entry("GET /api/offices/current/invitations", Set.of("200")),
+          Map.entry("POST /api/offices/current/invitations/{invitationId}/cancel", Set.of("200")),
           Map.entry("GET /api/me/notifications", Set.of("200")),
           Map.entry("POST /api/me/notifications/{notificationId}/read", Set.of("204")),
           Map.entry("POST /api/auth/email-verification/status", Set.of("200")),

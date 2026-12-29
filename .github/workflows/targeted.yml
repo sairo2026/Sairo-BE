@@ -54,6 +54,10 @@ jobs:
             *OfficeRegistrationIntegrationTest
             *MembershipIntegrationTest
             *MembershipNotificationIntegrationTest
+            *OfficeInvitation*
+            *MembershipExpiry*
+            *OfficeDataPurger*
+            *Withdrawal*
             *MembershipResultNoticeDisabledIntegrationTest
             *NotificationDelivery*
             *OfficeMembershipLockOrderTest
