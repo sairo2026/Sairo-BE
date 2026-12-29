@@ -36,16 +36,7 @@ class VisitNoticeRecipientIntegrationTest extends VisitOutcomeTestBase {
   private Scene agentVisit(String from, String to) throws Exception {
     SelectionFixture s = selectionFixture();
     TestData.Staff agent = staffIn(s.base().owner().office(), OfficeMembershipRole.AGENT);
-    RequestFixture f = s.base();
-    RequestFixture own =
-        new RequestFixture(
-            f.owner(),
-            cookieOf(agent),
-            f.customer(),
-            f.coordinationId(),
-            f.propertyId(),
-            f.candidateId(),
-            f.approvalId());
+    RequestFixture own = s.base().signedIn(cookieOf(agent));
     SecondRequest visit = secondRequest(own, cookieOf(agent), from, to, 9, 17);
     assertThat(managerOf(visit.coordinationId())).isEqualTo(agent.membership().getId());
     return new Scene(s, agent, visit);
@@ -180,22 +171,9 @@ class VisitNoticeRecipientIntegrationTest extends VisitOutcomeTestBase {
     SelectionFixture s = selectionFixture();
     TestData.Staff manager = staffIn(s.base().owner().office(), OfficeMembershipRole.AGENT);
     TestData.Staff applicant = staffIn(s.base().owner().office(), OfficeMembershipRole.AGENT);
-    RequestFixture f = s.base();
     SecondRequest visit =
         secondRequest(
-            new RequestFixture(
-                f.owner(),
-                cookieOf(manager),
-                f.customer(),
-                f.coordinationId(),
-                f.propertyId(),
-                f.candidateId(),
-                f.approvalId()),
-            cookieOf(applicant),
-            "11:00",
-            "11:30",
-            9,
-            17);
+            s.base().signedIn(cookieOf(manager)), cookieOf(applicant), "11:00", "11:30", 9, 17);
     mockMvc
         .perform(jsonPostAs("/api/memberships/me/leave", "", cookieOf(applicant)))
         .andExpect(status().isNoContent());
