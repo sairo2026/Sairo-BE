@@ -3,6 +3,7 @@ package com.sairo.be.domain.ops.service;
 import com.sairo.be.domain.billing.service.BillingNoticeDispatcher;
 import com.sairo.be.domain.billing.service.SubscriptionAllocationService;
 import com.sairo.be.domain.billing.service.SubscriptionAllocationService.VerificationFacts;
+import com.sairo.be.domain.legal.service.DeletionHoldService;
 import com.sairo.be.domain.office.entity.EvidenceType;
 import com.sairo.be.domain.office.entity.Office;
 import com.sairo.be.domain.office.entity.OfficeMembership;
@@ -79,6 +80,7 @@ public class OperatorRegistrationReviewService {
   private final JdbcClient jdbcClient;
   private final OpsConsoleQueryRepository consoleQueries;
   private final BillingNoticeDispatcher noticeDispatcher;
+  private final DeletionHoldService holds;
   private final Clock clock;
 
   public OperatorRegistrationReviewService(
@@ -95,6 +97,7 @@ public class OperatorRegistrationReviewService {
       JdbcClient jdbcClient,
       OpsConsoleQueryRepository consoleQueries,
       BillingNoticeDispatcher noticeDispatcher,
+      DeletionHoldService holds,
       Clock clock) {
     this.registrationRepository = registrationRepository;
     this.recordRepository = recordRepository;
@@ -109,6 +112,7 @@ public class OperatorRegistrationReviewService {
     this.jdbcClient = jdbcClient;
     this.consoleQueries = consoleQueries;
     this.noticeDispatcher = noticeDispatcher;
+    this.holds = holds;
     this.clock = clock;
   }
 
@@ -372,17 +376,7 @@ public class OperatorRegistrationReviewService {
         registrationRepository
             .findByResultingOfficeIdForUpdate(officeId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    Boolean deletionInFlight =
-        jdbcClient
-            .sql(
-                "SELECT EXISTS (SELECT 1 FROM stored_file_retention WHERE target_type ="
-                    + " 'REGISTRATION_EVIDENCE' AND target_id = :id AND status = 'PENDING' AND"
-                    + " claimed_at IS NOT NULL AND claimed_at > clock_timestamp() - interval '30"
-                    + " minutes')")
-            .param("id", registration.getId())
-            .query(Boolean.class)
-            .single();
-    if (Boolean.TRUE.equals(deletionInFlight)) {
+    if (holds.registrationEvidenceDeletionInFlight(registration.getId())) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     Instant now = clock.instant();

@@ -18,7 +18,7 @@ public final class StoredFileDeletionLease implements AutoCloseable {
 
   private static final Logger log = LoggerFactory.getLogger(StoredFileDeletionLease.class);
   static final String OFFICE_KEY = "stored-file-deletion-office:";
-  private static final String FILE_KEY = "stored-file-deletion:";
+  static final String FILE_KEY = "stored-file-deletion:";
 
   private final Connection connection;
   private final JdbcClient client;
