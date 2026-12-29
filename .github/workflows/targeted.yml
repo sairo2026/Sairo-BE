@@ -70,6 +70,12 @@ jobs:
             *OfficeSubprocessing*
             *SubprocessingConsent*
             *domain.auth.*
+            *OfficeInfoIntegrationTest
+            *DeletionEffectIntegrationTest
+            *OfficeMemberIntegrationTest
+            *PublicCustomerVisitLinkIntegrationTest
+            *PublicConfirmedScheduleIntegrationTest
+            *ApproverAccountIntegrationTest
         run: |
           set -euo pipefail
           args=()

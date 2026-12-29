@@ -1,0 +1,187 @@
+package com.sairo.be.domain.legal.service;
+
+import com.sairo.be.domain.legal.dto.response.DeletionEffectResponse;
+import com.sairo.be.domain.legal.dto.response.DeletionEffectResponse.Effect;
+import com.sairo.be.domain.legal.dto.response.DeletionEffectResponse.Link;
+import com.sairo.be.domain.legal.repository.DeletionEffectRepository;
+import com.sairo.be.domain.legal.repository.DeletionEffectRepository.Target;
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.security.StaffPrincipal;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import org.springframework.context.annotation.Profile;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Profile("!migrate")
+@Service
+@Transactional(readOnly = true)
+public class DeletionEffectService {
+
+  private static final int COUNT_CAP = 100;
+
+  private static final String DELETE_MESSAGE =
+      "연결된 기록이 없어 영구 삭제됩니다. 삭제하면 되돌릴 수 없고, 백업에서 한 건만 골라 복구할 수 없습니다.";
+  private static final String CUSTOMER_ARCHIVE_MESSAGE =
+      "보관됩니다. 목록에서 빠지고 연결된 기록은 그대로 남습니다. 보관 목록에서 복원할 수 있습니다.";
+  private static final String PROPERTY_ARCHIVE_MESSAGE =
+      "보관됩니다. 목록에서 빠지고 연결된 기록은 그대로 남습니다. 보관 목록에서 복원할 수 있지만, 다른 사무소에 준 방문 신청 허용은 다시 주어야 합니다.";
+  private static final String ARCHIVED_MESSAGE = "이미 보관된 기록입니다. 복원할 수 있습니다.";
+  private static final String PROPERTY_BLOCKED_MESSAGE =
+      "진행 중인 방문이나 체결된 계약이 있어 삭제하거나 보관할 수 없습니다. 먼저 정리해 주세요.";
+  private static final String CUSTOMER_MERGED_MESSAGE = "다른 고객으로 합쳐진 기록이라 따로 삭제하거나 보관할 수 없습니다.";
+
+  private record Source(String type, String label, String rows) {}
+
+  private static final List<Source> PROPERTY_BLOCKERS =
+      List.of(
+          new Source(
+              "ACTIVE_VISIT",
+              "진행 중인 방문",
+              "SELECT cp.coordination_id FROM visit_candidate_property cp JOIN visit_coordination"
+                  + " vc ON vc.id = cp.coordination_id WHERE cp.property_id = :id AND vc.office_id"
+                  + " = :officeId AND vc.status NOT IN ('VISIT_COMPLETED','VISIT_INCOMPLETE',"
+                  + "'CANCELLED') UNION SELECT cp.coordination_id FROM visit_candidate_property cp"
+                  + " JOIN visit_schedule_item s ON s.coordination_id = cp.coordination_id AND"
+                  + " s.candidate_property_id = cp.id WHERE cp.property_id = :id AND s.result ="
+                  + " 'SCHEDULED'"),
+          new Source(
+              "SIGNED_CONTRACT",
+              "체결된 계약",
+              "SELECT 1 FROM contract WHERE office_id = :officeId AND property_id = :id AND"
+                  + " contract_status = 'SIGNED'"));
+
+  private static final List<Source> PROPERTY_LINKS =
+      List.of(
+          new Source(
+              "VISIT", "방문", "SELECT 1 FROM visit_candidate_property WHERE property_id = :id"),
+          new Source(
+              "CONTRACT",
+              "계약",
+              "SELECT 1 FROM contract WHERE office_id = :officeId AND property_id = :id"),
+          new Source(
+              "OWNER_OCCUPANT",
+              "소유자·점유자",
+              "SELECT 1 FROM property_owner_occupant WHERE property_id = :id"),
+          new Source(
+              "INTERESTED_CUSTOMER",
+              "관심 고객",
+              "SELECT 1 FROM customer_property_interest WHERE property_id = :id"),
+          new Source(
+              "VISIT_APPROVAL",
+              "방문 승인",
+              "SELECT 1 FROM property_access_approval WHERE property_id = :id"),
+          new Source(
+              "VISIT_GRANT",
+              "방문 신청 허용",
+              "SELECT 1 FROM visit_property_apply_grant WHERE property_id = :id"));
+
+  private static final List<Source> CUSTOMER_LINKS =
+      List.of(
+          new Source("VISIT", "방문", "SELECT 1 FROM visit_coordination WHERE customer_id IN (:ids)"),
+          new Source(
+              "CONTRACT",
+              "계약",
+              "SELECT DISTINCT contract_id FROM contract_party WHERE customer_id IN (:ids)"),
+          new Source(
+              "OWNER_OCCUPANT",
+              "소유·점유 매물",
+              "SELECT 1 FROM property_owner_occupant WHERE customer_id IN (:ids)"),
+          new Source(
+              "INTERESTED_PROPERTY",
+              "관심 매물",
+              "SELECT 1 FROM customer_property_interest WHERE customer_id IN (:ids)"),
+          new Source(
+              "DEMAND_CONDITION",
+              "희망 조건",
+              "SELECT 1 FROM customer_demand_condition WHERE customer_id IN (:ids)"),
+          new Source(
+              "CONSULTATION",
+              "상담 기록",
+              "SELECT 1 FROM customer_consultation WHERE customer_id IN (:ids)"),
+          new Source("TASK", "할 일", "SELECT 1 FROM task WHERE related_customer_id IN (:ids)"),
+          new Source(
+              "MERGED_CUSTOMER",
+              "합쳐진 고객",
+              "SELECT 1 FROM customer_merge_log WHERE primary_customer_id IN (:ids)"));
+
+  private final DeletionEffectRepository repository;
+
+  public DeletionEffectService(DeletionEffectRepository repository) {
+    this.repository = repository;
+  }
+
+  public DeletionEffectResponse property(StaffPrincipal principal, long propertyId) {
+    long officeId = principal.officeId();
+    Target target =
+        repository
+            .findProperty(officeId, propertyId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    Map<String, Object> params = Map.of("id", propertyId, "officeId", officeId);
+    List<Link> links = links(PROPERTY_LINKS, params);
+    if (target.archived()) {
+      return archived(target, links);
+    }
+    List<Link> blockers = links(PROPERTY_BLOCKERS, params);
+    if (!blockers.isEmpty()) {
+      return new DeletionEffectResponse(
+          Effect.BLOCKED, target.version(), false, PROPERTY_BLOCKED_MESSAGE, blockers, links);
+    }
+    if (target.draft() && links.isEmpty()) {
+      return deleted(target);
+    }
+    return new DeletionEffectResponse(
+        Effect.ARCHIVE, target.version(), true, PROPERTY_ARCHIVE_MESSAGE, List.of(), links);
+  }
+
+  public DeletionEffectResponse customer(StaffPrincipal principal, long customerId) {
+    long officeId = principal.officeId();
+    Target target =
+        repository
+            .findCustomer(officeId, customerId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    if (target.merged()) {
+      return new DeletionEffectResponse(
+          Effect.BLOCKED,
+          target.version(),
+          false,
+          CUSTOMER_MERGED_MESSAGE,
+          List.of(new Link("MERGED_INTO_OTHER", "합쳐진 고객", 1, false)),
+          List.of());
+    }
+    List<Link> links =
+        links(CUSTOMER_LINKS, Map.of("ids", repository.customerWithMerged(officeId, customerId)));
+    if (target.archived()) {
+      return archived(target, links);
+    }
+    if (links.isEmpty()) {
+      return deleted(target);
+    }
+    return new DeletionEffectResponse(
+        Effect.ARCHIVE, target.version(), true, CUSTOMER_ARCHIVE_MESSAGE, List.of(), links);
+  }
+
+  private List<Link> links(List<Source> sources, Map<String, ?> params) {
+    List<Link> found = new ArrayList<>();
+    for (Source source : sources) {
+      int count = repository.count(source.rows(), params, COUNT_CAP + 1);
+      if (count > 0) {
+        found.add(
+            new Link(source.type(), source.label(), Math.min(count, COUNT_CAP), count > COUNT_CAP));
+      }
+    }
+    return List.copyOf(found);
+  }
+
+  private static DeletionEffectResponse archived(Target target, List<Link> links) {
+    return new DeletionEffectResponse(
+        Effect.ALREADY_ARCHIVED, target.version(), true, ARCHIVED_MESSAGE, List.of(), links);
+  }
+
+  private static DeletionEffectResponse deleted(Target target) {
+    return new DeletionEffectResponse(
+        Effect.DELETE, target.version(), false, DELETE_MESSAGE, List.of(), List.of());
+  }
+}
