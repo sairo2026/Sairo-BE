@@ -69,7 +69,13 @@ jobs:
             com.sairo.be.domain.legal.service.OfficeDataPurger*
             com.sairo.be.domain.auth.controller.WithdrawalHandover*
             com.sairo.be.domain.visit.controller.DeputyAssignment*
+            com.sairo.be.demo.DemoEnvironment*
             com.sairo.be.domain.property.entity.*
+            com.sairo.be.domain.property.service.PropertyChangeFields*
+            com.sairo.be.domain.property.service.PropertyPhoto*
+            com.sairo.be.domain.property.controller.PropertyPhoto*
+            com.sairo.be.domain.property.controller.PropertyField*
+            com.sairo.be.domain.property.controller.PropertyOffer*
             com.sairo.be.domain.property.controller.PropertyCategory*
             com.sairo.be.domain.property.controller.PropertyLifecycle*
             com.sairo.be.domain.property.controller.PropertyRegistration*
