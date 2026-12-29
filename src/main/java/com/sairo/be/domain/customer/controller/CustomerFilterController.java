@@ -49,12 +49,25 @@ public class CustomerFilterController {
   }
 
   @Schema(name = "CustomerFilterRequest")
-  public record FilterRequest(@NotNull FilterCriteria criteria, String cursor, Integer size) {}
+  public record FilterRequest(
+      @NotNull FilterCriteria criteria,
+      @Schema(
+              nullable = true,
+              allowableValues = {
+                "updatedAt,desc",
+                "updatedAt,asc",
+                "createdAt,desc",
+                "createdAt,asc"
+              })
+          String sort,
+      String cursor,
+      Integer size) {}
 
   @Operation(
       summary = "담당자·희망 조건으로 고객 찾기",
       description =
-          "최근 수정 순이다. 한 번에 정해진 수의 고객까지만 훑으며 size를 못 채우면 partial이 true다. 이때 nextCursor로 이어 찾는다."
+          "sort를 빼면 최근 수정 순이고, 정렬을 바꾸면 이전 cursor는 쓸 수 없다. 예산은 dealType과 함께 보낸다."
+              + " 한 번에 정해진 수의 고객까지만 훑으며 size를 못 채우면 partial이 true다. 이때 nextCursor로 이어 찾는다."
               + " 전체 건수는 주지 않는다.")
   @PostMapping("/api/customers/filter")
   public ResponseEntity<CustomerFilterResponse> filter(
@@ -76,6 +89,7 @@ public class CustomerFilterController {
                     criteria.budgetMax(),
                     criteria.keyword(),
                     Boolean.TRUE.equals(criteria.archived())),
+                request.sort(),
                 request.cursor(),
                 PageQuery.of(null, request.size()).size()));
   }

@@ -48,5 +48,15 @@ public record HomeOverviewResponse(
               })
           String reason,
       @Schema(nullable = true) Long assigneeMembershipId,
-      @Schema(nullable = true) String assigneeName) {}
+      @Schema(nullable = true) String assigneeName,
+      @Schema(
+              nullable = true,
+              allowableValues = {"MANUAL", "VISIT", "CONTRACT_BALANCE", "CONTRACT_MATURITY"},
+              description = "TASK에서 업무가 생긴 곳. 다른 종류에서는 null")
+          String sourceType,
+      @Schema(
+              nullable = true,
+              description =
+                  "VISIT이면 방문 일정 항목, CONTRACT_BALANCE와 CONTRACT_MATURITY면 계약 번호. 볼 수 없으면 null")
+          Long sourceId) {}
 }

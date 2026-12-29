@@ -211,4 +211,61 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(eleven.get("priority")).hasSize(10);
     assertThat(eleven.get("priorityHasMore").booleanValue()).isTrue();
   }
+
+  @Test
+  void 업무가_생긴_곳을_주고_중개보조원에게는_본인_방문의_번호만_준다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    long customer = insertCustomer(owner.office().getId(), owner.membership().getId(), "고객");
+    long property = createProperty(cookieOf(owner), "매물", categoryIdOf("APARTMENT"));
+    long theirs = visitTask(deputy, coordination(owner, customer, "CONFIRMED"), property);
+    long own = visitTask(deputy, coordination(deputy, customer, "CONFIRMED"), property);
+    task(deputy, "손으로 만든 업무", today);
+
+    JsonNode items = overview(cookieOf(deputy), "").get("today").get("items");
+    assertThat(values(items, "sourceType")).containsExactlyInAnyOrder("VISIT", "VISIT", "MANUAL");
+    List<Long> sources = new ArrayList<>();
+    items.forEach(
+        item -> {
+          if (!item.get("sourceId").isNull()) {
+            sources.add(item.get("sourceId").longValue());
+          }
+        });
+    assertThat(sources).containsExactly(own);
+
+    JsonNode all = overview(cookieOf(owner), "").get("today").get("items");
+    List<Long> seen = new ArrayList<>();
+    all.forEach(item -> seen.add(item.get("sourceId").longValue()));
+    assertThat(seen).contains(theirs, own);
+  }
+
+  private long visitTask(TestData.Staff assignee, long coordination, long property) {
+    long office = assignee.office().getId();
+    Long candidate =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO visit_candidate_property (coordination_id, office_id, property_id,"
+                + " property_office_id, sort_order) VALUES (?, ?, ?, ?, 1) RETURNING id",
+            Long.class,
+            coordination,
+            office,
+            property,
+            office);
+    Long item =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO visit_schedule_item (coordination_id, office_id, candidate_property_id,"
+                + " scheduled_start_at, scheduled_end_at, sort_order) VALUES (?, ?, ?,"
+                + " '2030-01-01T01:00:00Z', '2030-01-01T02:00:00Z', 1) RETURNING id",
+            Long.class,
+            coordination,
+            office,
+            candidate);
+    jdbcTemplate.update(
+        "INSERT INTO task (office_id, title, assignee_membership_id, due_date, source_type,"
+            + " source_id) VALUES (?, '방문 안내', ?, ?, 'VISIT', ?)",
+        office,
+        assignee.membership().getId(),
+        today,
+        item);
+    return item;
+  }
 }

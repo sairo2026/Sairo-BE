@@ -2,6 +2,7 @@ package com.sairo.be.domain.customer.service;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -9,6 +10,7 @@ import com.sairo.be.domain.customer.dto.response.CustomerFilterResponse;
 import com.sairo.be.domain.customer.repository.CustomerFilterRepository;
 import com.sairo.be.domain.customer.repository.CustomerReadRepository;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.security.scope.RecordScope;
@@ -19,6 +21,7 @@ import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -88,7 +91,8 @@ class CustomerFilterIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(names("{\"managingMembershipId\":" + ownerId + "}", cookie))
         .containsExactly("전세 고객");
     assertThat(names("{\"region\":\"역삼\"}", cookie)).containsExactlyInAnyOrder("전세 고객", "대표 고객");
-    assertThat(names("{\"region\":\"역삼\",\"budgetMin\":250}", cookie)).containsExactly("전세 고객");
+    assertThat(names("{\"region\":\"역삼\",\"dealType\":\"JEONSE\",\"budgetMin\":250}", cookie))
+        .containsExactly("전세 고객");
     assertThat(names("{\"dealType\":\"SALE\",\"budgetMax\":999}", cookie)).isEmpty();
     assertThat(names("{\"dealType\":\"SALE\",\"budgetMax\":5000}", cookie))
         .containsExactly("매매 고객");
@@ -123,6 +127,14 @@ class CustomerFilterIntegrationTest extends CustomerIntegrationTestBase {
         "budgetMax",
         "OUT_OF_RANGE");
     assertFieldError(
+        mockMvc.perform(jsonPostAs(URL, "{\"criteria\":{\"budgetMin\":5}}", cookieOf(owner))),
+        "dealType",
+        "REQUIRED");
+    assertFieldError(
+        mockMvc.perform(jsonPostAs(URL, "{\"criteria\":{},\"sort\":\"name\"}", cookieOf(owner))),
+        "sort",
+        "NOT_ALLOWED");
+    assertFieldError(
         mockMvc.perform(jsonPostAs(URL, "{\"criteria\":{},\"cursor\":\"x\"}", cookieOf(owner))),
         "cursor",
         "INVALID_FORMAT");
@@ -153,7 +165,7 @@ class CustomerFilterIntegrationTest extends CustomerIntegrationTestBase {
       String current = cursor;
       page =
           new TransactionTemplate(transactionManager)
-              .execute(tx -> service.filter(principal, criteria, current, 25));
+              .execute(tx -> service.filter(principal, criteria, null, current, 25));
       page.items().forEach(item -> found.add(item.name()));
       assertThat(page.partial()).isEqualTo(page.hasNext());
       cursor = page.nextCursor();
@@ -161,5 +173,64 @@ class CustomerFilterIntegrationTest extends CustomerIntegrationTestBase {
     } while (page.hasNext());
     assertThat(found).containsExactly("고객 9", "고객 1", "고객 0");
     assertThat(calls).isEqualTo(3);
+  }
+
+  @Test
+  void 정렬마다_훑는_수를_넘어도_순서대로_이어지고_다른_정렬의_cursor는_거절한다() {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    for (int i = 0; i < 9; i++) {
+      long id = insertCustomer(office, member, "고객 " + i);
+      if (i % 2 == 0) {
+        demand(id, "SALE", 1L, 2L, "강남");
+      }
+      jdbcTemplate.update(
+          "UPDATE customer SET created_at = TIMESTAMPTZ '2026-11-01T00:00:00Z' + ? * interval '1"
+              + " day', updated_at = TIMESTAMPTZ '2026-12-01T00:00:00Z' - ? * interval '1 day'"
+              + " WHERE id = ?",
+          i / 3,
+          i,
+          id);
+    }
+    var service =
+        new CustomerFilterService(filterRepository, readRepository, displayNames, recordScope, 4);
+    var principal = new StaffPrincipal(owner.user().getId(), member, office, "대표", StaffRole.OWNER);
+    var criteria =
+        new CustomerFilterService.Criteria(null, null, "SALE", null, null, null, null, null, false);
+    var transaction = new TransactionTemplate(transactionManager);
+    var ascending = List.of("고객 0", "고객 2", "고객 4", "고객 6", "고객 8");
+    var orders =
+        Map.of(
+            "createdAt,asc",
+            ascending,
+            "createdAt,desc",
+            ascending.reversed(),
+            "updatedAt,asc",
+            ascending.reversed(),
+            "updatedAt,desc",
+            ascending);
+    orders.forEach(
+        (sort, expected) -> {
+          List<String> found = new ArrayList<>();
+          String cursor = null;
+          CustomerFilterResponse page;
+          do {
+            String current = cursor;
+            page = transaction.execute(tx -> service.filter(principal, criteria, sort, current, 2));
+            page.items().forEach(item -> found.add(item.name()));
+            cursor = page.nextCursor();
+          } while (page.hasNext());
+          assertThat(found).as(sort).containsExactlyElementsOf(expected);
+        });
+    String first =
+        transaction
+            .execute(tx -> service.filter(principal, criteria, "createdAt,asc", null, 2))
+            .nextCursor();
+    for (String sort : List.of("createdAt,desc", "updatedAt,asc", "updatedAt,desc")) {
+      assertThatThrownBy(
+              () -> transaction.execute(tx -> service.filter(principal, criteria, sort, first, 2)))
+          .isInstanceOf(BusinessException.class);
+    }
   }
 }

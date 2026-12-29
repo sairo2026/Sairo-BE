@@ -1,6 +1,8 @@
 package com.sairo.be.domain.customer.repository;
 
 import com.sairo.be.global.security.scope.RecordScopeSql;
+import com.sairo.be.global.support.ListSort;
+import com.sairo.be.global.support.SliceCursor;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.HashMap;
@@ -37,7 +39,7 @@ public class CustomerFilterRepository {
     }
   }
 
-  public record Position(Instant updatedAt, long id) {}
+  public record Position(Instant at, long id) {}
 
   public record FilterRow(
       long id,
@@ -66,7 +68,7 @@ public class CustomerFilterRepository {
     this.jdbcClient = jdbcClient;
   }
 
-  public List<FilterRow> find(Filter filter, Position after, int budget, int limit) {
+  public List<FilterRow> find(Filter filter, ListSort sort, Position after, int budget, int limit) {
     Map<String, Object> params = params(filter, after);
     params.put("budget", budget);
     params.put("limit", limit);
@@ -74,11 +76,12 @@ public class CustomerFilterRepository {
         .sql(
             "SELECT s.* FROM (SELECT c.id, c.name, c.is_corporation, c.phone, c.secondary_phone,"
                 + " c.managing_membership_id, c.deleted_at, c.created_at, c.updated_at, c.version"
-                + scan(filter, after)
+                + scan(filter, sort, after)
                 + " LIMIT :budget) s WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE"
                 + " l.merged_customer_id = s.id)"
                 + conditions(filter, params)
-                + " ORDER BY s.updated_at DESC, s.id DESC LIMIT :limit")
+                + order(sort, "s")
+                + " LIMIT :limit")
         .params(params)
         .query(
             (rs, rowNum) ->
@@ -95,11 +98,16 @@ public class CustomerFilterRepository {
         .list();
   }
 
-  public Optional<Position> scanEnd(Filter filter, Position after, int budget) {
+  public Optional<Position> scanEnd(Filter filter, ListSort sort, Position after, int budget) {
     Map<String, Object> params = params(filter, after);
     params.put("skip", budget - 1);
     return jdbcClient
-        .sql("SELECT c.updated_at, c.id" + scan(filter, after) + " OFFSET :skip LIMIT 1")
+        .sql(
+            "SELECT "
+                + sort.column()
+                + ", c.id"
+                + scan(filter, sort, after)
+                + " OFFSET :skip LIMIT 1")
         .params(params)
         .query((rs, rowNum) -> new Position(rs.getTimestamp(1).toInstant(), rs.getLong(2)))
         .optional();
@@ -115,13 +123,32 @@ public class CustomerFilterRepository {
         .single();
   }
 
-  private static String scan(Filter filter, Position after) {
+  private static String order(ListSort sort, String alias) {
+    String direction = sort.descending() ? " DESC" : " ASC";
+    return " ORDER BY "
+        + alias
+        + "."
+        + SliceCursor.columnKey(sort.column())
+        + direction
+        + ", "
+        + alias
+        + ".id"
+        + direction;
+  }
+
+  private static String scan(Filter filter, ListSort sort, Position after) {
     return " FROM customer c WHERE c.office_id = :office AND c.deleted_at"
         + (filter.archived() ? " IS NOT NULL" : " IS NULL")
         + (filter.managerId() == null ? "" : " AND c.managing_membership_id = :manager")
         + (filter.visibleTo() == null ? "" : " AND c.id IN " + RecordScopeSql.visibleCustomers())
-        + (after == null ? "" : " AND (c.updated_at, c.id) < (:afterAt, :afterId)")
-        + " ORDER BY c.updated_at DESC, c.id DESC";
+        + (after == null
+            ? ""
+            : " AND ("
+                + sort.column()
+                + ", c.id) "
+                + (sort.descending() ? "<" : ">")
+                + " (:afterAt, :afterId)")
+        + order(sort, "c");
   }
 
   private static Map<String, Object> params(Filter filter, Position after) {
@@ -134,7 +161,7 @@ public class CustomerFilterRepository {
       RecordScopeSql.bind(params, filter.officeId(), filter.visibleTo());
     }
     if (after != null) {
-      params.put("afterAt", Timestamp.from(after.updatedAt()));
+      params.put("afterAt", Timestamp.from(after.at()));
       params.put("afterId", after.id());
     }
     return params;

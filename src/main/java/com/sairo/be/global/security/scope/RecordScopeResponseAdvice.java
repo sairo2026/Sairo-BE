@@ -72,8 +72,10 @@ public class RecordScopeResponseAdvice implements ResponseBodyAdvice<Object> {
     List<Link> customers = new ArrayList<>();
     List<Link> properties = new ArrayList<>();
     List<Link> visits = new ArrayList<>();
-    collect(tree, customers, properties, visits);
+    List<Link> sources = new ArrayList<>();
+    collect(tree, customers, properties, visits, sources);
     resolveVisitCustomers(visits, customers);
+    hideSources(principal, sources);
     Set<Long> visibleCustomers = visible(principal, Target.CUSTOMER, customers);
     Set<Long> visibleProperties =
         scope.readableProperties(principal, properties.stream().map(Link::id).distinct().toList());
@@ -96,13 +98,18 @@ public class RecordScopeResponseAdvice implements ResponseBodyAdvice<Object> {
   }
 
   private static void collect(
-      JsonNode node, List<Link> customers, List<Link> properties, List<Link> visits) {
+      JsonNode node,
+      List<Link> customers,
+      List<Link> properties,
+      List<Link> visits,
+      List<Link> sources) {
     if (node instanceof ObjectNode object && !object.has("partyId")) {
       if (!link(object, "customerId", "customerName", customers)) {
         if (!link(object, "customerId", "name", customers) && !object.has("customerId")) {
           link(object, "coordinationId", "customerName", visits);
         }
       }
+      link(object, "sourceId", "sourceType", sources);
       link(object, "relatedCustomerId", "relatedCustomerName", customers);
       link(object, "relatedPropertyId", "relatedPropertyName", properties);
       boolean named = link(object, "propertyId", "propertyName", properties);
@@ -111,7 +118,7 @@ public class RecordScopeResponseAdvice implements ResponseBodyAdvice<Object> {
         link(object, "propertyId", "name", properties);
       }
     }
-    node.forEach(child -> collect(child, customers, properties, visits));
+    node.forEach(child -> collect(child, customers, properties, visits, sources));
   }
 
   private static boolean link(ObjectNode node, String idKey, String nameKey, List<Link> links) {
@@ -122,6 +129,36 @@ public class RecordScopeResponseAdvice implements ResponseBodyAdvice<Object> {
     }
     links.add(new Link(node, id.longValue(), nameKey));
     return true;
+  }
+
+  private void hideSources(StaffPrincipal principal, List<Link> sources) {
+    List<Link> contracts =
+        sources.stream()
+            .filter(link -> link.node().get(link.name()).asString().startsWith("CONTRACT_"))
+            .toList();
+    List<Link> items =
+        sources.stream()
+            .filter(link -> "VISIT".equals(link.node().get(link.name()).asString()))
+            .toList();
+    Set<Long> visibleContracts = visible(principal, Target.CONTRACT, contracts);
+    contracts.stream()
+        .filter(link -> !visibleContracts.contains(link.id()))
+        .forEach(link -> link.node().putNull("sourceId"));
+    if (items.isEmpty()) {
+      return;
+    }
+    Map<Long, Long> visitByItem = new HashMap<>();
+    jdbcClient
+        .sql("SELECT id, coordination_id FROM visit_schedule_item WHERE id IN (:ids)")
+        .param("ids", items.stream().map(Link::id).distinct().toList())
+        .query(
+            rs -> {
+              visitByItem.put(rs.getLong("id"), rs.getLong("coordination_id"));
+            });
+    Set<Long> visibleVisits = scope.visible(principal, Target.VISIT, visitByItem.values());
+    items.stream()
+        .filter(link -> !visibleVisits.contains(visitByItem.get(link.id())))
+        .forEach(link -> link.node().putNull("sourceId"));
   }
 
   private void resolveVisitCustomers(List<Link> visits, List<Link> customers) {

@@ -36,11 +36,14 @@ public class HomeOverviewRepository {
       String subtitle,
       String status,
       String reason,
-      Long memberId) {}
+      Long memberId,
+      String sourceType,
+      Long sourceId) {}
 
   private static final String VISIT_FROM =
       " FROM visit_coordination vc JOIN customer c ON c.id = vc.customer_id AND c.office_id ="
           + " vc.office_id";
+  private static final String NO_SOURCE = ", NULL::text AS source_type, NULL::bigint AS source_id";
   private static final String NO_DAY = "NULL::date";
 
   private final JdbcClient jdbcClient;
@@ -79,6 +82,12 @@ public class HomeOverviewRepository {
     String taskScope =
         (assignee == null ? "" : " AND t.assignee_membership_id = :assignee")
             + (deputy ? " AND t.source_type NOT IN ('CONTRACT_BALANCE','CONTRACT_MATURITY')" : "");
+    String source =
+        deputy
+            ? "(SELECT si.id FROM visit_schedule_item si JOIN visit_coordination sv ON sv.id ="
+                + " si.coordination_id WHERE t.source_type = 'VISIT' AND si.id = t.source_id AND"
+                + " si.office_id = t.office_id AND sv.manager_membership_id = :me)"
+            : "t.source_id";
     String union =
         String.join(
             " UNION ALL ",
@@ -87,8 +96,8 @@ public class HomeOverviewRepository {
                 manager,
                 customer,
                 RecordScopeSql.propertyName("coalesce(p.name, '방문')", "p.id", visibleTo)),
-            tasks("TODAY", "= :today", "DUE_TODAY", taskScope),
-            tasks("OVERDUE", "< :today", "OVERDUE", taskScope),
+            tasks("TODAY", "= :today", "DUE_TODAY", taskScope, source),
+            tasks("OVERDUE", "< :today", "OVERDUE", taskScope, source),
             coordination("WAITING", "TIME_COLLECTING", "CUSTOMER_TIME", manager, customer),
             coordination(
                 "WAITING", "FINAL_CONFIRMATION_REQUIRED", "VISIT_CONFIRM", manager, customer),
@@ -110,7 +119,9 @@ public class HomeOverviewRepository {
                     rs.getString("subtitle"),
                     rs.getString("status"),
                     rs.getString("reason"),
-                    rs.getObject("member", Long.class)))
+                    rs.getObject("member", Long.class),
+                    rs.getString("source_type"),
+                    rs.getObject("source_id", Long.class)))
         .list();
   }
 
@@ -165,6 +176,7 @@ public class HomeOverviewRepository {
             "vc.status",
             "'" + reason + "'",
             "vc.manager_membership_id")
+        + NO_SOURCE
         + VISIT_FROM
         + " WHERE vc.office_id = :office AND vc.status = '"
         + status
@@ -187,6 +199,7 @@ public class HomeOverviewRepository {
             "si.result",
             "'VISIT_TODAY'",
             "vc.manager_membership_id")
+        + NO_SOURCE
         + " FROM visit_schedule_item si JOIN visit_coordination vc ON vc.id = si.coordination_id"
         + " AND vc.office_id = si.office_id JOIN customer c ON c.id = vc.customer_id AND"
         + " c.office_id = si.office_id JOIN visit_candidate_property vcp ON vcp.id ="
@@ -198,7 +211,8 @@ public class HomeOverviewRepository {
         + " ORDER BY si.scheduled_start_at, si.id LIMIT :limit)";
   }
 
-  private static String tasks(String section, String due, String reason, String scope) {
+  private static String tasks(
+      String section, String due, String reason, String scope, String source) {
     return head(
             section,
             "'TASK'",
@@ -211,7 +225,10 @@ public class HomeOverviewRepository {
             "t.status",
             "'" + reason + "'",
             "t.assignee_membership_id")
-        + " FROM task t WHERE t.office_id = :office AND t.status = 'TODO' AND t.due_date "
+        + ", t.source_type::text AS source_type, "
+        + source
+        + " AS source_id FROM task t WHERE t.office_id = :office AND t.status = 'TODO' AND"
+        + " t.due_date "
         + due
         + scope
         + " ORDER BY t.due_date, t.due_time, t.id LIMIT :limit)";
@@ -230,6 +247,7 @@ public class HomeOverviewRepository {
             "r.status",
             "'APPROVER_ANSWER'",
             "vc.manager_membership_id")
+        + NO_SOURCE
         + VISIT_FROM
         + " JOIN visit_request r ON r.coordination_id = vc.id AND r.applicant_office_id ="
         + " vc.office_id WHERE r.applicant_office_id = :office AND r.status = 'PENDING' AND"
@@ -272,7 +290,9 @@ public class HomeOverviewRepository {
         + " at, ("
         + title
         + ")::text AS title, NULL::text AS subtitle, NULL::text AS status, NULL::text AS reason,"
-        + " NULL::bigint AS member FROM recent_record x"
+        + " NULL::bigint AS member"
+        + NO_SOURCE
+        + " FROM recent_record x"
         + staffJoins
         + " LEFT JOIN visit_coordination rv ON x.target_type = 'VISIT' AND rv.id = x.target_id AND"
         + " rv.office_id = x.office_id"

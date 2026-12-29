@@ -152,6 +152,8 @@ public class HomeOverviewService {
         row.status(),
         row.reason(),
         row.memberId(),
-        row.memberId() == null ? null : names.get(row.memberId()));
+        row.memberId() == null ? null : names.get(row.memberId()),
+        row.sourceType(),
+        row.sourceId());
   }
 }

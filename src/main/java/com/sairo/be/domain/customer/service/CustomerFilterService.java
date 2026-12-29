@@ -18,6 +18,7 @@ import com.sairo.be.global.support.TimeRules;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -44,8 +45,9 @@ public class CustomerFilterService {
 
   private static final Set<String> ROLES = Set.of("DEMAND", "OWNER", "OCCUPANT");
   private static final Set<String> DEAL_TYPES = Set.of("SALE", "JEONSE", "MONTHLY");
-  private static final ListSort SORT =
-      ListSort.parse("updatedAt,desc", Map.of("updatedAt", "c.updated_at"));
+  private static final Map<String, String> SORTS =
+      Map.of("updatedAt", "c.updated_at", "createdAt", "c.created_at");
+  private static final ListSort DEFAULT_SORT = ListSort.parse("updatedAt,desc", SORTS);
 
   private final CustomerFilterRepository repository;
   private final CustomerReadRepository readRepository;
@@ -68,18 +70,19 @@ public class CustomerFilterService {
 
   @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public CustomerFilterResponse filter(
-      StaffPrincipal principal, Criteria criteria, String cursor, int size) {
+      StaffPrincipal principal, Criteria criteria, String requestedSort, String cursor, int size) {
     long officeId = principal.officeId();
     Filter filter = parse(officeId, criteria, recordScope.member(principal));
-    Position after = decode(cursor);
+    ListSort sort = Objects.requireNonNullElse(ListSort.parse(requestedSort, SORTS), DEFAULT_SORT);
+    Position after = decode(cursor, sort);
     readRepository.useCustomPlans();
-    List<FilterRow> rows = repository.find(filter, after, budget, size + 1);
+    List<FilterRow> rows = repository.find(filter, sort, after, budget, size + 1);
     boolean full = rows.size() > size;
     List<FilterRow> shown = full ? rows.subList(0, size) : rows;
     Optional<Position> next =
         full
-            ? Optional.of(shown.get(size - 1)).map(row -> new Position(row.updatedAt(), row.id()))
-            : repository.scanEnd(filter, after, budget);
+            ? Optional.of(shown.get(size - 1)).map(row -> position(row, sort))
+            : repository.scanEnd(filter, sort, after, budget);
     String emptyReason = null;
     if (shown.isEmpty() && next.isEmpty() && after == null) {
       emptyReason =
@@ -89,7 +92,7 @@ public class CustomerFilterService {
     }
     return new CustomerFilterResponse(
         items(officeId, shown),
-        next.map(position -> SliceCursor.encode(false, SORT, position.updatedAt(), position.id()))
+        next.map(position -> SliceCursor.encode(false, sort, position.at(), position.id()))
             .orElse(null),
         next.isPresent(),
         !full && next.isPresent(),
@@ -136,6 +139,11 @@ public class CustomerFilterService {
       throw CustomerInput.invalid(
           "budgetMax", FieldErrorCode.OUT_OF_RANGE, "예산 상한이 하한보다 작을 수 없습니다.");
     }
+    if (criteria.dealType() == null
+        && (criteria.budgetMin() != null || criteria.budgetMax() != null)) {
+      throw CustomerInput.invalid(
+          "dealType", FieldErrorCode.REQUIRED, "예산으로 찾을 때는 거래 종류를 함께 골라야 합니다.");
+    }
     return new Filter(
         officeId,
         criteria.managingMembershipId(),
@@ -164,11 +172,16 @@ public class CustomerFilterService {
     return stripped;
   }
 
-  private static Position decode(String cursor) {
+  private static Position position(FilterRow row, ListSort sort) {
+    return new Position(
+        "c.created_at".equals(sort.column()) ? row.createdAt() : row.updatedAt(), row.id());
+  }
+
+  private static Position decode(String cursor, ListSort sort) {
     if (cursor == null || cursor.isBlank()) {
       return null;
     }
-    Seek.Position position = SliceCursor.decode(cursor, SORT);
+    Seek.Position position = SliceCursor.decode(cursor, sort);
     if (position.before()) {
       throw CustomerInput.invalid("cursor", FieldErrorCode.INVALID_FORMAT, "이동 위치가 올바르지 않습니다.");
     }
