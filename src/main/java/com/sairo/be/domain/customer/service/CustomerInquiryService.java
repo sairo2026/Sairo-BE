@@ -7,6 +7,7 @@ import com.sairo.be.domain.customer.dto.response.CustomerInquiryResponses.Contac
 import com.sairo.be.domain.customer.dto.response.CustomerInquiryResponses.Inquiries;
 import com.sairo.be.domain.customer.dto.response.CustomerInquiryResponses.Inquiry;
 import com.sairo.be.domain.customer.dto.response.CustomerInquiryResponses.InquiryHistory;
+import com.sairo.be.domain.customer.dto.response.CustomerInquiryResponses.MergedContactHours;
 import com.sairo.be.domain.customer.dto.response.CustomerInquiryResponses.StatusChange;
 import com.sairo.be.domain.customer.entity.Customer;
 import com.sairo.be.domain.customer.repository.CustomerInquiryRepository;
@@ -69,6 +70,7 @@ public class CustomerInquiryService {
   static final int MAX_INQUIRIES = 100;
   private static final int MAX_EVENTS = 50;
   private static final int MAX_WINDOWS = 14;
+  private static final int MAX_MERGED_HOURS = 20;
   private static final int TITLE_MAX = 100;
   private static final int STATUS_NOTE_MAX = 200;
   private static final int HOURS_NOTE_MAX = 100;
@@ -265,7 +267,10 @@ public class CustomerInquiryService {
     long officeId = principal.officeId();
     consentRestriction.requireWriteAllowed(officeId, CUSTOMER_DATA_SAVE);
     Customer customer = lockActive(principal, customerId);
-    long current = repository.hours(officeId, customer.getId()).map(HoursRow::version).orElse(0L);
+    long current =
+        repository.hours(officeId, List.of(customer.getId()), 1).stream()
+            .mapToLong(HoursRow::version)
+            .sum();
     if (current != (expectedVersion == null ? 0L : expectedVersion)) {
       throw BusinessException.versionConflict(current);
     }
@@ -278,17 +283,41 @@ public class CustomerInquiryService {
     return hours(officeId, customer.getId());
   }
 
-  private ContactHours hours(long officeId, long customerId) {
-    HoursRow row = repository.hours(officeId, customerId).orElse(null);
-    if (row == null) {
-      return new ContactHours(customerId, List.of(), null, null, 0);
+  private ContactHours hours(long officeId, Long customerId) {
+    HoursRow own =
+        repository.hours(officeId, List.of(customerId), 1).stream().findFirst().orElse(null);
+    List<Long> merged = new ArrayList<>(readRepository.mergedSet(officeId, customerId));
+    merged.remove(customerId);
+    List<HoursRow> history =
+        merged.isEmpty() ? List.of() : repository.hours(officeId, merged, MAX_MERGED_HOURS + 1);
+    HoursRow shown = own != null || history.isEmpty() ? own : history.getFirst();
+    List<MergedContactHours> others =
+        history.stream()
+            .filter(row -> row != shown)
+            .limit(MAX_MERGED_HOURS)
+            .map(
+                row ->
+                    new MergedContactHours(
+                        row.customerId(),
+                        windowsOf(row),
+                        row.note(),
+                        TimeRules.toDisplayOffset(row.updatedAt())))
+            .toList();
+    if (shown == null) {
+      return new ContactHours(customerId, List.of(), null, null, 0, null, others);
     }
     return new ContactHours(
         customerId,
-        List.of(objectMapper.readValue(row.windows(), ContactWindow[].class)),
-        row.note(),
-        TimeRules.toDisplayOffset(row.updatedAt()),
-        row.version());
+        windowsOf(shown),
+        shown.note(),
+        TimeRules.toDisplayOffset(shown.updatedAt()),
+        own == null ? 0 : own.version(),
+        own == null ? shown.customerId() : null,
+        others);
+  }
+
+  private List<ContactWindow> windowsOf(HoursRow row) {
+    return List.of(objectMapper.readValue(row.windows(), ContactWindow[].class));
   }
 
   private long finalId(long officeId, Long customerId) {

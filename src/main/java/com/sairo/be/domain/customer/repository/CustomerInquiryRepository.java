@@ -47,7 +47,8 @@ public class CustomerInquiryRepository {
 
   public record EventRow(String from, String to, long actor, Instant at) {}
 
-  public record HoursRow(String windows, String note, Instant updatedAt, long version) {}
+  public record HoursRow(
+      long customerId, String windows, String note, Instant updatedAt, long version) {}
 
   private static final String SELECT =
       "SELECT i.id, i.customer_id, i.role, i.title, i.demand_condition_id, i.property_id, i.status,"
@@ -200,21 +201,24 @@ public class CustomerInquiryRepository {
         .single();
   }
 
-  public Optional<HoursRow> hours(long officeId, long customerId) {
+  public List<HoursRow> hours(long officeId, Collection<Long> customerIds, int limit) {
     return jdbcClient
         .sql(
-            "SELECT windows::text, note, updated_at, version FROM customer_contact_hours WHERE"
-                + " customer_id = :customer AND office_id = :office")
-        .param("customer", customerId)
+            "SELECT windows::text, note, updated_at, version, customer_id FROM"
+                + " customer_contact_hours WHERE customer_id IN (:customers) AND office_id ="
+                + " :office ORDER BY updated_at DESC, customer_id DESC LIMIT :limit")
+        .param("customers", customerIds)
         .param("office", officeId)
+        .param("limit", limit)
         .query(
             (rs, rowNum) ->
                 new HoursRow(
+                    rs.getLong(5),
                     rs.getString(1),
                     rs.getString(2),
                     rs.getTimestamp(3).toInstant(),
                     rs.getLong(4)))
-        .optional();
+        .list();
   }
 
   public void saveHours(long officeId, long customerId, String windows, String note, Instant now) {

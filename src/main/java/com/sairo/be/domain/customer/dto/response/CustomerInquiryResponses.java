@@ -71,11 +71,24 @@ public final class CustomerInquiryResponses {
       @Schema(description = "HH:mm") String from,
       @Schema(description = "HH:mm. 자정은 24:00") String to) {}
 
+  @Schema(name = "CustomerMergedContactHours", description = "합쳐진 고객에게 따로 저장돼 있던 연락 가능 시간")
+  public record MergedContactHours(
+      long customerId,
+      List<ContactWindow> windows,
+      @Schema(nullable = true) String note,
+      OffsetDateTime updatedAt) {}
+
   @Schema(name = "CustomerContactHours", description = "연락 가능 시간. 안내용이며 연락을 막지 않는다.")
   public record ContactHours(
       Long customerId,
       List<ContactWindow> windows,
       @Schema(nullable = true) String note,
       @Schema(nullable = true) OffsetDateTime updatedAt,
-      long version) {}
+      long version,
+      @Schema(
+              nullable = true,
+              description = "남은 고객이 저장한 값이 없어 합쳐진 고객의 값을 보일 때 그 고객. 이때 version은 0이다")
+          Long sourceCustomerId,
+      @Schema(description = "보이는 값과 별개로 합쳐진 고객들에게 저장돼 있던 값. 최근 20건")
+          List<MergedContactHours> mergedHours) {}
 }
