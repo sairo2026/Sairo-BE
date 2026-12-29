@@ -1,39 +1,33 @@
 package com.sairo.be.domain.auth.controller;
 
-import static com.sairo.be.support.AuthFlowSupport.jsonPost;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.sairo.be.global.port.stub.StubMailSender;
-import com.sairo.be.global.port.stub.StubSmsSender;
-import com.sairo.be.support.AuthIntegrationTestBase;
+import com.sairo.be.domain.auth.service.AuthRateLimits;
+import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
+import jakarta.servlet.http.Cookie;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
-import org.mockito.stubbing.Answer;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 @IntegrationTest
-class AccountDisclosureIntegrationTest extends AuthIntegrationTestBase {
+class AccountDisclosureIntegrationTest extends AccountDisclosureTestBase {
 
-  private static final String REGISTERED = "agent@example.com";
-  private static final String UNKNOWN = "agent@example.org";
-  private static final String REGISTERED_PHONE = "010-1234-5678";
-  private static final String UNKNOWN_PHONE = "010-8765-4321";
   private static final Duration LOGIN_FLOOR = Duration.ofMillis(1500);
-
-  @MockitoSpyBean private StubMailSender mail;
-  @MockitoSpyBean private StubSmsSender sms;
 
   @DynamicPropertySource
   static void settings(DynamicPropertyRegistry registry) {
@@ -47,7 +41,7 @@ class AccountDisclosureIntegrationTest extends AuthIntegrationTestBase {
     saveEmailUser(REGISTERED, null);
 
     assertSameWithoutWaitingForMail(
-        "/api/auth/password/reset-request", emailBody(REGISTERED), emailBody(UNKNOWN), 200);
+        "/api/auth/password/reset-request", emailBody(REGISTERED), emailBody(UNKNOWN), 200, 1);
   }
 
   @Test
@@ -55,7 +49,7 @@ class AccountDisclosureIntegrationTest extends AuthIntegrationTestBase {
     saveEmailUser(REGISTERED, null);
 
     assertSameWithoutWaitingForMail(
-        "/api/auth/signup/email/verification", emailBody(REGISTERED), emailBody(UNKNOWN), 202);
+        "/api/auth/signup/email/verification", emailBody(REGISTERED), emailBody(UNKNOWN), 202, 1);
   }
 
   @Test
@@ -112,69 +106,68 @@ class AccountDisclosureIntegrationTest extends AuthIntegrationTestBase {
     assertThat(unknownTime).isGreaterThanOrEqualTo(LOGIN_FLOOR);
   }
 
-  private void assertSameWithoutWaitingForMail(
-      String url, String registeredBody, String unknownBody, int expectedStatus) throws Exception {
-    CountDownLatch release = new CountDownLatch(1);
-    doAnswer(blockedUntil(release)).when(mail).send(any());
-
-    assertSameWhileSendingIsBlocked(release, url, registeredBody, unknownBody, expectedStatus);
-    verify(mail, timeout(10_000).times(1)).send(any());
-  }
-
-  private void assertSameWhileSendingIsBlocked(
-      CountDownLatch release,
-      String url,
-      String registeredBody,
-      String unknownBody,
-      int expectedStatus)
-      throws Exception {
-    ExecutorService requests = Executors.newSingleThreadExecutor();
-    try {
-      MockHttpServletResponse registered =
-          requests.submit(() -> perform(url, registeredBody)).get(10, TimeUnit.SECONDS);
-      MockHttpServletResponse unknown =
-          requests.submit(() -> perform(url, unknownBody)).get(10, TimeUnit.SECONDS);
-      assertThat(registered.getStatus()).isEqualTo(expectedStatus);
-      assertThat(unknown.getStatus()).isEqualTo(expectedStatus);
-      assertThat(comparable(unknown)).isEqualTo(comparable(registered));
-    } finally {
-      release.countDown();
-      requests.shutdown();
-      assertThat(requests.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+  @Test
+  void 기다렸다_보내는_로그인_실패는_바로_보내는_오류와_머리글이_같고_한_번씩만_세며_기존_세션을_건드리지_않는다() throws Exception {
+    saveEmailUser(REGISTERED, null);
+    Cookie session = login(REGISTERED, PASSWORD);
+    Set<String> delayedHeaders = null;
+    for (int attempt = 1; attempt <= 5; attempt++) {
+      MockHttpServletResponse failed = perform("/api/auth/login", loginBody(REGISTERED), session);
+      assertThat(failed.getStatus()).isEqualTo(401);
+      assertThat(failed.getContentAsString())
+          .contains("\"code\":\"INVALID_CREDENTIALS\"", "\"failedAttempts\":" + attempt)
+          .contains("\"traceId\":\"" + failed.getHeader("X-Trace-Id") + "\"");
+      assertThat(AuthFlowSupport.sessionCookie(failed)).isNull();
+      delayedHeaders = new HashSet<>(failed.getHeaderNames());
     }
+    MockHttpServletResponse locked = perform("/api/auth/login", loginBody(REGISTERED), session);
+    assertThat(locked.getContentAsString()).contains("\"code\":\"LOGIN_LOCKED\"");
+    Set<String> immediateHeaders = new HashSet<>(locked.getHeaderNames());
+    immediateHeaders.remove("Retry-After");
+    assertThat(delayedHeaders).isEqualTo(immediateHeaders);
+    mockMvc.perform(get("/api/me").cookie(session)).andExpect(status().isOk());
   }
 
-  private static Answer<Object> blockedUntil(CountDownLatch release) {
-    return invocation -> {
-      assertThat(release.await(30, TimeUnit.SECONDS)).isTrue();
-      return invocation.callRealMethod();
-    };
+  @Test
+  void 대기열에서_기다리는_사이_다시_받으면_나중_인증번호만_보낸다() throws Exception {
+    CountDownLatch release = occupySenders();
+    perform("/api/auth/phone-verification", phoneBody(REGISTERED_PHONE));
+    rateLimiter.reset(AuthRateLimits.PHONE_SEND_INTERVAL, REGISTERED_PHONE);
+    perform("/api/auth/phone-verification", phoneBody(REGISTERED_PHONE));
+    release.countDown();
+    awaitQueuedTasks();
+
+    assertThat(smsSender.sent()).filteredOn(m -> m.toPhone().equals(REGISTERED_PHONE)).hasSize(1);
+    MockHttpServletResponse verified =
+        perform(
+            "/api/auth/phone-verification/verify",
+            verifyBody(REGISTERED_PHONE, flow.lastSmsCode(REGISTERED_PHONE)));
+    assertThat(verified.getStatus()).isEqualTo(200);
   }
 
-  private MockHttpServletResponse perform(String url, String body) throws Exception {
-    return mockMvc.perform(jsonPost(url, body)).andReturn().getResponse();
+  @Test
+  void 대기열에서_기다리는_사이_5분이_지난_인증번호는_보내지_않는다() throws Exception {
+    CountDownLatch release = occupySenders();
+    perform("/api/auth/phone-verification", phoneBody(REGISTERED_PHONE));
+    String expired = String.valueOf(Instant.now().minusSeconds(301).getEpochSecond());
+    redisTemplate
+        .keys("sairo:phone-code:SIGNUP:*")
+        .forEach(key -> redisTemplate.opsForHash().put(key, "issuedAt", expired));
+    release.countDown();
+    awaitQueuedTasks();
+
+    assertThat(smsSender.sent()).filteredOn(m -> m.toPhone().equals(REGISTERED_PHONE)).isEmpty();
   }
 
-  private static String comparable(MockHttpServletResponse response) throws Exception {
-    return response
-        .getContentAsString()
-        .replaceFirst("\"traceId\":\"[^\"]*\"", "\"traceId\":\"\"")
-        .replace("example.org", "example.com");
-  }
-
-  private static String emailBody(String email) {
-    return "{\"email\":\"" + email + "\"}";
-  }
-
-  private static String loginBody(String email) {
-    return "{\"email\":\"" + email + "\",\"password\":\"Wrong-pass#12\"}";
-  }
-
-  private static String phoneBody(String phone) {
-    return "{\"phone\":\"" + phone + "\",\"purpose\":\"SIGNUP\"}";
-  }
-
-  private static String verifyBody(String phone, String code) {
-    return "{\"phone\":\"" + phone + "\",\"purpose\":\"SIGNUP\",\"code\":\"" + code + "\"}";
+  private CountDownLatch occupySenders() throws Exception {
+    saveEmailUser(REGISTERED, REGISTERED_PHONE);
+    CountDownLatch release = new CountDownLatch(1);
+    doAnswer(blockedUntil(release)).when(sms).send(any());
+    for (String phone : List.of("010-1111-2222", "010-3333-4444")) {
+      saveEmailUser(phone + "@example.com", phone);
+      perform("/api/auth/phone-verification", phoneBody(phone));
+    }
+    verify(sms, timeout(10_000).times(2)).send(any());
+    return release;
   }
 }

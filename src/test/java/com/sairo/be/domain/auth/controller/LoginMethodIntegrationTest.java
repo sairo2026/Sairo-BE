@@ -18,6 +18,7 @@ import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.AppUserBuilder;
 import jakarta.servlet.http.Cookie;
+import java.time.Instant;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.MvcResult;
@@ -216,6 +217,97 @@ class LoginMethodIntegrationTest extends AuthIntegrationTestBase {
         .perform(get("/api/me").cookie(login("agent@example.com", PASSWORD)))
         .andExpect(jsonPath("$.emailLinked").value(true))
         .andExpect(jsonPath("$.emailLinkedAt").isEmpty());
+  }
+
+  @Test
+  void 예전_서버가_연결을_풀거나_다시_맺으면_지난_연결_시각을_보이지_않는다() throws Exception {
+    long id = bothLogins("8001030", "old@example.com");
+    Map<String, Object> before = links(id);
+    Object verifiedAt = before.get("email_verified_at");
+    Object hash = before.get("password_hash");
+
+    String email = "update app_user set email=?,email_verified_at=?,password_hash=? where id=?";
+    jdbcTemplate.update(email, null, null, null, id);
+    assertThat(links(id)).containsEntry("email_linked_at", null);
+    assertThat(links(id)).containsEntry("kakao_linked_at", before.get("kakao_linked_at"));
+    jdbcTemplate.update(email, "old@example.com", verifiedAt, hash, id);
+    mockMvc
+        .perform(get("/api/me").cookie(login("old@example.com", PASSWORD)))
+        .andExpect(jsonPath("$.emailLinked").value(true))
+        .andExpect(jsonPath("$.emailLinkedAt").isEmpty())
+        .andExpect(jsonPath("$.kakaoLinkedAt").isNotEmpty());
+
+    jdbcTemplate.update("update app_user set kakao_unlinked_at=? where id=?", verifiedAt, id);
+    assertThat(links(id)).containsEntry("kakao_linked_at", null);
+    jdbcTemplate.update("update app_user set kakao_unlinked_at=? where id=?", null, id);
+    mockMvc
+        .perform(get("/api/me").cookie(login("old@example.com", PASSWORD)))
+        .andExpect(jsonPath("$.kakaoLinked").value(true))
+        .andExpect(jsonPath("$.kakaoLinkedAt").isEmpty());
+
+    long other = bothLogins("8001031", "other@example.com");
+    jdbcTemplate.update("update app_user set kakao_provider_key=? where id=?", null, other);
+    assertThat(links(other)).containsEntry("kakao_linked_at", null);
+    jdbcTemplate.update("update app_user set kakao_provider_key=? where id=?", "8001031", other);
+    assertThat(links(other)).containsEntry("kakao_linked_at", null);
+  }
+
+  @Test
+  void 예전_서버가_탈퇴한_회원을_파기해도_연결_시각이_남지_않는다() {
+    long id = bothLogins("8001032", "gone@example.com");
+    jdbcTemplate.update(
+        "UPDATE app_user SET account_status = 'WITHDRAWN', withdrawn_at = now() WHERE id = ?", id);
+    int updated =
+        jdbcTemplate.update(
+            "UPDATE app_user SET email = NULL, password_hash = NULL, email_verified_at ="
+                + " NULL, kakao_reference_email = NULL, phone = NULL, phone_verified_at ="
+                + " NULL, kakao_provider_key = 'deleted-' || id, name = '탈퇴한 구성원',"
+                + " failed_login_locked_until = NULL WHERE id = ? AND account_status ="
+                + " 'WITHDRAWN'",
+            id);
+    assertThat(updated).isEqualTo(1);
+    assertThat(links(id))
+        .containsEntry("email_linked_at", null)
+        .containsEntry("kakao_linked_at", null);
+  }
+
+  @Test
+  void 연결을_바꾸지_않은_변경과_새_서버의_연결은_시각을_그대로_둔다() {
+    long id = bothLogins("8001033", "keep@example.com");
+    Map<String, Object> before = links(id);
+    jdbcTemplate.update(
+        "update app_user set failed_login_count=?,password_hash=? where id=?", 3, "$2a$x", id);
+    jdbcTemplate.update(
+        "update app_user set email=?,email_verified_at=now() where id=?", "moved@example.com", id);
+    assertThat(links(id))
+        .containsEntry("email_linked_at", before.get("email_linked_at"))
+        .containsEntry("kakao_linked_at", before.get("kakao_linked_at"));
+
+    Instant relinked = Instant.parse("2026-12-30T01:02:03Z");
+    AppUser user = appUserRepository.findById(id).orElseThrow();
+    user.applyKakaoUnlinkedByProvider(relinked.minusSeconds(60));
+    user.unlinkEmail();
+    user = appUserRepository.saveAndFlush(user);
+    assertThat(user.getKakaoLinkedAt()).isNull();
+    user.linkEmail("again@example.com", "$2a$y", relinked);
+    user.linkKakao("8001034", relinked);
+    appUserRepository.saveAndFlush(user);
+    assertThat(appUserRepository.findById(id).orElseThrow())
+        .returns(relinked, AppUser::getEmailLinkedAt)
+        .returns(relinked, AppUser::getKakaoLinkedAt);
+  }
+
+  private long bothLogins(String kakaoKey, String email) {
+    AppUser user = AppUserBuilder.anAppUser().emailLogin(email, PASSWORD).build();
+    user.linkKakao(kakaoKey, Instant.now());
+    return appUserRepository.saveAndFlush(user).getId();
+  }
+
+  private Map<String, Object> links(long id) {
+    return jdbcTemplate.queryForMap(
+        "SELECT email_verified_at, password_hash, email_linked_at, kakao_linked_at FROM app_user"
+            + " WHERE id = ?",
+        id);
   }
 
   @Test

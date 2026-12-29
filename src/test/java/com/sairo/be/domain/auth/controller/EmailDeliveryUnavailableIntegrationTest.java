@@ -1,6 +1,7 @@
 package com.sairo.be.domain.auth.controller;
 
 import static com.sairo.be.support.AuthFlowSupport.jsonPost;
+import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
@@ -10,11 +11,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.auth.service.AuthRateLimits;
+import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.MailDeliveryException;
 import com.sairo.be.global.port.stub.StubMailSender;
 import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.fixture.AppUserBuilder;
+import jakarta.servlet.http.Cookie;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -94,5 +98,32 @@ class EmailDeliveryUnavailableIntegrationTest extends AuthIntegrationTestBase {
       rateLimiter.reset(AuthRateLimits.PASSWORD_RESET_INTERVAL, "agent@example.test");
       rateLimiter.reset(AuthRateLimits.PASSWORD_RESET_INTERVAL, "none@example.test");
     }
+  }
+
+  @Test
+  void 로그인한_회원의_이메일_연결과_변경은_발송_실패를_바로_알린다() throws Exception {
+    Cookie kakao =
+        kakaoSessionFor(
+            appUserRepository.saveAndFlush(
+                AppUserBuilder.anAppUser().kakaoProviderKey("8001099").build()));
+    saveEmailUser("agent@example.test", null);
+    Cookie email = login("agent@example.test", PASSWORD);
+    grantStepUp(email);
+    doThrow(FAILURES.get(1)).when(stubMail).send(any());
+
+    assertError(
+        mockMvc.perform(
+            jsonPost(
+                "/api/me/login-methods/email/verification",
+                "{\"email\":\"link@example.test\"}",
+                kakao)),
+        ErrorCode.EMAIL_DELIVERY_UNAVAILABLE);
+    assertError(
+        mockMvc.perform(
+            jsonPost(
+                "/api/me/contact/email/verification",
+                "{\"email\":\"change@example.test\"}",
+                email)),
+        ErrorCode.EMAIL_DELIVERY_UNAVAILABLE);
   }
 }

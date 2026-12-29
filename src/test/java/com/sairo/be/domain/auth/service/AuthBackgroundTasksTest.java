@@ -7,7 +7,11 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
+@ExtendWith(OutputCaptureExtension.class)
 class AuthBackgroundTasksTest {
 
   @Test
@@ -48,6 +52,34 @@ class AuthBackgroundTasksTest {
     tasks.stop();
     assertThat(done).hasValue(202);
     assertThat(tasks.isRunning()).isFalse();
+  }
+
+  @Test
+  void 종료_제한시간이_지나면_하던_작업을_멈추고_버린_건수를_남긴다(CapturedOutput output) throws Exception {
+    var tasks = new AuthBackgroundTasks("async");
+    CountDownLatch release = new CountDownLatch(1);
+    CountDownLatch stopped = new CountDownLatch(2);
+    AtomicInteger done = new AtomicInteger();
+    for (int i = 0; i < 5; i++) {
+      tasks.run(
+          "blocked",
+          () -> {
+            try {
+              release.await();
+              done.incrementAndGet();
+            } catch (InterruptedException e) {
+              stopped.countDown();
+            }
+          });
+    }
+
+    tasks.stop();
+    assertThat(stopped.await(5, TimeUnit.SECONDS)).isTrue();
+    release.countDown();
+    TimeUnit.MILLISECONDS.sleep(500);
+
+    assertThat(done).hasValue(0);
+    assertThat(output).contains("AUTH_BACKGROUND_DROPPED waiting=3 running=2");
   }
 
   private static void awaitQuietly(CountDownLatch latch) {

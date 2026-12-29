@@ -1,0 +1,68 @@
+package com.sairo.be.domain.auth.controller;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.sairo.be.support.AuthFlowSupport;
+import com.sairo.be.support.AuthIntegrationTestBase;
+import com.sairo.be.support.IntegrationTest;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+
+@IntegrationTest
+@SpringBootTest(
+    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+    properties = {
+      "server.address=127.0.0.1",
+      "server.tomcat.threads.max=2",
+      "server.tomcat.threads.min-spare=2",
+      "sairo.warmup.enabled=false",
+      "sairo.auth.login-failure-floor=5s"
+    })
+class LoginFailureRequestThreadIntegrationTest extends AuthIntegrationTestBase {
+
+  @LocalServerPort private int port;
+
+  @Test
+  void 로그인_실패가_몰려도_기다리는_동안_요청_스레드를_붙잡지_않는다() throws Exception {
+    try (var client = HttpClient.newHttpClient()) {
+      long started = System.nanoTime();
+      var failures =
+          IntStream.range(0, 12)
+              .mapToObj(i -> client.sendAsync(login(i), HttpResponse.BodyHandlers.ofString()))
+              .toList();
+      CompletableFuture.allOf(failures.toArray(CompletableFuture[]::new)).get(60, TimeUnit.SECONDS);
+      Duration elapsed = Duration.ofNanos(System.nanoTime() - started);
+
+      for (var failure : failures) {
+        HttpResponse<String> response = failure.join();
+        assertThat(response.statusCode()).isEqualTo(401);
+        assertThat(response.body())
+            .contains("\"code\":\"INVALID_CREDENTIALS\"", "\"failedAttempts\":1")
+            .contains("\"traceId\":\"" + response.headers().firstValue("X-Trace-Id").orElseThrow());
+        assertThat(response.headers().allValues("Set-Cookie"))
+            .noneMatch(cookie -> cookie.startsWith(AuthFlowSupport.SESSION_COOKIE_NAME));
+      }
+      assertThat(elapsed).isBetween(Duration.ofSeconds(5), Duration.ofSeconds(20));
+    }
+  }
+
+  private HttpRequest login(int index) {
+    return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/auth/login"))
+        .header("Content-Type", "application/json")
+        .header("Cookie", "XSRF-TOKEN=" + AuthFlowSupport.CSRF_VALUE)
+        .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE)
+        .POST(
+            HttpRequest.BodyPublishers.ofString(
+                "{\"email\":\"nobody" + index + "@example.com\",\"password\":\"Wrong-pass#12\"}"))
+        .build();
+  }
+}
