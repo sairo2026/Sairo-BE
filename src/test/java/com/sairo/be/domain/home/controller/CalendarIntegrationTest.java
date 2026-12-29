@@ -318,7 +318,10 @@ class CalendarIntegrationTest extends CustomerIntegrationTestBase {
     Cookie cookie = cookieOf(owner);
     long property = createProperty(cookie, "잔금 매물", categoryIdOf("APARTMENT"));
     long undecided = contract(owner, property, "SIGNED");
-    jdbcTemplate.update("UPDATE contract SET balance_due_date = NULL WHERE id = ?", undecided);
+    jdbcTemplate.update(
+        "UPDATE contract SET balance_due_date = NULL, balance_due_date_pending_reason = '협의 중'"
+            + " WHERE id = ?",
+        undecided);
     long different = contract(owner, property, "SIGNED");
     long same = contract(owner, property, "SIGNED");
     for (Object[] row :
