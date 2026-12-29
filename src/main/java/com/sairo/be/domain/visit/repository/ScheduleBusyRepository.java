@@ -58,6 +58,21 @@ public class ScheduleBusyRepository {
         .list();
   }
 
+  public List<BusyVisit> forCustomersAndCompanions(Collection<Long> customerIds) {
+    if (customerIds.isEmpty()) {
+      return List.of();
+    }
+    return jdbcClient
+        .sql(
+            SELECT
+                + " AND vc.id IN (SELECT c.id FROM visit_coordination c WHERE c.customer_id IN"
+                + " (:customers) UNION SELECT m.coordination_id FROM visit_coordination_companion"
+                + " m WHERE m.customer_id IN (:customers)) ORDER BY si.scheduled_start_at")
+        .param("customers", customerIds)
+        .query((rs, rowNum) -> row(rs))
+        .list();
+  }
+
   public List<BusyVisit> forProperty(Long propertyId) {
     return jdbcClient
         .sql(SELECT + " AND cp.property_id = :property ORDER BY si.scheduled_start_at")

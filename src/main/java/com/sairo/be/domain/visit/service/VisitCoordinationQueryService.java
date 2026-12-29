@@ -14,7 +14,6 @@ import com.sairo.be.domain.visit.entity.VisitApproverCondition;
 import com.sairo.be.domain.visit.entity.VisitCandidateProperty;
 import com.sairo.be.domain.visit.entity.VisitCoordination;
 import com.sairo.be.domain.visit.entity.VisitCustomerLink;
-import com.sairo.be.domain.visit.entity.VisitCustomerTimeSlot;
 import com.sairo.be.domain.visit.mapper.VisitCoordinationMapper;
 import com.sairo.be.domain.visit.mapper.VisitCoordinationMapper.ApproverAvailability;
 import com.sairo.be.domain.visit.mapper.VisitCoordinationMapper.CandidateGrant;
@@ -27,7 +26,6 @@ import com.sairo.be.domain.visit.repository.VisitApproverConditionRepository;
 import com.sairo.be.domain.visit.repository.VisitCandidatePropertyRepository;
 import com.sairo.be.domain.visit.repository.VisitCoordinationReadRepository;
 import com.sairo.be.domain.visit.repository.VisitCustomerLinkRepository;
-import com.sairo.be.domain.visit.repository.VisitCustomerTimeSlotRepository;
 import com.sairo.be.domain.visit.service.ScheduleStateService.ItemState;
 import com.sairo.be.domain.visit.service.VisitRequestChecker.Slot;
 import com.sairo.be.global.error.BusinessException;
@@ -60,7 +58,6 @@ public class VisitCoordinationQueryService {
   private final VisitCoordinationReadRepository readRepository;
   private final VisitCandidatePropertyRepository candidateRepository;
   private final VisitCustomerLinkRepository linkRepository;
-  private final VisitCustomerTimeSlotRepository slotRepository;
   private final PropertyReferenceService propertyReferences;
   private final CustomerReferenceService customerReferences;
   private final ManagingMemberDirectory memberDirectory;
@@ -81,7 +78,6 @@ public class VisitCoordinationQueryService {
       VisitCoordinationReadRepository readRepository,
       VisitCandidatePropertyRepository candidateRepository,
       VisitCustomerLinkRepository linkRepository,
-      VisitCustomerTimeSlotRepository slotRepository,
       PropertyReferenceService propertyReferences,
       CustomerReferenceService customerReferences,
       ManagingMemberDirectory memberDirectory,
@@ -101,7 +97,6 @@ public class VisitCoordinationQueryService {
     this.readRepository = readRepository;
     this.candidateRepository = candidateRepository;
     this.linkRepository = linkRepository;
-    this.slotRepository = slotRepository;
     this.propertyReferences = propertyReferences;
     this.customerReferences = customerReferences;
     this.memberDirectory = memberDirectory;
@@ -195,13 +190,6 @@ public class VisitCoordinationQueryService {
         approverAvailabilities(coordination, candidates);
     Optional<VisitCustomerLink> link =
         linkRepository.findFirstByCoordinationIdOrderByIdDesc(coordinationId);
-    List<VisitCustomerTimeSlot> slots =
-        link.filter(found -> found.getResponseVersion() > 0)
-            .map(
-                found ->
-                    slotRepository.findByCustomerLinkIdAndResponseVersionOrderByStartsAtAscIdAsc(
-                        found.getId(), found.getResponseVersion()))
-            .orElse(List.of());
     List<ItemRow> items = itemRepository.listByCoordination(coordinationId);
     Map<Long, List<Slot>> applicable;
     if (changeScheduleItemId != null) {
@@ -241,7 +229,7 @@ public class VisitCoordinationQueryService {
         properties,
         officeNames,
         link.orElse(null),
-        slots,
+        contextFactory.customerTimes(coordinationId, link.orElse(null)),
         customerName,
         managerName,
         items,
@@ -358,7 +346,7 @@ public class VisitCoordinationQueryService {
       }
     }
     for (VisitCandidateProperty candidate : candidates) {
-      if (confirmed.contains(candidate.getId())) {
+      if (confirmed.contains(candidate.getId()) || candidate.isSkipped()) {
         continue;
       }
       Optional<PropertyAccessApproval> approval =

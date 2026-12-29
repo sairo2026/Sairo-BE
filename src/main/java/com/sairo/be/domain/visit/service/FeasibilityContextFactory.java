@@ -11,6 +11,8 @@ import com.sairo.be.domain.visit.repository.ScheduleBusyRepository;
 import com.sairo.be.domain.visit.repository.ScheduleBusyRepository.BusyVisit;
 import com.sairo.be.domain.visit.repository.ScheduleItemRepository;
 import com.sairo.be.domain.visit.repository.ScheduleItemRepository.ItemRow;
+import com.sairo.be.domain.visit.repository.StaffCoordinationRepository;
+import com.sairo.be.domain.visit.repository.StaffCoordinationRepository.AvailabilityRow;
 import com.sairo.be.domain.visit.repository.VisitCandidatePropertyRepository;
 import com.sairo.be.domain.visit.repository.VisitCustomerLinkRepository;
 import com.sairo.be.domain.visit.repository.VisitCustomerTimeSlotRepository;
@@ -20,6 +22,7 @@ import com.sairo.be.domain.visit.service.VisitRequestChecker.Slot;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -38,6 +41,8 @@ public class FeasibilityContextFactory {
   private final VisitCustomerTimeSlotRepository slotRepository;
   private final VisitCandidatePropertyRepository candidateRepository;
   private final ScheduleItemRepository itemRepository;
+  private final StaffCoordinationRepository staffRepository;
+  private final StaffCoordinationPolicy staffPolicy;
 
   public FeasibilityContextFactory(
       ApproverConditionRowRepository rowRepository,
@@ -46,7 +51,9 @@ public class FeasibilityContextFactory {
       VisitCustomerLinkRepository linkRepository,
       VisitCustomerTimeSlotRepository slotRepository,
       VisitCandidatePropertyRepository candidateRepository,
-      ScheduleItemRepository itemRepository) {
+      ScheduleItemRepository itemRepository,
+      StaffCoordinationRepository staffRepository,
+      StaffCoordinationPolicy staffPolicy) {
     this.rowRepository = rowRepository;
     this.confirmedVisits = confirmedVisits;
     this.busyRepository = busyRepository;
@@ -54,6 +61,8 @@ public class FeasibilityContextFactory {
     this.slotRepository = slotRepository;
     this.candidateRepository = candidateRepository;
     this.itemRepository = itemRepository;
+    this.staffRepository = staffRepository;
+    this.staffPolicy = staffPolicy;
   }
 
   public ConditionSpec specOf(VisitApproverCondition condition) {
@@ -69,23 +78,76 @@ public class FeasibilityContextFactory {
         rowRepository.dateRulesOf(condition.getId()));
   }
 
+  public record CustomerTimes(List<Slot> slots, Instant respondedAt, boolean fromStaff) {}
+
   public List<Slot> customerSlots(Long coordinationId) {
-    Optional<VisitCustomerLink> link =
-        linkRepository.findFirstByCoordinationIdOrderByIdDesc(coordinationId);
-    return link.filter(found -> found.getResponseVersion() > 0)
-        .map(
-            found ->
-                slotRepository
-                    .findByCustomerLinkIdAndResponseVersionOrderByStartsAtAscIdAsc(
-                        found.getId(), found.getResponseVersion())
-                    .stream()
-                    .map(slot -> new Slot(slot.getStartsAt(), slot.getEndsAt()))
-                    .toList())
-        .orElse(List.of());
+    return customerTimes(
+            coordinationId,
+            linkRepository.findFirstByCoordinationIdOrderByIdDesc(coordinationId).orElse(null))
+        .slots();
   }
 
-  public Set<Long> customerGroup(VisitCoordination coordination) {
-    return busyRepository.customerGroup(busyRepository.rootCustomer(coordination.getCustomerId()));
+  public CustomerTimes customerTimes(Long coordinationId, VisitCustomerLink link) {
+    boolean responded = link != null && link.getResponseVersion() > 0;
+    if (staffPolicy.enabled()) {
+      Optional<AvailabilityRow> recorded =
+          staffRepository
+              .latestAvailability(coordinationId)
+              .filter(
+                  row ->
+                      !responded
+                          || link.getRespondedAt() == null
+                          || row.recordedAt().isAfter(link.getRespondedAt()));
+      if (recorded.isPresent()) {
+        return new CustomerTimes(
+            staffRepository.slotsOf(recorded.get().id()).stream()
+                .map(slot -> new Slot(slot.startsAt(), slot.endsAt()))
+                .toList(),
+            recorded.get().heardAt(),
+            true);
+      }
+    }
+    if (!responded) {
+      return new CustomerTimes(List.of(), link == null ? null : link.getRespondedAt(), false);
+    }
+    return new CustomerTimes(
+        slotRepository
+            .findByCustomerLinkIdAndResponseVersionOrderByStartsAtAscIdAsc(
+                link.getId(), link.getResponseVersion())
+            .stream()
+            .map(slot -> new Slot(slot.getStartsAt(), slot.getEndsAt()))
+            .toList(),
+        link.getRespondedAt(),
+        false);
+  }
+
+  public Set<String> customerLockKeys(VisitCoordination coordination) {
+    Set<String> keys = new LinkedHashSet<>();
+    for (Long root : customerRoots(coordination)) {
+      keys.add(ScheduleLockKeys.customer(coordination.getOfficeId(), root));
+    }
+    return keys;
+  }
+
+  public List<BusyVisit> customerBusy(VisitCoordination coordination) {
+    Set<Long> group = new LinkedHashSet<>();
+    for (Long root : customerRoots(coordination)) {
+      group.addAll(busyRepository.customerGroup(root));
+    }
+    return staffPolicy.enabled()
+        ? busyRepository.forCustomersAndCompanions(group)
+        : busyRepository.forCustomers(group);
+  }
+
+  private Set<Long> customerRoots(VisitCoordination coordination) {
+    Set<Long> roots = new LinkedHashSet<>();
+    roots.add(busyRepository.rootCustomer(coordination.getCustomerId()));
+    if (staffPolicy.enabled()) {
+      for (Long companion : staffRepository.companionsOf(coordination.getId())) {
+        roots.add(busyRepository.rootCustomer(companion));
+      }
+    }
+    return roots;
   }
 
   public Context build(
@@ -105,7 +167,8 @@ public class FeasibilityContextFactory {
       Long membershipId,
       Long excludedItemId) {
     List<VisitCandidateProperty> all =
-        candidateRepository.findByCoordinationIdOrderBySortOrderAscIdAsc(coordination.getId());
+        candidateRepository.findByCoordinationIdAndSkippedAtIsNullOrderBySortOrderAscIdAsc(
+            coordination.getId());
     boolean last = all.isEmpty() || all.get(all.size() - 1).getId().equals(candidate.getId());
     return new Context(
         specOf(condition),
@@ -116,7 +179,7 @@ public class FeasibilityContextFactory {
             .filter(visit -> !visit.scheduleItemId().equals(excludedItemId))
             .toList(),
         without(busyRepository.forManager(coordination.getManagerMembershipId()), excludedItemId),
-        without(busyRepository.forCustomers(customerGroup(coordination)), excludedItemId),
+        without(customerBusy(coordination), excludedItemId),
         without(busyRepository.forProperty(candidate.getPropertyId()), excludedItemId),
         coordination.getId(),
         membershipId,

@@ -93,7 +93,8 @@ public class PublicCustomerLinkQueryService {
             .find(coordination.getManagerMembershipId())
             .orElseThrow(() -> new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND));
     List<VisitCandidateProperty> candidates =
-        candidateRepository.findByCoordinationIdOrderBySortOrderAscIdAsc(coordination.getId());
+        candidateRepository.findByCoordinationIdAndSkippedAtIsNullOrderBySortOrderAscIdAsc(
+            coordination.getId());
     Map<Long, PropertySummary> properties =
         propertyReferences.findAll(
             candidates.stream().map(VisitCandidateProperty::getPropertyId).toList());

@@ -1,0 +1,549 @@
+package com.sairo.be.domain.visit.controller;
+
+import static com.sairo.be.support.ErrorResponseAssertions.assertError;
+import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.hasItem;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.support.AuthFlowSupport;
+import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.VisitSelectionTestBase;
+import jakarta.servlet.http.Cookie;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
+import tools.jackson.databind.JsonNode;
+
+@IntegrationTest
+@TestPropertySource(properties = "sairo.visit.staff-coordination-enabled=true")
+class StaffCoordinationIntegrationTest extends VisitSelectionTestBase {
+
+  private static String base(long coordinationId) {
+    return "/api/visit-coordinations/" + coordinationId;
+  }
+
+  private static String minutesAgo(int minutes) {
+    return Instant.now()
+        .minus(minutes, ChronoUnit.MINUTES)
+        .truncatedTo(ChronoUnit.SECONDS)
+        .toString();
+  }
+
+  private static String confirmBody(
+      long candidateId, LocalDate day, String from, String to, String extra) {
+    return "{\"candidatePropertyId\":"
+        + candidateId
+        + ",\"startAt\":\""
+        + day
+        + "T"
+        + from
+        + ":00+09:00\",\"endAt\":\""
+        + day
+        + "T"
+        + to
+        + ":00+09:00\",\"recordKind\":\"PHONE_AGREED\""
+        + extra
+        + "}";
+  }
+
+  private static String approverConsent() {
+    return ",\"approverConsentMethod\":\"PHONE\",\"approverConsentedAt\":\"" + minutesAgo(5) + "\"";
+  }
+
+  private static String customerConsent() {
+    return ",\"customerConsentMethod\":\"PHONE\",\"customerConsentedAt\":\"" + minutesAgo(3) + "\"";
+  }
+
+  private ResultActions confirm(long coordinationId, String body, Cookie cookie) throws Exception {
+    return mockMvc.perform(jsonPostAs(base(coordinationId) + "/phone-confirmations", body, cookie));
+  }
+
+  private long confirmedItem(RequestFixture f, String from, String to) throws Exception {
+    return AuthFlowSupport.json(
+            confirm(
+                    f.coordinationId(),
+                    confirmBody(f.candidateId(), today().plusDays(3), from, to, approverConsent()),
+                    f.cookie())
+                .andExpect(status().isCreated())
+                .andReturn())
+        .get("scheduleItemId")
+        .longValue();
+  }
+
+  private ResultActions skip(long coordinationId, long candidateId, Cookie cookie)
+      throws Exception {
+    return mockMvc.perform(
+        jsonPostAs(
+                base(coordinationId) + "/candidate-properties/" + candidateId + "/skip",
+                "{\"reasonCode\":\"CUSTOMER_DECLINED\"}",
+                cookie)
+            .header("If-Match", String.valueOf(coordinationVersion(coordinationId))));
+  }
+
+  private ResultActions addCompanion(long coordinationId, long customerId, Cookie cookie)
+      throws Exception {
+    return mockMvc.perform(
+        jsonPostAs(
+                base(coordinationId) + "/companions", "{\"customerId\":" + customerId + "}", cookie)
+            .header("If-Match", String.valueOf(coordinationVersion(coordinationId))));
+  }
+
+  private ResultActions get(String url, Cookie cookie) throws Exception {
+    return mockMvc.perform(MockMvcRequestBuilders.get(url).cookie(cookie));
+  }
+
+  private String result(long itemId) {
+    return jdbcTemplate.queryForObject(
+        "SELECT result FROM visit_schedule_item WHERE id = ?", String.class, itemId);
+  }
+
+  private long candidateOf(long coordinationId) {
+    Long id =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM visit_candidate_property WHERE coordination_id = ?",
+            Long.class,
+            coordinationId);
+    return id == null ? -1 : id;
+  }
+
+  private long freshCoordination(RequestFixture f, String customerName) throws Exception {
+    long customer =
+        insertCustomer(f.owner().office().getId(), f.owner().membership().getId(), customerName);
+    return createCoordination(
+            f.cookie(), customer, null, today(), today().plusDays(10), f.propertyId())
+        .get("coordinationId")
+        .longValue();
+  }
+
+  @Test
+  void 승인자_동의_방법과_시각이_모두_있어야_확정한다() throws Exception {
+    RequestFixture f = requestFixture();
+    LocalDate day = today().plusDays(3);
+
+    assertFieldError(
+        confirm(
+            f.coordinationId(),
+            confirmBody(f.candidateId(), day, "10:00", "10:30", ""),
+            f.cookie()),
+        "approverConsentMethod",
+        "REQUIRED");
+    assertFieldError(
+        confirm(
+            f.coordinationId(),
+            confirmBody(
+                f.candidateId(), day, "10:00", "10:30", ",\"approverConsentMethod\":\"PHONE\""),
+            f.cookie()),
+        "approverConsentedAt",
+        "REQUIRED");
+    assertFieldError(
+        confirm(
+            f.coordinationId(),
+            confirmBody(
+                f.candidateId(),
+                day,
+                "10:00",
+                "10:30",
+                ",\"approverConsentMethod\":\"PHONE\",\"approverConsentedAt\":\""
+                    + minutesAgo(-10)
+                    + "\""),
+            f.cookie()),
+        "approverConsentedAt",
+        "OUT_OF_RANGE");
+    assertThat(scheduleItemCount(f.coordinationId())).isZero();
+    assertThat(coordinationStatus(f.coordinationId())).isEqualTo("FINAL_CONFIRMATION_REQUIRED");
+  }
+
+  @Test
+  void 전화로_확정하고_남은_매물을_건너뛰면_조율이_확정된다() throws Exception {
+    RequestFixture f = requestFixture();
+    ExtraCandidate extra = addCandidateWithApproval(f);
+
+    confirm(
+            f.coordinationId(),
+            confirmBody(f.candidateId(), today().plusDays(3), "10:00", "10:30", approverConsent()),
+            f.cookie())
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.coordinationStatus").value("FINAL_CONFIRMATION_REQUIRED"))
+        .andExpect(jsonPath("$.closedRequestCount").value(0))
+        .andExpect(jsonPath("$.version").value(coordinationVersion(f.coordinationId())));
+    assertError(
+        skip(f.coordinationId(), f.candidateId(), f.cookie()),
+        ErrorCode.VISIT_REQUEST_INVALID_STATE);
+
+    skip(f.coordinationId(), extra.candidateId(), f.cookie())
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("CONFIRMED"));
+
+    get(base(f.coordinationId()), f.cookie())
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.scheduleItems.length()").value(1))
+        .andExpect(jsonPath("$.scheduleItems[0].state").value("VALID"))
+        .andExpect(jsonPath("$.confirmedScheduleVersion").value(1))
+        .andExpect(jsonPath("$.candidateProperties[0].skipped").value(false))
+        .andExpect(jsonPath("$.candidateProperties[1].skipped").value(true));
+    get(base(f.coordinationId()) + "/staff-coordination", f.cookie())
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.enabled").value(true))
+        .andExpect(
+            jsonPath("$.skippedCandidates[0].candidatePropertyId").value(extra.candidateId()))
+        .andExpect(jsonPath("$.phoneConfirmations.length()").value(1))
+        .andExpect(jsonPath("$.phoneConfirmations[0].approverConsentMethod").value("PHONE"))
+        .andExpect(jsonPath("$.phoneConfirmations[0].outsideApprovedTime").value(false));
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT h.to_status || ':' || h.source FROM visit_request_status_history h JOIN"
+                    + " visit_request r ON r.id = h.request_id WHERE r.coordination_id = ? ORDER"
+                    + " BY h.id",
+                String.class,
+                f.coordinationId()))
+        .containsExactly("PENDING:BROKER", "SELECTED:BROKER", "CONFIRMED:BROKER");
+  }
+
+  @Test
+  void 건너뛴_매물은_신청할_수_없고_되돌리면_다시_신청한다() throws Exception {
+    RequestFixture f = requestFixture();
+    addCandidateWithApproval(f);
+
+    skip(f.coordinationId(), f.candidateId(), f.cookie()).andExpect(status().isOk());
+    skip(f.coordinationId(), f.candidateId(), f.cookie()).andExpect(status().isOk());
+    assertError(
+        mockMvc.perform(jsonPostAs(requestUrl(f.coordinationId()), validBody(f), f.cookie())),
+        ErrorCode.VISIT_REQUEST_INVALID_STATE);
+
+    mockMvc
+        .perform(
+            deleteAs(
+                    base(f.coordinationId()) + "/candidate-properties/" + f.candidateId() + "/skip",
+                    f.cookie())
+                .header("If-Match", String.valueOf(coordinationVersion(f.coordinationId()))))
+        .andExpect(status().isOk());
+    submit(f);
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT event_type FROM visit_coordination_staff_event WHERE coordination_id = ?"
+                    + " ORDER BY id",
+                String.class,
+                f.coordinationId()))
+        .containsExactly("CANDIDATE_SKIPPED", "CANDIDATE_RESTORED");
+  }
+
+  @Test
+  void 고객_응답_없이도_고객_동의를_기록하면_바로_확정한다() throws Exception {
+    RequestFixture f = requestFixture();
+    long coordinationId = freshCoordination(f, "김즉시");
+    long candidateId = candidateOf(coordinationId);
+    LocalDate day = today().plusDays(4);
+
+    assertError(
+            confirm(
+                coordinationId,
+                confirmBody(candidateId, day, "10:00", "10:30", approverConsent()),
+                f.cookie()),
+            ErrorCode.APPROVER_CONDITION_VIOLATED)
+        .andExpect(jsonPath("$.violatedRules", contains("CUSTOMER_TIME_MISMATCH")));
+    assertThat(coordinationStatus(coordinationId)).isEqualTo("TIME_COLLECTING");
+
+    confirm(
+            coordinationId,
+            confirmBody(candidateId, day, "10:00", "10:30", approverConsent() + customerConsent()),
+            f.cookie())
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.coordinationStatus").value("CONFIRMED"));
+  }
+
+  @Test
+  void 승인자_조건_밖_시간은_예외_동의를_밝혀야_확정하고_조건이_바뀌면_다시_살핀다() throws Exception {
+    RequestFixture f = requestFixture();
+    LocalDate day = today().plusDays(3);
+    String consents = approverConsent() + customerConsent();
+
+    assertError(
+            confirm(
+                f.coordinationId(),
+                confirmBody(f.candidateId(), day, "19:00", "19:30", consents),
+                f.cookie()),
+            ErrorCode.APPROVER_CONDITION_VIOLATED)
+        .andExpect(jsonPath("$.violatedRules", contains("WINDOW_MISMATCH")));
+
+    confirm(
+            f.coordinationId(),
+            confirmBody(
+                f.candidateId(), day, "19:00", "19:30", consents + ",\"outsideApprovedTime\":true"),
+            f.cookie())
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.coordinationStatus").value("CONFIRMED"));
+    get(base(f.coordinationId()), f.cookie())
+        .andExpect(jsonPath("$.scheduleItems[0].state").value("VALID"));
+
+    mockMvc
+        .perform(
+            jsonPutAs(
+                approvalsUrl(f.propertyId()) + "/" + f.approvalId() + "/approver-conditions/proxy",
+                conditionJson(true, Map.of("impactAcknowledged", "true")),
+                f.cookie(),
+                null))
+        .andExpect(status().isOk());
+    get(base(f.coordinationId()), f.cookie())
+        .andExpect(jsonPath("$.scheduleItems[0].state").value("RESCHEDULE_REQUIRED"));
+  }
+
+  @Test
+  void 같은_멱등_키로_다시_보내면_한_번만_확정한다() throws Exception {
+    RequestFixture f = requestFixture();
+    String body =
+        confirmBody(f.candidateId(), today().plusDays(3), "10:00", "10:30", approverConsent());
+    JsonNode first =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(
+                    jsonPostAs(base(f.coordinationId()) + "/phone-confirmations", body, f.cookie())
+                        .header("Idempotency-Key", "phone-1"))
+                .andExpect(status().isCreated())
+                .andReturn());
+    JsonNode second =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(
+                    jsonPostAs(base(f.coordinationId()) + "/phone-confirmations", body, f.cookie())
+                        .header("Idempotency-Key", "phone-1"))
+                .andExpect(status().isCreated())
+                .andReturn());
+
+    assertThat(second).isEqualTo(first);
+    assertThat(scheduleItemCount(f.coordinationId())).isEqualTo(1);
+    assertError(
+        confirm(f.coordinationId(), body, f.cookie()), ErrorCode.VISIT_REQUEST_INVALID_STATE);
+  }
+
+  @Test
+  void 전화로_일정을_바꾸면_이전_방문은_취소되고_새_방문만_남는다() throws Exception {
+    RequestFixture f = requestFixture();
+    long before = confirmedItem(f, "10:00", "10:30");
+
+    JsonNode changed =
+        AuthFlowSupport.json(
+            confirm(
+                    f.coordinationId(),
+                    confirmBody(
+                        f.candidateId(),
+                        today().plusDays(3),
+                        "14:00",
+                        "14:30",
+                        approverConsent() + ",\"replacesScheduleItemId\":" + before),
+                    f.cookie())
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.coordinationStatus").value("CONFIRMED"))
+                .andExpect(jsonPath("$.replacedScheduleItemId").value(before))
+                .andReturn());
+
+    assertThat(result(before)).isEqualTo("CANCELLED");
+    assertThat(result(changed.get("scheduleItemId").longValue())).isEqualTo("SCHEDULED");
+    assertError(
+        confirm(
+            f.coordinationId(),
+            confirmBody(
+                f.candidateId(),
+                today().plusDays(3),
+                "15:00",
+                "15:30",
+                approverConsent() + ",\"replacesScheduleItemId\":" + before),
+            f.cookie()),
+        ErrorCode.VISIT_REQUEST_INVALID_STATE);
+  }
+
+  @Test
+  void 전화_확정은_같은_매물의_겹치는_신청을_마감하고_대기_신청이_있는_매물에는_쓰지_못한다() throws Exception {
+    RequestFixture f = requestFixture();
+    SecondRequest pending = secondRequest(f, f.cookie(), "10:00", "10:30", 9, 17);
+
+    assertError(
+        confirm(
+            pending.coordinationId(),
+            confirmBody(
+                pending.candidateId(), today().plusDays(3), "11:00", "11:30", approverConsent()),
+            f.cookie()),
+        ErrorCode.VISIT_REQUEST_DUPLICATE_ACTIVE);
+
+    confirm(
+            f.coordinationId(),
+            confirmBody(f.candidateId(), today().plusDays(3), "10:00", "10:30", approverConsent()),
+            f.cookie())
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.closedRequestCount").value(1));
+    assertThat(requestStatus(pending.requestId())).isEqualTo("TIME_CLOSED");
+    assertThat(coordinationStatus(pending.coordinationId()))
+        .isEqualTo("FINAL_CONFIRMATION_REQUIRED");
+  }
+
+  @Test
+  void 동의가_있어도_담당자와_매물이_겹치는_시간에는_확정하지_않는다() throws Exception {
+    RequestFixture f = requestFixture();
+    confirmedItem(f, "10:00", "10:30");
+    long other = freshCoordination(f, "김겹침");
+
+    assertError(
+            confirm(
+                other,
+                confirmBody(
+                    candidateOf(other),
+                    today().plusDays(3),
+                    "10:00",
+                    "10:30",
+                    approverConsent() + customerConsent() + ",\"outsideApprovedTime\":true"),
+                f.cookie()),
+            ErrorCode.APPROVER_CONDITION_VIOLATED)
+        .andExpect(jsonPath("$.violatedRules", hasItem("BROKER_CONFLICT")))
+        .andExpect(jsonPath("$.violatedRules", hasItem("PROPERTY_CONFLICT")));
+    assertThat(scheduleItemCount(other)).isZero();
+    assertThat(coordinationStatus(other)).isEqualTo("TIME_COLLECTING");
+  }
+
+  @Test
+  void 고객_가능_시간_대리_기록과_링크_응답_중_나중_것을_쓴다() throws Exception {
+    RequestFixture f = requestFixture();
+    long coordinationId = freshCoordination(f, "김대리");
+    LocalDate day = today().plusDays(4);
+    String body =
+        "{\"contactMethod\":\"PHONE\",\"heardAt\":\""
+            + minutesAgo(10)
+            + "\",\"timeSlots\":[{\"startsAt\":\""
+            + day
+            + "T13:00:00+09:00\",\"endsAt\":\""
+            + day
+            + "T15:00:00+09:00\"}]}";
+
+    mockMvc
+        .perform(jsonPostAs(base(coordinationId) + "/customer-availability", body, f.cookie()))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.status").value("COORDINATABLE"));
+    get(base(coordinationId), f.cookie())
+        .andExpect(jsonPath("$.customerTimeSlots.length()").value(1))
+        .andExpect(jsonPath("$.customerTimeSlots[0].startsAt").value(day + "T13:00:00+09:00"))
+        .andExpect(jsonPath("$.customerRespondedAt").isNotEmpty());
+    get(base(coordinationId) + "/staff-coordination", f.cookie())
+        .andExpect(jsonPath("$.customerAvailability.inUse").value(true))
+        .andExpect(jsonPath("$.customerAvailability.recordedByName").isNotEmpty());
+
+    submitCustomerSlots(f.cookie(), coordinationId, day, 9, 11);
+    get(base(coordinationId), f.cookie())
+        .andExpect(jsonPath("$.customerTimeSlots[0].startsAt").value(day + "T09:00:00+09:00"));
+    get(base(coordinationId) + "/staff-coordination", f.cookie())
+        .andExpect(jsonPath("$.customerAvailability.inUse").value(false));
+
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(
+                base(coordinationId) + "/customer-availability",
+                body.replace(day.toString(), today().plusDays(30).toString()),
+                f.cookie())),
+        ErrorCode.TIME_OUT_OF_RANGE);
+  }
+
+  @Test
+  void 함께_볼_고객의_다른_방문과_겹치는_시간은_확정하지_않는다() throws Exception {
+    RequestFixture f = requestFixture();
+    long companion =
+        insertCustomer(f.owner().office().getId(), f.owner().membership().getId(), "박동행");
+    addCompanion(f.coordinationId(), companion, f.cookie()).andExpect(status().isOk());
+    addCompanion(f.coordinationId(), companion, f.cookie()).andExpect(status().isOk());
+    get(base(f.coordinationId()) + "/staff-coordination", f.cookie())
+        .andExpect(jsonPath("$.companions.length()").value(1))
+        .andExpect(jsonPath("$.companions[0].customerName").value("박동행"));
+    confirmedItem(f, "10:00", "10:30");
+
+    var agent = staffIn(f.owner().office(), OfficeMembershipRole.AGENT);
+    Cookie agentCookie = cookieOf(agent);
+    long property = newProperty(agentCookie);
+    long approvalId = registerApproval(agentCookie, property, null, -1, 30);
+    mockMvc
+        .perform(
+            jsonPutAs(
+                approvalsUrl(property) + "/" + approvalId + "/approver-conditions/proxy",
+                conditionJson(true),
+                agentCookie,
+                null))
+        .andExpect(status().isOk());
+    long own =
+        createCoordination(agentCookie, companion, null, today(), today().plusDays(10), property)
+            .get("coordinationId")
+            .longValue();
+    assertError(
+            confirm(
+                own,
+                confirmBody(
+                    candidateOf(own),
+                    today().plusDays(3),
+                    "10:00",
+                    "10:30",
+                    approverConsent() + customerConsent()),
+                agentCookie),
+            ErrorCode.APPROVER_CONDITION_VIOLATED)
+        .andExpect(jsonPath("$.violatedRules", contains("CUSTOMER_CONFLICT")));
+
+    mockMvc
+        .perform(
+            deleteAs(base(f.coordinationId()) + "/companions/" + companion, f.cookie())
+                .header("If-Match", String.valueOf(coordinationVersion(f.coordinationId()))))
+        .andExpect(status().isOk());
+    confirm(
+            own,
+            confirmBody(
+                candidateOf(own),
+                today().plusDays(3),
+                "10:00",
+                "10:30",
+                approverConsent() + customerConsent()),
+            agentCookie)
+        .andExpect(status().isCreated());
+    assertError(
+            addCompanion(f.coordinationId(), companion, f.cookie()),
+            ErrorCode.APPROVER_CONDITION_VIOLATED)
+        .andExpect(jsonPath("$.violatedRules", contains("CUSTOMER_CONFLICT")));
+  }
+
+  @Test
+  void 다른_사무소와_중개보조원과_고객_미연결_조율은_막는다() throws Exception {
+    RequestFixture f = requestFixture();
+    var stranger = newStaff(OfficeMembershipRole.OWNER);
+    long strangerCustomer =
+        insertCustomer(stranger.office().getId(), stranger.membership().getId(), "외부인");
+    String body =
+        confirmBody(f.candidateId(), today().plusDays(3), "10:00", "10:30", approverConsent());
+
+    assertError(
+        confirm(f.coordinationId(), body, cookieOf(stranger)), ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(
+        get(base(f.coordinationId()) + "/staff-coordination", cookieOf(stranger)),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(
+        addCompanion(f.coordinationId(), strangerCustomer, f.cookie()),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    Cookie deputy = cookieOf(staffIn(f.owner().office(), OfficeMembershipRole.DEPUTY));
+    assertError(confirm(f.coordinationId(), body, deputy), ErrorCode.FORBIDDEN);
+    assertError(skip(f.coordinationId(), f.candidateId(), deputy), ErrorCode.FORBIDDEN);
+
+    long unlinked = freshCoordination(f, "김나중");
+    jdbcTemplate.update("UPDATE visit_coordination SET customer_id = NULL WHERE id = ?", unlinked);
+    assertError(
+        confirm(
+            unlinked,
+            confirmBody(
+                candidateOf(unlinked),
+                today().plusDays(3),
+                "10:00",
+                "10:30",
+                approverConsent() + customerConsent()),
+            f.cookie()),
+        ErrorCode.VISIT_REQUEST_INVALID_STATE);
+  }
+}

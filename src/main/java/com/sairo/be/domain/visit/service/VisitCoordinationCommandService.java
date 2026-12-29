@@ -190,7 +190,8 @@ public class VisitCoordinationCommandService {
     List<VisitCandidateProperty> sourceCandidates = new ArrayList<>();
     List<PropertySummary> properties = new ArrayList<>();
     for (VisitCandidateProperty candidate :
-        candidateRepository.findByCoordinationIdOrderBySortOrderAscIdAsc(coordinationId)) {
+        candidateRepository.findByCoordinationIdAndSkippedAtIsNullOrderBySortOrderAscIdAsc(
+            coordinationId)) {
       try {
         properties.add(candidateAdmission.admit(principal, candidate.getPropertyId()));
         sourceCandidates.add(candidate);
@@ -275,7 +276,9 @@ public class VisitCoordinationCommandService {
     requireDeputyAllowed(principal, coordination.getManagerMembershipId());
     requireAssignableManager(principal.officeId(), coordination.getManagerMembershipId());
     List<Long> ids =
-        candidateRepository.findByCoordinationIdOrderBySortOrderAscIdAsc(coordinationId).stream()
+        candidateRepository
+            .findByCoordinationIdAndSkippedAtIsNullOrderBySortOrderAscIdAsc(coordinationId)
+            .stream()
             .map(VisitCandidateProperty::getPropertyId)
             .toList();
     if (ids.isEmpty()) {

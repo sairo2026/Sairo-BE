@@ -491,6 +491,24 @@ class OpenApiDocumentationTest {
           Map.entry(
               "DELETE /api/visit-coordinations/{coordinationId}/candidate-properties/{candidateId}",
               Set.of("204")),
+          Map.entry(
+              "GET /api/visit-coordinations/{coordinationId}/staff-coordination", Set.of("200")),
+          Map.entry(
+              "POST /api/visit-coordinations/{coordinationId}/customer-availability",
+              Set.of("201")),
+          Map.entry(
+              "POST /api/visit-coordinations/{coordinationId}/phone-confirmations", Set.of("201")),
+          Map.entry(
+              "POST /api/visit-coordinations/{coordinationId}/candidate-properties/{candidatePropertyId}/skip",
+              Set.of("200")),
+          Map.entry(
+              "DELETE"
+                  + " /api/visit-coordinations/{coordinationId}/candidate-properties/{candidatePropertyId}/skip",
+              Set.of("200")),
+          Map.entry("POST /api/visit-coordinations/{coordinationId}/companions", Set.of("200")),
+          Map.entry(
+              "DELETE /api/visit-coordinations/{coordinationId}/companions/{customerId}",
+              Set.of("200")),
           Map.entry("POST /api/visit-coordinations/{coordinationId}/customer", Set.of("200")),
           Map.entry("POST /api/visit-coordinations/{coordinationId}/customer-link", Set.of("201")),
           Map.entry(

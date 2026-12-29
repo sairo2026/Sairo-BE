@@ -7,10 +7,10 @@ import com.sairo.be.domain.visit.entity.CoordinationStatus;
 import com.sairo.be.domain.visit.entity.VisitCandidateProperty;
 import com.sairo.be.domain.visit.entity.VisitCoordination;
 import com.sairo.be.domain.visit.entity.VisitCustomerLink;
-import com.sairo.be.domain.visit.entity.VisitCustomerTimeSlot;
 import com.sairo.be.domain.visit.repository.ScheduleItemRepository.ItemRow;
 import com.sairo.be.domain.visit.repository.VisitCoordinationReadRepository.ListRow;
 import com.sairo.be.domain.visit.service.ApproverConditionEvaluator;
+import com.sairo.be.domain.visit.service.FeasibilityContextFactory.CustomerTimes;
 import com.sairo.be.domain.visit.service.ScheduleStateService;
 import com.sairo.be.domain.visit.service.ScheduleStateService.ItemState;
 import com.sairo.be.domain.visit.service.VisitFeasibility;
@@ -105,7 +105,7 @@ public final class VisitCoordinationMapper {
       Map<Long, PropertySummary> properties,
       Map<Long, String> officeNames,
       VisitCustomerLink link,
-      List<VisitCustomerTimeSlot> slots,
+      CustomerTimes customerTimes,
       String customerName,
       String managerName,
       List<ItemRow> items,
@@ -133,14 +133,8 @@ public final class VisitCoordinationMapper {
         rescheduleAlert(coordination),
         coordination.getPeriodStartDate(),
         coordination.getPeriodEndDate(),
-        link == null ? null : TimeRules.toDisplayOffset(link.getRespondedAt()),
-        slots.stream()
-            .map(
-                slot ->
-                    new VisitCoordinationDetailResponse.TimeSlot(
-                        TimeRules.toDisplayOffset(slot.getStartsAt()),
-                        TimeRules.toDisplayOffset(slot.getEndsAt())))
-            .toList(),
+        TimeRules.toDisplayOffset(customerTimes.respondedAt()),
+        timeSlots(customerTimes.slots()),
         candidates.stream()
             .map(
                 candidate ->
@@ -211,7 +205,8 @@ public final class VisitCoordinationMapper {
         candidate.getTravelDurationMinutes(),
         availability == null ? null : availability.approvalId(),
         TimeRules.toDisplayOffset(candidate.getSuggestedStartAt()),
-        property != null && property.listingClosed());
+        property != null && property.listingClosed(),
+        candidate.isSkipped());
   }
 
   private static List<VisitCoordinationDetailResponse.TimeSlot> timeSlots(List<Slot> slots) {
