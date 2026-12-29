@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.migration.repository.ImportUploadRepository;
 import com.sairo.be.domain.migration.service.ImportLargeUploadPolicy;
+import com.sairo.be.domain.migration.service.ImportUploadScheduler;
 import com.sairo.be.domain.migration.service.ImportUploadSplitter;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
@@ -17,6 +18,7 @@ import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
@@ -295,9 +297,9 @@ class ImportLargeUploadIntegrationTest extends ImportIntegrationTestBase {
     mockMvc.perform(part(cookie, id, 0, content)).andExpect(status().isNoContent());
     Instant now = Instant.now();
     assertThat(uploads.cancelIdle(now.minusSeconds(3600), now)).isZero();
-    assertThat(uploads.findWithLeftoverParts(now, 10)).isEmpty();
+    assertThat(uploads.findWithLeftoverParts(10)).isEmpty();
     assertThat(uploads.cancelIdle(now.plusSeconds(60), now)).isEqualTo(1);
-    assertThat(uploads.findWithLeftoverParts(now, 10)).containsExactly(id);
+    assertThat(uploads.findWithLeftoverParts(10)).containsExactly(id);
     String key =
         jdbcTemplate.queryForObject("SELECT object_key FROM import_upload_part", String.class);
     splitter.deleteParts(id);
@@ -324,5 +326,32 @@ class ImportLargeUploadIntegrationTest extends ImportIntegrationTestBase {
             jdbcTemplate.queryForObject(
                 "SELECT failure_code FROM import_upload WHERE id = ?", String.class, id))
         .isEqualTo("OFFICE_WRITE_RESTRICTED");
+  }
+
+  @Test
+  void 하루가_지난_실패는_다시_시도할_수_없게_닫은_뒤에_조각을_지운다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    byte[] content = customerCsv("C-1,가람,,,");
+    long id = started(cookie, content).get("uploadId").longValue();
+    mockMvc.perform(part(cookie, id, 0, content)).andExpect(status().isNoContent());
+    jdbcTemplate.update(
+        "UPDATE import_upload SET status = 'FAILED', failure_code = 'INTERNAL_ERROR' WHERE id = ?",
+        id);
+    var scheduler = new ImportUploadScheduler(uploads, splitter, Clock.systemUTC());
+    scheduler.purge();
+    assertThat(view(cookie, id).get("retryable").asBoolean()).isTrue();
+    assertThat(count("import_upload_part")).isEqualTo(1);
+
+    jdbcTemplate.update(
+        "UPDATE import_upload SET updated_at = now() - interval '25 hours' WHERE id = ?", id);
+    scheduler.purge();
+
+    assertThat(count("import_upload_part")).isZero();
+    JsonNode expired = view(cookie, id);
+    assertThat(expired.get("failureCode").asString()).isEqualTo("EXPIRED");
+    assertThat(expired.get("retryable").asBoolean()).isFalse();
+    assertError(
+        mockMvc.perform(jsonPostAs(UPLOADS + "/" + id + "/complete", "", cookie)),
+        ErrorCode.INVALID_TRANSITION);
   }
 }

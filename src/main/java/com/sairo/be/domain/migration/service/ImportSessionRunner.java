@@ -45,6 +45,8 @@ public class ImportSessionRunner {
   private final ImportSessionRepository sessions;
   private final ImportSupportJdbcRepository members;
   private final ImportExecutionService executionService;
+  private final ImportWriteGate gate;
+  private final StaffWorkRuntime runtime;
   private final TransactionTemplate transaction;
   private final Clock clock;
 
@@ -52,11 +54,15 @@ public class ImportSessionRunner {
       ImportSessionRepository sessions,
       ImportSupportJdbcRepository members,
       ImportExecutionService executionService,
+      ImportWriteGate gate,
+      StaffWorkRuntime runtime,
       PlatformTransactionManager transactionManager,
       Clock clock) {
     this.sessions = sessions;
     this.members = members;
     this.executionService = executionService;
+    this.gate = gate;
+    this.runtime = runtime;
     this.transaction = new TransactionTemplate(transactionManager);
     this.transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     this.clock = clock;
@@ -64,6 +70,9 @@ public class ImportSessionRunner {
 
   @EventListener
   public void onFinished(ImportRunFinishedEvent event) {
+    if (!runtime.canRunStaffWork()) {
+      return;
+    }
     advanceAll(sessions.runningInOfficeOf(event.batchId(), OFFICE_LIMIT));
   }
 
@@ -116,6 +125,7 @@ public class ImportSessionRunner {
             ? null
             : session.runManagingMembershipId();
     try {
+      gate.require(principal.get(), batchId);
       if (ImportSessionRepository.RETRY.equals(session.runMode())) {
         executionService.retryFailed(principal.get(), batchId, null, managing);
       } else {
@@ -129,6 +139,7 @@ public class ImportSessionRunner {
   private static String reason(ErrorCode code) {
     return switch (code) {
       case FORBIDDEN, RESOURCE_NOT_FOUND -> PERMISSION_REVOKED;
+      case OFFICE_WRITE_RESTRICTED, SUBPROCESSING_CONSENT_REQUIRED -> code.name();
       case IMPORT_FILE_DELETED -> FILE_DELETED;
       default -> CANNOT_START;
     };

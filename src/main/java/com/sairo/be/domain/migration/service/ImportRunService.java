@@ -153,7 +153,7 @@ public class ImportRunService {
           batchId,
           e.getClass().getSimpleName(),
           LogMasking.sqlState(e));
-      transactions.markFailed(batchId, generation);
+      transactions.markFailed(batchId, generation, stopReason(e));
     }
   }
 
@@ -228,6 +228,18 @@ public class ImportRunService {
           resultRecorded,
           generation);
     }
+  }
+
+  private static String stopReason(RuntimeException exception) {
+    if (!(exception instanceof BusinessException blocked)) {
+      return ImportRunTransactions.INTERRUPTED;
+    }
+    return switch (blocked.getErrorCode()) {
+      case FORBIDDEN -> ImportRunTransactions.PERMISSION_REVOKED;
+      case OFFICE_WRITE_RESTRICTED -> ImportRunTransactions.WRITE_RESTRICTED;
+      case SUBPROCESSING_CONSENT_REQUIRED -> ImportRunTransactions.CONSENT_REQUIRED;
+      default -> ImportRunTransactions.INTERRUPTED;
+    };
   }
 
   private static String describe(BusinessException exception) {

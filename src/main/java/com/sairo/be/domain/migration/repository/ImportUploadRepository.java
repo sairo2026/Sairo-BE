@@ -300,17 +300,25 @@ public class ImportUploadRepository {
         .update();
   }
 
-  public List<Long> findWithLeftoverParts(Instant failedBefore, int limit) {
+  public int expireFailed(Instant before, Instant now) {
+    return jdbc.sql(
+            "UPDATE import_upload SET failure_code = 'EXPIRED', updated_at = :now"
+                + " WHERE status = 'FAILED' AND failure_code = 'INTERNAL_ERROR'"
+                + " AND updated_at < :before")
+        .param("now", Timestamp.from(now))
+        .param("before", Timestamp.from(before))
+        .update();
+  }
+
+  public List<Long> findWithLeftoverParts(int limit) {
     return jdbc.sql(
             """
             SELECT u.id FROM import_upload u
              WHERE u.id IN (SELECT upload_id FROM import_upload_part)
                AND (u.status IN ('COMPLETED', 'CANCELLED')
-                    OR (u.status = 'FAILED'
-                        AND (u.failure_code <> 'INTERNAL_ERROR' OR u.updated_at < :before)))
+                    OR (u.status = 'FAILED' AND u.failure_code <> 'INTERNAL_ERROR'))
              ORDER BY u.id LIMIT :limit
             """)
-        .param("before", Timestamp.from(failedBefore))
         .param("limit", limit)
         .query(Long.class)
         .list();

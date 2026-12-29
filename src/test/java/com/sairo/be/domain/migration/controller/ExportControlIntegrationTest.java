@@ -247,4 +247,17 @@ class ExportControlIntegrationTest extends ExportIntegrationTestBase {
         .andExpect(jsonPath("$.items[0].actorMembershipId").value(owner.membership().getId()));
     assertError(mockMvc.perform(authedGet(url, cookieOf(agent))), ErrorCode.FORBIDDEN);
   }
+
+  @Test
+  void 대표에서_내려온_직원은_남은_로그인으로_내보내기를_보거나_만들_수_없다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long exportId = createExport(cookie, tablesBody("PROPERTY"));
+    jdbcTemplate.update(
+        "UPDATE office_membership SET role = 'AGENT' WHERE id = ?", owner.membership().getId());
+
+    assertError(getExport(cookie, exportId), ErrorCode.FORBIDDEN);
+    assertError(mockMvc.perform(authedGet("/api/exports", cookie)), ErrorCode.FORBIDDEN);
+    assertError(postExport(cookie, tablesBody("PROPERTY")), ErrorCode.FORBIDDEN);
+  }
 }

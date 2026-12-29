@@ -3,16 +3,19 @@ package com.sairo.be.domain.migration.controller;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doThrow;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.migration.entity.ImportBatch;
 import com.sairo.be.domain.migration.entity.ImportSkipReason;
 import com.sairo.be.domain.migration.repository.ImportBatchRepository;
-import com.sairo.be.domain.migration.repository.ImportSupportJdbcRepository;
-import com.sairo.be.domain.migration.service.ImportRunDispatcher;
+import com.sairo.be.domain.migration.service.ImportRunResumer;
 import com.sairo.be.domain.migration.service.ImportRunTransactions;
-import com.sairo.be.domain.migration.service.ImportStuckBatchRecovery;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -22,7 +25,8 @@ import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.util.AopTestUtils;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
@@ -30,34 +34,52 @@ class ImportRunRecoveryIntegrationTest extends ImportIntegrationTestBase {
 
   private static final String BATCHES = "/api/import-batches";
 
-  @Autowired private ImportRunTransactions transactions;
-  @Autowired private ImportRunDispatcher dispatcher;
-  @Autowired private ImportSupportJdbcRepository members;
-  @Autowired private ImportBatchRepository batches;
-
-  private ImportStuckBatchRecovery recovery() {
-    return new ImportStuckBatchRecovery(
-        JdbcClient.create(jdbcTemplate), transactions, dispatcher, members);
+  private static final class Crash extends Error {
+    private Crash() {
+      super("합성 중단", null, false, false);
+    }
   }
 
+  @MockitoSpyBean private ImportRunTransactions transactions;
+  @Autowired private ImportRunResumer resumer;
+  @Autowired private ImportBatchRepository batches;
+
   private long interrupted(Cookie cookie) throws Exception {
-    long batch = readyCustomerBatch(cookie, "C-1,합성하나,,,", "C-2,,,,");
+    return interrupted(cookie, "C");
+  }
+
+  private long interrupted(Cookie cookie, String prefix) throws Exception {
+    String first = prefix + "-1,합성하나" + prefix + ",,,";
+    String third = prefix + "-3,합성셋" + prefix + ",,,";
+    ImportRunTransactions target = AopTestUtils.getUltimateTargetObject(transactions);
+    long batch = readyCustomerBatch(cookie, first, prefix + "-2,,,,", third);
+    doThrow(new Crash())
+        .when(target)
+        .writeRow(any(), any(), any(), any(), eq(4), anyBoolean(), any(), any());
     executeBatch(cookie, batch);
+    doCallRealMethod()
+        .when(target)
+        .writeRow(any(), any(), any(), any(), eq(4), anyBoolean(), any(), any());
+    assertThat(batchStatus(batch)).isEqualTo("EXECUTING");
     String key =
         jdbcTemplate.queryForObject(
             "SELECT file_object_key FROM import_batch WHERE id = ?", String.class, batch);
-    objectStorage.put(key, customerCsv("C-1,합성하나,,,", "C-2,합성둘,,,", "C-3,합성셋,,,"), "text/csv");
+    objectStorage.put(
+        key, customerCsv(first, prefix + "-2,합성둘" + prefix + ",,,", third), "text/csv");
+    passTenMinutes(batch);
+    return batch;
+  }
+
+  private void passTenMinutes(long batch) {
     jdbcTemplate.update(
-        "UPDATE import_batch SET status = 'EXECUTING', row_count = 3, succeeded_count = NULL,"
-            + " failed_count = NULL, skipped_duplicate_count = NULL, cancellable_until = NULL,"
-            + " updated_at = now() - interval '10 minutes',"
-            + " run_heartbeat_at = now() - interval '9 minutes' WHERE id = ?",
+        "UPDATE import_batch SET updated_at = updated_at - interval '10 minutes',"
+            + " run_generation = run_generation - interval '10 minutes',"
+            + " run_heartbeat_at = run_heartbeat_at - interval '10 minutes' WHERE id = ?",
         batch);
     jdbcTemplate.update(
-        "UPDATE import_row_result SET updated_at = now() - interval '10 minutes'"
+        "UPDATE import_row_result SET updated_at = updated_at - interval '10 minutes'"
             + " WHERE batch_id = ?",
         batch);
-    return batch;
   }
 
   private JsonNode listed(Cookie cookie, long batch) throws Exception {
@@ -97,13 +119,13 @@ class ImportRunRecoveryIntegrationTest extends ImportIntegrationTestBase {
     long batch = interrupted(cookie);
     assertSame(cookie, batch, "EXECUTING", 1, 1, 1);
 
-    assertThat(recovery().resume()).isEqualTo(1);
+    assertThat(resumer.resume()).isEqualTo(1);
 
     assertSame(cookie, batch, "COMPLETED", 3, 0, 0);
     assertThat(count("customer")).isEqualTo(3);
     assertThat(count("import_row_result")).isEqualTo(3);
     assertThat(count("import_record_link")).isEqualTo(3);
-    assertThat(recovery().resume()).isZero();
+    assertThat(resumer.resume()).isZero();
   }
 
   @Test
@@ -111,12 +133,34 @@ class ImportRunRecoveryIntegrationTest extends ImportIntegrationTestBase {
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
     long batch = interrupted(cookie);
     jdbcTemplate.update("UPDATE import_batch SET run_heartbeat_at = now() WHERE id = ?", batch);
-    assertThat(recovery().resume()).isZero();
+    assertThat(resumer.resume()).isZero();
     jdbcTemplate.update(
-        "UPDATE import_batch SET run_heartbeat_at = now() - interval '2 hours' WHERE id = ?",
+        "UPDATE import_batch SET run_heartbeat_at = now() - interval '10 minutes',"
+            + " run_generation = NULL WHERE id = ?",
         batch);
-    assertThat(recovery().resume()).isZero();
+    assertThat(resumer.resume()).isZero();
     assertThat(batchStatus(batch)).isEqualTo("EXECUTING");
+  }
+
+  @Test
+  void 이전_서버가_실패로_돌린_뒤_다시_시작한_실행도_이어받지_않는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long batch = interrupted(cookie);
+    jdbcTemplate.update(
+        "UPDATE import_batch SET status = 'FAILED', version = version + 1,"
+            + " updated_at = updated_at + interval '20 seconds' WHERE id = ?",
+        batch);
+    assertThat(resumer.resume()).isZero();
+    jdbcTemplate.update(
+        "UPDATE import_batch SET status = 'EXECUTING', failure_reason = NULL,"
+            + " version = version + 1, updated_at = updated_at + interval '20 seconds'"
+            + " WHERE id = ?",
+        batch);
+
+    assertThat(resumer.resume()).isZero();
+
+    assertThat(batchStatus(batch)).isEqualTo("EXECUTING");
+    assertThat(count("customer")).isEqualTo(1);
   }
 
   @Test
@@ -127,7 +171,7 @@ class ImportRunRecoveryIntegrationTest extends ImportIntegrationTestBase {
     Cookie member = cookieOf(agent);
     long exhausted = interrupted(cookie);
     jdbcTemplate.update("UPDATE import_batch SET run_attempts = 3 WHERE id = ?", exhausted);
-    assertThat(recovery().resume()).isZero();
+    assertThat(resumer.resume()).isZero();
     assertSame(cookie, exhausted, "FAILED", 1, 1, 1);
     assertThat(detail(cookie, exhausted).get("retryable").booleanValue()).isTrue();
     mockMvc
@@ -136,7 +180,7 @@ class ImportRunRecoveryIntegrationTest extends ImportIntegrationTestBase {
     assertSame(cookie, exhausted, "COMPLETED", 3, 0, 0);
     assertThat(detail(cookie, exhausted).get("retryable").booleanValue()).isFalse();
 
-    long revoked = interrupted(member);
+    long revoked = interrupted(member, "D");
     mockMvc
         .perform(
             jsonPutAs(
@@ -145,8 +189,13 @@ class ImportRunRecoveryIntegrationTest extends ImportIntegrationTestBase {
                 cookie,
                 null))
         .andExpect(status().isOk());
-    recovery().resume();
+    assertThat(resumer.resume()).isEqualTo(1);
     assertThat(batchStatus(revoked)).isEqualTo("FAILED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT failure_reason FROM import_batch WHERE id = ?", String.class, revoked))
+        .contains("가져오기 권한이 없어 멈췄습니다");
+    assertThat(count("customer")).isEqualTo(4);
   }
 
   @Test
@@ -188,7 +237,7 @@ class ImportRunRecoveryIntegrationTest extends ImportIntegrationTestBase {
             + " WHERE batch_id = ?",
         batch);
 
-    assertThat(recovery().resume()).isZero();
+    assertThat(resumer.resume()).isZero();
 
     assertThat(batchStatus(batch)).isEqualTo("EXECUTING");
     assertThat(

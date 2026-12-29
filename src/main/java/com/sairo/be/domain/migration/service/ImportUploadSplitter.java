@@ -86,6 +86,7 @@ public class ImportUploadSplitter implements DisposableBean {
   private final ImportSessionRepository sessions;
   private final ImportSupportJdbcRepository members;
   private final ImportGuard guard;
+  private final ImportWriteGate gate;
   private final ImportUploadService uploadService;
   private final ObjectStorage objectStorage;
   private final TransactionTemplate transaction;
@@ -98,6 +99,7 @@ public class ImportUploadSplitter implements DisposableBean {
       ImportSessionRepository sessions,
       ImportSupportJdbcRepository members,
       ImportGuard guard,
+      ImportWriteGate gate,
       ImportUploadService uploadService,
       ObjectStorage objectStorage,
       PlatformTransactionManager transactionManager,
@@ -107,6 +109,7 @@ public class ImportUploadSplitter implements DisposableBean {
     this.sessions = sessions;
     this.members = members;
     this.guard = guard;
+    this.gate = gate;
     this.uploadService = uploadService;
     this.objectStorage = objectStorage;
     this.transaction = new TransactionTemplate(transactionManager);
@@ -257,7 +260,7 @@ public class ImportUploadSplitter implements DisposableBean {
               upload.id(), token, piece.number(), piece.rowCount(), clock.instant())) {
             throw new Abandoned();
           }
-          guard.requirePermission(principal, null);
+          gate.require(principal, null);
           guard.requireTypeAllowed(principal, upload.targetType());
           uploadService.createBatch(
               principal,
@@ -286,6 +289,7 @@ public class ImportUploadSplitter implements DisposableBean {
   private static String code(ErrorCode code) {
     return switch (code) {
       case FORBIDDEN, RESOURCE_NOT_FOUND -> "PERMISSION_REVOKED";
+      case OFFICE_WRITE_RESTRICTED, SUBPROCESSING_CONSENT_REQUIRED -> code.name();
       case ENCRYPTED_FILE_REJECTED -> "ENCRYPTED_FILE";
       case UNSUPPORTED_FILE_TYPE -> "UNSUPPORTED_FILE";
       case IMPORT_LIMIT_EXCEEDED -> "TOO_LARGE";

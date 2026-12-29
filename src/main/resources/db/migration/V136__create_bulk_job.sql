@@ -19,13 +19,15 @@ CREATE TABLE public.bulk_job (
     succeeded_count integer NOT NULL DEFAULT 0,
     unchanged_count integer NOT NULL DEFAULT 0,
     failed_count integer NOT NULL DEFAULT 0,
-    announced_count integer NOT NULL DEFAULT 0,
+    conflict_count integer NOT NULL DEFAULT 0,
+    announced_token integer NOT NULL DEFAULT 0,
     failure_reason varchar(40),
     created_at timestamptz NOT NULL,
     started_at timestamptz,
     finished_at timestamptz,
     updated_at timestamptz NOT NULL,
     CHECK (succeeded_count >= 0 AND unchanged_count >= 0 AND failed_count >= 0
+        AND conflict_count BETWEEN 0 AND failed_count
         AND succeeded_count + unchanged_count + failed_count <= total_count),
     FOREIGN KEY (managing_membership_id, office_id) REFERENCES public.office_membership (id, office_id),
     FOREIGN KEY (created_by_membership_id, office_id) REFERENCES public.office_membership (id, office_id),
@@ -34,6 +36,7 @@ CREATE TABLE public.bulk_job (
 
 CREATE INDEX ix_bulk_job_office ON public.bulk_job (office_id, id DESC);
 CREATE INDEX ix_bulk_job_active ON public.bulk_job (id) WHERE status IN ('PENDING', 'RUNNING');
+CREATE INDEX ix_bulk_job_finished ON public.bulk_job (finished_at, id) WHERE finished_at IS NOT NULL;
 CREATE INDEX ix_bulk_job_source_batch ON public.bulk_job (source_batch_id) WHERE source_batch_id IS NOT NULL;
 
 CREATE TABLE public.bulk_job_item (
@@ -44,11 +47,11 @@ CREATE TABLE public.bulk_job_item (
     result varchar(10) NOT NULL DEFAULT 'PENDING'
         CHECK (result IN ('PENDING', 'SUCCEEDED', 'UNCHANGED', 'FAILED')),
     reason varchar(60),
+    assigned_membership_id bigint,
+    run_token integer,
     processed_at timestamptz,
     PRIMARY KEY (job_id, item_no),
     UNIQUE (job_id, target_id)
 );
 
 CREATE INDEX ix_bulk_job_item_result ON public.bulk_job_item (job_id, result, item_no);
-
-CREATE INDEX IF NOT EXISTS ix_import_record_link_batch ON public.import_record_link (batch_id, id);

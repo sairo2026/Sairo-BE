@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.sairo.be.domain.migration.entity.BulkJobKind;
 import com.sairo.be.domain.migration.repository.BulkJobRepository;
 import com.sairo.be.domain.migration.repository.BulkJobRepository.NewJob;
+import com.sairo.be.domain.migration.service.BulkJobPurger;
 import com.sairo.be.domain.migration.service.BulkJobRunner;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
@@ -29,6 +30,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
+import java.util.stream.LongStream;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -42,6 +44,7 @@ class BulkJobIntegrationTest extends ImportIntegrationTestBase {
 
   @Autowired private BulkJobRepository repository;
   @Autowired private BulkJobRunner runner;
+  @Autowired private BulkJobPurger purger;
   @Autowired private TransactionTemplate transactions;
 
   private JsonNode create(Cookie cookie, String body) throws Exception {
@@ -233,7 +236,8 @@ class BulkJobIntegrationTest extends ImportIntegrationTestBase {
         .perform(jsonPutAs(permission, "{\"allowed\":false}", boss, null))
         .andExpect(status().isOk());
     runner.dispatch(id);
-    JsonNode stopped = job(member, id);
+    assertError(mockMvc.perform(authedGet(JOBS + "/" + id, member)), ErrorCode.FORBIDDEN);
+    JsonNode stopped = job(boss, id);
     assertCounts(stopped, "FAILED", 0, 0, 0, 2);
     assertThat(stopped.get("failureReason").asString()).isEqualTo("PERMISSION_REVOKED");
     assertError(
@@ -684,15 +688,13 @@ class BulkJobIntegrationTest extends ImportIntegrationTestBase {
     long id = create(cookie, batchBody(importDrafts(cookie, 1))).get("jobId").longValue();
     jdbcTemplate.update(
         "UPDATE bulk_job SET finished_at = now() - interval '100 days' WHERE id = ?", id);
-    Instant before = Instant.now().minus(Duration.ofDays(90));
     try (ExecutorService pool = Executors.newSingleThreadExecutor()) {
       Future<Integer> removed =
           transactions.execute(
               tx -> {
                 jdbcTemplate.update(
                     "UPDATE bulk_job SET status = 'PENDING', finished_at = NULL WHERE id = ?", id);
-                Future<Integer> purge =
-                    pool.submit(() -> repository.purgeFinishedBefore(before, 100));
+                Future<Integer> purge = pool.submit(() -> purger.purge(Instant.now()));
                 Awaitility.await()
                     .atMost(Duration.ofSeconds(20))
                     .until(() -> purge.isDone() || waitingForLock("DELETE FROM bulk_job%"));
@@ -701,6 +703,38 @@ class BulkJobIntegrationTest extends ImportIntegrationTestBase {
       assertThat(removed.get(20, TimeUnit.SECONDS)).isZero();
     }
     assertThat(count("bulk_job")).isEqualTo(1);
+    assertThat(count("bulk_job_item")).isEqualTo(1);
+  }
+
+  @Test
+  void 보관_기간이_지난_작업은_다시_열_수_없고_나누어_지운다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    List<VersionedId> many =
+        LongStream.rangeClosed(1, 4_500).mapToObj(id -> new VersionedId(id, 1)).toList();
+    long old = pendingJob(owner, null, many);
+    long kept = pendingJob(owner, null, many.subList(0, 2));
+    jdbcTemplate.update(
+        "UPDATE bulk_job SET status = 'FAILED', finished_at = now() - interval '91 days'"
+            + " WHERE id = ?",
+        old);
+    jdbcTemplate.update(
+        "UPDATE bulk_job SET status = 'FAILED', finished_at = now() - interval '89 days'"
+            + " WHERE id = ?",
+        kept);
+    assertError(mockMvc.perform(authedGet(JOBS + "/" + old, cookie)), ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(
+        mockMvc.perform(jsonPostAs(JOBS + "/" + old + "/retry", "", cookie)),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    mockMvc
+        .perform(authedGet(JOBS, cookie))
+        .andExpect(jsonPath("$.items.length()").value(1))
+        .andExpect(jsonPath("$.items[0].jobId").value(kept));
+
+    assertThat(purger.purge(Instant.now())).isEqualTo(1);
+
+    assertThat(count("bulk_job")).isEqualTo(1);
+    assertThat(count("bulk_job_item")).isEqualTo(2);
   }
 
   private boolean waitingForLock(String query) {

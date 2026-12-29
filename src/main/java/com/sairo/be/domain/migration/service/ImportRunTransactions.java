@@ -1,7 +1,5 @@
 package com.sairo.be.domain.migration.service;
 
-import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
-
 import com.sairo.be.domain.contract.service.ContractImportService;
 import com.sairo.be.domain.customer.service.CustomerImportService;
 import com.sairo.be.domain.migration.entity.ImportBatch;
@@ -10,14 +8,13 @@ import com.sairo.be.domain.migration.entity.ImportRowOutcome;
 import com.sairo.be.domain.migration.entity.ImportRowResult;
 import com.sairo.be.domain.migration.entity.ImportSkipReason;
 import com.sairo.be.domain.migration.entity.ImportTargetType;
+import com.sairo.be.domain.migration.repository.ImportBatchJdbcRepository;
 import com.sairo.be.domain.migration.repository.ImportBatchRepository;
 import com.sairo.be.domain.migration.repository.ImportRecordLinkRepository;
 import com.sairo.be.domain.migration.repository.ImportRowResultRepository;
 import com.sairo.be.domain.property.service.PropertyImportService;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
-import com.sairo.be.global.port.OfficeConsentRestriction;
-import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
@@ -40,6 +37,9 @@ public class ImportRunTransactions {
   }
 
   static final String INTERRUPTED = "실행 중 오류가 발생해 일부 줄을 처리하지 못했습니다.";
+  static final String PERMISSION_REVOKED = "가져오기 권한이 없어 멈췄습니다. 저장한 줄은 그대로 있습니다.";
+  static final String WRITE_RESTRICTED = "사무소가 읽기만 가능한 상태라 멈췄습니다. 저장한 줄은 그대로 있습니다.";
+  static final String CONSENT_REQUIRED = "필수 동의가 없어 멈췄습니다. 저장한 줄은 그대로 있습니다.";
   static final String STOPPED = "실행을 멈췄습니다. 저장한 줄은 그대로 있습니다.";
 
   private final ImportPermissions permissions;
@@ -51,8 +51,8 @@ public class ImportRunTransactions {
   private final ContractImportService contractImportService;
   private final ImportRecordBodyBuilder bodyBuilder;
   private final Clock clock;
-  private final OfficeConsentRestriction consentRestriction;
-  private final OfficeWriteRestriction writeRestriction;
+  private final ImportWriteGate gate;
+  private final ImportBatchJdbcRepository batches;
 
   public ImportRunTransactions(
       ImportPermissions permissions,
@@ -64,8 +64,8 @@ public class ImportRunTransactions {
       ContractImportService contractImportService,
       ImportRecordBodyBuilder bodyBuilder,
       Clock clock,
-      OfficeConsentRestriction consentRestriction,
-      OfficeWriteRestriction writeRestriction) {
+      ImportWriteGate gate,
+      ImportBatchJdbcRepository batches) {
     this.permissions = permissions;
     this.batchRepository = batchRepository;
     this.linkRepository = linkRepository;
@@ -75,8 +75,8 @@ public class ImportRunTransactions {
     this.contractImportService = contractImportService;
     this.bodyBuilder = bodyBuilder;
     this.clock = clock;
-    this.consentRestriction = consentRestriction;
-    this.writeRestriction = writeRestriction;
+    this.gate = gate;
+    this.batches = batches;
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -90,15 +90,8 @@ public class ImportRunTransactions {
       Long managingMembershipId,
       Instant generation) {
     requireOwnedExecution(batch.getId(), generation);
-    permissions.require(principal, batch.getId());
-    if (writeRestriction.businessDataWriteBlocked(batch.getOfficeId())) {
-      throw new BusinessException(ErrorCode.OFFICE_WRITE_RESTRICTED);
-    }
-    consentRestriction.requireWriteAllowed(batch.getOfficeId(), CUSTOMER_DATA_SAVE);
+    requireWritable(principal, batch);
     ImportTargetType type = batch.getTargetType();
-    if (type == ImportTargetType.CONTRACT) {
-      permissions.requireAgentOrOwner(principal);
-    }
     String sourceId = normalized.sourceId();
     Optional<ImportRecordLink> existing =
         linkRepository.findByOfficeIdAndSourceSystemAndSourceTypeAndSourceId(
@@ -132,7 +125,7 @@ public class ImportRunTransactions {
       boolean resultRecorded,
       Instant generation) {
     requireOwnedExecution(batch.getId(), generation);
-    permissions.require(principal, batch.getId());
+    requireWritable(principal, batch);
     saveResult(
         batch, rowNumber, ImportRowOutcome.SKIPPED, null, reason, matchedEntityId, resultRecorded);
   }
@@ -146,7 +139,7 @@ public class ImportRunTransactions {
       boolean resultRecorded,
       Instant generation) {
     requireOwnedExecution(batch.getId(), generation);
-    permissions.require(principal, batch.getId());
+    requireWritable(principal, batch);
     saveResult(batch, rowNumber, ImportRowOutcome.FAILED, reason, null, null, resultRecorded);
   }
 
@@ -167,12 +160,12 @@ public class ImportRunTransactions {
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
-  public void markFailed(long batchId, Instant generation) {
+  public void markFailed(long batchId, Instant generation, String reason) {
     ImportBatch batch = lock(batchId);
     if (!ownsExecution(batch, generation)) {
       return;
     }
-    fail(batch, INTERRUPTED);
+    fail(batch, reason);
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -205,6 +198,7 @@ public class ImportRunTransactions {
     if (batch.getStatus() != com.sairo.be.domain.migration.entity.ImportBatchStatus.EXECUTING
         || batch.getRunMembershipId() == null
         || batch.getRunHeartbeatAt() == null
+        || !batches.ownsRunInfo(batchId)
         || !batch.getRunHeartbeatAt().isBefore(since)
         || !batch.getUpdatedAt().isBefore(since)
         || rowResultRepository.existsUpdatedSince(batchId, since)) {
@@ -216,13 +210,15 @@ public class ImportRunTransactions {
     }
     batch.resumeExecution(now);
     batchRepository.saveAndFlush(batch);
+    Instant generation = batchRepository.findUpdatedAtById(batchId);
+    batches.markGeneration(batchId, generation);
     return Optional.of(
         new Resume(
             batch.getOfficeId(),
             batch.getRunMembershipId(),
             batch.getRunManagingMembershipId(),
             batch.getRunMappingVersionId(),
-            batchRepository.findUpdatedAtById(batchId)));
+            generation));
   }
 
   @Transactional(propagation = Propagation.MANDATORY)
@@ -241,6 +237,13 @@ public class ImportRunTransactions {
   public static class StaleExecutionException extends RuntimeException {
     public StaleExecutionException() {
       super("IMPORT_EXECUTION_NOT_OWNED");
+    }
+  }
+
+  private void requireWritable(StaffPrincipal principal, ImportBatch batch) {
+    gate.require(principal, batch.getId());
+    if (batch.getTargetType() == ImportTargetType.CONTRACT) {
+      permissions.requireAgentOrOwner(principal);
     }
   }
 

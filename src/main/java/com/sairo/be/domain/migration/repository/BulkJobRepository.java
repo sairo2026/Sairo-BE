@@ -38,7 +38,8 @@ public class BulkJobRepository {
       int succeeded,
       int unchanged,
       int failed,
-      int announced,
+      int conflicts,
+      int announcedToken,
       String failureReason,
       Instant createdAt,
       Instant startedAt,
@@ -46,6 +47,10 @@ public class BulkJobRepository {
 
     public int processed() {
       return succeeded + unchanged + failed;
+    }
+
+    public boolean hasRetryableItems() {
+      return total > succeeded + unchanged + conflicts;
     }
   }
 
@@ -64,13 +69,29 @@ public class BulkJobRepository {
   public record ItemView(
       int itemNo, long targetId, String name, String result, String reason, long version) {}
 
+  public record Recipient(long membershipId, int count) {}
+
+  public record Viewer(long membershipId, boolean assigns, boolean imports) {}
+
   public record ReasonCount(String reason, long count) {}
 
+  private static final String CONFLICT = "VERSION_CONFLICT";
   private static final String COLUMNS =
       "id, office_id, kind, status, managing_membership_id, category_id, only_unassigned,"
           + " source_batch_id, created_by_membership_id, run_by_membership_id, run_by_role,"
           + " run_token, total_count, succeeded_count, unchanged_count, failed_count,"
-          + " announced_count, failure_reason, created_at, started_at, finished_at";
+          + " conflict_count, announced_token, failure_reason, created_at, started_at, finished_at";
+
+  private static final String VISIBLE =
+      """
+       AND created_by_membership_id = :viewer
+       AND (:assigns OR (source_batch_id IS NOT NULL AND kind = 'PROPERTY_ACTIVATE'))
+       AND (source_batch_id IS NULL OR (:imports AND EXISTS (
+             SELECT 1 FROM import_batch b WHERE b.id = bulk_job.source_batch_id
+                AND b.uploaded_by_membership_id = :viewer)))
+      """;
+  private static final String EXPIRED =
+      "finished_at < :before AND status IN ('COMPLETED', 'CANCELLED', 'FAILED')";
 
   private final JdbcClient jdbc;
 
@@ -154,15 +175,19 @@ public class BulkJobRepository {
         .optional();
   }
 
-  public List<Job> list(long officeId, Long creator, int limit, long offset) {
+  public List<Job> list(long officeId, Viewer viewer, Instant keptSince, int limit, long offset) {
     return jdbc.sql(
             "SELECT "
                 + COLUMNS
                 + " FROM bulk_job WHERE office_id = :office"
-                + (creator == null ? "" : " AND created_by_membership_id = :creator")
+                + " AND (finished_at IS NULL OR finished_at >= :kept)"
+                + (viewer == null ? "" : VISIBLE)
                 + " ORDER BY id DESC LIMIT :limit OFFSET :offset")
         .param("office", officeId)
-        .param("creator", creator)
+        .param("kept", Timestamp.from(keptSince))
+        .param("viewer", viewer == null ? null : viewer.membershipId())
+        .param("assigns", viewer != null && viewer.assigns())
+        .param("imports", viewer != null && viewer.imports())
         .param("limit", limit)
         .param("offset", offset)
         .query(BulkJobRepository::map)
@@ -220,14 +245,24 @@ public class BulkJobRepository {
         .list();
   }
 
-  public void record(long jobId, int itemNo, BulkItemResult result, String reason, Instant now) {
+  public void record(
+      long jobId,
+      int token,
+      int itemNo,
+      BulkItemResult result,
+      String reason,
+      Long assignedMembershipId,
+      Instant now) {
     int changed =
         jdbc.sql(
-                "UPDATE bulk_job_item SET result = :result, reason = :reason, processed_at = :now"
+                "UPDATE bulk_job_item SET result = :result, reason = :reason, processed_at = :now,"
+                    + " run_token = :token, assigned_membership_id = :assigned"
                     + " WHERE job_id = :job AND item_no = :no AND result = 'PENDING'")
             .param("result", result.name())
             .param("reason", reason)
             .param("now", Timestamp.from(now))
+            .param("token", token)
+            .param("assigned", assignedMembershipId)
             .param("job", jobId)
             .param("no", itemNo)
             .update();
@@ -246,7 +281,9 @@ public class BulkJobRepository {
                 + column
                 + " = "
                 + column
-                + " + 1, updated_at = :now WHERE id = :job")
+                + " + 1, conflict_count = conflict_count + :conflict, updated_at = :now"
+                + " WHERE id = :job")
+        .param("conflict", CONFLICT.equals(reason) ? 1 : 0)
         .param("now", Timestamp.from(now))
         .param("job", jobId)
         .update();
@@ -263,29 +300,35 @@ public class BulkJobRepository {
         .update();
   }
 
-  public void markAnnounced(long id, int count) {
-    jdbc.sql("UPDATE bulk_job SET announced_count = :count WHERE id = :id")
-        .param("count", count)
+  public List<Recipient> unannouncedRecipients(long id, int announcedToken) {
+    return jdbc.sql(
+            "SELECT assigned_membership_id, count(*) FROM bulk_job_item WHERE job_id = :job"
+                + " AND assigned_membership_id IS NOT NULL AND run_token > :token"
+                + " GROUP BY assigned_membership_id ORDER BY assigned_membership_id")
+        .param("job", id)
+        .param("token", announcedToken)
+        .query((rs, n) -> new Recipient(rs.getLong(1), rs.getInt(2)))
+        .list();
+  }
+
+  public void markAnnounced(long id) {
+    jdbc.sql("UPDATE bulk_job SET announced_token = run_token WHERE id = :id")
         .param("id", id)
         .update();
   }
 
   public void reopen(Job job, long membershipId, String role, Instant now) {
-    String table = "CUSTOMER".equals(job.kind().targetType()) ? "customer" : "property";
     jdbc.sql(
-            "UPDATE bulk_job_item i SET result = 'PENDING', reason = NULL, processed_at = NULL,"
-                + " target_version = coalesce((SELECT t.version FROM "
-                + table
-                + " t WHERE t.id = i.target_id AND t.office_id = :office), i.target_version)"
-                + " WHERE i.job_id = :job AND i.result = 'FAILED'")
-        .param("office", job.officeId())
+            "UPDATE bulk_job_item SET result = 'PENDING', reason = NULL, processed_at = NULL"
+                + " WHERE job_id = :job AND result = 'FAILED' AND reason <> :conflict")
         .param("job", job.id())
+        .param("conflict", CONFLICT)
         .update();
     jdbc.sql(
             """
-            UPDATE bulk_job SET status = 'PENDING', failed_count = 0, failure_reason = NULL,
-                   finished_at = NULL, run_by_membership_id = :member, run_by_role = :role,
-                   updated_at = :now
+            UPDATE bulk_job SET status = 'PENDING', failed_count = conflict_count,
+                   failure_reason = NULL, finished_at = NULL, run_by_membership_id = :member,
+                   run_by_role = :role, updated_at = :now
              WHERE id = :job
             """)
         .param("member", membershipId)
@@ -341,13 +384,18 @@ public class BulkJobRepository {
         .list();
   }
 
-  public List<ReasonCount> activationReasons(long officeId, List<Long> propertyIds) {
+  public List<ReasonCount> activationReasons(
+      long officeId, List<VersionedId> targets, boolean managerAvailable) {
     return jdbc.sql(
             """
             SELECT reason, count(*) FROM (
               SELECT CASE
-                       WHEN p.registration_stage = 'ACTIVE' THEN 'ALREADY_ACTIVE'
+                       WHEN p.id IS NULL THEN 'RESOURCE_NOT_FOUND'
                        WHEN p.deleted_at IS NOT NULL THEN 'PROPERTY_ARCHIVED'
+                       WHEN p.registration_stage = 'ACTIVE' THEN 'ALREADY_ACTIVE'
+                       WHEN p.version <> target.version THEN 'VERSION_CONFLICT'
+                       WHEN p.managing_membership_id IS NULL AND NOT :managerAvailable
+                         THEN 'MANAGER_UNAVAILABLE'
                        WHEN nullif(btrim(p.address), '') IS NULL THEN 'ADDRESS_REQUIRED'
                        WHEN p.managing_membership_id IS NOT NULL
                         AND p.managing_membership_id NOT IN (
@@ -356,22 +404,42 @@ public class BulkJobRepository {
                                AND m.role IN ('OWNER', 'AGENT') AND u.account_status = 'ACTIVE')
                          THEN 'MANAGER_UNAVAILABLE'
                        ELSE 'READY' END AS reason
-                FROM unnest(CAST(:ids AS bigint[])) AS target(id)
-                JOIN property p ON p.id = target.id AND p.office_id = :office
+                FROM unnest(CAST(:ids AS bigint[]), CAST(:versions AS bigint[]))
+                     AS target(id, version)
+                LEFT JOIN property p ON p.id = target.id AND p.office_id = :office
             ) judged GROUP BY reason ORDER BY reason
             """)
         .param("office", officeId)
-        .param("ids", array(propertyIds))
+        .param("managerAvailable", managerAvailable)
+        .param("ids", array(targets.stream().map(VersionedId::id).toList()))
+        .param("versions", array(targets.stream().map(VersionedId::version).toList()))
         .query((rs, n) -> new ReasonCount(rs.getString(1), rs.getLong(2)))
         .list();
   }
 
-  public int purgeFinishedBefore(Instant before, int limit) {
+  public Optional<Long> lockExpired(Instant before) {
     return jdbc.sql(
-            "DELETE FROM bulk_job WHERE id IN (SELECT id FROM bulk_job WHERE finished_at < :before"
-                + " AND status IN ('COMPLETED', 'CANCELLED', 'FAILED') ORDER BY id LIMIT :limit)")
+            "SELECT id FROM bulk_job WHERE "
+                + EXPIRED
+                + " ORDER BY finished_at, id LIMIT 1 FOR UPDATE SKIP LOCKED")
         .param("before", Timestamp.from(before))
+        .query(Long.class)
+        .optional();
+  }
+
+  public int deleteItems(long jobId, int limit) {
+    return jdbc.sql(
+            "DELETE FROM bulk_job_item WHERE job_id = :job AND item_no IN (SELECT item_no"
+                + " FROM bulk_job_item WHERE job_id = :job ORDER BY item_no LIMIT :limit)")
+        .param("job", jobId)
         .param("limit", limit)
+        .update();
+  }
+
+  public int deleteExpired(long jobId, Instant before) {
+    return jdbc.sql("DELETE FROM bulk_job WHERE id = :job AND " + EXPIRED)
+        .param("job", jobId)
+        .param("before", Timestamp.from(before))
         .update();
   }
 
@@ -398,10 +466,11 @@ public class BulkJobRepository {
         rs.getInt(15),
         rs.getInt(16),
         rs.getInt(17),
-        rs.getString(18),
-        rs.getTimestamp(19).toInstant(),
-        instant(rs, 20),
-        instant(rs, 21));
+        rs.getInt(18),
+        rs.getString(19),
+        rs.getTimestamp(20).toInstant(),
+        instant(rs, 21),
+        instant(rs, 22));
   }
 
   private static Instant instant(ResultSet rs, int column) throws SQLException {

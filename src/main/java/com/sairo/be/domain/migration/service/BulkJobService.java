@@ -17,6 +17,7 @@ import com.sairo.be.domain.migration.mapper.BulkJobMapper;
 import com.sairo.be.domain.migration.repository.BulkJobRepository;
 import com.sairo.be.domain.migration.repository.BulkJobRepository.Job;
 import com.sairo.be.domain.migration.repository.BulkJobRepository.NewJob;
+import com.sairo.be.domain.migration.repository.BulkJobRepository.Viewer;
 import com.sairo.be.domain.property.dto.request.PropertyListRequest;
 import com.sairo.be.domain.property.service.PropertyGuard;
 import com.sairo.be.domain.property.service.PropertyQueryService;
@@ -33,6 +34,7 @@ import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.VersionedId;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -106,7 +108,9 @@ public class BulkJobService {
             ? List.of()
             : repository
                 .activationReasons(
-                    principal.officeId(), plan.targets().stream().map(VersionedId::id).toList())
+                    principal.officeId(),
+                    plan.targets(),
+                    managerAvailable(principal, request.managingMembershipId()))
                 .stream()
                 .map(row -> new BulkJobPreviewResponse.Reason(row.reason(), row.count()))
                 .toList();
@@ -150,12 +154,24 @@ public class BulkJobService {
     return BulkJobMapper.toResponse(repository.find(officeId, id).orElseThrow());
   }
 
-  @Transactional(readOnly = true)
+  private boolean managerAvailable(StaffPrincipal principal, Long requested) {
+    return requested != null
+        || propertyGuard.canManage(principal.officeId(), principal.membershipId())
+        || propertyGuard.approvedOwner(principal.officeId()) != null;
+  }
+
+  @Transactional
   public BulkJobListResponse list(StaffPrincipal principal, PageQuery page) {
-    Long creator = principal.role() == StaffRole.OWNER ? null : principal.membershipId();
+    ImportPermissions.Access access = permissions.access(principal);
     List<Job> rows =
         repository.list(
-            principal.officeId(), creator, page.size() + 1, (long) page.page() * page.size());
+            principal.officeId(),
+            access.owner()
+                ? null
+                : new Viewer(principal.membershipId(), access.assigns(), access.imports()),
+            keptSince(),
+            page.size() + 1,
+            (long) page.page() * page.size());
     boolean hasNext = rows.size() > page.size();
     return new BulkJobListResponse(
         rows.stream().limit(page.size()).map(BulkJobMapper::toResponse).toList(),
@@ -164,12 +180,12 @@ public class BulkJobService {
         hasNext);
   }
 
-  @Transactional(readOnly = true)
+  @Transactional
   public BulkJobResponse get(StaffPrincipal principal, long jobId) {
     return BulkJobMapper.toResponse(visible(principal, jobId));
   }
 
-  @Transactional(readOnly = true)
+  @Transactional
   public BulkJobItemsResponse items(
       StaffPrincipal principal, long jobId, String result, String cursor, Integer size) {
     Job job = visible(principal, jobId);
@@ -191,12 +207,11 @@ public class BulkJobService {
   @Transactional
   public BulkJobResponse retry(StaffPrincipal principal, long jobId) {
     long officeId = principal.officeId();
-    Job seen = visible(principal, jobId);
-    requireAllowed(principal, seen.kind(), seen.sourceBatchId());
+    visible(principal, jobId);
     consent.requireWriteAllowed(officeId, CUSTOMER_DATA_SAVE);
     requireSlot(officeId);
-    Job job = repository.lock(jobId).orElseThrow(BulkJobService::notFound);
-    if (!job.status().retryable() || job.succeeded() + job.unchanged() == job.total()) {
+    Job job = repository.lock(jobId).filter(this::kept).orElseThrow(BulkJobService::notFound);
+    if (!job.status().retryable() || !job.hasRetryableItems()) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     repository.reopen(job, principal.membershipId(), principal.role().name(), clock.instant());
@@ -205,13 +220,25 @@ public class BulkJobService {
   }
 
   private Job visible(StaffPrincipal principal, long jobId) {
-    return repository
-        .find(principal.officeId(), jobId)
-        .filter(
-            job ->
-                principal.role() == StaffRole.OWNER
-                    || principal.membershipId().equals(job.createdByMembershipId()))
-        .orElseThrow(BulkJobService::notFound);
+    Job found =
+        repository
+            .find(principal.officeId(), jobId)
+            .filter(this::kept)
+            .filter(
+                job ->
+                    principal.role() == StaffRole.OWNER
+                        || principal.membershipId().equals(job.createdByMembershipId()))
+            .orElseThrow(BulkJobService::notFound);
+    requireAllowed(principal, found.kind(), found.sourceBatchId());
+    return found;
+  }
+
+  private boolean kept(Job job) {
+    return job.finishedAt() == null || !job.finishedAt().isBefore(keptSince());
+  }
+
+  private Instant keptSince() {
+    return clock.instant().minus(BulkJobPurger.RETENTION);
   }
 
   private void requireSlot(long officeId) {

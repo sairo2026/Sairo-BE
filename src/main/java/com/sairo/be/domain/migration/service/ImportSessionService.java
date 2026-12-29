@@ -240,7 +240,9 @@ public class ImportSessionService {
 
   @Transactional
   public void requireRoom(StaffPrincipal principal, long sessionId) {
-    own(principal, sessionId, true);
+    if (own(principal, sessionId, true).createdByMembershipId() != principal.membershipId()) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
     if (sessions.countFiles(sessionId) >= MAX_FILES) {
       throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
     }

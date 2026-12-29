@@ -6,6 +6,7 @@ import com.sairo.be.domain.migration.entity.BulkJobStatus;
 import com.sairo.be.domain.migration.repository.BulkJobRepository;
 import com.sairo.be.domain.migration.repository.BulkJobRepository.Item;
 import com.sairo.be.domain.migration.repository.BulkJobRepository.Job;
+import com.sairo.be.domain.migration.repository.BulkJobRepository.Recipient;
 import com.sairo.be.domain.property.service.PropertyCommandService;
 import com.sairo.be.domain.property.service.PropertyLifecycleService;
 import com.sairo.be.domain.task.service.WorkAssignmentService;
@@ -13,8 +14,6 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
-import com.sairo.be.global.port.OfficeConsentRestriction;
-import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.LogMasking;
 import com.sairo.be.global.support.OfficeMembershipLock;
@@ -47,7 +46,12 @@ public class BulkJobProcessor {
     }
   }
 
-  private record Outcome(BulkItemResult result, String reason) {}
+  private record Outcome(BulkItemResult result, String reason, Long assignedMembershipId) {
+
+    private Outcome(BulkItemResult result, String reason) {
+      this(result, reason, null);
+    }
+  }
 
   private final BulkJobRepository repository;
   private final ImportPermissions permissions;
@@ -55,8 +59,7 @@ public class BulkJobProcessor {
   private final PropertyLifecycleService lifecycle;
   private final WorkAssignmentService assignments;
   private final OfficeMembershipLock officeLock;
-  private final OfficeWriteRestriction writeRestriction;
-  private final OfficeConsentRestriction consent;
+  private final ImportWriteGate gate;
   private final NotificationPublisher notifications;
   private final TransactionTemplate transactions;
   private final Clock clock;
@@ -68,8 +71,7 @@ public class BulkJobProcessor {
       PropertyLifecycleService lifecycle,
       WorkAssignmentService assignments,
       OfficeMembershipLock officeLock,
-      OfficeWriteRestriction writeRestriction,
-      OfficeConsentRestriction consent,
+      ImportWriteGate gate,
       NotificationPublisher notifications,
       PlatformTransactionManager manager,
       Clock clock) {
@@ -79,8 +81,7 @@ public class BulkJobProcessor {
     this.lifecycle = lifecycle;
     this.assignments = assignments;
     this.officeLock = officeLock;
-    this.writeRestriction = writeRestriction;
-    this.consent = consent;
+    this.gate = gate;
     this.notifications = notifications;
     this.transactions = new TransactionTemplate(manager);
     this.transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -96,20 +97,26 @@ public class BulkJobProcessor {
             requireStillAllowed(job, actor);
             Outcome outcome = perform(job, actor, item);
             repository.record(
-                job.id(), item.itemNo(), outcome.result(), outcome.reason(), clock.instant());
+                job.id(),
+                token,
+                item.itemNo(),
+                outcome.result(),
+                outcome.reason(),
+                outcome.assignedMembershipId(),
+                clock.instant());
           });
     } catch (Stopped stopped) {
       fail(job, token, stopped.reason);
       return false;
     } catch (BusinessException exception) {
-      return recordFailure(job, token, item, reason(job.kind(), exception.getErrorCode()));
+      return recordFailure(job, actor, token, item, reason(job.kind(), exception.getErrorCode()));
     } catch (DataAccessException exception) {
       log.warn(
           "일괄 작업 항목 저장에 실패했습니다. jobId={} failureType={} sqlState={}",
           job.id(),
           exception.getClass().getSimpleName(),
           LogMasking.sqlState(exception));
-      return recordFailure(job, token, item, "TEMPORARY_ERROR");
+      return recordFailure(job, actor, token, item, "TEMPORARY_ERROR");
     }
   }
 
@@ -136,13 +143,27 @@ public class BulkJobProcessor {
     close(jobId, BulkJobStatus.CANCELLED, null);
   }
 
-  private boolean recordFailure(Job job, int token, Item item, String reason) {
-    return owned(
-        job,
-        token,
-        () ->
+  private boolean recordFailure(
+      Job job, StaffPrincipal actor, int token, Item item, String reason) {
+    try {
+      return owned(
+          job,
+          token,
+          () -> {
+            requireStillAllowed(job, actor);
             repository.record(
-                job.id(), item.itemNo(), BulkItemResult.FAILED, reason, clock.instant()));
+                job.id(),
+                token,
+                item.itemNo(),
+                BulkItemResult.FAILED,
+                reason,
+                null,
+                clock.instant());
+          });
+    } catch (Stopped stopped) {
+      fail(job, token, stopped.reason);
+      return false;
+    }
   }
 
   private boolean owned(Job job, int token, Runnable action) {
@@ -172,26 +193,24 @@ public class BulkJobProcessor {
     } catch (BusinessException exception) {
       throw new Stopped(PERMISSION_REVOKED);
     }
-    if (writeRestriction.businessDataWriteBlocked(job.officeId())) {
-      throw new Stopped(ErrorCode.OFFICE_WRITE_RESTRICTED.name());
-    }
-    if (consent.customerDataWriteBlocked(job.officeId())) {
-      throw new Stopped(ErrorCode.SUBPROCESSING_CONSENT_REQUIRED.name());
+    try {
+      gate.requireOfficeWritable(job.officeId());
+    } catch (BusinessException exception) {
+      throw new Stopped(exception.getErrorCode().name());
     }
   }
 
   private Outcome perform(Job job, StaffPrincipal actor, Item item) {
     return switch (job.kind()) {
       case PROPERTY_ACTIVATE -> {
-        String status =
-            properties
-                .activateInBulk(
-                    actor, item.targetId(), item.targetVersion(), job.managingMembershipId())
-                .status();
-        yield switch (status) {
-          case "ACTIVATED" -> new Outcome(BulkItemResult.SUCCEEDED, null);
-          case "ALREADY_ACTIVE" -> new Outcome(BulkItemResult.UNCHANGED, status);
-          default -> new Outcome(BulkItemResult.FAILED, status);
+        var activation =
+            properties.activateInBulk(
+                actor, item.targetId(), item.targetVersion(), job.managingMembershipId());
+        yield switch (activation.status()) {
+          case "ACTIVATED" ->
+              new Outcome(BulkItemResult.SUCCEEDED, null, activation.assignedMembershipId());
+          case "ALREADY_ACTIVE" -> new Outcome(BulkItemResult.UNCHANGED, activation.status());
+          default -> new Outcome(BulkItemResult.FAILED, activation.status());
         };
       }
       case PROPERTY_ASSIGN, CUSTOMER_ASSIGN ->
@@ -203,18 +222,20 @@ public class BulkJobProcessor {
                   item.targetVersion(),
                   job.managingMembershipId(),
                   job.onlyUnassigned()),
+              job.managingMembershipId(),
               "ALREADY_ASSIGNED");
       case PROPERTY_CATEGORY ->
           changed(
               lifecycle.changeCategoryInBulk(
                   actor, item.targetId(), item.targetVersion(), job.categoryId()),
+              null,
               "ALREADY_IN_CATEGORY");
     };
   }
 
-  private static Outcome changed(boolean changed, String unchangedReason) {
+  private static Outcome changed(boolean changed, Long assigned, String unchangedReason) {
     return changed
-        ? new Outcome(BulkItemResult.SUCCEEDED, null)
+        ? new Outcome(BulkItemResult.SUCCEEDED, null, assigned)
         : new Outcome(BulkItemResult.UNCHANGED, unchangedReason);
   }
 
@@ -233,19 +254,27 @@ public class BulkJobProcessor {
   private void close(long jobId, BulkJobStatus status, String reason) {
     repository.close(jobId, status, reason, clock.instant());
     Job job = repository.lock(jobId).orElseThrow();
-    Long manager = job.managingMembershipId();
-    int fresh = job.succeeded() - job.announced();
-    if (manager == null || manager == job.runByMembershipId() || fresh <= 0) {
-      return;
+    for (Recipient recipient : repository.unannouncedRecipients(jobId, job.announcedToken())) {
+      if (recipient.membershipId() != job.runByMembershipId()) {
+        notifications.publishToMembership(
+            recipient.membershipId(),
+            new Notice(
+                job.officeId(),
+                null,
+                "ASSIGNEE_CHANGED",
+                message(job.kind(), recipient.count()),
+                "NONE",
+                null));
+      }
     }
-    repository.markAnnounced(jobId, job.succeeded());
-    String message =
-        switch (job.kind()) {
-          case CUSTOMER_ASSIGN -> "고객 " + fresh + "명의 담당자로 지정되었습니다.";
-          case PROPERTY_ASSIGN -> "매물 " + fresh + "건의 담당자로 지정되었습니다.";
-          default -> "담당자가 비어 있던 매물의 담당자로 지정되었습니다. 매물 " + fresh + "건이 활성화되었습니다.";
-        };
-    notifications.publishToMembership(
-        manager, new Notice(job.officeId(), null, "ASSIGNEE_CHANGED", message, "NONE", null));
+    repository.markAnnounced(jobId);
+  }
+
+  private static String message(BulkJobKind kind, int count) {
+    return switch (kind) {
+      case CUSTOMER_ASSIGN -> "고객 " + count + "명의 담당자로 지정되었습니다.";
+      case PROPERTY_ASSIGN -> "매물 " + count + "건의 담당자로 지정되었습니다.";
+      default -> "담당자가 비어 있던 매물의 담당자로 지정되었습니다. 매물 " + count + "건이 활성화되었습니다.";
+    };
   }
 }

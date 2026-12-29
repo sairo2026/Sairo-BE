@@ -62,6 +62,7 @@ public class ImportRunDispatcher implements DisposableBean {
       Long mappingVersionId,
       Instant generation,
       Long managingMembershipId) {
+    batches.markGeneration(batchId, generation);
     AfterCommit.run(
         () -> {
           active.put(batchId, generation);

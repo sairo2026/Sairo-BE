@@ -55,6 +55,7 @@ public class ExportService {
     CANCELLED
   }
 
+  private final ImportPermissions permissions;
   private final ExportJobJdbcRepository jobRepository;
   private final ExportDispatcher dispatcher;
   private final ObjectStorage objectStorage;
@@ -64,6 +65,7 @@ public class ExportService {
   private final Clock clock;
 
   public ExportService(
+      ImportPermissions permissions,
       ExportJobJdbcRepository jobRepository,
       ExportDispatcher dispatcher,
       ObjectStorage objectStorage,
@@ -71,6 +73,7 @@ public class ExportService {
       StepUpState stepUpState,
       AdvisoryLock advisoryLock,
       Clock clock) {
+    this.permissions = permissions;
     this.jobRepository = jobRepository;
     this.dispatcher = dispatcher;
     this.objectStorage = objectStorage;
@@ -82,6 +85,7 @@ public class ExportService {
 
   @Transactional
   public ExportCreateResponse create(StaffPrincipal principal, HttpSession session, JsonNode body) {
+    permissions.requireAgentOrOwner(principal);
     ExportCreateRequest request = ImportSupportRequestParser.exportCreate(body);
     boolean owner = principal.role() == StaffRole.OWNER;
     if (request.scope().equals("FULL")) {
@@ -166,8 +170,9 @@ public class ExportService {
     return toResult(current, null, null);
   }
 
-  @Transactional(readOnly = true)
+  @Transactional
   public ExportSummaryResponse summary(StaffPrincipal principal) {
+    permissions.requireAgentOrOwner(principal);
     Long creator = principal.role() == StaffRole.OWNER ? null : principal.membershipId();
     return new ExportSummaryResponse(
         TimeRules.toDisplayOffset(
@@ -175,7 +180,7 @@ public class ExportService {
         jobRepository.countPending(principal.officeId(), creator));
   }
 
-  @Transactional(readOnly = true)
+  @Transactional
   public ExportEventsResponse events(StaffPrincipal principal, Long exportId) {
     Row job = visible(principal, exportId);
     return new ExportEventsResponse(
@@ -190,6 +195,7 @@ public class ExportService {
   }
 
   private Row visible(StaffPrincipal principal, Long exportId) {
+    permissions.requireAgentOrOwner(principal);
     Row job =
         jobRepository
             .findByIdAndOffice(exportId, principal.officeId())
@@ -253,9 +259,10 @@ public class ExportService {
     return toResult(job, url, urlExpiresAt);
   }
 
-  @Transactional(readOnly = true)
+  @Transactional
   public PageResponse<ExportListItem> list(
       StaffPrincipal principal, String status, Integer page, Integer size) {
+    permissions.requireAgentOrOwner(principal);
     PageQuery pageQuery = PageQuery.of(page, size);
     Set<Status> statuses = StatusFilter.parse(status, Status.class, EnumSet.allOf(Status.class));
     List<String> names = statuses.stream().map(Status::name).toList();
@@ -293,13 +300,15 @@ public class ExportService {
         total);
   }
 
-  @Transactional(readOnly = true)
+  @Transactional
   public ExportAllowedTablesResponse allowedTables(StaffPrincipal principal) {
+    permissions.requireAgentOrOwner(principal);
     return tablesFor(principal.role() == StaffRole.OWNER, principal.officeId());
   }
 
   @Transactional
   public ExportAllowedTablesResponse updatePolicy(StaffPrincipal principal, JsonNode body) {
+    permissions.requireAgentOrOwner(principal);
     ExportPolicyUpdateRequest request = ImportSupportRequestParser.exportPolicy(body);
     advisoryLock.lockForTransaction("export-policy:" + principal.officeId());
     jobRepository.replaceAllowedTables(principal.officeId(), request.allowedTables());

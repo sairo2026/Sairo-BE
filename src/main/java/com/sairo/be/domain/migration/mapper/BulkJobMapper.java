@@ -24,7 +24,7 @@ public final class BulkJobMapper {
         unprocessed,
         job.failureReason(),
         job.status().active(),
-        job.status().retryable() && job.failed() + unprocessed > 0,
+        job.status().retryable() && job.hasRetryableItems(),
         job.managingMembershipId(),
         job.categoryId(),
         job.sourceBatchId(),

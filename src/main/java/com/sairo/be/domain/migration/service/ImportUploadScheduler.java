@@ -29,21 +29,14 @@ public class ImportUploadScheduler {
     this.clock = clock;
   }
 
-  @Scheduled(initialDelayString = "PT1M", fixedDelayString = "PT1M")
-  @SchedulerLock(name = "import-upload-resume", lockAtMostFor = "PT2M", lockAtLeastFor = "PT5S")
-  public void resume() {
-    uploads
-        .findStalled(clock.instant().minus(ImportUploadSplitter.STALE), LIMIT)
-        .forEach(splitter::dispatch);
-  }
-
   @Scheduled(initialDelayString = "PT10M", fixedDelayString = "PT30M")
   @SchedulerLock(name = "import-upload-purge", lockAtMostFor = "PT10M", lockAtLeastFor = "PT30S")
   public void purge() {
     Instant now = clock.instant();
     Instant idle = now.minus(ImportLargeUploadPolicy.IDLE_LIMIT);
     int cancelled = uploads.cancelIdle(idle, now);
-    for (Long uploadId : uploads.findWithLeftoverParts(idle, LIMIT)) {
+    uploads.expireFailed(idle, now);
+    for (Long uploadId : uploads.findWithLeftoverParts(LIMIT)) {
       try {
         splitter.deleteParts(uploadId);
       } catch (RuntimeException exception) {

@@ -87,11 +87,7 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
     int recovered =
         new com.sairo.be.domain.migration.service.ImportStuckBatchRecovery(
                 org.springframework.jdbc.core.simple.JdbcClient.create(jdbcTemplate),
-                importRunTransactions,
-                org.mockito.Mockito.mock(
-                    com.sairo.be.domain.migration.service.ImportRunDispatcher.class),
-                org.mockito.Mockito.mock(
-                    com.sairo.be.domain.migration.repository.ImportSupportJdbcRepository.class))
+                importRunTransactions)
             .recover();
 
     assertThat(recovered).isEqualTo(1);

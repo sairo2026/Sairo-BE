@@ -181,6 +181,7 @@ public class ImportBatch {
     boolean allFailed = succeeded == 0 && failed > 0;
     this.status = allFailed ? ImportBatchStatus.FAILED : ImportBatchStatus.COMPLETED;
     this.cancellableUntil = createdAny ? now.plus(CANCEL_WINDOW) : null;
+    clearRun();
     this.failureReason = failed > 0 ? failed + "건이 처리에 실패했습니다." : null;
   }
 
@@ -198,6 +199,15 @@ public class ImportBatch {
     this.status = ImportBatchStatus.FAILED;
     this.cancellableUntil = createdAny ? now.plus(CANCEL_WINDOW) : null;
     this.failureReason = reason;
+    clearRun();
+  }
+
+  private void clearRun() {
+    this.runHeartbeatAt = null;
+    this.runMembershipId = null;
+    this.runManagingMembershipId = null;
+    this.runMappingVersionId = null;
+    this.runAttempts = null;
   }
 
   public boolean isCancelWindowOpen(Instant now) {

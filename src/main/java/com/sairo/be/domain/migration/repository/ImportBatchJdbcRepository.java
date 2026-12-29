@@ -4,6 +4,7 @@ import com.sairo.be.domain.migration.entity.ImportNotCancelledItem;
 import com.sairo.be.domain.migration.entity.ImportSheetInfo;
 import com.sairo.be.domain.migration.entity.ImportTargetType;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -207,5 +208,36 @@ public class ImportBatchJdbcRepository {
         .param("id", batchId)
         .param("generation", Timestamp.from(generation))
         .update();
+  }
+
+  public void markGeneration(long batchId, Instant generation) {
+    jdbcClient
+        .sql(
+            "UPDATE import_batch SET run_generation = updated_at WHERE id = :id"
+                + " AND status = 'EXECUTING' AND updated_at = :generation")
+        .param("id", batchId)
+        .param("generation", Timestamp.from(generation))
+        .update();
+  }
+
+  public boolean ownsRunInfo(long batchId) {
+    return jdbcClient
+        .sql("SELECT COALESCE(run_generation = updated_at, false) FROM import_batch WHERE id = :id")
+        .param("id", batchId)
+        .query(Boolean.class)
+        .single();
+  }
+
+  public List<Long> findLostRuns(Duration lost, int limit) {
+    return jdbcClient
+        .sql(
+            "SELECT id FROM import_batch WHERE status = 'EXECUTING'"
+                + " AND run_generation = updated_at"
+                + " AND run_heartbeat_at < now() - make_interval(secs => :seconds)"
+                + " ORDER BY id LIMIT :limit")
+        .param("seconds", lost.toSeconds())
+        .param("limit", limit)
+        .query(Long.class)
+        .list();
   }
 }

@@ -60,6 +60,7 @@ class BulkJobProcessorTest {
           0,
           0,
           0,
+          0,
           null,
           NOW,
           NOW,
@@ -76,8 +77,8 @@ class BulkJobProcessorTest {
           mock(PropertyLifecycleService.class),
           assignments,
           mock(OfficeMembershipLock.class),
-          mock(OfficeWriteRestriction.class),
-          consent,
+          new ImportWriteGate(
+              mock(ImportPermissions.class), mock(OfficeWriteRestriction.class), consent),
           mock(NotificationPublisher.class),
           mock(PlatformTransactionManager.class),
           Clock.fixed(NOW, ZoneOffset.UTC));

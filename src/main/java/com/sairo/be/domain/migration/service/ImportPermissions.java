@@ -20,12 +20,21 @@ public class ImportPermissions {
 
   public record Result(boolean allowed) {}
 
+  public record Access(boolean owner, boolean assigns, boolean imports) {}
+
   private record Member(long id, long userId, long version, String role) {}
 
   @Transactional
   public Result mine(StaffPrincipal actor) {
     Member me = current(actor);
     return new Result("OWNER".equals(me.role()) || granted(actor.officeId(), me));
+  }
+
+  @Transactional
+  public Access access(StaffPrincipal actor) {
+    Member me = current(actor);
+    boolean owner = "OWNER".equals(me.role());
+    return new Access(owner, !"DEPUTY".equals(me.role()), owner || granted(actor.officeId(), me));
   }
 
   @Transactional

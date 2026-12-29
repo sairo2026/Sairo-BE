@@ -209,7 +209,12 @@ public class PropertyCommandService {
     return saved;
   }
 
-  public record Activation(String status, Long version) {}
+  public record Activation(String status, Long version, Long assignedMembershipId) {
+
+    public Activation(String status, Long version) {
+      this(status, version, null);
+    }
+  }
 
   /** Caller has verified and locked the import batch and the office membership set. */
   @Transactional
@@ -285,7 +290,10 @@ public class PropertyCommandService {
       return new Activation("READY", version);
     }
     applyPatch(principal, propertyId, version, patch, notifyManager);
-    return new Activation("ACTIVATED", property.getVersion());
+    return new Activation(
+        "ACTIVATED",
+        property.getVersion(),
+        current == null ? attributes.managingMembershipId() : null);
   }
 
   private Long defaultManager(StaffPrincipal principal) {
