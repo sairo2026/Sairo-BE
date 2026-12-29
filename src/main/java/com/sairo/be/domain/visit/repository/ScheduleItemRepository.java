@@ -67,6 +67,17 @@ public class ScheduleItemRepository {
         .single();
   }
 
+  public void reserveTravel(Long itemId, Instant travelStartsAt, Instant travelEndsAt) {
+    jdbcClient
+        .sql(
+            "UPDATE visit_schedule_item SET travel_starts_at = :start, travel_ends_at = :end WHERE"
+                + " id = :id")
+        .param("start", Timestamp.from(travelStartsAt))
+        .param("end", Timestamp.from(travelEndsAt))
+        .param("id", itemId)
+        .update();
+  }
+
   public Long insertCompleted(
       Long coordinationId,
       Long officeId,

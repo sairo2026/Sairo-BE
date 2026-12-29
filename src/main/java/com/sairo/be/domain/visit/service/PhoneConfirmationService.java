@@ -102,6 +102,7 @@ public class PhoneConfirmationService {
   private final VisitConfirmationRecorder recorder;
   private final AdvisoryLock advisoryLock;
   private final OfficeConsentRestriction consentRestriction;
+  private final VisitIntentResolver intentResolver;
   private final EntityManager entityManager;
   private final Clock clock;
 
@@ -123,6 +124,7 @@ public class PhoneConfirmationService {
       VisitConfirmationRecorder recorder,
       AdvisoryLock advisoryLock,
       OfficeConsentRestriction consentRestriction,
+      VisitIntentResolver intentResolver,
       EntityManager entityManager,
       Clock clock) {
     this.policy = policy;
@@ -142,6 +144,7 @@ public class PhoneConfirmationService {
     this.recorder = recorder;
     this.advisoryLock = advisoryLock;
     this.consentRestriction = consentRestriction;
+    this.intentResolver = intentResolver;
     this.entityManager = entityManager;
     this.clock = clock;
   }
@@ -359,11 +362,14 @@ public class PhoneConfirmationService {
       violated.add(0, VisitFeasibility.DEPUTY_VISIT_LOCKED);
     }
     Set<String> overridden = new LinkedHashSet<>();
-    if (input.outside()) {
+    if (input.outside()
+        && intentResolver.approverConsentStands(condition, input.approverConsentedAt())) {
       violated.stream().filter(APPROVER_EXCEPTIONS::contains).forEach(overridden::add);
       violated.removeAll(overridden);
     }
-    if (input.customerMethod() != null) {
+    if (input.customerMethod() != null
+        && intentResolver.customerConsentStands(
+            coordination.getId(), input.customerConsentedAt())) {
       violated.remove(VisitRequestChecker.CUSTOMER_TIME_MISMATCH);
     }
     if (!violated.isEmpty()) {

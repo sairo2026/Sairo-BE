@@ -36,6 +36,7 @@ import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.TimeRules;
+import jakarta.persistence.EntityManager;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -92,6 +93,7 @@ public class StaffCoordinationService {
   private final ManagingMemberDirectory memberDirectory;
   private final AdvisoryLock advisoryLock;
   private final OfficeConsentRestriction consentRestriction;
+  private final EntityManager entityManager;
   private final Clock clock;
 
   public StaffCoordinationService(
@@ -113,6 +115,7 @@ public class StaffCoordinationService {
       ManagingMemberDirectory memberDirectory,
       AdvisoryLock advisoryLock,
       OfficeConsentRestriction consentRestriction,
+      EntityManager entityManager,
       Clock clock) {
     this.policy = policy;
     this.access = access;
@@ -132,6 +135,7 @@ public class StaffCoordinationService {
     this.memberDirectory = memberDirectory;
     this.advisoryLock = advisoryLock;
     this.consentRestriction = consentRestriction;
+    this.entityManager = entityManager;
     this.clock = clock;
   }
 
@@ -302,9 +306,8 @@ public class StaffCoordinationService {
         now);
     if (recorder.allConfirmed(coordination)) {
       recorder.advanceToApplying(coordination, principal.membershipId(), "남은 후보 매물 건너뛰기");
-      statusService.move(
+      recorder.conclude(
           coordination,
-          CoordinationStatus.CONFIRMED,
           StatusChangeSource.STAFF,
           principal.membershipId(),
           "건너뛴 매물을 빼고 모든 후보 매물이 확정되었다.");
@@ -316,6 +319,9 @@ public class StaffCoordinationService {
   public StaffCoordinationChangeResponse restore(
       StaffPrincipal principal, Long coordinationId, Long candidateId, long expectedVersion) {
     requireAgent(principal);
+    Set<String> lockKeys = scheduleLockKeys(access.view(principal, coordinationId));
+    advisoryLock.lockAllForTransaction(lockKeys);
+    entityManager.clear();
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     VisitCoordination coordination = access.lock(principal, coordinationId);
     VisitCandidateProperty candidate = candidate(coordinationId, candidateId);
@@ -323,8 +329,12 @@ public class StaffCoordinationService {
       return response(coordination);
     }
     requireStatus(coordination, expectedVersion, RESTORABLE);
+    if (!scheduleLockKeys(coordination).equals(lockKeys)) {
+      throw BusinessException.versionConflict(coordination.getVersion());
+    }
     candidate.restore();
     candidateRepository.saveAndFlush(candidate);
+    recorder.reserveTravel(coordination, now);
     staffRepository.recordEvent(
         principal.officeId(),
         coordinationId,
@@ -443,6 +453,17 @@ public class StaffCoordinationService {
             coordinationId,
             linkRepository.findFirstByCoordinationIdOrderByIdDesc(coordinationId).orElse(null))
         .fromStaff();
+  }
+
+  private Set<String> scheduleLockKeys(VisitCoordination coordination) {
+    Set<String> keys =
+        coordination.getCustomerId() == null
+            ? new LinkedHashSet<>()
+            : contextFactory.customerLockKeys(coordination);
+    keys.add(
+        ScheduleLockKeys.manager(
+            coordination.getOfficeId(), coordination.getManagerMembershipId()));
+    return keys;
   }
 
   private void requireAgent(StaffPrincipal principal) {

@@ -12,12 +12,11 @@ import com.sairo.be.domain.visit.repository.ScheduleBusyRepository.BusyVisit;
 import com.sairo.be.domain.visit.repository.ScheduleItemRepository;
 import com.sairo.be.domain.visit.repository.ScheduleItemRepository.ItemRow;
 import com.sairo.be.domain.visit.repository.StaffCoordinationRepository;
-import com.sairo.be.domain.visit.repository.StaffCoordinationRepository.AvailabilityRow;
 import com.sairo.be.domain.visit.repository.VisitCandidatePropertyRepository;
 import com.sairo.be.domain.visit.repository.VisitCustomerLinkRepository;
-import com.sairo.be.domain.visit.repository.VisitCustomerTimeSlotRepository;
 import com.sairo.be.domain.visit.service.VisitFeasibility.Context;
 import com.sairo.be.domain.visit.service.VisitFeasibility.OrderBounds;
+import com.sairo.be.domain.visit.service.VisitIntentResolver.CustomerTimes;
 import com.sairo.be.domain.visit.service.VisitRequestChecker.Slot;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -25,8 +24,6 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
@@ -39,31 +36,28 @@ public class FeasibilityContextFactory {
   private final ConfirmedVisitRepository confirmedVisits;
   private final ScheduleBusyRepository busyRepository;
   private final VisitCustomerLinkRepository linkRepository;
-  private final VisitCustomerTimeSlotRepository slotRepository;
   private final VisitCandidatePropertyRepository candidateRepository;
   private final ScheduleItemRepository itemRepository;
   private final StaffCoordinationRepository staffRepository;
-  private final StaffCoordinationPolicy staffPolicy;
+  private final VisitIntentResolver intentResolver;
 
   public FeasibilityContextFactory(
       ApproverConditionRowRepository rowRepository,
       ConfirmedVisitRepository confirmedVisits,
       ScheduleBusyRepository busyRepository,
       VisitCustomerLinkRepository linkRepository,
-      VisitCustomerTimeSlotRepository slotRepository,
       VisitCandidatePropertyRepository candidateRepository,
       ScheduleItemRepository itemRepository,
       StaffCoordinationRepository staffRepository,
-      StaffCoordinationPolicy staffPolicy) {
+      VisitIntentResolver intentResolver) {
     this.rowRepository = rowRepository;
     this.confirmedVisits = confirmedVisits;
     this.busyRepository = busyRepository;
     this.linkRepository = linkRepository;
-    this.slotRepository = slotRepository;
     this.candidateRepository = candidateRepository;
     this.itemRepository = itemRepository;
     this.staffRepository = staffRepository;
-    this.staffPolicy = staffPolicy;
+    this.intentResolver = intentResolver;
   }
 
   public ConditionSpec specOf(VisitApproverCondition condition) {
@@ -79,8 +73,6 @@ public class FeasibilityContextFactory {
         rowRepository.dateRulesOf(condition.getId()));
   }
 
-  public record CustomerTimes(List<Slot> slots, Instant respondedAt, boolean fromStaff) {}
-
   public List<Slot> customerSlots(Long coordinationId) {
     return customerTimes(
             coordinationId,
@@ -89,41 +81,7 @@ public class FeasibilityContextFactory {
   }
 
   public CustomerTimes customerTimes(Long coordinationId, VisitCustomerLink link) {
-    boolean responded = link != null && link.getResponseVersion() > 0;
-    if (staffPolicy.enabled()) {
-      Optional<AvailabilityRow> recorded =
-          staffRepository
-              .latestAvailability(coordinationId)
-              .filter(row -> heardAfterCustomer(coordinationId, row));
-      if (recorded.isPresent()) {
-        return new CustomerTimes(
-            staffRepository.slotsOf(recorded.get().id()).stream()
-                .map(slot -> new Slot(slot.startsAt(), slot.endsAt()))
-                .toList(),
-            recorded.get().heardAt(),
-            true);
-      }
-    }
-    if (!responded) {
-      return new CustomerTimes(List.of(), link == null ? null : link.getRespondedAt(), false);
-    }
-    return new CustomerTimes(
-        slotRepository
-            .findByCustomerLinkIdAndResponseVersionOrderByStartsAtAscIdAsc(
-                link.getId(), link.getResponseVersion())
-            .stream()
-            .map(slot -> new Slot(slot.getStartsAt(), slot.getEndsAt()))
-            .toList(),
-        link.getRespondedAt(),
-        false);
-  }
-
-  private boolean heardAfterCustomer(Long coordinationId, AvailabilityRow row) {
-    return linkRepository.findByCoordinationIdOrderByIdDesc(coordinationId).stream()
-        .filter(link -> link.getResponseVersion() > 0)
-        .map(VisitCustomerLink::getRespondedAt)
-        .filter(Objects::nonNull)
-        .allMatch(respondedAt -> row.heardAt().isAfter(respondedAt));
+    return intentResolver.customerTimes(coordinationId, link);
   }
 
   public Set<String> customerLockKeys(VisitCoordination coordination) {

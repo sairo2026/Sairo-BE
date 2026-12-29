@@ -6,6 +6,7 @@ import com.sairo.be.domain.visit.entity.CoordinationStatus;
 import com.sairo.be.domain.visit.entity.RequestNoticeType;
 import com.sairo.be.domain.visit.entity.RequestStatus;
 import com.sairo.be.domain.visit.entity.RequestStatusSource;
+import com.sairo.be.domain.visit.entity.RescheduleTriggerType;
 import com.sairo.be.domain.visit.entity.StatusChangeSource;
 import com.sairo.be.domain.visit.entity.VisitApproverCondition;
 import com.sairo.be.domain.visit.entity.VisitCandidateProperty;
@@ -14,12 +15,18 @@ import com.sairo.be.domain.visit.entity.VisitRequest;
 import com.sairo.be.domain.visit.entity.VisitRequestNotice;
 import com.sairo.be.domain.visit.repository.ApproverSelectionRepository;
 import com.sairo.be.domain.visit.repository.ApproverSelectionRepository.PendingRow;
+import com.sairo.be.domain.visit.repository.ScheduleBusyRepository;
+import com.sairo.be.domain.visit.repository.ScheduleBusyRepository.BusyVisit;
 import com.sairo.be.domain.visit.repository.ScheduleItemRepository;
+import com.sairo.be.domain.visit.repository.ScheduleItemRepository.ItemRow;
 import com.sairo.be.domain.visit.repository.VisitCandidatePropertyRepository;
 import com.sairo.be.domain.visit.repository.VisitCoordinationRepository;
 import com.sairo.be.domain.visit.repository.VisitRequestNoticeRepository;
 import com.sairo.be.domain.visit.repository.VisitRequestRepository;
 import com.sairo.be.domain.visit.service.ConditionSpec.RuleItem;
+import com.sairo.be.domain.visit.service.ScheduleStateService.ItemState;
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.VisitWorkHooks;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Duration;
@@ -28,7 +35,10 @@ import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.TreeSet;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
@@ -39,13 +49,17 @@ import org.springframework.transaction.annotation.Transactional;
 @Component
 public class VisitConfirmationRecorder {
 
+  private static final String RECHECK_REASON = "확정한 방문 가운데 다시 정해야 하는 방문이 있다.";
+
   private final VisitCandidatePropertyRepository candidateRepository;
   private final VisitCoordinationRepository coordinationRepository;
   private final VisitRequestRepository requestRepository;
   private final VisitRequestNoticeRepository noticeRepository;
   private final ApproverSelectionRepository selectionRepository;
   private final ScheduleItemRepository itemRepository;
+  private final ScheduleBusyRepository busyRepository;
   private final ScheduleOutcomeService outcomeService;
+  private final ScheduleStateService stateService;
   private final VisitRequestStatusService requestStatusService;
   private final CoordinationStatusService coordinationStatusService;
   private final FeasibilityContextFactory contextFactory;
@@ -60,7 +74,9 @@ public class VisitConfirmationRecorder {
       VisitRequestNoticeRepository noticeRepository,
       ApproverSelectionRepository selectionRepository,
       ScheduleItemRepository itemRepository,
+      ScheduleBusyRepository busyRepository,
       ScheduleOutcomeService outcomeService,
+      ScheduleStateService stateService,
       VisitRequestStatusService requestStatusService,
       CoordinationStatusService coordinationStatusService,
       FeasibilityContextFactory contextFactory,
@@ -73,7 +89,9 @@ public class VisitConfirmationRecorder {
     this.noticeRepository = noticeRepository;
     this.selectionRepository = selectionRepository;
     this.itemRepository = itemRepository;
+    this.busyRepository = busyRepository;
     this.outcomeService = outcomeService;
+    this.stateService = stateService;
     this.requestStatusService = requestStatusService;
     this.coordinationStatusService = coordinationStatusService;
     this.contextFactory = contextFactory;
@@ -164,15 +182,74 @@ public class VisitConfirmationRecorder {
     if (change) {
       outcomeService.settle(coordination, source, actorMembershipId, "변경 신청 확정");
     } else if (allConfirmed(coordination)) {
-      coordinationStatusService.move(
-          coordination,
-          CoordinationStatus.CONFIRMED,
-          source,
-          actorMembershipId,
-          "모든 후보 매물이 확정되었다.");
+      conclude(coordination, source, actorMembershipId, "모든 후보 매물이 확정되었다.");
     } else {
       requestStatusService.reopenIfNoActive(
           coordination, requestSource, actorMembershipId, "확정되지 않은 매물에 새 신청을 받는다.");
+    }
+  }
+
+  @Transactional(propagation = Propagation.MANDATORY)
+  public void conclude(
+      VisitCoordination coordination,
+      StatusChangeSource source,
+      Long actorMembershipId,
+      String reason) {
+    List<ItemRow> items = itemRepository.listByCoordination(coordination.getId());
+    Map<Long, ItemState> states = stateService.states(coordination, items);
+    if (!stateService.hasAffected(states)) {
+      coordinationStatusService.move(
+          coordination, CoordinationStatus.CONFIRMED, source, actorMembershipId, reason);
+      return;
+    }
+    Optional<Long> revoked = stateService.revokedApproval(items, states);
+    if (revoked.isPresent()) {
+      coordinationStatusService.raiseAccessRevoked(
+          coordination, revoked.get(), source, actorMembershipId, RECHECK_REASON);
+    } else {
+      coordinationStatusService.raiseReschedule(
+          coordination,
+          RescheduleTriggerType.SCHEDULE_CHANGED,
+          source,
+          actorMembershipId,
+          RECHECK_REASON);
+    }
+  }
+
+  @Transactional(propagation = Propagation.MANDATORY)
+  public void reserveTravel(VisitCoordination coordination, Instant now) {
+    List<VisitCandidateProperty> all =
+        candidateRepository.findByCoordinationIdAndSkippedAtIsNullOrderBySortOrderAscIdAsc(
+            coordination.getId());
+    Map<Long, Integer> travelMinutes = new HashMap<>();
+    for (VisitCandidateProperty candidate : all.subList(0, all.size() - 1)) {
+      travelMinutes.put(candidate.getId(), candidate.getTravelDurationMinutes());
+    }
+    for (ItemRow item : itemRepository.listByCoordination(coordination.getId())) {
+      Integer minutes = travelMinutes.get(item.candidatePropertyId());
+      if (minutes == null
+          || minutes <= 0
+          || !"SCHEDULED".equals(item.result())
+          || item.endAt() == null
+          || item.travelEndsAt() != null
+          || !item.endAt().isAfter(now)) {
+        continue;
+      }
+      Instant arrival = item.endAt().plus(minutes, ChronoUnit.MINUTES);
+      List<BusyVisit> busy =
+          new ArrayList<>(busyRepository.forManager(coordination.getManagerMembershipId()));
+      if (coordination.getCustomerId() != null) {
+        busy.addAll(contextFactory.customerBusy(coordination));
+      }
+      if (busy.stream()
+          .filter(visit -> !visit.itemId().equals(item.id()))
+          .anyMatch(
+              visit -> TimeRules.overlaps(item.endAt(), arrival, visit.startAt(), visit.endAt()))) {
+        throw BusinessException.withDetails(
+            ErrorCode.APPROVER_CONDITION_VIOLATED,
+            Map.of("violatedRules", List.of(VisitFeasibility.TRAVEL_CONFLICT)));
+      }
+      itemRepository.reserveTravel(item.id(), item.endAt(), arrival);
     }
   }
 

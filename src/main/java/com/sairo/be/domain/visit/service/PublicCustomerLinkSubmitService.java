@@ -140,7 +140,7 @@ public class PublicCustomerLinkSubmitService {
             ? null
             : HmacSupport.sha256Hex(idempotencyKey);
     boolean staffTimes = contextFactory.customerTimes(coordinationId, link).fromStaff();
-    if (isRetry(keyHash, link, submission.slots(), staffTimes)) {
+    if (isRetry(keyHash, link, submission.slots())) {
       return response(coordination, link);
     }
     if (submission.slots().isEmpty() && !staffTimes && !hasSubmittedSlots(link)) {
@@ -183,11 +183,10 @@ public class PublicCustomerLinkSubmitService {
     }
   }
 
-  private boolean isRetry(
-      String keyHash, VisitCustomerLink link, Set<Slot> slots, boolean staffTimes) {
+  private boolean isRetry(String keyHash, VisitCustomerLink link, Set<Slot> slots) {
     if (keyHash == null
         || link.getResponseVersion() == 0
-        || (staffTimes && !keyHash.equals(link.getResponseKeyHash()))) {
+        || !keyHash.equals(link.getResponseKeyHash())) {
       return false;
     }
     Set<Slot> current = new LinkedHashSet<>();
