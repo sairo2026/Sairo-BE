@@ -3,7 +3,7 @@ SET LOCAL lock_timeout = '3s';
 ALTER TABLE work_assignment_event
     DROP CONSTRAINT work_assignment_event_target_type_check,
     ADD CONSTRAINT work_assignment_event_target_type_check
-        CHECK (target_type IN ('CUSTOMER', 'PROPERTY', 'TASK', 'CONTRACT', 'VISIT'));
+        CHECK (target_type IN ('CUSTOMER', 'PROPERTY', 'TASK', 'CONTRACT', 'VISIT')) NOT VALID;
 
 CREATE TABLE work_delegation (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -29,6 +29,7 @@ CREATE TABLE work_delegation_item (
     delegation_id bigint NOT NULL REFERENCES work_delegation(id) ON DELETE CASCADE,
     target_type varchar(10) NOT NULL CHECK (target_type IN ('CUSTOMER', 'PROPERTY', 'TASK', 'CONTRACT', 'VISIT')),
     target_id bigint NOT NULL,
+    event_id bigint NOT NULL,
     closed_at timestamptz,
     PRIMARY KEY (delegation_id, target_type, target_id)
 );
@@ -54,11 +55,11 @@ CREATE INDEX ix_open_task_office_waiting ON open_task (office_id, task_id DESC)
 CREATE TABLE customer_inquiry (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     office_id bigint NOT NULL REFERENCES office(id) ON DELETE CASCADE,
-    customer_id bigint NOT NULL REFERENCES customer(id) ON DELETE CASCADE,
+    customer_id bigint NOT NULL REFERENCES customer(id),
     role varchar(10) NOT NULL CHECK (role IN ('DEMAND', 'OWNER', 'OCCUPANT')),
     title varchar(100),
     demand_condition_id bigint REFERENCES customer_demand_condition(id) ON DELETE SET NULL,
-    property_id bigint REFERENCES property(id) ON DELETE SET NULL,
+    property_id bigint REFERENCES property(id),
     status varchar(12) NOT NULL CHECK (status IN ('INQUIRY', 'CONTACTED', 'RECOMMENDED', 'VISITED', 'CONTRACTED', 'ON_HOLD', 'FAILED')),
     status_note varchar(200),
     status_changed_at timestamptz NOT NULL,
@@ -96,15 +97,33 @@ CREATE TABLE customer_contact_hours (
     version bigint NOT NULL DEFAULT 1
 );
 
-CREATE INDEX ix_contract_office_manager_open ON contract (office_id, managing_membership_id, id DESC)
-    WHERE contract_status IN ('DRAFT', 'SIGNED');
-
 DO $$
 BEGIN
     IF current_setting('sairo.defer_customer_phone_pair_backfill', true) IS DISTINCT FROM 'on' THEN
-        CREATE INDEX ix_property_office_manager_updated
-            ON property (office_id, managing_membership_id, updated_at DESC, id DESC)
-            WHERE deleted_at IS NULL;
+        IF to_regclass('public.ix_contract_office_manager_open') IS NULL THEN
+            CREATE INDEX ix_contract_office_manager_open ON contract (office_id, managing_membership_id, id DESC)
+                WHERE contract_status IN ('DRAFT', 'SIGNED');
+        ELSIF NOT EXISTS (
+            SELECT 1 FROM pg_index
+            WHERE indexrelid = 'public.ix_contract_office_manager_open'::regclass
+              AND indrelid = 'public.contract'::regclass
+              AND indisvalid
+        ) THEN
+            RAISE EXCEPTION 'ix_contract_office_manager_open index is not valid';
+        END IF;
+        IF to_regclass('public.ix_property_office_manager_updated') IS NULL THEN
+            CREATE INDEX ix_property_office_manager_updated ON property (office_id, managing_membership_id, updated_at DESC, id DESC)
+                WHERE deleted_at IS NULL;
+        ELSIF NOT EXISTS (
+            SELECT 1 FROM pg_index
+            WHERE indexrelid = 'public.ix_property_office_manager_updated'::regclass
+              AND indrelid = 'public.property'::regclass
+              AND indisvalid
+        ) THEN
+            RAISE EXCEPTION 'ix_property_office_manager_updated index is not valid';
+        END IF;
+        ALTER TABLE work_assignment_event
+            VALIDATE CONSTRAINT work_assignment_event_target_type_check;
     END IF;
 END;
 $$;

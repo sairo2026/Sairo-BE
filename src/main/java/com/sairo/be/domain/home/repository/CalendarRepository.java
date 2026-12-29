@@ -50,7 +50,8 @@ public class CalendarRepository {
       LocalDate to,
       Set<Kind> kinds,
       boolean includeDone,
-      Long visibleTo) {}
+      Long visibleTo,
+      LocalDate today) {}
 
   public record Cursor(LocalDate date, int minute, int kind, long id) {}
 
@@ -77,6 +78,26 @@ public class CalendarRepository {
       (SELECT coalesce(sum(t.actual_amount), 0) FROM contract_payment_transaction t
        WHERE t.schedule_id = s.id AND NOT EXISTS (SELECT 1 FROM contract_payment_transaction x
                                                   WHERE x.supersedes_transaction_id = t.id))
+      """;
+
+  private static final String NOT_DONE = "false";
+  private static final String BILLED =
+      """
+      coalesce((SELECT r.total_amount FROM contract_fee_revision r
+       WHERE r.fee_id = f.id AND NOT EXISTS (SELECT 1 FROM contract_fee_revision x
+                                             WHERE x.supersedes_revision_id = r.id)
+       ORDER BY r.effective_date <= :today DESC,
+                CASE WHEN r.effective_date <= :today THEN r.effective_date END DESC,
+                CASE WHEN r.effective_date <= :today THEN r.id END DESC,
+                r.effective_date, r.id LIMIT 1), f.total_amount)
+      """;
+  private static final String RECEIVED =
+      """
+      (SELECT coalesce(sum(CASE t.transaction_type WHEN 'RECEIPT' THEN t.amount
+                                                   WHEN 'REFUND' THEN -t.amount ELSE 0 END), 0)
+       FROM contract_fee_transaction t
+       WHERE t.fee_id = f.id AND NOT EXISTS (SELECT 1 FROM contract_fee_transaction x
+                                             WHERE x.supersedes_transaction_id = t.id))
       """;
 
   private final JdbcClient jdbcClient;
@@ -130,17 +151,7 @@ public class CalendarRepository {
             .collect(Collectors.joining(" UNION ALL "));
     return jdbcClient
         .sql(
-            "SELECT e.*, CASE e.kind WHEN 0 THEN e.status = 'DONE' WHEN 1 THEN e.status <>"
-                + " 'SCHEDULED' WHEN 3 THEN (SELECT "
-                + PAID
-                + " >= s.scheduled_amount FROM contract_payment_schedule s WHERE s.id = e.id)"
-                + " WHEN 4 THEN coalesce((SELECT bool_and("
-                + PAID
-                + " >= s.scheduled_amount) FROM contract_payment_schedule s WHERE s.contract_id ="
-                + " e.id AND s.installment_type = 'BALANCE'), false) WHEN 7 THEN e.status ="
-                + " 'COMPLETE' ELSE false END AS done FROM ("
-                + union
-                + ") e ORDER BY e.day, e.minute, e.kind, e.id LIMIT :limit")
+            "SELECT e.* FROM (" + union + ") e ORDER BY e.day, e.minute, e.kind, e.id LIMIT :limit")
         .params(params)
         .query(
             (rs, rowNum) ->
@@ -191,7 +202,9 @@ public class CalendarRepository {
         + source.status()
         + " AS status, "
         + source.member()
-        + " AS member FROM "
+        + " AS member, "
+        + source.done()
+        + " AS done FROM "
         + source.from()
         + source.where()
         + seek
@@ -209,9 +222,33 @@ public class CalendarRepository {
       String member,
       String countFrom,
       String from,
-      String where) {}
+      String where,
+      String done) {
+
+    Source filtered(boolean includeDone) {
+      return includeDone || NOT_DONE.equals(done)
+          ? this
+          : new Source(
+              id,
+              parent,
+              day,
+              minute,
+              startEnd,
+              title,
+              status,
+              member,
+              countFrom,
+              from,
+              where + " AND NOT (" + done + ")",
+              done);
+    }
+  }
 
   private static Source source(Kind kind, Filter filter) {
+    return allSource(kind, filter).filtered(filter.includeDone());
+  }
+
+  private static Source allSource(Kind kind, Filter filter) {
     boolean member = filter.memberId() != null;
     return switch (kind) {
       case TASK ->
@@ -231,7 +268,8 @@ public class CalendarRepository {
                   + (filter.includeDone() ? "IN ('TODO','DONE')" : "= 'TODO'")
                   + " AND t.due_date BETWEEN :from AND :to"
                   + " AND t.source_type NOT IN ('CONTRACT_BALANCE','CONTRACT_MATURITY')"
-                  + (member ? " AND t.assignee_membership_id = :member" : ""));
+                  + (member ? " AND t.assignee_membership_id = :member" : ""),
+              "t.status = 'DONE'");
       case VISIT -> {
         String base =
             "visit_schedule_item si"
@@ -253,12 +291,20 @@ public class CalendarRepository {
                 + " LEFT JOIN property p ON p.id = vcp.property_id AND p.office_id = si.office_id",
             " WHERE si.office_id = :office AND si.result <> 'CANCELLED'"
                 + " AND si.scheduled_start_at >= :start AND si.scheduled_start_at < :end"
-                + (member ? " AND vc.manager_membership_id = :member" : ""));
+                + (member ? " AND vc.manager_membership_id = :member" : ""),
+            "si.result <> 'SCHEDULED'");
       }
-      case CONTRACT_SIGNED -> contract("c.signed_date", filter);
-      case BALANCE_DUE -> contract("c.balance_due_date", filter);
-      case LEASE_START -> contract("c.lease_start_date", filter);
-      case LEASE_END -> contract("c.lease_end_date", filter);
+      case CONTRACT_SIGNED -> contract("c.signed_date", NOT_DONE, filter);
+      case BALANCE_DUE ->
+          contract(
+              "c.balance_due_date",
+              "coalesce((SELECT bool_and("
+                  + PAID
+                  + " >= s.scheduled_amount) FROM contract_payment_schedule s WHERE s.contract_id ="
+                  + " c.id AND s.installment_type = 'BALANCE'), false)",
+              filter);
+      case LEASE_START -> contract("c.lease_start_date", NOT_DONE, filter);
+      case LEASE_END -> contract("c.lease_end_date", NOT_DONE, filter);
       case PAYMENT_DUE ->
           child(
               "contract_payment_schedule s",
@@ -267,6 +313,7 @@ public class CalendarRepository {
               "s.scheduled_date",
               "c.contract_status",
               " AND s.installment_type <> 'BALANCE'",
+              PAID + " >= s.scheduled_amount",
               filter);
       case FEE_DUE ->
           child(
@@ -274,14 +321,21 @@ public class CalendarRepository {
               "f.contract_id",
               "f.id",
               "f.due_at",
-              "c.settlement_status",
+              "CASE WHEN "
+                  + RECEIVED
+                  + " >= "
+                  + BILLED
+                  + " THEN 'PAID' WHEN "
+                  + RECEIVED
+                  + " > 0 THEN 'PARTIAL' ELSE 'UNPAID' END",
               "",
+              RECEIVED + " >= " + BILLED,
               filter);
     };
   }
 
-  private static Source contract(String day, Filter filter) {
-    return contractSource("c.id", day, "c.contract_status", "contract c", "", filter);
+  private static Source contract(String day, String done, Filter filter) {
+    return contractSource("c.id", day, "c.contract_status", "contract c", "", done, filter);
   }
 
   private static Source child(
@@ -291,13 +345,14 @@ public class CalendarRepository {
       String day,
       String status,
       String extra,
+      String done,
       Filter filter) {
     return contractSource(
-        id, day, status, table + " JOIN contract c ON c.id = " + contractId, extra, filter);
+        id, day, status, table + " JOIN contract c ON c.id = " + contractId, extra, done, filter);
   }
 
   private static Source contractSource(
-      String id, String day, String status, String from, String extra, Filter filter) {
+      String id, String day, String status, String from, String extra, String done, Filter filter) {
     return new Source(
         id,
         "c.id",
@@ -314,7 +369,8 @@ public class CalendarRepository {
             + " BETWEEN :from AND :to"
             + CONTRACT_OPEN
             + extra
-            + (filter.memberId() != null ? " AND c.managing_membership_id = :member" : ""));
+            + (filter.memberId() != null ? " AND c.managing_membership_id = :member" : ""),
+        done);
   }
 
   private static Map<String, Object> params(Filter filter, LocalDate from) {
@@ -322,6 +378,7 @@ public class CalendarRepository {
     params.put("office", filter.officeId());
     params.put("from", from);
     params.put("to", filter.to());
+    params.put("today", filter.today());
     params.put("start", Timestamp.from(TimeRules.startOfDisplayDay(from)));
     params.put("end", Timestamp.from(TimeRules.endOfDisplayDayExclusive(filter.to())));
     if (filter.memberId() != null) {

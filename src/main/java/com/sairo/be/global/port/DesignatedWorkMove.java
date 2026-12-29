@@ -25,12 +25,15 @@ public interface DesignatedWorkMove {
       long officeId,
       long id,
       Long expectedVersion,
+      Long assignmentEventId,
       long fromMembershipId,
       long toMembershipId,
       long actorMembershipId,
       Instant now) {}
 
   Kind kind();
+
+  boolean accepts(long officeId, long membershipId);
 
   Outcome move(Request request);
 }

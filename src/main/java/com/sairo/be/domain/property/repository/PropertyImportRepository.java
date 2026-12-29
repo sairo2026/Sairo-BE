@@ -78,6 +78,13 @@ public class PropertyImportRepository {
                 + " OR EXISTS (SELECT 1 FROM property_field_value WHERE property_id = p.id)"
                 + " OR EXISTS (SELECT 1 FROM property_photo WHERE property_id = p.id)"
                 + " OR EXISTS (SELECT 1 FROM task WHERE related_property_id = p.id)"
+                + " OR EXISTS (SELECT 1 FROM customer_inquiry WHERE property_id = p.id)"
+                + " OR EXISTS (SELECT 1 FROM quick_record WHERE property_id = p.id)"
+                + " OR EXISTS (SELECT 1 FROM work_share w WHERE w.office_id = p.office_id"
+                + " AND w.target_type = 'PROPERTY' AND w.target_id = p.id)"
+                + " OR EXISTS (SELECT 1 FROM work_delegation d JOIN work_delegation_item i"
+                + " ON i.delegation_id = d.id WHERE d.office_id = p.office_id"
+                + " AND i.target_type = 'PROPERTY' AND i.target_id = p.id)"
                 + " FROM property p WHERE p.id = :id AND p.office_id = :officeId FOR UPDATE OF p")
         .param("id", propertyId)
         .param("officeId", officeId)

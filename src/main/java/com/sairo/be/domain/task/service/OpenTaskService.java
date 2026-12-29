@@ -175,7 +175,9 @@ public class OpenTaskService {
     if (state != null && state.claimedBy() != null) {
       throw new BusinessException(ErrorCode.TASK_ALREADY_CLAIMED);
     }
-    if (state == null || target.assignee() != state.openedBy()) {
+    if (state == null
+        || target.assignee() != state.openedBy()
+        || workRepository.isShared(principal.officeId(), TASK, taskId)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     requireVersion(target, version);

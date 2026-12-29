@@ -86,6 +86,12 @@ public class WorkRepository {
         .optional();
   }
 
+  public void endOpen(String type, long id) {
+    if ("TASK".equals(type)) {
+      jdbcClient.sql("DELETE FROM open_task WHERE task_id = :id").param("id", id).update();
+    }
+  }
+
   public void setAssignee(long officeId, String type, long id, long to, Instant now) {
     String table;
     String column;

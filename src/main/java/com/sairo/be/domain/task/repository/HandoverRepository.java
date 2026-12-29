@@ -7,6 +7,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -23,7 +24,7 @@ public class HandoverRepository implements TransferableTaskCounter {
 
   public record Position(long micros, long id) {}
 
-  public record TargetKey(String type, long id) {}
+  public record TargetKey(String type, long id, long eventId) {}
 
   public record DelegationRow(
       long id,
@@ -213,30 +214,47 @@ public class HandoverRepository implements TransferableTaskCounter {
         closed == null ? null : closed.toInstant());
   }
 
-  public void addDelegationItem(long delegationId, String type, long id) {
+  public void addDelegationItem(long delegationId, String type, long id, long eventId) {
+    int open =
+        jdbcClient
+            .sql(
+                "UPDATE work_delegation_item SET event_id = :event WHERE delegation_id ="
+                    + " :delegation AND target_type = :type AND target_id = :id AND closed_at IS"
+                    + " NULL")
+            .param("event", eventId)
+            .param("delegation", delegationId)
+            .param("type", type)
+            .param("id", id)
+            .update();
+    if (open > 0) {
+      return;
+    }
     jdbcClient
         .sql(
             "WITH added AS (INSERT INTO work_delegation_item (delegation_id, target_type,"
-                + " target_id) VALUES (:delegation, :type, :id) ON CONFLICT (delegation_id,"
-                + " target_type, target_id) DO UPDATE SET closed_at = NULL WHERE"
-                + " work_delegation_item.closed_at IS NOT NULL RETURNING (xmax = 0) AS created)"
+                + " target_id, event_id) VALUES (:delegation, :type, :id, :event) ON CONFLICT"
+                + " (delegation_id, target_type, target_id) DO UPDATE SET closed_at = NULL, event_id"
+                + " = excluded.event_id RETURNING (xmax = 0) AS created)"
                 + " UPDATE work_delegation d SET total_count = d.total_count + (SELECT count(*)"
                 + " FROM added WHERE created), remaining_count = d.remaining_count + (SELECT"
                 + " count(*) FROM added) WHERE d.id = :delegation")
         .param("delegation", delegationId)
         .param("type", type)
         .param("id", id)
+        .param("event", eventId)
         .update();
   }
 
-  public List<TargetKey> openDelegationItems(long delegationId, int limit) {
+  public List<TargetKey> openDelegationItems(
+      long delegationId, Collection<String> types, int limit) {
     return jdbcClient
         .sql(
-            "SELECT target_type, target_id FROM work_delegation_item WHERE delegation_id ="
-                + " :delegation AND closed_at IS NULL ORDER BY target_type, target_id LIMIT :limit")
+            "SELECT target_type, target_id, event_id FROM work_delegation_item WHERE delegation_id ="
+                + " :delegation AND closed_at IS NULL AND target_type IN (:types) ORDER BY target_type, target_id LIMIT :limit")
         .param("delegation", delegationId)
+        .param("types", types)
         .param("limit", limit)
-        .query((rs, i) -> new TargetKey(rs.getString(1), rs.getLong(2)))
+        .query((rs, i) -> new TargetKey(rs.getString(1), rs.getLong(2), rs.getLong(3)))
         .list();
   }
 

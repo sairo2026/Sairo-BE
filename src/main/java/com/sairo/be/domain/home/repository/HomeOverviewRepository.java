@@ -323,11 +323,11 @@ public class HomeOverviewRepository {
         .update();
     jdbcClient
         .sql(
-            "DELETE FROM recent_record WHERE membership_id = :member AND viewed_at < (SELECT"
-                + " viewed_at FROM recent_record WHERE membership_id = :member ORDER BY viewed_at"
-                + " DESC OFFSET :keep LIMIT 1)")
+            "DELETE FROM recent_record WHERE membership_id = :member AND (target_type, target_id) IN"
+                + " (SELECT target_type, target_id FROM recent_record WHERE membership_id = :member"
+                + " ORDER BY viewed_at DESC, target_type, target_id OFFSET :keep)")
         .param("member", membershipId)
-        .param("keep", keep - 1)
+        .param("keep", keep)
         .update();
   }
 }

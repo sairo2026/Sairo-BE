@@ -14,6 +14,7 @@ import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.security.scope.RecordScope;
+import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.MemberDisplayNames;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
@@ -49,16 +50,19 @@ public class HomeOverviewService {
   private final HomeOverviewRepository repository;
   private final RecordScope recordScope;
   private final MemberDisplayNames displayNames;
+  private final AdvisoryLock advisoryLock;
   private final Clock clock;
 
   public HomeOverviewService(
       HomeOverviewRepository repository,
       RecordScope recordScope,
       MemberDisplayNames displayNames,
+      AdvisoryLock advisoryLock,
       Clock clock) {
     this.repository = repository;
     this.recordScope = recordScope;
     this.displayNames = displayNames;
+    this.advisoryLock = advisoryLock;
     this.clock = clock;
   }
 
@@ -96,6 +100,9 @@ public class HomeOverviewService {
     return new HomeOverviewResponse(
         today,
         priority.stream().limit(PRIORITY_LIMIT).map(row -> item(row, names)).toList(),
+        priority.size() > PRIORITY_LIMIT
+            || todayRows.size() > TODAY_LIMIT
+            || overdue.size() > TODAY_LIMIT,
         section(todayRows, TODAY_LIMIT, names),
         section(overdue, TODAY_LIMIT, names),
         section(sorted(sections, Section.WAITING, BY_TIME), WAITING_LIMIT, names),
@@ -118,6 +125,7 @@ public class HomeOverviewService {
         principal.officeId(), type, id, deputy ? principal.membershipId() : null)) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
+    advisoryLock.lockForTransaction("recent-record:" + principal.membershipId());
     repository.opened(
         principal.officeId(), principal.membershipId(), type, id, clock.instant(), RECENT_KEEP);
   }

@@ -80,12 +80,20 @@ public class CustomerTimelineService {
   }
 
   private static CustomerTimelineResponse.Item item(EventRow row, Map<Long, String> names) {
+    String detail = row.detail();
+    boolean truncated =
+        detail != null
+            && detail.codePointCount(0, detail.length()) > CustomerTimelineRepository.DETAIL_LIMIT;
     return new CustomerTimelineResponse.Item(
         row.kind().name(),
         TimeRules.toDisplayOffset(row.at()),
         row.sourceId(),
         row.title(),
-        row.detail(),
+        truncated
+            ? detail.substring(
+                0, detail.offsetByCodePoints(0, CustomerTimelineRepository.DETAIL_LIMIT))
+            : detail,
+        truncated,
         row.fromStatus(),
         row.toStatus(),
         row.actorId() == null ? null : names.get(row.actorId()),

@@ -18,6 +18,7 @@ import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.security.scope.RecordScope;
 import com.sairo.be.global.support.MemberDisplayNames;
 import com.sairo.be.global.support.TimeRules;
+import java.time.Clock;
 import java.time.DateTimeException;
 import java.time.LocalDate;
 import java.time.LocalTime;
@@ -41,12 +42,17 @@ public class CalendarService {
   private final CalendarRepository repository;
   private final RecordScope recordScope;
   private final MemberDisplayNames displayNames;
+  private final Clock clock;
 
   public CalendarService(
-      CalendarRepository repository, RecordScope recordScope, MemberDisplayNames displayNames) {
+      CalendarRepository repository,
+      RecordScope recordScope,
+      MemberDisplayNames displayNames,
+      Clock clock) {
     this.repository = repository;
     this.recordScope = recordScope;
     this.displayNames = displayNames;
+    this.clock = clock;
   }
 
   @Transactional(readOnly = true)
@@ -151,7 +157,8 @@ public class CalendarService {
         to,
         kinds,
         includeDone,
-        visibleTo);
+        visibleTo,
+        TimeRules.displayDate(clock.instant()));
   }
 
   private static Set<Kind> kinds(List<String> types) {

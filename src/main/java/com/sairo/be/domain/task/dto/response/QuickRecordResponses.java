@@ -34,6 +34,7 @@ public final class QuickRecordResponses {
       String dataPurpose,
       LocalDate retentionUntil,
       List<SamePhoneCustomer> samePhoneCustomers,
+      @Schema(description = "같은 번호 고객이 5명보다 많으면 true") boolean samePhoneHasMore,
       @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true)
           Boolean otherManagerOverlap,
       @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true) String overlapMessage) {}

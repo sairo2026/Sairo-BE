@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -76,6 +77,7 @@ public class CustomerInquiryService {
   private final MemberDisplayNames displayNames;
   private final ObjectMapper objectMapper;
   private final Clock clock;
+  private final boolean enabled;
 
   public CustomerInquiryService(
       CustomerInquiryRepository repository,
@@ -85,7 +87,8 @@ public class CustomerInquiryService {
       IdempotentRequests idempotentRequests,
       MemberDisplayNames displayNames,
       ObjectMapper objectMapper,
-      Clock clock) {
+      Clock clock,
+      @Value("${sairo.customer.inquiry-enabled:false}") boolean enabled) {
     this.repository = repository;
     this.readRepository = readRepository;
     this.guard = guard;
@@ -94,6 +97,7 @@ public class CustomerInquiryService {
     this.displayNames = displayNames;
     this.objectMapper = objectMapper;
     this.clock = clock;
+    this.enabled = enabled;
   }
 
   @Transactional(readOnly = true)
@@ -111,21 +115,31 @@ public class CustomerInquiryService {
   @Transactional
   public Inquiry create(
       StaffPrincipal principal, Long customerId, String idempotencyKey, JsonNode body) {
+    requireEnabled();
     CustomerInput.requireObject(body, CREATE_KEYS);
     Role role = CustomerInput.requiredEnum(body, "role", Role.class);
     Values values = values(body, new Values(null, null, null, Status.INQUIRY.name(), null));
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
-    return idempotentRequests.execute(
-        principal,
-        "POST /api/customers/" + customerId + "/inquiries",
-        idempotencyKey,
-        body,
-        Inquiry.class,
-        201,
-        () -> doCreate(principal, customerId, role, values));
+    Long inquiryId =
+        idempotentRequests.execute(
+            principal,
+            "POST /api/customers/" + customerId + "/inquiries",
+            idempotencyKey,
+            body,
+            Long.class,
+            () -> doCreate(principal, customerId, role, values));
+    long finalId = finalId(principal.officeId(), customerId);
+    return response(
+        inquiry(principal, readRepository.mergedSet(principal.officeId(), finalId), inquiryId));
   }
 
-  private Inquiry doCreate(StaffPrincipal principal, Long customerId, Role role, Values values) {
+  private void requireEnabled() {
+    if (!enabled) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
+  }
+
+  private Long doCreate(StaffPrincipal principal, Long customerId, Role role, Values values) {
     long officeId = principal.officeId();
     Customer customer = lockActive(principal, customerId);
     List<Long> members = readRepository.mergedSet(officeId, customer.getId());
@@ -136,15 +150,8 @@ public class CustomerInquiryService {
           FieldErrorCode.OUT_OF_RANGE,
           "문의는 고객 한 명당 " + MAX_INQUIRIES + "건까지 만들 수 있습니다.");
     }
-    long id =
-        repository.insert(
-            officeId,
-            customer.getId(),
-            role.name(),
-            values,
-            principal.membershipId(),
-            clock.instant());
-    return response(repository.find(officeId, id).orElseThrow());
+    return repository.insert(
+        officeId, customer.getId(), role.name(), values, principal.membershipId(), clock.instant());
   }
 
   @Transactional
@@ -184,7 +191,9 @@ public class CustomerInquiryService {
     long officeId = principal.officeId();
     long finalId = finalId(officeId, customerId);
     inquiry(principal, readRepository.mergedSet(officeId, finalId), inquiryId);
-    List<EventRow> events = repository.events(inquiryId, MAX_EVENTS);
+    List<EventRow> found = repository.events(inquiryId, MAX_EVENTS + 1);
+    boolean hasMore = found.size() > MAX_EVENTS;
+    List<EventRow> events = hasMore ? found.subList(0, MAX_EVENTS) : found;
     Map<Long, String> names =
         displayNames.names(officeId, events.stream().map(EventRow::actor).toList());
     return new InquiryHistory(
@@ -197,7 +206,8 @@ public class CustomerInquiryService {
                         event.actor(),
                         names.get(event.actor()),
                         TimeRules.toDisplayOffset(event.at())))
-            .toList());
+            .toList(),
+        hasMore);
   }
 
   @Transactional(readOnly = true)
@@ -208,6 +218,7 @@ public class CustomerInquiryService {
   @Transactional
   public ContactHours saveContactHours(
       StaffPrincipal principal, Long customerId, Long expectedVersion, JsonNode body) {
+    requireEnabled();
     CustomerInput.requireObject(body, Set.of("windows", "note"));
     List<ContactWindow> windows = windows(body);
     String note = CustomerInput.optionalText(body, "note", HOURS_NOTE_MAX, true);

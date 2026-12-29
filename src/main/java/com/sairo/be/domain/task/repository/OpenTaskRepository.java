@@ -65,7 +65,9 @@ public class OpenTaskRepository {
                 + " t.assignee_membership_id = o.opened_by_membership_id LEFT JOIN customer c ON"
                 + " c.id = t.related_customer_id AND c.office_id = o.office_id LEFT JOIN property p"
                 + " ON p.id = t.related_property_id AND p.office_id = o.office_id WHERE o.office_id"
-                + " = :office AND o.claimed_by_membership_id IS NULL"
+                + " = :office AND o.claimed_by_membership_id IS NULL AND NOT EXISTS (SELECT 1 FROM"
+                + " work_share s WHERE s.office_id = o.office_id AND s.target_type = 'TASK' AND"
+                + " s.target_id = o.task_id)"
                 + (beforeId == null ? "" : " AND o.task_id < :before")
                 + " ORDER BY o.task_id DESC LIMIT :limit")
         .params(params)

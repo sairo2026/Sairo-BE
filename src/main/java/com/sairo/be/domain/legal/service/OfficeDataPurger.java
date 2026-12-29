@@ -79,6 +79,7 @@ public class OfficeDataPurger {
           new Step("import_row_result", "office_id = :o", null),
           new Step("import_support_request", "office_id = :o", null),
           new Step("notification_delivery", "notification_id IN " + NOTIF, null),
+          new Step("idempotency_record", "office_id = :o", null),
           new Step("office_export_table_policy", "office_id = :o", null),
           new Step("property_access_time_slot", "approval_id IN " + APPR, null),
           new Step("property_field_value", "property_id IN " + PROP, null),

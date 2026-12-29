@@ -8,6 +8,7 @@ import java.util.List;
 public record HomeOverviewResponse(
     LocalDate date,
     List<OverviewItem> priority,
+    @Schema(description = "우선순위 항목이 10건보다 많으면 true") boolean priorityHasMore,
     OverviewSection today,
     OverviewSection overdue,
     OverviewSection waiting,

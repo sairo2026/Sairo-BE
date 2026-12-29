@@ -49,7 +49,7 @@ public final class CustomerInquiryResponses {
       OffsetDateTime at) {}
 
   @Schema(name = "CustomerInquiryHistory")
-  public record InquiryHistory(List<StatusChange> items) {}
+  public record InquiryHistory(List<StatusChange> items, boolean hasMore) {}
 
   @Schema(name = "CustomerContactWindow")
   public record ContactWindow(

@@ -20,6 +20,7 @@ import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.port.ApplyGrantPort;
 import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
@@ -44,6 +45,7 @@ public class PropertyLifecycleService {
   private final ManagingMemberDirectory managingMemberDirectory;
   private final ObjectStorage objectStorage;
   private final ApplyGrantPort applyGrants;
+  private final OfficeMembershipLock officeLock;
   private final Clock clock;
 
   public PropertyLifecycleService(
@@ -57,6 +59,7 @@ public class PropertyLifecycleService {
       ManagingMemberDirectory managingMemberDirectory,
       ObjectStorage objectStorage,
       ApplyGrantPort applyGrants,
+      OfficeMembershipLock officeLock,
       Clock clock) {
     this.propertyRepository = propertyRepository;
     this.archiveRepository = archiveRepository;
@@ -68,11 +71,13 @@ public class PropertyLifecycleService {
     this.managingMemberDirectory = managingMemberDirectory;
     this.objectStorage = objectStorage;
     this.applyGrants = applyGrants;
+    this.officeLock = officeLock;
     this.clock = clock;
   }
 
   @Transactional
   public void delete(StaffPrincipal principal, Long propertyId, Long expectedVersion) {
+    officeLock.lockShared(principal.officeId());
     Property property = guard.lockProperty(principal.officeId(), propertyId);
     if (expectedVersion != null) {
       guard.requireVersion(property, expectedVersion);

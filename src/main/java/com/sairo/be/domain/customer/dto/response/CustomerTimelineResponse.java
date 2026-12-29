@@ -20,13 +20,15 @@ public record CustomerTimelineResponse(
                 "TASK_DONE",
                 "ASSIGNMENT",
                 "CUSTOMER_CREATED",
-                "CUSTOMER_MERGED"
+                "CUSTOMER_MERGED",
+                "VISIT_APPOINTMENT"
               })
           String kind,
       OffsetDateTime at,
       Long sourceId,
       @Schema(nullable = true) String title,
       @Schema(nullable = true) String detail,
+      @Schema(description = "detail이 200자에서 잘렸으면 true") boolean detailTruncated,
       @Schema(nullable = true) String fromStatus,
       @Schema(nullable = true) String toStatus,
       @Schema(nullable = true) String actorName,

@@ -2,6 +2,7 @@ package com.sairo.be.domain.contract.repository;
 
 import com.sairo.be.global.port.ContractWorkHooks;
 import com.sairo.be.global.port.DesignatedWorkMove;
+import com.sairo.be.global.support.WorkAssignmentEvents;
 import java.sql.Timestamp;
 import java.util.Set;
 import org.springframework.context.annotation.Profile;
@@ -18,15 +19,28 @@ public class JdbcContractMove implements DesignatedWorkMove {
 
   private final JdbcClient jdbcClient;
   private final ContractWorkHooks workHooks;
+  private final WorkAssignmentEvents assignmentEvents;
+  private final ContractRepository contracts;
 
-  public JdbcContractMove(JdbcClient jdbcClient, ContractWorkHooks workHooks) {
+  public JdbcContractMove(
+      JdbcClient jdbcClient,
+      ContractWorkHooks workHooks,
+      WorkAssignmentEvents assignmentEvents,
+      ContractRepository contracts) {
     this.jdbcClient = jdbcClient;
     this.workHooks = workHooks;
+    this.assignmentEvents = assignmentEvents;
+    this.contracts = contracts;
   }
 
   @Override
   public Kind kind() {
     return Kind.CONTRACT;
+  }
+
+  @Override
+  public boolean accepts(long officeId, long membershipId) {
+    return contracts.isContractManager(officeId, membershipId);
   }
 
   @Override
@@ -47,7 +61,10 @@ public class JdbcContractMove implements DesignatedWorkMove {
     if (row.manager() == request.toMembershipId()) {
       return new Outcome(Result.ALREADY_ASSIGNED, row.version());
     }
-    if (row.manager() != request.fromMembershipId()) {
+    if (row.manager() != request.fromMembershipId()
+        || (request.assignmentEventId() != null
+            && !assignmentEvents.isLatest(
+                request.officeId(), kind().name(), request.id(), request.assignmentEventId()))) {
       return new Outcome(Result.ASSIGNEE_CHANGED, row.version());
     }
     if (!OPEN.contains(row.status())) {

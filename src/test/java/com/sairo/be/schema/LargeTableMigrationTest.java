@@ -21,7 +21,7 @@ class LargeTableMigrationTest {
   private static final Pattern EXISTING_TABLE_INDEX =
       Pattern.compile(
           "CREATE INDEX (\\w+)\\s+ON (?:public\\.)?(contract|contract_payment_schedule|contract_fee"
-              + "|customer|property|task|work_assignment_event|work_share)\\b");
+              + "|contract_fee_transaction|contract_payment_transaction|visit_schedule_item|customer|property|task|work_assignment_event|work_share)\\b");
 
   private static String sql(String file) throws IOException {
     return Files.readString(Path.of("src/main/resources/db/migration", file)).replace("\r\n", "\n");

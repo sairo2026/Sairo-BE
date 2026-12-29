@@ -3,6 +3,7 @@ package com.sairo.be.domain.task.repository;
 import com.sairo.be.global.security.scope.RecordScopeSql;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -24,6 +25,30 @@ public class QuickRecordRepository {
       long version) {}
 
   public record CustomerRef(long customerId, String name) {}
+
+  public record SavedCustomer(
+      String name,
+      String phone,
+      String dataSource,
+      String processingBasis,
+      String dataPurpose,
+      LocalDate retentionUntil,
+      Instant createdAt,
+      long version) {
+
+    @Override
+    public String toString() {
+      return "SavedCustomer[redacted]";
+    }
+  }
+
+  public record SavedProperty(
+      String name,
+      long categoryId,
+      boolean unclassified,
+      String registrationStage,
+      Instant createdAt,
+      long version) {}
 
   public record PendingRow(
       long id,
@@ -111,6 +136,48 @@ public class QuickRecordRepository {
         .param("member", member)
         .param("now", Timestamp.from(now))
         .update();
+  }
+
+  public Optional<SavedCustomer> customer(long officeId, long customerId) {
+    return jdbcClient
+        .sql(
+            "SELECT name, phone, data_source, processing_basis, data_purpose, retention_until,"
+                + " created_at, version FROM customer WHERE id = :id AND office_id = :office")
+        .param("id", customerId)
+        .param("office", officeId)
+        .query(
+            (rs, rowNum) ->
+                new SavedCustomer(
+                    rs.getString("name"),
+                    rs.getString("phone"),
+                    rs.getString("data_source"),
+                    rs.getString("processing_basis"),
+                    rs.getString("data_purpose"),
+                    rs.getObject("retention_until", LocalDate.class),
+                    rs.getTimestamp("created_at").toInstant(),
+                    rs.getLong("version")))
+        .optional();
+  }
+
+  public Optional<SavedProperty> property(long officeId, long propertyId) {
+    return jdbcClient
+        .sql(
+            "SELECT p.name, p.category_id, c.code = 'UNCLASSIFIED' AS unclassified,"
+                + " p.registration_stage, p.created_at, p.version FROM property p JOIN"
+                + " property_category c ON c.id = p.category_id WHERE p.id = :id AND p.office_id ="
+                + " :office")
+        .param("id", propertyId)
+        .param("office", officeId)
+        .query(
+            (rs, rowNum) ->
+                new SavedProperty(
+                    rs.getString("name"),
+                    rs.getLong("category_id"),
+                    rs.getBoolean("unclassified"),
+                    rs.getString("registration_stage"),
+                    rs.getTimestamp("created_at").toInstant(),
+                    rs.getLong("version")))
+        .optional();
   }
 
   public List<CustomerRef> samePhone(long officeId, String digits, long excludeId, int limit) {

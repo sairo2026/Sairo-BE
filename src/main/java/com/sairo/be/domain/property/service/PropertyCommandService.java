@@ -93,11 +93,8 @@ public class PropertyCommandService {
     return register(principal, body, LifecycleCreationSource.IMPORT);
   }
 
-  public record QuickCreated(
-      PropertyCreateResponse property, Long categoryId, boolean unclassified) {}
-
   @Transactional
-  public QuickCreated createQuick(
+  public PropertyCreateResponse createQuick(
       StaffPrincipal principal, String name, Long categoryId, String memo) {
     PropertyCategory category =
         categoryId == null
@@ -112,10 +109,7 @@ public class PropertyCommandService {
     if (memo != null) {
       body.put("memo", memo);
     }
-    return new QuickCreated(
-        register(principal, body, LifecycleCreationSource.MANUAL, category),
-        category.getId(),
-        category.isUnclassified());
+    return register(principal, body, LifecycleCreationSource.MANUAL, category);
   }
 
   private PropertyCreateResponse register(

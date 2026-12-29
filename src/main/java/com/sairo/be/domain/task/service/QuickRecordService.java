@@ -15,6 +15,8 @@ import com.sairo.be.domain.task.repository.QuickRecordRepository;
 import com.sairo.be.domain.task.repository.QuickRecordRepository.CustomerRef;
 import com.sairo.be.domain.task.repository.QuickRecordRepository.DefaultsRow;
 import com.sairo.be.domain.task.repository.QuickRecordRepository.PendingRow;
+import com.sairo.be.domain.task.repository.QuickRecordRepository.SavedCustomer;
+import com.sairo.be.domain.task.repository.QuickRecordRepository.SavedProperty;
 import com.sairo.be.domain.task.repository.WorkRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -27,17 +29,16 @@ import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.MemberDisplayNames;
 import com.sairo.be.global.support.OfficeMembershipLock;
-import com.sairo.be.global.support.PhoneNumbers;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -76,6 +77,7 @@ public class QuickRecordService {
   private final MemberDisplayNames displayNames;
   private final RecordScope recordScope;
   private final Clock clock;
+  private final boolean unclassifiedPropertyEnabled;
 
   public QuickRecordService(
       QuickRecordRepository repository,
@@ -86,7 +88,9 @@ public class QuickRecordService {
       OfficeMembershipLock officeLock,
       MemberDisplayNames displayNames,
       RecordScope recordScope,
-      Clock clock) {
+      Clock clock,
+      @Value("${sairo.quick-record.unclassified-property-enabled:false}")
+          boolean unclassifiedPropertyEnabled) {
     this.repository = repository;
     this.workRepository = workRepository;
     this.customerCommands = customerCommands;
@@ -96,6 +100,7 @@ public class QuickRecordService {
     this.displayNames = displayNames;
     this.recordScope = recordScope;
     this.clock = clock;
+    this.unclassifiedPropertyEnabled = unclassifiedPropertyEnabled;
   }
 
   @Transactional(readOnly = true)
@@ -151,19 +156,20 @@ public class QuickRecordService {
   @Transactional
   public QuickCustomer createCustomer(
       StaffPrincipal principal, String idempotencyKey, JsonNode body) {
-    return idempotentRequests.execute(
-        principal,
-        "POST /api/quick-records/customers",
-        idempotencyKey,
-        body,
-        QuickCustomer.class,
-        () -> doCreateCustomer(principal, body));
-  }
-
-  private QuickCustomer doCreateCustomer(StaffPrincipal principal, JsonNode body) {
     CustomerInput.requireObject(body, CUSTOMER_KEYS);
     recordScope.countDuplicateCheck(principal);
-    Long member = recordScope.member(principal);
+    return customer(
+        principal,
+        idempotentRequests.execute(
+            principal,
+            "POST /api/quick-records/customers",
+            idempotencyKey,
+            body,
+            Long.class,
+            () -> createCustomerRow(principal, body)));
+  }
+
+  private Long createCustomerRow(StaffPrincipal principal, JsonNode body) {
     String name = CustomerInput.optionalText(body, "name", InputRules.NAME_MAX, true);
     String phone = CustomerInput.optionalText(body, "phone", 30, true);
     if (name == null && phone == null) {
@@ -181,18 +187,28 @@ public class QuickRecordService {
     }
     fillCollection(principal.officeId(), body, create);
     CustomerCreateResponse created = customerCommands.create(principal, create, null);
-    Instant now = clock.instant();
     repository.insert(
-        principal.officeId(), created.customerId(), null, principal.membershipId(), now);
-    String savedPhone = phone == null ? null : PhoneNumbers.normalize(phone).orElse(phone);
+        principal.officeId(),
+        created.customerId(),
+        null,
+        principal.membershipId(),
+        clock.instant());
+    return created.customerId();
+  }
+
+  private QuickCustomer customer(StaffPrincipal principal, long customerId) {
+    requireVisible(principal, Target.CUSTOMER, customerId);
+    SavedCustomer saved =
+        repository
+            .customer(principal.officeId(), customerId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    boolean narrowed = recordScope.member(principal) != null;
+    String digits = saved.phone() == null ? "" : saved.phone().replaceAll("\\D", "");
+    int limit = (narrowed ? SAME_PHONE_SCAN : SAME_PHONE_LIMIT) + 1;
     List<CustomerRef> matched =
-        savedPhone == null
+        digits.isEmpty()
             ? List.of()
-            : repository.samePhone(
-                principal.officeId(),
-                savedPhone.replaceAll("\\D", ""),
-                created.customerId(),
-                member == null ? SAME_PHONE_LIMIT : SAME_PHONE_SCAN);
+            : repository.samePhone(principal.officeId(), digits, customerId, limit);
     Set<Long> visible =
         recordScope.visible(
             principal, Target.CUSTOMER, matched.stream().map(CustomerRef::customerId).toList());
@@ -202,20 +218,27 @@ public class QuickRecordService {
             .limit(SAME_PHONE_LIMIT)
             .map(row -> new SamePhoneCustomer(row.customerId(), row.name()))
             .toList();
-    Boolean overlap = member == null ? null : visible.size() < matched.size();
+    Boolean overlap = narrowed ? visible.size() < matched.size() : null;
     return new QuickCustomer(
-        created.customerId(),
-        created.version(),
-        create.get("name").asString(),
-        savedPhone,
-        created.createdAt(),
-        create.get("dataSource").asString(),
-        create.get("processingBasis").asString(),
-        create.get("dataPurpose").asString(),
-        LocalDate.parse(create.get("retentionUntil").asString()),
+        customerId,
+        saved.version(),
+        saved.name(),
+        saved.phone(),
+        TimeRules.toDisplayOffset(saved.createdAt()),
+        saved.dataSource(),
+        saved.processingBasis(),
+        saved.dataPurpose(),
+        saved.retentionUntil(),
         samePhone,
+        visible.size() > SAME_PHONE_LIMIT || (narrowed && matched.size() == limit),
         overlap,
         Boolean.TRUE.equals(overlap) ? RecordScope.OVERLAP_MESSAGE : null);
+  }
+
+  private void requireVisible(StaffPrincipal principal, Target target, long id) {
+    if (!recordScope.visible(principal, target, List.of(id)).contains(id)) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
   }
 
   private void fillCollection(long officeId, JsonNode body, ObjectNode create) {
@@ -248,36 +271,45 @@ public class QuickRecordService {
   @Transactional
   public QuickProperty createProperty(
       StaffPrincipal principal, String idempotencyKey, JsonNode body) {
-    return idempotentRequests.execute(
+    CustomerInput.requireObject(body, PROPERTY_KEYS);
+    if (!unclassifiedPropertyEnabled && CustomerInput.isNull(body, "categoryId")) {
+      throw CustomerInput.invalid("categoryId", FieldErrorCode.REQUIRED, "필수 입력입니다.");
+    }
+    return property(
         principal,
-        "POST /api/quick-records/properties",
-        idempotencyKey,
-        body,
-        QuickProperty.class,
-        () -> doCreateProperty(principal, body));
+        idempotentRequests.execute(
+            principal,
+            "POST /api/quick-records/properties",
+            idempotencyKey,
+            body,
+            Long.class,
+            () -> createPropertyRow(principal, body)));
   }
 
-  private QuickProperty doCreateProperty(StaffPrincipal principal, JsonNode body) {
-    CustomerInput.requireObject(body, PROPERTY_KEYS);
+  private Long createPropertyRow(StaffPrincipal principal, JsonNode body) {
     String name = CustomerInput.requiredText(body, "name", InputRules.NAME_MAX, false);
     Long categoryId = CustomerInput.optionalLong(body, "categoryId");
     String memo = CustomerInput.optionalText(body, "memo", InputRules.BODY_MEMO_MAX, false);
-    var created = propertyCommands.createQuick(principal, name, categoryId, memo);
-    var property = created.property();
+    Long propertyId = propertyCommands.createQuick(principal, name, categoryId, memo).propertyId();
     repository.insert(
-        principal.officeId(),
-        null,
-        property.propertyId(),
-        principal.membershipId(),
-        clock.instant());
+        principal.officeId(), null, propertyId, principal.membershipId(), clock.instant());
+    return propertyId;
+  }
+
+  private QuickProperty property(StaffPrincipal principal, long propertyId) {
+    requireVisible(principal, Target.PROPERTY, propertyId);
+    SavedProperty saved =
+        repository
+            .property(principal.officeId(), propertyId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     return new QuickProperty(
-        property.propertyId(),
-        property.version(),
-        name,
-        created.categoryId(),
-        created.unclassified(),
-        property.registrationStage(),
-        property.createdAt());
+        propertyId,
+        saved.version(),
+        saved.name(),
+        saved.categoryId(),
+        saved.unclassified(),
+        saved.registrationStage(),
+        TimeRules.toDisplayOffset(saved.createdAt()));
   }
 
   @Transactional(readOnly = true)

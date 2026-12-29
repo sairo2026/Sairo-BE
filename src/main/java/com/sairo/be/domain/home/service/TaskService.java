@@ -438,6 +438,7 @@ public class TaskService {
             title, assignee, dueDate, dueTime, customer, property, memo, next.name(), completedAt),
         now);
     if (!assignee.equals(task.assigneeMembershipId())) {
+      repository.endOpen(taskId);
       assignmentEvents.recordAssignment(
           principal.officeId(),
           "TASK",

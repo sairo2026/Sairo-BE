@@ -149,6 +149,9 @@ public class WorkShareService {
         removed.add(member);
       }
     }
+    if (!desired.isEmpty()) {
+      repository.endOpen(type, targetId);
+    }
     added.stream()
         .filter(member -> !member.equals(principal.membershipId()))
         .forEach(member -> notifyShared(principal, member, type, targetId));

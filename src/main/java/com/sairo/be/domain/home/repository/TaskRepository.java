@@ -1,6 +1,7 @@
 package com.sairo.be.domain.home.repository;
 
 import com.sairo.be.global.security.scope.RecordScopeSql;
+import com.sairo.be.global.support.DeletedRecordCleanup;
 import com.sairo.be.global.support.WithdrawnMemberDisplay;
 import com.sairo.be.global.support.WorkAssignmentEvents;
 import java.sql.ResultSet;
@@ -233,7 +234,12 @@ public class TaskRepository {
         .update();
   }
 
+  public void endOpen(Long taskId) {
+    jdbcClient.sql("DELETE FROM open_task WHERE task_id = :id").param("id", taskId).update();
+  }
+
   public void delete(Long taskId) {
+    DeletedRecordCleanup.beforeDelete(jdbcClient, "TASK", taskId);
     jdbcClient.sql("DELETE FROM task WHERE id = :id").param("id", taskId).update();
   }
 

@@ -13,4 +13,8 @@ public record WorkFeaturesResponse(
     boolean handoverPreview,
     boolean openTasks,
     boolean inquiryStatus,
-    boolean recordScope) {}
+    boolean recordScope,
+    boolean unclassifiedProperty,
+    boolean contactDetails,
+    boolean recommendationReasons,
+    boolean propertyFieldSearch) {}

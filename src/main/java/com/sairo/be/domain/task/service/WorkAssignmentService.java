@@ -145,6 +145,7 @@ public class WorkAssignmentService {
         continue;
       }
       repository.setAssignee(principal.officeId(), ref.type(), ref.id(), to, now);
+      repository.endOpen(ref.type(), ref.id());
       events.recordAssignment(
           principal.officeId(),
           ref.type(),
@@ -230,6 +231,7 @@ public class WorkAssignmentService {
       }
       Long destination = recallDestination(principal, ref, attribution, target);
       repository.setAssignee(principal.officeId(), ref.type(), ref.id(), destination, now);
+      repository.endOpen(ref.type(), ref.id());
       events.recordAssignment(
           principal.officeId(),
           ref.type(),
@@ -283,6 +285,7 @@ public class WorkAssignmentService {
     }
     Instant now = clock.instant();
     repository.setAssignee(principal.officeId(), "TASK", taskId, principal.membershipId(), now);
+    repository.endOpen("TASK", taskId);
     events.recordAssignment(
         principal.officeId(),
         "TASK",

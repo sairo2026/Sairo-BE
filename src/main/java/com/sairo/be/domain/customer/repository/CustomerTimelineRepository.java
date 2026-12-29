@@ -24,7 +24,8 @@ public class CustomerTimelineRepository {
     TASK_DONE("TASK"),
     ASSIGNMENT("ASSIGNMENT"),
     CUSTOMER_CREATED("CUSTOMER"),
-    CUSTOMER_MERGED("CUSTOMER");
+    CUSTOMER_MERGED("CUSTOMER"),
+    VISIT_APPOINTMENT("VISIT");
 
     private final String group;
 
@@ -36,6 +37,8 @@ public class CustomerTimelineRepository {
       return group;
     }
   }
+
+  public static final int DETAIL_LIMIT = 200;
 
   public record Cursor(Instant at, int kind, long id) {}
 
@@ -164,7 +167,7 @@ public class CustomerTimelineRepository {
               "cc.occurred_at",
               "cc.id",
               NO_TEXT,
-              "left(cc.content, 200)",
+              "left(cc.content, " + (DETAIL_LIMIT + 1) + ")",
               NO_TEXT,
               "cc.consultation_type::text",
               "cc.author_membership_id",
@@ -240,6 +243,25 @@ public class CustomerTimelineRepository {
               "l.executed_by_membership_id",
               NO_ID,
               "customer_merge_log l WHERE l.primary_customer_id IN (:ids)");
+      case VISIT_APPOINTMENT ->
+          new Source(
+              "si.id",
+              "si.scheduled_start_at",
+              "si.coordination_id",
+              RecordScopeSql.propertyName("p.name::text", "p.id", visibleTo),
+              NO_TEXT,
+              NO_TEXT,
+              "si.result::text",
+              NO_ID,
+              NO_ID,
+              "visit_coordination vc JOIN visit_schedule_item si ON si.coordination_id = vc.id AND"
+                  + " si.office_id = vc.office_id JOIN visit_candidate_property vcp ON vcp.id ="
+                  + " si.candidate_property_id LEFT JOIN property p ON p.id = vcp.property_id AND"
+                  + " p.office_id = vc.office_id WHERE vc.customer_id IN (:ids) AND vc.office_id ="
+                  + " :office AND si.scheduled_start_at IS NOT NULL AND NOT (si.result ="
+                  + " 'CANCELLED' AND EXISTS (SELECT 1 FROM visit_schedule_item n WHERE"
+                  + " n.coordination_id = si.coordination_id AND n.candidate_property_id ="
+                  + " si.candidate_property_id AND n.id > si.id))");
     };
   }
 

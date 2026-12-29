@@ -40,14 +40,16 @@ public class JdbcTaskWorkHandover implements MemberWorkHandover {
   public int handOver(Long officeId, Long fromMembershipId, Long toMembershipId, Instant now) {
     return jdbcClient
         .sql(
-            "UPDATE task SET assignee_membership_id = :to, updated_at = :now, version = version + 1"
-                + " WHERE office_id = :office AND assignee_membership_id = :from"
-                + " AND status = 'TODO'")
+            "WITH moved AS (UPDATE task SET assignee_membership_id = :to, updated_at = :now,"
+                + " version = version + 1 WHERE office_id = :office AND assignee_membership_id ="
+                + " :from AND status = 'TODO' RETURNING id), closed AS (DELETE FROM open_task WHERE"
+                + " task_id IN (SELECT id FROM moved)) SELECT count(*) FROM moved")
         .param("to", toMembershipId)
         .param("now", Timestamp.from(now))
         .param("office", officeId)
         .param("from", fromMembershipId)
-        .update();
+        .query(Integer.class)
+        .single();
   }
 
   @Override
@@ -61,7 +63,8 @@ public class JdbcTaskWorkHandover implements MemberWorkHandover {
         .sql(
             "WITH moved AS (UPDATE task SET assignee_membership_id = :to, updated_at = :now, version = version + 1"
                 + " WHERE office_id = :office AND assignee_membership_id = :from AND status = 'TODO' AND source_type = 'MANUAL'"
-                + " RETURNING id) INSERT INTO work_assignment_event (office_id, target_type,"
+                + " RETURNING id), closed AS (DELETE FROM open_task WHERE task_id IN (SELECT id FROM"
+                + " moved)) INSERT INTO work_assignment_event (office_id, target_type,"
                 + " target_id, action, from_membership_id, to_membership_id, origin_membership_id,"
                 + " actor_membership_id, created_at) SELECT :office, 'TASK', moved.id, 'HANDOVER',"
                 + " :from, :to, COALESCE((SELECT prev.origin_membership_id FROM (SELECT"

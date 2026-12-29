@@ -45,6 +45,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -54,7 +55,9 @@ import tools.jackson.databind.JsonNode;
 @Service
 public class WorkHandoverService {
 
-  private record Move(StaffPrincipal principal, long from, long to, boolean toAgent, Instant now) {}
+  private record Move(StaffPrincipal principal, long from, long to, Instant now) {}
+
+  private record Moved(MoveResult result, Long eventId) {}
 
   private static final int COUNT_CAP = TransferableTaskCounter.CAP;
   private static final Set<String> KEYS =
@@ -174,23 +177,29 @@ public class WorkHandoverService {
       LocalDate returnOn,
       Long delegationId,
       List<Ref> items) {
-    member(principal, from);
+    Member original = member(principal, from);
     if (!member(principal, to).agentOrOwner()) {
       throw CustomerInput.invalid(
           "toMembershipId", FieldErrorCode.NOT_ALLOWED, "승인된 대표 또는 중개사에게만 넘길 수 있습니다.");
     }
     Instant now = clock.instant();
     Long delegation = leave ? delegation(principal, from, to, returnOn, delegationId, now) : null;
-    Move move = new Move(principal, from, to, true, now);
+    Move move = new Move(principal, from, to, now);
+    Set<String> allowed =
+        leave ? acceptable(principal, original) : Set.copyOf(WorkInput.HANDOVER_TYPES);
     List<MoveResult> results = new ArrayList<>();
     int moved = 0;
     for (Ref ref : items) {
-      MoveResult result = move(move, ref.type(), ref.id(), ref.version());
-      results.add(result);
-      if (moved(result)) {
+      if (!allowed.contains(ref.type())) {
+        results.add(new MoveResult(ref.type(), ref.id(), "NOT_TRANSFERABLE", null));
+        continue;
+      }
+      Moved outcome = move(move, ref.type(), ref.id(), ref.version(), null);
+      results.add(outcome.result());
+      if (outcome.eventId() != null) {
         moved++;
         if (delegation != null) {
-          repository.addDelegationItem(delegation, ref.type(), ref.id());
+          repository.addDelegationItem(delegation, ref.type(), ref.id(), outcome.eventId());
         }
       }
     }
@@ -258,19 +267,25 @@ public class WorkHandoverService {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     Instant now = clock.instant();
-    Move move = new Move(principal, row.to(), row.from(), original.agentOrOwner(), now);
-    List<TargetKey> open = repository.openDelegationItems(delegationId, WorkInput.ITEM_LIMIT);
-    List<Ref> refs =
+    Move move = new Move(principal, row.to(), row.from(), now);
+    List<TargetKey> open =
+        repository.openDelegationItems(
+            delegationId, acceptable(principal, original), WorkInput.ITEM_LIMIT);
+    if (open.isEmpty() && row.remaining() > 0) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    Map<Ref, Long> eventIds =
         open.stream()
-            .map(item -> new Ref(item.type(), item.id(), null))
-            .sorted(WorkInput.LOCKING)
-            .toList();
+            .collect(
+                Collectors.toMap(
+                    item -> new Ref(item.type(), item.id(), null), TargetKey::eventId));
+    List<Ref> refs = eventIds.keySet().stream().sorted(WorkInput.LOCKING).toList();
     List<MoveResult> results = new ArrayList<>();
     int moved = 0;
     for (Ref ref : refs) {
-      MoveResult result = move(move, ref.type(), ref.id(), null);
-      results.add(result);
-      if (moved(result)) {
+      Moved outcome = move(move, ref.type(), ref.id(), null, eventIds.get(ref));
+      results.add(outcome.result());
+      if (outcome.eventId() != null) {
         moved++;
       }
     }
@@ -361,10 +376,21 @@ public class WorkHandoverService {
         hasNext);
   }
 
-  private MoveResult move(Move move, String type, long id, Long version) {
-    if (!"TASK".equals(type) && !move.toAgent()) {
-      return new MoveResult(type, id, "NOT_TRANSFERABLE", null);
+  private Set<String> acceptable(StaffPrincipal principal, Member member) {
+    Set<String> types = new HashSet<>();
+    if (member.approved()) {
+      types.add("TASK");
     }
+    if (member.agentOrOwner()) {
+      types.addAll(List.of("CUSTOMER", "PROPERTY"));
+    }
+    moves.stream()
+        .filter(move -> move.accepts(principal.officeId(), member.id()))
+        .forEach(move -> types.add(move.kind().name()));
+    return types;
+  }
+
+  private Moved move(Move move, String type, long id, Long version, Long eventId) {
     long officeId = move.principal().officeId();
     for (DesignatedWorkMove candidate : moves) {
       if (candidate.kind().name().equals(type)) {
@@ -374,28 +400,30 @@ public class WorkHandoverService {
                     officeId,
                     id,
                     version,
+                    eventId,
                     move.from(),
                     move.to(),
                     move.principal().membershipId(),
                     move.now()));
         MoveResult result = new MoveResult(type, id, outcome.result().name(), outcome.version());
-        if (moved(result)) {
-          recordMove(move, type, id);
-        }
-        return result;
+        return new Moved(result, moved(result) ? recordMove(move, type, id) : null);
       }
     }
     Target target = workRepository.lock(officeId, type, id).orElse(null);
     if (target == null) {
-      return new MoveResult(type, id, "NOT_FOUND", null);
+      return new Moved(new MoveResult(type, id, "NOT_FOUND", null), null);
     }
     String refusal = refusal(move, target, version);
+    if (refusal == null && eventId != null && !events.isLatest(officeId, type, id, eventId)) {
+      refusal = "ASSIGNEE_CHANGED";
+    }
     if (refusal != null) {
-      return new MoveResult(type, id, refusal, target.version());
+      return new Moved(new MoveResult(type, id, refusal, target.version()), null);
     }
     workRepository.setAssignee(officeId, type, id, move.to(), move.now());
-    recordMove(move, type, id);
-    return new MoveResult(type, id, MOVED, target.version() + 1);
+    workRepository.endOpen(type, id);
+    long recorded = recordMove(move, type, id);
+    return new Moved(new MoveResult(type, id, MOVED, target.version() + 1), recorded);
   }
 
   private static String refusal(Move move, Target target, Long version) {
@@ -414,8 +442,8 @@ public class WorkHandoverService {
     return version != null && version != target.version() ? "VERSION_CONFLICT" : null;
   }
 
-  private void recordMove(Move move, String type, long id) {
-    events.recordAssignment(
+  private long recordMove(Move move, String type, long id) {
+    return events.recordAssignment(
         move.principal().officeId(),
         type,
         id,

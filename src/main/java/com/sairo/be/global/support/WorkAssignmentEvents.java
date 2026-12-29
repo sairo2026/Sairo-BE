@@ -66,7 +66,23 @@ public class WorkAssignmentEvents {
         .filter(found -> assignee.equals(found.toMembershipId()));
   }
 
-  public void recordAssignment(
+  public boolean isLatest(Long officeId, String targetType, long targetId, long eventId) {
+    return jdbcClient
+        .sql(
+            "SELECT id FROM work_assignment_event WHERE office_id = :office AND target_type = :type"
+                + " AND target_id = :id AND action IN "
+                + ASSIGNMENT_ACTIONS
+                + " ORDER BY id DESC LIMIT 1")
+        .param("office", officeId)
+        .param("type", targetType)
+        .param("id", targetId)
+        .query(Long.class)
+        .optional()
+        .filter(latest -> latest == eventId)
+        .isPresent();
+  }
+
+  public long recordAssignment(
       Long officeId,
       String targetType,
       long targetId,
@@ -79,7 +95,7 @@ public class WorkAssignmentEvents {
         current(officeId, targetType, targetId, from)
             .map(Attribution::originMembershipId)
             .orElse(from);
-    insert(officeId, targetType, targetId, action, from, to, origin, actor, now);
+    return insert(officeId, targetType, targetId, action, from, to, origin, actor, now);
   }
 
   public void recordShare(
@@ -93,7 +109,7 @@ public class WorkAssignmentEvents {
     insert(officeId, targetType, targetId, action, null, member, null, actor, now);
   }
 
-  private void insert(
+  private long insert(
       Long officeId,
       String targetType,
       long targetId,
@@ -103,27 +119,25 @@ public class WorkAssignmentEvents {
       Long origin,
       Long actor,
       Instant now) {
-    int inserted =
-        jdbcClient
-            .sql(
-                "INSERT INTO work_assignment_event (office_id, target_type, target_id, action,"
-                    + " from_membership_id, to_membership_id, origin_membership_id,"
-                    + " actor_membership_id, created_at) SELECT :office, :type, :id, :action,"
-                    + " :from, :to, :origin, :actor, :now WHERE EXISTS (SELECT 1 FROM "
-                    + targetTable(targetType)
-                    + " WHERE id = :id AND office_id = :office)")
-            .param("office", officeId)
-            .param("type", targetType)
-            .param("id", targetId)
-            .param("action", action)
-            .param("from", from)
-            .param("to", to)
-            .param("origin", origin)
-            .param("actor", actor)
-            .param("now", Timestamp.from(now))
-            .update();
-    if (inserted != 1) {
-      throw new IllegalStateException("배정 이력의 대상이 현재 사무소에 없습니다.");
-    }
+    return jdbcClient
+        .sql(
+            "INSERT INTO work_assignment_event (office_id, target_type, target_id, action,"
+                + " from_membership_id, to_membership_id, origin_membership_id,"
+                + " actor_membership_id, created_at) SELECT :office, :type, :id, :action,"
+                + " :from, :to, :origin, :actor, :now WHERE EXISTS (SELECT 1 FROM "
+                + targetTable(targetType)
+                + " WHERE id = :id AND office_id = :office) RETURNING id")
+        .param("office", officeId)
+        .param("type", targetType)
+        .param("id", targetId)
+        .param("action", action)
+        .param("from", from)
+        .param("to", to)
+        .param("origin", origin)
+        .param("actor", actor)
+        .param("now", Timestamp.from(now))
+        .query(Long.class)
+        .optional()
+        .orElseThrow(() -> new IllegalStateException("배정 이력의 대상이 현재 사무소에 없습니다."));
   }
 }
