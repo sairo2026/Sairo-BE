@@ -409,7 +409,7 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
         .executeWithoutResult(
             status -> {
               status.setRollbackOnly();
-              seedMatches(customer, foreign, other.office().getId());
+              seedMatches(customer, foreign, other.office().getId(), other.membership().getId());
               searchRepository.limitTime(10_000);
               var row = customerReadRepository.findCondition(wanted).orElseThrow();
               var regions =
@@ -457,14 +457,15 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
     }
   }
 
-  private void seedMatches(long customer, long foreign, long foreignOffice) {
-    for (long[] seed : new long[][] {{office, 5_000}, {foreignOffice, 30_000}}) {
+  private void seedMatches(long customer, long foreign, long foreignOffice, long foreignManager) {
+    for (long[] seed :
+        new long[][] {{office, manager, 5_000}, {foreignOffice, foreignManager, 30_000}}) {
       jdbcTemplate.update(
           """
           WITH created AS (
               INSERT INTO property (office_id, category_id, name, address, occupancy_status,
-                                    registration_stage, updated_at)
-              SELECT ?, ?, '매물 ' || g, '서울 마포구', 'VACANT', 'ACTIVE',
+                                    managing_membership_id, registration_stage, updated_at)
+              SELECT ?, ?, '매물 ' || g, '서울 마포구', 'VACANT', ?, 'ACTIVE',
                      now() - g * interval '1 minute'
               FROM generate_series(1, ?) g RETURNING id)
           INSERT INTO property_offer (property_id, deal_type, status, sale_price)
@@ -472,7 +473,8 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
           """,
           seed[0],
           categoryIdOf("OFFICETEL"),
-          seed[1]);
+          seed[1],
+          seed[2]);
     }
     for (long[] seed : new long[][] {{customer, 5_000}, {foreign, 30_000}}) {
       jdbcTemplate.update(
