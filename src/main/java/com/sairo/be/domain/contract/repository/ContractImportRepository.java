@@ -56,6 +56,22 @@ public class ContractImportRepository {
         .list();
   }
 
+  public void lockTasks(long officeId, Collection<Long> contractIds) {
+    jdbcClient
+        .sql(
+            """
+            SELECT id FROM task
+             WHERE office_id = :officeId
+               AND source_type IN ('CONTRACT_BALANCE', 'CONTRACT_MATURITY')
+               AND source_id = ANY(CAST(:contractIds AS bigint[]))
+             ORDER BY id FOR UPDATE
+            """)
+        .param("officeId", officeId)
+        .param("contractIds", contractIds.toArray(Long[]::new))
+        .query(Long.class)
+        .list();
+  }
+
   public ImportedRecordState inspect(long officeId, long contractId) {
     return jdbcClient
         .sql(
@@ -70,7 +86,8 @@ public class ContractImportRepository {
                                WHERE contract_id = c.id AND submitted)
                    OR EXISTS (SELECT 1 FROM contract WHERE previous_contract_id = c.id)
                    OR EXISTS (SELECT 1 FROM contract WHERE duplicate_of_contract_id = c.id)
-                   OR EXISTS (SELECT 1 FROM task t WHERE t.source_id = c.id
+                   OR EXISTS (SELECT 1 FROM task t WHERE t.office_id = c.office_id
+                               AND t.source_id = c.id
                                AND t.source_type IN ('CONTRACT_BALANCE', 'CONTRACT_MATURITY')
                                AND (t.status <> 'TODO' OR t.version > 1))
               FROM contract c WHERE c.id = :id AND c.office_id = :officeId
@@ -90,11 +107,16 @@ public class ContractImportRepository {
         .orElse(ImportedRecordState.missing());
   }
 
-  public void remove(long contractId) {
+  public void remove(long officeId, long contractId) {
+    jdbcClient
+        .sql(
+            "DELETE FROM task WHERE office_id = :officeId AND source_id = :id"
+                + " AND source_type IN ('CONTRACT_BALANCE', 'CONTRACT_MATURITY')")
+        .param("officeId", officeId)
+        .param("id", contractId)
+        .update();
     for (String sql :
         List.of(
-            "DELETE FROM task WHERE source_type IN ('CONTRACT_BALANCE', 'CONTRACT_MATURITY')"
-                + " AND source_id = :id",
             "DELETE FROM contract_followup_task WHERE contract_id = :id",
             "DELETE FROM contract_status_history WHERE contract_id = :id",
             "DELETE FROM contract_revision WHERE contract_id = :id",

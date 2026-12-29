@@ -109,9 +109,11 @@ public class ImportUploadService {
       throw new BusinessException(ErrorCode.FILE_TOO_LARGE);
     }
     String fileName = fileName(file);
-    requireRoom(principal, sessionId);
+    if (sessionId != null) {
+      sessionPolicy.requireEnabled();
+    }
     if (idempotencyKey == null) {
-      return createBatch(principal, targetType, content, fileName, sessionId);
+      return addBatch(principal, targetType, content, fileName, sessionId);
     }
     ObjectNode fingerprint =
         JsonNodeFactory.instance
@@ -127,7 +129,7 @@ public class ImportUploadService {
         "POST /api/import-batches",
         idempotencyKey,
         fingerprint,
-        () -> createBatch(principal, targetType, content, fileName, sessionId).batchId());
+        () -> addBatch(principal, targetType, content, fileName, sessionId).batchId());
   }
 
   @Transactional
@@ -169,16 +171,18 @@ public class ImportUploadService {
     if (content.length > SpreadsheetParser.MAX_BYTES) {
       throw new BusinessException(ErrorCode.GOOGLE_SHEET_TOO_LARGE);
     }
-    requireRoom(principal, sessionId);
+    if (sessionId != null) {
+      sessionPolicy.requireEnabled();
+    }
     if (idempotencyKey == null) {
-      return createBatch(principal, targetType, content, fileName, sessionId);
+      return addBatch(principal, targetType, content, fileName, sessionId);
     }
     return createOnce(
         principal,
         GOOGLE_SHEET_OPERATION,
         idempotencyKey,
         fingerprint,
-        () -> createBatch(principal, targetType, content, fileName, sessionId).batchId());
+        () -> addBatch(principal, targetType, content, fileName, sessionId).batchId());
   }
 
   private ImportTargetType requireAllowed(
@@ -223,6 +227,18 @@ public class ImportUploadService {
   private ImportBatchStatusResponse status(StaffPrincipal principal, long batchId) {
     return ImportBatchMapper.toStatus(
         guard.find(principal.officeId(), batchId), jdbcRepository.findSheets(batchId));
+  }
+
+  private ImportBatchStatusResponse addBatch(
+      StaffPrincipal principal,
+      ImportTargetType targetType,
+      byte[] content,
+      String fileName,
+      Long sessionId) {
+    if (sessionId != null) {
+      sessionService.requireRoom(principal, sessionId);
+    }
+    return createBatch(principal, targetType, content, fileName, sessionId);
   }
 
   public ImportBatchStatusResponse createBatch(

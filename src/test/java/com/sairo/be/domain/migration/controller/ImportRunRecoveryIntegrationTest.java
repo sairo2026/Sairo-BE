@@ -16,6 +16,7 @@ import com.sairo.be.domain.migration.entity.ImportSkipReason;
 import com.sairo.be.domain.migration.repository.ImportBatchRepository;
 import com.sairo.be.domain.migration.service.ImportRunResumer;
 import com.sairo.be.domain.migration.service.ImportRunTransactions;
+import com.sairo.be.domain.migration.service.ImportStuckBatchRecovery;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -25,6 +26,7 @@ import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.util.AopTestUtils;
 import tools.jackson.databind.JsonNode;
@@ -125,6 +127,55 @@ class ImportRunRecoveryIntegrationTest extends ImportIntegrationTestBase {
     assertThat(count("customer")).isEqualTo(3);
     assertThat(count("import_row_result")).isEqualTo(3);
     assertThat(count("import_record_link")).isEqualTo(3);
+    assertThat(resumer.resume()).isZero();
+  }
+
+  private void passHours(long batch, int hours) {
+    jdbcTemplate.update(
+        "UPDATE import_batch SET updated_at = updated_at - make_interval(hours => ?),"
+            + " run_generation = run_generation - make_interval(hours => ?),"
+            + " run_heartbeat_at = run_heartbeat_at - make_interval(hours => ?) WHERE id = ?",
+        hours,
+        hours,
+        hours,
+        batch);
+    jdbcTemplate.update(
+        "UPDATE import_row_result SET updated_at = updated_at - make_interval(hours => ?)"
+            + " WHERE batch_id = ?",
+        hours,
+        batch);
+  }
+
+  private int recoverStuck() {
+    return new ImportStuckBatchRecovery(JdbcClient.create(jdbcTemplate), transactions).recover();
+  }
+
+  @Test
+  void 서버가_오래_멈춰도_이어_할_수_있는_실행은_실패로_돌리지_않고_이어서_끝낸다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long batch = interrupted(cookie);
+    passHours(batch, 3);
+
+    assertThat(recoverStuck()).isZero();
+    assertThat(batchStatus(batch)).isEqualTo("EXECUTING");
+    assertThat(resumer.resume()).isEqualTo(1);
+
+    assertSame(cookie, batch, "COMPLETED", 3, 0, 0);
+  }
+
+  @Test
+  void 이어_할_횟수를_다_썼거나_하루가_지나도_이어지지_않은_실행은_실패로_끝낸다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long used = interrupted(cookie);
+    passHours(used, 3);
+    jdbcTemplate.update("UPDATE import_batch SET run_attempts = 99 WHERE id = ?", used);
+    long abandoned = interrupted(cookie, "D");
+    passHours(abandoned, 25);
+
+    assertThat(recoverStuck()).isEqualTo(2);
+
+    assertThat(batchStatus(used)).isEqualTo("FAILED");
+    assertThat(batchStatus(abandoned)).isEqualTo("FAILED");
     assertThat(resumer.resume()).isZero();
   }
 

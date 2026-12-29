@@ -24,6 +24,11 @@ import tools.jackson.databind.node.ObjectNode;
 @Repository
 public class ImportBatchJdbcRepository {
 
+  public static final String RESUMABLE =
+      "COALESCE(b.run_generation = b.updated_at AND b.run_membership_id IS NOT NULL"
+          + " AND b.run_attempts < :attempts"
+          + " AND b.run_heartbeat_at >= now() - make_interval(secs => :deadline), false)";
+
   private static final ObjectMapper MAPPER = JsonMapper.builder().build();
   private static final String CURRENT_MAPPING =
       "b.id = :id AND b.office_id = :officeId AND b.version = :version AND"
@@ -223,6 +228,16 @@ public class ImportBatchJdbcRepository {
   public boolean ownsRunInfo(long batchId) {
     return jdbcClient
         .sql("SELECT COALESCE(run_generation = updated_at, false) FROM import_batch WHERE id = :id")
+        .param("id", batchId)
+        .query(Boolean.class)
+        .single();
+  }
+
+  public boolean isResumable(long batchId, Duration deadline, int maxAttempts) {
+    return jdbcClient
+        .sql("SELECT " + RESUMABLE + " FROM import_batch b WHERE b.id = :id")
+        .param("attempts", maxAttempts)
+        .param("deadline", deadline.toSeconds())
         .param("id", batchId)
         .query(Boolean.class)
         .single();

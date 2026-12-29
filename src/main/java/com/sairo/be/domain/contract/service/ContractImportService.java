@@ -81,6 +81,17 @@ public class ContractImportService {
     return id;
   }
 
+  @Transactional
+  public List<Existing> lockExisting(long officeId, long propertyId) {
+    support.lockProperty(officeId, propertyId);
+    return findExisting(officeId, List.of(propertyId));
+  }
+
+  @Transactional
+  public void lockTasks(long officeId, Collection<Long> contractIds) {
+    importRepository.lockTasks(officeId, contractIds);
+  }
+
   @Transactional(readOnly = true)
   public List<Existing> findExisting(long officeId, Collection<Long> propertyIds) {
     return importRepository.findExisting(officeId, propertyIds).stream()
@@ -101,10 +112,15 @@ public class ContractImportService {
   }
 
   @Transactional
-  public void remove(long officeId, long contractId) {
+  public List<Instant> remove(long officeId, long contractId) {
     ContractRow row = contracts.find(officeId, contractId).orElseThrow();
     List<Instant> times = support.recordedTimes(row);
-    importRepository.remove(contractId);
+    importRepository.remove(officeId, contractId);
+    return times;
+  }
+
+  @Transactional
+  public void recalculate(long officeId, Collection<Instant> times) {
     support.recalculate(officeId, times);
   }
 }

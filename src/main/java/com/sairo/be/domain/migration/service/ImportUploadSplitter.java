@@ -83,6 +83,7 @@ public class ImportUploadSplitter implements DisposableBean {
 
   private final ImportUploadRepository uploads;
   private final ImportSessionRepository sessions;
+  private final ImportSessionService sessionService;
   private final ImportSupportJdbcRepository members;
   private final ImportGuard guard;
   private final ImportWriteGate gate;
@@ -95,6 +96,7 @@ public class ImportUploadSplitter implements DisposableBean {
   public ImportUploadSplitter(
       ImportUploadRepository uploads,
       ImportSessionRepository sessions,
+      ImportSessionService sessionService,
       ImportSupportJdbcRepository members,
       ImportGuard guard,
       ImportWriteGate gate,
@@ -105,6 +107,7 @@ public class ImportUploadSplitter implements DisposableBean {
       ImportJobExecutor importExecutor) {
     this.uploads = uploads;
     this.sessions = sessions;
+    this.sessionService = sessionService;
     this.members = members;
     this.guard = guard;
     this.gate = gate;
@@ -256,6 +259,7 @@ public class ImportUploadSplitter implements DisposableBean {
           }
           gate.require(principal, null);
           guard.requireTypeAllowed(principal, upload.targetType());
+          sessionService.requireRoom(principal, upload.sessionId());
           uploadService.createBatch(
               principal,
               upload.targetType(),

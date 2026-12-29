@@ -98,6 +98,9 @@ public class ImportCancelService {
     List<Long> ids = links.stream().map(ImportRecordLink::getTargetEntityId).toList();
     Set<Long> locked =
         jdbcRepository.lockCancellationTargets(principal.officeId(), batch.getTargetType(), ids);
+    if (batch.getTargetType() == ImportTargetType.CONTRACT) {
+      contractImportService.lockTasks(principal.officeId(), ids);
+    }
     Map<Long, ImportLinkJdbcRepository.SavedCustomer> customers =
         batch.getTargetType() == ImportTargetType.CUSTOMER
             ? linkJdbcRepository.findImportedCustomers(batchId)
@@ -123,8 +126,12 @@ public class ImportCancelService {
     if (removable.isEmpty()) {
       throw new BusinessException(ErrorCode.IMPORT_NOT_CANCELLABLE);
     }
+    List<Instant> settledTimes = new ArrayList<>();
     for (ImportRecordLink link : removable) {
-      remove(link);
+      settledTimes.addAll(remove(link));
+    }
+    if (!settledTimes.isEmpty()) {
+      contractImportService.recalculate(principal.officeId(), settledTimes);
     }
     linkRepository.deleteAll(removable);
     linkRepository.deleteAll(orphaned);
@@ -150,11 +157,17 @@ public class ImportCancelService {
     };
   }
 
-  private void remove(ImportRecordLink link) {
-    switch (link.getTargetEntityType()) {
-      case CUSTOMER -> customerImportService.remove(link.getTargetEntityId());
-      case PROPERTY -> propertyImportService.remove(link.getTargetEntityId());
+  private List<Instant> remove(ImportRecordLink link) {
+    return switch (link.getTargetEntityType()) {
+      case CUSTOMER -> {
+        customerImportService.remove(link.getTargetEntityId());
+        yield List.of();
+      }
+      case PROPERTY -> {
+        propertyImportService.remove(link.getTargetEntityId());
+        yield List.of();
+      }
       case CONTRACT -> contractImportService.remove(link.getOfficeId(), link.getTargetEntityId());
-    }
+    };
   }
 }

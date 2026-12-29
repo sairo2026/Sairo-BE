@@ -12,12 +12,14 @@ import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.YearMonth;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -76,9 +78,12 @@ public class LifecycleCorrectionService {
     Long newId =
         sourceRepository.insertCorrection(
             target, effectiveAt, reason, principal.membershipId(), now);
-    calculator.recalculateIfStored(
-        principal.officeId(), SettlementPeriods.of(target.effectiveAt()), now);
-    calculator.recalculateIfStored(principal.officeId(), SettlementPeriods.of(effectiveAt), now);
+    Set<YearMonth> months =
+        new TreeSet<>(
+            List.of(SettlementPeriods.of(target.effectiveAt()), SettlementPeriods.of(effectiveAt)));
+    for (YearMonth month : months) {
+      calculator.recalculateIfStored(principal.officeId(), month, now);
+    }
     return new EntityLifecycleCorrectionResponse(
         newId, target.id(), TimeRules.toDisplayOffset(effectiveAt));
   }

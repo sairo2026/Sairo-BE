@@ -61,6 +61,7 @@ jobs:
             *CustomerQuery*
             com.sairo.be.domain.contract.*
             com.sairo.be.domain.home.*
+            com.sairo.be.domain.settlement.*
             *ArchiveGrant*
             *ReturnGrant*
             *OpsDeletionQueue*

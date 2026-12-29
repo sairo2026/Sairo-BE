@@ -21,6 +21,8 @@ AND NOT EXISTS (
 )
 AND NOT EXISTS (
     SELECT FROM (VALUES
+        ('export_job', 'export_job_status_check', 'CANCELLED'),
+        ('export_job', 'ck_export_job_period', 'period_to'),
         ('notification', 'notification_notification_type_check', 'EXPORT_SCHEDULE'),
         ('export_audit_event', 'export_audit_event_action_check', 'SCHEDULE_STOPPED'),
         ('export_audit_event', 'ck_export_audit_event_job', 'SCHEDULE_STOPPED')

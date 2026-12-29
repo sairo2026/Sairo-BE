@@ -170,7 +170,7 @@ public class ImportLargeUploadService {
     long sessionId;
     if (requestedSessionId == null) {
       sessionId =
-          sessions.insert(
+          sessions.insertForUpload(
               principal.officeId(),
               principal.membershipId(),
               fileName.substring(0, Math.min(fileName.length(), SESSION_NAME_MAX)),

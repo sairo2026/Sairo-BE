@@ -156,7 +156,7 @@ public class ImportUploadRepository {
                 + " AND selected_sheet_name IS NOT DISTINCT FROM CAST(:sheet AS varchar)"
                 + (sessionId == null
                     ? " AND EXISTS (SELECT 1 FROM import_session s WHERE s.id = u.session_id"
-                        + " AND s.name = left(u.file_name, 100))"
+                        + " AND s.auto_created)"
                     : " AND session_id = :session")
                 + " ORDER BY id DESC LIMIT 1")
         .param("office", officeId)

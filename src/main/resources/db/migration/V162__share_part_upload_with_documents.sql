@@ -1,6 +1,8 @@
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '10min';
 
+ALTER TABLE public.export_job VALIDATE CONSTRAINT export_job_status_check;
+ALTER TABLE public.export_job VALIDATE CONSTRAINT ck_export_job_period;
 ALTER TABLE public.notification VALIDATE CONSTRAINT notification_notification_type_check;
 ALTER TABLE public.export_audit_event VALIDATE CONSTRAINT export_audit_event_action_check;
 ALTER TABLE public.export_audit_event VALIDATE CONSTRAINT ck_export_audit_event_job;

@@ -92,6 +92,19 @@ public class ContractImportLinker {
         values.get(ImportTargetFields.CONTRACT_BUYER_NAME));
   }
 
+  private static String duplicateKey(ContractImportService.Existing contract) {
+    return duplicateKey(
+        contract.propertyId(), contract.signedDate(), contract.dealType(), contract.buyerName());
+  }
+
+  Optional<Long> lockSameContract(long officeId, NormalizedRow row) {
+    String key = duplicateKey(row);
+    return contractImportService.lockExisting(officeId, row.contract().propertyId()).stream()
+        .filter(contract -> key.equals(duplicateKey(contract)))
+        .map(ContractImportService.Existing::contractId)
+        .findFirst();
+  }
+
   private Lookup lookup(long officeId, String sourceSystem, List<NormalizedRow> rows) {
     Set<String> propertyIds = new LinkedHashSet<>();
     Set<AddressKey> addressKeys = new LinkedHashSet<>();
@@ -306,13 +319,7 @@ public class ContractImportLinker {
     Map<String, Long> existing = new HashMap<>();
     for (ContractImportService.Existing contract :
         contractImportService.findExisting(officeId, propertyIds)) {
-      existing.putIfAbsent(
-          duplicateKey(
-              contract.propertyId(),
-              contract.signedDate(),
-              contract.dealType(),
-              contract.buyerName()),
-          contract.contractId());
+      existing.putIfAbsent(duplicateKey(contract), contract.contractId());
     }
     if (existing.isEmpty()) {
       return rows;

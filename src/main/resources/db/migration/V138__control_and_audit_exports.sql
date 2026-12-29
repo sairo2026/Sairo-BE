@@ -10,8 +10,8 @@ ALTER TABLE public.export_job
     ADD COLUMN completed_at timestamptz,
     DROP CONSTRAINT export_job_status_check,
     ADD CONSTRAINT export_job_status_check
-        CHECK (status IN ('PENDING', 'COMPLETED', 'FAILED', 'CANCELLED')),
-    ADD CONSTRAINT ck_export_job_period CHECK (period_from <= period_to);
+        CHECK (status IN ('PENDING', 'COMPLETED', 'FAILED', 'CANCELLED')) NOT VALID,
+    ADD CONSTRAINT ck_export_job_period CHECK (period_from <= period_to) NOT VALID;
 
 CREATE TABLE public.export_audit_event (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

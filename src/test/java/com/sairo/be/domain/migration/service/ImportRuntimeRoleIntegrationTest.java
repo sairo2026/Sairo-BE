@@ -30,8 +30,11 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -179,6 +182,35 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 내보내기_표의_검사_조건도_기존_행까지_확인해야_검증을_통과한다() throws Exception {
+    for (String name : List.of("export_job_status_check", "ck_export_job_period")) {
+      String definition =
+          jdbcTemplate.queryForObject(
+              "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = ?"
+                  + " AND conrelid = 'public.export_job'::regclass",
+              String.class,
+              name);
+      assertThat(definition).startsWith("CHECK").doesNotContain("NOT VALID");
+      String table = "ALTER TABLE public.export_job ";
+      admin(
+          table
+              + "DROP CONSTRAINT "
+              + name
+              + ", ADD CONSTRAINT "
+              + name
+              + " "
+              + definition
+              + " NOT VALID");
+      try {
+        assertThat(verified(PENDING.resolve("verify-v162.sql"))).as(name).isFalse();
+      } finally {
+        admin(table + "VALIDATE CONSTRAINT " + name);
+      }
+      assertThat(verified(PENDING.resolve("verify-v162.sql"))).as(name).isTrue();
+    }
+  }
+
+  @Test
   void 검사_조건을_더하는_이전과_확인하는_이전은_나뉘어_있다() throws IOException {
     Pattern validated = Pattern.compile("VALIDATE CONSTRAINT (\\w+)");
     try (var migrations = Files.list(Path.of("src/main/resources/db/migration"))) {
@@ -194,6 +226,38 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
         }
       }
     }
+  }
+
+  @Test
+  void 이미_쓰던_표에_더하는_검사_조건은_기존_행을_읽지_않고_붙인다() throws IOException {
+    List<Integer> owned = List.of(136, 137, 138, 139, 140, 158, 162);
+    Pattern created = Pattern.compile("CREATE TABLE public\\.(\\w+)");
+    Pattern altered = Pattern.compile("^\\s*ALTER TABLE public\\.(\\w+)");
+    Pattern added = Pattern.compile("ADD CONSTRAINT \\w+\\s+CHECK");
+    List<String> statements = new ArrayList<>();
+    Set<String> fresh = new HashSet<>();
+    try (var migrations = Files.list(Path.of("src/main/resources/db/migration"))) {
+      for (Path migration : migrations.toList()) {
+        String name = migration.getFileName().toString();
+        if (!owned.contains(Integer.parseInt(name.substring(1, name.indexOf("__"))))) {
+          continue;
+        }
+        String sql = Files.readString(migration);
+        created.matcher(sql).results().forEach(match -> fresh.add(match.group(1)));
+        statements.addAll(List.of(sql.split(";")));
+      }
+    }
+    int checked = 0;
+    for (String statement : statements) {
+      Matcher table = altered.matcher(statement);
+      if (!table.find() || fresh.contains(table.group(1))) {
+        continue;
+      }
+      long checks = added.matcher(statement).results().count();
+      checked += (int) checks;
+      assertThat(statement.split("NOT VALID", -1).length - 1L).as(statement).isEqualTo(checks);
+    }
+    assertThat(checked).isEqualTo(4);
   }
 
   @Test
