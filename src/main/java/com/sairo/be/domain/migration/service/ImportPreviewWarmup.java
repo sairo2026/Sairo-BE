@@ -26,7 +26,7 @@ import org.springframework.stereotype.Component;
 
 @Profile("!migrate")
 @Component
-@Order(Ordered.LOWEST_PRECEDENCE - 2)
+@Order(Ordered.LOWEST_PRECEDENCE - 1)
 @ConditionalOnProperty(name = "sairo.warmup.enabled", havingValue = "true", matchIfMissing = true)
 public class ImportPreviewWarmup implements ApplicationRunner {
 

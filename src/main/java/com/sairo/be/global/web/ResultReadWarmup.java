@@ -27,7 +27,7 @@ import tools.jackson.databind.ObjectMapper;
 
 @Profile("!migrate")
 @Component
-@Order(Ordered.LOWEST_PRECEDENCE - 3)
+@Order(Ordered.LOWEST_PRECEDENCE - 2)
 @ConditionalOnProperty(name = "sairo.warmup.enabled", havingValue = "true", matchIfMissing = true)
 public class ResultReadWarmup implements ApplicationRunner {
 

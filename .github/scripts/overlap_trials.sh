@@ -415,7 +415,7 @@ SQL
   elif [[ "$variant" == "u" ]]; then
     prefix_budget=',"warmup":{"import-budget":"PT0S"}'
   elif [[ "$variant" == "r" ]]; then
-    prefix_budget=',"warmup":{"read-budget":"PT0S","settle":"PT0S","import-budget":"PT3S","budget":"PT45S"}'
+    prefix_budget=',"warmup":{"read-budget":"PT0S","import-budget":"PT3S","budget":"PT45S"}'
   fi
   if [[ "$variant" =~ ^[stur]$ ]]; then
     prefix_budget+=',"privacy":{"subprocessing-consent":{"enabled":true,"customer-email-gate":true,"launch-guard":true}}'

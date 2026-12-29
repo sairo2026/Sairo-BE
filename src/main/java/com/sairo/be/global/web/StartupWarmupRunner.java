@@ -50,7 +50,7 @@ import org.springframework.stereotype.Component;
  */
 @Profile("!migrate")
 @Component
-@Order(Ordered.LOWEST_PRECEDENCE - 1)
+@Order(Ordered.LOWEST_PRECEDENCE)
 @ConditionalOnProperty(name = "sairo.warmup.enabled", havingValue = "true", matchIfMissing = true)
 @SuppressWarnings({"rawtypes", "unchecked"})
 public class StartupWarmupRunner implements ApplicationRunner {
