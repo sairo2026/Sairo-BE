@@ -22,16 +22,19 @@ public class OfficeWithdrawalService {
   private final AdvisoryLock advisoryLock;
   private final OfficeMembershipLock officeLock;
   private final MemberWorkHandoverService workHandoverService;
+  private final CoOwnerAccess coOwners;
 
   public OfficeWithdrawalService(
       JdbcClient jdbcClient,
       AdvisoryLock advisoryLock,
       OfficeMembershipLock officeLock,
-      MemberWorkHandoverService workHandoverService) {
+      MemberWorkHandoverService workHandoverService,
+      CoOwnerAccess coOwners) {
     this.jdbcClient = jdbcClient;
     this.advisoryLock = advisoryLock;
     this.officeLock = officeLock;
     this.workHandoverService = workHandoverService;
+    this.coOwners = coOwners;
   }
 
   @Transactional(propagation = Propagation.MANDATORY)
@@ -78,6 +81,7 @@ public class OfficeWithdrawalService {
     cancelOpenRegistrations(userId, at);
     cancelPendingMemberships(userId, at);
     rejectCandidateTransfers(userId, at);
+    coOwners.endOfUser(userId, now);
     handOverWork(userId, now);
     revokeApprovedMemberships(userId, at);
     assignWithdrawnAliases(userId);

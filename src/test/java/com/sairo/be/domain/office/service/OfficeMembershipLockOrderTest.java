@@ -67,7 +67,8 @@ class OfficeMembershipLockOrderTest {
         mock(MemberDevicePurge.class),
         new InvitationPrivacy(false),
         jdbcClient,
-        CLOCK);
+        CLOCK,
+        mock(CoOwnerAccess.class));
   }
 
   @Test
@@ -140,6 +141,7 @@ class OfficeMembershipLockOrderTest {
             mock(OfficeWriteRestriction.class),
             mock(InternalTestOfficeMembers.class),
             new InvitationPrivacy(false),
+            mock(CoOwnerAccess.class),
             "http://localhost",
             false);
     when(repository.lock(TARGET)).thenReturn(Optional.empty());
@@ -163,7 +165,8 @@ class OfficeMembershipLockOrderTest {
             jdbcClient,
             publisher,
             mock(OwnerTransferHooks.class),
-            CLOCK);
+            CLOCK,
+            mock(CoOwnerAccess.class));
     catchThrowable(
         () ->
             service.create(
@@ -194,7 +197,8 @@ class OfficeMembershipLockOrderTest {
             jdbcClient,
             publisher,
             mock(OwnerTransferHooks.class),
-            CLOCK);
+            CLOCK,
+            mock(CoOwnerAccess.class));
     catchThrowable(() -> service.complete(5L));
     InOrder order = inOrder(officeLock, advisoryLock, transfers);
     order.verify(officeLock).lockExclusive(OFFICE);
@@ -205,7 +209,8 @@ class OfficeMembershipLockOrderTest {
   @Test
   void 사무소_종료의_대표_확인은_사무소_락을_먼저_잡는다() {
     OfficeClosureMembershipService service =
-        new OfficeClosureMembershipService(jdbcClient, advisoryLock, officeLock, sessions);
+        new OfficeClosureMembershipService(
+            jdbcClient, advisoryLock, officeLock, sessions, mock(CoOwnerAccess.class));
     catchThrowable(() -> service.lockAndCheckOwner(OFFICE, 20L));
     InOrder order = inOrder(officeLock, advisoryLock);
     order.verify(officeLock).lockExclusive(OFFICE);
@@ -233,6 +238,7 @@ class OfficeMembershipLockOrderTest {
             mock(OfficeWriteRestriction.class),
             mock(InternalTestOfficeMembers.class),
             new InvitationPrivacy(false),
+            mock(CoOwnerAccess.class),
             "http://localhost",
             false);
     catchThrowable(

@@ -26,16 +26,19 @@ public class OfficeClosureMembershipService {
   private final AdvisoryLock advisoryLock;
   private final OfficeMembershipLock officeLock;
   private final MemberSessionRefreshService sessionRefreshService;
+  private final CoOwnerAccess coOwners;
 
   public OfficeClosureMembershipService(
       JdbcClient jdbcClient,
       AdvisoryLock advisoryLock,
       OfficeMembershipLock officeLock,
-      MemberSessionRefreshService sessionRefreshService) {
+      MemberSessionRefreshService sessionRefreshService,
+      CoOwnerAccess coOwners) {
     this.jdbcClient = jdbcClient;
     this.advisoryLock = advisoryLock;
     this.officeLock = officeLock;
     this.sessionRefreshService = sessionRefreshService;
+    this.coOwners = coOwners;
   }
 
   /** 대표 이전·나가기·참여 승인과 같은 키를 잡은 뒤 요청자가 지금도 승인된 대표인지 DB에서 다시 확인한다. */
@@ -74,6 +77,7 @@ public class OfficeClosureMembershipService {
         .param("at", at)
         .param("office", officeId)
         .update();
+    coOwners.endInOffice(officeId, now);
     for (Row row : rows(officeId, "'PENDING'")) {
       jdbcClient
           .sql(

@@ -71,7 +71,7 @@ class AccessInterceptorSecurityLogTest {
   private static AccessInterceptor interceptor(ErrorCode denial) {
     AccessPolicy policy = mock(AccessPolicy.class);
     doThrow(new BusinessException(denial)).when(policy).check(any());
-    return new AccessInterceptor(policy, null, "http://localhost:3000");
+    return new AccessInterceptor(policy, null, null, "http://localhost:3000");
   }
 
   private static HandlerMethod handler() throws NoSuchMethodException {

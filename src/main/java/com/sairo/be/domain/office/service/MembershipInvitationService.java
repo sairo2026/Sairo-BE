@@ -50,6 +50,7 @@ public class MembershipInvitationService {
   private final MembershipRecordRepository membershipRepository;
   private final MembershipDecisionService decisionService;
   private final MembershipInvitationDispatcher dispatcher;
+  private final MembershipInvitationProcessor processor;
   private final OfficeMembershipLock officeLock;
   private final InvitationPrivacy invitationPrivacy;
   private final OfficeWriteRestriction writeRestriction;
@@ -61,6 +62,7 @@ public class MembershipInvitationService {
       MembershipRecordRepository membershipRepository,
       MembershipDecisionService decisionService,
       MembershipInvitationDispatcher dispatcher,
+      MembershipInvitationProcessor processor,
       OfficeMembershipLock officeLock,
       InvitationPrivacy invitationPrivacy,
       OfficeWriteRestriction writeRestriction,
@@ -70,6 +72,7 @@ public class MembershipInvitationService {
     this.membershipRepository = membershipRepository;
     this.decisionService = decisionService;
     this.dispatcher = dispatcher;
+    this.processor = processor;
     this.officeLock = officeLock;
     this.invitationPrivacy = invitationPrivacy;
     this.writeRestriction = writeRestriction;
@@ -81,8 +84,7 @@ public class MembershipInvitationService {
   public MembershipInvitationResponse invite(
       StaffPrincipal inviter, MembershipInviteRequest request) {
     invitationPrivacy.requireEnabled();
-    if (!MembershipInvitationProcessor.mayInvite(
-            membershipRepository, inviter.officeId(), inviter.membershipId())
+    if (!processor.mayInvite(inviter.officeId(), inviter.membershipId())
         || writeRestriction.restricted(inviter.officeId())) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }

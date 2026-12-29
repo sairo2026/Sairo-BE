@@ -2,9 +2,11 @@ package com.sairo.be.global.security.access;
 
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.CoOwnerAuthority;
 import com.sairo.be.global.security.OperatorAuthentication;
 import com.sairo.be.global.security.OperatorDeviceActivity;
 import com.sairo.be.global.security.OperatorTrustedDeviceState;
+import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.SecurityEventLog;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -28,13 +30,16 @@ public class AccessInterceptor implements HandlerInterceptor {
   private final AccessPolicy accessPolicy;
   private final String frontendBaseUrl;
   private final OperatorDeviceActivity trustedDevices;
+  private final CoOwnerAuthority coOwners;
 
   public AccessInterceptor(
       AccessPolicy accessPolicy,
       OperatorDeviceActivity trustedDevices,
+      CoOwnerAuthority coOwners,
       @Value("${app.frontend-base-url:http://localhost:3000}") String frontendBaseUrl) {
     this.accessPolicy = accessPolicy;
     this.trustedDevices = trustedDevices;
+    this.coOwners = coOwners;
     this.frontendBaseUrl = frontendBaseUrl;
   }
 
@@ -54,7 +59,10 @@ public class AccessInterceptor implements HandlerInterceptor {
     try {
       accessPolicy.check(
           new AccessRequest(
-              annotation.value(), subject, request.getMethod(), request.getRequestURI()));
+              requiredPermission(annotation, handlerMethod, subject),
+              subject,
+              request.getMethod(),
+              request.getRequestURI()));
     } catch (BusinessException e) {
       RedirectOnUnauthenticated redirect =
           handlerMethod.getMethodAnnotation(RedirectOnUnauthenticated.class);
@@ -88,6 +96,20 @@ public class AccessInterceptor implements HandlerInterceptor {
       }
     }
     return true;
+  }
+
+  private AccessPermission requiredPermission(
+      RequiresAccess annotation, HandlerMethod handlerMethod, AccessSubject subject) {
+    if (annotation.value() != AccessPermission.OWNER
+        || !subject.hasApprovedMembership()
+        || subject.role() != StaffRole.AGENT) {
+      return annotation.value();
+    }
+    CoOwnerAllowed allowed = handlerMethod.getMethodAnnotation(CoOwnerAllowed.class);
+    return allowed != null
+            && coOwners.allows(subject.officeId(), subject.membershipId(), allowed.value())
+        ? AccessPermission.AGENT_OR_OWNER
+        : annotation.value();
   }
 
   private static void logAccessDenied(HttpServletRequest request, AccessSubject subject) {

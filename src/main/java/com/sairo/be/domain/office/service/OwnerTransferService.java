@@ -42,6 +42,7 @@ public class OwnerTransferService {
   private final NotificationPublisher notificationPublisher;
   private final OwnerTransferHooks transferHooks;
   private final Clock clock;
+  private final CoOwnerAccess coOwners;
 
   public OwnerTransferService(
       OwnerTransferRepository transferRepository,
@@ -53,7 +54,8 @@ public class OwnerTransferService {
       JdbcClient jdbcClient,
       NotificationPublisher notificationPublisher,
       OwnerTransferHooks transferHooks,
-      Clock clock) {
+      Clock clock,
+      CoOwnerAccess coOwners) {
     this.transferRepository = transferRepository;
     this.membershipRepository = membershipRepository;
     this.sessionRefreshService = sessionRefreshService;
@@ -64,6 +66,7 @@ public class OwnerTransferService {
     this.notificationPublisher = notificationPublisher;
     this.transferHooks = transferHooks;
     this.clock = clock;
+    this.coOwners = coOwners;
   }
 
   @Transactional
@@ -212,6 +215,7 @@ public class OwnerTransferService {
       throw new BusinessException(ErrorCode.TRANSFER_PRECONDITION_FAILED);
     }
     Instant now = clock.instant();
+    coOwners.end(to.id(), now);
     membershipRepository.changeRole(from.id(), OfficeMembershipRole.AGENT, now);
     membershipRepository.changeRole(to.id(), OfficeMembershipRole.OWNER, now);
     transferRepository.markCompleted(transferId, now);

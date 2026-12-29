@@ -68,6 +68,7 @@ public class MembershipDecisionService {
   private final InternalTestOfficeMembers internalTestOffices;
   private final InvitationPrivacy invitationPrivacy;
   private final boolean resultNoticeEnabled;
+  private final CoOwnerAccess coOwners;
 
   public MembershipDecisionService(
       MembershipRecordRepository repository,
@@ -87,6 +88,7 @@ public class MembershipDecisionService {
       OfficeWriteRestriction writeRestriction,
       InternalTestOfficeMembers internalTestOffices,
       InvitationPrivacy invitationPrivacy,
+      CoOwnerAccess coOwners,
       @Value("${app.frontend-base-url:http://localhost:3000}") String frontendBaseUrl,
       @Value("${sairo.membership.result-notice.enabled:false}") boolean resultNoticeEnabled) {
     this.invitationPrivacy = invitationPrivacy;
@@ -107,6 +109,7 @@ public class MembershipDecisionService {
     this.workHandoverService = workHandoverService;
     this.writeRestriction = writeRestriction;
     this.internalTestOffices = internalTestOffices;
+    this.coOwners = coOwners;
     this.frontendBaseUrl = frontendBaseUrl;
   }
 
@@ -298,7 +301,7 @@ public class MembershipDecisionService {
     if (caller == null
         || caller.officeId() != owner.officeId()
         || caller.status() != OfficeMembershipStatus.APPROVED
-        || caller.role() != OfficeMembershipRole.OWNER) {
+        || (caller.role() != OfficeMembershipRole.OWNER && !coOwners.managesStaff(owner))) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
   }
@@ -456,11 +459,14 @@ public class MembershipDecisionService {
   }
 
   private Row lockInOffice(StaffPrincipal owner, Long membershipId) {
-    return repository
-        .lock(membershipId)
-        .filter(found -> found.officeId() == owner.officeId())
-        .filter(invitationPrivacy::visible)
-        .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    Row row =
+        repository
+            .lock(membershipId)
+            .filter(found -> found.officeId() == owner.officeId())
+            .filter(invitationPrivacy::visible)
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    coOwners.requireManageable(owner, membershipId);
+    return row;
   }
 
   private void requireDecidable(Row row, Instant now) {
