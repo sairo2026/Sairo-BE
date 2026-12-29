@@ -2,6 +2,7 @@ package com.sairo.be.domain.ops.controller;
 
 import static com.sairo.be.support.AuthFlowSupport.json;
 import static com.sairo.be.support.AuthFlowSupport.jsonPost;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
@@ -10,6 +11,7 @@ import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.OperatorStepUpState;
 import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.LockWaits;
 import com.sairo.be.support.LockWaits.Lock;
 import com.sairo.be.support.OpsConsoleTestBase;
 import com.sairo.be.support.ReauthenticationCheck;
@@ -20,10 +22,15 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.ResultMatcher;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
@@ -51,7 +58,12 @@ class OpsStepUpRequiredIntegrationTest extends OpsConsoleTestBase {
   }
 
   private ReauthenticationCheck.Call call(
-      Operator operator, Cookie cookie, Target target, String auditAction, ErrorCode replay) {
+      Operator operator,
+      Cookie cookie,
+      Target target,
+      String auditAction,
+      ResultMatcher success,
+      ErrorCode replay) {
     return new ReauthenticationCheck.Call(
         operator.id(),
         () -> {
@@ -63,16 +75,22 @@ class OpsStepUpRequiredIntegrationTest extends OpsConsoleTestBase {
         target.id(),
         target.lastLock(),
         auditAction,
-        status().isOk(),
+        success,
         replay);
   }
 
   private void verify(Operator operator, Target target, String auditAction, ErrorCode replay)
       throws Throwable {
+    verify(operator, target, auditAction, status().isOk(), replay);
+  }
+
+  private void verify(
+      Operator operator, Target target, String auditAction, ResultMatcher success, ErrorCode replay)
+      throws Throwable {
     Cookie cookie = sessionOf(operator);
     check()
         .acceptsTheSameRequestOnceAfterReauthentication(
-            call(operator, cookie, target, auditAction, replay),
+            call(operator, cookie, target, auditAction, success, replay),
             () -> expireStepUp(cookie),
             () ->
                 post("/api/ops/auth/step-up", "{\"otpCode\":\"" + otp(operator) + "\"}", cookie)
@@ -82,7 +100,9 @@ class OpsStepUpRequiredIntegrationTest extends OpsConsoleTestBase {
   private void verifyLostAuthority(Operator operator, Target target) throws Exception {
     Cookie cookie = sessionOf(operator);
     stepUp(cookie);
-    check().rejectsWhenAuthorityIsLostWhileWaiting(call(operator, cookie, target, null, null));
+    check()
+        .rejectsWhenAuthorityIsLostWhileWaiting(
+            call(operator, cookie, target, null, status().isOk(), null));
   }
 
   private long created(String url, String body, OperatorRole creator, String idField)
@@ -151,6 +171,10 @@ class OpsStepUpRequiredIntegrationTest extends OpsConsoleTestBase {
   }
 
   private Target exclusion() {
+    return exclusion(operator("보류승인", OperatorRole.PRIVACY));
+  }
+
+  private Target exclusion(Operator approver) {
     OffsetDateTime hold = OffsetDateTime.now().plusMonths(3);
     return deletion(
         "exclude",
@@ -159,8 +183,31 @@ class OpsStepUpRequiredIntegrationTest extends OpsConsoleTestBase {
             + "\",\"exclusionReviewedAt\":\""
             + hold.minusMonths(1)
             + "\",\"approvedByOperatorId\":"
-            + operator("보류승인", OperatorRole.PRIVACY).id()
+            + approver.id()
             + "}");
+  }
+
+  private Target holdApproval(Operator approver) throws Exception {
+    Target request = exclusion(approver);
+    Cookie requester = sessionOf(operator("보류요청", OperatorRole.PRIVACY));
+    stepUp(requester);
+    post(request.url(), request.body(), requester).andExpect(status().isOk());
+    long version =
+        jdbcTemplate.queryForObject(
+            "SELECT hold_request_version FROM deletion_queue WHERE id = ?",
+            Long.class,
+            request.id());
+    return new Target(
+        request.url() + "/approve",
+        "{\"requestVersion\":" + version + "}",
+        null,
+        request.table(),
+        request.id(),
+        request.lastLock());
+  }
+
+  private Target execution() {
+    return deletion("execute", "");
   }
 
   @Test
@@ -189,6 +236,88 @@ class OpsStepUpRequiredIntegrationTest extends OpsConsoleTestBase {
   @Test
   void 보존_예외는_잠금을_기다리는_사이_자격을_잃으면_처리하지_않는다() throws Throwable {
     verifyLostAuthority(operator("파기담당", OperatorRole.PRIVACY), exclusion());
+  }
+
+  @Test
+  void 보존_예외_승인은_재인증한_뒤_같은_요청을_한_번만_처리한다() throws Throwable {
+    Operator approver = operator("승인담당", OperatorRole.PRIVACY);
+
+    verify(
+        approver, holdApproval(approver), "DELETION_QUEUE_EXCLUDED", ErrorCode.INVALID_TRANSITION);
+  }
+
+  @Test
+  void 보존_예외_승인은_잠금을_기다리는_사이_자격을_잃으면_처리하지_않는다() throws Throwable {
+    Operator approver = operator("승인담당", OperatorRole.PRIVACY);
+
+    verifyLostAuthority(approver, holdApproval(approver));
+  }
+
+  @Test
+  void 파기_실행은_재인증한_뒤_같은_요청을_한_번만_처리한다() throws Throwable {
+    verify(
+        operator("파기담당", OperatorRole.PRIVACY),
+        execution(),
+        "DELETION_QUEUE_EXECUTED",
+        status().isAccepted(),
+        ErrorCode.INVALID_TRANSITION);
+  }
+
+  @Test
+  void 파기_실행은_잠금을_기다리는_사이_자격을_잃으면_아무것도_지우지_않는다() throws Throwable {
+    String before = member();
+
+    verifyLostAuthority(operator("파기담당", OperatorRole.PRIVACY), execution());
+
+    assertThat(member()).isEqualTo(before);
+  }
+
+  @Test
+  void 파기를_시작한_뒤에_자격을_잃어도_지운_사실은_실행_기록으로_남는다() throws Exception {
+    Operator operator = operator("파기담당", OperatorRole.PRIVACY);
+    Cookie cookie = sessionOf(operator);
+    stepUp(cookie);
+    Target target = execution();
+    String before = member();
+    Lock memberRow = Lock.row("app_user", owner.user().getId());
+
+    try (var pool = Executors.newSingleThreadExecutor()) {
+      Future<ResultActions> response =
+          transaction.execute(
+              status -> {
+                memberRow.hold(jdbcTemplate);
+                var running = pool.submit(() -> post(target.url(), target.body(), cookie));
+                LockWaits.awaitWaiter(jdbcTemplate, running, memberRow);
+                jdbcTemplate.update(
+                    "DELETE FROM operator_role_assignment WHERE operator_account_id = ?",
+                    operator.id());
+                return running;
+              });
+      response.get(60, TimeUnit.SECONDS).andExpect(status().isAccepted());
+    }
+
+    assertThat(member()).isNotEqualTo(before);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT executed_by_operator_id FROM deletion_queue WHERE id = ? AND executed_at"
+                    + " IS NOT NULL",
+                Long.class,
+                target.id()))
+        .isEqualTo(operator.id());
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM ops_audit_log WHERE action_type = 'DELETION_QUEUE_EXECUTED'"
+                    + " AND target_id = ?",
+                Long.class,
+                target.id()))
+        .isEqualTo(1);
+  }
+
+  private String member() {
+    return jdbcTemplate.queryForObject(
+        "SELECT concat_ws('|', kakao_provider_key, email, phone, name) FROM app_user WHERE id = ?",
+        String.class,
+        owner.user().getId());
   }
 
   private Target intake() {
