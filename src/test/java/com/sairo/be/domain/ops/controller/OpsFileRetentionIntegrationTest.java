@@ -1,5 +1,6 @@
 package com.sairo.be.domain.ops.controller;
 
+import static com.sairo.be.support.AuthFlowSupport.json;
 import static com.sairo.be.support.AuthFlowSupport.jsonPost;
 import static com.sairo.be.support.AuthFlowSupport.withCsrf;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
@@ -16,8 +17,12 @@ import com.sairo.be.support.fixture.AppUserBuilder;
 import jakarta.servlet.http.Cookie;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 
 @IntegrationTest
@@ -178,7 +183,7 @@ class OpsFileRetentionIntegrationTest extends OpsConsoleTestBase {
   @Test
   void 감사_기록에는_연락처와_파일_이름과_저장_경로를_남기지_않는다() throws Exception {
     stepUp(session);
-    holdDirectly("등록증사본.PDF 확인");
+    holdDirectly("등록증사본.PDF를 확인");
     post(
             path("hold"),
             "{\"reason\":\"010-1234-5678 person@example.com reg/12/a1b2.pdf 확인"
@@ -207,6 +212,92 @@ class OpsFileRetentionIntegrationTest extends OpsConsoleTestBase {
     assertThat(storedReason()).isEqualTo("분쟁");
     post(path("release"), "{\"reason\":\"" + "가".repeat(500) + "\"}", session)
         .andExpect(status().isOk());
+  }
+
+  private long seenVersion() throws Exception {
+    return json(mockMvc
+            .perform(MockMvcRequestBuilders.get("/api/ops/file-retention").cookie(session))
+            .andExpect(status().isOk())
+            .andReturn())
+        .get("items")
+        .get(0)
+        .get("holdVersion")
+        .asLong();
+  }
+
+  private ResultActions hold(String reason, int days, Long version) throws Exception {
+    return post(
+        path("hold"),
+        "{\"reason\":\"" + reason + "\",\"days\":" + days + ",\"holdVersion\":" + version + "}",
+        session);
+  }
+
+  private ResultActions release(Long version) throws Exception {
+    return post(path("release"), "{\"reason\":\"끝\",\"holdVersion\":" + version + "}", session);
+  }
+
+  @Test
+  void 화면이_본_뒤_사유나_기한이_바뀌거나_풀었다_다시_건_보류는_해제하지_않는다() throws Exception {
+    stepUp(session);
+    assertThat(seenVersion()).isZero();
+    hold("분쟁", 30, 0L).andExpect(status().isOk());
+
+    long first = seenVersion();
+    hold("소송", 30, null).andExpect(status().isOk());
+    assertError(release(first), ErrorCode.VERSION_CONFLICT);
+
+    long second = seenVersion();
+    hold("소송", 60, null).andExpect(status().isOk());
+    assertError(release(second), ErrorCode.VERSION_CONFLICT);
+
+    long third = seenVersion();
+    release(null).andExpect(status().isOk());
+    assertError(release(third), ErrorCode.VERSION_CONFLICT);
+    hold("소송", 60, null).andExpect(status().isOk());
+    assertError(release(third), ErrorCode.VERSION_CONFLICT);
+
+    assertThat(storedReason()).isEqualTo("소송");
+    assertThat(auditCount("FILE_RETENTION_RELEASED")).isEqualTo(1);
+    release(seenVersion()).andExpect(status().isOk());
+    assertThat(storedReason()).isNull();
+  }
+
+  @Test
+  void 화면이_본_뒤_바뀐_보류는_덮어쓰지_않고_응답의_값으로_이어서_바꿀_수_있다() throws Exception {
+    stepUp(session);
+    long version =
+        json(hold("분쟁", 30, 0L).andExpect(status().isOk()).andReturn()).get("holdVersion").asLong();
+    assertThat(version).isEqualTo(seenVersion()).isPositive();
+    assertError(hold("덮어쓰기", 1, 0L), ErrorCode.VERSION_CONFLICT);
+    assertThat(storedReason()).isEqualTo("분쟁");
+    assertThat(auditCount("FILE_RETENTION_HELD")).isEqualTo(1);
+    hold("연장", 90, version).andExpect(status().isOk());
+    assertThat(storedReason()).isEqualTo("연장");
+  }
+
+  @Test
+  void 같은_상태를_본_해제와_보류가_동시에_오면_하나만_된다() throws Exception {
+    stepUp(session);
+    hold("분쟁", 30, null).andExpect(status().isOk());
+    long version = seenVersion();
+    var start = new CountDownLatch(1);
+    try (var pool = Executors.newFixedThreadPool(2)) {
+      var held =
+          pool.submit(
+              () -> {
+                start.await();
+                return hold("연장", 90, version).andReturn().getResponse().getStatus();
+              });
+      var released =
+          pool.submit(
+              () -> {
+                start.await();
+                return release(version).andReturn().getResponse().getStatus();
+              });
+      start.countDown();
+      assertThat(List.of(held.get(60, TimeUnit.SECONDS), released.get(60, TimeUnit.SECONDS)))
+          .containsExactlyInAnyOrder(200, 409);
+    }
   }
 
   @Test
