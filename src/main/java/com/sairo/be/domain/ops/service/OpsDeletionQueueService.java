@@ -180,10 +180,7 @@ public class OpsDeletionQueueService {
   @Transactional
   public DeletionQueueExcludeResponse approveHold(
       long operatorId, long queueId, long version, HttpSession session) {
-    holds.lock();
-    stepUp.require(session);
-    requireActivePrivacy(operatorId);
-    Row row = repository.lock(queueId).orElseThrow(OpsDeletionQueueService::notFound);
+    Row row = lockAuthorized(operatorId, queueId, session);
     Instant now = now();
     if (!hasPendingHold(row, now) || !Objects.equals(row.holdRequestVersion(), version)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
@@ -227,9 +224,9 @@ public class OpsDeletionQueueService {
 
   @Transactional
   public DeletionQueueExecuteResponse execute(long operatorId, long queueId, HttpSession session) {
+    Runnable confirmAuthority =
+        decisions.beginIrreversible(operatorId, session, OperatorRole.PRIVACY);
     holds.lock();
-    stepUp.require(session);
-    requireActivePrivacy(operatorId);
     Row row = repository.lock(queueId).orElseThrow(OpsDeletionQueueService::notFound);
     Instant now = now();
     boolean retry = row.executedAt() != null && FAILED.equals(row.result());
@@ -247,6 +244,7 @@ public class OpsDeletionQueueService {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     repository.updateCounts(queueId, plan.targetCount(), 0);
+    confirmAuthority.run();
     Outcome outcome = targets.execute(row.targetType(), row.targetId(), plan);
     StorageResults results =
         new StorageResults(

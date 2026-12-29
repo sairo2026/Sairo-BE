@@ -33,10 +33,7 @@ public class OperatorDecisionGuard {
 
   @Transactional(propagation = Propagation.MANDATORY)
   public void begin(long operatorId, HttpSession session, OperatorRole... anyOf) {
-    List<OperatorRole> roles = List.of(anyOf);
-    stepUp.require(session);
-    accounts.lockAuthority(operatorId);
-    confirm(operatorId, session, roles);
+    List<OperatorRole> roles = enter(operatorId, session, anyOf);
     TransactionSynchronizationManager.registerSynchronization(
         new TransactionSynchronization() {
           @Override
@@ -45,6 +42,20 @@ public class OperatorDecisionGuard {
             confirm(operatorId, session, roles);
           }
         });
+  }
+
+  @Transactional(propagation = Propagation.MANDATORY)
+  public Runnable beginIrreversible(long operatorId, HttpSession session, OperatorRole... anyOf) {
+    List<OperatorRole> roles = enter(operatorId, session, anyOf);
+    return () -> confirm(operatorId, session, roles);
+  }
+
+  private List<OperatorRole> enter(long operatorId, HttpSession session, OperatorRole... anyOf) {
+    List<OperatorRole> roles = List.of(anyOf);
+    stepUp.require(session);
+    accounts.lockAuthority(operatorId);
+    confirm(operatorId, session, roles);
+    return roles;
   }
 
   private void flush() {
