@@ -355,10 +355,16 @@ for variant in "${ORDER[@]}"; do
       -f "$HEAD_DIR/tools/perf/prepare-v128-list-index-fixture.sql" \
       -f "$HEAD_DIR/deploy/db-runtime/apply-v128.sql" > "$result/index-fixture.txt" || exit 1
     trial_cluster="$(psql -X -At -v ON_ERROR_STOP=1 -d "$trial_db" -c 'SELECT system_identifier FROM pg_control_system()')" || exit 1
+    trial_schema="$(psql -X -At -v ON_ERROR_STOP=1 -d "$trial_db" -c "SELECT max(version::int) FROM public.flyway_schema_history WHERE success AND version ~ '^[0-9]+$'")" || exit 1
     for attempt in 1 2; do
-      psql -X -v ON_ERROR_STOP=1 -v expected_db="$trial_db" \
-        -v expected_cluster="$trial_cluster" -v expected_server_addr="$trial_server_addr" -d "$trial_db" \
-        -f "$HEAD_DIR/deploy/scripts/build-v128-list-indexes.sql" > "$result/index-$attempt.txt" || exit 1
+      if (( trial_schema == 128 )); then
+        psql -X -v ON_ERROR_STOP=1 -v expected_db="$trial_db" \
+          -v expected_cluster="$trial_cluster" -v expected_server_addr="$trial_server_addr" -d "$trial_db" \
+          -f "$HEAD_DIR/deploy/scripts/build-v128-list-indexes.sql" > "$result/index-$attempt.txt" || exit 1
+      else
+        psql -X -v ON_ERROR_STOP=1 -v isolated_perf=1 -d "$trial_db" \
+          -f "$HEAD_DIR/tools/perf/build-list-index-fixture.sql" > "$result/index-$attempt.txt" || exit 1
+      fi
     done
   fi
   if [[ "$variant" == "p" ]]; then
@@ -414,7 +420,7 @@ SQL
   unset PERF_JVM_ARGS
   if [[ "$DIAGNOSTICS" == "true" ]]; then
     export PERF_PGSS=true
-    export PERF_JVM_ARGS="-XX:StartFlightRecording=filename=$result/profile.jfr,settings=profile,dumponexit=true -Xlog:gc:file=$result/gc.log:time,uptime"
+    export PERF_JVM_ARGS="-XX:StartFlightRecording=filename=$result/profile.jfr,settings=profile,dumponexit=true,jdk.Compilation#threshold=0ms -Xlog:gc:file=$result/gc.log:time,uptime"
     psql -X -d "sairo_trial_${index}" -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements' > /dev/null
   fi
   if [[ -n "$tweak" ]]; then

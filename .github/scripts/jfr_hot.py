@@ -41,6 +41,63 @@ def parse(path):
         yield moment, thread.group(1), frames
 
 
+DURATION = re.compile(r"duration = ([0-9.,]+) (ns|us|ms|s)\b")
+METHOD = re.compile(r"method = (\S+?)\(")
+LEVEL = re.compile(r"compileLevel = (\d+)")
+UNIT = {"ns": 1e-6, "us": 1e-3, "ms": 1.0, "s": 1000.0}
+
+
+def moment_of(block):
+    start = START.search(block)
+    if not start:
+        return None
+    hour, minute, second, fraction, year, month, day = start.groups()
+    return datetime.datetime(
+        int(year), int(month), int(day), int(hour), int(minute), int(second),
+        tzinfo=datetime.timezone.utc,
+    ).timestamp() + int(fraction[:3].ljust(3, "0")) / 1000.0
+
+
+def compilations(path):
+    text = subprocess.run(
+        ["jfr", "print", "--events", "jdk.Compilation", path],
+        check=True, capture_output=True, text=True,
+    ).stdout
+    for block in text.split("jdk.Compilation {")[1:]:
+        moment, duration = moment_of(block), DURATION.search(block)
+        method, level = METHOD.search(block), LEVEL.search(block)
+        if moment is None or not duration or not method or not level:
+            continue
+        yield (moment, float(duration.group(1).replace(",", "")) * UNIT[duration.group(2)],
+               method.group(1), int(level.group(1)))
+
+
+def owner(method):
+    parts = method.split(".")
+    return ".".join(parts[: 5 if parts[0] == "com" and parts[1:2] == ["sairo"] else 3])
+
+
+def print_compilations(path, began):
+    windows = [(-60, -30), (-30, 0), (0, 3), (3, 10), (10, 20), (20, 60), (60, 240)]
+    spent = collections.defaultdict(collections.Counter)
+    methods = collections.defaultdict(collections.Counter)
+    owners = collections.defaultdict(collections.Counter)
+    for moment, millis, method, level in compilations(path):
+        offset = moment - began
+        for window in windows:
+            if window[0] <= offset < window[1]:
+                spent[window][f"C{1 if level < 4 else 2}"] += millis
+                methods[window][f"{method} L{level}"] += millis
+                owners[window][owner(method)] += millis
+    for window in windows:
+        print(f"\n== compilation {window[0]}s~{window[1]}s ms", {k: round(v) for k, v in spent[window].items()})
+        for name, millis in owners[window].most_common(18):
+            print(f"{millis:8.0f} {name}")
+        print("-- methods")
+        for name, millis in methods[window].most_common(18):
+            print(f"{millis:8.0f} {name}")
+
+
 def category(thread, frames):
     joined = "\n".join(frames)
     if "ImportRunService.run" in joined or "ImportPreviewService" in joined or "ImportUploadService" in joined or "ImportMappingService" in joined:
@@ -67,6 +124,8 @@ def main():
     leaf = collections.defaultdict(collections.Counter)
     inclusive = collections.defaultdict(collections.Counter)
     per_stage = collections.defaultdict(collections.Counter)
+    burst = collections.defaultdict(collections.Counter)
+    burst_total = collections.Counter()
     for moment, thread, frames in parse(path):
         if not frames:
             continue
@@ -79,6 +138,12 @@ def main():
                 if frame not in seen:
                     inclusive[kind][frame] += 1
                     seen.add(frame)
+        if "ImportPreviewService" in "\n".join(frames):
+            slot = f"{thread} {int(moment - began) // 5 * 5}s"
+            burst_total[slot] += 1
+            for frame in {f for f in frames if f.startswith("com.sairo")}:
+                burst[slot][frame] += 1
+            burst[slot]["leaf " + frames[0]] += 1
         for name, begin, end in stages:
             if name != "import" and begin <= moment <= end and kind == "import":
                 per_stage[name][frames[0]] += 1
@@ -94,6 +159,11 @@ def main():
         print(f"\n== import stage {name} leaf frames (total {sum(counter.values())})")
         for frame, count in counter.most_common(12):
             print(f"{count:6d} {frame}")
+    for slot in sorted(burst_total):
+        print(f"\n== preview {slot} samples {burst_total[slot]}")
+        for frame, count in burst[slot].most_common(45):
+            print(f"{count:6d} {frame}")
+    print_compilations(path, began)
 
 
 if __name__ == "__main__":
