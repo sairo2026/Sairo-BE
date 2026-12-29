@@ -868,6 +868,29 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void aConsentBodyWithAFieldThisServerDoesNotKnowIsStillRecorded() throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    Owner office = office();
+    StaffPrincipal principal = office.principal();
+    promotions.contract(
+        principal, contractRequest(offerFor(office, PlanCode.PERSONAL)), "extra-field-contract");
+    String known =
+        objectMapper.writeValueAsString(consentRequest(promotions.status(principal, null)));
+    String body =
+        known.substring(0, known.length() - 1)
+            + ",\"expectedCardRegisteredAt\":\"2026-12-30T10:00:00.123456+09:00\"}";
+    assertThat(objectMapper.readTree(body).has("expectedCardRegisteredAt")).isTrue();
+
+    post(ROOT + "/consent", body, office.session())
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.state").value("READY_FOR_FIRST_PAYMENT"))
+        .andExpect(jsonPath("$.consent.consented").value(true));
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isEqualTo(1);
+  }
+
+  @Test
   void aRequestBodyWithoutTheFieldIsAcceptedByTheDefaultV1Server() throws Exception {
     seedPolicy(
         databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
