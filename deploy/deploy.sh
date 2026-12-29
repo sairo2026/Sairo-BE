@@ -1366,10 +1366,10 @@ stop_without_new_jobs() {
   fence_pid="${WORK_FENCE_PID}"
   exec {fence_out}<&"${WORK_FENCE[0]}" {fence_in}>&"${WORK_FENCE[1]}"
   eval "exec ${WORK_FENCE[1]}>&-"
-  {
+  { {
     echo "BEGIN; SET LOCAL lock_timeout = '10s'; SET LOCAL idle_in_transaction_session_timeout = '120s'; LOCK TABLE public.shedlock IN SHARE ROW EXCLUSIVE MODE;"
     work_query "${hosts}" "${pending}"
-  } >&"${fence_in}" 2>/dev/null || true
+  } >&"${fence_in}"; } 2>/dev/null || true
   read -r -t 45 answer <&"${fence_out}" || answer=""
   if [ "${answer}" = "ids:;locks:0" ]; then
     if stop_service "${service}"; then
