@@ -20,6 +20,7 @@ import com.sairo.be.domain.ops.service.OpsInternalTestService;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.PaymentGateway.ChargeCommand;
+import com.sairo.be.global.port.PaymentGateway.PaymentResult;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
 import com.sairo.be.global.port.PgEnvironment;
 import com.sairo.be.global.port.PgProvenance;
@@ -28,6 +29,7 @@ import com.sairo.be.global.security.OperatorStepUpState;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.PaymentSendLock;
 import com.sairo.be.global.support.TextCipher;
+import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.TokenGenerator;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
@@ -73,6 +75,8 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
   @Autowired private BillingJobService jobService;
   @Autowired private DirectPaymentService directPayments;
   @Autowired private OpsBillingService opsBilling;
+  @Autowired private BillingReconciliationService dailyReconciliation;
+  @Autowired private PaymentSendLock paymentSendLock;
   @Autowired private ReconciliationAlertService alerts;
   @Autowired private RefundProcessingService refunds;
   @Autowired private OpsInternalTestService internalTests;
@@ -892,6 +896,74 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     assertThat(errorOf(() -> chargeService.charge(invoiceId)))
         .isEqualTo(ErrorCode.PAYMENT_VERIFYING);
     assertThat(errorOf(() -> classify(due))).isEqualTo(ErrorCode.PAYMENT_VERIFYING);
+  }
+
+  @Test
+  void 해소와_새_전송이_겹쳐도_그_사이_조회된_이전_주문의_승인은_미해소로_남긴다() {
+    Due due = renewalDue();
+    long invoiceId = heldAfterCrash(due);
+    AtomicReference<PaymentSendLock.Held> nextSender = new AtomicReference<>();
+    duringNextInquiry(
+        () -> {
+          inAnotherWorker(this::releaseOrder);
+          nextSender.set(paymentSendLock.hold(PaymentSendLock.billingInvoice(invoiceId)));
+        },
+        new PaymentResult(PaymentStatus.SUCCEEDED, "late-payment-key", null));
+
+    chargeService.reconcile(invoiceId);
+    nextSender.get().close();
+
+    assertThat(unresolvedEntries()).hasSize(1);
+    makeRetryDue();
+    jobService.runRetries(Instant.now());
+    assertThat(gateway.charges()).isEmpty();
+  }
+
+  @Test
+  void 해소_조회_뒤에_발견된_승인은_함께_닫지_않고_해소를_거절한다() {
+    Due due = renewalDue();
+    long invoiceId = heldAfterCrash(due);
+    String order = orderOf(invoiceId);
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET result = 'FAILED', failure_category = 'OTHER',"
+            + " failure_reason = 'NOT_FOUND', resolved_at = now()");
+    jdbcTemplate.update("UPDATE billing_invoice SET status = 'FAILED'");
+    duringNextInquiry(
+        () -> {
+          gateway.recordApproval(order, "late-payment-key", 39_900);
+          inAnotherWorker(() -> dailyReconciliation.run(TimeRules.displayDate(Instant.now())));
+        },
+        new PaymentResult(PaymentStatus.FAILED, null, "NOT_FOUND"));
+
+    assertThatThrownBy(this::releaseOrder)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            refused -> assertThat(refused.getDetails()).containsEntry("reason", "ENTRIES_CHANGED"));
+
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_reconciliation_entry WHERE status = 'PG_ONLY'"
+                    + " AND resolved_at IS NULL"))
+        .isEqualTo(1);
+    makeRetryDue();
+    jobService.runRetries(Instant.now());
+    assertThat(gateway.charges()).isEmpty();
+    assertThat(errorOf(() -> chargeService.charge(invoiceId)))
+        .isEqualTo(ErrorCode.PAYMENT_VERIFYING);
+  }
+
+  private void duringNextInquiry(Runnable meanwhile, PaymentResult answer) {
+    AtomicBoolean once = new AtomicBoolean();
+    doAnswer(
+            invocation -> {
+              if (once.compareAndSet(false, true)) {
+                meanwhile.run();
+                return answer;
+              }
+              return invocation.callRealMethod();
+            })
+        .when(gateway)
+        .inquire(any(), anyLong());
   }
 
   @Test

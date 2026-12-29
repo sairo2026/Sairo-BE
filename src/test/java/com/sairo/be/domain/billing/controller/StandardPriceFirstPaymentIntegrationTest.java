@@ -1009,6 +1009,56 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void anApprovalDaysAfterTheReleaseIsRecordedAndBlocksTheNextOrder(boolean listedOnly) {
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    String orderId = releasedOrder(principal);
+    approveDaysLater(orderId, listedOnly);
+
+    assertThat(count(UNRESOLVED_ENTRIES)).isEqualTo(1);
+    assertHoldAlertOpen(onlyInvoice(), true);
+    assertOverview(overview(principal), false, Reason.PAYMENT_VERIFYING);
+    assertBusiness(() -> pay(principal), ErrorCode.PAYMENT_VERIFYING);
+    assertThat(paymentGateway.charges()).hasSize(1);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aSecondApprovalOfAReleasedOrderIsAlertedEvenAfterTheNextOrderWasPaid(boolean listedOnly) {
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    String orderId = releasedOrder(principal);
+    pay(principal);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    approveDaysLater(orderId, listedOnly);
+
+    assertThat(count(UNRESOLVED_ENTRIES)).isEqualTo(1);
+    assertHoldAlertOpen(onlyInvoice(), true);
+    assertThat(paymentGateway.charges()).hasSize(2);
+  }
+
+  private String releasedOrder(StaffPrincipal principal) {
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    pay(principal);
+    clock.runFrom(clock.instant().plus(Duration.ofHours(2)));
+    orderMissing();
+    releaseByOperator();
+    return paymentGateway.charges().getFirst().orderId();
+  }
+
+  private void approveDaysLater(String orderId, boolean listedOnly) {
+    Instant approvedAt = clock.instant().plus(Duration.ofDays(3));
+    clock.runFrom(approvedAt.plus(Duration.ofDays(1)));
+    if (listedOnly) {
+      paymentGateway.recordListedTransaction(orderId, "DONE", 39_000, approvedAt);
+    } else {
+      paymentGateway.recordApproval(orderId, "stub-payment-" + orderId, 39_000);
+    }
+    assertThat(reconciliation.run(TimeRules.displayDate(approvedAt))).isTrue();
+  }
+
   @Test
   void aHeldPaymentApprovedLaterIsAppliedOnceAndClosesItsEntry() {
     Office office = readyToPay();
