@@ -34,6 +34,7 @@ import com.sairo.be.domain.billing.service.LaunchPaidPromotionService;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.PromotionStatus;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.WithdrawRequest;
 import com.sairo.be.domain.billing.service.LaunchPromotionEnrollmentService;
+import com.sairo.be.domain.billing.service.LaunchPromotionPolicy;
 import com.sairo.be.domain.billing.service.LiveChargingGuard;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.config.BillingProperties;
@@ -58,6 +59,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -76,6 +78,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -162,6 +165,8 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   @Autowired private BillingQueryRepository billingQueries;
   @Autowired private SubscriptionRepository subscriptionRepository;
   @Autowired private ConsentWithdrawals consentWithdrawals;
+  @Autowired private LaunchPromotionEnrollmentService enrollments;
+  @Autowired private JdbcClient jdbcClient;
   @Autowired private StubPaymentGateway paymentGateway;
   @Autowired private LiveChargingGuard guard;
   @Autowired private TransactionTemplate transactionTemplate;
@@ -340,9 +345,246 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
                 clock.instant()));
     Conversion again = conversions.status(principal);
     assertThat(again.statementVersion()).isEqualTo("FLAT_RATE_PAID_RECONSENT_V2");
-    assertThat(conversions.consent(principal, consent(again), null).state())
+    assertThat(again.state()).isEqualTo(FlatRatePaidConversionService.State.NOT_AVAILABLE);
+    assertThat(again.unavailableReason()).isEqualTo("OFFICE_NOT_OPENED");
+    assertRefused(
+        () -> conversions.consent(principal, consent(again), null),
+        ErrorCode.FEATURE_NOT_OPEN,
+        Reason.OFFICE_NOT_OPENED);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isEqualTo(1);
+
+    open(closed);
+    assertThat(conversions.consent(principal, consent(conversions.status(principal)), null).state())
+        .isEqualTo(FlatRatePaidConversionService.State.PAID);
+    close(closed);
+    assertThat(conversions.status(principal).state())
         .isEqualTo(FlatRatePaidConversionService.State.PAID);
     assertThat(paymentGateway.charges()).hasSize(1);
+  }
+
+  @Test
+  void aCloseCommittedDuringTheRequestLeavesNoAcceptanceContractOrConsent() throws Exception {
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    StaffPrincipal principal = office.principal();
+    Quote quote = quotes.create(principal, new QuoteRequest(PlanCode.PERSONAL), null);
+
+    open(office);
+    assertRefused(
+        () ->
+            whileClosing(
+                office, () -> quotes.accept(principal, quote.quoteId(), acceptance(quote))),
+        ErrorCode.FEATURE_NOT_OPEN,
+        Reason.OFFICE_NOT_OPENED);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_quote WHERE accepted_at IS NOT NULL"))
+        .isZero();
+
+    open(office);
+    quotes.accept(principal, quote.quoteId(), acceptance(quote));
+    assertThat(enrollments.recordWithoutBenefit(office.id())).isTrue();
+    ConfirmRequest confirmation = confirmation(contracts.status(principal, quote.quoteId()));
+    assertRefused(
+        () -> whileClosing(office, () -> contracts.confirm(principal, confirmation, null)),
+        ErrorCode.FEATURE_NOT_OPEN,
+        Reason.OFFICE_NOT_OPENED);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isZero();
+
+    open(office);
+    contracts.confirm(principal, confirmation, null);
+    registerCard(office);
+    FlatRatePaidConversionService.ConsentRequest consent = consent(conversions.status(principal));
+    assertRefused(
+        () -> whileClosing(office, () -> conversions.consent(principal, consent, null)),
+        ErrorCode.FEATURE_NOT_OPEN,
+        Reason.OFFICE_NOT_OPENED);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isZero();
+    assertThat(count("SELECT count(*) FROM subscription_purchase_consent")).isZero();
+
+    open(office);
+    conversions.consent(principal, consent, null);
+    pay(principal);
+    assertThat(paymentGateway.charges()).singleElement().returns(39_000L, c -> c.amount());
+  }
+
+  @Test
+  void aCloseWaitsForARunningRequestAndThenStopsTheNextStep() throws Exception {
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+    Quote quote = quotes.create(principal, new QuoteRequest(PlanCode.PERSONAL), null);
+
+    closesOnlyAfter(office, () -> quotes.accept(principal, quote.quoteId(), acceptance(quote)));
+    assertRefused(
+        () -> contracts.confirm(principal, unsupported(quote), null),
+        ErrorCode.FEATURE_NOT_OPEN,
+        Reason.OFFICE_NOT_OPENED);
+
+    open(office);
+    ConfirmRequest confirmation = confirmation(contracts.status(principal, quote.quoteId()));
+    closesOnlyAfter(office, () -> contracts.confirm(principal, confirmation, null));
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isEqualTo(1);
+    assertOverview(overview(principal), false, Reason.OFFICE_NOT_OPENED);
+
+    open(office);
+    registerCard(office);
+    FlatRatePaidConversionService.ConsentRequest consent = consent(conversions.status(principal));
+    closesOnlyAfter(office, () -> conversions.consent(principal, consent, null));
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isEqualTo(1);
+    assertBusiness(() -> pay(principal), ErrorCode.FEATURE_NOT_OPEN);
+    assertThat(paymentGateway.charges()).isEmpty();
+  }
+
+  @Test
+  void theBenefitJobAndTheContractRecordTheSameOfficeWithoutADeadlock() throws Exception {
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+    ConfirmRequest confirmation =
+        confirmation(contracts.status(principal, acceptedQuote(principal).quoteId()));
+    LaunchPromotionEnrollmentService job =
+        new LaunchPromotionEnrollmentService(jdbcClient, clock, true, "");
+
+    whilePolicyLocked(
+        () -> contracts.confirm(principal, confirmation, null),
+        () ->
+            assertThat(job.observeVerifiedOffice(office.id(), null))
+                .get()
+                .returns(LaunchPromotionEnrollmentService.Status.INELIGIBLE, e -> e.status()));
+
+    assertThat(count("SELECT count(*) FROM billing_launch_promotion_enrollment")).isEqualTo(1);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isEqualTo(1);
+  }
+
+  @Test
+  void aBenefitApprovedDuringTheContractIsKept() throws Exception {
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+    ConfirmRequest confirmation =
+        confirmation(contracts.status(principal, acceptedQuote(principal).quoteId()));
+    long approver = operator("Benefit approver", OperatorRole.BILLING).id();
+
+    assertRefused(
+        () ->
+            whilePolicyLocked(
+                () -> contracts.confirm(principal, confirmation, null),
+                () -> {
+                  proposeSpecialBenefit(office);
+                  jdbcTemplate.update(
+                      "UPDATE billing_launch_promotion_target SET approved_by_operator_id = ?",
+                      approver);
+                }),
+        ErrorCode.INVALID_TRANSITION,
+        Reason.ELIGIBILITY_UNDER_REVIEW);
+
+    assertThat(count("SELECT count(*) FROM billing_launch_promotion_enrollment")).isZero();
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isZero();
+    LaunchPromotionEnrollmentService job =
+        new LaunchPromotionEnrollmentService(jdbcClient, clock, true, "");
+    Optional<LaunchPromotionEnrollmentService.Enrollment> kept =
+        transactionTemplate.execute(tx -> job.observeVerifiedOffice(office.id(), null));
+    assertThat(kept)
+        .get()
+        .returns(LaunchPromotionPolicy.Offer.OUTREACH, e -> e.offer())
+        .returns(3, e -> e.freeMonths());
+  }
+
+  @Test
+  void onlyTermsThatNeedANewConsentSendTheOwnerBackToTheConsentStep() {
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+    confirmedWithCard(office);
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+
+    BillingFixtures fixtures = new BillingFixtures(jdbcTemplate);
+    fixtures.purchaseTermsRevision("v-notice", clock.instant().minusSeconds(20), false);
+    assertThat(overview(principal))
+        .isEqualTo(new GeneralFirstPaid(true, true, null, NextAction.PAY));
+
+    fixtures.purchaseTermsRevision("v-reconsent", clock.instant().minusSeconds(5), true);
+    GeneralFirstPaid stale = overview(principal);
+    assertOverview(stale, true, Reason.CONSENT_REQUIRED);
+    assertThat(stale.nextAction()).isEqualTo(NextAction.GIVE_CONSENT);
+    Conversion ready = conversions.status(principal);
+    assertThat(ready.state()).isEqualTo(FlatRatePaidConversionService.State.READY_FOR_CONSENT);
+    assertThat(ready.termsVersion()).isEqualTo("v-reconsent");
+    assertBusiness(() -> pay(principal), ErrorCode.PAYMENT_METHOD_REQUIRED);
+    assertThat(paymentGateway.charges()).isEmpty();
+
+    conversions.consent(principal, consent(ready), null);
+    assertThat(overview(principal).firstPaymentReady()).isTrue();
+    pay(principal);
+    assertThat(paymentGateway.charges()).singleElement().returns(39_000L, c -> c.amount());
+  }
+
+  @Test
+  void aKeptPromotionAlsoAsksForANewConsentBeforeItsFirstPayment() {
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+    clock.runFrom(CUTOFF.minusSeconds(60));
+    promotions.contract(
+        principal,
+        promotionContract(promotions.status(principal, PlanCode.PERSONAL).offer()),
+        null);
+    registerCard(office);
+    promotions.consent(principal, promotionConsent(promotions.status(principal, null)), null);
+
+    clock.runFrom(CUTOFF.plusSeconds(60));
+    new BillingFixtures(jdbcTemplate)
+        .purchaseTermsRevision("v-reconsent", clock.instant().minusSeconds(5), true);
+    PromotionStatus stale = promotions.status(principal, null);
+    assertThat(stale.state()).isEqualTo(LaunchPaidPromotionService.State.READY_FOR_CONSENT);
+    assertBusiness(() -> payPromotion(principal), ErrorCode.PAYMENT_METHOD_REQUIRED);
+
+    promotions.consent(principal, promotionConsent(stale), null);
+    payPromotion(principal);
+    assertThat(paymentGateway.charges()).singleElement().returns(19_500L, c -> c.amount());
+  }
+
+  @Test
+  void aCardOrASwitchThatCannotChargeIsNeverShownAsReadyToPay() {
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+    confirmedWithCard(office);
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+
+    ReflectionTestUtils.setField(
+        guard,
+        "billingProperties",
+        new BillingProperties(1000, Duration.ofMinutes(15), false, "", "", List.of()));
+    assertOverview(overview(principal), false, Reason.OFFICE_NOT_OPENED);
+    assertThatThrownBy(() -> pay(principal)).isInstanceOf(BusinessException.class);
+    ReflectionTestUtils.setField(
+        guard,
+        "billingProperties",
+        new BillingProperties(1000, Duration.ofMinutes(15), true, "", "", List.of()));
+    assertThat(overview(principal).firstPaymentReady()).isTrue();
+
+    jdbcTemplate.update(
+        "UPDATE billing_customer SET billing_key_encrypted = ?, billing_key_pg_environment ="
+            + " 'LIVE', billing_key_pg_merchant_id = 'live-merchant',"
+            + " billing_key_pg_credential_ref = 'live-credential' WHERE office_id = ?",
+        billingKeyCipher.encrypt("plain-billing-key-live"),
+        office.id());
+    assertOverview(overview(principal), true, Reason.CARD_REQUIRED);
+    assertBusiness(() -> pay(principal), ErrorCode.PAYMENT_METHOD_REQUIRED);
+    assertThat(paymentGateway.charges()).isEmpty();
   }
 
   @Test
@@ -869,6 +1111,87 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
       pool.shutdownNow();
     }
     return succeeded;
+  }
+
+  private void whileClosing(Office office, Callable<?> request) throws Exception {
+    whileHolding(openingLock(office), () -> close(office), request, () -> {});
+  }
+
+  private void whilePolicyLocked(Callable<?> request, Runnable benefit) throws Exception {
+    whileHolding(
+        "billing:launch-policy",
+        () ->
+            jdbcTemplate.queryForList(
+                "SELECT pg_advisory_xact_lock(hashtextextended('billing:launch-policy', 0))"),
+        request,
+        benefit);
+  }
+
+  private void whileHolding(
+      String lock, Runnable acquire, Callable<?> request, Runnable beforeCommit) throws Exception {
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    try {
+      Future<?> started =
+          transactionTemplate.execute(
+              tx -> {
+                acquire.run();
+                Future<?> running = pool.submit(request);
+                awaitWaiterOrResult(lock, running);
+                beforeCommit.run();
+                return running;
+              });
+      started.get(30, TimeUnit.SECONDS);
+    } catch (ExecutionException e) {
+      throw e.getCause() instanceof Exception cause ? cause : e;
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  private void closesOnlyAfter(Office office, Callable<?> request) throws Exception {
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    try {
+      Future<?> closing =
+          transactionTemplate.execute(
+              tx -> {
+                try {
+                  request.call();
+                } catch (Exception e) {
+                  throw new IllegalStateException(e);
+                }
+                Future<?> running = pool.submit(() -> close(office));
+                awaitWaiterOrResult(openingLock(office), running);
+                assertThat(running.isDone()).isFalse();
+                return running;
+              });
+      closing.get(30, TimeUnit.SECONDS);
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  private void awaitWaiterOrResult(String lock, Future<?> running) {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+    while (!running.isDone() && waiters(lock) == 0) {
+      assertThat(System.nanoTime()).isLessThan(deadline);
+      try {
+        Thread.sleep(20);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new IllegalStateException(e);
+      }
+    }
+  }
+
+  private long waiters(String lock) {
+    return count(
+        "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+            + " AND ((classid::bigint << 32) | objid::bigint) = hashtextextended(?, 0)",
+        lock);
+  }
+
+  private static String openingLock(Office office) {
+    return "billing:live-office-opening:" + office.id();
   }
 
   private void open(Office office) {
