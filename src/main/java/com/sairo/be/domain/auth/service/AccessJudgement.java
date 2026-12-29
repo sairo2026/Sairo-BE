@@ -12,8 +12,14 @@ public record AccessJudgement(
     UnresolvedRejection unresolvedRejection,
     Instant graceUntil,
     Instant returnPeriodEndsAt,
+    OverdueReason overdueReason,
     String restrictionReason,
     String removalReason) {
+
+  public enum OverdueReason {
+    UNPAID,
+    SUBSCRIPTION_ENDED
+  }
 
   public record UnresolvedRejection(String type, String reason) {}
 }

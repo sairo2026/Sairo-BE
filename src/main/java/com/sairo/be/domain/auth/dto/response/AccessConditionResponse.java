@@ -14,5 +14,12 @@ public record AccessConditionResponse(
     @Schema(description = "미해결 참여거절·신규반려") UnresolvedRejectionResponse unresolvedRejection,
     @Schema(description = "미납 유예 종료 시각") OffsetDateTime graceUntil,
     @Schema(description = "반환 기간 종료 시각") OffsetDateTime returnPeriodEndsAt,
+    @Schema(
+            description =
+                "PAYMENT_OVERDUE인 까닭. UNPAID는 미납으로 제한된 상태, SUBSCRIPTION_ENDED는 해지나 환불 등으로 구독이 끝난"
+                    + " 상태다. 다른 접근 상태에서는 null",
+            allowableValues = {"UNPAID", "SUBSCRIPTION_ENDED"},
+            nullable = true)
+        String overdueReason,
     @Schema(description = "인증 회수 또는 재인증 중단 구분") String restrictionReason,
     @Schema(description = "퇴사, 내보내짐, 접근 정지 구분") String removalReason) {}

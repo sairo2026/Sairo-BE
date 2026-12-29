@@ -82,7 +82,17 @@ class AppSessionControllerTest {
     when(access.judge(5L))
         .thenReturn(
             new AccessJudgement(
-                AccessCondition.ACTIVE, 4L, "OWNER", null, null, null, null, null, null, null));
+                AccessCondition.ACTIVE,
+                4L,
+                "OWNER",
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null));
 
     controller.exchange(new AppSessionRequest("c".repeat(43), "v".repeat(43)), request, response);
 
