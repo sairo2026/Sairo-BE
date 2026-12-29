@@ -15,6 +15,7 @@ import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.OpsConsoleTestBase;
 import com.sairo.be.support.fixture.AppUserBuilder;
 import jakarta.servlet.http.Cookie;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -146,10 +147,10 @@ class OpsFileRetentionIntegrationTest extends OpsConsoleTestBase {
                 assertThat(row.get("created_at")).isNotNull();
               });
     }
-    assertThat(onlyDetail("FILE_RETENTION_HELD")).contains("days=30").contains("사유=정산 확인");
-    assertThat(onlyDetail("FILE_RETENTION_RELEASED"))
-        .contains("사유=정산을 마침")
-        .contains("이전 보류 사유=정산 확인");
+    long held = holdEvent();
+    assertThat(onlyDetail("FILE_RETENTION_HELD"))
+        .isEqualTo("보류 기록=" + held + "; days=30; 사유 있음(5자)");
+    assertThat(onlyDetail("FILE_RETENTION_RELEASED")).isEqualTo("보류 기록=" + held + "; 사유 있음(6자)");
   }
 
   @Test
@@ -159,46 +160,53 @@ class OpsFileRetentionIntegrationTest extends OpsConsoleTestBase {
     mockMvc
         .perform(withCsrf(MockMvcRequestBuilders.post(path("release")).cookie(session)))
         .andExpect(status().isOk());
-    assertThat(onlyDetail("FILE_RETENTION_RELEASED")).contains("사유=사유 없음").contains("이전 보류 사유=분쟁");
+    assertThat(onlyDetail("FILE_RETENTION_RELEASED")).isEqualTo("보류 기록=없음; 사유 없음");
 
     for (String body : List.of("{}", "{\"reason\":null}", "{\"reason\":\"   \"}")) {
-      holdDirectly("분쟁");
+      hold("분쟁", 30, null).andExpect(status().isOk());
       post(path("release"), body, session).andExpect(status().isOk());
+      assertThat((String) audits("FILE_RETENTION_RELEASED").getLast().get("detail"))
+          .isEqualTo("보류 기록=" + holdEvent() + "; 사유 없음");
     }
-    assertThat(audits("FILE_RETENTION_RELEASED"))
-        .hasSize(4)
-        .allSatisfy(row -> assertThat((String) row.get("detail")).contains("사유=사유 없음"));
+    assertThat(audits("FILE_RETENTION_RELEASED")).hasSize(4);
+  }
+
+  private long holdEvent() {
+    return count("SELECT max(id) FROM stored_file_retention_event WHERE event_type = 'HELD'");
   }
 
   @Test
-  void 보류를_다시_걸어_사유가_바뀌어도_이전_사유는_감사_기록에_남는다() throws Exception {
+  void 보류를_다시_걸면_감사_기록에_새_보류와_이전_보류의_번호를_남긴다() throws Exception {
     stepUp(session);
-    holdDirectly("처음 분쟁");
-    post(path("hold"), HOLD, session).andExpect(status().isOk());
+    hold("처음 분쟁", 30, null).andExpect(status().isOk());
+    long first = holdEvent();
+    hold("정산 확인", 10, null).andExpect(status().isOk());
 
     assertThat(storedReason()).isEqualTo("정산 확인");
-    assertThat(onlyDetail("FILE_RETENTION_HELD")).contains("사유=정산 확인").contains("이전 보류 사유=처음 분쟁");
+    assertThat((String) audits("FILE_RETENTION_HELD").getLast().get("detail"))
+        .isEqualTo("보류 기록=" + holdEvent() + "; days=10; 사유 있음(5자); 이전 보류 기록=" + first);
   }
 
   @Test
-  void 감사_기록에는_연락처와_파일_이름과_저장_경로를_남기지_않는다() throws Exception {
+  void 감사_기록에는_자유롭게_적은_사유가_어떤_모습으로도_남지_않는다() throws Exception {
     stepUp(session);
-    holdDirectly("등록증사본.PDF를 확인");
-    post(
-            path("hold"),
-            "{\"reason\":\"010-1234-5678 person@example.com reg/12/a1b2.pdf 확인"
-                + " 2026/12/29\",\"days\":1}",
-            session)
-        .andExpect(status().isOk());
-    post(path("release"), "{\"reason\":\"C:\\\\보관\\\\원본 자료.xlsx 정리\\n끝\"}", session)
-        .andExpect(status().isOk());
+    String reason = "010-1234-5678/02-345-6789 김민수 자필 메모.pdf";
+    hold(reason, 1, null).andExpect(status().isOk());
+    assertThat(storedReason()).isEqualTo(reason);
+    hold(reason, 2, null).andExpect(status().isOk());
+    post(path("release"), "{\"reason\":\"" + reason + "\"}", session).andExpect(status().isOk());
 
-    assertThat(onlyDetail("FILE_RETENTION_HELD"))
-        .doesNotContain("1234", "person@", "a1b2", "등록증사본")
-        .contains("확인 2026/12/29");
-    assertThat(onlyDetail("FILE_RETENTION_RELEASED"))
-        .doesNotContain("1234", "person@", "a1b2", "보관\\", "자료.xlsx", "\n")
-        .contains("정리");
+    List<Map<String, Object>> rows = new ArrayList<>(audits("FILE_RETENTION_HELD"));
+    rows.addAll(audits("FILE_RETENTION_RELEASED"));
+    assertThat(rows)
+        .hasSize(3)
+        .allSatisfy(
+            row ->
+                assertThat((String) row.get("detail"))
+                    .matches(
+                        "보류 기록=\\d+; (days=\\d+; )?사유 있음\\("
+                            + reason.length()
+                            + "자\\)(; 이전 보류 기록=\\d+)?"));
   }
 
   @Test

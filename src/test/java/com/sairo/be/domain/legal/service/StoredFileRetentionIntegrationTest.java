@@ -7,6 +7,8 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 import com.sairo.be.domain.migration.entity.ImportBatch;
 import com.sairo.be.domain.migration.repository.ImportBatchRepository;
@@ -15,7 +17,6 @@ import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.ops.dto.request.OpsFileRetentionRequests.HoldRequest;
 import com.sairo.be.domain.ops.dto.request.OpsFileRetentionRequests.ReleaseRequest;
 import com.sairo.be.domain.ops.dto.request.OpsOfficeRevokeRequest;
-import com.sairo.be.domain.ops.repository.OperatorAccountRepository;
 import com.sairo.be.domain.ops.repository.OpsAuditLogRepository;
 import com.sairo.be.domain.ops.service.OperatorRegistrationReviewService;
 import com.sairo.be.domain.ops.service.OpsFileRetentionService;
@@ -28,10 +29,15 @@ import com.sairo.be.global.security.OperatorStepUpState;
 import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.LockWaits;
+import com.sairo.be.support.LockWaits.Lock;
 import com.sairo.be.support.fixture.AppUserBuilder;
 import com.sairo.be.support.fixture.TestData;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -40,7 +46,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.ToIntFunction;
+import java.util.concurrent.atomic.AtomicReference;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -63,7 +69,6 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
   @Autowired private OpsFileRetentionService opsService;
   @Autowired private ImportBatchRepository batchRepository;
   @Autowired private ImportFileReader fileReader;
-  @Autowired private OperatorAccountRepository accounts;
   @Autowired private DeletionHoldService deletionHolds;
   @Autowired private OperatorRegistrationReviewService reviewService;
   @MockitoSpyBean private InMemoryObjectStorage storage;
@@ -87,7 +92,7 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
         repository, storage, transaction, jdbc, mailSender, clock, deleteEnabled, "");
   }
 
-  private static final String HOLD_SCOPE = "deletion-hold-scope";
+  private static final Lock HOLD_SCOPE = Lock.advisory("deletion-hold-scope");
 
   private StoredFileRetentionService tracked(Set<Integer> backends) {
     TransactionTemplate recording =
@@ -404,7 +409,7 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
                   () ->
                       opsService.release(
                           operatorId, retentionId, new ReleaseRequest(null, 0L), steppedUp()),
-                  ErrorCode.RESOURCE_NOT_FOUND);
+                  ErrorCode.INVALID_TRANSITION);
               return call.callRealMethod();
             })
         .when(storage)
@@ -416,27 +421,19 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 보류가_먼저_시작되면_삭제는_기다렸다가_건너뛴다() throws Exception {
+  void 보류가_먼저_시작되면_끝나기_전에도_삭제는_착수하지_않는다() {
     long id = registration(applicant(), 40, "reg/hold-first.pdf");
     service(false).sweep();
     long retentionId = retentionId("REGISTRATION_EVIDENCE", id);
     long operatorId = operatorId();
-    try (var pool = Executors.newSingleThreadExecutor()) {
-      Future<StoredFileRetentionService.Outcome> deletion =
-          transaction.execute(
-              status -> {
-                opsService.hold(
-                    operatorId, retentionId, new HoldRequest("분쟁", 30, 0L), steppedUp());
-                Set<Integer> backends = ConcurrentHashMap.newKeySet();
-                var running =
-                    pool.submit(() -> tracked(backends).process(retentionId, clock.instant()));
-                assertThat(backends)
-                    .contains(LockWaits.awaitAdvisoryWaiter(jdbcTemplate, running, HOLD_SCOPE));
-                return running;
-              });
-      assertThat(deletion.get(60, TimeUnit.SECONDS))
-          .isEqualTo(StoredFileRetentionService.Outcome.SKIPPED);
-    }
+    transaction.executeWithoutResult(
+        status -> {
+          opsService.hold(operatorId, retentionId, new HoldRequest("분쟁", 30, 0L), steppedUp());
+          assertThat(processElsewhere(retentionId))
+              .isEqualTo(StoredFileRetentionService.Outcome.SKIPPED);
+        });
+    assertThat(service(true).process(retentionId, clock.instant()))
+        .isEqualTo(StoredFileRetentionService.Outcome.SKIPPED);
     assertThat(objectStorage.find("reg/hold-first.pdf")).isPresent();
     assertThat(retentionStatus("REGISTRATION_EVIDENCE", id)).isEqualTo("PENDING");
   }
@@ -459,7 +456,9 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
                     operatorId, retentionId, new ReleaseRequest("끝", version), steppedUp());
                 Set<Integer> backends = ConcurrentHashMap.newKeySet();
                 var running = pool.submit(() -> tracked(backends).sweep());
-                int waiting = LockWaits.awaitRowWaiter(jdbcTemplate, running);
+                int waiting =
+                    LockWaits.awaitWaiter(
+                        jdbcTemplate, running, Lock.row("stored_file_retention", retentionId));
                 assertThat(backends).contains(waiting);
                 assertThat(objectStorage.find("reg/release-sweep.pdf")).isPresent();
                 return running;
@@ -470,7 +469,7 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 해제가_끝나기_전의_삭제는_기다렸다가_해제가_끝난_뒤에만_지운다() throws Exception {
+  void 해제가_끝나기_전의_삭제는_착수하지_않고_해제가_끝난_뒤에만_지운다() {
     long id = registration(applicant(), 40, "reg/release-first.pdf");
     service(false).sweep();
     long retentionId = retentionId("REGISTRATION_EVIDENCE", id);
@@ -479,24 +478,62 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
         opsService
             .hold(operatorId, retentionId, new HoldRequest("분쟁", 30, null), steppedUp())
             .holdVersion();
+    transaction.executeWithoutResult(
+        status -> {
+          opsService.release(
+              operatorId, retentionId, new ReleaseRequest("끝", version), steppedUp());
+          assertThat(processElsewhere(retentionId))
+              .isEqualTo(StoredFileRetentionService.Outcome.SKIPPED);
+          assertThat(objectStorage.find("reg/release-first.pdf")).isPresent();
+        });
+    assertThat(service(true).process(retentionId, clock.instant()))
+        .isEqualTo(StoredFileRetentionService.Outcome.DELETED);
+    assertThat(objectStorage.find("reg/release-first.pdf")).isEmpty();
+  }
+
+  private StoredFileRetentionService.Outcome processElsewhere(long retentionId) {
+    try (var pool = Executors.newSingleThreadExecutor()) {
+      return pool.submit(() -> service(true).process(retentionId, clock.instant()))
+          .get(60, TimeUnit.SECONDS);
+    } catch (Exception e) {
+      throw new AssertionError(e);
+    }
+  }
+
+  @Test
+  void 사무소_보류가_먼저_시작되면_삭제는_기다렸다가_건너뛴다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long batchId = importBatch(owner, "imp/hold-scope.csv", 40, "COMPLETED");
+    service(false).sweep();
+    long retentionId = retentionId("IMPORT_SOURCE_FILE", batchId);
     try (var pool = Executors.newSingleThreadExecutor()) {
       Future<StoredFileRetentionService.Outcome> deletion =
           transaction.execute(
               status -> {
-                opsService.release(
-                    operatorId, retentionId, new ReleaseRequest("끝", version), steppedUp());
+                HOLD_SCOPE.hold(jdbcTemplate);
                 Set<Integer> backends = ConcurrentHashMap.newKeySet();
                 var running =
                     pool.submit(() -> tracked(backends).process(retentionId, clock.instant()));
-                int waiting = LockWaits.awaitAdvisoryWaiter(jdbcTemplate, running, HOLD_SCOPE);
+                int waiting = LockWaits.awaitWaiter(jdbcTemplate, running, HOLD_SCOPE);
                 assertThat(backends).contains(waiting);
-                assertThat(objectStorage.find("reg/release-first.pdf")).isPresent();
+                officeHold(owner.office().getId());
                 return running;
               });
       assertThat(deletion.get(60, TimeUnit.SECONDS))
-          .isEqualTo(StoredFileRetentionService.Outcome.DELETED);
+          .isEqualTo(StoredFileRetentionService.Outcome.SKIPPED);
     }
-    assertThat(objectStorage.find("reg/release-first.pdf")).isEmpty();
+    assertThat(objectStorage.find("imp/hold-scope.csv")).isPresent();
+  }
+
+  private void officeHold(long officeId) {
+    jdbcTemplate.update(
+        "INSERT INTO deletion_queue (target_type, target_id, office_id, reason, scheduled_at,"
+            + " result, exclusion_reason, hold_approved_by_operator_id, hold_expires_at,"
+            + " exclusion_reviewed_at) VALUES ('OFFICE_DATA', ?, ?, '분쟁', now(), 'EXCLUDED',"
+            + " '분쟁', ?, now() + interval '30 days', now())",
+        officeId,
+        officeId,
+        operatorId());
   }
 
   @Test
@@ -539,40 +576,23 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
 
   private void assertRejectedAfterWaiting(
       Runnable whileHoldingLock, Runnable request, ErrorCode expected) throws Exception {
-    assertRejectedAfterWaiting(
-        () ->
-            jdbcTemplate.queryForList(
-                "SELECT pg_advisory_xact_lock(hashtextextended('deletion-hold-scope', 0))::text",
-                String.class),
-        running -> LockWaits.awaitAdvisoryWaiter(jdbcTemplate, running, HOLD_SCOPE),
-        whileHoldingLock,
-        request,
-        expected);
+    assertRejectedAfterWaiting(HOLD_SCOPE, whileHoldingLock, request, expected);
   }
 
   private void assertRejectedWhileAccountIsLocked(
       long operatorId, Runnable whileHoldingLock, Runnable request, ErrorCode expected)
       throws Exception {
     assertRejectedAfterWaiting(
-        () -> accounts.lockById(operatorId),
-        running -> LockWaits.awaitRowWaiter(jdbcTemplate, running),
-        whileHoldingLock,
-        request,
-        expected);
+        Lock.row("operator_account", operatorId), whileHoldingLock, request, expected);
   }
 
   private void assertRejectedAfterWaiting(
-      Runnable lock,
-      ToIntFunction<Future<?>> awaitWaiter,
-      Runnable whileHoldingLock,
-      Runnable request,
-      ErrorCode expected)
-      throws Exception {
+      Lock lock, Runnable whileHoldingLock, Runnable request, ErrorCode expected) throws Exception {
     try (var pool = Executors.newSingleThreadExecutor()) {
       Future<?> waiting =
           transaction.execute(
               status -> {
-                lock.run();
+                lock.hold(jdbcTemplate);
                 AtomicInteger backend = new AtomicInteger();
                 var running =
                     pool.submit(
@@ -582,7 +602,8 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
                                   backend.set(backend());
                                   request.run();
                                 }));
-                assertThat(awaitWaiter.applyAsInt(running)).isEqualTo(backend.get());
+                assertThat(LockWaits.awaitWaiter(jdbcTemplate, running, lock))
+                    .isEqualTo(backend.get());
                 whileHoldingLock.run();
                 return running;
               });
@@ -754,6 +775,125 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
     assertThat(objectStorage.find("reg/paused.pdf")).isEmpty();
     assertThat(heldReason(retentionId)).isNull();
     assertThat(events(retentionId, "HELD")).isZero();
+  }
+
+  @Test
+  void 보류가_만료돼_삭제가_진행_중이면_해제도_거절한다() throws Exception {
+    long retentionId = heldTarget("reg/release-paused.pdf");
+    long operatorId = operatorId();
+    jdbcTemplate.update(
+        "UPDATE stored_file_retention SET hold_until = now() - interval '1 minute' WHERE id = ?",
+        retentionId);
+    ThrowingCallable release = () -> opsService.release(operatorId, retentionId, null, steppedUp());
+
+    deleteWhilePaused(
+        retentionId,
+        () -> {
+          assertRejected(release, ErrorCode.INVALID_TRANSITION);
+          interruptedDeletion(retentionId);
+          assertRejected(release, ErrorCode.INVALID_TRANSITION);
+        });
+
+    assertThat(objectStorage.find("reg/release-paused.pdf")).isEmpty();
+    assertThat(events(retentionId, "RELEASED")).isZero();
+    assertThat(auditRows()).isEqualTo(1);
+  }
+
+  @Test
+  void 보류와_해제의_파일_잠금은_업무_연결이_잡고_따로_연결하지_않는다() {
+    long id = registration(applicant(), 40, "reg/same-connection.pdf");
+    service(false).sweep();
+    long retentionId = retentionId("REGISTRATION_EVIDENCE", id);
+    List<List<Boolean>> holders = new ArrayList<>();
+    doAnswer(
+            call -> {
+              holders.add(
+                  jdbcTemplate.queryForList(
+                      "SELECT pid = pg_backend_pid() FROM pg_locks WHERE locktype = 'advisory' AND"
+                          + " granted AND "
+                          + LockWaits.ADVISORY_KEY,
+                      Boolean.class,
+                      "stored-file-deletion:" + retentionId));
+              return call.callRealMethod();
+            })
+        .when(auditLog)
+        .insert(anyLong(), anyString(), anyString(), anyLong(), anyString(), any());
+
+    opsService.hold(operatorId(), retentionId, new HoldRequest("분쟁", 30, null), steppedUp());
+    opsService.release(operatorId(), retentionId, null, steppedUp());
+
+    assertThat(holders).containsExactly(List.of(true), List.of(true));
+  }
+
+  @Test
+  void 삭제_전용_연결은_한_번에_하나만_연다() throws Exception {
+    long first = registration(applicant(), 40, "reg/slot-first.pdf");
+    long second = registration(applicant(), 40, "reg/slot-second.pdf");
+    service(false).sweep();
+    long firstId = retentionId("REGISTRATION_EVIDENCE", first);
+    long secondId = retentionId("REGISTRATION_EVIDENCE", second);
+
+    assertThat(
+            deleteWhilePaused(
+                firstId,
+                () ->
+                    assertThat(service(true).process(secondId, clock.instant()))
+                        .isEqualTo(StoredFileRetentionService.Outcome.SKIPPED)))
+        .isEqualTo(StoredFileRetentionService.Outcome.DELETED);
+
+    assertThat(objectStorage.find("reg/slot-second.pdf")).isPresent();
+    assertThat(service(true).process(secondId, clock.instant()))
+        .isEqualTo(StoredFileRetentionService.Outcome.DELETED);
+  }
+
+  @Test
+  void 착수한_뒤_오래_멈췄다가_깨어난_삭제는_저장소에_요청을_보내지_않는다() {
+    long id = registration(applicant(), 40, "reg/late.pdf");
+    service(false).sweep();
+    long retentionId = retentionId("REGISTRATION_EVIDENCE", id);
+    AtomicReference<Duration> paused = new AtomicReference<>(Duration.ZERO);
+    Clock shifted =
+        new Clock() {
+          @Override
+          public ZoneId getZone() {
+            return clock.getZone();
+          }
+
+          @Override
+          public Clock withZone(ZoneId zone) {
+            return clock.withZone(zone);
+          }
+
+          @Override
+          public Instant instant() {
+            return clock.instant().plus(paused.get());
+          }
+        };
+    TransactionTemplate pausing =
+        new TransactionTemplate(transaction.getTransactionManager()) {
+          @Override
+          public <T> T execute(TransactionCallback<T> action) {
+            T result = super.execute(action);
+            paused.set(Duration.ofMinutes(16));
+            return result;
+          }
+        };
+
+    assertThat(
+            new StoredFileRetentionService(
+                    repository, storage, pausing, jdbc, mailSender, shifted, true, "")
+                .process(retentionId, clock.instant()))
+        .isEqualTo(StoredFileRetentionService.Outcome.FAILED);
+
+    verify(storage, never()).delete(anyString());
+    assertThat(objectStorage.find("reg/late.pdf")).isPresent();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT last_error_code FROM stored_file_retention WHERE id = ? AND claimed_at IS"
+                    + " NULL",
+                String.class,
+                retentionId))
+        .isEqualTo("DELETE_TIME_BUDGET_EXCEEDED");
   }
 
   @Test
@@ -1055,17 +1195,7 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
   void 사무소_파기_보류가_있으면_그_사무소의_이전_원본은_지우지_않는다() {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     long batchId = importBatch(owner, "imp/office-hold.csv", 40, "COMPLETED");
-    long officeId =
-        jdbcTemplate.queryForObject(
-            "SELECT office_id FROM import_batch WHERE id = ?", Long.class, batchId);
-    jdbcTemplate.update(
-        "INSERT INTO deletion_queue (target_type, target_id, office_id, reason, scheduled_at,"
-            + " result, exclusion_reason, hold_approved_by_operator_id, hold_expires_at,"
-            + " exclusion_reviewed_at) VALUES ('OFFICE_DATA', ?, ?, '분쟁', now(), 'EXCLUDED',"
-            + " '분쟁', ?, now() + interval '30 days', now())",
-        officeId,
-        officeId,
-        operatorId());
+    officeHold(owner.office().getId());
 
     var result = service(true).sweep();
 

@@ -10,6 +10,7 @@ import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.OperatorStepUpState;
 import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.LockWaits.Lock;
 import com.sairo.be.support.OpsConsoleTestBase;
 import com.sairo.be.support.ReauthenticationCheck;
 import com.sairo.be.support.fixture.BillingFixtures;
@@ -43,7 +44,7 @@ class OpsStepUpRequiredIntegrationTest extends OpsConsoleTestBase {
   }
 
   private record Target(
-      String url, String body, String ifMatch, String table, long id, String lock) {}
+      String url, String body, String ifMatch, String table, long id, Lock lastLock) {}
 
   private ReauthenticationCheck check() {
     return new ReauthenticationCheck(jdbcTemplate, transaction, stepUpState);
@@ -60,7 +61,7 @@ class OpsStepUpRequiredIntegrationTest extends OpsConsoleTestBase {
         },
         target.table(),
         target.id(),
-        target.lock(),
+        target.lastLock(),
         auditAction,
         status().isOk(),
         replay);
@@ -82,14 +83,6 @@ class OpsStepUpRequiredIntegrationTest extends OpsConsoleTestBase {
     Cookie cookie = sessionOf(operator);
     stepUp(cookie);
     check().rejectsWhenAuthorityIsLostWhileWaiting(call(operator, cookie, target, null, null));
-  }
-
-  private static String row(String table, long id) {
-    return "SELECT id FROM " + table + " WHERE id = " + id + " FOR UPDATE";
-  }
-
-  private static String advisory(String key) {
-    return "SELECT pg_advisory_xact_lock(hashtextextended('" + key + "', 0))::text";
   }
 
   private long created(String url, String body, OperatorRole creator, String idField)
@@ -117,7 +110,7 @@ class OpsStepUpRequiredIntegrationTest extends OpsConsoleTestBase {
         null,
         "ops_approval_request",
         id,
-        row("ops_approval_request", id));
+        Lock.row("ops_approval_request", id));
   }
 
   @Test
@@ -150,7 +143,7 @@ class OpsStepUpRequiredIntegrationTest extends OpsConsoleTestBase {
         null,
         "deletion_queue",
         id,
-        row("deletion_queue", id));
+        Lock.row("deletion_queue", id));
   }
 
   private Target cancellation() {
@@ -216,7 +209,7 @@ class OpsStepUpRequiredIntegrationTest extends OpsConsoleTestBase {
         null,
         "legal_guest_privacy_intake",
         id,
-        row("legal_guest_privacy_intake", id));
+        Lock.row("legal_guest_privacy_intake", id));
   }
 
   @Test
@@ -251,7 +244,7 @@ class OpsStepUpRequiredIntegrationTest extends OpsConsoleTestBase {
         null,
         "legal_authority_request",
         id,
-        row("legal_authority_request", id));
+        Lock.row("legal_authority_request", id));
   }
 
   @Test
@@ -276,6 +269,15 @@ class OpsStepUpRequiredIntegrationTest extends OpsConsoleTestBase {
     long event =
         fixtures.trialEvent("START_CUSTOMER", "FIXED_END", days(-1), days(30), days(60), "ACTIVE");
     long price = fixtures.price("2027-07-START", "START_CUSTOMER", days(60), "SCHEDULED", 29_900);
+    long subscription =
+        fixtures
+            .subscription(owner.office().getId())
+            .status("TRIAL")
+            .trial(
+                fixtures.trialEvent("GENERAL", "DURATION", days(-20), days(-10), null, "ENDED"),
+                days(-10),
+                days(10))
+            .insert();
     long id =
         created(
             "/api/ops/start-customer-agreements",
@@ -298,8 +300,8 @@ class OpsStepUpRequiredIntegrationTest extends OpsConsoleTestBase {
         "billing_start_customer_agreement",
         id,
         action.equals("approve")
-            ? advisory("billing:start-customer-event:" + event)
-            : row("billing_start_customer_agreement", id));
+            ? Lock.advisory("billing:subscription:" + subscription)
+            : Lock.row("billing_start_customer_agreement", id));
   }
 
   @Test
@@ -360,7 +362,7 @@ class OpsStepUpRequiredIntegrationTest extends OpsConsoleTestBase {
         null,
         "refund_request",
         id,
-        advisory("billing:invoice:" + invoice));
+        Lock.advisory("billing:invoice:" + invoice));
   }
 
   @Test
@@ -394,7 +396,7 @@ class OpsStepUpRequiredIntegrationTest extends OpsConsoleTestBase {
         null,
         "trial_event",
         id,
-        advisory("billing:trial-event-general-window"));
+        Lock.advisory("billing:trial-event-general-window"));
   }
 
   private Target trialStop() {
@@ -405,7 +407,7 @@ class OpsStepUpRequiredIntegrationTest extends OpsConsoleTestBase {
         null,
         "trial_event",
         id,
-        row("trial_event", id));
+        Lock.row("trial_event", id));
   }
 
   @Test
@@ -451,7 +453,7 @@ class OpsStepUpRequiredIntegrationTest extends OpsConsoleTestBase {
         null,
         "office_change_request",
         id,
-        row("office_change_request", id));
+        Lock.row("office", owner.office().getId()));
   }
 
   @Test

@@ -9,6 +9,7 @@ import com.sairo.be.global.security.OperatorPrincipal;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.OperatorStepUpState;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.LockWaits.Lock;
 import com.sairo.be.support.OpsIntegrationTestBase;
 import com.sairo.be.support.ReauthenticationCheck;
 import com.sairo.be.support.SupportIntegrationTestBase;
@@ -70,7 +71,7 @@ class OpsImportExecuteStepUpIntegrationTest extends SupportIntegrationTestBase {
                         version)),
             "import_batch",
             batchId,
-            "SELECT id FROM import_batch WHERE id = " + batchId + " FOR UPDATE",
+            Lock.row("import_batch", batchId),
             "IMPORT_SUPPORT_EXECUTED",
             status().isAccepted(),
             ErrorCode.INVALID_TRANSITION);
