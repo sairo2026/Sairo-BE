@@ -63,10 +63,12 @@ class FieldSearchArchiveIntegrationTest extends CustomerIntegrationTestBase {
   private long property(String name) {
     return inserted(
         "INSERT INTO property (office_id, category_id, name, address, occupancy_status,"
-            + " registration_stage) VALUES (?, ?, ?, '서울 마포구 1', 'VACANT', 'ACTIVE') RETURNING id",
+            + " registration_stage, managing_membership_id)"
+            + " VALUES (?, ?, ?, '서울 마포구 1', 'VACANT', 'ACTIVE', ?) RETURNING id",
         owner.office().getId(),
         categoryIdOf("OFFICETEL"),
-        name);
+        name,
+        manager);
   }
 
   private void link(long property, long customer) {
