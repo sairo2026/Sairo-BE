@@ -16,6 +16,8 @@ import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 @IntegrationTest
 @SpringBootTest(
@@ -24,12 +26,16 @@ import org.springframework.boot.test.web.server.LocalServerPort;
       "server.address=127.0.0.1",
       "server.tomcat.threads.max=2",
       "server.tomcat.threads.min-spare=2",
-      "sairo.warmup.enabled=false",
-      "sairo.auth.login-failure-floor=5s"
+      "sairo.warmup.enabled=false"
     })
 class LoginFailureRequestThreadIntegrationTest extends AuthIntegrationTestBase {
 
   @LocalServerPort private int port;
+
+  @DynamicPropertySource
+  static void settings(DynamicPropertyRegistry registry) {
+    registry.add("sairo.auth.login-failure-floor", () -> "5s");
+  }
 
   @Test
   void 로그인_실패가_몰려도_기다리는_동안_요청_스레드를_붙잡지_않는다() throws Exception {
