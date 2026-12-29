@@ -20,8 +20,12 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Set;
+import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -178,6 +182,75 @@ class OpsInternalTestIntegrationTest extends OpsConsoleTestBase {
         .perform(get("/api/ops/billing/invoices").cookie(billing))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.items[?(@.invoiceId == " + invoiceId + ")]").exists());
+  }
+
+  private void closedAttempt(String order, String result, String failureReason) {
+    jdbcTemplate.update(
+        "INSERT INTO billing_charge_attempt (invoice_id, attempt_no, attempted_at, result,"
+            + " failure_reason, pg_order_id, idempotency_key, resolved_at) SELECT ?,"
+            + " count(*) + 1, now() - interval '3 days', ?, ?, ?, ?, now() - interval '2 days'"
+            + " FROM billing_charge_attempt WHERE invoice_id = ?",
+        invoiceId,
+        result,
+        failureReason,
+        order,
+        UUID.randomUUID().toString(),
+        invoiceId);
+  }
+
+  private void approvalFoundAtGateway(String order) {
+    jdbcTemplate.update(
+        "INSERT INTO billing_reconciliation_entry (business_date, source_type, pg_order_id,"
+            + " invoice_id, office_id, pg_amount, status)"
+            + " VALUES (current_date, 'PG_QUERY', ?, ?, ?, 33000, 'PG_ONLY')",
+        order,
+        invoiceId,
+        officeId);
+  }
+
+  private void resolveByOperator(String order) {
+    jdbcTemplate.update(
+        "UPDATE billing_reconciliation_entry SET resolved_at = now(),"
+            + " resolution_evidence = '확인' WHERE pg_order_id = ?",
+        order);
+  }
+
+  @ParameterizedTest
+  @NullSource
+  @ValueSource(strings = {"NOT_FOUND", "CANCELED", "SOMETHING_UNLISTED"})
+  void 결과가_불확실하게_닫힌_결제가_있으면_며칠이_지나도_분류와_해제를_거절하고_운영자가_해소하면_허용한다(String failureReason)
+      throws Exception {
+    stepUp(billing);
+    closedAttempt("ORDER-UNSURE", "FAILED", failureReason);
+    closedAttempt("ORDER-LATER", "SUCCESS", null);
+
+    assertError(
+        post(ROOT + "/" + officeId + "/classify", reason(), billing), ErrorCode.PAYMENT_VERIFYING);
+    approvalFoundAtGateway("ORDER-UNSURE");
+    assertError(
+        post(ROOT + "/" + officeId + "/classify", reason(), billing), ErrorCode.PAYMENT_VERIFYING);
+    assertThat(count("SELECT count(*) FROM billing_internal_test_office_event")).isZero();
+
+    resolveByOperator("ORDER-UNSURE");
+    post(ROOT + "/" + officeId + "/classify", reason(), billing).andExpect(status().isOk());
+
+    closedAttempt("ORDER-UNSURE-2", "FAILED", failureReason);
+    assertError(
+        post(ROOT + "/" + officeId + "/release", reason(), billing), ErrorCode.PAYMENT_VERIFYING);
+  }
+
+  @Test
+  void 확정_거절은_분류를_막지_않지만_그_주문의_승인이_발견되면_해소할_때까지_막는다() throws Exception {
+    stepUp(billing);
+    closedAttempt("ORDER-DECLINED", "FAILED", "REJECT_CARD_PAYMENT");
+    post(ROOT + "/" + officeId + "/classify", reason(), billing).andExpect(status().isOk());
+
+    approvalFoundAtGateway("ORDER-DECLINED");
+    assertError(
+        post(ROOT + "/" + officeId + "/release", reason(), billing), ErrorCode.PAYMENT_VERIFYING);
+
+    resolveByOperator("ORDER-DECLINED");
+    post(ROOT + "/" + officeId + "/release", reason(), billing).andExpect(status().isOk());
   }
 
   private void assertDurable(String sql) {

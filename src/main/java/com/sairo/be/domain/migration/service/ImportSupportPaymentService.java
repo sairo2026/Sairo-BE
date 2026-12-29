@@ -1,5 +1,6 @@
 package com.sairo.be.domain.migration.service;
 
+import com.sairo.be.domain.billing.service.FailureCategories;
 import com.sairo.be.domain.billing.service.InternalTestOffices;
 import com.sairo.be.domain.billing.service.LiveBillingOpenings;
 import com.sairo.be.domain.billing.service.LiveChargingGuard;
@@ -15,7 +16,6 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
-import com.sairo.be.global.port.PaymentGateway;
 import com.sairo.be.global.port.PaymentGateway.ConfirmCommand;
 import com.sairo.be.global.port.PaymentGateway.PaymentResult;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
@@ -44,7 +44,6 @@ import tools.jackson.databind.JsonNode;
 @Service
 public class ImportSupportPaymentService {
 
-  static final Duration ORDER_NOT_FOUND_CONFIRM_AFTER = Duration.ofHours(1);
   static final Duration SEND_WITHIN = Duration.ofSeconds(30);
   private static final Duration SETTLE_BUDGET = Duration.ofMinutes(3);
   private static final int PG_KEY_MAX = 200;
@@ -216,9 +215,12 @@ public class ImportSupportPaymentService {
       return PaymentStatus.VERIFYING;
     }
     if (result.status() == PaymentStatus.FAILED
-        && (PaymentGateway.ORDER_NOT_FOUND.equals(result.failureCode())
-            || !attempt.sentWith(result.paymentKey()))
-        && clock.instant().isBefore(attempt.startedAt().plus(ORDER_NOT_FOUND_CONFIRM_AFTER))) {
+        && !(attempt.sentWith(result.paymentKey())
+            && FailureCategories.isConfirmedDecline(result.failureCode()))) {
+      log.warn(
+          "도입 지원 결제의 실패를 확정할 수 없어 보류합니다. requestId={} code={}",
+          attempt.requestId(),
+          result.failureCode());
       return PaymentStatus.VERIFYING;
     }
     String paymentKey = result.paymentKey() == null ? sentKey : result.paymentKey();

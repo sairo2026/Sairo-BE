@@ -687,7 +687,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
   }
 
   @Test
-  void 보내지_못한_시도는_작업자가_끝난_뒤_회수되고_주문이_없으면_실패로_확정된다() {
+  void 보내지_못한_시도는_작업자가_끝난_뒤_회수되고_주문이_없으면_분류를_거절한다() {
     Due due = renewalDue();
     long invoiceId = invoice(due, "UNBILLED");
     doThrow(new AssertionError("프로세스 중단")).doCallRealMethod().when(gateway).charge(any());
@@ -701,8 +701,8 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
 
     assertThat(invoiceStatus(invoiceId)).isEqualTo("FAILED");
     assertThat(gateway.charges()).isEmpty();
-    classify(due);
-    assertThat(classified(due)).isTrue();
+    assertThat(errorOf(() -> classify(due))).isEqualTo(ErrorCode.PAYMENT_VERIFYING);
+    assertThat(classified(due)).isFalse();
   }
 
   private void afterCommitOfCurrentTransaction(Runnable meanwhile) {

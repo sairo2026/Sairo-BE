@@ -2,6 +2,7 @@ package com.sairo.be.domain.ops.service;
 
 import static com.sairo.be.global.support.TimeRules.toDisplayOffset;
 
+import com.sairo.be.domain.billing.service.FailureCategories;
 import com.sairo.be.domain.billing.service.InternalTestOffices;
 import com.sairo.be.domain.migration.repository.ImportSupportPaymentRepository;
 import com.sairo.be.domain.ops.dto.request.OpsInternalTestRequests.InternalTestAnnotationRequest;
@@ -262,7 +263,7 @@ public class OpsInternalTestService {
                                       AND a.result IN ('PROCESSING', 'VERIFYING'))))
             """,
             officeId);
-    if (charging || importSupportPayments.hasUnsettled(officeId)) {
+    if (charging || hasOrderOnHold(officeId) || importSupportPayments.hasUnsettled(officeId)) {
       throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
     }
     boolean refunding =
@@ -276,6 +277,31 @@ public class OpsInternalTestService {
     if (refunding) {
       throw new BusinessException(ErrorCode.REFUND_VERIFICATION_PENDING);
     }
+  }
+
+  private boolean hasOrderOnHold(long officeId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT a.failure_reason,
+                   (SELECT bool_and(e.resolved_at IS NOT NULL)
+                      FROM billing_reconciliation_entry e
+                     WHERE e.pg_order_id = a.pg_order_id AND e.status = 'PG_ONLY'
+                       AND e.refund_request_id IS NULL) AS resolved
+              FROM billing_charge_attempt a
+              JOIN billing_invoice i ON i.id = a.invoice_id
+             WHERE i.office_id = :office AND a.result = 'FAILED'
+            """)
+        .param("office", officeId)
+        .query(
+            (rs, row) -> {
+              Boolean resolved = rs.getObject("resolved", Boolean.class);
+              return resolved == null
+                  ? !FailureCategories.isConfirmedDecline(rs.getString("failure_reason"))
+                  : !resolved;
+            })
+        .list()
+        .contains(true);
   }
 
   private boolean exists(String sql, long officeId) {

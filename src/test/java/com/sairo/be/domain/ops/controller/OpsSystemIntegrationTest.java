@@ -25,10 +25,13 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.UUID;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.test.web.servlet.ResultActions;
@@ -616,15 +619,98 @@ class OpsSystemIntegrationTest extends OpsConsoleTestBase {
     assertThat(renewedEnd.toInstant()).isAfter(Instant.now());
 
     long stale = insertFailedRun("billing-renewal", "renewal:" + subscriptionId + ":1");
-    rerun("billing-renewal", stale, billingSession)
-        .andExpect(status().isAccepted())
-        .andExpect(jsonPath("$.status").value("SUCCESS"));
+    assertError(rerun("billing-renewal", stale, billingSession), ErrorCode.INVALID_TRANSITION);
     assertThat(count("SELECT count(*) FROM billing_charge_attempt")).isEqualTo(1);
     long broken = insertFailedRun("billing-retry", "retry:999999:1");
     assertError(rerun("billing-retry", broken, billingSession), ErrorCode.INVALID_TRANSITION);
     assertFieldError(
         post(JOBS + "/billing-retry/rerun", "{}", billingSession), "runId", "REQUIRED");
-    assertThat(auditCount("SYSTEM_JOB_RERUN")).isEqualTo(2);
+    assertThat(auditCount("SYSTEM_JOB_RERUN")).isEqualTo(1);
+  }
+
+  private long pastDueInvoice(Instant retryAt) {
+    BillingFixtures fixtures = new BillingFixtures(jdbcTemplate);
+    fixtures.standardPrice("2026-12-STD", Instant.now().minus(400, ChronoUnit.DAYS));
+    fixtures.purchaseTerms(BillingFixtures.PURCHASE_TERMS_VERSION);
+    TestData.Staff owner = staff(OfficeMembershipRole.OWNER);
+    long officeId = owner.office().getId();
+    Instant periodEnd = Instant.now().minus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.MICROS);
+    long subscriptionId =
+        fixtures
+            .subscription(officeId)
+            .status("PAST_DUE_GRACE")
+            .period(periodEnd.minus(20, ChronoUnit.DAYS), periodEnd)
+            .pastDueSince(periodEnd)
+            .insert();
+    long consentId =
+        fixtures.consent(subscriptionId, owner.user().getId(), officeId, 39_900, 3_627, 39_900);
+    fixtures.billingCustomerWithKey(
+        officeId, "customer-" + officeId, cipher.encrypt("billing-key"));
+    long invoiceId =
+        fixtures
+            .invoice(officeId, subscriptionId, consentId)
+            .status("FAILED")
+            .period(periodEnd, periodEnd.plus(30, ChronoUnit.DAYS))
+            .insert();
+    jdbcTemplate.update(
+        "UPDATE billing_invoice SET next_retry_at = ? WHERE id = ?",
+        Timestamp.from(retryAt),
+        invoiceId);
+    return invoiceId;
+  }
+
+  @ParameterizedTest
+  @CsvSource({"-60, '3 days'", "-60, '-1 second'", "-60, ", "3600, '1 hour'"})
+  void 실패한_재시도_작업은_원래_예정일이_그대로이고_지났을_때만_다시_실행한다(long scheduledIn, String currentIn)
+      throws Exception {
+    Instant scheduled = Instant.now().plusSeconds(scheduledIn).truncatedTo(ChronoUnit.MICROS);
+    long invoiceId = pastDueInvoice(scheduled);
+    if (scheduledIn < 0) {
+      jdbcTemplate.update(
+          "UPDATE billing_invoice SET next_retry_at = now() + CAST(? AS interval) WHERE id = ?",
+          currentIn,
+          invoiceId);
+    }
+    long run =
+        insertFailedRun("billing-retry", "retry:" + invoiceId + ":" + scheduled.getEpochSecond());
+
+    assertError(rerun("billing-retry", run, billingSession), ErrorCode.INVALID_TRANSITION);
+
+    assertThat(gateway.charges()).isEmpty();
+    assertThat(count("SELECT count(*) FROM billing_charge_attempt")).isZero();
+    assertThat(count("SELECT count(*) FROM system_job_run WHERE id = ? AND status = 'FAILED'", run))
+        .isEqualTo(1);
+
+    jdbcTemplate.update(
+        "UPDATE billing_invoice SET next_retry_at = ? WHERE id = ?",
+        Timestamp.from(scheduled),
+        invoiceId);
+    if (scheduledIn < 0) {
+      rerun("billing-retry", run, billingSession)
+          .andExpect(status().isAccepted())
+          .andExpect(jsonPath("$.status").value("SUCCESS"));
+      assertThat(gateway.charges()).hasSize(1);
+    }
+  }
+
+  @Test
+  void 결과가_불확실한_주문이_남은_청구서의_재시도_작업은_다시_실행하지_않고_작업_키를_남긴다() throws Exception {
+    Instant scheduled = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MICROS);
+    long invoiceId = pastDueInvoice(scheduled);
+    jdbcTemplate.update(
+        "INSERT INTO billing_charge_attempt (invoice_id, attempt_no, attempted_at, result,"
+            + " failure_reason, pg_order_id, idempotency_key, resolved_at) VALUES (?, 1,"
+            + " now() - interval '2 hours', 'FAILED', 'CANCELED', 'ORDER-UNSURE', ?, now())",
+        invoiceId,
+        UUID.randomUUID().toString());
+    long run =
+        insertFailedRun("billing-retry", "retry:" + invoiceId + ":" + scheduled.getEpochSecond());
+
+    assertError(rerun("billing-retry", run, billingSession), ErrorCode.INVALID_TRANSITION);
+
+    assertThat(gateway.charges()).isEmpty();
+    assertThat(count("SELECT count(*) FROM system_job_run WHERE id = ? AND status = 'FAILED'", run))
+        .isEqualTo(1);
   }
 
   @Test
