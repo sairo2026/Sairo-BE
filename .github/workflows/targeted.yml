@@ -50,29 +50,10 @@ jobs:
       - name: Run formatting checks and selected tests
         env:
           TARGETED_TESTS: |
-            *OpsFileRetention*
-            *FileRetentionAuditDetailTest
-            *StoredFileRetentionIntegrationTest
-            *OpsDeletionQueueIntegrationTest
             *OpsStepUpRequiredIntegrationTest
             *OpsImportExecuteStepUpIntegrationTest
-            *OpsImportSupportIntegrationTest
-            *OperatorOfficeChangeIntegrationTest
-            *OperatorRegistrationReviewIntegrationTest
-            *RawAccess*IntegrationTest
-            *OpsPrivacyRecordIntegrationTest
-            *OpsPricingIntegrationTest
-            *OpsTrialPriceIntegrationTest
-            *OpsBillingIntegrationTest
-            *Refund*IntegrationTest
-            *Representative*IntegrationTest
-            *LaunchScenarioOpsIntegrationTest
-            *LaunchScenarioBillingIntegrationTest
-            *OperatorLoginIntegrationTest
-            *OperatorManagementIntegrationTest
-            *AccessInterceptor*
-            *OpenApiDocumentationTest
-            *ArchitectureConventionTest
+            *StoredFileRetentionIntegrationTest
+            *OpsFileRetentionIntegrationTest
         run: |
           set -euo pipefail
           args=()
