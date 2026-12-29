@@ -37,7 +37,8 @@ public class DeletionHoldService {
             .param("office", officeId)
             .query(Boolean.class)
             .single();
-    return Boolean.TRUE.equals(inFlight);
+    return Boolean.TRUE.equals(inFlight)
+        || !advisoryLock.tryLockForTransaction(StoredFileDeletionLease.OFFICE_KEY + officeId);
   }
 
   public boolean hasActiveHold(

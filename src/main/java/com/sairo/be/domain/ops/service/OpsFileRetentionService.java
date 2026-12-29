@@ -3,6 +3,7 @@ package com.sairo.be.domain.ops.service;
 import com.sairo.be.domain.legal.service.StoredFileRetentionRepository;
 import com.sairo.be.domain.legal.service.StoredFileRetentionRepository.Row;
 import com.sairo.be.domain.legal.service.StoredFileRetentionService;
+import com.sairo.be.domain.legal.service.StoredFileRetentionService.OriginalCheck;
 import com.sairo.be.domain.ops.dto.request.OpsFileRetentionRequests.HoldRequest;
 import com.sairo.be.domain.ops.dto.request.OpsFileRetentionRequests.ReleaseRequest;
 import com.sairo.be.domain.ops.dto.response.OpsFileRetentionResponses.Item;
@@ -17,7 +18,6 @@ import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import com.sairo.be.global.support.TimeRules;
 import jakarta.servlet.http.HttpSession;
-import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -98,9 +98,11 @@ public class OpsFileRetentionService {
   public Item hold(long operatorId, long id, HoldRequest request, HttpSession session) {
     stepUp.require(session);
     long seenVersion = seenVersion(id, request.holdVersion());
-    Timestamp claim = retentionService.interruptedClaimWithOriginals(id).orElse(null);
-    return transaction.execute(
-        status -> hold(operatorId, id, request, session, seenVersion, claim));
+    return retentionService.withOriginalsChecked(
+        id,
+        check ->
+            transaction.execute(
+                status -> hold(operatorId, id, request, session, seenVersion, check)));
   }
 
   private Item hold(
@@ -109,8 +111,11 @@ public class OpsFileRetentionService {
       HoldRequest request,
       HttpSession session,
       long seenVersion,
-      Timestamp claim) {
+      OriginalCheck check) {
     Row current = lockUnchanged(operatorId, id, seenVersion, session);
+    if (check.refusal() != null) {
+      throw new BusinessException(check.refusal());
+    }
     Instant now = clock.instant();
     if (repository.hold(
             id,
@@ -118,7 +123,8 @@ public class OpsFileRetentionService {
             request.reason().strip(),
             operatorId,
             now,
-            claim)
+            check.claim(),
+            check.attempts())
         == 0) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
@@ -157,6 +163,7 @@ public class OpsFileRetentionService {
   }
 
   private Row lockUnchanged(long operatorId, long id, long seenVersion, HttpSession session) {
+    accounts.lockAuthority(operatorId);
     holds.lock();
     repository.lockRow(id);
     if (!accounts.isActiveWithRole(operatorId, OperatorRole.PRIVACY)) {

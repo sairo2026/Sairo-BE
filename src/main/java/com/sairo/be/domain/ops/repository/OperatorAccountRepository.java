@@ -287,6 +287,14 @@ public class OperatorAccountRepository {
         .single();
   }
 
+  public void lockAuthority(long operatorId) {
+    jdbcClient
+        .sql("SELECT id FROM operator_account WHERE id = :id FOR SHARE")
+        .param("id", operatorId)
+        .query(Long.class)
+        .optional();
+  }
+
   public boolean isActiveWithRole(long operatorId, OperatorRole role) {
     return jdbcClient
             .sql(
