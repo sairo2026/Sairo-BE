@@ -15,6 +15,7 @@ import com.sairo.be.global.port.stub.InMemoryObjectStorage;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.PublicLinkTokenGenerator;
+import com.sairo.be.global.web.StartupWarmupRunner;
 import com.sairo.be.global.web.TraceIdFilter;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.SessionTestSupport;
@@ -58,6 +59,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.init.ScriptUtils;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.session.SessionRepository;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -1069,6 +1071,15 @@ class ScalePerformanceTest {
         "mixedActiveUsers",
         () -> {
           verifyIndexes();
+          PerfReport.write(
+              "warmup.txt",
+              ReflectionTestUtils.invokeMethod(
+                      mockMvc
+                          .getDispatcherServlet()
+                          .getWebApplicationContext()
+                          .getBean(StartupWarmupRunner.class),
+                      "lastResult")
+                  + "\n");
           int actions = Math.max(10, ITERATIONS);
           boolean businessMix = Boolean.parseBoolean(env("PERF_BUSINESS_MIX", "false"));
           var offices =

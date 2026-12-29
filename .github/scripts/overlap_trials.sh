@@ -357,6 +357,8 @@ for variant in "${ORDER[@]}"; do
     psql -X -v ON_ERROR_STOP=1 -v isolated_perf=1 -d "$trial_db" \
       -f "$HEAD_DIR/tools/perf/prepare-v128-list-index-fixture.sql" \
       -f "$HEAD_DIR/deploy/db-runtime/apply-v128.sql" > "$result/runtime-grants.txt" || exit 1
+    psql -X -v ON_ERROR_STOP=1 -d "$trial_db" \
+      -f "$HEAD_DIR/src/test/resources/perf/launch-guard.sql" > /dev/null || exit 1
     export PERF_EXPECTED_INDEXES="$PUBLISH/indexes-head.txt"
     if [[ "$variant" == "s" ]]; then
       export PERF_EXPECTED_INDEXES="$PUBLISH/indexes-base.txt"
@@ -414,6 +416,9 @@ SQL
     prefix_budget=',"warmup":{"import-budget":"PT0S"}'
   elif [[ "$variant" == "r" ]]; then
     prefix_budget=',"warmup":{"read-budget":"PT0S","settle":"PT0S","import-budget":"PT3S","budget":"PT45S"}'
+  fi
+  if [[ "$variant" =~ ^[stur]$ ]]; then
+    prefix_budget+=',"privacy":{"subprocessing-consent":{"enabled":true,"customer-email-gate":true,"launch-guard":true}}'
   fi
   printf -v SPRING_APPLICATION_JSON '{"sairo":{"launch":{"customer-intake":true}%s},"spring":{"data":{"redis":{"database":%d}}}}' "$prefix_budget" "$index"
   export PERF_PGSS=false
