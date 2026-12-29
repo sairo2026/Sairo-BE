@@ -1,5 +1,6 @@
 package com.sairo.be.domain.billing.service;
 
+import com.sairo.be.domain.billing.entity.BillingCustomer;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Optional;
@@ -58,7 +59,9 @@ public class BillingNoticeFacts {
                 "SELECT card_issuer, card_last4 FROM billing_customer WHERE office_id = :office AND"
                     + " billing_key_encrypted IS NOT NULL")
             .param("office", officeId)
-            .query((rs, i) -> new String[] {rs.getString(1), rs.getString(2)})
+            .query(
+                (rs, i) ->
+                    new String[] {rs.getString(1), BillingCustomer.fullLastFour(rs.getString(2))})
             .optional();
     Optional<Object[]> benefit =
         jdbc.sql(

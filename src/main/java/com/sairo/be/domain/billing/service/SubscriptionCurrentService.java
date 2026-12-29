@@ -186,7 +186,7 @@ public class SubscriptionCurrentService {
         hasBillingKey
             ? new SubscriptionCurrentResponse.PaymentMethod(
                 customer.get().getCardIssuer(),
-                customer.get().getCardLast4(),
+                BillingCustomer.fullLastFour(customer.get().getCardLast4()),
                 toDisplayOffset(customer.get().getBillingKeyRegisteredAt()))
             : null;
 

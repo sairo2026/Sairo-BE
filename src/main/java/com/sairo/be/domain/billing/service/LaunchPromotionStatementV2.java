@@ -117,16 +117,20 @@ final class LaunchPromotionStatementV2 {
 
   private LaunchPromotionStatementV2() {}
 
-  static String firstPurchaseTemplate(boolean hasCardIssuer) {
-    return hasCardIssuer
-        ? FIRST_PURCHASE_CONSENT_V2_TEMPLATE
-        : FIRST_PURCHASE_CONSENT_V2_TEMPLATE.replace("{카드사} 카드", "등록된 카드");
+  static String firstPurchaseTemplate(boolean hasCardIssuer, boolean hasLastFour) {
+    return FIRST_PURCHASE_CONSENT_V2_TEMPLATE.replace(
+        "{카드사} 카드 끝 4자리 {끝 4자리}로",
+        (hasCardIssuer ? "{카드사} 카드" : "등록된 카드") + (hasLastFour ? " 끝 4자리 {끝 4자리}로" : "로"));
   }
 
-  static String renewalTemplate(boolean hasCardIssuer) {
-    return hasCardIssuer
-        ? RENEWAL_CONVERSION_CONSENT_V2_TEMPLATE
-        : RENEWAL_CONVERSION_CONSENT_V2_TEMPLATE.replace("({카드사}, 끝 4자리", "(끝 4자리");
+  static String renewalTemplate(boolean hasCardIssuer, boolean hasLastFour) {
+    String card;
+    if (hasLastFour) {
+      card = hasCardIssuer ? "({카드사}, 끝 4자리 {끝 4자리})" : "(끝 4자리 {끝 4자리})";
+    } else {
+      card = hasCardIssuer ? "({카드사})" : "";
+    }
+    return RENEWAL_CONVERSION_CONSENT_V2_TEMPLATE.replace("({카드사}, 끝 4자리 {끝 4자리})", card);
   }
 
   static String render(String template, Map<String, String> values) {

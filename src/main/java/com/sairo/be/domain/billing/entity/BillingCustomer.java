@@ -83,6 +83,10 @@ public class BillingCustomer {
     return billingKeyEncrypted != null;
   }
 
+  public static String fullLastFour(String storedLast4) {
+    return storedLast4 != null && storedLast4.matches("[0-9]{4}") ? storedLast4 : null;
+  }
+
   public void refreshKeyWindow(Instant issuedAt, Instant expiresAt) {
     this.customerKeyIssuedAt = issuedAt;
     this.customerKeyExpiresAt = expiresAt;

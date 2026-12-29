@@ -262,7 +262,8 @@ public class PlanNoticeJobService {
   private void sendUpcoming(
       long officeId, Instant chargeAt, UpcomingPlan plan, Optional<BillingCustomer> customer) {
     String cardIssuer = customer.map(BillingCustomer::getCardIssuer).orElse(null);
-    String last4 = customer.map(BillingCustomer::getCardLast4).orElse(null);
+    String last4 =
+        customer.map(BillingCustomer::getCardLast4).map(BillingCustomer::fullLastFour).orElse(null);
     if (plan.contract().isPresent()) {
       BillingQueryRepository.FlatRateTerms contract = plan.contract().get();
       noticeDispatcher.paymentUpcomingFlatRate(
