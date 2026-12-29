@@ -67,6 +67,8 @@ jobs:
             *ObjectStorage*
             *CustomerList*
             *StaffOwnerOnlyBoundary*
+            *OfficeRegistrationIntegrationTest
+            *OfficeEvidenceUploadIntegrationTest
             *OpenApiDocumentationTest
             *ErrorCodeTest
         run: |

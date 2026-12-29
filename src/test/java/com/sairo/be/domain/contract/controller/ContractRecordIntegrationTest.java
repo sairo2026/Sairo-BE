@@ -197,6 +197,33 @@ class ContractRecordIntegrationTest extends ContractIntegrationTestBase {
   }
 
   @Test
+  void 나눠_올리기가_꺼져_있으면_올리기_번호를_거절하고_파일은_그대로_받는다() throws Exception {
+    long contractId = createJeonse(property, today().minusDays(5), today().plusDays(60));
+    String url = "/api/contracts/" + contractId;
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(
+                url + "/document-uploads",
+                "{\"fileName\":\"a.pdf\",\"size\":17,\"sha256\":\"" + "a".repeat(64) + "\"}",
+                ownerCookie)),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    Map<String, String> params =
+        docParams(
+            revisionId(contractId), "SALES_CONTRACT", today().toString(), today().toString(), null);
+    Map<String, String> parted = new LinkedHashMap<>(params);
+    parted.put("uploadId", "1");
+    assertError(
+            mockMvc.perform(upload(url + "/documents", ownerCookie, null, null, parted)),
+            ErrorCode.INVALID_REQUEST)
+        .andExpect(jsonPath("$.fieldErrors[0].field").value("uploadId"))
+        .andExpect(jsonPath("$.fieldErrors[0].code").value("NOT_ALLOWED"));
+    assertThat(longValue("SELECT count(*) FROM contract_document")).isZero();
+    mockMvc
+        .perform(upload(url + "/documents", ownerCookie, "a.pdf", PDF, params))
+        .andExpect(status().isCreated());
+  }
+
+  @Test
   void 열두_개_엔드포인트는_권한과_사무소를_검사한다() throws Exception {
     long contractId = createJeonse(property, today().minusDays(5), today().plusDays(60));
     long documentId =

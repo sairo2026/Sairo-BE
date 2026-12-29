@@ -89,6 +89,17 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/offices/lookup", Set.of("200")),
           Map.entry("POST /api/office-registrations", Set.of("201")),
           Map.entry("POST /api/office-registrations/{registrationId}/evidence", Set.of("200")),
+          Map.entry(
+              "POST /api/office-registrations/{registrationId}/evidence-uploads", Set.of("201")),
+          Map.entry(
+              "PUT /api/office-registrations/{registrationId}/evidence-uploads/{uploadId}/parts/{index}",
+              Set.of("204")),
+          Map.entry(
+              "GET /api/office-registrations/{registrationId}/evidence-uploads/{uploadId}",
+              Set.of("200")),
+          Map.entry(
+              "DELETE /api/office-registrations/{registrationId}/evidence-uploads/{uploadId}",
+              Set.of("204")),
           Map.entry("GET /api/office-registrations/me", Set.of("200")),
           Map.entry("POST /api/office-registrations/{registrationId}/cancel", Set.of("200")),
           Map.entry(
@@ -859,6 +870,13 @@ class OpenApiDocumentationTest {
           Map.entry("POST /api/contracts/{contractId}/renew", Set.of("201")),
           Map.entry("GET /api/contracts/{contractId}/status-history", Set.of("200")),
           Map.entry("POST /api/contracts/{contractId}/duplicate-exclusion", Set.of("200")),
+          Map.entry("POST /api/contracts/{contractId}/document-uploads", Set.of("201")),
+          Map.entry(
+              "PUT /api/contracts/{contractId}/document-uploads/{uploadId}/parts/{index}",
+              Set.of("204")),
+          Map.entry("GET /api/contracts/{contractId}/document-uploads/{uploadId}", Set.of("200")),
+          Map.entry(
+              "DELETE /api/contracts/{contractId}/document-uploads/{uploadId}", Set.of("204")),
           Map.entry("POST /api/contracts/{contractId}/documents", Set.of("201")),
           Map.entry(
               "POST /api/contracts/{contractId}/documents/{documentId}/revision", Set.of("201")),

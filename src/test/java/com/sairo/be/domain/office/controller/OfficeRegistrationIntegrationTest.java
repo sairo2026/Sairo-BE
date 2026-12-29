@@ -259,7 +259,8 @@ class OfficeRegistrationIntegrationTest extends AuthIntegrationTestBase {
 
     var other = testData().approvedStaff(OfficeMembershipRole.OWNER);
     jdbcTemplate.update(
-        "INSERT INTO office_membership (office_id, user_id, role, status) VALUES (?, ?, 'AGENT', 'PENDING')",
+        "INSERT INTO office_membership (office_id, user_id, role, status) VALUES (?, ?, 'AGENT',"
+            + " 'PENDING')",
         other.office().getId(),
         user.getId());
     assertError(
@@ -424,6 +425,26 @@ class OfficeRegistrationIntegrationTest extends AuthIntegrationTestBase {
           required, new MockMultipartFile("file", required + ".pdf", "application/pdf", PDF));
     }
     return mockMvc.perform(evidenceRequest(id, session, parts));
+  }
+
+  @Test
+  void 나눠_올리기가_꺼져_있으면_올리기_번호를_거절하고_파일은_그대로_받는다() throws Exception {
+    long id = createRegistration(session, "P-1", "1313131313");
+    assertError(
+        mockMvc.perform(
+            jsonPost(
+                "/api/office-registrations/" + id + "/evidence-uploads",
+                "{\"fileName\":\"a.pdf\",\"size\":17,\"sha256\":\"" + "a".repeat(64) + "\"}",
+                session)),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    MockMultipartHttpServletRequestBuilder parted = evidenceRequest(id, session, Map.of());
+    for (int index = 0; index < REQUIRED.length; index++) {
+      parted.param("evidenceType", REQUIRED[index]).param("uploadId", String.valueOf(index + 1));
+    }
+    assertError(mockMvc.perform(parted), ErrorCode.INVALID_REQUEST)
+        .andExpect(jsonPath("$.fieldErrors[0].field").value("uploadId"))
+        .andExpect(jsonPath("$.fieldErrors[0].code").value("NOT_ALLOWED"));
+    submit(id, session, REQUIRED).andExpect(status().isOk());
   }
 
   @Test

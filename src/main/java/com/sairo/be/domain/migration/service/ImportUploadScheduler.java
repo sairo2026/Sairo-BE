@@ -46,6 +46,7 @@ public class ImportUploadScheduler {
             exception.getClass().getSimpleName());
       }
     }
+    uploads.deleteFinishedDocuments(idle);
     if (cancelled > 0) {
       log.info("이어지지 않은 큰 파일 올리기를 취소했습니다. count={}", cancelled);
     }

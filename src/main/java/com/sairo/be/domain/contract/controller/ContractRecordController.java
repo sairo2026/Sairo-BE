@@ -10,6 +10,9 @@ import com.sairo.be.domain.contract.service.ContractFeeCapService.AssetKind;
 import com.sairo.be.domain.contract.service.ContractFeeService;
 import com.sairo.be.domain.contract.service.ContractFollowupService;
 import com.sairo.be.domain.contract.service.ContractPaymentService;
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.PartUploads;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.LaunchAccess.Feature;
@@ -19,15 +22,19 @@ import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.IfMatchVersion;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
 import java.util.Map;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -67,7 +74,8 @@ public class ContractRecordController {
       summary = "계약 서류 업로드",
       description =
           "멀티파트로 file과 contractRevisionId, documentType, writtenDate, deliveredDate,"
-              + " datePendingReason, piiReviewed(true만), piiMaskingConfirmed를 보낸다. 체결 뒤에만 올린다.")
+              + " datePendingReason, piiReviewed(true만), piiMaskingConfirmed를 보낸다. 체결 뒤에만 올린다."
+              + " 나눠 올렸으면 file 대신 uploadId를 보낸다.")
   @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   @PostMapping(
       value = "/api/contracts/{contractId}/documents",
@@ -79,6 +87,63 @@ public class ContractRecordController {
       @RequestPart(value = "file", required = false) MultipartFile file,
       @AuthenticationPrincipal StaffPrincipal principal) {
     return documentService.upload(principal, contractId, params, file);
+  }
+
+  @Operation(
+      summary = "계약 서류 나눠 올리기 시작",
+      description = "같은 사람이 같은 내용으로 다시 부르면 진행 중인 올리기를 돌려준다. 조각을 다 보낸 뒤 제출 요청에 uploadId를 보낸다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
+  @PostMapping("/api/contracts/{contractId}/document-uploads")
+  @ResponseStatus(HttpStatus.CREATED)
+  public PartUploads.Progress startDocumentUpload(
+      @PathVariable Long contractId,
+      @RequestBody PartUploads.Start request,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return documentService.startUpload(principal, contractId, request);
+  }
+
+  @Operation(summary = "계약 서류 조각 하나 보내기", description = "0부터 시작하며 같은 조각을 다시 보내도 된다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
+  @PutMapping(
+      path = "/api/contracts/{contractId}/document-uploads/{uploadId}/parts/{index}",
+      consumes = MediaType.APPLICATION_OCTET_STREAM_VALUE)
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void putDocumentPart(
+      @PathVariable Long contractId,
+      @PathVariable Long uploadId,
+      @PathVariable Integer index,
+      @AuthenticationPrincipal StaffPrincipal principal,
+      HttpServletRequest request) {
+    try {
+      documentService.uploadPart(
+          principal,
+          contractId,
+          uploadId,
+          index,
+          request.getInputStream(),
+          request.getContentLengthLong());
+    } catch (IOException e) {
+      throw new BusinessException(ErrorCode.INVALID_REQUEST);
+    }
+  }
+
+  @Operation(summary = "계약 서류 나눠 올리기 상태")
+  @GetMapping("/api/contracts/{contractId}/document-uploads/{uploadId}")
+  public PartUploads.Progress getDocumentUpload(
+      @PathVariable Long contractId,
+      @PathVariable Long uploadId,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return documentService.uploadProgress(principal, contractId, uploadId);
+  }
+
+  @Operation(summary = "계약 서류 나눠 올리기 취소")
+  @DeleteMapping("/api/contracts/{contractId}/document-uploads/{uploadId}")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void cancelDocumentUpload(
+      @PathVariable Long contractId,
+      @PathVariable Long uploadId,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    documentService.cancelUpload(principal, contractId, uploadId);
   }
 
   @Operation(summary = "서류 정정본 업로드", description = "기존 서류는 그대로 두고 다음 버전으로 더한다. 서류 종류는 원래 서류를 따른다.")
@@ -126,7 +191,8 @@ public class ContractRecordController {
   @Operation(
       summary = "중개보수 법정 상한 미리보기",
       description =
-          "승인된 사무소 소재지와 계약일·거래금액을 기준으로 한다. QUALIFIED_OFFICETEL은 전용면적 85㎡ 이하 및 전용 시설 요건을 모두 확인한 물건이다.")
+          "승인된 사무소 소재지와 계약일·거래금액을 기준으로 한다. QUALIFIED_OFFICETEL은 전용면적 85㎡ 이하 및 전용 시설 요건을 모두 확인한"
+              + " 물건이다.")
   @GetMapping("/api/contracts/{contractId}/fees/preview")
   public ContractFeeResponse.CapPreview previewFeeCap(
       @PathVariable Long contractId,

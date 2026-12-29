@@ -107,7 +107,7 @@ public class ImportUploadRepository {
             "SELECT "
                 + COLUMNS
                 + " FROM import_upload WHERE id = :id AND office_id = :office"
-                + " AND membership_id = :member"
+                + " AND membership_id = :member AND kind = 'IMPORT'"
                 + (lock ? " FOR UPDATE" : ""))
         .param("id", id)
         .param("office", officeId)
@@ -153,7 +153,7 @@ public class ImportUploadRepository {
 
   public int countActive(long officeId) {
     return jdbc.sql(
-            "SELECT count(*) FROM import_upload WHERE office_id = :office"
+            "SELECT count(*) FROM import_upload WHERE office_id = :office AND kind = 'IMPORT'"
                 + " AND status IN ('UPLOADING', 'SPLITTING')")
         .param("office", officeId)
         .query(Integer.class)
@@ -306,6 +306,17 @@ public class ImportUploadRepository {
                 + " WHERE status = 'FAILED' AND failure_code = 'INTERNAL_ERROR'"
                 + " AND updated_at < :before")
         .param("now", Timestamp.from(now))
+        .param("before", Timestamp.from(before))
+        .update();
+  }
+
+  public int deleteFinishedDocuments(Instant before) {
+    return jdbc.sql(
+            """
+            DELETE FROM import_upload u
+             WHERE u.kind <> 'IMPORT' AND u.status <> 'UPLOADING' AND u.updated_at < :before
+               AND NOT EXISTS (SELECT FROM import_upload_part p WHERE p.upload_id = u.id)
+            """)
         .param("before", Timestamp.from(before))
         .update();
   }

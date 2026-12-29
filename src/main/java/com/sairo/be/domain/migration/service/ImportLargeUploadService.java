@@ -42,7 +42,7 @@ import tools.jackson.databind.node.JsonNodeFactory;
 @Service
 public class ImportLargeUploadService {
 
-  private static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
+  static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
   private static final int SESSION_NAME_MAX = 100;
   private static final RateLimitRule PARTS =
       RateLimitRule.of("import-upload-part", 240, Duration.ofMinutes(1));
@@ -253,8 +253,11 @@ public class ImportLargeUploadService {
   }
 
   private boolean alreadyReceived(Upload upload, int index, String sha256) {
-    Optional<Part> received =
-        uploads.parts(upload.id()).stream().filter(part -> part.partNo() == index).findFirst();
+    return alreadyReceived(uploads.parts(upload.id()), index, sha256);
+  }
+
+  static boolean alreadyReceived(List<Part> parts, int index, String sha256) {
+    Optional<Part> received = parts.stream().filter(part -> part.partNo() == index).findFirst();
     if (received.isPresent() && !received.get().sha256().equals(sha256)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
@@ -272,7 +275,7 @@ public class ImportLargeUploadService {
     return ImportUploadMapper.toResponse(upload, received, ImportLargeUploadPolicy.IDLE_LIMIT);
   }
 
-  private static byte[] read(InputStream input, long length, int expected) {
+  static byte[] read(InputStream input, long length, int expected) {
     byte[] content;
     try {
       content = length > expected ? new byte[0] : input.readNBytes(expected + 1);

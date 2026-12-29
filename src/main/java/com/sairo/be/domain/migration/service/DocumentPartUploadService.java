@@ -1,0 +1,308 @@
+package com.sairo.be.domain.migration.service;
+
+import com.sairo.be.domain.migration.repository.ImportUploadRepository;
+import com.sairo.be.domain.migration.repository.ImportUploadRepository.Part;
+import com.sairo.be.domain.migration.repository.PartUploadRepository;
+import com.sairo.be.domain.migration.repository.PartUploadRepository.DocumentUpload;
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.port.ObjectStorage;
+import com.sairo.be.global.port.PartUploads;
+import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.AfterCommit;
+import com.sairo.be.global.support.HmacSupport;
+import com.sairo.be.global.support.RateLimitRule;
+import com.sairo.be.global.support.RequestRateLimiter;
+import com.sairo.be.global.support.TimeRules;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.UUID;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Profile;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.multipart.MultipartFile;
+
+@Slf4j
+@Profile("!migrate")
+@Service
+public class DocumentPartUploadService implements PartUploads {
+
+  private static final int MAX_OPEN_PER_USER = 10;
+  private static final RateLimitRule PARTS =
+      RateLimitRule.of("document-upload-part", 120, Duration.ofMinutes(1));
+
+  private final PartUploadRepository documents;
+  private final ImportUploadRepository uploads;
+  private final ImportUploadSplitter splitter;
+  private final ObjectStorage storage;
+  private final AdvisoryLock advisoryLock;
+  private final RequestRateLimiter limits;
+  private final TransactionTemplate transaction;
+  private final Clock clock;
+  private final boolean enabled;
+
+  public DocumentPartUploadService(
+      PartUploadRepository documents,
+      ImportUploadRepository uploads,
+      ImportUploadSplitter splitter,
+      ObjectStorage storage,
+      AdvisoryLock advisoryLock,
+      RequestRateLimiter limits,
+      TransactionTemplate transaction,
+      Clock clock,
+      @Value("${sairo.document-part-upload-enabled:false}") boolean enabled) {
+    this.documents = documents;
+    this.uploads = uploads;
+    this.splitter = splitter;
+    this.storage = storage;
+    this.advisoryLock = advisoryLock;
+    this.limits = limits;
+    this.transaction = transaction;
+    this.clock = clock;
+    this.enabled = enabled;
+  }
+
+  @Override
+  @Transactional
+  public Progress start(Target target, Start request) {
+    requireEnabled();
+    String extension = extension(request.fileName());
+    if (!target.kind().extensions().contains(extension)) {
+      throw ImportRequestParser.invalid(
+          "fileName", FieldErrorCode.NOT_ALLOWED, "올릴 수 없는 파일 형식입니다.");
+    }
+    int megabytes = target.kind().maxMegabytes();
+    if (request.size() == null
+        || request.size() <= 0
+        || request.size() > megabytes * 1024L * 1024L) {
+      throw ImportRequestParser.invalid(
+          "size", FieldErrorCode.OUT_OF_RANGE, "파일은 1바이트 이상 " + megabytes + "MB 이하여야 합니다.");
+    }
+    long size = request.size();
+    String sha256 = request.sha256();
+    if (sha256 == null || !ImportLargeUploadService.SHA256.matcher(sha256).matches()) {
+      throw ImportRequestParser.invalid(
+          "sha256", FieldErrorCode.INVALID_FORMAT, "소문자 64자리 16진수여야 합니다.");
+    }
+    advisoryLock.lockForTransaction("document-upload:" + target.userId());
+    Optional<DocumentUpload> resumable = documents.findResumable(target, size, sha256);
+    if (resumable.isPresent()) {
+      return view(resumable.get());
+    }
+    if (documents.countOpen(target.userId()) >= MAX_OPEN_PER_USER) {
+      throw new BusinessException(ErrorCode.RATE_LIMITED);
+    }
+    int partBytes = ImportLargeUploadPolicy.PART_BYTES;
+    long id =
+        documents.insert(
+            target,
+            "file." + extension,
+            size,
+            sha256,
+            partBytes,
+            (int) ((size + partBytes - 1) / partBytes),
+            clock.instant());
+    return view(own(target, id, false));
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public Progress progress(Target target, long uploadId) {
+    return view(own(target, uploadId, false));
+  }
+
+  @Override
+  public void receive(Target target, long uploadId, int index, InputStream body, long length) {
+    requireEnabled();
+    limits.hit(PARTS, String.valueOf(target.userId()));
+    DocumentUpload upload = uploading(target, uploadId, false);
+    if (index < 0 || index >= upload.partCount()) {
+      throw ImportRequestParser.invalid("index", FieldErrorCode.OUT_OF_RANGE, "조각 번호가 범위를 벗어났습니다.");
+    }
+    byte[] content = ImportLargeUploadService.read(body, length, upload.sizeOf(index));
+    String sha256 = HmacSupport.sha256Hex(content);
+    if (alreadyReceived(uploadId, index, sha256)) {
+      return;
+    }
+    String key =
+        target.kind().keyPrefix()
+            + target.subjectId()
+            + "/uploads/"
+            + uploadId
+            + "/"
+            + UUID.randomUUID();
+    boolean stored = false;
+    try {
+      storage.put(key, content, "application/octet-stream");
+      stored =
+          Boolean.TRUE.equals(
+              transaction.execute(
+                  status -> {
+                    uploading(target, uploadId, true);
+                    if (alreadyReceived(uploadId, index, sha256)) {
+                      return false;
+                    }
+                    uploads.insertPart(uploadId, new Part(index, key, sha256), clock.instant());
+                    return true;
+                  }));
+    } finally {
+      if (!stored) {
+        storage.delete(key);
+      }
+    }
+  }
+
+  @Override
+  @Transactional
+  public void cancel(Target target, long uploadId) {
+    if ("COMPLETED".equals(own(target, uploadId, true).status())) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    uploads.cancel(uploadId, clock.instant());
+    AfterCommit.run(() -> deleteParts(uploadId));
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public MultipartFile read(Target target, long uploadId) {
+    if (!enabled) {
+      throw ImportRequestParser.invalid(
+          "uploadId", FieldErrorCode.NOT_ALLOWED, "지금은 나눠 올릴 수 없습니다. 파일을 한 번에 올려 주세요.");
+    }
+    DocumentUpload upload = uploading(target, uploadId, false);
+    List<Part> parts = uploads.parts(uploadId);
+    if (parts.size() != upload.partCount()) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    ByteArrayOutputStream content = new ByteArrayOutputStream((int) upload.size());
+    for (Part part : parts) {
+      content.writeBytes(
+          storage
+              .find(part.objectKey())
+              .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION)));
+    }
+    byte[] bytes = content.toByteArray();
+    if (!HmacSupport.sha256Hex(bytes).equals(upload.sha256())) {
+      throw ImportRequestParser.invalid(
+          "uploadId", FieldErrorCode.INVALID_VALUE, "받은 파일이 보낸 파일과 다릅니다. 다시 올려 주세요.");
+    }
+    return new AssembledFile(upload.fileName(), bytes);
+  }
+
+  @Override
+  @Transactional
+  public void finish(Target target, long uploadId) {
+    uploading(target, uploadId, true);
+    documents.complete(uploadId, clock.instant());
+    AfterCommit.run(() -> deleteParts(uploadId));
+  }
+
+  private void deleteParts(long uploadId) {
+    try {
+      splitter.deleteParts(uploadId);
+    } catch (RuntimeException e) {
+      log.warn(
+          "나눠 올린 조각을 지우지 못했습니다. uploadId={} failureType={}",
+          uploadId,
+          e.getClass().getSimpleName());
+    }
+  }
+
+  private void requireEnabled() {
+    if (!enabled) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
+  }
+
+  private DocumentUpload own(Target target, long uploadId, boolean lock) {
+    return documents
+        .find(target, uploadId, lock)
+        .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+  }
+
+  private DocumentUpload uploading(Target target, long uploadId, boolean lock) {
+    DocumentUpload upload = own(target, uploadId, lock);
+    if (!upload.uploading()) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    return upload;
+  }
+
+  private boolean alreadyReceived(long uploadId, int index, String sha256) {
+    return ImportLargeUploadService.alreadyReceived(uploads.parts(uploadId), index, sha256);
+  }
+
+  private Progress view(DocumentUpload upload) {
+    return new Progress(
+        upload.id(),
+        upload.status(),
+        upload.size(),
+        upload.partBytes(),
+        upload.partCount(),
+        uploads.parts(upload.id()).stream().map(Part::partNo).toList(),
+        upload.uploading()
+            ? TimeRules.toDisplayOffset(upload.updatedAt().plus(ImportLargeUploadPolicy.IDLE_LIMIT))
+            : null);
+  }
+
+  private static String extension(String fileName) {
+    int dot = fileName == null ? -1 : fileName.lastIndexOf('.');
+    return dot < 0 ? "" : fileName.substring(dot + 1).strip().toLowerCase(Locale.ROOT);
+  }
+
+  private record AssembledFile(String fileName, byte[] content) implements MultipartFile {
+
+    @Override
+    public String getName() {
+      return "file";
+    }
+
+    @Override
+    public String getOriginalFilename() {
+      return fileName;
+    }
+
+    @Override
+    public String getContentType() {
+      return null;
+    }
+
+    @Override
+    public boolean isEmpty() {
+      return content.length == 0;
+    }
+
+    @Override
+    public long getSize() {
+      return content.length;
+    }
+
+    @Override
+    public byte[] getBytes() {
+      return content;
+    }
+
+    @Override
+    public InputStream getInputStream() {
+      return new ByteArrayInputStream(content);
+    }
+
+    @Override
+    public void transferTo(File destination) throws IOException {
+      Files.write(destination.toPath(), content);
+    }
+  }
+}
