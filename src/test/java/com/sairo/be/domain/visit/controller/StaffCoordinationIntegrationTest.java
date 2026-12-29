@@ -1348,7 +1348,7 @@ class StaffCoordinationIntegrationTest extends VisitSelectionTestBase {
         .perform(
             jsonPatchAs(
                 "/api/visit-schedule-items/" + done + "/result",
-                "{\"result\":\"COMPLETED\"}",
+                "{\"result\":\"COMPLETED\",\"actualVisitedAt\":\"" + minutesAgo(80) + "\"}",
                 f.cookie(),
                 coordinationVersion(f.coordinationId())))
         .andExpect(status().isOk());

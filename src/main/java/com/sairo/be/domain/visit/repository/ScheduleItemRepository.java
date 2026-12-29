@@ -1,7 +1,6 @@
 package com.sairo.be.domain.visit.repository;
 
 import java.sql.Timestamp;
-import java.sql.Types;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
@@ -73,14 +72,8 @@ public class ScheduleItemRepository {
         .sql(
             "UPDATE visit_schedule_item SET travel_starts_at = :start, travel_ends_at = :end WHERE"
                 + " id = :id")
-        .param(
-            "start",
-            travelStartsAt == null ? null : Timestamp.from(travelStartsAt),
-            Types.TIMESTAMP_WITH_TIMEZONE)
-        .param(
-            "end",
-            travelEndsAt == null ? null : Timestamp.from(travelEndsAt),
-            Types.TIMESTAMP_WITH_TIMEZONE)
+        .param("start", travelStartsAt == null ? null : Timestamp.from(travelStartsAt))
+        .param("end", travelEndsAt == null ? null : Timestamp.from(travelEndsAt))
         .param("id", itemId)
         .update();
   }
