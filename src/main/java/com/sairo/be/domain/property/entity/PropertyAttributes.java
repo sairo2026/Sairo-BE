@@ -14,6 +14,8 @@ public record PropertyAttributes(
     BigDecimal supplyAreaSqm,
     BigDecimal landAreaSqm,
     BigDecimal grossFloorAreaSqm,
+    AreaSource areaSource,
+    LocalDate areaSourceDate,
     LocalDate moveInDate,
     boolean moveInNegotiable,
     Long maintenanceFeeAmount,

@@ -1,5 +1,6 @@
 package com.sairo.be.domain.property.controller;
 
+import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -10,6 +11,7 @@ import com.sairo.be.support.PropertyIntegrationTestBase;
 import jakarta.servlet.http.Cookie;
 import java.math.BigDecimal;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -77,6 +79,80 @@ class PropertyAreaRoundTripIntegrationTest extends PropertyIntegrationTestBase {
                   cookie));
       assertThat(page.get("items").size()).as(type.getKey()).isEqualTo(value == null ? 0 : 1);
     }
+  }
+
+  private void assertSource(JsonNode node, String source, String date) {
+    assertThat(node.has("areaSource")).isTrue();
+    assertThat(node.get("areaSource").isNull() ? null : node.get("areaSource").asString())
+        .isEqualTo(source);
+    assertThat(node.get("areaSourceDate").isNull() ? null : node.get("areaSourceDate").asString())
+        .isEqualTo(date);
+  }
+
+  private void assertPatched(Cookie cookie, long id, String body, String source, String date)
+      throws Exception {
+    assertSource(
+        ok(jsonPatchAs("/api/properties/" + id, body, cookie, propertyVersion(id))), source, date);
+    assertSource(ok(authedGet("/api/properties/" + id, cookie)), source, date);
+  }
+
+  @Test
+  void 면적의_출처와_기준일을_저장하고_출처_없이_면적이_바뀌면_지운다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long id =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(
+                        jsonPostAs(
+                            "/api/properties",
+                            "{\"name\":\"대장 면적\",\"categoryId\":"
+                                + categoryIdOf("OFFICETEL")
+                                + ",\"exclusiveAreaSqm\":84.97,\"areaSource\":\"OFFICIAL\","
+                                + "\"areaSourceDate\":\"2026-11-05\"}",
+                            cookie))
+                    .andExpect(status().isCreated())
+                    .andReturn())
+            .get("propertyId")
+            .longValue();
+    assertSource(ok(authedGet("/api/properties/" + id, cookie)), "OFFICIAL", "2026-11-05");
+
+    assertPatched(cookie, id, "{\"memo\":\"메모만\"}", "OFFICIAL", "2026-11-05");
+    assertPatched(
+        cookie,
+        id,
+        "{\"exclusiveAreaSqm\":84.970,\"supplyAreaSqm\":null}",
+        "OFFICIAL",
+        "2026-11-05");
+    assertPatched(cookie, id, "{\"supplyAreaSqm\":110}", null, null);
+    assertPatched(
+        cookie,
+        id,
+        "{\"exclusiveAreaSqm\":59.99,\"areaSource\":\"OFFICIAL\","
+            + "\"areaSourceDate\":\"2026-12-01\"}",
+        "OFFICIAL",
+        "2026-12-01");
+    assertPatched(cookie, id, "{\"areaSource\":\"MANUAL\"}", "MANUAL", null);
+    assertPatched(cookie, id, "{\"areaSource\":\"OFFICIAL\"}", "OFFICIAL", null);
+    assertPatched(cookie, id, "{\"areaSource\":null}", null, null);
+
+    for (String body :
+        List.of(
+            "{\"areaSourceDate\":\"2026-12-01\"}",
+            "{\"areaSource\":\"MANUAL\",\"areaSourceDate\":\"2026-12-01\"}")) {
+      assertFieldError(
+          mockMvc.perform(jsonPatchAs("/api/properties/" + id, body, cookie, propertyVersion(id))),
+          "areaSourceDate",
+          "NOT_ALLOWED");
+    }
+    assertFieldError(
+        mockMvc.perform(
+            jsonPatchAs(
+                "/api/properties/" + id,
+                "{\"areaSource\":\"GUESS\"}",
+                cookie,
+                propertyVersion(id))),
+        "areaSource",
+        "NOT_ALLOWED");
   }
 
   @Test

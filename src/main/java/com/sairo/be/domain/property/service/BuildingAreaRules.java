@@ -91,7 +91,7 @@ final class BuildingAreaRules {
     return null;
   }
 
-  static String approvalDate(String yyyymmdd) {
+  static String isoDate(String yyyymmdd) {
     if (yyyymmdd == null || yyyymmdd.length() != 8) {
       return null;
     }
@@ -118,11 +118,12 @@ final class BuildingAreaRules {
                     mainAttach(row.mainAttachCode(), row.mainAttachName()),
                     row.mainPurpose(),
                     row.otherPurpose(),
-                    approvalDate(row.approvalDate()),
+                    isoDate(row.approvalDate()),
                     row.roadAddress(),
                     row.jibunAddress(),
                     recorded(row.landArea(), "대지면적"),
-                    recorded(row.grossFloorArea(), "연면적")))
+                    recorded(row.grossFloorArea(), "연면적"),
+                    isoDate(row.sourceDate())))
         .toList();
   }
 
@@ -322,7 +323,27 @@ final class BuildingAreaRules {
     AreaValue supplyArea =
         AreaValue.missing(AreaReason.NOT_PROVIDED, "건축물대장 전유공용면적 자료에는 공급면적이 따로 제공되지 않습니다.");
     return new UnitArea(
-        key.buildingName(), key.dongName(), key.unitName(), exclusiveArea, supplyArea, details);
+        key.buildingName(),
+        key.dongName(),
+        key.unitName(),
+        exclusiveArea,
+        supplyArea,
+        details,
+        earliestDate(rows));
+  }
+
+  private static String earliestDate(List<BuildingRegisterClient.AreaRow> rows) {
+    String earliest = null;
+    for (var row : rows) {
+      String date = isoDate(row.sourceDate());
+      if (date == null) {
+        return null;
+      }
+      if (earliest == null || date.compareTo(earliest) < 0) {
+        earliest = date;
+      }
+    }
+    return earliest;
   }
 
   private static BigDecimal normalize(BigDecimal value) {

@@ -61,6 +61,13 @@ public class Property {
   @Column(name = "gross_floor_area_sqm", precision = 12, scale = 2)
   private BigDecimal grossFloorAreaSqm;
 
+  @Enumerated(EnumType.STRING)
+  @Column(name = "area_source", length = 20)
+  private AreaSource areaSource;
+
+  @Column(name = "area_source_date")
+  private LocalDate areaSourceDate;
+
   @Column(name = "move_in_date")
   private LocalDate moveInDate;
 
@@ -132,6 +139,8 @@ public class Property {
     this.supplyAreaSqm = attributes.supplyAreaSqm();
     this.landAreaSqm = attributes.landAreaSqm();
     this.grossFloorAreaSqm = attributes.grossFloorAreaSqm();
+    this.areaSource = attributes.areaSource();
+    this.areaSourceDate = attributes.areaSourceDate();
     this.moveInDate = attributes.moveInDate();
     this.moveInNegotiable = attributes.moveInNegotiable();
     this.maintenanceFeeAmount = attributes.maintenanceFeeAmount();
@@ -156,6 +165,8 @@ public class Property {
         supplyAreaSqm,
         landAreaSqm,
         grossFloorAreaSqm,
+        areaSource,
+        areaSourceDate,
         moveInDate,
         moveInNegotiable,
         maintenanceFeeAmount,
