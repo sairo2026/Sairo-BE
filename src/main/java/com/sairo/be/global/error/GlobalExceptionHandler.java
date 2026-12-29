@@ -111,7 +111,9 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             OBJECT_NOT_IN_PREREQUISITE_STATE);
         return respond(ErrorCode.INVALID_TRANSITION);
       }
-      if (cause instanceof SQLException sql && LOCK_CONFLICTS.contains(sql.getSQLState())) {
+      if (cause instanceof SQLException sql
+          && sql.getSQLState() != null
+          && LOCK_CONFLICTS.contains(sql.getSQLState())) {
         log.warn(
             "DB 잠금이 다른 처리와 겹쳤다. traceId={} sqlState={}",
             TraceIds.currentOrNew(),
