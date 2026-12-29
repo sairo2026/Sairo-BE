@@ -3,6 +3,8 @@ package com.sairo.be.domain.property.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.startsWith;
+import static org.mockito.Mockito.atMost;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.times;
@@ -20,6 +22,7 @@ import com.sairo.be.support.PropertyIntegrationTestBase;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -165,6 +168,27 @@ class PropertyPhotoDeletionIntegrationTest extends PropertyIntegrationTestBase {
 
     runBatch();
     assertThat(pending()).isOne();
+    runBatch();
+    assertThat(pending()).isZero();
+  }
+
+  @Test
+  void 정한_시간이_지나면_새로_지우지_않고_나머지를_남긴다() {
+    doAnswer(
+            call -> {
+              Thread.sleep(60);
+              return null;
+            })
+        .when(storage)
+        .delete(startsWith("slow/"));
+    for (int photo = 1; photo <= 10; photo++) {
+      enqueue(photo, "slow/" + photo);
+    }
+
+    new PropertyPhotoDeletionScheduler(deletions, storage, Duration.ofMillis(100)).deletePending();
+
+    verify(storage, atMost(2)).delete(startsWith("slow/"));
+    assertThat(pending()).isBetween(8, 9);
     runBatch();
     assertThat(pending()).isZero();
   }

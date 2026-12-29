@@ -362,6 +362,41 @@ class PropertyPhotoPartUploadIntegrationTest extends PropertyIntegrationTestBase
     }
   }
 
+  @Test
+  void 취소와_기한_정리가_동시에_돌아도_조각과_파일을_남기지_않는다() throws Exception {
+    long id = uploaded(0);
+    String key =
+        jdbcTemplate.queryForObject("SELECT object_key FROM import_upload_part", String.class);
+    jdbcTemplate.update("UPDATE import_upload SET updated_at = now() - interval '61 minutes'");
+    var scheduler = new ImportUploadScheduler(uploads, splitter, Clock.systemUTC());
+    var both = new CyclicBarrier(2);
+    try (var pool = Executors.newFixedThreadPool(2)) {
+      var cancelled =
+          pool.submit(
+              () -> {
+                both.await(10, TimeUnit.SECONDS);
+                return mockMvc
+                    .perform(withSession(delete(url + "/" + id), cookie))
+                    .andReturn()
+                    .getResponse()
+                    .getStatus();
+              });
+      var purged =
+          pool.submit(
+              () -> {
+                both.await(10, TimeUnit.SECONDS);
+                scheduler.purge();
+                return null;
+              });
+      assertThat(cancelled.get(20, TimeUnit.SECONDS)).isEqualTo(204);
+      purged.get(20, TimeUnit.SECONDS);
+    }
+    assertThat(objectStorage.find(key)).isEmpty();
+    assertThat(count("import_upload_part")).isZero();
+    assertThat(jdbcTemplate.queryForObject("SELECT status FROM import_upload", String.class))
+        .isEqualTo("CANCELLED");
+  }
+
   private long latestUpload() {
     return jdbcTemplate.queryForObject("SELECT max(id) FROM import_upload", Long.class);
   }

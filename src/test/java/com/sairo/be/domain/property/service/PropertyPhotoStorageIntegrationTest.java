@@ -158,6 +158,7 @@ class PropertyPhotoStorageIntegrationTest extends PropertyIntegrationTestBase {
     new PropertyPhotoDeletionScheduler(deletions, broken).deletePending();
     assertThat(pendingDeletions(photo.objectKey())).isOne();
 
+    jdbcTemplate.update("UPDATE deletion_pending_object SET next_attempt_at = now()");
     new PropertyPhotoDeletionScheduler(deletions, objectStorage).deletePending();
     assertThat(objectStorage.find(photo.objectKey())).isEmpty();
     assertThat(pendingDeletions(photo.objectKey())).isZero();

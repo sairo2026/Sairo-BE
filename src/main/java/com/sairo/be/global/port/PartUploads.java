@@ -65,6 +65,10 @@ public interface PartUploads {
       @Schema(nullable = true, description = "이때까지 이어서 보내지 않으면 받은 조각을 지운다")
           OffsetDateTime expiresAt) {}
 
+  void requireReceiving(Kind kind);
+
+  void requireAssembling(Kind kind);
+
   Progress start(Target target, Start request);
 
   Progress progress(Target target, long uploadId);

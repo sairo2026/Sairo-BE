@@ -21,11 +21,14 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.BooleanSupplier;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.context.annotation.Profile;
@@ -43,6 +46,7 @@ public class ImportUploadSplitter implements DisposableBean {
   private static final Duration BEAT = Duration.ofSeconds(5);
   private static final int MAX_ATTEMPTS = 3;
   private static final int FILE_NAME_MAX = 255;
+  private static final Duration DELETE_TIMEOUT = Duration.ofSeconds(10);
   private static final String TEMP_PREFIX = "sairo-import-";
 
   private static final class Abandoned extends RuntimeException {
@@ -146,10 +150,23 @@ public class ImportUploadSplitter implements DisposableBean {
   }
 
   public void deleteParts(long uploadId) {
-    for (Part part : uploads.parts(uploadId)) {
-      objectStorage.delete(part.objectKey());
+    deleteParts(uploadId, () -> false);
+  }
+
+  boolean deleteParts(long uploadId, BooleanSupplier expired) {
+    List<Integer> deleted = new ArrayList<>();
+    try {
+      for (Part part : uploads.parts(uploadId)) {
+        if (expired.getAsBoolean()) {
+          return false;
+        }
+        objectStorage.delete(part.objectKey(), DELETE_TIMEOUT);
+        deleted.add(part.partNo());
+      }
+      return true;
+    } finally {
+      uploads.deletePartRows(uploadId, deleted);
     }
-    uploads.deletePartRows(uploadId);
   }
 
   private void split(long uploadId) {

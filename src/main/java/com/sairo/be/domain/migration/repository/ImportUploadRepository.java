@@ -188,8 +188,21 @@ public class ImportUploadRepository {
         .update();
   }
 
-  public void deletePartRows(long uploadId) {
-    jdbc.sql("DELETE FROM import_upload_part WHERE upload_id = :id").param("id", uploadId).update();
+  public void deletePartRows(long uploadId, List<Integer> partNos) {
+    if (partNos.isEmpty()) {
+      return;
+    }
+    jdbc.sql("DELETE FROM import_upload_part WHERE upload_id = :id AND part_no IN (:parts)")
+        .param("id", uploadId)
+        .param("parts", partNos)
+        .update();
+  }
+
+  public void postponeCleanup(long uploadId, Instant now) {
+    jdbc.sql("UPDATE import_upload SET updated_at = :now WHERE id = :id")
+        .param("now", Timestamp.from(now))
+        .param("id", uploadId)
+        .update();
   }
 
   public void startSplitting(long id, Instant now) {
@@ -339,7 +352,7 @@ public class ImportUploadRepository {
              WHERE u.id IN (SELECT upload_id FROM import_upload_part)
                AND (u.status IN ('COMPLETED', 'CANCELLED')
                     OR (u.status = 'FAILED' AND u.failure_code <> 'INTERNAL_ERROR'))
-             ORDER BY u.id LIMIT :limit
+             ORDER BY u.updated_at, u.id LIMIT :limit
             """)
         .param("limit", limit)
         .query(Long.class)

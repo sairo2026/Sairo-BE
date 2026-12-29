@@ -35,6 +35,10 @@ public interface ObjectStorage {
 
   void delete(String key);
 
+  default void delete(String key, Duration timeout) {
+    delete(key);
+  }
+
   default boolean exists(String key) {
     return find(key).isPresent();
   }

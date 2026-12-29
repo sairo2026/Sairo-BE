@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.Semaphore;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
@@ -41,6 +42,7 @@ import org.springframework.web.multipart.MultipartFile;
 public class DocumentPartUploadService implements PartUploads {
 
   private static final int MAX_OPEN_PER_USER = 10;
+  private static final int RETRY_SECONDS = 2;
   private static final RateLimitRule PARTS =
       RateLimitRule.of("document-upload-part", 120, Duration.ofMinutes(1));
 
@@ -54,6 +56,7 @@ public class DocumentPartUploadService implements PartUploads {
   private final Clock clock;
   private final boolean documentsEnabled;
   private final boolean photosEnabled;
+  private final Semaphore receiving;
 
   public DocumentPartUploadService(
       PartUploadRepository documents,
@@ -65,7 +68,8 @@ public class DocumentPartUploadService implements PartUploads {
       TransactionTemplate transaction,
       Clock clock,
       @Value("${sairo.document-part-upload-enabled:false}") boolean documentsEnabled,
-      @Value("${sairo.property-photo-part-upload-enabled:false}") boolean photosEnabled) {
+      @Value("${sairo.property-photo-part-upload-enabled:false}") boolean photosEnabled,
+      @Value("${sairo.part-upload-receive-slots:8}") int receiveSlots) {
     this.documents = documents;
     this.uploads = uploads;
     this.splitter = splitter;
@@ -76,12 +80,28 @@ public class DocumentPartUploadService implements PartUploads {
     this.clock = clock;
     this.documentsEnabled = documentsEnabled;
     this.photosEnabled = photosEnabled;
+    this.receiving = new Semaphore(receiveSlots);
+  }
+
+  @Override
+  public void requireReceiving(Kind kind) {
+    if (!enabled(kind)) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
+  }
+
+  @Override
+  public void requireAssembling(Kind kind) {
+    if (!enabled(kind)) {
+      throw ImportRequestParser.invalid(
+          "uploadId", FieldErrorCode.NOT_ALLOWED, "지금은 나눠 올릴 수 없습니다. 파일을 한 번에 올려 주세요.");
+    }
   }
 
   @Override
   @Transactional
   public Progress start(Target target, Start request) {
-    requireEnabled(target);
+    requireReceiving(target.kind());
     String extension = extension(request.fileName());
     if (!target.kind().extensions().contains(extension)) {
       throw ImportRequestParser.invalid(
@@ -129,13 +149,25 @@ public class DocumentPartUploadService implements PartUploads {
 
   @Override
   public void receive(Target target, long uploadId, int index, InputStream body, long length) {
-    requireEnabled(target);
+    requireReceiving(target.kind());
     limits.hit(PARTS, String.valueOf(target.userId()));
     DocumentUpload upload = uploading(target, uploadId, false);
     if (index < 0 || index >= upload.partCount()) {
       throw ImportRequestParser.invalid("index", FieldErrorCode.OUT_OF_RANGE, "조각 번호가 범위를 벗어났습니다.");
     }
-    byte[] content = ImportLargeUploadService.read(body, length, upload.sizeOf(index));
+    if (!receiving.tryAcquire()) {
+      throw BusinessException.rateLimited(RETRY_SECONDS);
+    }
+    try {
+      store(target, uploadId, index, body, length, upload.sizeOf(index));
+    } finally {
+      receiving.release();
+    }
+  }
+
+  private void store(
+      Target target, long uploadId, int index, InputStream body, long length, int expected) {
+    byte[] content = ImportLargeUploadService.read(body, length, expected);
     String sha256 = HmacSupport.sha256Hex(content);
     if (alreadyReceived(uploadId, index, sha256)) {
       return;
@@ -181,10 +213,7 @@ public class DocumentPartUploadService implements PartUploads {
   @Override
   @Transactional(readOnly = true)
   public MultipartFile read(Target target, long uploadId) {
-    if (!enabled(target)) {
-      throw ImportRequestParser.invalid(
-          "uploadId", FieldErrorCode.NOT_ALLOWED, "지금은 나눠 올릴 수 없습니다. 파일을 한 번에 올려 주세요.");
-    }
+    requireAssembling(target.kind());
     DocumentUpload upload = uploading(target, uploadId, false);
     List<Part> parts = uploads.parts(uploadId);
     if (parts.size() != upload.partCount()) {
@@ -224,14 +253,8 @@ public class DocumentPartUploadService implements PartUploads {
     }
   }
 
-  private boolean enabled(Target target) {
-    return target.kind() == Kind.PROPERTY_PHOTO ? photosEnabled : documentsEnabled;
-  }
-
-  private void requireEnabled(Target target) {
-    if (!enabled(target)) {
-      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
-    }
+  private boolean enabled(Kind kind) {
+    return kind == Kind.PROPERTY_PHOTO ? photosEnabled : documentsEnabled;
   }
 
   private DocumentUpload own(Target target, long uploadId, boolean lock) {

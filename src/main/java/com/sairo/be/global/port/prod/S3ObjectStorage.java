@@ -96,6 +96,12 @@ class S3ObjectStorage implements ObjectStorage {
 
   @Override
   public void delete(String key) {
+    delete(key, Duration.ofSeconds(60));
+  }
+
+  @Override
+  public void delete(String key, Duration timeout) {
+    Duration attempt = Duration.ofSeconds(20);
     client.deleteObject(
         DeleteObjectRequest.builder()
             .bucket(bucket)
@@ -103,8 +109,8 @@ class S3ObjectStorage implements ObjectStorage {
             .overrideConfiguration(
                 config ->
                     config
-                        .apiCallTimeout(Duration.ofSeconds(60))
-                        .apiCallAttemptTimeout(Duration.ofSeconds(20)))
+                        .apiCallTimeout(timeout)
+                        .apiCallAttemptTimeout(timeout.compareTo(attempt) < 0 ? timeout : attempt))
             .build());
   }
 

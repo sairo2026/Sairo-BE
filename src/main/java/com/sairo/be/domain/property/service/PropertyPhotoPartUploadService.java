@@ -44,6 +44,7 @@ public class PropertyPhotoPartUploadService {
 
   public PartUploads.Progress start(
       StaffPrincipal principal, long propertyId, PartUploads.Start request) {
+    uploads.requireReceiving(PartUploads.Kind.PROPERTY_PHOTO);
     photos.checkPartAccess(principal, propertyId);
     return uploads.start(target(principal, propertyId), request);
   }
@@ -59,6 +60,7 @@ public class PropertyPhotoPartUploadService {
       int index,
       InputStream body,
       long length) {
+    uploads.requireReceiving(PartUploads.Kind.PROPERTY_PHOTO);
     photos.checkPartAccess(principal, propertyId);
     uploads.receive(target(principal, propertyId), uploadId, index, body, length);
   }
@@ -73,6 +75,7 @@ public class PropertyPhotoPartUploadService {
       long uploadId,
       String description,
       Integer sortOrder) {
+    uploads.requireAssembling(PartUploads.Kind.PROPERTY_PHOTO);
     PartUploads.Target target = target(principal, propertyId);
     if (completed(target, uploadId)) {
       return save(principal, target, uploadId, null, description, sortOrder);

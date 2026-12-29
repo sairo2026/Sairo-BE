@@ -5,12 +5,13 @@ import com.sairo.be.domain.property.entity.EntityLifecycleEvent;
 import com.sairo.be.domain.property.entity.Property;
 import com.sairo.be.domain.property.entity.PropertyCategory;
 import com.sairo.be.domain.property.entity.PropertyFieldValue;
-import com.sairo.be.domain.property.entity.PropertyPhoto;
 import com.sairo.be.domain.property.entity.RegistrationStage;
 import com.sairo.be.domain.property.mapper.PropertyMapper;
 import com.sairo.be.domain.property.repository.EntityLifecycleEventRepository;
 import com.sairo.be.domain.property.repository.PropertyArchiveRepository;
 import com.sairo.be.domain.property.repository.PropertyFieldValueRepository;
+import com.sairo.be.domain.property.repository.PropertyPhotoDeletionRepository;
+import com.sairo.be.domain.property.repository.PropertyPhotoDeletionRepository.PendingPhoto;
 import com.sairo.be.domain.property.repository.PropertyPhotoRepository;
 import com.sairo.be.domain.property.repository.PropertyRepository;
 import com.sairo.be.global.error.BusinessException;
@@ -26,8 +27,6 @@ import java.util.List;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 import tools.jackson.databind.JsonNode;
 
 @Profile("!migrate")
@@ -42,7 +41,7 @@ public class PropertyLifecycleService {
   private final PropertyGuard guard;
   private final PropertyViewAssembler assembler;
   private final ManagingMemberDirectory managingMemberDirectory;
-  private final ObjectStorage objectStorage;
+  private final PropertyPhotoFiles photoFiles;
   private final ApplyGrantPort applyGrants;
   private final Clock clock;
 
@@ -55,6 +54,7 @@ public class PropertyLifecycleService {
       PropertyGuard guard,
       PropertyViewAssembler assembler,
       ManagingMemberDirectory managingMemberDirectory,
+      PropertyPhotoDeletionRepository photoDeletions,
       ObjectStorage objectStorage,
       ApplyGrantPort applyGrants,
       Clock clock) {
@@ -66,7 +66,7 @@ public class PropertyLifecycleService {
     this.guard = guard;
     this.assembler = assembler;
     this.managingMemberDirectory = managingMemberDirectory;
-    this.objectStorage = objectStorage;
+    this.photoFiles = new PropertyPhotoFiles(photoDeletions, objectStorage);
     this.applyGrants = applyGrants;
     this.clock = clock;
   }
@@ -86,12 +86,12 @@ public class PropertyLifecycleService {
     }
     if (property.getRegistrationStage() == RegistrationStage.DRAFT
         && !archiveRepository.hasReferences(propertyId)) {
-      List<String> keys =
+      List<PendingPhoto> photos =
           photoRepository.findByPropertyIdOrderBySortOrderAscIdAsc(propertyId).stream()
-              .map(PropertyPhoto::getObjectKey)
+              .map(photo -> new PendingPhoto(photo.getId(), photo.getObjectKey()))
               .toList();
       archiveRepository.deleteDraftRows(propertyId);
-      afterCommit(() -> keys.forEach(objectStorage::delete));
+      photoFiles.deleteAfterCommit(photos);
       return;
     }
     Instant now = clock.instant();
@@ -192,16 +192,6 @@ public class PropertyLifecycleService {
       throw invalid("categoryId", FieldErrorCode.TYPE_MISMATCH, "정수여야 합니다.");
     }
     return node.longValue();
-  }
-
-  private static void afterCommit(Runnable action) {
-    TransactionSynchronizationManager.registerSynchronization(
-        new TransactionSynchronization() {
-          @Override
-          public void afterCommit() {
-            action.run();
-          }
-        });
   }
 
   private static BusinessException invalid(String field, FieldErrorCode code, String message) {

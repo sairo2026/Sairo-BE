@@ -3,9 +3,10 @@ package com.sairo.be.domain.property.service;
 import com.sairo.be.domain.property.repository.PropertyPhotoDeletionRepository;
 import com.sairo.be.domain.property.repository.PropertyPhotoDeletionRepository.PendingPhoto;
 import com.sairo.be.global.port.ObjectStorage;
-import java.util.List;
+import java.time.Duration;
 import lombok.extern.slf4j.Slf4j;
 import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -17,17 +18,25 @@ import org.springframework.stereotype.Component;
 @ConditionalOnProperty(name = "sairo.batch.enabled", havingValue = "true")
 public class PropertyPhotoDeletionScheduler {
 
-  private static final int PAGE = 100;
-  private static final int MAX_PAGES = 10;
-  private static final int MAX_FAILURES = 10;
+  private static final int MAX_PER_RUN = 200;
+  private static final Duration BUDGET = Duration.ofSeconds(40);
+  private static final Duration RETRY_DELAY = Duration.ofHours(1);
 
   private final PropertyPhotoDeletionRepository deletions;
-  private final ObjectStorage storage;
+  private final PropertyPhotoFiles files;
+  private final Duration budget;
 
+  @Autowired
   public PropertyPhotoDeletionScheduler(
       PropertyPhotoDeletionRepository deletions, ObjectStorage storage) {
+    this(deletions, storage, BUDGET);
+  }
+
+  PropertyPhotoDeletionScheduler(
+      PropertyPhotoDeletionRepository deletions, ObjectStorage storage, Duration budget) {
     this.deletions = deletions;
-    this.storage = storage;
+    this.files = new PropertyPhotoFiles(deletions, storage);
+    this.budget = budget;
   }
 
   @Scheduled(initialDelayString = "PT5M", fixedDelayString = "PT10M")
@@ -36,26 +45,20 @@ public class PropertyPhotoDeletionScheduler {
       lockAtMostFor = "PT10M",
       lockAtLeastFor = "PT30S")
   public void deletePending() {
+    long started = System.nanoTime();
     int failures = 0;
     String failureType = null;
-    long after = 0;
-    for (int page = 0; page < MAX_PAGES && failures < MAX_FAILURES; page++) {
-      List<PendingPhoto> pending = deletions.findPending(after, PAGE);
-      for (PendingPhoto photo : pending) {
-        try {
-          storage.delete(photo.objectKey());
-          deletions.complete(photo);
-        } catch (RuntimeException exception) {
-          failureType = exception.getClass().getSimpleName();
-          if (++failures == MAX_FAILURES) {
-            break;
-          }
-        }
-      }
-      if (pending.size() < PAGE) {
+    for (PendingPhoto photo : deletions.findDue(MAX_PER_RUN)) {
+      if (System.nanoTime() - started > budget.toNanos()) {
         break;
       }
-      after = pending.getLast().photoId();
+      try {
+        files.delete(photo);
+      } catch (RuntimeException exception) {
+        failures++;
+        failureType = exception.getClass().getSimpleName();
+        deletions.postpone(photo, RETRY_DELAY);
+      }
     }
     if (failures > 0) {
       log.warn("삭제한 매물 사진 파일을 지우지 못했습니다. count={} failureType={}", failures, failureType);

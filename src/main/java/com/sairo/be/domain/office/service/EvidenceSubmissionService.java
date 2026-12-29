@@ -69,6 +69,10 @@ public class EvidenceSubmissionService {
       String noticeItemCode,
       String noticeVersion,
       String noticeContentHash) {
+    boolean parted = uploadIds != null && !uploadIds.isEmpty();
+    if (parted) {
+      partUploads.requireAssembling(PartUploads.Kind.REGISTRATION_EVIDENCE);
+    }
     OfficeRegistration registration = accepting(userId, registrationId);
     LegalNotice legalNotice = null;
     if (registration.getStatus() == RegistrationStatus.DRAFT
@@ -78,7 +82,6 @@ public class EvidenceSubmissionService {
               userId, registrationId, noticeItemCode, noticeVersion, noticeContentHash);
     }
 
-    boolean parted = uploadIds != null && !uploadIds.isEmpty();
     if (parted && submittedFiles != null && !submittedFiles.isEmpty()) {
       throw invalid("uploadId", FieldErrorCode.NOT_ALLOWED, "file과 uploadId 중 하나만 보내야 합니다.");
     }
@@ -133,6 +136,7 @@ public class EvidenceSubmissionService {
 
   public PartUploads.Progress startUpload(
       Long userId, Long registrationId, PartUploads.Start request) {
+    partUploads.requireReceiving(PartUploads.Kind.REGISTRATION_EVIDENCE);
     accepting(userId, registrationId);
     return partUploads.start(target(userId, registrationId), request);
   }
@@ -143,6 +147,7 @@ public class EvidenceSubmissionService {
 
   public void uploadPart(
       Long userId, Long registrationId, Long uploadId, int index, InputStream body, long length) {
+    partUploads.requireReceiving(PartUploads.Kind.REGISTRATION_EVIDENCE);
     accepting(userId, registrationId);
     partUploads.receive(target(userId, registrationId), uploadId, index, body, length);
   }

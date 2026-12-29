@@ -12,6 +12,8 @@ import java.util.Set;
 public final class PhotoSanitizer {
 
   public static final long MAX_BYTES = 10L * 1024 * 1024;
+  private static final long MAX_PIXELS = 300_000_000;
+  private static final int MAX_SIDE = 65_535;
 
   private static final Set<String> PNG_DROPPED = Set.of("eXIf", "tEXt", "zTXt", "iTXt");
   private static final Set<String> WEBP_DROPPED = Set.of("EXIF", "XMP ");
@@ -28,6 +30,16 @@ public final class PhotoSanitizer {
       throw BusinessException.withFieldErrors(
           ErrorCode.INVALID_REQUEST,
           List.of(new FieldErrorItem("file", FieldErrorCode.TOO_LONG, "파일은 10MB 이하여야 합니다.")));
+    }
+  }
+
+  private static void requireDimensions(long width, long height) {
+    if (width > MAX_SIDE || height > MAX_SIDE || width * height > MAX_PIXELS) {
+      throw BusinessException.withFieldErrors(
+          ErrorCode.INVALID_REQUEST,
+          List.of(
+              new FieldErrorItem(
+                  "file", FieldErrorCode.OUT_OF_RANGE, "사진은 한 변 65,535픽셀, 전체 3억 화소 이하여야 합니다.")));
     }
   }
 
@@ -52,6 +64,7 @@ public final class PhotoSanitizer {
     ByteArrayOutputStream out = new ByteArrayOutputStream(data.length);
     out.write(data, 0, 2);
     int pos = 2;
+    boolean framed = false;
     boolean scanned = false;
     while (pos < data.length) {
       if ((data[pos] & 0xFF) != 0xFF) {
@@ -85,7 +98,22 @@ public final class PhotoSanitizer {
       if (length < 2 || segmentEnd > data.length) {
         throw invalid("손상된 이미지입니다.");
       }
+      if (isJpegFrame(marker)) {
+        if (length < 8) {
+          throw invalid("손상된 이미지입니다.");
+        }
+        int height = (int) readBig(data, pos + 3, 2);
+        int width = (int) readBig(data, pos + 5, 2);
+        if (width == 0) {
+          throw invalid("손상된 이미지입니다.");
+        }
+        requireDimensions(width, height);
+        framed = true;
+      }
       if (marker == 0xDA) {
+        if (!framed) {
+          throw invalid("손상된 이미지입니다.");
+        }
         int scanEnd = jpegScanEnd(data, segmentEnd);
         if (scanEnd == segmentEnd) {
           throw invalid("손상된 이미지입니다.");
@@ -102,6 +130,10 @@ public final class PhotoSanitizer {
       pos = segmentEnd;
     }
     throw invalid("손상된 이미지입니다.");
+  }
+
+  private static boolean isJpegFrame(int marker) {
+    return marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC;
   }
 
   // Progressive JPEG는 스캔 사이에도 메타데이터를 담을 수 있다. FF00과 재시작 마커는 스캔에 남긴다.
@@ -154,6 +186,14 @@ public final class PhotoSanitizer {
       if (pos == 8 && (!type.equals("IHDR") || length != 13)) {
         throw invalid("손상된 이미지입니다.");
       }
+      if (pos == 8) {
+        long width = readInt(data, pos + 8, false);
+        long height = readInt(data, pos + 12, false);
+        if (width == 0 || height == 0) {
+          throw invalid("손상된 이미지입니다.");
+        }
+        requireDimensions(width, height);
+      }
       if (type.equals("IDAT") && length > 0) {
         hasData = true;
       }
@@ -197,6 +237,7 @@ public final class PhotoSanitizer {
       if (type.equals("VP8X") && size != 10) {
         throw invalid("손상된 이미지입니다.");
       }
+      requireWebpDimensions(data, pos + 8, type, size);
       if (size > 0 && (type.equals("VP8 ") || type.equals("VP8L") || type.equals("ANMF"))) {
         hasData = true;
       }
@@ -219,11 +260,44 @@ public final class PhotoSanitizer {
     return written == end ? out : Arrays.copyOf(out, written);
   }
 
+  private static void requireWebpDimensions(byte[] data, int start, String type, long size) {
+    if (type.equals("VP8X")) {
+      requireDimensions(1 + readLittle(data, start + 4, 3), 1 + readLittle(data, start + 7, 3));
+    } else if (type.equals("VP8L")) {
+      if (size < 5 || data[start] != 0x2F) {
+        throw invalid("손상된 이미지입니다.");
+      }
+      long bits = readLittle(data, start + 1, 4);
+      requireDimensions(1 + (bits & 0x3FFF), 1 + ((bits >> 14) & 0x3FFF));
+    } else if (type.equals("VP8 ")) {
+      if (size < 10 || (data[start] & 1) != 0 || readBig(data, start + 3, 3) != 0x9D012A) {
+        throw invalid("손상된 이미지입니다.");
+      }
+      long width = readLittle(data, start + 6, 2) & 0x3FFF;
+      long height = readLittle(data, start + 8, 2) & 0x3FFF;
+      if (width == 0 || height == 0) {
+        throw invalid("손상된 이미지입니다.");
+      }
+      requireDimensions(width, height);
+    }
+  }
+
   private static long readInt(byte[] data, int offset, boolean littleEndian) {
+    return littleEndian ? readLittle(data, offset, 4) : readBig(data, offset, 4);
+  }
+
+  private static long readBig(byte[] data, int offset, int length) {
     long value = 0;
-    for (int i = 0; i < 4; i++) {
-      int b = data[offset + (littleEndian ? 3 - i : i)] & 0xFF;
-      value = (value << 8) | b;
+    for (int i = 0; i < length; i++) {
+      value = (value << 8) | (data[offset + i] & 0xFF);
+    }
+    return value;
+  }
+
+  private static long readLittle(byte[] data, int offset, int length) {
+    long value = 0;
+    for (int i = length - 1; i >= 0; i--) {
+      value = (value << 8) | (data[offset + i] & 0xFF);
     }
     return value;
   }

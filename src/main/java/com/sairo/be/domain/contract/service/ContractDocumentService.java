@@ -98,6 +98,7 @@ public class ContractDocumentService {
   @Transactional
   public ContractDocumentResponse upload(
       StaffPrincipal principal, Long contractId, Map<String, String> params, MultipartFile file) {
+    requireAssembling(params);
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     ContractRow row = support.lock(principal.officeId(), contractId);
     Long uploadId = uploadId(params, file);
@@ -119,6 +120,7 @@ public class ContractDocumentService {
       Long documentId,
       Map<String, String> params,
       MultipartFile file) {
+    requireAssembling(params);
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     ContractRow row = support.lock(principal.officeId(), contractId);
     DocumentRow previous =
@@ -140,6 +142,7 @@ public class ContractDocumentService {
 
   public PartUploads.Progress startUpload(
       StaffPrincipal principal, Long contractId, PartUploads.Start request) {
+    partUploads.requireReceiving(PartUploads.Kind.CONTRACT_DOCUMENT);
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     return partUploads.start(visibleTarget(principal, contractId), request);
   }
@@ -156,6 +159,7 @@ public class ContractDocumentService {
       int index,
       InputStream body,
       long length) {
+    partUploads.requireReceiving(PartUploads.Kind.CONTRACT_DOCUMENT);
     partUploads.receive(visibleTarget(principal, contractId), uploadId, index, body, length);
   }
 
@@ -177,6 +181,12 @@ public class ContractDocumentService {
         principal.userId(),
         principal.officeId(),
         principal.membershipId());
+  }
+
+  private void requireAssembling(Map<String, String> params) {
+    if (blankToNull(params.get("uploadId")) != null) {
+      partUploads.requireAssembling(PartUploads.Kind.CONTRACT_DOCUMENT);
+    }
   }
 
   private static Long uploadId(Map<String, String> params, MultipartFile file) {
