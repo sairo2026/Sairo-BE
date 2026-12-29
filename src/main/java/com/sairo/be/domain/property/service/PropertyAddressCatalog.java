@@ -6,6 +6,7 @@ import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.support.RateLimitRule;
 import com.sairo.be.global.support.RequestRateLimiter;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -18,10 +19,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Semaphore;
+import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DataAccessException;
@@ -29,6 +32,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Service;
 import org.sqlite.ProgressHandler;
+import org.sqlite.SQLiteErrorCode;
 
 @Profile("!migrate")
 @Service
@@ -82,7 +86,15 @@ public class PropertyAddressCatalog {
 
   public record Address(String roadAddress, String jibunAddress) {}
 
-  public record Result(boolean available, List<Address> items) {}
+  public record Result(
+      boolean available,
+      List<Address> items,
+      @Schema(description = "제한 시간 안에 끝나지 않아 빠진 주소가 있을 수 있으면 참이다.") boolean incomplete) {
+
+    Result(boolean available, List<Address> items) {
+      this(available, items, false);
+    }
+  }
 
   private record Search(String terms, String number) {
     String in(String column) {
@@ -93,12 +105,23 @@ public class PropertyAddressCatalog {
   private final String jdbcUrl;
   private final StringRedisTemplate redis;
   private final RequestRateLimiter rateLimiter;
+  private final LongSupplier nanoTime;
   private final Semaphore searchSlots = new Semaphore(4);
 
+  @Autowired
   public PropertyAddressCatalog(
       @Value("${sairo.property.address-catalog-path:}") String catalogPath,
       StringRedisTemplate redis,
       RequestRateLimiter rateLimiter) {
+    this(catalogPath, redis, rateLimiter, System::nanoTime);
+  }
+
+  PropertyAddressCatalog(
+      String catalogPath,
+      StringRedisTemplate redis,
+      RequestRateLimiter rateLimiter,
+      LongSupplier nanoTime) {
+    this.nanoTime = nanoTime;
     this.redis = redis;
     this.rateLimiter = rateLimiter;
     this.jdbcUrl = catalogPath.isBlank() ? null : catalogUrl(Path.of(catalogPath));
@@ -126,19 +149,25 @@ public class PropertyAddressCatalog {
     if (requests > SEARCH_RATE.limit() || !searchSlots.tryAcquire()) {
       throw BusinessException.rateLimited(requests > SEARCH_RATE.limit() ? 60 : 2);
     }
+    Map<String, Address> matches = new LinkedHashMap<>();
     try (var connection = DriverManager.getConnection(jdbcUrl)) {
-      long beganAt = System.nanoTime();
+      long beganAt = nanoTime.getAsLong();
       ProgressHandler.setHandler(
           connection,
           4096,
           new ProgressHandler() {
             @Override
             protected int progress() {
-              return System.nanoTime() - beganAt >= SEARCH_BUDGET_NANOS ? 1 : 0;
+              return nanoTime.getAsLong() - beganAt >= SEARCH_BUDGET_NANOS ? 1 : 0;
             }
           });
-      return searchCatalog(connection, search);
+      searchCatalog(connection, search, matches);
+      return new Result(true, List.copyOf(matches.values()));
     } catch (SQLException ex) {
+      if (ex.getErrorCode() == SQLiteErrorCode.SQLITE_INTERRUPT.code) {
+        log.warn("기본 주소 카탈로그 조회 시간 초과");
+        return new Result(!matches.isEmpty(), List.copyOf(matches.values()), true);
+      }
       log.warn("기본 주소 카탈로그 조회 실패 (SQLState {})", ex.getSQLState());
       return unavailable();
     } finally {
@@ -146,7 +175,8 @@ public class PropertyAddressCatalog {
     }
   }
 
-  private static Result searchCatalog(Connection connection, Search search) throws SQLException {
+  private static void searchCatalog(
+      Connection connection, Search search, Map<String, Address> matches) throws SQLException {
     try (var statement =
         connection.prepareStatement(search.number() == null ? QUERY : NUMBERED_QUERY)) {
       String road = search.in("road_address");
@@ -161,7 +191,6 @@ public class PropertyAddressCatalog {
         statement.setString(3, lot);
         statement.setString(4, suffix);
       }
-      Map<String, Address> matches = new LinkedHashMap<>();
       try (var rows = statement.executeQuery()) {
         while (matches.size() < RESULT_LIMIT && rows.next()) {
           matches.putIfAbsent(
@@ -169,7 +198,6 @@ public class PropertyAddressCatalog {
               new Address(rows.getString("road_address"), rows.getString("jibun_address")));
         }
       }
-      return new Result(true, List.copyOf(matches.values()));
     }
   }
 
@@ -240,7 +268,7 @@ public class PropertyAddressCatalog {
           || pragma(connection, "PRAGMA user_version") != SCHEMA_VERSION) {
         throw new IllegalStateException("기본 주소 카탈로그의 스키마가 맞지 않습니다.");
       }
-      searchCatalog(connection, new Search("\"확인\"", null));
+      searchCatalog(connection, new Search("\"확인\"", null), new LinkedHashMap<>());
       return url;
     } catch (SQLException ex) {
       throw new IllegalStateException("기본 주소 카탈로그를 열 수 없습니다.");

@@ -15,6 +15,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
@@ -82,6 +85,39 @@ class PropertyAddressCatalogTest {
     Files.write(directory.resolve("catalog.sqlite"), new byte[8192]);
     for (int i = 0; i < 6; i++) {
       assertThat(catalog.search(17L, "한누리대로")).isEqualTo(unavailable);
+    }
+  }
+
+  @Test
+  void 조회가_450밀리초에_닿으면_실제로_끊고_없음이_아니라_덜_찾았다고_알린다() throws SQLException {
+    catalog();
+    Path file = directory.resolve("catalog.sqlite");
+    try (var db = DriverManager.getConnection("jdbc:sqlite:" + file);
+        var stmt = db.createStatement()) {
+      stmt.execute(
+          """
+          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 30000)
+          INSERT INTO address_fts
+          SELECT 'x' || i, '세종특별자치시 느린로 77-1', '세종특별자치시 느린동 77-1' FROM n
+          """);
+    }
+    for (long millis : new long[] {449, 450}) {
+      var clock = new AtomicLong();
+      var calls = new AtomicInteger();
+      var catalog =
+          new PropertyAddressCatalog(
+              file.toString(),
+              redis,
+              rateLimiter,
+              () -> {
+                calls.incrementAndGet();
+                return clock.getAndSet(Duration.ofMillis(millis).toNanos());
+              });
+      var result = catalog.search(17L, "느린동 77");
+      assertThat(calls.get()).isGreaterThan(1);
+      assertThat(result.items()).isEmpty();
+      assertThat(result.available()).isEqualTo(millis < 450);
+      assertThat(result.incomplete()).isEqualTo(millis >= 450);
     }
   }
 

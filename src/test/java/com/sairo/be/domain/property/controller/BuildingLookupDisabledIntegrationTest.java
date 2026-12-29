@@ -54,6 +54,7 @@ class BuildingLookupDisabledIntegrationTest extends PropertyIntegrationTestBase 
         .perform(jsonPostAs("/api/addresses/search", "{\"query\":\"가상로 912\"}", owner))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.available").value(false))
+        .andExpect(jsonPath("$.incomplete").value(false))
         .andExpect(jsonPath("$.items").isEmpty());
     mockMvc
         .perform(

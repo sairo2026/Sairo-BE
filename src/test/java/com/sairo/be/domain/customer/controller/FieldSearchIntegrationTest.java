@@ -9,6 +9,7 @@ import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
@@ -75,6 +76,52 @@ class FieldSearchIntegrationTest extends CustomerIntegrationTestBase {
     JsonNode found = search(query);
     assertThat(found.get("incomplete").asBoolean()).isFalse();
     return ids(found.get("customers"), "customerId");
+  }
+
+  private JsonNode searchWhileLocked(String table, String query) throws Exception {
+    try (var blocker = jdbcTemplate.getDataSource().getConnection()) {
+      blocker.setAutoCommit(false);
+      try (var statement = blocker.createStatement()) {
+        statement.execute("LOCK TABLE public." + table + " IN ACCESS EXCLUSIVE MODE");
+        long began = System.nanoTime();
+        JsonNode found = search(query);
+        assertThat(Duration.ofNanos(System.nanoTime() - began))
+            .isBetween(Duration.ofMillis(900), Duration.ofSeconds(6));
+        return found;
+      } finally {
+        blocker.rollback();
+        blocker.setAutoCommit(true);
+      }
+    }
+  }
+
+  @Test
+  void 기본_제한_시간에_걸린_쪽만_비우고_찾은_것은_주며_없음과_구분해_알린다() throws Exception {
+    long customer = createCustomer(cookie, "늦은집", "010-1234-5678", manager);
+    long unit = property(office, "늦은집", "서울 마포구 합정동 1", "1203호");
+    link(unit, customer, "OWNER", "2024-01-01", null);
+
+    JsonNode withoutProperties = searchWhileLocked("property", "늦은집");
+    assertThat(withoutProperties.get("incomplete").asBoolean()).isTrue();
+    assertThat(withoutProperties.get("properties").size()).isZero();
+    assertThat(ids(withoutProperties.get("customers"), "customerId")).containsExactly(customer);
+    assertThat(withoutProperties.get("customers").get(0).get("properties").size()).isZero();
+
+    JsonNode withoutCustomers = searchWhileLocked("customer", "합정동 1203호");
+    assertThat(withoutCustomers.get("incomplete").asBoolean()).isTrue();
+    assertThat(withoutCustomers.get("customers").size()).isZero();
+    assertThat(ids(withoutCustomers.get("properties"), "propertyId")).containsExactly(unit);
+    assertThat(withoutCustomers.get("properties").get(0).get("people").size()).isZero();
+
+    JsonNode complete = search("늦은집");
+    assertThat(complete.get("incomplete").asBoolean()).isFalse();
+    assertThat(ids(complete.get("properties"), "propertyId")).containsExactly(unit);
+    assertThat(complete.get("properties").get(0).get("people").size()).isEqualTo(1);
+    assertThat(complete.get("customers").get(0).get("properties").size()).isEqualTo(1);
+    JsonNode none = search("정말없음");
+    assertThat(none.get("incomplete").asBoolean()).isFalse();
+    assertThat(none.get("properties").size()).isZero();
+    assertThat(none.get("customers").size()).isZero();
   }
 
   private static List<Long> ids(JsonNode items, String field) {

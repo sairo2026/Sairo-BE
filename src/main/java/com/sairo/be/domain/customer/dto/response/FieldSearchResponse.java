@@ -10,7 +10,7 @@ public record FieldSearchResponse(
     boolean moreProperties,
     List<CustomerHit> customers,
     boolean moreCustomers,
-    @Schema(description = "한쪽 검색이 제한 시간 안에 끝나지 않았으면 참이다.") boolean incomplete) {
+    @Schema(description = "일부 조회가 제한 시간 안에 끝나지 않아 빠진 결과가 있을 수 있으면 참이다.") boolean incomplete) {
 
   public record PropertyHit(
       Long propertyId,
