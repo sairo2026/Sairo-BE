@@ -9,9 +9,11 @@ import com.sairo.be.domain.ops.dto.response.OpsFileRetentionResponses.Summary;
 import com.sairo.be.domain.ops.repository.OpsAuditLogRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.security.OperatorStepUpState;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import com.sairo.be.global.support.TimeRules;
+import jakarta.servlet.http.HttpSession;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -35,6 +37,7 @@ public class OpsFileRetentionService {
   private final StoredFileRetentionRepository repository;
   private final StoredFileRetentionService retentionService;
   private final OpsAuditLogRepository auditLogRepository;
+  private final OperatorStepUpState stepUp;
   private final Clock clock;
 
   public OpsFileRetentionService(
@@ -42,11 +45,13 @@ public class OpsFileRetentionService {
       StoredFileRetentionRepository repository,
       StoredFileRetentionService retentionService,
       OpsAuditLogRepository auditLogRepository,
+      OperatorStepUpState stepUp,
       Clock clock) {
     this.holds = holds;
     this.repository = repository;
     this.retentionService = retentionService;
     this.auditLogRepository = auditLogRepository;
+    this.stepUp = stepUp;
     this.clock = clock;
   }
 
@@ -80,9 +85,11 @@ public class OpsFileRetentionService {
   }
 
   @Transactional
-  public Item hold(long operatorId, long id, HoldRequest request) {
+  public Item hold(long operatorId, long id, HoldRequest request, HttpSession session) {
+    stepUp.require(session);
     holds.lock();
     Instant now = clock.instant();
+    String previousReason = holdReason(id);
     if (repository.hold(
             id,
             now.plus(Duration.ofDays(request.days())),
@@ -96,20 +103,36 @@ public class OpsFileRetentionService {
               : ErrorCode.RESOURCE_NOT_FOUND);
     }
     auditLogRepository.insert(
-        operatorId, "FILE_RETENTION_HELD", "FILE_RETENTION", id, "days=" + request.days(), now);
+        operatorId,
+        "FILE_RETENTION_HELD",
+        "FILE_RETENTION",
+        id,
+        FileRetentionAuditDetail.held(request.days(), request.reason(), previousReason),
+        now);
     return find(id);
   }
 
   @Transactional
-  public Item release(long operatorId, long id) {
+  public Item release(long operatorId, long id, String reason, HttpSession session) {
+    stepUp.require(session);
     holds.lock();
     Instant now = clock.instant();
+    String previousReason = holdReason(id);
     if (repository.release(id, operatorId, now) == 0) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
     auditLogRepository.insert(
-        operatorId, "FILE_RETENTION_RELEASED", "FILE_RETENTION", id, null, now);
+        operatorId,
+        "FILE_RETENTION_RELEASED",
+        "FILE_RETENTION",
+        id,
+        FileRetentionAuditDetail.released(reason, previousReason),
+        now);
     return find(id);
+  }
+
+  private String holdReason(long id) {
+    return repository.find(id).map(Row::holdReason).orElse(null);
   }
 
   private Item find(long id) {
