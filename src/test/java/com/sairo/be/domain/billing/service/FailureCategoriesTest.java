@@ -8,6 +8,7 @@ import java.time.Instant;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class FailureCategoriesTest {
 
@@ -34,6 +35,50 @@ class FailureCategoriesTest {
   })
   void 결제대행사_오류_코드를_실패_분류로_바꾼다(String code, FailureCategory expected) {
     assertThat(FailureCategories.from(code)).isEqualTo(expected);
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "INVALID_STOPPED_CARD",
+        "INVALID_REJECT_CARD",
+        "INVALID_CARD_EXPIRATION",
+        "INVALID_CARD_NUMBER",
+        "INVALID_BILL_KEY_REQUEST",
+        "NOT_SUPPORTED_CARD_TYPE",
+        "NOT_SUPPORTED_INSTALLMENT_PLAN_CARD_OR_MERCHANT",
+        "INVALID_CARD_INSTALLMENT_PLAN",
+        "NOT_MATCHES_CUSTOMER_KEY",
+        "BELOW_MINIMUM_AMOUNT",
+        "NOT_REGISTERED_CARD_COMPANY",
+        "NOT_SUPPORTED_MONTHLY_INSTALLMENT_PLAN",
+        "INVALID_CARD_LOST_OR_STOLEN",
+        "REJECT_CARD_PAYMENT",
+        "REJECT_ACCOUNT_PAYMENT",
+        "REJECT_CARD_COMPANY",
+        "EXCEED_MAX_AUTH_COUNT",
+        "KYC_BLOCKED",
+        "NOT_FOUND_BILLING"
+      })
+  void 자동결제_승인_문서의_카드_거절은_모두_확정_거절이다(String code) {
+    assertThat(FailureCategories.isConfirmedDecline(code)).isTrue();
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "DUPLICATED_ORDER_ID",
+        "INVALID_REQUEST",
+        "PROVIDER_ERROR",
+        "CARD_PROCESSING_ERROR",
+        "ALREADY_PROCESSED_PAYMENT",
+        "FAILED_CARD_COMPANY_RESPONSE",
+        "NOT_FOUND",
+        "CANCELED",
+        "UNKNOWN"
+      })
+  void 승인_여부를_알_수_없는_사유는_확정_거절이_아니다(String code) {
+    assertThat(FailureCategories.isConfirmedDecline(code)).isFalse();
   }
 
   @Test

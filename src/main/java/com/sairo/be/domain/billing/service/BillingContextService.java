@@ -201,7 +201,9 @@ public class BillingContextService {
   }
 
   boolean isInternalTestOffice(Long officeId) {
-    return openings != null && openings.isNewInternalTestOffice(officeId);
+    return openings != null
+        && (openings.isNewInternalTestOffice(officeId)
+            || openings.isClassifiedInternalTestOffice(officeId));
   }
 
   void lockOpeningForTransaction(Long officeId) {

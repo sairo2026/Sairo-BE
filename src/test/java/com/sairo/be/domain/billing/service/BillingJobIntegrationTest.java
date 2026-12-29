@@ -328,7 +328,7 @@ class BillingJobIntegrationTest extends AuthIntegrationTestBase {
     Instant periodEnd = daysFromNow(-1);
     Ready ready = activeDue(periodEnd.minus(30, ChronoUnit.DAYS), periodEnd);
     gateway.respondWith(PaymentStatus.FAILED);
-    gateway.failWithCode("EXPIRED_CARD");
+    gateway.failWithCode("INVALID_STOPPED_CARD");
     jobService.runRenewals(Instant.now());
     assertThat(
             jdbcTemplate.queryForObject(

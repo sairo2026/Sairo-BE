@@ -2,6 +2,7 @@ package com.sairo.be.domain.billing.service;
 
 import com.sairo.be.domain.billing.entity.BillingChargeAttempt;
 import com.sairo.be.domain.billing.repository.BillingChargeAttemptRepository;
+import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
 import com.sairo.be.domain.billing.service.BillingChargeService.MissingOrders;
 import com.sairo.be.domain.billing.service.BillingReconciliationService.Entry;
@@ -32,6 +33,7 @@ public class ClosedOrderRecheck {
 
   private final SubscriptionRepository subscriptionRepository;
   private final BillingChargeAttemptRepository attemptRepository;
+  private final BillingQueryRepository queryRepository;
   private final PaymentGatewayRouter paymentGatewayRouter;
   private final BillingReconciliationService reconciliation;
   private final ReconciliationAlertService alerts;
@@ -49,20 +51,33 @@ public class ClosedOrderRecheck {
             subscriptionId, clock.instant().minus(RECHECK_AFTER));
     Map<Long, Instant> missing = new HashMap<>();
     for (BillingChargeAttempt attempt : closed) {
-      if (BillingChargeService.declined(attempt) || BillingChargeService.canceled(attempt)) {
+      if (BillingChargeService.declined(attempt)) {
         continue;
       }
       PaymentResult found = inquire(attempt);
-      if (found.status() == PaymentStatus.FAILED
-          && (PaymentGateway.ORDER_NOT_FOUND.equals(found.failureCode())
-              || FailureCategories.isConfirmedDecline(found.failureCode()))) {
+      if (found.status() == PaymentStatus.VERIFYING) {
+        continue;
+      }
+      if (found.status() == PaymentStatus.FAILED && released(attempt, found.failureCode())) {
         missing.put(attempt.getId(), attempt.getResolvedAt());
       } else if (found.status() == PaymentStatus.SUCCEEDED
-          || FailureCategories.ORDER_CANCELED.equals(found.failureCode())) {
+          || wasCanceled(attempt, found.failureCode())) {
         report(subscriptionId, attempt);
       }
     }
     return new MissingOrders(missing);
+  }
+
+  private boolean released(BillingChargeAttempt attempt, String failureCode) {
+    return wasCanceled(attempt, failureCode)
+        ? queryRepository.gatewayPaymentResolved(attempt.getPgOrderId())
+        : PaymentGateway.ORDER_NOT_FOUND.equals(failureCode)
+            || FailureCategories.isConfirmedDecline(failureCode);
+  }
+
+  private static boolean wasCanceled(BillingChargeAttempt attempt, String failureCode) {
+    return BillingChargeService.canceled(attempt)
+        || FailureCategories.ORDER_CANCELED.equals(failureCode);
   }
 
   private PaymentResult inquire(BillingChargeAttempt attempt) {

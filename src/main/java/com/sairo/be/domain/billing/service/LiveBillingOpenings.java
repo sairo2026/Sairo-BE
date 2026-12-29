@@ -32,6 +32,7 @@ public class LiveBillingOpenings {
 
   public void lockSharedForTransaction(Long officeId) {
     advisoryLock.lockSharedForTransaction(LOCK_PREFIX + officeId);
+    advisoryLock.lockSharedForTransaction(InternalTestOffices.LOCK_PREFIX + officeId);
   }
 
   public boolean isNewInternalTestOffice(Long officeId) {
@@ -42,6 +43,16 @@ public class LiveBillingOpenings {
             .query(Boolean.class)
             .optional()
             .orElse(false);
+  }
+
+  public boolean isClassifiedInternalTestOffice(Long officeId) {
+    return officeId != null
+        && Boolean.TRUE.equals(
+            jdbcClient
+                .sql("SELECT billing_internal_test_office(:office)")
+                .param("office", officeId)
+                .query(Boolean.class)
+                .single());
   }
 
   public boolean internalTestPaymentApproved(Long officeId) {

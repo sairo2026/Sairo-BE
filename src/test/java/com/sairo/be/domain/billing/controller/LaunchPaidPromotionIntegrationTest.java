@@ -3268,7 +3268,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         status.contract().firstPaymentAmountWon(),
         status.consent().statementHash(),
         true,
-        refundTermsAcknowledged);
+        refundTermsAcknowledged,
+        status.consent().cardRegisteredAt());
   }
 
   private long seedPolicy(Instant startsAt, Instant endsAt, Integer capacity) {

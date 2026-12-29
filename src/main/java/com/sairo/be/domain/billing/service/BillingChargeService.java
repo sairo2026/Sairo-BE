@@ -57,7 +57,7 @@ public class BillingChargeService {
 
   static final Duration UNSENT_INVOICE_REUSE = Duration.ofMinutes(1);
 
-  static final Duration DECLINED_INVOICE_REUSE = Duration.ofDays(1);
+  static final Duration UNDECIDED_INVOICE_REUSE = Duration.ofDays(1);
 
   static final String CHARGE_REFUSED_NOT_FOUND = "CHARGE_NOT_FOUND";
 
@@ -206,6 +206,14 @@ public class BillingChargeService {
           && PaymentGateway.ORDER_NOT_FOUND.equals(result.failureCode())) {
         result =
             new PaymentResult(PaymentStatus.FAILED, result.paymentKey(), CHARGE_REFUSED_NOT_FOUND);
+      }
+      if (result.status() == PaymentStatus.FAILED
+          && !FailureCategories.isConfirmedDecline(result.failureCode())) {
+        log.warn(
+            "승인 요청의 실패 사유가 확정 거절이 아니어서 주문 조회로 확정합니다. invoiceId={} code={}",
+            invoiceId,
+            result.failureCode());
+        result = new PaymentResult(PaymentStatus.VERIFYING, result.paymentKey(), null);
       }
       if (result.status() == PaymentStatus.VERIFYING) {
         log.warn("결제 승인 결과가 확정되지 않아 확인 중으로 둡니다. invoiceId={} reason=pg_undetermined", invoiceId);
@@ -419,7 +427,12 @@ public class BillingChargeService {
       boolean general,
       boolean promotion,
       long amount,
-      String priceVersion) {}
+      String priceVersion) {
+
+    boolean reissuable() {
+      return general || promotion;
+    }
+  }
 
   boolean cardReplacedAfterPromotionConsent(ConfirmedFirstPayment terms) {
     return terms.promotion()
@@ -440,7 +453,7 @@ public class BillingChargeService {
   boolean replacesFirstPaymentInvoice(
       ConfirmedFirstPayment terms, BillingInvoice invoice, MissingOrders missing) {
     boolean matches = matchesFirstPaymentInvoice(terms, invoice);
-    if (matches && !terms.general() && !terms.promotion()) {
+    if (matches && !terms.reissuable()) {
       return false;
     }
     List<BillingChargeAttempt> attempts =
@@ -448,8 +461,8 @@ public class BillingChargeService {
     boolean declined = attempts.stream().allMatch(BillingChargeService::declined);
     if (matches
         && attempts.stream().noneMatch(BillingChargeService::canceled)
-        && isRecent(invoice, attempts.isEmpty())
-        && (!declined || isOnTheLatestConsent(invoice))) {
+        && isRecent(invoice, attempts.isEmpty(), declined)
+        && isOnTheLatestConsent(invoice)) {
       return false;
     }
     if (!declined
@@ -470,13 +483,14 @@ public class BillingChargeService {
         && FailureCategories.ORDER_CANCELED.equals(attempt.getFailureReason());
   }
 
-  private boolean isRecent(BillingInvoice invoice, boolean unsent) {
+  private boolean isRecent(BillingInvoice invoice, boolean unsent, boolean declined) {
     Instant now = clock.instant();
     Instant start = invoice.getBillingPeriodStart();
-    return unsent
-        ? start.isAfter(now.minus(UNSENT_INVOICE_REUSE))
-            && TimeRules.displayDate(start).equals(TimeRules.displayDate(now))
-        : start.isAfter(now.minus(DECLINED_INVOICE_REUSE));
+    if (!declined) {
+      return start.isAfter(now.minus(UNDECIDED_INVOICE_REUSE));
+    }
+    return TimeRules.displayDate(start).equals(TimeRules.displayDate(now))
+        && (!unsent || start.isAfter(now.minus(UNSENT_INVOICE_REUSE)));
   }
 
   private boolean isOnTheLatestConsent(BillingInvoice invoice) {
@@ -492,6 +506,30 @@ public class BillingChargeService {
         && terms.priceVersion().equals(invoice.getPriceVersion())
         && queryRepository.isPaidConsentForContract(
             invoice.getPurchaseConsentId(), terms.contractId());
+  }
+
+  private boolean isPayable(ConfirmedFirstPayment terms, BillingInvoice invoice) {
+    return matchesFirstPaymentInvoice(terms, invoice)
+        && (!terms.reissuable() || isOnTheLatestConsent(invoice));
+  }
+
+  private boolean onlyDeclined(Long invoiceId) {
+    return attemptRepository.findByInvoiceIdOrderByAttemptNoAsc(invoiceId).stream()
+        .allMatch(BillingChargeService::declined);
+  }
+
+  boolean awaitsOrderDecision(BillingInvoice invoice) {
+    return queryRepository.hasUnresolvedGatewayPayment(invoice.getSubscriptionId(), invoice.getId())
+        || attemptRepository
+            .findFirstByInvoiceIdOrderByAttemptNoDesc(invoice.getId())
+            .filter(attempt -> !isDecided(attempt))
+            .isPresent();
+  }
+
+  private boolean isDecided(BillingChargeAttempt attempt) {
+    return declined(attempt)
+        || attempt.isOrderNotFound()
+        || (canceled(attempt) && queryRepository.gatewayPaymentResolved(attempt.getPgOrderId()));
   }
 
   private void requireFirstPaymentStillAllowed(
@@ -530,16 +568,17 @@ public class BillingChargeService {
           invoice.getOfficeId(), mode == ScheduledMode.FIRST);
       internalTestOffices.requireAutomaticBillingAllowed(invoice.getOfficeId());
     }
+    advisoryLock.lockForTransaction(BillingKeyService.lockKey(invoice.getOfficeId()));
     if (firstPayment) {
-      advisoryLock.lockForTransaction(BillingKeyService.lockKey(invoice.getOfficeId()));
       if (queryRepository.hasFlatRateContract(invoice.getOfficeId())
           && !queryRepository.flatRateChargeOpen(invoice.getOfficeId())) {
         throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
       }
       var confirmed = confirmFirstPaymentTerms(invoice.getOfficeId(), request);
       requireFirstPaymentStillAllowed(subscriptionId, invoice, confirmed);
-      if (confirmed.isPresent() && !matchesFirstPaymentInvoice(confirmed.get(), invoice)) {
-        throw new BusinessException(ErrorCode.QUOTE_SUPERSEDED);
+      if (confirmed.isPresent() && !isPayable(confirmed.get(), invoice)) {
+        throw new BusinessException(
+            onlyDeclined(invoiceId) ? ErrorCode.QUOTE_SUPERSEDED : ErrorCode.PAYMENT_VERIFYING);
       }
     }
     if (queryRepository.hasLaunchTrialEntitlement(subscriptionId)
@@ -569,7 +608,8 @@ public class BillingChargeService {
     requireSupportedPgAmount(invoice.getAmount());
     Optional<BillingChargeAttempt> last =
         attemptRepository.findFirstByInvoiceIdOrderByAttemptNoDesc(invoiceId);
-    if (last.isPresent() && last.get().isInFlight()) {
+    if (awaitsOrderDecision(invoice)
+        || (firstPayment && queryRepository.hasUnresolvedGatewayPayment(subscriptionId, null))) {
       throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
     }
     BillingCustomer customer =

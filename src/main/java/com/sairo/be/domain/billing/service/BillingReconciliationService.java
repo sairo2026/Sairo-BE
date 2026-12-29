@@ -332,7 +332,8 @@ public class BillingReconciliationService {
         jdbcClient
             .sql(
                 "SELECT EXISTS (SELECT FROM billing_reconciliation_entry WHERE pg_order_id ="
-                    + " :orderId AND refund_request_id IS NULL AND status = :status)")
+                    + " :orderId AND refund_request_id IS NULL AND status = :status"
+                    + " AND resolved_at IS NULL)")
             .param("orderId", entry.orderId())
             .param("status", entry.status())
             .query(Boolean.class)

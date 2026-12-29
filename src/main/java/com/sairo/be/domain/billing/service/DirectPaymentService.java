@@ -196,6 +196,9 @@ public class DirectPaymentService {
     List<BillingInvoice> unpaid =
         invoiceRepository.findBySubscriptionIdAndStatusIn(subscription.getId(), UNPAID);
 
+    if (firstPayment && queryRepository.hasUnresolvedGatewayPayment(subscription.getId(), null)) {
+      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+    }
     if (confirmed.isPresent()) {
       if (chargeService.cardReplacedAfterPromotionConsent(confirmed.get())) {
         throw new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED);

@@ -138,6 +138,12 @@ class BillingContextServiceOpeningTest {
     when(openings.isNewInternalTestOffice(OFFICE)).thenReturn(true);
     assertThat(service.generalFirstPaidOpenFor(OFFICE)).isFalse();
     assertThat(service.generalFirstPaidOfficeOpen(OFFICE)).isFalse();
+
+    when(openings.isNewInternalTestOffice(OFFICE)).thenReturn(false);
+    when(openings.isClassifiedInternalTestOffice(OFFICE)).thenReturn(true);
+    assertThat(service.generalFirstPaidOpenFor(OFFICE)).isFalse();
+    assertThat(service.generalFirstPaidOfficeOpen(OFFICE)).isFalse();
+    assertThat(service.launchPaidPromotionOpenFor(OFFICE)).isTrue();
   }
 
   @Test

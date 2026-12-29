@@ -723,7 +723,8 @@ public class LaunchPaidPromotionService {
     String refundCode = refundAckCode(v2Checks, request.refundTermsAcknowledged());
     if (request.monthlyAmountWon() != contract.monthlyAmountWon()
         || request.firstPaymentAmountWon() != contract.firstPaymentAmountWon()
-        || !FlatRateContractService.sha256(statement).equals(request.statementHash())) {
+        || !FlatRateContractService.sha256(statement).equals(request.statementHash())
+        || !readForThisCard(request, customer)) {
       throw new BusinessException(ErrorCode.CONSENT_TERMS_MISMATCH);
     }
     Optional<PaidConsent> existing = latestConsent(contract.contractId());
@@ -808,6 +809,15 @@ public class LaunchPaidPromotionService {
     return status(owner, null);
   }
 
+  private static boolean readForThisCard(ConsentRequest request, BillingCustomer customer) {
+    return request.expectedCardRegisteredAt() == null
+        ? customer.trustedLastFour() != null
+        : request
+            .expectedCardRegisteredAt()
+            .toInstant()
+            .equals(customer.getBillingKeyRegisteredAt());
+  }
+
   @Autowired(required = false)
   void setNoticeDispatcher(BillingNoticeDispatcher noticeDispatcher) {
     this.noticeDispatcher = noticeDispatcher;
@@ -890,7 +900,11 @@ public class LaunchPaidPromotionService {
             statement == null ? null : FlatRateContractService.sha256(statement),
             consentCurrent,
             consent.map(PaidConsent::recordedAt).map(r -> toDisplayOffset(r)).orElse(null),
-            checkItems);
+            checkItems,
+            readyCard
+                .map(BillingCustomer::getBillingKeyRegisteredAt)
+                .map(registered -> toDisplayOffset(registered))
+                .orElse(null));
     Snapshot snapshot = policies.snapshot(now);
     Policy policy =
         policies
@@ -1725,7 +1739,28 @@ public class LaunchPaidPromotionService {
       long firstPaymentAmountWon,
       String statementHash,
       boolean confirmed,
-      @JsonInclude(JsonInclude.Include.NON_NULL) Boolean refundTermsAcknowledged) {}
+      @JsonInclude(JsonInclude.Include.NON_NULL) Boolean refundTermsAcknowledged,
+      @JsonInclude(JsonInclude.Include.NON_NULL) OffsetDateTime expectedCardRegisteredAt) {
+
+    public ConsentRequest(
+        UUID contractId,
+        String termsVersion,
+        long monthlyAmountWon,
+        long firstPaymentAmountWon,
+        String statementHash,
+        boolean confirmed,
+        Boolean refundTermsAcknowledged) {
+      this(
+          contractId,
+          termsVersion,
+          monthlyAmountWon,
+          firstPaymentAmountWon,
+          statementHash,
+          confirmed,
+          refundTermsAcknowledged,
+          null);
+    }
+  }
 
   public record Policy(
       String programCode,
@@ -1872,7 +1907,8 @@ public class LaunchPaidPromotionService {
       String statementHash,
       boolean consented,
       OffsetDateTime consentedAt,
-      @JsonInclude(JsonInclude.Include.NON_NULL) List<CheckItem> checkItems) {}
+      @JsonInclude(JsonInclude.Include.NON_NULL) List<CheckItem> checkItems,
+      @JsonInclude(JsonInclude.Include.NON_NULL) OffsetDateTime cardRegisteredAt) {}
 
   /**
    * 혜택 일정이다. {@code confirmed}가 거짓이면 지금 첫 결제를 승인한다고 가정한 미리보기이고, 참이면 첫 결제 성공 때 기록된 일정이다. 정상 요금 첫 청구는

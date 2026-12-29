@@ -470,6 +470,39 @@ public class BillingQueryRepository {
         .single();
   }
 
+  public boolean hasUnresolvedGatewayPayment(long subscriptionId, Long invoiceId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM billing_invoice i
+                  JOIN billing_charge_attempt a ON a.invoice_id = i.id
+                  JOIN billing_reconciliation_entry e ON e.pg_order_id = a.pg_order_id
+                 WHERE i.subscription_id = :subscription AND i.invoice_kind = 'SUBSCRIPTION'
+                   AND (CAST(:invoice AS bigint) IS NULL OR i.id = CAST(:invoice AS bigint))
+                   AND a.result = 'FAILED'
+                   AND e.status = 'PG_ONLY' AND e.refund_request_id IS NULL
+                   AND e.resolved_at IS NULL)
+            """)
+        .param("subscription", subscriptionId)
+        .param("invoice", invoiceId, java.sql.Types.BIGINT)
+        .query(Boolean.class)
+        .single();
+  }
+
+  public boolean gatewayPaymentResolved(String orderId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT COALESCE(bool_and(resolved_at IS NOT NULL), false)
+              FROM billing_reconciliation_entry
+             WHERE pg_order_id = :order AND status = 'PG_ONLY' AND refund_request_id IS NULL
+            """)
+        .param("order", orderId)
+        .query(Boolean.class)
+        .single();
+  }
+
   public boolean flatRatePaidConsentChargeable(long purchaseConsentId) {
     return jdbcClient
         .sql(

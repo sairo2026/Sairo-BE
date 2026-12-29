@@ -37,11 +37,13 @@ import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.WithdrawRe
 import com.sairo.be.domain.billing.service.LaunchPromotionEnrollmentService;
 import com.sairo.be.domain.billing.service.LaunchPromotionPolicy;
 import com.sairo.be.domain.billing.service.LiveChargingGuard;
+import com.sairo.be.domain.billing.service.PlanNoticeJobService;
 import com.sairo.be.domain.billing.service.ReconciliationAlertService;
 import com.sairo.be.domain.billing.service.SubscriptionAllocationService;
 import com.sairo.be.domain.billing.service.SubscriptionAllocationService.VerificationFacts;
 import com.sairo.be.domain.billing.service.SubscriptionCurrentService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.domain.ops.dto.request.OpsBillingRequests.ReconciliationResolveRequest;
 import com.sairo.be.domain.ops.service.OpsBillingService;
 import com.sairo.be.domain.ops.service.OpsLaunchPromotionTargetService;
 import com.sairo.be.global.config.BillingProperties;
@@ -178,6 +180,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   @Autowired private DirectPaymentService directPayment;
   @Autowired private BillingChargeService chargeService;
   @Autowired private BillingJobService billingJob;
+  @Autowired private PlanNoticeJobService planNotices;
   @Autowired private BillingQueryRepository billingQueries;
   @Autowired private SubscriptionRepository subscriptionRepository;
   @Autowired private ConsentWithdrawals consentWithdrawals;
@@ -787,7 +790,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void aDeclinedInvoiceIsIssuedAgainForTheRealPaymentOnlyAfterADay() {
+  void aDeclinedInvoiceIsIssuedAgainForTheRealPaymentOnlyOnAnotherDay() {
     publishPrices();
     pauseGeneralWindow();
     Office office = office();
@@ -823,17 +826,21 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     StaffPrincipal principal = office.principal();
     clock.runFrom(CUTOFF.minusSeconds(30));
     decline(() -> payPromotion(principal), "REJECT_CARD_COMPANY");
-    clock.runFrom(CUTOFF.plusSeconds(1));
     decline(() -> payPromotion(principal), "REJECT_CARD_COMPANY");
     assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
 
-    clock.runFrom(CUTOFF.plus(Duration.ofDays(1)));
+    clock.runFrom(CUTOFF.plusSeconds(1));
     payPromotion(principal);
 
-    assertPaidOnceAsOf(office, CUTOFF.plus(Duration.ofDays(1)), 2);
+    assertPaidOnceAsOf(office, CUTOFF.plusSeconds(1), 2);
     billingJob.runRenewals(clock.instant());
     assertThat(paymentGateway.charges()).hasSize(3).allMatch(charge -> charge.amount() == 19_500);
-    assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_benefit")).isEqualTo(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_launch_paid_promotion_benefit WHERE free_months = 3"
+                    + " AND (free_period_ends_at AT TIME ZONE 'Asia/Seoul')::date"
+                    + " = DATE '2027-05-01'"))
+        .isEqualTo(1);
   }
 
   @ParameterizedTest
@@ -841,20 +848,30 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   void anUnclearFailureBlocksAnotherOrderUntilTheGatewayHasNoOrderADayLater(String code) {
     Office office = readyToPay();
     StaffPrincipal principal = office.principal();
-    decline(() -> pay(principal), code);
+    payWithUnclearFailure(principal, code);
 
     replaceCard(office);
     conversions.consent(principal, consent(conversions.status(principal)), null);
+    assertBusiness(() -> pay(principal), ErrorCode.PAYMENT_VERIFYING);
+    clock.runFrom(clock.instant().plus(Duration.ofHours(2)));
+    closeWithoutAnOrder();
     assertStillHeld(principal, 1);
 
-    clock.runFrom(clock.instant().plus(Duration.ofDays(1)));
-    assertStillHeld(principal, 1);
-    paymentGateway.forgetOrder(paymentGateway.charges().getFirst().orderId());
+    clock.runFrom(clock.instant().plus(Duration.ofHours(25)));
     Instant paidFrom = clock.instant().minusSeconds(1);
     pay(principal);
 
     assertPaidOnceAsOf(office, paidFrom, 1);
     assertThat(paymentGateway.charges()).hasSize(2);
+  }
+
+  private void payWithUnclearFailure(StaffPrincipal principal, String code) {
+    paymentGateway.respondWith(PaymentStatus.FAILED);
+    paymentGateway.failWithCode(code);
+    pay(principal);
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    assertThat(count("SELECT count(*) FROM billing_invoice WHERE status = 'VERIFYING'"))
+        .isEqualTo(1);
   }
 
   @ParameterizedTest
@@ -979,6 +996,11 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     clock.runFrom(closedAt.plus(Duration.ofDays(32)));
     paymentGateway.forgetOrder(orderId);
     assertStillHeld(principal, 1);
+
+    settleByOperator();
+    Instant paidFrom = clock.instant().minusSeconds(1);
+    pay(principal);
+    assertPaidOnceAsOf(office, paidFrom, 1);
   }
 
   @Test
@@ -1014,6 +1036,376 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     clock.runFrom(clock.instant().plus(Duration.ofMinutes(2)));
     pay(principal);
     assertPaidOnceAsOf(office, paidFrom, 1);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aPaymentFoundOnceKeepsBlockingAfterTheGatewayNoLongerShowsIt(boolean canceled) {
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    closedADayAgo(principal);
+    String orderId = paymentGateway.charges().getFirst().orderId();
+    if (canceled) {
+      paymentGateway.recordCanceledApproval(orderId, 39_000);
+    } else {
+      paymentGateway.recordApproval(orderId, "stub-payment-" + orderId, 39_000);
+    }
+    assertStillHeld(principal, 1);
+
+    if (!canceled) {
+      settleByOperator();
+      assertStillHeld(principal, 1);
+    }
+    paymentGateway.forgetOrder(orderId);
+    assertStillHeld(principal, 1);
+    clock.runFrom(clock.instant().plus(Duration.ofDays(40)));
+    assertStillHeld(principal, 1);
+
+    settleByOperator();
+    Instant paidFrom = clock.instant().minusSeconds(1);
+    pay(principal);
+    assertPaidOnceAsOf(office, paidFrom, 1);
+    assertThat(paymentGateway.charges()).hasSize(2);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"UNKNOWN", "PROVIDER_ERROR", "CARD_PROCESSING_ERROR"})
+  void anUnclearFailureNeverSendsAnotherOrderWithTheSameCard(String code) {
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    payWithUnclearFailure(principal, code);
+
+    assertBusiness(() -> pay(principal), ErrorCode.PAYMENT_VERIFYING);
+    assertThat(paymentGateway.charges()).hasSize(1);
+    clock.runFrom(clock.instant().plus(Duration.ofHours(2)));
+    closeWithoutAnOrder();
+    pay(principal);
+
+    assertThat(paymentGateway.charges())
+        .hasSize(2)
+        .allMatch(c -> c.orderId().equals(paymentGateway.charges().getFirst().orderId()));
+    assertThat(count("SELECT count(*) FROM billing_invoice WHERE status = 'PAID'")).isEqualTo(1);
+    assertThat(count("SELECT count(*) FROM billing_charge_attempt")).isEqualTo(1);
+  }
+
+  @Test
+  void anUnclearRenewalFailureIsSettledByTheOrderInquiryBeforeAnyRetry() {
+    Office office = readyToPay();
+    pay(office.principal());
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    paymentGateway.respondWith(PaymentStatus.FAILED);
+    paymentGateway.failWithCode("UNKNOWN");
+    billingJob.runRenewals(clock.instant());
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    String orderId = paymentGateway.charges().getLast().orderId();
+
+    clock.runFrom(clock.instant().plus(Duration.ofHours(2)));
+    paymentGateway.forgetOrder(orderId);
+    long invoiceId =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM billing_invoice WHERE status = 'VERIFYING'", Long.class);
+    assertThat(chargeService.reconcile(invoiceId)).isPresent();
+    assertThat(subscriptionStatus(office)).isEqualTo("PAST_DUE_GRACE");
+    billingJob.runRetries(clock.instant());
+
+    assertThat(paymentGateway.charges()).hasSize(3);
+    assertThat(paymentGateway.charges().getLast().orderId()).isEqualTo(orderId);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+  }
+
+  @Test
+  void aCanceledRenewalOrderIsRetriedOnlyAfterTheOperatorSettlesIt() {
+    Office office = readyToPay();
+    pay(office.principal());
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    billingJob.runRenewals(clock.instant());
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    String orderId = paymentGateway.charges().getLast().orderId();
+    clock.runFrom(clock.instant().plus(Duration.ofHours(2)));
+    paymentGateway.recordCanceledApproval(orderId, 39_000);
+    long invoiceId =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM billing_invoice WHERE status = 'VERIFYING'", Long.class);
+    assertThat(chargeService.reconcile(invoiceId)).isPresent();
+    Instant closedAt = clock.instant();
+
+    billingJob.runRetries(clock.instant());
+    assertThat(paymentGateway.charges()).hasSize(2);
+    clock.runFrom(closedAt.plus(Duration.ofDays(1)));
+    assertThat(reconciliation.run(TimeRules.displayDate(closedAt))).isTrue();
+    billingJob.runRetries(clock.instant());
+    assertThat(paymentGateway.charges()).hasSize(2);
+
+    settleByOperator();
+    billingJob.runRetries(clock.instant());
+    assertThat(paymentGateway.charges()).hasSize(3);
+    assertThat(paymentGateway.charges().getLast().orderId()).isNotEqualTo(orderId);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+  }
+
+  private void settleByOperator() {
+    List<Long> open =
+        jdbcTemplate.queryForList(
+            "SELECT id FROM billing_reconciliation_entry WHERE status = 'PG_ONLY'"
+                + " AND resolved_at IS NULL",
+            Long.class);
+    assertThat(open).hasSize(1);
+    opsBilling.resolve(
+        operatorId,
+        open.getFirst(),
+        new ReconciliationResolveRequest("결제대행사 취소 확인", "취소 거래 번호 확인", null));
+  }
+
+  @Test
+  void aRenewalWaitsForTheCardBeingReplacedAndNeverChargesIt() throws Exception {
+    Office office = readyToPay();
+    pay(office.principal());
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+
+    whileReplacingTheCard(
+        office,
+        () -> {
+          billingJob.runRenewals(clock.instant());
+          return null;
+        });
+
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(subscriptionStatus(office)).isEqualTo("PAST_DUE_GRACE");
+  }
+
+  @Test
+  void aRetryWaitsForTheCardBeingReplacedAndNeverChargesIt() throws Exception {
+    Office office = readyToPay();
+    pay(office.principal());
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    paymentGateway.respondWith(PaymentStatus.FAILED);
+    billingJob.runRenewals(clock.instant());
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    assertThat(paymentGateway.charges()).hasSize(2);
+    clock.runFrom(clock.instant().plus(Duration.ofHours(2)));
+
+    whileReplacingTheCard(
+        office,
+        () -> {
+          billingJob.runRetries(clock.instant());
+          return null;
+        });
+
+    assertThat(paymentGateway.charges()).hasSize(2);
+  }
+
+  @Test
+  void aPromotionStatementReadBeforeAnotherMaskedCardIsNeverAcceptedForIt() {
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+    clock.runFrom(CUTOFF.minusSeconds(600));
+    promotions.contract(
+        principal,
+        promotionContract(promotions.status(principal, PlanCode.PERSONAL).offer()),
+        null);
+    registerCard(office);
+    maskDigits(office);
+    LaunchPaidPromotionService.ConsentRequest read =
+        promotionConsent(promotions.status(principal, null));
+    clock.runFrom(CUTOFF.minusSeconds(300));
+    registerAnotherMaskedCard(office);
+
+    assertBusiness(
+        () -> promotions.consent(principal, read, null), ErrorCode.CONSENT_TERMS_MISMATCH);
+    PromotionStatus current = promotions.status(principal, null);
+    assertBusiness(
+        () -> promotions.consent(principal, withoutCardTime(promotionConsent(current)), null),
+        ErrorCode.CONSENT_TERMS_MISMATCH);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isZero();
+    promotions.consent(principal, promotionConsent(current), null);
+    payPromotion(principal);
+    assertThat(paymentGateway.charges())
+        .singleElement()
+        .returns("plain-billing-key-2", c -> c.billingKey());
+  }
+
+  @Test
+  void aCardWithKnownDigitsIsConsentedByAScreenThatDoesNotSendItsRegistrationTime() {
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+    clock.runFrom(CUTOFF.minusSeconds(600));
+    promotions.contract(
+        principal,
+        promotionContract(promotions.status(principal, PlanCode.PERSONAL).offer()),
+        null);
+    registerCard(office);
+    LaunchPaidPromotionService.ConsentRequest request =
+        withoutCardTime(promotionConsent(promotions.status(principal, null)));
+    assertThat(objectMapper.valueToTree(request).has("expectedCardRegisteredAt")).isFalse();
+    promotions.consent(principal, request, null);
+    payPromotion(principal);
+    assertThat(paymentGateway.charges()).hasSize(1);
+  }
+
+  private static LaunchPaidPromotionService.ConsentRequest withoutCardTime(
+      LaunchPaidPromotionService.ConsentRequest request) {
+    return new LaunchPaidPromotionService.ConsentRequest(
+        request.contractId(),
+        request.termsVersion(),
+        request.monthlyAmountWon(),
+        request.firstPaymentAmountWon(),
+        request.statementHash(),
+        request.confirmed(),
+        request.refundTermsAcknowledged());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void theUpcomingPaymentMailNamesTheCardOnlyByDigitsThatAreKnown(boolean masked) {
+    Office office = readyToPay();
+    if (masked) {
+      jdbcTemplate.update(
+          "UPDATE billing_customer SET card_last4 = '159*' WHERE office_id = ?", office.id());
+    }
+    pay(office.principal());
+    clock.runFrom(currentPeriodEnd(office).minus(Duration.ofDays(3)));
+    planNotices.runPaymentUpcomingNotices(clock.instant());
+
+    String body =
+        jdbcTemplate.queryForObject(
+            "SELECT d.email_body FROM notification n JOIN notification_delivery d"
+                + " ON d.notification_id = n.id WHERE n.office_id = ?"
+                + " AND d.email_body LIKE '%자동 갱신됩니다%'",
+            String.class, office.id());
+    if (masked) {
+      assertThat(body).contains("39,000원").doesNotContain("159").doesNotContain("끝자리");
+    } else {
+      assertThat(body).contains("결제수단은 국민카드 끝자리 1234");
+    }
+  }
+
+  private void maskDigits(Office office) {
+    jdbcTemplate.update(
+        "UPDATE billing_customer SET card_last4 = '****' WHERE office_id = ?", office.id());
+  }
+
+  private void registerAnotherMaskedCard(Office office) {
+    jdbcTemplate.update(
+        "UPDATE billing_customer SET billing_key_encrypted = ?, billing_key_registered_at = ?"
+            + " WHERE office_id = ?",
+        billingKeyCipher.encrypt("plain-billing-key-2"),
+        Timestamp.from(clock.instant()),
+        office.id());
+  }
+
+  @Test
+  void aDeclinedOwnerWhoPaysAfterMidnightIsServedFromThatDay() {
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+    clock.runFrom(Instant.parse("2027-02-28T23:58:00+09:00"));
+    confirmedWithCard(office);
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+    decline(() -> pay(principal), "REJECT_CARD_PAYMENT");
+
+    Instant paidFrom = Instant.parse("2027-03-01T00:01:00+09:00");
+    clock.runFrom(paidFrom);
+    pay(principal);
+
+    assertPaidOnceAsOf(office, paidFrom, 1);
+    assertThat(TimeRules.displayDate(currentPeriodEnd(office))).isEqualTo("2027-04-01");
+  }
+
+  @Test
+  void aConsentGivenAfterAMissingOrderHoldsItInsteadOfSendingItAgain() {
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    pay(principal);
+    clock.runFrom(clock.instant().plus(Duration.ofHours(2)));
+    closeWithoutAnOrder();
+    new BillingFixtures(jdbcTemplate)
+        .purchaseTermsRevision("v-reconsent", clock.instant().minusSeconds(5), true);
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+
+    assertStillHeld(principal, 1);
+    clock.runFrom(clock.instant().plus(Duration.ofHours(25)));
+    Instant paidFrom = clock.instant().minusSeconds(1);
+    pay(principal);
+    assertPaidOnceAsOf(office, paidFrom, 1);
+    assertThat(paymentGateway.charges()).hasSize(2);
+  }
+
+  @Test
+  void anInvoiceOfAnEarlierConsentIsNeverChargedAfterANewConsent() throws Exception {
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    assertBusiness(() -> whileClosing(office, () -> paid(principal)), ErrorCode.FEATURE_NOT_OPEN);
+    assertInvoicedWithoutAnyCharge(office);
+    open(office);
+    new BillingFixtures(jdbcTemplate)
+        .purchaseTermsRevision("v-reconsent", clock.instant().minusSeconds(5), true);
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+    long invoiceId = jdbcTemplate.queryForObject("SELECT id FROM billing_invoice", Long.class);
+    var terms = billingQueries.findFlatRateTerms(office.id()).orElseThrow();
+
+    assertBusiness(
+        () ->
+            chargeService.chargeFirstPayment(
+                invoiceId,
+                new FirstPaymentRequest(terms.contractId(), terms.priceRevision(), 39_000)),
+        ErrorCode.QUOTE_SUPERSEDED);
+    assertThat(paymentGateway.charges()).isEmpty();
+    pay(principal);
+    assertThat(paymentGateway.charges()).hasSize(1);
+  }
+
+  @Test
+  void anOfficeClassifiedAsInternalTestNeverStartsOrPaysTheRegularPrice() {
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+    Quote quote = acceptedQuote(principal);
+    ConfirmRequest confirmation = confirmation(contracts.status(principal, quote.quoteId()));
+    classify(office, "CLASSIFY");
+    assertOverview(overview(principal), false, Reason.INTERNAL_TEST_OFFICE);
+    assertRefused(
+        () -> contracts.confirm(principal, confirmation, null),
+        ErrorCode.FEATURE_NOT_OPEN,
+        Reason.INTERNAL_TEST_OFFICE);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isZero();
+
+    classify(office, "RELEASE");
+    contracts.confirm(principal, confirmation, null);
+    registerCard(office);
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+    classify(office, "CLASSIFY");
+    assertBusiness(() -> pay(principal), ErrorCode.FEATURE_NOT_OPEN);
+    assertThat(paymentGateway.charges()).isEmpty();
+  }
+
+  @Test
+  void anOfficeClassifiedAsInternalTestKeepsItsManualPromotionPayment() {
+    Office office = promotionConsentedBeforeMidnight();
+    classify(office, "CLASSIFY");
+    payPromotion(office.principal());
+    assertThat(paymentGateway.charges()).singleElement().returns(19_500L, c -> c.amount());
+  }
+
+  private void classify(Office office, String action) {
+    jdbcTemplate.update(
+        "INSERT INTO billing_internal_test_office_event (office_id, action, operator_id, reason)"
+            + " VALUES (?, ?, ?, 'QA')",
+        office.id(),
+        action,
+        operatorId);
   }
 
   private void assertAlertedOnce(String orderId, Instant businessTime, long pgAmount) {
@@ -1968,7 +2360,8 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
         status.contract().firstPaymentAmountWon(),
         status.consent().statementHash(),
         true,
-        null);
+        null,
+        status.consent().cardRegisteredAt());
   }
 
   private void pay(StaffPrincipal principal) {
