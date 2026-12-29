@@ -69,7 +69,9 @@ public class CustomerImportRepository {
                         AND NOT EXISTS (
                             SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id)
                     ), ranked AS (
-                      SELECT c.*, row_number() OVER (PARTITION BY c.name_key ORDER BY c.id) AS position
+                      SELECT c.*,
+                             row_number() OVER (
+                               PARTITION BY c.name_key COLLATE "C" ORDER BY c.id) AS position
                       FROM office_active c
                       JOIN (SELECT DISTINCT unnest(CAST(:names AS text[])) AS name_key) wanted
                         USING (name_key)
@@ -160,13 +162,14 @@ public class CustomerImportRepository {
         .sql(
             """
             WITH RECURSIVE keys AS MATERIALIZED (
-                SELECT DISTINCT name_key, phone_digits
+                SELECT name_key, phone_digits
                 FROM unnest(CAST(:keyNames AS text[]), CAST(:keyPhones AS text[]))
                      AS k(name_key, phone_digits)
                 JOIN (SELECT DISTINCT unnest(CAST(:names AS text[])) AS allowed_name) n
                   ON n.allowed_name = k.name_key
+                GROUP BY name_key, phone_digits
             """
-                + (scanOffice ? "" : " ORDER BY name_key, phone_digits")
+                + (scanOffice ? "" : " ORDER BY name_key COLLATE \"C\", phone_digits COLLATE \"C\"")
                 + matches
                 + """
             ), up(start_id, current_id) AS (

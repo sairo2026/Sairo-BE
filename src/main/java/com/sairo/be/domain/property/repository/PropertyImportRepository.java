@@ -34,7 +34,8 @@ public class PropertyImportRepository {
                 SELECT p.id, wanted.address_key,
                        lower(regexp_replace(coalesce(p.address_detail, ''), '\\s+', '', 'g'))
                            AS address_detail_key,
-                       row_number() OVER (PARTITION BY wanted.address_key ORDER BY p.id) AS rn
+                       row_number() OVER (
+                         PARTITION BY wanted.address_key COLLATE "C" ORDER BY p.id) AS rn
                 FROM (SELECT DISTINCT unnest(CAST(:addresses AS text[])) AS address_key) wanted
                 JOIN property p
                   ON p.office_id = :officeId AND p.deleted_at IS NULL

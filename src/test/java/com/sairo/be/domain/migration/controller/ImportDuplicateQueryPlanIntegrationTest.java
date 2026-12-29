@@ -170,6 +170,13 @@ class ImportDuplicateQueryPlanIntegrationTest extends ImportIntegrationTestBase 
             + " data_purpose, retention_until) SELECT ?, '고객' || (g % 37), ?, '직접 입력', '상담',"
             + " now() + interval '1 year' FROM generate_series(1, 50) g",
         other.office().getId(), other.membership().getId());
+    List<String> similarNames =
+        List.of("가나", "가-나", "가.나", "(가)나", "ㄱㅏ나", "Éa", "éa", "ea", "ａ나", "a나", "①나", "1나");
+    for (int round = 0; round < 6; round++) {
+      for (String name : similarNames) {
+        insertCustomer(officeId, manager, name, "010-7000-000" + round, null);
+      }
+    }
     List<Long> ids =
         jdbcTemplate.queryForList(
             "SELECT id FROM customer WHERE office_id = ? ORDER BY id", Long.class, officeId);
@@ -192,6 +199,7 @@ class ImportDuplicateQueryPlanIntegrationTest extends ImportIntegrationTestBase 
       names.add("kimlee" + i);
     }
     names.add("없는이름");
+    names.addAll(similarNames);
 
     for (int limit : new int[] {1, 2, 4, 50}) {
       List<CustomerImportRepository.MatchRow> expected =
