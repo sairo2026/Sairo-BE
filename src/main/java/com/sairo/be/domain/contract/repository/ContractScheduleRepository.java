@@ -104,42 +104,61 @@ public class ContractScheduleRepository {
         .list();
   }
 
+  public boolean lockContract(Long contractId) {
+    return jdbcClient
+        .sql("SELECT id FROM contract WHERE id = :contract FOR UPDATE")
+        .param("contract", contractId)
+        .query(Long.class)
+        .optional()
+        .isPresent();
+  }
+
   public List<NoticeTarget> noticeTargets(LocalDate today, LocalDate until) {
+    return noticeTargets(null, today, until);
+  }
+
+  public List<NoticeTarget> noticeTargets(Long contractId, LocalDate today, LocalDate until) {
+    String scope = contractId == null ? ACTIVE : ACTIVE + " AND c.id = :contract";
     String columns =
         "SELECT c.id AS contract_id, c.office_id, p.name AS property_name,"
             + " c.managing_membership_id, ";
-    return jdbcClient
-        .sql(
-            columns
-                + "'INTERIM' AS kind, s.sequence_no, s.scheduled_date AS due_date, s.created_at AS"
-                + " schedule_created_at FROM contract_payment_schedule s JOIN contract c ON c.id ="
-                + " s.contract_id JOIN property p ON p.id = c.property_id WHERE s.installment_type"
-                + " = 'INTERIM' AND s.scheduled_date BETWEEN :today AND :until AND"
-                + " s.scheduled_amount > "
-                + PAID
-                + " AND"
-                + ACTIVE
-                + " UNION ALL SELECT b.* FROM ("
-                + columns
-                + "'BALANCE' AS kind, 0 AS sequence_no, COALESCE(c.balance_due_date, (SELECT"
-                + " min(s.scheduled_date) FROM contract_payment_schedule s WHERE s.contract_id ="
-                + " c.id AND s.installment_type = 'BALANCE')) AS due_date, (SELECT"
-                + " max(s.created_at) FROM contract_payment_schedule s WHERE s.contract_id = c.id"
-                + " AND s.installment_type = 'BALANCE') AS schedule_created_at FROM contract c JOIN"
-                + " property p ON p.id = c.property_id WHERE c.settlement_status NOT IN"
-                + " ('COMPLETE','NONE') AND"
-                + ACTIVE
-                + ") b WHERE b.due_date BETWEEN :today AND :until UNION ALL "
-                + columns
-                + "'MOVE_IN' AS kind, 0 AS sequence_no, c.lease_start_date AS due_date, CAST(NULL"
-                + " AS TIMESTAMPTZ) AS schedule_created_at FROM contract c JOIN property p ON p.id"
-                + " = c.property_id WHERE c.deal_type IN ('JEONSE','MONTHLY') AND"
-                + " c.previous_contract_id IS NULL AND c.lease_start_date BETWEEN :today AND :until"
-                + " AND"
-                + ACTIVE
-                + " ORDER BY contract_id, kind, sequence_no")
-        .param("today", today)
-        .param("until", until)
+    var query =
+        jdbcClient
+            .sql(
+                columns
+                    + "'INTERIM' AS kind, s.sequence_no, s.scheduled_date AS due_date, s.created_at"
+                    + " AS schedule_created_at FROM contract_payment_schedule s JOIN contract c ON"
+                    + " c.id = s.contract_id JOIN property p ON p.id = c.property_id WHERE"
+                    + " s.installment_type = 'INTERIM' AND s.scheduled_date BETWEEN :today AND"
+                    + " :until AND s.scheduled_amount > "
+                    + PAID
+                    + " AND"
+                    + scope
+                    + " UNION ALL SELECT b.* FROM ("
+                    + columns
+                    + "'BALANCE' AS kind, 0 AS sequence_no, COALESCE(c.balance_due_date, (SELECT"
+                    + " min(s.scheduled_date) FROM contract_payment_schedule s WHERE s.contract_id"
+                    + " = c.id AND s.installment_type = 'BALANCE')) AS due_date, (SELECT"
+                    + " max(s.created_at) FROM contract_payment_schedule s WHERE s.contract_id ="
+                    + " c.id AND s.installment_type = 'BALANCE') AS schedule_created_at FROM"
+                    + " contract c JOIN property p ON p.id = c.property_id WHERE"
+                    + " c.settlement_status NOT IN ('COMPLETE','NONE') AND"
+                    + scope
+                    + ") b WHERE b.due_date BETWEEN :today AND :until UNION ALL "
+                    + columns
+                    + "'MOVE_IN' AS kind, 0 AS sequence_no, c.lease_start_date AS due_date,"
+                    + " CAST(NULL AS TIMESTAMPTZ) AS schedule_created_at FROM contract c JOIN"
+                    + " property p ON p.id = c.property_id WHERE c.deal_type IN"
+                    + " ('JEONSE','MONTHLY') AND c.previous_contract_id IS NULL AND"
+                    + " c.lease_start_date BETWEEN :today AND :until AND"
+                    + scope
+                    + " ORDER BY contract_id, kind, sequence_no")
+            .param("today", today)
+            .param("until", until);
+    if (contractId != null) {
+      query = query.param("contract", contractId);
+    }
+    return query
         .query(
             (rs, i) ->
                 new NoticeTarget(

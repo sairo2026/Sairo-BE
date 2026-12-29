@@ -15,6 +15,7 @@ import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -74,6 +75,12 @@ public class ContractScheduleNoticeService {
     int done = 0;
     for (Due due : plan.withoutPassed(candidates, ContractScheduleNoticeService::stage)) {
       NoticeTarget target = due.target();
+      boolean stillDue =
+          Boolean.TRUE.equals(
+              transactionTemplate.execute(status -> lockCurrent(target).isPresent()));
+      if (!stillDue) {
+        continue;
+      }
       if (jobRunService.runOnce(
           JOB_NAME,
           target.officeId(),
@@ -126,7 +133,18 @@ public class ContractScheduleNoticeService {
     return name + " 계약의 " + subject + (daysLeft == 0 ? "오늘입니다" : daysLeft + "일 남았습니다");
   }
 
-  private void notify(NoticeTarget target, long daysLeft) {
+  private Optional<NoticeTarget> lockCurrent(NoticeTarget target) {
+    if (!schedules.lockContract(target.contractId())) {
+      return Optional.empty();
+    }
+    return schedules.noticeTargets(target.contractId(), target.dueDate(), target.dueDate()).stream()
+        .filter(row -> row.kind().equals(target.kind()) && row.sequenceNo() == target.sequenceNo())
+        .findFirst();
+  }
+
+  private void notify(NoticeTarget candidate, long daysLeft) {
+    NoticeTarget target =
+        lockCurrent(candidate).orElseThrow(() -> new SystemJobSkipped("TARGET_CHANGED"));
     List<Long> userIds =
         recipients.recipientUserIds(target.officeId(), target.managingMembershipId());
     if (userIds.isEmpty()) {

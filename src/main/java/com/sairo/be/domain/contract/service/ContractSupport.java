@@ -103,8 +103,8 @@ class ContractSupport {
     return extendedFollowups;
   }
 
-  void paymentChanged(Long contractId, boolean corrected) {
-    workHooks.contractPaymentChanged(contractId, corrected);
+  void paymentChanged(Long contractId, ContractWorkHooks.Reopen reopen) {
+    workHooks.contractPaymentChanged(contractId, reopen);
   }
 
   Instant now() {

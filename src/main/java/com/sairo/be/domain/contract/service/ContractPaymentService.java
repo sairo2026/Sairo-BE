@@ -17,6 +17,7 @@ import com.sairo.be.domain.customer.service.CustomerInput;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.port.ContractWorkHooks.Reopen;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.TimeRules;
@@ -128,7 +129,11 @@ public class ContractPaymentService {
       contracts.updatePaymentMismatchReason(contractId, reason);
     }
     contracts.bumpVersion(contractId, now);
-    support.paymentChanged(contractId, false);
+    boolean reopened =
+        support.extendedFollowups()
+            && type == InstallmentType.BALANCE
+            && applySettlement(principal, contractId, false, true, now);
+    support.paymentChanged(contractId, reopened ? Reopen.BALANCE : Reopen.NONE);
     ContractRow updated = reload(principal, contractId);
     return new ContractPaymentScheduleResponse(
         scheduleId,
@@ -200,8 +205,8 @@ public class ContractPaymentService {
             scheduleId, amount, actualDate, supersedes, principal.membershipId(), reason, now);
     contracts.bumpVersion(contractId, now);
     if (support.extendedFollowups()) {
-      applySettlement(principal, contractId, supersedes != null, now);
-      support.paymentChanged(contractId, supersedes != null);
+      applySettlement(principal, contractId, true, supersedes != null, now);
+      support.paymentChanged(contractId, supersedes != null ? Reopen.PAYMENTS : Reopen.NONE);
     }
     ContractRow row = reload(principal, contractId);
     return new ContractPaymentScheduleResponse.PaymentResult(
@@ -214,24 +219,29 @@ public class ContractPaymentService {
         row.version());
   }
 
-  private void applySettlement(
-      StaffPrincipal principal, Long contractId, boolean corrected, Instant now) {
+  private boolean applySettlement(
+      StaffPrincipal principal,
+      Long contractId,
+      boolean raiseAllowed,
+      boolean lowerAllowed,
+      Instant now) {
     List<Installment> balances =
         installments.installments(contractId).stream()
             .filter(i -> InstallmentType.BALANCE.name().equals(i.installmentType()))
             .toList();
     if (balances.isEmpty()) {
-      return;
+      return false;
     }
     ContractRow row = reload(principal, contractId);
     SettlementStatus current = row.settlementStatus();
     SettlementStatus derived = derive(balances);
     boolean raise =
-        current != SettlementStatus.NONE
+        raiseAllowed
+            && current != SettlementStatus.NONE
             && derived != SettlementStatus.SCHEDULED
             && derived.ordinal() > current.ordinal();
     boolean lower =
-        corrected
+        lowerAllowed
             && current != SettlementStatus.NONE
             && derived.ordinal() < current.ordinal()
             && histories
@@ -239,7 +249,7 @@ public class ContractPaymentService {
                 .filter(AUTO_SETTLEMENT_REASON::equals)
                 .isPresent();
     if (!raise && !lower) {
-      return;
+      return false;
     }
     histories.insertStatus(
         contractId,
@@ -252,6 +262,7 @@ public class ContractPaymentService {
         null,
         now);
     contracts.updateStatus(contractId, row.contractStatus(), row.leasePeriodStatus(), derived, now);
+    return lower;
   }
 
   static SettlementStatus derive(List<Installment> balances) {

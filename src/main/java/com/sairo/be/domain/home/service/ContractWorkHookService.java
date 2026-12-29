@@ -54,18 +54,18 @@ public class ContractWorkHookService implements ContractWorkHooks {
   @Override
   @Transactional
   public void contractChanged(Long contractId) {
-    synchronize(contractId, false);
+    synchronize(contractId, Reopen.NONE);
   }
 
   @Override
   @Transactional
-  public void contractPaymentChanged(Long contractId, boolean corrected) {
+  public void contractPaymentChanged(Long contractId, Reopen reopen) {
     if (extended) {
-      synchronize(contractId, corrected);
+      synchronize(contractId, reopen);
     }
   }
 
-  private void synchronize(Long contractId, boolean reopen) {
+  private void synchronize(Long contractId, Reopen reopen) {
     Optional<ContractSource> found = sourceRepository.find(contractId);
     if (found.isEmpty()) {
       return;
@@ -87,11 +87,12 @@ public class ContractWorkHookService implements ContractWorkHooks {
       finish(source, TaskSourceType.CONTRACT_BALANCE, now);
     } else {
       LocalDate due = active && schedule != null ? schedule.balanceDate() : balance;
-      sync(source, TaskSourceType.CONTRACT_BALANCE, BALANCE_PREFIX, due, now, reopen);
+      boolean open = reopen != Reopen.NONE;
+      sync(source, TaskSourceType.CONTRACT_BALANCE, BALANCE_PREFIX, due, now, open);
     }
     sync(source, TaskSourceType.CONTRACT_MATURITY, MATURITY_PREFIX, maturity, now, false);
     if (schedule != null) {
-      syncSchedule(source, schedule, active, today, now, reopen);
+      syncSchedule(source, schedule, active, today, now, reopen == Reopen.PAYMENTS);
     }
   }
 
