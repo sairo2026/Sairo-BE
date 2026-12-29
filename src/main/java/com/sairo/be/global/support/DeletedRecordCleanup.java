@@ -26,6 +26,15 @@ public final class DeletedRecordCleanup {
             + " AND target_type = :type AND target_id = :id",
         targetType,
         targetId);
+    if ("CUSTOMER".equals(targetType) || "PROPERTY".equals(targetType)) {
+      run(
+          jdbcClient,
+          "DELETE FROM record_change_event WHERE office_id = "
+              + office
+              + " AND target_type = :type AND target_id = :id",
+          targetType,
+          targetId);
+    }
     run(
         jdbcClient,
         "WITH gone AS (DELETE FROM work_delegation_item i USING work_delegation d WHERE"
