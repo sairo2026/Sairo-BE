@@ -23,7 +23,6 @@ import com.sairo.be.domain.visit.repository.ApproverSelectionRepository.PendingR
 import com.sairo.be.domain.visit.repository.PropertyAccessApprovalRepository;
 import com.sairo.be.domain.visit.repository.ScheduleBusyRepository;
 import com.sairo.be.domain.visit.repository.ScheduleItemRepository;
-import com.sairo.be.domain.visit.repository.ScheduleItemRepository.ItemRow;
 import com.sairo.be.domain.visit.repository.ScheduleResultRepository;
 import com.sairo.be.domain.visit.repository.ScheduleResultRepository.ItemHead;
 import com.sairo.be.domain.visit.repository.TrustSummaryRepository;
@@ -114,7 +113,6 @@ public class ApproverSelectionExecutor {
   private final ScheduleItemRepository itemRepository;
   private final ScheduleResultRepository resultRepository;
   private final ScheduleOutcomeService outcomeService;
-  private final ScheduleStateService stateService;
   private final ScheduleBusyRepository busyRepository;
   private final TrustSummaryRepository trustRepository;
   private final VisitReviewProperties reviewPolicy;
@@ -143,7 +141,6 @@ public class ApproverSelectionExecutor {
       ScheduleItemRepository itemRepository,
       ScheduleResultRepository resultRepository,
       ScheduleOutcomeService outcomeService,
-      ScheduleStateService stateService,
       ScheduleBusyRepository busyRepository,
       TrustSummaryRepository trustRepository,
       VisitReviewProperties reviewPolicy,
@@ -170,7 +167,6 @@ public class ApproverSelectionExecutor {
     this.itemRepository = itemRepository;
     this.resultRepository = resultRepository;
     this.outcomeService = outcomeService;
-    this.stateService = stateService;
     this.busyRepository = busyRepository;
     this.trustRepository = trustRepository;
     this.reviewPolicy = reviewPolicy;
@@ -385,9 +381,8 @@ public class ApproverSelectionExecutor {
   }
 
   private void conclude(VisitCoordination coordination) {
-    List<ItemRow> items = itemRepository.listByCoordination(coordination.getId());
     Optional<Long> revoked =
-        stateService.revokedApproval(items, stateService.states(coordination, items));
+        itemRepository.findRevokedApprovalInUse(coordination.getId(), clock.instant());
     if (revoked.isPresent()) {
       coordinationStatusService.raiseAccessRevoked(
           coordination, revoked.get(), StatusChangeSource.APPROVER, null, REVOKED_REASON);

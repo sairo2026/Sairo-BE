@@ -7,10 +7,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.perf.SqlRecorder;
+import com.sairo.be.perf.SqlRecordingConfiguration;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.VisitOutcomeTestBase;
 import jakarta.servlet.http.Cookie;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
@@ -20,15 +24,20 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
+@Import(SqlRecordingConfiguration.class)
 class VisitScheduleConsistencyIntegrationTest extends VisitOutcomeTestBase {
 
   private static final String CANCELLED =
       "{\"result\":\"CANCELLED\",\"cancelReasonCode\":\"CUSTOMER_REASON\"}";
+
+  private static final String REVOKED_IN_USE =
+      "SELECT a.id FROM visit_schedule_item si JOIN visit_request r";
 
   private static final String AFTERNOONS =
       IntStream.rangeClosed(1, 7)
@@ -59,6 +68,44 @@ class VisitScheduleConsistencyIntegrationTest extends VisitOutcomeTestBase {
     patchResultAsScheduled(f.cookie(), kept, CANCELLED, coordinationVersion(f.coordinationId()))
         .andExpect(status().isOk());
     assertThat(coordinationStatus(f.coordinationId())).isEqualTo("CONFIRMED");
+  }
+
+  @Test
+  void 마지막_확정은_철회된_승인을_조회_한_번으로_찾고_조건은_다시_읽지_않는다() throws Exception {
+    RequestFixture f = requestFixture();
+    ExtraCandidate extra = addCandidateWithApproval(f);
+    long first = submit(f);
+    long last = submitAt(f, extra.candidateId(), "14:00", "14:30");
+
+    List<String> earlier =
+        statements(issueApproverToken(f.cookie(), f.propertyId(), f.approvalId()), first);
+    List<String> concluding =
+        statements(issueApproverToken(f.cookie(), extra.propertyId(), extra.approvalId()), last);
+
+    assertThat(coordinationStatus(f.coordinationId())).isEqualTo("CONFIRMED");
+    assertThat(containing(earlier, REVOKED_IN_USE)).isZero();
+    assertThat(containing(concluding, REVOKED_IN_USE)).isEqualTo(1);
+    assertThat(containing(earlier, "visit_approver_condition")).isPositive();
+    assertThat(containing(concluding, "visit_approver_condition"))
+        .isEqualTo(containing(earlier, "visit_approver_condition"));
+  }
+
+  private List<String> statements(String token, long requestId) throws Exception {
+    SqlRecorder.Scenario scenario = SqlRecorder.begin("selection");
+    try {
+      selectNow(token, requestId)
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.requestStatus").value("CONFIRMED"));
+    } finally {
+      SqlRecorder.end();
+    }
+    return scenario.byTotalTime().stream()
+        .flatMap(stat -> Collections.nCopies((int) stat.count, stat.sql).stream())
+        .toList();
+  }
+
+  private static long containing(List<String> statements, String text) {
+    return statements.stream().filter(sql -> sql.contains(text)).count();
   }
 
   @Test

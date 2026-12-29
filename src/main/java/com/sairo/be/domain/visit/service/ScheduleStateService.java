@@ -115,16 +115,6 @@ public class ScheduleStateService {
     return result;
   }
 
-  public Optional<Long> revokedApproval(List<ItemRow> items, Map<Long, ItemState> states) {
-    return items.stream()
-        .filter(item -> item.confirmedRequestId() != null && states.get(item.id()).affected())
-        .flatMap(item -> requestRepository.findById(item.confirmedRequestId()).stream())
-        .flatMap(request -> approvalRepository.findById(request.getApprovalId()).stream())
-        .filter(PropertyAccessApproval::isRevoked)
-        .map(PropertyAccessApproval::getId)
-        .findFirst();
-  }
-
   public boolean hasAffected(Map<Long, ItemState> states) {
     return states.values().stream().anyMatch(ItemState::affected);
   }
