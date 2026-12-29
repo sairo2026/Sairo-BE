@@ -1,6 +1,7 @@
 package com.sairo.be.domain.migration.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
@@ -11,6 +12,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.migration.repository.ImportSessionRepository;
 import com.sairo.be.domain.migration.service.BulkJobRunner;
+import com.sairo.be.domain.migration.service.PropertyManagerLinker;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.support.AuthFlowSupport;
@@ -27,12 +29,14 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.util.AopTestUtils;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 
@@ -40,6 +44,7 @@ import tools.jackson.databind.JsonNode;
 class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
 
   @MockitoSpyBean private BulkJobRunner runner;
+  @MockitoSpyBean private PropertyManagerLinker linker;
   @MockitoSpyBean private ImportSessionRepository sessionRows;
   @Autowired private OfficeMembershipLock officeLock;
   @Autowired private TransactionTemplate transactions;
@@ -153,11 +158,20 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
     assertThat(assignedTo(requested)).isEqualTo(1);
   }
 
-  private void restrictWhileWaiting(
-      TestData.Staff staff, String lock, String waiting, Callable<?> work) throws Exception {
+  private void subscribe(TestData.Staff staff) {
     jdbcTemplate.update(
         "INSERT INTO subscription (office_id, plan, status) VALUES (?, 'SOLO', 'ACTIVE')",
         staff.office().getId());
+  }
+
+  private void suspend(TestData.Staff staff) {
+    jdbcTemplate.update(
+        "UPDATE subscription SET status = 'SUSPENDED' WHERE office_id = ?", staff.office().getId());
+  }
+
+  private void restrictWhileWaiting(
+      TestData.Staff staff, String lock, String waiting, Callable<?> work) throws Exception {
+    subscribe(staff);
     try (ExecutorService pool = Executors.newSingleThreadExecutor()) {
       Future<?> running =
           transactions.execute(
@@ -168,12 +182,7 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
                     .atMost(Duration.ofSeconds(20))
                     .until(() -> started.isDone() || waitingForLock(waiting));
                 assertThat(started.isDone()).isFalse();
-                CompletableFuture.runAsync(
-                        () ->
-                            jdbcTemplate.update(
-                                "UPDATE subscription SET status = 'SUSPENDED' WHERE office_id = ?",
-                                staff.office().getId()))
-                    .join();
+                CompletableFuture.runAsync(() -> suspend(staff)).join();
                 return started;
               });
       running.get(60, TimeUnit.SECONDS);
@@ -219,15 +228,30 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
     Cookie cookie = cookieOf(owner);
     long batch = readyCustomerBatch(cookie, "C-1,가람,,,", "C-2,나래,,,", "C-3,다온,,,", "C-4,라온,,,");
 
-    restrictWhileWaiting(
-        owner,
-        "SELECT id FROM office WHERE id = " + owner.office().getId() + " FOR UPDATE",
-        "%insert into customer%",
-        () -> executeBatch(cookie, batch));
+    subscribe(owner);
+    AtomicInteger started = new AtomicInteger();
+    PropertyManagerLinker target = AopTestUtils.getUltimateTargetObject(linker);
+    doAnswer(
+            invocation -> {
+              if (started.incrementAndGet() == 1) {
+                assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isTrue();
+                CompletableFuture.runAsync(() -> suspend(owner)).join();
+              }
+              return invocation.callRealMethod();
+            })
+        .when(target)
+        .requireUnchanged(anyLong(), any());
 
+    executeBatch(cookie, batch);
+
+    assertThat(started).hasValue(1);
     assertThat(count("customer")).isEqualTo(1);
     assertThat(count("import_row_result")).isEqualTo(1);
     assertThat(batchStatus(batch)).isEqualTo("FAILED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT failure_reason FROM import_batch WHERE id = ?", String.class, batch))
+        .startsWith("사무소가 읽기만 가능한 상태라 멈췄습니다.");
   }
 
   @Test
