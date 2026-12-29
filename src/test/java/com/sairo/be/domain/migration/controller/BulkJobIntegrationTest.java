@@ -314,7 +314,7 @@ class BulkJobIntegrationTest extends ImportIntegrationTestBase {
             .longValue();
     assertCounts(job(cookie, id), "COMPLETED", 1, 1, 0, 0);
     assertThat(managerOf(one)).isEqualTo(target);
-    assertThat(managerOf(other)).isNotEqualTo(target);
+    assertThat(managerOf(other)).isNull();
     assertThat(
             jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM notification WHERE notification_type = 'ASSIGNEE_CHANGED'",
