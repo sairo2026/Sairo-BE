@@ -188,7 +188,9 @@ class PropertyBuildingUnitsIntegrationTest extends CustomerIntegrationTestBase {
                       + " 'DRAFT' FROM generate_series(1, 5000) g",
                   office, categoryIdOf("OFFICETEL"));
               jdbcTemplate.execute("ANALYZE property");
-              String key = "lower(regexp_replace(coalesce(p.address, ''), '\\s+', '', 'g'))";
+              String key =
+                  "lower(regexp_replace(regexp_replace(coalesce(p.address, ''), '\\s+', ' ', 'g'),"
+                      + " '(?<![0-9]) | (?![0-9])', '', 'g'))";
               String plan =
                   String.join(
                       "\n",
@@ -203,7 +205,7 @@ class PropertyBuildingUnitsIntegrationTest extends CustomerIntegrationTestBase {
                               + " LIMIT 1",
                           String.class,
                           office));
-              assertThat(plan).contains("ix_property_office_address_key").doesNotContain("Sort");
+              assertThat(plan).contains("ix_property_office_building_key").doesNotContain("Sort");
             });
   }
 

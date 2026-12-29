@@ -194,16 +194,19 @@ public class FieldSearchRepository {
                 JOIN customer child ON child.id = edge.merged_customer_id
                     AND child.office_id = :officeId
             )
-            SELECT members.root, link.* FROM members
-            CROSS JOIN LATERAL (
+            SELECT * FROM (
+              SELECT members.root, link.*, row_number() OVER (
+                  PARTITION BY members.root ORDER BY link.start_date DESC, link.id) AS place
+              FROM members CROSS JOIN LATERAL (
                 SELECT oo.property_id, p.name, p.address_detail, oo.role, oo.start_date, oo.id
                 FROM property_owner_occupant oo
                 JOIN property p ON p.id = oo.property_id AND p.office_id = :officeId
                     AND p.deleted_at IS NULL
                 WHERE oo.customer_id = members.id AND %s
                 ORDER BY oo.start_date DESC, oo.id LIMIT :limit
-            ) link
-            ORDER BY members.root, link.start_date DESC, link.id
+              ) link
+            ) ranked
+            WHERE place <= :limit ORDER BY root, place
             """
                 .formatted(CURRENT_LINK))
         .param("officeId", officeId)

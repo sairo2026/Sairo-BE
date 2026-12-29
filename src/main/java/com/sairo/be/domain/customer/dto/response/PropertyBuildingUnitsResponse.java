@@ -31,5 +31,6 @@ public record PropertyBuildingUnitsResponse(
       @Schema(nullable = true) BigDecimal exclusiveAreaSqm,
       List<PropertyListItemResponse.ActiveOfferSummary> offers,
       @Schema(nullable = true) PropertyListItemResponse.CoverPhoto coverPhoto,
-      List<LinkedPersonResponse> people) {}
+      List<LinkedPersonResponse> people,
+      @Schema(description = "연결된 사람이 더 있으면 참이다.") boolean morePeople) {}
 }

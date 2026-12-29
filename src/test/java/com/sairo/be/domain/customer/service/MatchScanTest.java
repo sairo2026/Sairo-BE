@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntPredicate;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
@@ -36,13 +37,39 @@ class MatchScanTest {
   }
 
   private static MatchScan.Slice<Integer, Integer, Integer> page(
-      MatchScan.Source<Integer, Integer> source, Integer after, int size, IntPredicate kept) {
+      MatchScan.Source<Integer, Integer> source,
+      Integer after,
+      int size,
+      IntPredicate kept,
+      BooleanSupplier stop) {
     return MatchScan.collect(
         source,
         after,
         size,
         row -> row,
-        rows -> rows.stream().filter(kept::test).map(row -> Map.entry(row, row)).toList());
+        rows -> rows.stream().filter(kept::test).map(row -> Map.entry(row, row)).toList(),
+        stop);
+  }
+
+  @Test
+  void 시간이_많이_지나면_살핀_구간까지만_주고_이어_부르면_모두_찾는다() {
+    var windows = new AtomicInteger();
+    var source = numbers(95, 10, n -> n % 40 == 0, windows);
+    List<Integer> found = new ArrayList<>();
+    Integer after = null;
+    int calls = 0;
+    boolean more = true;
+    while (more) {
+      windows.set(0);
+      var slice = page(source, after, 25, n -> true, () -> true);
+      assertThat(windows.get()).isEqualTo(1);
+      slice.items().forEach(entry -> found.add(entry.getKey()));
+      more = slice.hasNext();
+      after = slice.next();
+      calls++;
+    }
+    assertThat(calls).isEqualTo(10);
+    assertThat(found).containsExactly(40, 80);
   }
 
   @Test
@@ -56,7 +83,7 @@ class MatchScanTest {
         boolean more = true;
         while (more) {
           windows.set(0);
-          var slice = page(source, after, size, n -> n % 14 != 0);
+          var slice = page(source, after, size, n -> n % 14 != 0, () -> false);
           assertThat(windows.get()).isLessThanOrEqualTo(MatchScan.MAX_WINDOWS);
           assertThat(slice.items()).hasSizeLessThanOrEqualTo(size);
           assertThat(slice.next() != null).isEqualTo(slice.hasNext());

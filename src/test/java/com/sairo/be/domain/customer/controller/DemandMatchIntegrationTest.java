@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.sairo.be.domain.customer.repository.CustomerReadRepository;
 import com.sairo.be.domain.customer.repository.DemandMatchRepository;
 import com.sairo.be.domain.customer.repository.DemandMatchRepository.RegionWord;
+import com.sairo.be.domain.customer.repository.FieldSearchRepository;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
@@ -40,6 +41,7 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
 
   @Autowired private PlatformTransactionManager transactions;
   @Autowired private DemandMatchRepository matchRepository;
+  @Autowired private FieldSearchRepository searchRepository;
   @Autowired private CustomerReadRepository customerReadRepository;
 
   private TestData.Staff owner;
@@ -408,7 +410,7 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
             status -> {
               status.setRollbackOnly();
               seedMatches(customer, foreign, other.office().getId());
-              matchRepository.useCustomPlans();
+              searchRepository.limitTime(10_000);
               var row = customerReadRepository.findCondition(wanted).orElseThrow();
               var regions =
                   List.of(

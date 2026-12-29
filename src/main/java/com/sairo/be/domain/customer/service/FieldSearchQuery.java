@@ -105,7 +105,7 @@ record FieldSearchQuery(String text, List<String> words, Unit unit, String digit
       return false;
     }
     if (unit != null) {
-      return !words.isEmpty() || longestUnitNumber() >= 3;
+      return !words.isEmpty() || unit.explicit() || longestUnitNumber() >= 3;
     }
     return words.size() > 1;
   }

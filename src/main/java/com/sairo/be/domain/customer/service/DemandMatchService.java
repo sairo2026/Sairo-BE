@@ -29,11 +29,9 @@ import java.util.Optional;
 import java.util.stream.Collectors;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 @Profile("!migrate")
 @Service
-@Transactional(readOnly = true)
 public class DemandMatchService {
 
   private static final ListSort PROPERTY_ORDER = new ListSort("p.updated_at", true);
@@ -44,18 +42,21 @@ public class DemandMatchService {
   private final PropertyRepository propertyRepository;
   private final PropertyReadRepository propertyReadRepository;
   private final CustomerGuard guard;
+  private final TimedReads timedReads;
 
   public DemandMatchService(
       DemandMatchRepository matchRepository,
       CustomerReadRepository customerReadRepository,
       PropertyRepository propertyRepository,
       PropertyReadRepository propertyReadRepository,
-      CustomerGuard guard) {
+      CustomerGuard guard,
+      TimedReads timedReads) {
     this.matchRepository = matchRepository;
     this.customerReadRepository = customerReadRepository;
     this.propertyRepository = propertyRepository;
     this.propertyReadRepository = propertyReadRepository;
     this.guard = guard;
+    this.timedReads = timedReads;
   }
 
   public MatchingPropertySliceResponse properties(
@@ -65,7 +66,12 @@ public class DemandMatchService {
         cursor == null
             ? null
             : position(cursor, PROPERTY_ORDER, (at, id) -> new PropertyKey(at, id));
-    long officeId = principal.officeId();
+    return timedReads.require(
+        budget -> properties(principal.officeId(), conditionId, pageSize, start, budget));
+  }
+
+  private MatchingPropertySliceResponse properties(
+      long officeId, long conditionId, int pageSize, PropertyKey start, TimedReads.Budget budget) {
     ConditionRow condition =
         customerReadRepository
             .findCondition(conditionId)
@@ -76,12 +82,12 @@ public class DemandMatchService {
             .map(CustomerReadRepository.RegionRow::regionName)
             .toList();
     List<List<RegionWord>> regions = DemandMatchRules.regionWords(regionNames);
-    matchRepository.useCustomPlans();
     var slice =
         MatchScan.collect(
             new MatchScan.Source<PropertyKey, PropertyRow>() {
               @Override
               public Optional<PropertyKey> windowEnd(PropertyKey after) {
+                budget.limitNext();
                 return matchRepository.propertyWindowEnd(officeId, after, MatchScan.WINDOW);
               }
 
@@ -94,7 +100,8 @@ public class DemandMatchService {
             start,
             pageSize,
             PropertyRow::key,
-            rows -> rows.stream().map(row -> Map.entry(row, row)).toList());
+            rows -> rows.stream().map(row -> Map.entry(row, row)).toList(),
+            budget::halfSpent);
     var covers =
         propertyReadRepository.findCoverPhotos(
             slice.items().stream().map(entry -> entry.getKey().propertyId()).toList());
@@ -132,7 +139,12 @@ public class DemandMatchService {
       StaffPrincipal principal, Long propertyId, Integer size, String cursor) {
     int pageSize = PageQuery.of(null, size).size();
     Long start = cursor == null ? null : position(cursor, CONDITION_ORDER, (at, id) -> id);
-    long officeId = principal.officeId();
+    return timedReads.require(
+        budget -> customers(principal.officeId(), propertyId, pageSize, start, budget));
+  }
+
+  private MatchingCustomerSliceResponse customers(
+      long officeId, long propertyId, int pageSize, Long start, TimedReads.Budget budget) {
     Property property =
         propertyRepository
             .findByIdAndOfficeId(propertyId, officeId)
@@ -147,13 +159,13 @@ public class DemandMatchService {
       return unavailable(pageSize, UnavailableReason.NO_OPEN_OFFER);
     }
     String addressWords = DemandMatchRules.addressWords(property.getAddress());
-    matchRepository.useCustomPlans();
     boolean withoutOffice = matchRepository.hasConditionsWithoutOffice();
     var slice =
         MatchScan.collect(
             new MatchScan.Source<Long, DemandRow>() {
               @Override
               public Optional<Long> windowEnd(Long after) {
+                budget.limitNext();
                 return matchRepository.conditionWindowEnd(
                     officeId, after, MatchScan.WINDOW, withoutOffice);
               }
@@ -167,7 +179,8 @@ public class DemandMatchService {
             start,
             pageSize,
             row -> row.condition().conditionId(),
-            rows -> withFinalCustomers(officeId, rows));
+            rows -> withFinalCustomers(officeId, rows),
+            budget::halfSpent);
     Map<Long, List<String>> regions =
         customerReadRepository
             .findRegions(

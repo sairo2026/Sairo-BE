@@ -4,7 +4,6 @@ import com.sairo.be.domain.customer.dto.response.FieldSearchResponse;
 import com.sairo.be.domain.customer.dto.response.FieldSearchResponse.CustomerHit;
 import com.sairo.be.domain.customer.dto.response.FieldSearchResponse.LinkedProperty;
 import com.sairo.be.domain.customer.dto.response.FieldSearchResponse.PropertyHit;
-import com.sairo.be.domain.customer.dto.response.LinkedPersonResponse;
 import com.sairo.be.domain.customer.repository.CustomerReadRepository;
 import com.sairo.be.domain.customer.repository.DemandMatchRepository;
 import com.sairo.be.domain.customer.repository.DemandMatchRepository.FinalCustomer;
@@ -17,7 +16,6 @@ import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.RateLimitRule;
 import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.global.support.TimeRules;
-import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDate;
@@ -34,8 +32,6 @@ import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionTemplate;
 
 @Profile("!migrate")
 @Service
@@ -57,7 +53,7 @@ public class FieldSearchService {
   private final LinkedPeople linkedPeople;
   private final RequestRateLimiter rateLimiter;
   private final Clock clock;
-  private final TransactionTemplate reads;
+  private final TimedReads timedReads;
   private final long timeoutMillis;
 
   public FieldSearchService(
@@ -68,7 +64,7 @@ public class FieldSearchService {
       LinkedPeople linkedPeople,
       RequestRateLimiter rateLimiter,
       Clock clock,
-      PlatformTransactionManager transactions,
+      TimedReads timedReads,
       @Value("${sairo.field-search.timeout-millis:3000}") long timeoutMillis) {
     this.propertyRepository = propertyRepository;
     this.customerRepository = customerRepository;
@@ -77,8 +73,7 @@ public class FieldSearchService {
     this.linkedPeople = linkedPeople;
     this.rateLimiter = rateLimiter;
     this.clock = clock;
-    this.reads = new TransactionTemplate(transactions);
-    this.reads.setReadOnly(true);
+    this.timedReads = timedReads;
     this.timeoutMillis = timeoutMillis;
   }
 
@@ -132,31 +127,7 @@ public class FieldSearchService {
 
   private <T> Optional<T> read(long until, Supplier<T> search) {
     long left = TimeUnit.NANOSECONDS.toMillis(until - System.nanoTime());
-    if (left < 1) {
-      return Optional.empty();
-    }
-    try {
-      return Optional.ofNullable(
-          reads.execute(
-              status -> {
-                searchRepository.limitTime(left);
-                return search.get();
-              }));
-    } catch (RuntimeException failure) {
-      if (timedOut(failure)) {
-        return Optional.empty();
-      }
-      throw failure;
-    }
-  }
-
-  private static boolean timedOut(Throwable failure) {
-    for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-      if (cause instanceof SQLException sql && "57014".equals(sql.getSQLState())) {
-        return true;
-      }
-    }
-    return false;
+    return left < 1 ? Optional.empty() : timedReads.within(left, search);
   }
 
   private List<Long> propertiesByText(long officeId, FieldSearchQuery query) {
@@ -198,7 +169,7 @@ public class FieldSearchService {
   }
 
   private static List<PropertyHit> propertyHits(
-      List<Long> ids, Cards cards, Map<Long, List<LinkedPersonResponse>> people) {
+      List<Long> ids, Cards cards, Map<Long, LinkedPeople.People> people) {
     return ids.stream()
         .map(cards.rows()::get)
         .filter(Objects::nonNull)
@@ -212,7 +183,8 @@ public class FieldSearchService {
                     row.registrationStage(),
                     row.exclusiveArea(),
                     PropertyMapper.coverPhoto(cards.covers().get(row.propertyId())),
-                    people.getOrDefault(row.propertyId(), List.of())))
+                    people.getOrDefault(row.propertyId(), LinkedPeople.People.NONE).people(),
+                    people.getOrDefault(row.propertyId(), LinkedPeople.People.NONE).more()))
         .toList();
   }
 
@@ -252,7 +224,7 @@ public class FieldSearchService {
       long officeId, List<FinalCustomer> customers, LocalDate today) {
     return searchRepository
         .findLinkedProperties(
-            officeId, customers.stream().map(FinalCustomer::customerId).toList(), today, LINKS)
+            officeId, customers.stream().map(FinalCustomer::customerId).toList(), today, LINKS + 1)
         .stream()
         .collect(
             Collectors.groupingBy(
@@ -275,7 +247,8 @@ public class FieldSearchService {
                     customer.phone(),
                     links.getOrDefault(customer.customerId(), List.of()).stream()
                         .limit(LINKS)
-                        .toList()))
+                        .toList(),
+                    links.getOrDefault(customer.customerId(), List.of()).size() > LINKS))
         .toList();
   }
 }

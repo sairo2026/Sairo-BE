@@ -12,7 +12,13 @@ BEGIN
                 ('ix_property_office_name_active',
                  'ON public.property USING btree (office_id, name, id DESC) WHERE (deleted_at IS NULL)'),
                 ('ix_property_office_name_archived',
-                 'ON public.property USING btree (office_id, name, id DESC) WHERE (deleted_at IS NOT NULL)')
+                 'ON public.property USING btree (office_id, name, id DESC) WHERE (deleted_at IS NOT NULL)'),
+                ('ix_property_office_building_key',
+                 'ON public.property USING btree (office_id,'
+                 || ' lower(regexp_replace(regexp_replace((COALESCE(address, ''''::character varying))::text,'
+                 || ' ''\s+''::text, '' ''::text, ''g''::text),'
+                 || ' ''(?<![0-9]) | (?![0-9])''::text, ''''::text, ''g''::text)), id DESC)'
+                 || ' WHERE (deleted_at IS NULL)')
             ) AS indexes(name, definition)
         LOOP
             existing := to_regclass('public.' || target.name);

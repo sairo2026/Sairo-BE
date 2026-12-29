@@ -44,6 +44,12 @@ class FieldSearchQueryTest {
   }
 
   @ParameterizedTest
+  @CsvSource({"1호,true", "2동,true", "2동 1호,true", "1203,true", "12,false"})
+  void 동이나_호라고_적은_말은_짧아도_상세주소에서_찾는다(String text, boolean searched) {
+    assertThat(FieldSearchQuery.parse(text).needsWordSearch()).isEqualTo(searched);
+  }
+
+  @ParameterizedTest
   @ValueSource(strings = {"", " ", "김", "김 ", " 1"})
   void 공백을_뺀_두_글자보다_짧으면_거절한다(String text) {
     assertThatThrownBy(() -> FieldSearchQuery.parse(text)).isInstanceOf(BusinessException.class);

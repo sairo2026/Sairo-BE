@@ -20,13 +20,15 @@ public record FieldSearchResponse(
       String registrationStage,
       @Schema(nullable = true) BigDecimal exclusiveAreaSqm,
       @Schema(nullable = true) PropertyListItemResponse.CoverPhoto coverPhoto,
-      List<LinkedPersonResponse> people) {}
+      List<LinkedPersonResponse> people,
+      @Schema(description = "연결된 사람이 더 있으면 참이다.") boolean morePeople) {}
 
   public record CustomerHit(
       Long customerId,
       String name,
       @Schema(nullable = true) String phone,
-      List<LinkedProperty> properties) {}
+      List<LinkedProperty> properties,
+      @Schema(description = "연결된 매물이 더 있으면 참이다.") boolean moreProperties) {}
 
   public record LinkedProperty(
       Long propertyId, String name, @Schema(nullable = true) String addressDetail, String role) {}

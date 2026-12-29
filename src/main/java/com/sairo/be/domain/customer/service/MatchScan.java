@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 
 final class MatchScan {
@@ -27,7 +28,8 @@ final class MatchScan {
       K start,
       int size,
       Function<R, K> keyOf,
-      Function<List<R>, List<Map.Entry<R, V>>> resolve) {
+      Function<List<R>, List<Map.Entry<R, V>>> resolve,
+      BooleanSupplier stop) {
     List<Map.Entry<R, V>> items = new ArrayList<>();
     K after = start;
     for (int window = 0; window < MAX_WINDOWS; window++) {
@@ -44,6 +46,9 @@ final class MatchScan {
         return new Slice<>(List.copyOf(items), false, null);
       } else {
         after = through;
+      }
+      if (stop.getAsBoolean()) {
+        break;
       }
     }
     return new Slice<>(List.copyOf(items), true, after);

@@ -10,8 +10,11 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class PropertyBuildingRepository {
 
-  private static final String ADDRESS_KEY =
-      "lower(regexp_replace(coalesce(p.address, ''), '\\s+', '', 'g'))";
+  private static final String BUILDING_KEY =
+      "lower(regexp_replace(regexp_replace(%s, '\\s+', ' ', 'g'),"
+          + " '(?<![0-9]) | (?![0-9])', '', 'g'))";
+  private static final String ADDRESS_KEY = BUILDING_KEY.formatted("coalesce(p.address, '')");
+  private static final String WANTED_KEY = BUILDING_KEY.formatted("CAST(:address AS text)");
 
   private final JdbcClient jdbcClient;
 
@@ -71,18 +74,13 @@ public class PropertyBuildingRepository {
     return jdbcClient
         .sql(
             """
-            WITH hits AS MATERIALIZED (
-                SELECT p.id, p.updated_at FROM property p
-                WHERE p.office_id = :officeId AND p.deleted_at IS NULL
-                  AND %s = lower(regexp_replace(CAST(:address AS text), '\\s+', '', 'g'))
-            ), recent AS MATERIALIZED (
-                SELECT id FROM hits ORDER BY updated_at DESC, id DESC LIMIT :limit
-            )
             SELECT p.id, p.name, p.address_detail, p.registration_stage, p.occupancy_status,
                    p.exclusive_area_sqm
-            FROM recent JOIN property p ON p.id = recent.id
+            FROM property p
+            WHERE p.office_id = :officeId AND p.deleted_at IS NULL AND %1$s = %2$s
+            ORDER BY %1$s, p.id DESC LIMIT :limit
             """
-                .formatted(ADDRESS_KEY))
+                .formatted(ADDRESS_KEY, WANTED_KEY))
         .param("officeId", officeId)
         .param("address", address.replace("\0", ""))
         .param("limit", limit)

@@ -1,7 +1,6 @@
 package com.sairo.be.domain.customer.repository;
 
 import com.sairo.be.domain.customer.repository.CustomerReadRepository.ConditionRow;
-import com.sairo.be.global.support.KeywordPageProbe;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -67,10 +66,6 @@ public class DemandMatchRepository {
   public record FinalCustomer(long customerId, String name, String phone) {}
 
   public record RegionWord(String word, List<String> provinceAliases) {}
-
-  public void useCustomPlans() {
-    KeywordPageProbe.useCustomPlans(jdbcClient);
-  }
 
   public Optional<PropertyKey> propertyWindowEnd(long officeId, PropertyKey after, int window) {
     Map<String, Object> params = new HashMap<>();

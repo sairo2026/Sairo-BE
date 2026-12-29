@@ -25,11 +25,9 @@ import java.util.Objects;
 import java.util.TreeMap;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 @Profile("!migrate")
 @Service
-@Transactional(readOnly = true)
 public class PropertyBuildingService {
 
   static final int GROUP_LIMIT = 1_000;
@@ -41,16 +39,19 @@ public class PropertyBuildingService {
   private final PropertyBuildingRepository buildingRepository;
   private final PropertyReadRepository propertyRepository;
   private final LinkedPeople linkedPeople;
+  private final TimedReads timedReads;
   private final Clock clock;
 
   public PropertyBuildingService(
       PropertyBuildingRepository buildingRepository,
       PropertyReadRepository propertyRepository,
       LinkedPeople linkedPeople,
+      TimedReads timedReads,
       Clock clock) {
     this.buildingRepository = buildingRepository;
     this.propertyRepository = propertyRepository;
     this.linkedPeople = linkedPeople;
+    this.timedReads = timedReads;
     this.clock = clock;
   }
 
@@ -58,10 +59,11 @@ public class PropertyBuildingService {
       StaffPrincipal principal, Integer size, String cursor) {
     int pageSize = PageQuery.of(null, size).size();
     String after = cursor == null ? "" : decode(cursor);
-    propertyRepository.useCustomPlans();
     var rows =
-        buildingRepository.findBuildings(
-            principal.officeId(), after, pageSize + 1, GROUP_LIMIT + 1);
+        timedReads.require(
+            budget ->
+                buildingRepository.findBuildings(
+                    principal.officeId(), after, pageSize + 1, GROUP_LIMIT + 1));
     boolean hasNext = rows.size() > pageSize;
     var page = rows.subList(0, Math.min(pageSize, rows.size()));
     return new PropertyBuildingSliceResponse(
@@ -80,8 +82,10 @@ public class PropertyBuildingService {
 
   public PropertyBuildingUnitsResponse units(
       StaffPrincipal principal, String address, String dong) {
-    long officeId = principal.officeId();
-    propertyRepository.useCustomPlans();
+    return timedReads.require(budget -> units(principal.officeId(), address, dong));
+  }
+
+  private PropertyBuildingUnitsResponse units(long officeId, String address, String dong) {
     var rows = buildingRepository.findUnits(officeId, address, GROUP_LIMIT + 1);
     var units =
         rows.stream()
@@ -131,7 +135,12 @@ public class PropertyBuildingService {
                             .map(PropertyBuildingService::offer)
                             .toList(),
                         PropertyMapper.coverPhoto(covers.get(unit.row().propertyId())),
-                        people.getOrDefault(unit.row().propertyId(), List.of())))
+                        people
+                            .getOrDefault(unit.row().propertyId(), LinkedPeople.People.NONE)
+                            .people(),
+                        people
+                            .getOrDefault(unit.row().propertyId(), LinkedPeople.People.NONE)
+                            .more()))
             .toList(),
         chosen.size() > UNIT_LIMIT);
   }

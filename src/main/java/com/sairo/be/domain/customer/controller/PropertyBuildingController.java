@@ -32,7 +32,8 @@ public class PropertyBuildingController {
 
   public record PropertyBuildingUnitsRequest(
       @NotBlank @Size(max = 300) String address,
-      @Schema(description = "비우면 전체, 빈 문자열이면 동을 알 수 없는 매물이다.", nullable = true) @Size(max = 10) String dong) {}
+      @Schema(description = "비우면 전체, 빈 문자열이면 동을 알 수 없는 매물이다.", nullable = true) @Size(max = 10)
+          String dong) {}
 
   private final PropertyBuildingService buildingService;
 
@@ -40,7 +41,9 @@ public class PropertyBuildingController {
     this.buildingService = buildingService;
   }
 
-  @Operation(summary = "주소로 묶은 건물 목록", description = "보관하지 않은 매물을 공백을 무시한 주소로 묶는다.")
+  @Operation(
+      summary = "주소로 묶은 건물 목록",
+      description = "보관하지 않은 매물을 공백만 다른 주소끼리 묶는다. 숫자 사이의 공백은 구분한다.")
   @PostMapping("/slice")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public ResponseEntity<PropertyBuildingSliceResponse> slice(
