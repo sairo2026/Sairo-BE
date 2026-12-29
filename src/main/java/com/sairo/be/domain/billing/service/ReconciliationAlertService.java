@@ -2,6 +2,7 @@ package com.sairo.be.domain.billing.service;
 
 import com.sairo.be.domain.billing.repository.HeldChargeOrders;
 import com.sairo.be.domain.billing.repository.LateFirstPayments;
+import com.sairo.be.domain.billing.repository.UnapprovedOfficeCharges;
 import com.sairo.be.global.port.MailDeliveryException;
 import com.sairo.be.global.port.MailSender;
 import com.sairo.be.global.port.MailSender.MailMessage;
@@ -86,6 +87,7 @@ public class ReconciliationAlertService {
     UNDETERMINED_ENTRY,
     LAUNCH_PAID_BENEFIT_UNRECORDED,
     LATE_FIRST_PAYMENT_RENEWAL_STOPPED,
+    OFFICE_NOT_APPROVED_CHARGE_STOPPED,
     JOB_FAILED,
     JOB_REPEATED_FAILURE,
     JOB_MISSING,
@@ -337,6 +339,7 @@ public class ReconciliationAlertService {
     undeterminedEntries(now, held, alerts);
     launchPaidBenefitUnrecorded(alerts);
     renewalsStoppedByLateFirstPayment(alerts);
+    chargesStoppedByUnapprovedOffice(now, alerts);
     jobAlerts(now, alerts);
     return alerts;
   }
@@ -435,6 +438,18 @@ public class ReconciliationAlertService {
               Severity.HIGH,
               "subscription:" + late.subscriptionId(),
               late.detail()));
+    }
+  }
+
+  private void chargesStoppedByUnapprovedOffice(Instant now, List<Alert> alerts) {
+    for (UnapprovedOfficeCharges.StoppedCharge stopped :
+        new UnapprovedOfficeCharges(jdbcClient).due(now)) {
+      alerts.add(
+          new Alert(
+              Type.OFFICE_NOT_APPROVED_CHARGE_STOPPED,
+              Severity.HIGH,
+              "subscription:" + stopped.subscriptionId(),
+              stopped.detail()));
     }
   }
 

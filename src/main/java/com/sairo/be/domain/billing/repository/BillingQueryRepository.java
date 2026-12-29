@@ -7,6 +7,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -35,6 +36,14 @@ public class BillingQueryRepository {
 
   public void recordStoppedRenewalIncident(long subscriptionId, Instant now) {
     new LateFirstPayments(jdbcClient).recordIncident(subscriptionId, now);
+  }
+
+  public boolean chargeStoppedByUnapprovedOffice(long subscriptionId) {
+    return new UnapprovedOfficeCharges(jdbcClient).stops(subscriptionId);
+  }
+
+  public Set<Long> subscriptionsStoppedByUnapprovedOffice() {
+    return new UnapprovedOfficeCharges(jdbcClient).subscriptionIds();
   }
 
   public boolean isOfficeClosed(long officeId) {
