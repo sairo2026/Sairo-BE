@@ -48,6 +48,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
@@ -255,18 +257,53 @@ class ImportSupportPaymentLockIntegrationTest extends SupportIntegrationTestBase
   }
 
   @Test
-  void 주문이_조회되지_않으면_한_시간_동안_확인_중이고_그_뒤에만_실패로_확정한다() throws Exception {
+  void 주문이_조회되지_않으면_시간이_지나도_보류하고_다시_보내지_않으며_승인이_확인되면_확정한다() throws Exception {
     paymentGateway.throwOnNextCharge(new IllegalStateException("timeout"));
     assertError(confirm(), ErrorCode.PAYMENT_VERIFYING);
     paymentGateway.forgetOrder(orderId());
+    agePayment();
+
+    assertHeld();
+
+    paymentGateway.resolve(orderId(), PaymentStatus.SUCCEEDED);
+    assertThat(payments.settleUnfinished()).isEqualTo(1);
+    assertThat(supportStatus(requestId)).isEqualTo("PAID");
+    assertThat(spiedGateway.confirms()).hasSize(1);
+    assertThat(classify()).isNull();
+  }
+
+  private void assertHeld() throws Exception {
+    assertThat(payments.settleUnfinished()).isZero();
+    assertError(confirm(), ErrorCode.PAYMENT_VERIFYING);
+    assertError(cancel(), ErrorCode.PAYMENT_VERIFYING);
+    assertThat(classify()).isEqualTo(ErrorCode.PAYMENT_VERIFYING);
+    assertThat(supportStatus(requestId)).isEqualTo("ACCEPTED");
+    assertThat(spiedGateway.confirms()).hasSize(1);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"CANCELED", "SOMETHING_UNLISTED"})
+  void 조회된_실패가_확정_거절이_아니면_보류한다(String code) throws Exception {
+    paymentGateway.throwOnNextCharge(new IllegalStateException("timeout"));
+    assertError(confirm(), ErrorCode.PAYMENT_VERIFYING);
+    doReturn(new PaymentResult(PaymentStatus.FAILED, "toss_key_1", code))
+        .when(spiedGateway)
+        .inquire(anyString(), anyLong());
+    agePayment();
+
+    assertHeld();
+  }
+
+  @Test
+  void 승인_응답의_실패_사유가_확정_거절이_아니면_보류한다() throws Exception {
+    doReturn(new PaymentResult(PaymentStatus.FAILED, "toss_key_1", "SOMETHING_UNLISTED"))
+        .when(spiedGateway)
+        .confirm(any());
+
     assertError(confirm(), ErrorCode.PAYMENT_VERIFYING);
 
-    agePayment();
-    assertError(confirm(), ErrorCode.PAYMENT_FAILED);
-    assertThat(spiedGateway.confirms()).hasSize(1);
-
-    confirm().andExpect(status().isOk());
-    assertThat(spiedGateway.confirms()).hasSize(2);
+    assertThat(supportStatus(requestId)).isEqualTo("ACCEPTED");
+    assertError(cancel(), ErrorCode.PAYMENT_VERIFYING);
   }
 
   @Test
@@ -315,7 +352,7 @@ class ImportSupportPaymentLockIntegrationTest extends SupportIntegrationTestBase
   }
 
   @Test
-  void 도입_지원_결제를_저장한_뒤_잠금_접속이_끊기면_보내지_않고_나중에_한_번만_승인한다() throws Exception {
+  void 도입_지원_결제를_저장한_뒤_잠금_접속이_끊기면_보내지_않고_보류한다() throws Exception {
     AtomicInteger checks = new AtomicInteger();
     doAnswer(
             invocation -> {
@@ -340,9 +377,9 @@ class ImportSupportPaymentLockIntegrationTest extends SupportIntegrationTestBase
     assertError(cancel(), ErrorCode.PAYMENT_VERIFYING);
 
     agePayment();
-    assertThat(payments.settleUnfinished()).isEqualTo(1);
-    confirm().andExpect(status().isOk()).andExpect(jsonPath("$.status").value("PAID"));
-    assertThat(spiedGateway.confirms()).hasSize(1);
+    assertThat(payments.settleUnfinished()).isZero();
+    assertError(confirm(), ErrorCode.PAYMENT_VERIFYING);
+    assertThat(spiedGateway.confirms()).isEmpty();
   }
 
   @Test
@@ -434,27 +471,27 @@ class ImportSupportPaymentLockIntegrationTest extends SupportIntegrationTestBase
   }
 
   @Test
-  void 승인_응답이_주문_없음이어도_한_시간_동안은_실패로_확정하지_않는다() throws Exception {
+  void 승인_응답이_주문_없음이면_시간이_지나도_보류한다() throws Exception {
     doReturn(new PaymentResult(PaymentStatus.FAILED, null, PaymentGateway.ORDER_NOT_FOUND))
         .doCallRealMethod()
         .when(spiedGateway)
         .confirm(any());
 
     assertError(confirm(), ErrorCode.PAYMENT_VERIFYING);
+    agePayment();
+
+    assertThat(payments.settleUnfinished()).isZero();
+    assertError(confirm(), ErrorCode.PAYMENT_VERIFYING);
     assertError(cancel(), ErrorCode.PAYMENT_VERIFYING);
     assertThat(classify()).isEqualTo(ErrorCode.PAYMENT_VERIFYING);
-    assertThat(payments.settleUnfinished()).isZero();
-
-    agePayment();
-    assertThat(payments.settleUnfinished()).isEqualTo(1);
-    confirm().andExpect(status().isOk()).andExpect(jsonPath("$.status").value("PAID"));
+    assertThat(spiedGateway.confirms()).isEmpty();
   }
 
   @Test
   void 이미_확정된_시도에_늦게_도착한_성공_조회는_신청을_바꾸지_않는다() throws Exception {
     paymentGateway.throwOnNextCharge(new IllegalStateException("timeout"));
     assertError(confirm(), ErrorCode.PAYMENT_VERIFYING);
-    paymentGateway.forgetOrder(orderId());
+    paymentGateway.resolve(orderId(), PaymentStatus.FAILED);
     agePayment();
     AtomicBoolean once = new AtomicBoolean();
     AtomicInteger settled = new AtomicInteger();
