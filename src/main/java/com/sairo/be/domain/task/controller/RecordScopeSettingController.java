@@ -35,7 +35,9 @@ public class RecordScopeSettingController {
     this.service = service;
   }
 
-  @Operation(summary = "직원 기록 범위 조회", description = "저장한 적이 없으면 ALL과 version 1이다.")
+  @Operation(
+      summary = "직원 기록 범위 조회",
+      description = "저장한 적이 없으면 ALL과 version 1이다. 좁혀도 맡은 계약의 당사자 이름은 보입니다.")
   @GetMapping
   public ResponseEntity<Setting> get(@AuthenticationPrincipal StaffPrincipal principal) {
     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.get(principal));
