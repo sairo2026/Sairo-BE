@@ -272,4 +272,150 @@ class HandoverTransferIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM work_delegation", Long.class))
         .isZero();
   }
+
+  private String leave() {
+    return ",\"returnOn\":\"" + today().plusDays(5) + "\"";
+  }
+
+  private JsonNode giveBack(long delegation) throws Exception {
+    return ok("/api/work/handover/delegations/" + delegation + "/return", "");
+  }
+
+  private void reassign(String type, long id, long to, long version) throws Exception {
+    ok(
+        "/api/work/reassign",
+        "{\"toMembershipId\":" + to + ",\"items\":[" + item(type, id, version) + "]}");
+  }
+
+  @Test
+  void 위임_뒤_정식으로_다시_배정되면_같은_사람에게_돌아와도_되돌리지_않는다() throws Exception {
+    long customer = insertCustomer(office, fromId(), "고객");
+    long contract = contract(createProperty(cookie, "매물", categoryIdOf("APARTMENT")));
+    long visit = visit(insertCustomer(office, fromId(), "방문 고객"));
+    long other = owner.membership().getId();
+    long delegation =
+        ok(
+                TRANSFER,
+                body(
+                    "LEAVE",
+                    leave(),
+                    item("CUSTOMER", customer, customerVersion(customer)),
+                    item("CONTRACT", contract, 1),
+                    item("VISIT", visit, 1)))
+            .get("delegationId")
+            .longValue();
+    reassign("CUSTOMER", customer, other, customerVersion(customer));
+    reassign("CUSTOMER", customer, toId(), customerVersion(customer));
+    for (long manager : new long[] {other, toId()}) {
+      String body = "{\"managingMembershipId\":" + manager + "}";
+      long version = manager("contract", "version", contract);
+      mockMvc
+          .perform(
+              jsonPatchAs("/api/contracts/" + contract + "/draft", body, cookie, (int) version))
+          .andExpect(status().isOk());
+      long visitVersion = manager("visit_coordination", "version", visit);
+      mockMvc
+          .perform(
+              jsonPatchAs(
+                  "/api/visit-coordinations/" + visit + "/manager",
+                  "{\"managerMembershipId\":" + manager + "}",
+                  cookie,
+                  (int) visitVersion))
+          .andExpect(status().isOk());
+    }
+
+    JsonNode returned = giveBack(delegation);
+
+    assertThat(results(returned))
+        .containsEntry("CUSTOMER" + customer, "ASSIGNEE_CHANGED")
+        .containsEntry("CONTRACT" + contract, "ASSIGNEE_CHANGED")
+        .containsEntry("VISIT" + visit, "ASSIGNEE_CHANGED");
+    assertThat(returned.get("status").asString()).isEqualTo("RETURNED");
+    assertThat(manager("customer", "managing_membership_id", customer)).isEqualTo(toId());
+    assertThat(manager("contract", "managing_membership_id", contract)).isEqualTo(toId());
+    assertThat(manager("visit_coordination", "manager_membership_id", visit)).isEqualTo(toId());
+  }
+
+  @Test
+  void 중개보조원의_방문은_위임했다가_그대로_돌려받는다() throws Exception {
+    from = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    long visit = visit(insertCustomer(office, owner.membership().getId(), "방문 고객"));
+    long delegation =
+        ok(TRANSFER, body("LEAVE", leave(), item("VISIT", visit, 1)))
+            .get("delegationId")
+            .longValue();
+    assertThat(manager("visit_coordination", "manager_membership_id", visit)).isEqualTo(toId());
+
+    assertThat(results(giveBack(delegation))).containsEntry("VISIT" + visit, "MOVED");
+
+    assertThat(manager("visit_coordination", "manager_membership_id", visit)).isEqualTo(fromId());
+  }
+
+  @Test
+  void 돌려받을_수_없는_종류는_위임할_때_거절하고_역할이_바뀐_위임은_닫지_않는다() throws Exception {
+    long kept = insertCustomer(office, fromId(), "위임한 고객");
+    long delegation =
+        ok(TRANSFER, body("LEAVE", leave(), item("CUSTOMER", kept, customerVersion(kept))))
+            .get("delegationId")
+            .longValue();
+    long refused = insertCustomer(office, fromId(), "남은 고객");
+    jdbcTemplate.update("UPDATE office_membership SET role = 'DEPUTY' WHERE id = ?", fromId());
+
+    JsonNode response =
+        ok(TRANSFER, body("LEAVE", leave(), item("CUSTOMER", refused, customerVersion(refused))));
+    assertThat(results(response)).containsEntry("CUSTOMER" + refused, "NOT_TRANSFERABLE");
+    assertThat(response.get("delegationId").isNull()).isTrue();
+    assertThat(manager("customer", "managing_membership_id", refused)).isEqualTo(fromId());
+    assertError(
+        mockMvc.perform(
+            jsonPostAs("/api/work/handover/delegations/" + delegation + "/return", "", cookie)),
+        ErrorCode.INVALID_TRANSITION);
+    assertThat(manager("work_delegation", "remaining_count", delegation)).isEqualTo(1);
+
+    jdbcTemplate.update("UPDATE office_membership SET role = 'AGENT' WHERE id = ?", fromId());
+    assertThat(results(giveBack(delegation))).containsEntry("CUSTOMER" + kept, "MOVED");
+    assertThat(manager("customer", "managing_membership_id", kept)).isEqualTo(fromId());
+  }
+
+  @Test
+  void 위임한_고객을_지우면_위임_항목과_최근_기록이_남지_않는다() throws Exception {
+    long gone = insertCustomer(office, fromId(), "지울 고객");
+    long kept = insertCustomer(office, fromId(), "남는 고객");
+    long delegation =
+        ok(
+                TRANSFER,
+                body(
+                    "LEAVE",
+                    leave(),
+                    item("CUSTOMER", gone, customerVersion(gone)),
+                    item("CUSTOMER", kept, customerVersion(kept))))
+            .get("delegationId")
+            .longValue();
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/home/recent",
+                "{\"targetType\":\"CUSTOMER\",\"targetId\":" + gone + "}",
+                cookie))
+        .andExpect(status().isNoContent());
+
+    mockMvc
+        .perform(
+            deleteAs("/api/customers/" + gone, cookie)
+                .header("If-Match", String.valueOf(customerVersion(gone))))
+        .andExpect(status().isNoContent());
+
+    assertThat(count("SELECT count(*) FROM customer WHERE id = ?", gone)).isZero();
+    assertThat(count("SELECT count(*) FROM recent_record WHERE target_id = ?", gone)).isZero();
+    assertThat(count("SELECT count(*) FROM work_delegation_item WHERE target_id = ?", gone))
+        .isZero();
+    assertThat(manager("work_delegation", "remaining_count", delegation)).isEqualTo(1);
+    JsonNode returned = giveBack(delegation);
+    assertThat(results(returned)).containsOnlyKeys("CUSTOMER" + kept);
+    assertThat(returned.get("status").asString()).isEqualTo("RETURNED");
+  }
+
+  private long count(String sql, long id) {
+    return jdbcTemplate.queryForObject(sql, Long.class, id);
+  }
 }

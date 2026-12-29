@@ -13,6 +13,11 @@ import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -237,5 +242,81 @@ class QuickRecordIntegrationTest extends CustomerIntegrationTestBase {
         .perform(authedGet(BASE, cookie))
         .andExpect(jsonPath("$.items.length()").value(1))
         .andExpect(jsonPath("$.items[0].name").value("대표 매물"));
+  }
+
+  private String storedResponse(String key) {
+    return jdbcTemplate.queryForObject(
+        "SELECT response_body::text FROM idempotency_record WHERE idempotency_key = ?",
+        String.class,
+        key);
+  }
+
+  @Test
+  void 멱등_기록에는_번호만_남고_지운_고객은_재전송으로_다시_보이지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    saveDefaults(cookie);
+    createCustomer(cookie, "같은 번호 고객", "010-7777-8888", owner.membership().getId());
+    String body = "{\"name\":\"지울 고객\",\"phone\":\"01077778888\"}";
+    long id = created("/customers", body, cookie, "quick-gone").get("customerId").longValue();
+
+    assertThat(storedResponse("quick-gone")).isEqualTo(String.valueOf(id));
+    mockMvc
+        .perform(
+            deleteAs("/api/customers/" + id, cookie)
+                .header("If-Match", String.valueOf(customerVersion(id))))
+        .andExpect(status().isNoContent());
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(BASE + "/customers", body, cookie).header("Idempotency-Key", "quick-gone")),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM customer", Long.class))
+        .isEqualTo(1);
+  }
+
+  @Test
+  void 매물을_같은_키로_동시에_보내면_하나만_만든다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    String body = "{\"name\":\"동시 매물\",\"categoryId\":" + categoryIdOf("APARTMENT") + "}";
+    var start = new CountDownLatch(1);
+    List<Long> ids = new ArrayList<>();
+    try (var pool = Executors.newFixedThreadPool(2)) {
+      List<Future<JsonNode>> calls = new ArrayList<>();
+      for (int i = 0; i < 2; i++) {
+        calls.add(
+            pool.submit(
+                () -> {
+                  start.await();
+                  return created("/properties", body, cookie, "same-property");
+                }));
+      }
+      start.countDown();
+      for (Future<JsonNode> call : calls) {
+        ids.add(call.get().get("propertyId").longValue());
+      }
+    }
+    assertThat(ids.get(0)).isEqualTo(ids.get(1));
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM property", Long.class))
+        .isEqualTo(1);
+    assertThat(storedResponse("same-property")).isEqualTo(String.valueOf(ids.get(0)));
+  }
+
+  @Test
+  void 같은_번호_고객이_더_있으면_알린다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    saveDefaults(cookie);
+    long member = owner.membership().getId();
+    for (int i = 0; i < 5; i++) {
+      createCustomer(cookie, "고객 " + i, "010-7777-8888", member);
+    }
+    String body = "{\"phone\":\"01077778888\"}";
+    JsonNode five = created("/customers", body, cookie, null);
+    assertThat(five.get("samePhoneCustomers")).hasSize(5);
+    assertThat(five.get("samePhoneHasMore").booleanValue()).isFalse();
+    JsonNode six = created("/customers", body, cookie, null);
+    assertThat(six.get("samePhoneCustomers")).hasSize(5);
+    assertThat(six.get("samePhoneHasMore").booleanValue()).isTrue();
   }
 }

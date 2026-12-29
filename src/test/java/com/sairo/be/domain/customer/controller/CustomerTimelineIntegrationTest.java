@@ -168,4 +168,15 @@ class CustomerTimelineIntegrationTest extends CustomerIntegrationTestBase {
         "cursor",
         "INVALID_FORMAT");
   }
+
+  @Test
+  void 상담_내용이_잘렸는지_알린다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long customer = insertCustomer(owner.office().getId(), owner.membership().getId(), "고객");
+    consultation(owner, customer, "가".repeat(200), "2026-02-01T00:00:00Z");
+    consultation(owner, customer, "나".repeat(201), "2026-02-02T00:00:00Z");
+    JsonNode items = timeline(customer, "?types=CONSULTATION", cookieOf(owner)).get("items");
+    assertThat(items.get(0).get("detailTruncated").booleanValue()).isTrue();
+    assertThat(items.get(1).get("detailTruncated").booleanValue()).isFalse();
+  }
 }

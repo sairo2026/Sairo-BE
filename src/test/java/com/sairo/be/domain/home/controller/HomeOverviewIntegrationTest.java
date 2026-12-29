@@ -179,4 +179,36 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
                 "SELECT count(*) FROM recent_record WHERE membership_id = ?", Long.class, member))
         .isEqualTo(50);
   }
+
+  @Test
+  void 열어_본_시각이_모두_같아도_쉰_개를_넘지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long member = owner.membership().getId();
+    jdbcTemplate.update(
+        "INSERT INTO recent_record (membership_id, office_id, target_type, target_id, viewed_at)"
+            + " SELECT ?, ?, 'CUSTOMER', 1000000 + n, '2026-01-01T00:00:00Z' FROM"
+            + " generate_series(1, 60) n",
+        member,
+        owner.office().getId());
+    open(cookieOf(owner), "CUSTOMER", insertCustomer(owner.office().getId(), member, "새 고객"));
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM recent_record WHERE membership_id = ?", Long.class, member))
+        .isEqualTo(50);
+  }
+
+  @Test
+  void 우선순위가_열_건을_넘으면_더_있다고_알린다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    for (int i = 0; i < 10; i++) {
+      task(owner, "밀린 업무 " + i, today.minusDays(1));
+    }
+    JsonNode ten = overview(cookieOf(owner), "");
+    assertThat(ten.get("priority")).hasSize(10);
+    assertThat(ten.get("priorityHasMore").booleanValue()).isFalse();
+    task(owner, "오늘 업무", today);
+    JsonNode eleven = overview(cookieOf(owner), "");
+    assertThat(eleven.get("priority")).hasSize(10);
+    assertThat(eleven.get("priorityHasMore").booleanValue()).isTrue();
+  }
 }

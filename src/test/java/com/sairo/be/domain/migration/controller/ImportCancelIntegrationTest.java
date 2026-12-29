@@ -470,4 +470,80 @@ class ImportCancelIntegrationTest extends ImportIntegrationTestBase {
     assertThat(body.get("notCancelled").isArray()).isTrue();
     assertThat(body.get("notCancelled").size()).isZero();
   }
+
+  @Test
+  void 가져온_고객의_문의와_연락_시간과_공유는_후속_작업이라_취소하지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    long batchId = readyCustomerBatch(cookie, "C-1,문의,,,", "C-2,시간,,,", "C-3,공유,,,", "C-4,취소,,,");
+    executeBatch(cookie, batchId);
+    jdbcTemplate.update(
+        "INSERT INTO customer_inquiry (office_id, customer_id, role, status, status_changed_at,"
+            + " created_by_membership_id, created_at, updated_at) VALUES (?, ?, 'DEMAND',"
+            + " 'INQUIRY', now(), ?, now(), now())",
+        office,
+        customerBySource("C-1"),
+        member);
+    jdbcTemplate.update(
+        "INSERT INTO customer_contact_hours (customer_id, office_id, windows, updated_at) VALUES"
+            + " (?, ?, '[]', now())",
+        customerBySource("C-2"),
+        office);
+    jdbcTemplate.update(
+        "INSERT INTO work_share (office_id, target_type, target_id, membership_id,"
+            + " shared_by_membership_id, created_at) VALUES (?, 'CUSTOMER', ?, ?, ?, now())",
+        office,
+        customerBySource("C-3"),
+        member,
+        member);
+
+    JsonNode result = cancel(cookie, batchId);
+
+    assertThat(result.get("cancelledCount").asInt()).isEqualTo(1);
+    assertThat(result.get("notCancelled")).hasSize(3);
+    result
+        .get("notCancelled")
+        .forEach(row -> assertThat(row.get("reason").asString()).isEqualTo("FOLLOW_UP_EDIT"));
+    assertThat(count("customer_inquiry")).isEqualTo(1);
+    assertThat(count("customer_contact_hours")).isEqualTo(1);
+    assertThat(count("work_share")).isEqualTo(1);
+  }
+
+  @Test
+  void 가져온_매물에_문의나_공유를_연결하면_취소하지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    long batchId =
+        readyPropertyBatch(cookie, "P1,문의,서울 1,,,,,", "P2,공유,서울 2,,,,,", "P3,취소,서울 3,,,,,");
+    executeBatch(cookie, batchId);
+    long customer = createCustomer(cookie, "문의 고객", "010-1111-2222", member);
+    jdbcTemplate.update(
+        "INSERT INTO customer_inquiry (office_id, customer_id, role, property_id, status,"
+            + " status_changed_at, created_by_membership_id, created_at, updated_at) VALUES (?, ?,"
+            + " 'OWNER', ?, 'INQUIRY', now(), ?, now(), now())",
+        office,
+        customer,
+        customerBySource("P1"),
+        member);
+    jdbcTemplate.update(
+        "INSERT INTO work_share (office_id, target_type, target_id, membership_id,"
+            + " shared_by_membership_id, created_at) VALUES (?, 'PROPERTY', ?, ?, ?, now())",
+        office,
+        customerBySource("P2"),
+        member,
+        member);
+
+    JsonNode result = cancel(cookie, batchId);
+
+    assertThat(result.get("cancelledCount").asInt()).isEqualTo(1);
+    assertThat(result.get("notCancelled")).hasSize(2);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM customer_inquiry WHERE property_id IS NOT NULL", Long.class))
+        .isEqualTo(1);
+  }
 }

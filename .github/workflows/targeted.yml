@@ -76,6 +76,9 @@ jobs:
             com.sairo.be.schema.CustomerReferenceIndexTest
             com.sairo.be.schema.DatabaseRuntimePolicyTest
             com.sairo.be.schema.V13UpgradeTest
+            com.sairo.be.schema.LargeTableMigrationTest
+            com.sairo.be.domain.migration.controller.ImportCancel*
+            com.sairo.be.global.support.Idempotent*
         run: |
           set -euo pipefail
           args=()

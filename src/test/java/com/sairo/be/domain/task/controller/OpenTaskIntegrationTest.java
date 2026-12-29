@@ -21,6 +21,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
 class OpenTaskIntegrationTest extends CustomerIntegrationTestBase {
@@ -143,5 +144,166 @@ class OpenTaskIntegrationTest extends CustomerIntegrationTestBase {
         "UPDATE task SET assignee_membership_id = ? WHERE id = ?", taker.membership().getId(), id);
     assertThat(waiting(owner)).isZero();
     assertError(act(id + "/take", cookieOf(owner), 1), ErrorCode.INVALID_TRANSITION);
+  }
+
+  private void share(long id, List<Long> expected, List<Long> desired) throws Exception {
+    mockMvc
+        .perform(
+            jsonPutAs(
+                "/api/work/shares/TASK/" + id,
+                "{\"expectedMembershipIds\":" + expected + ",\"membershipIds\":" + desired + "}",
+                cookieOf(owner),
+                null))
+        .andExpect(status().isOk());
+  }
+
+  private long version(long id) {
+    return jdbcTemplate.queryForObject("SELECT version FROM task WHERE id = ?", Long.class, id);
+  }
+
+  private long openRows(long id) {
+    return jdbcTemplate.queryForObject(
+        "SELECT count(*) FROM open_task WHERE task_id = ?", Long.class, id);
+  }
+
+  @Test
+  void 올린_업무를_참여자와_공유하면_공개가_끝나고_공유를_풀어도_다시_나오지_않는다() throws Exception {
+    long id = create();
+    share(id, List.of(), List.of(taker.membership().getId()));
+
+    assertThat(waiting(owner)).isZero();
+    assertError(act(id + "/take", cookieOf(owner), version(id)), ErrorCode.INVALID_TRANSITION);
+    share(id, List.of(taker.membership().getId()), List.of());
+    assertThat(waiting(owner)).isZero();
+    assertThat(openRows(id)).isZero();
+  }
+
+  @Test
+  void 올린_업무의_담당자를_바꿨다가_되돌려도_공개_목록에_다시_나오지_않는다() throws Exception {
+    long viaWork = create();
+    long viaEdit = create();
+    for (TestData.Staff next : List.of(taker, opener)) {
+      long to = next.membership().getId();
+      mockMvc
+          .perform(
+              jsonPostAs(
+                  "/api/work/reassign",
+                  "{\"toMembershipId\":"
+                      + to
+                      + ",\"items\":[{\"targetType\":\"TASK\",\"targetId\":"
+                      + viaWork
+                      + ",\"version\":"
+                      + version(viaWork)
+                      + "}]}",
+                  cookieOf(owner)))
+          .andExpect(status().isOk());
+      mockMvc
+          .perform(
+              jsonPatchAs(
+                  "/api/tasks/" + viaEdit,
+                  "{\"assigneeMembershipId\":" + to + "}",
+                  cookieOf(owner),
+                  (int) version(viaEdit)))
+          .andExpect(status().isOk());
+    }
+
+    assertThat(waiting(owner)).isZero();
+    assertThat(openRows(viaWork)).isZero();
+    assertThat(openRows(viaEdit)).isZero();
+    assertError(
+        act(viaWork + "/take", cookieOf(taker), version(viaWork)), ErrorCode.INVALID_TRANSITION);
+  }
+
+  @Test
+  void 참여자를_정해_공유한_업무와_내가_맡기의_응답은_바뀌지_않는다() throws Exception {
+    JsonNode created =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(
+                    jsonPostAs(
+                        "/api/tasks/shared",
+                        "{\"title\":\"같이 할 일\",\"dueDate\":\"2027-01-10\","
+                            + "\"participantMembershipIds\":["
+                            + taker.membership().getId()
+                            + "]}",
+                        cookieOf(owner)))
+                .andExpect(status().isCreated())
+                .andReturn());
+    assertThat(created.propertyNames())
+        .containsExactlyInAnyOrder("task", "participantMembershipIds");
+    assertThat(created.get("task").propertyNames())
+        .containsExactlyInAnyOrder(
+            "taskId",
+            "officeId",
+            "title",
+            "assigneeMembershipId",
+            "dueDate",
+            "dueTime",
+            "relatedCustomerId",
+            "relatedPropertyId",
+            "memo",
+            "status",
+            "sourceType",
+            "sourceId",
+            "completedAt",
+            "createdAt",
+            "updatedAt",
+            "version");
+    long id = created.get("task").get("taskId").longValue();
+    assertThat(openRows(id)).isZero();
+    assertThat(waiting(owner)).isZero();
+
+    JsonNode claimed =
+        AuthFlowSupport.json(
+            act(id + "/claim", cookieOf(taker), 1).andExpect(status().isOk()).andReturn());
+    assertThat(claimed.propertyNames()).containsExactlyInAnyOrder("changed", "unchanged", "items");
+    assertThat(claimed.get("items").get(0).propertyNames())
+        .containsExactlyInAnyOrder(
+            "targetType",
+            "targetId",
+            "previousAssigneeMembershipId",
+            "assigneeMembershipId",
+            "version",
+            "changed");
+    JsonNode listed =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(authedGet("/api/tasks?view=SHARED", cookieOf(owner)))
+                    .andExpect(status().isOk())
+                    .andReturn())
+            .get("items")
+            .get(0);
+    assertThat(listed.get("scope").asString()).isEqualTo("SHARED");
+    assertThat(listed.get("claimed").booleanValue()).isTrue();
+    assertThat(listed.propertyNames())
+        .containsExactlyInAnyOrder(
+            "taskId",
+            "title",
+            "assigneeMembershipId",
+            "assigneeName",
+            "dueDate",
+            "dueTime",
+            "relatedCustomerId",
+            "relatedCustomerName",
+            "relatedPropertyId",
+            "relatedPropertyName",
+            "memo",
+            "completedAt",
+            "status",
+            "sourceType",
+            "sourceId",
+            "officeId",
+            "createdAt",
+            "updatedAt",
+            "version",
+            "scope",
+            "shared",
+            "claimed",
+            "assignedByMembershipId",
+            "assignedByName",
+            "assignedAt",
+            "originMembershipId",
+            "originName");
+    assertThat(openRows(id)).isZero();
   }
 }

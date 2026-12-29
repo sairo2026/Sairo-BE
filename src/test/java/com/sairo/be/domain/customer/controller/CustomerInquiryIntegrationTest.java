@@ -3,6 +3,7 @@ package com.sairo.be.domain.customer.controller;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -15,6 +16,8 @@ import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataIntegrityViolationException;
+import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
 class CustomerInquiryIntegrationTest extends CustomerIntegrationTestBase {
@@ -177,5 +180,70 @@ class CustomerInquiryIntegrationTest extends CustomerIntegrationTestBase {
                 Long.class,
                 customer))
         .isEqualTo(2);
+  }
+
+  @Test
+  void 문의가_있는_고객과_매물은_DB에서도_함께_지워지지_않는다() throws Exception {
+    long property = createProperty(cookie, "내놓은 집", categoryIdOf("APARTMENT"));
+    long inquiry = create(customer, "{\"role\":\"OWNER\",\"propertyId\":" + property + "}");
+    assertThatThrownBy(() -> jdbcTemplate.update("DELETE FROM customer WHERE id = ?", customer))
+        .isInstanceOf(DataIntegrityViolationException.class);
+    jdbcTemplate.update("DELETE FROM entity_lifecycle_event WHERE property_id = ?", property);
+    assertThatThrownBy(() -> jdbcTemplate.update("DELETE FROM property WHERE id = ?", property))
+        .isInstanceOf(DataIntegrityViolationException.class);
+    mockMvc
+        .perform(deleteAs("/api/properties/" + property, cookie).header("If-Match", "1"))
+        .andExpect(status().isNoContent());
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT property_id FROM customer_inquiry WHERE id = ?", Long.class, inquiry))
+        .isEqualTo(property);
+  }
+
+  @Test
+  void 문의_등록의_재전송은_지금_문의를_돌려주고_멱등_기록에는_번호만_남긴다() throws Exception {
+    String body = "{\"role\":\"DEMAND\",\"title\":\"역삼 전세\",\"statusNote\":\"메모\"}";
+    long id = 0;
+    for (int i = 0; i < 2; i++) {
+      JsonNode saved =
+          AuthFlowSupport.json(
+              mockMvc
+                  .perform(
+                      jsonPostAs(url(customer), body, cookie)
+                          .header("Idempotency-Key", "inquiry-1"))
+                  .andExpect(status().isCreated())
+                  .andExpect(jsonPath("$.title").value("역삼 전세"))
+                  .andReturn());
+      id = saved.get("inquiryId").longValue();
+    }
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT response_body::text FROM idempotency_record WHERE idempotency_key ="
+                    + " 'inquiry-1'",
+                String.class))
+        .isEqualTo(String.valueOf(id));
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM customer_inquiry", Long.class))
+        .isEqualTo(1);
+  }
+
+  @Test
+  void 문의_이력이_쉰_건을_넘으면_더_있다고_알린다() throws Exception {
+    long inquiry = create(customer, "{\"role\":\"DEMAND\"}");
+    String insert =
+        "INSERT INTO customer_inquiry_event (inquiry_id, from_status, to_status,"
+            + " actor_membership_id, created_at) SELECT ?, 'INQUIRY', 'CONTACTED', ?, now() FROM"
+            + " generate_series(1, ?)";
+    long member = owner.membership().getId();
+    String history = url(customer) + "/" + inquiry + "/history";
+    jdbcTemplate.update(insert, inquiry, member, 50);
+    mockMvc
+        .perform(authedGet(history, cookie))
+        .andExpect(jsonPath("$.items.length()").value(50))
+        .andExpect(jsonPath("$.hasMore").value(false));
+    jdbcTemplate.update(insert, inquiry, member, 1);
+    mockMvc
+        .perform(authedGet(history, cookie))
+        .andExpect(jsonPath("$.items.length()").value(50))
+        .andExpect(jsonPath("$.hasMore").value(true));
   }
 }

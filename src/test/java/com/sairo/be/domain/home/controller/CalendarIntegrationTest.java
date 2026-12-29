@@ -227,4 +227,157 @@ class CalendarIntegrationTest extends CustomerIntegrationTestBase {
         "cursor",
         "INVALID_FORMAT");
   }
+
+  private void feeTransaction(long fee, String type, long amount, Long supersedes, long member) {
+    jdbcTemplate.update(
+        "INSERT INTO contract_fee_transaction (fee_id, transaction_type, amount, actual_date,"
+            + " supersedes_transaction_id, correction_reason, recorded_by_membership_id) VALUES"
+            + " (?, ?, ?, '2026-01-05', ?, ?, ?)",
+        fee,
+        type,
+        amount,
+        supersedes,
+        supersedes == null ? null : "정정",
+        member);
+  }
+
+  private void feeRevision(long fee, String type, String effective, long total, long member) {
+    jdbcTemplate.update(
+        "INSERT INTO contract_fee_revision (fee_id, revision_type, effective_date,"
+            + " agreed_fee_amount, supply_amount, tax_amount, total_amount, reason,"
+            + " recorded_by_membership_id) VALUES (?, ?, CAST(? AS date), ?, ?, 0, ?, '조정', ?)",
+        fee,
+        type,
+        effective,
+        total,
+        total,
+        total,
+        member);
+  }
+
+  private boolean feeDone(Cookie cookie) throws Exception {
+    JsonNode items =
+        get("/api/calendar/items?types=SETTLEMENT&includeDone=true&" + RANGE, cookie).get("items");
+    assertThat(kinds(items)).containsExactly("FEE_DUE");
+    boolean done = items.get(0).get("done").booleanValue();
+    assertThat(get("/api/calendar/items?types=SETTLEMENT&" + RANGE, cookie).get("items"))
+        .hasSize(done ? 0 : 1);
+    assertThat(get("/api/calendar/days?types=SETTLEMENT&" + RANGE, cookie).get("days"))
+        .hasSize(done ? 0 : 1);
+    return done;
+  }
+
+  @Test
+  void 보수_일정은_잔금_상태가_아니라_지금_청구액과_순수납으로_완료를_정한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long member = owner.membership().getId();
+    long contract =
+        contract(owner, createProperty(cookie, "보수 매물", categoryIdOf("APARTMENT")), "SIGNED");
+    jdbcTemplate.update(
+        "UPDATE contract SET settlement_status = 'COMPLETE' WHERE id = ?", contract);
+    long party =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO contract_party (contract_id, side, sequence_no, name) VALUES (?,"
+                + " 'SELLER_LANDLORD', 1, '당사자') RETURNING id",
+            Long.class,
+            contract);
+    long fee =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO contract_fee (contract_id, payer_type, payer_party_id,"
+                + " agreed_fee_amount, vat_included, supply_amount, tax_amount, total_amount,"
+                + " billed_at, due_at) VALUES (?, 'SELLER_LANDLORD', ?, 100, false, 100, 0, 100,"
+                + " '2026-01-01', '2027-01-15') RETURNING id",
+            Long.class,
+            contract,
+            party);
+    feeRevision(fee, "INITIAL", "2026-01-01", 100, member);
+
+    assertThat(feeDone(cookie)).isFalse();
+    feeTransaction(fee, "RECEIPT", 100, null, member);
+    assertThat(feeDone(cookie)).isTrue();
+    feeTransaction(fee, "REFUND", 30, null, member);
+    assertThat(feeDone(cookie)).isFalse();
+    feeTransaction(fee, "ADJUSTMENT", 30, null, member);
+    assertThat(feeDone(cookie)).isFalse();
+    feeRevision(fee, "ADJUSTED", "2026-01-10", 70, member);
+    assertThat(feeDone(cookie)).isTrue();
+    long receipt =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM contract_fee_transaction WHERE transaction_type = 'RECEIPT'",
+            Long.class);
+    feeTransaction(fee, "RECEIPT", 90, receipt, member);
+    assertThat(feeDone(cookie)).isFalse();
+    feeRevision(fee, "ADJUSTED", "2027-06-01", 10, member);
+    assertThat(feeDone(cookie)).isFalse();
+  }
+
+  @Test
+  void 끝난_항목을_빼면_방문과_납부와_잔금도_목록과_건수에서_빠진다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long property = createProperty(cookie, "달력 매물", categoryIdOf("APARTMENT"));
+    long customer = insertCustomer(owner.office().getId(), owner.membership().getId(), "달력 고객");
+    long finished = visit(owner, customer, property, "2027-01-11T01:00:00Z");
+    jdbcTemplate.update("UPDATE visit_schedule_item SET result = 'NO_SHOW' WHERE id = ?", finished);
+    visit(owner, customer, property, "2027-01-12T01:00:00Z");
+    long contract = contract(owner, property, "SIGNED");
+    jdbcTemplate.update(
+        "INSERT INTO contract_payment_schedule (contract_id, installment_type, scheduled_date,"
+            + " scheduled_amount) VALUES (?, 'DEPOSIT', '2027-01-05', 100), (?, 'INTERIM',"
+            + " '2027-01-06', 100), (?, 'BALANCE', '2027-01-20', 800)",
+        contract,
+        contract,
+        contract);
+    jdbcTemplate.update(
+        "INSERT INTO contract_payment_transaction (schedule_id, actual_amount, actual_date,"
+            + " confirmed_by_membership_id) SELECT id, scheduled_amount, '2027-01-05', ? FROM"
+            + " contract_payment_schedule WHERE contract_id = ? AND installment_type <> 'INTERIM'",
+        owner.membership().getId(),
+        contract);
+
+    assertThat(kinds(get("/api/calendar/items?" + RANGE, cookie).get("items")))
+        .containsExactly("CONTRACT_SIGNED", "PAYMENT_DUE", "VISIT", "LEASE_START");
+    List<String> dates = new ArrayList<>();
+    get("/api/calendar/days?" + RANGE, cookie)
+        .get("days")
+        .forEach(day -> dates.add(day.get("date").asString()));
+    assertThat(dates).containsExactly("2027-01-03", "2027-01-06", "2027-01-12", "2027-01-20");
+    assertThat(get("/api/calendar/items?includeDone=true&" + RANGE, cookie).get("items"))
+        .hasSize(7);
+  }
+
+  @Test
+  void 월말_자정의_방문은_서울_날짜로_한_달에만_나온다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long property = createProperty(cookie, "월말 매물", categoryIdOf("APARTMENT"));
+    long customer = insertCustomer(owner.office().getId(), owner.membership().getId(), "월말 고객");
+    long last = visit(owner, customer, property, "2027-01-31T14:59:00Z");
+    long next = visit(owner, customer, property, "2027-01-31T15:00:00Z");
+    JsonNode january = get("/api/calendar/items?" + RANGE, cookie).get("items");
+    JsonNode february =
+        get("/api/calendar/items?from=2027-02-01&to=2027-02-28", cookie).get("items");
+    assertThat(january).hasSize(1);
+    assertThat(january.get(0).get("id").longValue()).isEqualTo(last);
+    assertThat(january.get(0).get("time").asString()).isEqualTo("23:59");
+    assertThat(february).hasSize(1);
+    assertThat(february.get(0).get("id").longValue()).isEqualTo(next);
+    assertThat(february.get(0).get("time").asString()).isEqualTo("00:00");
+  }
+
+  @Test
+  void 중개보조원은_본인이_맡은_방문만_본다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    Cookie cookie = cookieOf(owner);
+    long property = createProperty(cookie, "방문 매물", categoryIdOf("APARTMENT"));
+    long customer = insertCustomer(owner.office().getId(), owner.membership().getId(), "방문 고객");
+    long own = visit(deputy, customer, property, "2027-01-11T01:00:00Z");
+    visit(owner, customer, property, "2027-01-12T01:00:00Z");
+    JsonNode items = get("/api/calendar/items?" + RANGE, cookieOf(deputy)).get("items");
+    assertThat(items).hasSize(1);
+    assertThat(items.get(0).get("id").longValue()).isEqualTo(own);
+    assertThat(get("/api/calendar/days?" + RANGE, cookieOf(deputy)).get("days")).hasSize(1);
+  }
 }
