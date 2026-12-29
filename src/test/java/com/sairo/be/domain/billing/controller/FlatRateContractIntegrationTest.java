@@ -693,6 +693,8 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
     String orderId =
         jdbcTemplate.queryForObject("SELECT pg_order_id FROM billing_charge_attempt", String.class);
     paymentGateway.resolve(orderId, PaymentStatus.SUCCEEDED);
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = attempted_at - interval '5 minutes'");
     billingJob.runReconciliation();
     assertThat(
             count(

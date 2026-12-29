@@ -528,6 +528,9 @@ class TossPaymentGatewayTest {
 
     respond(400, "{\"code\":\"DUPLICATED_ORDER_ID\"}");
     assertThat(gateway.charge(command).status()).isEqualTo(PaymentStatus.VERIFYING);
+
+    respond(400, "{\"code\":\"ALREADY_PROCESSED_PAYMENT\"}");
+    assertThat(gateway.charge(command).status()).isEqualTo(PaymentStatus.VERIFYING);
   }
 
   @Test

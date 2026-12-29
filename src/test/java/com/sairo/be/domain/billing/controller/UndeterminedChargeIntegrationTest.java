@@ -80,6 +80,8 @@ class UndeterminedChargeIntegrationTest extends PaymentTestBase {
 
     // 토스가 늦게 승인했다. 다음 결과 확인이 같은 주문으로 확정한다.
     paymentGateway.recordApproval(orderId, "late-payment-key", 39_900);
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = attempted_at - interval '5 minutes'");
     jobService.runReconciliation();
 
     assertThat(invoiceStatus()).isEqualTo("PAID");

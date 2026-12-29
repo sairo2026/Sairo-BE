@@ -139,6 +139,7 @@ RULE
     echo "${PGPASSWORD:-}" >> "${STUB_DIR}/psql-passwords"
     if grep -q "WHERE l.name = 'billing-cycle'" "${STUB_DIR}/psql-last-input"; then
       echo "BILLING CYCLE checked" >> "${STUB_DIR}/docker.log"
+      [ -z "${STUB_ANSWER_SECONDS:-}" ] || /bin/sleep "${STUB_ANSWER_SECONDS}"
       answers="${STUB_DIR}/billing-cycle"
       if [ -s "${answers}" ]; then
         head -n 1 "${answers}"
@@ -147,6 +148,8 @@ RULE
         echo "billing-cycle:idle"
       fi
     elif grep -q "FROM public.import_batch b" "${STUB_DIR}/psql-last-input"; then
+      echo "checked" >> "${STUB_DIR}/work-checks"
+      [ -z "${STUB_ANSWER_SECONDS:-}" ] || /bin/sleep "${STUB_ANSWER_SECONDS}"
       answers="${STUB_DIR}/running-imports"
       if [ -s "${answers}" ]; then
         head -n 1 "${answers}"
@@ -3985,6 +3988,31 @@ class DeployScriptTests(unittest.TestCase):
         last_check = max(i for i, line in enumerate(log) if line == "BILLING CYCLE checked")
         self.assertLess(last_check, min(i for i, line in enumerate(log) if " up " in line and "api-ops-alt" in line))
 
+    def test_waiting_ends_by_elapsed_time_when_each_check_is_slow(self):
+        limits = {"BILLING_CYCLE_WAIT_SECONDS": "20", "WORK_DRAIN_SECONDS": "20", "STUB_ANSWER_SECONDS": "9"}
+        with self.subTest(wait="billing cycle"):
+            self.split_ready()
+            (self.stub / "billing-cycle").write_text("billing-cycle:running:300\n", encoding="utf-8")
+
+            result = self.run_deploy(extra_env=limits)
+
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(self.docker_log().splitlines().count("BILLING CYCLE checked"), 3)
+            self.assertEqual(self.started(), [])
+        with self.subTest(wait="running work"):
+            self.reset_run_state()
+            self.split_ready()
+            self.set_healthy(OLD_TAG)
+            (self.stub / "healthy-ops-tags").write_text(NEW_TAG + "\n", encoding="utf-8")
+            (self.stub / "running-imports").write_text("imports:1;locks:0;charges:0\n", encoding="utf-8")
+            (self.stub / "work-checks").unlink(missing_ok=True)
+
+            result = self.run_deploy(extra_env=limits)
+
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("ACTION REQUIRED: api-ops-alt is left running", result.stderr)
+            self.assertEqual((self.stub / "work-checks").read_text(encoding="utf-8").count("checked"), 3)
+
     def test_new_operator_never_starts_beside_an_unfinished_billing_cycle(self):
         for answer in ("billing-cycle:running:300", "billing-cycle:overrun", "failed"):
             with self.subTest(answer=answer):
@@ -4026,7 +4054,8 @@ class DeployScriptTests(unittest.TestCase):
         work = seconds(r"WORK_DRAIN_SECONDS:-(\d+)", script)
         cycle = seconds(r"BILLING_CYCLE_WAIT_SECONDS:-(\d+)", script)
         migration = seconds(r"MIGRATION_LIMIT_SECONDS=(\d+)", script)
-        total = migration + 3 * 180 + cycle + 2 * (drain + work + answers + grace)
+        last_check = 5 + seconds(r"WAIT_QUERY_LIMIT_SECONDS=(\d+)", script) + 5
+        total = migration + 3 * 180 + cycle + last_check + 2 * (drain + work + last_check + answers + grace)
         self.assertLessEqual(total, 3600)
 
     def test_reverted_operator_with_running_work_is_left_running(self):

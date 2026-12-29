@@ -43,6 +43,8 @@ public class StubPaymentGateway implements PaymentGateway {
   private final AtomicBoolean blockNextIssue = new AtomicBoolean();
   private final AtomicReference<RuntimeException> cancelFailure = new AtomicReference<>();
   private final Map<String, Long> approvedAmounts = new ConcurrentHashMap<>();
+  private final Map<String, Integer> approvals = new ConcurrentHashMap<>();
+  private final Map<String, String> approvedKeys = new ConcurrentHashMap<>();
   private final Map<String, Long> cancelledAmounts = new ConcurrentHashMap<>();
   private final Map<String, String> orderByPaymentKey = new ConcurrentHashMap<>();
   private final Map<String, List<CancelRecord>> cancelRecords = new ConcurrentHashMap<>();
@@ -176,6 +178,7 @@ public class StubPaymentGateway implements PaymentGateway {
     orders.put(orderId, new PaymentResult(PaymentStatus.SUCCEEDED, paymentKey, null));
     approvedAmounts.put(orderId, amount);
     orderByPaymentKey.put(paymentKey, orderId);
+    approve(orderId, "recorded");
   }
 
   public void respondToCancelWith(PaymentStatus status) {
@@ -202,6 +205,27 @@ public class StubPaymentGateway implements PaymentGateway {
     return List.copyOf(deletedBillingKeys);
   }
 
+  public int approvals() {
+    return approvals.values().stream().mapToInt(Integer::intValue).sum();
+  }
+
+  private PaymentResult replayIfApproved(String orderId, String idempotencyKey) {
+    PaymentResult known = orders.get(orderId);
+    if (!approvals.containsKey(orderId)
+        || known == null
+        || known.status() != PaymentStatus.SUCCEEDED) {
+      return null;
+    }
+    return idempotencyKey.equals(approvedKeys.get(orderId))
+        ? known
+        : new PaymentResult(PaymentStatus.VERIFYING, known.paymentKey(), null);
+  }
+
+  private void approve(String orderId, String idempotencyKey) {
+    approvals.merge(orderId, 1, Integer::sum);
+    approvedKeys.put(orderId, idempotencyKey);
+  }
+
   public List<ChargeCommand> charges() {
     return List.copyOf(charges);
   }
@@ -214,6 +238,8 @@ public class StubPaymentGateway implements PaymentGateway {
     orders.clear();
     cancels.clear();
     approvedAmounts.clear();
+    approvals.clear();
+    approvedKeys.clear();
     cancelledAmounts.clear();
     orderByPaymentKey.clear();
     cancelRecords.clear();
@@ -273,11 +299,16 @@ public class StubPaymentGateway implements PaymentGateway {
           new PaymentResult(PaymentStatus.VERIFYING, "stub-payment-" + command.orderId(), null));
       throw failure;
     }
+    PaymentResult replayed = replayIfApproved(command.orderId(), command.idempotencyKey());
+    if (replayed != null) {
+      return replayed;
+    }
     PaymentStatus status = nextStatus.get();
     String code = status == PaymentStatus.FAILED ? failureCode.get() : null;
     PaymentResult result = new PaymentResult(status, "stub-payment-" + command.orderId(), code);
     orders.put(command.orderId(), result);
     if (status == PaymentStatus.SUCCEEDED) {
+      approve(command.orderId(), command.idempotencyKey());
       approvedAmounts.put(command.orderId(), command.amount());
       orderByPaymentKey.put(result.paymentKey(), command.orderId());
     }
@@ -294,10 +325,17 @@ public class StubPaymentGateway implements PaymentGateway {
           new PaymentResult(PaymentStatus.VERIFYING, command.paymentKey(), null));
       throw failure;
     }
+    PaymentResult replayed = replayIfApproved(command.orderId(), command.orderId());
+    if (replayed != null) {
+      return replayed;
+    }
     PaymentStatus status = nextStatus.get();
     String code = status == PaymentStatus.FAILED ? failureCode.get() : null;
     PaymentResult result = new PaymentResult(status, command.paymentKey(), code);
     orders.put(command.orderId(), result);
+    if (status == PaymentStatus.SUCCEEDED) {
+      approve(command.orderId(), command.orderId());
+    }
     return result;
   }
 

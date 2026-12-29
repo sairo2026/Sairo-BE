@@ -42,6 +42,7 @@ DB_MIGRATOR_USERNAME=boundary_migrator
 SPLIT_MIGRATOR_PASSWORD=isolated-migrator
 db_split_query() { as_role "$1" "$2" -f -; }
 OPEN_TRANSACTION_SECONDS=3
+WAIT_QUERY_LIMIT_SECONDS=30
 IDLE_WORK="imports:0;locks:0;charges:0"
 stops=0
 blocked=0

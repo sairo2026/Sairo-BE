@@ -14,6 +14,7 @@ import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.repository.OfficeMembershipRepository;
 import com.sairo.be.domain.office.repository.OfficeRepository;
 import com.sairo.be.global.port.MailDeliveryException;
+import com.sairo.be.global.port.PaymentGatewayRouter;
 import com.sairo.be.global.port.stub.StubMailSender;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
@@ -41,6 +42,7 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
 
   @Autowired private JdbcClient jdbcClient;
   @Autowired private SystemJobRunService jobRunService;
+  @Autowired private PaymentGatewayRouter router;
   @Autowired private StubMailSender mailSender;
   @Autowired private OfficeRepository officeRepository;
   @Autowired private OfficeMembershipRepository officeMembershipRepository;
@@ -56,7 +58,8 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
   void seed() {
     mailSender.clear();
     service =
-        new ReconciliationAlertService(jdbcClient, jobRunService, mailSender, "ops@sairo.test");
+        new ReconciliationAlertService(
+            jdbcClient, jobRunService, router, mailSender, "ops@sairo.test");
     fixtures = new BillingFixtures(jdbcTemplate);
     fixtures.purchaseTerms(BillingFixtures.PURCHASE_TERMS_VERSION);
     owner =
@@ -181,6 +184,7 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
         new ReconciliationAlertService(
             jdbcClient,
             jobRunService,
+            router,
             message -> {
               sends.incrementAndGet();
               throw MailDeliveryException.uncertainProviderOutcome("SES_500");
@@ -472,7 +476,7 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
   @Test
   void 메일_주소가_없으면_메일은_보내지_않고_장애_건과_로그만_남긴다() {
     ReconciliationAlertService noMail =
-        new ReconciliationAlertService(jdbcClient, jobRunService, mailSender, "");
+        new ReconciliationAlertService(jdbcClient, jobRunService, router, mailSender, "");
     entry("PG_ONLY", "ORDER-N1", null, 0, 33_000);
 
     ScanResult result = noMail.scan(NOW);

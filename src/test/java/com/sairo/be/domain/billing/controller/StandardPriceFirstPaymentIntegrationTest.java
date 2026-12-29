@@ -1133,16 +1133,28 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
 
     billingJob.runRetries(clock.instant());
     assertThat(paymentGateway.charges()).hasSize(2);
+    assertHoldAlertOpen(invoiceId, true);
     clock.runFrom(closedAt.plus(Duration.ofDays(1)));
     assertThat(reconciliation.run(TimeRules.displayDate(closedAt))).isTrue();
     billingJob.runRetries(clock.instant());
     assertThat(paymentGateway.charges()).hasSize(2);
+    assertHoldAlertOpen(invoiceId, true);
 
     settleByOperator();
+    assertHoldAlertOpen(invoiceId, false);
     billingJob.runRetries(clock.instant());
     assertThat(paymentGateway.charges()).hasSize(3);
     assertThat(paymentGateway.charges().getLast().orderId()).isNotEqualTo(orderId);
     assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+  }
+
+  private void assertHoldAlertOpen(long invoiceId, boolean open) {
+    reconciliationAlerts.scan(clock.instant());
+    assertThat(
+            count(
+                "SELECT count(*) FROM incident_log WHERE title LIKE ? AND status = 'DETECTED'",
+                "%CHARGE_ORDER_ON_HOLD:invoice:" + invoiceId))
+        .isEqualTo(open ? 1 : 0);
   }
 
   private void settleByOperator() {
@@ -1618,6 +1630,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     pay(principal);
     replaceCard(office);
 
+    clock.runFrom(clock.instant().plus(Duration.ofMinutes(5)));
     paymentGateway.resolve(paymentGateway.charges().getLast().orderId(), PaymentStatus.SUCCEEDED);
     long invoiceId =
         jdbcTemplate.queryForObject(
@@ -2046,6 +2059,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     billingJob.runRetries(clock.instant());
     assertThat(paymentGateway.charges()).hasSize(1);
 
+    clock.runFrom(clock.instant().plus(Duration.ofMinutes(5)));
     paymentGateway.resolve(paymentGateway.charges().getFirst().orderId(), PaymentStatus.SUCCEEDED);
     long invoiceId = jdbcTemplate.queryForObject("SELECT id FROM billing_invoice", Long.class);
     assertThat(chargeService.reconcile(invoiceId)).isPresent();

@@ -242,6 +242,9 @@ class ImportSupportQuoteAndPaymentIntegrationTest extends SupportIntegrationTest
     assertThat(supportStatus(requestId)).isEqualTo("ACCEPTED");
 
     paymentGateway.resolve(order.get("paymentOrderId").asString(), PaymentStatus.SUCCEEDED);
+    jdbcTemplate.update(
+        "UPDATE system_job_run SET started_at = started_at - interval '5 minutes'"
+            + " WHERE job_name = 'import-support-payment'");
     confirm(cookie, requestId, confirmBody(order))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.status").value("PAID"));

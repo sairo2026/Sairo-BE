@@ -181,6 +181,7 @@ class BillingRecoveryScenarioIntegrationTest extends AuthIntegrationTestBase {
             String.class,
             invoiceId);
     gateway.resolve(orderId, PaymentStatus.SUCCEEDED);
+    ageInFlight(Duration.ofMinutes(5));
     doAnswer(
             invocation -> {
               PaymentResult result = (PaymentResult) invocation.callRealMethod();
@@ -219,6 +220,7 @@ class BillingRecoveryScenarioIntegrationTest extends AuthIntegrationTestBase {
         jdbcTemplate.queryForObject(
             "SELECT amount FROM billing_invoice WHERE id = ?", Long.class, invoiceId);
     gateway.resolve(orderId, PaymentStatus.SUCCEEDED);
+    ageInFlight(Duration.ofMinutes(5));
 
     chargeService.reconcile(invoiceId);
 
@@ -318,6 +320,7 @@ class BillingRecoveryScenarioIntegrationTest extends AuthIntegrationTestBase {
             String.class,
             invoiceId);
     gateway.resolve(orderId, PaymentStatus.FAILED);
+    ageInFlight(Duration.ofMinutes(5));
     return invoiceId;
   }
 

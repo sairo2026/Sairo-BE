@@ -55,7 +55,7 @@ public class BillingChargeAttempt {
   @Column(name = "pg_order_id", nullable = false, length = 64, updatable = false)
   private String pgOrderId;
 
-  @Column(name = "idempotency_key", nullable = false, length = 36, updatable = false)
+  @Column(name = "idempotency_key", nullable = false, length = 36)
   private String idempotencyKey;
 
   @Column(name = "resolved_at")
@@ -127,6 +127,11 @@ public class BillingChargeAttempt {
 
   public boolean isOrderNotFound() {
     return result == AttemptResult.FAILED && PaymentGateway.ORDER_NOT_FOUND.equals(failureReason);
+  }
+
+  public void resendWithNewKey(String newIdempotencyKey, Instant now) {
+    resend(now);
+    this.idempotencyKey = newIdempotencyKey;
   }
 
   public void resend(Instant now) {

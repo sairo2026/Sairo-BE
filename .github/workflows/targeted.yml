@@ -68,6 +68,7 @@ jobs:
             com.sairo.be.global.error.ErrorCodeTest
             com.sairo.be.global.port.*
             com.sairo.be.global.support.PaymentSendLockIntegrationTest
+            com.sairo.be.scenario.LaunchScenarioBillingIntegrationTest
             com.sairo.be.schema.DatabaseRuntimePolicyTest
         run: |
           set -euo pipefail
