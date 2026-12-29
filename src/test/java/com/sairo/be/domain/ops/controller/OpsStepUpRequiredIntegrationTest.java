@@ -2,7 +2,9 @@ package com.sairo.be.domain.ops.controller;
 
 import static com.sairo.be.support.AuthFlowSupport.json;
 import static com.sairo.be.support.AuthFlowSupport.jsonPost;
+import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
@@ -17,14 +19,20 @@ import com.sairo.be.support.OpsConsoleTestBase;
 import com.sairo.be.support.ReauthenticationCheck;
 import com.sairo.be.support.fixture.BillingFixtures;
 import com.sairo.be.support.fixture.TestData;
+import com.zaxxer.hikari.HikariDataSource;
 import jakarta.servlet.http.Cookie;
+import java.sql.Connection;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.IntUnaryOperator;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -37,6 +45,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 class OpsStepUpRequiredIntegrationTest extends OpsConsoleTestBase {
 
   @Autowired private TransactionTemplate transaction;
+  @Autowired private DataSource dataSource;
   @MockitoSpyBean private OperatorStepUpState stepUpState;
 
   private BillingFixtures fixtures;
@@ -311,6 +320,151 @@ class OpsStepUpRequiredIntegrationTest extends OpsConsoleTestBase {
                 Long.class,
                 target.id()))
         .isEqualTo(1);
+  }
+
+  private void disconnect(int backend) {
+    assertThat(
+            jdbcTemplate.queryForObject("SELECT pg_terminate_backend(?)", Boolean.class, backend))
+        .isTrue();
+  }
+
+  private ResultActions disconnectedWhileWaiting(
+      Target target, Cookie cookie, Lock lock, IntUnaryOperator victim) throws Exception {
+    try (var pool = Executors.newSingleThreadExecutor()) {
+      Future<ResultActions> response =
+          transaction.execute(
+              status -> {
+                lock.hold(jdbcTemplate);
+                var running = pool.submit(() -> post(target.url(), target.body(), cookie));
+                int waiter = LockWaits.awaitWaiter(jdbcTemplate, running, lock);
+                disconnect(victim.applyAsInt(waiter));
+                return running;
+              });
+      return response.get(60, TimeUnit.SECONDS);
+    }
+  }
+
+  private String queueAndMember(Target target) {
+    return jdbcTemplate.queryForObject(
+            "SELECT to_jsonb(q)::text || ' audits=' || (SELECT count(*) FROM ops_audit_log) FROM"
+                + " deletion_queue q WHERE q.id = ?",
+            String.class,
+            target.id())
+        + member();
+  }
+
+  private void unavailableUntilReconnected(Operator operator, Target target, ResultMatcher success)
+      throws Exception {
+    Cookie cookie = sessionOf(operator);
+    stepUp(cookie);
+    String before = queueAndMember(target);
+    for (Lock lock :
+        List.of(
+            Lock.row("operator_account", operator.id()),
+            Lock.advisory("deletion-hold-scope"),
+            target.lastLock())) {
+      assertError(
+          disconnectedWhileWaiting(target, cookie, lock, waiter -> waiter),
+          ErrorCode.SERVICE_UNAVAILABLE);
+      assertThat(queueAndMember(target)).as(lock.argument()).isEqualTo(before);
+    }
+    post(target.url(), target.body(), cookie).andExpect(success);
+    assertThat(queueAndMember(target)).isNotEqualTo(before);
+  }
+
+  @Test
+  void 보존_예외_승인은_잠금을_얻다가_DB_연결이_끊기면_503이고_그대로_다시_할_수_있다() throws Exception {
+    Operator approver = operator("승인담당", OperatorRole.PRIVACY);
+
+    unavailableUntilReconnected(approver, holdApproval(approver), status().isOk());
+  }
+
+  @Test
+  void 파기_실행은_잠금을_얻다가_DB_연결이_끊기면_503이고_그대로_다시_할_수_있다() throws Exception {
+    unavailableUntilReconnected(
+        operator("파기담당", OperatorRole.PRIVACY), execution(), status().isAccepted());
+  }
+
+  @Test
+  void 보존_예외_승인을_쓴_뒤에_DB_연결이_끊기면_503으로_단정하지_않는다() throws Exception {
+    Operator approver = operator("승인담당", OperatorRole.PRIVACY);
+    Target target = holdApproval(approver);
+    Cookie cookie = sessionOf(approver);
+    stepUp(cookie);
+    String before = queueAndMember(target);
+
+    assertError(
+        disconnectedWhileWaiting(target, cookie, Lock.inserts("ops_audit_log"), waiter -> waiter),
+        ErrorCode.INTERNAL_ERROR);
+
+    assertThat(queueAndMember(target)).isEqualTo(before);
+  }
+
+  @Test
+  void 파기를_시작한_뒤에_기록할_DB_연결이_끊기면_503으로_단정하지_않는다() throws Exception {
+    Cookie cookie = sessionOf(operator("파기담당", OperatorRole.PRIVACY));
+    stepUp(cookie);
+    Target target = execution();
+    String before = member();
+
+    assertError(
+        disconnectedWhileWaiting(
+            target,
+            cookie,
+            Lock.row("app_user", owner.user().getId()),
+            waiter ->
+                jdbcTemplate.queryForObject(
+                    "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted AND "
+                        + LockWaits.ADVISORY_KEY,
+                    Integer.class,
+                    "deletion-hold-scope")),
+        ErrorCode.INTERNAL_ERROR);
+
+    assertThat(member()).isNotEqualTo(before);
+  }
+
+  @Test
+  void 파기를_시작한_뒤에_지우던_DB_연결이_끊기면_파기_실패로_기록한다() throws Exception {
+    Cookie cookie = sessionOf(operator("파기담당", OperatorRole.PRIVACY));
+    stepUp(cookie);
+    Target target = execution();
+    String before = member();
+
+    disconnectedWhileWaiting(
+            target, cookie, Lock.row("app_user", owner.user().getId()), waiter -> waiter)
+        .andExpect(status().isAccepted())
+        .andExpect(jsonPath("$.storageResult").value("FAILED"));
+
+    assertThat(member()).isEqualTo(before);
+  }
+
+  @Test
+  void 파기용_DB_연결을_얻지_못하면_실패로_기록하지_않고_그대로_다시_할_수_있다() throws Exception {
+    Cookie cookie = sessionOf(operator("파기담당", OperatorRole.PRIVACY));
+    stepUp(cookie);
+    Target target = execution();
+    String before = queueAndMember(target);
+    var settings = dataSource.unwrap(HikariDataSource.class).getHikariConfigMXBean();
+    long timeout = settings.getConnectionTimeout();
+    List<Connection> occupied = new ArrayList<>();
+    try {
+      for (int i = 1; i < settings.getMaximumPoolSize(); i++) {
+        occupied.add(dataSource.getConnection());
+      }
+      settings.setConnectionTimeout(1_000);
+      assertError(post(target.url(), target.body(), cookie), ErrorCode.SERVICE_UNAVAILABLE);
+    } finally {
+      settings.setConnectionTimeout(timeout);
+      for (Connection connection : occupied) {
+        connection.close();
+      }
+    }
+
+    assertThat(queueAndMember(target)).isEqualTo(before);
+    post(target.url(), target.body(), cookie)
+        .andExpect(status().isAccepted())
+        .andExpect(jsonPath("$.storageResult").value("SUCCESS"))
+        .andExpect(jsonPath("$.retryCount").value(0));
   }
 
   private String member() {
