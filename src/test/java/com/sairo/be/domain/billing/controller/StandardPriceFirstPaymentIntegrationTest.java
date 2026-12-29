@@ -36,6 +36,7 @@ import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.WithdrawRe
 import com.sairo.be.domain.billing.service.LaunchPromotionEnrollmentService;
 import com.sairo.be.domain.billing.service.LaunchPromotionPolicy;
 import com.sairo.be.domain.billing.service.LiveChargingGuard;
+import com.sairo.be.domain.billing.service.SubscriptionCurrentService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.ops.service.OpsLaunchPromotionTargetService;
 import com.sairo.be.global.config.BillingProperties;
@@ -85,6 +86,8 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 @IntegrationTest
 @Import(StandardPriceFirstPaymentIntegrationTest.OffsetClockConfig.class)
@@ -167,6 +170,8 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   @Autowired private BillingQueryRepository billingQueries;
   @Autowired private SubscriptionRepository subscriptionRepository;
   @Autowired private ConsentWithdrawals consentWithdrawals;
+  @Autowired private SubscriptionCurrentService subscriptionCurrent;
+  @Autowired private ObjectMapper objectMapper;
   @Autowired private LaunchPromotionEnrollmentService enrollments;
   @Autowired private OpsLaunchPromotionTargetService targets;
   @Autowired private JdbcClient jdbcClient;
@@ -1250,6 +1255,25 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
       pool.shutdownNow();
     }
     return succeeded;
+  }
+
+  @Test
+  void thePlanCountedFromMembersIsToldApartFromTheContractedPlan() {
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+
+    JsonNode before = objectMapper.valueToTree(subscriptionCurrent.current(principal));
+    assertThat(before.path("plan").asString()).isEqualTo("SOLO");
+    assertThat(before.path("planBasis").asString()).isEqualTo("MEMBER_COUNT");
+    assertThat(before.path("contractPlan").isNull()).isTrue();
+
+    confirmedWithCard(office);
+    JsonNode after = objectMapper.valueToTree(subscriptionCurrent.current(principal));
+    assertThat(after.path("planBasis").asString()).isEqualTo("MEMBER_COUNT");
+    assertThat(after.path("contractPlan").asString()).isEqualTo("PERSONAL");
   }
 
   @Test

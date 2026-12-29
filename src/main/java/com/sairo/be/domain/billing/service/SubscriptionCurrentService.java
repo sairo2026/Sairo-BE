@@ -245,7 +245,11 @@ public class SubscriptionCurrentService {
         toDisplayOffset(subscription.getUpdatedAt()),
         subscription.getVersion(),
         subscription.getId(),
-        nextChargeBreakdown);
+        nextChargeBreakdown,
+        PriceCalculator.displaysStoredPlan(status, subscription.getPlan())
+            ? SubscriptionCurrentResponse.PlanBasis.STORED
+            : SubscriptionCurrentResponse.PlanBasis.MEMBER_COUNT,
+        contract.map(FlatRateTerms::planCode).orElse(null));
   }
 
   private Long prePaymentAmount(Long officeId, Subscription subscription) {
