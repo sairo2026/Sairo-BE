@@ -100,6 +100,24 @@ class ImportPieceWriterTest {
   }
 
   @Test
+  void 시트가_쉰_개를_넘으면_큰_파일도_받지_않는다() throws IOException {
+    byte[] content;
+    try (XSSFWorkbook workbook = new XSSFWorkbook();
+        var output = new java.io.ByteArrayOutputStream()) {
+      for (int index = 0; index <= SpreadsheetParser.MAX_SHEETS; index++) {
+        workbook.createSheet("시트" + index).createRow(0).createCell(0).setCellValue("이름");
+      }
+      workbook.write((OutputStream) output);
+      content = output.toByteArray();
+    }
+
+    assertThatThrownBy(() -> split("자료.xlsx", content))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.IMPORT_LIMIT_EXCEEDED));
+  }
+
+  @Test
   void 닫히지_않은_따옴표는_메모리에_다_담지_않고_거절한다() {
     byte[] content = ("이름,메모\n가람,\"" + "가".repeat(4_000_000)).getBytes(StandardCharsets.UTF_8);
     assertThatThrownBy(() -> split("자료.csv", content))

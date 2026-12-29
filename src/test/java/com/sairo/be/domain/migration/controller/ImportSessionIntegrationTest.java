@@ -1,6 +1,9 @@
 package com.sairo.be.domain.migration.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
+import static com.sairo.be.support.SpreadsheetFixtures.row;
+import static com.sairo.be.support.SpreadsheetFixtures.sheets;
+import static com.sairo.be.support.SpreadsheetFixtures.xlsx;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
@@ -40,8 +43,13 @@ class ImportSessionIntegrationTest extends ImportIntegrationTestBase {
 
   private static RequestBuilder addRequest(
       Cookie cookie, long sessionId, byte[] content, String type) {
+    return addRequest(cookie, sessionId, "자료.csv", content, type);
+  }
+
+  private static RequestBuilder addRequest(
+      Cookie cookie, long sessionId, String fileName, byte[] content, String type) {
     return multipart("/api/import-batches")
-        .file(new MockMultipartFile("file", "자료.csv", "application/octet-stream", content))
+        .file(new MockMultipartFile("file", fileName, "application/octet-stream", content))
         .param("targetType", type)
         .param("sessionId", String.valueOf(sessionId))
         .cookie(cookie)
@@ -241,6 +249,67 @@ class ImportSessionIntegrationTest extends ImportIntegrationTestBase {
     assertError(
         mockMvc.perform(jsonPostAs(SESSIONS + "/" + bossSession + "/execute", "", boss)),
         ErrorCode.INVALID_TRANSITION);
+  }
+
+  @Test
+  void 시트를_바꾼_뒤_다시_확정하지_않은_열_연결은_다른_파일에_옮기지_않는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long id = session(cookie);
+    List<Object> header = row("고객번호", "성명", "연락처", "이메일", "메모");
+    List<Object> swapped = row("고객번호", "연락처", "성명", "이메일", "메모");
+    byte[] content =
+        xlsx(
+            sheets(
+                "처음", List.of(header, row("C-1", "가람", "", "", "")),
+                "다음", List.of(swapped, row("C-2", "", "나래", "", ""))));
+    long source =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(addRequest(cookie, id, "자료.xlsx", content, "CUSTOMER"))
+                    .andExpect(status().isOk())
+                    .andReturn())
+            .get("batchId")
+            .longValue();
+    long target = add(cookie, id, csvWith("고객번호,연락처,성명,이메일,메모", "C-3,,다온,,"), "CUSTOMER");
+    confirmMapping(cookie, source, CUSTOMER_MAPPING);
+    mockMvc
+        .perform(
+            jsonPutAs(
+                "/api/import-batches/" + source + "/sheet",
+                "{\"sheetName\":\"다음\"}",
+                cookie,
+                batchVersion(source)))
+        .andExpect(status().isOk());
+
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(SESSIONS + "/" + id + "/mapping", "{\"batchId\":" + source + "}", cookie)),
+        ErrorCode.INVALID_TRANSITION);
+
+    assertThat(batchStatus(target)).isEqualTo("UPLOADED");
+  }
+
+  @Test
+  void 실행_중인_파일의_진행_건수도_묶음_합계에_보인다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long id = session(cookie);
+    long batchId = add(cookie, id, customerCsv("C-1,가람,,,", "C-2,나래,,,"), "CUSTOMER");
+    confirmMapping(cookie, batchId, CUSTOMER_MAPPING);
+    forceStatus(batchId, "EXECUTING");
+    jdbcTemplate.update(
+        "INSERT INTO import_row_result (batch_id, office_id, source_row_number, result)"
+            + " VALUES (?, ?, 2, 'SUCCEEDED')",
+        batchId,
+        owner.office().getId());
+
+    JsonNode running = view(cookie, id);
+
+    assertThat(running.get("files").get(0).get("batch").get("succeededCount").asInt()).isEqualTo(1);
+    assertThat(running.get("summary").get("succeededRows").asInt()).isEqualTo(1);
+    mockMvc
+        .perform(authedGet(SESSIONS, cookie))
+        .andExpect(jsonPath("$.items[0].summary.succeededRows").value(1));
   }
 
   @Test

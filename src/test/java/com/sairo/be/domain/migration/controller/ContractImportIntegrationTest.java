@@ -8,6 +8,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ImportIntegrationTestBase;
@@ -268,6 +270,125 @@ class ContractImportIntegrationTest extends ImportIntegrationTestBase {
     assertError(
         mockMvc.perform(authedGet(url, cookieOf(newStaff(OfficeMembershipRole.OWNER)))),
         ErrorCode.RESOURCE_NOT_FOUND);
+  }
+
+  @Test
+  void 끝났는지_적히지_않았거나_종료일을_알_수_없는_계약은_저장하지_않고_확인을_받는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    importBase(cookie);
+    long batchId =
+        uploadBatch(
+            cookie,
+            "계약.csv",
+            csvWith(
+                "계약번호,매물번호,거래유형,계약일,보증금(만원),시작일,만기일,임대인,임차인,종료여부",
+                lease("K-1", "P1", 900, today.minusDays(150), ""),
+                lease("K-2", "P2", 900, today.minusDays(150), "예"),
+                lease("K-3", "P3", 100, today.plusDays(300), "예"),
+                lease("K-4", "P1", 100, today.plusDays(300), "아니오")),
+            "CONTRACT");
+    confirmMapping(
+        cookie,
+        batchId,
+        "{\"sourceSystem\":\"양셀\",\"mappings\":["
+            + String.join(
+                ",",
+                map("계약번호", "contractSourceId"),
+                map("매물번호", "contractPropertySourceId"),
+                map("거래유형", "contractDealType"),
+                map("계약일", "contractSignedDate"),
+                map("보증금(만원)", "contractDepositAmount"),
+                map("시작일", "contractLeaseStartDate"),
+                map("만기일", "contractLeaseEndDate"),
+                map("임대인", "contractSellerName"),
+                map("임차인", "contractBuyerName"),
+                map("종료여부", "contractEnded"))
+            + "]}");
+
+    JsonNode rows =
+        get(cookie, "/api/import-batches/" + batchId + "/preview?page=0&size=25").get("rows");
+    assertThat(rows.get(0).get("warnings").toString()).contains("CONTRACT_END_UNCLEAR");
+    assertThat(rows.get(2).get("warnings").toString()).contains("CONTRACT_END_DATE_REQUIRED");
+    executeBatch(cookie, batchId);
+
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT contract_status || ' ' || lease_end_date FROM contract ORDER BY id",
+                String.class))
+        .containsExactly("ENDED " + today.minusDays(150), "SIGNED " + today.plusDays(300));
+  }
+
+  private String lease(String id, String property, int signed, LocalDate end, String ended) {
+    return String.join(
+        ",",
+        id,
+        property,
+        "전세",
+        today.minusDays(signed).toString(),
+        "20000",
+        today.minusDays(signed - 20L).toString(),
+        end.toString(),
+        "홍길동",
+        "박임차",
+        ended);
+  }
+
+  private static String map(String column, String field) {
+    return "{\"sourceColumn\":\"" + column + "\",\"targetField\":\"" + field + "\"}";
+  }
+
+  @Test
+  void 보조원으로_바뀐_직원은_자기가_가져온_계약을_보거나_취소할_수_없다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie boss = cookieOf(owner);
+    importBase(boss);
+    TestData.Staff agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long batchId = upload(cookieOf(agent), current("K-1"));
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/import-batches/"
+                    + batchId
+                    + "/execute?managingMembershipId="
+                    + owner.membership().getId(),
+                "",
+                cookieOf(agent)))
+        .andExpect(status().isOk());
+    assertThat(count("contract")).isEqualTo(1);
+    jdbcTemplate.update(
+        "UPDATE office_membership SET role = 'DEPUTY', version = version + 1 WHERE id = ?",
+        agent.membership().getId());
+    mockMvc
+        .perform(
+            jsonPutAs(
+                "/api/import-permissions/" + agent.membership().getId(),
+                "{\"allowed\":true}",
+                boss,
+                null))
+        .andExpect(status().isOk());
+    StaffPrincipal before = agent.principal();
+    Cookie demoted =
+        sessions.cookie(
+            sessions.createMemberSession(
+                new StaffPrincipal(
+                    before.userId(),
+                    before.membershipId(),
+                    before.officeId(),
+                    before.name(),
+                    StaffRole.DEPUTY),
+                Instant.now(),
+                Instant.now()));
+
+    mockMvc.perform(authedGet("/api/import-batches", demoted)).andExpect(status().isOk());
+    for (String path : List.of("", "/preview?page=0&size=25", "/rows", "/reconciliation")) {
+      assertError(
+          mockMvc.perform(authedGet("/api/import-batches/" + batchId + path, demoted)),
+          ErrorCode.FORBIDDEN);
+    }
+    assertError(
+        mockMvc.perform(jsonPostAs("/api/import-batches/" + batchId + "/cancel", "", demoted)),
+        ErrorCode.FORBIDDEN);
+    assertThat(count("contract")).isEqualTo(1);
   }
 
   @Test

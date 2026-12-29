@@ -1,9 +1,13 @@
 package com.sairo.be.domain.migration.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.migration.service.PropertyManagerLinker;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.property.service.PropertyInputParser;
 import com.sairo.be.support.AuthFlowSupport;
@@ -13,7 +17,9 @@ import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
@@ -30,6 +36,8 @@ class PropertyDealImportIntegrationTest extends ImportIntegrationTestBase {
           + "{\"sourceColumn\":\"보증금(만원)\",\"targetField\":\"propertyDepositAmount\"},"
           + "{\"sourceColumn\":\"월세(만원)\",\"targetField\":\"propertyMonthlyRentAmount\"},"
           + "{\"sourceColumn\":\"담당자\",\"targetField\":\"propertyManagerName\"}]}";
+
+  @MockitoSpyBean private PropertyManagerLinker linker;
 
   private long ready(Cookie cookie, String... rows) throws Exception {
     long batch = uploadBatch(cookie, "매물.csv", csvWith(HEADER, rows), "PROPERTY");
@@ -207,6 +215,35 @@ class PropertyDealImportIntegrationTest extends ImportIntegrationTestBase {
     executeBatch(cookie, batch);
 
     assertThat(count("property")).isZero();
+  }
+
+  @Test
+  void 처리하는_사이_같은_이름의_직원이_생기면_그_줄은_저장하지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var twin = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    rename(agent, "합성직원");
+    rename(twin, "다른직원");
+    Cookie cookie = cookieOf(owner);
+    long batch = ready(cookie, "P1,가,서울 합성로 1,,,,,합성직원", "P2,나,서울 합성로 2,,,,,");
+    doAnswer(
+            invocation -> {
+              Object linked = invocation.callRealMethod();
+              CompletableFuture.runAsync(() -> rename(twin, "합성 직원")).join();
+              return linked;
+            })
+        .when(linker)
+        .link(anyLong(), anyList());
+
+    executeBatch(cookie, batch);
+
+    assertThat(jdbcTemplate.queryForList("SELECT name FROM property", String.class))
+        .containsExactly("나");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT failure_reason FROM import_row_result WHERE result = 'FAILED'",
+                String.class))
+        .contains("담당자");
   }
 
   @Test
