@@ -50,7 +50,7 @@ import org.springframework.stereotype.Component;
  */
 @Profile("!migrate")
 @Component
-@Order(Ordered.LOWEST_PRECEDENCE)
+@Order(Ordered.LOWEST_PRECEDENCE - 1)
 @ConditionalOnProperty(name = "sairo.warmup.enabled", havingValue = "true", matchIfMissing = true)
 @SuppressWarnings({"rawtypes", "unchecked"})
 public class StartupWarmupRunner implements ApplicationRunner {
@@ -112,7 +112,14 @@ public class StartupWarmupRunner implements ApplicationRunner {
               "POST",
               "/api/properties/count",
               "{\"criteria\":{\"keyword\":\"예열\"},\"limit\":1000}"),
-          new Call("POST", "/api/customers", "{}"),
+          new Call(
+              "POST",
+              "/api/customers",
+              "{\"isCorporation\":false,\"name\":\"예열\",\"managingMembershipId\":-1,"
+                  + "\"dataSource\":\"예열\",\"processingBasis\":\"CONSENT\","
+                  + "\"dataPurpose\":\"예열\",\"retentionUntil\":\""
+                  + TODAY_PLACEHOLDER
+                  + "\"}"),
           new Call("PATCH", "/api/customers/0", "{\"memo\":\"예열\"}"));
 
   private final ApplicationContext context;
@@ -129,7 +136,7 @@ public class StartupWarmupRunner implements ApplicationRunner {
       Clock clock,
       @Value("${sairo.db.runtime-mode:LEGACY}") String runtimeMode,
       @Value("${sairo.warmup.rounds:200}") int rounds,
-      @Value("${sairo.warmup.budget:PT45S}") Duration budget) {
+      @Value("${sairo.warmup.budget:PT40S}") Duration budget) {
     this.context = context;
     this.sessions = sessions;
     this.clock = clock;
@@ -287,17 +294,14 @@ public class StartupWarmupRunner implements ApplicationRunner {
     return left < REQUEST_TIMEOUT.toNanos() ? Duration.ofNanos(left) : REQUEST_TIMEOUT;
   }
 
+  private String dated(String text) {
+    return text.replace(TODAY_PLACEHOLDER, LocalDate.now(clock.withZone(SEOUL)).toString());
+  }
+
   private int call(
       HttpClient client, int port, String cookie, String csrf, Call call, Duration timeout) {
     HttpRequest.Builder request =
-        HttpRequest.newBuilder(
-                URI.create(
-                    "http://127.0.0.1:"
-                        + port
-                        + call.path()
-                            .replace(
-                                TODAY_PLACEHOLDER,
-                                LocalDate.now(clock.withZone(SEOUL)).toString())))
+        HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + dated(call.path())))
             .timeout(timeout)
             .header("Cookie", cookie)
             .header(ClientBuildMetricsFilter.HEADER, ClientBuildMetricsFilter.WARMUP_LABEL)
@@ -309,7 +313,7 @@ public class StartupWarmupRunner implements ApplicationRunner {
       request
           .header("Content-Type", "application/json")
           .header("If-Match", "1")
-          .method(call.method(), HttpRequest.BodyPublishers.ofString(call.body()));
+          .method(call.method(), HttpRequest.BodyPublishers.ofString(dated(call.body())));
     }
     try {
       return client.send(request.build(), HttpResponse.BodyHandlers.discarding()).statusCode();

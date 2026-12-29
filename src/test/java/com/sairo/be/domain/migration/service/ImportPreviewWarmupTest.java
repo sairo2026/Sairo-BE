@@ -15,20 +15,20 @@ import org.springframework.context.ApplicationContext;
 class ImportPreviewWarmupTest extends ImportIntegrationTestBase {
 
   private static final List<String> TABLES =
-      List.of("customer", "import_batch", "import_record_link");
+      List.of("customer", "property", "import_batch", "import_record_link");
 
   @Autowired private ApplicationContext context;
   @Autowired private ImportRowNormalizer normalizer;
   @Autowired private ImportDuplicateClassifier classifier;
 
   @Test
-  void 예열은_가상_줄을_모두_새_고객으로_판정하고_자료를_남기지_않는다() {
+  void 예열은_가상_줄을_모두_새_자료로_판정하고_자료를_남기지_않는다() {
     List<Long> before = counts();
 
     ImportPreviewWarmup.Result result = warmup("LEGACY", Duration.ZERO).warm();
 
-    assertThat(result.rounds()).isEqualTo(1);
-    assertThat(result.newRows()).isEqualTo(ImportPreviewWarmup.ROWS);
+    assertThat(result.rounds()).isEqualTo(3);
+    assertThat(result.newRows()).isEqualTo(3 * ImportPreviewWarmup.ROWS);
     assertThat(counts()).isEqualTo(before);
   }
 
