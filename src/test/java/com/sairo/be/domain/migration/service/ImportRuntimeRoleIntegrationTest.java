@@ -20,6 +20,7 @@ import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import jakarta.servlet.http.Cookie;
 import java.io.IOException;
@@ -35,6 +36,9 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -46,6 +50,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.AbstractDataSource;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
@@ -397,6 +402,90 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
             "batchId");
     confirmMapping(cookie, file, CUSTOMER_MAPPING);
     return file;
+  }
+
+  @Test
+  void 역할을_쓰는_동안과_끝난_뒤에도_공용_연결은_원래_계정을_쓴다() throws Exception {
+    HikariDataSource shared = dataSource.unwrap(HikariDataSource.class);
+    as(
+        MEMBER,
+        () -> {
+          shared.getHikariPoolMXBean().softEvictConnections();
+          assertThat(users(shared, 2)).containsOnly(postgres.getUsername());
+          assertThat(jdbcTemplate.queryForObject("SELECT current_user", String.class))
+              .isEqualTo(MEMBER);
+        });
+    assertThat(users(shared, shared.getMaximumPoolSize())).containsOnly(postgres.getUsername());
+    assertThat(jdbcTemplate.queryForObject("SELECT current_user", String.class))
+        .isEqualTo(postgres.getUsername());
+  }
+
+  @Test
+  void 역할을_되돌리기_전에_열던_연결이_늦게_들어와도_풀에_제한_역할이_남지_않는다() throws Exception {
+    AtomicBoolean hold = new AtomicBoolean();
+    CountDownLatch opened = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    AbstractDataSource slow =
+        new AbstractDataSource() {
+          @Override
+          public Connection getConnection() throws SQLException {
+            Connection connection =
+                DriverManager.getConnection(
+                    postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+            if (hold.compareAndSet(true, false)) {
+              opened.countDown();
+              try {
+                release.await(20, TimeUnit.SECONDS);
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+            }
+            return connection;
+          }
+
+          @Override
+          public Connection getConnection(String username, String password) {
+            throw new UnsupportedOperationException();
+          }
+        };
+    HikariConfig config = new HikariConfig();
+    config.setDataSource(slow);
+    config.setMaximumPoolSize(2);
+    try (HikariDataSource pool = new HikariDataSource(config)) {
+      assertThat(users(pool, 2)).containsOnly(postgres.getUsername());
+      admin("ALTER ROLE " + postgres.getUsername() + " SET role = '" + MEMBER + "'");
+      hold.set(true);
+      pool.getHikariPoolMXBean().softEvictConnections();
+      assertThat(opened.await(20, TimeUnit.SECONDS)).isTrue();
+      admin("ALTER ROLE " + postgres.getUsername() + " RESET role");
+      pool.getHikariPoolMXBean().softEvictConnections();
+      release.countDown();
+      assertThat(users(pool, 2)).containsOnly(postgres.getUsername());
+    } finally {
+      release.countDown();
+      admin("ALTER ROLE " + postgres.getUsername() + " RESET role");
+    }
+  }
+
+  private static List<String> users(DataSource pool, int count) throws SQLException {
+    List<Connection> held = new ArrayList<>();
+    List<String> users = new ArrayList<>();
+    try {
+      for (int i = 0; i < count; i++) {
+        Connection connection = pool.getConnection();
+        held.add(connection);
+        try (var statement = connection.createStatement();
+            var result = statement.executeQuery("SELECT current_user")) {
+          result.next();
+          users.add(result.getString(1));
+        }
+      }
+    } finally {
+      for (Connection connection : held) {
+        connection.close();
+      }
+    }
+    return users;
   }
 
   private static int version(Path path) {
