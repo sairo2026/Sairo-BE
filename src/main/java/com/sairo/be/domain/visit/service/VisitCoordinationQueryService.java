@@ -73,6 +73,7 @@ public class VisitCoordinationQueryService {
   private final ScheduleStateService stateService;
   private final ApplyGrantRepository grantRepository;
   private final CobrokerageOfferRepository offerRepository;
+  private final CobrokeragePolicy cobrokeragePolicy;
   private final Clock clock;
   private final DeferredCustomerPolicy deferredCustomer;
   private final DirectVisitRecordPolicy directRecord;
@@ -96,6 +97,7 @@ public class VisitCoordinationQueryService {
       ScheduleStateService stateService,
       ApplyGrantRepository grantRepository,
       CobrokerageOfferRepository offerRepository,
+      CobrokeragePolicy cobrokeragePolicy,
       Clock clock,
       DeferredCustomerPolicy deferredCustomer,
       DirectVisitRecordPolicy directRecord,
@@ -120,6 +122,7 @@ public class VisitCoordinationQueryService {
     this.stateService = stateService;
     this.grantRepository = grantRepository;
     this.offerRepository = offerRepository;
+    this.cobrokeragePolicy = cobrokeragePolicy;
     this.clock = clock;
   }
 
@@ -258,6 +261,7 @@ public class VisitCoordinationQueryService {
                     .map(ItemRow::confirmedRequestId)
                     .filter(Objects::nonNull)
                     .toList(),
+                cobrokeragePolicy.acceptanceRequired(),
                 clock.instant()),
         availabilities,
         directRecordView.of(coordination));
