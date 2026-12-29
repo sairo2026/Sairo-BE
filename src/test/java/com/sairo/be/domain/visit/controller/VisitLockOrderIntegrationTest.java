@@ -1,0 +1,258 @@
+package com.sairo.be.domain.visit.controller;
+
+import static com.sairo.be.support.ErrorResponseAssertions.assertError;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.domain.visit.service.ScheduleLockKeys;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.OfficeMembershipLock;
+import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.LockProbe;
+import com.sairo.be.support.VisitOutcomeTestBase;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+@IntegrationTest
+class VisitLockOrderIntegrationTest extends VisitOutcomeTestBase {
+
+  private static final String COORDINATION = "visit_coordination";
+  private static final String APPROVAL = "property_access_approval";
+
+  @Autowired private PlatformTransactionManager transactionManager;
+  @Autowired private AdvisoryLock advisoryLock;
+  @Autowired private OfficeMembershipLock officeLock;
+
+  private LockProbe probe;
+
+  @BeforeEach
+  void setUpProbe() {
+    probe = new LockProbe(jdbcTemplate, transactionManager);
+  }
+
+  private long agentOf(RequestFixture f) {
+    return staffIn(f.owner().office(), OfficeMembershipRole.AGENT).membership().getId();
+  }
+
+  private void manager(long coordinationId, long membershipId) {
+    jdbcTemplate.update(
+        "UPDATE visit_coordination SET manager_membership_id = ? WHERE id = ?",
+        membershipId,
+        coordinationId);
+  }
+
+  private ResultActions revoke(RequestFixture f, long version) throws Exception {
+    return postVersioned(
+        coordinationUrl(f.coordinationId()) + "/access-revocations",
+        "{\"approvalId\":"
+            + f.approvalId()
+            + ",\"revokedAt\":\""
+            + minutesAgo(1)
+            + "\",\"revocationReason\":\"점유자 요청\"}",
+        f.cookie(),
+        version);
+  }
+
+  private ResultActions merge(RequestFixture f, long primary, long merged) throws Exception {
+    return postVersioned(
+        "/api/customers/merge",
+        "{\"primaryCustomerId\":"
+            + primary
+            + ",\"mergedCustomerId\":"
+            + merged
+            + ",\"conflictResolutionNote\":\"중복 등록\",\"mergedCustomerVersion\":1}",
+        f.cookie(),
+        1);
+  }
+
+  private long duplicateVisitingAtTheSameTime(RequestFixture f) throws Exception {
+    long office = f.owner().office().getId();
+    long duplicate = insertCustomer(office, f.owner().membership().getId(), "이수요 중복");
+    long other =
+        createCoordination(
+                f.cookie(), duplicate, null, today(), today().plusDays(10), newProperty(f.cookie()))
+            .get("coordinationId")
+            .longValue();
+    manager(other, agentOf(f));
+    long candidate =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM visit_candidate_property WHERE coordination_id = ?", Long.class, other);
+    insertBusyItem(other, candidate, office, visitDay(), "10:00", "11:00", null);
+    return duplicate;
+  }
+
+  @Test
+  void 철회는_승인을_기다리는_동안_조율을_잡지_않는다() throws Exception {
+    RequestFixture f = confirmed().base();
+    long version = coordinationVersion(f.coordinationId());
+
+    probe
+        .waiting(
+            () -> probe.lockRow(APPROVAL, f.approvalId()),
+            () -> revoke(f, version),
+            () -> probe.requireFree(COORDINATION, f.coordinationId()))
+        .andExpect(status().isOk());
+
+    assertThat(coordinationStatus(f.coordinationId())).isEqualTo("RESCHEDULE_REQUIRED");
+  }
+
+  @Test
+  void 선택은_마감할_조율의_담당자까지_모두_얻은_뒤에_조율을_잠근다() throws Exception {
+    RequestFixture f = requestFixture();
+    long pending = submit(f);
+    SecondRequest later = secondRequest(f, f.cookie(), "10:00", "10:30", 9, 12);
+    long agent = agentOf(f);
+    manager(f.coordinationId(), agent);
+    String token = issueApproverToken(f.cookie(), f.propertyId(), f.approvalId());
+
+    probe
+        .waiting(
+            () ->
+                advisoryLock.lockForTransaction(
+                    ScheduleLockKeys.manager(f.owner().office().getId(), agent)),
+            () -> selectNow(token, later.requestId()),
+            () -> {
+              probe.requireFree(COORDINATION, f.coordinationId());
+              probe.requireFree(COORDINATION, later.coordinationId());
+            })
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.requestStatus").value("CONFIRMED"));
+
+    assertThat(requestStatus(pending)).isEqualTo("TIME_CLOSED");
+    assertThat(coordinationStatus(f.coordinationId())).isEqualTo("FINAL_CONFIRMATION_REQUIRED");
+  }
+
+  @Test
+  void 선택은_조율을_번호_순서로_잠근다() throws Exception {
+    RequestFixture f = requestFixture();
+    submit(f);
+    SecondRequest later = secondRequest(f, f.cookie(), "10:00", "10:30", 9, 12);
+    String token = issueApproverToken(f.cookie(), f.propertyId(), f.approvalId());
+
+    probe
+        .waiting(
+            () -> probe.lockRow(COORDINATION, f.coordinationId()),
+            () -> selectNow(token, later.requestId()),
+            () -> probe.requireFree(COORDINATION, later.coordinationId()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.requestStatus").value("CONFIRMED"));
+  }
+
+  @Test
+  void 구성원_인계가_끝나기를_기다리는_선택과_결과_기록은_아무_행도_잡지_않는다() throws Exception {
+    TwoVisits visits = twoConfirmed();
+    RequestFixture f = visits.base();
+    long version = coordinationVersion(f.coordinationId());
+    probe
+        .waiting(
+            () -> officeLock.lockExclusive(f.owner().office().getId()),
+            () ->
+                patchResultAsScheduled(
+                    f.cookie(),
+                    visits.secondItemId(),
+                    "{\"result\":\"CANCELLED\",\"cancelReasonCode\":\"CUSTOMER_REASON\"}",
+                    version),
+            () -> probe.requireFree(COORDINATION, f.coordinationId()))
+        .andExpect(status().isOk());
+
+    RequestFixture g = requestFixture();
+    long request = submit(g);
+    String token = issueApproverToken(g.cookie(), g.propertyId(), g.approvalId());
+    probe
+        .waiting(
+            () -> officeLock.lockExclusive(g.owner().office().getId()),
+            () -> selectNow(token, request),
+            () -> {
+              probe.requireFree(APPROVAL, g.approvalId());
+              probe.requireFree(COORDINATION, g.coordinationId());
+            })
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.requestStatus").value("CONFIRMED"));
+  }
+
+  @Test
+  void 담당자가_달라도_확정_중인_고객의_병합은_기다렸다가_겹침을_본다() throws Exception {
+    RequestFixture f = requestFixture();
+    long request = submit(f);
+    long duplicate = duplicateVisitingAtTheSameTime(f);
+    String token = issueApproverToken(f.cookie(), f.propertyId(), f.approvalId());
+
+    ResultActions merged =
+        probe.waiting(
+            () ->
+                selectNow(token, request).andExpect(jsonPath("$.requestStatus").value("CONFIRMED")),
+            () -> merge(f, f.customer(), duplicate),
+            () -> {});
+
+    assertError(merged, ErrorCode.SCHEDULE_CONFLICT);
+  }
+
+  @Test
+  void 담당자가_달라도_병합이_먼저면_확정은_합쳐진_고객의_겹침을_본다() throws Exception {
+    RequestFixture f = requestFixture();
+    long request = submit(f);
+    long duplicate = duplicateVisitingAtTheSameTime(f);
+    String token = issueApproverToken(f.cookie(), f.propertyId(), f.approvalId());
+
+    probe
+        .waiting(
+            () -> merge(f, duplicate, f.customer()).andExpect(status().isOk()),
+            () -> selectNow(token, request),
+            () -> {})
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.requestStatus").value("REVALIDATION_FAILED"));
+  }
+
+  @Test
+  void 잠금을_기다리는_사이_담당자가_바뀌면_철회는_충돌로_응답한다() throws Exception {
+    RequestFixture f = confirmed().base();
+    long office = f.owner().office().getId();
+    long agent = agentOf(f);
+    long version = coordinationVersion(f.coordinationId());
+
+    ResultActions revoked =
+        probe.waiting(
+            () ->
+                advisoryLock.lockForTransaction(
+                    ScheduleLockKeys.manager(office, f.owner().membership().getId())),
+            () -> revoke(f, version),
+            () -> manager(f.coordinationId(), agent));
+
+    assertError(revoked, ErrorCode.VERSION_CONFLICT);
+    assertThat(coordinationStatus(f.coordinationId())).isEqualTo("CONFIRMED");
+  }
+
+  @Test
+  void 잠금을_정한_시간_안에_얻지_못하면_아무것도_바꾸지_않고_충돌로_응답한다() throws Exception {
+    RequestFixture f = confirmed().base();
+    long version = coordinationVersion(f.coordinationId());
+    var pool = Executors.newSingleThreadExecutor();
+    try {
+      ResultActions revoked =
+          new TransactionTemplate(transactionManager)
+              .execute(
+                  tx -> {
+                    probe.lockRow(APPROVAL, f.approvalId());
+                    try {
+                      return pool.submit(() -> revoke(f, version)).get(60, TimeUnit.SECONDS);
+                    } catch (Exception failed) {
+                      throw new IllegalStateException(failed);
+                    }
+                  });
+      assertError(revoked, ErrorCode.VERSION_CONFLICT);
+    } finally {
+      pool.shutdownNow();
+    }
+    assertThat(coordinationStatus(f.coordinationId())).isEqualTo("CONFIRMED");
+    revoke(f, version).andExpect(status().isOk());
+  }
+}

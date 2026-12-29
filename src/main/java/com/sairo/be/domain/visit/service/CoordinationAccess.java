@@ -6,6 +6,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
+import java.util.List;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -14,9 +15,11 @@ import org.springframework.stereotype.Component;
 public class CoordinationAccess {
 
   private final VisitCoordinationRepository repository;
+  private final VisitScheduleLocks locks;
 
-  public CoordinationAccess(VisitCoordinationRepository repository) {
+  public CoordinationAccess(VisitCoordinationRepository repository, VisitScheduleLocks locks) {
     this.repository = repository;
+    this.locks = locks;
   }
 
   public VisitCoordination view(StaffPrincipal principal, Long coordinationId) {
@@ -29,6 +32,7 @@ public class CoordinationAccess {
   }
 
   public VisitCoordination lock(StaffPrincipal principal, Long coordinationId) {
+    locks.offices(List.of(), principal.officeId());
     VisitCoordination coordination =
         repository
             .findForUpdate(coordinationId, principal.officeId())
