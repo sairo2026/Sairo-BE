@@ -158,7 +158,7 @@ public class DemandMatchService {
     if (property.getRegistrationStage() != RegistrationStage.ACTIVE) {
       return unavailable(pageSize, UnavailableReason.DRAFT);
     }
-    if (!matchRepository.hasOpenOffer(propertyId)) {
+    if (!matchRepository.hasOpenOffer(officeId, propertyId)) {
       return unavailable(pageSize, UnavailableReason.NO_OPEN_OFFER);
     }
     String addressWords = DemandMatchRules.addressWords(property.getAddress());

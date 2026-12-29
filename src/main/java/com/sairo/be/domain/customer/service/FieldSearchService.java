@@ -94,14 +94,22 @@ public class FieldSearchService {
     if (query.needsWordSearch()) {
       steps.add(query.unit() == null ? 1 : 0, () -> propertiesByWords(officeId, query));
     }
-    Set<Long> found = new LinkedHashSet<>();
+    boolean shared = query.shortNumber();
+    long until = shared ? began + budget / 4 : propertiesUntil;
+    List<List<Long>> hits = new ArrayList<>();
     for (var step : steps) {
-      if (found.size() <= LIMIT) {
-        var hits = read(propertiesUntil, step);
-        incomplete |= hits.isEmpty();
-        hits.ifPresent(found::addAll);
+      if (shared || hits.isEmpty() || hits.getFirst().size() <= LIMIT) {
+        var hit = read(until, step);
+        incomplete |= hit.isEmpty();
+        hit.ifPresent(hits::add);
       }
+      until = propertiesUntil;
     }
+    Set<Long> found = new LinkedHashSet<>();
+    if (shared) {
+      hits.forEach(hit -> hit.stream().limit(LIMIT / 2).forEach(found::add));
+    }
+    hits.forEach(found::addAll);
     var matched = read(customersUntil, () -> customers(officeId, query));
     incomplete |= matched.isEmpty();
     var matches = matched.orElse(new Matches(List.of(), false));

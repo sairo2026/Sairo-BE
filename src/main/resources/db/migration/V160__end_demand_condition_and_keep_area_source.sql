@@ -66,23 +66,36 @@ COMMENT ON COLUMN public.property.area_source_date IS '건축물대장 자료의
 
 DO $$
 DECLARE
+    expected record;
     existing oid;
-    expected text := 'CREATE INDEX ix_property_offer_property_status'
-        || ' ON public.property_offer USING btree (property_id, status)';
 BEGIN
     IF current_setting('sairo.defer_customer_phone_pair_backfill', true) IS DISTINCT FROM 'on' THEN
-        existing := to_regclass('public.ix_property_offer_property_status');
-        IF existing IS NULL THEN
-            EXECUTE expected;
-        ELSIF NOT EXISTS (
-            SELECT FROM pg_catalog.pg_index i
-            WHERE i.indexrelid = existing
-              AND i.indrelid = 'public.property_offer'::regclass
-              AND i.indisvalid AND i.indisready
-              AND pg_get_indexdef(i.indexrelid) = expected
-        ) THEN
-            RAISE EXCEPTION 'ix_property_offer_property_status is invalid or unexpected';
-        END IF;
+        FOR expected IN
+            SELECT * FROM (VALUES
+                ('property_offer', 'ix_property_offer_property_status',
+                 'btree (property_id, status)'),
+                ('property', 'ix_property_building_name_trgm',
+                 'gin (lower((building_name)::text) public.gin_trgm_ops)'
+                 || ' WHERE (building_name IS NOT NULL)')
+            ) wanted(table_name, index_name, definition)
+        LOOP
+            existing := to_regclass('public.' || expected.index_name);
+            IF existing IS NULL THEN
+                EXECUTE format('CREATE INDEX %I ON public.%I USING %s',
+                    expected.index_name, expected.table_name, expected.definition);
+            ELSIF NOT EXISTS (
+                SELECT FROM pg_catalog.pg_index i
+                WHERE i.indexrelid = existing
+                  AND i.indrelid = to_regclass('public.' || expected.table_name)
+                  AND i.indisvalid AND i.indisready
+                  AND replace(pg_get_indexdef(i.indexrelid), 'public.gin_trgm_ops', 'gin_trgm_ops')
+                      = replace(format('CREATE INDEX %I ON public.%I USING %s',
+                          expected.index_name, expected.table_name, expected.definition),
+                          'public.gin_trgm_ops', 'gin_trgm_ops')
+            ) THEN
+                RAISE EXCEPTION '% is invalid or unexpected', expected.index_name;
+            END IF;
+        END LOOP;
     END IF;
 END;
 $$;

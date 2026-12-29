@@ -13,6 +13,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Profile("!migrate")
@@ -33,6 +34,7 @@ class TimedReads {
     this.repository = repository;
     this.reads = new TransactionTemplate(transactions);
     this.reads.setReadOnly(true);
+    this.reads.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
     this.timeoutMillis = timeoutMillis;
   }
 

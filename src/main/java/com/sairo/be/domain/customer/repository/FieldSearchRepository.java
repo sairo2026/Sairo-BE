@@ -21,6 +21,7 @@ public class FieldSearchRepository {
   private static final String CURRENT_LINK =
       "oo.start_date <= :today AND (oo.end_date IS NULL OR oo.end_date >= :today)";
   private static final int INDEXED_WORD_LENGTH = 3;
+  private static final int SHORT_NUMBER_LENGTH = 2;
 
   private final JdbcClient jdbcClient;
 
@@ -80,14 +81,12 @@ public class FieldSearchRepository {
       indexed |= word.length() >= INDEXED_WORD_LENGTH;
       where.append(
           (" AND (lower(p.name) LIKE :%s OR lower(coalesce(p.address, '')) LIKE :%s"
-                  + " OR p.id = ANY(ARRAY(SELECT named.id FROM property named"
-                  + " WHERE named.office_id = :officeId AND named.building_name IS NOT NULL"
-                  + " AND lower(named.building_name) LIKE :%s)))")
+                  + " OR lower(p.building_name) LIKE :%s)")
               .formatted(key, key, key));
     }
     if (dong != null || ho != null) {
       params.put("unitPattern", unitPattern(dong, ho));
-      where.append(" AND ((").append(unitLike(dong, ho, params)).append(") AND ");
+      where.append(" AND ((").append(unitLike(dong, ho, words.isEmpty(), params)).append(") AND ");
       where.append(DETAIL_KEY).append(" ~ :unitPattern");
       if (indexed) {
         where.append(" OR ").append(NAME_KEY).append(" ~ :unitPattern");
@@ -104,8 +103,14 @@ public class FieldSearchRepository {
         .list();
   }
 
-  private static String unitLike(String dong, String ho, Map<String, Object> params) {
+  private static String unitLike(
+      String dong, String ho, boolean alone, Map<String, Object> params) {
     if (dong == null) {
+      if (alone && ho.length() == SHORT_NUMBER_LENGTH) {
+        params.put("unitNumber", "%" + ho + "호%");
+        params.put("unitEnd", "%" + ho);
+        return DETAIL_KEY + " LIKE :unitNumber OR " + DETAIL_KEY + " LIKE :unitEnd";
+      }
       params.put("unitNumber", "%" + ho + "%");
       return DETAIL_KEY + " LIKE :unitNumber";
     }
@@ -116,10 +121,10 @@ public class FieldSearchRepository {
 
   static String unitPattern(String dong, String ho) {
     if (dong == null) {
-      return "(^|[^0-9])" + ho + "([^0-9동층]|$)";
+      return "(^|[^0-9])0*" + ho + "([^0-9동층]|$)";
     }
-    String prefix = "(^|[^0-9])" + dong;
-    return ho == null ? prefix + "(동|-)" : prefix + "(동(.*[^0-9])?|-)" + ho + "([^0-9]|$)";
+    String prefix = "(^|[^0-9])0*" + dong;
+    return ho == null ? prefix + "(동|-)" : prefix + "(동(.*[^0-9])?|-)0*" + ho + "([^0-9]|$)";
   }
 
   public List<Long> findByLastDigits(long officeId, String digits, String name, int limit) {

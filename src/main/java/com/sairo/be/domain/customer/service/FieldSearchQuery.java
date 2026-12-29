@@ -15,8 +15,19 @@ record FieldSearchQuery(String text, List<String> words, Unit unit, String digit
   static final int MAX_LENGTH = 50;
   private static final int MIN_LENGTH = 2;
   private static final int LAST_DIGITS = 4;
+  private static final int SHORT_NUMBER = 2;
 
-  record Unit(String dong, String ho, boolean explicit) {}
+  record Unit(String dong, String ho, boolean explicit) {
+
+    Unit {
+      dong = withoutLeadingZeros(dong);
+      ho = withoutLeadingZeros(ho);
+    }
+
+    private static String withoutLeadingZeros(String number) {
+      return number == null ? null : number.replaceFirst("^0+(?=.)", "");
+    }
+  }
 
   private static final Pattern SPACES =
       Pattern.compile("[\\s\\p{Cntrl}]+", Pattern.UNICODE_CHARACTER_CLASS);
@@ -105,15 +116,17 @@ record FieldSearchQuery(String text, List<String> words, Unit unit, String digit
       return false;
     }
     if (unit != null) {
-      return !words.isEmpty() || unit.explicit() || longestUnitNumber() >= 3;
+      return true;
     }
     return words.size() > 1;
   }
 
-  private int longestUnitNumber() {
-    return Math.max(
-        unit.dong() == null ? 0 : unit.dong().length() + 1,
-        unit.ho() == null ? 0 : unit.ho().length());
+  boolean shortNumber() {
+    return digits != null
+        && words.isEmpty()
+        && unit != null
+        && !unit.explicit()
+        && unit.ho().length() <= SHORT_NUMBER;
   }
 
   private static List<String> words(String text) {

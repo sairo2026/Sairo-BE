@@ -38,6 +38,8 @@ public class PropertyReadRepository {
            AND signed.duplicate_excluded_at IS NULL)
       """;
 
+  public static final String OPEN_OFFER = "o.status IN " + ACTIVE_OFFER_STATUSES + NOT_SIGNED_OFFER;
+
   private static final String LIST_COLUMNS =
       "p.id, p.office_id, p.name, p.address, p.address_detail, p.building_name, p.category_id,"
           + " c.name AS category_name, p.registration_stage, p.managing_membership_id,"
@@ -757,8 +759,9 @@ public class PropertyReadRepository {
   private static String keywordMatches(String nameKey, String addressKey, boolean unit) {
     return "("
         + propertyFieldKeywordMatches(nameKey, addressKey, unit)
+        + " OR lower(p.building_name) LIKE :keyword ESCAPE '\\'"
         + " OR p.id = ANY(ARRAY("
-        + propertiesByCustomerOrBuilding()
+        + propertiesByCustomer()
         + ")))";
   }
 
@@ -816,6 +819,16 @@ public class PropertyReadRepository {
   }
 
   private static String propertiesByCustomerOrBuilding() {
+    return propertiesByCustomer()
+        + """
+           UNION ALL
+           SELECT named.id FROM property named
+           WHERE named.office_id = :officeId AND named.building_name IS NOT NULL
+             AND lower(named.building_name) LIKE :keyword ESCAPE '\\'
+        """;
+  }
+
+  private static String propertiesByCustomer() {
     return """
        WITH matching_names AS MATERIALIZED (
          SELECT cu.id FROM customer cu
@@ -834,10 +847,6 @@ public class PropertyReadRepository {
          WHERE oo.office_id = :officeId AND oo.customer_id = matched_customer.id
          OFFSET 0
        ) link
-       UNION ALL
-       SELECT named.id FROM property named
-       WHERE named.office_id = :officeId AND named.building_name IS NOT NULL
-         AND lower(named.building_name) LIKE :keyword ESCAPE '\\'
     """;
   }
 
@@ -882,14 +891,7 @@ public class PropertyReadRepository {
             + " AND signed.duplicate_excluded_at IS NULL"
             + (filter.dealType() == null ? "" : " AND signed.deal_type = :dealType")
             + ")";
-    String closed =
-        " AND NOT"
-            + offer
-            + " AND o.status IN "
-            + ACTIVE_OFFER_STATUSES
-            + NOT_SIGNED_OFFER
-            + type
-            + ")";
+    String closed = " AND NOT" + offer + " AND " + OPEN_OFFER + type + ")";
     if (filter.dealStatus() == DealStatus.WITHDRAWN) {
       return closed
           + " AND NOT"
