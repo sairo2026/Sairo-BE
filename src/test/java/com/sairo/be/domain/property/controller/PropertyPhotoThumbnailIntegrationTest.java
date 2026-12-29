@@ -2,6 +2,8 @@ package com.sairo.be.domain.property.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -197,6 +199,19 @@ class PropertyPhotoThumbnailIntegrationTest extends PropertyIntegrationTestBase 
     assertThat(image.getWidth()).isEqualTo(160);
     assertThat(image.getHeight()).isEqualTo(320);
     assertThat(objectStorage.find(key).orElseThrow()).isEqualTo(stored);
+    for (String[] request :
+        new String[][] {
+          {"/api/properties/slice", "{\"criteria\":{}}"},
+          {"/api/field-search", "{\"query\":\"방향\"}"}
+        }) {
+      mockMvc
+          .perform(jsonPostAs(request[0], request[1], cookie))
+          .andExpect(status().isOk())
+          .andExpect(content().string(containsString("/photos/" + photo + "/thumbnail")))
+          .andExpect(content().string(not(containsString(key))))
+          .andExpect(content().string(not(containsString(thumbnailKey(photo)))))
+          .andExpect(content().string(not(containsString("objectKey"))));
+    }
   }
 
   @Test
