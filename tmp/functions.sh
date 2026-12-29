@@ -1,10 +1,17 @@
 IDLE_WORK="imports:0;locks:0;charges:0"
+JOBS_DONE="overrun:0;sending:0;thread:ok"
 unresolved_sql() {
     cat <<SQL
 SELECT 'open:' || (SELECT count(*) FROM public.import_batch WHERE status = 'EXECUTING')
      + (SELECT count(*) FROM public.billing_charge_attempt WHERE result = 'PROCESSING')
      + (SELECT count(*) FROM public.refund_request WHERE status = 'PROCESSING');
-SELECT 'overrun:' || count(*) FROM public.shedlock
+SELECT 'overrun:' || count(*)
+     || ';sending:' || (SELECT count(*) FROM public.notification_delivery WHERE status = 'PENDING')
+     || ';thread:' || CASE
+          WHEN '$batch' = 'false' THEN 'ok'
+          WHEN (SELECT max(locked_at) FROM public.shedlock WHERE locked_by = '$old_host') > timezone('utc', clock_timestamp()) - interval '90 seconds' THEN 'ok'
+          ELSE 'unknown' END
+  FROM public.shedlock
  WHERE locked_by = '$old_host'
    AND lock_until - locked_at > CASE WHEN name IN ('guest-intake-deadline-scan', 'lease-period-scan', 'legal-approver-anonymize',
          'legal-approver-phone-encrypt', 'legal-link-log-purge', 'legal-retention-sweep', 'marketing-reconfirm-scan',
@@ -18,7 +25,7 @@ quiet_now() {
     seen=$(connections "$port") || return 1
     [ "$seen" = 0 ] || return 1
     seen=$( { work_query "'$old_host'"; unresolved_sql; } | query) || return 1
-    [ "$seen" = "$IDLE_WORK"$'\n'"open:0"$'\n'"overrun:0" ]
+    [ "$seen" = "$IDLE_WORK"$'\n'"open:0"$'\n'"$JOBS_DONE" ]
 }
 ask() {
     local -n reply=$2
@@ -30,7 +37,7 @@ stop_under_hold() {
     local started=$SECONDS answer="" open="" overrun="" opened="" left="" held="" state="" seen=""
     if ! read -r -t 45 answer <&"$hold_out" || [ "$answer" != "$IDLE_WORK" ]; then return 1; fi
     if ! read -r -t 15 open <&"$hold_out" || [ "$open" != "open:0" ]; then return 1; fi
-    if ! read -r -t 15 overrun <&"$hold_out" || [ "$overrun" != "overrun:0" ]; then return 1; fi
+    if ! read -r -t 15 overrun <&"$hold_out" || [ "$overrun" != "$JOBS_DONE" ]; then return 1; fi
     if ! read -r -t 15 opened <&"$hold_out" || ! [[ "$opened" =~ ^opened:([0-9a-z/\',]+)$ ]]; then return 1; fi
     local list=${BASH_REMATCH[1]}
     sleep 3 || return 1

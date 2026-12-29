@@ -24,6 +24,8 @@ CREATE TABLE public.import_batch (id bigint, status text, updated_at timestamptz
 CREATE TABLE public.import_row_result (batch_id bigint, updated_at timestamptz);
 CREATE TABLE public.billing_charge_attempt (result text, attempted_at timestamptz);
 CREATE TABLE public.refund_request (status text, pg_requested_at timestamptz);
+CREATE TABLE public.notification_delivery (status text);
+ALTER TABLE public.notification_delivery OWNER TO boundary_hold_owner;
 ALTER TABLE public.shedlock OWNER TO boundary_hold_owner;
 ALTER TABLE public.import_batch OWNER TO boundary_hold_owner;
 ALTER TABLE public.import_row_result OWNER TO boundary_hold_owner;
@@ -40,7 +42,7 @@ DB_MIGRATOR_USERNAME=boundary_migrator
 SPLIT_MIGRATOR_PASSWORD=isolated-migrator
 source "$root/tmp/functions.sh"
 db_split_query() { as_role "$1" "$2" -f -; }
-port=8082; service=api-ops; old_id=old; old_host=hold-host
+batch=false; port=8082; service=api-ops; old_id=old; old_host=hold-host
 state=true; stops=0; blocked=0; LOSE_HOLD=false
 calls=$(mktemp)
 connections() { echo 0; }
@@ -87,3 +89,10 @@ reset; outcome=0; TRIES=1 retire || outcome=$?; [[ $outcome == 1 && ! -s $calls 
 as_role boundary_migrator isolated-migrator -c "INSERT INTO public.shedlock VALUES ('billing-cycle', timezone('utc', now()) - interval '1 minute', timezone('utc', now()) - interval '2 minutes', 'hold-host')"
 reset; retire; [[ $(paste -sd, "$calls") == stop,blocked ]]; clear_jobs; echo "PASS a finished job does not block"
 reset; outcome=0; EXIT_CODE=137 retire || outcome=$?; [[ $outcome == 2 ]]; echo "PASS a killed container stops the procedure"
+batch=true
+finished_job() { as_role boundary_migrator isolated-migrator -c "INSERT INTO public.shedlock VALUES ('export-job-generate', timezone('utc', now()) - interval '$1 seconds' + interval '5 seconds', timezone('utc', now()) - interval '$1 seconds', 'hold-host')"; }
+clear_jobs; finished_job 20; reset; retire; [[ $(paste -sd, "$calls") == stop,blocked ]]; echo "PASS a freshly returned job thread allows the stop"
+clear_jobs; finished_job 200; reset; outcome=0; TRIES=1 retire || outcome=$?; [[ $outcome == 1 && ! -s $calls ]]; echo "PASS a silent job thread is left alone"
+clear_jobs; reset; outcome=0; TRIES=1 retire || outcome=$?; [[ $outcome == 1 && ! -s $calls ]]; echo "PASS an unknown job thread is left alone"
+batch=false; as_role boundary_migrator isolated-migrator -c "INSERT INTO public.notification_delivery VALUES ('PENDING')"
+reset; outcome=0; TRIES=1 retire || outcome=$?; [[ $outcome == 1 && ! -s $calls ]]; echo "PASS a pending notification is left alone"
