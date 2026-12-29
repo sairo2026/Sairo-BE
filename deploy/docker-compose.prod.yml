@@ -63,7 +63,7 @@ services:
     ports:
       - "127.0.0.1:8081:8080"
 
-  api-ops:
+  api-ops: &api-ops-slot
     <<: *api-slot
     profiles: ["db-split"]
     mem_limit: 900m
@@ -73,6 +73,11 @@ services:
         required: false
     ports:
       - "127.0.0.1:8082:8080"
+
+  api-ops-alt:
+    <<: *api-ops-slot
+    ports:
+      - "127.0.0.1:8083:8080"
 
   # Session and short-lived login state store. Not published to the host;
   # only the api container reaches it over the compose network. The image is

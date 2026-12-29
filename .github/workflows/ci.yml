@@ -31,6 +31,9 @@ jobs:
       - name: Verify rollback image checks
         run: python3 -B deploy/scripts/tests/test_verify_rollback.py -v
 
+      - name: Test the production change window
+        run: python3 -B deploy/scripts/tests/test_change_window.py -v
+
       - name: Lint deploy script
         run: shellcheck deploy/deploy.sh
 

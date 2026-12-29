@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
   id-token: write
 
 concurrency:
@@ -27,6 +28,12 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require the production change window
+        run: python3 deploy/scripts/change_window.py --need-minutes 60 --step "require the production change window"
 
       - name: Require reviewed rollback image before deployment
         run: |
@@ -57,8 +64,21 @@ jobs:
           printf '%s\n' "$version"
           grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
 
+      - name: Look up CI for the identical merged tree
+        id: tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 deploy/scripts/verified_tree.py
+
       - name: Run tests and package application
-        run: bash deploy/scripts/run-ci-gradle.sh test bootJar --no-daemon -PtestMaxHeapSize=2g
+        env:
+          VERIFIED: ${{ steps.tree.outputs.verified }}
+        run: |
+          tasks=(test bootJar)
+          if [[ "$VERIFIED" == "true" ]]; then
+            tasks=(bootJar)
+          fi
+          bash deploy/scripts/run-ci-gradle.sh "${tasks[@]}" --no-daemon -PtestMaxHeapSize=2g
 
       - name: Pin the reviewed rollback source for split deployment
         id: rollback
@@ -94,6 +114,9 @@ jobs:
           docker build --pull --build-context build=./build/image-context \
             --label "org.opencontainers.image.revision=$ROLLBACK_SHA" \
             -t "sairo-be:$ROLLBACK_SHA" .
+
+      - name: Recheck the window before the deployment role
+        run: python3 deploy/scripts/change_window.py --need-minutes 20 --step "recheck the window before the deployment role"
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
@@ -131,6 +154,9 @@ jobs:
           else
             python3 deploy/scripts/verify_rollback.py "$ROLLBACK_SHA" <<< "$result" >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      - name: Recheck the window before publishing
+        run: python3 deploy/scripts/change_window.py --need-minutes 15 --step "recheck the window before publishing"
 
       - name: Build and push image
         env:
@@ -174,6 +200,10 @@ jobs:
           else
             echo "staged=false" >> "${GITHUB_OUTPUT}"
           fi
+
+      - name: Recheck the window before replacing servers
+        if: steps.rollout-mode.outputs.staged == 'false'
+        run: python3 deploy/scripts/change_window.py --need-minutes 40 --step "recheck the window before replacing servers"
 
       - name: Deploy via SSM
         if: steps.rollout-mode.outputs.staged == 'false'
