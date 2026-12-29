@@ -1,5 +1,7 @@
 package com.sairo.be.domain.visit.service;
 
+import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
+
 import com.sairo.be.domain.customer.service.CustomerInput;
 import com.sairo.be.domain.property.service.PropertyReferenceService;
 import com.sairo.be.domain.property.service.PropertyReferenceService.PropertySummary;
@@ -28,6 +30,7 @@ import com.sairo.be.domain.visit.service.VisitRequestChecker.Slot;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.AdvisoryLock;
@@ -98,6 +101,7 @@ public class PhoneConfirmationService {
   private final FeasibilityContextFactory contextFactory;
   private final VisitConfirmationRecorder recorder;
   private final AdvisoryLock advisoryLock;
+  private final OfficeConsentRestriction consentRestriction;
   private final EntityManager entityManager;
   private final Clock clock;
 
@@ -118,6 +122,7 @@ public class PhoneConfirmationService {
       FeasibilityContextFactory contextFactory,
       VisitConfirmationRecorder recorder,
       AdvisoryLock advisoryLock,
+      OfficeConsentRestriction consentRestriction,
       EntityManager entityManager,
       Clock clock) {
     this.policy = policy;
@@ -136,6 +141,7 @@ public class PhoneConfirmationService {
     this.contextFactory = contextFactory;
     this.recorder = recorder;
     this.advisoryLock = advisoryLock;
+    this.consentRestriction = consentRestriction;
     this.entityManager = entityManager;
     this.clock = clock;
   }
@@ -172,6 +178,7 @@ public class PhoneConfirmationService {
 
   private PhoneConfirmationResponse confirmOnce(
       StaffPrincipal principal, Long coordinationId, JsonNode body) {
+    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     Input input = parse(body, now);
     VisitCoordination preview = access.view(principal, coordinationId);

@@ -25,6 +25,7 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import org.springframework.context.annotation.Profile;
@@ -93,11 +94,7 @@ public class FeasibilityContextFactory {
       Optional<AvailabilityRow> recorded =
           staffRepository
               .latestAvailability(coordinationId)
-              .filter(
-                  row ->
-                      !responded
-                          || link.getRespondedAt() == null
-                          || row.recordedAt().isAfter(link.getRespondedAt()));
+              .filter(row -> heardAfterCustomer(coordinationId, row));
       if (recorded.isPresent()) {
         return new CustomerTimes(
             staffRepository.slotsOf(recorded.get().id()).stream()
@@ -121,6 +118,14 @@ public class FeasibilityContextFactory {
         false);
   }
 
+  private boolean heardAfterCustomer(Long coordinationId, AvailabilityRow row) {
+    return linkRepository.findByCoordinationIdOrderByIdDesc(coordinationId).stream()
+        .filter(link -> link.getResponseVersion() > 0)
+        .map(VisitCustomerLink::getRespondedAt)
+        .filter(Objects::nonNull)
+        .allMatch(respondedAt -> row.heardAt().isAfter(respondedAt));
+  }
+
   public Set<String> customerLockKeys(VisitCoordination coordination) {
     Set<String> keys = new LinkedHashSet<>();
     for (Long root : customerRoots(coordination)) {
@@ -134,18 +139,14 @@ public class FeasibilityContextFactory {
     for (Long root : customerRoots(coordination)) {
       group.addAll(busyRepository.customerGroup(root));
     }
-    return staffPolicy.enabled()
-        ? busyRepository.forCustomersAndCompanions(group)
-        : busyRepository.forCustomers(group);
+    return busyRepository.forCustomersAndCompanions(group);
   }
 
   private Set<Long> customerRoots(VisitCoordination coordination) {
     Set<Long> roots = new LinkedHashSet<>();
     roots.add(busyRepository.rootCustomer(coordination.getCustomerId()));
-    if (staffPolicy.enabled()) {
-      for (Long companion : staffRepository.companionsOf(coordination.getId())) {
-        roots.add(busyRepository.rootCustomer(companion));
-      }
+    for (Long companion : staffRepository.companionsOf(coordination.getId())) {
+      roots.add(busyRepository.rootCustomer(companion));
     }
     return roots;
   }

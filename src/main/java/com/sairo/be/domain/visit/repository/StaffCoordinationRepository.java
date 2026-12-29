@@ -100,8 +100,8 @@ public class StaffCoordinationRepository {
     return jdbcClient
         .sql(
             "SELECT id, contact_method, heard_at, recorded_by_membership_id, recorded_at FROM"
-                + " visit_staff_availability WHERE coordination_id = :coordination ORDER BY id DESC"
-                + " LIMIT 1")
+                + " visit_staff_availability WHERE coordination_id = :coordination ORDER BY"
+                + " heard_at DESC, id DESC LIMIT 1")
         .param("coordination", coordinationId)
         .query(
             (rs, rowNum) ->

@@ -1,5 +1,7 @@
 package com.sairo.be.domain.visit.service;
 
+import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
+
 import com.sairo.be.domain.customer.service.CustomerInput;
 import com.sairo.be.domain.customer.service.CustomerReferenceService;
 import com.sairo.be.domain.property.service.ManagingMemberDirectory;
@@ -28,6 +30,7 @@ import com.sairo.be.domain.visit.repository.VisitRequestRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.AdvisoryLock;
@@ -63,6 +66,13 @@ public class StaffCoordinationService {
           CoordinationStatus.COORDINATABLE,
           CoordinationStatus.FINAL_CONFIRMATION_REQUIRED,
           CoordinationStatus.APPLYING);
+  private static final Set<CoordinationStatus> RESTORABLE =
+      Set.of(
+          CoordinationStatus.TIME_COLLECTING,
+          CoordinationStatus.COORDINATABLE,
+          CoordinationStatus.FINAL_CONFIRMATION_REQUIRED,
+          CoordinationStatus.APPLYING,
+          CoordinationStatus.CONFIRMED);
 
   private final StaffCoordinationPolicy policy;
   private final CoordinationAccess access;
@@ -81,6 +91,7 @@ public class StaffCoordinationService {
   private final DeputyAssignmentGate assignmentGate;
   private final ManagingMemberDirectory memberDirectory;
   private final AdvisoryLock advisoryLock;
+  private final OfficeConsentRestriction consentRestriction;
   private final Clock clock;
 
   public StaffCoordinationService(
@@ -101,6 +112,7 @@ public class StaffCoordinationService {
       DeputyAssignmentGate assignmentGate,
       ManagingMemberDirectory memberDirectory,
       AdvisoryLock advisoryLock,
+      OfficeConsentRestriction consentRestriction,
       Clock clock) {
     this.policy = policy;
     this.access = access;
@@ -119,6 +131,7 @@ public class StaffCoordinationService {
     this.assignmentGate = assignmentGate;
     this.memberDirectory = memberDirectory;
     this.advisoryLock = advisoryLock;
+    this.consentRestriction = consentRestriction;
     this.clock = clock;
   }
 
@@ -129,12 +142,7 @@ public class StaffCoordinationService {
       return new StaffCoordinationResponse(false, null, List.of(), List.of(), List.of());
     }
     Map<Long, String> memberNames = new HashMap<>();
-    boolean inUse =
-        contextFactory
-            .customerTimes(
-                coordinationId,
-                linkRepository.findFirstByCoordinationIdOrderByIdDesc(coordinationId).orElse(null))
-            .fromStaff();
+    boolean inUse = staffTimesInUse(coordinationId);
     StaffAvailability availability =
         staffRepository
             .latestAvailability(coordinationId)
@@ -203,6 +211,7 @@ public class StaffCoordinationService {
 
   private StaffCoordinationChangeResponse recordAvailabilityOnce(
       StaffPrincipal principal, Long coordinationId, JsonNode body) {
+    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     CustomerInput.requireObject(body, AVAILABILITY_KEYS);
     String method =
@@ -236,8 +245,15 @@ public class StaffCoordinationService {
         principal.membershipId(),
         now,
         slots);
-    if (coordination.getStatus() == CoordinationStatus.TIME_COLLECTING
-        || coordination.getStatus() == CoordinationStatus.FINAL_CONFIRMATION_REQUIRED) {
+    boolean inUse =
+        staffRepository
+            .latestAvailability(coordinationId)
+            .filter(row -> row.recordedAt().equals(now) && row.heardAt().equals(heardAt))
+            .filter(row -> staffTimesInUse(coordinationId))
+            .isPresent();
+    if (inUse
+        && (coordination.getStatus() == CoordinationStatus.TIME_COLLECTING
+            || coordination.getStatus() == CoordinationStatus.FINAL_CONFIRMATION_REQUIRED)) {
       statusService.move(
           coordination,
           CoordinationStatus.COORDINATABLE,
@@ -306,7 +322,7 @@ public class StaffCoordinationService {
     if (!candidate.isSkipped()) {
       return response(coordination);
     }
-    requireOpen(coordination, expectedVersion);
+    requireStatus(coordination, expectedVersion, RESTORABLE);
     candidate.restore();
     candidateRepository.saveAndFlush(candidate);
     staffRepository.recordEvent(
@@ -317,6 +333,14 @@ public class StaffCoordinationService {
         null,
         principal.membershipId(),
         now);
+    if (coordination.getStatus() == CoordinationStatus.CONFIRMED) {
+      statusService.move(
+          coordination,
+          CoordinationStatus.FINAL_CONFIRMATION_REQUIRED,
+          StatusChangeSource.STAFF,
+          principal.membershipId(),
+          "건너뛴 매물을 되돌려 남은 매물을 다시 조율한다.");
+    }
     return save(coordination, now);
   }
 
@@ -324,6 +348,7 @@ public class StaffCoordinationService {
   public StaffCoordinationChangeResponse addCompanion(
       StaffPrincipal principal, Long coordinationId, long expectedVersion, JsonNode body) {
     policy.requireEnabled();
+    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     CustomerInput.requireObject(body, Set.of("customerId"));
     Long requestedId = CustomerInput.requiredLong(body, "customerId");
     access.view(principal, coordinationId);
@@ -396,13 +421,28 @@ public class StaffCoordinationService {
       if ("SCHEDULED".equals(item.result())
           && item.startAt() != null
           && item.endAt() != null
-          && !VisitFeasibility.busyHits(item.startAt(), item.endAt(), 0, List.of(), busy, List.of())
+          && !VisitFeasibility.busyHits(
+                  item.startAt(), item.endAt(), travelMinutes(item), List.of(), busy, List.of())
               .isEmpty()) {
         throw BusinessException.withDetails(
             ErrorCode.APPROVER_CONDITION_VIOLATED,
             Map.of("violatedRules", List.of(VisitRequestChecker.CUSTOMER_CONFLICT)));
       }
     }
+  }
+
+  private static int travelMinutes(ItemRow item) {
+    return item.travelEndsAt() == null
+        ? 0
+        : Math.toIntExact(ChronoUnit.MINUTES.between(item.endAt(), item.travelEndsAt()));
+  }
+
+  private boolean staffTimesInUse(Long coordinationId) {
+    return contextFactory
+        .customerTimes(
+            coordinationId,
+            linkRepository.findFirstByCoordinationIdOrderByIdDesc(coordinationId).orElse(null))
+        .fromStaff();
   }
 
   private void requireAgent(StaffPrincipal principal) {
@@ -419,8 +459,13 @@ public class StaffCoordinationService {
   }
 
   private static void requireOpen(VisitCoordination coordination, long expectedVersion) {
+    requireStatus(coordination, expectedVersion, OPEN);
+  }
+
+  private static void requireStatus(
+      VisitCoordination coordination, long expectedVersion, Set<CoordinationStatus> allowed) {
     requireVersion(coordination, expectedVersion);
-    if (!OPEN.contains(coordination.getStatus())) {
+    if (!allowed.contains(coordination.getStatus())) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
   }

@@ -47,17 +47,6 @@ public class ScheduleBusyRepository {
         .list();
   }
 
-  public List<BusyVisit> forCustomers(Collection<Long> customerIds) {
-    if (customerIds.isEmpty()) {
-      return List.of();
-    }
-    return jdbcClient
-        .sql(SELECT + " AND vc.customer_id IN (:customers) ORDER BY si.scheduled_start_at")
-        .param("customers", customerIds)
-        .query((rs, rowNum) -> row(rs))
-        .list();
-  }
-
   public List<BusyVisit> forCustomersAndCompanions(Collection<Long> customerIds) {
     if (customerIds.isEmpty()) {
       return List.of();
