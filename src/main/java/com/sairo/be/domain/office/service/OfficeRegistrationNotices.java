@@ -61,7 +61,7 @@ public class OfficeRegistrationNotices {
       String message,
       String eventCode,
       String emailSubject) {
-    publisher.publish(
+    publisher.publishWithoutFailingCaller(
         new Notice(
             officeId,
             applicantUserId,
