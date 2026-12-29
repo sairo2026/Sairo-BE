@@ -86,9 +86,15 @@ public class OfficeDataPurger {
           new Step("property_offer", "property_id IN " + PROP, null),
           new Step("property_owner_occupant", "office_id = :o", null),
           new Step("property_photo", "property_id IN " + PROP, "object_key"),
+          new Step("open_task", "office_id = :o", null),
           new Step("task", "office_id = :o", null),
           new Step("work_assignment_event", "office_id = :o", null),
           new Step("work_share", "office_id = :o", null),
+          new Step(
+              "work_delegation_item",
+              "delegation_id IN (SELECT id FROM work_delegation WHERE office_id = :o)",
+              null),
+          new Step("work_delegation", "office_id = :o", null),
           new Step(
               "customer_inquiry_event",
               "inquiry_id IN (SELECT id FROM customer_inquiry WHERE office_id = :o)",

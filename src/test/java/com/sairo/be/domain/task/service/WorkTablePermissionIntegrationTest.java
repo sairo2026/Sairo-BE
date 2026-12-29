@@ -3,11 +3,13 @@ package com.sairo.be.domain.task.service;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.RuntimeRoles;
 import jakarta.servlet.http.Cookie;
+import java.time.Instant;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.web.servlet.MvcResult;
@@ -39,8 +41,12 @@ class WorkTablePermissionIntegrationTest extends CustomerIntegrationTestBase {
   @Test
   void 회원_역할은_권한_목록만으로_더해진_표를_모두_읽고_쓴다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
     Cookie cookie = cookieOf(owner);
-    long customer = createCustomer(cookie, "권한 고객", "010-1111-2222", owner.membership().getId());
+    Cookie agentCookie = cookieOf(agent);
+    long me = owner.membership().getId();
+    long other = agent.membership().getId();
+    long customer = createCustomer(cookie, "권한 고객", "010-1111-2222", me);
 
     new TransactionTemplate(transactions)
         .executeWithoutResult(
@@ -54,6 +60,8 @@ class WorkTablePermissionIntegrationTest extends CustomerIntegrationTestBase {
                 quickRecords(cookie);
                 personalRecords(cookie, customer);
                 inquiries(cookie, customer);
+                openTasks(cookie, agentCookie);
+                delegations(cookie, customer, me, other);
               } catch (Exception e) {
                 throw new IllegalStateException(e);
               }
@@ -88,6 +96,41 @@ class WorkTablePermissionIntegrationTest extends CustomerIntegrationTestBase {
     String hours = "{\"windows\":[{\"day\":\"MON\",\"from\":\"10:00\",\"to\":\"12:00\"}]}";
     done(jsonPutAs(url + "/contact-hours", hours, cookie, null));
     done(jsonPutAs(url + "/contact-hours", hours, cookie, 1));
+  }
+
+  private void openTasks(Cookie cookie, Cookie agent) throws Exception {
+    long task =
+        done(jsonPostAs(
+                "/api/tasks/open", "{\"title\":\"올린 업무\",\"dueDate\":\"2027-01-10\"}", cookie))
+            .get("taskId")
+            .longValue();
+    String url = "/api/tasks/" + task;
+    assertThat(done(authedGet("/api/tasks/open", agent)).get("items")).hasSize(1);
+    done(at(jsonPostAs(url + "/take", "", agent), 1));
+    done(at(jsonPostAs(url + "/put-back", "", agent), 2));
+    done(at(deleteAs(url + "/open", cookie), 3));
+  }
+
+  private void delegations(Cookie cookie, long customer, long from, long to) throws Exception {
+    long delegation =
+        done(jsonPostAs(
+                "/api/work/handover/transfer",
+                "{\"fromMembershipId\":"
+                    + from
+                    + ",\"toMembershipId\":"
+                    + to
+                    + ",\"mode\":\"LEAVE\",\"returnOn\":\""
+                    + TimeRules.displayDate(Instant.now()).plusDays(5)
+                    + "\",\"items\":[{\"targetType\":\"CUSTOMER\",\"targetId\":"
+                    + customer
+                    + ",\"version\":"
+                    + customerVersion(customer)
+                    + "}]}",
+                cookie))
+            .get("delegationId")
+            .longValue();
+    assertThat(done(authedGet("/api/work/handover/delegations", cookie)).get("items")).hasSize(1);
+    done(jsonPostAs("/api/work/handover/delegations/" + delegation + "/return", "", cookie));
   }
 
   private void personalRecords(Cookie cookie, long customer) throws Exception {

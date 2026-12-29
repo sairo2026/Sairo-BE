@@ -25,10 +25,12 @@ import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
+import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.MemberDisplayNames;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.WorkAssignmentEvents;
+import com.sairo.be.global.support.WorkHandoffSwitch;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -63,6 +65,9 @@ class TaskServiceTest {
           officeLock,
           mock(WorkAssignmentEvents.class),
           mock(MemberDisplayNames.class),
+          mock(IdempotentRequests.class),
+          new WorkHandoffSwitch(true),
+          false,
           Clock.fixed(NOW, ZoneOffset.UTC));
   private final StaffPrincipal deputy =
       new StaffPrincipal(1L, DEPUTY_MEMBER, OFFICE, "보조원", StaffRole.DEPUTY);

@@ -25,6 +25,7 @@ import com.sairo.be.global.port.MemberWorkHandover.WorkKind;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.port.OfficeWriteRestriction;
+import com.sairo.be.global.port.TransferableTaskCounter;
 import com.sairo.be.global.security.RoleGroup;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.AdvisoryLock;
@@ -58,6 +59,7 @@ public class MembershipDecisionService {
   private final ContractAssignments contractAssignments;
   private final MemberWorkHandoverService workHandoverService;
   private final OfficeWriteRestriction writeRestriction;
+  private final TransferableTaskCounter transferableTasks;
   private final Clock clock;
   private final String frontendBaseUrl;
 
@@ -76,6 +78,7 @@ public class MembershipDecisionService {
       ContractAssignments contractAssignments,
       MemberWorkHandoverService workHandoverService,
       OfficeWriteRestriction writeRestriction,
+      TransferableTaskCounter transferableTasks,
       @Value("${app.frontend-base-url:http://localhost:3000}") String frontendBaseUrl) {
     this.repository = repository;
     this.historyRepository = historyRepository;
@@ -91,6 +94,7 @@ public class MembershipDecisionService {
     this.contractAssignments = contractAssignments;
     this.workHandoverService = workHandoverService;
     this.writeRestriction = writeRestriction;
+    this.transferableTasks = transferableTasks;
     this.frontendBaseUrl = frontendBaseUrl;
   }
 
@@ -358,6 +362,9 @@ public class MembershipDecisionService {
         workHandoverService.countOpen(WorkKind.PROPERTY, row.officeId(), membershipId);
     long contracts = contractAssignments.countOpen(row.officeId(), membershipId);
     long tasks = workHandoverService.countOpen(WorkKind.TASK, row.officeId(), membershipId);
+    int manualTasks =
+        transferableTasks.countTransferableTasks(
+            row.officeId(), membershipId, TransferableTaskCounter.CAP + 1);
     long visits = workHandoverService.countOpen(WorkKind.VISIT, row.officeId(), membershipId);
     return new MembershipDetailResponse(
         row.id(),
@@ -374,7 +381,13 @@ public class MembershipDecisionService {
         row.status() == OfficeMembershipStatus.APPROVED,
         TimeRules.toDisplayOffset(row.approvedAt()),
         new MembershipDetailResponse.AssignedCounts(
-            customers, properties, tasks, contracts, visits),
+            customers,
+            properties,
+            tasks,
+            contracts,
+            visits,
+            Math.min(manualTasks, TransferableTaskCounter.CAP),
+            manualTasks > TransferableTaskCounter.CAP),
         TimeRules.toDisplayOffset(row.createdAt()),
         TimeRules.toDisplayOffset(row.updatedAt()),
         row.version(),

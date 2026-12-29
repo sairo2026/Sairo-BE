@@ -89,6 +89,7 @@ public enum ErrorCode {
   CUSTOMER_ARCHIVED(HttpStatus.CONFLICT, "보관된 고객의 일반 수정"),
   CUSTOMER_NOT_ARCHIVED(HttpStatus.CONFLICT, "보관 상태가 아닌 고객의 복원 시도"),
   DOCUMENT_VERSION_CONFLICT(HttpStatus.CONFLICT, "이미 등록된 버전입니다."),
+  TASK_ALREADY_CLAIMED(HttpStatus.CONFLICT, "다른 구성원이 먼저 맡은 업무입니다."),
   LEGAL_NOTICE_STALE(
       HttpStatus.CONFLICT, "법적 고지 문구가 바뀌었거나 확인한 내용이 현행 문구와 다릅니다. 최신 안내를 다시 확인해 주세요."),
   LEGAL_IDENTITY_ROLE_MISMATCH(

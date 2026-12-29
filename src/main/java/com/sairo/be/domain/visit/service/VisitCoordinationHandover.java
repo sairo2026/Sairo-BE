@@ -103,24 +103,33 @@ public class VisitCoordinationHandover implements MemberWorkHandover {
           || coordination.getStatus().isFinished()) {
         continue;
       }
-      boolean conflict = conflictsWithNewManager(id, toMembershipId);
-      coordination.changeManager(toMembershipId, now);
-      if (conflict && coordination.getStatus() == CoordinationStatus.CONFIRMED) {
-        statusService.raiseReschedule(
-            coordination,
-            RescheduleTriggerType.ASSIGNEE_HANDOVER,
-            StatusChangeSource.SYSTEM,
-            null,
-            CONFLICT_REASON);
-      }
-      coordinationRepository.saveAndFlush(coordination);
-      linkRepository
-          .findFirstByCoordinationIdAndRevokedAtIsNull(id)
-          .ifPresent(link -> link.revoke(now));
-      workHooks.coordinationManagerChanged(id, fromMembershipId);
+      changeManager(coordination, toMembershipId, fromMembershipId, now);
       changed++;
     }
     return changed;
+  }
+
+  boolean changeManager(
+      VisitCoordination coordination, Long toMembershipId, Long actorMembershipId, Instant now) {
+    Long id = coordination.getId();
+    boolean reschedule =
+        conflictsWithNewManager(id, toMembershipId)
+            && coordination.getStatus() == CoordinationStatus.CONFIRMED;
+    coordination.changeManager(toMembershipId, now);
+    if (reschedule) {
+      statusService.raiseReschedule(
+          coordination,
+          RescheduleTriggerType.ASSIGNEE_HANDOVER,
+          StatusChangeSource.SYSTEM,
+          null,
+          CONFLICT_REASON);
+    }
+    coordinationRepository.saveAndFlush(coordination);
+    linkRepository
+        .findFirstByCoordinationIdAndRevokedAtIsNull(id)
+        .ifPresent(link -> link.revoke(now));
+    workHooks.coordinationManagerChanged(id, actorMembershipId);
+    return reschedule;
   }
 
   private boolean conflictsWithNewManager(Long coordinationId, Long newManagerId) {

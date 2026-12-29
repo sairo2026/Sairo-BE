@@ -20,6 +20,7 @@ import com.sairo.be.global.port.VisitWorkHooks;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.WorkAssignmentEvents;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -46,6 +47,7 @@ public class ManagerChangeService {
   private final VisitCoordinationQueryService queryService;
   private final AdvisoryLock advisoryLock;
   private final VisitWorkHooks workHooks;
+  private final WorkAssignmentEvents assignmentEvents;
   private final Clock clock;
 
   public ManagerChangeService(
@@ -58,6 +60,7 @@ public class ManagerChangeService {
       VisitCoordinationQueryService queryService,
       AdvisoryLock advisoryLock,
       VisitWorkHooks workHooks,
+      WorkAssignmentEvents assignmentEvents,
       Clock clock) {
     this.access = access;
     this.memberDirectory = memberDirectory;
@@ -68,6 +71,7 @@ public class ManagerChangeService {
     this.queryService = queryService;
     this.advisoryLock = advisoryLock;
     this.workHooks = workHooks;
+    this.assignmentEvents = assignmentEvents;
     this.clock = clock;
   }
 
@@ -127,11 +131,21 @@ public class ManagerChangeService {
           throw new BusinessException(ErrorCode.SCHEDULE_CONFLICT);
         }
       }
+      Long previousManagerId = coordination.getManagerMembershipId();
       coordination.changeManager(newManagerId, now);
       coordinationRepository.saveAndFlush(coordination);
       linkRepository
           .findFirstByCoordinationIdAndRevokedAtIsNull(coordinationId)
           .ifPresent(link -> link.revoke(now));
+      assignmentEvents.recordAssignment(
+          principal.officeId(),
+          "VISIT",
+          coordinationId,
+          "ASSIGN",
+          previousManagerId,
+          newManagerId,
+          principal.membershipId(),
+          now);
       workHooks.coordinationManagerChanged(coordinationId, principal.membershipId());
     }
     List<VisitManagerUpdateResponse.AffectedItem> affected = new ArrayList<>();

@@ -26,6 +26,7 @@ import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
+import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.MemberDisplayNames;
@@ -35,6 +36,7 @@ import com.sairo.be.global.support.PageResponse;
 import com.sairo.be.global.support.StatusFilter;
 import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.WorkAssignmentEvents;
+import com.sairo.be.global.support.WorkHandoffSwitch;
 import java.time.Clock;
 import java.time.DateTimeException;
 import java.time.Instant;
@@ -47,7 +49,9 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -89,6 +93,9 @@ public class TaskService {
   private final OfficeMembershipLock officeLock;
   private final WorkAssignmentEvents assignmentEvents;
   private final MemberDisplayNames displayNames;
+  private final IdempotentRequests idempotentRequests;
+  private final WorkHandoffSwitch handoff;
+  private final boolean createRetry;
   private final Clock clock;
 
   public TaskService(
@@ -98,6 +105,9 @@ public class TaskService {
       OfficeMembershipLock officeLock,
       WorkAssignmentEvents assignmentEvents,
       MemberDisplayNames displayNames,
+      IdempotentRequests idempotentRequests,
+      WorkHandoffSwitch handoff,
+      @Value("${sairo.task.create-retry-enabled:false}") boolean createRetry,
       Clock clock) {
     this.repository = repository;
     this.assistantAssignments = assistantAssignments;
@@ -105,6 +115,9 @@ public class TaskService {
     this.officeLock = officeLock;
     this.assignmentEvents = assignmentEvents;
     this.displayNames = displayNames;
+    this.idempotentRequests = idempotentRequests;
+    this.handoff = handoff;
+    this.createRetry = createRetry;
     this.clock = clock;
   }
 
@@ -319,11 +332,44 @@ public class TaskService {
             found -> {
               memberIds.add(found.actorMembershipId());
               memberIds.add(found.originMembershipId());
+              memberIds.add(found.openedByMembershipId());
+              memberIds.add(found.claimedByMembershipId());
             });
     Map<Long, String> names = displayNames.names(principal.officeId(), memberIds);
     return rows.stream()
         .map(row -> listItem(row, attributions.get(row.task().id()), names, !deputy))
         .toList();
+  }
+
+  @Transactional
+  public TaskResponse create(StaffPrincipal principal, String idempotencyKey, JsonNode body) {
+    if (!createRetry) {
+      return create(principal, body);
+    }
+    lockAuthorizedMembership(principal);
+    AtomicReference<TaskResponse> created = new AtomicReference<>();
+    Long taskId =
+        idempotentRequests.execute(
+            principal,
+            "POST /api/tasks",
+            idempotencyKey,
+            body,
+            Long.class,
+            () -> {
+              created.set(create(principal, body));
+              return created.get().taskId();
+            });
+    if (created.get() != null) {
+      return created.get();
+    }
+    TaskRow row =
+        repository
+            .find(principal.officeId(), taskId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    if (row.version() > 1) {
+      get(principal, taskId);
+    }
+    return response(row);
   }
 
   @Transactional
@@ -434,6 +480,7 @@ public class TaskService {
             title, assignee, dueDate, dueTime, customer, property, memo, next.name(), completedAt),
         now);
     if (!assignee.equals(task.assigneeMembershipId())) {
+      repository.endOpen(taskId);
       assignmentEvents.recordAssignment(
           principal.officeId(),
           "TASK",
@@ -593,7 +640,24 @@ public class TaskService {
     return value;
   }
 
-  private static TaskListItem listItem(
+  private static TaskListItem.OpenTask openTask(
+      TaskAttribution attribution, Map<Long, String> names) {
+    if (attribution == null || attribution.openedByMembershipId() == null) {
+      return null;
+    }
+    Long claimed = attribution.claimedByMembershipId();
+    if (claimed == null && attribution.shared()) {
+      return null;
+    }
+    return new TaskListItem.OpenTask(
+        claimed == null ? "WAITING" : "CLAIMED",
+        attribution.openedByMembershipId(),
+        names.get(attribution.openedByMembershipId()),
+        claimed,
+        claimed == null ? null : names.get(claimed));
+  }
+
+  private TaskListItem listItem(
       TaskListRow listRow,
       TaskAttribution attribution,
       Map<Long, String> names,
@@ -642,7 +706,8 @@ public class TaskService {
             ? null
             : TimeRules.toDisplayOffset(attribution.createdAt()),
         origin,
-        origin == null ? null : names.get(origin));
+        origin == null ? null : names.get(origin),
+        revealWho && handoff.enabled() ? openTask(attribution, names) : null);
   }
 
   private static String keyword(String raw) {

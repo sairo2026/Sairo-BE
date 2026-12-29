@@ -61,7 +61,9 @@ public class TaskRepository {
       String action,
       Long actorMembershipId,
       Long originMembershipId,
-      Instant createdAt) {}
+      Instant createdAt,
+      Long openedByMembershipId,
+      Long claimedByMembershipId) {}
 
   public record ListFilter(
       Long officeId,
@@ -213,6 +215,10 @@ public class TaskRepository {
         .update();
   }
 
+  public void endOpen(Long taskId) {
+    jdbcClient.sql("DELETE FROM open_task WHERE task_id = :id").param("id", taskId).update();
+  }
+
   public void delete(Long taskId) {
     jdbcClient.sql("DELETE FROM task WHERE id = :id").param("id", taskId).update();
   }
@@ -342,8 +348,13 @@ public class TaskRepository {
         .sql(
             "SELECT t.id, EXISTS (SELECT 1 FROM work_share s WHERE s.office_id = t.office_id AND"
                 + " s.target_type = 'TASK' AND s.target_id = t.id) AS shared, e.action,"
-                + " e.actor_membership_id, e.origin_membership_id, e.created_at FROM task t LEFT"
-                + " JOIN LATERAL (SELECT x.action, x.actor_membership_id, x.origin_membership_id,"
+                + " e.actor_membership_id, e.origin_membership_id, e.created_at,"
+                + " o.opened_by_membership_id, o.claimed_by_membership_id FROM task t LEFT JOIN"
+                + " open_task o ON o.task_id = t.id AND o.office_id = t.office_id AND"
+                + " t.assignee_membership_id = coalesce(o.claimed_by_membership_id,"
+                + " o.opened_by_membership_id) AND (t.status = 'TODO' OR"
+                + " o.claimed_by_membership_id IS NOT NULL) LEFT JOIN LATERAL (SELECT x.action,"
+                + " x.actor_membership_id, x.origin_membership_id,"
                 + " x.created_at, x.to_membership_id FROM work_assignment_event x WHERE x.office_id"
                 + " = t.office_id AND x.target_type = 'TASK' AND x.target_id = t.id AND x.action IN"
                 + " "
@@ -361,7 +372,9 @@ public class TaskRepository {
                       rs.getString("action"),
                       rs.getObject("actor_membership_id", Long.class),
                       rs.getObject("origin_membership_id", Long.class),
-                      instant(rs, "created_at")));
+                      instant(rs, "created_at"),
+                      rs.getObject("opened_by_membership_id", Long.class),
+                      rs.getObject("claimed_by_membership_id", Long.class)));
               return null;
             })
         .list();

@@ -265,6 +265,7 @@ public class CustomerCommandService {
 
   @Transactional
   public void delete(StaffPrincipal principal, Long customerId, Long expectedVersion) {
+    officeLock.lockShared(principal.officeId());
     Customer customer = guard.lock(principal.officeId(), customerId);
     guard.requireNotMerged(customerId);
     if (expectedVersion != null) {

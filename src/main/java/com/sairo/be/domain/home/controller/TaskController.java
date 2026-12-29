@@ -7,6 +7,7 @@ import com.sairo.be.domain.home.service.TaskService;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
+import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.IfMatchVersion;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
@@ -134,12 +135,18 @@ public class TaskController {
                 PageQuery.of(null, request.size()).size()));
   }
 
-  @Operation(summary = "업무 생성", description = "수동 업무를 만든다. 중개보조원은 본인을 담당자로만 만든다.")
+  @Operation(
+      summary = "업무 생성",
+      description =
+          "수동 업무를 만든다. 중개보조원은 본인을 담당자로만 만든다. GET /api/work/features의 taskCreateRetry가 true일 때만"
+              + " Idempotency-Key를 지원한다.")
   @PostMapping
   @ResponseStatus(HttpStatus.CREATED)
   public TaskResponse create(
-      @RequestBody JsonNode body, @AuthenticationPrincipal StaffPrincipal principal) {
-    return taskService.create(principal, body);
+      @RequestHeader(value = IdempotentRequests.HEADER, required = false) String idempotencyKey,
+      @RequestBody JsonNode body,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return taskService.create(principal, idempotencyKey, body);
   }
 
   @Operation(

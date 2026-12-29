@@ -17,6 +17,7 @@ import com.sairo.be.global.port.MemberDevicePurge;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.port.OwnerTransferHooks;
+import com.sairo.be.global.port.TransferableTaskCounter;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.security.StepUpState;
@@ -136,6 +137,7 @@ class OfficeMembershipLockOrderTest {
             mock(ContractAssignments.class),
             handover,
             mock(OfficeWriteRestriction.class),
+            mock(TransferableTaskCounter.class),
             "http://localhost");
     when(repository.lock(TARGET)).thenReturn(Optional.empty());
     catchThrowable(() -> service.approve(owner, TARGET));
@@ -225,6 +227,7 @@ class OfficeMembershipLockOrderTest {
             mock(ContractAssignments.class),
             handover,
             mock(OfficeWriteRestriction.class),
+            mock(TransferableTaskCounter.class),
             "http://localhost");
     catchThrowable(
         () ->

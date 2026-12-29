@@ -1,5 +1,6 @@
 package com.sairo.be.domain.home.dto.response;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -37,4 +38,16 @@ public record TaskListItem(
     @Schema(nullable = true) OffsetDateTime assignedAt,
     @Schema(nullable = true, description = "일괄 인계 전 원래 소유자. 현재 담당자와 같으면 null")
         Long originMembershipId,
-    @Schema(nullable = true) String originName) {}
+    @Schema(nullable = true) String originName,
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Schema(nullable = true, description = "여럿에게 올린 업무의 상태. 올리지 않은 업무에는 없다")
+        OpenTask openTask) {
+
+  @Schema(name = "TaskOpenState")
+  public record OpenTask(
+      @Schema(allowableValues = {"WAITING", "CLAIMED"}) String state,
+      Long openedByMembershipId,
+      String openedByName,
+      @Schema(nullable = true) Long claimedByMembershipId,
+      @Schema(nullable = true) String claimedByName) {}
+}
