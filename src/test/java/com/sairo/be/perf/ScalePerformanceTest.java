@@ -159,6 +159,20 @@ class ScalePerformanceTest {
     }
   }
 
+  private void verifyIndexes() throws java.io.IOException {
+    List<String> actual =
+        jdbc.queryForList(
+            new org.springframework.core.io.ClassPathResource("perf/index-definitions.sql")
+                .getContentAsString(java.nio.charset.StandardCharsets.UTF_8),
+            String.class);
+    PerfReport.write("indexes.txt", String.join("\n", actual) + "\n");
+    String expected = env("PERF_EXPECTED_INDEXES", "");
+    if (!expected.isEmpty()
+        && !actual.equals(java.nio.file.Files.readAllLines(java.nio.file.Path.of(expected)))) {
+      throw new IllegalStateException("측정 DB의 색인이 마이그레이션 결과와 다릅니다.");
+    }
+  }
+
   private interface ThrowingRunnable {
     void run() throws Exception;
   }
@@ -1054,6 +1068,7 @@ class ScalePerformanceTest {
     guard(
         "mixedActiveUsers",
         () -> {
+          verifyIndexes();
           int actions = Math.max(10, ITERATIONS);
           boolean businessMix = Boolean.parseBoolean(env("PERF_BUSINESS_MIX", "false"));
           var offices =
@@ -1183,6 +1198,10 @@ class ScalePerformanceTest {
           long beganEpochMillis = System.currentTimeMillis();
           long began = System.nanoTime();
           mixedBegan = began;
+          RequestProbe.begin(began, pool);
+          for (int i = 0; i < users; i++) {
+            RequestProbe.kind(cookies.get(i), actors.get(i).get("kind").toString());
+          }
           long requestNanos;
           List<MixedSample> samples = new ArrayList<>();
           List<MixedSample> sweepSamples = Collections.synchronizedList(new ArrayList<>());
@@ -1190,7 +1209,8 @@ class ScalePerformanceTest {
           PREVIEW_ATTEMPTS.clear();
           IMPORT_STEPS.clear();
           ExecutorService workers =
-              Executors.newFixedThreadPool(users + (withImport ? 2 : 0) + previewOffices);
+              Executors.newFixedThreadPool(
+                  users + (withImport ? 2 : 0) + previewOffices + (RequestProbe.ENABLED ? 1 : 0));
           var dbTiming = SqlRecorder.beginMixedTiming();
           try (dbTiming;
               var failures = new MixedFailureRecorder()) {
@@ -1290,6 +1310,18 @@ class ScalePerformanceTest {
                         return null;
                       });
             }
+            if (RequestProbe.ENABLED && sweepUser >= 0) {
+              Cookie probeCookie = cookies.get(sweepUser);
+              workers.submit(
+                  () -> {
+                    Thread.sleep(5_000L);
+                    while (System.nanoTime() - began < 16_000_000_000L) {
+                      mixedHttp(as(HOME_FE_PATH, probeCookie));
+                      Thread.sleep(400L);
+                    }
+                    return null;
+                  });
+            }
             List<Future<List<MixedSample>>> futures = new ArrayList<>();
             for (int i = 0; i < users; i++) {
               int user = i;
@@ -1360,6 +1392,7 @@ class ScalePerformanceTest {
             sampler.shutdownNow();
           }
 
+          RequestProbe.write();
           writeMixedTimeline(samples, began, beganEpochMillis, importTiming);
           if (!judgeSweep(sweepSamples, began, importTiming)) {
             failures++;

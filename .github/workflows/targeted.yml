@@ -67,28 +67,6 @@ jobs:
           [[ "${#args[@]}" -gt 0 ]]
           bash deploy/scripts/run-ci-gradle.sh spotlessCheck test "${args[@]}" --no-daemon --continue -PtestMaxHeapSize=2g
 
-      - name: Compare first writes by warmup mode
-        if: contains(github.event.head_commit.message, '[cold-write]')
-        run: |
-          set -euo pipefail
-          lscpu | grep 'Model name'
-          mkdir -p build/cold-write
-          for order in "off current valid rollback" "rollback valid current off" "valid off rollback current"; do
-            for mode in $order; do
-              export COLD_WRITE_MODE="$mode"
-              if [[ "$mode" == off ]]; then export SAIRO_WARMUP_ENABLED=false; else export SAIRO_WARMUP_ENABLED=true; fi
-              taskset -c 0,1 ./gradlew --no-daemon --console=plain perfTest --tests '*ColdWriteProbeTest' >build/cold-write/run.log 2>&1 \
-                || { tail -60 build/cold-write/run.log; exit 1; }
-              python3 - <<'PY'
-          import re
-          from pathlib import Path
-          for path in Path("build/test-results/perfTest").glob("*ColdWriteProbeTest.xml"):
-              for line in re.findall(r"COLDWRITE [^\n]*", path.read_text(encoding="utf-8")):
-                  print(line, flush=True)
-          PY
-            done
-          done
-
       - name: Show failures
         if: always()
         run: |

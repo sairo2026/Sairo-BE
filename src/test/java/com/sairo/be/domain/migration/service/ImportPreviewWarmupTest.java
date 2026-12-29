@@ -44,7 +44,7 @@ class ImportPreviewWarmupTest extends ImportIntegrationTestBase {
 
   @Test
   void 운영자_실행에서는_분류기를_부르지_않는다() {
-    new ImportPreviewWarmup(context, null, null, "OPERATOR", Duration.ZERO)
+    new ImportPreviewWarmup(context, null, null, "OPERATOR", Duration.ofSeconds(1))
         .run(new DefaultApplicationArguments());
   }
 

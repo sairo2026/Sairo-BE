@@ -11,8 +11,11 @@ import java.util.ArrayList;
 import java.util.List;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.config.BeanPostProcessor;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
+import org.springframework.core.Ordered;
 
 @TestConfiguration(proxyBeanMethods = false)
 public class SqlRecordingConfiguration {
@@ -28,6 +31,14 @@ public class SqlRecordingConfiguration {
         return bean;
       }
     };
+  }
+
+  @Bean
+  @ConditionalOnProperty(name = "PERF_REQUEST_PROBE", havingValue = "true")
+  FilterRegistrationBean<RequestProbe.Filter> requestProbeFilter() {
+    var registration = new FilterRegistrationBean<>(new RequestProbe.Filter());
+    registration.setOrder(Ordered.HIGHEST_PRECEDENCE);
+    return registration;
   }
 
   private static Object invoke(Object target, Method method, Object[] args) throws Throwable {
@@ -54,10 +65,13 @@ public class SqlRecordingConfiguration {
                 return invoke(target, method, args);
               }
               var timing = SqlRecorder.mixedTiming();
-              long started = timing == null ? 0 : System.nanoTime();
+              long started = timing == null && !RequestProbe.ENABLED ? 0 : System.nanoTime();
               try {
                 return wrapConnection((Connection) invoke(target, method, args));
               } finally {
+                if (RequestProbe.ENABLED) {
+                  RequestProbe.acquired(System.nanoTime() - started);
+                }
                 if (timing != null) {
                   timing.connectionAcquire.record(System.nanoTime() - started);
                 }
@@ -74,7 +88,7 @@ public class SqlRecordingConfiguration {
               Object result = invoke(target, method, args);
               if (method.getName().equals("prepareStatement")
                   && result instanceof PreparedStatement ps) {
-                return wrapPrepared(ps, (String) args[0]);
+                return wrapPrepared(target, ps, (String) args[0]);
               }
               if (method.getName().equals("createStatement") && result instanceof Statement st) {
                 return wrapStatement(st);
@@ -83,7 +97,8 @@ public class SqlRecordingConfiguration {
             });
   }
 
-  private static PreparedStatement wrapPrepared(PreparedStatement target, String sql) {
+  private static PreparedStatement wrapPrepared(
+      Connection connection, PreparedStatement target, String sql) {
     List<SqlRecorder.ParamCall> params = new ArrayList<>();
     return (PreparedStatement)
         Proxy.newProxyInstance(
@@ -109,11 +124,17 @@ public class SqlRecordingConfiguration {
               if (!timed) {
                 return invoke(target, method, args);
               }
+              long[] before =
+                  RequestProbe.ENABLED ? RequestProbe.statementStarted(connection) : null;
               long start = System.nanoTime();
               try {
                 return invoke(target, method, args);
               } finally {
-                SqlRecorder.record(sql, params, System.nanoTime() - start);
+                long elapsed = System.nanoTime() - start;
+                SqlRecorder.record(sql, params, elapsed);
+                if (before != null) {
+                  RequestProbe.statementFinished(connection, before, sql, elapsed);
+                }
               }
             });
   }

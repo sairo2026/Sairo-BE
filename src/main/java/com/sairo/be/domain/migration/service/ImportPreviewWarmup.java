@@ -59,7 +59,8 @@ public class ImportPreviewWarmup implements ApplicationRunner {
 
   @Override
   public void run(ApplicationArguments args) {
-    if ("OPERATOR".equalsIgnoreCase(runtimeMode.strip())
+    if (budget.isZero()
+        || "OPERATOR".equalsIgnoreCase(runtimeMode.strip())
         || !(context instanceof WebServerApplicationContext web)
         || web.getWebServer() == null) {
       return;

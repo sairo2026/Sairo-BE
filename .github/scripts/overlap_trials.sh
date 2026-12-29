@@ -154,6 +154,12 @@ if [[ "${VACUUM_TEMPLATE:-true}" == "true" ]]; then
 fi
 customer_layout > "$PUBLISH/customer-layout.txt" 2>&1
 
+index_definitions() {
+  psql -X -At -v ON_ERROR_STOP=1 -d "$1" -f "$HEAD_DIR/src/test/resources/perf/index-definitions.sql"
+}
+index_definitions sairo > "$PUBLISH/indexes-base.txt" || exit 1
+cp "$PUBLISH/indexes-base.txt" "$PUBLISH/indexes-head.txt"
+
 probe_new_migrations() {
   local base_dir="$BASE_DIR/src/main/resources/db/migration" head_dir="$HEAD_DIR/src/main/resources/db/migration"
   local out="$PUBLISH/migration-probe.txt"
@@ -224,6 +230,7 @@ probe_new_migrations() {
   ) > "$RUNNER_TEMP/migration-probe.log" 2>&1; then
     finished="$(date +%s%3N)"
     touch "$done_flag"
+    index_definitions sairo_migration_probe > "$PUBLISH/indexes-head.txt" || probe_failed=1
     wait "$reader" "${writers[@]}" || true
     blocked_ms="$(cat "$RUNNER_TEMP/migration-probe-blocked.txt" 2>/dev/null || echo '?')"
     {
@@ -343,29 +350,18 @@ for variant in "${ORDER[@]}"; do
   result="$PUBLISH/${index}-${variant}"
   mkdir -p "$result"
   printf '%s\n' "$sha" > "$result/sha.txt"
-  if [[ "$variant" == "s" || "$variant" == "t" ]]; then
-    # Compare both revisions on the same additive indexes and test idempotent re-entry.
+  unset PERF_EXPECTED_INDEXES
+  if [[ "$variant" =~ ^[stuv]$ ]]; then
     [[ "$PGHOST" == 127.0.0.1 ]] || exit 1
     trial_db="sairo_trial_${index}"
-    # PGHOST is the client endpoint. After Docker port forwarding PostgreSQL
-    # sees the bridge address, which must come from the fixture, not the DB.
-    trial_server_addr="$(docker inspect --type container --format '{{json .NetworkSettings.Networks}}' pgcontainer |
-      python3 "$HEAD_DIR/.github/scripts/trial_server_address.py" "${PG_HOST_NETWORK:-false}")" || exit 1
     psql -X -v ON_ERROR_STOP=1 -v isolated_perf=1 -d "$trial_db" \
       -f "$HEAD_DIR/tools/perf/prepare-v128-list-index-fixture.sql" \
-      -f "$HEAD_DIR/deploy/db-runtime/apply-v128.sql" > "$result/index-fixture.txt" || exit 1
-    trial_cluster="$(psql -X -At -v ON_ERROR_STOP=1 -d "$trial_db" -c 'SELECT system_identifier FROM pg_control_system()')" || exit 1
-    trial_schema="$(psql -X -At -v ON_ERROR_STOP=1 -d "$trial_db" -c "SELECT max(version::int) FROM public.flyway_schema_history WHERE success AND version ~ '^[0-9]+$'")" || exit 1
-    for attempt in 1 2; do
-      if (( trial_schema == 128 )); then
-        psql -X -v ON_ERROR_STOP=1 -v expected_db="$trial_db" \
-          -v expected_cluster="$trial_cluster" -v expected_server_addr="$trial_server_addr" -d "$trial_db" \
-          -f "$HEAD_DIR/deploy/scripts/build-v128-list-indexes.sql" > "$result/index-$attempt.txt" || exit 1
-      else
-        psql -X -v ON_ERROR_STOP=1 -v isolated_perf=1 -d "$trial_db" \
-          -f "$HEAD_DIR/tools/perf/build-list-index-fixture.sql" > "$result/index-$attempt.txt" || exit 1
-      fi
-    done
+      -f "$HEAD_DIR/deploy/db-runtime/apply-v128.sql" > "$result/runtime-grants.txt" || exit 1
+    export PERF_EXPECTED_INDEXES="$PUBLISH/indexes-head.txt"
+    if [[ "$variant" == "s" ]]; then
+      export PERF_EXPECTED_INDEXES="$PUBLISH/indexes-base.txt"
+    fi
+    [[ -s "$PERF_EXPECTED_INDEXES" ]] || exit 1
   fi
   if [[ "$variant" == "p" ]]; then
     # Only this disposable clone gets the candidate property name indexes.
@@ -414,10 +410,18 @@ SQL
   prefix_budget=""
   if [[ "$variant" == "n" ]]; then
     prefix_budget=',"customer":{"keyword-prefix-budget":0}'
+  elif [[ "$variant" == "u" ]]; then
+    prefix_budget=',"warmup":{"import-budget":"PT0S"}'
+  elif [[ "$variant" == "v" ]]; then
+    prefix_budget=',"migration":{"preview-slots":1}'
   fi
   printf -v SPRING_APPLICATION_JSON '{"sairo":{"launch":{"customer-intake":true}%s},"spring":{"data":{"redis":{"database":%d}}}}' "$prefix_budget" "$index"
   export PERF_PGSS=false
-  unset PERF_JVM_ARGS
+  unset PERF_JVM_ARGS PERF_REQUEST_PROBE
+  if [[ ",$TRIAL_ORDER," == *,[uv],* ]]; then
+    export PERF_REQUEST_PROBE=true
+    export PERF_JVM_ARGS="-Xlog:gc*:file=$result/gc.log:time,uptime"
+  fi
   if [[ "$DIAGNOSTICS" == "true" ]]; then
     export PERF_PGSS=true
     export PERF_JVM_ARGS="-XX:StartFlightRecording=filename=$result/profile.jfr,settings=profile,dumponexit=true,jdk.Compilation#threshold=0ms -Xlog:gc:file=$result/gc.log:time,uptime"
