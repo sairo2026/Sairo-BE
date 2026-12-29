@@ -92,6 +92,7 @@ class EmailVerificationIntegrationTest extends AuthIntegrationTestBase {
               .andExpect(status().isOk())
               .andExpect(jsonPath("$.verifiedEmailTicket").isNotEmpty())
               .andExpect(jsonPath("$.existingAccountFound").value(EMAIL.equals(email)))
+              .andExpect(jsonPath("$.verifiedEmail").value(email))
               .andReturn();
       String ticket = AuthFlowSupport.json(verified).get("verifiedEmailTicket").asString();
       mockMvc
@@ -157,8 +158,11 @@ class EmailVerificationIntegrationTest extends AuthIntegrationTestBase {
 
     assertThat(second).isNotEqualTo(first);
     assertError(
-        mockMvc.perform(jsonPost("/api/auth/signup/email/verify", "{\"token\":\"" + first + "\"}")),
-        ErrorCode.TOKEN_INVALID);
+            mockMvc.perform(
+                jsonPost("/api/auth/signup/email/verify", "{\"token\":\"" + first + "\"}")),
+            ErrorCode.TOKEN_INVALID)
+        .andExpect(jsonPath("$.reason").value("REPLACED"))
+        .andExpect(jsonPath("$.verifiedEmail").doesNotExist());
     mockMvc
         .perform(jsonPost("/api/auth/signup/email/verify", "{\"token\":\"" + second + "\"}"))
         .andExpect(status().isOk())
@@ -255,8 +259,11 @@ class EmailVerificationIntegrationTest extends AuthIntegrationTestBase {
     mockMvc.perform(jsonPost("/api/auth/signup/email/verify", "{\"token\":\"" + token + "\"}"));
 
     assertError(
-        mockMvc.perform(jsonPost("/api/auth/signup/email/verify", "{\"token\":\"" + token + "\"}")),
-        ErrorCode.TOKEN_INVALID);
+            mockMvc.perform(
+                jsonPost("/api/auth/signup/email/verify", "{\"token\":\"" + token + "\"}")),
+            ErrorCode.TOKEN_INVALID)
+        .andExpect(jsonPath("$.reason").value("ALREADY_USED"))
+        .andExpect(jsonPath("$.verifiedEmail").doesNotExist());
   }
 
   @Test
@@ -278,8 +285,10 @@ class EmailVerificationIntegrationTest extends AuthIntegrationTestBase {
   @Test
   void 없는_토큰은_TOKEN_INVALID다() throws Exception {
     assertError(
-        mockMvc.perform(jsonPost("/api/auth/signup/email/verify", "{\"token\":\"unknown-token\"}")),
-        ErrorCode.TOKEN_INVALID);
+            mockMvc.perform(
+                jsonPost("/api/auth/signup/email/verify", "{\"token\":\"unknown-token\"}")),
+            ErrorCode.TOKEN_INVALID)
+        .andExpect(jsonPath("$.reason").doesNotExist());
   }
 
   @Test

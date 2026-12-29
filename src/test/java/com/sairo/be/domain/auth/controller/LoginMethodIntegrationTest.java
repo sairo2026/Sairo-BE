@@ -171,6 +171,23 @@ class LoginMethodIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
+  void 이미_쓴_연결_링크의_사유는_링크를_받은_본인에게만_보인다() throws Exception {
+    Cookie owner = kakaoSessionFor(kakaoUser("8001016"));
+    Cookie other = kakaoSessionFor(kakaoUser("8001017"));
+    emailTicketFor(owner, "link@example.com");
+    String body = "{\"token\":\"" + flow.lastMailToken("link@example.com") + "\"}";
+
+    assertError(
+            mockMvc.perform(jsonPost("/api/me/login-methods/email/verify", body, owner)),
+            ErrorCode.TOKEN_INVALID)
+        .andExpect(jsonPath("$.reason").value("ALREADY_USED"));
+    assertError(
+            mockMvc.perform(jsonPost("/api/me/login-methods/email/verify", body, other)),
+            ErrorCode.TOKEN_INVALID)
+        .andExpect(jsonPath("$.reason").doesNotExist());
+  }
+
+  @Test
   void 가입_목적_토큰은_연결_인증에_쓸_수_없다() throws Exception {
     Cookie session = kakaoSessionFor(kakaoUser("8001008"));
     mockMvc.perform(
