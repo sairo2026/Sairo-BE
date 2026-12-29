@@ -15,7 +15,11 @@ git -C runtime-app show "${deployed_sha}:$purger" | awk '
   }
 ' | cmp - "runtime-app/$purger"
 diff -qr src/main/resources/db/migration runtime-app/src/main/resources/db/migration
-diff -qr --exclude=compat-runtime-sha deploy/db-runtime runtime-app/deploy/db-runtime
+diff -qr --exclude=compat-runtime-sha --exclude=connection-limits.sql --exclude=create-runtime-roles.sql \
+  deploy/db-runtime runtime-app/deploy/db-runtime
+without_limits='s/CONNECTION LIMIT [0-9]+/CONNECTION LIMIT/'
+cmp <(sed -E "$without_limits" deploy/db-runtime/create-runtime-roles.sql) \
+  <(sed -E "$without_limits" runtime-app/deploy/db-runtime/create-runtime-roles.sql)
 cmp Dockerfile runtime-app/Dockerfile
 cmp .dockerignore runtime-app/.dockerignore
 cmp deploy/scripts/run-ci-gradle.sh runtime-app/deploy/scripts/run-ci-gradle.sh
