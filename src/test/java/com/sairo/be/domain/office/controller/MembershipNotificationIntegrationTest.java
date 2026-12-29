@@ -2,9 +2,12 @@ package com.sairo.be.domain.office.controller;
 
 import static com.sairo.be.support.AuthFlowSupport.jsonPost;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.auth.entity.AppUser;
+import com.sairo.be.domain.home.service.NotificationDeliveryService;
 import com.sairo.be.domain.office.entity.Office;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.repository.OfficeMembershipRepository;
@@ -33,6 +36,7 @@ class MembershipNotificationIntegrationTest extends AuthIntegrationTestBase {
 
   @Autowired private OfficeRepository officeRepository;
   @Autowired private OfficeMembershipRepository officeMembershipRepository;
+  @Autowired private NotificationDeliveryService deliveryService;
 
   private TestData.Staff owner;
   private TestData.Staff otherOwner;
@@ -148,6 +152,70 @@ class MembershipNotificationIntegrationTest extends AuthIntegrationTestBase {
     post(url, AGENT_BODY, cookie).andExpect(status().isCreated());
     post(url, AGENT_BODY, cookie).andExpect(status().isConflict());
     assertThat(notificationsOf("MEMBERSHIP_APPROVAL_NEEDED")).hasSize(1);
+  }
+
+  private long requestedMembership(AppUser applicant) throws Exception {
+    post("/api/offices/" + office.getId() + "/memberships", AGENT_BODY, cookieOf(applicant))
+        .andExpect(status().isCreated());
+    return pendingMembershipOf(applicant.getId());
+  }
+
+  private String deliveryStatusOf(Map<String, Object> row) {
+    return jdbcTemplate.queryForObject(
+        "SELECT status FROM notification_delivery WHERE notification_id = ? AND channel = 'EMAIL'",
+        String.class,
+        ((Number) row.get("id")).longValue());
+  }
+
+  @Test
+  void 참여_승인은_신청자에게_알림과_메일을_한_번만_보내고_다시_눌러도_늘지_않는다() throws Exception {
+    AppUser applicant = plainUser();
+    long membershipId = requestedMembership(applicant);
+    post("/api/memberships/" + membershipId + "/approve", "", ownerCookie)
+        .andExpect(status().isOk());
+    post("/api/memberships/" + membershipId + "/approve", "", ownerCookie)
+        .andExpect(status().isConflict());
+
+    List<Map<String, Object>> rows = notificationsOf("MEMBERSHIP_RESULT");
+    assertThat(rows).extracting(this::recipientOf).containsExactly(applicant.getId());
+    Map<String, Object> row = rows.getFirst();
+    assertThat(((Number) row.get("office_id")).longValue()).isEqualTo(office.getId());
+    assertThat(row).containsEntry("target_type", "NONE").containsEntry("target_id", null);
+    assertThat((String) row.get("message")).contains(office.getName()).contains("승인");
+    assertThat(pendingEmailDeliveries(row)).isEqualTo(1L);
+
+    deliveryService.deliverDue();
+    deliveryService.deliverDue();
+    assertThat(deliveryStatusOf(row)).isEqualTo("DELIVERED");
+    assertThat(mailSender.sent())
+        .filteredOn(mail -> mail.to().equals(applicant.getEmail()))
+        .hasSize(1);
+  }
+
+  @Test
+  void 참여_거절은_소속이_없는_신청자의_알림함과_메일에_남고_사유는_문구에_넣지_않는다() throws Exception {
+    AppUser applicant = plainUser();
+    long membershipId = requestedMembership(applicant);
+    String url = "/api/memberships/" + membershipId + "/reject";
+    post(url, "{\"reason\":\"재직을 확인할 수 없습니다\"}", ownerCookie).andExpect(status().isOk());
+    post(url, "{\"reason\":\"다시 누름\"}", ownerCookie).andExpect(status().isConflict());
+
+    List<Map<String, Object>> rows = notificationsOf("MEMBERSHIP_RESULT");
+    assertThat(rows).extracting(this::recipientOf).containsExactly(applicant.getId());
+    Map<String, Object> row = rows.getFirst();
+    assertThat(row).containsEntry("office_id", null).containsEntry("target_type", "NONE");
+    assertThat((String) row.get("message"))
+        .contains(office.getName())
+        .contains("거절")
+        .doesNotContain("재직을 확인할 수 없습니다");
+    mockMvc
+        .perform(get("/api/notifications").cookie(cookieOf(applicant)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(1))
+        .andExpect(jsonPath("$.items[0].type").value("MEMBERSHIP_RESULT"));
+
+    deliveryService.deliverDue();
+    assertThat(deliveryStatusOf(row)).isEqualTo("DELIVERED");
   }
 
   @Test

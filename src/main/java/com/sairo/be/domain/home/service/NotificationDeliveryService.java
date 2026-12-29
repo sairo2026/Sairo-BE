@@ -72,6 +72,7 @@ public class NotificationDeliveryService {
     subjects.put(NotificationType.DELETION_SCHEDULED, "삭제 예정 안내");
     subjects.put(NotificationType.TERMS_CHANGED, "약관 변경 안내");
     subjects.put(NotificationType.OWNER_TRANSFER, "대표 이전 안내");
+    subjects.put(NotificationType.MEMBERSHIP_RESULT, "사무소 참여 결과 안내");
     subjects.replaceAll((type, title) -> SUBJECT_PREFIX + title);
     return subjects;
   }
@@ -152,7 +153,8 @@ public class NotificationDeliveryService {
   }
 
   private static boolean ownerOnly(String type) {
-    return !NotificationType.OWNER_TRANSFER.name().equals(type);
+    return !NotificationType.OWNER_TRANSFER.name().equals(type)
+        && !NotificationType.MEMBERSHIP_RESULT.name().equals(type);
   }
 
   private void markOutcomeUnknown(DueRow row, int attempt, Instant now) {

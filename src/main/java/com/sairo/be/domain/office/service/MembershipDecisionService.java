@@ -175,6 +175,12 @@ public class MembershipDecisionService {
         now);
     legalNoticeService.record(owner.userId(), legalNotice, owner.officeId());
     sessionRefreshService.refreshAfterCommit(row.userId());
+    publishResult(
+        owner.officeId(),
+        row.userId(),
+        MembershipNotices.approved(officeName(owner.officeId())),
+        "MEMBERSHIP_APPROVED",
+        "[사이로] 사무소 참여가 승인되었습니다");
     return MembershipMapper.toResult(repository.find(membershipId).orElseThrow());
   }
 
@@ -192,6 +198,12 @@ public class MembershipDecisionService {
         owner.membershipId(),
         reason.strip(),
         now);
+    publishResult(
+        null,
+        row.userId(),
+        MembershipNotices.rejected(officeName(owner.officeId())),
+        "MEMBERSHIP_REJECTED",
+        "[사이로] 사무소 참여 요청이 거절되었습니다");
     return MembershipMapper.toResult(repository.find(membershipId).orElseThrow());
   }
 
@@ -369,30 +381,42 @@ public class MembershipDecisionService {
 
   private void publishInvitation(
       long membershipId, Long officeId, Long userId, OfficeMembershipRole role) {
-    String officeName =
-        jdbcClient
-            .sql("SELECT name FROM office WHERE id = :id")
-            .param("id", officeId)
-            .query(String.class)
-            .single();
     notificationPublisher.publishToMembership(
         membershipId,
         new Notice(
             officeId,
             userId,
             "INVITATION",
-            MembershipNotices.invitation(officeName, role),
+            MembershipNotices.invitation(officeName(officeId), role),
             "MEMBERSHIP",
             membershipId));
   }
 
+  private void publishResult(
+      Long officeId, long userId, String message, String eventCode, String emailSubject) {
+    notificationPublisher.publish(
+        new Notice(
+            officeId,
+            userId,
+            "MEMBERSHIP_RESULT",
+            message,
+            "NONE",
+            null,
+            eventCode,
+            emailSubject,
+            null));
+  }
+
+  private String officeName(long officeId) {
+    return jdbcClient
+        .sql("SELECT name FROM office WHERE id = :id")
+        .param("id", officeId)
+        .query(String.class)
+        .single();
+  }
+
   private void sendInvitationMail(String email, Long officeId) {
-    String officeName =
-        jdbcClient
-            .sql("SELECT name FROM office WHERE id = :id")
-            .param("id", officeId)
-            .query(String.class)
-            .single();
+    String officeName = officeName(officeId);
     MailMessage message =
         new MailMessage(
                 email,
