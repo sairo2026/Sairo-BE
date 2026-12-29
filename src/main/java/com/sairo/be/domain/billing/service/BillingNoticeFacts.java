@@ -56,12 +56,20 @@ public class BillingNoticeFacts {
             .optional();
     Optional<String[]> card =
         jdbc.sql(
-                "SELECT card_issuer, card_last4 FROM billing_customer WHERE office_id = :office AND"
-                    + " billing_key_encrypted IS NOT NULL")
+                "SELECT card_issuer, card_last4, billing_key_registered_at FROM billing_customer"
+                    + " WHERE office_id = :office AND billing_key_encrypted IS NOT NULL"
+                    + " AND COALESCE(billing_key_registered_at <= (SELECT max(a.attempted_at)"
+                    + " FROM billing_charge_attempt a WHERE a.invoice_id = :invoice), true)")
             .param("office", officeId)
+            .param("invoice", invoiceId)
             .query(
                 (rs, i) ->
-                    new String[] {rs.getString(1), BillingCustomer.fullLastFour(rs.getString(2))})
+                    new String[] {
+                      rs.getString(1),
+                      BillingCustomer.trustedLastFour(
+                          rs.getString(2),
+                          rs.getTimestamp(3) == null ? null : rs.getTimestamp(3).toInstant())
+                    })
             .optional();
     Optional<Object[]> benefit =
         jdbc.sql(

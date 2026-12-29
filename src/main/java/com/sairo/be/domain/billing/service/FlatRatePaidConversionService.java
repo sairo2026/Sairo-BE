@@ -479,7 +479,7 @@ public class FlatRatePaidConversionService {
         termsVersion,
         reconsent,
         scheduled,
-        customer.getCardLast4());
+        customer.trustedLastFour());
   }
 
   private boolean chargeable(BillingCustomer customer) {

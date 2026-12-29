@@ -1758,6 +1758,10 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
             office.id(),
             "customer-key-" + office.id(),
             billingKeyCipher.encrypt("plain-billing-key-1"));
+    jdbcTemplate.update(
+        "UPDATE billing_customer SET billing_key_registered_at = ? WHERE office_id = ?",
+        Timestamp.from(clock.instant()),
+        office.id());
   }
 
   private void addDeputy(Office office) {

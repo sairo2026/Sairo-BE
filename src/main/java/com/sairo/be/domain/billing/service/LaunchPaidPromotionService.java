@@ -397,10 +397,6 @@ public class LaunchPaidPromotionService {
     return acknowledged(refundTermsAcknowledged) ? REFUND_TERMS_ACK_CODE : null;
   }
 
-  private static boolean hasCardLast4(BillingCustomer customer) {
-    return customer.getCardLast4() != null && !customer.getCardLast4().isBlank();
-  }
-
   private static boolean blank(String value) {
     return value == null || value.isBlank();
   }
@@ -663,6 +659,7 @@ public class LaunchPaidPromotionService {
     }
     Subscription subscription = context.requireSubscription(officeId);
     locks.lockForTransaction("billing:subscription:" + subscription.getId());
+    locks.lockForTransaction(BillingKeyService.lockKey(officeId));
     boolean reconsent = paidStatus(subscription) && contract.benefitRecorded();
     Instant now = now();
     boolean renewalConsentWindow = reconsent && renewalConsentWindow(contract, now);
@@ -699,25 +696,22 @@ public class LaunchPaidPromotionService {
     if (v2Checks && !acknowledged(request.refundTermsAcknowledged())) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
-    if (v2Checks && !hasCardLast4(customer)) {
-      throw new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED);
-    }
     String statement;
     if (renewalV2) {
       statement =
           renewalConsentStatementV2(
-              contract, inForce.version(), customer.getCardIssuer(), customer.getCardLast4());
+              contract, inForce.version(), customer.getCardIssuer(), customer.trustedLastFour());
     } else if (renewalConsentWindow) {
       statement =
           renewalConsentStatement(
-              contract, inForce.version(), customer.getCardIssuer(), customer.getCardLast4());
+              contract, inForce.version(), customer.getCardIssuer(), customer.trustedLastFour());
     } else if (firstPurchaseV2) {
       statement =
           consentStatementV2(
               contract,
               inForce.version(),
               customer.getCardIssuer(),
-              customer.getCardLast4(),
+              customer.trustedLastFour(),
               previewFirstNormalChargeAt(now, contract.freeMonths()));
     } else {
       statement = consentStatement(contract, inForce.version(), reconsent);
@@ -860,30 +854,28 @@ public class LaunchPaidPromotionService {
     if (renewalStatement && statementV2) {
       statement =
           readyCard
-              .filter(LaunchPaidPromotionService::hasCardLast4)
               .map(
                   card ->
                       renewalConsentStatementV2(
-                          contract, termsVersion, card.getCardIssuer(), card.getCardLast4()))
+                          contract, termsVersion, card.getCardIssuer(), card.trustedLastFour()))
               .orElse(null);
       checkItems = LaunchPromotionStatementV2.conversionChecks();
     } else if (renewalStatement) {
       BillingCustomer card = readyCard.get();
       statement =
           renewalConsentStatement(
-              contract, termsVersion, card.getCardIssuer(), card.getCardLast4());
+              contract, termsVersion, card.getCardIssuer(), card.trustedLastFour());
     } else if (firstPurchaseV2) {
       statement =
           readyCard
               .filter(card -> firstPurchaseFreeMonthsSupported(contract))
-              .filter(LaunchPaidPromotionService::hasCardLast4)
               .map(
                   card ->
                       consentStatementV2(
                           contract,
                           termsVersion,
                           card.getCardIssuer(),
-                          card.getCardLast4(),
+                          card.trustedLastFour(),
                           previewFirstNormalChargeAt(now, contract.freeMonths())))
               .orElse(null);
       checkItems = LaunchPromotionStatementV2.firstPaymentChecks();
@@ -1270,7 +1262,13 @@ public class LaunchPaidPromotionService {
             .findFirstBySubscriptionIdOrderByIdDesc(subscription.getId())
             .filter(SubscriptionPurchaseConsent::isAgreed)
             .map(c -> c.getId().equals(paid.purchaseConsentId()))
-            .orElse(false);
+            .orElse(false)
+        && (subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT
+            || customers
+                .findByOfficeId(subscription.getOfficeId())
+                .map(BillingCustomer::getBillingKeyRegisteredAt)
+                .filter(paid.recordedAt()::isBefore)
+                .isEmpty());
   }
 
   private Optional<PaidConsent> latestConsent(UUID contractId) {

@@ -189,6 +189,9 @@ public class DirectPaymentService {
         invoiceRepository.findBySubscriptionIdAndStatusIn(subscription.getId(), UNPAID);
 
     if (confirmed.isPresent()) {
+      if (chargeService.cardReplacedAfterPromotionConsent(confirmed.get())) {
+        throw new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED);
+      }
       cancelSupersededFirstPaymentInvoices(unpaid, confirmed.get());
     }
     Optional<BillingInvoice> reusable =
@@ -213,7 +216,8 @@ public class DirectPaymentService {
       List<BillingInvoice> unpaid, ConfirmedFirstPayment terms) {
     for (BillingInvoice invoice : unpaid) {
       if ("SUBSCRIPTION".equals(invoice.getInvoiceKind())
-          && !chargeService.matchesFirstPaymentInvoice(terms, invoice)) {
+          && (!chargeService.matchesFirstPaymentInvoice(terms, invoice)
+              || chargeService.restartsUnsent(terms, invoice))) {
         invoice.markCancelled();
       }
     }

@@ -1,5 +1,6 @@
 package com.sairo.be.domain.billing.service;
 
+import com.sairo.be.domain.billing.entity.BillingCustomer;
 import com.sairo.be.domain.billing.entity.BillingInvoice;
 import com.sairo.be.domain.billing.entity.InvoiceStatus;
 import com.sairo.be.domain.billing.entity.PriceChangeDecision;
@@ -332,7 +333,8 @@ public class BillingJobService {
                             target.effectiveAt(),
                             target.monthlyAmountWon(),
                             customerRepository
-                                .findRegisteredCardLast4(target.officeId())
+                                .findRegisteredCardLast4(
+                                    target.officeId(), BillingCustomer.LAST_FOUR_TRUSTED_SINCE)
                                 .orElse(null)));
               }
             });

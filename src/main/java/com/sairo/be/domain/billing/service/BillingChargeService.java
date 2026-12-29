@@ -347,12 +347,27 @@ public class BillingChargeService {
         new ConfirmedFirstPayment(
             terms.contractId(),
             "GENERAL_FIRST_PAID".equals(terms.kind()),
+            firstPaymentPromotion.isPresent(),
             expectedAmount,
             InvoiceIssuer.flatRatePriceVersion(terms, firstPaymentPromotion)));
   }
 
   record ConfirmedFirstPayment(
-      java.util.UUID contractId, boolean general, long amount, String priceVersion) {}
+      java.util.UUID contractId,
+      boolean general,
+      boolean promotion,
+      long amount,
+      String priceVersion) {}
+
+  boolean cardReplacedAfterPromotionConsent(ConfirmedFirstPayment terms) {
+    return terms.promotion()
+        && queryRepository.cardRegisteredAfterLatestPaidConsent(terms.contractId());
+  }
+
+  boolean restartsUnsent(ConfirmedFirstPayment terms, BillingInvoice invoice) {
+    return (terms.general() || terms.promotion())
+        && !attemptRepository.existsByInvoiceId(invoice.getId());
+  }
 
   boolean matchesFirstPaymentInvoice(ConfirmedFirstPayment terms, BillingInvoice invoice) {
     return "SUBSCRIPTION".equals(invoice.getInvoiceKind())
@@ -367,6 +382,9 @@ public class BillingChargeService {
     if (confirmed.filter(ConfirmedFirstPayment::general).isPresent()
         && !context.generalFirstPaidOpenFor(invoice.getOfficeId())) {
       throw GeneralFirstPaidAccess.notOpen(context, invoice.getOfficeId());
+    }
+    if (confirmed.filter(this::cardReplacedAfterPromotionConsent).isPresent()) {
+      throw new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED);
     }
     if (consentChecker
         .findValid(subscriptionId, invoice.getAmount())
@@ -398,6 +416,7 @@ public class BillingChargeService {
           invoice.getOfficeId(), mode == ScheduledMode.FIRST);
     }
     if (firstPayment) {
+      advisoryLock.lockForTransaction(BillingKeyService.lockKey(invoice.getOfficeId()));
       if (queryRepository.hasFlatRateContract(invoice.getOfficeId())
           && !queryRepository.flatRateChargeOpen(invoice.getOfficeId())) {
         throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);

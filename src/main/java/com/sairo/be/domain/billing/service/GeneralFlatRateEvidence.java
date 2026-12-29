@@ -76,9 +76,6 @@ public class GeneralFlatRateEvidence {
       boolean reconsent,
       Instant schedule,
       String lastFour) {
-    if (lastFour == null) {
-      return null;
-    }
     Map<String, String> fields = baseFields(officeId, plan, seats, amount, vat, terms);
     String fullLastFour = BillingCustomer.fullLastFour(lastFour);
     fields.put("결제수단 표시", fullLastFour == null ? "등록한 카드" : "끝 네 자리 " + fullLastFour + " 카드");

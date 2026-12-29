@@ -169,6 +169,10 @@ public class FlatRateContractService {
         .param("office", officeId)
         .query(Long.class)
         .single();
+    jdbc.sql("SELECT id FROM office_registration WHERE resulting_office_id = :office FOR KEY SHARE")
+        .param("office", officeId)
+        .query(Long.class)
+        .list();
     context.lockOpeningForTransaction(officeId);
     if (!access.contractOpenFor(officeId, enabled)) {
       throw GeneralFirstPaidAccess.notOpen(context, officeId);
