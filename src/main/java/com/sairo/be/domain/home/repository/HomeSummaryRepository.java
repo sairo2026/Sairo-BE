@@ -370,12 +370,12 @@ public class HomeSummaryRepository {
       Long membershipId,
       LocalDate from,
       LocalDate until,
-      boolean ownLeases) {
+      boolean assignedOnly) {
     Map<String, Object> params = scope(officeId, manager);
     params.put("user", userId);
     params.put("member", membershipId);
     String leases = "0::bigint";
-    if (manager == null || ownLeases) {
+    if (manager == null || assignedOnly) {
       leases =
           "(SELECT count(*) FROM contract c WHERE c.office_id = :office AND c.contract_status"
               + " = 'SIGNED' AND c.deal_type IN ('JEONSE','MONTHLY') AND"
@@ -392,8 +392,9 @@ public class HomeSummaryRepository {
                    count(*) FILTER (WHERE r.status = 'REVALIDATION_FAILED') AS failed,
                    count(*) FILTER (WHERE r.status = 'TIME_CLOSED') AS closed,
                    (%s) AS unread_notifications,
-                   (SELECT count(*) FROM visit_request_notice
-                    WHERE recipient_membership_id = :member AND read_at IS NULL) AS unread_notices,
+                   (SELECT count(*) FROM visit_request_notice n
+                    WHERE n.recipient_membership_id = :member AND n.read_at IS NULL
+                      %s) AS unread_notices,
                    %s AS lease_expiring
             FROM visit_request r CROSS JOIN LATERAL (
                 SELECT 1 FROM visit_coordination vc
@@ -406,7 +407,12 @@ public class HomeSummaryRepository {
               AND r.status IN ('PENDING','REVALIDATION_FAILED','TIME_CLOSED')
             """
                 .formatted(
-                    NotificationRepository.countSql(true, ownLeases),
+                    NotificationRepository.countSql(true, assignedOnly),
+                    assignedOnly
+                        ? "AND EXISTS (SELECT 1 FROM visit_request nr JOIN visit_coordination nc ON"
+                            + " nc.id = nr.coordination_id WHERE nr.id = n.request_id AND"
+                            + " nc.manager_membership_id = :member)"
+                        : "",
                     leases,
                     managerClause(manager)))
         .params(params)

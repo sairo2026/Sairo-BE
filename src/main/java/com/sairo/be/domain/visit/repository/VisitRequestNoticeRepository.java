@@ -28,6 +28,35 @@ public interface VisitRequestNoticeRepository extends JpaRepository<VisitRequest
           + " where n.recipientMembershipId = :membershipId and n.readAt is null")
   int markAllRead(@Param("membershipId") Long membershipId, @Param("at") Instant at);
 
+  String MANAGED =
+      " n.recipientMembershipId = :membershipId and exists (select 1 from VisitRequest r join"
+          + " VisitCoordination c on c.id = r.coordinationId where r.id = n.requestId and"
+          + " c.managerMembershipId = :membershipId)";
+
+  @Query(
+      "select n from VisitRequestNotice n where (:unreadOnly = false or n.readAt is null) and"
+          + MANAGED
+          + " order by n.createdAt desc, n.id desc")
+  List<VisitRequestNotice> findManaged(
+      @Param("membershipId") Long membershipId,
+      @Param("unreadOnly") boolean unreadOnly,
+      Pageable pageable);
+
+  @Query(
+      "select count(n) from VisitRequestNotice n where (:unreadOnly = false or n.readAt is null)"
+          + " and"
+          + MANAGED)
+  long countManaged(
+      @Param("membershipId") Long membershipId, @Param("unreadOnly") boolean unreadOnly);
+
+  @Modifying
+  @Query("update VisitRequestNotice n set n.readAt = :at where n.readAt is null and" + MANAGED)
+  int markManagedRead(@Param("membershipId") Long membershipId, @Param("at") Instant at);
+
+  @Query("select n from VisitRequestNotice n where n.id = :id and" + MANAGED)
+  Optional<VisitRequestNotice> findManagedById(
+      @Param("id") Long id, @Param("membershipId") Long membershipId);
+
   Optional<VisitRequestNotice> findByIdAndRecipientMembershipId(
       Long id, Long recipientMembershipId);
 }
