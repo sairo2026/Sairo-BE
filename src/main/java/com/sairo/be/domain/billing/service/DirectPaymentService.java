@@ -16,6 +16,7 @@ import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
 import com.sairo.be.domain.billing.service.BillingChargeService.ChargeOutcome;
 import com.sairo.be.domain.billing.service.BillingChargeService.ConfirmedFirstPayment;
+import com.sairo.be.domain.billing.service.BillingChargeService.MissingOrders;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
@@ -80,6 +81,7 @@ public class DirectPaymentService {
   public SubscriptionStateResponse firstPayment(
       StaffPrincipal principal, FirstPaymentRequest request) {
     liveChargingGuard.requireChargeAllowed(principal.officeId());
+    MissingOrders missing = chargeService.recheckClosedOrders(principal.officeId());
     Long invoiceId =
         transactionTemplate.execute(
             status -> {
@@ -87,7 +89,7 @@ public class DirectPaymentService {
               if (subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT) {
                 throw new BusinessException(ErrorCode.INVALID_TRANSITION);
               }
-              return prepareInvoice(subscription, true, request).getId();
+              return prepareInvoice(subscription, true, request, missing).getId();
             });
     return respond(principal.officeId(), chargeService.chargeFirstPayment(invoiceId, request));
   }
@@ -98,7 +100,7 @@ public class DirectPaymentService {
         transactionTemplate.execute(
             status -> {
               Subscription subscription = retryableSubscription(principal.officeId());
-              return prepareInvoice(subscription, false, null).getId();
+              return prepareInvoice(subscription, false, null, MissingOrders.NONE).getId();
             });
     return respond(principal.officeId(), chargeService.charge(invoiceId));
   }
@@ -166,7 +168,10 @@ public class DirectPaymentService {
   }
 
   private BillingInvoice prepareInvoice(
-      Subscription subscription, boolean firstPayment, FirstPaymentRequest request) {
+      Subscription subscription,
+      boolean firstPayment,
+      FirstPaymentRequest request,
+      MissingOrders missing) {
     context.requirePaidRouteAvailable(subscription);
     if (!invoiceRepository
         .findBySubscriptionIdAndStatusIn(subscription.getId(), IN_PROGRESS)
@@ -192,7 +197,7 @@ public class DirectPaymentService {
       if (chargeService.cardReplacedAfterPromotionConsent(confirmed.get())) {
         throw new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED);
       }
-      cancelSupersededFirstPaymentInvoices(unpaid, confirmed.get());
+      cancelSupersededFirstPaymentInvoices(unpaid, confirmed.get(), missing);
     }
     Optional<BillingInvoice> reusable =
         unpaid.stream()
@@ -213,10 +218,10 @@ public class DirectPaymentService {
   }
 
   private void cancelSupersededFirstPaymentInvoices(
-      List<BillingInvoice> unpaid, ConfirmedFirstPayment terms) {
+      List<BillingInvoice> unpaid, ConfirmedFirstPayment terms, MissingOrders missing) {
     for (BillingInvoice invoice : unpaid) {
       if ("SUBSCRIPTION".equals(invoice.getInvoiceKind())
-          && chargeService.replacesFirstPaymentInvoice(terms, invoice)) {
+          && chargeService.replacesFirstPaymentInvoice(terms, invoice, missing)) {
         invoice.markCancelled();
       }
     }

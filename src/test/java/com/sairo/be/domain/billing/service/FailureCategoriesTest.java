@@ -88,6 +88,7 @@ class FailureCategoriesTest {
     "KYC_BLOCKED, true",
     "FDS_ERROR, true",
     "ABORTED, true",
+    "CHARGE_NOT_FOUND, true",
     "NOT_FOUND, false",
     "UNKNOWN, false",
     "INVALID_REQUEST, false",

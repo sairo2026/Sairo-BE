@@ -35,7 +35,9 @@ import com.sairo.be.global.support.TokenGenerator;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
@@ -57,6 +59,8 @@ public class BillingChargeService {
   static final Duration UNSENT_INVOICE_REUSE = Duration.ofMinutes(1);
 
   static final Duration DECLINED_INVOICE_REUSE = Duration.ofDays(1);
+
+  static final Duration CLOSED_ORDER_RECHECK_AFTER = Duration.ofDays(1);
 
   static final String CHARGE_REFUSED_NOT_FOUND = "CHARGE_NOT_FOUND";
 
@@ -425,19 +429,97 @@ public class BillingChargeService {
         && queryRepository.cardRegisteredAfterLatestPaidConsent(terms.contractId());
   }
 
-  boolean replacesFirstPaymentInvoice(ConfirmedFirstPayment terms, BillingInvoice invoice) {
+  MissingOrders recheckClosedOrders(Long officeId) {
+    Instant closedBy = clock.instant().minus(CLOSED_ORDER_RECHECK_AFTER);
+    List<BillingChargeAttempt> closed =
+        transactionTemplate.execute(
+            status ->
+                subscriptionRepository
+                    .findIdByOfficeId(officeId)
+                    .map(id -> attemptRepository.findClosedOnUnpaidInvoices(id, closedBy))
+                    .orElse(List.of()));
+    Map<Long, Instant> missing = new HashMap<>();
+    for (BillingChargeAttempt attempt : closed) {
+      if (declined(attempt) || canceled(attempt)) {
+        continue;
+      }
+      PaymentResult found = inquireClosedOrder(attempt);
+      if (found.status() == PaymentStatus.FAILED
+          && (PaymentGateway.ORDER_NOT_FOUND.equals(found.failureCode())
+              || FailureCategories.isConfirmedDecline(found.failureCode()))) {
+        missing.put(attempt.getId(), attempt.getResolvedAt());
+      } else if (found.status() == PaymentStatus.SUCCEEDED
+          || FailureCategories.ORDER_CANCELED.equals(found.failureCode())) {
+        reportFoundAgain(attempt, found);
+      }
+    }
+    return new MissingOrders(missing);
+  }
+
+  private PaymentResult inquireClosedOrder(BillingChargeAttempt attempt) {
+    try {
+      return paymentGatewayRouter.inquire(attempt.getPgOrderId(), attempt.provenance());
+    } catch (RuntimeException e) {
+      log.warn(
+          "닫힌 결제의 주문 조회에 실패했습니다. invoiceId={} reason={}",
+          attempt.getInvoiceId(),
+          e.getClass().getSimpleName());
+      return new PaymentResult(PaymentStatus.VERIFYING, null, null);
+    }
+  }
+
+  private void reportFoundAgain(BillingChargeAttempt closed, PaymentResult found) {
+    log.error("실패로 닫힌 결제의 승인 기록을 결제대행사에서 찾았습니다. invoiceId={}", closed.getInvoiceId());
+    transactionTemplate.executeWithoutResult(
+        status -> {
+          lockSubscriptionOf(closed.getInvoiceId());
+          attemptRepository
+              .findById(closed.getId())
+              .filter(attempt -> attempt.getResult() == AttemptResult.FAILED)
+              .filter(attempt -> closed.getResolvedAt().equals(attempt.getResolvedAt()))
+              .ifPresent(
+                  attempt ->
+                      attempt.markFailed(
+                          attempt.getFailureCategory(),
+                          found.status() == PaymentStatus.SUCCEEDED
+                              ? attempt.getFailureReason()
+                              : FailureCategories.ORDER_CANCELED,
+                          clock.instant()));
+        });
+  }
+
+  record MissingOrders(Map<Long, Instant> closedAt) {
+
+    static final MissingOrders NONE = new MissingOrders(Map.of());
+
+    private boolean contains(BillingChargeAttempt attempt) {
+      return attempt.getResult() == AttemptResult.FAILED
+          && attempt.getResolvedAt() != null
+          && attempt.getResolvedAt().equals(closedAt.get(attempt.getId()));
+    }
+  }
+
+  boolean replacesFirstPaymentInvoice(
+      ConfirmedFirstPayment terms, BillingInvoice invoice, MissingOrders missing) {
+    boolean matches = matchesFirstPaymentInvoice(terms, invoice);
+    if (matches && !terms.general() && !terms.promotion()) {
+      return false;
+    }
     List<BillingChargeAttempt> attempts =
         attemptRepository.findByInvoiceIdOrderByAttemptNoAsc(invoice.getId());
-    boolean unpaidForCertain = attempts.stream().allMatch(BillingChargeService::declined);
-    if (!matchesFirstPaymentInvoice(terms, invoice)) {
-      if (!unpaidForCertain) {
-        throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
-      }
-      return true;
+    boolean declined = attempts.stream().allMatch(BillingChargeService::declined);
+    if (matches
+        && attempts.stream().noneMatch(BillingChargeService::canceled)
+        && isRecent(invoice, attempts.isEmpty())
+        && (!declined || isOnTheLatestConsent(invoice))) {
+      return false;
     }
-    return unpaidForCertain
-        && (terms.general() || terms.promotion())
-        && !recentOnTheLatestConsent(invoice, attempts.isEmpty());
+    if (!declined
+        && !(attempts.stream().allMatch(attempt -> declined(attempt) || missing.contains(attempt))
+            && senderFinished(invoice.getId()))) {
+      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+    }
+    return true;
   }
 
   private static boolean declined(BillingChargeAttempt attempt) {
@@ -445,19 +527,25 @@ public class BillingChargeService {
         && FailureCategories.isConfirmedDecline(attempt.getFailureReason());
   }
 
-  private boolean recentOnTheLatestConsent(BillingInvoice invoice, boolean unsent) {
+  private static boolean canceled(BillingChargeAttempt attempt) {
+    return attempt.getResult() == AttemptResult.FAILED
+        && FailureCategories.ORDER_CANCELED.equals(attempt.getFailureReason());
+  }
+
+  private boolean isRecent(BillingInvoice invoice, boolean unsent) {
     Instant now = clock.instant();
     Instant start = invoice.getBillingPeriodStart();
-    boolean recent =
-        unsent
-            ? start.isAfter(now.minus(UNSENT_INVOICE_REUSE))
-                && TimeRules.displayDate(start).equals(TimeRules.displayDate(now))
-            : start.isAfter(now.minus(DECLINED_INVOICE_REUSE));
-    return recent
-        && consentChecker
-            .findValid(invoice.getSubscriptionId(), invoice.getAmount())
-            .filter(consent -> consent.getId().equals(invoice.getPurchaseConsentId()))
-            .isPresent();
+    return unsent
+        ? start.isAfter(now.minus(UNSENT_INVOICE_REUSE))
+            && TimeRules.displayDate(start).equals(TimeRules.displayDate(now))
+        : start.isAfter(now.minus(DECLINED_INVOICE_REUSE));
+  }
+
+  private boolean isOnTheLatestConsent(BillingInvoice invoice) {
+    return consentChecker
+        .findValid(invoice.getSubscriptionId(), invoice.getAmount())
+        .filter(consent -> consent.getId().equals(invoice.getPurchaseConsentId()))
+        .isPresent();
   }
 
   boolean matchesFirstPaymentInvoice(ConfirmedFirstPayment terms, BillingInvoice invoice) {

@@ -30,8 +30,11 @@ public final class FailureCategories {
   private static final List<String> FUNDS_CODES =
       List.of("REJECT_CARD_PAYMENT", "REJECT_ACCOUNT_PAYMENT");
 
+  static final String ORDER_CANCELED = "CANCELED";
+
   private static final Set<String> CONFIRMED_DECLINE_CODES =
       Set.of(
+          BillingChargeService.CHARGE_REFUSED_NOT_FOUND,
           "INVALID_STOPPED_CARD",
           "INVALID_REJECT_CARD",
           "INVALID_CARD",
@@ -56,6 +59,7 @@ public final class FailureCategories {
           "EXCEED_MAX_ONE_TIME_WITHDRAW_AMOUNT",
           "KYC_BLOCKED",
           "FDS_ERROR",
+          "STUB_DECLINED",
           "ABORTED",
           "EXPIRED");
 
