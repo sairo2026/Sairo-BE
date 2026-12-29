@@ -4054,7 +4054,8 @@ class DeployScriptTests(unittest.TestCase):
         work = seconds(r"WORK_DRAIN_SECONDS:-(\d+)", script)
         cycle = seconds(r"BILLING_CYCLE_WAIT_SECONDS:-(\d+)", script)
         migration = seconds(r"MIGRATION_LIMIT_SECONDS=(\d+)", script)
-        total = migration + 3 * 180 + cycle + 2 * (drain + work + answers + grace)
+        last_check = 5 + seconds(r"WAIT_QUERY_LIMIT_SECONDS=(\d+)", script) + 5
+        total = migration + 3 * 180 + cycle + last_check + 2 * (drain + work + last_check + answers + grace)
         self.assertLessEqual(total, 3600)
 
     def test_reverted_operator_with_running_work_is_left_running(self):
