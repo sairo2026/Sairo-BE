@@ -94,7 +94,8 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "POST /api/customers/search",
           "POST /api/customers/slice",
           "POST /api/customers/count",
-          "POST /api/contracts/search");
+          "POST /api/contracts/search",
+          "POST /api/contracts/slice");
 
   // 승인된 구성원이 가드 밖에서 호출하는 기존 변경 경로를 명시한다.
   private static final Set<String> MEMBERSHIP_WRITE_EXEMPTIONS =

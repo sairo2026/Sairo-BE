@@ -1,8 +1,10 @@
 package com.sairo.be.domain.contract.controller;
 
+import com.sairo.be.domain.contract.dto.request.ContractSliceCriteria;
 import com.sairo.be.domain.contract.dto.response.ContractDetailResponse;
 import com.sairo.be.domain.contract.dto.response.ContractDuplicateExclusionResponse;
 import com.sairo.be.domain.contract.dto.response.ContractListItem;
+import com.sairo.be.domain.contract.dto.response.ContractListSliceResponse;
 import com.sairo.be.domain.contract.dto.response.ContractRenewResponse;
 import com.sairo.be.domain.contract.dto.response.ContractRevisionResponse;
 import com.sairo.be.domain.contract.dto.response.ContractSettlementStatusResponse;
@@ -126,6 +128,30 @@ public class ContractController {
                 criteria.includeExcluded(),
                 criteria.leaseEndWithinDays(),
                 PageQuery.of(request.page(), request.size())));
+  }
+
+  @Schema(name = "ContractSliceRequest")
+  public record ContractSliceRequest(
+      @NotNull ContractSliceCriteria criteria,
+      Integer size,
+      @Schema(description = "이전 응답의 nextCursor나 prevCursor") String cursor) {}
+
+  @Operation(
+      summary = "계약 목록 이어 읽기",
+      description =
+          "담당자, 체결일·잔금 예정일 범위로 거르고 등록일·체결일·잔금 예정일로 정렬한다. 날짜가 없는 계약은 맨 뒤에 둔다. 전체" + " 건수는 세지 않는다.")
+  @PostMapping("/slice")
+  public ResponseEntity<ContractListSliceResponse> slice(
+      @Valid @RequestBody ContractSliceRequest request,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .body(
+            queryService.slice(
+                principal,
+                request.criteria(),
+                PageQuery.of(null, request.size()),
+                request.cursor()));
   }
 
   @Operation(summary = "계약 상세", description = "계약·임대기간·잔금 상태와 중복 제외 여부, 현재 당사자, 첨부 서류를 돌려준다.")
