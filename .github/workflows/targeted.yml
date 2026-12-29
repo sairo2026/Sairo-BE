@@ -57,6 +57,14 @@ jobs:
             com.sairo.be.global.config.OpenApiDocumentationTest
             com.sairo.be.global.error.ErrorCodeTest
             com.sairo.be.global.security.access.*
+            com.sairo.be.domain.legal.service.OfficeDataPurger*
+            com.sairo.be.domain.property.entity.*
+            com.sairo.be.domain.property.controller.PropertyCategory*
+            com.sairo.be.domain.property.controller.PropertyLifecycle*
+            com.sairo.be.domain.property.controller.PropertyRegistration*
+            com.sairo.be.schema.CustomerReferenceIndexTest
+            com.sairo.be.schema.DatabaseRuntimePolicyTest
+            com.sairo.be.schema.V13UpgradeTest
         run: |
           set -euo pipefail
           args=()
