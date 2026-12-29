@@ -58,6 +58,7 @@ public class ImportRunTransactions {
   private final ImportWriteGate gate;
   private final ImportBatchJdbcRepository batches;
   private final ImportLinkJdbcRepository links;
+  private final PropertyManagerLinker managers;
 
   public ImportRunTransactions(
       ImportPermissions permissions,
@@ -71,7 +72,8 @@ public class ImportRunTransactions {
       Clock clock,
       ImportWriteGate gate,
       ImportBatchJdbcRepository batches,
-      ImportLinkJdbcRepository links) {
+      ImportLinkJdbcRepository links,
+      PropertyManagerLinker managers) {
     this.permissions = permissions;
     this.batchRepository = batchRepository;
     this.linkRepository = linkRepository;
@@ -84,6 +86,7 @@ public class ImportRunTransactions {
     this.gate = gate;
     this.batches = batches;
     this.links = links;
+    this.managers = managers;
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -114,6 +117,7 @@ public class ImportRunTransactions {
           resultRecorded);
       return RowDisposition.LINKED;
     }
+    managers.requireUnchanged(batch.getOfficeId(), normalized);
     long targetId = create(principal, type, normalized, managingMembershipId);
     ImportRecordLink link =
         linkRepository.saveAndFlush(

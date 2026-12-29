@@ -205,6 +205,9 @@ public class ImportRunService {
       }
     } catch (ImportRunTransactions.StaleExecutionException e) {
       throw e;
+    } catch (ImportRowRejectedException e) {
+      transactions.recordFailure(
+          principal, batch, row.rowNumber(), truncate(e.getMessage()), resultRecorded, generation);
     } catch (BusinessException e) {
       if (e.getErrorCode() == ErrorCode.SUBPROCESSING_CONSENT_REQUIRED
           || e.getErrorCode() == ErrorCode.FORBIDDEN
