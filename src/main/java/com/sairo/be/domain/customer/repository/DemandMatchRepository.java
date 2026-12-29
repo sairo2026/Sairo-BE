@@ -151,7 +151,12 @@ public class DemandMatchRepository {
   }
 
   public List<PropertyRow> findProperties(
-      long officeId, ConditionRow condition, PropertyKey after, PropertyKey through, int limit) {
+      long officeId,
+      ConditionRow condition,
+      PropertyKey after,
+      PropertyKey through,
+      int limit,
+      boolean includeExcluded) {
     Map<String, Object> params = new HashMap<>();
     params.put("officeId", officeId);
     params.put("dealType", condition.dealType());
@@ -184,6 +189,9 @@ public class DemandMatchRepository {
     }
     params.put("conditionId", condition.conditionId());
     where.append(" AND ").append(REGION_MATCHES.formatted(":conditionId"));
+    if (!includeExcluded) {
+      where.append(DemandMatchExclusionRepository.NOT_EXCLUDED.formatted(":conditionId"));
+    }
     return jdbcClient
         .sql(
             "SELECT p.id, p.name, p.address, p.address_detail, p.category_id,"
@@ -267,7 +275,13 @@ public class DemandMatchRepository {
   }
 
   public List<DemandRow> findConditions(
-      long officeId, long propertyId, Long after, Long through, int limit, boolean withoutOffice) {
+      long officeId,
+      long propertyId,
+      Long after,
+      Long through,
+      int limit,
+      boolean withoutOffice,
+      boolean includeExcluded) {
     return jdbcClient
         .sql(
             """
@@ -286,7 +300,13 @@ public class DemandMatchRepository {
             WHERE d.id < :after AND d.id >= :through AND %s
             ORDER BY d.id DESC LIMIT :limit
             """
-                .formatted(conditions(withoutOffice), MATCHED_PROPERTY, CONDITION_MATCHES))
+                .formatted(
+                    conditions(withoutOffice),
+                    MATCHED_PROPERTY,
+                    includeExcluded
+                        ? CONDITION_MATCHES
+                        : CONDITION_MATCHES
+                            + DemandMatchExclusionRepository.NOT_EXCLUDED.formatted("d.id")))
         .param("officeId", officeId)
         .param("propertyId", propertyId)
         .param("after", after == null ? Long.MAX_VALUE : after)

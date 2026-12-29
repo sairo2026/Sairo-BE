@@ -585,7 +585,7 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
                         var end = matchRepository.propertyWindowEnd(office, null, WINDOW);
                         assertThat(
                                 matchRepository.findProperties(
-                                    office, row, null, end.orElseThrow(), 26))
+                                    office, row, null, end.orElseThrow(), 26, false))
                             .hasSize(1);
                       });
               assertOneWindow(forward, "property", "property_offer");
@@ -596,11 +596,126 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
                         var end = matchRepository.conditionWindowEnd(office, null, WINDOW, false);
                         assertThat(
                                 matchRepository.findConditions(
-                                    office, target, null, end.orElseThrow(), 26, false))
+                                    office, target, null, end.orElseThrow(), 26, false, false))
                             .isEmpty();
                       });
               assertOneWindow(backward, "customer_demand_condition", "customer_demand_region");
             });
+  }
+
+  @Test
+  void 추천에서_뺀_짝이_많아도_한_구간만_읽고_제외_기록은_짝마다_한_번만_찾는다() throws Exception {
+    long customer = createCustomer(cookie, "희망", null, manager);
+    long wanted =
+        condition(customer, "{\"dealType\":\"SALE\",\"priceMax\":500,\"regions\":[\"서울 마포구\"]}");
+    long target = property("매물", "서울 마포구 1", null, null);
+    insertOffer(target, "SALE", "AVAILABLE", 100L, null, null);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long foreignOffice = other.office().getId();
+    long foreignManager = other.membership().getId();
+    long foreign = createCustomer(cookieOf(other), "다른 사무소", null, foreignManager);
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              seedMatches(customer, foreign, foreignOffice, foreignManager);
+              jdbcTemplate.update("UPDATE property_offer SET sale_price = 100");
+              jdbcTemplate.update("UPDATE customer_demand_region SET region_name = '서울 마포구'");
+              excludeAll(office, manager, wanted, target);
+              excludeAll(
+                  foreignOffice,
+                  foreignManager,
+                  first("customer_demand_condition", "customer_id", foreign),
+                  first("property", "office_id", foreignOffice));
+              for (String table :
+                  List.of("property_offer", "customer_demand_region", "demand_match_exclusion")) {
+                jdbcTemplate.execute("ANALYZE " + table);
+              }
+              searchRepository.limitTime(10_000);
+              var row = customerReadRepository.findCondition(wanted).orElseThrow();
+              var forward =
+                  TableReads.of(
+                      jdbcTemplate,
+                      () -> {
+                        var end = matchRepository.propertyWindowEnd(office, null, WINDOW);
+                        assertThat(
+                                matchRepository.findProperties(
+                                    office, row, null, end.orElseThrow(), 26, false))
+                            .isEmpty();
+                      });
+              assertOneWindow(forward, "property", "property_offer", "demand_match_exclusion");
+              assertThat(forward.rows().get("demand_match_exclusion"))
+                  .as("%s", forward)
+                  .isBetween(1L, (long) WINDOW);
+              var backward =
+                  TableReads.of(
+                      jdbcTemplate,
+                      () -> {
+                        var end = matchRepository.conditionWindowEnd(office, null, WINDOW, false);
+                        assertThat(
+                                matchRepository.findConditions(
+                                    office, target, null, end.orElseThrow(), 26, false, false))
+                            .isEmpty();
+                      });
+              assertOneWindow(
+                  backward,
+                  "customer_demand_condition",
+                  "customer_demand_region",
+                  "demand_match_exclusion");
+              assertThat(backward.rows().get("demand_match_exclusion"))
+                  .as("%s", backward)
+                  .isBetween(1L, (long) WINDOW);
+              var shown =
+                  TableReads.of(
+                      jdbcTemplate,
+                      () -> {
+                        assertThat(
+                                matchService
+                                    .properties(owner.principal(), wanted, 25, null, true)
+                                    .items())
+                            .hasSize(25)
+                            .allMatch(item -> item.excluded() && item.exclusion() != null);
+                        assertThat(
+                                matchService
+                                    .customers(owner.principal(), target, 25, null, true)
+                                    .items())
+                            .hasSize(25)
+                            .allMatch(item -> item.excluded() && item.exclusion() != null);
+                      });
+              assertThat(shown.scans().getOrDefault("demand_match_exclusion", 0L))
+                  .as("%s", shown)
+                  .isZero();
+              assertThat(shown.rows().get("demand_match_exclusion"))
+                  .as("%s", shown)
+                  .isLessThanOrEqualTo(100L);
+            });
+  }
+
+  private long first(String table, String column, long value) {
+    Long id =
+        jdbcTemplate.queryForObject(
+            "SELECT min(id) FROM " + table + " WHERE " + column + " = ?", Long.class, value);
+    return id == null ? -1 : id;
+  }
+
+  private void excludeAll(long officeId, long member, long condition, long property) {
+    String insert =
+        "INSERT INTO demand_match_exclusion (office_id, demand_condition_id, property_id,"
+            + " excluded_at, excluded_by_membership_id) ";
+    jdbcTemplate.update(
+        insert + "SELECT office_id, ?, id, now(), ? FROM property WHERE office_id = ?",
+        condition,
+        member,
+        officeId);
+    jdbcTemplate.update(
+        insert
+            + "SELECT ?, d.id, ?, now(), ? FROM customer_demand_condition d JOIN customer c ON c.id"
+            + " = d.customer_id WHERE c.office_id = ? AND d.id <> ?",
+        officeId,
+        property,
+        member,
+        officeId,
+        condition);
   }
 
   @Test
@@ -638,7 +753,8 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
                   TableReads.of(
                       jdbcTemplate,
                       () -> {
-                        var page = matchService.customers(agent.principal(), target, 25, null);
+                        var page =
+                            matchService.customers(agent.principal(), target, 25, null, false);
                         assertThat(page.items()).hasSize(1);
                         assertThat(page.items().getFirst().customerId()).isEqualTo(root);
                         assertThat(page.hasNext()).isTrue();
@@ -693,7 +809,7 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
                             .isEmpty();
                         assertThat(
                                 matchRepository.findConditions(
-                                    office, target, null, null, 26, true))
+                                    office, target, null, null, 26, true, false))
                             .hasSize(26);
                       });
               assertThat(reads.scans().get("customer_demand_condition")).as("%s", reads).isZero();

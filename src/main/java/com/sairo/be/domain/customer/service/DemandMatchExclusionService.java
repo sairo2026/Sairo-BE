@@ -6,6 +6,7 @@ import com.sairo.be.domain.customer.dto.response.DemandMatchExclusionResponses.E
 import com.sairo.be.domain.customer.dto.response.DemandMatchExclusionResponses.History;
 import com.sairo.be.domain.customer.dto.response.DemandMatchExclusionResponses.HistoryItem;
 import com.sairo.be.domain.customer.dto.response.DemandMatchExclusionResponses.State;
+import com.sairo.be.domain.customer.entity.Customer;
 import com.sairo.be.domain.customer.repository.CustomerReadRepository;
 import com.sairo.be.domain.customer.repository.CustomerReadRepository.ConditionRow;
 import com.sairo.be.domain.customer.repository.DemandMatchExclusionRepository;
@@ -22,10 +23,12 @@ import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.springframework.context.annotation.Profile;
@@ -94,7 +97,7 @@ public class DemandMatchExclusionService {
 
   @Transactional(readOnly = true)
   public History history(StaffPrincipal principal, Long conditionId, PageQuery page) {
-    requireCondition(principal, conditionId);
+    requireCustomerOf(principal, conditionId);
     List<HistoryRow> rows =
         exclusionRepository.history(conditionId, page.size() + 1, (long) page.page() * page.size());
     Map<Long, String> names =
@@ -106,25 +109,53 @@ public class DemandMatchExclusionService {
         rows.size() > page.size());
   }
 
+  @Transactional(readOnly = true)
+  public Map<Long, Exclusion> ofCondition(
+      Long officeId, Long conditionId, Collection<Long> propertyIds) {
+    return exclusions(
+        officeId,
+        exclusionRepository.findActiveOfCondition(conditionId, propertyIds),
+        ExclusionRow::propertyId);
+  }
+
+  @Transactional(readOnly = true)
+  public Map<Long, Exclusion> ofProperty(
+      Long officeId, Long propertyId, Collection<Long> conditionIds) {
+    return exclusions(
+        officeId,
+        exclusionRepository.findActiveOfProperty(propertyId, conditionIds),
+        ExclusionRow::conditionId);
+  }
+
+  private Map<Long, Exclusion> exclusions(
+      Long officeId, List<ExclusionRow> rows, Function<ExclusionRow, Long> key) {
+    Map<Long, String> names = names(officeId, rows);
+    return rows.stream().collect(Collectors.toMap(key, row -> exclusion(row, names)));
+  }
+
   private void lockWritablePair(StaffPrincipal principal, Long conditionId, Long propertyId) {
-    ConditionRow condition = requireCondition(principal, conditionId);
-    Long officeId = principal.officeId();
-    if (propertyRepository.findByIdAndOfficeId(propertyId, officeId).isEmpty()) {
+    Customer customer = requireCustomerOf(principal, conditionId);
+    if (propertyRepository.findByIdAndOfficeId(propertyId, principal.officeId()).isEmpty()) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
-    guard.requireNotArchived(
-        guard.find(
-            officeId, customerReadRepository.finalCustomerId(officeId, condition.customerId())));
+    guard.requireNotArchived(customer);
     advisoryLock.lockForTransaction("demand-match-exclusion:" + conditionId + ":" + propertyId);
   }
 
-  private ConditionRow requireCondition(StaffPrincipal principal, Long conditionId) {
+  private Customer requireCustomerOf(StaffPrincipal principal, Long conditionId) {
+    Long officeId = principal.officeId();
     ConditionRow condition =
         customerReadRepository
             .findCondition(conditionId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    guard.find(principal.officeId(), condition.customerId());
-    return condition;
+    guard.find(officeId, condition.customerId());
+    Customer customer =
+        guard.find(
+            officeId, customerReadRepository.finalCustomerId(officeId, condition.customerId()));
+    if (!DemandMatchRules.seesDemand(principal, customer.getManagingMembershipId())) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
+    return customer;
   }
 
   private Map<Long, String> names(Long officeId, List<ExclusionRow> rows) {

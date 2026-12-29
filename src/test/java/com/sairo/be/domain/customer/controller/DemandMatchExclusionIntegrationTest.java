@@ -12,9 +12,11 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.access.OfficeWriteRestrictionInterceptor;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.CustomerIntegrationTestBase;
+import com.sairo.be.support.HeldTable;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -84,8 +86,12 @@ class DemandMatchExclusionIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   private JsonNode read(String url) throws Exception {
+    return read(url, cookie);
+  }
+
+  private JsonNode read(String url, Cookie by) throws Exception {
     return AuthFlowSupport.json(
-        mockMvc.perform(authedGet(url, cookie)).andExpect(status().isOk()).andReturn());
+        mockMvc.perform(authedGet(url, by)).andExpect(status().isOk()).andReturn());
   }
 
   private static String propertiesOf(long condition) {
@@ -244,9 +250,9 @@ class DemandMatchExclusionIntegrationTest extends CustomerIntegrationTestBase {
   @Test
   void 반복해도_기록은_하나이고_되돌린_뒤_다시_빼면_이력이_이어지며_다른_업무는_생기지_않는다() throws Exception {
     long property = listedProperty(owner, "매물");
-    long customer = customer(owner, "고객");
-    long wanted = condition(customer);
     var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long customer = customer(agent, "고객");
+    long wanted = condition(customer);
     String others =
         "SELECT (SELECT count(*) FROM task) || ':' || (SELECT count(*) FROM notification) || ':' ||"
             + " (SELECT count(*) FROM visit_coordination) || ':' || (SELECT count(*) FROM contract)"
@@ -425,13 +431,91 @@ class DemandMatchExclusionIntegrationTest extends CustomerIntegrationTestBase {
     assertError(exclude(wanted, property, "{\"memo\":\"x\"}", cookie), ErrorCode.INVALID_REQUEST);
     assertThat(rows("SELECT count(*) FROM demand_match_exclusion")).isZero();
 
-    Cookie agent = cookieOf(staffIn(owner.office(), OfficeMembershipRole.AGENT));
-    exclude(wanted, property, "{}", agent).andExpect(status().isOk());
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie agentCookie = cookieOf(agent);
+    assertError(exclude(wanted, property, "{}", agentCookie), ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(restore(wanted, property, agentCookie), ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(
+        mockMvc.perform(authedGet(exclusions(wanted), agentCookie)), ErrorCode.RESOURCE_NOT_FOUND);
+    assertThat(rows("SELECT count(*) FROM demand_match_exclusion")).isZero();
+    long own = condition(customer(agent, "내 고객"));
+    exclude(own, property, "{}", agentCookie).andExpect(status().isOk());
     for (String method : List.of("PUT", "DELETE")) {
       assertThat(
               OfficeWriteRestrictionInterceptor.isRestrictedPath(
                   method, exclusions(wanted) + "/" + property))
           .isTrue();
+    }
+  }
+
+  @Test
+  void 직원에게는_남의_고객의_뺀_짝을_보기를_골라도_주지_않는다() throws Exception {
+    long property = listedProperty(owner, "매물");
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie agentCookie = cookieOf(agent);
+    long theirs = customer(owner, "남의 고객");
+    long excluded = condition(theirs);
+    long own = condition(customer(agent, "내 고객"));
+    exclude(excluded, property, "{\"reason\":\"CUSTOMER_DECLINED\"}", cookie)
+        .andExpect(status().isOk());
+    exclude(own, property, "{}", agentCookie).andExpect(status().isOk());
+    String all = customersOf(property) + "?includeExcluded=true";
+
+    assertThat(ids(read(all), "conditionId")).containsExactly(own, excluded);
+    assertThat(read(customersOf(property), agentCookie).get("items").size()).isZero();
+    JsonNode seen = read(all, agentCookie);
+    assertThat(ids(seen, "conditionId")).containsExactly(own);
+    assertThat(seen.get("items").get(0).get("excluded").booleanValue()).isTrue();
+
+    condition(theirs);
+    JsonNode listed = read(all, agentCookie);
+    assertThat(ids(listed, "customerId")).hasSize(2).contains(theirs);
+    JsonNode hidden = item(listed, "customerId", theirs);
+    for (String field : List.of("conditionId", "excluded", "exclusion")) {
+      assertThat(hidden.get(field).isNull()).as(field).isTrue();
+    }
+  }
+
+  @Test
+  void 거래가_끝나거나_보류되면_보기를_골라도_나오지_않고_다시_열리면_뺀_기록이_이어진다() throws Exception {
+    long property = listedProperty(owner, "매물");
+    long wanted = condition(customer(owner, "고객"));
+    exclude(wanted, property, "{}", cookie).andExpect(status().isOk());
+    String forward = propertiesOf(wanted) + "?includeExcluded=true";
+    String backward = customersOf(property) + "?includeExcluded=true";
+
+    for (String closed : List.of("COMPLETED", "WITHDRAWN")) {
+      jdbcTemplate.update(
+          "UPDATE property_offer SET status = ? WHERE property_id = ?", closed, property);
+      assertThat(read(forward).get("items").size()).as(closed).isZero();
+      assertThat(read(backward).get("items").size()).as(closed).isZero();
+      assertThat(read(backward).get("unavailableReason").asString()).isEqualTo("NO_OPEN_OFFER");
+    }
+    jdbcTemplate.update(
+        "UPDATE property_offer SET status = 'AVAILABLE' WHERE property_id = ?", property);
+
+    assertThat(read(propertiesOf(wanted)).get("items").size()).isZero();
+    assertThat(read(customersOf(property)).get("items").size()).isZero();
+    assertThat(item(read(forward), "propertyId", property).get("excluded").booleanValue()).isTrue();
+    assertThat(item(read(backward), "conditionId", wanted).get("excluded").booleanValue()).isTrue();
+  }
+
+  @Test
+  void 제외_기록을_읽는_시간도_조회_시간_제한에_들어간다() throws Exception {
+    long property = listedProperty(owner, "매물");
+    long wanted = condition(customer(owner, "고객"));
+    for (String url : List.of(propertiesOf(wanted), customersOf(property))) {
+      for (boolean includeExcluded : List.of(false, true)) {
+        var result =
+            HeldTable.during(
+                jdbcTemplate.getDataSource(),
+                "demand_match_exclusion",
+                Duration.ofSeconds(8),
+                () ->
+                    mockMvc.perform(
+                        authedGet(url + "?includeExcluded=" + includeExcluded, cookie)));
+        assertError(result, ErrorCode.SERVICE_UNAVAILABLE);
+      }
     }
   }
 }
