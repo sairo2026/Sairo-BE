@@ -67,14 +67,6 @@ public final class FailureCategories {
     };
   }
 
-  public static Instant nextResendAt(Instant dueAt, Instant sentAt) {
-    return RETRY_OFFSETS.stream()
-        .map(dueAt::plus)
-        .filter(retryAt -> retryAt.isAfter(sentAt))
-        .findFirst()
-        .orElse(null);
-  }
-
   public static Instant nextRetryAt(Instant dueAt, int failedAttemptNo, FailureCategory category) {
     if (category == FailureCategory.CARD_UNUSABLE
         || failedAttemptNo < 1

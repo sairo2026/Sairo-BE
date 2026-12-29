@@ -191,7 +191,7 @@ class BillingCrashScenarioIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
-  void 호출_전_중단은_실패로_확정돼도_안내는_한_번이고_첫_재시도가_새_주문으로_청구해_구독을_복구한다() {
+  void 호출_전_중단은_실패로_확정돼도_안내는_한_번이고_첫_재시도가_같은_주문으로_한_번만_청구해_구독을_복구한다() {
     Due due = crashBeforePgCall(Duration.ofHours(2));
     String crashedOrder = lastOrderId();
     long before = notices(due);
@@ -224,10 +224,9 @@ class BillingCrashScenarioIntegrationTest extends AuthIntegrationTestBase {
     jobService.runRetries(Instant.now());
 
     assertThat(gateway.charges()).hasSize(1);
-    assertThat(gateway.charges().getFirst().orderId()).isNotEqualTo(crashedOrder);
-    assertThat(count("SELECT count(*) FROM billing_charge_attempt")).isEqualTo(2);
-    assertThat(count("SELECT count(DISTINCT idempotency_key) FROM billing_charge_attempt"))
-        .isEqualTo(2);
+    assertThat(gateway.charges().getFirst().orderId()).isEqualTo(crashedOrder);
+    assertThat(count("SELECT count(*) FROM billing_charge_attempt")).isEqualTo(1);
+    assertThat(count("SELECT attempt_no FROM billing_charge_attempt")).isEqualTo(2);
     assertThat(invoiceStatus()).isEqualTo("PAID");
     assertThat(subscriptionStatus(due)).isEqualTo("ACTIVE");
     assertThat(notices(due)).isEqualTo(before + 2);
