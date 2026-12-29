@@ -243,7 +243,7 @@ class PropertyDealImportIntegrationTest extends ImportIntegrationTestBase {
             jdbcTemplate.queryForObject(
                 "SELECT failure_reason FROM import_row_result WHERE result = 'FAILED'",
                 String.class))
-        .contains("담당자");
+        .startsWith("MANAGER_AMBIGUOUS(propertyManagerName)");
   }
 
   @Test

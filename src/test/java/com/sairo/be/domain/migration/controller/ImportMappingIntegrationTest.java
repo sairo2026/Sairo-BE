@@ -120,7 +120,7 @@ class ImportMappingIntegrationTest extends ImportIntegrationTestBase {
         .andExpect(jsonPath("$.suggestedMappings[0].sourceColumn").value("고객번호"))
         .andExpect(jsonPath("$.suggestedMappings[0].targetField").value("customerSourceId"))
         .andExpect(jsonPath("$.suggestedMappings[0].confidence").value(0.95))
-        .andExpect(jsonPath("$.availableTargetFields.length()").value(7))
+        .andExpect(jsonPath("$.availableTargetFields.length()").value(18))
         .andExpect(jsonPath("$.availableTargetFields[0].field").value("customerSourceId"))
         .andExpect(jsonPath("$.availableTargetFields[0].label").value("원본 고객 ID"))
         .andExpect(jsonPath("$.availableTargetFields[0].type").value("string"))
@@ -175,7 +175,7 @@ class ImportMappingIntegrationTest extends ImportIntegrationTestBase {
     mockMvc
         .perform(authedGet("/api/import-batches/" + batchId + "/mapping-suggestion", cookie))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.availableTargetFields.length()").value(20))
+        .andExpect(jsonPath("$.availableTargetFields.length()").value(21))
         .andExpect(jsonPath("$.availableTargetFields[0].field").value("contractSourceId"))
         .andExpect(jsonPath("$.suggestedMappings.length()").value(1))
         .andExpect(jsonPath("$.sourceColumns.length()").value(2));

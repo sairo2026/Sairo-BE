@@ -160,7 +160,7 @@ public record ImportLoadedData(
     for (Map.Entry<String, String> entry : corrections.entrySet()) {
       if (!entry.getKey().startsWith(ImportTargetFields.COLUMN_CORRECTION_PREFIX)
           && (mapped.containsKey(entry.getKey())
-              || ImportTargetFields.isConfirmable(batch.getTargetType(), entry.getKey()))) {
+              || ImportTargetFields.isConfirmable(entry.getKey()))) {
         raw.put(entry.getKey(), entry.getValue());
       }
     }
