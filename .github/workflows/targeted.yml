@@ -52,11 +52,13 @@ jobs:
           TARGETED_TESTS: |
             com.sairo.be.architecture.*
             com.sairo.be.domain.billing.*
+            com.sairo.be.domain.legal.service.OfficeDataPurger*
             com.sairo.be.domain.migration.controller.ImportSupport*
             com.sairo.be.domain.migration.service.ImportSupport*
             com.sairo.be.domain.office.controller.InternalTestOfficeApplicationIntegrationTest
             com.sairo.be.domain.office.controller.MembershipIntegrationTest
             com.sairo.be.domain.ops.controller.OpsBillingIntegrationTest
+            com.sairo.be.domain.ops.controller.OpsDeletionQueueIntegrationTest
             com.sairo.be.domain.ops.controller.OpsImportSupportIntegrationTest
             com.sairo.be.domain.ops.controller.OpsInternalTestIntegrationTest
             com.sairo.be.domain.ops.controller.OpsLiveBillingIntegrationTest
