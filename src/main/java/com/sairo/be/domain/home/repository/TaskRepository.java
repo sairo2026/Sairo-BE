@@ -109,7 +109,7 @@ public class TaskRepository {
       Long participantMembershipId,
       Long visibleTo) {
 
-    public ListFilter withoutScope() {
+    private ListFilter withoutScope() {
       return new ListFilter(
           officeId,
           assigneeMembershipId,
@@ -354,23 +354,24 @@ public class TaskRepository {
           case DUE_DESC -> DUE_ORDER_DESC;
           case IMPORTANCE -> "t.importance, " + DUE_ORDER;
         };
-    return rows(filter, params, extra.toString(), orderBy, limit, 0);
+    return rows(filter, params, where(filter) + extra, orderBy, limit, 0);
   }
 
   public List<TaskListRow> list(ListFilter filter, int limit, long offset) {
-    return rows(filter, filterParams(filter), "", DUE_ORDER, limit, offset);
+    return rows(filter, filterParams(filter), where(filter), DUE_ORDER, limit, offset);
   }
 
-  public Optional<TaskListRow> findListed(ListFilter filter, long taskId) {
+  public Optional<TaskListRow> findReadable(ListFilter filter, long taskId) {
     Map<String, Object> params = filterParams(filter);
     params.put("taskId", taskId);
-    return rows(filter, params, " AND t.id = :taskId", DUE_ORDER, 1, 0).stream().findFirst();
+    String where = where(filter.withoutScope()) + " AND t.id = :taskId";
+    return rows(filter, params, where, DUE_ORDER, 1, 0).stream().findFirst();
   }
 
   private List<TaskListRow> rows(
       ListFilter filter,
       Map<String, Object> params,
-      String extraWhere,
+      String where,
       String order,
       int limit,
       long offset) {
@@ -389,8 +390,7 @@ public class TaskRepository {
                 + propertyName(filter)
                 + " AS property_name FROM"
                 + " (SELECT t.id FROM task t"
-                + where(filter)
-                + extraWhere
+                + where
                 + " ORDER BY "
                 + order
                 + " LIMIT :limit OFFSET :offset)"

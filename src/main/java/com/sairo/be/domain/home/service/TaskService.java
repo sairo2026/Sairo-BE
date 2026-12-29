@@ -192,11 +192,10 @@ public class TaskService {
   @Transactional(readOnly = true)
   public TaskListItem get(StaffPrincipal principal, Long taskId) {
     recordScope.require(principal, Target.TASK, taskId, Level.VIEW);
-    ListFilter filter =
-        filter(principal, null, null, null, null, null, null, null, null).withoutScope();
+    ListFilter filter = filter(principal, null, null, null, null, null, null, null, null);
     TaskListRow row =
         repository
-            .findListed(filter, taskId)
+            .findReadable(filter, taskId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     return items(principal, List.of(row)).getFirst();
   }
