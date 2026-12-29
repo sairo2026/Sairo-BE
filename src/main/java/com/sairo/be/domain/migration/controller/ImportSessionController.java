@@ -11,6 +11,7 @@ import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.security.access.RequiresLaunchFeature;
+import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.PageQuery;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -22,6 +23,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
@@ -48,9 +50,10 @@ public class ImportSessionController {
   @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   public ImportSessionResponse create(
       @RequestBody(required = false) ImportSessionRequests.Create request,
+      @RequestHeader(value = IdempotentRequests.HEADER, required = false) String idempotencyKey,
       @AuthenticationPrincipal StaffPrincipal principal) {
     permissions.require(principal, null);
-    return service.create(principal, request == null ? null : request.name());
+    return service.create(principal, request == null ? null : request.name(), idempotencyKey);
   }
 
   @Operation(summary = "가져오기 묶음 목록", description = "대표는 사무소 전체, 직원은 자기가 만든 묶음만 최신순으로 본다.")
@@ -102,19 +105,25 @@ public class ImportSessionController {
   public ImportSessionResponse execute(
       @PathVariable Long sessionId,
       @RequestBody(required = false) ImportSessionRequests.Execute request,
+      @RequestHeader(value = IdempotentRequests.HEADER, required = false) String idempotencyKey,
       @AuthenticationPrincipal StaffPrincipal principal) {
     permissions.require(principal, null);
     return service.execute(
-        principal, sessionId, request == null ? null : request.managingMembershipId());
+        principal,
+        sessionId,
+        request == null ? null : request.managingMembershipId(),
+        idempotencyKey);
   }
 
   @Operation(summary = "묶음에서 실패한 줄만 다시 처리", description = "성공했거나 중복으로 건너뛴 줄은 다시 처리하지 않는다.")
   @PostMapping("/{sessionId}/retry-failed")
   @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   public ImportSessionResponse retryFailed(
-      @PathVariable Long sessionId, @AuthenticationPrincipal StaffPrincipal principal) {
+      @PathVariable Long sessionId,
+      @RequestHeader(value = IdempotentRequests.HEADER, required = false) String idempotencyKey,
+      @AuthenticationPrincipal StaffPrincipal principal) {
     permissions.require(principal, null);
-    return service.retryFailed(principal, sessionId);
+    return service.retryFailed(principal, sessionId, idempotencyKey);
   }
 
   @Operation(summary = "묶음 실행 멈추기", description = "지금 처리하는 파일은 끝까지 간다. 다음 파일로 넘어가지 않는다.")

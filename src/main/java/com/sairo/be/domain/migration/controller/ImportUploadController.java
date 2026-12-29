@@ -11,6 +11,7 @@ import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.security.access.RequiresLaunchFeature;
+import com.sairo.be.global.support.IdempotentRequests;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -27,6 +28,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
@@ -56,9 +58,10 @@ public class ImportUploadController {
   @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   public ImportUploadResponse create(
       @org.springframework.web.bind.annotation.RequestBody ImportUploadCreateRequest request,
+      @RequestHeader(value = IdempotentRequests.HEADER, required = false) String idempotencyKey,
       @AuthenticationPrincipal StaffPrincipal principal) {
     permissions.require(principal, null);
-    return service.create(principal, request);
+    return service.create(principal, request, idempotencyKey);
   }
 
   @Operation(

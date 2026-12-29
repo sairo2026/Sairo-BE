@@ -101,6 +101,9 @@ public class ImportBatch {
   @Column(name = "run_attempts")
   private Integer runAttempts;
 
+  @Column(name = "assignee_membership_id")
+  private Long assigneeMembershipId;
+
   @Column(name = "session_id")
   private Long sessionId;
 
@@ -153,6 +156,10 @@ public class ImportBatch {
     this.status = ImportBatchStatus.MAPPING;
     // 열 대응만 바꿔도 진행 중인 이전 버전 미리보기와 If-Match를 무효로 한다.
     this.updatedAt = Instant.now();
+  }
+
+  public void assignTo(Long membershipId) {
+    this.assigneeMembershipId = membershipId;
   }
 
   public void startExecution(

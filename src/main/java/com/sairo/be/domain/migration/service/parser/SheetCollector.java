@@ -1,7 +1,5 @@
 package com.sairo.be.domain.migration.service.parser;
 
-import com.sairo.be.global.error.BusinessException;
-import com.sairo.be.global.error.ErrorCode;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -19,7 +17,7 @@ final class SheetCollector implements SheetRows {
   @Override
   public void start(String name) {
     if (++started > SpreadsheetParser.MAX_SHEETS) {
-      throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
+      throw SpreadsheetParser.limitExceeded("sheets", "시트는 50개까지입니다.");
     }
     current = new SheetAccumulator(name, keepSheet != null && keepSheet.equals(name));
   }

@@ -20,6 +20,7 @@ import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.AfterCommit;
 import com.sairo.be.global.support.HmacSupport;
+import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.RateLimitRule;
 import com.sairo.be.global.support.RequestRateLimiter;
 import java.io.IOException;
@@ -35,6 +36,7 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 @Profile("!migrate")
 @Service
@@ -54,6 +56,7 @@ public class ImportLargeUploadService {
   private final OfficeConsentRestriction consentRestriction;
   private final ObjectStorage objectStorage;
   private final AdvisoryLock advisoryLock;
+  private final IdempotentRequests idempotentRequests;
   private final RequestRateLimiter limits;
   private final TransactionTemplate transaction;
   private final Clock clock;
@@ -68,6 +71,7 @@ public class ImportLargeUploadService {
       OfficeConsentRestriction consentRestriction,
       ObjectStorage objectStorage,
       AdvisoryLock advisoryLock,
+      IdempotentRequests idempotentRequests,
       RequestRateLimiter limits,
       TransactionTemplate transaction,
       Clock clock) {
@@ -80,13 +84,15 @@ public class ImportLargeUploadService {
     this.consentRestriction = consentRestriction;
     this.objectStorage = objectStorage;
     this.advisoryLock = advisoryLock;
+    this.idempotentRequests = idempotentRequests;
     this.limits = limits;
     this.transaction = transaction;
     this.clock = clock;
   }
 
   @Transactional
-  public ImportUploadResponse create(StaffPrincipal principal, ImportUploadCreateRequest request) {
+  public ImportUploadResponse create(
+      StaffPrincipal principal, ImportUploadCreateRequest request, String key) {
     guard.requirePermission(principal, null);
     if (!policy.enabled()) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
@@ -108,18 +114,44 @@ public class ImportLargeUploadService {
       throw ImportRequestParser.invalid(
           "sha256", FieldErrorCode.INVALID_FORMAT, "소문자 64자리 16진수여야 합니다.");
     }
+    ImportSessionService.Receipt receipt =
+        idempotentRequests.execute(
+            principal,
+            "import-upload-create",
+            key,
+            JsonNodeFactory.instance
+                .objectNode()
+                .put("fileName", fileName)
+                .put("size", size)
+                .put("sha256", sha256)
+                .put("targetType", type.name())
+                .put("sessionId", request.sessionId()),
+            ImportSessionService.Receipt.class,
+            () ->
+                new ImportSessionService.Receipt(
+                    open(principal, request.sessionId(), type, fileName, size, sha256)));
+    return view(own(principal, receipt.id(), false));
+  }
+
+  private long open(
+      StaffPrincipal principal,
+      Long requestedSessionId,
+      ImportTargetType type,
+      String fileName,
+      long size,
+      String sha256) {
     advisoryLock.lockForTransaction("import-upload:" + principal.officeId());
     Optional<Upload> resumable =
         uploads.findResumable(principal.officeId(), principal.membershipId(), type, size, sha256);
     if (resumable.isPresent()) {
-      return view(resumable.get());
+      return resumable.get().id();
     }
     if (uploads.countActive(principal.officeId())
         >= ImportLargeUploadPolicy.MAX_ACTIVE_PER_OFFICE) {
       throw new BusinessException(ErrorCode.RATE_LIMITED);
     }
     long sessionId;
-    if (request.sessionId() == null) {
+    if (requestedSessionId == null) {
       sessionId =
           sessions.insert(
               principal.officeId(),
@@ -127,24 +159,22 @@ public class ImportLargeUploadService {
               fileName.substring(0, Math.min(fileName.length(), SESSION_NAME_MAX)),
               clock.instant());
     } else {
-      sessionId = request.sessionId();
+      sessionId = requestedSessionId;
       sessionService.requireRoom(principal, sessionId);
     }
     int partBytes = ImportLargeUploadPolicy.PART_BYTES;
-    long id =
-        uploads.insert(
-            new NewUpload(
-                principal.officeId(),
-                principal.membershipId(),
-                sessionId,
-                type,
-                fileName,
-                size,
-                sha256,
-                partBytes,
-                (int) ((size + partBytes - 1) / partBytes)),
-            clock.instant());
-    return view(own(principal, id, false));
+    return uploads.insert(
+        new NewUpload(
+            principal.officeId(),
+            principal.membershipId(),
+            sessionId,
+            type,
+            fileName,
+            size,
+            sha256,
+            partBytes,
+            (int) ((size + partBytes - 1) / partBytes)),
+        clock.instant());
   }
 
   public void part(

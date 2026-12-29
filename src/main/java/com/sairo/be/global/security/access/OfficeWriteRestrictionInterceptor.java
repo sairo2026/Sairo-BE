@@ -46,6 +46,7 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
               "/api/contracts/search",
               "/api/bulk-jobs/preview",
               "/api/bulk-jobs/*/cancel",
+              "/api/import-batches/*/stop",
               "/api/import-sessions/*/stop")
           .stream()
           .map(PARSER::parse)

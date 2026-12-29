@@ -29,7 +29,8 @@ CREATE INDEX ix_import_session_office ON public.import_session (office_id, id DE
 CREATE INDEX ix_import_session_running ON public.import_session (office_id, id) WHERE status = 'RUNNING';
 
 ALTER TABLE public.import_batch
-    ADD COLUMN session_id bigint REFERENCES public.import_session(id);
+    ADD COLUMN session_id bigint REFERENCES public.import_session(id),
+    ADD COLUMN assignee_membership_id bigint;
 
 CREATE TABLE public.import_upload (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

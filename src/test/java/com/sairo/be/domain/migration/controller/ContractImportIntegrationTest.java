@@ -269,4 +269,52 @@ class ContractImportIntegrationTest extends ImportIntegrationTestBase {
         mockMvc.perform(authedGet(url, cookieOf(newStaff(OfficeMembershipRole.OWNER)))),
         ErrorCode.RESOURCE_NOT_FOUND);
   }
+
+  @Test
+  void 연결하지_않은_열은_계약_메모에_남고_실행_전에_알려_준다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    importBase(cookie);
+    List<String> header = new ArrayList<>();
+    List<String> mappings = new ArrayList<>();
+    for (String[] column : COLUMNS) {
+      header.add(column[0]);
+      mappings.add(
+          "{\"sourceColumn\":\"" + column[0] + "\",\"targetField\":\"" + column[1] + "\"}");
+    }
+    long batchId =
+        uploadBatch(
+            cookie,
+            "계약.csv",
+            csvWith(
+                String.join(",", header) + ",특이사항",
+                current("K-1") + ",합성 특약",
+                ended("K-2", "서울 합성로 2", "202호") + "," + "긴".repeat(2_001)),
+            "CONTRACT");
+    confirmMapping(
+        cookie,
+        batchId,
+        "{\"sourceSystem\":\"양셀\",\"mappings\":[" + String.join(",", mappings) + "]}");
+
+    JsonNode columns =
+        get(cookie, "/api/import-batches/" + batchId + "/preservation").get("columns");
+    JsonNode last = columns.get(columns.size() - 1);
+    assertThat(last.get("sourceColumn").asString()).isEqualTo("특이사항");
+    assertThat(last.get("disposition").asString()).isEqualTo("EXTRA_INFO");
+    assertThat(last.get("nonEmptyRows").asInt()).isEqualTo(2);
+
+    executeBatch(cookie, batchId);
+    assertThat(jdbcTemplate.queryForList("SELECT memo FROM contract", String.class))
+        .singleElement()
+        .asString()
+        .contains("특이사항: 합성 특약");
+    assertThat(
+            get(cookie, "/api/import-batches/" + batchId + "/rows?outcome=FAILED")
+                .get("rows")
+                .get(0)
+                .get("issues")
+                .get(0)
+                .get("code")
+                .asString())
+        .isEqualTo("EXTRA_INFO_TOO_LONG");
+  }
 }

@@ -233,10 +233,14 @@ class ImportUploadIntegrationTest extends ImportIntegrationTestBase {
     Cookie cookie = cookieOf(owner);
 
     assertError(
-        mockMvc.perform(uploadRequest(cookie, "a.csv", csvWithRows(10_001, 2), "CUSTOMER")),
+        mockMvc
+            .perform(uploadRequest(cookie, "a.csv", csvWithRows(10_001, 2), "CUSTOMER"))
+            .andExpect(jsonPath("$.fieldErrors[0].field").value("rows")),
         ErrorCode.IMPORT_LIMIT_EXCEEDED);
     assertError(
-        mockMvc.perform(uploadRequest(cookie, "a.csv", csvWithRows(2, 101), "CUSTOMER")),
+        mockMvc
+            .perform(uploadRequest(cookie, "a.csv", csvWithRows(2, 101), "CUSTOMER"))
+            .andExpect(jsonPath("$.fieldErrors[0].field").value("columns")),
         ErrorCode.IMPORT_LIMIT_EXCEEDED);
     mockMvc
         .perform(uploadRequest(cookie, "a.csv", csvWithRows(10_000, 100), "CUSTOMER"))

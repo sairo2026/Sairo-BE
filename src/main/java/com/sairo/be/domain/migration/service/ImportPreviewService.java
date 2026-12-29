@@ -428,7 +428,15 @@ public class ImportPreviewService {
             .toList(),
         item.matches(),
         item.warnings().stream()
-            .map(w -> new Warning(w.code(), w.field(), w.message(), w.severity().name()))
+            .map(
+                w ->
+                    new Warning(
+                        w.code(),
+                        w.field(),
+                        w.message(),
+                        w.severity().name(),
+                        ImportRowResultService.suggestion(
+                            w.field(), w.field() == null ? null : values.get(w.field()))))
             .toList(),
         item.judgement().skipped() ? item.judgement().reason().name() : "NEW",
         item.judgement().matchedEntityId());

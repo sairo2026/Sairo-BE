@@ -1,7 +1,5 @@
 package com.sairo.be.domain.migration.service.parser;
 
-import com.sairo.be.global.error.BusinessException;
-import com.sairo.be.global.error.ErrorCode;
 import java.io.FilterReader;
 import java.io.IOException;
 import java.io.Reader;
@@ -37,7 +35,7 @@ final class RecordBoundedReader extends FilterReader {
   private void count(int read) {
     sinceRecord += read;
     if (sinceRecord > limit) {
-      throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
+      throw SpreadsheetParser.limitExceeded("content", "파일 내용이 너무 큽니다.");
     }
   }
 }

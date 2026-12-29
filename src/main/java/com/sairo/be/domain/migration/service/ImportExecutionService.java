@@ -14,6 +14,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.AdvisoryLock;
 import java.time.Clock;
 import java.time.Instant;
@@ -87,6 +88,11 @@ public class ImportExecutionService {
         && (managingMembershipId <= 0 || batch.getTargetType() == ImportTargetType.CUSTOMER)) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
+    if (managingMembershipId != null) {
+      batch.assignTo(managingMembershipId);
+    } else {
+      batch.assignTo(principal.role() == StaffRole.DEPUTY ? null : principal.membershipId());
+    }
     batch.startExecution(principal.membershipId(), managingMembershipId, null, clock.instant());
     ImportBatch saved = batchRepository.saveAndFlush(batch);
     Instant generation = batchRepository.findUpdatedAtById(batchId);
@@ -127,10 +133,17 @@ public class ImportExecutionService {
         && (managingMembershipId <= 0 || batch.getTargetType() == ImportTargetType.CUSTOMER)) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
-    batch.startExecution(principal.membershipId(), managingMembershipId, null, clock.instant());
+    Long assignee = managingMembershipId;
+    if (assignee != null) {
+      batch.assignTo(assignee);
+    } else if (batch.getAssigneeMembershipId() != null
+        && batchRepository.canBeAssigned(principal.officeId(), batch.getAssigneeMembershipId())) {
+      assignee = batch.getAssigneeMembershipId();
+    }
+    batch.startExecution(principal.membershipId(), assignee, null, clock.instant());
     ImportBatch saved = batchRepository.saveAndFlush(batch);
     Instant generation = batchRepository.findUpdatedAtById(batchId);
-    dispatcher.dispatch(batchId, principal, true, null, generation, managingMembershipId);
+    dispatcher.dispatch(batchId, principal, true, null, generation, assignee);
     return ImportBatchMapper.toExecute(saved);
   }
 

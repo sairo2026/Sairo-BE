@@ -17,6 +17,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.PhoneNumbers;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -341,15 +342,18 @@ public class ImportRowResultService {
     for (ImportTargetField target : ImportTargetFields.forType(type)) {
       if (data.columnByField().containsKey(target.field())
           && data.columnsOf(target.field()).size() == 1) {
+        String value =
+            ImportLoadedData.shown(
+                data.columnByFieldMarked().get(target.field()),
+                target.field(),
+                raw.get(target.field()));
         fields.add(
             new FieldValue(
                 target.field(),
                 target.label(),
-                ImportLoadedData.shown(
-                    data.columnByFieldMarked().get(target.field()),
-                    target.field(),
-                    raw.get(target.field())),
-                corrections.containsKey(target.field())));
+                value,
+                corrections.containsKey(target.field()),
+                suggestion(target.field(), value)));
       }
     }
     ParsedRow shown = parsed == null ? null : data.corrected(parsed, corrections);
@@ -364,9 +368,16 @@ public class ImportRowResultService {
                   ? null
                   : ImportLoadedData.shown(
                       column, ImportTargetFields.EXTRA_INFO, shown.cell(index)),
-              corrections.containsKey(key)));
+              corrections.containsKey(key),
+              null));
     }
     return fields;
+  }
+
+  static String suggestion(String field, Object value) {
+    return field != null && ImportTargetFields.isPhone(field) && value instanceof String text
+        ? PhoneNumbers.restoreMobileLeadingZero(text).orElse(null)
+        : null;
   }
 
   private static String exportCell(ImportLoadedData data, int index, String value) {

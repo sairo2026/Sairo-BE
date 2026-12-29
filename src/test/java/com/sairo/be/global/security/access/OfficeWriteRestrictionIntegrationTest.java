@@ -102,6 +102,7 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
       Set.of(
           "DELETE /api/customers/count-jobs/{jobId}",
           "POST /api/bulk-jobs/{jobId}/cancel",
+          "POST /api/import-batches/{batchId}/stop",
           "POST /api/import-sessions/{sessionId}/stop",
           "DELETE /api/devices/{deviceId}",
           "DELETE /api/properties/count-jobs/{jobId}",

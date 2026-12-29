@@ -253,7 +253,8 @@ public record ImportLoadedData(
     }
     if (ImportTargetFields.isPhone(target)
         && value.replaceAll("\\D", "").length() >= 9
-        && !PhoneNumbers.isContactNumber(value)) {
+        && !PhoneNumbers.isContactNumber(value)
+        && PhoneNumbers.numberBeforeExtension(value).isEmpty()) {
       return HIDDEN_VALUE;
     }
     if (target != null

@@ -2,8 +2,6 @@ package com.sairo.be.domain.migration.service;
 
 import com.sairo.be.domain.migration.service.parser.SheetRows;
 import com.sairo.be.domain.migration.service.parser.SpreadsheetParser;
-import com.sairo.be.global.error.BusinessException;
-import com.sairo.be.global.error.ErrorCode;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -69,7 +67,7 @@ final class ImportPieceWriter implements SheetRows {
       return;
     }
     if (width > SpreadsheetParser.MAX_COLUMNS) {
-      throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
+      throw SpreadsheetParser.limitExceeded("columns", "열은 100개까지입니다.");
     }
     List<String> kept = cells.subList(0, width).stream().map(ImportPieceWriter::cell).toList();
     if (header == null) {
@@ -77,7 +75,7 @@ final class ImportPieceWriter implements SheetRows {
       return;
     }
     if (++rows > MAX_ROWS) {
-      throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
+      throw SpreadsheetParser.limitExceeded("rows", "한 파일은 1,000,000줄까지입니다.");
     }
     if (pieceRows == 0) {
       buffer = new StringBuilder();
@@ -111,7 +109,7 @@ final class ImportPieceWriter implements SheetRows {
       return "";
     }
     if (value.strip().length() > SpreadsheetParser.MAX_CELL_CHARACTERS) {
-      throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
+      throw SpreadsheetParser.limitExceeded("cell", "한 칸은 32,767자까지입니다.");
     }
     return SpreadsheetParser.csvCell(value);
   }

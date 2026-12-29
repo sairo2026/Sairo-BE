@@ -84,6 +84,12 @@ public final class SpreadsheetParser {
     return CsvSheetReader.guarded(value);
   }
 
+  public static BusinessException limitExceeded(String field, String message) {
+    return BusinessException.withFieldErrors(
+        ErrorCode.IMPORT_LIMIT_EXCEEDED,
+        List.of(new FieldErrorItem(field, FieldErrorCode.OUT_OF_RANGE, message)));
+  }
+
   private static final class Relay implements SheetRows {
 
     private final SheetRows target;

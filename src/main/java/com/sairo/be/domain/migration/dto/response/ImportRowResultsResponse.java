@@ -34,5 +34,10 @@ public record ImportRowResultsResponse(
       boolean correctable) {}
 
   public record FieldValue(
-      String field, String label, @Schema(nullable = true) String value, boolean corrected) {}
+      String field,
+      String label,
+      @Schema(nullable = true) String value,
+      boolean corrected,
+      @Schema(nullable = true, description = "앞자리 0을 되살린 번호처럼 확실할 때만 주는 제안값. 고치기로 보내야 저장된다.")
+          String suggestedValue) {}
 }

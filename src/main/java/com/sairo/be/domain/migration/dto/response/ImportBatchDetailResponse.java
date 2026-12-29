@@ -23,7 +23,8 @@ public record ImportBatchDetailResponse(
     OffsetDateTime createdAt,
     OffsetDateTime updatedAt,
     Long version,
-    @Schema(description = "실패했거나 처리하지 못한 줄을 다시 처리할 수 있으면 true") boolean retryable) {
+    @Schema(description = "실패했거나 처리하지 못한 줄을 다시 처리할 수 있으면 true") boolean retryable,
+    @Schema(nullable = true, description = "가져오기 묶음 번호") Long sessionId) {
 
   @Schema(
       description =

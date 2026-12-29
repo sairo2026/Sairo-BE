@@ -331,21 +331,26 @@ public class ImportRowNormalizer {
 
   private Object text(
       String field,
-      String raw,
+      String original,
       List<RowWarning> warnings,
       List<ImportExtraValue> dropped,
       String column,
       ImportSensitiveColumns.PreviewHeaders headers) {
     if (ImportTargetFields.OCCUPANCY_STATUS.equals(field)) {
-      return occupancy(raw, warnings, dropped, column);
+      return occupancy(original, warnings, dropped, column);
     }
     if (ImportTargetFields.CONTRACT_DEAL_TYPE.equals(field)) {
-      return dealType(field, raw, warnings);
+      return dealType(field, original, warnings);
     }
     if (ImportTargetFields.PROPERTY_DEAL_TYPE.equals(field)) {
-      return offerDealType(raw, warnings);
+      return offerDealType(original, warnings);
     }
     int max = MAX_LENGTH.getOrDefault(field, 500);
+    String withoutExtension =
+        ImportTargetFields.isPhone(field)
+            ? PhoneNumbers.numberBeforeExtension(original).orElse(null)
+            : null;
+    String raw = withoutExtension == null ? original : withoutExtension;
     if (InputRules.containsHtml(raw)) {
       warnings.add(error("HTML_NOT_ALLOWED", field, "HTML은 입력할 수 없습니다."));
       return raw;
@@ -378,6 +383,14 @@ public class ImportRowNormalizer {
             || ImportSensitiveColumns.statusHoldsValue(ownColumn, raw))) {
       warnings.add(error("SENSITIVE_DATA_DETECTED", field, SENSITIVE_MESSAGE));
       return raw;
+    }
+    if (withoutExtension != null) {
+      warnings.add(
+          warning(
+              "PHONE_EXTENSION_SEPARATED",
+              field,
+              "내선 번호는 전화번호에 붙이지 않고 원본 값을 메모에 보존합니다. 번호가 맞는지 확인해 주세요."));
+      dropped.add(ImportExtraValue.originalNumber(label(column, "전화번호"), original));
     }
     if (ImportTargetFields.isPhone(field)) {
       return PhoneNumbers.normalize(raw)

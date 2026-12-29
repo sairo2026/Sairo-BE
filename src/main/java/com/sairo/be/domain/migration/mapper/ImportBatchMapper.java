@@ -118,7 +118,8 @@ public final class ImportBatchMapper {
         TimeRules.toDisplayOffset(batch.getUpdatedAt()),
         batch.getVersion(),
         counts != null
-            && retryable(batch, managedBySupport, counts.failed() + counts.unprocessed()));
+            && retryable(batch, managedBySupport, counts.failed() + counts.unprocessed()),
+        batch.getSessionId());
   }
 
   public static ImportBatchListResponse.Item toListItem(

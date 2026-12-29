@@ -1,7 +1,5 @@
 package com.sairo.be.domain.migration.service.parser;
 
-import com.sairo.be.global.error.BusinessException;
-import com.sairo.be.global.error.ErrorCode;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -30,7 +28,7 @@ final class SheetAccumulator {
     for (int i = 0; i < rawCells.size(); i++) {
       String value = clean(rawCells.get(i));
       if (value != null && value.length() > SpreadsheetParser.MAX_CELL_CHARACTERS) {
-        throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
+        throw SpreadsheetParser.limitExceeded("cell", "한 칸은 32,767자까지입니다.");
       }
       cells.add(value);
       if (value != null) {
@@ -41,7 +39,7 @@ final class SheetAccumulator {
       return;
     }
     if (lastIndex >= SpreadsheetParser.MAX_COLUMNS) {
-      throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
+      throw SpreadsheetParser.limitExceeded("columns", "열은 100개까지입니다.");
     }
     columnCount = Math.max(columnCount, lastIndex + 1);
     List<String> trimmed = new ArrayList<>(cells.subList(0, lastIndex + 1));
@@ -51,14 +49,14 @@ final class SheetAccumulator {
     }
     dataRowCount++;
     if (dataRowCount > SpreadsheetParser.MAX_ROWS) {
-      throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
+      throw SpreadsheetParser.limitExceeded("rows", "한 시트는 10,000줄까지입니다.");
     }
     if (keepRows) {
       for (String value : trimmed) {
         retainedCharacters += value == null ? 0 : value.length();
       }
       if (retainedCharacters > SpreadsheetParser.MAX_RETAINED_CHARACTERS) {
-        throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
+        throw SpreadsheetParser.limitExceeded("content", "파일 내용이 너무 큽니다.");
       }
       rawRows.add(new ParsedRow(rowNumber, trimmed));
     }

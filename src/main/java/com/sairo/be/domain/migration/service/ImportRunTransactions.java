@@ -29,6 +29,7 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.node.ObjectNode;
 
 @Profile("!migrate")
 @Component
@@ -285,8 +286,11 @@ public class ImportRunTransactions {
         LocalDate retention =
             TimeRules.displayDate(clock.instant())
                 .plusYears(ImportRecordBodyBuilder.RETENTION_YEARS);
-        yield customerImportService.create(
-            principal, bodyBuilder.customer(principal, normalized.values(), retention));
+        ObjectNode body = bodyBuilder.customer(principal, normalized.values(), retention);
+        if (managingMembershipId != null) {
+          body.put("managingMembershipId", managingMembershipId);
+        }
+        yield customerImportService.create(principal, body);
       }
       case PROPERTY ->
           propertyImportService.create(

@@ -1,7 +1,5 @@
 package com.sairo.be.domain.migration.service.parser;
 
-import com.sairo.be.global.error.BusinessException;
-import com.sairo.be.global.error.ErrorCode;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -109,7 +107,7 @@ final class XlsxSheetReader {
     try (ZipInputStream zip = new ZipInputStream(content)) {
       for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
         if (++entries > SpreadsheetParser.MAX_ZIP_ENTRIES) {
-          throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
+          throw SpreadsheetParser.limitExceeded("content", "파일 내용이 너무 큽니다.");
         }
         long size = 0;
         for (int read = zip.read(buffer); read > 0; read = zip.read(buffer)) {
@@ -117,7 +115,7 @@ final class XlsxSheetReader {
           total += read;
           if (size > SpreadsheetParser.MAX_ZIP_ENTRY_BYTES
               || total > SpreadsheetParser.MAX_ZIP_TOTAL_BYTES) {
-            throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
+            throw SpreadsheetParser.limitExceeded("content", "파일 내용이 너무 큽니다.");
           }
         }
       }
@@ -137,7 +135,7 @@ final class XlsxSheetReader {
     public void startElement(String uri, String localName, String qName, Attributes attributes)
         throws SAXException {
       if ("si".equals(localName) && ++items > SpreadsheetParser.MAX_SHARED_STRINGS) {
-        throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
+        throw SpreadsheetParser.limitExceeded("content", "파일 내용이 너무 큽니다.");
       }
       super.startElement(uri, localName, qName, attributes);
     }
@@ -146,7 +144,7 @@ final class XlsxSheetReader {
     public void characters(char[] ch, int start, int length) throws SAXException {
       textLength += length;
       if (textLength > SpreadsheetParser.MAX_SHARED_STRING_CHARACTERS) {
-        throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
+        throw SpreadsheetParser.limitExceeded("content", "파일 내용이 너무 큽니다.");
       }
       super.characters(ch, start, length);
     }

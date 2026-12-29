@@ -16,23 +16,27 @@ import com.sairo.be.domain.migration.repository.ImportSessionRepository;
 import com.sairo.be.domain.migration.repository.ImportSessionRepository.Session;
 import com.sairo.be.domain.migration.repository.ImportSessionRepository.Totals;
 import com.sairo.be.domain.migration.repository.ImportUploadRepository;
+import com.sairo.be.domain.migration.service.parser.SpreadsheetParser;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.AfterCommit;
+import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 @Profile("!migrate")
 @Service
@@ -50,6 +54,7 @@ public class ImportSessionService {
   private final ImportQueryService queries;
   private final ImportSessionRunner runner;
   private final ImportUploadRepository uploads;
+  private final IdempotentRequests idempotentRequests;
   private final TransactionTemplate transaction;
   private final Clock clock;
 
@@ -62,6 +67,7 @@ public class ImportSessionService {
       ImportQueryService queries,
       ImportSessionRunner runner,
       ImportUploadRepository uploads,
+      IdempotentRequests idempotentRequests,
       TransactionTemplate transaction,
       Clock clock) {
     this.guard = guard;
@@ -72,21 +78,33 @@ public class ImportSessionService {
     this.queries = queries;
     this.runner = runner;
     this.uploads = uploads;
+    this.idempotentRequests = idempotentRequests;
     this.transaction = transaction;
     this.clock = clock;
   }
 
+  record Receipt(long id) {}
+
   @Transactional
-  public ImportSessionResponse create(StaffPrincipal principal, String name) {
+  public ImportSessionResponse create(StaffPrincipal principal, String name, String key) {
     guard.requirePermission(principal, null);
     String trimmed = name == null || name.isBlank() ? null : name.strip();
     if (trimmed != null && trimmed.length() > NAME_MAX) {
       throw ImportRequestParser.invalid(
           "name", FieldErrorCode.OUT_OF_RANGE, NAME_MAX + "자 이하여야 합니다.");
     }
-    long id =
-        sessions.insert(principal.officeId(), principal.membershipId(), trimmed, clock.instant());
-    return view(own(principal, id, false), Totals.EMPTY, List.of(), List.of());
+    Receipt receipt =
+        idempotentRequests.execute(
+            principal,
+            "import-session-create",
+            key,
+            JsonNodeFactory.instance.objectNode().put("name", trimmed),
+            Receipt.class,
+            () ->
+                new Receipt(
+                    sessions.insert(
+                        principal.officeId(), principal.membershipId(), trimmed, clock.instant())));
+    return detail(principal, own(principal, receipt.id(), false));
   }
 
   @Transactional(readOnly = true)
@@ -103,7 +121,12 @@ public class ImportSessionService {
         shown.stream()
             .map(
                 session ->
-                    view(session, totals.getOrDefault(session.id(), Totals.EMPTY), null, null))
+                    view(
+                        principal,
+                        session,
+                        totals.getOrDefault(session.id(), Totals.EMPTY),
+                        null,
+                        null))
             .toList(),
         page.page(),
         page.size(),
@@ -112,7 +135,7 @@ public class ImportSessionService {
 
   @Transactional(readOnly = true)
   public ImportSessionResponse get(StaffPrincipal principal, long sessionId) {
-    return detail(own(principal, sessionId, false));
+    return detail(principal, own(principal, sessionId, false));
   }
 
   @Transactional
@@ -201,18 +224,38 @@ public class ImportSessionService {
 
   @Transactional
   public ImportSessionResponse execute(
-      StaffPrincipal principal, long sessionId, Long managingMembershipId) {
-    return start(principal, sessionId, ImportSessionRepository.EXECUTE, managingMembershipId);
+      StaffPrincipal principal, long sessionId, Long managingMembershipId, String key) {
+    return start(principal, sessionId, ImportSessionRepository.EXECUTE, managingMembershipId, key);
   }
 
   @Transactional
-  public ImportSessionResponse retryFailed(StaffPrincipal principal, long sessionId) {
-    return start(principal, sessionId, ImportSessionRepository.RETRY, null);
+  public ImportSessionResponse retryFailed(StaffPrincipal principal, long sessionId, String key) {
+    return start(principal, sessionId, ImportSessionRepository.RETRY, null, key);
   }
 
   private ImportSessionResponse start(
-      StaffPrincipal principal, long sessionId, String mode, Long managingMembershipId) {
+      StaffPrincipal principal,
+      long sessionId,
+      String mode,
+      Long managingMembershipId,
+      String key) {
     guard.requirePermission(principal, null);
+    idempotentRequests.execute(
+        principal,
+        "import-session-" + mode.toLowerCase(Locale.ROOT),
+        key,
+        JsonNodeFactory.instance
+            .objectNode()
+            .put("sessionId", sessionId)
+            .put("managingMembershipId", managingMembershipId),
+        Receipt.class,
+        200,
+        () -> begin(principal, sessionId, mode, managingMembershipId));
+    return detail(principal, own(principal, sessionId, false));
+  }
+
+  private Receipt begin(
+      StaffPrincipal principal, long sessionId, String mode, Long managingMembershipId) {
     Session session = own(principal, sessionId, true);
     if (session.running() || sessions.next(sessionId, mode, clock.instant()).isEmpty()) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
@@ -225,7 +268,7 @@ public class ImportSessionService {
     sessions.start(
         sessionId, mode, principal.membershipId(), managingMembershipId, clock.instant());
     AfterCommit.run(() -> runner.advanceAll(List.of(sessionId)));
-    return detail(own(principal, sessionId, false));
+    return new Receipt(sessionId);
   }
 
   @Transactional
@@ -235,7 +278,7 @@ public class ImportSessionService {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     sessions.stop(sessionId, ImportSessionRunner.STOPPED, null, clock.instant());
-    return detail(own(principal, sessionId, false));
+    return detail(principal, own(principal, sessionId, false));
   }
 
   @Transactional
@@ -244,7 +287,7 @@ public class ImportSessionService {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
     if (sessions.countFiles(sessionId) >= MAX_FILES) {
-      throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
+      throw SpreadsheetParser.limitExceeded("sessionId", "한 묶음에는 파일을 " + MAX_FILES + "개까지 넣습니다.");
     }
   }
 
@@ -270,7 +313,7 @@ public class ImportSessionService {
         .orElse(null);
   }
 
-  private ImportSessionResponse detail(Session session) {
+  private ImportSessionResponse detail(StaffPrincipal principal, Session session) {
     List<ImportBatch> files = batches.findBySessionIdOrderById(session.id());
     var items = queries.toItems(files);
     List<ImportSessionResponse.File> views = new ArrayList<>();
@@ -291,10 +334,11 @@ public class ImportSessionService {
                 upload ->
                     ImportUploadMapper.toResponse(upload, null, ImportLargeUploadPolicy.IDLE_LIMIT))
             .toList();
-    return view(session, totals, views, large);
+    return view(principal, session, totals, views, large);
   }
 
   private static ImportSessionResponse view(
+      StaffPrincipal principal,
       Session session,
       Totals totals,
       List<ImportSessionResponse.File> files,
@@ -306,6 +350,7 @@ public class ImportSessionService {
         session.runMode(),
         session.stoppedReason(),
         session.stoppedBatchId(),
+        session.createdByMembershipId() == principal.membershipId() && totals.files() < MAX_FILES,
         TimeRules.toDisplayOffset(session.createdAt()),
         TimeRules.toDisplayOffset(session.updatedAt()),
         new ImportSessionResponse.Summary(
