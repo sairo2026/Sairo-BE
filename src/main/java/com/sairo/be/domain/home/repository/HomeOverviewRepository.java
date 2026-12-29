@@ -82,12 +82,12 @@ public class HomeOverviewRepository {
     String taskScope =
         (assignee == null ? "" : " AND t.assignee_membership_id = :assignee")
             + (deputy ? " AND t.source_type NOT IN ('CONTRACT_BALANCE','CONTRACT_MATURITY')" : "");
-    String source =
+    String source = deputy ? ownVisit("si.id") : "t.source_id";
+    String visit =
         deputy
-            ? "(SELECT si.id FROM visit_schedule_item si JOIN visit_coordination sv ON sv.id ="
-                + " si.coordination_id WHERE t.source_type = 'VISIT' AND si.id = t.source_id AND"
-                + " si.office_id = t.office_id AND sv.manager_membership_id = :me)"
-            : "t.source_id";
+            ? ownVisit("si.coordination_id")
+            : "(SELECT si.coordination_id FROM visit_schedule_item si WHERE t.source_type = 'VISIT'"
+                + " AND si.id = t.source_id AND si.office_id = t.office_id)";
     String union =
         String.join(
             " UNION ALL ",
@@ -96,8 +96,8 @@ public class HomeOverviewRepository {
                 manager,
                 customer,
                 RecordScopeSql.propertyName("coalesce(p.name, '방문')", "p.id", visibleTo)),
-            tasks("TODAY", "= :today", "DUE_TODAY", taskScope, source),
-            tasks("OVERDUE", "< :today", "OVERDUE", taskScope, source),
+            tasks("TODAY", "= :today", "DUE_TODAY", taskScope, source, visit),
+            tasks("OVERDUE", "< :today", "OVERDUE", taskScope, source, visit),
             coordination("WAITING", "TIME_COLLECTING", "CUSTOMER_TIME", manager, customer),
             coordination(
                 "WAITING", "FINAL_CONFIRMATION_REQUIRED", "VISIT_CONFIRM", manager, customer),
@@ -211,13 +211,21 @@ public class HomeOverviewRepository {
         + " ORDER BY si.scheduled_start_at, si.id LIMIT :limit)";
   }
 
+  private static String ownVisit(String column) {
+    return "(SELECT "
+        + column
+        + " FROM visit_schedule_item si JOIN visit_coordination sv ON sv.id = si.coordination_id"
+        + " WHERE t.source_type = 'VISIT' AND si.id = t.source_id AND si.office_id = t.office_id"
+        + " AND sv.manager_membership_id = :me)";
+  }
+
   private static String tasks(
-      String section, String due, String reason, String scope, String source) {
+      String section, String due, String reason, String scope, String source, String visit) {
     return head(
             section,
             "'TASK'",
             "t.id",
-            "NULL::bigint",
+            visit,
             "t.due_date",
             "(t.due_date + t.due_time) AT TIME ZONE 'Asia/Seoul'",
             "t.title",

@@ -218,25 +218,52 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
     var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
     long customer = insertCustomer(owner.office().getId(), owner.membership().getId(), "고객");
     long property = createProperty(cookieOf(owner), "매물", categoryIdOf("APARTMENT"));
-    long theirs = visitTask(deputy, coordination(owner, customer, "CONFIRMED"), property);
-    long own = visitTask(deputy, coordination(deputy, customer, "CONFIRMED"), property);
+    long theirVisit = coordination(owner, customer, "CONFIRMED");
+    long ownVisit = coordination(deputy, customer, "CONFIRMED");
+    long theirs = visitTask(deputy, theirVisit, property);
+    long own = visitTask(deputy, ownVisit, property);
     task(deputy, "손으로 만든 업무", today);
 
     JsonNode items = overview(cookieOf(deputy), "").get("today").get("items");
     assertThat(values(items, "sourceType")).containsExactlyInAnyOrder("VISIT", "VISIT", "MANUAL");
-    List<Long> sources = new ArrayList<>();
-    items.forEach(
-        item -> {
-          if (!item.get("sourceId").isNull()) {
-            sources.add(item.get("sourceId").longValue());
-          }
-        });
-    assertThat(sources).containsExactly(own);
+    assertThat(numbers(items, "sourceId")).containsExactly(own);
+    assertThat(numbers(items, "parentId")).containsExactly(ownVisit);
 
     JsonNode all = overview(cookieOf(owner), "").get("today").get("items");
-    List<Long> seen = new ArrayList<>();
-    all.forEach(item -> seen.add(item.get("sourceId").longValue()));
-    assertThat(seen).contains(theirs, own);
+    assertThat(numbers(all, "sourceId")).containsExactlyInAnyOrder(theirs, own);
+    assertThat(numbers(all, "parentId")).containsExactlyInAnyOrder(theirVisit, ownVisit);
+  }
+
+  @Test
+  void 범위를_좁힌_직원에게는_볼_수_있는_방문의_번호만_준다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long customer = insertCustomer(owner.office().getId(), owner.membership().getId(), "고객");
+    long property = createProperty(cookieOf(owner), "매물", categoryIdOf("APARTMENT"));
+    visitTask(agent, coordination(owner, customer, "CONFIRMED"), property);
+    long ownVisit = coordination(agent, customer, "CONFIRMED");
+    long own = visitTask(agent, ownVisit, property);
+    jdbcTemplate.update(
+        "INSERT INTO office_record_scope (office_id, staff_scope, changed_by_membership_id,"
+            + " changed_at) VALUES (?, 'ASSIGNED_AND_SHARED', ?, now())",
+        owner.office().getId(),
+        owner.membership().getId());
+
+    JsonNode items = overview(cookieOf(agent), "").get("today").get("items");
+    assertThat(values(items, "sourceType")).containsExactly("VISIT", "VISIT");
+    assertThat(numbers(items, "sourceId")).containsExactly(own);
+    assertThat(numbers(items, "parentId")).containsExactly(ownVisit);
+  }
+
+  private static List<Long> numbers(JsonNode items, String field) {
+    List<Long> numbers = new ArrayList<>();
+    items.forEach(
+        item -> {
+          if (!item.get(field).isNull()) {
+            numbers.add(item.get(field).longValue());
+          }
+        });
+    return numbers;
   }
 
   private long visitTask(TestData.Staff assignee, long coordination, long property) {

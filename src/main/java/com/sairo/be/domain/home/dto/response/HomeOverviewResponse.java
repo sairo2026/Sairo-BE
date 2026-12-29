@@ -29,7 +29,7 @@ public record HomeOverviewResponse(
               })
           String kind,
       Long id,
-      @Schema(description = "방문 항목과 방문 신청이 속한 방문 조율", nullable = true) Long parentId,
+      @Schema(description = "방문 항목, 방문 신청, 방문으로 생긴 업무가 속한 방문 조율", nullable = true) Long parentId,
       @Schema(nullable = true) LocalDate date,
       @Schema(nullable = true) OffsetDateTime at,
       String title,

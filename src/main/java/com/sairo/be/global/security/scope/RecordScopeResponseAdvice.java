@@ -208,7 +208,13 @@ public class RecordScopeResponseAdvice implements ResponseBodyAdvice<Object> {
     Set<Long> visibleVisits = scope.visible(principal, Target.VISIT, visitByItem.values());
     items.stream()
         .filter(link -> !visibleVisits.contains(visitByItem.get(link.id())))
-        .forEach(link -> link.node().putNull("sourceId"));
+        .forEach(
+            link -> {
+              link.node().putNull("sourceId");
+              if (link.node().has("parentId")) {
+                link.node().putNull("parentId");
+              }
+            });
   }
 
   private void resolveVisitCustomers(List<Link> visits, List<Link> customers) {
