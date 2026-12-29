@@ -50,12 +50,12 @@ jobs:
       - name: Run formatting checks and selected tests
         env:
           TARGETED_TESTS: |
-            *ImportPreviewConcurrencyIntegrationTest
-            *ImportPreviewIntegrationTest
-            *ImportDuplicate*
-            *ImportRowNormalizerTest
-            *ImportSensitive*
-            *StartupWarmup*
+            com.sairo.be.domain.migration.*
+            com.sairo.be.global.support.*
+            com.sairo.be.global.web.*
+            *SensitiveData*
+            *CustomerImport*
+            *CustomerInput*
         run: |
           set -euo pipefail
           args=()
