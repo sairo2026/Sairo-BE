@@ -2032,7 +2032,8 @@ public class CustomerReadRepository {
                     + " y.result = 'SCHEDULED' AND x.scheduled_start_at IS NOT NULL AND"
                     + " y.scheduled_start_at IS NOT NULL AND x.scheduled_end_at IS NOT NULL AND"
                     + " y.scheduled_end_at IS NOT NULL AND x.scheduled_start_at <"
-                    + " y.scheduled_end_at AND y.scheduled_start_at < x.scheduled_end_at)")
+                    + " GREATEST(y.scheduled_end_at, y.travel_ends_at) AND y.scheduled_start_at <"
+                    + " GREATEST(x.scheduled_end_at, x.travel_ends_at))")
             .param("first", first)
             .param("second", second)
             .query(Boolean.class)
