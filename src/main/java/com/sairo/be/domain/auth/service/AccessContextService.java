@@ -7,6 +7,7 @@ import com.sairo.be.domain.auth.repository.AccessContextQueryRepository.Inactive
 import com.sairo.be.domain.auth.repository.AccessContextQueryRepository.OpenRegistrationRow;
 import com.sairo.be.domain.auth.repository.AccessContextQueryRepository.RejectionRow;
 import com.sairo.be.domain.auth.repository.AccessContextQueryRepository.SubscriptionRow;
+import com.sairo.be.domain.auth.service.AccessJudgement.OverdueReason;
 import com.sairo.be.domain.auth.service.AccessJudgement.UnresolvedRejection;
 import java.time.Clock;
 import java.time.Duration;
@@ -61,8 +62,7 @@ public class AccessContextService {
               row.pastDueSince() == null ? null : row.pastDueSince().plus(GRACE_PERIOD),
               null,
               null);
-      case "PAST_DUE_RESTRICTED" ->
-          approvedResult(AccessCondition.PAYMENT_OVERDUE, officeId, role, null, null, null);
+      case "PAST_DUE_RESTRICTED" -> overdue(officeId, role, null, OverdueReason.UNPAID);
       case "SUSPENDED" ->
           approvedResult(
               AccessCondition.AUTH_REVOKED, officeId, role, null, null, "REVERIFICATION_SUSPENDED");
@@ -74,10 +74,25 @@ public class AccessContextService {
   private AccessJudgement judgeEnded(Long officeId, String role, SubscriptionRow row, Instant now) {
     Instant returnEnds = row.endedAt() == null ? now : row.endedAt().plus(RETURN_PERIOD);
     if (now.isBefore(returnEnds)) {
-      return approvedResult(
-          AccessCondition.PAYMENT_OVERDUE, officeId, role, null, returnEnds, null);
+      return overdue(officeId, role, returnEnds, OverdueReason.SUBSCRIPTION_ENDED);
     }
     return approvedResult(AccessCondition.RETURN_EXPIRED, officeId, role, null, null, null);
+  }
+
+  private AccessJudgement overdue(
+      Long officeId, String role, Instant returnPeriodEndsAt, OverdueReason reason) {
+    return new AccessJudgement(
+        AccessCondition.PAYMENT_OVERDUE,
+        officeId,
+        role,
+        null,
+        null,
+        null,
+        null,
+        returnPeriodEndsAt,
+        reason,
+        null,
+        null);
   }
 
   private AccessJudgement approvedResult(
@@ -96,6 +111,7 @@ public class AccessContextService {
         null,
         graceUntil,
         returnPeriodEndsAt,
+        null,
         restrictionReason,
         null);
   }
@@ -159,6 +175,7 @@ public class AccessContextService {
         pendingRegistrationId,
         pendingMembershipId,
         rejection,
+        null,
         null,
         null,
         null,
