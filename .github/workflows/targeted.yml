@@ -1,0 +1,27 @@
+name: Targeted tests
+
+on:
+  push:
+    branches:
+      - "work-1229/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: targeted-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  targeted:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Lint and test deploy script
+        run: |
+          shellcheck deploy/deploy.sh
+          python3 -B deploy/scripts/tests/test_change_window.py
+          python3 -B deploy/scripts/tests/test_deploy_script.py
