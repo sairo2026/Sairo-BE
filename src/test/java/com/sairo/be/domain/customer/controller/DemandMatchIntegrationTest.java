@@ -281,6 +281,8 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
             jdbcTemplate.queryForObject(
                 "SELECT office_id FROM customer_demand_condition WHERE id = ?", Long.class, wanted))
         .isEqualTo(office);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long foreign = createCustomer(cookieOf(other), "다른 사무소", null, other.membership().getId());
     new TransactionTemplate(transactions)
         .executeWithoutResult(
             status -> {
@@ -297,8 +299,10 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
                   office, categoryIdOf("OFFICETEL"), manager);
               jdbcTemplate.update(
                   "INSERT INTO customer_demand_condition (customer_id, deal_type)"
-                      + " SELECT ?, 'SALE' FROM generate_series(1, 5000)",
-                  customer);
+                      + " SELECT CASE WHEN g <= 2000 THEN ? ELSE ? END, 'SALE'"
+                      + " FROM generate_series(1, 20000) g",
+                  customer,
+                  foreign);
               jdbcTemplate.execute("ANALYZE property");
               jdbcTemplate.execute("ANALYZE customer_demand_condition");
               assertThat(
