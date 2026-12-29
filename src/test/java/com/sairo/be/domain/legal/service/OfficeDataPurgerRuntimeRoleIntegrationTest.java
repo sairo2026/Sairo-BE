@@ -1,0 +1,113 @@
+package com.sairo.be.domain.legal.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
+
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.RuntimeRoles;
+import com.sairo.be.support.VisitOutcomeTestBase;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+@IntegrationTest
+class OfficeDataPurgerRuntimeRoleIntegrationTest extends VisitOutcomeTestBase {
+
+  private static final List<String> ADDED = List.of("recent_record", "view_preference");
+
+  @Autowired private OfficeDataPurger purger;
+  @Autowired private PlatformTransactionManager transactions;
+
+  private RuntimeRoles roles;
+  private long office;
+
+  @BeforeEach
+  void records() throws Exception {
+    roles = new RuntimeRoles(jdbcTemplate);
+    SelectionFixture visit = confirmed();
+    var owner = visit.base().owner();
+    office = owner.office().getId();
+    long member = owner.membership().getId();
+    long agent = staffIn(owner.office(), OfficeMembershipRole.AGENT).membership().getId();
+    long customer = visit.base().customer();
+    jdbcTemplate.update(
+        "INSERT INTO recent_record (membership_id, office_id, target_type, target_id, viewed_at)"
+            + " VALUES (?, ?, 'CUSTOMER', ?, now())",
+        member,
+        office,
+        customer);
+    jdbcTemplate.update(
+        "INSERT INTO view_preference (office_id, membership_id, view_key, value, updated_at)"
+            + " VALUES (?, ?, 'menu', '{}', now())",
+        office,
+        member);
+    jdbcTemplate.update(
+        "INSERT INTO work_share (office_id, target_type, target_id, membership_id,"
+            + " shared_by_membership_id, created_at) VALUES (?, 'CUSTOMER', ?, ?, ?, now())",
+        office,
+        customer,
+        agent,
+        member);
+    jdbcTemplate.update(
+        "UPDATE office SET closed_at = now() - interval '60 days' WHERE id = ?", office);
+  }
+
+  private long id(String sql, Object... args) {
+    return jdbcTemplate.queryForObject(sql, Long.class, args);
+  }
+
+  private Map<String, Long> remaining() {
+    Map<String, Long> counts = new LinkedHashMap<>();
+    for (String table : ADDED) {
+      counts.put(table, id("SELECT count(*) FROM " + table + " WHERE office_id = ?", office));
+    }
+    for (String table : List.of("work_share", "customer", "property")) {
+      counts.put(table, id("SELECT count(*) FROM " + table + " WHERE office_id = ?", office));
+    }
+    return counts;
+  }
+
+  private void purge(String withheld) {
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              roles.create();
+              roles.applyDeployed(
+                  "apply-v52.sql", "apply-v64.sql", "apply-v120.sql", "apply-v127.sql");
+              roles.applyWork();
+              if (withheld != null) {
+                jdbcTemplate.execute(
+                    "REVOKE DELETE ON " + withheld + " FROM " + RuntimeRoles.OPERATOR);
+              }
+              roles.act(RuntimeRoles.OPERATOR);
+              assertThat(purger.holdReasons(office, Instant.now())).isEmpty();
+              assertThat(purger.execute(office, Instant.now())).isPositive();
+              roles.restore();
+              assertThat(remaining()).allSatisfy((table, count) -> assertThat(count).isZero());
+            });
+  }
+
+  @Test
+  void 운영자_역할은_배포_권한_목록만으로_사무소_전체를_끝까지_파기한다() {
+    assertThat(remaining()).allSatisfy((table, count) -> assertThat(count).isPositive());
+
+    purge(null);
+  }
+
+  @Test
+  void 더해진_표_가운데_하나라도_삭제_권한이_빠지면_파기가_실패하고_아무것도_지워지지_않는다() {
+    Map<String, Long> before = remaining();
+    for (String table : ADDED) {
+      RuntimeRoles.assertDenied(catchThrowable(() -> purge(table)), table);
+    }
+    assertThat(remaining()).isEqualTo(before);
+  }
+}
