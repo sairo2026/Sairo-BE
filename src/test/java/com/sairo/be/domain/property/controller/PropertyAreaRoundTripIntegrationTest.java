@@ -29,8 +29,7 @@ class PropertyAreaRoundTripIntegrationTest extends PropertyIntegrationTestBase {
   }
 
   private JsonNode ok(MockHttpServletRequestBuilder request) throws Exception {
-    return AuthFlowSupport.json(
-        mockMvc.perform(request).andExpect(status().isOk()).andReturn());
+    return AuthFlowSupport.json(mockMvc.perform(request).andExpect(status().isOk()).andReturn());
   }
 
   private static void assertAreas(JsonNode node, Map<String, BigDecimal> expected) {
@@ -123,9 +122,7 @@ class PropertyAreaRoundTripIntegrationTest extends PropertyIntegrationTestBase {
     expected.put("landAreaSqm", new BigDecimal("0.01"));
     assertThat(active.get("registrationStage").asString()).isEqualTo("ACTIVE");
     assertAreas(active, expected);
-    ok(
-        jsonPatchAs(
-            "/api/properties/" + id, "{\"landAreaSqm\":null}", cookie, propertyVersion(id)));
+    ok(jsonPatchAs("/api/properties/" + id, "{\"landAreaSqm\":null}", cookie, propertyVersion(id)));
     expected.clear();
     assertEverywhere(cookie, id, expected);
     assertThat(
