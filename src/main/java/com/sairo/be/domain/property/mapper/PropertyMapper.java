@@ -156,6 +156,7 @@ public final class PropertyMapper {
                         row.endDate()))
             .toList(),
         linked.visits().stream()
+            .filter(row -> row.customerId() != null)
             .map(
                 row ->
                     new PropertyDetailResponse.VisitItem(
@@ -165,7 +166,8 @@ public final class PropertyMapper {
                         row.customerName(),
                         TimeRules.toDisplayOffset(row.scheduledStartAt()),
                         row.result(),
-                        TimeRules.toDisplayOffset(row.actualVisitedAt())))
+                        TimeRules.toDisplayOffset(row.actualVisitedAt()),
+                        row.directlyRecorded()))
             .toList(),
         linked.contracts().stream()
             .map(
@@ -184,7 +186,19 @@ public final class PropertyMapper {
         TimeRules.toDisplayOffset(p.getCreatedAt()),
         TimeRules.toDisplayOffset(p.getUpdatedAt()),
         p.getOfficeId(),
-        p.getVersion());
+        p.getVersion(),
+        linked.visits().stream()
+            .filter(row -> row.customerId() == null)
+            .map(
+                row ->
+                    new PropertyDetailResponse.UnlinkedVisitItem(
+                        row.scheduleItemId(),
+                        row.coordinationId(),
+                        TimeRules.toDisplayOffset(row.scheduledStartAt()),
+                        row.result(),
+                        TimeRules.toDisplayOffset(row.actualVisitedAt()),
+                        row.directlyRecorded()))
+            .toList());
   }
 
   public static PropertyUpdateResponse toUpdate(PropertyView view) {

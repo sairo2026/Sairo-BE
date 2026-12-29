@@ -2,6 +2,7 @@ package com.sairo.be.domain.visit.repository;
 
 import com.sairo.be.domain.visit.entity.ConditionStatus;
 import com.sairo.be.domain.visit.entity.VisitApproverCondition;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -13,6 +14,9 @@ public interface VisitApproverConditionRepository
 
   Optional<VisitApproverCondition> findFirstByApprovalIdAndStatus(
       Long approvalId, ConditionStatus status);
+
+  List<VisitApproverCondition> findByApprovalIdInAndStatus(
+      Collection<Long> approvalIds, ConditionStatus status);
 
   List<VisitApproverCondition> findByApprovalIdOrderByVersionNoDesc(Long approvalId);
 

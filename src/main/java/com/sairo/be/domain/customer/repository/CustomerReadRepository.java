@@ -299,7 +299,8 @@ public class CustomerReadRepository {
       String status,
       LocalDate periodStartDate,
       LocalDate periodEndDate,
-      int candidatePropertyCount) {}
+      int candidatePropertyCount,
+      boolean directlyRecorded) {}
 
   public record TaskRow(long taskId, String title, LocalDate dueDate, String status) {}
 
@@ -1812,9 +1813,11 @@ public class CustomerReadRepository {
     return jdbcClient
         .sql(
             "SELECT vc.id, vc.status, vc.period_start_date, vc.period_end_date, (SELECT count(*)"
-                + " FROM visit_candidate_property cp WHERE cp.coordination_id = vc.id) FROM"
-                + " visit_coordination vc WHERE vc.customer_id IN (:ids) AND vc.office_id ="
-                + " :officeId ORDER BY vc.id DESC")
+                + " FROM visit_candidate_property cp WHERE cp.coordination_id = vc.id),"
+                + " vc.record_origin IS NOT NULL FROM visit_coordination vc WHERE vc.id IN (SELECT"
+                + " own.id FROM visit_coordination own WHERE own.customer_id IN (:ids) UNION SELECT"
+                + " m.coordination_id FROM visit_coordination_companion m WHERE m.customer_id IN"
+                + " (:ids)) AND vc.office_id = :officeId ORDER BY vc.id DESC")
         .param("ids", customerIds)
         .param("officeId", officeId)
         .query(
@@ -1824,7 +1827,8 @@ public class CustomerReadRepository {
                     rs.getString(2),
                     rs.getObject(3, LocalDate.class),
                     rs.getObject(4, LocalDate.class),
-                    rs.getInt(5)))
+                    rs.getInt(5),
+                    rs.getBoolean(6)))
         .list();
   }
 
@@ -2021,18 +2025,31 @@ public class CustomerReadRepository {
         .optional();
   }
 
+  private static String visitsOf(String customers) {
+    return "SELECT id FROM visit_coordination WHERE customer_id IN (:"
+        + customers
+        + ") UNION SELECT coordination_id FROM visit_coordination_companion WHERE customer_id IN (:"
+        + customers
+        + ")";
+  }
+
   public boolean hasScheduleOverlap(Collection<Long> first, Collection<Long> second) {
     return Boolean.TRUE.equals(
         jdbcClient
             .sql(
                 "SELECT EXISTS (SELECT 1 FROM visit_schedule_item x JOIN visit_coordination cx ON"
                     + " cx.id = x.coordination_id JOIN visit_schedule_item y ON y.id <> x.id JOIN"
-                    + " visit_coordination cy ON cy.id = y.coordination_id WHERE cx.customer_id IN"
-                    + " (:first) AND cy.customer_id IN (:second) AND x.result = 'SCHEDULED' AND"
+                    + " visit_coordination cy ON cy.id = y.coordination_id WHERE cx.id IN ("
+                    + visitsOf("first")
+                    + ") AND cy.id IN ("
+                    + visitsOf("second")
+                    + ") AND x.result = 'SCHEDULED' AND"
                     + " y.result = 'SCHEDULED' AND x.scheduled_start_at IS NOT NULL AND"
                     + " y.scheduled_start_at IS NOT NULL AND x.scheduled_end_at IS NOT NULL AND"
-                    + " y.scheduled_end_at IS NOT NULL AND x.scheduled_start_at <"
-                    + " y.scheduled_end_at AND y.scheduled_start_at < x.scheduled_end_at)")
+                    + " y.scheduled_end_at IS NOT NULL AND x.coordination_id <> y.coordination_id"
+                    + " AND x.scheduled_start_at < GREATEST(y.scheduled_end_at, y.travel_ends_at)"
+                    + " AND y.scheduled_start_at < GREATEST(x.scheduled_end_at,"
+                    + " x.travel_ends_at))")
             .param("first", first)
             .param("second", second)
             .query(Boolean.class)
