@@ -1,0 +1,472 @@
+package com.sairo.be.domain.ops.controller;
+
+import static com.sairo.be.support.AuthFlowSupport.json;
+import static com.sairo.be.support.AuthFlowSupport.jsonPost;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.security.OperatorRole;
+import com.sairo.be.global.security.OperatorStepUpState;
+import com.sairo.be.global.support.TimeRules;
+import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.LockWaits.Lock;
+import com.sairo.be.support.OpsConsoleTestBase;
+import com.sairo.be.support.ReauthenticationCheck;
+import com.sairo.be.support.fixture.BillingFixtures;
+import com.sairo.be.support.fixture.TestData;
+import jakarta.servlet.http.Cookie;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.support.TransactionTemplate;
+
+@IntegrationTest
+class OpsStepUpRequiredIntegrationTest extends OpsConsoleTestBase {
+
+  @Autowired private TransactionTemplate transaction;
+  @MockitoSpyBean private OperatorStepUpState stepUpState;
+
+  private BillingFixtures fixtures;
+  private TestData.Staff owner;
+  private Instant now;
+
+  @BeforeEach
+  void setUp() {
+    fixtures = new BillingFixtures(jdbcTemplate);
+    owner = staff(OfficeMembershipRole.OWNER);
+    now = Instant.now();
+  }
+
+  private record Target(
+      String url, String body, String ifMatch, String table, long id, Lock lastLock) {}
+
+  private ReauthenticationCheck check() {
+    return new ReauthenticationCheck(jdbcTemplate, transaction, stepUpState);
+  }
+
+  private ReauthenticationCheck.Call call(
+      Operator operator, Cookie cookie, Target target, String auditAction, ErrorCode replay) {
+    return new ReauthenticationCheck.Call(
+        operator.id(),
+        () -> {
+          var request = jsonPost(target.url(), target.body(), cookie);
+          return mockMvc.perform(
+              target.ifMatch() == null ? request : request.header("If-Match", target.ifMatch()));
+        },
+        target.table(),
+        target.id(),
+        target.lastLock(),
+        auditAction,
+        status().isOk(),
+        replay);
+  }
+
+  private void verify(Operator operator, Target target, String auditAction, ErrorCode replay)
+      throws Throwable {
+    Cookie cookie = sessionOf(operator);
+    check()
+        .acceptsTheSameRequestOnceAfterReauthentication(
+            call(operator, cookie, target, auditAction, replay),
+            () -> expireStepUp(cookie),
+            () ->
+                post("/api/ops/auth/step-up", "{\"otpCode\":\"" + otp(operator) + "\"}", cookie)
+                    .andExpect(status().isOk()));
+  }
+
+  private void verifyLostAuthority(Operator operator, Target target) throws Exception {
+    Cookie cookie = sessionOf(operator);
+    stepUp(cookie);
+    check().rejectsWhenAuthorityIsLostWhileWaiting(call(operator, cookie, target, null, null));
+  }
+
+  private long created(String url, String body, OperatorRole creator, String idField)
+      throws Exception {
+    return json(post(url, body, sessionOf(operator("작성담당", creator)))
+            .andExpect(status().isCreated())
+            .andReturn())
+        .get(idField)
+        .asLong();
+  }
+
+  private Target rawAccess() throws Exception {
+    long id =
+        created(
+            "/api/ops/raw-access-requests",
+            "{\"requestType\":\"RAW_VIEW\",\"targetType\":\"OFFICE\",\"targetId\":"
+                + owner.office().getId()
+                + ",\"purpose\":\"고객 문의 대응\",\"scope\":\"READ_ONLY\",\"requestedExpiresMinutes\":30,"
+                + "\"basisType\":\"LEGAL_BASIS\",\"basisNote\":\"법적 근거 확인\"}",
+            OperatorRole.SUPPORT,
+            "requestId");
+    return new Target(
+        "/api/ops/raw-access-requests/" + id + "/approve",
+        "",
+        null,
+        "ops_approval_request",
+        id,
+        Lock.row("ops_approval_request", id));
+  }
+
+  @Test
+  void 원문_접근_승인은_재인증한_뒤_같은_요청을_한_번만_처리한다() throws Throwable {
+    verify(
+        operator("승인담당", OperatorRole.PRIVACY),
+        rawAccess(),
+        "RAW_ACCESS_APPROVED",
+        ErrorCode.INVALID_TRANSITION);
+  }
+
+  @Test
+  void 원문_접근_승인은_잠금을_기다리는_사이_자격을_잃으면_처리하지_않는다() throws Throwable {
+    verifyLostAuthority(operator("승인담당", OperatorRole.PRIVACY), rawAccess());
+  }
+
+  private Target deletion(String action, String body) {
+    jdbcTemplate.update(
+        "UPDATE app_user SET account_status = 'WITHDRAWN', withdrawn_at = now() WHERE id = ?",
+        owner.user().getId());
+    long id =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO deletion_queue (target_type, target_id, reason, scheduled_at) VALUES"
+                + " ('MEMBER', ?, '회원 탈퇴', now() - interval '1 minute') RETURNING id",
+            Long.class,
+            owner.user().getId());
+    return new Target(
+        "/api/ops/deletion-queue/" + id + "/" + action,
+        body,
+        null,
+        "deletion_queue",
+        id,
+        Lock.row("deletion_queue", id));
+  }
+
+  private Target cancellation() {
+    return deletion("cancel", "{\"reason\":\"분쟁 접수\"}");
+  }
+
+  private Target exclusion() {
+    OffsetDateTime hold = OffsetDateTime.now().plusMonths(3);
+    return deletion(
+        "exclude",
+        "{\"exclusionReason\":\"분쟁 진행 중\",\"holdExpiresAt\":\""
+            + hold
+            + "\",\"exclusionReviewedAt\":\""
+            + hold.minusMonths(1)
+            + "\",\"approvedByOperatorId\":"
+            + operator("보류승인", OperatorRole.PRIVACY).id()
+            + "}");
+  }
+
+  @Test
+  void 파기_취소는_재인증한_뒤_같은_요청을_한_번만_처리한다() throws Throwable {
+    verify(
+        operator("파기담당", OperatorRole.PRIVACY),
+        cancellation(),
+        "DELETION_QUEUE_CANCELLED",
+        ErrorCode.INVALID_TRANSITION);
+  }
+
+  @Test
+  void 파기_취소는_잠금을_기다리는_사이_자격을_잃으면_처리하지_않는다() throws Throwable {
+    verifyLostAuthority(operator("파기담당", OperatorRole.PRIVACY), cancellation());
+  }
+
+  @Test
+  void 보존_예외는_재인증한_뒤_같은_요청을_한_번만_처리한다() throws Throwable {
+    verify(
+        operator("파기담당", OperatorRole.PRIVACY),
+        exclusion(),
+        "DELETION_QUEUE_HOLD_REQUESTED",
+        ErrorCode.INVALID_TRANSITION);
+  }
+
+  @Test
+  void 보존_예외는_잠금을_기다리는_사이_자격을_잃으면_처리하지_않는다() throws Throwable {
+    verifyLostAuthority(operator("파기담당", OperatorRole.PRIVACY), exclusion());
+  }
+
+  private Target intake() {
+    long id =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO legal_guest_privacy_intake (office_id, link_kind, link_id, request_type,"
+                + " requester_role, contact_channel, contact_encrypted, request_note, received_at,"
+                + " internal_due_at) VALUES (?, 'APPROVER_PROPERTY', 1, 'ACCESS', 'SELF', 'EMAIL',"
+                + " ?, '조건 열람 요청', now() - interval '1 day', now() + interval '2 days')"
+                + " RETURNING id",
+            Long.class,
+            owner.office().getId(),
+            textCipher.encrypt("requester@example.com"));
+    return new Target(
+        "/api/ops/guest-privacy-intakes/" + id + "/resolve",
+        "{\"verificationResult\":\"VERIFIED\",\"action\":\"CONVERT\",\"legalBasis\":\"검토 완료\","
+            + "\"requestScope\":\"조건\"}",
+        null,
+        "legal_guest_privacy_intake",
+        id,
+        Lock.row("legal_guest_privacy_intake", id));
+  }
+
+  @Test
+  void 비회원_권리_요청_처리는_재인증한_뒤_같은_요청을_한_번만_처리한다() throws Throwable {
+    verify(
+        operator("개인정보담당", OperatorRole.PRIVACY),
+        intake(),
+        "GUEST_PRIVACY_INTAKE_CONVERTED",
+        ErrorCode.GUEST_INTAKE_ALREADY_CONVERTED);
+  }
+
+  @Test
+  void 비회원_권리_요청_처리는_잠금을_기다리는_사이_자격을_잃으면_처리하지_않는다() throws Throwable {
+    verifyLostAuthority(operator("개인정보담당", OperatorRole.PRIVACY), intake());
+  }
+
+  private Target authorityRequest() throws Exception {
+    long id =
+        created(
+            "/api/ops/authority-requests",
+            "{\"receivedAt\":\"2026-11-01T09:00:00+09:00\",\"agencyType\":\"INVESTIGATION\","
+                + "\"agencyName\":\"기관 예시\",\"documentReference\":\"문서-1\","
+                + "\"legalBasisNote\":\"검토 대상 법령\",\"targetOfficeId\":"
+                + owner.office().getId()
+                + ",\"requestedItems\":\"가입 정보\"}",
+            OperatorRole.PRIVACY,
+            "requestId");
+    return new Target(
+        "/api/ops/authority-requests/" + id + "/close",
+        "{\"decision\":\"PROVIDED\",\"providedItems\":\"가입 정보\",\"providedAt\":"
+            + "\"2026-11-02T10:00:00+09:00\",\"officeNoticeStatus\":\"DEFERRED\"}",
+        null,
+        "legal_authority_request",
+        id,
+        Lock.row("legal_authority_request", id));
+  }
+
+  @Test
+  void 자료_요청_종결은_재인증한_뒤_같은_요청을_한_번만_처리한다() throws Throwable {
+    verify(
+        operator("보안담당", OperatorRole.SECURITY_ADMIN),
+        authorityRequest(),
+        "AUTHORITY_REQUEST_CLOSED",
+        ErrorCode.INVALID_TRANSITION);
+  }
+
+  @Test
+  void 자료_요청_종결은_잠금을_기다리는_사이_자격을_잃으면_처리하지_않는다() throws Throwable {
+    verifyLostAuthority(operator("보안담당", OperatorRole.SECURITY_ADMIN), authorityRequest());
+  }
+
+  private Instant days(long value) {
+    return now.plus(Duration.ofDays(value));
+  }
+
+  private Target agreement(String action, String body) throws Exception {
+    long event =
+        fixtures.trialEvent("START_CUSTOMER", "FIXED_END", days(-1), days(30), days(60), "ACTIVE");
+    long price = fixtures.price("2027-07-START", "START_CUSTOMER", days(60), "SCHEDULED", 29_900);
+    long subscription =
+        fixtures
+            .subscription(owner.office().getId())
+            .status("TRIAL")
+            .trial(
+                fixtures.trialEvent("GENERAL", "DURATION", days(-20), days(-10), null, "ENDED"),
+                days(-10),
+                days(10))
+            .insert();
+    long id =
+        created(
+            "/api/ops/start-customer-agreements",
+            "{\"officeId\":"
+                + owner.office().getId()
+                + ",\"trialEventId\":"
+                + event
+                + ",\"priceScheduleId\":"
+                + price
+                + ",\"contractedOn\":\""
+                + TimeRules.displayDate(now)
+                + "\",\"contractReference\":\"SC-1\",\"weeklyUseConfirmed\":true,"
+                + "\"monthlyInterviewConfirmed\":true,\"agreementTextVersion\":\"SC-2026-11\"}",
+            OperatorRole.OPS,
+            "agreementId");
+    return new Target(
+        "/api/ops/start-customer-agreements/" + id + "/" + action,
+        body,
+        "1",
+        "billing_start_customer_agreement",
+        id,
+        action.equals("approve")
+            ? Lock.advisory("billing:subscription:" + subscription)
+            : Lock.row("billing_start_customer_agreement", id));
+  }
+
+  @Test
+  void 시작_고객_합의_승인은_재인증한_뒤_같은_요청을_한_번만_처리한다() throws Throwable {
+    verify(
+        operator("결제담당", OperatorRole.BILLING),
+        agreement("approve", ""),
+        "START_CUSTOMER_AGREEMENT_APPROVED",
+        ErrorCode.VERSION_CONFLICT);
+  }
+
+  @Test
+  void 시작_고객_합의_승인은_잠금을_기다리는_사이_자격을_잃으면_처리하지_않는다() throws Throwable {
+    verifyLostAuthority(operator("결제담당", OperatorRole.BILLING), agreement("approve", ""));
+  }
+
+  @Test
+  void 시작_고객_합의_취소는_재인증한_뒤_같은_요청을_한_번만_처리한다() throws Throwable {
+    verify(
+        operator("결제담당", OperatorRole.BILLING),
+        agreement("revoke", "{\"reason\":\"합의 철회\"}"),
+        "START_CUSTOMER_AGREEMENT_REVOKED",
+        ErrorCode.VERSION_CONFLICT);
+  }
+
+  @Test
+  void 시작_고객_합의_취소는_잠금을_기다리는_사이_자격을_잃으면_처리하지_않는다() throws Throwable {
+    verifyLostAuthority(
+        operator("결제담당", OperatorRole.BILLING), agreement("revoke", "{\"reason\":\"합의 철회\"}"));
+  }
+
+  private Target refundReview() {
+    fixtures.purchaseTerms(BillingFixtures.PURCHASE_TERMS_VERSION);
+    long office = owner.office().getId();
+    long subscription =
+        fixtures.subscription(office).status("ACTIVE").period(days(-10), days(20)).insert();
+    long consent =
+        fixtures.consent(subscription, owner.user().getId(), office, 33_000, 3_000, 33_000);
+    long invoice =
+        fixtures
+            .invoice(office, subscription, consent)
+            .amount(30_000)
+            .status("PAID")
+            .period(days(-10), days(20))
+            .insert();
+    long id =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO refund_request (office_id, invoice_id, reason_code, reason_event_type,"
+                + " reason_event_id, status) VALUES (?, ?, 'DUPLICATE_CHARGE', 'INVOICE', ?,"
+                + " 'RECEIVED') RETURNING id",
+            Long.class,
+            office,
+            invoice,
+            invoice);
+    return new Target(
+        "/api/ops/refund-requests/" + id + "/review",
+        "{\"decision\":\"APPROVE\"}",
+        null,
+        "refund_request",
+        id,
+        Lock.advisory("billing:invoice:" + invoice));
+  }
+
+  @Test
+  void 환불_심사는_재인증한_뒤_같은_요청을_한_번만_처리한다() throws Throwable {
+    verify(
+        operator("결제담당", OperatorRole.BILLING),
+        refundReview(),
+        "REFUND_APPROVED",
+        ErrorCode.INVALID_TRANSITION);
+  }
+
+  @Test
+  void 환불_심사는_잠금을_기다리는_사이_자격을_잃으면_처리하지_않는다() throws Throwable {
+    verifyLostAuthority(operator("결제담당", OperatorRole.BILLING), refundReview());
+  }
+
+  private Target trialApproval() throws Exception {
+    long id =
+        created(
+            "/api/ops/trial-events",
+            "{\"name\":\"가을 체험\",\"startsAt\":\""
+                + OffsetDateTime.ofInstant(days(-1), ZoneOffset.ofHours(9))
+                + "\",\"endsAt\":\""
+                + OffsetDateTime.ofInstant(days(30), ZoneOffset.ofHours(9))
+                + "\"}",
+            OperatorRole.OPS,
+            "eventId");
+    return new Target(
+        "/api/ops/trial-events/" + id + "/approve",
+        "",
+        null,
+        "trial_event",
+        id,
+        Lock.advisory("billing:trial-event-general-window"));
+  }
+
+  private Target trialStop() {
+    long id = fixtures.trialEvent("GENERAL", "DURATION", days(-1), days(30), null, "ACTIVE");
+    return new Target(
+        "/api/ops/trial-events/" + id + "/stop",
+        "",
+        null,
+        "trial_event",
+        id,
+        Lock.row("trial_event", id));
+  }
+
+  @Test
+  void 체험_이벤트_승인은_재인증한_뒤_같은_요청을_한_번만_처리한다() throws Throwable {
+    verify(
+        operator("운영담당", OperatorRole.OPS),
+        trialApproval(),
+        "TRIAL_EVENT_APPROVED",
+        ErrorCode.INVALID_TRANSITION);
+  }
+
+  @Test
+  void 체험_이벤트_승인은_잠금을_기다리는_사이_자격을_잃으면_처리하지_않는다() throws Throwable {
+    verifyLostAuthority(operator("운영담당", OperatorRole.OPS), trialApproval());
+  }
+
+  @Test
+  void 체험_이벤트_중단은_재인증한_뒤_같은_요청을_한_번만_처리한다() throws Throwable {
+    verify(
+        operator("운영담당", OperatorRole.OPS),
+        trialStop(),
+        "TRIAL_EVENT_STOPPED",
+        ErrorCode.INVALID_TRANSITION);
+  }
+
+  @Test
+  void 체험_이벤트_중단은_잠금을_기다리는_사이_자격을_잃으면_처리하지_않는다() throws Throwable {
+    verifyLostAuthority(operator("운영담당", OperatorRole.OPS), trialStop());
+  }
+
+  private Target officeChange() {
+    long id =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO office_change_request (office_id, requested_by_membership_id, change_type,"
+                + " requested_values, status) VALUES (?, ?, 'ADDRESS', '{\"address\":\"새 주소\"}',"
+                + " 'PENDING_REVIEW') RETURNING id",
+            Long.class,
+            owner.office().getId(),
+            owner.membership().getId());
+    return new Target(
+        "/api/ops/office-change-requests/" + id + "/approve",
+        "",
+        null,
+        "office_change_request",
+        id,
+        Lock.row("office", owner.office().getId()));
+  }
+
+  @Test
+  void 사무소_정보_변경_승인은_재인증한_뒤_같은_요청을_한_번만_처리한다() throws Throwable {
+    verify(
+        operator("심사담당", OperatorRole.REVIEW),
+        officeChange(),
+        "OFFICE_CHANGE_APPROVED",
+        ErrorCode.INVALID_TRANSITION);
+  }
+
+  @Test
+  void 사무소_정보_변경_승인은_잠금을_기다리는_사이_자격을_잃으면_처리하지_않는다() throws Throwable {
+    verifyLostAuthority(operator("심사담당", OperatorRole.REVIEW), officeChange());
+  }
+}

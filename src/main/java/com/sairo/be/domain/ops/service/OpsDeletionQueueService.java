@@ -59,6 +59,7 @@ public class OpsDeletionQueueService {
   private final OperatorAccountRepository accounts;
   private final OpsAuditLogRepository auditLog;
   private final OperatorStepUpState stepUp;
+  private final OperatorDecisionGuard decisions;
   private final DeletionHoldService holds;
   private final Clock clock;
 
@@ -68,6 +69,7 @@ public class OpsDeletionQueueService {
       OperatorAccountRepository accounts,
       OpsAuditLogRepository auditLog,
       OperatorStepUpState stepUp,
+      OperatorDecisionGuard decisions,
       DeletionHoldService holds,
       Clock clock) {
     this.repository = repository;
@@ -75,6 +77,7 @@ public class OpsDeletionQueueService {
     this.accounts = accounts;
     this.auditLog = auditLog;
     this.stepUp = stepUp;
+    this.decisions = decisions;
     this.holds = holds;
     this.clock = clock;
   }
@@ -129,10 +132,8 @@ public class OpsDeletionQueueService {
 
   @Transactional
   public DeletionQueueExcludeResponse exclude(
-      long operatorId, long queueId, DeletionQueueExcludeRequest body) {
-    requireActivePrivacy(operatorId);
-    holds.lock();
-    Row row = repository.lock(queueId).orElseThrow(OpsDeletionQueueService::notFound);
+      long operatorId, long queueId, DeletionQueueExcludeRequest body, HttpSession session) {
+    Row row = lockAuthorized(operatorId, queueId, session);
     if (body.approvedByOperatorId() == operatorId) {
       throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
     }
@@ -334,10 +335,8 @@ public class OpsDeletionQueueService {
 
   @Transactional
   public DeletionQueueCancelResponse cancel(
-      long operatorId, long queueId, DeletionQueueCancelRequest body) {
-    requireActivePrivacy(operatorId);
-    holds.lock();
-    Row row = repository.lock(queueId).orElseThrow(OpsDeletionQueueService::notFound);
+      long operatorId, long queueId, DeletionQueueCancelRequest body, HttpSession session) {
+    Row row = lockAuthorized(operatorId, queueId, session);
     Instant now = now();
     if (!pending(row) || hasPendingHold(row, now)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
@@ -346,6 +345,12 @@ public class OpsDeletionQueueService {
     repository.cancel(queueId, operatorId, reason, now);
     auditLog.insert(operatorId, "DELETION_QUEUE_CANCELLED", TARGET, queueId, reason, now);
     return new DeletionQueueCancelResponse(queueId, toDisplayOffset(now), operatorId);
+  }
+
+  private Row lockAuthorized(long operatorId, long queueId, HttpSession session) {
+    decisions.begin(operatorId, session, OperatorRole.PRIVACY);
+    holds.lock();
+    return repository.lock(queueId).orElseThrow(OpsDeletionQueueService::notFound);
   }
 
   private static boolean pending(Row row) {

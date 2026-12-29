@@ -13,6 +13,7 @@ import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpSession;
 import jakarta.validation.Valid;
 import org.springframework.context.annotation.Profile;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -47,11 +48,13 @@ public class OperatorOfficeChangeController {
     return changeService.list(status, PageQuery.of(page, size));
   }
 
-  @Operation(summary = "변경 승인", description = "신청 값을 사무소 정보에 반영한다.")
+  @Operation(summary = "변경 승인", description = "5분 재인증이 필요하다. 신청 값을 사무소 정보에 반영한다.")
   @PostMapping("/{requestId}/approve")
   public OpsOfficeChangeResultResponse approve(
-      @PathVariable Long requestId, @AuthenticationPrincipal OperatorPrincipal principal) {
-    return changeService.approve(principal.operatorId(), requestId);
+      @PathVariable Long requestId,
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    return changeService.approve(principal.operatorId(), requestId, session);
   }
 
   @Operation(summary = "변경 반려", description = "고객에게 공개되는 사유가 필요하다.")

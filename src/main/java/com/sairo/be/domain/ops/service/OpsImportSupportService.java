@@ -43,6 +43,7 @@ import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.support.IfMatchVersion;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
+import jakarta.servlet.http.HttpSession;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -77,6 +78,7 @@ public class OpsImportSupportService {
   private final OpsSupportQueryRepository supportQuery;
   private final OperatorAccountRepository accounts;
   private final OpsAuditLogRepository auditLog;
+  private final OperatorDecisionGuard decisions;
   private final Clock clock;
 
   public OpsImportSupportService(
@@ -91,6 +93,7 @@ public class OpsImportSupportService {
       OpsSupportQueryRepository supportQuery,
       OperatorAccountRepository accounts,
       OpsAuditLogRepository auditLog,
+      OperatorDecisionGuard decisions,
       Clock clock) {
     this.operatorService = operatorService;
     this.requests = requests;
@@ -103,6 +106,7 @@ public class OpsImportSupportService {
     this.supportQuery = supportQuery;
     this.accounts = accounts;
     this.auditLog = auditLog;
+    this.decisions = decisions;
     this.clock = clock;
   }
 
@@ -276,9 +280,10 @@ public class OpsImportSupportService {
   }
 
   @Transactional
-  public ImportSupportExecuteResponse execute(long operatorId, long requestId, String ifMatch) {
+  public ImportSupportExecuteResponse execute(
+      long operatorId, long requestId, String ifMatch, HttpSession session) {
+    decisions.begin(operatorId, session, OperatorRole.MIGRATION);
     long expected = IfMatchVersion.parse(ifMatch);
-    requireActiveMigration(operatorId);
     var started = operatorService.execute(requestId, operatorId, expected);
     ImportSupportRequest request = find(requestId);
     Integer versionNo = versionNo(request.getApprovedMappingVersionId());

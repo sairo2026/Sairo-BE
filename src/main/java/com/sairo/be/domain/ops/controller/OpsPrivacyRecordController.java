@@ -21,6 +21,7 @@ import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpSession;
 import jakarta.validation.Valid;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
@@ -69,14 +70,15 @@ public class OpsPrivacyRecordController {
 
   @Operation(
       summary = "비회원 권리 요청 본인 확인과 전환·종결",
-      description = "전환하면 링크 발급 사무소가 처리 책임인 권리 요청을 만든다. 이미 전환한 접수는 409다.")
+      description = "5분 재인증이 필요하다. 전환하면 링크 발급 사무소가 처리 책임인 권리 요청을 만든다. 이미 전환한 접수는 409다.")
   @PostMapping("/guest-privacy-intakes/{intakeId}/resolve")
   @RequiresOperatorRole(OperatorRole.PRIVACY)
   public GuestPrivacyIntakeResolveResponse resolve(
       @PathVariable Long intakeId,
       @Valid @RequestBody GuestPrivacyIntakeResolveRequest request,
-      @AuthenticationPrincipal OperatorPrincipal principal) {
-    return service.resolveIntake(principal.operatorId(), intakeId, request);
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    return service.resolveIntake(principal.operatorId(), intakeId, request, session);
   }
 
   @Operation(
@@ -105,14 +107,15 @@ public class OpsPrivacyRecordController {
   @Operation(
       summary = "제공 결정과 종결",
       description =
-          "제공·일부 제공은 기록자와 다른 보안관리자만 하고 기록자 본인이면 403 SELF_APPROVAL_FORBIDDEN이다. 종결하면 삭제 예정일을 정한다.")
+          "5분 재인증이 필요하다. 제공·일부 제공은 기록자와 다른 보안관리자만 하고 기록자 본인이면 403 SELF_APPROVAL_FORBIDDEN이다. 종결하면 삭제 예정일을 정한다.")
   @PostMapping("/authority-requests/{requestId}/close")
   @RequiresOperatorRole({OperatorRole.PRIVACY, OperatorRole.SECURITY_ADMIN})
   public AuthorityRequestResponse closeAuthorityRequest(
       @PathVariable Long requestId,
       @Valid @RequestBody AuthorityRequestCloseRequest request,
-      @AuthenticationPrincipal OperatorPrincipal principal) {
-    return service.closeAuthorityRequest(principal.operatorId(), requestId, request);
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    return service.closeAuthorityRequest(principal.operatorId(), requestId, request, session);
   }
 
   @Operation(summary = "연동별 공급자 계약서 사본 목록", description = "저장 위치는 담지 않는다.")

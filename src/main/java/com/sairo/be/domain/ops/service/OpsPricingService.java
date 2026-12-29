@@ -21,7 +21,6 @@ import com.sairo.be.domain.ops.dto.response.OpsPricingResponses.NoticeItem;
 import com.sairo.be.domain.ops.dto.response.OpsPricingResponses.NoticeListResponse;
 import com.sairo.be.domain.ops.dto.response.OpsPricingResponses.NoticeSummary;
 import com.sairo.be.domain.ops.dto.response.OpsPricingResponses.SkippedOffice;
-import com.sairo.be.domain.ops.repository.OperatorAccountRepository;
 import com.sairo.be.domain.ops.repository.OpsAuditLogRepository;
 import com.sairo.be.domain.ops.repository.OpsPricingRepository;
 import com.sairo.be.domain.ops.repository.OpsPricingRepository.AgreementFilter;
@@ -40,6 +39,7 @@ import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.IfMatchVersion;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.TimeRules;
+import jakarta.servlet.http.HttpSession;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -71,8 +71,8 @@ public class OpsPricingService {
   private final OpsPricingRepository pricing;
   private final PriceChangeNoticeIssuer noticeIssuer;
   private final SubscriptionAllocationService allocation;
-  private final OperatorAccountRepository accounts;
   private final OpsAuditLogRepository auditLog;
+  private final OperatorDecisionGuard decisions;
   private final AdvisoryLock advisoryLock;
   private final RepresentativeAuthority representatives;
   private final Clock clock;
@@ -81,16 +81,16 @@ public class OpsPricingService {
       OpsPricingRepository pricing,
       PriceChangeNoticeIssuer noticeIssuer,
       SubscriptionAllocationService allocation,
-      OperatorAccountRepository accounts,
       OpsAuditLogRepository auditLog,
+      OperatorDecisionGuard decisions,
       AdvisoryLock advisoryLock,
       RepresentativeAuthority representatives,
       Clock clock) {
     this.pricing = pricing;
     this.noticeIssuer = noticeIssuer;
     this.allocation = allocation;
-    this.accounts = accounts;
     this.auditLog = auditLog;
+    this.decisions = decisions;
     this.advisoryLock = advisoryLock;
     this.representatives = representatives;
     this.clock = clock;
@@ -204,14 +204,13 @@ public class OpsPricingService {
   }
 
   @Transactional
-  public AgreementApproveResponse approve(long operatorId, long agreementId, String ifMatch) {
+  public AgreementApproveResponse approve(
+      long operatorId, long agreementId, String ifMatch, HttpSession session) {
+    decisions.begin(operatorId, session, OperatorRole.BILLING);
     long expected = IfMatchVersion.parse(ifMatch);
     AgreementRow row = pricing.lockAgreement(agreementId).orElseThrow(OpsPricingService::notFound);
     if (row.createdByOperatorId() == operatorId && !representatives.holds(operatorId)) {
       throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
-    }
-    if (!accounts.isActiveWithRole(operatorId, OperatorRole.BILLING)) {
-      throw new BusinessException(ErrorCode.FORBIDDEN);
     }
     if (row.version() != expected) {
       throw new BusinessException(ErrorCode.VERSION_CONFLICT);
@@ -275,7 +274,12 @@ public class OpsPricingService {
 
   @Transactional
   public AgreementRevokeResponse revoke(
-      long operatorId, long agreementId, String ifMatch, StartCustomerAgreementRevokeRequest body) {
+      long operatorId,
+      long agreementId,
+      String ifMatch,
+      StartCustomerAgreementRevokeRequest body,
+      HttpSession session) {
+    decisions.begin(operatorId, session, OperatorRole.BILLING);
     long expected = IfMatchVersion.parse(ifMatch);
     AgreementRow row = pricing.lockAgreement(agreementId).orElseThrow(OpsPricingService::notFound);
     if (row.version() != expected) {

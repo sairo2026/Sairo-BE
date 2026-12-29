@@ -10,6 +10,7 @@ import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.OperatorPrincipal;
 import com.sairo.be.global.security.OperatorRole;
+import com.sairo.be.global.security.OperatorStepUpState;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.OpsIntegrationTestBase;
@@ -77,6 +78,11 @@ class OpsImportSupportIntegrationTest extends SupportIntegrationTestBase {
       builder.header("If-Match", String.valueOf(version));
     }
     return mockMvc.perform(withSession(builder, cookie));
+  }
+
+  private void stepUp(Cookie cookie) {
+    setSessionAttribute(
+        cookie, OperatorStepUpState.STEP_UP_UNTIL_ATTRIBUTE, Instant.now().plusSeconds(300));
   }
 
   private static JsonNode json(ResultActions result) throws Exception {
@@ -261,6 +267,8 @@ class OpsImportSupportIntegrationTest extends SupportIntegrationTestBase {
         ErrorCode.INVALID_TRANSITION);
 
     approve(cookie, requestId);
+    stepUp(migration.cookie());
+    stepUp(other.cookie());
     assertError(
         post(
             BASE + "/" + requestId + "/deliver",

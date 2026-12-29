@@ -18,6 +18,7 @@ import com.sairo.be.global.security.access.RequiresOperatorRole;
 import com.sairo.be.global.support.PageQuery;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpSession;
 import jakarta.validation.Valid;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
@@ -73,27 +74,30 @@ public class OpsPricingController {
 
   @Operation(
       summary = "시작 고객 합의 승인",
-      description = "등록자와 다른 결제담당만 승인한다. If-Match가 필요하고 이벤트 가입 창과 상한을 검사한 뒤 구독을 승격한다.")
+      description =
+          "5분 재인증이 필요하다. 등록자와 다른 결제담당만 승인한다. If-Match가 필요하고 이벤트 가입 창과 상한을 검사한 뒤 구독을 승격한다.")
   @PostMapping("/start-customer-agreements/{agreementId}/approve")
   @RequiresOperatorRole(OperatorRole.BILLING)
   public AgreementApproveResponse approve(
       @PathVariable Long agreementId,
       @RequestHeader(value = "If-Match", required = false) String ifMatch,
-      @AuthenticationPrincipal OperatorPrincipal principal) {
-    return service.approve(principal.operatorId(), agreementId, ifMatch);
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    return service.approve(principal.operatorId(), agreementId, ifMatch, session);
   }
 
   @Operation(
       summary = "시작 고객 합의 취소",
-      description = "사유가 필수이고 If-Match가 필요하다. 이미 부여한 무료 기간은 바꾸지 않는다.")
+      description = "5분 재인증과 사유, If-Match가 필요하다. 이미 부여한 무료 기간은 바꾸지 않는다.")
   @PostMapping("/start-customer-agreements/{agreementId}/revoke")
   @RequiresOperatorRole(OperatorRole.BILLING)
   public AgreementRevokeResponse revoke(
       @PathVariable Long agreementId,
       @RequestHeader(value = "If-Match", required = false) String ifMatch,
       @Valid @RequestBody StartCustomerAgreementRevokeRequest request,
-      @AuthenticationPrincipal OperatorPrincipal principal) {
-    return service.revoke(principal.operatorId(), agreementId, ifMatch, request);
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    return service.revoke(principal.operatorId(), agreementId, ifMatch, request, session);
   }
 
   @Operation(

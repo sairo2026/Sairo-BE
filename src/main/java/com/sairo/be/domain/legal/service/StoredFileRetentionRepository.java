@@ -4,6 +4,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import org.springframework.boot.jdbc.autoconfigure.JdbcConnectionDetails;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -74,12 +75,19 @@ public class StoredFileRetentionRepository {
       String lastErrorCode,
       Instant deletedAt,
       Instant holdUntil,
-      String holdReason) {}
+      String holdReason,
+      long holdVersion) {}
 
   private final JdbcClient jdbc;
+  private final JdbcConnectionDetails connectionDetails;
 
-  public StoredFileRetentionRepository(JdbcClient jdbc) {
+  public StoredFileRetentionRepository(JdbcClient jdbc, JdbcConnectionDetails connectionDetails) {
     this.jdbc = jdbc;
+    this.connectionDetails = connectionDetails;
+  }
+
+  Optional<StoredFileDeletionLease> tryDeletionLease(long id) {
+    return StoredFileDeletionLease.tryOpen(connectionDetails, id);
   }
 
   public int sync(String targetType) {
@@ -193,6 +201,18 @@ public class StoredFileRetentionRepository {
         .single();
   }
 
+  public List<String> allObjectKeys(String targetType, long targetId) {
+    return jdbc.sql(
+            REGISTRATION_EVIDENCE.equals(targetType)
+                ? "SELECT DISTINCT e.object_key FROM office_registration_evidence e JOIN"
+                    + " office_registration_revision v ON v.id = e.revision_id WHERE"
+                    + " v.registration_id = :id ORDER BY e.object_key"
+                : "SELECT file_object_key FROM import_batch WHERE id = :id")
+        .param("id", targetId)
+        .query(String.class)
+        .list();
+  }
+
   public void lockSource(Item item) {
     String table =
         REGISTRATION_EVIDENCE.equals(item.targetType()) ? "office_registration" : "import_batch";
@@ -253,8 +273,13 @@ public class StoredFileRetentionRepository {
   }
 
   public boolean claimStillValid(long id, Timestamp claimToken) {
+    return claimStillValid(jdbc, id, claimToken);
+  }
+
+  boolean claimStillValid(JdbcClient client, long id, Timestamp claimToken) {
     Integer count =
-        jdbc.sql(
+        client
+            .sql(
                 "SELECT count(*) FROM stored_file_retention WHERE id = :id AND status = 'PENDING'"
                     + " AND claimed_at = :token AND claimed_at > clock_timestamp() - interval"
                     + " '20 minutes' AND (hold_until IS NULL OR hold_until <= clock_timestamp())")
@@ -389,6 +414,12 @@ public class StoredFileRetentionRepository {
         .single();
   }
 
+  private static final String SELECT_ROW =
+      "SELECT stored_file_retention.*, COALESCE((SELECT e.id FROM stored_file_retention_event e"
+          + " WHERE e.retention_id = stored_file_retention.id AND e.event_type IN ('HELD',"
+          + " 'RELEASED') ORDER BY e.id DESC LIMIT 1), 0) AS hold_version FROM"
+          + " stored_file_retention";
+
   private static final String FILTER =
       " WHERE (CAST(:type AS varchar) IS NULL OR target_type = :type) AND (CAST(:state AS varchar)"
           + " IS NULL OR (:state = 'DELETED' AND status = 'DELETED') OR (:state = 'PENDING' AND"
@@ -397,10 +428,7 @@ public class StoredFileRetentionRepository {
           + " 'FAILED' AND status = 'PENDING' AND last_error_code IS NOT NULL))";
 
   public List<Row> list(String targetType, String state, Instant now, int limit, long offset) {
-    return jdbc.sql(
-            "SELECT * FROM stored_file_retention"
-                + FILTER
-                + " ORDER BY id DESC LIMIT :limit OFFSET :offset")
+    return jdbc.sql(SELECT_ROW + FILTER + " ORDER BY id DESC LIMIT :limit OFFSET :offset")
         .param("type", targetType, java.sql.Types.VARCHAR)
         .param("state", state, java.sql.Types.VARCHAR)
         .param("now", Timestamp.from(now))
@@ -420,23 +448,62 @@ public class StoredFileRetentionRepository {
   }
 
   public Optional<Row> find(long id) {
-    return jdbc.sql("SELECT * FROM stored_file_retention WHERE id = :id")
+    return jdbc.sql(SELECT_ROW + " WHERE id = :id")
         .param("id", id)
         .query(StoredFileRetentionRepository::map)
         .optional();
   }
 
+  public void lockRow(long id) {
+    jdbc.sql("SELECT id FROM stored_file_retention WHERE id = :id FOR UPDATE")
+        .param("id", id)
+        .query(Long.class)
+        .optional();
+  }
+
+  record DeletionTrace(Timestamp claim, boolean claimSettled, int attempts) {}
+
+  Optional<DeletionTrace> deletionTrace(long id) {
+    return jdbc.sql(
+            "SELECT claimed_at, attempt_count, claimed_at IS NULL OR claimed_at < clock_timestamp()"
+                + " - interval '30 minutes' AS settled FROM stored_file_retention WHERE id = :id AND"
+                + " status = 'PENDING'")
+        .param("id", id)
+        .query(
+            (rs, n) ->
+                new DeletionTrace(
+                    rs.getTimestamp("claimed_at"),
+                    rs.getBoolean("settled"),
+                    rs.getInt("attempt_count")))
+        .optional();
+  }
+
   public int hold(long id, Instant until, String reason, long operatorId, Instant now) {
+    return hold(id, until, reason, operatorId, now, null, null);
+  }
+
+  public int hold(
+      long id,
+      Instant until,
+      String reason,
+      long operatorId,
+      Instant now,
+      Timestamp claimWithOriginals,
+      Integer attempts) {
     int updated =
         jdbc.sql(
                 "UPDATE stored_file_retention SET hold_until = :until, hold_reason = :reason,"
-                    + " hold_operator_id = :operator, updated_at = :now WHERE id = :id AND status ="
-                    + " 'PENDING' AND (claimed_at IS NULL OR claimed_at < clock_timestamp() -"
-                    + " interval '30 minutes') AND ((target_type = 'IMPORT_SOURCE_FILE' AND EXISTS"
+                    + " hold_operator_id = :operator, claimed_at = NULL, updated_at = :now WHERE id"
+                    + " = :id AND status = 'PENDING' AND (claimed_at IS NULL OR claimed_at ="
+                    + " CAST(:claim AS timestamptz)) AND (CAST(:attempts AS int) IS NULL OR"
+                    + " attempt_count = :attempts) AND ((target_type = 'IMPORT_SOURCE_FILE' AND"
+                    + " EXISTS"
                     + " (SELECT 1 FROM import_batch b WHERE b.id = target_id)) OR (target_type ="
                     + " 'REGISTRATION_EVIDENCE' AND EXISTS (SELECT 1 FROM office_registration r"
                     + " WHERE r.id = target_id)))")
             .param("until", Timestamp.from(until))
+            .param("claim", claimWithOriginals, java.sql.Types.TIMESTAMP)
+            .param("attempts", attempts, java.sql.Types.INTEGER)
             .param("reason", reason)
             .param("operator", operatorId)
             .param("now", Timestamp.from(now))
@@ -479,7 +546,8 @@ public class StoredFileRetentionRepository {
         rs.getString("last_error_code"),
         instant(rs, "deleted_at"),
         instant(rs, "hold_until"),
-        rs.getString("hold_reason"));
+        rs.getString("hold_reason"),
+        rs.getLong("hold_version"));
   }
 
   private static Instant instant(java.sql.ResultSet rs, String column)

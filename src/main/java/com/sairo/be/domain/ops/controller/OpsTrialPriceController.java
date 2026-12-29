@@ -121,20 +121,27 @@ public class OpsTrialPriceController {
 
   @Operation(
       summary = "체험 이벤트 승인",
-      description = "작성자와 다른 운영담당이 승인한다. 시작 전이면 예약, 지났으면 활성이고 일반 이벤트의 가입 창이 겹치면 409다.")
+      description =
+          "5분 재인증이 필요하다. 작성자와 다른 운영담당이 승인한다. 시작 전이면 예약, 지났으면 활성이고 일반 이벤트의 가입 창이 겹치면 409다.")
   @PostMapping("/trial-events/{eventId}/approve")
   @RequiresOperatorRole(OperatorRole.OPS)
   public TrialEventApproveResponse approveEvent(
-      @PathVariable Long eventId, @AuthenticationPrincipal OperatorPrincipal principal) {
-    return service.approveEvent(principal.operatorId(), eventId);
+      @PathVariable Long eventId,
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    return service.approveEvent(principal.operatorId(), eventId, session);
   }
 
-  @Operation(summary = "체험 이벤트 중단", description = "예약·활성 이벤트를 종료한다. 이미 부여한 체험의 종료 시각은 바꾸지 않는다.")
+  @Operation(
+      summary = "체험 이벤트 중단",
+      description = "5분 재인증이 필요하다. 예약·활성 이벤트를 종료한다. 이미 부여한 체험의 종료 시각은 바꾸지 않는다.")
   @PostMapping("/trial-events/{eventId}/stop")
   @RequiresOperatorRole(OperatorRole.OPS)
   public TrialEventStopResponse stopEvent(
-      @PathVariable Long eventId, @AuthenticationPrincipal OperatorPrincipal principal) {
-    return service.stopEvent(principal.operatorId(), eventId);
+      @PathVariable Long eventId,
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    return service.stopEvent(principal.operatorId(), eventId, session);
   }
 
   @Operation(summary = "영업일 달력 조회", description = "KST 날짜별 영업일·휴무일 지정을 날짜 순으로 보인다. from·to로 거른다.")

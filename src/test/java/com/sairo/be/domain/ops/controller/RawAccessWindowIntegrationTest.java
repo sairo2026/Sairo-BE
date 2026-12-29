@@ -27,6 +27,7 @@ class RawAccessWindowIntegrationTest extends OpsConsoleTestBase {
   void setUp() {
     requesterSession = sessionOf(operator("박지원", OperatorRole.SUPPORT));
     privacySession = sessionOf(operator("최개인", OperatorRole.PRIVACY));
+    stepUp(privacySession);
     owner = staff(OfficeMembershipRole.OWNER);
   }
 
