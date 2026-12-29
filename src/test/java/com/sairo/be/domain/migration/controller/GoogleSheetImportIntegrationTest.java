@@ -17,14 +17,20 @@ import com.sairo.be.support.FakeGoogle.Answer;
 import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
+import java.io.IOException;
+import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -161,8 +167,9 @@ class GoogleSheetImportIntegrationTest extends ImportIntegrationTestBase {
     JsonNode again = received(cookie, body("").replace(TOKEN, "another.token-for_test-0002"), key);
 
     assertThat(again.get("batch").get("batchId").longValue()).isEqualTo(first);
+    assertThat(again.get("accessRevoked").booleanValue()).isFalse();
     assertThat(GOOGLE.read()).isEqualTo(read);
-    assertThat(GOOGLE.revoked()).isEqualTo(2);
+    assertThat(GOOGLE.revoked()).isEqualTo(1);
     assertThat(count("import_batch")).isEqualTo(1);
     assertFieldError(
         send(cookie, body("").replace(FILE, "synthetic-file-0002"), key),
@@ -194,6 +201,183 @@ class GoogleSheetImportIntegrationTest extends ImportIntegrationTestBase {
     GOOGLE.revoke(Answer.json(500, ""));
     assertThat(received(cookie, body(""), null).get("accessRevoked").booleanValue()).isFalse();
     assertThat(count("import_batch")).isEqualTo(1);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"SUCCESS", "DENIED", "DROPPED"})
+  void 키를_보낸_요청이_어떻게_끝나도_토큰은_어디에도_남지_않는다(String outcome, CapturedOutput output) throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    String key = UUID.randomUUID().toString();
+    AtomicBoolean storedWhileReading = new AtomicBoolean(true);
+    GOOGLE.beforeExport(
+        () -> {
+          storedWhileReading.set(tokenStored());
+          if (outcome.equals("DROPPED")) {
+            throw new IOException("dropped");
+          }
+        });
+    if (outcome.equals("DENIED")) {
+      GOOGLE.export(Answer.error(403, "appNotAuthorizedToFile"));
+    }
+
+    ResultActions result = send(cookie, body(""), key);
+
+    switch (outcome) {
+      case "SUCCESS" -> result.andExpect(status().isOk());
+      case "DENIED" -> assertError(result, ErrorCode.GOOGLE_SHEET_ACCESS_DENIED);
+      default -> assertError(result, ErrorCode.GOOGLE_SHEET_UNAVAILABLE);
+    }
+    assertThat(storedWhileReading).isFalse();
+    assertThat(tokenStored()).isFalse();
+    assertThat(output.getAll()).doesNotContain(TOKEN, FILE, "고객 명단", "가람");
+    assertThat(result.andReturn().getResponse().getContentAsString()).doesNotContain(TOKEN);
+  }
+
+  private boolean tokenStored() {
+    for (String table :
+        jdbcTemplate.queryForList(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'"
+                + " AND table_type = 'BASE TABLE'",
+            String.class)) {
+      Long found =
+          jdbcTemplate.queryForObject(
+              "SELECT count(*) FROM public." + table + " t WHERE strpos(t::text, ?) > 0",
+              Long.class,
+              TOKEN);
+      if (found == null || found > 0) {
+        return true;
+      }
+    }
+    for (String redisKey : redisTemplate.keys("*")) {
+      Object value =
+          switch (redisTemplate.type(redisKey)) {
+            case STRING -> redisTemplate.opsForValue().get(redisKey);
+            case HASH -> redisTemplate.opsForHash().entries(redisKey);
+            case LIST -> redisTemplate.opsForList().range(redisKey, 0, -1);
+            case SET -> redisTemplate.opsForSet().members(redisKey);
+            case ZSET -> redisTemplate.opsForZSet().range(redisKey, 0, -1);
+            case null, default -> null;
+          };
+      if (redisKey.contains(TOKEN) || String.valueOf(value).contains(TOKEN)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  @Test
+  void 같은_키가_겹치면_한_번만_읽고_나중에_보낸_쪽은_이미_만든_건을_받는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    String key = UUID.randomUUID().toString();
+    CountDownLatch reading = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    GOOGLE.beforeExport(
+        () -> {
+          reading.countDown();
+          release.await(20, TimeUnit.SECONDS);
+        });
+    CompletableFuture<JsonNode> first =
+        CompletableFuture.supplyAsync(
+            () -> {
+              try {
+                return received(cookie, body(""), key);
+              } catch (Exception e) {
+                throw new IllegalStateException(e);
+              }
+            });
+    assertThat(reading.await(20, TimeUnit.SECONDS)).isTrue();
+
+    assertError(send(cookie, body(""), key), ErrorCode.RATE_LIMITED);
+    assertThat(GOOGLE.revoked()).isZero();
+    release.countDown();
+    long batchId = first.get(30, TimeUnit.SECONDS).get("batch").get("batchId").longValue();
+    JsonNode again = received(cookie, body(""), key);
+
+    assertThat(again.get("batch").get("batchId").longValue()).isEqualTo(batchId);
+    assertThat(GOOGLE.read()).isEqualTo(2);
+    assertThat(GOOGLE.revoked()).isEqualTo(1);
+    assertThat(count("import_batch")).isEqualTo(1);
+  }
+
+  @Test
+  void 다른_서버에서_같은_직원의_요청이_도는_중이면_구글을_읽지_않는다() throws Exception {
+    var staff = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(staff);
+    String lane = "sairo:google-sheet:lane:" + staff.membership().getId();
+    redisTemplate.opsForValue().set(lane, "other-server", Duration.ofMinutes(1));
+
+    assertError(send(cookie, body(""), null), ErrorCode.RATE_LIMITED);
+    assertThat(GOOGLE.calls()).isEmpty();
+    assertThat(redisTemplate.opsForValue().get(lane)).isEqualTo("other-server");
+
+    redisTemplate.delete(lane);
+    AtomicLong remaining = new AtomicLong();
+    GOOGLE.beforeExport(
+        () -> {
+          remaining.set(redisTemplate.getExpire(lane));
+          redisTemplate.opsForValue().set(lane, "later-owner", Duration.ofMinutes(1));
+        });
+    received(cookie, body(""), null);
+
+    assertThat(remaining.get()).isBetween(1L, 60L);
+    assertThat(redisTemplate.opsForValue().get(lane)).isEqualTo("later-owner");
+    redisTemplate.delete(lane);
+    GOOGLE.beforeExport(() -> {});
+    received(cookie, body(""), null);
+    assertThat(redisTemplate.hasKey(lane)).isFalse();
+  }
+
+  @Test
+  void 구글이_요청을_거절하거나_설정이_잘못되면_다시_시도하게_하지_않고_토큰을_철회한다(CapturedOutput output) throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    int revoked = 0;
+    for (Answer answer :
+        new Answer[] {
+          Answer.error(400, "badRequest"),
+          Answer.error(403, "accessNotConfigured"),
+          Answer.json(200, "<html>")
+        }) {
+      GOOGLE.metadata(answer);
+      send(cookie, body(""), null)
+          .andExpect(status().isUnprocessableContent())
+          .andExpect(jsonPath("$.code").value("GOOGLE_SHEET_FAILED"))
+          .andExpect(jsonPath("$.retryable").value(false));
+      assertThat(GOOGLE.revoked()).isEqualTo(++revoked);
+    }
+
+    assertThat(output.getAll().lines().filter(line -> line.contains("구글 시트 요청이 거절됐습니다")))
+        .hasSize(3)
+        .allSatisfy(line -> assertThat(line).contains("ERROR").doesNotContain(TOKEN, FILE));
+    assertThat(output.getAll()).contains("accessNotConfigured").doesNotContain("private detail");
+  }
+
+  @Test
+  void 빈_내용은_빈_파일을_올린_것과_같은_오류로_끝낸다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    GOOGLE.export(new byte[0]);
+
+    assertFieldError(send(cookie, body(""), null), "file", "REQUIRED");
+
+    assertThat(GOOGLE.revoked()).isEqualTo(1);
+    assertThat(count("import_batch")).isZero();
+  }
+
+  @Test
+  void 읽기만_되는_사무소의_목록에는_버튼_설정을_내보내지_않는다() throws Exception {
+    var staff = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(staff);
+    jdbcTemplate.update(
+        "INSERT INTO subscription (office_id, plan, status) VALUES (?, 'SOLO', 'SUSPENDED')",
+        staff.office().getId());
+
+    for (String url : new String[] {"/api/import-batches", "/api/import-batches?page=0&size=25"}) {
+      mockMvc
+          .perform(authedGet(url, cookie))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.googleSheets").doesNotHaveJsonPath());
+    }
+    assertError(send(cookie, body(""), null), ErrorCode.OFFICE_WRITE_RESTRICTED);
+    assertThat(GOOGLE.calls()).isEmpty();
   }
 
   @Test

@@ -3,11 +3,11 @@ package com.sairo.be.domain.migration.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.sairo.be.domain.migration.service.parser.SpreadsheetParser;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.FakeGoogle;
 import com.sairo.be.support.FakeGoogle.Answer;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
@@ -74,7 +74,6 @@ class GoogleDriveClientTest {
     "403,fileNotExportable,GOOGLE_SHEET_NOT_SUPPORTED",
     "403,rateLimitExceeded,GOOGLE_SHEET_UNAVAILABLE",
     "403,userRateLimitExceeded,GOOGLE_SHEET_UNAVAILABLE",
-    "403,accessNotConfigured,GOOGLE_SHEET_UNAVAILABLE",
     "404,notFound,GOOGLE_SHEET_ACCESS_DENIED",
     "429,rateLimitExceeded,GOOGLE_SHEET_UNAVAILABLE",
     "500,backendError,GOOGLE_SHEET_UNAVAILABLE",
@@ -101,28 +100,60 @@ class GoogleDriveClientTest {
     assertThat(google.calls()).noneMatch(call -> call.path().endsWith("/export"));
   }
 
+  private void assertRejected() {
+    assertThatThrownBy(() -> client(5_000).read(FILE, TOKEN))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            e -> {
+              assertThat(e.getErrorCode().name()).isEqualTo("GOOGLE_SHEET_FAILED");
+              assertThat(e.getErrorCode().retryable()).isFalse();
+            });
+  }
+
+  @ParameterizedTest
+  @CsvSource({"400,badRequest", "403,accessNotConfigured", "410,gone", "302,unknown"})
+  void 다시_해도_같은_거절은_다시_시도하게_하지_않는다(int status, String reason) {
+    google.metadata(Answer.error(status, reason));
+    assertRejected();
+    google.metadata("고객 명단", FakeGoogle.SHEET, false);
+    google.export(Answer.error(status, reason));
+    assertRejected();
+  }
+
   @Test
   void 다른_주소로_넘기는_응답은_따라가지_않는다() {
     google.metadata(new Answer(302, new byte[0], google.url() + "/elsewhere"));
 
-    assertCode(ErrorCode.GOOGLE_SHEET_UNAVAILABLE);
+    assertRejected();
     assertThat(google.calls()).noneMatch(call -> call.path().equals("/elsewhere"));
   }
 
   @Test
-  void 읽을_수_없는_응답과_빈_내용은_잠시_뒤_다시_하게_한다() {
+  void 읽을_수_없는_응답은_다시_시도하게_하지_않고_빈_내용은_빈_파일로_본다() {
     google.metadata(Answer.json(200, "<html>"));
-    assertCode(ErrorCode.GOOGLE_SHEET_UNAVAILABLE);
+    assertRejected();
     google.metadata(new Answer(200, new byte[70 * 1024], null));
-    assertCode(ErrorCode.GOOGLE_SHEET_UNAVAILABLE);
+    assertRejected();
     google.metadata("고객 명단", FakeGoogle.SHEET, false);
     google.export(new byte[0]);
+    assertCode(ErrorCode.INVALID_REQUEST);
+  }
+
+  @Test
+  void 연결이_끊기면_다시_시도할_수_있는_오류로_끝낸다() {
+    google.beforeExport(
+        () -> {
+          throw new IOException("dropped");
+        });
+
     assertCode(ErrorCode.GOOGLE_SHEET_UNAVAILABLE);
   }
 
   @Test
-  void 파일_한도를_넘는_내용은_끝까지_받지_않고_거절한다() {
-    google.export(new byte[(int) SpreadsheetParser.MAX_BYTES + 1]);
+  void 구글이_내보내는_한도인_10MB를_넘는_내용은_끝까지_받지_않고_거절한다() {
+    google.export(new byte[10 * 1024 * 1024]);
+    assertThat(client(20_000).read(FILE, TOKEN).content()).hasSize(10 * 1024 * 1024);
+    google.export(new byte[10 * 1024 * 1024 + 1]);
 
     assertCode(ErrorCode.GOOGLE_SHEET_TOO_LARGE);
   }
@@ -159,6 +190,14 @@ class GoogleDriveClientTest {
               assertThat(call.query()).isNull();
               assertThat(call.body()).startsWith("token=synthetic.token-for_test%2F0001%2B");
             });
+  }
+
+  @Test
+  void 철회_요청을_만들지_못해도_예외_대신_실패로_알린다() {
+    GoogleDriveClient broken = new GoogleDriveClient(google.url(), "http://127.0.0.1:99999", 5_000);
+
+    assertThat(broken.revoke(TOKEN)).isFalse();
+    assertThat(client(5_000).revoke(null)).isFalse();
   }
 
   @ParameterizedTest

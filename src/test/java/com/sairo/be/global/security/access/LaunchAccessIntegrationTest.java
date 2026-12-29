@@ -40,6 +40,24 @@ class LaunchAccessIntegrationTest extends VisitIntegrationTestBase {
     registry.add("sairo.launch.office-admission", () -> false);
     registry.add("sairo.launch.customer-intake", () -> false);
     registry.add("sairo.launch.customer-email-verification", () -> false);
+    registry.add("sairo.google-sheets.enabled", () -> true);
+    registry.add("sairo.google-sheets.client-id", () -> "client");
+    registry.add("sairo.google-sheets.picker-api-key", () -> "picker");
+    registry.add("sairo.google-sheets.app-id", () -> "1234");
+  }
+
+  @Test
+  void closedIntakeDoesNotOfferGoogleSheets() throws Exception {
+    var session = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    for (String url : new String[] {"/api/import-batches", "/api/import-batches?page=0&size=25"}) {
+      mockMvc
+          .perform(authedGet(url, session))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.googleSheets").doesNotHaveJsonPath());
+    }
+    assertError(
+        mockMvc.perform(jsonPostAs("/api/import-batches/google-sheets", "{}", session)),
+        ErrorCode.FEATURE_NOT_OPEN);
   }
 
   @Test

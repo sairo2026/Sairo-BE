@@ -1,0 +1,151 @@
+package com.sairo.be.domain.migration.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.sairo.be.domain.migration.dto.request.GoogleSheetImportRequest;
+import com.sairo.be.domain.migration.dto.response.GoogleSheetImportResponse;
+import com.sairo.be.domain.migration.dto.response.ImportBatchStatusResponse;
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StaffRole;
+import com.sairo.be.support.FakeGoogle;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+class GoogleSheetImportServiceTest {
+
+  private static final GoogleSheetImportRequest REQUEST =
+      new GoogleSheetImportRequest(
+          "synthetic-file-0001", "synthetic.token-for_test-0001", "CUSTOMER", null);
+
+  private final FakeGoogle google = new FakeGoogle();
+  private final CountDownLatch release = new CountDownLatch(1);
+  private final ImportUploadService uploads = mock(ImportUploadService.class);
+  private final ImportBatchStatusResponse created = mock(ImportBatchStatusResponse.class);
+
+  @BeforeEach
+  void prepare() {
+    google.export(new byte[] {1});
+    when(uploads.beforeGoogleSheet(any(), anyString(), any(), any(), any()))
+        .thenReturn(Optional.empty());
+    when(uploads.receiveGoogleSheet(any(), any(), any(), any(), any(), any(), any()))
+        .thenReturn(created);
+  }
+
+  @AfterEach
+  void close() {
+    release.countDown();
+    google.close();
+  }
+
+  private GoogleSheetImportService service(long deadlineMillis) {
+    return new GoogleSheetImportService(
+        new GoogleSheetsPolicy(true, "client", "picker", "1234"),
+        new GoogleDriveClient(google.url(), google.url(), deadlineMillis),
+        uploads);
+  }
+
+  private static GoogleSheetImportResponse receive(GoogleSheetImportService service, long staff) {
+    return service.receive(
+        new StaffPrincipal(staff, staff, 1L, "시험", StaffRole.OWNER), REQUEST, null);
+  }
+
+  private static void assertRefused(GoogleSheetImportService service, long staff, ErrorCode code) {
+    assertThatThrownBy(() -> receive(service, staff))
+        .isInstanceOfSatisfying(
+            BusinessException.class, e -> assertThat(e.getErrorCode()).isEqualTo(code));
+  }
+
+  @Test
+  void 실행권을_얻기_전에는_이미_만든_건이_있는지도_보지_않는다() throws Exception {
+    GoogleSheetImportService service = service(40_000);
+    CountDownLatch reading = new CountDownLatch(1);
+    google.beforeExport(
+        () -> {
+          reading.countDown();
+          release.await(20, TimeUnit.SECONDS);
+        });
+    CompletableFuture<GoogleSheetImportResponse> first =
+        CompletableFuture.supplyAsync(() -> receive(service, 1));
+    assertThat(reading.await(20, TimeUnit.SECONDS)).isTrue();
+
+    assertRefused(service, 1, ErrorCode.RATE_LIMITED);
+
+    verify(uploads, times(1)).beforeGoogleSheet(any(), any(), any(), any(), any());
+    release.countDown();
+    assertThat(first.get(20, TimeUnit.SECONDS).batch()).isSameAs(created);
+  }
+
+  @Test
+  void 서버에서_네_건이_도는_동안_다섯째는_기다리게_하고_끝나면_받는다() throws Exception {
+    GoogleSheetImportService service = service(40_000);
+    CountDownLatch reading = new CountDownLatch(4);
+    google.beforeExport(
+        () -> {
+          reading.countDown();
+          release.await(20, TimeUnit.SECONDS);
+        });
+    List<CompletableFuture<GoogleSheetImportResponse>> running = new ArrayList<>();
+    for (long staff = 1; staff <= 4; staff++) {
+      long id = staff;
+      CompletableFuture<GoogleSheetImportResponse> started = new CompletableFuture<>();
+      Thread.ofVirtual()
+          .start(
+              () -> {
+                try {
+                  started.complete(receive(service, id));
+                } catch (RuntimeException e) {
+                  started.completeExceptionally(e);
+                }
+              });
+      running.add(started);
+    }
+    assertThat(reading.await(20, TimeUnit.SECONDS)).isTrue();
+    long calls = google.calls().size();
+
+    assertRefused(service, 5, ErrorCode.RATE_LIMITED);
+
+    assertThat(google.calls()).hasSize((int) calls);
+    release.countDown();
+    for (CompletableFuture<GoogleSheetImportResponse> each : running) {
+      assertThat(each.get(20, TimeUnit.SECONDS).accessRevoked()).isTrue();
+    }
+    assertThat(receive(service, 5).batch()).isSameAs(created);
+  }
+
+  @Test
+  void 내려받기는_저장과_철회_시간을_남기고_끝낸다() {
+    google.beforeExport(() -> release.await(20, TimeUnit.SECONDS));
+    long started = System.nanoTime();
+
+    assertRefused(service(17_000), 1, ErrorCode.GOOGLE_SHEET_UNAVAILABLE);
+
+    assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(12));
+  }
+
+  @Test
+  void 철회가_실패해도_이미_만든_건을_돌려준다() {
+    google.revoke(FakeGoogle.Answer.json(500, ""));
+
+    GoogleSheetImportResponse response = receive(service(40_000), 1);
+
+    assertThat(response.batch()).isSameAs(created);
+    assertThat(response.accessRevoked()).isFalse();
+  }
+}
