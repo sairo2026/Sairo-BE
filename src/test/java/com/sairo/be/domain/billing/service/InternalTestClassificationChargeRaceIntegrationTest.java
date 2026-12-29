@@ -905,28 +905,34 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
   }
 
   @Test
-  void 주문_없음으로_닫힌_결제를_다시_보내도_자동_재시도_간격은_줄지_않는다() {
+  void 주문_없음으로_닫힌_결제를_다시_보내도_자동_재시도_간격과_횟수는_그대로다() {
     Due due = renewalDue();
     long invoiceId = invoice(due, "UNBILLED");
     gateway.respondWith(PaymentStatus.VERIFYING);
     chargeService.chargeScheduledRenewal(invoiceId);
-    for (String overdue : List.of("1 hour", "4 hours")) {
+    for (Duration afterDue : List.of(Duration.ofHours(1), Duration.ofDays(3), Duration.ofDays(7))) {
       gateway.forgetOrder(orderOf(invoiceId));
       ageAttempts(Duration.ofHours(2));
-      jdbcTemplate.update(
-          "UPDATE billing_invoice SET due_at = now() - CAST(? AS interval)", overdue);
       jobService.runReconciliation();
       assertThat(
               count(
                   "SELECT EXTRACT(EPOCH FROM next_retry_at - due_at)::bigint"
                       + " FROM billing_invoice WHERE id = ?",
                   invoiceId))
-          .isEqualTo(
-              ("1 hour".equals(overdue) ? Duration.ofHours(1) : Duration.ofDays(3)).toSeconds());
-      makeRetryDue();
-      jobService.runRetries(Instant.now());
+          .isEqualTo(afterDue.toSeconds());
+      jobService.runRetries(Instant.now().plus(Duration.ofDays(10)));
       assertThat(invoiceStatus(invoiceId)).isEqualTo("VERIFYING");
     }
+    gateway.forgetOrder(orderOf(invoiceId));
+    ageAttempts(Duration.ofHours(2));
+    jobService.runReconciliation();
+
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("FAILED");
+    assertThat(count("SELECT count(*) FROM billing_invoice WHERE next_retry_at IS NOT NULL"))
+        .isZero();
+    assertThat(gateway.charges()).hasSize(4);
+    assertThat(sentOrders()).isEqualTo(1);
+    assertThat(sentIdempotencyKeys()).isEqualTo(1);
   }
 
   @Test

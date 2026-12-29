@@ -2789,7 +2789,7 @@ class DeployScriptTests(unittest.TestCase):
 
     def test_split_route_follows_the_operator_path_constants(self):
         resolver = (
-            DEPLOY_DEPLOY_SCRIPT.parents[1]
+            DEPLOY_SCRIPT.parents[1]
             / "src/main/java/com/sairo/be/global/security/PathAwareSessionIdResolver.java"
         ).read_text(encoding="utf-8")
         self.assertIn('OPERATOR_PATH_PREFIX = "/api/ops/";', resolver)

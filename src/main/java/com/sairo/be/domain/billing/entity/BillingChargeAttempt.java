@@ -29,7 +29,7 @@ public class BillingChargeAttempt {
   @Column(name = "invoice_id", nullable = false, updatable = false)
   private Long invoiceId;
 
-  @Column(name = "attempt_no", nullable = false, updatable = false)
+  @Column(name = "attempt_no", nullable = false)
   private int attemptNo;
 
   @Column(name = "attempted_at", nullable = false)
@@ -134,6 +134,7 @@ public class BillingChargeAttempt {
       throw new IllegalStateException("only an order the gateway never received can be sent again");
     }
     this.result = AttemptResult.PROCESSING;
+    this.attemptNo++;
     this.attemptedAt = now;
     this.failureCategory = null;
     this.failureReason = null;

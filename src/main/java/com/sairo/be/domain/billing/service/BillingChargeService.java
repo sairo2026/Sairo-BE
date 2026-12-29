@@ -702,10 +702,7 @@ public class BillingChargeService {
         }
         if (transitions.isPastDue(subscription)) {
           invoice.markFailed(
-              attempt.isOrderNotFound()
-                  ? FailureCategories.nextResendAt(invoice.getDueAt(), attempt.getAttemptedAt())
-                  : FailureCategories.nextRetryAt(
-                      invoice.getDueAt(), attempt.getAttemptNo(), category));
+              FailureCategories.nextRetryAt(invoice.getDueAt(), attempt.getAttemptNo(), category));
           if (attempt.getAttemptNo() == 1) {
             noticeDispatcher.paymentFailed(
                 invoice.getOfficeId(), invoice.getAmount(), FailureCategories.label(category));
