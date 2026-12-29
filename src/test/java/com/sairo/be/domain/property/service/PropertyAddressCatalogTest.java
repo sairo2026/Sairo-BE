@@ -11,12 +11,14 @@ import static org.mockito.Mockito.when;
 
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.support.RequestRateLimiter;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
 
@@ -69,6 +71,21 @@ class PropertyAddressCatalogTest {
   }
 
   @Test
+  void 한도_저장소가_끊기거나_자료_파일이_망가지면_오류_대신_미제공을_돌려준다() throws Exception {
+    var unavailable = new PropertyAddressCatalog.Result(false, java.util.List.of());
+    var catalog = catalog();
+    when(redis.execute(any(RedisScript.class), anyList(), eq("60")))
+        .thenThrow(new QueryTimeoutException("redis"))
+        .thenReturn(1L);
+    assertThat(catalog.search(17L, "한누리대로")).isEqualTo(unavailable);
+    assertThat(catalog.search(17L, "한누리대로").available()).isTrue();
+    Files.write(directory.resolve("catalog.sqlite"), new byte[8192]);
+    for (int i = 0; i < 6; i++) {
+      assertThat(catalog.search(17L, "한누리대로")).isEqualTo(unavailable);
+    }
+  }
+
+  @Test
   void 회원별_검색_한도를_지킨다() throws SQLException {
     var catalog = catalog();
     when(redis.execute(any(RedisScript.class), anyList(), eq("60"))).thenReturn(61L);
@@ -99,7 +116,8 @@ class PropertyAddressCatalogTest {
       stmt.execute("PRAGMA application_id=1396787538");
       stmt.execute("PRAGMA user_version=1");
       stmt.execute(
-          "CREATE TABLE address (building_id TEXT PRIMARY KEY, road_address TEXT NOT NULL, jibun_address TEXT)");
+          "CREATE TABLE address (building_id TEXT PRIMARY KEY, road_address TEXT NOT NULL,"
+              + " jibun_address TEXT)");
       stmt.execute(
           "CREATE VIRTUAL TABLE address_fts USING fts5(building_id UNINDEXED, road_address,"
               + " jibun_address)");
@@ -114,7 +132,8 @@ class PropertyAddressCatalogTest {
             ('5', '세종특별자치시 고운로 지하 12', '세종특별자치시 고운동 산12-34')
           """);
       stmt.execute(
-          "INSERT INTO address SELECT building_id, road_address, jibun_address FROM address_fts WHERE rowid > 1");
+          "INSERT INTO address SELECT building_id, road_address, jibun_address FROM address_fts"
+              + " WHERE rowid > 1");
     }
     when(rateLimiter.bucketKey(any(), eq("17"))).thenReturn("synthetic-address-member");
     when(redis.execute(any(RedisScript.class), anyList(), eq("60"))).thenReturn(1L);
