@@ -150,7 +150,8 @@ public class ImportSupportPaymentService {
           e.getClass().getSimpleName());
       return PaymentStatus.VERIFYING;
     }
-    return apply(sending.attempt(), sending.route(), result, command.paymentKey(), false);
+    return apply(
+        sending.attempt(), sending.route().provenance(), result, command.paymentKey(), false);
   }
 
   public int settleUnfinished() {
@@ -183,13 +184,13 @@ public class ImportSupportPaymentService {
   }
 
   private PaymentStatus settle(Attempt attempt) {
-    PgRoute route = paymentGatewayRouter.forNewPayment();
-    if (!route.isUsable() || !attempt.sentTo(route.provenance())) {
+    Optional<PgProvenance> sentTo = paymentGatewayRouter.findProvenance(attempt::sentTo);
+    if (sentTo.isEmpty()) {
       log.warn("도입 지원 결제를 보낸 상점과 지금 자격증명이 달라 확인 중으로 둡니다. requestId={}", attempt.requestId());
       return PaymentStatus.VERIFYING;
     }
-    PaymentResult result = inquire(attempt, route.provenance());
-    return apply(attempt, route, result, result.paymentKey(), true);
+    PaymentResult result = inquire(attempt, sentTo.get());
+    return apply(attempt, sentTo.get(), result, result.paymentKey(), true);
   }
 
   private PaymentResult inquire(Attempt attempt, PgProvenance provenance) {
@@ -205,7 +206,15 @@ public class ImportSupportPaymentService {
   }
 
   private PaymentStatus apply(
-      Attempt attempt, PgRoute route, PaymentResult result, String sentKey, boolean inquired) {
+      Attempt attempt,
+      PgProvenance sentTo,
+      PaymentResult result,
+      String sentKey,
+      boolean inquired) {
+    if (inquired
+        && clock.instant().isBefore(attempt.startedAt().plus(PaymentSendLock.SEND_ENDS_WITHIN))) {
+      return PaymentStatus.VERIFYING;
+    }
     if (result.status() == PaymentStatus.FAILED
         && (PaymentGateway.ORDER_NOT_FOUND.equals(result.failureCode())
             || !attempt.sentWith(result.paymentKey()))
@@ -213,7 +222,7 @@ public class ImportSupportPaymentService {
       return PaymentStatus.VERIFYING;
     }
     String paymentKey = result.paymentKey() == null ? sentKey : result.paymentKey();
-    PgProvenance provenance = route.provenance().withReportedMerchant(result.merchantId());
+    PgProvenance provenance = sentTo.withReportedMerchant(result.merchantId());
     if (result.status() == PaymentStatus.VERIFYING
         || (result.status() == PaymentStatus.SUCCEEDED
             && (provenance == null || paymentKey == null))) {

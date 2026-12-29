@@ -4,6 +4,7 @@ import com.sairo.be.global.port.PgProvenance;
 import com.sairo.be.global.support.HmacSupport;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -103,6 +104,19 @@ public class ImportSupportPaymentRepository {
                     + " AND office_id = :office AND status = 'RUNNING')")
             .param("job", JOB_NAME)
             .param("office", officeId)
+            .query(Boolean.class)
+            .single());
+  }
+
+  public boolean hasSentSince(long officeId, Instant since) {
+    return Boolean.TRUE.equals(
+        jdbcClient
+            .sql(
+                "SELECT EXISTS (SELECT FROM system_job_run WHERE job_name = :job"
+                    + " AND office_id = :office AND started_at > :since)")
+            .param("job", JOB_NAME)
+            .param("office", officeId)
+            .param("since", Timestamp.from(since))
             .query(Boolean.class)
             .single());
   }

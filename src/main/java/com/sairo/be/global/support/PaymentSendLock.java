@@ -25,6 +25,8 @@ import org.springframework.stereotype.Component;
 @Component
 public class PaymentSendLock implements DisposableBean {
 
+  public static final Duration SEND_ENDS_WITHIN = Duration.ofMinutes(3);
+
   private static final int VALIDATION_SECONDS = 5;
   private static final Duration OPENING_WAIT = Duration.ofSeconds(5);
   private static final Duration FINISH_WAIT = Duration.ofSeconds(90);

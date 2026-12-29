@@ -23,6 +23,8 @@ public class BillingQueryRepository {
   private static final String PRICE_COLUMNS =
       "id, version, solo_amount, team_first_extra, team_after_four_extra, effective_at, audience";
 
+  public static final String CLOSED_ROUND = "billing-charge-round";
+
   private final JdbcClient jdbcClient;
 
   public BillingQueryRepository(JdbcClient jdbcClient) {
@@ -184,6 +186,22 @@ public class BillingQueryRepository {
                 new StartCustomerEventRow(
                     mapTrialEvent(rs, n), rs.getTimestamp("approved_at").toInstant()))
         .optional();
+  }
+
+  public void recordClosedRound(long attemptId) {
+    jdbcClient
+        .sql(
+            """
+            INSERT INTO system_job_run (job_name, office_id, idempotency_key, status, started_at,
+                                        finished_at, attempt_count, error_code)
+            SELECT :job, i.office_id, concat_ws(':', :job, a.id, a.attempt_no), 'SUCCESS',
+                   a.attempted_at, a.resolved_at, a.attempt_no, left(a.failure_reason, 80)
+              FROM billing_charge_attempt a JOIN billing_invoice i ON i.id = a.invoice_id
+             WHERE a.id = :attempt
+            """)
+        .param("job", CLOSED_ROUND)
+        .param("attempt", attemptId)
+        .update();
   }
 
   public Optional<Long> findInvoiceSubscriptionId(long invoiceId) {

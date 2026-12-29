@@ -375,6 +375,8 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     assertThat(classified(due)).isFalse();
     assertThat(invoiceStatus(onlyInvoice())).isEqualTo("PAID");
     assertThat(gateway.charges()).hasSize(1);
+    assertThat(errorOf(() -> classify(due))).isEqualTo(ErrorCode.PAYMENT_VERIFYING);
+    ageAttempts(Duration.ofMinutes(5));
     classify(due);
     assertThat(classified(due)).isTrue();
   }
@@ -392,6 +394,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     assertThat(classified(due)).isTrue();
     assertThat(subscriptionStatus(due)).isEqualTo("ACTIVE");
     assertThat(gateway.charges()).hasSize(1);
+    ageAttempts(Duration.ofMinutes(5));
     release(due);
     assertThat(classified(due)).isFalse();
   }
@@ -411,6 +414,9 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     assertThat(errorOf(() -> classify(due))).isEqualTo(ErrorCode.PAYMENT_VERIFYING);
 
     gateway.resolve(order, PaymentStatus.SUCCEEDED);
+    jobService.runReconciliation();
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("VERIFYING");
+    ageAttempts(Duration.ofMinutes(5));
     jobService.runReconciliation();
     jobService.runReconciliation();
     classify(due);
@@ -547,6 +553,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
         .when(gateway)
         .inquire(any());
 
+    ageAttempts(Duration.ofMinutes(5));
     chargeService.reconcile(invoiceId);
 
     String secondOrder = orderOf(invoiceId);
@@ -556,6 +563,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
         .isEqualTo("VERIFYING");
 
     gateway.resolve(secondOrder, PaymentStatus.SUCCEEDED);
+    ageAttempts(Duration.ofMinutes(5));
     jobService.runReconciliation();
     jobService.runReconciliation();
     assertThat(invoiceStatus(invoiceId)).isEqualTo("PAID");
@@ -879,6 +887,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     assertThat(sentOrders()).isEqualTo(1);
     assertThat(invoiceStatus(invoiceId)).isEqualTo("VERIFYING");
     gateway.resolve(orderOf(invoiceId), PaymentStatus.SUCCEEDED);
+    ageAttempts(Duration.ofMinutes(5));
     jobService.runReconciliation();
     assertThat(invoiceStatus(invoiceId)).isEqualTo("PAID");
   }
@@ -1327,6 +1336,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     assertThat(gateway.cancels()).hasSize(1);
     assertThat(refused.get()).contains(ErrorCode.REFUND_VERIFICATION_PENDING);
     assertThat(classified(due)).isFalse();
+    ageAttempts(Duration.ofMinutes(5));
     classify(due);
     assertThat(classified(due)).isTrue();
   }

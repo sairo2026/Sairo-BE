@@ -11,8 +11,11 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.OperatorStepUpState;
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.PaymentSendLock;
 import jakarta.servlet.http.HttpSession;
+import java.sql.Timestamp;
 import java.time.Clock;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -111,6 +114,7 @@ public class OpsInternalTestService {
     lockSubscription(officeId);
     requireSettledPayments(officeId);
     requireInvoicesIdle(officeId);
+    requireSendersFinished(officeId);
     advisoryLock.lockForTransaction(InternalTestOffices.LOCK_PREFIX + officeId);
     boolean classified = internalTestOffices.isInternalTest(officeId);
     if (classified == "CLASSIFY".equals(action)) {
@@ -197,17 +201,52 @@ public class OpsInternalTestService {
   }
 
   private void requireInvoicesIdle(long officeId) {
-    List<Long> invoiceIds =
-        jdbcClient
-            .sql("SELECT id FROM billing_invoice WHERE office_id = :office ORDER BY id")
-            .param("office", officeId)
-            .query(Long.class)
-            .list();
-    for (Long invoiceId : invoiceIds) {
+    for (Long invoiceId : ids("billing_invoice", officeId)) {
       if (!advisoryLock.tryLockForTransaction("billing:invoice:" + invoiceId)) {
         throw new BusinessException(ErrorCode.REFUND_VERIFICATION_PENDING);
       }
     }
+  }
+
+  private void requireSendersFinished(long officeId) {
+    Instant since = clock.instant().minus(PaymentSendLock.SEND_ENDS_WITHIN);
+    boolean recentlySent =
+        Boolean.TRUE.equals(
+            jdbcClient
+                .sql(
+                    """
+                    SELECT EXISTS (
+                        SELECT FROM billing_charge_attempt a
+                          JOIN billing_invoice i ON i.id = a.invoice_id
+                         WHERE i.office_id = :office AND a.attempted_at > :since)
+                    """)
+                .param("office", officeId)
+                .param("since", Timestamp.from(since))
+                .query(Boolean.class)
+                .single());
+    if (recentlySent || importSupportPayments.hasSentSince(officeId, since)) {
+      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+    }
+    for (Long invoiceId : ids("billing_invoice", officeId)) {
+      requireNoSender(PaymentSendLock.billingInvoice(invoiceId));
+    }
+    for (Long requestId : ids("import_support_request", officeId)) {
+      requireNoSender(PaymentSendLock.importSupport(requestId));
+    }
+  }
+
+  private void requireNoSender(String sendLockKey) {
+    if (!advisoryLock.tryLockForTransaction(sendLockKey)) {
+      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+    }
+  }
+
+  private List<Long> ids(String table, long officeId) {
+    return jdbcClient
+        .sql("SELECT id FROM " + table + " WHERE office_id = :office ORDER BY id")
+        .param("office", officeId)
+        .query(Long.class)
+        .list();
   }
 
   private void requireSettledPayments(long officeId) {

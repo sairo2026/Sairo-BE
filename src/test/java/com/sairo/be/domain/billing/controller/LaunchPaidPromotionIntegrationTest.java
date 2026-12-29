@@ -1088,6 +1088,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     long invoiceId =
         jdbcTemplate.queryForObject("SELECT id FROM billing_invoice", Long.class).longValue();
     paymentGateway.resolve(orderId, PaymentStatus.SUCCEEDED);
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = attempted_at - interval '5 minutes'");
     assertThat(chargeService.reconcile(invoiceId)).isPresent();
     assertThat(paymentGateway.charges()).hasSize(2);
     assertThat(paymentGateway.charges()).allMatch(charge -> charge.amount() == 29500L);
@@ -2963,6 +2965,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(chargeService.recoverStaleProcessing(Instant.now().plus(16, ChronoUnit.MINUTES)))
         .isEqualTo(1);
     paymentGateway.resolve(paymentGateway.charges().getLast().orderId(), PaymentStatus.SUCCEEDED);
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = attempted_at - interval '5 minutes'");
     assertThat(chargeService.reconcile(invoiceId)).isPresent();
     assertThat(paymentGateway.charges()).hasSize(1);
     assertThat(

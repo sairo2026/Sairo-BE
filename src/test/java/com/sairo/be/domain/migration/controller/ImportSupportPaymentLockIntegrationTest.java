@@ -202,6 +202,7 @@ class ImportSupportPaymentLockIntegrationTest extends SupportIntegrationTestBase
     assertThat(classify()).isEqualTo(ErrorCode.PAYMENT_VERIFYING);
 
     paymentGateway.resolve(orderId(), PaymentStatus.SUCCEEDED);
+    agePayment();
     confirm().andExpect(status().isOk());
     assertThat(classify()).isNull();
   }
@@ -225,6 +226,8 @@ class ImportSupportPaymentLockIntegrationTest extends SupportIntegrationTestBase
     assertThat(spiedGateway.confirms()).hasSize(1);
 
     paymentGateway.resolve(orderId(), PaymentStatus.SUCCEEDED);
+    assertError(confirm(), ErrorCode.PAYMENT_VERIFYING);
+    agePayment();
     confirm().andExpect(status().isOk()).andExpect(jsonPath("$.status").value("PAID"));
     assertThat(spiedGateway.confirms()).hasSize(1);
     assertError(confirm(), ErrorCode.INVALID_TRANSITION);
@@ -243,6 +246,7 @@ class ImportSupportPaymentLockIntegrationTest extends SupportIntegrationTestBase
     assertThat(payments.settleUnfinished()).isZero();
 
     paymentGateway.resolve(orderId(), PaymentStatus.SUCCEEDED);
+    agePayment();
     assertThat(payments.settleUnfinished()).isEqualTo(1);
     assertThat(payments.settleUnfinished()).isZero();
 
@@ -290,6 +294,7 @@ class ImportSupportPaymentLockIntegrationTest extends SupportIntegrationTestBase
     paymentGateway.throwOnNextCharge(new IllegalStateException("timeout"));
     assertError(confirm(), ErrorCode.PAYMENT_VERIFYING);
     paymentGateway.resolve(orderId(), PaymentStatus.FAILED);
+    agePayment();
 
     assertThat(payments.settleUnfinished()).isEqualTo(1);
 
@@ -487,6 +492,7 @@ class ImportSupportPaymentLockIntegrationTest extends SupportIntegrationTestBase
             + " WHERE job_name = 'import-support-payment'"
             + " AND idempotency_key NOT LIKE '%:other-merchant:%'");
     paymentGateway.resolve(orderId(), PaymentStatus.SUCCEEDED);
+    agePayment();
 
     assertThat(payments.settleUnfinished()).isEqualTo(1);
 
@@ -515,6 +521,7 @@ class ImportSupportPaymentLockIntegrationTest extends SupportIntegrationTestBase
 
     assertThat(settled).hasValue(0);
     assertThat(refused.get()).contains(ErrorCode.PAYMENT_VERIFYING);
+    agePayment();
     assertThat(classify()).isNull();
   }
 }

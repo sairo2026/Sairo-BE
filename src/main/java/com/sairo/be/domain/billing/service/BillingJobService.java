@@ -430,7 +430,7 @@ public class BillingJobService {
           invoice.getOfficeId(),
           key,
           invoice.getNextRetryAt(),
-          () -> retry(invoice.getId(), invoice.getSubscriptionId()));
+          () -> retry(invoice.getId(), invoice.getSubscriptionId(), invoice.getNextRetryAt()));
     }
   }
 
@@ -545,7 +545,13 @@ public class BillingJobService {
                       invoice ->
                           liveChargingGuard.officeAllowedForScheduledRun(invoice.getOfficeId())
                               && !internalTestOffices.isInternalTest(invoice.getOfficeId()))
-                  .map(invoice -> () -> retry(invoice.getId(), invoice.getSubscriptionId()))
+                  .map(
+                      invoice ->
+                          () ->
+                              retry(
+                                  invoice.getId(),
+                                  invoice.getSubscriptionId(),
+                                  invoice.getNextRetryAt()))
               : Optional.empty();
       default -> Optional.empty();
     };
@@ -849,7 +855,7 @@ public class BillingJobService {
         FailureCategories.PAYMENT_METHOD_REREGISTRATION_LABEL);
   }
 
-  private void retry(Long invoiceId, Long subscriptionId) {
+  private void retry(Long invoiceId, Long subscriptionId, Instant selectedRetryAt) {
     boolean eligible =
         Boolean.TRUE.equals(
             transactionTemplate.execute(
@@ -872,7 +878,7 @@ public class BillingJobService {
                 }));
     if (eligible) {
       try {
-        chargeService.chargeScheduledRenewal(invoiceId);
+        chargeService.chargeScheduledRetry(invoiceId, selectedRetryAt);
       } catch (BusinessException e) {
         if (stopsChargeJob(e)) {
           throw e;

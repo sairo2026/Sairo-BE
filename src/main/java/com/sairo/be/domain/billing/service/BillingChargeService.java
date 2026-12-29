@@ -124,19 +124,23 @@ public class BillingChargeService {
   }
 
   public ChargeOutcome charge(Long invoiceId) {
-    return charge(invoiceId, false, null, ScheduledMode.NONE);
+    return charge(invoiceId, false, null, ScheduledMode.NONE, null);
   }
 
   public ChargeOutcome chargeScheduledRenewal(Long invoiceId) {
-    return charge(invoiceId, false, null, ScheduledMode.RENEWAL);
+    return charge(invoiceId, false, null, ScheduledMode.RENEWAL, null);
+  }
+
+  public ChargeOutcome chargeScheduledRetry(Long invoiceId, Instant selectedRetryAt) {
+    return charge(invoiceId, false, null, ScheduledMode.RENEWAL, selectedRetryAt);
   }
 
   public ChargeOutcome chargeScheduledFirst(Long invoiceId) {
-    return charge(invoiceId, false, null, ScheduledMode.FIRST);
+    return charge(invoiceId, false, null, ScheduledMode.FIRST, null);
   }
 
   public ChargeOutcome chargeFirstPayment(Long invoiceId, FirstPaymentRequest request) {
-    return charge(invoiceId, true, request, ScheduledMode.NONE);
+    return charge(invoiceId, true, request, ScheduledMode.NONE, null);
   }
 
   private enum ScheduledMode {
@@ -146,13 +150,28 @@ public class BillingChargeService {
   }
 
   private ChargeOutcome charge(
-      Long invoiceId, boolean firstPayment, FirstPaymentRequest request, ScheduledMode mode) {
+      Long invoiceId,
+      boolean firstPayment,
+      FirstPaymentRequest request,
+      ScheduledMode mode,
+      Instant selectedRetryAt) {
     liveChargingGuard.requireChargeAllowed();
-    try (PaymentSendLock.Held held =
-        paymentSendLock.hold(PaymentSendLock.billingInvoice(invoiceId))) {
+    try (PaymentSendLock.Held held = holdSending(invoiceId, mode)) {
       Prepared prepared =
-          transactionTemplate.execute(status -> prepare(invoiceId, firstPayment, request, mode));
+          transactionTemplate.execute(
+              status -> prepare(invoiceId, firstPayment, request, mode, selectedRetryAt));
       return sendAndApply(held, invoiceId, prepared);
+    }
+  }
+
+  private PaymentSendLock.Held holdSending(Long invoiceId, ScheduledMode mode) {
+    try {
+      return paymentSendLock.hold(PaymentSendLock.billingInvoice(invoiceId));
+    } catch (BusinessException e) {
+      if (mode != ScheduledMode.NONE && e.getErrorCode() == ErrorCode.PAYMENT_VERIFYING) {
+        throw new BusinessException(ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
+      }
+      throw e;
     }
   }
 
@@ -166,7 +185,7 @@ public class BillingChargeService {
                 // The office-scoped subscription lock must cover both confirmation and attempt
                 // creation.
                 validateLockedSubscription.run();
-                return prepare(invoiceId, false, null, ScheduledMode.NONE);
+                return prepare(invoiceId, false, null, ScheduledMode.NONE, null);
               });
       return sendAndApply(held, invoiceId, prepared);
     }
@@ -349,7 +368,8 @@ public class BillingChargeService {
                 transactionTemplate.execute(
                     status -> {
                       lockSubscriptionOf(invoiceId);
-                      if (!senderFinished(invoiceId)) {
+                      if (!sendingTimePassed(inFlight.get().attemptId())
+                          || !senderFinished(invoiceId)) {
                         return null;
                       }
                       return apply(
@@ -358,6 +378,11 @@ public class BillingChargeService {
                           inFlight.get().attemptedAt(),
                           result);
                     })));
+  }
+
+  private boolean sendingTimePassed(Long attemptId) {
+    Instant attemptedAt = attemptRepository.findById(attemptId).orElseThrow().getAttemptedAt();
+    return !clock.instant().isBefore(attemptedAt.plus(PaymentSendLock.SEND_ENDS_WITHIN));
   }
 
   private boolean senderFinished(Long invoiceId) {
@@ -410,7 +435,11 @@ public class BillingChargeService {
   }
 
   private Prepared prepare(
-      Long invoiceId, boolean firstPayment, FirstPaymentRequest request, ScheduledMode mode) {
+      Long invoiceId,
+      boolean firstPayment,
+      FirstPaymentRequest request,
+      ScheduledMode mode,
+      Instant selectedRetryAt) {
     Long subscriptionId = lockSubscriptionOf(invoiceId);
     BillingInvoice invoice =
         invoiceRepository
@@ -449,7 +478,8 @@ public class BillingChargeService {
         || invoice.getStatus() == InvoiceStatus.VERIFYING) {
       throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
     }
-    if (!invoice.isUnpaid()) {
+    if (!invoice.isUnpaid()
+        || (selectedRetryAt != null && !selectedRetryAt.equals(invoice.getNextRetryAt()))) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     if ("SUBSCRIPTION".equals(invoice.getInvoiceKind())
@@ -474,8 +504,7 @@ public class BillingChargeService {
     BillingChargeAttempt attempt =
         attemptRepository.saveAndFlush(
             last.filter(BillingChargeAttempt::isOrderNotFound)
-                .filter(missing -> missing.provenance().equals(route.provenance()))
-                .map(this::sameOrderAgain)
+                .map(missing -> sameOrderAgain(missing, route.provenance(), customer))
                 .orElseGet(() -> newOrder(invoiceId, last, route.provenance())));
     invoice.markProcessing();
     invoiceRepository.saveAndFlush(invoice);
@@ -491,8 +520,21 @@ public class BillingChargeService {
             attempt.getIdempotencyKey()));
   }
 
-  private BillingChargeAttempt sameOrderAgain(BillingChargeAttempt missing) {
-    missing.resend(clock.instant());
+  private BillingChargeAttempt sameOrderAgain(
+      BillingChargeAttempt missing, PgProvenance provenance, BillingCustomer customer) {
+    if (!missing.provenance().equals(provenance)) {
+      log.error(
+          "주문 없음으로 닫힌 결제의 출처가 지금 자격증명과 달라 보내지 않습니다. invoiceId={} reason=order_on_hold",
+          missing.getInvoiceId());
+      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+    }
+    queryRepository.recordClosedRound(missing.getId());
+    Instant registeredAt = customer.getBillingKeyRegisteredAt();
+    if (registeredAt != null && registeredAt.isAfter(missing.getAttemptedAt())) {
+      missing.resendWithNewKey(tokenGenerator.uuid(), clock.instant());
+    } else {
+      missing.resend(clock.instant());
+    }
     return missing;
   }
 

@@ -183,6 +183,8 @@ class BillingJobIntegrationTest extends AuthIntegrationTestBase {
     String orderId =
         jdbcTemplate.queryForObject("SELECT pg_order_id FROM billing_charge_attempt", String.class);
     gateway.resolve(orderId, PaymentStatus.SUCCEEDED);
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = attempted_at - interval '5 minutes'");
     jobService.runReconciliation();
     assertThat(jdbcTemplate.queryForObject("SELECT status FROM billing_invoice", String.class))
         .isEqualTo("PAID");
@@ -204,6 +206,8 @@ class BillingJobIntegrationTest extends AuthIntegrationTestBase {
     String orderId =
         jdbcTemplate.queryForObject("SELECT pg_order_id FROM billing_charge_attempt", String.class);
     gateway.resolve(orderId, PaymentStatus.FAILED);
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = attempted_at - interval '5 minutes'");
     jobService.runReconciliation();
     assertThat(jdbcTemplate.queryForObject("SELECT status FROM billing_invoice", String.class))
         .isEqualTo("FAILED");

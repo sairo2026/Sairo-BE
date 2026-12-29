@@ -1,5 +1,6 @@
 package com.sairo.be.domain.billing.service;
 
+import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.global.port.PaymentGateway;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
 import com.sairo.be.global.port.PaymentGateway.TransactionSnapshot;
@@ -140,7 +141,9 @@ public class BillingReconciliationService {
     Instant from = TimeRules.startOfDisplayDay(businessDate);
     Instant to = TimeRules.endOfDisplayDayExclusive(businessDate);
     List<Entry> entries = new java.util.ArrayList<>(unknownPgTransactions(from, to));
-    for (ChargeRow charge : charges(from, to)) {
+    List<ChargeRow> closed = new java.util.ArrayList<>(charges(from, to));
+    closed.addAll(ordersSentAgainAfterClosing(from, to));
+    for (ChargeRow charge : closed) {
       TransactionSnapshot snapshot = lookup(charge.orderId(), charge.provenance());
       Entry entry = chargeEntry(charge, snapshot);
       if (entry != null) {
@@ -346,7 +349,9 @@ public class BillingReconciliationService {
     boolean internalSuccess = "SUCCESS".equals(charge.result());
     Long pgBalance = pgBalance(snapshot);
     String status;
-    if (snapshot.status() == PaymentStatus.VERIFYING) {
+    if (snapshot.status() == PaymentStatus.VERIFYING
+        || "PROCESSING".equals(charge.result())
+        || "VERIFYING".equals(charge.result())) {
       status = "VERIFYING";
     } else if (snapshot.status() == PaymentStatus.SUCCEEDED) {
       if (!internalSuccess) {
@@ -499,6 +504,20 @@ public class BillingReconciliationService {
             CHARGE_SELECT
                 + " WHERE a.result IN ('SUCCESS','FAILED') AND a.resolved_at >= :from"
                 + " AND a.resolved_at < :to ORDER BY a.id")
+        .param("from", Timestamp.from(from))
+        .param("to", Timestamp.from(to))
+        .query(BillingReconciliationService::mapCharge)
+        .list();
+  }
+
+  private List<ChargeRow> ordersSentAgainAfterClosing(Instant from, Instant to) {
+    return jdbcClient
+        .sql(
+            CHARGE_SELECT
+                + " WHERE a.id IN (SELECT split_part(j.idempotency_key, ':', 2)::bigint"
+                + " FROM system_job_run j WHERE j.job_name = :job AND j.finished_at >= :from"
+                + " AND j.finished_at < :to) ORDER BY a.id")
+        .param("job", BillingQueryRepository.CLOSED_ROUND)
         .param("from", Timestamp.from(from))
         .param("to", Timestamp.from(to))
         .query(BillingReconciliationService::mapCharge)

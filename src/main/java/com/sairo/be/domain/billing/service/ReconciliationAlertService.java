@@ -3,8 +3,16 @@ package com.sairo.be.domain.billing.service;
 import com.sairo.be.global.port.MailDeliveryException;
 import com.sairo.be.global.port.MailSender;
 import com.sairo.be.global.port.MailSender.MailMessage;
+import com.sairo.be.global.port.PaymentGateway;
+import com.sairo.be.global.port.PaymentGatewayRouter;
+import com.sairo.be.global.port.PgAccess;
+import com.sairo.be.global.port.PgEnvironment;
+import com.sairo.be.global.port.PgProvenance;
+import com.sairo.be.global.port.PgRoute;
 import com.sairo.be.global.support.SecurityEventLog;
 import com.sairo.be.global.support.TimeRules;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
@@ -76,6 +84,7 @@ public class ReconciliationAlertService {
     REFUND_OVER_LIMIT,
     LEGAL_WITHDRAWAL_PENDING,
     UNDETERMINED_CHARGE,
+    CHARGE_ORDER_ON_HOLD,
     UNDETERMINED_REFUND,
     UNDETERMINED_ENTRY,
     LAUNCH_PAID_BENEFIT_UNRECORDED,
@@ -98,16 +107,19 @@ public class ReconciliationAlertService {
 
   private final JdbcClient jdbcClient;
   private final SystemJobRunService jobRunService;
+  private final PaymentGatewayRouter paymentGatewayRouter;
   private final MailSender mailSender;
   private final String alertEmail;
 
   public ReconciliationAlertService(
       JdbcClient jdbcClient,
       SystemJobRunService jobRunService,
+      PaymentGatewayRouter paymentGatewayRouter,
       MailSender mailSender,
       @Value("${sairo.ops.alert-email:}") String alertEmail) {
     this.jdbcClient = jdbcClient;
     this.jobRunService = jobRunService;
+    this.paymentGatewayRouter = paymentGatewayRouter;
     this.mailSender = mailSender;
     this.alertEmail = alertEmail == null ? "" : alertEmail.strip();
   }
@@ -279,6 +291,7 @@ public class ReconciliationAlertService {
     refundOverLimit(alerts);
     legalWithdrawalPending(now, alerts);
     undeterminedCharges(now, alerts);
+    chargeOrdersOnHold(alerts);
     undeterminedRefunds(now, alerts);
     undeterminedEntries(now, alerts);
     launchPaidBenefitUnrecorded(alerts);
@@ -427,6 +440,52 @@ public class ReconciliationAlertService {
       undetermined(Type.UNDETERMINED_CHARGE, "invoice:" + row.get("id"), since.toInstant(), now)
           .ifPresent(alerts::add);
     }
+  }
+
+  private void chargeOrdersOnHold(List<Alert> alerts) {
+    jdbcClient
+        .sql(
+            """
+            SELECT i.id, a.pg_environment, a.pg_merchant_id, a.pg_credential_ref,
+                   c.billing_key_pg_environment, c.billing_key_pg_merchant_id,
+                   c.billing_key_pg_credential_ref
+              FROM billing_invoice i
+              JOIN billing_customer c
+                ON c.office_id = i.office_id AND c.billing_key_encrypted IS NOT NULL
+              JOIN LATERAL (
+                   SELECT l.* FROM billing_charge_attempt l
+                    WHERE l.invoice_id = i.id ORDER BY l.attempt_no DESC LIMIT 1) a ON TRUE
+             WHERE i.status = 'FAILED' AND a.result = 'FAILED' AND a.failure_reason = :missing
+             ORDER BY i.id
+            """)
+        .param("missing", PaymentGateway.ORDER_NOT_FOUND)
+        .query(
+            (row, n) -> {
+              PgProvenance sent = provenance(row, "pg_");
+              PgRoute route =
+                  paymentGatewayRouter.forRecorded(
+                      provenance(row, "billing_key_pg_"), PgAccess.CHARGE);
+              return route.isUsable() && !sent.equals(route.provenance()) ? row.getLong("id") : 0L;
+            })
+        .list()
+        .stream()
+        .filter(invoiceId -> invoiceId > 0)
+        .map(
+            invoiceId ->
+                new Alert(
+                    Type.CHARGE_ORDER_ON_HOLD,
+                    Severity.CRITICAL,
+                    "invoice:" + invoiceId,
+                    "주문 없음으로 닫힌 결제의 상점·자격 증명이 지금과 달라 재결제를 보류함. 원래 상점에서 승인 여부를 확인해야 함"))
+        .forEach(alerts::add);
+  }
+
+  private static PgProvenance provenance(ResultSet row, String prefix) throws SQLException {
+    String environment = row.getString(prefix + "environment");
+    return PgProvenance.of(
+        environment == null ? null : PgEnvironment.valueOf(environment),
+        row.getString(prefix + "merchant_id"),
+        row.getString(prefix + "credential_ref"));
   }
 
   private void legalWithdrawalPending(Instant now, List<Alert> alerts) {
