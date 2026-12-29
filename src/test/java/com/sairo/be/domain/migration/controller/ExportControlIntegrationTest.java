@@ -15,6 +15,7 @@ import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -83,6 +84,23 @@ class ExportControlIntegrationTest extends ExportIntegrationTestBase {
         assertThat(actual)
             .as(source.table())
             .isEqualTo(INTERNAL_COLUMNS.getOrDefault(source.table(), Set.of()));
+      }
+    }
+  }
+
+  @Test
+  void 내보내는_열은_표에_있는_순서라_새_열은_맨_뒤에_붙는다() {
+    for (ExportTables table : ExportTables.values()) {
+      for (ExportTables.Source source : table.sources()) {
+        List<String> ordered =
+            new ArrayList<>(
+                jdbcTemplate.queryForList(
+                    "SELECT column_name FROM information_schema.columns WHERE table_schema ="
+                        + " 'public' AND table_name = ? ORDER BY ordinal_position",
+                    String.class,
+                    source.table()));
+        ordered.retainAll(source.columns());
+        assertThat(source.columns()).as(source.table()).isEqualTo(ordered);
       }
     }
   }

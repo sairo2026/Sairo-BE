@@ -10,11 +10,11 @@ public enum ExportTables {
       office(
           "property",
           "id, category_id, name, address, address_detail, exclusive_area_sqm, supply_area_sqm,"
-              + " common_area_sqm, land_area_sqm, gross_floor_area_sqm, move_in_date,"
+              + " land_area_sqm, gross_floor_area_sqm, move_in_date,"
               + " move_in_negotiable, maintenance_fee_amount, maintenance_fee_items,"
               + " occupancy_status, description, memo, reference_lease_end_date,"
               + " reference_lease_end_source, managing_membership_id, duplicate_override_reason,"
-              + " registration_stage, created_at, updated_at, deleted_at"),
+              + " registration_stage, created_at, updated_at, deleted_at, common_area_sqm"),
       child(
           "property_offer",
           "id, property_id, deal_type, status, sale_price, deposit_amount, monthly_rent_amount,"
@@ -48,8 +48,8 @@ public enum ExportTables {
       office(
           "customer",
           "id, is_corporation, name, managing_membership_id, phone, secondary_phone, email, memo,"
-              + " data_source, data_purpose, processing_basis, retention_until, deleted_at,"
-              + " created_at, updated_at"),
+              + " data_source, data_purpose, retention_until, deleted_at, created_at,"
+              + " updated_at, processing_basis"),
       child(
           "customer_consultation",
           "id, customer_id, occurred_at, author_membership_id, content, consultation_type,"
@@ -145,9 +145,9 @@ public enum ExportTables {
       child(
           "visit_schedule_item",
           "id, coordination_id, candidate_property_id, scheduled_start_at, scheduled_end_at,"
-              + " travel_starts_at, travel_ends_at, sort_order, result, result_recorded_at,"
+              + " sort_order, result, result_recorded_at,"
               + " actual_visited_at, result_recorded_by_membership_id, correction_reason,"
-              + " previous_result, created_at",
+              + " previous_result, created_at, travel_starts_at, travel_ends_at",
           " JOIN visit_coordination v ON v.id = t.coordination_id",
           "v"));
 
