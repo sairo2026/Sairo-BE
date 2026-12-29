@@ -40,7 +40,7 @@ class ViewPreferenceIntegrationTest extends CustomerIntegrationTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.version").value(2));
     assertError(mockMvc.perform(jsonPutAs(URL, FIRST, pc, 1)), ErrorCode.VERSION_CONFLICT)
-        .andExpect(jsonPath("$.details.currentVersion").value(2));
+        .andExpect(jsonPath("$.currentVersion").value(2));
     mockMvc
         .perform(deleteAs(URL, pc).header("If-Match", "2"))
         .andExpect(status().isOk())

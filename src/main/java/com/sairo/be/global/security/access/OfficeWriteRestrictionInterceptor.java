@@ -71,6 +71,8 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
               "/api/tasks/**",
               "/api/work/**",
               "/api/quick-records/**",
+              "/api/view-preferences/**",
+              "/api/home/recent",
               "/api/offices/current/memberships/*/work-handover",
               "/api/settlements/**",
               "/api/entity-lifecycle-events/**",

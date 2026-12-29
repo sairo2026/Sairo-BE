@@ -94,6 +94,8 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "POST /api/customers/search",
           "POST /api/customers/slice",
           "POST /api/customers/count",
+          "POST /api/customers/filter",
+          "POST /api/tasks/slice",
           "POST /api/contracts/search");
 
   // 승인된 구성원이 가드 밖에서 호출하는 기존 변경 경로를 명시한다.
@@ -170,7 +172,8 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "/api/customer-consultations/1", "{}");
 
   @Autowired
-  @Qualifier("requestMappingHandlerMapping") private RequestMappingHandlerMapping handlerMapping;
+  @Qualifier("requestMappingHandlerMapping")
+  private RequestMappingHandlerMapping handlerMapping;
 
   private static String taskBody(long assignee) {
     return "{\"title\":\"제한 시험\",\"assigneeMembershipId\":"
