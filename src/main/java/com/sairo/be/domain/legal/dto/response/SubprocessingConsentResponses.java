@@ -12,11 +12,9 @@ public final class SubprocessingConsentResponses {
   public record Current(
       String noticeVersion,
       String noticeBody,
-      String noticeSha256,
       OffsetDateTime noticeEffectiveAt,
       String providerListVersion,
       String providerListBody,
-      String providerListSha256,
       OffsetDateTime providerListEffectiveAt) {}
 
   @Schema(description = "체크 항목 문구와 승인 상태. INTERNAL_CONFIRMED는 내부 확정이며 외부 법률 검토 완료가 아니다")
@@ -47,7 +45,6 @@ public final class SubprocessingConsentResponses {
           java.time.LocalDate graceEndsOn,
       @Schema(description = "이행 기간 중인지. 출시 가드가 켜진 운영 구성에서는 항상 false이며 필수 동의가 없으면 이행 기간과 무관하게 제한된다")
           boolean graceActive,
-      @Schema(description = "이행 기간 종료 뒤 재위탁 동의 제한에 적용하는 정책") String postGracePolicy,
       @Schema(description = "지금 이 사무소의 고객 개인정보 신규 저장이 재위탁 동의 부족으로 막혀 있는지") boolean restricted,
       @Schema(description = "신규 승인 사무소에 제한을 적용하는 시행일(서울 기준 날짜). 설정이 없으면 null", nullable = true)
           java.time.LocalDate effectiveOn,
@@ -69,7 +66,6 @@ public final class SubprocessingConsentResponses {
       String noticeVersion,
       String providerListVersion,
       String copyVersion,
-      Long recordedByMembershipId,
       String recordedByName,
       OffsetDateTime recordedAt) {}
 

@@ -201,7 +201,7 @@ class OfficeSubprocessingConsentIntegrationTest extends PropertyIntegrationTestB
         .andExpect(jsonPath("$.open").value(false))
         .andExpect(jsonPath("$.graceActive").value(false))
         .andExpect(jsonPath("$.graceEndsOn").doesNotExist())
-        .andExpect(jsonPath("$.postGracePolicy").value("UNDECIDED"))
+        .andExpect(jsonPath("$.postGracePolicy").doesNotExist())
         .andExpect(jsonPath("$.current").doesNotExist());
     assertError(
         mockMvc.perform(jsonPostAs(URL, consentBody(BOTH), cookie)), ErrorCode.FEATURE_NOT_OPEN);
@@ -309,7 +309,17 @@ class OfficeSubprocessingConsentIntegrationTest extends PropertyIntegrationTestB
         .andExpect(jsonPath("$.items.length()").value(4))
         .andExpect(jsonPath("$.items[0].eventType").value("CONSENT"))
         .andExpect(jsonPath("$.items[1].eventType").value("WITHDRAWAL"))
-        .andExpect(jsonPath("$.items[1].purposeCode").value("CUSTOMER_EMAIL_VERIFICATION"));
+        .andExpect(jsonPath("$.items[1].purposeCode").value("CUSTOMER_EMAIL_VERIFICATION"))
+        .andExpect(jsonPath("$.items[1].id").isNumber())
+        .andExpect(jsonPath("$.items[1].recordedByName").isString())
+        .andExpect(jsonPath("$.items[1].recordedByMembershipId").doesNotExist());
+    mockMvc
+        .perform(authedGet(URL, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.current.noticeBody").isString())
+        .andExpect(jsonPath("$.current.providerListBody").isString())
+        .andExpect(jsonPath("$.current.noticeSha256").doesNotExist())
+        .andExpect(jsonPath("$.current.providerListSha256").doesNotExist());
 
     assertThatThrownBy(
             () ->

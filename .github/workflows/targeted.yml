@@ -67,6 +67,8 @@ jobs:
             *OperatorRegistrationReviewIntegrationTest
             *DatabaseRuntimePolicyTest
             *V13UpgradeTest
+            *OfficeSubprocessing*
+            *SubprocessingConsent*
         run: |
           set -euo pipefail
           args=()
