@@ -1393,6 +1393,36 @@ class ScalePerformanceTest {
           }
 
           RequestProbe.write();
+          if (RequestProbe.ENABLED) {
+            StringBuilder nameSort = new StringBuilder("kind,sort,call,status,ms\n");
+            for (String kind : List.of("LARGE", "MID")) {
+              int actor = 0;
+              while (!kind.equals(actors.get(actor).get("kind"))) {
+                actor++;
+              }
+              for (String sort : List.of("", "\"sort\":\"name,asc\"")) {
+                for (int n = 0; n < 12; n++) {
+                  long started = System.nanoTime();
+                  var result =
+                      mixedHttp(
+                          sliceBody(
+                              cookies.get(actor),
+                              "/api/properties/slice",
+                              sort,
+                              "\"page\":0,\"size\":25"));
+                  nameSort.append(
+                      String.format(
+                          "%s,%s,%d,%d,%.1f%n",
+                          kind,
+                          sort.isEmpty() ? "default" : "name",
+                          n,
+                          result.status(),
+                          (System.nanoTime() - started) / 1e6));
+                }
+              }
+            }
+            PerfReport.write("name-sort.csv", nameSort.toString());
+          }
           writeMixedTimeline(samples, began, beganEpochMillis, importTiming);
           if (!judgeSweep(sweepSamples, began, importTiming)) {
             failures++;
