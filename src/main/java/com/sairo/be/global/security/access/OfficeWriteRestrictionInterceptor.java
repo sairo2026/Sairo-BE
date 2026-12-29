@@ -43,7 +43,8 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
               "/api/customers/count",
               "/api/properties/count-jobs",
               "/api/customers/count-jobs",
-              "/api/contracts/search")
+              "/api/contracts/search",
+              "/api/contracts/slice")
           .stream()
           .map(PARSER::parse)
           .toList();
@@ -79,7 +80,8 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
               "/api/visit-schedule-items/**",
               "/api/cobrokerage-offers/*/accept",
               "/api/offices/current/expiry-notice-policy",
-              "/api/offices/current/contract-notice-timings/**")
+              "/api/offices/current/contract-notice-timings/**",
+              "/api/offices/current/contract-checklist")
           .stream()
           .map(PARSER::parse)
           .toList();
