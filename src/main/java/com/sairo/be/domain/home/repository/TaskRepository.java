@@ -127,7 +127,6 @@ public class TaskRepository {
           relatedPropertyId,
           null,
           null,
-          null,
           null);
     }
 
@@ -143,7 +142,6 @@ public class TaskRepository {
           statuses,
           excludeContract,
           assistantMembershipId,
-          null,
           null,
           null,
           null,

@@ -654,7 +654,7 @@ public class TaskService {
     return time == null ? null : time.format(HH_MM);
   }
 
-  private static TaskResponse response(TaskRow row) {
+  private TaskResponse response(TaskRow row) {
     return new TaskResponse(
         row.id(),
         row.officeId(),
