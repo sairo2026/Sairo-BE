@@ -141,6 +141,59 @@ class GuestEmailFeedbackStoreIntegrationTest extends VisitIntegrationTestBase {
     assertThat(suppressions(subject)).isZero();
   }
 
+  @Test
+  void 고객을_보관한_뒤_도착한_수신_거부도_남아_복원한_뒤_다시_보내지_않는다() throws Exception {
+    Subject subject = subject();
+    UUID send =
+        store.reserve(subject.office(), subject.customer(), subject.link(), ADDRESS).orElseThrow();
+    store.completeSafely(send, "late-complaint", Outcome.ACCEPTED);
+    mockMvc
+        .perform(deleteAs("/api/customers/" + subject.customer(), subject.cookie()))
+        .andExpect(status().isNoContent());
+    store.purge(Instant.now());
+
+    store.record(null, "late-complaint", ADDRESS, Outcome.COMPLAINT);
+
+    assertThat(suppressions(subject)).isEqualTo(1);
+    mockMvc
+        .perform(
+            jsonPostAs("/api/customers/" + subject.customer() + "/restore", "{}", subject.cookie()))
+        .andExpect(status().isOk());
+    assertThatThrownBy(
+            () -> store.reserve(subject.office(), subject.customer(), subject.link(), ADDRESS))
+        .isInstanceOf(BusinessException.class);
+    jdbcTemplate.update(
+        "DELETE FROM guest_email_suppression WHERE customer_id = ?", subject.customer());
+    assertThat(store.reserve(subject.office(), subject.customer(), subject.link(), ADDRESS))
+        .isPresent();
+  }
+
+  @Test
+  void 보관한_고객의_발송_기록도_구십_일이_지나면_지우고_종료된_사무소의_결과는_남기지_않는다() throws Exception {
+    Subject subject = subject();
+    UUID send =
+        store.reserve(subject.office(), subject.customer(), subject.link(), ADDRESS).orElseThrow();
+    store.completeSafely(send, "expired-feedback", Outcome.ACCEPTED);
+    mockMvc
+        .perform(deleteAs("/api/customers/" + subject.customer(), subject.cookie()))
+        .andExpect(status().isNoContent());
+    store.purge(Instant.now().plus(89, ChronoUnit.DAYS));
+    assertThat(sends(send)).isEqualTo(1);
+
+    jdbcTemplate.update("UPDATE office SET closed_at = now() WHERE id = ?", subject.office());
+    store.record(send, "expired-feedback", ADDRESS, Outcome.COMPLAINT);
+    assertThat(suppressions(subject)).isZero();
+    jdbcTemplate.update("UPDATE office SET closed_at = NULL WHERE id = ?", subject.office());
+
+    store.purge(Instant.now().plus(91, ChronoUnit.DAYS));
+    assertThat(sends(send)).isZero();
+  }
+
+  private Long sends(UUID id) {
+    return jdbcTemplate.queryForObject(
+        "SELECT COUNT(*) FROM guest_email_delivery_feedback WHERE id = ?", Long.class, id);
+  }
+
   private Long suppressions(Subject subject) {
     return jdbcTemplate.queryForObject(
         "SELECT COUNT(*) FROM guest_email_suppression WHERE office_id = ? AND customer_id = ?",

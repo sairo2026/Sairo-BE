@@ -125,6 +125,22 @@ class RecordChangeIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
+  void 매물의_담당자만_비워도_수정_이력에_남는다() throws Exception {
+    long property = createProperty(cookie, "담당 매물", categoryIdOf("APARTMENT"));
+    patchProperty(property, "", "{\"managingMembershipId\":" + member + "}");
+    assertThat(fields("PROPERTY", property)).isEmpty();
+
+    patchProperty(property, "", "{\"managingMembershipId\":null}");
+    patchProperty(property, "", "{\"managingMembershipId\":null}");
+
+    assertThat(fields("PROPERTY", property)).containsExactly("managingMembershipId");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT managing_membership_id FROM property WHERE id = ?", Long.class, property))
+        .isNull();
+  }
+
+  @Test
   void 소유자_연결은_고객과_매물_양쪽에_남는다() throws Exception {
     long customer = insertCustomer(office, member, "소유자");
     long property = createProperty(cookie, "소유 매물", categoryIdOf("APARTMENT"));

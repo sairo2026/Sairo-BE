@@ -15,12 +15,17 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
 class CalendarIntegrationTest extends CustomerIntegrationTestBase {
 
   private static final String RANGE = "from=2027-01-01&to=2027-01-31";
+
+  @Autowired private PlatformTransactionManager transactions;
 
   private long task(TestData.Staff staff, String title, String date, String time, String status) {
     return jdbcTemplate.queryForObject(
@@ -310,6 +315,22 @@ class CalendarIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(feeDone(cookie)).isFalse();
     feeRevision(fee, "ADJUSTED", LocalDate.now().plusYears(1).toString(), 10, member);
     assertThat(feeDone(cookie)).isFalse();
+  }
+
+  @Test
+  void 달력의_납부_일정은_잔금까지_날짜_색인으로_찾는다() {
+    List<String> plan =
+        new TransactionTemplate(transactions)
+            .execute(
+                status -> {
+                  jdbcTemplate.execute("SET LOCAL enable_seqscan = off");
+                  return jdbcTemplate.queryForList(
+                      "EXPLAIN SELECT contract_id FROM contract_payment_schedule WHERE"
+                          + " scheduled_date BETWEEN '2027-01-01' AND '2027-01-31'",
+                      String.class);
+                });
+
+    assertThat(String.join("\n", plan)).contains("ix_contract_payment_schedule_date");
   }
 
   @Test
