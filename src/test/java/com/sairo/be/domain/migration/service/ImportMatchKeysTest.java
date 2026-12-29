@@ -7,6 +7,8 @@ import org.junit.jupiter.api.Test;
 
 class ImportMatchKeysTest {
 
+  private static final String LETTERS = " \t\n\u000B\f\r\u0085\u00A0\u3000-0189가나AZİ";
+
   @Test
   void 공백_제거와_숫자_추출은_모든_문자에서_정규식_결과와_같다() {
     for (int code = 0; code <= Character.MAX_VALUE; code++) {
@@ -20,7 +22,7 @@ class ImportMatchKeysTest {
     for (int round = 0; round < 5_000; round++) {
       StringBuilder text = new StringBuilder();
       for (int i = random.nextInt(12); i > 0; i--) {
-        text.append(" \t\n\u000B\f\r\u0085\u00A0\u3000-0189가나AZİ".charAt(random.nextInt(21)));
+        text.append(LETTERS.charAt(random.nextInt(LETTERS.length())));
       }
       assertSameAsPattern(text.toString());
     }
