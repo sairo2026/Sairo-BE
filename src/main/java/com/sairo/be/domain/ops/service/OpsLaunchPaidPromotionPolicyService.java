@@ -290,7 +290,7 @@ public class OpsLaunchPaidPromotionPolicyService {
                   JOIN billing_flat_rate_contract c ON c.id = cl.contract_id
                   LEFT JOIN billing_launch_paid_promotion_benefit b ON b.contract_id = cl.contract_id
                   LEFT JOIN billing_launch_paid_promotion_withdrawal w ON w.contract_id = cl.contract_id
-                 WHERE cl.program_code = :program
+                 WHERE cl.program_code = :program AND NOT billing_internal_test_office(cl.office_id)
                  GROUP BY c.plan_code ORDER BY c.plan_code
                 """)
             .param("program", program)
@@ -300,6 +300,7 @@ public class OpsLaunchPaidPromotionPolicyService {
                         rs.getString("plan_code"), rs.getLong("claimed"), rs.getLong("first_paid")))
             .list();
     Integer capacity = currentCapacity(program);
+    long issued = policies.issued(program);
     return jdbc.sql(
             """
             SELECT count(*) FILTER (WHERE w.contract_id IS NULL) AS claimed,
@@ -311,6 +312,7 @@ public class OpsLaunchPaidPromotionPolicyService {
                       FROM billing_launch_paid_promotion_benefit_failure f
                       JOIN billing_launch_paid_promotion_claim fc ON fc.office_id = f.office_id
                      WHERE fc.program_code = :program
+                       AND NOT billing_internal_test_office(fc.office_id)
                        AND NOT EXISTS (
                            SELECT FROM billing_launch_paid_promotion_benefit fb
                             WHERE fb.office_id = f.office_id)) AS unresolved_benefit_failures,
@@ -322,12 +324,13 @@ public class OpsLaunchPaidPromotionPolicyService {
                          JOIN billing_launch_paid_promotion_benefit nb ON nb.office_id = i.office_id
                          JOIN billing_launch_paid_promotion_claim ncl ON ncl.contract_id = nb.contract_id
                         WHERE ncl.program_code = :program AND i.invoice_kind = 'SUBSCRIPTION'
-                          AND i.status = 'PAID' AND i.id <> nb.first_invoice_id), 0)
+                          AND i.status = 'PAID' AND i.id <> nb.first_invoice_id
+                          AND NOT billing_internal_test_office(i.office_id)), 0)
                        AS normal_renewal_revenue
               FROM billing_launch_paid_promotion_claim cl
               LEFT JOIN billing_launch_paid_promotion_benefit b ON b.contract_id = cl.contract_id
               LEFT JOIN billing_launch_paid_promotion_withdrawal w ON w.contract_id = cl.contract_id
-             WHERE cl.program_code = :program
+             WHERE cl.program_code = :program AND NOT billing_internal_test_office(cl.office_id)
             """)
         .param("program", program)
         .query(
@@ -337,7 +340,7 @@ public class OpsLaunchPaidPromotionPolicyService {
                   id,
                   program,
                   capacity,
-                  capacity == null ? null : (int) Math.max(0, capacity - claimed),
+                  capacity == null ? null : (int) Math.max(0, capacity - issued),
                   claimed,
                   rs.getLong("first_paid"),
                   rs.getLong("awaiting_first_payment"),
@@ -347,6 +350,7 @@ public class OpsLaunchPaidPromotionPolicyService {
                   rs.getLong("normal_renewal_revenue"),
                   rs.getLong("withdrawn"),
                   rs.getLong("unresolved_benefit_failures"),
+                  Math.max(0, issued - claimed),
                   plans);
             })
         .single();
@@ -614,6 +618,7 @@ public class OpsLaunchPaidPromotionPolicyService {
       long normalRenewalRevenueWon,
       long withdrawn,
       long unresolvedBenefitFailures,
+      long internalTestClaimed,
       List<PlanIssuance> plans) {}
 
   public record ContractWithdrawal(

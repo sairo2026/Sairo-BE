@@ -133,9 +133,13 @@ public class OpsLaunchPromotionPolicyService {
     }
     return jdbc.sql(
             """
-            SELECT count(*) AS recorded,
-                   count(*) FILTER (WHERE e.status = 'ACTIVATED') AS activated,
-                   count(t.office_id) AS trials
+            SELECT count(*) AS issued,
+                   count(*) FILTER (
+                       WHERE NOT billing_internal_test_office(e.office_id)) AS recorded,
+                   count(*) FILTER (WHERE e.status = 'ACTIVATED'
+                       AND NOT billing_internal_test_office(e.office_id)) AS activated,
+                   count(t.office_id) FILTER (
+                       WHERE NOT billing_internal_test_office(e.office_id)) AS trials
               FROM billing_launch_promotion_enrollment e
               LEFT JOIN billing_launch_trial_entitlement t ON t.office_id = e.office_id
              WHERE e.policy_revision_id = :id AND e.offer = 'GENERAL'
@@ -143,16 +147,16 @@ public class OpsLaunchPromotionPolicyService {
         .param("id", id)
         .query(
             (rs, row) -> {
+              long issued = rs.getLong("issued");
               long recorded = rs.getLong("recorded");
               return new Issuance(
                   id,
                   policy.capacity(),
-                  policy.capacity() == null
-                      ? null
-                      : (int) Math.max(0, policy.capacity() - recorded),
+                  policy.capacity() == null ? null : (int) Math.max(0, policy.capacity() - issued),
                   recorded,
                   rs.getLong("activated"),
-                  rs.getLong("trials"));
+                  rs.getLong("trials"),
+                  issued - recorded);
             })
         .single();
   }
@@ -371,7 +375,8 @@ public class OpsLaunchPromotionPolicyService {
       Integer remainingCapacity,
       long recorded,
       long activated,
-      long trialsIssued) {}
+      long trialsIssued,
+      long internalTestRecorded) {}
 
   public record PolicyList(PolicyView current, List<PolicyView> revisions) {}
 

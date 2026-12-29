@@ -45,6 +45,7 @@ public class OfficeRegistrationService {
   private final AdvisoryLock advisoryLock;
   private final LegalNoticeService legalNoticeService;
   private final RequestRateLimiter rateLimiter;
+  private final InternalTestOfficeMembers internalTestOffices;
   private final Clock clock;
 
   public OfficeRegistrationService(
@@ -55,6 +56,7 @@ public class OfficeRegistrationService {
       AdvisoryLock advisoryLock,
       LegalNoticeService legalNoticeService,
       RequestRateLimiter rateLimiter,
+      InternalTestOfficeMembers internalTestOffices,
       Clock clock) {
     this.officeRepository = officeRepository;
     this.registrationRepository = registrationRepository;
@@ -63,6 +65,7 @@ public class OfficeRegistrationService {
     this.advisoryLock = advisoryLock;
     this.legalNoticeService = legalNoticeService;
     this.rateLimiter = rateLimiter;
+    this.internalTestOffices = internalTestOffices;
     this.clock = clock;
   }
 
@@ -73,7 +76,8 @@ public class OfficeRegistrationService {
         officeRepository
             .findByRegistrationAuthorityAndRealEstateLicenseNumber(
                 request.registrationAuthority().strip(), request.realEstateLicenseNumber().strip())
-            .map(office -> office.getId())
+            .map(Office::getId)
+            .filter(officeId -> !internalTestOffices.isInternalTest(officeId))
             .orElse(null);
     return new OfficeLookupResponse(existing);
   }
