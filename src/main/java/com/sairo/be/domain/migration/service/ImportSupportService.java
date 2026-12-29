@@ -2,6 +2,8 @@ package com.sairo.be.domain.migration.service;
 
 import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
 
+import com.sairo.be.domain.billing.service.InternalTestOffices;
+import com.sairo.be.domain.billing.service.LiveBillingOpenings;
 import com.sairo.be.domain.billing.service.LiveChargingGuard;
 import com.sairo.be.domain.migration.dto.request.ImportSupportCreateRequest;
 import com.sairo.be.domain.migration.dto.request.ImportSupportPaymentConfirmRequest;
@@ -38,6 +40,7 @@ import com.sairo.be.global.port.PaymentGatewayRouter;
 import com.sairo.be.global.port.PgProvenance;
 import com.sairo.be.global.port.PgRoute;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import com.sairo.be.global.support.StatusFilter;
@@ -74,6 +77,7 @@ public class ImportSupportService {
   private final ImportPreviewService previewService;
   private final PaymentGatewayRouter paymentGatewayRouter;
   private final LiveChargingGuard liveChargingGuard;
+  private final AdvisoryLock advisoryLock;
   private final Clock clock;
   private final boolean paymentEnabled;
 
@@ -90,6 +94,7 @@ public class ImportSupportService {
       ImportPreviewService previewService,
       PaymentGatewayRouter paymentGatewayRouter,
       LiveChargingGuard liveChargingGuard,
+      AdvisoryLock advisoryLock,
       Clock clock,
       @Value("${sairo.migration.support-payment-enabled:false}") boolean paymentEnabled,
       OfficeConsentRestriction consentRestriction) {
@@ -104,6 +109,7 @@ public class ImportSupportService {
     this.previewService = previewService;
     this.paymentGatewayRouter = paymentGatewayRouter;
     this.liveChargingGuard = liveChargingGuard;
+    this.advisoryLock = advisoryLock;
     this.clock = clock;
     this.paymentEnabled = paymentEnabled;
   }
@@ -184,6 +190,10 @@ public class ImportSupportService {
     if (!route.isUsable()) {
       throw new BusinessException(ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
     }
+    Long officeId = principal.officeId();
+    advisoryLock.lockSharedForTransaction(LiveBillingOpenings.LOCK_PREFIX + officeId);
+    advisoryLock.lockSharedForTransaction(InternalTestOffices.LOCK_PREFIX + officeId);
+    liveChargingGuard.requireChargeAllowed(officeId);
     PaymentResult result;
     try {
       result =

@@ -206,6 +206,8 @@ public class RefundSubscriptionEndService {
                 advisoryLock.lockForTransaction(subscriptionKey);
               }
               advisoryLock.lockForTransaction("billing:invoice:" + invoiceId);
+              advisoryLock.lockSharedForTransaction(
+                  InternalTestOffices.LOCK_PREFIX + observed.getFirst().officeId());
               List<Candidate> locked = candidates(invoiceId);
               if (locked.isEmpty()) {
                 return Outcome.NOT_ELIGIBLE;
