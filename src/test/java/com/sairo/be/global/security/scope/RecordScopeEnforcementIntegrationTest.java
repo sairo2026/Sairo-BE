@@ -15,6 +15,7 @@ import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.sql.Date;
 import java.sql.Timestamp;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -186,8 +187,8 @@ class RecordScopeEnforcementIntegrationTest extends VisitIntegrationTestBase {
             jdbcTemplate.queryForList(
                 "SELECT title FROM task WHERE office_id = ?", String.class, office))
         .allMatch(title -> title.endsWith("나루 매물"));
-    assertThat(ids(ok(authedGet("/api/tasks?keyword=나루", cookie)), "taskId")).isEmpty();
-    assertThat(ids(ok(authedGet("/api/tasks?keyword=나루", ownerCookie)), "taskId")).hasSize(3);
+    assertThat(ids(ok(authedGet("/api/tasks?q=나루", cookie)), "taskId")).isEmpty();
+    assertThat(ids(ok(authedGet("/api/tasks?q=나루", ownerCookie)), "taskId")).hasSize(3);
 
     for (Long id : ids(tasks, "taskId")) {
       assertThat(body(authedGet("/api/tasks/" + id, cookie))).doesNotContain("나루");
@@ -350,11 +351,27 @@ class RecordScopeEnforcementIntegrationTest extends VisitIntegrationTestBase {
     assertThat(search("3333")).containsExactly(shared);
     assertThat(search("나루")).isEmpty();
     assertThat(search("2222")).isEmpty();
-    JsonNode page = ok(authedGet("/api/customers?keyword=고객&size=1&page=1", cookie));
-    assertThat(page.get("totalElements").longValue()).isEqualTo(2);
-    assertThat(page.get("items")).hasSize(1);
-    assertThat(ids(ok(authedGet("/api/customers?keyword=고객&size=1&page=0", cookie)), "customerId"))
-        .doesNotContainAnyElementsOf(ids(page, "customerId"));
+    List<Long> expected = new ArrayList<>(List.of(myCustomer, shared));
+    for (int i = 0; i < 28; i++) {
+      long id = createCustomer(ownerCookie, "쪽수 고객 " + i, null, i % 2 == 0 ? me : them);
+      if (i % 2 == 1) {
+        share("CUSTOMER", id);
+      }
+      expected.add(id);
+    }
+    JsonNode firstPage = ok(authedGet("/api/customers?keyword=고객&size=25&page=0", cookie));
+    JsonNode secondPage = ok(authedGet("/api/customers?keyword=고객&size=25&page=1", cookie));
+    assertThat(firstPage.get("totalElements").longValue()).isEqualTo(30);
+    List<Long> found = new ArrayList<>(ids(firstPage, "customerId"));
+    assertThat(found).hasSize(25);
+    found.addAll(ids(secondPage, "customerId"));
+    assertThat(found).containsExactlyInAnyOrderElementsOf(expected);
+    assertThat(found)
+        .containsExactlyElementsOf(
+            jdbcTemplate.queryForList(
+                "SELECT id FROM customer WHERE office_id = ? AND name LIKE '%고객%' AND name <>"
+                    + " '나루 고객' ORDER BY updated_at DESC, id DESC",
+                Long.class, office));
   }
 
   private List<Long> search(String keyword) throws Exception {

@@ -91,9 +91,9 @@ class RecordScopeClosedIntegrationTest extends CustomerIntegrationTestBase {
         "contractId",
         id(
             "INSERT INTO contract (office_id, property_id, managing_membership_id, deal_type,"
-                + " contract_status, seller_landlord_name, buyer_tenant_name, signed_date,"
-                + " balance_due_date) VALUES (?, ?, ?, 'SALE', 'SIGNED', '나루 매도인', '매수인',"
-                + " '2027-01-03', '2027-01-20') RETURNING id",
+                + " contract_status, sale_price, seller_landlord_name, buyer_tenant_name,"
+                + " signed_date, balance_due_date) VALUES (?, ?, ?, 'SALE', 'SIGNED', 500000000,"
+                + " '나루 매도인', '매수인', '2027-01-03', '2027-01-20') RETURNING id",
             office,
             property,
             them));
