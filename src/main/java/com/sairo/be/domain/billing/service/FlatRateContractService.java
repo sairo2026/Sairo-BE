@@ -501,8 +501,7 @@ public class FlatRateContractService {
             .param("office", owner.officeId())
             .param("membership", owner.membershipId())
             .param("now", Timestamp.from(now))
-            .param(
-                "ended", endedAt.map(Timestamp::from).orElse(null), Types.TIMESTAMP_WITH_TIMEZONE)
+            .param("ended", endedAt.map(Timestamp::from).orElse(null), Types.TIMESTAMP)
             .query(
                 (rs, row) ->
                     new QuoteTerms(

@@ -126,7 +126,7 @@ class V167ResubscriptionUpgradeTest {
       execute(admin, "ALTER DATABASE " + postgres.getDatabaseName() + " OWNER TO " + MIGRATOR);
       execute(
           admin, "REVOKE CREATE, TEMP ON DATABASE " + postgres.getDatabaseName() + " FROM PUBLIC");
-      flyway("166").migrate();
+      flyway("166?").migrate();
       try (var migrator = connect(MIGRATOR, PASSWORD)) {
         for (String script :
             List.of("v52", "trusted-devices", "v54-v56", "v57", "v61", "v70", "v87", "v125")) {
