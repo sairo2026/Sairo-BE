@@ -130,7 +130,7 @@ public class LoginMethodService {
         .filter(other -> !other.equals(userId))
         .ifPresent(other -> unusedAccountMerge.closeForKakao(userId, other, mergeUnusedAccount));
     try {
-      user.linkKakao(providerKey);
+      user.linkKakao(providerKey, clock.instant());
       appUserRepository.flush();
     } catch (DataIntegrityViolationException e) {
       throw new BusinessException(ErrorCode.KAKAO_ALREADY_LINKED);

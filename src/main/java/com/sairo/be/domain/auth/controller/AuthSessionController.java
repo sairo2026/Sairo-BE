@@ -23,10 +23,13 @@ import com.sairo.be.domain.auth.service.EmailLoginService;
 import com.sairo.be.domain.auth.service.EmailSignupService;
 import com.sairo.be.domain.auth.service.EmailVerificationService;
 import com.sairo.be.domain.auth.service.KakaoSignupService;
+import com.sairo.be.domain.auth.service.LoginFailureFloor;
 import com.sairo.be.domain.auth.service.PhoneVerificationService;
 import com.sairo.be.domain.auth.service.ReconsentService;
 import com.sairo.be.domain.auth.service.RecoveryOptionsService;
 import com.sairo.be.domain.legal.service.LegalNoticeService;
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.OfficeDirectory;
 import com.sairo.be.global.security.MemberSessionManager;
 import com.sairo.be.global.security.StaffPrincipal;
@@ -68,6 +71,7 @@ public class AuthSessionController {
   private final KakaoSignupService kakaoSignupService;
   private final OfficeDirectory officeDirectory;
   private final LegalNoticeService legalNoticeService;
+  private final LoginFailureFloor loginFailureFloor;
 
   public AuthSessionController(
       EmailLoginService emailLoginService,
@@ -80,7 +84,8 @@ public class AuthSessionController {
       MemberSessionManager sessionManager,
       KakaoSignupService kakaoSignupService,
       OfficeDirectory officeDirectory,
-      LegalNoticeService legalNoticeService) {
+      LegalNoticeService legalNoticeService,
+      LoginFailureFloor loginFailureFloor) {
     this.emailLoginService = emailLoginService;
     this.emailSignupService = emailSignupService;
     this.emailVerificationService = emailVerificationService;
@@ -92,6 +97,7 @@ public class AuthSessionController {
     this.kakaoSignupService = kakaoSignupService;
     this.officeDirectory = officeDirectory;
     this.legalNoticeService = legalNoticeService;
+    this.loginFailureFloor = loginFailureFloor;
   }
 
   @Operation(
@@ -128,12 +134,21 @@ public class AuthSessionController {
       @Valid @RequestBody LoginRequest request,
       HttpServletRequest httpRequest,
       HttpServletResponse httpResponse) {
-    StaffPrincipal principal =
-        emailLoginService.login(
-            request.email(),
-            request.password(),
-            ClientRequestInfo.from(httpRequest),
-            authenticated -> sessionManager.begin(httpRequest, httpResponse, authenticated));
+    long startedNanos = System.nanoTime();
+    StaffPrincipal principal;
+    try {
+      principal =
+          emailLoginService.login(
+              request.email(),
+              request.password(),
+              ClientRequestInfo.from(httpRequest),
+              authenticated -> sessionManager.begin(httpRequest, httpResponse, authenticated));
+    } catch (BusinessException e) {
+      if (e.getErrorCode() == ErrorCode.INVALID_CREDENTIALS) {
+        loginFailureFloor.await(startedNanos);
+      }
+      throw e;
+    }
     return AuthMapper.toAccessCondition(accessContextService.judge(principal.userId()));
   }
 

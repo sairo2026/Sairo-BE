@@ -16,6 +16,8 @@ import com.sairo.be.domain.legal.service.TermsVersionView;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.support.TimeRules;
+import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
@@ -84,14 +86,21 @@ public class MeQueryService {
         user.getName(),
         user.getEmail(),
         user.getEmailVerifiedAt() != null,
+        user.hasEmailLogin(),
+        user.hasEmailLogin() ? displayTime(user.getEmailLinkedAt()) : null,
         user.getPhone(),
         user.getPhoneVerifiedAt() != null,
         user.hasKakaoLogin(),
+        user.hasKakaoLogin() ? displayTime(user.getKakaoLinkedAt()) : null,
         loginMethods,
         user.getAccountStatus().name(),
         notificationPreferences(user.getId()),
         TimeRules.toDisplay(user.getCreatedAt()).toOffsetDateTime(),
         termsAgreementSummaries(user.getId()));
+  }
+
+  private static OffsetDateTime displayTime(Instant instant) {
+    return instant == null ? null : TimeRules.toDisplay(instant).toOffsetDateTime();
   }
 
   private List<TermsAgreementSummaryResponse> termsAgreementSummaries(Long userId) {

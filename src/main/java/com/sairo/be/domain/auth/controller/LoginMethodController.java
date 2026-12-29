@@ -7,6 +7,7 @@ import com.sairo.be.domain.auth.dto.request.LinkKakaoRequest;
 import com.sairo.be.domain.auth.dto.response.EmailVerifyResponse;
 import com.sairo.be.domain.auth.dto.response.LoginMethodLinkResponse;
 import com.sairo.be.domain.auth.dto.response.VerificationSendResponse;
+import com.sairo.be.domain.auth.entity.EmailVerificationPurpose;
 import com.sairo.be.domain.auth.service.EmailVerificationService;
 import com.sairo.be.domain.auth.service.KakaoAuthFlow;
 import com.sairo.be.domain.auth.service.KakaoAuthorizationService;
@@ -56,15 +57,17 @@ public class LoginMethodController {
     this.authorizationService = authorizationService;
   }
 
-  @Operation(summary = "이메일 연결 인증 링크 발송", description = "기존 계정에 연결할 이메일의 인증 링크를 발송한다.")
+  @Operation(
+      summary = "이메일 연결 인증 링크 발송",
+      description = "기존 계정에 연결할 이메일의 인증 링크를 발송한다. 이미 가입된 주소인지는 이 단계에서 알리지 않고 연결 완료 단계에서 409로 알린다.")
   @PostMapping("/email/verification")
   @ResponseStatus(HttpStatus.ACCEPTED)
   public VerificationSendResponse sendEmailVerification(
       @Valid @RequestBody LinkEmailVerificationRequest request,
       @AuthenticationPrincipal StaffPrincipal principal) {
     loginMethodService.requireEmailLinkable(principal.userId());
-    return emailVerificationService.sendLink(
-        principal.userId(), request.email(), Boolean.TRUE.equals(request.mergeUnusedAccount()));
+    return emailVerificationService.send(
+        principal.userId(), EmailVerificationPurpose.LINK, request.email());
   }
 
   @Operation(summary = "이메일 연결 인증 토큰 확인", description = "링크 토큰을 소진하고 이메일 인증 티켓을 발급한다.")

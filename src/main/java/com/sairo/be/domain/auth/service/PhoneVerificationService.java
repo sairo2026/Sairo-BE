@@ -57,6 +57,7 @@ public class PhoneVerificationService {
   private final Clock clock;
   private final LaunchAccess launchAccess;
   private final AppUserRepository appUserRepository;
+  private final AuthBackgroundTasks backgroundTasks;
 
   public PhoneVerificationService(
       StringRedisTemplate redis,
@@ -68,7 +69,8 @@ public class PhoneVerificationService {
       SecurityProperties properties,
       Clock clock,
       LaunchAccess launchAccess,
-      AppUserRepository appUserRepository) {
+      AppUserRepository appUserRepository,
+      AuthBackgroundTasks backgroundTasks) {
     this.redis = redis;
     this.smsSender = smsSender;
     this.requirement = requirement;
@@ -79,6 +81,7 @@ public class PhoneVerificationService {
     this.clock = clock;
     this.launchAccess = launchAccess;
     this.appUserRepository = appUserRepository;
+    this.backgroundTasks = backgroundTasks;
   }
 
   public VerificationSendResponse send(
@@ -89,13 +92,6 @@ public class PhoneVerificationService {
     rateLimiter.hit(AuthRateLimits.PHONE_SEND_IP_HOURLY, clientIp);
     rateLimiter.hit(AuthRateLimits.PHONE_SEND_INTERVAL, phone);
     rateLimiter.hit(AuthRateLimits.PHONE_SEND_HOURLY, phone);
-
-    if (purpose == PhoneVerificationPurpose.SIGNUP
-        && !launchAccess.availability().memberSignup()
-        && !appUserRepository.existsByPhoneAndPhoneVerifiedAtIsNotNullAndAccountStatus(
-            phone, AccountStatus.ACTIVE)) {
-      return new VerificationSendResponse(true, (int) AuthRateLimits.RESEND_INTERVAL.toSeconds());
-    }
 
     String code = tokenGenerator.numericCode(6);
     String key = key(phone, purpose);
@@ -109,10 +105,25 @@ public class PhoneVerificationService {
     }
     redis.opsForHash().putAll(key, state);
     redis.expire(key, RETENTION);
+    if (purpose == PhoneVerificationPurpose.SIGNUP && !launchAccess.availability().memberSignup()) {
+      backgroundTasks.run("signup-phone-recovery", () -> sendRecoveryCode(phone, code));
+    } else {
+      sendCode(phone, code);
+    }
+    return new VerificationSendResponse(true, (int) AuthRateLimits.RESEND_INTERVAL.toSeconds());
+  }
+
+  private void sendRecoveryCode(String phone, String code) {
+    if (appUserRepository.existsByPhoneAndPhoneVerifiedAtIsNotNullAndAccountStatus(
+        phone, AccountStatus.ACTIVE)) {
+      sendCode(phone, code);
+    }
+  }
+
+  private void sendCode(String phone, String code) {
     smsSender
         .getObject()
         .send(new SmsMessage(phone, "[사이로] 인증번호는 " + code + "입니다. 5분 안에 입력해 주세요."));
-    return new VerificationSendResponse(true, (int) AuthRateLimits.RESEND_INTERVAL.toSeconds());
   }
 
   public PhoneVerifyResponse verify(
