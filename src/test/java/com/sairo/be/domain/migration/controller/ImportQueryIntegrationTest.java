@@ -164,10 +164,12 @@ class ImportQueryIntegrationTest extends ImportIntegrationTestBase {
     String url = "/api/import-batches/" + batchId;
 
     assertError(mockMvc.perform(authedGet(url, cookieOf(other))), ErrorCode.RESOURCE_NOT_FOUND);
-    assertError(mockMvc.perform(authedGet(url, cookieOf(agent))), ErrorCode.FORBIDDEN);
+    assertError(mockMvc.perform(authedGet(url, cookieOf(agent))), ErrorCode.RESOURCE_NOT_FOUND);
     assertError(mockMvc.perform(authedGet(url, null)), ErrorCode.UNAUTHENTICATED);
-    assertError(
-        mockMvc.perform(authedGet("/api/import-batches", cookieOf(agent))), ErrorCode.FORBIDDEN);
+    mockMvc
+        .perform(authedGet("/api/import-batches", cookieOf(agent)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(0));
     assertError(mockMvc.perform(authedGet("/api/import-batches", null)), ErrorCode.UNAUTHENTICATED);
     assertError(
         mockMvc.perform(authedGet("/api/import-batches/99999", cookieOf(owner))),
@@ -175,10 +177,20 @@ class ImportQueryIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 모든_이전_엔드포인트는_대표만_호출할_수_있다() throws Exception {
+  void 대표가_권한을_끈_직원은_모든_이전_엔드포인트를_호출할_수_없다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
     var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    for (var staff : java.util.List.of(agent, deputy)) {
+      mockMvc
+          .perform(
+              jsonPutAs(
+                  "/api/import-permissions/" + staff.membership().getId(),
+                  "{\"allowed\":false}",
+                  cookieOf(owner),
+                  null))
+          .andExpect(status().isOk());
+    }
     long batchId = readyCustomerBatch(cookieOf(owner), "C-1,홍길동,,,");
     String base = "/api/import-batches/" + batchId;
     Map<String, Function<Cookie, RequestBuilder>> endpoints = new LinkedHashMap<>();
@@ -297,9 +309,10 @@ class ImportQueryIntegrationTest extends ImportIntegrationTestBase {
     assertError(
         mockMvc.perform(authedGet("/api/import-batches", cookieOf(owner)).param("size", "10")),
         ErrorCode.INVALID_REQUEST);
-    assertError(
-        mockMvc.perform(authedGet("/api/import-batches", cookieOf(agent)).param("page", "0")),
-        ErrorCode.FORBIDDEN);
+    mockMvc
+        .perform(authedGet("/api/import-batches", cookieOf(agent)).param("page", "0"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(0));
     assertError(
         mockMvc.perform(authedGet("/api/import-batches", null).param("page", "0")),
         ErrorCode.UNAUTHENTICATED);

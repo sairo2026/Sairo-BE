@@ -127,15 +127,14 @@ public class ImportPermissions {
   private boolean granted(long officeId, Member target) {
     return jdbc.sql(
             """
-            SELECT allowed AND membership_version = :version
+            SELECT allowed
               FROM import_permission_event WHERE office_id = :office AND membership_id = :member
              ORDER BY id DESC LIMIT 1
             """)
         .param("office", officeId)
         .param("member", target.id())
-        .param("version", target.version())
         .query(Boolean.class)
         .optional()
-        .orElse(false);
+        .orElse(true);
   }
 }

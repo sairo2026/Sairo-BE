@@ -518,7 +518,8 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
 
     assertError(
         mockMvc.perform(jsonPostAs(url, "", cookieOf(other))), ErrorCode.RESOURCE_NOT_FOUND);
-    assertError(mockMvc.perform(jsonPostAs(url, "", cookieOf(agent))), ErrorCode.FORBIDDEN);
+    assertError(
+        mockMvc.perform(jsonPostAs(url, "", cookieOf(agent))), ErrorCode.RESOURCE_NOT_FOUND);
     assertError(mockMvc.perform(jsonPostAs(url, "", null)), ErrorCode.UNAUTHENTICATED);
     assertError(
         mockMvc.perform(jsonPostAs("/api/import-batches/99999/execute", "", cookieOf(owner))),
@@ -610,7 +611,8 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
 
     assertError(
         mockMvc.perform(jsonPostAs(url, "", cookieOf(other))), ErrorCode.RESOURCE_NOT_FOUND);
-    assertError(mockMvc.perform(jsonPostAs(url, "", cookieOf(agent))), ErrorCode.FORBIDDEN);
+    assertError(
+        mockMvc.perform(jsonPostAs(url, "", cookieOf(agent))), ErrorCode.RESOURCE_NOT_FOUND);
     assertError(mockMvc.perform(jsonPostAs(url, "", null)), ErrorCode.UNAUTHENTICATED);
     insertSupportRequest(owner.office().getId(), batchId, "REQUESTED");
     assertError(mockMvc.perform(jsonPostAs(url, "", cookie)), ErrorCode.IMPORT_MANAGED_BY_SUPPORT);

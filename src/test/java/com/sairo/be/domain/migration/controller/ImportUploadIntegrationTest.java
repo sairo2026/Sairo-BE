@@ -275,21 +275,19 @@ class ImportUploadIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 대표가_아니면_403이고_세션이_없으면_401이다() throws Exception {
+  void 직원도_올릴_수_있고_세션이_없으면_401이다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
     var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
 
-    assertError(
-        mockMvc.perform(uploadRequest(cookieOf(agent), "a.csv", customerCsv("1,a,,,"), "CUSTOMER")),
-        ErrorCode.FORBIDDEN);
-    assertError(
-        mockMvc.perform(
-            uploadRequest(cookieOf(deputy), "a.csv", customerCsv("1,a,,,"), "CUSTOMER")),
-        ErrorCode.FORBIDDEN);
+    for (var staff : java.util.List.of(agent, deputy)) {
+      mockMvc
+          .perform(uploadRequest(cookieOf(staff), "a.csv", customerCsv("1,a,,,"), "CUSTOMER"))
+          .andExpect(status().isOk());
+    }
     assertError(
         mockMvc.perform(uploadRequest(null, "a.csv", customerCsv("1,a,,,"), "CUSTOMER")),
         ErrorCode.UNAUTHENTICATED);
-    assertThat(count("import_batch")).isZero();
+    assertThat(count("import_batch")).isEqualTo(2);
   }
 }

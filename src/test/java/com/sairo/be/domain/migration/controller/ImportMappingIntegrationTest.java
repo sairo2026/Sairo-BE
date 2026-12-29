@@ -434,7 +434,7 @@ class ImportMappingIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 다른_사무소의_실행_단위는_404이고_대표가_아니면_403이다() throws Exception {
+  void 다른_사무소와_다른_직원의_실행_단위는_404이다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var other = newStaff(OfficeMembershipRole.OWNER);
     var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
@@ -447,10 +447,11 @@ class ImportMappingIntegrationTest extends ImportIntegrationTestBase {
     assertError(
         mockMvc.perform(jsonPutAs(mappingUrl, CUSTOMER_MAPPING, cookieOf(other), 1)),
         ErrorCode.RESOURCE_NOT_FOUND);
-    assertError(mockMvc.perform(authedGet(suggestion, cookieOf(agent))), ErrorCode.FORBIDDEN);
+    assertError(
+        mockMvc.perform(authedGet(suggestion, cookieOf(agent))), ErrorCode.RESOURCE_NOT_FOUND);
     assertError(
         mockMvc.perform(jsonPutAs(mappingUrl, CUSTOMER_MAPPING, cookieOf(agent), 1)),
-        ErrorCode.FORBIDDEN);
+        ErrorCode.RESOURCE_NOT_FOUND);
     assertError(mockMvc.perform(authedGet(suggestion, null)), ErrorCode.UNAUTHENTICATED);
   }
 
@@ -554,7 +555,7 @@ class ImportMappingIntegrationTest extends ImportIntegrationTestBase {
         ErrorCode.RESOURCE_NOT_FOUND);
     assertError(
         mockMvc.perform(jsonPutAs(url, "{\"sheetName\":\"Sheet1\"}", cookieOf(agent), version)),
-        ErrorCode.FORBIDDEN);
+        ErrorCode.RESOURCE_NOT_FOUND);
     assertError(
         mockMvc.perform(jsonPutAs(url, "{\"sheetName\":\"Sheet1\"}", null, version)),
         ErrorCode.UNAUTHENTICATED);

@@ -273,7 +273,7 @@ class ImportRowResultIntegrationTest extends ImportIntegrationTestBase {
     String url = "/api/import-batches/" + batchId + "/rows";
 
     assertError(mockMvc.perform(authedGet(url, cookieOf(other))), ErrorCode.RESOURCE_NOT_FOUND);
-    assertError(mockMvc.perform(authedGet(url, cookieOf(agent))), ErrorCode.FORBIDDEN);
+    assertError(mockMvc.perform(authedGet(url, cookieOf(agent))), ErrorCode.RESOURCE_NOT_FOUND);
     assertError(mockMvc.perform(authedGet(url, null)), ErrorCode.UNAUTHENTICATED);
   }
 
@@ -324,7 +324,8 @@ class ImportRowResultIntegrationTest extends ImportIntegrationTestBase {
       assertError(mockMvc.perform(authedGet(url, cookieOf(other))), ErrorCode.RESOURCE_NOT_FOUND);
     }
     for (var nonOwner : java.util.List.of(agent, deputy)) {
-      assertError(mockMvc.perform(authedGet(url, cookieOf(nonOwner))), ErrorCode.FORBIDDEN);
+      assertError(
+          mockMvc.perform(authedGet(url, cookieOf(nonOwner))), ErrorCode.RESOURCE_NOT_FOUND);
     }
     assertError(mockMvc.perform(authedGet(url, null)), ErrorCode.UNAUTHENTICATED);
   }
