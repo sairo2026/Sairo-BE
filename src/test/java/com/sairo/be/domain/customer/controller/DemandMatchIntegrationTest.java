@@ -5,14 +5,20 @@ import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.customer.repository.CustomerReadRepository;
+import com.sairo.be.domain.customer.repository.DemandMatchRepository;
+import com.sairo.be.domain.customer.repository.DemandMatchRepository.RegionWord;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.CustomerIntegrationTestBase;
+import com.sairo.be.support.HeldTable;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.TableReads;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -30,7 +36,11 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
 
   private static final int MATCH_SCAN_ROWS = 10_000;
 
+  private static final int WINDOW = 2_000;
+
   @Autowired private PlatformTransactionManager transactions;
+  @Autowired private DemandMatchRepository matchRepository;
+  @Autowired private CustomerReadRepository customerReadRepository;
 
   private TestData.Staff owner;
   private Cookie cookie;
@@ -362,5 +372,122 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
   private String plan(String sql) {
     return String.join(
         "\n", jdbcTemplate.queryForList("EXPLAIN (COSTS OFF) " + sql, String.class, office));
+  }
+
+  @Test
+  void 매칭이_오래_걸리면_없음이_아니라_다시_시도할_수_있는_오류를_준다() throws Exception {
+    long target = property("매물", "서울 마포구 1", null, null);
+    insertOffer(target, "SALE", "AVAILABLE", 500_000_000L, null, null);
+    long customer = createCustomer(cookie, "희망", null, manager);
+    long wanted = condition(customer, "{\"dealType\":\"SALE\"}");
+    for (String url :
+        List.of(
+            "/api/demand-conditions/" + wanted + "/matching-properties",
+            "/api/properties/" + target + "/matching-customers")) {
+      var result =
+          HeldTable.during(
+              jdbcTemplate.getDataSource(),
+              "property",
+              Duration.ofSeconds(8),
+              () -> mockMvc.perform(authedGet(url, cookie)));
+      assertError(result, ErrorCode.SERVICE_UNAVAILABLE);
+    }
+  }
+
+  @Test
+  void 실제_매칭_조회는_다른_사무소_자료가_많아도_한_구간만_색인으로_읽는다() throws Exception {
+    long customer = createCustomer(cookie, "희망", null, manager);
+    long wanted =
+        condition(customer, "{\"dealType\":\"SALE\",\"priceMax\":500,\"regions\":[\"서울 마포구\"]}");
+    long target = property("매물", "서울 마포구 1", null, null);
+    insertOffer(target, "SALE", "AVAILABLE", 100L, null, null);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long foreign = createCustomer(cookieOf(other), "다른 사무소", null, other.membership().getId());
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              seedMatches(customer, foreign, other.office().getId());
+              matchRepository.useCustomPlans();
+              var row = customerReadRepository.findCondition(wanted).orElseThrow();
+              var regions =
+                  List.of(
+                      List.of(
+                          new RegionWord("서울", List.of("서울특별시")),
+                          new RegionWord("마포구", List.of())));
+              var forward =
+                  TableReads.of(
+                      jdbcTemplate,
+                      () -> {
+                        var end = matchRepository.propertyWindowEnd(office, null, WINDOW);
+                        assertThat(
+                                matchRepository.findProperties(
+                                    office, row, regions, null, end.orElseThrow(), 26))
+                            .hasSize(1);
+                      });
+              assertOneWindow(forward, "property", "property_offer");
+              var backward =
+                  TableReads.of(
+                      jdbcTemplate,
+                      () -> {
+                        var end = matchRepository.conditionWindowEnd(office, null, WINDOW, false);
+                        assertThat(
+                                matchRepository.findConditions(
+                                    office,
+                                    target,
+                                    " 서울 마포구 1",
+                                    null,
+                                    end.orElseThrow(),
+                                    26,
+                                    false))
+                            .isEmpty();
+                      });
+              assertOneWindow(backward, "customer_demand_condition", "customer_demand_region");
+            });
+  }
+
+  private static void assertOneWindow(TableReads reads, String... tables) {
+    for (String table : tables) {
+      assertThat(reads.scans().getOrDefault(table, 0L)).as("%s %s", table, reads).isZero();
+      assertThat(reads.rows().getOrDefault(table, 0L))
+          .as("%s %s", table, reads)
+          .isLessThanOrEqualTo(3L * WINDOW);
+    }
+  }
+
+  private void seedMatches(long customer, long foreign, long foreignOffice) {
+    for (long[] seed : new long[][] {{office, 5_000}, {foreignOffice, 30_000}}) {
+      jdbcTemplate.update(
+          """
+          WITH created AS (
+              INSERT INTO property (office_id, category_id, name, address, occupancy_status,
+                                    registration_stage, updated_at)
+              SELECT ?, ?, '매물 ' || g, '서울 마포구', 'VACANT', 'ACTIVE',
+                     now() - g * interval '1 minute'
+              FROM generate_series(1, ?) g RETURNING id)
+          INSERT INTO property_offer (property_id, deal_type, status, sale_price)
+          SELECT id, 'SALE', 'AVAILABLE', 900 FROM created
+          """,
+          seed[0],
+          categoryIdOf("OFFICETEL"),
+          seed[1]);
+    }
+    for (long[] seed : new long[][] {{customer, 5_000}, {foreign, 30_000}}) {
+      jdbcTemplate.update(
+          """
+          WITH created AS (
+              INSERT INTO customer_demand_condition (customer_id, deal_type, price_max)
+              SELECT ?, 'SALE', 500 FROM generate_series(1, ?) RETURNING id)
+          INSERT INTO customer_demand_region (demand_condition_id, region_name)
+          SELECT id, '서울 성동구' FROM created
+          """,
+          seed[0],
+          seed[1]);
+    }
+    for (String table :
+        List.of(
+            "property", "property_offer", "customer_demand_condition", "customer_demand_region")) {
+      jdbcTemplate.execute("ANALYZE " + table);
+    }
   }
 }

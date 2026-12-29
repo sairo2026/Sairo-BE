@@ -14,6 +14,8 @@ import javax.imageio.ImageWriteParam;
 import javax.imageio.ImageWriter;
 import javax.imageio.stream.MemoryCacheImageOutputStream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class PhotoThumbnailerTest {
 
@@ -103,5 +105,16 @@ public class PhotoThumbnailerTest {
     crc.update(png, 12, 17);
     java.nio.ByteBuffer.wrap(png).putInt(29, (int) crc.getValue());
     assertThat(PhotoThumbnailer.jpeg(png, "png")).isEmpty();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"jpg", "png"})
+  void 화소가_적어도_한_변이_지나치게_긴_사진은_풀지_않는다(String format) throws Exception {
+    byte[] wide = image(30_000, 8, BufferedImage.TYPE_INT_RGB, format);
+    byte[] tall = image(8, 30_000, BufferedImage.TYPE_INT_RGB, format);
+    assertThat(PhotoThumbnailer.jpeg(wide, format)).isEmpty();
+    assertThat(PhotoThumbnailer.jpeg(tall, format)).isEmpty();
+    byte[] panorama = image(16_000, 8, BufferedImage.TYPE_INT_RGB, format);
+    assertThat(PhotoThumbnailer.jpeg(panorama, format)).isPresent();
   }
 }

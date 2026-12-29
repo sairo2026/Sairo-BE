@@ -1,14 +1,20 @@
 package com.sairo.be.domain.customer.controller;
 
+import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.customer.repository.PropertyBuildingRepository;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.CustomerIntegrationTestBase;
+import com.sairo.be.support.HeldTable;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.TableReads;
 import jakarta.servlet.http.Cookie;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
@@ -22,6 +28,7 @@ import tools.jackson.databind.JsonNode;
 class PropertyBuildingUnitsIntegrationTest extends CustomerIntegrationTestBase {
 
   @Autowired private PlatformTransactionManager transactions;
+  @Autowired private PropertyBuildingRepository buildingRepository;
 
   private Cookie cookie;
   private long office;
@@ -197,6 +204,78 @@ class PropertyBuildingUnitsIntegrationTest extends CustomerIntegrationTestBase {
                           String.class,
                           office));
               assertThat(plan).contains("ix_property_office_address_key").doesNotContain("Sort");
+            });
+  }
+
+  @Test
+  void 숫자_사이가_다른_주소는_다른_건물로_나뉘고_그_밖의_공백만_다르면_한_건물이다() throws Exception {
+    long tenth = property(office, "가상로 10 101동", "1호");
+    long hundredth = property(office, "가상로 101 01동", "2호");
+    long spaced = property(office, " 가상로  10  101 동 ", "3호");
+
+    JsonNode found = post("slice", "{}");
+    assertThat(texts(found.get("items"), "propertyCount")).containsExactlyInAnyOrder("2", "1");
+    assertThat(texts(post("units", "{\"address\":\"가상로 10 101동\"}").get("units"), "propertyId"))
+        .containsExactly("" + tenth, "" + spaced);
+    assertThat(texts(post("units", "{\"address\":\"가상로 101 01동\"}").get("units"), "propertyId"))
+        .containsExactly("" + hundredth);
+  }
+
+  @Test
+  void 연결된_사람이_네_명을_넘으면_더_있다고_알린다() throws Exception {
+    long crowded = property(office, "서울 마포구 1", "1호");
+    long full = property(office, "서울 마포구 1", "2호");
+    for (int i = 0; i < 5; i++) {
+      long person = createCustomer(cookie, "소유 " + i, null, manager);
+      linkOwnerOccupant(office, crowded, person, "OWNER", "2024-01-01");
+      if (i < 4) {
+        linkOwnerOccupant(office, full, person, "OWNER", "2024-01-01");
+      }
+    }
+    JsonNode units = post("units", "{\"address\":\"서울 마포구 1\"}").get("units");
+    assertThat(units.get(0).get("people").size()).isEqualTo(4);
+    assertThat(units.get(0).path("morePeople").asBoolean(false)).isTrue();
+    assertThat(units.get(1).get("people").size()).isEqualTo(4);
+    assertThat(units.get(1).path("morePeople").asBoolean(true)).isFalse();
+  }
+
+  @Test
+  void 건물_조회가_오래_걸리면_없음이_아니라_다시_시도할_수_있는_오류를_준다() throws Exception {
+    property(office, "서울 마포구 1", "1호");
+    for (String[] request :
+        new String[][] {{"slice", "{}"}, {"units", "{\"address\":\"서울 마포구 1\"}"}}) {
+      var result =
+          HeldTable.during(
+              jdbcTemplate.getDataSource(),
+              "property",
+              Duration.ofSeconds(8),
+              () ->
+                  mockMvc.perform(
+                      jsonPostAs("/api/property-buildings/" + request[0], request[1], cookie)));
+      assertError(result, ErrorCode.SERVICE_UNAVAILABLE);
+    }
+  }
+
+  @Test
+  void 큰_건물도_상한만큼만_읽는다() {
+    jdbcTemplate.update(
+        "INSERT INTO property (office_id, category_id, name, address, address_detail,"
+            + " occupancy_status, registration_stage)"
+            + " SELECT ?, ?, '집', '서울 마포구 1', g || '호', 'VACANT', 'DRAFT'"
+            + " FROM generate_series(1, 3000) g",
+        office,
+        categoryIdOf("OFFICETEL"));
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              jdbcTemplate.execute("ANALYZE property");
+              var reads =
+                  TableReads.of(
+                      jdbcTemplate,
+                      () ->
+                          assertThat(buildingRepository.findUnits(office, "서울 마포구 1", 101))
+                              .hasSize(101));
+              assertThat(reads.rows().get("property")).isLessThanOrEqualTo(300);
             });
   }
 }

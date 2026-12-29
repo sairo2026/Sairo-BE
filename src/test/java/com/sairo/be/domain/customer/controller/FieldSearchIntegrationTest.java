@@ -4,20 +4,25 @@ import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.customer.repository.FieldSearchRepository;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
 class FieldSearchIntegrationTest extends CustomerIntegrationTestBase {
+
+  @Autowired private FieldSearchRepository searchRepository;
 
   private Cookie cookie;
   private long office;
@@ -222,5 +227,61 @@ class FieldSearchIntegrationTest extends CustomerIntegrationTestBase {
         "TOO_SHORT");
     assertFieldError(
         mockMvc.perform(jsonPostAs("/api/field-search", "{}", cookie)), "query", "TOO_SHORT");
+  }
+
+  @Test
+  void 상세주소에만_있는_한두_자리_호실과_동도_찾는다() throws Exception {
+    long first = property(office, "가온집", "서울 마포구 1", "1호");
+    long inSecond = property(office, "나래집", "서울 마포구 2", "2동 12호");
+    property(office, "다온집", "서울 마포구 3", "11호");
+    property(office, "라온집", "서울 마포구 4", "1층");
+    assertThat(properties("1호")).containsExactly(first);
+    assertThat(properties("12호")).containsExactly(inSecond);
+    assertThat(properties("2동")).containsExactly(inSecond);
+    assertThat(properties("2동 12호")).containsExactly(inSecond);
+  }
+
+  @Test
+  void 연결이_네_건을_넘으면_더_있다고_알리고_넘지_않으면_알리지_않는다() throws Exception {
+    long crowded = property(office, "북적집", "서울 마포구 1", "1호");
+    long busy = createCustomer(cookie, "집부자", null, manager);
+    for (int i = 0; i < 5; i++) {
+      link(crowded, createCustomer(cookie, "식구" + i, null, manager), "OWNER", "2024-01-01", null);
+      link(property(office, "여러채 " + i, null, null), busy, "OWNER", "2024-01-01", null);
+    }
+    JsonNode property = search("북적집").get("properties").get(0);
+    assertThat(property.get("people").size()).isEqualTo(4);
+    assertThat(property.path("morePeople").asBoolean(false)).isTrue();
+    JsonNode customer = search("집부자").get("customers").get(0);
+    assertThat(customer.get("properties").size()).isEqualTo(4);
+    assertThat(customer.path("moreProperties").asBoolean(false)).isTrue();
+    JsonNode single = search("여러채 1").get("properties").get(0);
+    assertThat(single.get("people").size()).isEqualTo(1);
+    assertThat(single.path("morePeople").asBoolean(true)).isFalse();
+    assertThat(search("식구1").get("customers").get(0).path("moreProperties").asBoolean(true))
+        .isFalse();
+  }
+
+  @Test
+  void 병합된_고객이_많아도_대표_고객마다_최근_연결부터_상한만큼만_읽는다() throws Exception {
+    long primary = createCustomer(cookie, "대표", null, manager);
+    List<Long> recent = new ArrayList<>();
+    for (int i = 0; i < 4; i++) {
+      long member = createCustomer(cookie, "합친이" + i, null, manager);
+      mergeRow(primary, member, manager);
+      for (int day = 1; day <= 3; day++) {
+        long home = property(office, "연결 " + i + "-" + day, null, null);
+        link(home, member, "OWNER", "2024-0" + day + "-1" + i, null);
+        if (day == 3) {
+          recent.addFirst(home);
+        }
+      }
+    }
+    var links =
+        searchRepository.findLinkedProperties(
+            office, List.of(primary), LocalDate.parse("2026-12-29"), 4);
+    assertThat(links)
+        .extracting(FieldSearchRepository.PropertyLink::propertyId)
+        .containsExactlyElementsOf(recent);
   }
 }
