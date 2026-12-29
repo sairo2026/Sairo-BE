@@ -60,6 +60,34 @@ class ImportNewFieldsDisabledIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 스위치가_꺼져_있으면_고객의_구분과_희망_조건도_메모에만_남는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long batch = uploadBatch(cookie, "고객.csv", csvWith("고객명,고객구분,희망지역", "합성고객,매수,역삼동"), "CUSTOMER");
+    mockMvc
+        .perform(authedGet("/api/import-batches/" + batch + "/mapping-suggestion", cookie))
+        .andExpect(status().isOk())
+        .andExpect(
+            jsonPath("$.availableTargetFields[?(@.field =~ /customer(Role|Demand.*)/)]").isEmpty());
+    String mapping =
+        "{\"sourceSystem\":\"양셀\",\"mappings\":["
+            + "{\"sourceColumn\":\"고객명\",\"targetField\":\"customerName\"}%s]}";
+    assertError(
+        mockMvc.perform(
+            jsonPutAs(
+                "/api/import-batches/" + batch + "/mapping",
+                mapping.formatted(",{\"sourceColumn\":\"고객구분\",\"targetField\":\"customerRole\"}"),
+                cookie,
+                batchVersion(batch))),
+        ErrorCode.INVALID_REQUEST);
+    confirmMapping(cookie, batch, mapping.formatted(""));
+    executeBatch(cookie, batch);
+
+    assertThat(count("customer_demand_condition")).isZero();
+    assertThat(jdbcTemplate.queryForObject("SELECT memo FROM customer", String.class))
+        .contains("고객구분: 매수", "희망지역: 역삼동");
+  }
+
+  @Test
   void 스위치가_꺼져_있으면_계약_파일은_받지_않는다() throws Exception {
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
     mockMvc
