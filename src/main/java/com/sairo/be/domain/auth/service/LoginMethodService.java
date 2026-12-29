@@ -28,6 +28,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class LoginMethodService {
 
   private final AppUserRepository appUserRepository;
+  private final UnusedAccountMergeService unusedAccountMerge;
   private final PasswordResetTokenRepository passwordResetTokens;
   private final AdvisoryLock advisoryLock;
   private final SignedTicketService ticketService;
@@ -41,6 +42,7 @@ public class LoginMethodService {
 
   public LoginMethodService(
       AppUserRepository appUserRepository,
+      UnusedAccountMergeService unusedAccountMerge,
       PasswordResetTokenRepository passwordResetTokens,
       AdvisoryLock advisoryLock,
       SignedTicketService ticketService,
@@ -52,6 +54,7 @@ public class LoginMethodService {
       SessionEpoch sessionEpoch,
       Clock clock) {
     this.appUserRepository = appUserRepository;
+    this.unusedAccountMerge = unusedAccountMerge;
     this.passwordResetTokens = passwordResetTokens;
     this.advisoryLock = advisoryLock;
     this.ticketService = ticketService;
@@ -92,9 +95,15 @@ public class LoginMethodService {
     if (!userId.equals(ticket.userId())) {
       throw new BusinessException(ErrorCode.TOKEN_INVALID);
     }
-    if (user.hasEmailLogin() || appUserRepository.existsByEmail(ticket.subject())) {
+    if (user.hasEmailLogin()) {
       throw new BusinessException(ErrorCode.EMAIL_ALREADY_REGISTERED);
     }
+    appUserRepository
+        .findIdByEmail(ticket.subject())
+        .ifPresent(
+            other ->
+                unusedAccountMerge.closeForEmail(
+                    userId, other, Boolean.TRUE.equals(request.mergeUnusedAccount())));
     try {
       user.linkEmail(ticket.subject(), passwordHasher.hash(request.password()), clock.instant());
       appUserRepository.flush();
@@ -108,16 +117,18 @@ public class LoginMethodService {
   }
 
   @Transactional
-  public LoginMethodLinkResponse linkKakao(Long userId, String providerKey, HttpSession session) {
+  public LoginMethodLinkResponse linkKakao(
+      Long userId, String providerKey, boolean mergeUnusedAccount, HttpSession session) {
     stepUpState.require(session);
     AppUser user = activeUser(userId);
-    if (user.hasKakaoLogin()
-        || appUserRepository
-            .findByKakaoProviderKey(providerKey)
-            .filter(other -> !other.getId().equals(userId))
-            .isPresent()) {
+    if (user.hasKakaoLogin()) {
       throw new BusinessException(ErrorCode.KAKAO_ALREADY_LINKED);
     }
+    appUserRepository
+        .findByKakaoProviderKey(providerKey)
+        .map(AppUser::getId)
+        .filter(other -> !other.equals(userId))
+        .ifPresent(other -> unusedAccountMerge.closeForKakao(userId, other, mergeUnusedAccount));
     try {
       user.linkKakao(providerKey);
       appUserRepository.flush();

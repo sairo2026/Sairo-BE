@@ -234,6 +234,134 @@ class LoginMethodIntegrationTest extends AuthIntegrationTestBase {
         ErrorCode.KAKAO_ALREADY_LINKED);
   }
 
+  private ResultActions linkKakao(Cookie session, String code, boolean merge) throws Exception {
+    grantStepUp(session);
+    KakaoStart start = flow.startKakao("/api/me/login-methods/kakao/start", session);
+    return mockMvc.perform(
+        jsonPost(
+            "/api/me/login-methods/kakao",
+            "{\"code\":\""
+                + code
+                + "\",\"state\":\""
+                + start.state()
+                + "\",\"mergeUnusedAccount\":"
+                + merge
+                + "}",
+            session));
+  }
+
+  private void assertMergeConsentRequired(ResultActions result, ErrorCode conflict)
+      throws Exception {
+    assertError(result, conflict)
+        .andExpect(jsonPath("$.fieldErrors[0].field").value("mergeUnusedAccount"))
+        .andExpect(jsonPath("$.fieldErrors[0].code").value("REQUIRED"));
+  }
+
+  private Map<String, Object> accountRow(AppUser user) {
+    return jdbcTemplate.queryForMap(
+        "SELECT email, kakao_provider_key, account_status FROM app_user WHERE id = ?",
+        user.getId());
+  }
+
+  @Test
+  void 카카오로_만든_사용하지_않은_계정은_동의한_때만_닫고_카카오를_옮긴다() throws Exception {
+    AppUser unused = kakaoUser("8002010");
+    Cookie unusedSession = kakaoSessionFor(unused);
+    AppUser kept = saveEmailUser("agent@example.com", null);
+    Cookie session = login("agent@example.com", PASSWORD);
+
+    assertMergeConsentRequired(
+        linkKakao(session, "8002010", false), ErrorCode.KAKAO_ALREADY_LINKED);
+    assertThat(accountRow(unused)).containsEntry("account_status", "ACTIVE");
+
+    linkKakao(session, "8002010", true)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.linked").value(true));
+
+    assertThat(accountRow(kept))
+        .containsEntry("kakao_provider_key", "8002010")
+        .containsEntry("email", "agent@example.com")
+        .containsEntry("account_status", "ACTIVE");
+    assertThat(accountRow(unused))
+        .containsEntry("kakao_provider_key", "deleted-" + unused.getId())
+        .containsEntry("account_status", "WITHDRAWN");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM deletion_queue WHERE target_id = ?",
+                Long.class,
+                unused.getId()))
+        .isEqualTo(1L);
+    mockMvc.perform(get("/api/me").cookie(unusedSession)).andExpect(status().isUnauthorized());
+    mockMvc.perform(get("/api/me").cookie(session)).andExpect(status().isOk());
+  }
+
+  @Test
+  void 사용한_적이_있거나_다른_로그인수단이_있는_계정은_동의해도_합치지_않는다() throws Exception {
+    AppUser used = kakaoUser("8002011");
+    jdbcTemplate.update(
+        "INSERT INTO support_inquiry (requester_user_id, category, status, content,"
+            + " response_due_at) VALUES (?, 'AUTH', 'OPEN', '내용', now())",
+        used.getId());
+    AppUser both = kakaoUser("8002012");
+    jdbcTemplate.update(
+        "UPDATE app_user SET email = 'both@example.com', password_hash = 'x', email_verified_at ="
+            + " now() WHERE id = ?",
+        both.getId());
+    saveEmailUser("agent@example.com", null);
+    Cookie session = login("agent@example.com", PASSWORD);
+
+    for (String code : new String[] {"8002011", "8002012"}) {
+      assertError(linkKakao(session, code, true), ErrorCode.KAKAO_ALREADY_LINKED)
+          .andExpect(jsonPath("$.fieldErrors").doesNotExist());
+    }
+    assertThat(accountRow(used)).containsEntry("account_status", "ACTIVE");
+    assertThat(accountRow(both)).containsEntry("account_status", "ACTIVE");
+  }
+
+  @Test
+  void 이메일로_만든_사용하지_않은_계정은_메일_링크로_증명하고_동의해야_합친다() throws Exception {
+    AppUser unused = saveEmailUser("taken@example.com", null);
+    AppUser kept = kakaoUser("8002013");
+    Cookie session = kakaoSessionFor(kept);
+    mockMvc
+        .perform(
+            jsonPost(
+                "/api/me/login-methods/email/verification",
+                "{\"email\":\"taken@example.com\",\"mergeUnusedAccount\":true}",
+                session))
+        .andExpect(status().isAccepted());
+    String token = flow.lastMailToken("taken@example.com");
+    String ticket =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(
+                        jsonPost(
+                            "/api/me/login-methods/email/verify",
+                            "{\"token\":\"" + token + "\"}",
+                            session))
+                    .andExpect(status().isOk())
+                    .andReturn())
+            .get("verifiedEmailTicket")
+            .asString();
+    grantStepUp(session);
+
+    assertMergeConsentRequired(
+        mockMvc.perform(
+            jsonPost("/api/me/login-methods/email", linkBody(ticket, PASSWORD), session)),
+        ErrorCode.EMAIL_ALREADY_REGISTERED);
+    String agreed = linkBody(ticket, PASSWORD).replaceFirst("}$", ",\"mergeUnusedAccount\":true}");
+    mockMvc
+        .perform(jsonPost("/api/me/login-methods/email", agreed, session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.method").value("EMAIL"));
+
+    assertThat(accountRow(kept))
+        .containsEntry("email", "taken@example.com")
+        .containsEntry("account_status", "ACTIVE");
+    assertThat(accountRow(unused)).containsEntry("account_status", "WITHDRAWN");
+    assertThat(login("taken@example.com", PASSWORD)).isNotNull();
+  }
+
   @Test
   void 연결_콜백의_state가_틀리면_400이다() throws Exception {
     saveEmailUser("agent@example.com", null);

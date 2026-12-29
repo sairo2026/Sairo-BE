@@ -210,6 +210,16 @@ public class AppUser {
     return user;
   }
 
+  public void closeUnused(Instant at) {
+    unlinkEmail();
+    this.kakaoProviderKey = "deleted-" + id;
+    this.kakaoUnlinkedAt = null;
+    this.kakaoReferenceEmail = null;
+    this.phone = null;
+    this.phoneVerifiedAt = null;
+    withdraw(at);
+  }
+
   public void withdraw(Instant at) {
     this.accountStatus = AccountStatus.WITHDRAWN;
     this.withdrawnAt = at;

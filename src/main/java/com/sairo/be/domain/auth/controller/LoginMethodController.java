@@ -1,8 +1,8 @@
 package com.sairo.be.domain.auth.controller;
 
-import com.sairo.be.domain.auth.dto.request.EmailVerificationRequest;
 import com.sairo.be.domain.auth.dto.request.EmailVerifyRequest;
 import com.sairo.be.domain.auth.dto.request.LinkEmailRequest;
+import com.sairo.be.domain.auth.dto.request.LinkEmailVerificationRequest;
 import com.sairo.be.domain.auth.dto.request.LinkKakaoRequest;
 import com.sairo.be.domain.auth.dto.response.EmailVerifyResponse;
 import com.sairo.be.domain.auth.dto.response.LoginMethodLinkResponse;
@@ -60,10 +60,11 @@ public class LoginMethodController {
   @PostMapping("/email/verification")
   @ResponseStatus(HttpStatus.ACCEPTED)
   public VerificationSendResponse sendEmailVerification(
-      @Valid @RequestBody EmailVerificationRequest request,
+      @Valid @RequestBody LinkEmailVerificationRequest request,
       @AuthenticationPrincipal StaffPrincipal principal) {
     loginMethodService.requireEmailLinkable(principal.userId());
-    return emailVerificationService.sendLink(principal.userId(), request.email());
+    return emailVerificationService.sendLink(
+        principal.userId(), request.email(), Boolean.TRUE.equals(request.mergeUnusedAccount()));
   }
 
   @Operation(summary = "이메일 연결 인증 토큰 확인", description = "링크 토큰을 소진하고 이메일 인증 티켓을 발급한다.")
@@ -107,7 +108,11 @@ public class LoginMethodController {
         authorizationService
             .resolveProviderKey(session, KakaoAuthFlow.LINK, request.code(), request.state(), null)
             .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_REQUEST));
-    return loginMethodService.linkKakao(principal.userId(), providerKey, session);
+    return loginMethodService.linkKakao(
+        principal.userId(),
+        providerKey,
+        Boolean.TRUE.equals(request.mergeUnusedAccount()),
+        session);
   }
 
   @Operation(summary = "로그인수단 해제", description = "재인증을 마친 상태에서 로그인수단을 해제한다. 마지막 남은 수단은 409다.")
