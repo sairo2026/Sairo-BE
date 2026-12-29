@@ -29,6 +29,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
@@ -53,6 +54,7 @@ class ContractSupport {
   private final SettlementRecalculator recalculator;
   private final ContractWorkHooks workHooks;
   private final Clock clock;
+  private final boolean extendedFollowups;
 
   ContractSupport(
       ContractRepository contracts,
@@ -61,7 +63,8 @@ class ContractSupport {
       ContractFollowupRepository followups,
       SettlementRecalculator recalculator,
       ContractWorkHooks workHooks,
-      Clock clock) {
+      Clock clock,
+      @Value("${sairo.contract.followup-extended-enabled:false}") boolean extendedFollowups) {
     this.contracts = contracts;
     this.parties = parties;
     this.histories = histories;
@@ -69,6 +72,7 @@ class ContractSupport {
     this.recalculator = recalculator;
     this.workHooks = workHooks;
     this.clock = clock;
+    this.extendedFollowups = extendedFollowups;
   }
 
   static final long D90_WINDOW_DAYS = 90;
@@ -93,6 +97,14 @@ class ContractSupport {
       }
     }
     workHooks.contractChanged(contractId);
+  }
+
+  boolean extendedFollowups() {
+    return extendedFollowups;
+  }
+
+  void paymentChanged(Long contractId, boolean corrected) {
+    workHooks.contractPaymentChanged(contractId, corrected);
   }
 
   Instant now() {

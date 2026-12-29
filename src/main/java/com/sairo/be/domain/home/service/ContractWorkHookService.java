@@ -3,6 +3,7 @@ package com.sairo.be.domain.home.service;
 import com.sairo.be.domain.home.entity.TaskSourceType;
 import com.sairo.be.domain.home.entity.TaskStatus;
 import com.sairo.be.domain.home.repository.ContractTaskSourceRepository;
+import com.sairo.be.domain.home.repository.ContractTaskSourceRepository.ContractSchedule;
 import com.sairo.be.domain.home.repository.ContractTaskSourceRepository.ContractSource;
 import com.sairo.be.domain.home.repository.TaskRepository;
 import com.sairo.be.domain.home.repository.TaskRepository.TaskRow;
@@ -15,6 +16,7 @@ import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.Objects;
 import java.util.Optional;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -30,22 +32,40 @@ public class ContractWorkHookService implements ContractWorkHooks {
 
   static final String BALANCE_PREFIX = "잔금 예정 · ";
   static final String MATURITY_PREFIX = "임대 만기 · ";
+  static final String MOVE_IN_PREFIX = "입주 확인 · ";
   public static final long MATURITY_WINDOW_DAYS = 90;
 
   private final ContractTaskSourceRepository sourceRepository;
   private final TaskRepository taskRepository;
   private final Clock clock;
+  private final boolean extended;
 
   public ContractWorkHookService(
-      ContractTaskSourceRepository sourceRepository, TaskRepository taskRepository, Clock clock) {
+      ContractTaskSourceRepository sourceRepository,
+      TaskRepository taskRepository,
+      Clock clock,
+      @Value("${sairo.contract.followup-extended-enabled:false}") boolean extended) {
     this.sourceRepository = sourceRepository;
     this.taskRepository = taskRepository;
     this.clock = clock;
+    this.extended = extended;
   }
 
   @Override
   @Transactional
   public void contractChanged(Long contractId) {
+    synchronize(contractId, false);
+  }
+
+  @Override
+  @Transactional
+  public void contractPaymentChanged(Long contractId, boolean corrected) {
+    if (extended) {
+      synchronize(contractId, corrected);
+    }
+  }
+
+  private void synchronize(Long contractId, boolean reopen) {
     Optional<ContractSource> found = sourceRepository.find(contractId);
     if (found.isEmpty()) {
       return;
@@ -54,6 +74,7 @@ public class ContractWorkHookService implements ContractWorkHooks {
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     LocalDate today = TimeRules.displayDate(now);
     boolean active = "SIGNED".equals(source.contractStatus()) && !source.excluded();
+    ContractSchedule schedule = extended ? sourceRepository.schedule(contractId) : null;
     LocalDate balance = active ? source.balanceDueDate() : null;
     LocalDate maturity =
         active
@@ -62,13 +83,70 @@ public class ContractWorkHookService implements ContractWorkHooks {
                 && !source.leaseEndDate().isAfter(today.plusDays(MATURITY_WINDOW_DAYS))
             ? source.leaseEndDate()
             : null;
-    sync(source, TaskSourceType.CONTRACT_BALANCE, BALANCE_PREFIX, balance, now);
-    sync(source, TaskSourceType.CONTRACT_MATURITY, MATURITY_PREFIX, maturity, now);
+    if (active && schedule != null && schedule.balanceSettled()) {
+      finish(source, TaskSourceType.CONTRACT_BALANCE, now);
+    } else {
+      LocalDate due = active && schedule != null ? schedule.balanceDate() : balance;
+      sync(source, TaskSourceType.CONTRACT_BALANCE, BALANCE_PREFIX, due, now, reopen);
+    }
+    sync(source, TaskSourceType.CONTRACT_MATURITY, MATURITY_PREFIX, maturity, now, false);
+    if (schedule != null) {
+      syncSchedule(source, schedule, active, today, now, reopen);
+    }
+  }
+
+  private void syncSchedule(
+      ContractSource source,
+      ContractSchedule schedule,
+      boolean active,
+      LocalDate today,
+      Instant now,
+      boolean reopen) {
+    TaskSourceType interim = TaskSourceType.CONTRACT_INTERIM;
+    if (active && schedule.interimScheduled() && schedule.interimDate() == null) {
+      finish(source, interim, now);
+    } else {
+      LocalDate due = active ? schedule.interimDate() : null;
+      boolean next =
+          due != null
+              && taskRepository
+                  .lockBySource(source.officeId(), interim.name(), source.contractId())
+                  .filter(row -> due.isAfter(row.dueDate()))
+                  .isPresent();
+      sync(source, interim, interimPrefix(schedule.interimSequence()), due, now, reopen || next);
+    }
+    TaskSourceType moveIn = TaskSourceType.CONTRACT_MOVE_IN;
+    LocalDate moveInDate = active ? schedule.moveInDate() : null;
+    if (moveInDate != null
+        && moveInDate.isBefore(today)
+        && taskRepository
+            .lockBySource(source.officeId(), moveIn.name(), source.contractId())
+            .isEmpty()) {
+      return;
+    }
+    sync(source, moveIn, MOVE_IN_PREFIX, moveInDate, now, false);
+  }
+
+  static String interimPrefix(Integer sequence) {
+    return sequence == null ? "중도금 예정 · " : "중도금 " + sequence + "차 예정 · ";
+  }
+
+  private void finish(ContractSource source, TaskSourceType type, Instant now) {
+    taskRepository
+        .lockBySource(source.officeId(), type.name(), source.contractId())
+        .filter(row -> TaskStatus.TODO.name().equals(row.status()))
+        .ifPresent(row -> taskRepository.update(row.id(), completed(row, now), now));
   }
 
   private void sync(
-      ContractSource source, TaskSourceType type, String prefix, LocalDate due, Instant now) {
-    Optional<TaskRow> existing = taskRepository.lockBySource(type.name(), source.contractId());
+      ContractSource source,
+      TaskSourceType type,
+      String prefix,
+      LocalDate due,
+      Instant now,
+      boolean reopen) {
+    Optional<TaskRow> existing =
+        taskRepository.lockBySource(source.officeId(), type.name(), source.contractId());
     if (due == null) {
       existing
           .filter(row -> TaskStatus.TODO.name().equals(row.status()))
@@ -96,7 +174,9 @@ public class ContractWorkHookService implements ContractWorkHooks {
     }
     TaskRow row = existing.get();
     String status =
-        TaskStatus.CANCELLED.name().equals(row.status()) ? TaskStatus.TODO.name() : row.status();
+        reopen || TaskStatus.CANCELLED.name().equals(row.status())
+            ? TaskStatus.TODO.name()
+            : row.status();
     TaskValues next =
         new TaskValues(
             title,
@@ -114,6 +194,14 @@ public class ContractWorkHookService implements ContractWorkHooks {
   }
 
   private static TaskValues cancelled(TaskRow row) {
+    return closed(row, TaskStatus.CANCELLED, null);
+  }
+
+  private static TaskValues completed(TaskRow row, Instant now) {
+    return closed(row, TaskStatus.DONE, now);
+  }
+
+  private static TaskValues closed(TaskRow row, TaskStatus status, Instant completedAt) {
     return new TaskValues(
         row.title(),
         row.assigneeMembershipId(),
@@ -122,8 +210,8 @@ public class ContractWorkHookService implements ContractWorkHooks {
         row.relatedCustomerId(),
         row.relatedPropertyId(),
         row.memo(),
-        TaskStatus.CANCELLED.name(),
-        null);
+        status.name(),
+        completedAt);
   }
 
   private static boolean same(TaskRow row, TaskValues next) {

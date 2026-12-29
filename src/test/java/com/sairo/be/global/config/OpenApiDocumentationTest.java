@@ -844,6 +844,7 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/contracts/{contractId}/payment-schedules", Set.of("200")),
           Map.entry("POST /api/payment-schedules/{scheduleId}/transactions", Set.of("201")),
           Map.entry("GET /api/contracts/{contractId}/followup-tasks", Set.of("200")),
+          Map.entry("GET /api/contracts/{contractId}/followup-plan", Set.of("200")),
           Map.entry("PATCH /api/contract-followup-tasks/{taskId}", Set.of("200")));
 
   @Autowired private MockMvc mockMvc;

@@ -190,6 +190,7 @@ class ContractRecordIntegrationTest extends ContractIntegrationTestBase {
         "POST payment transactions",
         c -> jsonPostAs("/api/payment-schedules/" + scheduleId + "/transactions", "{}", c));
     map.put("GET followup-tasks", c -> authedGet(base + "/followup-tasks", c));
+    map.put("GET followup-plan", c -> authedGet(base + "/followup-plan", c));
     map.put(
         "PATCH followup",
         c -> jsonPatchAs("/api/contract-followup-tasks/" + taskId, "{\"submitted\":true}", c, 1));
@@ -236,7 +237,7 @@ class ContractRecordIntegrationTest extends ContractIntegrationTestBase {
     long taskId =
         longValue("SELECT id FROM contract_followup_task WHERE contract_id = ?", contractId);
     var map = endpoints(contractId, documentId, feeId, scheduleId, taskId);
-    assertThat(map).hasSize(13);
+    assertThat(map).hasSize(14);
 
     Cookie plain = kakaoSessionFor(saveEmailUser("record-plain@example.com", "010-4545-3434"));
     Cookie deputy = cookieOf(staffIn(owner.office(), OfficeMembershipRole.DEPUTY));

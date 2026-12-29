@@ -181,6 +181,7 @@ public class ContractStatusService {
         null,
         now);
     contracts.updateStatus(contractId, row.contractStatus(), row.leasePeriodStatus(), to, now);
+    support.paymentChanged(contractId, false);
     ContractRow updated = reload(principal, contractId);
     return new ContractSettlementStatusResponse(
         updated.id(),
