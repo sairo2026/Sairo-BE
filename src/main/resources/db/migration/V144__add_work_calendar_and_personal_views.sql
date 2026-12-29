@@ -73,7 +73,7 @@ BEGIN
         END IF;
         IF to_regclass('public.ix_contract_payment_schedule_date') IS NULL THEN
             CREATE INDEX ix_contract_payment_schedule_date ON contract_payment_schedule (scheduled_date)
-                INCLUDE (contract_id) WHERE scheduled_date IS NOT NULL AND installment_type <> 'BALANCE';
+                INCLUDE (contract_id) WHERE scheduled_date IS NOT NULL;
         ELSIF NOT EXISTS (
             SELECT 1 FROM pg_index
             WHERE indexrelid = 'public.ix_contract_payment_schedule_date'::regclass
