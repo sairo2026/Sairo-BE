@@ -161,6 +161,7 @@ public enum ErrorCode {
   GOOGLE_SHEET_ACCESS_DENIED(
       HttpStatus.UNPROCESSABLE_CONTENT, "구글 시트를 열 수 없습니다. 시트와 권한을 확인하거나 파일로 올려 주세요."),
   GOOGLE_SHEET_NOT_SUPPORTED(HttpStatus.UNPROCESSABLE_CONTENT, "구글 시트로 읽을 수 없는 파일입니다. 파일로 올려 주세요."),
+  GOOGLE_SHEET_FAILED(HttpStatus.UNPROCESSABLE_CONTENT, "지금은 구글 시트를 바로 가져올 수 없습니다. 파일로 올려 주세요."),
   CANDIDATE_NOT_ALLOWED(
       HttpStatus.UNPROCESSABLE_CONTENT, "조율 후보·기간 제약 위반(허용이 없거나 회수된 다른 사무소 매물 포함)"),
   CANDIDATE_LIMIT_EXCEEDED(

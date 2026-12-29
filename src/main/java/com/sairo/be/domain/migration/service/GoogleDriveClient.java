@@ -1,8 +1,8 @@
 package com.sairo.be.domain.migration.service;
 
-import com.sairo.be.domain.migration.service.parser.SpreadsheetParser;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.error.FieldErrorCode;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -40,21 +40,21 @@ public class GoogleDriveClient {
   private static final String XLSX_TYPE =
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
   private static final int SMALL_BODY = 64 * 1024;
+  private static final long EXPORT_LIMIT = 10L * 1024 * 1024;
   private static final Duration REVOKE_LIMIT = Duration.ofSeconds(3);
+  private static final String NOT_CONFIGURED = "accessNotConfigured";
   private static final Set<String> BUSY =
       Set.of(
           "rateLimitExceeded",
           "userRateLimitExceeded",
           "sharingRateLimitExceeded",
           "dailyLimitExceeded",
-          "quotaExceeded",
-          "accessNotConfigured");
+          "quotaExceeded");
   private static final Set<String> NOT_EXPORTABLE =
       Set.of("fileNotExportable", "cannotExportFile", "cannotDownloadFile", "fileNotDownloadable");
 
   private final String apiBaseUrl;
   private final String oauthBaseUrl;
-  private final long deadlineNanos;
   private final HttpClient http =
       HttpClient.newBuilder()
           .connectTimeout(Duration.ofSeconds(3))
@@ -64,11 +64,9 @@ public class GoogleDriveClient {
   public GoogleDriveClient(
       @Value("${sairo.google-sheets.api-base-url:https://www.googleapis.com}") String apiBaseUrl,
       @Value("${sairo.google-sheets.oauth-base-url:https://oauth2.googleapis.com}")
-          String oauthBaseUrl,
-      @Value("${sairo.google-sheets.deadline-millis:40000}") long deadlineMillis) {
+          String oauthBaseUrl) {
     this.apiBaseUrl = trusted(apiBaseUrl, "www.googleapis.com");
     this.oauthBaseUrl = trusted(oauthBaseUrl, "oauth2.googleapis.com");
-    this.deadlineNanos = TimeUnit.MILLISECONDS.toNanos(deadlineMillis);
   }
 
   record Sheet(String name, byte[] content) {
@@ -82,8 +80,7 @@ public class GoogleDriveClient {
 
   private static final class BodyTooLargeException extends IOException {}
 
-  Sheet read(String fileId, String token) {
-    long deadline = System.nanoTime() + deadlineNanos;
+  Sheet read(String fileId, String token, long deadline) {
     String file = apiBaseUrl + "/drive/v3/files/" + fileId;
     Reply found;
     try {
@@ -94,12 +91,12 @@ public class GoogleDriveClient {
               SMALL_BODY,
               deadline);
     } catch (BodyTooLargeException e) {
-      throw unavailable("metadata", 200, "bodyTooLarge");
+      throw rejected("metadata", 200, "bodyTooLarge");
     }
     requireOk("metadata", found);
     JsonNode metadata = json(found.body());
     if (metadata == null) {
-      throw unavailable("metadata", 200, "unreadable");
+      throw rejected("metadata", 200, "unreadable");
     }
     if (metadata.path("trashed").asBoolean(false)) {
       throw new BusinessException(ErrorCode.GOOGLE_SHEET_ACCESS_DENIED);
@@ -109,30 +106,30 @@ public class GoogleDriveClient {
     }
     Reply exported;
     try {
-      exported =
-          get(
-              file + "/export?mimeType=" + encode(XLSX_TYPE),
-              token,
-              SpreadsheetParser.MAX_BYTES,
-              deadline);
+      exported = get(file + "/export?mimeType=" + encode(XLSX_TYPE), token, EXPORT_LIMIT, deadline);
     } catch (BodyTooLargeException e) {
       throw new BusinessException(ErrorCode.GOOGLE_SHEET_TOO_LARGE);
     }
     requireOk("export", exported);
     if (exported.body().length == 0) {
-      throw unavailable("export", 200, "empty");
+      throw ImportRequestParser.invalid("file", FieldErrorCode.REQUIRED, "파일이 필요합니다.");
     }
     return new Sheet(metadata.path("name").asString(""), exported.body());
   }
 
-  boolean revoke(String token) {
-    HttpRequest request =
-        HttpRequest.newBuilder(URI.create(oauthBaseUrl + "/revoke"))
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .POST(HttpRequest.BodyPublishers.ofString("token=" + encode(token)))
-            .build();
+  boolean revoke(String token, long deadline) {
+    long now = System.nanoTime();
+    long left = Math.min(deadline - now, REVOKE_LIMIT.toNanos());
+    if (left <= 0) {
+      return false;
+    }
     try {
-      Reply reply = send(request, SMALL_BODY, System.nanoTime() + REVOKE_LIMIT.toNanos());
+      HttpRequest request =
+          HttpRequest.newBuilder(URI.create(oauthBaseUrl + "/revoke"))
+              .header("Content-Type", "application/x-www-form-urlencoded")
+              .POST(HttpRequest.BodyPublishers.ofString("token=" + encode(token)))
+              .build();
+      Reply reply = send(request, SMALL_BODY, now + left);
       if (reply.status() == 200) {
         return true;
       }
@@ -143,7 +140,7 @@ public class GoogleDriveClient {
         return true;
       }
       log.warn("구글 시트 권한을 풀지 못했습니다. status={}", reply.status());
-    } catch (BusinessException | BodyTooLargeException e) {
+    } catch (RuntimeException | BodyTooLargeException e) {
       log.warn("구글 시트 권한을 풀지 못했습니다. failureType={}", e.getClass().getSimpleName());
     }
     return false;
@@ -197,8 +194,11 @@ public class GoogleDriveClient {
       throw new BusinessException(ErrorCode.GOOGLE_SHEET_ACCESS_DENIED);
     }
     String reason = reason(reply.body());
-    if (status != 403 || BUSY.contains(reason)) {
+    if (status >= 500 || status == 429 || status == 403 && BUSY.contains(reason)) {
       throw unavailable(stage, status, reason);
+    }
+    if (status != 403 || NOT_CONFIGURED.equals(reason)) {
+      throw rejected(stage, status, reason);
     }
     if ("exportSizeLimitExceeded".equals(reason)) {
       throw new BusinessException(ErrorCode.GOOGLE_SHEET_TOO_LARGE);
@@ -229,6 +229,11 @@ public class GoogleDriveClient {
   private static BusinessException unavailable(String stage, int status, String reason) {
     log.warn("구글 시트를 읽지 못했습니다. stage={} status={} reason={}", stage, status, reason);
     return new BusinessException(ErrorCode.GOOGLE_SHEET_UNAVAILABLE);
+  }
+
+  private static BusinessException rejected(String stage, int status, String reason) {
+    log.error("구글 시트 요청이 거절됐습니다. 설정을 확인하세요. stage={} status={} reason={}", stage, status, reason);
+    return new BusinessException(ErrorCode.GOOGLE_SHEET_FAILED);
   }
 
   private static String encode(String value) {

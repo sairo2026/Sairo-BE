@@ -16,6 +16,7 @@ import com.sairo.be.domain.migration.repository.ImportSupportLinkRepository;
 import com.sairo.be.domain.migration.repository.ImportSupportLinkRepository.ActiveRequest;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
+import com.sairo.be.global.security.access.LaunchAccess;
 import com.sairo.be.global.support.PageQuery;
 import java.util.EnumMap;
 import java.util.List;
@@ -45,6 +46,8 @@ public class ImportQueryService {
   private final ImportNewFields newFields;
   private final ImportSessionPolicy sessionPolicy;
   private final GoogleSheetsPolicy googleSheetsPolicy;
+  private final LaunchAccess launchAccess;
+  private final ImportWriteGate writeGate;
 
   public ImportQueryService(
       ImportGuard guard,
@@ -55,7 +58,11 @@ public class ImportQueryService {
       ImportLargeUploadPolicy largeUploadPolicy,
       ImportNewFields newFields,
       ImportSessionPolicy sessionPolicy,
-      GoogleSheetsPolicy googleSheetsPolicy) {
+      GoogleSheetsPolicy googleSheetsPolicy,
+      LaunchAccess launchAccess,
+      ImportWriteGate writeGate) {
+    this.launchAccess = launchAccess;
+    this.writeGate = writeGate;
     this.googleSheetsPolicy = googleSheetsPolicy;
     this.sessionPolicy = sessionPolicy;
     this.newFields = newFields;
@@ -95,9 +102,18 @@ public class ImportQueryService {
           targetTypes(principal),
           sessionPolicy.enabled(),
           largeUploadPolicy.describe(),
-          googleSheetsPolicy.describe());
+          googleSheets(principal));
     }
     return recent(principal, PageRequest.of(pageQuery.page(), pageQuery.size()), pageQuery, total);
+  }
+
+  private ImportBatchListResponse.GoogleSheets googleSheets(StaffPrincipal principal) {
+    ImportBatchListResponse.GoogleSheets settings = googleSheetsPolicy.describe();
+    return settings != null
+            && launchAccess.availability().customerIntake()
+            && writeGate.officeWritable(principal.officeId())
+        ? settings
+        : null;
   }
 
   private ImportBatchListResponse recent(
@@ -116,7 +132,7 @@ public class ImportQueryService {
           targetTypes(principal),
           sessionPolicy.enabled(),
           largeUploadPolicy.describe(),
-          googleSheetsPolicy.describe());
+          googleSheets(principal));
     }
     boolean hasNext = (long) pageQuery.page() * pageQuery.size() + items.size() < total;
     return new ImportBatchListResponse(
@@ -130,7 +146,7 @@ public class ImportQueryService {
         targetTypes(principal),
         sessionPolicy.enabled(),
         largeUploadPolicy.describe(),
-        googleSheetsPolicy.describe());
+        googleSheets(principal));
   }
 
   public List<ImportBatchListResponse.Item> toItems(List<ImportBatch> batches) {

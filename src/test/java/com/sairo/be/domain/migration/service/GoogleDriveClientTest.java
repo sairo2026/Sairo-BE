@@ -33,12 +33,16 @@ class GoogleDriveClientTest {
     google.close();
   }
 
-  private GoogleDriveClient client(long deadlineMillis) {
-    return new GoogleDriveClient(google.url(), google.url(), deadlineMillis);
+  private GoogleDriveClient client() {
+    return new GoogleDriveClient(google.url(), google.url());
+  }
+
+  private static long within(long millis) {
+    return System.nanoTime() + Duration.ofMillis(millis).toNanos();
   }
 
   private void assertCode(ErrorCode expected) {
-    assertThatThrownBy(() -> client(5_000).read(FILE, TOKEN))
+    assertThatThrownBy(() -> client().read(FILE, TOKEN, within(5_000)))
         .isInstanceOfSatisfying(
             BusinessException.class, e -> assertThat(e.getErrorCode()).isEqualTo(expected));
   }
@@ -47,7 +51,7 @@ class GoogleDriveClientTest {
   void 고른_시트만_읽고_토큰은_인증_머리말로만_보낸다() {
     google.export("xlsx".getBytes(StandardCharsets.UTF_8));
 
-    GoogleDriveClient.Sheet sheet = client(5_000).read(FILE, TOKEN);
+    GoogleDriveClient.Sheet sheet = client().read(FILE, TOKEN, within(5_000));
 
     assertThat(sheet.name()).isEqualTo("고객 명단");
     assertThat(sheet.content()).isEqualTo("xlsx".getBytes(StandardCharsets.UTF_8));
@@ -101,7 +105,7 @@ class GoogleDriveClientTest {
   }
 
   private void assertRejected() {
-    assertThatThrownBy(() -> client(5_000).read(FILE, TOKEN))
+    assertThatThrownBy(() -> client().read(FILE, TOKEN, within(5_000)))
         .isInstanceOfSatisfying(
             BusinessException.class,
             e -> {
@@ -152,7 +156,7 @@ class GoogleDriveClientTest {
   @Test
   void 구글이_내보내는_한도인_10MB를_넘는_내용은_끝까지_받지_않고_거절한다() {
     google.export(new byte[10 * 1024 * 1024]);
-    assertThat(client(20_000).read(FILE, TOKEN).content()).hasSize(10 * 1024 * 1024);
+    assertThat(client().read(FILE, TOKEN, within(20_000)).content()).hasSize(10 * 1024 * 1024);
     google.export(new byte[10 * 1024 * 1024 + 1]);
 
     assertCode(ErrorCode.GOOGLE_SHEET_TOO_LARGE);
@@ -164,7 +168,7 @@ class GoogleDriveClientTest {
     google.beforeExport(release::await);
     long started = System.nanoTime();
 
-    assertThatThrownBy(() -> client(500).read(FILE, TOKEN))
+    assertThatThrownBy(() -> client().read(FILE, TOKEN, within(500)))
         .isInstanceOfSatisfying(
             BusinessException.class,
             e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.GOOGLE_SHEET_UNAVAILABLE));
@@ -175,13 +179,13 @@ class GoogleDriveClientTest {
 
   @Test
   void 철회는_본문으로_보내고_이미_풀린_토큰은_풀린_것으로_본다() {
-    assertThat(client(5_000).revoke(TOKEN)).isTrue();
+    assertThat(client().revoke(TOKEN, within(5_000))).isTrue();
     google.revoke(Answer.json(400, "{\"error\":\"invalid_token\"}"));
-    assertThat(client(5_000).revoke(TOKEN)).isTrue();
+    assertThat(client().revoke(TOKEN, within(5_000))).isTrue();
     google.revoke(Answer.json(400, "{\"error\":\"invalid_request\"}"));
-    assertThat(client(5_000).revoke(TOKEN)).isFalse();
+    assertThat(client().revoke(TOKEN, within(5_000))).isFalse();
     google.revoke(Answer.json(503, ""));
-    assertThat(client(5_000).revoke(TOKEN)).isFalse();
+    assertThat(client().revoke(TOKEN, within(5_000))).isFalse();
 
     assertThat(google.calls())
         .allSatisfy(
@@ -194,10 +198,16 @@ class GoogleDriveClientTest {
 
   @Test
   void 철회_요청을_만들지_못해도_예외_대신_실패로_알린다() {
-    GoogleDriveClient broken = new GoogleDriveClient(google.url(), "http://127.0.0.1:99999", 5_000);
+    GoogleDriveClient broken = new GoogleDriveClient(google.url(), "http://127.0.0.1:99999");
 
-    assertThat(broken.revoke(TOKEN)).isFalse();
-    assertThat(client(5_000).revoke(null)).isFalse();
+    assertThat(broken.revoke(TOKEN, within(5_000))).isFalse();
+    assertThat(client().revoke(null, within(5_000))).isFalse();
+  }
+
+  @Test
+  void 남은_시간이_없으면_철회를_보내지_않고_실패로_알린다() {
+    assertThat(client().revoke(TOKEN, within(0))).isFalse();
+    assertThat(google.calls()).isEmpty();
   }
 
   @ParameterizedTest
@@ -210,9 +220,9 @@ class GoogleDriveClientTest {
         "http://169.254.169.254"
       })
   void 구글이_아닌_주소로는_시작하지_않는다(String url) {
-    assertThatThrownBy(() -> new GoogleDriveClient(url, "https://oauth2.googleapis.com", 1_000))
+    assertThatThrownBy(() -> new GoogleDriveClient(url, "https://oauth2.googleapis.com"))
         .isInstanceOf(IllegalStateException.class);
-    assertThatThrownBy(() -> new GoogleDriveClient("https://www.googleapis.com", url, 1_000))
+    assertThatThrownBy(() -> new GoogleDriveClient("https://www.googleapis.com", url))
         .isInstanceOf(IllegalStateException.class);
   }
 

@@ -3,8 +3,10 @@ package com.sairo.be.domain.migration.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -20,13 +22,19 @@ import com.sairo.be.support.FakeGoogle;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.redis.RedisConnectionFailureException;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.data.redis.core.script.RedisScript;
 
 class GoogleSheetImportServiceTest {
 
@@ -38,6 +46,9 @@ class GoogleSheetImportServiceTest {
   private final CountDownLatch release = new CountDownLatch(1);
   private final ImportUploadService uploads = mock(ImportUploadService.class);
   private final ImportBatchStatusResponse created = mock(ImportBatchStatusResponse.class);
+  private final Map<String, String> lanes = new ConcurrentHashMap<>();
+  private final StringRedisTemplate redis = mock(StringRedisTemplate.class);
+  private final ValueOperations<String, String> values = mock();
 
   @BeforeEach
   void prepare() {
@@ -46,6 +57,16 @@ class GoogleSheetImportServiceTest {
         .thenReturn(Optional.empty());
     when(uploads.receiveGoogleSheet(any(), any(), any(), any(), any(), any(), any()))
         .thenReturn(created);
+    when(redis.opsForValue()).thenReturn(values);
+    when(values.setIfAbsent(anyString(), anyString(), any(Duration.class)))
+        .thenAnswer(
+            call -> lanes.putIfAbsent(call.getArgument(0), call.<String>getArgument(1)) == null);
+    when(redis.execute(any(RedisScript.class), anyList(), any(Object[].class)))
+        .thenAnswer(
+            call -> {
+              List<String> keys = call.getArgument(1);
+              return lanes.remove(keys.get(0), call.getArgument(2)) ? 1L : 0L;
+            });
   }
 
   @AfterEach
@@ -57,8 +78,10 @@ class GoogleSheetImportServiceTest {
   private GoogleSheetImportService service(long deadlineMillis) {
     return new GoogleSheetImportService(
         new GoogleSheetsPolicy(true, "client", "picker", "1234"),
-        new GoogleDriveClient(google.url(), google.url(), deadlineMillis),
-        uploads);
+        new GoogleDriveClient(google.url(), google.url()),
+        uploads,
+        new GoogleSheetLane(redis),
+        deadlineMillis);
   }
 
   private static GoogleSheetImportResponse receive(GoogleSheetImportService service, long staff) {
@@ -137,6 +160,31 @@ class GoogleSheetImportServiceTest {
     assertRefused(service(17_000), 1, ErrorCode.GOOGLE_SHEET_UNAVAILABLE);
 
     assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(12));
+  }
+
+  @Test
+  void Redis가_안_되면_구글을_읽지_않고_파일로_올리게_한다() {
+    when(values.setIfAbsent(anyString(), anyString(), any(Duration.class)))
+        .thenThrow(new RedisConnectionFailureException("down"));
+
+    assertRefused(service(40_000), 1, ErrorCode.GOOGLE_SHEET_UNAVAILABLE);
+
+    assertThat(ErrorCode.GOOGLE_SHEET_UNAVAILABLE.getMessage()).contains("파일로 올려");
+    assertThat(google.calls()).isEmpty();
+    verify(uploads, never()).beforeGoogleSheet(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  void 실행권_반납이_실패해도_이미_만든_건을_돌려준다() {
+    when(redis.execute(any(RedisScript.class), anyList(), any(Object[].class)))
+        .thenThrow(new RedisConnectionFailureException("down"));
+
+    assertThat(receive(service(40_000), 1).batch()).isSameAs(created);
+  }
+
+  @Test
+  void 저장_시간보다_짧은_제한_시간으로는_시작하지_않는다() {
+    assertThatThrownBy(() -> service(15_000)).isInstanceOf(IllegalStateException.class);
   }
 
   @Test

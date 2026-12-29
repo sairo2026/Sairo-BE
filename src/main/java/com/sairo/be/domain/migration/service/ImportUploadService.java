@@ -168,9 +168,6 @@ public class ImportUploadService {
       JsonNode fingerprint) {
     writeGate.require(principal, null);
     ImportTargetType targetType = requireAllowed(principal, targetTypeInput, idempotencyKey);
-    if (content.length > SpreadsheetParser.MAX_BYTES) {
-      throw new BusinessException(ErrorCode.GOOGLE_SHEET_TOO_LARGE);
-    }
     if (sessionId != null) {
       sessionPolicy.requireEnabled();
     }

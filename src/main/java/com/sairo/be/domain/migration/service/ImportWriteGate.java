@@ -32,6 +32,11 @@ public class ImportWriteGate {
     requireOfficeWritable(principal.officeId());
   }
 
+  public boolean officeWritable(Long officeId) {
+    return !writeRestriction.businessDataWriteBlocked(officeId)
+        && !consentRestriction.customerDataWriteBlocked(officeId);
+  }
+
   public void requireOfficeWritable(Long officeId) {
     if (writeRestriction.businessDataWriteBlocked(officeId)) {
       throw new BusinessException(ErrorCode.OFFICE_WRITE_RESTRICTED);
