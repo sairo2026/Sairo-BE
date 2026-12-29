@@ -244,4 +244,19 @@ class PropertyPhotoIntegrationTest extends PropertyIntegrationTestBase {
     assertError(
         mockMvc.perform(deleteAs(photos(id) + "/" + second, cookie)), ErrorCode.PROPERTY_ARCHIVED);
   }
+
+  @Test
+  void 사진_나눠_올리기는_켜기_전에는_시작할_수_없다() throws Exception {
+    var cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long id = createProperty(cookie, "꺼진 기능", categoryIdOf("OFFICETEL"));
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(
+                "/api/properties/" + id + "/photo-uploads",
+                "{\"fileName\":\"a.jpg\",\"size\":10,\"sha256\":\"" + "a".repeat(64) + "\"}",
+                cookie)),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM import_upload", Integer.class))
+        .isZero();
+  }
 }

@@ -1,6 +1,7 @@
 package com.sairo.be.domain.migration.repository;
 
 import com.sairo.be.domain.migration.entity.ImportTargetType;
+import com.sairo.be.global.port.PartUploads.Kind;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -295,6 +296,16 @@ public class ImportUploadRepository {
     return jdbc.sql(
             "UPDATE import_upload SET status = 'CANCELLED', updated_at = :now"
                 + " WHERE status = 'UPLOADING' AND updated_at < :before")
+        .param("now", Timestamp.from(now))
+        .param("before", Timestamp.from(before))
+        .update();
+  }
+
+  public int cancelIdle(Kind kind, Instant before, Instant now) {
+    return jdbc.sql(
+            "UPDATE import_upload SET status = 'CANCELLED', updated_at = :now"
+                + " WHERE kind = :kind AND status = 'UPLOADING' AND updated_at < :before")
+        .param("kind", kind.name())
         .param("now", Timestamp.from(now))
         .param("before", Timestamp.from(before))
         .update();

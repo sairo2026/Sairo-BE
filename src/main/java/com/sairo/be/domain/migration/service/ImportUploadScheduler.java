@@ -1,8 +1,10 @@
 package com.sairo.be.domain.migration.service;
 
 import com.sairo.be.domain.migration.repository.ImportUploadRepository;
+import com.sairo.be.global.port.PartUploads.Kind;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 import lombok.extern.slf4j.Slf4j;
 import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -17,6 +19,7 @@ import org.springframework.stereotype.Component;
 public class ImportUploadScheduler {
 
   private static final int LIMIT = 20;
+  private static final int MAX_ROUNDS = 10;
 
   private final ImportUploadRepository uploads;
   private final ImportUploadSplitter splitter;
@@ -35,8 +38,29 @@ public class ImportUploadScheduler {
     Instant now = clock.instant();
     Instant idle = now.minus(ImportLargeUploadPolicy.IDLE_LIMIT);
     int cancelled = uploads.cancelIdle(idle, now);
+    for (Kind kind : Kind.values()) {
+      cancelled += uploads.cancelIdle(kind, now.minus(kind.idleLimit()), now);
+    }
     uploads.expireFailed(idle, now);
-    for (Long uploadId : uploads.findWithLeftoverParts(LIMIT)) {
+    deleteLeftoverParts();
+    uploads.deleteFinishedDocuments(idle);
+    if (cancelled > 0) {
+      log.info("이어지지 않은 큰 파일 올리기를 취소했습니다. count={}", cancelled);
+    }
+  }
+
+  private void deleteLeftoverParts() {
+    for (int round = 0; round < MAX_ROUNDS; round++) {
+      List<Long> uploadIds = uploads.findWithLeftoverParts(LIMIT);
+      if (!deleteParts(uploadIds) || uploadIds.size() < LIMIT) {
+        return;
+      }
+    }
+  }
+
+  private boolean deleteParts(List<Long> uploadIds) {
+    boolean deleted = true;
+    for (Long uploadId : uploadIds) {
       try {
         splitter.deleteParts(uploadId);
       } catch (RuntimeException exception) {
@@ -44,11 +68,9 @@ public class ImportUploadScheduler {
             "큰 파일 조각을 지우지 못했습니다. uploadId={} failureType={}",
             uploadId,
             exception.getClass().getSimpleName());
+        deleted = false;
       }
     }
-    uploads.deleteFinishedDocuments(idle);
-    if (cancelled > 0) {
-      log.info("이어지지 않은 큰 파일 올리기를 취소했습니다. count={}", cancelled);
-    }
+    return deleted;
   }
 }

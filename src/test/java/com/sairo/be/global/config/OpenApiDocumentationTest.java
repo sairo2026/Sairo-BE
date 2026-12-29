@@ -750,6 +750,14 @@ class OpenApiDocumentationTest {
               "POST /api/properties/{propertyId}/photos/uploads/parts/{index}", Set.of("204")),
           Map.entry("POST /api/properties/{propertyId}/photos/uploads/complete", Set.of("201")),
           Map.entry("POST /api/properties/{propertyId}/photos/uploads/cancel", Set.of("204")),
+          Map.entry("POST /api/properties/{propertyId}/photo-uploads", Set.of("201")),
+          Map.entry(
+              "PUT /api/properties/{propertyId}/photo-uploads/{uploadId}/parts/{index}",
+              Set.of("204")),
+          Map.entry("GET /api/properties/{propertyId}/photo-uploads/{uploadId}", Set.of("200")),
+          Map.entry("DELETE /api/properties/{propertyId}/photo-uploads/{uploadId}", Set.of("204")),
+          Map.entry(
+              "POST /api/properties/{propertyId}/photo-uploads/{uploadId}/complete", Set.of("201")),
           Map.entry("PATCH /api/properties/{propertyId}/photos/{photoId}", Set.of("200")),
           Map.entry("DELETE /api/properties/{propertyId}/photos/{photoId}", Set.of("204")),
           Map.entry("PUT /api/properties/{propertyId}/fields/{fieldDefinitionId}", Set.of("200")),

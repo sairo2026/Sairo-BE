@@ -1,5 +1,6 @@
 package com.sairo.be.domain.migration.repository;
 
+import com.sairo.be.global.port.PartUploads.Kind;
 import com.sairo.be.global.port.PartUploads.Target;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -99,10 +100,11 @@ public class PartUploadRepository {
         .optional();
   }
 
-  public int countOpen(long userId) {
+  public int countOpen(Kind kind, long userId) {
     return jdbc.sql(
             "SELECT count(*) FROM import_upload WHERE user_id = :user AND kind <> 'IMPORT'"
-                + " AND status = 'UPLOADING'")
+                + " AND (kind = 'PROPERTY_PHOTO') = :photo AND status = 'UPLOADING'")
+        .param("photo", kind == Kind.PROPERTY_PHOTO)
         .param("user", userId)
         .query(Integer.class)
         .single();
