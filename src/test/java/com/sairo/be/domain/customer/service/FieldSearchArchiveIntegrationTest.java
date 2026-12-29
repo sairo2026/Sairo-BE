@@ -29,7 +29,6 @@ class FieldSearchArchiveIntegrationTest extends CustomerIntegrationTestBase {
 
   @Autowired private PropertyReadRepository propertyRepository;
   @Autowired private CustomerReadRepository customerRepository;
-  @Autowired private FieldSearchRepository searchRepository;
   @Autowired private DemandMatchRepository matchRepository;
   @Autowired private LinkedPeople linkedPeople;
   @Autowired private RequestRateLimiter rateLimiter;
@@ -84,7 +83,7 @@ class FieldSearchArchiveIntegrationTest extends CustomerIntegrationTestBase {
     return inserted(
         "INSERT INTO contract (office_id, property_id, deal_type, managing_membership_id,"
             + " contract_status, seller_landlord_name, buyer_tenant_name, signed_date,"
-            + " balance_due_date, sale_price) VALUES (?, ?, 'SALE', ?, 'SIGNED', '갑', '을',"
+            + " balance_due_date, sale_price) VALUES (?, ?, 'SALE', ?, 'ENDED', '갑', '을',"
             + " '2026-01-01', '2026-02-01', 1) RETURNING id",
         owner.office().getId(),
         property,
@@ -106,6 +105,28 @@ class FieldSearchArchiveIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   private FieldSearchResponse search(Runnable afterProperties, Runnable afterCustomers) {
+    return search(afterProperties, afterCustomers, () -> {});
+  }
+
+  private FieldSearchResponse search(
+      Runnable afterProperties, Runnable afterCustomers, Runnable afterContracts) {
+    var details =
+        new FieldSearchRepository(JdbcClient.create(jdbcTemplate)) {
+          @Override
+          public List<ContractRow> findContracts(
+              long officeId,
+              long membershipId,
+              Collection<Long> propertyIds,
+              String partyName,
+              String phonePattern,
+              int limit) {
+            var found =
+                super.findContracts(
+                    officeId, membershipId, propertyIds, partyName, phonePattern, limit);
+            afterContracts.run();
+            return found;
+          }
+        };
     var matches =
         new DemandMatchRepository(JdbcClient.create(jdbcTemplate)) {
           private boolean called;
@@ -132,7 +153,7 @@ class FieldSearchArchiveIntegrationTest extends CustomerIntegrationTestBase {
         new FieldSearchService(
                 properties,
                 customerRepository,
-                searchRepository,
+                details,
                 matches,
                 linkedPeople,
                 rateLimiter,
@@ -178,7 +199,26 @@ class FieldSearchArchiveIntegrationTest extends CustomerIntegrationTestBase {
   @Test
   void 상세를_읽는_사이에_보관한_매물의_계약은_빠진다() {
     var found = search(() -> {}, () -> archiveNow("property", gone));
+    assertGone(found);
+  }
+
+  @Test
+  void 응답을_만들기_직전에_보관한_매물도_카드와_사람과_연결과_계약에서_모두_빠진다() {
+    assertGone(search(() -> {}, () -> {}, () -> archiveNow("property", gone)));
+  }
+
+  private void assertGone(FieldSearchResponse found) {
+    assertThat(properties(found)).containsExactly(kept);
     assertThat(contracts(found)).containsExactly(keptContract);
+    assertThat(found.properties())
+        .flatExtracting(FieldSearchResponse.PropertyHit::people)
+        .extracting(LinkedPersonResponse::customerId)
+        .containsExactly(keptCustomer);
+    assertThat(customers(found)).containsExactlyInAnyOrder(goneCustomer, keptCustomer);
+    assertThat(found.customers())
+        .flatExtracting(FieldSearchResponse.CustomerHit::properties)
+        .extracting(FieldSearchResponse.LinkedProperty::propertyId)
+        .containsExactly(kept);
   }
 
   @Test

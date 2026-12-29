@@ -15,6 +15,7 @@ import java.time.Duration;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -254,6 +255,42 @@ class FieldSearchIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(properties("101동12호")).containsExactly(unit);
     assertThat(properties("101동")).containsExactlyInAnyOrder(unit, named, longer);
     assertThat(properties("1-23")).containsExactlyInAnyOrder(dashed, lot);
+  }
+
+  @Test
+  void 동_호_경계는_건물명과_붙여_쓴_표기에도_같다() throws Exception {
+    long longer = property(office, "가온집", "서울 마포구 1", null);
+    long exact = property(office, "나래집", "서울 마포구 2", null);
+    long tower = property(office, "다온집", "서울 마포구 3", null);
+    long towerSolid = property(office, "라온집", "서울 마포구 4", null);
+    for (var building :
+        Map.of(
+                longer, "가온아파트 1101동",
+                exact, "가온아파트 101동",
+                tower, "가온타워2 101동 12호",
+                towerSolid, "가온타워2 101동12호")
+            .entrySet()) {
+      jdbcTemplate.update(
+          "UPDATE property SET building_name = ? WHERE id = ?",
+          building.getValue(),
+          building.getKey());
+    }
+    long named = property(office, "가온타워2 101동 12호", "서울 마포구 5", null);
+    long namedSolid = property(office, "가온타워2 101동12호", "서울 마포구 6", null);
+    property(office, "가온타워2 1101동 12호", "서울 마포구 7", null);
+    property(office, "가온타워2 101동 12층", "서울 마포구 8", "3호");
+    long detailed = property(office, "마온집", "서울 마포구 9", "2단지2 101 동 12 호");
+
+    assertThat(properties("가온아파트 101동")).containsExactly(exact);
+    assertThat(properties("가온아파트 1101동")).containsExactly(longer);
+    assertThat(properties("101동")).contains(exact, tower, named).doesNotContain(longer);
+    for (String query : List.of("101동 12호", "101동12호")) {
+      assertThat(properties(query))
+          .as(query)
+          .containsExactlyInAnyOrder(tower, towerSolid, named, namedSolid, detailed);
+    }
+    assertThat(properties("가온타워2 101동 12호"))
+        .containsExactlyInAnyOrder(tower, towerSolid, named, namedSolid);
   }
 
   @Test

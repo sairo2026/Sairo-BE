@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.sairo.be.domain.customer.repository.CustomerReadRepository;
 import com.sairo.be.domain.customer.repository.DemandMatchRepository;
 import com.sairo.be.domain.customer.repository.FieldSearchRepository;
+import com.sairo.be.domain.customer.service.DemandMatchService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
@@ -42,6 +43,7 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
 
   @Autowired private PlatformTransactionManager transactions;
   @Autowired private DemandMatchRepository matchRepository;
+  @Autowired private DemandMatchService matchService;
   @Autowired private FieldSearchRepository searchRepository;
   @Autowired private CustomerReadRepository customerReadRepository;
 
@@ -398,6 +400,11 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
             new Place("충북", "충청북도", true),
             new Place("서울(마포구)", "서울특별시 마포구", true),
             new Place("서울\t마포구 1", "마포구", true),
+            new Place("서울\u2009마포구 1", "마포구", true),
+            new Place("서울\u202f마포구\u20091", "서울 마포구", true),
+            new Place("서울 마포구 1", "서울\u2009마포구", true),
+            new Place("서울 마포구 1", "\u2009서울\u00a0마포구\u2003", true),
+            new Place("서울\u2009성동구 1", "동구", false),
             new Place("  ", "서울", true),
             new Place("( )", "서울", true));
     long customer = createCustomer(cookie, "희망", null, manager);
@@ -589,6 +596,53 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
                             .isEmpty();
                       });
               assertOneWindow(backward, "customer_demand_condition", "customer_demand_region");
+            });
+  }
+
+  @Test
+  void 직원이_찾을_때도_남의_고객의_전체_조건을_다시_읽지_않는다() throws Exception {
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long target = property("매물", "서울 마포구 1", null, null);
+    insertOffer(target, "SALE", "AVAILABLE", 100L, null, null);
+    long root = createCustomer(cookie, "남의 고객", null, manager);
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              jdbcTemplate.update(
+                  """
+                  WITH merged AS (
+                      INSERT INTO customer (office_id, name, managing_membership_id,
+                                            data_source, data_purpose, retention_until)
+                      SELECT ?, '합친 고객 ' || g, ?, 'test', 'test', current_date + 30
+                      FROM generate_series(1, 50) g RETURNING id), logged AS (
+                      INSERT INTO customer_merge_log (primary_customer_id, merged_customer_id,
+                                                      executed_by_membership_id)
+                      SELECT ?, id, ? FROM merged)
+                  INSERT INTO customer_demand_condition (customer_id, deal_type)
+                  SELECT merged.id, 'SALE' FROM generate_series(1, 400), merged
+                  """,
+                  office,
+                  manager,
+                  root,
+                  manager);
+              for (String table :
+                  List.of("customer", "customer_merge_log", "customer_demand_condition")) {
+                jdbcTemplate.execute("ANALYZE " + table);
+              }
+              var reads =
+                  TableReads.of(
+                      jdbcTemplate,
+                      () -> {
+                        var page = matchService.customers(agent.principal(), target, 25, null);
+                        assertThat(page.items()).hasSize(1);
+                        assertThat(page.items().getFirst().customerId()).isEqualTo(root);
+                        assertThat(page.hasNext()).isTrue();
+                      });
+              assertThat(reads.scans().get("customer_demand_condition")).as("%s", reads).isZero();
+              assertThat(reads.rows().values().stream().mapToLong(Long::longValue).sum())
+                  .as("%s", reads)
+                  .isLessThanOrEqualTo(3L * MATCH_SCAN_ROWS);
             });
   }
 
