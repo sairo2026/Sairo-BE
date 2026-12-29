@@ -11,17 +11,28 @@ import com.sairo.be.domain.migration.repository.BulkJobRepository.NewJob;
 import com.sairo.be.domain.migration.service.BulkJobRunner;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.VersionedId;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
@@ -31,6 +42,7 @@ class BulkJobIntegrationTest extends ImportIntegrationTestBase {
 
   @Autowired private BulkJobRepository repository;
   @Autowired private BulkJobRunner runner;
+  @Autowired private TransactionTemplate transactions;
 
   private JsonNode create(Cookie cookie, String body) throws Exception {
     return AuthFlowSupport.json(
@@ -144,7 +156,11 @@ class BulkJobIntegrationTest extends ImportIntegrationTestBase {
             + " WHERE office_id = ? AND registration_stage = 'DRAFT'",
         owner.office().getId());
     mockMvc.perform(jsonPostAs(JOBS + "/" + id + "/retry", "", cookie)).andExpect(status().isOk());
-    assertCounts(job(cookie, id), "COMPLETED", 230, 0, 0, 0);
+    JsonNode conflicted = job(cookie, id);
+    assertCounts(conflicted, "COMPLETED", 228, 0, 2, 0);
+    assertThat(conflicted.get("retryable").booleanValue()).isFalse();
+    long rest = create(cookie, batchBody(batch)).get("jobId").longValue();
+    assertCounts(job(cookie, rest), "COMPLETED", 2, 0, 0, 0);
     assertThat(
             jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM property WHERE office_id = ? AND version = 2",
@@ -345,7 +361,8 @@ class BulkJobIntegrationTest extends ImportIntegrationTestBase {
         .andExpect(jsonPath("$.items[1].reason").value("RESOURCE_NOT_FOUND"))
         .andExpect(jsonPath("$.items[1].name").doesNotExist());
     mockMvc.perform(jsonPostAs(JOBS + "/" + id + "/retry", "", cookie)).andExpect(status().isOk());
-    assertCounts(job(cookie, id), "COMPLETED", 1, 0, 1, 0);
+    assertCounts(job(cookie, id), "COMPLETED", 0, 0, 2, 0);
+    assertThat(managerOf(other)).isNull();
   }
 
   @Test
@@ -424,6 +441,275 @@ class BulkJobIntegrationTest extends ImportIntegrationTestBase {
       assertError(mockMvc.perform(jsonPostAs(JOBS, body, cookie)), ErrorCode.INVALID_REQUEST);
     }
     assertThat(count("bulk_job")).isZero();
+  }
+
+  private void changeRole(TestData.Staff staff, String role) {
+    jdbcTemplate.update(
+        "UPDATE office_membership SET role = ? WHERE id = ?", role, staff.membership().getId());
+  }
+
+  private List<String> noticesOf(TestData.Staff staff) {
+    return jdbcTemplate.queryForList(
+        "SELECT message FROM notification WHERE notification_type = 'ASSIGNEE_CHANGED'"
+            + " AND message LIKE '%활성화되었습니다.' AND recipient_user_id = ? ORDER BY id",
+        String.class, staff.user().getId());
+  }
+
+  @Test
+  void 충돌한_매물은_다시_시도해도_덮어쓰지_않고_충돌만_남으면_다시_시도할_수_없다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var manager = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie cookie = cookieOf(owner);
+    long batch = importDrafts(cookie, 2);
+    jdbcTemplate.update(
+        "UPDATE property SET address = '시험로 1', managing_membership_id = ?",
+        manager.membership().getId());
+    List<VersionedId> targets = drafts(owner.office().getId());
+    long id = pendingJob(owner, batch, targets);
+    long changed = targets.getFirst().id();
+    jdbcTemplate.update(
+        "UPDATE property SET address = '다른 사람이 고친 주소', version = version + 1 WHERE id = ?",
+        changed);
+    changeRole(manager, "DEPUTY");
+    runner.dispatch(id);
+    JsonNode first = job(cookie, id);
+    assertCounts(first, "COMPLETED", 0, 0, 2, 0);
+    assertThat(first.get("retryable").booleanValue()).isTrue();
+
+    changeRole(manager, "AGENT");
+    mockMvc.perform(jsonPostAs(JOBS + "/" + id + "/retry", "", cookie)).andExpect(status().isOk());
+
+    JsonNode second = job(cookie, id);
+    assertCounts(second, "COMPLETED", 1, 0, 1, 0);
+    assertThat(second.get("retryable").booleanValue()).isFalse();
+    mockMvc
+        .perform(authedGet(JOBS + "/" + id + "/items?result=FAILED", cookie))
+        .andExpect(jsonPath("$.items.length()").value(1))
+        .andExpect(jsonPath("$.items[0].targetId").value(changed))
+        .andExpect(jsonPath("$.items[0].reason").value("VERSION_CONFLICT"));
+    assertThat(drafts(owner.office().getId()))
+        .containsExactly(new VersionedId(changed, targets.getFirst().version() + 1));
+    assertError(
+        mockMvc.perform(jsonPostAs(JOBS + "/" + id + "/retry", "", cookie)),
+        ErrorCode.INVALID_TRANSITION);
+  }
+
+  @Test
+  void 권한이_바뀐_직원은_이전_작업의_이름과_목록을_볼_수_없다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie boss = cookieOf(owner);
+    Cookie member = cookieOf(agent);
+    long property = createProperty(member, "합성담당매물", categoryIdOf("APARTMENT"));
+    long assign =
+        create(
+                member,
+                "{\"kind\":\"PROPERTY_ASSIGN\",\"managingMembershipId\":"
+                    + owner.membership().getId()
+                    + ",\"selection\":{\"type\":\"ITEMS\",\"items\":["
+                    + item(property, propertyVersion(property))
+                    + "]}}")
+            .get("jobId")
+            .longValue();
+    long activate = create(member, batchBody(importDrafts(member, 1))).get("jobId").longValue();
+    mockMvc.perform(authedGet(JOBS, member)).andExpect(jsonPath("$.items.length()").value(2));
+
+    mockMvc
+        .perform(
+            jsonPutAs(
+                "/api/import-permissions/" + agent.membership().getId(),
+                "{\"allowed\":false}",
+                boss,
+                null))
+        .andExpect(status().isOk());
+    for (String path : List.of("/" + activate, "/" + activate + "/items")) {
+      assertError(mockMvc.perform(authedGet(JOBS + path, member)), ErrorCode.FORBIDDEN);
+    }
+    mockMvc
+        .perform(authedGet(JOBS + "/" + assign + "/items", member))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].name").value("합성담당매물"));
+    mockMvc
+        .perform(authedGet(JOBS, member))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(1))
+        .andExpect(jsonPath("$.items[0].jobId").value(assign));
+
+    changeRole(agent, "DEPUTY");
+    var before = agent.principal();
+    Cookie demoted =
+        sessions.cookie(
+            sessions.createMemberSession(
+                new StaffPrincipal(
+                    before.userId(),
+                    before.membershipId(),
+                    before.officeId(),
+                    before.name(),
+                    StaffRole.DEPUTY),
+                Instant.now(),
+                Instant.now()));
+    for (Cookie cookie : List.of(member, demoted)) {
+      for (long id : List.of(assign, activate)) {
+        assertError(mockMvc.perform(authedGet(JOBS + "/" + id, cookie)), ErrorCode.FORBIDDEN);
+        assertError(
+            mockMvc.perform(authedGet(JOBS + "/" + id + "/items", cookie)), ErrorCode.FORBIDDEN);
+      }
+    }
+    assertError(mockMvc.perform(authedGet(JOBS, member)), ErrorCode.FORBIDDEN);
+    mockMvc
+        .perform(authedGet(JOBS, demoted))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(0));
+    mockMvc.perform(authedGet(JOBS, boss)).andExpect(jsonPath("$.items.length()").value(2));
+  }
+
+  @Test
+  void 담당_알림은_실제로_담당이_바뀐_매물만_받는_사람별로_센다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    Cookie boss = cookieOf(owner);
+    long batch = importDrafts(boss, 3);
+    jdbcTemplate.update("UPDATE property SET address = '시험로 1', managing_membership_id = NULL");
+    jdbcTemplate.update(
+        "UPDATE property SET managing_membership_id = ? WHERE name = '합성초안1'",
+        agent.membership().getId());
+    long id =
+        create(
+                boss,
+                "{\"kind\":\"PROPERTY_ACTIVATE\",\"managingMembershipId\":"
+                    + agent.membership().getId()
+                    + ",\"selection\":{\"type\":\"IMPORT_BATCH\",\"batchId\":"
+                    + batch
+                    + "}}")
+            .get("jobId")
+            .longValue();
+    assertCounts(job(boss, id), "COMPLETED", 3, 0, 0, 0);
+    assertThat(noticesOf(agent)).singleElement().asString().contains("매물 2건");
+
+    mockMvc
+        .perform(
+            jsonPutAs(
+                "/api/import-permissions/" + deputy.membership().getId(),
+                "{\"allowed\":true}",
+                boss,
+                null))
+        .andExpect(status().isOk());
+    Cookie helper = cookieOf(deputy);
+    long mine = importDraftsNamed(helper, "D", 2);
+    jdbcTemplate.update(
+        "UPDATE property SET address = '시험로 2', managing_membership_id = NULL"
+            + " WHERE registration_stage = 'DRAFT'");
+    assertCounts(
+        job(helper, create(helper, batchBody(mine)).get("jobId").longValue()),
+        "COMPLETED",
+        2,
+        0,
+        0,
+        0);
+    assertThat(noticesOf(owner)).singleElement().asString().contains("매물 2건");
+    assertThat(noticesOf(agent)).hasSize(1);
+  }
+
+  private long importDraftsNamed(Cookie cookie, String prefix, int count) throws Exception {
+    long batch =
+        readyPropertyBatch(
+            cookie,
+            IntStream.rangeClosed(1, count)
+                .mapToObj(i -> prefix + "-" + i + ",추가초안" + i + ",,,,,,")
+                .toArray(String[]::new));
+    executeBatch(cookie, batch);
+    return batch;
+  }
+
+  @Test
+  void 미리보기의_사유는_실제_실행_결과와_같다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    importDrafts(cookie, 5);
+    jdbcTemplate.update("UPDATE property SET address = '시험로 ' || id WHERE name <> '합성초안2'");
+    List<VersionedId> drafts = drafts(owner.office().getId());
+    archive(drafts.get(2).id());
+    jdbcTemplate.update(
+        "UPDATE property SET registration_stage = 'ACTIVE' WHERE id = ?", drafts.get(3).id());
+    String body =
+        "{\"kind\":\"PROPERTY_ACTIVATE\",\"selection\":{\"type\":\"ITEMS\",\"items\":["
+            + item(drafts.get(0).id(), drafts.get(0).version())
+            + ","
+            + item(drafts.get(1).id(), drafts.get(1).version())
+            + ","
+            + item(drafts.get(2).id(), drafts.get(2).version() + 7)
+            + ","
+            + item(drafts.get(3).id(), drafts.get(3).version() + 7)
+            + ","
+            + item(drafts.get(4).id(), drafts.get(4).version() + 7)
+            + ","
+            + item(987_654_321L, 1)
+            + "]}}";
+    JsonNode preview =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(jsonPostAs(JOBS + "/preview", body, cookie))
+                .andExpect(status().isOk())
+                .andReturn());
+    Map<String, Long> expected = new TreeMap<>();
+    preview
+        .get("breakdown")
+        .forEach(row -> expected.put(row.get("reason").asString(), row.get("count").longValue()));
+    long id = create(cookie, body).get("jobId").longValue();
+    Map<String, Long> actual = new TreeMap<>();
+    AuthFlowSupport.json(mockMvc.perform(authedGet(JOBS + "/" + id + "/items", cookie)).andReturn())
+        .get("items")
+        .forEach(
+            row ->
+                actual.merge(
+                    row.get("reason").isNull() ? "READY" : row.get("reason").asString(),
+                    1L,
+                    Long::sum));
+    assertThat(actual)
+        .containsOnlyKeys(
+            "READY",
+            "ADDRESS_REQUIRED",
+            "PROPERTY_ARCHIVED",
+            "ALREADY_ACTIVE",
+            "VERSION_CONFLICT",
+            "RESOURCE_NOT_FOUND");
+    assertThat(expected).isEqualTo(actual);
+  }
+
+  @Test
+  void 정리하는_동안_다시_연_작업은_지우지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long id = create(cookie, batchBody(importDrafts(cookie, 1))).get("jobId").longValue();
+    jdbcTemplate.update(
+        "UPDATE bulk_job SET finished_at = now() - interval '100 days' WHERE id = ?", id);
+    Instant before = Instant.now().minus(Duration.ofDays(90));
+    try (ExecutorService pool = Executors.newSingleThreadExecutor()) {
+      Future<Integer> removed =
+          transactions.execute(
+              tx -> {
+                jdbcTemplate.update(
+                    "UPDATE bulk_job SET status = 'PENDING', finished_at = NULL WHERE id = ?", id);
+                Future<Integer> purge =
+                    pool.submit(() -> repository.purgeFinishedBefore(before, 100));
+                Awaitility.await()
+                    .atMost(Duration.ofSeconds(20))
+                    .until(() -> purge.isDone() || waitingForLock("DELETE FROM bulk_job%"));
+                return purge;
+              });
+      assertThat(removed.get(20, TimeUnit.SECONDS)).isZero();
+    }
+    assertThat(count("bulk_job")).isEqualTo(1);
+  }
+
+  private boolean waitingForLock(String query) {
+    return Boolean.TRUE.equals(
+        jdbcTemplate.queryForObject(
+            "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE wait_event_type = 'Lock'"
+                + " AND query LIKE ?)",
+            Boolean.class,
+            query));
   }
 
   private static String item(long id, long version) {

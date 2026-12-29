@@ -304,4 +304,25 @@ class ImportLargeUploadIntegrationTest extends ImportIntegrationTestBase {
     assertThat(objectStorage.find(key)).isEmpty();
     assertThat(count("import_upload_part")).isZero();
   }
+
+  @Test
+  void 쓰기가_막힌_사무소의_큰_파일은_나누지_않고_이유를_남긴다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    byte[] content = customerCsv("C-1,가람,,,");
+    long id = started(cookie, content).get("uploadId").longValue();
+    mockMvc.perform(part(cookie, id, 0, content)).andExpect(status().isNoContent());
+    jdbcTemplate.update(
+        "INSERT INTO subscription (office_id, plan, status) VALUES (?, 'SOLO', 'SUSPENDED')",
+        owner.office().getId());
+    jdbcTemplate.update("UPDATE import_upload SET status = 'SPLITTING' WHERE id = ?", id);
+
+    splitter.dispatch(id);
+
+    assertThat(count("import_batch")).isZero();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT failure_code FROM import_upload WHERE id = ?", String.class, id))
+        .isEqualTo("OFFICE_WRITE_RESTRICTED");
+  }
 }

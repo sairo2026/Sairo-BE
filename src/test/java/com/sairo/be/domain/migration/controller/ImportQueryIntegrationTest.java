@@ -224,7 +224,7 @@ class ImportQueryIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 목록은_page와_size가_없으면_기존_응답과_같고_쪽_필드가_없다() throws Exception {
+  void 목록은_page와_size가_없으면_기존_필드를_유지하고_쪽_필드가_없다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     useUpMonthlyQuota(owner, 27);
     JsonNode body =
@@ -239,7 +239,13 @@ class ImportQueryIntegrationTest extends ImportIntegrationTestBase {
                 .andExpect(jsonPath("$.hasNext").doesNotExist())
                 .andReturn());
     assertThat(body.propertyNames())
-        .containsExactlyInAnyOrder("items", "remainingThisMonth", "monthlyLimitUnlimited");
+        .containsExactlyInAnyOrder(
+            "items",
+            "remainingThisMonth",
+            "monthlyLimitUnlimited",
+            "targetTypes",
+            "sessions",
+            "largeUpload");
   }
 
   @Test

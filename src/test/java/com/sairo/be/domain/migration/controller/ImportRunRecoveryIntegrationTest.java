@@ -2,14 +2,19 @@ package com.sairo.be.domain.migration.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.migration.entity.ImportBatch;
+import com.sairo.be.domain.migration.entity.ImportSkipReason;
+import com.sairo.be.domain.migration.repository.ImportBatchRepository;
 import com.sairo.be.domain.migration.repository.ImportSupportJdbcRepository;
 import com.sairo.be.domain.migration.service.ImportRunDispatcher;
 import com.sairo.be.domain.migration.service.ImportRunTransactions;
 import com.sairo.be.domain.migration.service.ImportStuckBatchRecovery;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ImportIntegrationTestBase;
@@ -28,6 +33,7 @@ class ImportRunRecoveryIntegrationTest extends ImportIntegrationTestBase {
   @Autowired private ImportRunTransactions transactions;
   @Autowired private ImportRunDispatcher dispatcher;
   @Autowired private ImportSupportJdbcRepository members;
+  @Autowired private ImportBatchRepository batches;
 
   private ImportStuckBatchRecovery recovery() {
     return new ImportStuckBatchRecovery(
@@ -164,5 +170,66 @@ class ImportRunRecoveryIntegrationTest extends ImportIntegrationTestBase {
         .andExpect(status().isOk());
     assertThat(batchStatus(batch)).isEqualTo("CANCELLED");
     assertThat(detail(cookie, batch).get("retryable").booleanValue()).isFalse();
+  }
+
+  @Test
+  void 이전_서버가_다시_시작한_실행은_새_서버가_이어받지_않는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long batch = readyCustomerBatch(cookie, "C-1,합성하나,,,", "C-2,,,,");
+    executeBatch(cookie, batch);
+    jdbcTemplate.update(
+        "UPDATE import_batch SET status = 'EXECUTING', cancellable_until = NULL, failure_reason ="
+            + " NULL, version = version + 1, updated_at = now() - interval '10 minutes',"
+            + " run_heartbeat_at = CASE WHEN run_heartbeat_at IS NOT NULL THEN now() - interval '10"
+            + " minutes 10 seconds' END WHERE id = ?",
+        batch);
+    jdbcTemplate.update(
+        "UPDATE import_row_result SET updated_at = now() - interval '11 minutes'"
+            + " WHERE batch_id = ?",
+        batch);
+
+    assertThat(recovery().resume()).isZero();
+
+    assertThat(batchStatus(batch)).isEqualTo("EXECUTING");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM import_batch WHERE run_heartbeat_at IS NULL"
+                    + " AND run_membership_id IS NULL AND run_managing_membership_id IS NULL"
+                    + " AND run_mapping_version_id IS NULL AND run_attempts IS NULL",
+                Long.class))
+        .isEqualTo(1);
+  }
+
+  @Test
+  void 쓰기가_막힌_사무소에는_실패와_건너뛴_줄도_남기지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long id = interrupted(cookieOf(owner));
+    ImportBatch batch = batches.findById(id).orElseThrow();
+    jdbcTemplate.update(
+        "INSERT INTO subscription (office_id, plan, status) VALUES (?, 'SOLO', 'SUSPENDED')",
+        owner.office().getId());
+    assertThatThrownBy(
+            () ->
+                transactions.recordFailure(
+                    owner.principal(), batch, 4, "합성 사유", false, batch.getUpdatedAt()))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            blocked ->
+                assertThat(blocked.getErrorCode()).isEqualTo(ErrorCode.OFFICE_WRITE_RESTRICTED));
+    assertThatThrownBy(
+            () ->
+                transactions.recordSkipped(
+                    owner.principal(),
+                    batch,
+                    4,
+                    ImportSkipReason.DUPLICATE_IN_FILE,
+                    null,
+                    false,
+                    batch.getUpdatedAt()))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            blocked ->
+                assertThat(blocked.getErrorCode()).isEqualTo(ErrorCode.OFFICE_WRITE_RESTRICTED));
+    assertThat(count("import_row_result")).isEqualTo(2);
   }
 }

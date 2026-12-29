@@ -242,4 +242,43 @@ class ImportSessionIntegrationTest extends ImportIntegrationTestBase {
         mockMvc.perform(jsonPostAs(SESSIONS + "/" + bossSession + "/execute", "", boss)),
         ErrorCode.INVALID_TRANSITION);
   }
+
+  @Test
+  void 쓰기가_막히면_다음_파일을_시작하지_않고_이유를_남긴다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long busyA = readyCustomerBatch(cookie, "B-1,가람,,,");
+    long busyB = readyCustomerBatch(cookie, "B-2,나래,,,");
+    forceStatus(busyA, "EXECUTING");
+    forceStatus(busyB, "EXECUTING");
+    long id = session(cookie);
+    long waiting = add(cookie, id, customerCsv("C-1,다온,,,"), "CUSTOMER");
+    confirmMapping(cookie, waiting, CUSTOMER_MAPPING);
+    mockMvc
+        .perform(jsonPostAs(SESSIONS + "/" + id + "/execute", "", cookie))
+        .andExpect(status().isOk());
+    jdbcTemplate.update(
+        "INSERT INTO subscription (office_id, plan, status) VALUES (?, 'SOLO', 'SUSPENDED')",
+        owner.office().getId());
+    forceStatus(busyA, "COMPLETED");
+
+    runner.advanceAll(List.of(id));
+
+    assertThat(batchStatus(waiting)).isEqualTo("MAPPING");
+    JsonNode stopped = view(cookie, id);
+    assertThat(stopped.get("status").asString()).isEqualTo("IDLE");
+    assertThat(stopped.get("stoppedReason").asString()).isEqualTo("OFFICE_WRITE_RESTRICTED");
+  }
+
+  @Test
+  void 대표도_직원의_가져오기_묶음에는_자기_파일을_섞지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie boss = cookieOf(owner);
+    Cookie member = cookieOf(staffIn(owner.office(), OfficeMembershipRole.AGENT));
+    long id = session(member);
+    assertError(
+        mockMvc.perform(addRequest(boss, id, customerCsv("C-1,가람,,,"), "CUSTOMER")),
+        ErrorCode.FORBIDDEN);
+    assertThat(count("import_batch")).isZero();
+  }
 }
