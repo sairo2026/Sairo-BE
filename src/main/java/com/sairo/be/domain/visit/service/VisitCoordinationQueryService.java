@@ -250,7 +250,7 @@ public class VisitCoordinationQueryService {
         states,
         alternatives,
         grants,
-        grants.isEmpty()
+        candidates.stream().noneMatch(VisitCandidateProperty::isCrossOffice)
             ? Set.of()
             : offerRepository.addressDetailSharedRequests(
                 items.stream()
