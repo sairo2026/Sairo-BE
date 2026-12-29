@@ -47,8 +47,9 @@ class ImportExecutionSlotLockOrderTest {
             mock(ImportBatchRepository.class),
             rowResultRepository,
             technicalProtection,
-            mock(ImportJobExecutor.class),
-            mock(ImportRunService.class),
+            mock(ImportRunDispatcher.class),
+            mock(ImportRunTransactions.class),
+            java.time.Clock.systemUTC(),
             advisoryLock,
             mock(OfficeConsentRestriction.class),
             mock(ImportFileReader.class));

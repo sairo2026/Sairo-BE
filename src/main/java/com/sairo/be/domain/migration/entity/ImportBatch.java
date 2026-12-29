@@ -86,6 +86,21 @@ public class ImportBatch {
   @Column(name = "failure_reason", columnDefinition = "text")
   private String failureReason;
 
+  @Column(name = "run_heartbeat_at")
+  private Instant runHeartbeatAt;
+
+  @Column(name = "run_membership_id")
+  private Long runMembershipId;
+
+  @Column(name = "run_managing_membership_id")
+  private Long runManagingMembershipId;
+
+  @Column(name = "run_mapping_version_id")
+  private Long runMappingVersionId;
+
+  @Column(name = "run_attempts")
+  private Integer runAttempts;
+
   @Column(name = "created_at", nullable = false, updatable = false)
   private Instant createdAt;
 
@@ -129,10 +144,21 @@ public class ImportBatch {
     this.updatedAt = Instant.now();
   }
 
-  public void startExecution() {
+  public void startExecution(
+      Long membershipId, Long managingMembershipId, Long mappingVersionId, Instant now) {
+    this.runMembershipId = membershipId;
+    this.runManagingMembershipId = managingMembershipId;
+    this.runMappingVersionId = mappingVersionId;
+    this.runAttempts = 1;
+    this.runHeartbeatAt = now;
     this.status = ImportBatchStatus.EXECUTING;
     this.cancellableUntil = null;
     this.failureReason = null;
+  }
+
+  public void resumeExecution(Instant now) {
+    this.runAttempts = runAttempts == null ? 1 : runAttempts + 1;
+    this.runHeartbeatAt = now;
   }
 
   public void finishExecution(
@@ -148,14 +174,19 @@ public class ImportBatch {
   }
 
   public void failExecution(
-      int succeeded, int failed, int skippedDuplicate, Instant now, boolean createdAny) {
+      int succeeded,
+      int failed,
+      int skippedDuplicate,
+      Instant now,
+      boolean createdAny,
+      String reason) {
     this.succeededCount = succeeded;
     this.failedCount = failed;
     this.skippedDuplicateCount = skippedDuplicate;
     this.executedAt = now;
     this.status = ImportBatchStatus.FAILED;
     this.cancellableUntil = createdAny ? now.plus(CANCEL_WINDOW) : null;
-    this.failureReason = "실행 중 오류가 발생해 일부 줄을 처리하지 못했습니다.";
+    this.failureReason = reason;
   }
 
   public boolean isCancelWindowOpen(Instant now) {

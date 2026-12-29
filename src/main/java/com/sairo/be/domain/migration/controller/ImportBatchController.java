@@ -236,6 +236,18 @@ public class ImportBatchController {
   }
 
   @Operation(
+      summary = "실행 중인 가져오기 멈추기",
+      description = "저장한 줄은 그대로 두고 나머지를 처리하지 않는다. 뒤에 실패한 줄 다시 처리나 취소를 할 수 있다.")
+  @PostMapping("/{batchId}/stop")
+  @RequiresAccess(AccessPermission.STAFF)
+  public ImportExecuteResponse stop(
+      @PathVariable Long batchId,
+      @RequestHeader(value = "If-Match", required = false) String ifMatch,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return executionService.stop(principal, batchId, optionalVersion(ifMatch));
+  }
+
+  @Operation(
       summary = "줄별 이전 결과",
       description =
           "성공, 실패, 제외한 줄을 줄 번호 순으로 돌려준다. outcome으로 SUCCEEDED, FAILED, SKIPPED를 고른다."

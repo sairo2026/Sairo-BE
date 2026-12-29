@@ -11,6 +11,7 @@ import com.sairo.be.domain.migration.entity.ImportBatch;
 import com.sairo.be.domain.migration.entity.ImportBatchStatus;
 import com.sairo.be.domain.migration.entity.ImportNotCancelledItem;
 import com.sairo.be.domain.migration.entity.ImportSheetInfo;
+import com.sairo.be.domain.migration.repository.ImportBatchJdbcRepository.RowCounts;
 import com.sairo.be.domain.migration.repository.ImportSupportLinkRepository.ActiveRequest;
 import com.sairo.be.global.support.TimeRules;
 import java.util.List;
@@ -96,7 +97,8 @@ public final class ImportBatchMapper {
       ImportBatch batch,
       List<ImportSheetInfo> sheets,
       ImportBatchDetailResponse.Counts counts,
-      ImportBatchDetailResponse.CancelSummary cancelSummary) {
+      ImportBatchDetailResponse.CancelSummary cancelSummary,
+      boolean managedBySupport) {
     return new ImportBatchDetailResponse(
         batch.getId(),
         batch.getFileName(),
@@ -114,10 +116,32 @@ public final class ImportBatchMapper {
         batch.getOfficeId(),
         TimeRules.toDisplayOffset(batch.getCreatedAt()),
         TimeRules.toDisplayOffset(batch.getUpdatedAt()),
-        batch.getVersion());
+        batch.getVersion(),
+        counts != null
+            && retryable(batch, managedBySupport, counts.failed() + counts.unprocessed()));
   }
 
-  public static ImportBatchListResponse.Item toListItem(ImportBatch batch, ActiveRequest support) {
+  public static ImportBatchListResponse.Item toListItem(
+      ImportBatch batch, ActiveRequest support, RowCounts running) {
+    Integer succeeded =
+        running == null ? batch.getSucceededCount() : Integer.valueOf((int) running.succeeded());
+    Integer failed =
+        running == null ? batch.getFailedCount() : Integer.valueOf((int) running.failed());
+    Integer skipped =
+        succeeded == null
+            ? null
+            : running == null
+                ? Objects.requireNonNullElse(batch.getSkippedDuplicateCount(), 0)
+                : Integer.valueOf((int) running.skipped());
+    Integer unprocessed =
+        succeeded == null
+            ? null
+            : Math.max(
+                0,
+                Objects.requireNonNullElse(batch.getRowCount(), 0)
+                    - succeeded
+                    - Objects.requireNonNullElse(failed, 0)
+                    - skipped);
     boolean eligible = batch.getStatus().isEditable() && support == null;
     return new ImportBatchListResponse.Item(
         batch.getId(),
@@ -125,11 +149,9 @@ public final class ImportBatchMapper {
         batch.getTargetType().name(),
         batch.getStatus().name(),
         batch.getRowCount(),
-        batch.getSucceededCount(),
-        batch.getFailedCount(),
-        batch.getSucceededCount() == null
-            ? null
-            : Objects.requireNonNullElse(batch.getSkippedDuplicateCount(), 0),
+        succeeded,
+        failed,
+        skipped,
         TimeRules.toDisplayOffset(batch.getCreatedAt()),
         TimeRules.toDisplayOffset(batch.getExecutedAt()),
         TimeRules.toDisplayOffset(batch.getCancellableUntil()),
@@ -138,7 +160,21 @@ public final class ImportBatchMapper {
         eligible,
         batch.getOfficeId(),
         TimeRules.toDisplayOffset(batch.getUpdatedAt()),
-        batch.getVersion());
+        batch.getVersion(),
+        unprocessed,
+        unprocessed != null
+            && retryable(
+                batch,
+                support != null,
+                (long) unprocessed + Objects.requireNonNullElse(failed, 0)));
+  }
+
+  private static boolean retryable(ImportBatch batch, boolean managedBySupport, long remaining) {
+    return (batch.getStatus() == ImportBatchStatus.COMPLETED
+            || batch.getStatus() == ImportBatchStatus.FAILED)
+        && batch.getFileDeletedAt() == null
+        && !managedBySupport
+        && remaining > 0;
   }
 
   public static boolean isFinished(ImportBatchStatus status) {

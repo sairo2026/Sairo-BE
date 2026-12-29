@@ -25,6 +25,26 @@ public class ImportSupportJdbcRepository {
         .optional();
   }
 
+  public Optional<StaffPrincipal> findMemberPrincipal(long membershipId, long officeId) {
+    return jdbcClient
+        .sql(
+            "SELECT m.user_id, u.name, m.role FROM office_membership m"
+                + " JOIN app_user u ON u.id = m.user_id"
+                + " WHERE m.id = :membershipId AND m.office_id = :officeId"
+                + " AND m.status = 'APPROVED'")
+        .param("membershipId", membershipId)
+        .param("officeId", officeId)
+        .query(
+            (rs, rowNum) ->
+                new StaffPrincipal(
+                    rs.getLong(1),
+                    membershipId,
+                    officeId,
+                    rs.getString(2),
+                    StaffRole.valueOf(rs.getString(3))))
+        .optional();
+  }
+
   public Optional<StaffPrincipal> findOwnerPrincipal(long membershipId, long officeId) {
     return jdbcClient
         .sql(

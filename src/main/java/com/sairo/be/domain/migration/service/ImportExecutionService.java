@@ -15,7 +15,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.AdvisoryLock;
-import com.sairo.be.global.support.AfterCommit;
+import java.time.Clock;
 import java.time.Instant;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -29,8 +29,9 @@ public class ImportExecutionService {
   private final ImportBatchRepository batchRepository;
   private final ImportRowResultRepository rowResultRepository;
   private final ImportTechnicalProtection technicalProtection;
-  private final ImportJobExecutor jobExecutor;
-  private final ImportRunService runService;
+  private final ImportRunDispatcher dispatcher;
+  private final ImportRunTransactions transactions;
+  private final Clock clock;
   private final AdvisoryLock advisoryLock;
 
   private final OfficeConsentRestriction consentRestriction;
@@ -41,8 +42,9 @@ public class ImportExecutionService {
       ImportBatchRepository batchRepository,
       ImportRowResultRepository rowResultRepository,
       ImportTechnicalProtection technicalProtection,
-      ImportJobExecutor jobExecutor,
-      ImportRunService runService,
+      ImportRunDispatcher dispatcher,
+      ImportRunTransactions transactions,
+      Clock clock,
       AdvisoryLock advisoryLock,
       OfficeConsentRestriction consentRestriction,
       ImportFileReader fileReader) {
@@ -52,8 +54,9 @@ public class ImportExecutionService {
     this.batchRepository = batchRepository;
     this.rowResultRepository = rowResultRepository;
     this.technicalProtection = technicalProtection;
-    this.jobExecutor = jobExecutor;
-    this.runService = runService;
+    this.dispatcher = dispatcher;
+    this.transactions = transactions;
+    this.clock = clock;
     this.advisoryLock = advisoryLock;
   }
 
@@ -83,15 +86,10 @@ public class ImportExecutionService {
         && (managingMembershipId <= 0 || batch.getTargetType() != ImportTargetType.PROPERTY)) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
-    batch.startExecution();
+    batch.startExecution(principal.membershipId(), managingMembershipId, null, clock.instant());
     ImportBatch saved = batchRepository.saveAndFlush(batch);
     Instant generation = batchRepository.findUpdatedAtById(batchId);
-    AfterCommit.run(
-        () ->
-            jobExecutor.submit(
-                () ->
-                    runService.run(
-                        batchId, principal, false, null, generation, managingMembershipId)));
+    dispatcher.dispatch(batchId, principal, false, null, generation, managingMembershipId);
     return ImportBatchMapper.toExecute(saved);
   }
 
@@ -127,15 +125,23 @@ public class ImportExecutionService {
         && (managingMembershipId <= 0 || batch.getTargetType() != ImportTargetType.PROPERTY)) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
-    batch.startExecution();
+    batch.startExecution(principal.membershipId(), managingMembershipId, null, clock.instant());
     ImportBatch saved = batchRepository.saveAndFlush(batch);
     Instant generation = batchRepository.findUpdatedAtById(batchId);
-    AfterCommit.run(
-        () ->
-            jobExecutor.submit(
-                () ->
-                    runService.run(
-                        batchId, principal, true, null, generation, managingMembershipId)));
+    dispatcher.dispatch(batchId, principal, true, null, generation, managingMembershipId);
     return ImportBatchMapper.toExecute(saved);
+  }
+
+  @Transactional
+  public ImportExecuteResponse stop(StaffPrincipal principal, Long batchId, Long expectedVersion) {
+    ImportBatch batch = guard.lock(principal.officeId(), batchId);
+    guard.requirePermission(principal, batchId);
+    guard.requireNotManagedBySupport(batchId);
+    if (batch.getStatus() != ImportBatchStatus.EXECUTING) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    guard.requireVersionIfPresent(batch, expectedVersion);
+    transactions.fail(batch, ImportRunTransactions.STOPPED);
+    return ImportBatchMapper.toExecute(batch);
   }
 }

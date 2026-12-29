@@ -8,6 +8,7 @@ import com.sairo.be.domain.migration.entity.ImportRowOutcome;
 import com.sairo.be.domain.migration.entity.ImportSkipReason;
 import com.sairo.be.domain.migration.mapper.ImportBatchMapper;
 import com.sairo.be.domain.migration.repository.ImportBatchJdbcRepository;
+import com.sairo.be.domain.migration.repository.ImportBatchJdbcRepository.RowCounts;
 import com.sairo.be.domain.migration.repository.ImportBatchRepository;
 import com.sairo.be.domain.migration.repository.ImportRowResultRepository;
 import com.sairo.be.domain.migration.repository.ImportSupportLinkRepository;
@@ -21,6 +22,7 @@ import java.util.Map;
 import org.springframework.context.annotation.Profile;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Profile("!migrate")
@@ -28,6 +30,8 @@ import org.springframework.transaction.annotation.Transactional;
 public class ImportQueryService {
 
   public static final int LIST_LIMIT = 100;
+
+  private static final RowCounts NO_ROWS = new RowCounts(0, 0, 0);
 
   private final ImportGuard guard;
   private final ImportBatchRepository batchRepository;
@@ -48,12 +52,12 @@ public class ImportQueryService {
     this.supportLinkRepository = supportLinkRepository;
   }
 
-  @Transactional(readOnly = true)
+  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public ImportBatchListResponse list(StaffPrincipal principal) {
     return list(principal, null);
   }
 
-  @Transactional(readOnly = true)
+  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public ImportBatchListResponse list(StaffPrincipal principal, PageQuery pageQuery) {
     if (pageQuery == null) {
       return recent(principal, PageRequest.of(0, LIST_LIMIT), null, 0);
@@ -87,9 +91,22 @@ public class ImportQueryService {
     Map<Long, ActiveRequest> support =
         supportLinkRepository.findActiveByBatchIds(
             batches.stream().map(ImportBatch::getId).toList());
+    Map<Long, RowCounts> running =
+        jdbcRepository.countRows(
+            batches.stream()
+                .filter(batch -> batch.getStatus() == ImportBatchStatus.EXECUTING)
+                .map(ImportBatch::getId)
+                .toList());
     List<ImportBatchListResponse.Item> items =
         batches.stream()
-            .map(batch -> ImportBatchMapper.toListItem(batch, support.get(batch.getId())))
+            .map(
+                batch ->
+                    ImportBatchMapper.toListItem(
+                        batch,
+                        support.get(batch.getId()),
+                        batch.getStatus() == ImportBatchStatus.EXECUTING
+                            ? running.getOrDefault(batch.getId(), NO_ROWS)
+                            : null))
             .toList();
     if (pageQuery == null) {
       return new ImportBatchListResponse(
@@ -106,7 +123,7 @@ public class ImportQueryService {
         hasNext);
   }
 
-  @Transactional(readOnly = true)
+  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public ImportBatchDetailResponse detail(StaffPrincipal principal, Long batchId) {
     ImportBatch batch = guard.find(principal.officeId(), batchId);
     ImportBatchDetailResponse.Counts counts = counts(batch);
@@ -118,7 +135,11 @@ public class ImportQueryService {
               ImportBatchMapper.toNotCancelled(jdbcRepository.findNotCancelled(batchId)));
     }
     return ImportBatchMapper.toDetail(
-        batch, jdbcRepository.findSheets(batchId), counts, cancelSummary);
+        batch,
+        jdbcRepository.findSheets(batchId),
+        counts,
+        cancelSummary,
+        supportLinkRepository.findActive(batchId).isPresent());
   }
 
   private ImportBatchDetailResponse.Counts counts(ImportBatch batch) {

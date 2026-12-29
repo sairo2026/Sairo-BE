@@ -38,6 +38,9 @@ public class ImportRunTransactions {
     LINKED
   }
 
+  static final String INTERRUPTED = "실행 중 오류가 발생해 일부 줄을 처리하지 못했습니다.";
+  static final String STOPPED = "실행을 멈췄습니다. 저장한 줄은 그대로 있습니다.";
+
   private final ImportPermissions permissions;
   private final ImportBatchRepository batchRepository;
   private final ImportRecordLinkRepository linkRepository;
@@ -162,14 +165,7 @@ public class ImportRunTransactions {
     if (!ownsExecution(batch, generation)) {
       return;
     }
-    Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
-    batch.failExecution(
-        (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SUCCEEDED),
-        (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.FAILED),
-        (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SKIPPED),
-        now,
-        linkRepository.existsByBatchId(batchId));
-    batchRepository.saveAndFlush(batch);
+    fail(batch, INTERRUPTED);
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -179,17 +175,60 @@ public class ImportRunTransactions {
     Instant since = now.minus(staleAfter);
     if (batch.getStatus() != com.sairo.be.domain.migration.entity.ImportBatchStatus.EXECUTING
         || !batch.getUpdatedAt().isBefore(since)
+        || (batch.getRunHeartbeatAt() != null && !batch.getRunHeartbeatAt().isBefore(since))
         || rowResultRepository.existsUpdatedSince(batchId, since)) {
       return false;
     }
+    fail(batch, INTERRUPTED);
+    return true;
+  }
+
+  public record Resume(
+      long officeId,
+      Long membershipId,
+      Long managingMembershipId,
+      Long mappingVersionId,
+      Instant generation) {}
+
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public Optional<Resume> takeOver(long batchId, java.time.Duration staleAfter, int maxAttempts) {
+    ImportBatch batch = lock(batchId);
+    Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+    Instant since = now.minus(staleAfter);
+    if (batch.getStatus() != com.sairo.be.domain.migration.entity.ImportBatchStatus.EXECUTING
+        || batch.getRunMembershipId() == null
+        || batch.getRunHeartbeatAt() == null
+        || !batch.getRunHeartbeatAt().isBefore(since)
+        || !batch.getUpdatedAt().isBefore(since)
+        || rowResultRepository.existsUpdatedSince(batchId, since)) {
+      return Optional.empty();
+    }
+    if (batch.getRunAttempts() != null && batch.getRunAttempts() >= maxAttempts) {
+      fail(batch, INTERRUPTED);
+      return Optional.empty();
+    }
+    batch.resumeExecution(now);
+    batchRepository.saveAndFlush(batch);
+    return Optional.of(
+        new Resume(
+            batch.getOfficeId(),
+            batch.getRunMembershipId(),
+            batch.getRunManagingMembershipId(),
+            batch.getRunMappingVersionId(),
+            batchRepository.findUpdatedAtById(batchId)));
+  }
+
+  @Transactional(propagation = Propagation.MANDATORY)
+  public void fail(ImportBatch batch, String reason) {
+    long batchId = batch.getId();
     batch.failExecution(
         (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SUCCEEDED),
         (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.FAILED),
         (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SKIPPED),
-        now,
-        linkRepository.existsByBatchId(batchId));
+        clock.instant().truncatedTo(ChronoUnit.MICROS),
+        linkRepository.existsByBatchId(batchId),
+        reason);
     batchRepository.saveAndFlush(batch);
-    return true;
   }
 
   public static class StaleExecutionException extends RuntimeException {

@@ -6,6 +6,7 @@ import com.sairo.be.domain.migration.entity.ImportTargetType;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -169,5 +170,38 @@ public class ImportBatchJdbcRepository {
             .query(Integer.class)
             .single();
     return running == null ? 0 : running;
+  }
+
+  public record RowCounts(long succeeded, long failed, long skipped) {}
+
+  public Map<Long, RowCounts> countRows(List<Long> batchIds) {
+    if (batchIds.isEmpty()) {
+      return Map.of();
+    }
+    Map<Long, RowCounts> counts = new HashMap<>();
+    jdbcClient
+        .sql(
+            "SELECT batch_id, count(*) FILTER (WHERE result = 'SUCCEEDED'),"
+                + " count(*) FILTER (WHERE result = 'FAILED'),"
+                + " count(*) FILTER (WHERE result = 'SKIPPED')"
+                + " FROM import_row_result WHERE batch_id IN (:ids) GROUP BY batch_id")
+        .param("ids", batchIds)
+        .query(
+            (rs, rowNum) ->
+                counts.put(
+                    rs.getLong(1), new RowCounts(rs.getLong(2), rs.getLong(3), rs.getLong(4))))
+        .list();
+    return counts;
+  }
+
+  public void beat(long batchId, Instant generation, Instant now) {
+    jdbcClient
+        .sql(
+            "UPDATE import_batch SET run_heartbeat_at = :now WHERE id = :id"
+                + " AND status = 'EXECUTING' AND updated_at = :generation")
+        .param("now", Timestamp.from(now))
+        .param("id", batchId)
+        .param("generation", Timestamp.from(generation))
+        .update();
   }
 }
