@@ -77,12 +77,14 @@ jobs:
 
       - name: Lint and test deploy script
         if: ${{ !cancelled() }}
+        timeout-minutes: 25
         run: |
           shellcheck deploy/deploy.sh
-          python3 -B deploy/scripts/tests/test_deploy_script.py
+          python3 -B deploy/scripts/tests/test_deploy_script.py -v
 
       - name: Test the hold on new work against PostgreSQL
         if: ${{ !cancelled() }}
+        timeout-minutes: 10
         run: bash deploy/scripts/tests/test_work_hold.sh
 
       - name: Show failures
