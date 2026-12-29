@@ -32,8 +32,8 @@ public final class PropertySearchRegion {
 
   private PropertySearchRegion() {}
 
-  public static List<String> provinceAliases(String name) {
-    return PROVINCES.stream().filter(names -> names.contains(name)).findFirst().orElse(List.of());
+  public static List<List<String>> provinces() {
+    return PROVINCES;
   }
 
   static List<String> patterns(String region) {

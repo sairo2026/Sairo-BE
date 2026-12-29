@@ -47,6 +47,9 @@ public class FieldSearchService {
 
   private record Cards(Map<Long, PropertyRow> rows, Map<Long, CoverPhotoRow> covers) {}
 
+  private record Linked(
+      List<FinalCustomer> customers, Map<Long, List<LinkedProperty>> properties) {}
+
   private final PropertyReadRepository propertyRepository;
   private final CustomerReadRepository customerRepository;
   private final FieldSearchRepository searchRepository;
@@ -115,25 +118,28 @@ public class FieldSearchService {
     var matches = matched.orElse(new Matches(List.of(), false));
 
     long detailsUntil = Math.max(began + budget, System.nanoTime() + budget / 10);
-    List<Long> ids = found.stream().limit(LIMIT).toList();
+    List<Long> first = found.stream().limit(LIMIT).toList();
     var cards =
         read(
             detailsUntil,
             () ->
                 new Cards(
-                    searchRepository.findProperties(officeId, ids),
-                    propertyRepository.findCoverPhotos(ids)));
+                    searchRepository.findProperties(officeId, first),
+                    propertyRepository.findCoverPhotos(first)));
+    var rows = cards.map(Cards::rows).orElse(Map.of());
+    List<Long> ids = first.stream().filter(rows::containsKey).toList();
     var people = read(detailsUntil, () -> linkedPeople.of(officeId, ids, today, LINKS));
     var links = read(detailsUntil, () -> links(officeId, matches.customers(), today));
     var contracts = read(detailsUntil, () -> contracts(principal, ids, query));
     incomplete |= cards.isEmpty() || people.isEmpty() || links.isEmpty() || contracts.isEmpty();
     boolean moreProperties = found.size() > LIMIT;
     boolean moreContracts = contracts.orElse(List.of()).size() > LIMIT;
-    incomplete |= moreProperties && !moreContracts;
+    incomplete |= moreProperties;
+    var linked = links.orElse(new Linked(matches.customers(), Map.of()));
     return new FieldSearchResponse(
         propertyHits(ids, cards.orElse(new Cards(Map.of(), Map.of())), people.orElse(Map.of())),
         moreProperties,
-        customerHits(matches.customers(), links.orElse(Map.of())),
+        customerHits(linked.customers(), linked.properties()),
         matches.more(),
         incomplete,
         contracts.orElse(List.of()).stream().limit(LIMIT).toList(),
@@ -185,28 +191,33 @@ public class FieldSearchService {
     if (query.partialPhone()) {
       return List.of();
     }
-    return propertyRepository
-        .findKeywordSlice(
-            officeId,
-            new PropertyReadRepository.ListFilter(
+    FieldSearchQuery.Unit unit = query.unit();
+    var rows =
+        unit != null && unit.explicit()
+            ? propertyRepository.findUnitKeywordSlice(
+                officeId,
                 query.text(),
-                null,
-                null,
-                null,
-                null,
-                null,
-                null,
-                null,
-                null,
-                null,
-                false,
-                null,
-                null),
-            LIMIT + 1,
-            0)
-        .stream()
-        .map(PropertyReadRepository.ListRow::propertyId)
-        .toList();
+                FieldSearchRepository.unitPattern(unit.dong(), unit.ho()),
+                LIMIT + 1)
+            : propertyRepository.findKeywordSlice(
+                officeId,
+                new PropertyReadRepository.ListFilter(
+                    query.text(),
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    false,
+                    null,
+                    null),
+                LIMIT + 1,
+                0);
+    return rows.stream().map(PropertyReadRepository.ListRow::propertyId).toList();
   }
 
   private List<Long> propertiesByWords(long officeId, FieldSearchQuery query) {
@@ -272,20 +283,33 @@ public class FieldSearchService {
         .toList();
   }
 
-  private Map<Long, List<LinkedProperty>> links(
-      long officeId, List<FinalCustomer> customers, LocalDate today) {
-    return searchRepository
-        .findLinkedProperties(
-            officeId, customers.stream().map(FinalCustomer::customerId).toList(), today, LINKS + 1)
-        .stream()
-        .collect(
-            Collectors.groupingBy(
-                FieldSearchRepository.PropertyLink::customerId,
-                Collectors.mapping(
-                    link ->
-                        new LinkedProperty(
-                            link.propertyId(), link.name(), link.addressDetail(), link.role()),
-                    Collectors.toList())));
+  private Linked links(long officeId, List<FinalCustomer> found, LocalDate today) {
+    var active =
+        matchRepository.findActiveFinalCustomers(
+            officeId, found.stream().map(FinalCustomer::customerId).toList());
+    var customers =
+        found.stream()
+            .map(customer -> active.get(customer.customerId()))
+            .filter(Objects::nonNull)
+            .distinct()
+            .toList();
+    return new Linked(
+        customers,
+        searchRepository
+            .findLinkedProperties(
+                officeId,
+                customers.stream().map(FinalCustomer::customerId).toList(),
+                today,
+                LINKS + 1)
+            .stream()
+            .collect(
+                Collectors.groupingBy(
+                    FieldSearchRepository.PropertyLink::customerId,
+                    Collectors.mapping(
+                        link ->
+                            new LinkedProperty(
+                                link.propertyId(), link.name(), link.addressDetail(), link.role()),
+                        Collectors.toList()))));
   }
 
   private static List<CustomerHit> customerHits(

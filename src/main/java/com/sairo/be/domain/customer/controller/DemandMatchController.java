@@ -31,8 +31,8 @@ public class DemandMatchController {
   @Operation(
       summary = "희망조건에 맞는 매물",
       description =
-          "거래 가능한 활성 매물을 최근 수정 순으로 맞는 이유와 함께 돌려준다. 값이 없어 판단할 수 없는 조건은"
-              + " CHECK로 표시한다. hasNext가 참이면 items가 size보다 적어도 nextCursor로 이어서 찾는다.")
+          "거래 가능한 활성 매물을 최근 수정 순으로 맞는 이유와 함께 돌려준다. 값이 없어 판단할 수 없는 조건은 CHECK로 표시한다. 대표가 아니면 담당하는 고객의"
+              + " 희망조건만 찾을 수 있고 아니면 404이다. hasNext가 참이면 items가 size보다 적어도 nextCursor로 이어서 찾는다.")
   @GetMapping("/demand-conditions/{conditionId}/matching-properties")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public MatchingPropertySliceResponse matchingProperties(
@@ -46,8 +46,8 @@ public class DemandMatchController {
   @Operation(
       summary = "매물에 맞는 희망 고객",
       description =
-          "최근 등록한 희망조건 순으로 고객과 맞는 이유를 돌려준다. 병합된 고객은 대표 고객으로 나오고 보관한 고객은"
-              + " 빠진다. hasNext가 참이면 items가 size보다 적어도 nextCursor로 이어서 찾는다.")
+          "최근 등록한 희망조건 순으로 고객과 맞는 이유를 돌려준다. 병합된 고객은 대표 고객으로 나오고 보관한 고객은 빠진다. 대표가 아니면 담당하지 않는 고객은 고객"
+              + " 번호, 이름, 전화번호만 한 번씩 나온다. hasNext가 참이면 items가 size보다 적어도 nextCursor로 이어서 찾는다.")
   @GetMapping("/properties/{propertyId}/matching-customers")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public MatchingCustomerSliceResponse matchingCustomers(

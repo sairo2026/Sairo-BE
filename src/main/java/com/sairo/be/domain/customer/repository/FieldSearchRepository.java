@@ -118,7 +118,7 @@ public class FieldSearchRepository {
     return DETAIL_KEY + " LIKE :unitNamed OR " + DETAIL_KEY + " LIKE :unitDashed";
   }
 
-  static String unitPattern(String dong, String ho) {
+  public static String unitPattern(String dong, String ho) {
     if (dong == null) {
       return "(^|[^0-9])0*" + ho + "([^0-9동층]|$)";
     }
@@ -162,7 +162,8 @@ public class FieldSearchRepository {
         .sql(
             "SELECT id, name, address, address_detail, building_name, registration_stage,"
                 + " exclusive_area_sqm"
-                + " FROM property WHERE office_id = :officeId AND id IN (:ids)")
+                + " FROM property WHERE office_id = :officeId AND deleted_at IS NULL"
+                + " AND id IN (:ids)")
         .param("officeId", officeId)
         .param("ids", ids)
         .query(
@@ -264,7 +265,8 @@ public class FieldSearchRepository {
     if (!propertyIds.isEmpty()) {
       params.put("propertyIds", propertyIds);
       hits.add(
-          "SELECT c.id FROM contract c WHERE c.office_id = :officeId"
+          "SELECT c.id FROM contract c JOIN property listed ON listed.id = c.property_id"
+              + " AND listed.deleted_at IS NULL WHERE c.office_id = :officeId"
               + " AND c.property_id IN (:propertyIds)");
     }
     if (partyName != null || phonePattern != null) {

@@ -5,44 +5,12 @@ import com.sairo.be.domain.customer.dto.response.DemandMatchReason.Criterion;
 import com.sairo.be.domain.customer.dto.response.DemandMatchReason.Result;
 import com.sairo.be.domain.customer.repository.CustomerReadRepository.ConditionRow;
 import com.sairo.be.domain.customer.repository.DemandMatchRepository.PropertyRow;
-import com.sairo.be.domain.customer.repository.DemandMatchRepository.RegionWord;
-import com.sairo.be.domain.property.service.PropertySearchRegion;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
-import java.util.regex.Pattern;
 
 final class DemandMatchRules {
 
-  private static final Pattern SPACES = Pattern.compile("\\s+", Pattern.UNICODE_CHARACTER_CLASS);
-  private static final Pattern PUNCTUATION = Pattern.compile("[(),]");
-
   private DemandMatchRules() {}
-
-  static List<List<RegionWord>> regionWords(List<String> regions) {
-    return regions.stream()
-        .map(DemandMatchRules::words)
-        .filter(words -> !words.isEmpty())
-        .map(
-            words ->
-                words.stream()
-                    .map(word -> new RegionWord(word, PropertySearchRegion.provinceAliases(word)))
-                    .toList())
-        .toList();
-  }
-
-  static String addressWords(String address) {
-    if (address == null) {
-      return "";
-    }
-    List<String> words = words(PUNCTUATION.matcher(address).replaceAll(" "));
-    if (words.isEmpty()) {
-      return "";
-    }
-    List<String> all = new ArrayList<>(PropertySearchRegion.provinceAliases(words.getFirst()));
-    all.addAll(words);
-    return " " + String.join(" ", all);
-  }
 
   static List<DemandMatchReason> reasons(
       ConditionRow condition, boolean hasRegions, PropertyRow property) {
@@ -66,7 +34,7 @@ final class DemandMatchRules {
       add(reasons, Criterion.AREA, property.exclusiveArea() != null);
     }
     if (hasRegions) {
-      add(reasons, Criterion.REGION, !addressWords(property.address()).isEmpty());
+      add(reasons, Criterion.REGION, property.addressKnown());
     }
     if (condition.moveInDate() != null) {
       add(
@@ -79,11 +47,5 @@ final class DemandMatchRules {
 
   private static void add(List<DemandMatchReason> reasons, Criterion criterion, boolean known) {
     reasons.add(new DemandMatchReason(criterion, known ? Result.MATCH : Result.CHECK));
-  }
-
-  private static List<String> words(String text) {
-    return Arrays.stream(SPACES.split(text.strip().toLowerCase(java.util.Locale.ROOT)))
-        .filter(word -> !word.isEmpty())
-        .toList();
   }
 }

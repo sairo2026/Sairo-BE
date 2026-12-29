@@ -7,7 +7,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.customer.repository.CustomerReadRepository;
 import com.sairo.be.domain.customer.repository.DemandMatchRepository;
-import com.sairo.be.domain.customer.repository.DemandMatchRepository.RegionWord;
 import com.sairo.be.domain.customer.repository.FieldSearchRepository;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
@@ -568,11 +567,6 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
               seedMatches(customer, foreign, other.office().getId(), other.membership().getId());
               searchRepository.limitTime(10_000);
               var row = customerReadRepository.findCondition(wanted).orElseThrow();
-              var regions =
-                  List.of(
-                      List.of(
-                          new RegionWord("서울", List.of("서울특별시")),
-                          new RegionWord("마포구", List.of())));
               var forward =
                   TableReads.of(
                       jdbcTemplate,
@@ -580,7 +574,7 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
                         var end = matchRepository.propertyWindowEnd(office, null, WINDOW);
                         assertThat(
                                 matchRepository.findProperties(
-                                    office, row, regions, null, end.orElseThrow(), 26))
+                                    office, row, null, end.orElseThrow(), 26))
                             .hasSize(1);
                       });
               assertOneWindow(forward, "property", "property_offer");
@@ -591,13 +585,7 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
                         var end = matchRepository.conditionWindowEnd(office, null, WINDOW, false);
                         assertThat(
                                 matchRepository.findConditions(
-                                    office,
-                                    target,
-                                    " 서울 마포구 1",
-                                    null,
-                                    end.orElseThrow(),
-                                    26,
-                                    false))
+                                    office, target, null, end.orElseThrow(), 26, false))
                             .isEmpty();
                       });
               assertOneWindow(backward, "customer_demand_condition", "customer_demand_region");
@@ -644,7 +632,7 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
                             .isEmpty();
                         assertThat(
                                 matchRepository.findConditions(
-                                    office, target, " 서울 마포구 1", null, null, 26, true))
+                                    office, target, null, null, 26, true))
                             .hasSize(26);
                       });
               assertThat(reads.scans().get("customer_demand_condition")).as("%s", reads).isZero();

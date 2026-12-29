@@ -57,6 +57,10 @@ public class PropertyReadRepository {
   private static final int UNIT_KEY_MIN_LENGTH = 3;
   private static final String ADDRESS_DETAIL_KEY =
       "lower(regexp_replace(coalesce(p.address_detail, ''), '\\s+', '', 'g'))";
+  private static final String UNIT_BOUNDARY =
+      " AND (lower(coalesce(p.address, '')) LIKE :keyword ESCAPE '\\' OR "
+          + ADDRESS_DETAIL_KEY
+          + " ~ :unitPattern OR regexp_replace(lower(p.name), '\\s+', '', 'g') ~ :unitPattern)";
 
   private static final long MATERIALIZED_PAGE_LIMIT = 50_000;
   private static final long KEYWORD_SLICE_PREFIX_LIMIT = 256;
@@ -370,7 +374,7 @@ public class PropertyReadRepository {
         && limit > 0
         && offset >= 0
         && offset <= KEYWORD_SLICE_PREFIX_LIMIT - limit) {
-      return findLeadingKeywordRows(officeId, filter.keyword(), limit, offset);
+      return findLeadingKeywordRows(officeId, filter.keyword(), null, limit, offset);
     }
     return keywordPage(
             officeId,
@@ -383,18 +387,27 @@ public class PropertyReadRepository {
         .rows();
   }
 
+  public List<ListRow> findUnitKeywordSlice(
+      long officeId, String keyword, String unitPattern, int limit) {
+    return findLeadingKeywordRows(officeId, keyword, unitPattern, limit, 0);
+  }
+
   private List<ListRow> findLeadingKeywordRows(
-      long officeId, String keyword, int limit, long offset) {
+      long officeId, String keyword, String unitPattern, int limit, long offset) {
     String unitKey = unitKey(keyword);
+    boolean withoutDetail = unitKey == null && unitPattern == null;
     String directMatch =
         propertyFieldKeywordMatches(
             "lower(p.name)", "lower(coalesce(p.address, ''))", unitKey != null);
+    if (unitPattern != null) {
+      directMatch = "(" + directMatch + UNIT_BOUNDARY + ")";
+    }
     String recentColumns =
-        unitKey == null
+        withoutDetail
             ? "p.id, p.updated_at, p.name, p.address, p.building_name"
             : "p.id, p.updated_at, p.name, p.address, p.building_name, p.address_detail";
     // 정렬 앞부분에 일치가 모자랄 때만 검사한다. 호실은 상세 주소 원본이 필요하다.
-    String projectedPage = unitKey == null ? projectedKeywordPage() : "";
+    String projectedPage = withoutDetail ? projectedKeywordPage() : "";
     // 앞부분만으로 쪽을 채우지 못하면 직접·관계 일치에서 각자 필요한 순위까지 합친다.
     // 직접 일치는 조건에 맞는 행부터 읽어, 희소 검색이 사무소 정렬 색인 전체를 읽지 않게 한다.
     var statement =
@@ -469,6 +482,9 @@ public class PropertyReadRepository {
             .param("matchRows", offset + limit);
     if (unitKey != null) {
       statement = statement.param("unitKeyword", unitKeyword(unitKey));
+    }
+    if (unitPattern != null) {
+      statement = statement.param("unitPattern", unitPattern);
     }
     return statement.query(this::mapListRow).list();
   }
@@ -909,12 +925,15 @@ public class PropertyReadRepository {
     }
     return closed
         + " AND ("
+        + signed
+        + dealConditions("signed", filter, params)
+        + ") OR"
         + offer
         + " AND o.status = 'COMPLETED'"
         + priced
-        + ") OR"
+        + ") AND NOT"
         + signed
-        + dealConditions("signed", filter, params)
+        + signedType
         + "))";
   }
 

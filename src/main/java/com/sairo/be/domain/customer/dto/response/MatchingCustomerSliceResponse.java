@@ -20,11 +20,14 @@ public record MatchingCustomerSliceResponse(
 
   @Schema(name = "MatchingCustomerItem")
   public record Item(
-      Long conditionId,
+      @Schema(
+              description = "내가 담당하지 않는 고객이면 null이고 희망조건 항목도 모두 비어 있다. 대표에게는 늘 준다.",
+              nullable = true)
+          Long conditionId,
       Long customerId,
       String customerName,
       @Schema(nullable = true) String phone,
-      String dealType,
+      @Schema(nullable = true) String dealType,
       @Schema(nullable = true) String categoryName,
       @Schema(nullable = true) Long priceMin,
       @Schema(nullable = true) Long priceMax,

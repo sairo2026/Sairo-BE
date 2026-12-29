@@ -10,7 +10,6 @@ import com.sairo.be.domain.customer.repository.DemandMatchRepository.DemandRow;
 import com.sairo.be.domain.customer.repository.DemandMatchRepository.FinalCustomer;
 import com.sairo.be.domain.customer.repository.DemandMatchRepository.PropertyKey;
 import com.sairo.be.domain.customer.repository.DemandMatchRepository.PropertyRow;
-import com.sairo.be.domain.customer.repository.DemandMatchRepository.RegionWord;
 import com.sairo.be.domain.property.entity.Property;
 import com.sairo.be.domain.property.entity.RegistrationStage;
 import com.sairo.be.domain.property.mapper.PropertyMapper;
@@ -19,12 +18,14 @@ import com.sairo.be.domain.property.repository.PropertyRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.SliceCursor;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.Collectors;
 import org.springframework.context.annotation.Profile;
@@ -67,24 +68,29 @@ public class DemandMatchService {
             ? null
             : position(cursor, PROPERTY_ORDER, (at, id) -> new PropertyKey(at, id));
     return timedReads.require(
-        budget -> properties(principal.officeId(), conditionId, pageSize, start, budget));
+        budget -> properties(principal, conditionId, pageSize, start, budget));
   }
 
   private MatchingPropertySliceResponse properties(
-      long officeId, long conditionId, int pageSize, PropertyKey start, TimedReads.Budget budget) {
+      StaffPrincipal principal,
+      long conditionId,
+      int pageSize,
+      PropertyKey start,
+      TimedReads.Budget budget) {
+    long officeId = principal.officeId();
     ConditionRow condition =
         customerReadRepository
             .findCondition(conditionId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     guard.find(officeId, condition.customerId());
+    long finalCustomerId = customerReadRepository.finalCustomerId(officeId, condition.customerId());
+    if (!seesDemand(principal, guard.find(officeId, finalCustomerId).getManagingMembershipId())) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
     if (condition.endedAt() != null) {
       return new MatchingPropertySliceResponse(List.of(), pageSize, false, null);
     }
-    List<String> regionNames =
-        customerReadRepository.findRegions(List.of(conditionId)).stream()
-            .map(CustomerReadRepository.RegionRow::regionName)
-            .toList();
-    List<List<RegionWord>> regions = DemandMatchRules.regionWords(regionNames);
+    boolean hasRegions = !customerReadRepository.findRegions(List.of(conditionId)).isEmpty();
     var slice =
         MatchScan.collect(
             new MatchScan.Source<PropertyKey, PropertyRow>() {
@@ -96,8 +102,7 @@ public class DemandMatchService {
 
               @Override
               public List<PropertyRow> rows(PropertyKey after, PropertyKey through, int limit) {
-                return matchRepository.findProperties(
-                    officeId, condition, regions, after, through, limit);
+                return matchRepository.findProperties(officeId, condition, after, through, limit);
               }
             },
             start,
@@ -128,7 +133,7 @@ public class DemandMatchService {
                         row.moveInDate(),
                         row.moveInNegotiable(),
                         PropertyMapper.coverPhoto(covers.get(row.propertyId())),
-                        DemandMatchRules.reasons(condition, !regions.isEmpty(), row)))
+                        DemandMatchRules.reasons(condition, hasRegions, row)))
             .toList(),
         pageSize,
         slice.hasNext(),
@@ -142,12 +147,16 @@ public class DemandMatchService {
       StaffPrincipal principal, Long propertyId, Integer size, String cursor) {
     int pageSize = PageQuery.of(null, size).size();
     Long start = cursor == null ? null : position(cursor, CONDITION_ORDER, (at, id) -> id);
-    return timedReads.require(
-        budget -> customers(principal.officeId(), propertyId, pageSize, start, budget));
+    return timedReads.require(budget -> customers(principal, propertyId, pageSize, start, budget));
   }
 
   private MatchingCustomerSliceResponse customers(
-      long officeId, long propertyId, int pageSize, Long start, TimedReads.Budget budget) {
+      StaffPrincipal principal,
+      long propertyId,
+      int pageSize,
+      Long start,
+      TimedReads.Budget budget) {
+    long officeId = principal.officeId();
     Property property =
         propertyRepository
             .findByIdAndOfficeId(propertyId, officeId)
@@ -161,7 +170,6 @@ public class DemandMatchService {
     if (!matchRepository.hasOpenOffer(officeId, propertyId)) {
       return unavailable(pageSize, UnavailableReason.NO_OPEN_OFFER);
     }
-    String addressWords = DemandMatchRules.addressWords(property.getAddress());
     boolean withoutOffice = matchRepository.hasConditionsWithoutOffice();
     var slice =
         MatchScan.collect(
@@ -176,18 +184,19 @@ public class DemandMatchService {
               @Override
               public List<DemandRow> rows(Long after, Long through, int limit) {
                 return matchRepository.findConditions(
-                    officeId, propertyId, addressWords, after, through, limit, withoutOffice);
+                    officeId, propertyId, after, through, limit, withoutOffice);
               }
             },
             start,
             pageSize,
             row -> row.condition().conditionId(),
-            rows -> withFinalCustomers(officeId, rows),
+            rows -> shown(principal, propertyId, withFinalCustomers(officeId, rows)),
             budget::halfSpent);
     Map<Long, List<String>> regions =
         customerReadRepository
             .findRegions(
                 slice.items().stream()
+                    .filter(entry -> seesDemand(principal, entry.getValue()))
                     .map(entry -> entry.getKey().condition().conditionId())
                     .toList())
             .stream()
@@ -200,10 +209,13 @@ public class DemandMatchService {
         slice.items().stream()
             .map(
                 entry ->
-                    customerItem(
-                        entry.getKey(),
-                        entry.getValue(),
-                        regions.getOrDefault(entry.getKey().condition().conditionId(), List.of())))
+                    seesDemand(principal, entry.getValue())
+                        ? customerItem(
+                            entry.getKey(),
+                            entry.getValue(),
+                            regions.getOrDefault(
+                                entry.getKey().condition().conditionId(), List.of()))
+                        : listedItem(entry.getValue()))
             .toList(),
         pageSize,
         slice.hasNext(),
@@ -211,6 +223,36 @@ public class DemandMatchService {
             ? null
             : SliceCursor.encode(false, CONDITION_ORDER, Instant.EPOCH, slice.next()),
         null);
+  }
+
+  private static boolean seesDemand(StaffPrincipal principal, long managingMembershipId) {
+    return principal.role() == StaffRole.OWNER || principal.membershipId() == managingMembershipId;
+  }
+
+  private static boolean seesDemand(StaffPrincipal principal, FinalCustomer customer) {
+    return seesDemand(principal, customer.managingMembershipId());
+  }
+
+  private List<Map.Entry<DemandRow, FinalCustomer>> shown(
+      StaffPrincipal principal, long propertyId, List<Map.Entry<DemandRow, FinalCustomer>> rows) {
+    Map<Long, Long> latest =
+        matchRepository.findLatestMatches(
+            principal.officeId(),
+            propertyId,
+            rows.stream()
+                .map(Map.Entry::getValue)
+                .filter(customer -> !seesDemand(principal, customer))
+                .map(FinalCustomer::customerId)
+                .distinct()
+                .toList());
+    return rows.stream()
+        .filter(
+            row ->
+                seesDemand(principal, row.getValue())
+                    || Objects.equals(
+                        latest.get(row.getValue().customerId()),
+                        row.getKey().condition().conditionId()))
+        .toList();
   }
 
   private List<Map.Entry<DemandRow, FinalCustomer>> withFinalCustomers(
@@ -245,6 +287,27 @@ public class DemandMatchService {
         condition.moveInDate(),
         regions,
         DemandMatchRules.reasons(condition, !regions.isEmpty(), row.property()));
+  }
+
+  private static MatchingCustomerSliceResponse.Item listedItem(FinalCustomer customer) {
+    return new MatchingCustomerSliceResponse.Item(
+        null,
+        customer.customerId(),
+        customer.name(),
+        customer.phone(),
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        List.of(),
+        List.of());
   }
 
   private static MatchingCustomerSliceResponse unavailable(int size, UnavailableReason reason) {
