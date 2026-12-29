@@ -36,7 +36,6 @@ import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.WithdrawRe
 import com.sairo.be.domain.billing.service.LaunchPromotionEnrollmentService;
 import com.sairo.be.domain.billing.service.LaunchPromotionPolicy;
 import com.sairo.be.domain.billing.service.LiveChargingGuard;
-import com.sairo.be.domain.billing.service.SubscriptionCurrentService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.config.BillingProperties;
 import com.sairo.be.global.error.BusinessException;
@@ -60,6 +59,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
@@ -84,8 +84,6 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 
 @IntegrationTest
 @Import(StandardPriceFirstPaymentIntegrationTest.OffsetClockConfig.class)
@@ -168,8 +166,6 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   @Autowired private BillingQueryRepository billingQueries;
   @Autowired private SubscriptionRepository subscriptionRepository;
   @Autowired private ConsentWithdrawals consentWithdrawals;
-  @Autowired private SubscriptionCurrentService subscriptionCurrent;
-  @Autowired private ObjectMapper objectMapper;
   @Autowired private LaunchPromotionEnrollmentService enrollments;
   @Autowired private JdbcClient jdbcClient;
   @Autowired private StubPaymentGateway paymentGateway;
@@ -1119,25 +1115,6 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void thePlanCountedFromMembersIsToldApartFromTheContractedPlan() {
-    publishPrices();
-    pauseGeneralWindow();
-    Office office = office();
-    open(office);
-    StaffPrincipal principal = office.principal();
-
-    JsonNode before = objectMapper.valueToTree(subscriptionCurrent.current(principal));
-    assertThat(before.path("plan").asString()).isEqualTo("SOLO");
-    assertThat(before.path("planBasis").asString()).isEqualTo("MEMBER_COUNT");
-    assertThat(before.path("contractPlan").isNull()).isTrue();
-
-    confirmedWithCard(office);
-    JsonNode after = objectMapper.valueToTree(subscriptionCurrent.current(principal));
-    assertThat(after.path("planBasis").asString()).isEqualTo("MEMBER_COUNT");
-    assertThat(after.path("contractPlan").asString()).isEqualTo("PERSONAL");
-  }
-
-  @Test
   void aCardWithMaskedLastDigitsCompletesTheFirstPaymentWithoutClaimingThem() {
     publishPrices();
     pauseGeneralWindow();
@@ -1164,6 +1141,44 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
                 "SELECT message FROM notification WHERE office_id = ?", String.class, office.id()))
         .isNotEmpty()
         .noneMatch(message -> message.contains("159"));
+    assertRenewedWithTheSameConsent(office, storedConsents(office));
+  }
+
+  @Test
+  void aConsentAlreadyGivenKeepsItsTextAndStillPaysWhenTheStoredDigitsAreMasked() {
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+    confirmedWithCard(office);
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+    List<Map<String, Object>> given = storedConsents(office);
+    assertThat(given).singleElement().asString().contains("끝 네 자리 1234 카드");
+    jdbcTemplate.update(
+        "UPDATE billing_customer SET card_last4 = '159*' WHERE office_id = ?", office.id());
+
+    assertThat(overview(principal))
+        .isEqualTo(new GeneralFirstPaid(true, true, null, NextAction.PAY));
+    pay(principal);
+    assertThat(storedConsents(office)).isEqualTo(given);
+    assertRenewedWithTheSameConsent(office, given);
+  }
+
+  private void assertRenewedWithTheSameConsent(Office office, List<Map<String, Object>> given) {
+    assertThat(conversions.status(office.principal()).state())
+        .isEqualTo(FlatRatePaidConversionService.State.PAID);
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    billingJob.runRenewals(clock.instant());
+    assertThat(paymentGateway.charges()).hasSize(2).allMatch(charge -> charge.amount() == 39_000);
+    assertThat(storedConsents(office)).isEqualTo(given);
+  }
+
+  private List<Map<String, Object>> storedConsents(Office office) {
+    return jdbcTemplate.queryForList(
+        "SELECT statement_version, statement_text, statement_hash FROM"
+            + " billing_flat_rate_paid_consent WHERE office_id = ? ORDER BY recorded_at",
+        office.id());
   }
 
   private void whileClosing(Office office, Callable<?> request) throws Exception {

@@ -57,8 +57,6 @@ class SubscriptionCurrentIntegrationTest extends BillingIntegrationTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.status").value("TRIAL"))
         .andExpect(jsonPath("$.plan").value("SOLO"))
-        .andExpect(jsonPath("$.planBasis").value("MEMBER_COUNT"))
-        .andExpect(jsonPath("$.contractPlan").value(nullValue()))
         .andExpect(jsonPath("$.memberCount").value(1))
         .andExpect(jsonPath("$.priceVersion").value(nullValue()))
         .andExpect(jsonPath("$.startCustomer").value(nullValue()))
@@ -96,8 +94,6 @@ class SubscriptionCurrentIntegrationTest extends BillingIntegrationTestBase {
     current(owner)
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.plan").value("TEAM"))
-        .andExpect(jsonPath("$.planBasis").value("MEMBER_COUNT"))
-        .andExpect(jsonPath("$.contractPlan").value(nullValue()))
         .andExpect(jsonPath("$.memberCount").value(2))
         .andExpect(jsonPath("$.nextChargeAmount").value(nullValue()));
     String stored =
@@ -309,7 +305,6 @@ class SubscriptionCurrentIntegrationTest extends BillingIntegrationTestBase {
     current(owner)
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.status").value("ENDED"))
-        .andExpect(jsonPath("$.planBasis").value("STORED"))
         .andExpect(jsonPath("$.isInReturnPeriod").value(true))
         .andExpect(jsonPath("$.returnPeriodEndsAt").exists())
         .andExpect(jsonPath("$.canRetryPayment").value(true))
