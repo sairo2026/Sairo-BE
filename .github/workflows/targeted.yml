@@ -51,6 +51,7 @@ jobs:
         env:
           TARGETED_TESTS: |
             *OpsFileRetention*
+            *FileRetentionAuditDetailTest
             *StoredFileRetentionIntegrationTest
             *OpsDeletionQueueIntegrationTest
             *OperatorLoginIntegrationTest
