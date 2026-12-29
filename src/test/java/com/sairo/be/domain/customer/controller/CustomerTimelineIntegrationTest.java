@@ -266,12 +266,14 @@ class CustomerTimelineIntegrationTest extends CustomerIntegrationTestBase {
     long coordination =
         jdbcTemplate.queryForObject(
             "INSERT INTO visit_coordination (office_id, customer_id, manager_membership_id, status,"
-                + " period_start_date, period_end_date) VALUES (?, ?, ?, 'CONFIRMED', '2026-01-01',"
-                + " '2030-01-20') RETURNING id",
+                + " period_start_date, period_end_date) VALUES (?, ?, ?, 'CONFIRMED',"
+                + " CAST(? AS date), CAST(? AS date) + 7) RETURNING id",
             Long.class,
             office,
             customer,
-            staff.membership().getId());
+            staff.membership().getId(),
+            at,
+            at);
     return item(office, coordination, candidate(office, coordination, property), at);
   }
 

@@ -159,8 +159,18 @@ public class RecordScopeSettingRepository {
   }
 
   private static String count(Target target, String table, String column, String condition) {
-    return ", (SELECT count(*) FROM (SELECT 1 FROM office_membership o CROSS JOIN LATERAL (SELECT"
-        + " 1 FROM "
+    String unassigned =
+        target == Target.PROPERTY
+            ? "(SELECT 1 FROM property r WHERE r.office_id = :scopeOffice AND"
+                + " r.managing_membership_id IS NULL AND "
+                + condition
+                + " AND "
+                + RecordScopeSql.hiddenFrom(target, "r", column, "m.id")
+                + " LIMIT :cap) UNION ALL "
+            : "";
+    return ", (SELECT count(*) FROM ("
+        + unassigned
+        + "SELECT 1 FROM office_membership o CROSS JOIN LATERAL (SELECT 1 FROM "
         + table
         + " r WHERE r.office_id = :scopeOffice AND r."
         + column
