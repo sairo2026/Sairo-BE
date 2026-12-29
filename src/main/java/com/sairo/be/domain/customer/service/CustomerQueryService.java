@@ -83,6 +83,7 @@ public class CustomerQueryService {
     Long member = recordScope.member(principal);
     CustomerReadRepository.CustomerPage result;
     if (member != null) {
+      readRepository.useCustomPlans();
       result =
           new CustomerReadRepository.CustomerPage(
               scopedRepository.rows(officeId, member, filter, null, fetch, offset),
