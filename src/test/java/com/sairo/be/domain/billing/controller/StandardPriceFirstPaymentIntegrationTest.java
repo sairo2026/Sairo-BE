@@ -572,7 +572,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     Instant paidFrom = clock.instant().minusSeconds(1);
     pay(principal);
 
-    assertPaidOnceAsOf(office, paidFrom);
+    assertPaidOnceAsOf(office, paidFrom, 0);
     assertThat(
             jdbcTemplate.queryForObject(
                 "SELECT ta.terms_version FROM billing_invoice i"
@@ -601,17 +601,128 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     Instant paidFrom = CUTOFF.plusSeconds(secondsAfterMidnight);
     payPromotion(principal);
 
-    assertPaidOnceAsOf(office, paidFrom);
+    assertPaidOnceAsOf(office, paidFrom, 0);
     billingJob.runRenewals(clock.instant());
     assertThat(paymentGateway.charges()).singleElement().returns(19_500L, c -> c.amount());
     assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_benefit")).isEqualTo(1);
   }
 
-  private void assertPaidOnceAsOf(Office office, Instant paidFrom) {
+  @Test
+  void aDeclinedInvoiceIsIssuedAgainForTheRealPaymentOnlyAfterADay() {
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+    confirmedWithCard(office);
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+    decline(() -> pay(principal), "REJECT_CARD_PAYMENT");
+
+    clock.runFrom(clock.instant().plus(Duration.ofHours(23)));
+    decline(() -> pay(principal), "INVALID_STOPPED_CARD");
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
+    assertThat(count("SELECT count(*) FROM billing_charge_attempt")).isEqualTo(2);
+
+    clock.runFrom(clock.instant().plus(Duration.ofDays(32)));
+    new BillingFixtures(jdbcTemplate)
+        .purchaseTermsRevision("v-reconsent", clock.instant().minusSeconds(5), true);
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+    Instant paidFrom = clock.instant().minusSeconds(1);
+    pay(principal);
+
+    assertPaidOnceAsOf(office, paidFrom, 2);
+    billingJob.runRenewals(clock.instant());
+    assertThat(paymentGateway.charges()).hasSize(3).allMatch(charge -> charge.amount() == 39_000);
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    billingJob.runRenewals(clock.instant());
+    assertThat(paymentGateway.charges()).hasSize(4).allMatch(charge -> charge.amount() == 39_000);
+  }
+
+  @Test
+  void aDeclinedPromotionInvoiceIsIssuedAgainAcrossTheYearEnd() {
+    Office office = promotionConsentedBeforeMidnight();
+    StaffPrincipal principal = office.principal();
+    clock.runFrom(CUTOFF.minusSeconds(30));
+    decline(() -> payPromotion(principal), "REJECT_CARD_COMPANY");
+    clock.runFrom(CUTOFF.plusSeconds(1));
+    decline(() -> payPromotion(principal), "REJECT_CARD_COMPANY");
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
+
+    clock.runFrom(CUTOFF.plus(Duration.ofDays(1)));
+    payPromotion(principal);
+
+    assertPaidOnceAsOf(office, CUTOFF.plus(Duration.ofDays(1)), 2);
+    billingJob.runRenewals(clock.instant());
+    assertThat(paymentGateway.charges()).hasSize(3).allMatch(charge -> charge.amount() == 19_500);
+    assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_benefit")).isEqualTo(1);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"NOT_FOUND", "UNKNOWN", "INVALID_REQUEST", "REQUEST_TIMEOUT"})
+  void anInvoiceWhoseFailureIsNotAConfirmedDeclineIsNeverIssuedAgain(String code) {
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+    confirmedWithCard(office);
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+    decline(() -> pay(principal), code);
+    decline(() -> pay(principal), "REJECT_CARD_PAYMENT");
+
+    clock.runFrom(clock.instant().plus(Duration.ofDays(32)));
+    decline(() -> pay(principal), "REJECT_CARD_PAYMENT");
+    assertThat(count("SELECT count(*) FROM billing_invoice WHERE status = 'FAILED'")).isEqualTo(1);
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
+
+    replaceCard(office);
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+    assertBusiness(() -> pay(principal), ErrorCode.PAYMENT_VERIFYING);
+    assertThat(paymentGateway.charges()).hasSize(3);
+    assertThat(count("SELECT count(*) FROM billing_invoice WHERE status = 'FAILED'")).isEqualTo(1);
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
+  }
+
+  @Test
+  void anOrderTheGatewayNeverConfirmedKeepsItsInvoiceAMonthLater() {
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+    confirmedWithCard(office);
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    pay(principal);
+
+    clock.runFrom(clock.instant().plus(Duration.ofDays(32)));
+    assertBusiness(() -> pay(principal), ErrorCode.PAYMENT_VERIFYING);
+    paymentGateway.forgetOrder(paymentGateway.charges().getFirst().orderId());
+    long invoiceId = jdbcTemplate.queryForObject("SELECT id FROM billing_invoice", Long.class);
+    assertThat(chargeService.reconcile(invoiceId)).isPresent();
     assertThat(
             count(
-                "SELECT count(*) FROM billing_invoice i WHERE i.status = 'CANCELLED' AND NOT EXISTS"
-                    + " (SELECT FROM billing_charge_attempt a WHERE a.invoice_id = i.id)"))
+                "SELECT count(*) FROM billing_charge_attempt WHERE failure_reason ="
+                    + " 'NOT_FOUND'"))
+        .isEqualTo(1);
+
+    decline(() -> pay(principal), "REJECT_CARD_PAYMENT");
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
+  }
+
+  private void decline(ThrowingCallable payment, String code) {
+    paymentGateway.respondWith(PaymentStatus.FAILED);
+    paymentGateway.failWithCode(code);
+    assertBusiness(payment, ErrorCode.PAYMENT_FAILED);
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+  }
+
+  private void assertPaidOnceAsOf(Office office, Instant paidFrom, int attemptsOnCancelled) {
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_invoice i WHERE i.status = 'CANCELLED' AND ? ="
+                    + " (SELECT count(*) FROM billing_charge_attempt a WHERE a.invoice_id = i.id)",
+                attemptsOnCancelled))
         .isEqualTo(1);
     assertThat(
             count(
