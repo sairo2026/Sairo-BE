@@ -22,10 +22,12 @@ import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.springframework.context.annotation.Profile;
@@ -104,6 +106,30 @@ public class DemandMatchExclusionService {
         page.page(),
         page.size(),
         rows.size() > page.size());
+  }
+
+  @Transactional(readOnly = true)
+  public Map<Long, Exclusion> ofCondition(
+      Long officeId, Long conditionId, Collection<Long> propertyIds) {
+    return exclusions(
+        officeId,
+        exclusionRepository.findActiveOfCondition(conditionId, propertyIds),
+        ExclusionRow::propertyId);
+  }
+
+  @Transactional(readOnly = true)
+  public Map<Long, Exclusion> ofProperty(
+      Long officeId, Long propertyId, Collection<Long> conditionIds) {
+    return exclusions(
+        officeId,
+        exclusionRepository.findActiveOfProperty(propertyId, conditionIds),
+        ExclusionRow::conditionId);
+  }
+
+  private Map<Long, Exclusion> exclusions(
+      Long officeId, List<ExclusionRow> rows, Function<ExclusionRow, Long> key) {
+    Map<Long, String> names = names(officeId, rows);
+    return rows.stream().collect(Collectors.toMap(key, row -> exclusion(row, names)));
   }
 
   private void lockWritablePair(StaffPrincipal principal, Long conditionId, Long propertyId) {

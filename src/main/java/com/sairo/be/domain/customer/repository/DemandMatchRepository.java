@@ -93,7 +93,8 @@ public class DemandMatchRepository {
       List<List<RegionWord>> regions,
       PropertyKey after,
       PropertyKey through,
-      int limit) {
+      int limit,
+      boolean includeExcluded) {
     Map<String, Object> params = new HashMap<>();
     params.put("officeId", officeId);
     params.put("dealType", condition.dealType());
@@ -125,6 +126,10 @@ public class DemandMatchRepository {
               + " OR p.move_in_date <= :moveInDate)");
     }
     region(where, params, regions);
+    if (!includeExcluded) {
+      params.put("conditionId", condition.conditionId());
+      where.append(DemandMatchExclusionRepository.NOT_EXCLUDED.formatted(":conditionId"));
+    }
     return jdbcClient
         .sql(
             "SELECT p.id, p.name, p.address, p.address_detail, p.category_id,"
@@ -231,7 +236,8 @@ public class DemandMatchRepository {
       Long after,
       Long through,
       int limit,
-      boolean withoutOffice) {
+      boolean withoutOffice,
+      boolean includeExcluded) {
     return jdbcClient
         .sql(
             """
@@ -275,10 +281,14 @@ public class DemandMatchRepository {
                          AND NOT EXISTS (
                              SELECT FROM regexp_split_to_table(
                                  lower(btrim(r.region_name)), '\\s+') word
-                             WHERE position(' ' || word IN :addressWords) = 0)))
+                             WHERE position(' ' || word IN :addressWords) = 0)))%s
             ORDER BY d.id DESC LIMIT :limit
             """
-                .formatted(withoutOffice ? CONDITION_OF_CUSTOMER_OFFICE : ""))
+                .formatted(
+                    withoutOffice ? CONDITION_OF_CUSTOMER_OFFICE : "",
+                    includeExcluded
+                        ? ""
+                        : DemandMatchExclusionRepository.NOT_EXCLUDED.formatted("d.id")))
         .param("officeId", officeId)
         .param("propertyId", propertyId)
         .param("addressWords", addressWords)

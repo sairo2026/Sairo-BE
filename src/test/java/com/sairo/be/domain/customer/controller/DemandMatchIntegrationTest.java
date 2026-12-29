@@ -422,7 +422,7 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
                         var end = matchRepository.propertyWindowEnd(office, null, WINDOW);
                         assertThat(
                                 matchRepository.findProperties(
-                                    office, row, regions, null, end.orElseThrow(), 26))
+                                    office, row, regions, null, end.orElseThrow(), 26, false))
                             .hasSize(1);
                       });
               assertOneWindow(forward, "property", "property_offer");
@@ -439,6 +439,7 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
                                     null,
                                     end.orElseThrow(),
                                     26,
+                                    false,
                                     false))
                             .isEmpty();
                       });

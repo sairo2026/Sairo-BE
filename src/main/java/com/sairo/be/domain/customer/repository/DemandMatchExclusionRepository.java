@@ -4,6 +4,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
@@ -24,6 +25,10 @@ public class DemandMatchExclusionRepository {
       Long restoredByMembershipId) {}
 
   public record HistoryRow(ExclusionRow exclusion, String propertyName) {}
+
+  static final String NOT_EXCLUDED =
+      " AND NOT EXISTS (SELECT FROM demand_match_exclusion x WHERE x.demand_condition_id = %s"
+          + " AND x.property_id = p.id AND x.restored_at IS NULL)";
 
   private static final String COLUMNS =
       "x.demand_condition_id, x.property_id, x.reason, x.excluded_at,"
@@ -46,6 +51,31 @@ public class DemandMatchExclusionRepository {
         .param("property", propertyId)
         .query(DemandMatchExclusionRepository::exclusion)
         .optional();
+  }
+
+  public List<ExclusionRow> findActiveOfCondition(long conditionId, Collection<Long> propertyIds) {
+    return findActive("x.demand_condition_id = :one AND x.property_id", conditionId, propertyIds);
+  }
+
+  public List<ExclusionRow> findActiveOfProperty(long propertyId, Collection<Long> conditionIds) {
+    return findActive("x.property_id = :one AND x.demand_condition_id", propertyId, conditionIds);
+  }
+
+  private List<ExclusionRow> findActive(String pair, long one, Collection<Long> others) {
+    if (others.isEmpty()) {
+      return List.of();
+    }
+    return jdbcClient
+        .sql(
+            "SELECT "
+                + COLUMNS
+                + " FROM demand_match_exclusion x WHERE "
+                + pair
+                + " IN (:others) AND x.restored_at IS NULL")
+        .param("one", one)
+        .param("others", others)
+        .query(DemandMatchExclusionRepository::exclusion)
+        .list();
   }
 
   public void insert(

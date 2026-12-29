@@ -1,5 +1,6 @@
 package com.sairo.be.domain.customer.service;
 
+import com.sairo.be.domain.customer.dto.response.DemandMatchExclusionResponses.Exclusion;
 import com.sairo.be.domain.customer.dto.response.MatchingCustomerSliceResponse;
 import com.sairo.be.domain.customer.dto.response.MatchingCustomerSliceResponse.UnavailableReason;
 import com.sairo.be.domain.customer.dto.response.MatchingPropertySliceResponse;
@@ -44,22 +45,29 @@ public class DemandMatchService {
   private final PropertyRepository propertyRepository;
   private final PropertyReadRepository propertyReadRepository;
   private final CustomerGuard guard;
+  private final DemandMatchExclusionService exclusionService;
 
   public DemandMatchService(
       DemandMatchRepository matchRepository,
       CustomerReadRepository customerReadRepository,
       PropertyRepository propertyRepository,
       PropertyReadRepository propertyReadRepository,
-      CustomerGuard guard) {
+      CustomerGuard guard,
+      DemandMatchExclusionService exclusionService) {
     this.matchRepository = matchRepository;
     this.customerReadRepository = customerReadRepository;
     this.propertyRepository = propertyRepository;
     this.propertyReadRepository = propertyReadRepository;
     this.guard = guard;
+    this.exclusionService = exclusionService;
   }
 
   public MatchingPropertySliceResponse properties(
-      StaffPrincipal principal, Long conditionId, Integer size, String cursor) {
+      StaffPrincipal principal,
+      Long conditionId,
+      Integer size,
+      String cursor,
+      boolean includeExcluded) {
     int pageSize = PageQuery.of(null, size).size();
     PropertyKey start =
         cursor == null
@@ -88,16 +96,20 @@ public class DemandMatchService {
               @Override
               public List<PropertyRow> rows(PropertyKey after, PropertyKey through, int limit) {
                 return matchRepository.findProperties(
-                    officeId, condition, regions, after, through, limit);
+                    officeId, condition, regions, after, through, limit, includeExcluded);
               }
             },
             start,
             pageSize,
             PropertyRow::key,
             rows -> rows.stream().map(row -> Map.entry(row, row)).toList());
-    var covers =
-        propertyReadRepository.findCoverPhotos(
-            slice.items().stream().map(entry -> entry.getKey().propertyId()).toList());
+    List<Long> propertyIds =
+        slice.items().stream().map(entry -> entry.getKey().propertyId()).toList();
+    var covers = propertyReadRepository.findCoverPhotos(propertyIds);
+    Map<Long, Exclusion> exclusions =
+        includeExcluded
+            ? exclusionService.ofCondition(officeId, conditionId, propertyIds)
+            : Map.of();
     return new MatchingPropertySliceResponse(
         slice.items().stream()
             .map(Map.Entry::getKey)
@@ -118,7 +130,9 @@ public class DemandMatchService {
                         row.moveInDate(),
                         row.moveInNegotiable(),
                         PropertyMapper.coverPhoto(covers.get(row.propertyId())),
-                        DemandMatchRules.reasons(condition, !regions.isEmpty(), row)))
+                        DemandMatchRules.reasons(condition, !regions.isEmpty(), row),
+                        exclusions.containsKey(row.propertyId()),
+                        exclusions.get(row.propertyId())))
             .toList(),
         pageSize,
         slice.hasNext(),
@@ -129,7 +143,11 @@ public class DemandMatchService {
   }
 
   public MatchingCustomerSliceResponse customers(
-      StaffPrincipal principal, Long propertyId, Integer size, String cursor) {
+      StaffPrincipal principal,
+      Long propertyId,
+      Integer size,
+      String cursor,
+      boolean includeExcluded) {
     int pageSize = PageQuery.of(null, size).size();
     Long start = cursor == null ? null : position(cursor, CONDITION_ORDER, (at, id) -> id);
     long officeId = principal.officeId();
@@ -161,20 +179,28 @@ public class DemandMatchService {
               @Override
               public List<DemandRow> rows(Long after, Long through, int limit) {
                 return matchRepository.findConditions(
-                    officeId, propertyId, addressWords, after, through, limit, withoutOffice);
+                    officeId,
+                    propertyId,
+                    addressWords,
+                    after,
+                    through,
+                    limit,
+                    withoutOffice,
+                    includeExcluded);
               }
             },
             start,
             pageSize,
             row -> row.condition().conditionId(),
             rows -> withFinalCustomers(officeId, rows));
+    List<Long> conditionIds =
+        slice.items().stream().map(entry -> entry.getKey().condition().conditionId()).toList();
+    Map<Long, Exclusion> exclusions =
+        includeExcluded
+            ? exclusionService.ofProperty(officeId, propertyId, conditionIds)
+            : Map.of();
     Map<Long, List<String>> regions =
-        customerReadRepository
-            .findRegions(
-                slice.items().stream()
-                    .map(entry -> entry.getKey().condition().conditionId())
-                    .toList())
-            .stream()
+        customerReadRepository.findRegions(conditionIds).stream()
             .collect(
                 Collectors.groupingBy(
                     CustomerReadRepository.RegionRow::conditionId,
@@ -187,7 +213,8 @@ public class DemandMatchService {
                     customerItem(
                         entry.getKey(),
                         entry.getValue(),
-                        regions.getOrDefault(entry.getKey().condition().conditionId(), List.of())))
+                        regions.getOrDefault(entry.getKey().condition().conditionId(), List.of()),
+                        exclusions.get(entry.getKey().condition().conditionId())))
             .toList(),
         pageSize,
         slice.hasNext(),
@@ -209,7 +236,7 @@ public class DemandMatchService {
   }
 
   private static MatchingCustomerSliceResponse.Item customerItem(
-      DemandRow row, FinalCustomer customer, List<String> regions) {
+      DemandRow row, FinalCustomer customer, List<String> regions, Exclusion exclusion) {
     ConditionRow condition = row.condition();
     return new MatchingCustomerSliceResponse.Item(
         condition.conditionId(),
@@ -228,7 +255,9 @@ public class DemandMatchService {
         condition.areaMax(),
         condition.moveInDate(),
         regions,
-        DemandMatchRules.reasons(condition, !regions.isEmpty(), row.property()));
+        DemandMatchRules.reasons(condition, !regions.isEmpty(), row.property()),
+        exclusion != null,
+        exclusion);
   }
 
   private static MatchingCustomerSliceResponse unavailable(int size, UnavailableReason reason) {
