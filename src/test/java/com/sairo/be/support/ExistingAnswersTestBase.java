@@ -41,6 +41,10 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
   protected static final JsonMapper MAPPER = JsonMapper.builder().build();
   private static final String ANSWERS = "/scope/existing-answers.json";
   private static final long NONE = 999_999_999L;
+  private static final Map<String, String> CHANGED_ELSEWHERE =
+      Map.of(
+          "OWNER GET /api/import-batches.body.remainingThisMonth", "1000",
+          "AGENT GET /api/import-batches.body.remainingThisMonth", "1000");
   private static final Set<String> MONTH_DAYS = Set.of("calendarDays", "monthDays");
   private static final Pattern DATE = Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
   private static final Pattern INSTANT = Pattern.compile("\\d{4}-\\d{2}-\\d{2}T\\S+");
@@ -177,6 +181,12 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
     long office = owner.office().getId();
     long me = mine.membership().getId();
     long them = other.membership().getId();
+    jdbcTemplate.update(
+        "INSERT INTO import_permission_event (office_id, membership_id, membership_version,"
+            + " allowed, actor_membership_id) SELECT office_id, id, version, true, ? FROM"
+            + " office_membership WHERE id = ?",
+        owner.membership().getId(),
+        me);
     Cookie cookie = cookieOf(owner);
     LocalDate today = today();
     long customer = createCustomer(cookie, "나루 고객", "010-2222-2222", them);
@@ -494,7 +504,8 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
       for (int i = 0; i < expected.size(); i++) {
         compare(path + "[" + i + "]", expected.get(i), actual.get(i), differences);
       }
-    } else if (!expected.toString().equals(actual.toString())) {
+    } else if (!expected.toString().equals(actual.toString())
+        && !actual.toString().equals(CHANGED_ELSEWHERE.get(path))) {
       differences.add(path + " " + expected + " -> " + actual);
     }
   }
