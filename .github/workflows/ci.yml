@@ -31,6 +31,9 @@ jobs:
       - name: Verify rollback image checks
         run: python3 -B deploy/scripts/tests/test_verify_rollback.py -v
 
+      - name: Test the production change window
+        run: python3 -B deploy/scripts/tests/test_change_window.py -v
+
       - name: Lint deploy script
         run: shellcheck deploy/deploy.sh
 
@@ -125,4 +128,20 @@ jobs:
 
       - name: Verify separated DB runtimes
         run: bash deploy/db-runtime/smoke.sh
+
+      - name: Record the tested source tree
+        id: tested-tree
+        run: |
+          git diff --quiet HEAD
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          printf '%s\n' "$tree" > build/tested-tree.txt
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the tested source tree
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tested-tree-${{ steps.tested-tree.outputs.tree }}
+          path: build/tested-tree.txt
+          if-no-files-found: error
+          retention-days: 14
 

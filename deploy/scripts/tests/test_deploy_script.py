@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 DEPLOY_SCRIPT = Path(__file__).resolve().parents[2] / "deploy.sh"
@@ -20,6 +21,12 @@ OLD_TAG = "b" * 40
 REPO = "632154834220.dkr.ecr.ap-northeast-2.amazonaws.com/sairo-be"
 # 2026-12-01 00:00 KST, when the purchase terms 1.1 revision is in force (V40).
 CONSENT_RULE_IN_FORCE_EPOCH = 1796050800
+WINDOW_EPOCH = CONSENT_RULE_IN_FORCE_EPOCH + 3600
+BEFORE_CONSENT_RULE_EPOCH = CONSENT_RULE_IN_FORCE_EPOCH - 18 * 3600
+
+
+def kst_epoch(*parts):
+    return int(datetime(*parts, tzinfo=timezone(timedelta(hours=9))).timestamp())
 
 AWS_STUB = """#!/usr/bin/env bash
 case "$1" in
@@ -47,6 +54,11 @@ case "$*" in
   "inspect --format {{.Config.Image}} "*)
     if [ -f "${STUB_DIR}/wrong-runtime-image" ]; then echo example.invalid/other:tag
     else echo "${STUB_EXPECTED_IMAGE}"; fi ;;
+  *" ps --status running --status restarting --status paused -q "*)
+    for word in "$@"; do
+      if [ -f "${STUB_DIR}/running-${word}" ]; then echo "stub-${word}"; fi
+    done ;;
+  "inspect --format {{.Config.Hostname}} "*) echo "host-${*: -1}" ;;
   "inspect --format {{.Image}} "*)
     if [ -f "${STUB_DIR}/wrong-image-id" ]; then echo sha256:other-image
     else echo sha256:stub-image; fi ;;
@@ -94,14 +106,39 @@ touch "${STUB_DIR}/reviewed-grants-applied"
 RULE
     ;;
   *"ps --all --status "*)
-    for service in api api-alt api-ops; do
+    for service in api api-alt api-ops api-ops-alt; do
       if [ -f "${STUB_DIR}/running-${service}" ]; then echo "stub-${service}"; fi
     done ;;
   "run --rm -i "*)
-    cat > "${STUB_DIR}/psql-last-input"
+    IFS= read -r opening || true
+    if [[ "${opening}" == *"LOCK TABLE public.shedlock, public.import_batch, public.billing_charge_attempt, public.refund_request IN SHARE ROW EXCLUSIVE MODE;"* ]]; then
+      while IFS= read -r line; do
+        if [[ "${line}" == *"interval '2 minutes');" ]]; then break; fi
+      done
+      echo "FENCE held" >> "${STUB_DIR}/docker.log"
+      answers="${STUB_DIR}/fenced-work"
+      if [ -s "${answers}" ]; then
+        head -n 1 "${answers}"
+        sed -i 1d "${answers}"
+      else
+        echo "imports:0;locks:0;charges:0"
+      fi
+      cat > /dev/null
+      echo "FENCE released" >> "${STUB_DIR}/docker.log"
+      exit 0
+    fi
+    { printf '%s\n' "${opening}"; cat; } > "${STUB_DIR}/psql-last-input"
     echo "${PGUSER:-}" >> "${STUB_DIR}/psql-users"
     echo "${PGPASSWORD:-}" >> "${STUB_DIR}/psql-passwords"
-    if grep -qx "SELECT COALESCE(max(version::int), 0) FROM public.flyway_schema_history" "${STUB_DIR}/psql-last-input"; then
+    if grep -q "FROM public.import_batch b" "${STUB_DIR}/psql-last-input"; then
+      answers="${STUB_DIR}/running-imports"
+      if [ -s "${answers}" ]; then
+        head -n 1 "${answers}"
+        if [ "$(wc -l < "${answers}")" -gt 1 ]; then sed -i 1d "${answers}"; fi
+      else
+        echo "imports:0;locks:0;charges:0"
+      fi
+    elif grep -qx "SELECT COALESCE(max(version::int), 0) FROM public.flyway_schema_history" "${STUB_DIR}/psql-last-input"; then
       cat "${STUB_DIR}/flyway-version" 2>/dev/null || echo 63
     elif grep -q "to_regclass('public.customer_exact_phone_pair')" "${STUB_DIR}/psql-last-input"; then
       if [ -f "${STUB_DIR}/v115-pending" ]; then echo t; else echo f; fi
@@ -111,7 +148,12 @@ RULE
     else echo t; fi ;;
   *"run --rm migrate"*|*"run --rm -e SPRING_FLYWAY_INIT_SQLS="*" migrate"*)
     touch "${STUB_DIR}/migrated"
+    if [ -f "${STUB_DIR}/route-lost-after-migrate" ]; then
+      printf 'upstream sairo_ops {\n}\n' > "${SAIRO_NGINX_DIR}/conf.d/$(cd "${SAIRO_NGINX_DIR}/conf.d" && grep -l 'upstream sairo_ops' ./* | head -n 1)"
+    fi
     exit "$(cat "${STUB_DIR}/migrate-exit" 2>/dev/null || echo 0)" ;;
+  *"up -d api-ops-alt"*)
+    echo "${IMAGE_TAG}" > "${STUB_DIR}/running-api-ops-alt" ;;
   *"up -d api-ops"*)
     echo "${IMAGE_TAG}" > "${STUB_DIR}/running-api-ops" ;;
   *"up -d api-alt"*)
@@ -122,11 +164,12 @@ RULE
     echo "${IMAGE_TAG}" > "${STUB_DIR}/running-api" ;;
   *" stop "*)
     for word in "$@"; do
-      case "${word}" in api|api-alt|api-ops) rm -f "${STUB_DIR}/running-${word}" ;; esac
+      case "${word}" in api|api-alt|api-ops|api-ops-alt) rm -f "${STUB_DIR}/running-${word}" ;; esac
     done ;;
   "image ls "*) cat "${STUB_DIR}/images" 2>/dev/null ;;
   "ps -a "*) cat "${STUB_DIR}/in-use" 2>/dev/null ;;
   "info "*) exit 1 ;;
+  "ps -q --filter label=com.docker.compose.service=migrate") cat "${STUB_DIR}/migrate-leftover" 2>/dev/null ;;
   "rmi "*)
     if [ -f "${STUB_DIR}/rmi-fails" ]; then exit 1; fi
     if grep -qxF "$2" "${STUB_DIR}/in-use" 2>/dev/null; then exit 1; fi
@@ -142,8 +185,32 @@ for arg in "$@"; do
   case "${arg}" in http*) url="${arg}" ;; esac
 done
 case "${url}" in
+  https://sts.*)
+    schedule="${STUB_DIR}/clock-schedule"
+    [ -s "${schedule}" ] || exit 28
+    head -n 1 "${schedule}" > "${STUB_DIR}/clock-epoch"
+    if [ "$(wc -l < "${schedule}")" -gt 1 ]; then sed -i 1d "${schedule}"; fi
+    remote=$(( $(cat "${STUB_DIR}/clock-epoch") + $(cat "${STUB_DIR}/clock-skew" 2>/dev/null || echo 0) ))
+    LC_ALL=C date -u -d "@${remote}" '+Date: %a, %d %b %Y %H:%M:%S GMT'
+    exit 0 ;;
+  *:8099/route)
+    if [ -f "${STUB_DIR}/stale-route" ] && grep -qF "$(cat "${STUB_DIR}/stale-route")" "${SAIRO_NGINX_DIR}/conf.d/"*; then
+      echo stale
+    else
+      sed -n 's/^ *return 200 "\\(route-[0-9a-z-]*\\)";$/\\1/p' "${SAIRO_NGINX_DIR}/conf.d/sairo-api-upstream.conf"
+    fi
+    exit 0 ;;
   *:8099/*)
     printf '%s' "$(cat "${STUB_DIR}/maintenance-code" 2>/dev/null || echo 503)"
+    exit 0 ;;
+esac
+case "$* " in
+  *"%{http_code}"*)
+    if [ -f "${STUB_DIR}/probe-fail" ] && [[ "${url}" == *":$(cat "${STUB_DIR}/probe-fail")/"* ]]; then
+      printf 500
+    else
+      printf 401
+    fi
     exit 0 ;;
 esac
 count=$(cat "${STUB_DIR}/curl-count" 2>/dev/null || echo 0)
@@ -152,11 +219,12 @@ if grep -qx "$((count + 1))" "${STUB_DIR}/curl-fail-calls" 2>/dev/null; then exi
 case "${url}" in
   *:8081/*) slot=running-api-alt ;;
   *:8082/*) slot=running-api-ops ;;
+  *:8083/*) slot=running-api-ops-alt ;;
   *) slot=running-api ;;
 esac
 current=$(cat "${STUB_DIR}/${slot}" 2>/dev/null || echo none)
 healthy="${STUB_DIR}/healthy-tags"
-if [ "${slot}" = running-api-ops ] && [ -f "${STUB_DIR}/healthy-ops-tags" ]; then
+if [[ "${slot}" == running-api-ops* ]] && [ -f "${STUB_DIR}/healthy-ops-tags" ]; then
   healthy="${STUB_DIR}/healthy-ops-tags"
 fi
 grep -qx "${current}" "${healthy}" 2>/dev/null
@@ -197,6 +265,24 @@ SLEEP_STUB = """#!/usr/bin/env bash
 exit 0
 """
 
+DATE_STUB = """#!/usr/bin/env bash
+if [ "$*" = "-u +%s" ] && [ -s "${STUB_DIR}/clock-epoch" ]; then
+  cat "${STUB_DIR}/clock-epoch"
+  exit 0
+fi
+exec /usr/bin/date "$@"
+"""
+
+SS_STUB = """#!/usr/bin/env bash
+echo "SS $*" >> "${STUB_DIR}/docker.log"
+if [ -f "${STUB_DIR}/ss-fails" ]; then exit 1; fi
+remaining=$(cat "${STUB_DIR}/open-connections" 2>/dev/null || echo 0)
+if [ "${remaining}" -gt 0 ]; then
+  echo "ESTAB 0 0 127.0.0.1:50000 127.0.0.1:8080"
+  echo $((remaining - 1)) > "${STUB_DIR}/open-connections"
+fi
+"""
+
 DB_SECRET = {
     "host": "db.invalid",
     "port": 5432,
@@ -226,6 +312,8 @@ APP_SECRETS = {
     shutil.which("bash") and shutil.which("jq"), "bash and jq are required"
 )
 class DeployScriptTests(unittest.TestCase):
+    default_clock = None
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="deploy-test-"))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
@@ -244,6 +332,8 @@ class DeployScriptTests(unittest.TestCase):
             ("df", DF_STUB),
             ("nginx", NGINX_STUB),
             ("systemctl", SYSTEMCTL_STUB),
+            ("date", DATE_STUB),
+            ("ss", SS_STUB),
         ):
             path = self.bin / name
             path.write_text(body, encoding="utf-8", newline="\n")
@@ -260,6 +350,14 @@ class DeployScriptTests(unittest.TestCase):
     def set_healthy(self, *tags):
         (self.stub / "healthy-tags").write_text("\n".join(tags) + "\n", encoding="utf-8")
 
+    def set_clock(self, epoch):
+        schedule = self.stub / "clock-schedule"
+        current = schedule.read_text(encoding="utf-8") if schedule.exists() else None
+        if (self.stub / "clock-missing").exists() or current not in (None, self.default_clock):
+            return
+        self.default_clock = f"{epoch if epoch.isdigit() else WINDOW_EPOCH}\n"
+        schedule.write_text(self.default_clock, encoding="utf-8")
+
     def run_deploy(self, tag=NEW_TAG, extra_env=None, *, ssm_lock=False):
         env = dict(os.environ)
         env.update(
@@ -271,9 +369,11 @@ class DeployScriptTests(unittest.TestCase):
                 "SAIRO_MEMINFO_FILE": (self.stub / "meminfo").as_posix(),
                 "STUB_EXPECTED_IMAGE": f"{REPO}:{tag}",
                 "STUB_SECRETS_JSON": json.dumps(self.secrets),
+                "SAIRO_DEPLOY_NOW_EPOCH": str(WINDOW_EPOCH),
             }
         )
         env.update(extra_env or {})
+        self.set_clock(env["SAIRO_DEPLOY_NOW_EPOCH"])
         bash = os.environ.get("DEPLOY_TEST_BASH", "bash")
         command = [bash, DEPLOY_SCRIPT.as_posix(), tag]
         if ssm_lock:
@@ -441,7 +541,7 @@ class DeployScriptTests(unittest.TestCase):
         (self.stub / f"unlabelled-{NEW_TAG}").touch()
 
         result = self.run_deploy(
-            extra_env={"SAIRO_DEPLOY_NOW_EPOCH": str(CONSENT_RULE_IN_FORCE_EPOCH - 1)}
+            extra_env={"SAIRO_DEPLOY_NOW_EPOCH": str(BEFORE_CONSENT_RULE_EPOCH)}
         )
 
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -449,7 +549,7 @@ class DeployScriptTests(unittest.TestCase):
 
     def test_healthy_labelled_deploy_makes_later_unlabelled_images_refused(self):
         self.set_healthy(NEW_TAG, OLD_TAG)
-        early = {"SAIRO_DEPLOY_NOW_EPOCH": str(CONSENT_RULE_IN_FORCE_EPOCH - 1)}
+        early = {"SAIRO_DEPLOY_NOW_EPOCH": str(BEFORE_CONSENT_RULE_EPOCH)}
 
         first = self.run_deploy(extra_env=early)
         self.assertEqual(first.returncode, 0, first.stderr)
@@ -2469,7 +2569,7 @@ class DeployScriptTests(unittest.TestCase):
     def split_app_conf(self):
         return self.APP_CONF.replace("127.0.0.1:8080", "$sairo_upstream")
 
-    def prepare_split_nginx(self, port="8080", running=None, memory_mb=4000):
+    def prepare_split_nginx(self, port="8080", running=None, memory_mb=4000, ops_port="8082"):
         """nginx already routes operator paths to api-ops, as after the first split deploy."""
         self.prepare_managed_nginx(port=port, running=running, memory_mb=memory_mb)
         self.write_app_conf(self.split_app_conf())
@@ -2478,12 +2578,13 @@ class DeployScriptTests(unittest.TestCase):
             "    default  sairo_api;\n"
             "}\n"
             "upstream sairo_ops {\n"
-            "    server 127.0.0.1:8082 max_fails=0;\n"
+            f"    server 127.0.0.1:{ops_port} max_fails=0;\n"
             "    server 127.0.0.1:8099 backup;\n"
             "}\n",
             encoding="utf-8",
         )
-        (self.stub / "running-api-ops").write_text((running or OLD_TAG) + "\n", encoding="utf-8")
+        operator = "api-ops-alt" if ops_port == "8083" else "api-ops"
+        (self.stub / f"running-{operator}").write_text((running or OLD_TAG) + "\n", encoding="utf-8")
 
     def mark_verified(self, tag=OLD_TAG):
         (self.deploy_dir / "last-good-tag").write_text(tag + "\n", encoding="utf-8")
@@ -2570,6 +2671,11 @@ class DeployScriptTests(unittest.TestCase):
             "    listen 127.0.0.1:8099;\n"
             "    access_log off;\n"
             "\n"
+            "    location = /route {\n"
+            "        default_type text/plain;\n"
+            f'        return 200 "route-{NEW_TAG[:12]}-8081-8082-1";\n'
+            "    }\n"
+            "\n"
             "    location / {\n"
             "        default_type application/json;\n"
             "        add_header Retry-After 5 always;\n"
@@ -2648,7 +2754,7 @@ class DeployScriptTests(unittest.TestCase):
 
         self.assertEqual(
             self.lines("psql-users"),
-            ["sairo_member_runtime", "sairo_operator_runtime", "user", "user", "user"],
+            ["sairo_member_runtime", "sairo_operator_runtime", "user", "user", "user", "user"],
         )
         self.assertEqual(
             self.lines("aws-secrets.log"),
@@ -2728,10 +2834,11 @@ class DeployScriptTests(unittest.TestCase):
         disabled.unlink()
         (self.stub / "flyway-version").write_text("68\n", encoding="utf-8")
         self.set_healthy(OLD_TAG)
-        recovery = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+        recovery = self.run_deploy(
+            extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"}
+        )
         self.assertEqual(recovery.returncode, 1)
-        self.assertIn("no usable rollback target for api-ops", recovery.stderr)
-        self.assertIn("cannot serve the database runtime schema", recovery.stderr)
+        self.assertIn("api-ops-alt never became ready", recovery.stderr)
         starts = [line for line in self.docker_lines() if "up -d " in line]
         self.assertTrue(starts)
         self.assertTrue(all(f"IMAGE_TAG={NEW_TAG} " in line for line in starts))
@@ -2771,7 +2878,7 @@ class DeployScriptTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         log = self.docker_log()
-        migration = "SPRING_FLYWAY_INIT_SQLS=SET sairo.defer_customer_phone_pair_backfill = 'on'"
+        migration = "SPRING_FLYWAY_INIT_SQLS=SET statement_timeout = '900s'; SET sairo.defer_customer_phone_pair_backfill = 'on'"
         self.assertLess(log.index(migration), log.index("cp sairo-runtime-grant-fixture:"))
         self.assertLess(log.index("cp sairo-runtime-grant-fixture:"), log.index("up -d api-ops"))
         self.assertTrue((self.stub / "reviewed-grants-applied").is_file())
@@ -2949,7 +3056,9 @@ class DeployScriptTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.read("minimum-runtime-schema"), "69")
-        self.assertIn("cannot serve the database runtime schema", result.stderr)
+        self.assertIn("api-ops and api keep serving", result.stderr)
+        self.assertEqual(self.started(), ["api-ops-alt"])
+        self.assertEqual(self.stopped(), [["api-ops-alt"]])
         starts = [line for line in self.docker_lines() if "up -d " in line]
         self.assertTrue(all(f"IMAGE_TAG={NEW_TAG} " in line for line in starts))
 
@@ -3075,7 +3184,9 @@ class DeployScriptTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.read("minimum-runtime-schema"), "70")
-        self.assertIn("cannot serve the database runtime schema", result.stderr)
+        self.assertIn("api-ops and api keep serving", result.stderr)
+        self.assertEqual(self.started(), ["api-ops-alt"])
+        self.assertEqual(self.stopped(), [["api-ops-alt"]])
         starts = [line for line in self.docker_lines() if "up -d " in line]
         self.assertTrue(all(f"IMAGE_TAG={NEW_TAG} " in line for line in starts))
 
@@ -3138,7 +3249,9 @@ class DeployScriptTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.read("minimum-runtime-schema"), "73")
-        self.assertIn("cannot serve the database runtime schema", result.stderr)
+        self.assertIn("api-ops and api keep serving", result.stderr)
+        self.assertEqual(self.started(), ["api-ops-alt"])
+        self.assertEqual(self.stopped(), [["api-ops-alt"]])
         starts = [line for line in self.docker_lines() if "up -d " in line]
         self.assertTrue(all(f"IMAGE_TAG={NEW_TAG} " in line for line in starts))
 
@@ -3201,7 +3314,9 @@ class DeployScriptTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.read("minimum-runtime-schema"), "74")
-        self.assertIn("cannot serve the database runtime schema", result.stderr)
+        self.assertIn("api-ops and api keep serving", result.stderr)
+        self.assertEqual(self.started(), ["api-ops-alt"])
+        self.assertEqual(self.stopped(), [["api-ops-alt"]])
         starts = [line for line in self.docker_lines() if "up -d " in line]
         self.assertTrue(all(f"IMAGE_TAG={NEW_TAG} " in line for line in starts))
 
@@ -3264,7 +3379,9 @@ class DeployScriptTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.read("minimum-runtime-schema"), "76")
-        self.assertIn("cannot serve the database runtime schema", result.stderr)
+        self.assertIn("api-ops and api keep serving", result.stderr)
+        self.assertEqual(self.started(), ["api-ops-alt"])
+        self.assertEqual(self.stopped(), [["api-ops-alt"]])
         starts = [line for line in self.docker_lines() if "up -d " in line]
         self.assertTrue(all(f"IMAGE_TAG={NEW_TAG} " in line for line in starts))
 
@@ -3327,7 +3444,9 @@ class DeployScriptTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.read("minimum-runtime-schema"), "77")
-        self.assertIn("cannot serve the database runtime schema", result.stderr)
+        self.assertIn("api-ops and api keep serving", result.stderr)
+        self.assertEqual(self.started(), ["api-ops-alt"])
+        self.assertEqual(self.stopped(), [["api-ops-alt"]])
         starts = [line for line in self.docker_lines() if "up -d " in line]
         self.assertTrue(all(f"IMAGE_TAG={NEW_TAG} " in line for line in starts))
 
@@ -3390,7 +3509,9 @@ class DeployScriptTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.read("minimum-runtime-schema"), "78")
-        self.assertIn("cannot serve the database runtime schema", result.stderr)
+        self.assertIn("api-ops and api keep serving", result.stderr)
+        self.assertEqual(self.started(), ["api-ops-alt"])
+        self.assertEqual(self.stopped(), [["api-ops-alt"]])
         starts = [line for line in self.docker_lines() if "up -d " in line]
         self.assertTrue(all(f"IMAGE_TAG={NEW_TAG} " in line for line in starts))
 
@@ -3453,7 +3574,9 @@ class DeployScriptTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.read("minimum-runtime-schema"), "85")
-        self.assertIn("cannot serve the database runtime schema", result.stderr)
+        self.assertIn("api-ops and api keep serving", result.stderr)
+        self.assertEqual(self.started(), ["api-ops-alt"])
+        self.assertEqual(self.stopped(), [["api-ops-alt"]])
         starts = [line for line in self.docker_lines() if "up -d " in line]
         self.assertTrue(all(f"IMAGE_TAG={NEW_TAG} " in line for line in starts))
 
@@ -3682,35 +3805,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertFalse(self.route_conf().exists())
         self.assertNotIn(" down;", self.upstream_conf().read_text(encoding="utf-8"))
 
-    def test_split_deploy_replaces_the_operator_with_its_route_down_then_the_member(self):
-        self.prepare_split_nginx(port="8080")
-        self.set_healthy(NEW_TAG, OLD_TAG)
-        self.mark_verified()
-        self.enable_split()
-        docker = self.bin / "docker"
-        docker.write_text(
-            docker.read_text(encoding="utf-8").replace(
-                '*"up -d api-ops"*)',
-                '*"up -d api-ops"*)\n    cp "${SAIRO_NGINX_DIR}/conf.d/sairo-api-route.conf" "${STUB_DIR}/route-during-up"',
-                1,
-            ),
-            encoding="utf-8",
-        )
-
-        result = self.run_deploy()
-
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(
-            "server 127.0.0.1:8082 max_fails=0 down;",
-            (self.stub / "route-during-up").read_text(encoding="utf-8"),
-        )
-        self.assertIn("server 127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
-        self.assertEqual(self.started(), ["api-ops", "api-alt"])
-        self.assertEqual(self.stopped(), [["api"]])
-        self.assertEqual(self.upstream_port(), "8081")
-        self.assertEqual((self.nginx_dir / "app.conf").read_text(encoding="utf-8"), self.split_app_conf())
-
-    def test_failed_split_operator_rolls_back_at_v114_floor_and_restores_its_route(self):
+    def test_failed_split_operator_keeps_the_previous_one_at_the_v114_floor(self):
         self.prepare_split_nginx(port="8080")
         self.set_healthy(NEW_TAG, OLD_TAG)
         (self.stub / "healthy-ops-tags").write_text(OLD_TAG + "\n", encoding="utf-8")
@@ -3724,42 +3819,417 @@ class DeployScriptTests(unittest.TestCase):
         result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
 
         self.assertEqual(result.returncode, 1)
-        self.assertEqual(self.started(), ["api-ops", "api-ops"])
-        self.assertIn(f"IMAGE_TAG={OLD_TAG} ", self.docker_lines()[self.index_of("up -d api-ops", self.index_of("up -d api-ops") + 1)])
-        self.assertIn(f"{OLD_TAG} is healthy", result.stdout)
+        self.assertEqual(self.started(), ["api-ops-alt"])
+        self.assertEqual(self.stopped(), [["api-ops-alt"]])
+        self.assertEqual((self.stub / "running-api-ops").read_text(encoding="utf-8").strip(), OLD_TAG)
         self.assertNotIn(" down;", self.route_conf().read_text(encoding="utf-8"))
         self.assertEqual(self.upstream_port(), "8080")
         self.assertEqual(self.read("last-good-tag"), OLD_TAG)
         self.assertEqual(self.read("minimum-runtime-schema"), "114")
 
-    def test_split_operator_rollback_refuses_an_image_without_the_split_label(self):
+    def test_split_deploy_overlaps_the_operator_and_stops_it_after_the_member_switch(self):
+        for current, target, old, new in (
+            ("8082", "8083", "api-ops", "api-ops-alt"),
+            ("8083", "8082", "api-ops-alt", "api-ops"),
+        ):
+            with self.subTest(current=current):
+                self.reset_run_state()
+                self.prepare_split_nginx(port="8080", ops_port=current)
+                self.set_healthy(NEW_TAG, OLD_TAG)
+                self.mark_verified()
+                self.enable_split()
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.started(), [new, "api-alt"])
+                self.assertEqual(self.stopped(), [["api"], [old]])
+                self.assertLess(self.index_of("up -d api-alt"), self.index_of(f" stop {old}"))
+                route = self.route_conf().read_text(encoding="utf-8")
+                self.assertIn(f"server 127.0.0.1:{target} max_fails=0;", route)
+                self.assertNotIn(f"127.0.0.1:{current}", route)
+                self.assertNotIn(" down;", route)
+                self.assertEqual(self.upstream_port(), "8081")
+
+    def test_unready_operator_leaves_both_live_slots_untouched(self):
+        for name in ("health", "probe"):
+            with self.subTest(failure=name):
+                self.reset_run_state()
+                self.prepare_split_nginx(port="8080")
+                self.set_healthy(NEW_TAG, OLD_TAG)
+                self.mark_verified()
+                self.enable_split()
+                if name == "health":
+                    (self.stub / "healthy-ops-tags").write_text(OLD_TAG + "\n", encoding="utf-8")
+                else:
+                    (self.stub / "probe-fail").write_text("8083", encoding="utf-8")
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(self.started(), ["api-ops-alt"])
+                self.assertEqual(self.stopped(), [["api-ops-alt"]])
+                route = self.route_conf().read_text(encoding="utf-8")
+                self.assertIn("server 127.0.0.1:8082 max_fails=0;", route)
+                self.assertNotIn("8083", route)
+                self.assertTrue((self.stub / "running-api-ops").is_file())
+                self.assertEqual(self.upstream_port(), "8080")
+                self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+
+    def test_failed_member_returns_the_operator_paths_to_the_previous_operator(self):
         self.prepare_split_nginx(port="8080")
-        self.set_healthy(NEW_TAG, OLD_TAG)
-        (self.stub / "healthy-ops-tags").write_text(OLD_TAG + "\n", encoding="utf-8")
-        (self.stub / f"unlabelled-split-{OLD_TAG}").touch()
+        self.set_healthy(OLD_TAG)
+        (self.stub / "healthy-ops-tags").write_text(NEW_TAG + "\n" + OLD_TAG + "\n", encoding="utf-8")
         self.mark_verified()
         self.enable_split()
 
         result = self.run_deploy()
 
         self.assertEqual(result.returncode, 1)
-        self.assertEqual(self.started(), ["api-ops"])
-        self.assertIn("no usable rollback target", result.stderr)
-        self.assertNotIn(" down;", self.route_conf().read_text(encoding="utf-8"))
+        self.assertEqual(self.started(), ["api-ops-alt", "api-alt"])
+        self.assertEqual(self.stopped(), [["api-alt"], ["api-ops-alt"]])
+        self.assertIn("server 127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+        self.assertEqual(self.upstream_port(), "8080")
+        self.assertEqual((self.stub / "running-api-ops").read_text(encoding="utf-8").strip(), OLD_TAG)
+        self.assertEqual(self.read("last-good-tag"), OLD_TAG)
 
-    def test_split_member_uses_in_place_below_the_split_memory_threshold(self):
-        self.prepare_split_nginx(port="8080", memory_mb=1000)
+    def test_split_deploy_refuses_before_migration_when_both_runtimes_cannot_overlap(self):
+        self.prepare_split_nginx(port="8080", memory_mb=2100)
         self.set_healthy(NEW_TAG)
         self.enable_split()
 
         result = self.run_deploy()
 
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.started(), ["api-ops", "api"])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("2100MB available, 2200MB needed", result.stderr)
+        self.assertNotIn("run --rm migrate", self.docker_log())
+        self.assertEqual(self.started(), [])
         self.assertEqual(self.stopped(), [])
-        self.assertIn("1000MB available, 1300MB needed", result.stdout)
-        self.assertNotIn(" down;", self.upstream_conf().read_text(encoding="utf-8"))
-        self.assertTrue(self.route_conf().exists())
+
+    def split_ready(self, **options):
+        self.prepare_split_nginx(port="8080", **options)
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.mark_verified()
+        self.enable_split()
+
+    def test_previous_instances_wait_for_requests_imports_and_scheduled_jobs(self):
+        self.split_ready()
+        (self.stub / "open-connections").write_text("3", encoding="utf-8")
+        (self.stub / "running-imports").write_text(
+            "imports:2;locks:0;charges:0\nimports:1;locks:1;charges:0\nimports:0;locks:2;charges:0\nimports:0;locks:0;charges:0\n", encoding="utf-8"
+        )
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.stub / "open-connections").read_text(encoding="utf-8").strip(), "0")
+        self.assertIn("dst 127.0.0.1:8080", self.docker_log())
+        query = (self.stub / "psql-last-input").read_text(encoding="utf-8")
+        self.assertIn("l.locked_by IN ('host-stub-api-ops')", query)
+        self.assertIn("waiting for running imports, scheduled jobs and charges", result.stdout)
+        self.assertEqual(self.stopped(), [["api"], ["api-ops"]])
+
+    def test_instances_with_unfinished_or_unknown_work_are_never_stopped(self):
+        for name in ("import", "job", "charge", "database", "sockets", "requests"):
+            with self.subTest(work=name):
+                self.reset_run_state()
+                self.split_ready()
+                if name == "sockets":
+                    (self.stub / "ss-fails").touch()
+                elif name == "requests":
+                    (self.stub / "open-connections").write_text("100000", encoding="utf-8")
+                else:
+                    answer = {"import": "imports:1;locks:0;charges:0", "job": "imports:0;locks:1;charges:0", "charge": "imports:0;locks:0;charges:1", "database": "failed"}[name]
+                    (self.stub / "running-imports").write_text(answer + "\n", encoding="utf-8")
+
+                result = self.run_deploy(
+                    extra_env={"WORK_DRAIN_SECONDS": "10", "DRAIN_MAX_SECONDS": "5"}
+                )
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("ACTION REQUIRED: api is left running", result.stderr)
+                self.assertIn("ACTION REQUIRED: api-ops is left running", result.stderr)
+                self.assertEqual(self.stopped(), [])
+                self.assertEqual(self.upstream_port(), "8081")
+
+    def test_reverted_operator_with_running_work_is_left_running(self):
+        self.split_ready()
+        self.set_healthy(OLD_TAG)
+        (self.stub / "healthy-ops-tags").write_text(NEW_TAG + "\n", encoding="utf-8")
+        (self.stub / "running-imports").write_text("imports:1;locks:0;charges:0\n", encoding="utf-8")
+
+        result = self.run_deploy(extra_env={"WORK_DRAIN_SECONDS": "10"})
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.stopped(), [["api-alt"]])
+        self.assertIn("ACTION REQUIRED: api-ops-alt is left running", result.stderr)
+        self.assertIn("server 127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+
+    def test_leftover_idle_instance_is_retired_first_or_the_deploy_is_refused(self):
+        for busy in (False, True):
+            for leftover in ("api-alt", "api-ops-alt"):
+                with self.subTest(leftover=leftover, busy=busy):
+                    self.reset_run_state()
+                    self.split_ready()
+                    (self.stub / f"running-{leftover}").write_text(OLD_TAG + "\n", encoding="utf-8")
+                    if busy:
+                        (self.stub / "running-imports").write_text("imports:1;locks:0;charges:0\n", encoding="utf-8")
+
+                    result = self.run_deploy(extra_env={"WORK_DRAIN_SECONDS": "10"})
+
+                    if busy:
+                        self.assertEqual(result.returncode, 1)
+                        self.assertNotIn("run --rm migrate", self.docker_log())
+                        self.assertEqual(self.started(), [])
+                        self.assertEqual(self.stopped(), [])
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(self.stopped()[0], [leftover])
+                        self.assertLess(self.index_of(f" stop {leftover}"), self.index_of("run --rm migrate"))
+
+    def test_in_place_replacement_of_live_split_runtimes_needs_explicit_permission(self):
+        for option in ("mode", "file"):
+            with self.subTest(option=option):
+                self.reset_run_state()
+                self.split_ready()
+                env = {"DEPLOY_MODE": "in-place"} if option == "mode" else {}
+                if option == "file":
+                    (self.deploy_dir / "zero-downtime-disabled").touch()
+
+                result = self.run_deploy(extra_env=env)
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("interrupts the live runtimes", result.stderr)
+                self.assertNotIn("run --rm migrate", self.docker_log())
+                self.assertEqual(self.started(), [])
+
+    def test_route_must_be_confirmed_before_anything_changes(self):
+        for name in ("maintenance", "stale"):
+            with self.subTest(name=name):
+                self.reset_run_state()
+                self.split_ready()
+                if name == "maintenance":
+                    (self.stub / "maintenance-code").write_text("000", encoding="utf-8")
+                else:
+                    (self.stub / "stale-route").write_text("route-", encoding="utf-8")
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("live nginx route could not be confirmed", result.stderr)
+                self.assertNotIn("run --rm migrate", self.docker_log())
+                self.assertEqual(self.started(), [])
+                self.assertEqual(self.stopped(), [])
+
+    def test_failed_route_switches_return_to_the_previous_instances(self):
+        for token, started, stopped in (
+            ("127.0.0.1:8083", ["api-ops-alt"], [["api-ops-alt"]]),
+            ("127.0.0.1:8081", ["api-ops-alt", "api-alt"], [["api-alt"], ["api-ops-alt"]]),
+        ):
+            with self.subTest(token=token):
+                self.reset_run_state()
+                self.split_ready()
+                (self.stub / "stale-route").write_text(token, encoding="utf-8")
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(self.started(), started)
+                self.assertEqual(self.stopped(), stopped)
+                self.assertEqual(self.upstream_port(), "8080")
+                self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+
+    def test_unanswering_live_instance_is_replaced_only_when_the_route_is_clear(self):
+        for leftover in (False, True):
+            with self.subTest(leftover=leftover):
+                self.reset_run_state()
+                self.split_ready()
+                (self.stub / "probe-fail").write_text("8080", encoding="utf-8")
+                if leftover:
+                    (self.stub / "running-api-alt").write_text(OLD_TAG + "\n", encoding="utf-8")
+
+                result = self.run_deploy()
+
+                if leftover:
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("the live route is ambiguous", result.stderr)
+                    self.assertEqual(self.started(), [])
+                    self.assertEqual(self.stopped(), [])
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(self.upstream_port(), "8081")
+
+    def test_no_scheduled_job_can_start_while_an_instance_is_stopped(self):
+        self.split_ready()
+        (self.stub / "fenced-work").write_text("imports:0;locks:1;charges:0\nimports:0;locks:0;charges:0\n", encoding="utf-8")
+
+        result = self.run_deploy(extra_env={"WORK_DRAIN_SECONDS": "10"})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        held, stops, opened = False, 0, 0
+        for line in self.docker_log().splitlines():
+            if line == "FENCE held":
+                held, opened = True, opened + 1
+            elif line == "FENCE released":
+                held = False
+            elif " stop " in line:
+                self.assertTrue(held, line)
+                stops += 1
+        self.assertFalse(held)
+        self.assertEqual((stops, opened), (2, 3))
+
+    def test_work_that_never_ends_under_the_hold_keeps_the_instance(self):
+        self.split_ready()
+        (self.stub / "fenced-work").write_text("imports:0;locks:1;charges:0\n" * 20, encoding="utf-8")
+
+        result = self.run_deploy(extra_env={"WORK_DRAIN_SECONDS": "10"})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.stopped(), [])
+        self.assertIn("is left running", result.stderr)
+
+    def test_a_route_that_changes_after_the_check_is_never_guessed(self):
+        self.split_ready()
+        (self.stub / "route-lost-after-migrate").touch()
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no longer matches the confirmed one", result.stderr)
+        self.assertEqual(self.started(), [])
+        self.assertEqual(self.stopped(), [])
+
+    def test_migration_that_outlives_its_limit_is_stopped_before_any_replacement(self):
+        self.split_ready()
+        (self.stub / "migrate-exit").write_text("124", encoding="utf-8")
+        (self.stub / "migrate-leftover").write_text("stub-migrate\n", encoding="utf-8")
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("stopping the unfinished migration", result.stderr)
+        self.assertIn("stop -t 30 stub-migrate", self.docker_log())
+        self.assertEqual(self.started(), [])
+
+    def test_silent_previous_operator_never_gets_the_route_back(self):
+        self.split_ready()
+        (self.stub / "probe-fail").write_text("8082", encoding="utf-8")
+        (self.stub / "stale-route").write_text("127.0.0.1:8081", encoding="utf-8")
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("127.0.0.1:8083 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+        self.assertTrue((self.stub / "running-api-ops-alt").is_file())
+        self.assertNotIn(["api-ops-alt"], self.stopped())
+
+    def test_unreadable_live_ports_are_refused_before_migration(self):
+        self.split_ready()
+        self.route_conf().write_text("upstream sairo_ops {\n}\n", encoding="utf-8")
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ports could not be read", result.stderr)
+        self.assertNotIn("run --rm migrate", self.docker_log())
+        self.assertEqual(self.started(), [])
+
+    def test_change_window_boundaries(self):
+        cases = (
+            (kst_epoch(2026, 12, 29, 23, 59, 59), False),
+            (kst_epoch(2026, 12, 30, 0, 0, 0), True),
+            (kst_epoch(2026, 12, 30, 6, 40, 0), True),
+            (kst_epoch(2026, 12, 30, 6, 40, 1), False),
+            (kst_epoch(2026, 12, 30, 6, 59, 59), False),
+            (kst_epoch(2026, 12, 30, 7, 0, 0), False),
+            (kst_epoch(2026, 12, 31, 23, 59, 59), False),
+            (kst_epoch(2027, 1, 1, 0, 0, 0), True),
+        )
+        for epoch, allowed in cases:
+            with self.subTest(epoch=epoch):
+                self.reset_run_state()
+                self.set_healthy(NEW_TAG)
+                result = self.run_deploy(extra_env={"SAIRO_DEPLOY_NOW_EPOCH": str(epoch)})
+                if allowed:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("refusing deployment start", result.stderr)
+                    self.assertEqual(self.docker_log(), "")
+                    self.assertEqual(self.lines("aws-secrets.log"), [])
+
+    def test_change_window_uses_the_remote_clock_and_refuses_doubtful_time(self):
+        midnight = kst_epoch(2026, 12, 30, 0, 0, 10)
+        for name, now, skew, allowed in (
+            ("agreed", WINDOW_EPOCH, 60, True),
+            ("ahead", WINDOW_EPOCH, 61, False),
+            ("behind", WINDOW_EPOCH, -61, False),
+            ("missing", WINDOW_EPOCH, None, False),
+            ("remote before midnight", midnight, -30, False),
+            ("local before midnight", midnight - 30, 30, False),
+        ):
+            with self.subTest(clock=name):
+                self.reset_run_state()
+                self.set_healthy(NEW_TAG)
+                if skew is None:
+                    (self.stub / "clock-missing").touch()
+                else:
+                    (self.stub / "clock-schedule").write_text(f"{now}\n", encoding="utf-8")
+                    (self.stub / "clock-skew").write_text(str(skew), encoding="utf-8")
+                result = self.run_deploy()
+                if allowed:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("refusing deployment start", result.stderr)
+                    self.assertEqual(self.docker_log(), "")
+
+    def test_a_supplied_time_never_opens_the_change_window(self):
+        self.set_healthy(NEW_TAG)
+        (self.stub / "clock-schedule").write_text(
+            f"{kst_epoch(2026, 12, 30, 12, 0, 0)}\n", encoding="utf-8"
+        )
+
+        result = self.run_deploy(extra_env={"SAIRO_DEPLOY_NOW_EPOCH": str(WINDOW_EPOCH)})
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("refusing deployment start", result.stderr)
+        self.assertEqual(self.docker_log(), "")
+
+    def test_window_that_runs_out_mid_deploy_keeps_the_previous_instances(self):
+        opened = kst_epoch(2026, 12, 30, 6, 0, 0)
+        late = kst_epoch(2026, 12, 30, 6, 59, 0)
+        steps = (
+            ("live route check", 1, [], []),
+            ("migration", 2, [], []),
+            ("operator start", 3, [], []),
+            ("starting api-ops-alt", 4, [], []),
+            ("operator switch", 5, ["api-ops-alt"], [["api-ops-alt"]]),
+            ("member start", 6, ["api-ops-alt"], [["api-ops-alt"]]),
+            ("starting api-alt", 7, ["api-ops-alt"], [["api-ops-alt"]]),
+            ("member switch", 8, ["api-ops-alt", "api-alt"], [["api-alt"], ["api-ops-alt"]]),
+        )
+        for step, passed, started, stopped in steps:
+            with self.subTest(step=step):
+                self.reset_run_state()
+                self.prepare_split_nginx(port="8080")
+                self.set_healthy(NEW_TAG, OLD_TAG)
+                self.mark_verified()
+                self.enable_split()
+                (self.stub / "clock-schedule").write_text(
+                    f"{opened}\n" * passed + f"{late}\n", encoding="utf-8"
+                )
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"refusing {step}", result.stderr)
+                self.assertEqual(self.started(), started)
+                self.assertEqual(self.stopped(), stopped)
+                self.assertEqual("run --rm migrate" in self.docker_log(), passed > 1)
+                self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+                self.assertEqual(self.upstream_port(), "8080")
+                self.assertEqual(self.read("last-good-tag"), OLD_TAG)
 
     def test_turning_split_off_returns_every_route_to_the_legacy_runtime(self):
         self.prepare_split_nginx(port="8080")
@@ -3782,7 +4252,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("DB_APP_USERNAME=user", self.env_lines("app.env"))
         self.assertFalse((self.deploy_dir / "env" / "ops.env").exists())
         self.assertEqual(len(self.lines("aws-secrets.log")), 3)
-        self.assertEqual(self.lines("psql-users"), [])
+        self.assertEqual(set(self.lines("psql-users")), {DB_SECRET["username"]})
 
     def test_rejected_return_to_legacy_routing_keeps_the_split_routing(self):
         self.prepare_split_nginx(port="8080")
@@ -3807,7 +4277,7 @@ class DeployScriptTests(unittest.TestCase):
         result = self.run_deploy()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.stopped(), [["api", "api-alt"], ["api-ops"]])
+        self.assertEqual(self.stopped(), [["api", "api-alt"], ["api-ops", "api-ops-alt"]])
         self.assertNotIn("up -d", self.docker_log())
 
 
@@ -3821,7 +4291,7 @@ class SsmDocumentTests(unittest.TestCase):
     tag, so nothing is deployed.
     """
 
-    def run_install(self, payload, *, schema_floor=None, lock_held=False):
+    def run_install(self, payload, *, schema_floor=None, lock_held=False, now=WINDOW_EPOCH, clock=True):
         tmp = Path(tempfile.mkdtemp(prefix="ssm-install-"))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         installed = tmp / "deploy.sh"
@@ -3843,7 +4313,14 @@ class SsmDocumentTests(unittest.TestCase):
             for c in commands
         ]
         commands[-1] = 'echo "WOULD_EXEC ${install_dir}/deploy.sh {{ imageTag }} ${SAIRO_SSM_RUNTIME_SCHEMA_GUARD:-}"'
-        script = "docker() { return 0; }\n" + "\n".join(commands) + "\n"
+        header = f"Date: $(LC_ALL=C command date -u -d @{now} '+%a, %d %b %Y %H:%M:%S GMT')" if clock else ""
+        script = (
+            "docker() { return 0; }\n"
+            f'curl() {{ echo "{header}"; }}\n'
+            f'date() {{ if [ "$*" = "-u +%s" ]; then echo {now}; else command date "$@"; fi; }}\n'
+            + "\n".join(commands)
+            + "\n"
+        )
         script = (
             script.replace("{{ imageTag }}", NEW_TAG)
             .replace("{{ deployScriptGzipBase64 }}", base64.b64encode(gzip.compress(payload)).decode())
@@ -3876,6 +4353,33 @@ class SsmDocumentTests(unittest.TestCase):
         self.assertEqual(installed, payload)
         self.assertIn("WOULD_EXEC", result.stdout)
         self.assertIn(f"{NEW_TAG} 1", result.stdout)
+
+    def test_install_is_refused_outside_the_change_window_or_without_a_clock(self):
+        payload = DEPLOY_SCRIPT.read_bytes()
+        for now, clock, allowed in (
+            (kst_epoch(2026, 12, 29, 23, 59, 59), True, False),
+            (kst_epoch(2026, 12, 30, 0, 0, 0), True, True),
+            (kst_epoch(2026, 12, 30, 6, 40, 0), True, True),
+            (kst_epoch(2026, 12, 30, 6, 40, 1), True, False),
+            (kst_epoch(2026, 12, 30, 7, 0, 0), True, False),
+            (kst_epoch(2026, 12, 30, 1, 0, 0), False, False),
+        ):
+            with self.subTest(now=now, clock=clock):
+                result, installed = self.run_install(payload, now=now, clock=clock)
+                self.assertEqual(result.returncode == 0, allowed, result.stderr)
+                self.assertEqual("WOULD_EXEC" in result.stdout, allowed)
+                self.assertEqual(installed == payload, allowed)
+
+    def test_script_without_the_change_window_guard_is_refused(self):
+        partial = DEPLOY_SCRIPT.read_text(encoding="utf-8").replace(
+            'if ! require_change_window 1200 "deployment start"; then', "if false; then"
+        )
+
+        result, installed = self.run_install(partial.encode("utf-8"))
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("without the production change window guard", result.stderr)
+        self.assertEqual(installed, b"#!/usr/bin/env bash\necho installed-before\n")
 
     def test_concurrent_ssm_install_refuses_before_replacing_shared_files(self):
         result, installed = self.run_install(DEPLOY_SCRIPT.read_bytes(), lock_held=True)
@@ -4010,7 +4514,7 @@ class ApiSlotComposeTests(unittest.TestCase):
     def test_app_services_drop_capabilities_and_forbid_privilege_gain(self):
         services = self.rendered("--profile", "db-split", "--profile", "migration")
 
-        for name in ("api", "api-alt", "api-ops", "migrate"):
+        for name in ("api", "api-alt", "api-ops", "api-ops-alt", "migrate"):
             with self.subTest(service=name):
                 self.assertEqual(services[name]["cap_drop"], ["ALL"])
                 self.assertEqual(services[name]["security_opt"], ["no-new-privileges:true"])
@@ -4050,6 +4554,13 @@ class ApiSlotComposeTests(unittest.TestCase):
             [(p["host_ip"], int(p["published"]), p["target"]) for p in ops["ports"]],
             [("127.0.0.1", 8082, 8080)],
         )
+        alternate = services["api-ops-alt"]
+        self.assertEqual(
+            [(p["host_ip"], int(p["published"]), p["target"]) for p in alternate["ports"]],
+            [("127.0.0.1", 8083, 8080)],
+        )
+        for key in ("image", "environment", "mem_limit", "stop_grace_period", "restart"):
+            self.assertEqual(alternate[key], ops[key])
         self.assertEqual(ops["environment"]["SAIRO_DB_RUNTIME_MODE"], "OPERATOR")
         self.assertEqual(ops["environment"]["SPRING_PROFILES_ACTIVE"], "prod")
         self.assertEqual(ops["stop_grace_period"], "40s")
