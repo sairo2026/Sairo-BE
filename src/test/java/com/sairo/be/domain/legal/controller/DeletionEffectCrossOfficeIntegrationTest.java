@@ -1,5 +1,7 @@
 package com.sairo.be.domain.legal.controller;
 
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -17,6 +19,19 @@ class DeletionEffectCrossOfficeIntegrationTest extends VisitRequestIntegrationTe
             authedGet("/api/deletion-effects/properties/" + owner.propertyId(), owner.cookie()))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.links[?(@.type == 'VISIT')].count").value(count));
+  }
+
+  private void assertArchiveMessage(RequestFixture owner, boolean pendingRequest) throws Exception {
+    String expired = "대기 중인 방문 신청은 만료되며";
+    mockMvc
+        .perform(
+            authedGet("/api/deletion-effects/properties/" + owner.propertyId(), owner.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.effect").value("ARCHIVE"))
+        .andExpect(
+            jsonPath(
+                "$.message",
+                pendingRequest ? containsString(expired) : not(containsString(expired))));
   }
 
   @Test
@@ -59,7 +74,13 @@ class DeletionEffectCrossOfficeIntegrationTest extends VisitRequestIntegrationTe
         owner.owner().office().getId());
     assertVisits(owner, 2);
 
+    jdbcTemplate.update(
+        "UPDATE visit_coordination SET status = 'VISIT_COMPLETED' WHERE office_id = ?",
+        owner.owner().office().getId());
+    assertArchiveMessage(owner, true);
+
     jdbcTemplate.update("UPDATE visit_request SET status = 'SELECTED'");
     assertVisits(owner, 1);
+    assertArchiveMessage(owner, false);
   }
 }

@@ -84,7 +84,13 @@ jobs:
             *PropertyLifecycleIntegrationTest
             *PropertyRegistrationIntegrationTest
             *ImportLifecycle*
-            *LicenseNumbersTest
+            *LicenseNumber*
+            *LaunchPromotionEnrollment*
+            *LaunchPaidPromotion*
+            *GeneralFirstPaid*
+            *LaunchTrial*
+            *FlatRateContract*
+            *StandardPriceFirstPayment*
             *VisitRequestCrossOfficeIntegrationTest
             *MigrateProfileContextTest
             *domain.customer.controller.CustomerRegistrationIntegrationTest
