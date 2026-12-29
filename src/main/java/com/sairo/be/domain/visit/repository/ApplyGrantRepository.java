@@ -50,6 +50,11 @@ public class ApplyGrantRepository {
   public record PendingRequest(Long requestId, Long coordinationId) {}
 
   /** 허용이 활성인지 판정하는 조건이다. g는 허용, a는 출입승인 별칭이어야 한다. */
+  public enum OfferAddressScope {
+    SHARED,
+    HIDDEN
+  }
+
   static final String ACTIVE =
       " g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at > :now)"
           + " AND a.revoked_at IS NULL AND a.valid_until > :now";
@@ -217,13 +222,15 @@ public class ApplyGrantRepository {
       Long granteeMembershipId,
       Long grantedByMembershipId,
       Instant now,
-      Instant expiresAt) {
+      Instant expiresAt,
+      OfferAddressScope offerAddressScope) {
     return jdbcClient
         .sql(
             "INSERT INTO visit_property_apply_grant (approval_id, property_id, owner_office_id,"
                 + " grantee_office_id, grantee_membership_id, granted_by_membership_id,"
-                + " granted_at, expires_at) VALUES (:approval, :property, :owner, :office,"
-                + " :member, :grantedBy, :now, :expires) RETURNING id")
+                + " granted_at, expires_at, offer_address_scope) VALUES (:approval, :property,"
+                + " :owner, :office, :member, :grantedBy, :now, :expires, :scope) RETURNING id")
+        .param("scope", offerAddressScope == null ? null : offerAddressScope.name())
         .param("approval", approvalId)
         .param("property", propertyId)
         .param("owner", ownerOfficeId)

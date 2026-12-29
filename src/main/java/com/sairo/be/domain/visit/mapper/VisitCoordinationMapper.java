@@ -119,12 +119,15 @@ public final class VisitCoordinationMapper {
       Map<Long, ItemState> states,
       List<ScheduleStateService.Alternative> alternatives,
       Map<Long, CandidateGrant> grants,
+      Set<Long> addressDetailSharedRequests,
       Map<Long, ApproverAvailability> availabilities,
       DirectVisitRecordResponses.DirectRecord directRecord) {
-    Set<Long> confirmedCandidates = new HashSet<>();
+    Set<Long> detailCandidates = new HashSet<>();
     for (ItemRow item : items) {
-      if (item.confirmedRequestId() != null && item.kept()) {
-        confirmedCandidates.add(item.candidatePropertyId());
+      if (item.kept()
+          && item.confirmedRequestId() != null
+          && addressDetailSharedRequests.contains(item.confirmedRequestId())) {
+        detailCandidates.add(item.candidatePropertyId());
       }
     }
     return new VisitCoordinationDetailResponse(
@@ -146,10 +149,12 @@ public final class VisitCoordinationMapper {
                 candidate ->
                     candidate(
                         candidate,
-                        properties.get(candidate.getPropertyId()),
+                        VisiblePropertyFields.of(
+                            properties.get(candidate.getPropertyId()),
+                            candidate.isCrossOffice(),
+                            detailCandidates.contains(candidate.getId())),
                         officeNames.getOrDefault(candidate.getPropertyOfficeId(), ""),
                         grants.get(candidate.getId()),
-                        confirmedCandidates.contains(candidate.getId()),
                         applicableSlots.getOrDefault(candidate.getId(), List.of()),
                         availabilities.get(candidate.getId())))
             .toList(),
@@ -185,26 +190,24 @@ public final class VisitCoordinationMapper {
 
   private static VisitCoordinationDetailResponse.Candidate candidate(
       VisitCandidateProperty candidate,
-      PropertySummary property,
+      VisiblePropertyFields property,
       String ownerOfficeName,
       CandidateGrant grant,
-      boolean confirmed,
       List<Slot> applicable,
       ApproverAvailability availability) {
     boolean crossOffice = candidate.isCrossOffice();
-    boolean hideDetail = crossOffice && !confirmed;
     return new VisitCoordinationDetailResponse.Candidate(
         candidate.getId(),
         candidate.getPropertyId(),
         candidate.getSortOrder(),
-        property == null ? "" : property.name(),
-        property == null ? null : property.address(),
+        property.name(),
+        property.address(),
         candidate.getPropertyOfficeId(),
         ownerOfficeName,
         crossOffice,
         crossOffice && grant != null ? grant.grantId() : null,
         crossOffice && grant != null ? grant.state() : null,
-        hideDetail || property == null ? null : property.addressDetail(),
+        property.addressDetail(),
         availability == null ? null : TimeRules.toDisplayOffset(availability.respondedAt()),
         availability == null ? List.of() : timeSlots(availability.openSlots()),
         timeSlots(applicable),
@@ -212,7 +215,7 @@ public final class VisitCoordinationMapper {
         candidate.getTravelDurationMinutes(),
         availability == null ? null : availability.approvalId(),
         TimeRules.toDisplayOffset(candidate.getSuggestedStartAt()),
-        property != null && property.listingClosed(),
+        property.listingClosed(),
         candidate.isSkipped());
   }
 

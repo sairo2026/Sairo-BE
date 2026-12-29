@@ -89,12 +89,13 @@ public class VisitLockRepository {
         .list();
   }
 
-  public List<Long> grantedApprovals(Long ownerOfficeId, Long propertyId) {
+  public List<Long> sharedApprovals(Long ownerOfficeId, Long propertyId) {
     return jdbcClient
         .sql(
-            "SELECT DISTINCT approval_id FROM visit_property_apply_grant WHERE property_id ="
-                + " :property AND owner_office_id = :office AND revoked_at IS NULL ORDER BY"
-                + " approval_id")
+            "SELECT approval_id FROM visit_property_apply_grant WHERE property_id = :property"
+                + " AND owner_office_id = :office AND revoked_at IS NULL UNION SELECT approval_id"
+                + " FROM visit_cobrokerage_offer WHERE property_id = :property AND"
+                + " owner_office_id = :office AND status = 'PENDING' ORDER BY approval_id")
         .param("property", propertyId)
         .param("office", ownerOfficeId)
         .query(Long.class)

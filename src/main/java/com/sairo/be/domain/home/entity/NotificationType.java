@@ -33,7 +33,8 @@ public enum NotificationType {
   CONTRACT_EXPIRY(null, EnumSet.of(NotificationTargetType.CONTRACT)),
   OWNER_TRANSFER(null, EnumSet.of(NotificationTargetType.NONE)),
   PRIVACY_REQUEST(null, EnumSet.of(NotificationTargetType.NONE)),
-  CONTRACT_SCHEDULE_DUE(null, EnumSet.of(NotificationTargetType.CONTRACT));
+  CONTRACT_SCHEDULE_DUE(null, EnumSet.of(NotificationTargetType.CONTRACT)),
+  COBROKERAGE(null, EnumSet.of(NotificationTargetType.PROPERTY, NotificationTargetType.NONE));
 
   private static final Set<NotificationType> EMAIL_DELIVERED =
       EnumSet.of(

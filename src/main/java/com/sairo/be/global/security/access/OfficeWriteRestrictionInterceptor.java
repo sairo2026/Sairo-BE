@@ -77,6 +77,7 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
               "/api/visit-requests/**",
               "/api/visit-reviews/**",
               "/api/visit-schedule-items/**",
+              "/api/cobrokerage-offers/*/accept",
               "/api/offices/current/expiry-notice-policy",
               "/api/offices/current/contract-notice-timings/**")
           .stream()
