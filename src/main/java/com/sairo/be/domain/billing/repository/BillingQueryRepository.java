@@ -33,6 +33,10 @@ public class BillingQueryRepository {
     return new LateFirstPayments(jdbcClient).stopsRenewal(subscriptionId);
   }
 
+  public void recordStoppedRenewalIncident(long subscriptionId, Instant now) {
+    new LateFirstPayments(jdbcClient).recordIncident(subscriptionId, now);
+  }
+
   public boolean isOfficeClosed(long officeId) {
     return jdbcClient
         .sql("SELECT closed_at IS NOT NULL FROM office WHERE id = :officeId")

@@ -862,6 +862,7 @@ public class BillingChargeService {
           launchPaidPromotionBenefits.recordOnPaid(subscription, invoice, now);
           if ("SUBSCRIPTION".equals(invoice.getInvoiceKind())) {
             attemptRepository.flush();
+            queryRepository.recordStoppedRenewalIncident(subscriptionId, now);
             notifyPaid(subscription, invoice);
           }
         }

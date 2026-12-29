@@ -284,6 +284,13 @@ public class ReconciliationAlertService {
     return TITLE_PREFIX + Type.CHARGE_ORDER_ON_HOLD.name() + ":invoice:" + invoiceId;
   }
 
+  public static String stoppedRenewalTitle(long subscriptionId) {
+    return TITLE_PREFIX
+        + Type.LATE_FIRST_PAYMENT_RENEWAL_STOPPED.name()
+        + ":subscription:"
+        + subscriptionId;
+  }
+
   static String title(Alert alert) {
     return TITLE_PREFIX + alert.key();
   }
@@ -398,15 +405,7 @@ public class ReconciliationAlertService {
               Type.LATE_FIRST_PAYMENT_RENEWAL_STOPPED,
               Severity.HIGH,
               "subscription:" + late.subscriptionId(),
-              "첫 결제 승인이 늦게 확인돼 자동 갱신을 멈춤. 청구서 "
-                  + late.invoiceId()
-                  + " 이용 시작 "
-                  + late.periodStart()
-                  + " 승인 확인 "
-                  + late.paidAt()
-                  + " 이용 종료 "
-                  + late.currentPeriodEnd()
-                  + ". 쓰지 못한 기간만큼 이용 기간을 옮겨야 함"));
+              late.detail()));
     }
   }
 

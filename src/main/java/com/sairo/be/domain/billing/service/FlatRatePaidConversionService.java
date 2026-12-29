@@ -464,6 +464,9 @@ public class FlatRatePaidConversionService {
       BillingCustomer customer,
       boolean reconsent,
       Instant now) {
+    if (reconsent && queries.renewalStoppedByLateFirstPayment(subscription.getId())) {
+      return null;
+    }
     Instant scheduled = subscription.getCurrentPeriodEnd();
     if (reconsent && (scheduled == null || !now.isBefore(scheduled))) {
       if (subscription.getStatus() == SubscriptionStatus.ACTIVE) {

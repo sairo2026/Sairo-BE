@@ -1,9 +1,13 @@
 package com.sairo.be.domain.billing.repository;
 
+import com.sairo.be.domain.billing.service.ReconciliationAlertService;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
@@ -38,30 +42,74 @@ public class LateFirstPayments {
       long invoiceId,
       Instant periodStart,
       Instant paidAt,
-      Instant currentPeriodEnd) {}
+      Instant currentPeriodEnd) {
+
+    public String detail() {
+      return "첫 결제 승인이 늦게 확인돼 자동 갱신을 멈춤. 청구서 "
+          + invoiceId
+          + " 이용 시작 "
+          + periodStart
+          + " 승인 확인 "
+          + paidAt
+          + " 이용 종료 "
+          + currentPeriodEnd
+          + ". 쓰지 못한 기간만큼 이용 기간을 옮겨야 함";
+    }
+  }
 
   public List<LatePayment> all() {
     return jdbcClient
         .sql(LATE + " ORDER BY s.id")
         .param("late", LATE_AFTER.toSeconds())
-        .query(
-            (row, n) ->
-                new LatePayment(
-                    row.getLong("subscription_id"),
-                    row.getLong("invoice_id"),
-                    instant(row.getTimestamp("billing_period_start")),
-                    instant(row.getTimestamp("paid_at")),
-                    instant(row.getTimestamp("current_period_end"))))
+        .query((row, n) -> latePayment(row))
         .list();
   }
 
   public boolean stopsRenewal(long subscriptionId) {
+    return find(subscriptionId).isPresent();
+  }
+
+  public void recordIncident(long subscriptionId, Instant now) {
+    find(subscriptionId)
+        .ifPresent(
+            late ->
+                jdbcClient
+                    .sql(
+                        """
+                        INSERT INTO incident_log
+                               (title, affected_services, status, detected_at, summary)
+                        SELECT CAST(:title AS text), CAST(:services AS text), 'DETECTED',
+                               CAST(:now AS timestamptz),
+                               CAST(:summary AS text)
+                         WHERE NOT EXISTS (
+                               SELECT 1 FROM incident_log
+                                WHERE title = :title
+                                  AND status IN ('DETECTED', 'CONFIRMED', 'RESPONDING'))
+                        """)
+                    .param("title", ReconciliationAlertService.stoppedRenewalTitle(subscriptionId))
+                    .param("services", ReconciliationAlertService.AFFECTED_SERVICES)
+                    .param("now", Timestamp.from(now))
+                    .param(
+                        "summary", ReconciliationAlertService.Severity.HIGH + " " + late.detail())
+                    .update());
+  }
+
+  private Optional<LatePayment> find(long subscriptionId) {
     return jdbcClient
-        .sql("SELECT EXISTS (" + LATE + " AND s.id = :subscription)")
+        .sql(LATE + " AND s.id = :subscription ORDER BY i.id LIMIT 1")
         .param("late", LATE_AFTER.toSeconds())
         .param("subscription", subscriptionId)
-        .query(Boolean.class)
-        .single();
+        .query((row, n) -> latePayment(row))
+        .optional();
+  }
+
+  private static LatePayment latePayment(ResultSet row) throws SQLException {
+    return new LatePayment(
+        row.getLong("subscription_id"),
+        row.getLong("invoice_id"),
+        instant(row.getTimestamp("billing_period_start")),
+        instant(row.getTimestamp("paid_at")),
+        instant(row.getTimestamp("current_period_end")));
   }
 
   private static Instant instant(Timestamp timestamp) {

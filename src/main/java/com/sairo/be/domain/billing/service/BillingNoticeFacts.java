@@ -99,6 +99,10 @@ public class BillingNoticeFacts {
         benefit.map(value -> ((Timestamp) value[1]).toInstant()).orElse(null),
         benefit.map(value -> (Long) value[0]).orElse(null),
         cancelled,
-        new LateFirstPayments(jdbc).stopsRenewal(subscriptionId));
+        renewalStopped(subscriptionId));
+  }
+
+  public boolean renewalStopped(long subscriptionId) {
+    return new LateFirstPayments(jdbc).stopsRenewal(subscriptionId);
   }
 }

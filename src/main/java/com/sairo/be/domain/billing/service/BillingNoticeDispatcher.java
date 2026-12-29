@@ -364,9 +364,14 @@ public class BillingNoticeDispatcher {
   }
 
   /** 해지 예약 취소 안내(PLAN_CHANGED)다. */
-  public List<Long> cancellationRevoked(Long officeId) {
+  public List<Long> cancellationRevoked(Long officeId, Long subscriptionId) {
     return send(
-        officeId, "PLAN_CHANGED", BillingNoticeTemplate.CANCELLATION_REVOKED, base(officeId));
+        officeId,
+        "PLAN_CHANGED",
+        facts.renewalStopped(subscriptionId)
+            ? BillingNoticeTemplate.CANCELLATION_REVOKED_RENEWAL_STOPPED
+            : BillingNoticeTemplate.CANCELLATION_REVOKED,
+        base(officeId));
   }
 
   /** 갱신 7일 전에 유효한 구매 동의가 없을 때 일반 갱신 안내 대신 보내는 동의 요청(PLAN_CHANGED)이다. */
