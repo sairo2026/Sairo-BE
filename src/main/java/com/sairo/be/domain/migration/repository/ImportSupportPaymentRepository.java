@@ -86,10 +86,11 @@ public class ImportSupportPaymentRepository {
         .optional();
   }
 
-  public List<Attempt> findRunning() {
+  public List<Attempt> findRunningAfter(long id) {
     return jdbcClient
-        .sql(RUNNING + " ORDER BY j.id LIMIT 100")
+        .sql(RUNNING + " AND j.id > :after ORDER BY j.id LIMIT 100")
         .param("job", JOB_NAME)
+        .param("after", id)
         .query(ImportSupportPaymentRepository::map)
         .list();
   }

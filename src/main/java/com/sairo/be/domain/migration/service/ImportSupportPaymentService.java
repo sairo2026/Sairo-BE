@@ -27,6 +27,7 @@ import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.PaymentSendLock;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
@@ -44,6 +45,8 @@ import tools.jackson.databind.JsonNode;
 public class ImportSupportPaymentService {
 
   static final Duration ORDER_NOT_FOUND_CONFIRM_AFTER = Duration.ofHours(1);
+  static final Duration SEND_WITHIN = Duration.ofSeconds(30);
+  private static final Duration SETTLE_BUDGET = Duration.ofMinutes(3);
   private static final int PG_KEY_MAX = 200;
   private static final PaymentResult UNKNOWN =
       new PaymentResult(PaymentStatus.VERIFYING, null, null);
@@ -57,6 +60,7 @@ public class ImportSupportPaymentService {
   private final TransactionTemplate transactions;
   private final Clock clock;
   private final boolean paymentEnabled;
+  private volatile long settledUpTo;
 
   public ImportSupportPaymentService(
       ImportSupportRequestRepository requestRepository,
@@ -101,7 +105,7 @@ public class ImportSupportPaymentService {
     try (PaymentSendLock.Held held =
         paymentSendLock.hold(PaymentSendLock.importSupport(requestId))) {
       Sending sending = transactions.execute(status -> begin(requestId, officeId, command));
-      return respond(requestId, send(sending, command));
+      return respond(requestId, send(held, sending, command));
     }
   }
 
@@ -124,7 +128,13 @@ public class ImportSupportPaymentService {
     return new Sending(attempt, route);
   }
 
-  private PaymentStatus send(Sending sending, ImportSupportPaymentConfirmRequest command) {
+  private PaymentStatus send(
+      PaymentSendLock.Held held, Sending sending, ImportSupportPaymentConfirmRequest command) {
+    held.requireStillHeld();
+    if (!clock.instant().isBefore(sending.attempt().startedAt().plus(SEND_WITHIN))) {
+      log.warn("만든 지 오래된 도입 지원 결제라 보내지 않습니다. requestId={}", sending.attempt().requestId());
+      return PaymentStatus.VERIFYING;
+    }
     PaymentResult result;
     try {
       result =
@@ -144,17 +154,32 @@ public class ImportSupportPaymentService {
   }
 
   public int settleUnfinished() {
+    Instant deadline = clock.instant().plus(SETTLE_BUDGET);
     int settled = 0;
-    for (Attempt attempt : payments.findRunning()) {
-      try {
-        if (settle(attempt) != PaymentStatus.VERIFYING) {
+    List<Attempt> page = payments.findRunningAfter(settledUpTo);
+    while (!page.isEmpty()) {
+      for (Attempt attempt : page) {
+        if (!clock.instant().isBefore(deadline)) {
+          return settled;
+        }
+        settledUpTo = attempt.id();
+        if (settledQuietly(attempt)) {
           settled++;
         }
-      } catch (RuntimeException e) {
-        log.warn("도입 지원 결제 결과 확인에 실패했습니다. requestId={}", attempt.requestId(), e);
       }
+      page = payments.findRunningAfter(settledUpTo);
     }
+    settledUpTo = 0;
     return settled;
+  }
+
+  private boolean settledQuietly(Attempt attempt) {
+    try {
+      return settle(attempt) != PaymentStatus.VERIFYING;
+    } catch (RuntimeException e) {
+      log.warn("도입 지원 결제 결과 확인에 실패했습니다. requestId={}", attempt.requestId(), e);
+      return false;
+    }
   }
 
   private PaymentStatus settle(Attempt attempt) {
@@ -164,12 +189,6 @@ public class ImportSupportPaymentService {
       return PaymentStatus.VERIFYING;
     }
     PaymentResult result = inquire(attempt, route.provenance());
-    if (result.status() == PaymentStatus.FAILED
-        && (PaymentGateway.ORDER_NOT_FOUND.equals(result.failureCode())
-            || !attempt.sentWith(result.paymentKey()))
-        && clock.instant().isBefore(attempt.startedAt().plus(ORDER_NOT_FOUND_CONFIRM_AFTER))) {
-      return PaymentStatus.VERIFYING;
-    }
     return apply(attempt, route, result, result.paymentKey(), true);
   }
 
@@ -187,6 +206,12 @@ public class ImportSupportPaymentService {
 
   private PaymentStatus apply(
       Attempt attempt, PgRoute route, PaymentResult result, String sentKey, boolean inquired) {
+    if (result.status() == PaymentStatus.FAILED
+        && (PaymentGateway.ORDER_NOT_FOUND.equals(result.failureCode())
+            || !attempt.sentWith(result.paymentKey()))
+        && clock.instant().isBefore(attempt.startedAt().plus(ORDER_NOT_FOUND_CONFIRM_AFTER))) {
+      return PaymentStatus.VERIFYING;
+    }
     String paymentKey = result.paymentKey() == null ? sentKey : result.paymentKey();
     PgProvenance provenance = route.provenance().withReportedMerchant(result.merchantId());
     if (result.status() == PaymentStatus.VERIFYING
@@ -204,12 +229,16 @@ public class ImportSupportPaymentService {
                     PaymentSendLock.importSupport(attempt.requestId()))) {
               return PaymentStatus.VERIFYING;
             }
-            payments.finish(attempt, "FAILED", ErrorCode.PAYMENT_FAILED.name());
-            return request.getStatus() == ImportSupportStatus.ACCEPTED
+            return payments.finish(attempt, "FAILED", ErrorCode.PAYMENT_FAILED.name())
                 ? PaymentStatus.FAILED
-                : PaymentStatus.SUCCEEDED;
+                : recorded(request);
           }
-          payments.finish(attempt, "SUCCESS", null);
+          if (!payments.finish(attempt, "SUCCESS", null)) {
+            if (request.getPaidAt() == null) {
+              log.error("이미 닫힌 도입 지원 결제에 승인 결과가 왔습니다. requestId={}", attempt.requestId());
+            }
+            return recorded(request);
+          }
           if (request.getStatus() == ImportSupportStatus.ACCEPTED) {
             request.markPaid(
                 paymentKey.length() > PG_KEY_MAX ? paymentKey.substring(0, PG_KEY_MAX) : paymentKey,
@@ -219,6 +248,10 @@ public class ImportSupportPaymentService {
           }
           return PaymentStatus.SUCCEEDED;
         });
+  }
+
+  private static PaymentStatus recorded(ImportSupportRequest request) {
+    return request.getPaidAt() == null ? PaymentStatus.VERIFYING : PaymentStatus.SUCCEEDED;
   }
 
   private ImportSupportPaymentConfirmResponse respond(Long requestId, PaymentStatus status) {
