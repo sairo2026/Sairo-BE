@@ -349,8 +349,25 @@ public class PhotoSanitizerTest {
   }
 
   @Test
-  void 높이를_뒤에_적는_JPEG와_캔버스가_없는_움직이는_WebP는_지금처럼_받는다() {
-    assertThat(rejection(jpeg(true, jpegFrame(4_000, 0)))).isNull();
+  void 최종_높이를_알_수_없는_JPEG는_거절하고_스캔_뒤에_적은_높이는_읽는다() {
+    byte[] unknown = jpeg(true, jpegFrame(4_000, 0));
+    assertThat(rejection(unknown)).isEqualTo(FieldErrorCode.INVALID_FORMAT);
+    assertThat(rejection(withHeight(unknown, 0))).isEqualTo(FieldErrorCode.INVALID_FORMAT);
+    assertThat(rejection(withHeight(unknown, 3_000))).isNull();
+    assertThat(rejection(withHeight(jpeg(true, jpegFrame(65_535, 0)), 65_535)))
+        .isEqualTo(FieldErrorCode.OUT_OF_RANGE);
+  }
+
+  private static byte[] withHeight(byte[] jpeg, int height) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    out.write(jpeg, 0, jpeg.length - 2);
+    out.writeBytes(jpegSegment(0xDC, new byte[] {(byte) (height >> 8), (byte) height}));
+    out.write(jpeg, jpeg.length - 2, 2);
+    return out.toByteArray();
+  }
+
+  @Test
+  void 캔버스가_없는_움직이는_WebP는_지금처럼_받는다() {
     assertThat(rejection(webpOf("ANMF", new byte[24]))).isNull();
   }
 

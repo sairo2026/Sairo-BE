@@ -24,6 +24,9 @@ import jakarta.servlet.http.Cookie;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -85,6 +88,10 @@ class PropertyPhotoDeletionIntegrationTest extends PropertyIntegrationTestBase {
         key);
   }
 
+  private static String key(long property, int photo) {
+    return "properties/" + property + "/" + new UUID(0, photo) + ".jpg";
+  }
+
   private int pending() {
     return jdbcTemplate.queryForObject(
         "SELECT count(*) FROM deletion_pending_object WHERE target_type = 'PROPERTY_PHOTO'",
@@ -141,17 +148,19 @@ class PropertyPhotoDeletionIntegrationTest extends PropertyIntegrationTestBase {
 
   @Test
   void 앞의_열_건이_계속_실패해도_뒤의_파일은_지우고_실패한_건은_나중에_다시_한다() {
-    doThrow(new IllegalStateException("DELETE failed")).when(storage).delete(startsWith("broken/"));
+    doThrow(new IllegalStateException("DELETE failed"))
+        .when(storage)
+        .delete(startsWith("properties/1/"));
     for (int photo = 1; photo <= 10; photo++) {
-      enqueue(photo, "broken/" + photo);
+      enqueue(photo, key(1, photo));
     }
-    storage.put("kept/11", FILE, "image/png");
-    enqueue(11, "kept/11");
+    storage.put(key(2, 11), FILE, "image/png");
+    enqueue(11, key(2, 11));
 
     runBatch();
-    assertThat(storage.find("kept/11")).isEmpty();
+    assertThat(storage.find(key(2, 11))).isEmpty();
     runBatch();
-    verify(storage, times(1)).delete("broken/1");
+    verify(storage, times(1)).delete(key(1, 1));
     assertThat(pending()).isEqualTo(10);
 
     doCallRealMethod().when(storage).delete(anyString());
@@ -161,10 +170,68 @@ class PropertyPhotoDeletionIntegrationTest extends PropertyIntegrationTestBase {
   }
 
   @Test
+  void 서버가_만든_사진_이름이_아니면_지우지_않고_대기에_남긴다() throws Exception {
+    String name = new UUID(0, 1).toString();
+    List<String> foreign =
+        List.of(
+            "contracts/1/" + name + ".pdf",
+            "office-registration/1/" + name + ".jpg",
+            "properties/part",
+            "properties/1/uploads/2/" + name,
+            "properties/1/" + name,
+            "properties/1/" + name + ".pdf",
+            "properties/1/" + name + ".jpg/copy",
+            "properties/1/" + name.toUpperCase() + "A.jpg",
+            "properties//" + name + ".jpg",
+            "backup/properties/1/" + name + ".jpg");
+    for (int photo = 0; photo < foreign.size(); photo++) {
+      storage.put(foreign.get(photo), FILE, "image/png");
+      enqueue(photo, foreign.get(photo));
+    }
+    upload();
+    jdbcTemplate.update("UPDATE property_photo SET object_key = ?", foreign.getFirst());
+
+    deletePhoto(photoIds().getFirst());
+    runBatch();
+    jdbcTemplate.update("UPDATE deletion_pending_object SET next_attempt_at = now()");
+    runBatch();
+
+    assertThat(foreign).allSatisfy(key -> assertThat(storage.find(key)).isPresent());
+    assertThat(pending()).isEqualTo(foreign.size() + 1);
+  }
+
+  @Test
+  void 대기_행이_잠겨_있어도_정리가_끝나고_뒤의_파일은_지운다() throws Exception {
+    storage.put(key(1, 1), FILE, "image/png");
+    storage.put(key(1, 2), FILE, "image/png");
+    enqueue(1, key(1, 1));
+    enqueue(2, key(1, 2));
+    jdbcTemplate.update(
+        "UPDATE deletion_pending_object SET next_attempt_at = now() - interval '1 hour'"
+            + " WHERE target_id = 1");
+    try (var worker = Executors.newSingleThreadExecutor();
+        var holder = jdbcTemplate.getDataSource().getConnection()) {
+      holder.setAutoCommit(false);
+      try (var statement = holder.createStatement()) {
+        statement.execute("SELECT 1 FROM deletion_pending_object WHERE target_id = 1 FOR UPDATE");
+        worker.submit(this::runBatch).get(20, TimeUnit.SECONDS);
+        assertThat(pending()).isOne();
+        assertThat(storage.find(key(1, 2))).isEmpty();
+      } finally {
+        holder.rollback();
+        holder.setAutoCommit(true);
+      }
+    }
+    runBatch();
+    assertThat(pending()).isZero();
+  }
+
+  @Test
   void 한_번에_이백_건까지만_지우고_나머지는_다음에_이어서_지운다() {
     jdbcTemplate.update(
         "INSERT INTO deletion_pending_object (target_type, target_id, object_key)"
-            + " SELECT 'PROPERTY_PHOTO', n, 'many/' || n FROM generate_series(1, 201) n");
+            + " SELECT 'PROPERTY_PHOTO', n, 'properties/1/' || gen_random_uuid() || '.jpg'"
+            + " FROM generate_series(1, 201) n");
 
     runBatch();
     assertThat(pending()).isOne();
@@ -180,14 +247,14 @@ class PropertyPhotoDeletionIntegrationTest extends PropertyIntegrationTestBase {
               return null;
             })
         .when(storage)
-        .delete(startsWith("slow/"));
+        .delete(startsWith("properties/1/"));
     for (int photo = 1; photo <= 10; photo++) {
-      enqueue(photo, "slow/" + photo);
+      enqueue(photo, key(1, photo));
     }
 
     new PropertyPhotoDeletionScheduler(deletions, storage, Duration.ofMillis(100)).deletePending();
 
-    verify(storage, atMost(2)).delete(startsWith("slow/"));
+    verify(storage, atMost(2)).delete(startsWith("properties/1/"));
     assertThat(pending()).isBetween(8, 9);
     runBatch();
     assertThat(pending()).isZero();

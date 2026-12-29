@@ -24,6 +24,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -162,6 +163,96 @@ class PropertyPhotoStorageIntegrationTest extends PropertyIntegrationTestBase {
     new PropertyPhotoDeletionScheduler(deletions, objectStorage).deletePending();
     assertThat(objectStorage.find(photo.objectKey())).isEmpty();
     assertThat(pendingDeletions(photo.objectKey())).isZero();
+  }
+
+  private void fill(long id, int count) {
+    jdbcTemplate.update(
+        "INSERT INTO property_photo (property_id, object_key, sort_order)"
+            + " SELECT ?, 'properties/' || ? || '/' || gen_random_uuid() || '.png', n"
+            + " FROM generate_series(1, ?) n",
+        id,
+        id,
+        count);
+  }
+
+  @Test
+  void 나눠_올린_사진은_자리가_없으면_저장소에_쓰기_전에_거절한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long id = createProperty(cookieOf(owner), "가득 참", categoryIdOf("OFFICETEL"));
+    fill(id, 20);
+    var key = new AtomicReference<String>();
+    var full = whenStored(key::set);
+
+    assertThatThrownBy(
+            () ->
+                full.finishUpload(
+                    owner.principal(), id, png().getBytes(), null, null, Supplier::get))
+        .isInstanceOf(BusinessException.class);
+
+    assertThat(key.get()).isNull();
+    assertThat(photos.countByPropertyId(id)).isEqualTo(20);
+  }
+
+  @Test
+  void 등록하지_못한_사진을_지우지_못하면_대기에_남겨_나중에_지운다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long id = createProperty(cookieOf(owner), "마지막 자리", categoryIdOf("OFFICETEL"));
+    fill(id, 19);
+    var key = new AtomicReference<String>();
+    var racing =
+        serviceWith(
+            new InMemoryObjectStorage() {
+              @Override
+              public void put(String stored, byte[] content, String contentType) {
+                objectStorage.put(stored, content, contentType);
+                key.set(stored);
+                fill(id, 1);
+              }
+
+              @Override
+              public void delete(String stored) {
+                throw new IllegalStateException("DELETE failed");
+              }
+            });
+
+    assertThatThrownBy(
+            () ->
+                racing.finishUpload(
+                    owner.principal(), id, png().getBytes(), null, null, Supplier::get))
+        .isInstanceOf(BusinessException.class);
+
+    assertThat(photos.countByPropertyId(id)).isEqualTo(20);
+    assertThat(objectStorage.find(key.get())).isPresent();
+    assertThat(pendingDeletions(key.get())).isOne();
+    new PropertyPhotoDeletionScheduler(deletions, objectStorage).deletePending();
+    assertThat(objectStorage.find(key.get())).isEmpty();
+    assertThat(pendingDeletions(key.get())).isZero();
+  }
+
+  @Test
+  void 응답이_끊긴_사진도_지우지_못하면_대기에_남긴다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long id = createProperty(cookieOf(owner), "응답 유실과 삭제 실패", categoryIdOf("OFFICETEL"));
+    var key = new AtomicReference<String>();
+    var broken =
+        serviceWith(
+            new InMemoryObjectStorage() {
+              @Override
+              public void put(String stored, byte[] content, String contentType) {
+                key.set(stored);
+                throw new IllegalStateException("PUT interrupted");
+              }
+
+              @Override
+              public void delete(String stored) {
+                throw new IllegalStateException("DELETE failed");
+              }
+            });
+
+    assertThatThrownBy(() -> broken.upload(owner.principal(), id, png(), null, null))
+        .hasMessage("PUT interrupted");
+
+    assertThat(pendingDeletions(key.get())).isOne();
   }
 
   @Test

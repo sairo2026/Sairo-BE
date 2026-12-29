@@ -66,6 +66,7 @@ jobs:
             *ArchiveGrant*
             *ReturnGrant*
             *OpsDeletionQueue*
+            *OpsPrivacyRecord*
             *ObjectStorage*
             *CustomerList*
             *StaffOwnerOnlyBoundary*

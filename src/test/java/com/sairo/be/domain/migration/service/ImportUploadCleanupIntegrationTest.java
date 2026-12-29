@@ -9,6 +9,8 @@ import com.sairo.be.support.PropertyIntegrationTestBase;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -22,6 +24,50 @@ class ImportUploadCleanupIntegrationTest extends PropertyIntegrationTestBase {
   private List<Integer> leftover() {
     return jdbcTemplate.queryForList(
         "SELECT part_no FROM import_upload_part ORDER BY part_no", Integer.class);
+  }
+
+  private long upload(String status, String age) {
+    return jdbcTemplate.queryForObject(
+        "INSERT INTO import_upload (kind, subject_id, user_id, file_name, file_size,"
+            + " file_sha256, part_bytes, part_count, status, created_at, updated_at)"
+            + " VALUES ('PROPERTY_PHOTO', 1, ?, 'file.jpg', 1, ?, 1, 1, ?, now(),"
+            + " now() - ?::interval) RETURNING id",
+        Long.class,
+        newStaff(OfficeMembershipRole.OWNER).principal().userId(),
+        "a".repeat(64),
+        status,
+        age);
+  }
+
+  @Test
+  void 올리기_행이_잠겨_있어도_정리가_끝나고_남은_조각은_지운다() throws Exception {
+    long busy = upload("UPLOADING", "3 days");
+    long cancelled = upload("CANCELLED", "1 hour");
+    objectStorage.put("cleanup/part", new byte[] {1}, "application/octet-stream");
+    jdbcTemplate.update(
+        "INSERT INTO import_upload_part (upload_id, part_no, object_key, part_sha256, created_at)"
+            + " VALUES (?, 0, 'cleanup/part', ?, now())",
+        cancelled,
+        "a".repeat(64));
+    var scheduler = new ImportUploadScheduler(uploads, splitter, Clock.systemUTC());
+    try (var worker = Executors.newSingleThreadExecutor();
+        var holder = jdbcTemplate.getDataSource().getConnection()) {
+      holder.setAutoCommit(false);
+      try (var statement = holder.createStatement()) {
+        statement.execute("SELECT 1 FROM import_upload WHERE id = " + busy + " FOR UPDATE");
+        worker.submit(scheduler::purge).get(30, TimeUnit.SECONDS);
+        assertThat(leftover()).isEmpty();
+        assertThat(objectStorage.find("cleanup/part")).isEmpty();
+      } finally {
+        holder.rollback();
+        holder.setAutoCommit(true);
+      }
+    }
+    scheduler.purge();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM import_upload WHERE id = ?", String.class, busy))
+        .isEqualTo("CANCELLED");
   }
 
   @Test

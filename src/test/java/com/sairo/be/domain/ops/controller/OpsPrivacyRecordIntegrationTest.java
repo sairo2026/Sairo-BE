@@ -524,6 +524,12 @@ class OpsPrivacyRecordIntegrationTest extends OpsConsoleTestBase {
     assertError(
         post("/api/ops/integrations/999999/contract-copies", body, privacySession),
         ErrorCode.RESOURCE_NOT_FOUND);
+    for (String photo : new String[] {"properties/1/a.jpg", " properties/1/a.jpg", "properties/"}) {
+      assertFieldError(
+          post(path, body.replace("private-object-key", photo), privacySession),
+          "storageKey",
+          "NOT_ALLOWED");
+    }
     assertError(
         mockMvc.perform(get("/api/ops/integrations/999999/contract-copies").cookie(privacySession)),
         ErrorCode.RESOURCE_NOT_FOUND);

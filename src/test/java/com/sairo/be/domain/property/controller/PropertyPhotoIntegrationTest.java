@@ -7,6 +7,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.migration.repository.ImportUploadRepository;
+import com.sairo.be.domain.migration.service.ImportUploadScheduler;
+import com.sairo.be.domain.migration.service.ImportUploadSplitter;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.property.service.PhotoSanitizerTest;
 import com.sairo.be.global.error.ErrorCode;
@@ -15,11 +18,17 @@ import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.PropertyIntegrationTestBase;
 import jakarta.servlet.http.Cookie;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 
 @IntegrationTest
 class PropertyPhotoIntegrationTest extends PropertyIntegrationTestBase {
+
+  @Autowired private ImportUploadRepository uploads;
+  @Autowired private ImportUploadSplitter splitter;
 
   private String photos(long propertyId) {
     return "/api/properties/" + propertyId + "/photos";
@@ -263,7 +272,7 @@ class PropertyPhotoIntegrationTest extends PropertyIntegrationTestBase {
   }
 
   @Test
-  void 사진_나눠_올리기를_끄면_매물을_보기_전에_거절하고_조회와_취소만_받는다() throws Exception {
+  void 사진_나눠_올리기를_끄면_조회와_취소까지_없는_주소가_되고_남은_조각은_정리_작업이_지운다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var cookie = cookieOf(owner);
     long id = createProperty(cookie, "도중에 끈 기능", categoryIdOf("OFFICETEL"));
@@ -304,16 +313,19 @@ class PropertyPhotoIntegrationTest extends PropertyIntegrationTestBase {
                 cookie)),
         ErrorCode.RESOURCE_NOT_FOUND);
     for (long requested : new long[] {uploadId, Long.MAX_VALUE}) {
-      assertError(
-              mockMvc.perform(jsonPostAs(url + "/" + requested + "/complete", "{}", cookie)),
-              ErrorCode.INVALID_REQUEST)
-          .andExpect(jsonPath("$.fieldErrors[0].field").value("uploadId"))
-          .andExpect(jsonPath("$.fieldErrors[0].code").value("NOT_ALLOWED"));
+      String one = url + "/" + requested;
+      for (var request :
+          List.of(
+              jsonPostAs(one + "/complete", "{}", cookie),
+              authedGet(one, cookie),
+              deleteAs(one, cookie))) {
+        assertError(mockMvc.perform(request), ErrorCode.RESOURCE_NOT_FOUND);
+      }
     }
-    mockMvc
-        .perform(authedGet(url + "/" + uploadId, cookie))
-        .andExpect(jsonPath("$.receivedParts[0]").value(0));
-    mockMvc.perform(deleteAs(url + "/" + uploadId, cookie)).andExpect(status().isNoContent());
+    assertThat(objectStorage.find("properties/part")).isPresent();
+
+    jdbcTemplate.update("UPDATE import_upload SET updated_at = now() - interval '61 minutes'");
+    new ImportUploadScheduler(uploads, splitter, Clock.systemUTC()).purge();
     assertThat(objectStorage.find("properties/part")).isEmpty();
   }
 }
