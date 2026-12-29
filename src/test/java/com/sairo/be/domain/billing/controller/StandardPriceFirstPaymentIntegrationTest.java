@@ -559,10 +559,8 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     StaffPrincipal principal = office.principal();
     confirmedWithCard(office);
     conversions.consent(principal, consent(conversions.status(principal)), null);
-    assertRefused(
-        () -> whileClosing(office, () -> paid(principal)),
-        ErrorCode.FEATURE_NOT_OPEN,
-        Reason.OFFICE_NOT_OPENED);
+    assertBusiness(() -> whileClosing(office, () -> paid(principal)), ErrorCode.FEATURE_NOT_OPEN);
+    assertInvoicedWithoutAnyCharge(office);
 
     clock.runFrom(CUTOFF.plus(Duration.ofDays(32)));
     open(office);
@@ -713,13 +711,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
           .doesNotContain("끝 네 자리");
       conversions.consent(principal, consent(ready), null);
       pay(principal);
-      assertThat(
-              jdbcTemplate.queryForList(
-                  "SELECT message FROM notification WHERE office_id = ?",
-                  String.class,
-                  office.id()))
-          .isNotEmpty()
-          .noneMatch(message -> message.contains("2159"));
+      assertThat(noticesTo(office)).contains("첫 결제가 완료되었습니다").doesNotContain("끝자리");
     }
     assertThat(paymentGateway.charges()).hasSize(2).allMatch(charge -> charge.amount() == 39_000);
   }
@@ -728,6 +720,14 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   void theSuccessNoticeNeverNamesACardRegisteredAfterTheCharge() {
     publishPrices();
     pauseGeneralWindow();
+    Office unchanged = office();
+    open(unchanged);
+    confirmedWithCard(unchanged);
+    conversions.consent(
+        unchanged.principal(), consent(conversions.status(unchanged.principal())), null);
+    pay(unchanged.principal());
+    assertThat(noticesTo(unchanged)).contains("결제수단 국민카드 끝자리 1234");
+
     Office office = office();
     open(office);
     StaffPrincipal principal = office.principal();
@@ -737,18 +737,27 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     pay(principal);
     replaceCard(office);
 
-    paymentGateway.resolve(paymentGateway.charges().getFirst().orderId(), PaymentStatus.SUCCEEDED);
-    long invoiceId = jdbcTemplate.queryForObject("SELECT id FROM billing_invoice", Long.class);
+    paymentGateway.resolve(paymentGateway.charges().getLast().orderId(), PaymentStatus.SUCCEEDED);
+    long invoiceId =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM billing_invoice WHERE office_id = ?", Long.class, office.id());
     assertThat(chargeService.reconcile(invoiceId)).isPresent();
 
-    assertThat(
-            jdbcTemplate.queryForList(
-                "SELECT message FROM notification WHERE office_id = ? AND notification_type ="
-                    + " 'PAYMENT'",
-                String.class,
-                office.id()))
-        .isNotEmpty()
-        .noneMatch(message -> message.contains("신한카드") || message.contains("9876"));
+    assertThat(noticesTo(office))
+        .contains("첫 결제가 완료되었습니다")
+        .doesNotContain("끝자리")
+        .doesNotContain("신한카드");
+  }
+
+  private String noticesTo(Office office) {
+    return String.join(
+        "\n",
+        jdbcTemplate.queryForList(
+            "SELECT concat_ws(' ', n.message, d.email_subject, d.email_body) FROM notification n"
+                + " LEFT JOIN notification_delivery d ON d.notification_id = n.id"
+                + " WHERE n.office_id = ?",
+            String.class,
+            office.id()));
   }
 
   private void whileReplacingTheCard(Office office, Callable<?> request) throws Exception {
@@ -1567,11 +1576,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     pay(principal);
 
     assertThat(paymentGateway.charges()).singleElement().returns(39_000L, c -> c.amount());
-    assertThat(
-            jdbcTemplate.queryForList(
-                "SELECT message FROM notification WHERE office_id = ?", String.class, office.id()))
-        .isNotEmpty()
-        .noneMatch(message -> message.contains("159"));
+    assertThat(noticesTo(office)).contains("첫 결제가 완료되었습니다").doesNotContain("끝자리");
     assertRenewedWithTheSameConsent(office, storedConsents(office));
   }
 
