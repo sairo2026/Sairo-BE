@@ -13,6 +13,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import com.sairo.be.domain.billing.entity.BillingCustomer;
 import com.sairo.be.domain.billing.entity.Subscription;
 import com.sairo.be.domain.billing.entity.SubscriptionCancellation;
 import com.sairo.be.domain.billing.entity.SubscriptionStatus;
@@ -212,13 +213,27 @@ class LaunchConversionNoticeGuardTest {
 
     assertThat(noticeScheduled()).isTrue();
     verifyNoInteractions(invoiceRepository, chargeService, consentChecker, promotions);
-    verify(customerRepository).findRegisteredCardLast4(OFFICE_ID);
+    verify(customerRepository)
+        .findRegisteredCardLast4(OFFICE_ID, BillingCustomer.LAST_FOUR_TRUSTED_SINCE);
     verifyNoMoreInteractions(customerRepository);
     verify(invoiceIssuer).launchRenewalNotices(any(), any());
+    verify(invoiceIssuer).renewalStoppedByLateFirstPayment(SUBSCRIPTION_ID);
     verify(invoiceIssuer).launchRenewalConsentMissing(OFFICE_ID, EFFECTIVE_AT);
     verify(subscriptionRepository).findById(SUBSCRIPTION_ID);
     verify(subscriptionRepository, never()).save(any());
     verifyNoMoreInteractions(invoiceIssuer);
+  }
+
+  @Test
+  void aSubscriptionWhoseRenewalIsStoppedIsNotNoticedEvenWithTheFlagOn() {
+    arrangeOneEligibleNotice();
+    when(invoiceIssuer.renewalStoppedByLateFirstPayment(SUBSCRIPTION_ID)).thenReturn(true);
+
+    jobService(guard(false, false, List.of()), true).runLaunchRenewalNotices(NOW);
+
+    verify(invoiceIssuer).launchRenewalNotices(any(), any());
+    verify(invoiceIssuer).renewalStoppedByLateFirstPayment(SUBSCRIPTION_ID);
+    verifyNoInteractions(jobRunService, noticeDispatcher, transactionTemplate);
   }
 
   @Test

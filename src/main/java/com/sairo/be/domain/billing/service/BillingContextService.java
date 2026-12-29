@@ -176,7 +176,8 @@ public class BillingContextService {
               .findFlatRateTerms(subscription.getOfficeId())
               .filter(
                   terms ->
-                      (!generalFirstPaidEnabled && "GENERAL_FIRST_PAID".equals(terms.kind()))
+                      ("GENERAL_FIRST_PAID".equals(terms.kind())
+                              && !generalFirstPaidOpenFor(subscription.getOfficeId()))
                           || (!launchPaidPromotionOpenFor(subscription.getOfficeId())
                               && LaunchPaidPromotionService.KIND.equals(terms.kind())))
               .isPresent()) {
@@ -187,7 +188,31 @@ public class BillingContextService {
     requireLegacyPurchaseAvailable(subscription);
   }
 
-  private boolean launchPaidPromotionOpenFor(Long officeId) {
+  boolean generalFirstPaidOpenFor(Long officeId) {
+    return !isInternalTestOffice(officeId)
+        && (generalFirstPaidEnabled || generalFirstPaidOfficeOpen(officeId));
+  }
+
+  boolean generalFirstPaidOfficeOpen(Long officeId) {
+    return officeId != null
+        && openings != null
+        && !isInternalTestOffice(officeId)
+        && openings.isOpen(officeId);
+  }
+
+  boolean isInternalTestOffice(Long officeId) {
+    return openings != null
+        && (openings.isNewInternalTestOffice(officeId)
+            || openings.isClassifiedInternalTestOffice(officeId));
+  }
+
+  void lockOpeningForTransaction(Long officeId) {
+    if (openings != null) {
+      openings.lockSharedForTransaction(officeId);
+    }
+  }
+
+  boolean launchPaidPromotionOpenFor(Long officeId) {
     if (openings != null && openings.isNewInternalTestOffice(officeId)) {
       return openings.internalTestManualPaymentOpen(officeId);
     }

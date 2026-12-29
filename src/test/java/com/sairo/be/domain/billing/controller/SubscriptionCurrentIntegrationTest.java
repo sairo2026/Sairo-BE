@@ -57,6 +57,8 @@ class SubscriptionCurrentIntegrationTest extends BillingIntegrationTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.status").value("TRIAL"))
         .andExpect(jsonPath("$.plan").value("SOLO"))
+        .andExpect(jsonPath("$.planBasis").value("MEMBER_COUNT"))
+        .andExpect(jsonPath("$.contractPlan").value(nullValue()))
         .andExpect(jsonPath("$.memberCount").value(1))
         .andExpect(jsonPath("$.priceVersion").value(nullValue()))
         .andExpect(jsonPath("$.startCustomer").value(nullValue()))
@@ -94,6 +96,8 @@ class SubscriptionCurrentIntegrationTest extends BillingIntegrationTestBase {
     current(owner)
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.plan").value("TEAM"))
+        .andExpect(jsonPath("$.planBasis").value("MEMBER_COUNT"))
+        .andExpect(jsonPath("$.contractPlan").value(nullValue()))
         .andExpect(jsonPath("$.memberCount").value(2))
         .andExpect(jsonPath("$.nextChargeAmount").value(nullValue()));
     String stored =
@@ -305,6 +309,7 @@ class SubscriptionCurrentIntegrationTest extends BillingIntegrationTestBase {
     current(owner)
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.status").value("ENDED"))
+        .andExpect(jsonPath("$.planBasis").value("STORED"))
         .andExpect(jsonPath("$.isInReturnPeriod").value(true))
         .andExpect(jsonPath("$.returnPeriodEndsAt").exists())
         .andExpect(jsonPath("$.canRetryPayment").value(true))
@@ -385,5 +390,108 @@ class SubscriptionCurrentIntegrationTest extends BillingIntegrationTestBase {
   @Test
   void 대표만_조회할_수_있다() throws Exception {
     assertOwnerOnly(getRequest(URL));
+  }
+
+  @Test
+  void 결과를_모르는_주문이_있는_미납_청구서는_확인_중으로_내보내고_재결제를_막는다() throws Exception {
+    TestData.Staff owner = owner();
+    long subscriptionId = pastDueSubscription(owner);
+    long invoiceId = invoice(owner, subscriptionId, "FAILED", -31);
+    failedAttempt(invoiceId, "NOT_FOUND");
+    jdbcTemplate.update("UPDATE billing_invoice SET next_retry_at = now()");
+
+    current(owner)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.canRetryPayment").value(false))
+        .andExpect(jsonPath("$.latestInvoice.invoiceId").value(invoiceId))
+        .andExpect(jsonPath("$.latestInvoice.status").value("VERIFYING"))
+        .andExpect(jsonPath("$.latestInvoice.nextRetryAt").value(nullValue()))
+        .andExpect(jsonPath("$.latestInvoice.lastFailureCategory").value(nullValue()));
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM billing_reconciliation_entry", Long.class))
+        .isZero();
+
+    jdbcTemplate.update("UPDATE billing_charge_attempt SET failure_reason = 'REJECT_CARD_PAYMENT'");
+    current(owner)
+        .andExpect(jsonPath("$.canRetryPayment").value(true))
+        .andExpect(jsonPath("$.latestInvoice.status").value("FAILED"))
+        .andExpect(jsonPath("$.latestInvoice.nextRetryAt").exists())
+        .andExpect(jsonPath("$.latestInvoice.lastFailureCategory").value("OTHER"));
+  }
+
+  @Test
+  void 첫_결제를_막는_보류는_최신_청구서가_아니어도_확인_중으로_내보낸다() throws Exception {
+    TestData.Staff owner = owner();
+    long subscriptionId =
+        fixtures
+            .subscription(owner.office().getId())
+            .status("PRE_PAYMENT")
+            .prePaymentSince(daysFromNow(-3))
+            .insert();
+    long held = invoice(owner, subscriptionId, "CANCELLED", -31);
+    failedAttempt(held, "UNKNOWN");
+    long latest = invoice(owner, subscriptionId, "FAILED", -1);
+    failedAttempt(latest, "REJECT_CARD_PAYMENT");
+
+    current(owner)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.latestInvoice.invoiceId").value(held))
+        .andExpect(jsonPath("$.latestInvoice.status").value("VERIFYING"));
+  }
+
+  @Test
+  void 이미_낸_청구서의_중복_승인_확인은_이번_미납_재결제를_막지_않는다() throws Exception {
+    TestData.Staff owner = owner();
+    long subscriptionId = pastDueSubscription(owner);
+    long paid = invoice(owner, subscriptionId, "PAID", -61);
+    failedAttempt(paid, "RELEASED_BY_OPERATOR");
+    jdbcTemplate.update(
+        "INSERT INTO billing_reconciliation_entry (business_date, source_type, pg_order_id,"
+            + " invoice_id, office_id, pg_amount, status) VALUES (CURRENT_DATE, 'PG_QUERY', ?, ?,"
+            + " ?, 39900, 'PG_ONLY')",
+        "ORDER-HOLD-" + paid,
+        paid,
+        owner.office().getId());
+    long latest = invoice(owner, subscriptionId, "FAILED", -31);
+    failedAttempt(latest, "REJECT_CARD_PAYMENT");
+
+    current(owner)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.canRetryPayment").value(true))
+        .andExpect(jsonPath("$.latestInvoice.invoiceId").value(latest))
+        .andExpect(jsonPath("$.latestInvoice.status").value("FAILED"));
+  }
+
+  private long pastDueSubscription(TestData.Staff owner) {
+    return fixtures
+        .subscription(owner.office().getId())
+        .status("PAST_DUE_GRACE")
+        .period(daysFromNow(-31), daysFromNow(-1))
+        .pastDueSince(daysFromNow(-1))
+        .insert();
+  }
+
+  private long invoice(TestData.Staff owner, long subscriptionId, String status, long startDay) {
+    long consent =
+        fixtures.consent(
+            subscriptionId, owner.user().getId(), owner.office().getId(), 39_900, 3_627, 39_900);
+    return fixtures
+        .invoice(owner.office().getId(), subscriptionId, consent)
+        .status(status)
+        .period(daysFromNow(startDay), daysFromNow(startDay + 30))
+        .insert();
+  }
+
+  private void failedAttempt(long invoiceId, String reason) {
+    jdbcTemplate.update(
+        "INSERT INTO billing_charge_attempt (pg_environment, pg_merchant_id, pg_credential_ref,"
+            + " invoice_id, attempt_no, result, failure_category, failure_reason, pg_order_id,"
+            + " idempotency_key, attempted_at) VALUES ('TEST', 'sairo-stub',"
+            + " 'sairo-stub-credential', ?, 1, 'FAILED', 'OTHER', ?, ?, ?, now())",
+        invoiceId,
+        reason,
+        "ORDER-HOLD-" + invoiceId,
+        java.util.UUID.randomUUID().toString());
   }
 }

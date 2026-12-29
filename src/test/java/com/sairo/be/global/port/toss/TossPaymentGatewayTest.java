@@ -511,6 +511,29 @@ class TossPaymentGatewayTest {
   }
 
   @Test
+  void 주문_조회_자체가_실패하면_결제_실패가_아니라_확인_중이다() {
+    for (int status : new int[] {400, 401, 408, 409, 429, 500, 503}) {
+      respond(status, "{\"code\":\"INVALID_REQUEST\"}");
+
+      assertThat(gateway.inquire("order-000001").status()).isEqualTo(PaymentStatus.VERIFYING);
+      assertThat(gateway.inquire("order-000001", 100).status()).isEqualTo(PaymentStatus.VERIFYING);
+    }
+  }
+
+  @Test
+  void 승인_요청의_시간_초과와_이미_승인된_주문번호는_확인_중으로_본다() {
+    ChargeCommand command = new ChargeCommand("bk", "ck", "order-000001", 100, "상품", "idem-3");
+    respond(408, "{}");
+    assertThat(gateway.charge(command).status()).isEqualTo(PaymentStatus.VERIFYING);
+
+    respond(400, "{\"code\":\"DUPLICATED_ORDER_ID\"}");
+    assertThat(gateway.charge(command).status()).isEqualTo(PaymentStatus.VERIFYING);
+
+    respond(400, "{\"code\":\"ALREADY_PROCESSED_PAYMENT\"}");
+    assertThat(gateway.charge(command).status()).isEqualTo(PaymentStatus.VERIFYING);
+  }
+
+  @Test
   void 연결할_수_없으면_예외를_던져_호출자가_확인_중으로_처리하게_한다() {
     TossPaymentGateway unreachable = gatewayFor("http://127.0.0.1:1/");
 

@@ -29,6 +29,14 @@ public class BillingQueryRepository {
     this.jdbcClient = jdbcClient;
   }
 
+  public boolean renewalStoppedByLateFirstPayment(long subscriptionId) {
+    return new LateFirstPayments(jdbcClient).stopsRenewal(subscriptionId);
+  }
+
+  public void recordStoppedRenewalIncident(long subscriptionId, Instant now) {
+    new LateFirstPayments(jdbcClient).recordIncident(subscriptionId, now);
+  }
+
   public boolean isOfficeClosed(long officeId) {
     return jdbcClient
         .sql("SELECT closed_at IS NOT NULL FROM office WHERE id = :officeId")
@@ -453,6 +461,23 @@ public class BillingQueryRepository {
         .single();
   }
 
+  public boolean cardRegisteredAfterLatestPaidConsent(java.util.UUID contractId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM billing_flat_rate_contract c
+                  JOIN billing_customer bc ON bc.office_id = c.office_id
+                 WHERE c.id = :contract
+                   AND bc.billing_key_registered_at >
+                       (SELECT max(pc.recorded_at) FROM billing_flat_rate_paid_consent pc
+                         WHERE pc.contract_id = c.id))
+            """)
+        .param("contract", contractId)
+        .query(Boolean.class)
+        .single();
+  }
+
   public boolean flatRatePaidConsentChargeable(long purchaseConsentId) {
     return jdbcClient
         .sql(
@@ -759,6 +784,10 @@ public class BillingQueryRepository {
   }
 
   public boolean hasInProgressPayment(long officeId) {
+    return hasInProgressInvoice(officeId) || new HeldChargeOrders(jdbcClient).onOffice(officeId);
+  }
+
+  public boolean hasInProgressInvoice(long officeId) {
     Integer count =
         jdbcClient
             .sql(

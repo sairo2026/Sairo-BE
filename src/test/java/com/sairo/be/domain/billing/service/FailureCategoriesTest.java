@@ -8,6 +8,7 @@ import java.time.Instant;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class FailureCategoriesTest {
 
@@ -36,6 +37,50 @@ class FailureCategoriesTest {
     assertThat(FailureCategories.from(code)).isEqualTo(expected);
   }
 
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "INVALID_STOPPED_CARD",
+        "INVALID_REJECT_CARD",
+        "INVALID_CARD_EXPIRATION",
+        "INVALID_CARD_NUMBER",
+        "INVALID_BILL_KEY_REQUEST",
+        "NOT_SUPPORTED_CARD_TYPE",
+        "NOT_SUPPORTED_INSTALLMENT_PLAN_CARD_OR_MERCHANT",
+        "INVALID_CARD_INSTALLMENT_PLAN",
+        "NOT_MATCHES_CUSTOMER_KEY",
+        "BELOW_MINIMUM_AMOUNT",
+        "NOT_REGISTERED_CARD_COMPANY",
+        "NOT_SUPPORTED_MONTHLY_INSTALLMENT_PLAN",
+        "INVALID_CARD_LOST_OR_STOLEN",
+        "REJECT_CARD_PAYMENT",
+        "REJECT_ACCOUNT_PAYMENT",
+        "REJECT_CARD_COMPANY",
+        "EXCEED_MAX_AUTH_COUNT",
+        "KYC_BLOCKED",
+        "NOT_FOUND_BILLING"
+      })
+  void 자동결제_승인_문서의_카드_거절은_모두_확정_거절이다(String code) {
+    assertThat(FailureCategories.isConfirmedDecline(code)).isTrue();
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "DUPLICATED_ORDER_ID",
+        "INVALID_REQUEST",
+        "PROVIDER_ERROR",
+        "CARD_PROCESSING_ERROR",
+        "ALREADY_PROCESSED_PAYMENT",
+        "FAILED_CARD_COMPANY_RESPONSE",
+        "NOT_FOUND",
+        "CANCELED",
+        "UNKNOWN"
+      })
+  void 승인_여부를_알_수_없는_사유는_확정_거절이_아니다(String code) {
+    assertThat(FailureCategories.isConfirmedDecline(code)).isFalse();
+  }
+
   @Test
   void 한도초과_잔액부족_거절은_안내_사유도_잔액_한도_부족이다() {
     assertThat(FailureCategories.label(FailureCategories.from("REJECT_CARD_PAYMENT")))
@@ -59,6 +104,60 @@ class FailureCategoriesTest {
         .isEqualTo(d0.plus(Duration.ofDays(7)));
     assertThat(FailureCategories.nextRetryAt(d0, 4, FailureCategory.OTHER)).isNull();
     assertThat(FailureCategories.nextRetryAt(d0, 0, FailureCategory.OTHER)).isNull();
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "INVALID_STOPPED_CARD, true",
+    "INVALID_REJECT_CARD, true",
+    "INVALID_CARD, true",
+    "INVALID_CARD_EXPIRATION, true",
+    "INVALID_CARD_NUMBER, true",
+    "INVALID_CARD_PASSWORD, true",
+    "INVALID_CARD_IDENTITY, true",
+    "INVALID_CARD_LOST_OR_STOLEN, true",
+    "INVALID_PASSWORD, true",
+    "NOT_SUPPORTED_CARD_TYPE, true",
+    "NOT_REGISTERED_CARD_COMPANY, true",
+    "REJECT_CARD_PAYMENT, true",
+    "REJECT_ACCOUNT_PAYMENT, true",
+    "REJECT_CARD_COMPANY, true",
+    "EXCEED_MAX_AUTH_COUNT, true",
+    "EXCEED_MAX_AMOUNT, true",
+    "EXCEED_MAX_PAYMENT_AMOUNT, true",
+    "EXCEED_MAX_DAILY_PAYMENT_COUNT, true",
+    "EXCEED_MAX_ONE_DAY_AMOUNT, true",
+    "EXCEED_MAX_MONTHLY_PAYMENT_AMOUNT, true",
+    "EXCEED_MAX_ONE_DAY_WITHDRAW_AMOUNT, true",
+    "EXCEED_MAX_ONE_TIME_WITHDRAW_AMOUNT, true",
+    "KYC_BLOCKED, true",
+    "FDS_ERROR, false",
+    "ABORTED, false",
+    "CHARGE_NOT_FOUND, false",
+    "EXCEED_UNKNOWN_CASE, false",
+    "RELEASED_BY_OPERATOR, true",
+    "NOT_FOUND, false",
+    "UNKNOWN, false",
+    "INVALID_REQUEST, false",
+    "REQUEST_TIMEOUT, false",
+    "CANCELED, false",
+    "EXPIRED, false",
+    "DUPLICATED_ORDER_ID, false",
+    "ALREADY_PROCESSED_PAYMENT, false",
+    "ALREADY_PROCESSING_REQUEST, false",
+    "PROVIDER_ERROR, false",
+    "CARD_PROCESSING_ERROR, false",
+    "FAILED_CARD_COMPANY_RESPONSE, false",
+    "FORBIDDEN_CONSECUTIVE_REQUEST, false",
+    "INVALID_BILL_KEY_REQUEST, true",
+    "NOT_MATCHES_CUSTOMER_KEY, true",
+    "NOT_FOUND_BILLING_KEY, false",
+    "EXCEED_MAX_QUERY_LIMIT, false",
+    "EXCEED_MAX_REFUND_AMOUNT, false",
+    ", false"
+  })
+  void 카드사가_분명히_거절한_코드만_확정_거절로_본다(String code, boolean expected) {
+    assertThat(FailureCategories.isConfirmedDecline(code)).isEqualTo(expected);
   }
 
   @Test

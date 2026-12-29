@@ -1,5 +1,6 @@
 package com.sairo.be.domain.billing.service;
 
+import com.sairo.be.domain.billing.entity.BillingCustomer;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
@@ -75,11 +76,9 @@ public class GeneralFlatRateEvidence {
       boolean reconsent,
       Instant schedule,
       String lastFour) {
-    if (lastFour == null || !lastFour.matches("[0-9]{4}")) {
-      return null;
-    }
     Map<String, String> fields = baseFields(officeId, plan, seats, amount, vat, terms);
-    fields.put("결제수단 표시", "끝 네 자리 " + lastFour + " 카드");
+    String fullLastFour = BillingCustomer.fullLastFour(lastFour);
+    fields.put("결제수단 표시", fullLastFour == null ? "등록한 카드" : "끝 네 자리 " + fullLastFour + " 카드");
     fields.put("갱신 일정", "첫 결제 성공 또는 확정된 현재 결제 주기를 기준으로 한 달마다");
     if (reconsent) {
       fields.put(

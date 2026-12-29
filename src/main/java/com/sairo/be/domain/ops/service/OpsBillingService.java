@@ -8,10 +8,12 @@ import com.sairo.be.domain.billing.dto.WithdrawalOriginals.Schedule;
 import com.sairo.be.domain.billing.entity.RefundReasonCode;
 import com.sairo.be.domain.billing.entity.RefundRequest;
 import com.sairo.be.domain.billing.entity.RefundStatus;
+import com.sairo.be.domain.billing.repository.HeldChargeOrders;
 import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository;
 import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Channel;
 import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Decision;
 import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Determination;
+import com.sairo.be.domain.billing.service.BillingChargeService;
 import com.sairo.be.domain.billing.service.RefundProcessingService;
 import com.sairo.be.domain.billing.service.RefundProcessingService.ManualResolution;
 import com.sairo.be.domain.billing.service.RefundProcessingService.PgCheckDecision;
@@ -68,11 +70,15 @@ import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 결제담당의 청구서 조회, 환불 검토·PG 취소 실행, PG 거래 대사, 세금계산서·현금영수증 발급 기록이다(OPS-06·14). 환불 산정과 PG 호출은 billing의
@@ -118,7 +124,11 @@ public class OpsBillingService {
   private final OpsAuditLogRepository auditLog;
   private final RetentionRuleLookup retentionRules;
   private final OperatorStepUpState stepUp;
+  private final HeldChargeOrders heldOrders;
+  private final BillingChargeService charges;
+  private final TransactionTemplate transactionTemplate;
   private final Clock clock;
+  private final boolean heldOrderReleaseEnabled;
 
   public OpsBillingService(
       OpsBillingRepository billing,
@@ -129,7 +139,11 @@ public class OpsBillingService {
       OpsAuditLogRepository auditLog,
       RetentionRuleLookup retentionRules,
       OperatorStepUpState stepUp,
-      Clock clock) {
+      HeldChargeOrders heldOrders,
+      BillingChargeService charges,
+      TransactionTemplate transactionTemplate,
+      Clock clock,
+      @Value("${sairo.billing.held-order-release-enabled:false}") boolean heldOrderReleaseEnabled) {
     this.billing = billing;
     this.refunds = refunds;
     this.legalWithdrawals = legalWithdrawals;
@@ -138,7 +152,11 @@ public class OpsBillingService {
     this.auditLog = auditLog;
     this.retentionRules = retentionRules;
     this.stepUp = stepUp;
+    this.heldOrders = heldOrders;
+    this.charges = charges;
+    this.transactionTemplate = transactionTemplate;
     this.clock = clock;
+    this.heldOrderReleaseEnabled = heldOrderReleaseEnabled;
   }
 
   // 청구서
@@ -737,10 +755,58 @@ public class OpsBillingService {
     return PageResponse.of(items, page.page(), page.size(), billing.countEntries(filter));
   }
 
-  @Transactional
   public ReconciliationResolveResponse resolve(
       long operatorId, long entryId, ReconciliationResolveRequest body) {
+    ReconciliationRow entry = billing.entry(entryId).orElseThrow(OpsBillingService::notFound);
+    long assignee = requireResolvable(entry, operatorId, body);
+    List<Long> openEntries =
+        entry.pgOrderId() == null ? List.of() : heldOrders.openEntryIds(entry.pgOrderId());
+    Optional<HeldChargeOrders.Order> held = heldOrder(entry);
+    if (held.isPresent()) {
+      if (!heldOrderReleaseEnabled) {
+        throw BusinessException.withDetails(
+            ErrorCode.PAYMENT_VERIFYING,
+            Map.of("reason", "RELEASE_DISABLED", "reasonText", "보류한 결제의 해소를 아직 열지 않았습니다."));
+      }
+      charges.requireReleasable(held.get());
+    }
+    return transactionTemplate.execute(
+        status -> resolveLocked(operatorId, assignee, entryId, body, held, openEntries));
+  }
+
+  private ReconciliationResolveResponse resolveLocked(
+      long operatorId,
+      long assignee,
+      long entryId,
+      ReconciliationResolveRequest body,
+      Optional<HeldChargeOrders.Order> held,
+      List<Long> openEntries) {
+    String previousReason = held.map(order -> charges.release(order, openEntries)).orElse(null);
     ReconciliationRow entry = billing.lockEntry(entryId).orElseThrow(OpsBillingService::notFound);
+    requireResolvable(entry, operatorId, body);
+    if (held.isEmpty() && heldOrder(entry).isPresent()) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+    String reason = body.differenceReason().strip();
+    String evidence = body.resolutionEvidence().strip();
+    billing.resolveEntry(
+        entryId,
+        reason,
+        previousReason == null ? evidence : evidence + " (이전 실패 사유 " + previousReason + ")",
+        assignee,
+        now);
+    if (held.isPresent()) {
+      heldOrders.closeEntries(openEntries, reason, evidence, now);
+    }
+    auditLog.insert(
+        operatorId, "RECONCILIATION_RESOLVED", "RECONCILIATION_ENTRY", entryId, reason, now);
+    return new ReconciliationResolveResponse(
+        entryId, entry.status(), reason, evidence, assignee, toDisplayOffset(now));
+  }
+
+  private long requireResolvable(
+      ReconciliationRow entry, long operatorId, ReconciliationResolveRequest body) {
     if (entry.status().equals("MATCHED") || entry.resolvedAt() != null) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
@@ -748,14 +814,13 @@ public class OpsBillingService {
     if (!accounts.isActiveWithRole(assignee, OperatorRole.BILLING)) {
       throw new BusinessException(ErrorCode.ASSIGNEE_NOT_ELIGIBLE);
     }
-    Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
-    String reason = body.differenceReason().strip();
-    String evidence = body.resolutionEvidence().strip();
-    billing.resolveEntry(entryId, reason, evidence, assignee, now);
-    auditLog.insert(
-        operatorId, "RECONCILIATION_RESOLVED", "RECONCILIATION_ENTRY", entryId, reason, now);
-    return new ReconciliationResolveResponse(
-        entryId, entry.status(), reason, evidence, assignee, toDisplayOffset(now));
+    return assignee;
+  }
+
+  private Optional<HeldChargeOrders.Order> heldOrder(ReconciliationRow entry) {
+    return entry.pgOrderId() == null || entry.refundRequestId() != null
+        ? Optional.empty()
+        : heldOrders.byOrder(entry.pgOrderId());
   }
 
   // 증빙

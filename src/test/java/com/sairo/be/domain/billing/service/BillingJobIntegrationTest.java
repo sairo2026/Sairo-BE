@@ -183,6 +183,8 @@ class BillingJobIntegrationTest extends AuthIntegrationTestBase {
     String orderId =
         jdbcTemplate.queryForObject("SELECT pg_order_id FROM billing_charge_attempt", String.class);
     gateway.resolve(orderId, PaymentStatus.SUCCEEDED);
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = attempted_at - interval '5 minutes'");
     jobService.runReconciliation();
     assertThat(jdbcTemplate.queryForObject("SELECT status FROM billing_invoice", String.class))
         .isEqualTo("PAID");
@@ -194,7 +196,7 @@ class BillingJobIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
-  void 확인_중인_결제가_실패로_확인되면_청구서와_시도를_실패로_바꾸고_진행_중이면_그대로_둔다() {
+  void 확인_중인_결제는_조회에서_거절이_나와도_실패로_닫지_않고_보류한다() {
     Ready ready = trialDue(true, true);
     gateway.respondWith(PaymentStatus.VERIFYING);
     jobService.runFirstCharges(Instant.now());
@@ -204,13 +206,16 @@ class BillingJobIntegrationTest extends AuthIntegrationTestBase {
     String orderId =
         jdbcTemplate.queryForObject("SELECT pg_order_id FROM billing_charge_attempt", String.class);
     gateway.resolve(orderId, PaymentStatus.FAILED);
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = attempted_at - interval '5 minutes'");
     jobService.runReconciliation();
     assertThat(jdbcTemplate.queryForObject("SELECT status FROM billing_invoice", String.class))
-        .isEqualTo("FAILED");
+        .isEqualTo("VERIFYING");
     assertThat(
             jdbcTemplate.queryForObject("SELECT result FROM billing_charge_attempt", String.class))
-        .isEqualTo("FAILED");
+        .isEqualTo("VERIFYING");
     assertThat(subscription(ready).get("status")).isEqualTo("ENDED");
+    assertThat(gateway.charges()).hasSize(1);
   }
 
   @Test
@@ -328,7 +333,7 @@ class BillingJobIntegrationTest extends AuthIntegrationTestBase {
     Instant periodEnd = daysFromNow(-1);
     Ready ready = activeDue(periodEnd.minus(30, ChronoUnit.DAYS), periodEnd);
     gateway.respondWith(PaymentStatus.FAILED);
-    gateway.failWithCode("EXPIRED_CARD");
+    gateway.failWithCode("INVALID_STOPPED_CARD");
     jobService.runRenewals(Instant.now());
     assertThat(
             jdbcTemplate.queryForObject(
@@ -823,16 +828,16 @@ class BillingJobIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
-  void 호출_전에_중단된_갱신은_토스에_주문이_없으면_실패로_확정하고_미납_유예로_들어간다() {
+  void 호출_전에_중단된_갱신은_토스에_주문이_없어도_실패로_확정하지_않고_보류한다() {
     Crashed crashed = crashedRenewal(Duration.ofHours(2));
     gateway.reset();
 
     jobService.recoverInterruptedCharges(Instant.now());
     jobService.runReconciliation();
 
-    assertThat(invoiceStatus()).isEqualTo("FAILED");
-    assertThat(attemptResult()).isEqualTo("FAILED");
-    assertThat(subscription(crashed.ready()).get("status")).isEqualTo("PAST_DUE_GRACE");
+    assertThat(invoiceStatus()).isEqualTo("VERIFYING");
+    assertThat(attemptResult()).isEqualTo("VERIFYING");
+    assertThat(subscription(crashed.ready()).get("status")).isEqualTo("ACTIVE");
     assertThat(gateway.charges()).isEmpty();
     assertThat(count("SELECT count(*) FROM billing_charge_attempt")).isEqualTo(1);
   }
