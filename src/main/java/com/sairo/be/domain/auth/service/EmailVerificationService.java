@@ -23,7 +23,6 @@ import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import lombok.extern.slf4j.Slf4j;
@@ -108,10 +107,9 @@ public class EmailVerificationService {
   }
 
   private void sendCurrentSignupLink(String email, String token) {
-    Instant now = clock.instant();
     if (tokenRepository
         .findByTokenHash(HmacSupport.sha256Hex(token))
-        .filter(stored -> stored.stateAt(now) == EmailVerificationToken.State.PENDING)
+        .filter(stored -> stored.stateAt(clock.instant()) == EmailVerificationToken.State.PENDING)
         .isEmpty()) {
       log.info("AUTH_BACKGROUND_STALE task=signup-email-link");
       return;
