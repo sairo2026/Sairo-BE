@@ -23,6 +23,7 @@ import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.WorkAssignmentEvents;
+import com.sairo.be.global.support.WorkHandoffSwitch;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
@@ -52,6 +53,7 @@ public class OpenTaskService {
   private final IdempotentRequests idempotentRequests;
   private final NotificationPublisher notificationPublisher;
   private final MemberDisplayNames displayNames;
+  private final WorkHandoffSwitch handoff;
   private final Clock clock;
 
   public OpenTaskService(
@@ -63,6 +65,7 @@ public class OpenTaskService {
       IdempotentRequests idempotentRequests,
       NotificationPublisher notificationPublisher,
       MemberDisplayNames displayNames,
+      WorkHandoffSwitch handoff,
       Clock clock) {
     this.repository = repository;
     this.workRepository = workRepository;
@@ -72,14 +75,16 @@ public class OpenTaskService {
     this.idempotentRequests = idempotentRequests;
     this.notificationPublisher = notificationPublisher;
     this.displayNames = displayNames;
+    this.handoff = handoff;
     this.clock = clock;
   }
 
   @Transactional(readOnly = true)
   public OpenTaskList list(StaffPrincipal principal, String cursor, Integer size) {
     int limit = PageQuery.of(null, size).size();
+    Long before = WorkInput.idCursor(cursor);
     List<Row> rows =
-        repository.waiting(principal.officeId(), WorkInput.idCursor(cursor), limit + 1);
+        handoff.enabled() ? repository.waiting(principal.officeId(), before, limit + 1) : List.of();
     boolean hasNext = rows.size() > limit;
     List<Row> page = hasNext ? rows.subList(0, limit) : rows;
     Map<Long, String> names =
@@ -108,6 +113,7 @@ public class OpenTaskService {
 
   @Transactional
   public OpenTaskState create(StaffPrincipal principal, String idempotencyKey, JsonNode body) {
+    handoff.requireEnabled();
     CustomerInput.requireObject(body, CREATE_KEYS);
     caller(principal);
     return idempotentRequests.execute(
@@ -129,6 +135,7 @@ public class OpenTaskService {
 
   @Transactional
   public OpenTaskState open(StaffPrincipal principal, Long taskId, long version) {
+    handoff.requireEnabled();
     Member caller = caller(principal);
     Target target = lock(principal, taskId);
     requireVersion(target, version);
@@ -158,6 +165,7 @@ public class OpenTaskService {
   @Transactional
   public OpenTaskState take(
       StaffPrincipal principal, Long taskId, long version, String idempotencyKey) {
+    handoff.requireEnabled();
     caller(principal);
     return idempotentRequests.execute(
         principal,
@@ -190,6 +198,7 @@ public class OpenTaskService {
 
   @Transactional
   public OpenTaskState putBack(StaffPrincipal principal, Long taskId, long version) {
+    handoff.requireEnabled();
     Member caller = caller(principal);
     Target target = lock(principal, taskId);
     State state = repository.find(principal.officeId(), taskId).orElse(null);

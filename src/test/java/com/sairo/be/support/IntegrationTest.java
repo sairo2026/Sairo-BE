@@ -32,6 +32,7 @@ import org.springframework.test.context.TestPropertySource;
       "sairo.customer.inquiry-enabled=true",
       "sairo.record-scope.settings-enabled=true",
       "sairo.quick-record.unclassified-property-enabled=true",
-      "sairo.task.site-visit-kind-enabled=true"
+      "sairo.task.site-visit-kind-enabled=true",
+      "sairo.work.handoff-enabled=true"
     })
 public @interface IntegrationTest {}

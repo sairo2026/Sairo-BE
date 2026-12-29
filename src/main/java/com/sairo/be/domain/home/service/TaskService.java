@@ -42,6 +42,7 @@ import com.sairo.be.global.support.StatusFilter;
 import com.sairo.be.global.support.TaskKinds;
 import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.WorkAssignmentEvents;
+import com.sairo.be.global.support.WorkHandoffSwitch;
 import java.time.Clock;
 import java.time.DateTimeException;
 import java.time.Instant;
@@ -104,6 +105,7 @@ public class TaskService {
   private final RecordScope recordScope;
   private final IdempotentRequests idempotentRequests;
   private final TaskKinds taskKinds;
+  private final WorkHandoffSwitch handoff;
   private final Clock clock;
 
   public TaskService(
@@ -116,6 +118,7 @@ public class TaskService {
       RecordScope recordScope,
       IdempotentRequests idempotentRequests,
       TaskKinds taskKinds,
+      WorkHandoffSwitch handoff,
       Clock clock) {
     this.repository = repository;
     this.assistantAssignments = assistantAssignments;
@@ -126,6 +129,7 @@ public class TaskService {
     this.recordScope = recordScope;
     this.idempotentRequests = idempotentRequests;
     this.taskKinds = taskKinds;
+    this.handoff = handoff;
     this.clock = clock;
   }
 
@@ -770,7 +774,7 @@ public class TaskService {
             : TimeRules.toDisplayOffset(attribution.createdAt()),
         origin,
         origin == null ? null : names.get(origin),
-        revealWho ? openTask(attribution, names) : null,
+        revealWho && handoff.enabled() ? openTask(attribution, names) : null,
         taskKinds.shown(row.taskKind()),
         TaskImportance.nameOf(row.importance()));
   }

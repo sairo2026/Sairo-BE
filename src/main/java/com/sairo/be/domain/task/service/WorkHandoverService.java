@@ -37,6 +37,7 @@ import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.WorkAssignmentEvents;
+import com.sairo.be.global.support.WorkHandoffSwitch;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -76,6 +77,7 @@ public class WorkHandoverService {
   private final IdempotentRequests idempotentRequests;
   private final NotificationPublisher notificationPublisher;
   private final MemberDisplayNames displayNames;
+  private final WorkHandoffSwitch handoff;
   private final Clock clock;
 
   public WorkHandoverService(
@@ -87,6 +89,7 @@ public class WorkHandoverService {
       IdempotentRequests idempotentRequests,
       NotificationPublisher notificationPublisher,
       MemberDisplayNames displayNames,
+      WorkHandoffSwitch handoff,
       Clock clock) {
     this.repository = repository;
     this.workRepository = workRepository;
@@ -96,6 +99,7 @@ public class WorkHandoverService {
     this.idempotentRequests = idempotentRequests;
     this.notificationPublisher = notificationPublisher;
     this.displayNames = displayNames;
+    this.handoff = handoff;
     this.clock = clock;
   }
 
@@ -142,6 +146,9 @@ public class WorkHandoverService {
     Long from = CustomerInput.requiredLong(body, "fromMembershipId");
     Long to = CustomerInput.requiredLong(body, "toMembershipId");
     boolean leave = leave(body);
+    if (leave) {
+      handoff.requireEnabled();
+    }
     LocalDate returnOn = CustomerInput.optionalDate(body, "returnOn");
     Long delegationId = CustomerInput.optionalLong(body, "delegationId");
     List<Ref> items = WorkInput.items(body, true, WorkInput.HANDOVER_TYPES);
@@ -249,6 +256,7 @@ public class WorkHandoverService {
   @Transactional
   public ReturnResult returnDelegation(
       StaffPrincipal principal, Long delegationId, String idempotencyKey) {
+    handoff.requireEnabled();
     officeLock.lockExclusive(principal.officeId());
     requireOwner(principal);
     ReturnResult result =
