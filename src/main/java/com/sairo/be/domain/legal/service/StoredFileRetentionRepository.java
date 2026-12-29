@@ -87,7 +87,11 @@ public class StoredFileRetentionRepository {
   }
 
   Optional<StoredFileDeletionLease> tryDeletionLease(long id) {
-    return StoredFileDeletionLease.tryOpen(connectionDetails, id);
+    return StoredFileDeletionLease.tryDelete(connectionDetails, id);
+  }
+
+  Optional<StoredFileDeletionLease> tryHoldLease(long id) {
+    return StoredFileDeletionLease.tryHold(connectionDetails, id);
   }
 
   public int sync(String targetType) {

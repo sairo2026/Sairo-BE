@@ -439,8 +439,8 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 해제가_끝나기_전의_삭제는_기다렸다가_해제가_끝난_뒤에만_지운다() throws Exception {
-    long id = registration(applicant(), 40, "reg/release-first.pdf");
+  void 해제가_끝나기_전의_정기_삭제는_기다렸다가_해제가_끝난_뒤에만_지운다() throws Exception {
+    long id = registration(applicant(), 40, "reg/release-sweep.pdf");
     service(false).sweep();
     long retentionId = retentionId("REGISTRATION_EVIDENCE", id);
     long operatorId = operatorId();
@@ -456,12 +456,42 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
                     operatorId, retentionId, new ReleaseRequest("끝", version), steppedUp());
                 Set<Integer> backends = ConcurrentHashMap.newKeySet();
                 var running = pool.submit(() -> tracked(backends).sweep());
+                int waiting = LockWaits.awaitRowWaiter(jdbcTemplate, running);
+                assertThat(backends).contains(waiting);
+                assertThat(objectStorage.find("reg/release-sweep.pdf")).isPresent();
+                return running;
+              });
+      assertThat(sweep.get(60, TimeUnit.SECONDS).deleted()).isEqualTo(1);
+    }
+    assertThat(objectStorage.find("reg/release-sweep.pdf")).isEmpty();
+  }
+
+  @Test
+  void 해제가_끝나기_전의_삭제는_기다렸다가_해제가_끝난_뒤에만_지운다() throws Exception {
+    long id = registration(applicant(), 40, "reg/release-first.pdf");
+    service(false).sweep();
+    long retentionId = retentionId("REGISTRATION_EVIDENCE", id);
+    long operatorId = operatorId();
+    long version =
+        opsService
+            .hold(operatorId, retentionId, new HoldRequest("분쟁", 30, null), steppedUp())
+            .holdVersion();
+    try (var pool = Executors.newSingleThreadExecutor()) {
+      Future<StoredFileRetentionService.Outcome> deletion =
+          transaction.execute(
+              status -> {
+                opsService.release(
+                    operatorId, retentionId, new ReleaseRequest("끝", version), steppedUp());
+                Set<Integer> backends = ConcurrentHashMap.newKeySet();
+                var running =
+                    pool.submit(() -> tracked(backends).process(retentionId, clock.instant()));
                 int waiting = LockWaits.awaitAdvisoryWaiter(jdbcTemplate, running, HOLD_SCOPE);
                 assertThat(backends).contains(waiting);
                 assertThat(objectStorage.find("reg/release-first.pdf")).isPresent();
                 return running;
               });
-      assertThat(sweep.get(60, TimeUnit.SECONDS).deleted()).isEqualTo(1);
+      assertThat(deletion.get(60, TimeUnit.SECONDS))
+          .isEqualTo(StoredFileRetentionService.Outcome.DELETED);
     }
     assertThat(objectStorage.find("reg/release-first.pdf")).isEmpty();
   }

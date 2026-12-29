@@ -264,7 +264,7 @@ public class StoredFileRetentionService {
   public <T> T withOriginalsChecked(long id, Function<OriginalCheck, T> work) {
     StoredFileDeletionLease lease;
     try {
-      lease = repository.tryDeletionLease(id).orElse(null);
+      lease = repository.tryHoldLease(id).orElse(null);
     } catch (DataAccessException e) {
       log.warn("{}_LEASE_FAILED retentionId={} reason={}", LOG_TOKEN, id, errorCode(e));
       return work.apply(refused(ErrorCode.SERVICE_UNAVAILABLE));

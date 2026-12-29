@@ -28,7 +28,16 @@ public final class StoredFileDeletionLease implements AutoCloseable {
     this.client = JdbcClient.create(new SingleConnectionDataSource(connection, true));
   }
 
-  static Optional<StoredFileDeletionLease> tryOpen(JdbcConnectionDetails details, long id) {
+  static Optional<StoredFileDeletionLease> tryDelete(JdbcConnectionDetails details, long id) {
+    return tryOpen(details, "pg_try_advisory_lock", id);
+  }
+
+  static Optional<StoredFileDeletionLease> tryHold(JdbcConnectionDetails details, long id) {
+    return tryOpen(details, "pg_try_advisory_lock_shared", id);
+  }
+
+  private static Optional<StoredFileDeletionLease> tryOpen(
+      JdbcConnectionDetails details, String function, long id) {
     Properties properties = new Properties();
     properties.setProperty("user", details.getUsername());
     properties.setProperty("password", details.getPassword());
@@ -44,7 +53,7 @@ public final class StoredFileDeletionLease implements AutoCloseable {
       throw new DataAccessResourceFailureException("파일 삭제 잠금 연결을 열지 못했습니다.", e);
     }
     try {
-      if (lease.tryLock("pg_try_advisory_lock", FILE_KEY + id)) {
+      if (lease.tryLock(function, FILE_KEY + id)) {
         return Optional.of(lease);
       }
     } catch (RuntimeException e) {
