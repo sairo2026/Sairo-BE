@@ -26,6 +26,7 @@ class ClosedFeatureIntegrationTest extends CustomerIntegrationTestBase {
   @DynamicPropertySource
   static void closeFeatures(DynamicPropertyRegistry registry) {
     registry.add("sairo.customer.inquiry-enabled", () -> "false");
+    registry.add("sairo.record-scope.settings-enabled", () -> "false");
     registry.add("sairo.quick-record.unclassified-property-enabled", () -> "false");
   }
 
@@ -50,6 +51,9 @@ class ClosedFeatureIntegrationTest extends CustomerIntegrationTestBase {
         .andExpect(jsonPath("$.matchExclusion").value(false))
         .andExpect(jsonPath("$.propertyBuildingName").value(false))
         .andExpect(jsonPath("$.contactDetails").value(true))
+        .andExpect(jsonPath("$.taskDetail").value(true))
+        .andExpect(jsonPath("$.recordScope").value(false))
+        .andExpect(jsonPath("$.myRecordScope").value("ALL"))
         .andExpect(jsonPath("$.quickRecords").value(true));
     assertError(
         mockMvc.perform(jsonPostAs(url + "/inquiries", "{\"role\":\"DEMAND\"}", cookie)),
@@ -93,5 +97,22 @@ class ClosedFeatureIntegrationTest extends CustomerIntegrationTestBase {
                 cookie))
         .andExpect(status().isCreated())
         .andExpect(jsonPath("$.unclassified").value(false));
+  }
+
+  @Test
+  void 범위_설정이_닫혀_있으면_저장은_거절하고_조회와_미리보기는_ALL로_답한다() throws Exception {
+    String url = "/api/offices/current/record-scope";
+    String body = "{\"staffScope\":\"ASSIGNED_AND_SHARED\",\"members\":[]}";
+    assertError(
+        mockMvc.perform(jsonPutAs(url, body, cookie, null).header("If-Match", "1")),
+        ErrorCode.FEATURE_NOT_OPEN);
+    mockMvc
+        .perform(authedGet(url, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.staffScope").value("ALL"))
+        .andExpect(jsonPath("$.version").value(1));
+    mockMvc.perform(jsonPostAs(url + "/preview", body, cookie)).andExpect(status().isOk());
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM office_record_scope", Long.class))
+        .isZero();
   }
 }

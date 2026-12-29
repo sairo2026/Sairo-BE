@@ -58,7 +58,7 @@ public class RecordScope {
       return false;
     }
     RequestAttributes request = RequestContextHolder.getRequestAttributes();
-    String key = NARROWED + principal.officeId();
+    String key = NARROWED + principal.membershipId();
     if (request != null
         && request.getAttribute(key, RequestAttributes.SCOPE_REQUEST) instanceof Boolean known) {
       return known;
@@ -66,8 +66,11 @@ public class RecordScope {
     boolean narrowed =
         jdbcClient
             .sql(
-                "SELECT EXISTS (SELECT 1 FROM office_record_scope WHERE office_id = :office AND"
-                    + " staff_scope = 'ASSIGNED_AND_SHARED')")
+                "SELECT coalesce((SELECT staff_scope FROM office_record_scope_member WHERE"
+                    + " membership_id = :member AND office_id = :office), (SELECT staff_scope FROM"
+                    + " office_record_scope WHERE office_id = :office), 'ALL') ="
+                    + " 'ASSIGNED_AND_SHARED'")
+            .param("member", principal.membershipId())
             .param("office", principal.officeId())
             .query(Boolean.class)
             .single();

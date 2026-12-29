@@ -20,4 +20,9 @@ public record WorkFeaturesResponse(
     boolean propertyFieldSearch,
     boolean coverPhoto,
     boolean matchExclusion,
-    boolean propertyBuildingName) {}
+    boolean propertyBuildingName,
+    boolean taskDetail,
+    @Schema(
+            allowableValues = {"ALL", "ASSIGNED_AND_SHARED"},
+            description = "지금 로그인한 사람에게 적용되는 기록 범위. 대표는 항상 ALL")
+        String myRecordScope) {}

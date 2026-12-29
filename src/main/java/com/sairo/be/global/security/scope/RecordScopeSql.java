@@ -65,6 +65,10 @@ public final class RecordScopeSql {
             + " END";
   }
 
+  public static String hiddenFrom(Target target, String alias, String column, String member) {
+    return "NOT " + holder(alias, column, target, Level.VIEW).replace(":" + MEMBER, member);
+  }
+
   static String allowed(Target target, String id, Level level) {
     return switch (target) {
       case CUSTOMER ->

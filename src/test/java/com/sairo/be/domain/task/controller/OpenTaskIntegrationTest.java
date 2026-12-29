@@ -261,7 +261,7 @@ class OpenTaskIntegrationTest extends CustomerIntegrationTestBase {
         .containsExactlyInAnyOrder(
             "targetType",
             "targetId",
-            "previousAssigneeMembershipId",
+            "previousMembershipId",
             "assigneeMembershipId",
             "version",
             "changed");
