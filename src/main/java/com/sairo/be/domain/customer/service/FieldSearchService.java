@@ -146,9 +146,13 @@ public class FieldSearchService {
     Set<Long> alive = listed.orElse(Set.of());
     List<Long> listedIds = ids.stream().filter(alive::contains).toList();
     incomplete |= cards.isEmpty() || people.isEmpty() || links.isEmpty() || contracts.isEmpty();
-    incomplete |= listed.isEmpty();
+    incomplete |= !alive.containsAll(shown);
+    List<ContractHit> listedContracts =
+        contracts.orElse(List.of()).stream()
+            .filter(hit -> !ids.contains(hit.propertyId()) || alive.contains(hit.propertyId()))
+            .toList();
     boolean moreProperties = found.size() > LIMIT;
-    boolean moreContracts = contracts.orElse(List.of()).size() > LIMIT;
+    boolean moreContracts = listedContracts.size() > LIMIT;
     incomplete |= moreProperties;
     return new FieldSearchResponse(
         propertyHits(
@@ -157,10 +161,7 @@ public class FieldSearchService {
         customerHits(linked.customers(), linked.properties(), alive),
         matches.more(),
         incomplete,
-        contracts.orElse(List.of()).stream()
-            .limit(LIMIT)
-            .filter(hit -> !ids.contains(hit.propertyId()) || alive.contains(hit.propertyId()))
-            .toList(),
+        listedContracts.stream().limit(LIMIT).toList(),
         moreContracts);
   }
 

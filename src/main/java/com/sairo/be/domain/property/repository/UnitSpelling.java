@@ -3,7 +3,7 @@ package com.sairo.be.domain.property.repository;
 public final class UnitSpelling {
 
   private static final String START = "(^|[^0-9])0*";
-  private static final String END = "\\s*([^0-9동층\\s]|$)";
+  private static final String END = "(?!\\s*(단지|차|평|층|동|[0-9]))(호|[\\s,()/-]|$)";
 
   private UnitSpelling() {}
 
