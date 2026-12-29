@@ -19,9 +19,12 @@ import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.RecordChangeEvents;
 import com.sairo.be.global.support.TimeRules;
+import com.sairo.be.global.support.WorkAssignmentEvents;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -51,6 +54,8 @@ public class CustomerMergeService {
   private final CustomerReadRepository readRepository;
   private final CustomerGuard guard;
   private final RecordChangeEvents changeEvents;
+  private final WorkAssignmentEvents assignmentEvents;
+  private final Clock clock;
 
   public CustomerMergeService(
       CustomerRepository customerRepository,
@@ -59,7 +64,9 @@ public class CustomerMergeService {
       CustomerConsultationRevisionRepository revisionRepository,
       CustomerReadRepository readRepository,
       CustomerGuard guard,
-      RecordChangeEvents changeEvents) {
+      RecordChangeEvents changeEvents,
+      WorkAssignmentEvents assignmentEvents,
+      Clock clock) {
     this.customerRepository = customerRepository;
     this.mergeLogRepository = mergeLogRepository;
     this.consultationRepository = consultationRepository;
@@ -67,6 +74,8 @@ public class CustomerMergeService {
     this.readRepository = readRepository;
     this.guard = guard;
     this.changeEvents = changeEvents;
+    this.assignmentEvents = assignmentEvents;
+    this.clock = clock;
   }
 
   @Transactional
@@ -114,7 +123,19 @@ public class CustomerMergeService {
       throw new BusinessException(ErrorCode.SCHEDULE_CONFLICT);
     }
     Map<String, Object> before = mergeFields(primary);
+    Long previousManager = primary.getManagingMembershipId();
     adopt(primary, merged, merging);
+    if (!Objects.equals(previousManager, primary.getManagingMembershipId())) {
+      assignmentEvents.recordAssignment(
+          principal.officeId(),
+          RecordChangeEvents.CUSTOMER,
+          primaryId,
+          "ASSIGN",
+          previousManager,
+          primary.getManagingMembershipId(),
+          principal.membershipId(),
+          clock.instant());
+    }
     primary.touch();
     merged.touch();
     customerRepository.saveAndFlush(merged);
