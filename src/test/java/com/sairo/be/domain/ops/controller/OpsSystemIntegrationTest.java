@@ -8,6 +8,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.billing.service.BillingJobService;
+import com.sairo.be.domain.billing.service.SystemJobRunService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.stub.StubIntegrationProbe;
@@ -46,6 +48,8 @@ class OpsSystemIntegrationTest extends OpsConsoleTestBase {
 
   @Autowired private StubIntegrationProbe probe;
   @Autowired private StubPaymentGateway gateway;
+  @Autowired private BillingJobService billingJobs;
+  @Autowired private SystemJobRunService jobRuns;
 
   @Autowired
   @Qualifier("billingKeyCipher") private TextCipher cipher;
@@ -691,6 +695,62 @@ class OpsSystemIntegrationTest extends OpsConsoleTestBase {
           .andExpect(jsonPath("$.status").value("SUCCESS"));
       assertThat(gateway.charges()).hasSize(1);
     }
+  }
+
+  @Test
+  void 재시도_직전에_해소한_주문의_승인을_찾으면_작업을_실패로_남기고_다시_해소되면_같은_예정일로_한_번만_결제한다() {
+    Instant scheduled = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MICROS);
+    long invoiceId = pastDueInvoice(scheduled);
+    jdbcTemplate.update(
+        "INSERT INTO billing_charge_attempt (invoice_id, attempt_no, attempted_at, result,"
+            + " failure_reason, pg_order_id, idempotency_key, resolved_at, pg_environment,"
+            + " pg_merchant_id, pg_credential_ref) VALUES (?, 1, now() - interval '2 hours',"
+            + " 'FAILED', 'RELEASED_BY_OPERATOR', 'ORDER-LATE', ?, now(), 'TEST', 'sairo-stub',"
+            + " 'sairo-stub-credential')",
+        invoiceId,
+        UUID.randomUUID().toString());
+    gateway.recordApproval("ORDER-LATE", "late-payment-key", 39_900);
+
+    billingJobs.runRetries(Instant.now());
+    billingJobs.runRetries(Instant.now());
+
+    assertThat(gateway.charges()).isEmpty();
+    assertThat(retryJob()).isEqualTo("FAILED:PAYMENT_VERIFYING:1");
+
+    gateway.recordCanceledApproval("ORDER-LATE", 39_900);
+    assertThat(
+            jdbcTemplate.update(
+                "UPDATE billing_reconciliation_entry SET resolved_at = now(),"
+                    + " resolution_evidence = '취소 확인' WHERE pg_order_id = 'ORDER-LATE'"))
+        .isEqualTo(1);
+    billingJobs.runRetries(Instant.now());
+    billingJobs.runRetries(Instant.now());
+
+    assertThat(gateway.charges()).hasSize(1);
+    assertThat(gateway.charges().getFirst().orderId()).isNotEqualTo("ORDER-LATE");
+    assertThat(retryJob()).isEqualTo("SUCCESS::2");
+  }
+
+  @Test
+  void 재시도를_고른_뒤_청구서가_확인_중이_되면_보내지_않고_작업을_실패로_남긴다() {
+    Instant scheduled = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MICROS);
+    long invoiceId = pastDueInvoice(scheduled);
+    String key = "retry:" + invoiceId + ":" + scheduled.getEpochSecond();
+    insertFailedRun("billing-retry", key);
+    Runnable work = billingJobs.rerunWork("billing-retry", key, Instant.now()).orElseThrow();
+    jdbcTemplate.update("UPDATE billing_invoice SET status = 'VERIFYING' WHERE id = ?", invoiceId);
+
+    assertThat(jobRuns.rerunFailed(key, work)).isEqualTo(SystemJobRunService.RerunOutcome.FAILED);
+
+    assertThat(gateway.charges()).isEmpty();
+    assertThat(retryJob()).isEqualTo("FAILED:PAYMENT_VERIFYING:2");
+  }
+
+  private String retryJob() {
+    return jdbcTemplate.queryForObject(
+        "SELECT status || ':' || COALESCE(error_code, '') || ':' || attempt_count"
+            + " FROM system_job_run WHERE job_name = 'billing-retry'",
+        String.class);
   }
 
   @Test

@@ -213,6 +213,15 @@ class OpsInternalTestIntegrationTest extends OpsConsoleTestBase {
         "UPDATE billing_reconciliation_entry SET resolved_at = now(),"
             + " resolution_evidence = '확인' WHERE pg_order_id = ?",
         order);
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET failure_reason = 'RELEASED_BY_OPERATOR'"
+            + " WHERE pg_order_id = ?",
+        order);
+  }
+
+  private void leaveInvoiceUnpaid() {
+    jdbcTemplate.update(
+        "UPDATE billing_invoice SET status = 'FAILED', paid_at = NULL WHERE id = ?", invoiceId);
   }
 
   @ParameterizedTest
@@ -221,8 +230,8 @@ class OpsInternalTestIntegrationTest extends OpsConsoleTestBase {
   void 결과가_불확실하게_닫힌_결제가_있으면_며칠이_지나도_분류와_해제를_거절하고_운영자가_해소하면_허용한다(String failureReason)
       throws Exception {
     stepUp(billing);
+    leaveInvoiceUnpaid();
     closedAttempt("ORDER-UNSURE", "FAILED", failureReason);
-    closedAttempt("ORDER-LATER", "SUCCESS", null);
 
     assertError(
         post(ROOT + "/" + officeId + "/classify", reason(), billing), ErrorCode.PAYMENT_VERIFYING);
@@ -235,6 +244,21 @@ class OpsInternalTestIntegrationTest extends OpsConsoleTestBase {
     post(ROOT + "/" + officeId + "/classify", reason(), billing).andExpect(status().isOk());
 
     closedAttempt("ORDER-UNSURE-2", "FAILED", failureReason);
+    assertError(
+        post(ROOT + "/" + officeId + "/release", reason(), billing), ErrorCode.PAYMENT_VERIFYING);
+  }
+
+  @ParameterizedTest
+  @NullSource
+  @ValueSource(strings = {"NOT_FOUND", "CANCELED", "SOMETHING_UNLISTED"})
+  void 결제가_끝난_청구서에_남은_옛_불확실한_시도는_분류를_막지_않지만_승인이_발견되면_막는다(String failureReason) throws Exception {
+    stepUp(billing);
+    closedAttempt("ORDER-UNSURE", "FAILED", failureReason);
+    closedAttempt("ORDER-LATER", "SUCCESS", null);
+
+    post(ROOT + "/" + officeId + "/classify", reason(), billing).andExpect(status().isOk());
+
+    approvalFoundAtGateway("ORDER-UNSURE");
     assertError(
         post(ROOT + "/" + officeId + "/release", reason(), billing), ErrorCode.PAYMENT_VERIFYING);
   }
