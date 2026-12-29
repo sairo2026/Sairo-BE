@@ -2,6 +2,12 @@ package com.sairo.be.domain.migration.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -17,7 +23,6 @@ import com.sairo.be.support.IntegrationTest;
 import com.zaxxer.hikari.HikariDataSource;
 import jakarta.servlet.http.Cookie;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -29,17 +34,19 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.util.AopTestUtils;
 import org.springframework.test.web.servlet.RequestBuilder;
 import org.springframework.test.web.servlet.request.AbstractMockHttpServletRequestBuilder;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -50,7 +57,15 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
 
   private static final String MEMBER = "sairo_member_runtime";
   private static final String OPERATOR = "sairo_operator_runtime";
+  private static final Path DEPLOYED = Path.of("deploy/db-runtime");
+  private static final Path PENDING = Path.of("src/test/resources/db/runtime-pending");
   private static final Pattern VERSION = Pattern.compile("^apply-v(\\d+)");
+
+  private static final class Crash extends Error {
+    private Crash() {
+      super("합성 중단", null, false, false);
+    }
+  }
 
   @FunctionalInterface
   private interface Work {
@@ -60,7 +75,9 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
   @Autowired private PostgreSQLContainer postgres;
   @Autowired private DataSource dataSource;
   @Autowired private Clock clock;
-  @Autowired private ImportRunTransactions transactions;
+  @MockitoSpyBean private ImportRunTransactions transactions;
+  @MockitoSpyBean private BulkJobProcessor processor;
+  @Autowired private StaffWorkPoller poller;
   @Autowired private ImportUploadRepository uploads;
   @Autowired private ImportUploadSplitter splitter;
   @Autowired private BulkJobPurger purger;
@@ -91,9 +108,6 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     for (Path script : scripts()) {
       admin(Files.readString(script));
     }
-    admin(
-        new ClassPathResource("db/import-runtime-grants.sql")
-            .getContentAsString(StandardCharsets.UTF_8));
   }
 
   @AfterEach
@@ -104,12 +118,169 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
   }
 
   private static List<Path> scripts() throws IOException {
-    try (var files = Files.list(Path.of("deploy/db-runtime"))) {
-      return files
+    try (var deployed = Files.list(DEPLOYED);
+        var pending = Files.list(PENDING)) {
+      return Stream.concat(deployed, pending)
           .filter(path -> version(path) > 0)
           .sorted(Comparator.comparingInt(ImportRuntimeRoleIntegrationTest::version))
           .toList();
     }
+  }
+
+  private boolean verified(Path script) throws Exception {
+    try (Connection connection =
+            DriverManager.getConnection(
+                postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        var statement = connection.createStatement()) {
+      statement.execute("SET ROLE NONE");
+      String[] steps = Files.readString(script).split(";\\s*\\n", 2);
+      statement.execute(steps[0]);
+      try (var result = statement.executeQuery(steps[1])) {
+        return result.next() && result.getBoolean(1);
+      }
+    }
+  }
+
+  @Test
+  void 배포에_옮길_검증_SQL은_권한과_열과_색인이_맞을_때만_통과한다() throws Exception {
+    for (String name : List.of("136", "137", "138", "139", "140-index", "140", "158", "162")) {
+      assertThat(verified(PENDING.resolve("verify-v" + name + ".sql"))).as(name).isTrue();
+    }
+    admin("GRANT UPDATE (status) ON public.bulk_job TO " + OPERATOR);
+    assertThat(verified(PENDING.resolve("verify-v136.sql"))).isFalse();
+    admin("REVOKE INSERT ON public.import_session FROM " + MEMBER);
+    assertThat(verified(PENDING.resolve("verify-v139.sql"))).isFalse();
+  }
+
+  @Test
+  void 배포_묶음이_다루는_버전의_권한_SQL은_시험_자료에_남겨_두지_않는다() throws IOException {
+    Matcher covered =
+        Pattern.compile("(?m)^COVERED_THROUGH=(\\d+)$")
+            .matcher(Files.readString(DEPLOYED.resolve("split-apply.sh")).replace("\r", ""));
+    assertThat(covered.find()).isTrue();
+    try (var pending = Files.list(PENDING)) {
+      assertThat(pending.map(ImportRuntimeRoleIntegrationTest::version).filter(v -> v > 0))
+          .isNotEmpty()
+          .allMatch(version -> version > Integer.parseInt(covered.group(1)));
+    }
+  }
+
+  @Test
+  void 배포에_옮길_색인_SQL은_없는_색인을_모두_다시_만든다() throws Exception {
+    List<String> builds =
+        Files.readString(PENDING.resolve("build-v140.sql"))
+            .lines()
+            .filter(line -> line.startsWith("CREATE INDEX CONCURRENTLY "))
+            .toList();
+    assertThat(builds).hasSize(7);
+    for (String build : builds) {
+      admin("DROP INDEX public." + build.split(" ")[6]);
+    }
+    assertThat(verified(PENDING.resolve("verify-v140-index.sql"))).isFalse();
+    for (String build : builds) {
+      admin(build);
+    }
+    assertThat(verified(PENDING.resolve("verify-v140-index.sql"))).isTrue();
+  }
+
+  @Test
+  void 회원_서버_권한으로_죽은_실행을_모두_이어받아_끝낸다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie member = cookieOf(staffIn(owner.office(), OfficeMembershipRole.AGENT));
+    as(
+        MEMBER,
+        () -> {
+          long drafts = readyPropertyBatch(member, "P-1,합성하나,,,,,,", "P-2,합성둘,,,,,,");
+          executeBatch(member, drafts);
+          jdbcTemplate.update("UPDATE property SET address = '시험로 ' || id");
+          BulkJobProcessor items = AopTestUtils.getUltimateTargetObject(processor);
+          doThrow(new Crash())
+              .doCallRealMethod()
+              .when(items)
+              .processItem(any(), any(), anyInt(), argThat(i -> i != null && i.itemNo() == 2));
+          long job =
+              id(
+                  jsonPostAs(
+                      "/api/bulk-jobs",
+                      "{\"kind\":\"PROPERTY_ACTIVATE\",\"selection\":"
+                          + "{\"type\":\"IMPORT_BATCH\",\"batchId\":"
+                          + drafts
+                          + "}}",
+                      member),
+                  "jobId");
+          long session = id(jsonPostAs("/api/import-sessions", "{}", member), "sessionId");
+          long file = addToSession(member, session, customerCsv("C-1,가람,,,", "C-2,나래,,,"));
+          ImportRunTransactions rows = AopTestUtils.getUltimateTargetObject(transactions);
+          doThrow(new Crash())
+              .doCallRealMethod()
+              .when(rows)
+              .writeRow(any(), any(), any(), any(), eq(3), anyBoolean(), any(), any());
+          mockMvc
+              .perform(jsonPostAs("/api/import-sessions/" + session + "/execute", "", member))
+              .andExpect(status().isOk());
+          assertThat(batchStatus(file)).isEqualTo("EXECUTING");
+          assertThat(count("customer")).isEqualTo(1);
+          long upload = startUpload(member, customerCsv("C-3,다온,,,"));
+          passTenMinutes(job, file, upload);
+
+          poller.poll();
+
+          assertThat(
+                  jdbcTemplate.queryForObject(
+                      "SELECT status || ' ' || succeeded_count FROM bulk_job WHERE id = ?",
+                      String.class,
+                      job))
+              .isEqualTo("COMPLETED 2");
+          assertThat(batchStatus(file)).isEqualTo("COMPLETED");
+          assertThat(count("customer")).isEqualTo(2);
+          assertThat(
+                  jdbcTemplate.queryForObject(
+                      "SELECT status FROM import_session WHERE id = ?", String.class, session))
+              .isEqualTo("IDLE");
+          mockMvc
+              .perform(authedGet("/api/import-uploads/" + upload, member))
+              .andExpect(jsonPath("$.status").value("COMPLETED"));
+          assertThat(
+                  jdbcTemplate.queryForList(
+                      "SELECT name FROM shedlock WHERE name LIKE 'staff-work-%' ORDER BY name",
+                      String.class))
+              .contains("staff-work-bulk-job", "staff-work-import-run", "staff-work-import-upload");
+        });
+  }
+
+  private void passTenMinutes(long job, long batch, long upload) {
+    jdbcTemplate.update(
+        "UPDATE bulk_job SET updated_at = now() - interval '10 minutes' WHERE id = ?", job);
+    jdbcTemplate.update(
+        "UPDATE import_batch SET updated_at = updated_at - interval '10 minutes',"
+            + " run_generation = run_generation - interval '10 minutes',"
+            + " run_heartbeat_at = run_heartbeat_at - interval '10 minutes' WHERE id = ?",
+        batch);
+    jdbcTemplate.update(
+        "UPDATE import_row_result SET updated_at = updated_at - interval '10 minutes'"
+            + " WHERE batch_id = ?",
+        batch);
+    jdbcTemplate.update(
+        "UPDATE import_upload SET status = 'SPLITTING', run_token = 1, run_attempts = 1,"
+            + " heartbeat_at = now() - interval '10 minutes' WHERE id = ?",
+        upload);
+    jdbcTemplate.update(
+        "UPDATE shedlock SET lock_until = now() - interval '1 second'"
+            + " WHERE name LIKE 'staff-work-%'");
+  }
+
+  private long addToSession(Cookie cookie, long session, byte[] content) throws Exception {
+    long file =
+        id(
+            signed(
+                multipart("/api/import-batches")
+                    .file(new MockMultipartFile("file", "고객.csv", "text/csv", content))
+                    .param("targetType", "CUSTOMER")
+                    .param("sessionId", String.valueOf(session)),
+                cookie),
+            "batchId");
+    confirmMapping(cookie, file, CUSTOMER_MAPPING);
+    return file;
   }
 
   private static int version(Path path) {
@@ -203,18 +374,7 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
               .andExpect(jsonPath("$.succeeded").value(2));
 
           long session = id(jsonPostAs("/api/import-sessions", "{}", member), "sessionId");
-          long file =
-              id(
-                  signed(
-                      multipart("/api/import-batches")
-                          .file(
-                              new MockMultipartFile(
-                                  "file", "고객.csv", "text/csv", customerCsv("C-1,가람,,,")))
-                          .param("targetType", "CUSTOMER")
-                          .param("sessionId", String.valueOf(session)),
-                      member),
-                  "batchId");
-          confirmMapping(member, file, CUSTOMER_MAPPING);
+          long file = addToSession(member, session, customerCsv("C-1,가람,,,"));
           mockMvc
               .perform(jsonPostAs("/api/import-sessions/" + session + "/execute", "", member))
               .andExpect(status().isOk());

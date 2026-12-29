@@ -190,6 +190,15 @@ class StaffWorkOverlapIntegrationTest extends ImportIntegrationTestBase {
             .andReturn());
   }
 
+  private void holdLock(String until) {
+    jdbcTemplate.update(
+        "INSERT INTO shedlock (name, lock_until, locked_at, locked_by)"
+            + " VALUES ('staff-work-bulk-job', "
+            + until
+            + ", now(), '다른 서버') ON CONFLICT (name) DO UPDATE SET lock_until = "
+            + until);
+  }
+
   private void forgetHeartbeat() {
     jdbcTemplate.update("UPDATE bulk_job SET updated_at = now() - interval '10 minutes'");
   }
@@ -256,6 +265,11 @@ class StaffWorkOverlapIntegrationTest extends ImportIntegrationTestBase {
     assertThat(job(cookie, id).get("succeeded").asInt()).isEqualTo(1);
 
     forgetHeartbeat();
+    holdLock("now() + interval '1 minute'");
+    poller.poll();
+    assertThat(job(cookie, id).get("succeeded").asInt()).isEqualTo(1);
+
+    holdLock("now() - interval '1 second'");
     poller.poll();
 
     assertActivatedOnce(job(cookie, id), 2);
