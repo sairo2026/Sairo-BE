@@ -48,7 +48,11 @@ public final class CustomerInquiryResponses {
       long version) {}
 
   @Schema(name = "CustomerInquiryList")
-  public record Inquiries(Long customerId, List<Inquiry> items, boolean hasMore) {}
+  public record Inquiries(
+      Long customerId,
+      List<Inquiry> items,
+      boolean hasMore,
+      @Schema(nullable = true, description = "hasMore가 true일 때 다음 요청의 cursor") String nextCursor) {}
 
   @Schema(name = "CustomerInquiryStatusChange")
   public record StatusChange(

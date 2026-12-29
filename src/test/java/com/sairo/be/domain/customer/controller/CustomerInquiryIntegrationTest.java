@@ -14,6 +14,7 @@ import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -288,5 +289,58 @@ class CustomerInquiryIntegrationTest extends CustomerIntegrationTestBase {
         .perform(jsonPatchAs(path, "{\"visitMethod\":null}", cookie, 2))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.visitMethod").value((Object) null));
+  }
+
+  @Test
+  void 병합으로_문의가_100건을_넘으면_다음_쪽까지_빠짐없이_읽는다() throws Exception {
+    long merged = insertCustomer(owner.office().getId(), owner.membership().getId(), "합친 고객");
+    for (long id : List.of(customer, merged)) {
+      jdbcTemplate.update(
+          "INSERT INTO customer_inquiry (office_id, customer_id, role, status, status_changed_at,"
+              + " created_by_membership_id, created_at, updated_at) SELECT ?, ?, 'DEMAND',"
+              + " 'INQUIRY', now(), ?, now(), TIMESTAMPTZ '2026-02-01T00:00:00Z' + (g / 7) *"
+              + " interval '1 microsecond' FROM generate_series(1, 100) g",
+          owner.office().getId(),
+          id,
+          owner.membership().getId());
+    }
+    mockMvc
+        .perform(authedGet(url(customer), cookie))
+        .andExpect(jsonPath("$.items.length()").value(100))
+        .andExpect(jsonPath("$.hasMore").value(false))
+        .andExpect(jsonPath("$.nextCursor").value((Object) null));
+    mergeInto(customer, merged);
+
+    List<Long> seen = new ArrayList<>();
+    String cursor = "";
+    for (int page = 0; page < 2; page++) {
+      JsonNode found =
+          AuthFlowSupport.json(
+              mockMvc
+                  .perform(authedGet(url(customer) + cursor, cookie))
+                  .andExpect(status().isOk())
+                  .andReturn());
+      found.get("items").forEach(item -> seen.add(item.get("inquiryId").longValue()));
+      assertThat(found.get("hasMore").booleanValue()).isEqualTo(page == 0);
+      cursor = "?cursor=" + found.get("nextCursor").asString("");
+    }
+    assertThat(seen).hasSize(200).doesNotHaveDuplicates();
+    assertFieldError(
+        mockMvc.perform(authedGet(url(customer) + "?cursor=abc", cookie)),
+        "cursor",
+        "INVALID_FORMAT");
+    assertFieldError(
+        mockMvc.perform(jsonPostAs(url(customer), "{\"role\":\"DEMAND\"}", cookie)),
+        "inquiries",
+        "OUT_OF_RANGE");
+  }
+
+  private void mergeInto(long primary, long merged) {
+    jdbcTemplate.update(
+        "INSERT INTO customer_merge_log (primary_customer_id, merged_customer_id,"
+            + " executed_by_membership_id) VALUES (?, ?, ?)",
+        primary,
+        merged,
+        owner.membership().getId());
   }
 }

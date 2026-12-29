@@ -233,7 +233,8 @@ public class HandoverRepository implements TransferableTaskCounter {
         .sql(
             "WITH added AS (INSERT INTO work_delegation_item (delegation_id, target_type,"
                 + " target_id, event_id) VALUES (:delegation, :type, :id, :event) ON CONFLICT"
-                + " (delegation_id, target_type, target_id) DO UPDATE SET closed_at = NULL, event_id"
+                + " (delegation_id, target_type, target_id) DO UPDATE SET closed_at = NULL,"
+                + " event_id"
                 + " = excluded.event_id RETURNING (xmax = 0) AS created)"
                 + " UPDATE work_delegation d SET total_count = d.total_count + (SELECT count(*)"
                 + " FROM added WHERE created), remaining_count = d.remaining_count + (SELECT"
@@ -249,8 +250,10 @@ public class HandoverRepository implements TransferableTaskCounter {
       long delegationId, Collection<String> types, int limit) {
     return jdbcClient
         .sql(
-            "SELECT target_type, target_id, event_id FROM work_delegation_item WHERE delegation_id ="
-                + " :delegation AND closed_at IS NULL AND target_type IN (:types) ORDER BY target_type, target_id LIMIT :limit")
+            "SELECT target_type, target_id, event_id FROM work_delegation_item WHERE"
+                + " delegation_id ="
+                + " :delegation AND closed_at IS NULL AND target_type IN (:types) ORDER BY"
+                + " target_type, target_id LIMIT :limit")
         .param("delegation", delegationId)
         .param("types", types)
         .param("limit", limit)

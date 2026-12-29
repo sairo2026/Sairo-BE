@@ -25,6 +25,7 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.databind.JsonNode;
@@ -42,11 +43,15 @@ public class CustomerInquiryController {
     this.service = service;
   }
 
-  @Operation(summary = "고객의 문의 목록", description = "병합된 고객의 문의까지 최근 바뀐 것부터 100건을 준다.")
+  @Operation(
+      summary = "고객의 문의 목록",
+      description = "병합된 고객의 문의까지 최근 바뀐 것부터 100건씩 준다. 더 있으면 nextCursor로 이어 읽는다.")
   @GetMapping("/inquiries")
   public Inquiries list(
-      @PathVariable Long customerId, @AuthenticationPrincipal StaffPrincipal principal) {
-    return service.list(principal, customerId);
+      @PathVariable Long customerId,
+      @RequestParam(required = false) String cursor,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return service.list(principal, customerId, cursor);
   }
 
   @Operation(

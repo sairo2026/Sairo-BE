@@ -360,7 +360,7 @@ class CustomerTimelineIntegrationTest extends CustomerIntegrationTestBase {
           .forEach(
               row -> seen.add(row.get("kind").asString() + ":" + row.get("sourceId").longValue()));
       more = page.get("hasNext").booleanValue();
-      cursor = "&cursor=" + page.get("nextCursor").asString();
+      cursor = "&cursor=" + page.get("nextCursor").asString("");
     }
     assertThat(seen).hasSize(41).doesNotHaveDuplicates();
     assertThat(seen.subList(0, 20)).allMatch(key -> key.startsWith("VISIT_APPOINTMENT"));

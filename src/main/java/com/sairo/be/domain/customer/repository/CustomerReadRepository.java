@@ -1786,7 +1786,8 @@ public class CustomerReadRepository {
                 + " cc.author_membership_id, u.name, (u.account_status = 'WITHDRAWN'),"
                 + " m.withdrawn_alias_no, (SELECT count(*) FROM customer_consultation_revision r"
                 + " WHERE r.consultation_id = cc.id), cc.created_at, cc.updated_at, cc.version,"
-                + " cc.contact_method FROM customer_consultation cc JOIN office_membership m ON m.id ="
+                + " cc.contact_method FROM customer_consultation cc JOIN office_membership m ON"
+                + " m.id ="
                 + " cc.author_membership_id JOIN app_user u ON u.id = m.user_id WHERE"
                 + " cc.customer_id IN (:ids) ORDER BY cc.occurred_at DESC, cc.id DESC")
         .param("ids", customerIds)

@@ -17,4 +17,7 @@ public record WorkFeaturesResponse(
     boolean unclassifiedProperty,
     boolean contactDetails,
     boolean recommendationReasons,
-    boolean propertyFieldSearch) {}
+    boolean propertyFieldSearch,
+    boolean coverPhoto,
+    boolean matchExclusion,
+    boolean propertyBuildingName) {}

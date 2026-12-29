@@ -44,6 +44,12 @@ class ClosedFeatureIntegrationTest extends CustomerIntegrationTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.inquiryStatus").value(false))
         .andExpect(jsonPath("$.unclassifiedProperty").value(false))
+        .andExpect(jsonPath("$.recommendationReasons").value(false))
+        .andExpect(jsonPath("$.propertyFieldSearch").value(false))
+        .andExpect(jsonPath("$.coverPhoto").value(false))
+        .andExpect(jsonPath("$.matchExclusion").value(false))
+        .andExpect(jsonPath("$.propertyBuildingName").value(false))
+        .andExpect(jsonPath("$.contactDetails").value(true))
         .andExpect(jsonPath("$.quickRecords").value(true));
     assertError(
         mockMvc.perform(jsonPostAs(url + "/inquiries", "{\"role\":\"DEMAND\"}", cookie)),

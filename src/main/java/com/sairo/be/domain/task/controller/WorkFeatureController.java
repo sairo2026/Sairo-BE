@@ -42,6 +42,9 @@ public class WorkFeatureController {
         inquiryEnabled,
         false,
         unclassifiedPropertyEnabled,
+        true,
+        false,
+        false,
         false,
         false,
         false);

@@ -29,6 +29,7 @@ import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.security.scope.RecordScope;
 import com.sairo.be.global.security.scope.RecordScope.Level;
 import com.sairo.be.global.security.scope.RecordScope.Target;
+import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.MemberDisplayNames;
@@ -50,6 +51,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -95,6 +97,7 @@ public class TaskService {
   private final WorkAssignmentEvents assignmentEvents;
   private final MemberDisplayNames displayNames;
   private final RecordScope recordScope;
+  private final IdempotentRequests idempotentRequests;
   private final Clock clock;
 
   public TaskService(
@@ -105,6 +108,7 @@ public class TaskService {
       WorkAssignmentEvents assignmentEvents,
       MemberDisplayNames displayNames,
       RecordScope recordScope,
+      IdempotentRequests idempotentRequests,
       Clock clock) {
     this.repository = repository;
     this.assistantAssignments = assistantAssignments;
@@ -113,6 +117,7 @@ public class TaskService {
     this.assignmentEvents = assignmentEvents;
     this.displayNames = displayNames;
     this.recordScope = recordScope;
+    this.idempotentRequests = idempotentRequests;
     this.clock = clock;
   }
 
@@ -333,6 +338,34 @@ public class TaskService {
     return rows.stream()
         .map(row -> listItem(row, attributions.get(row.task().id()), names, !deputy))
         .toList();
+  }
+
+  @Transactional
+  public TaskResponse create(StaffPrincipal principal, String idempotencyKey, JsonNode body) {
+    lockAuthorizedMembership(principal);
+    AtomicReference<TaskResponse> created = new AtomicReference<>();
+    Long taskId =
+        idempotentRequests.execute(
+            principal,
+            "POST /api/tasks",
+            idempotencyKey,
+            body,
+            Long.class,
+            () -> {
+              created.set(create(principal, body));
+              return created.get().taskId();
+            });
+    if (created.get() != null) {
+      return created.get();
+    }
+    TaskRow row =
+        repository
+            .find(principal.officeId(), taskId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    if (row.version() > 1) {
+      get(principal, taskId);
+    }
+    return response(row);
   }
 
   @Transactional

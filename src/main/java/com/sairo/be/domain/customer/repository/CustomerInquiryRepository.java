@@ -43,13 +43,16 @@ public class CustomerInquiryRepository {
       Instant updatedAt,
       long version) {}
 
+  public record Cursor(Instant at, long id) {}
+
   public record EventRow(String from, String to, long actor, Instant at) {}
 
   public record HoursRow(String windows, String note, Instant updatedAt, long version) {}
 
   private static final String SELECT =
       "SELECT i.id, i.customer_id, i.role, i.title, i.demand_condition_id, i.property_id, i.status,"
-          + " i.status_note, i.visit_method, i.status_changed_at, i.created_at, i.updated_at, i.version,"
+          + " i.status_note, i.visit_method, i.status_changed_at, i.created_at, i.updated_at,"
+          + " i.version,"
           + " d.deal_type, p.name AS property_name FROM customer_inquiry i LEFT JOIN"
           + " customer_demand_condition d ON d.id = i.demand_condition_id LEFT JOIN property p ON"
           + " p.id = i.property_id AND p.office_id = i.office_id";
@@ -60,12 +63,20 @@ public class CustomerInquiryRepository {
     this.jdbcClient = jdbcClient;
   }
 
-  public List<InquiryRow> list(long officeId, Collection<Long> customerIds, int limit) {
+  public List<InquiryRow> list(
+      long officeId, Collection<Long> customerIds, Cursor after, int limit) {
+    Map<String, Object> params = new HashMap<>();
+    if (after != null) {
+      params.put("afterAt", Timestamp.from(after.at()));
+      params.put("afterId", after.id());
+    }
     return jdbcClient
         .sql(
             SELECT
-                + " WHERE i.office_id = :office AND i.customer_id IN (:customers) ORDER BY"
-                + " i.updated_at DESC, i.id DESC LIMIT :limit")
+                + " WHERE i.office_id = :office AND i.customer_id IN (:customers)"
+                + (after == null ? "" : " AND (i.updated_at, i.id) < (:afterAt, :afterId)")
+                + " ORDER BY i.updated_at DESC, i.id DESC LIMIT :limit")
+        .params(params)
         .param("office", officeId)
         .param("customers", customerIds)
         .param("limit", limit)
@@ -101,7 +112,8 @@ public class CustomerInquiryRepository {
                 + " demand_condition_id, property_id, status, status_note, visit_method,"
                 + " status_changed_at,"
                 + " created_by_membership_id, created_at, updated_at) VALUES (:office, :customer,"
-                + " :role, :title, :condition, :property, :status, :note, :visitMethod, :now, :actor, :now, :now)"
+                + " :role, :title, :condition, :property, :status, :note, :visitMethod, :now,"
+                + " :actor, :now, :now)"
                 + " RETURNING id")
         .params(params(values))
         .param("office", officeId)
@@ -120,7 +132,8 @@ public class CustomerInquiryRepository {
                 "WITH old AS (SELECT id, status FROM customer_inquiry WHERE id = :id AND version ="
                     + " :version FOR UPDATE), changed AS (UPDATE customer_inquiry i SET title ="
                     + " :title, demand_condition_id = :condition, property_id = :property, status ="
-                    + " :status, status_note = :note, visit_method = :visitMethod, status_changed_at = CASE WHEN old.status <>"
+                    + " :status, status_note = :note, visit_method = :visitMethod,"
+                    + " status_changed_at = CASE WHEN old.status <>"
                     + " :status THEN :now ELSE i.status_changed_at END, updated_at = :now, version"
                     + " = i.version + 1 FROM old WHERE i.id = old.id RETURNING i.id, old.status AS"
                     + " previous), logged AS (INSERT INTO customer_inquiry_event (inquiry_id,"

@@ -186,7 +186,8 @@ public class TaskRepository {
         .sql(
             "INSERT INTO task (office_id, title, assignee_membership_id, due_date, due_time,"
                 + " related_customer_id, related_property_id, memo, status, source_type,"
-                + " source_id, completed_at, task_kind, created_at, updated_at, version) VALUES (:office,"
+                + " source_id, completed_at, task_kind, created_at, updated_at, version) VALUES"
+                + " (:office,"
                 + " :title, :assignee, :dueDate, :dueTime, :customer, :property, :memo, :status,"
                 + " :sourceType, :sourceId, :completedAt, :kind, :now, :now, 1) RETURNING id")
         .param("office", officeId)
@@ -247,7 +248,8 @@ public class TaskRepository {
             "UPDATE task SET title = :title, assignee_membership_id = :assignee, due_date ="
                 + " :dueDate, due_time = :dueTime, related_customer_id = :customer,"
                 + " related_property_id = :property, memo = :memo, status = :status,"
-                + " completed_at = :completedAt, task_kind = :kind, updated_at = :now, version = version + 1"
+                + " completed_at = :completedAt, task_kind = :kind, updated_at = :now, version ="
+                + " version + 1"
                 + " WHERE id = :id")
         .param("title", values.title())
         .param("assignee", values.assigneeMembershipId())
@@ -387,7 +389,8 @@ public class TaskRepository {
                 + " open_task o ON o.task_id = t.id AND o.office_id = t.office_id AND"
                 + " t.assignee_membership_id = coalesce(o.claimed_by_membership_id,"
                 + " o.opened_by_membership_id) AND (t.status = 'TODO' OR"
-                + " o.claimed_by_membership_id IS NOT NULL) LEFT JOIN LATERAL (SELECT x.action, x.actor_membership_id, x.origin_membership_id,"
+                + " o.claimed_by_membership_id IS NOT NULL) LEFT JOIN LATERAL (SELECT x.action,"
+                + " x.actor_membership_id, x.origin_membership_id,"
                 + " x.created_at, x.to_membership_id FROM work_assignment_event x WHERE x.office_id"
                 + " = t.office_id AND x.target_type = 'TASK' AND x.target_id = t.id AND x.action IN"
                 + " "

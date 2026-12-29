@@ -10,6 +10,7 @@ import com.sairo.be.domain.customer.dto.response.CustomerInquiryResponses.Inquir
 import com.sairo.be.domain.customer.dto.response.CustomerInquiryResponses.StatusChange;
 import com.sairo.be.domain.customer.entity.Customer;
 import com.sairo.be.domain.customer.repository.CustomerInquiryRepository;
+import com.sairo.be.domain.customer.repository.CustomerInquiryRepository.Cursor;
 import com.sairo.be.domain.customer.repository.CustomerInquiryRepository.EventRow;
 import com.sairo.be.domain.customer.repository.CustomerInquiryRepository.HoursRow;
 import com.sairo.be.domain.customer.repository.CustomerInquiryRepository.InquiryRow;
@@ -24,6 +25,8 @@ import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.MemberDisplayNames;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -70,6 +73,7 @@ public class CustomerInquiryService {
   private static final int STATUS_NOTE_MAX = 200;
   private static final int HOURS_NOTE_MAX = 100;
   private static final List<String> DAYS = List.of("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN");
+  private static final Pattern CURSOR = Pattern.compile("\\d{1,17}\\.\\d{1,18}");
   private static final Pattern TIME = Pattern.compile("(?:[01]\\d|2[0-3]):[0-5]\\d|24:00");
   private static final Set<String> UPDATE_KEYS =
       Set.of("title", "demandConditionId", "propertyId", "status", "statusNote", "visitMethod");
@@ -115,15 +119,37 @@ public class CustomerInquiryService {
   }
 
   @Transactional(readOnly = true)
-  public Inquiries list(StaffPrincipal principal, Long customerId) {
+  public Inquiries list(StaffPrincipal principal, Long customerId, String cursor) {
+    Cursor after = decode(cursor);
     long officeId = principal.officeId();
     long finalId = finalId(officeId, customerId);
     List<InquiryRow> rows =
-        repository.list(officeId, readRepository.mergedSet(officeId, finalId), MAX_INQUIRIES + 1);
+        repository.list(
+            officeId, readRepository.mergedSet(officeId, finalId), after, MAX_INQUIRIES + 1);
     boolean hasMore = rows.size() > MAX_INQUIRIES;
     List<InquiryRow> shown = hasMore ? rows.subList(0, MAX_INQUIRIES) : rows;
     return new Inquiries(
-        finalId, shown.stream().map(CustomerInquiryService::response).toList(), hasMore);
+        finalId,
+        shown.stream().map(CustomerInquiryService::response).toList(),
+        hasMore,
+        hasMore ? encode(shown.getLast()) : null);
+  }
+
+  private static String encode(InquiryRow row) {
+    return ChronoUnit.MICROS.between(Instant.EPOCH, row.updatedAt()) + "." + row.id();
+  }
+
+  private static Cursor decode(String raw) {
+    if (raw == null || raw.isBlank()) {
+      return null;
+    }
+    if (!CURSOR.matcher(raw).matches()) {
+      throw CustomerInput.invalid("cursor", FieldErrorCode.INVALID_FORMAT, "이동 위치가 올바르지 않습니다.");
+    }
+    int split = raw.indexOf('.');
+    return new Cursor(
+        Instant.EPOCH.plus(Long.parseLong(raw.substring(0, split)), ChronoUnit.MICROS),
+        Long.parseLong(raw.substring(split + 1)));
   }
 
   @Transactional
