@@ -1,0 +1,56 @@
+package com.sairo.be.domain.contract.repository;
+
+import com.sairo.be.domain.contract.entity.ContractRow;
+import com.sairo.be.global.support.ListSort;
+import com.sairo.be.global.support.Seek;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.Map;
+
+public final class ContractSliceSort {
+
+  public static final String CREATED_AT = "c.created_at";
+  static final String SIGNED_DATE = "c.signed_date";
+  static final String BALANCE_DUE_DATE = "c.balance_due_date";
+
+  private static final Instant UNDATED = Instant.ofEpochSecond(253_402_300_799L);
+  private static final Map<String, String> COLUMNS =
+      Map.of(
+          "createdAt", CREATED_AT,
+          "signedDate", SIGNED_DATE,
+          "balanceDueDate", BALANCE_DUE_DATE);
+
+  private ContractSliceSort() {}
+
+  public static ListSort parse(String raw) {
+    return ListSort.parse(raw, COLUMNS);
+  }
+
+  public static Object key(ListSort sort, ContractRow contract) {
+    return switch (sort.column()) {
+      case SIGNED_DATE -> dateKey(contract.values().signedDate());
+      case BALANCE_DUE_DATE -> dateKey(contract.values().balanceDueDate());
+      default -> contract.createdAt();
+    };
+  }
+
+  static boolean dated(ListSort sort) {
+    return !CREATED_AT.equals(sort.column());
+  }
+
+  static boolean undated(Seek.Position position) {
+    return UNDATED.equals(position.value());
+  }
+
+  static Seek.Position datePosition(Seek.Position position) {
+    return new Seek.Position(
+        position.before(),
+        LocalDate.ofInstant((Instant) position.value(), ZoneOffset.UTC),
+        position.id());
+  }
+
+  private static Instant dateKey(LocalDate date) {
+    return date == null ? UNDATED : date.atStartOfDay(ZoneOffset.UTC).toInstant();
+  }
+}
