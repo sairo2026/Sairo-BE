@@ -25,6 +25,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.UUID;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -690,6 +691,26 @@ class OpsSystemIntegrationTest extends OpsConsoleTestBase {
           .andExpect(jsonPath("$.status").value("SUCCESS"));
       assertThat(gateway.charges()).hasSize(1);
     }
+  }
+
+  @Test
+  void 결과가_불확실한_주문이_남은_청구서의_재시도_작업은_다시_실행하지_않고_작업_키를_남긴다() throws Exception {
+    Instant scheduled = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MICROS);
+    long invoiceId = pastDueInvoice(scheduled);
+    jdbcTemplate.update(
+        "INSERT INTO billing_charge_attempt (invoice_id, attempt_no, attempted_at, result,"
+            + " failure_reason, pg_order_id, idempotency_key, resolved_at) VALUES (?, 1,"
+            + " now() - interval '2 hours', 'FAILED', 'CANCELED', 'ORDER-UNSURE', ?, now())",
+        invoiceId,
+        UUID.randomUUID().toString());
+    long run =
+        insertFailedRun("billing-retry", "retry:" + invoiceId + ":" + scheduled.getEpochSecond());
+
+    assertError(rerun("billing-retry", run, billingSession), ErrorCode.INVALID_TRANSITION);
+
+    assertThat(gateway.charges()).isEmpty();
+    assertThat(count("SELECT count(*) FROM system_job_run WHERE id = ? AND status = 'FAILED'", run))
+        .isEqualTo(1);
   }
 
   @Test

@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -526,18 +527,24 @@ public class BillingJobService {
       return Optional.empty();
     }
     long targetId;
+    long scheduledAt;
     try {
       targetId = Long.parseLong(parts[1]);
+      scheduledAt = Long.parseLong(parts[2]);
     } catch (NumberFormatException e) {
       return Optional.empty();
     }
     return switch (jobName) {
       case "billing-first-charge" ->
-          parts[0].equals("first-charge") && rerunOfficeAllowed(targetId, true)
+          parts[0].equals("first-charge")
+                  && rerunAllowed(
+                      targetId, true, Subscription::getFirstBillingScheduledAt, scheduledAt, now)
               ? Optional.of(() -> firstCharge(targetId, now))
               : Optional.empty();
       case "billing-renewal" ->
-          parts[0].equals("renewal") && rerunOfficeAllowed(targetId, false)
+          parts[0].equals("renewal")
+                  && rerunAllowed(
+                      targetId, false, Subscription::getCurrentPeriodEnd, scheduledAt, now)
               ? Optional.of(() -> renew(targetId, now))
               : Optional.empty();
       case "billing-retry" ->
@@ -546,8 +553,11 @@ public class BillingJobService {
                   .findById(targetId)
                   .filter(
                       invoice ->
-                          liveChargingGuard.officeAllowedForScheduledRun(invoice.getOfficeId())
-                              && !internalTestOffices.isInternalTest(invoice.getOfficeId()))
+                          isStillDue(invoice.getNextRetryAt(), scheduledAt, now)
+                              && liveChargingGuard.officeAllowedForScheduledRun(
+                                  invoice.getOfficeId())
+                              && !internalTestOffices.isInternalTest(invoice.getOfficeId())
+                              && !chargeService.awaitsOrderDecision(invoice))
                   .map(
                       invoice ->
                           () ->
@@ -560,9 +570,19 @@ public class BillingJobService {
     };
   }
 
-  private boolean rerunOfficeAllowed(long subscriptionId, boolean firstCharge) {
+  private static boolean isStillDue(Instant current, long scheduledAt, Instant now) {
+    return current != null && current.getEpochSecond() == scheduledAt && !current.isAfter(now);
+  }
+
+  private boolean rerunAllowed(
+      long subscriptionId,
+      boolean firstCharge,
+      Function<Subscription, Instant> currentSchedule,
+      long scheduledAt,
+      Instant now) {
     return subscriptionRepository
         .findById(subscriptionId)
+        .filter(subscription -> isStillDue(currentSchedule.apply(subscription), scheduledAt, now))
         .map(Subscription::getOfficeId)
         .filter(
             officeId ->
