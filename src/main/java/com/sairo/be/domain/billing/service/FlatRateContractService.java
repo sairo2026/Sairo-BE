@@ -139,8 +139,7 @@ public class FlatRateContractService {
         && (owner == null
             || owner.officeId() == null
             || !access.contractOpenFor(owner.officeId(), false))) {
-      throw GeneralFirstPaidAccess.refused(
-          ErrorCode.FEATURE_NOT_OPEN, GeneralFirstPaidAccess.Reason.OFFICE_NOT_OPENED);
+      throw GeneralFirstPaidAccess.notOpen(context, owner == null ? null : owner.officeId());
     }
     requireOwner(owner);
     if (request == null || request.quoteId() == null || !request.confirmed()) {
@@ -170,6 +169,10 @@ public class FlatRateContractService {
         .param("office", officeId)
         .query(Long.class)
         .single();
+    context.lockOpeningForTransaction(officeId);
+    if (!access.contractOpenFor(officeId, enabled)) {
+      throw GeneralFirstPaidAccess.notOpen(context, officeId);
+    }
 
     Optional<Stored> existing = stored(officeId);
     if (existing.isPresent()) {

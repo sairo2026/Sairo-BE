@@ -189,19 +189,25 @@ public class BillingContextService {
   }
 
   boolean generalFirstPaidOpenFor(Long officeId) {
-    if (openings != null && openings.isNewInternalTestOffice(officeId)) {
-      return openings.internalTestManualPaymentOpen(officeId);
-    }
-    return generalFirstPaidEnabled || generalFirstPaidOfficeOpen(officeId);
+    return !isInternalTestOffice(officeId)
+        && (generalFirstPaidEnabled || generalFirstPaidOfficeOpen(officeId));
   }
 
   boolean generalFirstPaidOfficeOpen(Long officeId) {
-    if (officeId == null || openings == null) {
-      return false;
+    return officeId != null
+        && openings != null
+        && !isInternalTestOffice(officeId)
+        && openings.isOpen(officeId);
+  }
+
+  boolean isInternalTestOffice(Long officeId) {
+    return openings != null && openings.isNewInternalTestOffice(officeId);
+  }
+
+  void lockOpeningForTransaction(Long officeId) {
+    if (openings != null) {
+      openings.lockSharedForTransaction(officeId);
     }
-    return openings.isNewInternalTestOffice(officeId)
-        ? openings.internalTestManualPaymentOpen(officeId)
-        : openings.isOpen(officeId);
   }
 
   boolean launchPaidPromotionOpenFor(Long officeId) {

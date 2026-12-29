@@ -1265,6 +1265,7 @@ public class LaunchPaidPromotionService {
 
   private boolean current(Subscription subscription, PaidConsent paid, Instant notBefore) {
     return !paid.recordedAt().isBefore(notBefore)
+        && terms.isAgreementCurrent(PurchaseConsentService.PURCHASE_TERMS_CODE, paid.termsVersion())
         && consents
             .findFirstBySubscriptionIdOrderByIdDesc(subscription.getId())
             .filter(SubscriptionPurchaseConsent::isAgreed)
