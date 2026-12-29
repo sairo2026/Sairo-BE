@@ -1,5 +1,6 @@
 package com.sairo.be.domain.auth.service;
 
+import com.sairo.be.domain.auth.dto.response.EmailVerificationStatusResponse;
 import com.sairo.be.domain.auth.dto.response.EmailVerifyResponse;
 import com.sairo.be.domain.auth.dto.response.VerificationSendResponse;
 import com.sairo.be.domain.auth.entity.AccountStatus;
@@ -9,6 +10,8 @@ import com.sairo.be.domain.auth.repository.AppUserRepository;
 import com.sairo.be.domain.auth.repository.EmailVerificationTokenRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.port.MailDeliveryException;
 import com.sairo.be.global.security.SignedTicketService;
 import com.sairo.be.global.security.SignedTicketService.IssuedTicket;
@@ -16,8 +19,10 @@ import com.sairo.be.global.security.TicketType;
 import com.sairo.be.global.security.access.LaunchAccess;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.RequestRateLimiter;
+import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.List;
 import java.util.Locale;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
@@ -30,6 +35,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class EmailVerificationService {
 
   public static final Duration TICKET_VALIDITY = Duration.ofMinutes(10);
+  static final Duration STATUS_TICKET_VALIDITY = Duration.ofHours(1);
 
   private final AppUserRepository appUserRepository;
   private final EmailVerificationTokenRepository tokenRepository;
@@ -89,11 +95,50 @@ public class EmailVerificationService {
       }
       log.warn("가입·계정 복구 인증 메일 발송 실패 permanent={} code={}", e.isPermanent(), e.code());
     }
-    return new VerificationSendResponse(true, (int) AuthRateLimits.RESEND_INTERVAL.toSeconds());
+    return new VerificationSendResponse(
+        true,
+        (int) AuthRateLimits.RESEND_INTERVAL.toSeconds(),
+        recoveryOnly ? null : statusTicket(purpose, token));
   }
 
   public VerificationSendResponse sendLink(Long userId, String rawEmail) {
     return send(userId, EmailVerificationPurpose.LINK, rawEmail);
+  }
+
+  @Transactional(readOnly = true)
+  public EmailVerificationStatusResponse status(
+      String statusTicket, String token, String clientIp) {
+    rateLimiter.hit(AuthRateLimits.EMAIL_STATUS_IP, clientIp);
+    boolean byTicket = statusTicket != null && !statusTicket.isBlank();
+    boolean byToken = token != null && !token.isBlank();
+    if (byTicket == byToken) {
+      throw BusinessException.withFieldErrors(
+          ErrorCode.INVALID_REQUEST,
+          List.of(
+              new FieldErrorItem(
+                  "statusTicket", FieldErrorCode.INVALID_VALUE, "상태 조회 값과 인증 토큰 중 하나만 보내야 합니다.")));
+    }
+    String tokenHash =
+        byTicket
+            ? ticketService.verify(statusTicket.strip(), TicketType.EMAIL_STATUS, null).subject()
+            : HmacSupport.sha256Hex(token.strip());
+    EmailVerificationToken stored =
+        tokenRepository
+            .findByTokenHash(tokenHash)
+            .orElseThrow(() -> new BusinessException(ErrorCode.TOKEN_INVALID));
+    return new EmailVerificationStatusResponse(
+        stored.stateAt(clock.instant()).name(), TimeRules.toDisplayOffset(stored.getExpiresAt()));
+  }
+
+  private String statusTicket(EmailVerificationPurpose purpose, String token) {
+    return ticketService
+        .issue(
+            TicketType.EMAIL_STATUS,
+            HmacSupport.sha256Hex(token),
+            purpose.name(),
+            null,
+            STATUS_TICKET_VALIDITY)
+        .token();
   }
 
   @Transactional

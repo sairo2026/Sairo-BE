@@ -69,6 +69,7 @@ jobs:
             *V13UpgradeTest
             *OfficeSubprocessing*
             *SubprocessingConsent*
+            *domain.auth.*
         run: |
           set -euo pipefail
           args=()

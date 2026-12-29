@@ -724,8 +724,20 @@ class MembershipIntegrationTest extends AuthIntegrationTestBase {
     AppUser target = plainUser();
     String url = "/api/offices/current/memberships/invite";
     assertError(
-        post(url, "{\"email\":\"none@example.com\",\"role\":\"AGENT\"}", ownerCookie),
-        ErrorCode.RESOURCE_NOT_FOUND);
+            post(url, "{\"email\":\"none@example.com\",\"role\":\"AGENT\"}", ownerCookie),
+            ErrorCode.RESOURCE_NOT_FOUND)
+        .andExpect(jsonPath("$.fieldErrors[0].field").value("email"))
+        .andExpect(jsonPath("$.fieldErrors[0].message").isNotEmpty());
+    AppUser reference = plainUser();
+    jdbcTemplate.update(
+        "UPDATE app_user SET email = NULL, password_hash = NULL, email_verified_at = NULL,"
+            + " kakao_provider_key = 'reference-only', kakao_reference_email ="
+            + " 'reference@example.com' WHERE id = ?",
+        reference.getId());
+    assertError(
+            post(url, "{\"email\":\"reference@example.com\",\"role\":\"AGENT\"}", ownerCookie),
+            ErrorCode.RESOURCE_NOT_FOUND)
+        .andExpect(jsonPath("$.fieldErrors[0].field").value("email"));
     assertError(
         post(url, "{\"email\":\"" + target.getEmail() + "\",\"role\":\"OWNER\"}", ownerCookie),
         ErrorCode.INVALID_REQUEST);

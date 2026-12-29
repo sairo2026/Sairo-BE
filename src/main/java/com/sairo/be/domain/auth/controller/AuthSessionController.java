@@ -1,6 +1,7 @@
 package com.sairo.be.domain.auth.controller;
 
 import com.sairo.be.domain.auth.dto.request.EmailVerificationRequest;
+import com.sairo.be.domain.auth.dto.request.EmailVerificationStatusRequest;
 import com.sairo.be.domain.auth.dto.request.EmailVerifyRequest;
 import com.sairo.be.domain.auth.dto.request.LoginRequest;
 import com.sairo.be.domain.auth.dto.request.PhoneVerificationSendRequest;
@@ -10,6 +11,7 @@ import com.sairo.be.domain.auth.dto.request.SignupEmailRequest;
 import com.sairo.be.domain.auth.dto.request.SignupKakaoRequest;
 import com.sairo.be.domain.auth.dto.response.AccessConditionResponse;
 import com.sairo.be.domain.auth.dto.response.AuthContextResponse;
+import com.sairo.be.domain.auth.dto.response.EmailVerificationStatusResponse;
 import com.sairo.be.domain.auth.dto.response.EmailVerifyResponse;
 import com.sairo.be.domain.auth.dto.response.PhoneVerifyResponse;
 import com.sairo.be.domain.auth.dto.response.RecoveryOptionsResponse;
@@ -160,6 +162,17 @@ public class AuthSessionController {
       @Valid @RequestBody EmailVerifyRequest request, HttpServletRequest httpRequest) {
     return emailVerificationService.verifySignup(
         request.token(), ClientRequestInfo.from(httpRequest).ipAddress());
+  }
+
+  @Operation(
+      summary = "이메일 인증 상태 조회",
+      description = "발송 응답의 statusTicket이나 메일 링크의 token으로 링크 상태를 조회한다. 인증 티켓은 돌려주지 않는다.")
+  @RequiresAccess(AccessPermission.PUBLIC)
+  @PostMapping("/email-verification/status")
+  public EmailVerificationStatusResponse emailVerificationStatus(
+      @Valid @RequestBody EmailVerificationStatusRequest request, HttpServletRequest httpRequest) {
+    return emailVerificationService.status(
+        request.statusTicket(), request.token(), ClientRequestInfo.from(httpRequest).ipAddress());
   }
 
   @Operation(summary = "휴대폰 인증번호 발송", description = "가입과 휴대폰 변경 공용 인증번호 문자를 발송한다.")
