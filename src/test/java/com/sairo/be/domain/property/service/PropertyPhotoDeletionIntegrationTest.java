@@ -48,6 +48,7 @@ class PropertyPhotoDeletionIntegrationTest extends PropertyIntegrationTestBase {
 
   @BeforeEach
   void prepareProperty() throws Exception {
+    jdbcTemplate.update("DELETE FROM deletion_pending_object");
     owner = newStaff(OfficeMembershipRole.OWNER);
     cookie = cookieOf(owner);
     propertyId = createProperty(cookie, "사진 삭제", categoryIdOf("OFFICETEL"));
