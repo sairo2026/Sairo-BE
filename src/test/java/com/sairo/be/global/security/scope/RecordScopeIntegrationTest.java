@@ -569,4 +569,138 @@ class RecordScopeIntegrationTest extends VisitIntegrationTestBase {
     assertThat(saved.get("otherManagerOverlap").booleanValue()).isTrue();
     assertThat(saved.toString()).doesNotContain("나루");
   }
+
+  private long namedContract(long property, long manager, long seller, String name) {
+    long id =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO contract (office_id, property_id, managing_membership_id, deal_type,"
+                + " contract_status, sale_price, signed_date, seller_landlord_name,"
+                + " seller_landlord_phone, buyer_tenant_name) VALUES (?, ?, ?, 'SALE', 'DRAFT',"
+                + " 500000000, ?, ?, '010-7777-7777', '정매수') RETURNING id",
+            Long.class,
+            office,
+            property,
+            manager,
+            java.sql.Date.valueOf(today()),
+            name);
+    jdbcTemplate.update(
+        "INSERT INTO contract_party (contract_id, side, sequence_no, name, phone, customer_id)"
+            + " VALUES (?, 'SELLER_LANDLORD', 1, ?, '010-7777-7777', ?), (?, 'BUYER_TENANT', 1,"
+            + " '정매수', '010-8888-8888', NULL)",
+        id,
+        name,
+        seller,
+        id);
+    return id;
+  }
+
+  @Test
+  void 볼_수_없는_계약의_당사자_이름은_보이는_매물과_고객을_거쳐도_나오지_않는다() throws Exception {
+    long hidden = namedContract(myProperty, them, myCustomer, "박매도");
+    jdbcTemplate.update(
+        "INSERT INTO contract_status_history (contract_id, track, to_status, effective_at,"
+            + " changed_by_membership_id) VALUES (?, 'CONTRACT', 'DRAFT', now(), ?)",
+        hidden,
+        them);
+    task("계약 확인", me, myCustomer, myProperty);
+    assertThat(ok(authedGet("/api/properties/" + myProperty, cookie)).get("contracts")).hasSize(1);
+    assertThat(body(authedGet("/api/customers/" + myCustomer + "/timeline", cookie)))
+        .contains("CONTRACT_STATUS");
+    narrow();
+
+    String range = "from=" + today() + "&to=" + today().plusDays(1);
+    for (String path :
+        List.of(
+            "/api/properties",
+            "/api/properties/" + myProperty,
+            "/api/properties/" + myProperty + "/offers",
+            "/api/customers",
+            "/api/customers/" + myCustomer,
+            "/api/customers/" + myCustomer + "/timeline",
+            "/api/customers/" + myCustomer + "/inquiries",
+            "/api/contracts",
+            "/api/contracts?partyName=박매도",
+            "/api/tasks",
+            "/api/home",
+            "/api/home/overview",
+            "/api/home/calendar?date=" + today(),
+            "/api/calendar/items?" + range,
+            "/api/calendar/days?" + range,
+            "/api/notifications",
+            "/api/visit-coordinations",
+            "/api/quick-records")) {
+      assertThat(body(authedGet(path, cookie)))
+          .as(path)
+          .doesNotContain(
+              "박매도", "정매수", "010-7777", "010-8888", "\"contractId\":" + hidden, "CONTRACT_STATUS");
+    }
+    assertThat(body(jsonPostAs("/api/contracts/search", "{\"partyName\":\"박매도\"}", cookie)))
+        .doesNotContain("박매도", "정매수");
+    for (String path :
+        List.of(
+            "",
+            "/revisions",
+            "/status-history",
+            "/fees",
+            "/payment-schedules",
+            "/followup-tasks")) {
+      notFound(authedGet("/api/contracts/" + hidden + path, cookie));
+    }
+    restricted(authedGet("/api/exports", cookie));
+    restricted(authedGet("/api/settlements", cookie));
+    assertThat(ok(authedGet("/api/properties/" + myProperty, ownerCookie)).get("contracts"))
+        .hasSize(1);
+  }
+
+  @Test
+  void 맡은_계약에서는_이름만_보이고_볼_수_없는_고객의_연락처는_가리되_저장해도_지워지지_않는다() throws Exception {
+    long own = namedContract(myProperty, me, theirCustomer, "박매도");
+    narrow();
+    String path = "/api/contracts/" + own;
+
+    JsonNode party = ok(authedGet(path, cookie)).get("sellerLandlordParties").get(0);
+    assertThat(party.get("name").asString()).isEqualTo("박매도");
+    assertThat(party.get("phone").isNull()).isTrue();
+    assertThat(party.get("phoneHidden").booleanValue()).isTrue();
+    JsonNode buyer = ok(authedGet(path, cookie)).get("buyerTenantParties").get(0);
+    assertThat(buyer.get("phone").asString()).isEqualTo("010-8888-8888");
+    assertThat(buyer.has("phoneHidden")).isFalse();
+    assertThat(body(authedGet("/api/contracts?partyName=박매도", cookie)))
+        .contains("박매도")
+        .doesNotContain("010-7777");
+    notFound(authedGet("/api/customers/" + theirCustomer, cookie));
+    notFound(authedGet("/api/customers/" + theirCustomer + "/timeline", cookie));
+
+    mockMvc
+        .perform(
+            jsonPatchAs(
+                path + "/draft",
+                "{\"sellerLandlordParties\":[{\"partyId\":"
+                    + party.get("partyId").longValue()
+                    + ",\"name\":\"박매도\",\"phone\":null,\"customerId\":"
+                    + theirCustomer
+                    + "}]}",
+                cookie,
+                1))
+        .andExpect(status().isOk());
+    JsonNode kept = ok(authedGet(path, ownerCookie)).get("sellerLandlordParties").get(0);
+    assertThat(kept.get("phone").asString()).isEqualTo("010-7777-7777");
+    assertThat(kept.has("phoneHidden")).isFalse();
+  }
+
+  @Test
+  void 볼_수_없는_계약에서_생긴_업무는_원본_번호를_주지_않는다() throws Exception {
+    long hidden = namedContract(myProperty, them, myCustomer, "박매도");
+    long id = task("잔금 확인", me, null, myProperty);
+    jdbcTemplate.update(
+        "UPDATE task SET source_type = 'CONTRACT_BALANCE', source_id = ? WHERE id = ?", hidden, id);
+    assertThat(ok(authedGet("/api/tasks/" + id, cookie)).get("sourceId").longValue())
+        .isEqualTo(hidden);
+    narrow();
+
+    assertThat(ok(authedGet("/api/tasks/" + id, cookie)).get("sourceId").isNull()).isTrue();
+    JsonNode today = ok(authedGet("/api/home/overview", cookie)).get("today").get("items").get(0);
+    assertThat(today.get("sourceType").asString()).isEqualTo("CONTRACT_BALANCE");
+    assertThat(today.get("sourceId").isNull()).isTrue();
+  }
 }

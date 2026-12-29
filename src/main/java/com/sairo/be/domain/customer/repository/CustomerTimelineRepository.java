@@ -223,7 +223,9 @@ public class CustomerTimelineRepository {
               "contract_status_history h JOIN contract c ON c.id = h.contract_id JOIN property p ON"
                   + " p.id = c.property_id WHERE h.track = 'CONTRACT' AND c.office_id = :office AND"
                   + " c.id IN (SELECT cp.contract_id FROM contract_party cp WHERE cp.customer_id IN"
-                  + " (:ids) AND cp.removed_at IS NULL) AND NOT EXISTS (SELECT 1 FROM"
+                  + " (:ids) AND cp.removed_at IS NULL)"
+                  + (visibleTo == null ? "" : " AND c.managing_membership_id = :scopeMember")
+                  + " AND NOT EXISTS (SELECT 1 FROM"
                   + " contract_status_history x WHERE x.supersedes_history_id = h.id)");
       case TASK_CREATED -> task("t.created_at", "t.status <> 'CANCELLED'");
       case TASK_DONE -> task("t.completed_at", "t.status = 'DONE' AND t.completed_at IS NOT NULL");
