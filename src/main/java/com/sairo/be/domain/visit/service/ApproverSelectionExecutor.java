@@ -21,8 +21,8 @@ import com.sairo.be.domain.visit.repository.ApproverSelectionRepository;
 import com.sairo.be.domain.visit.repository.ApproverSelectionRepository.Outcome;
 import com.sairo.be.domain.visit.repository.ApproverSelectionRepository.PendingRow;
 import com.sairo.be.domain.visit.repository.PropertyAccessApprovalRepository;
-import com.sairo.be.domain.visit.repository.ScheduleBusyRepository;
 import com.sairo.be.domain.visit.repository.ScheduleItemRepository;
+import com.sairo.be.domain.visit.repository.ScheduleItemRepository.ItemRow;
 import com.sairo.be.domain.visit.repository.ScheduleResultRepository;
 import com.sairo.be.domain.visit.repository.ScheduleResultRepository.ItemHead;
 import com.sairo.be.domain.visit.repository.TrustSummaryRepository;
@@ -35,15 +35,14 @@ import com.sairo.be.domain.visit.repository.VisitRequestStatusHistoryRepository;
 import com.sairo.be.domain.visit.service.ConditionSpec.RuleItem;
 import com.sairo.be.domain.visit.service.VisitFeasibility.Context;
 import com.sairo.be.domain.visit.service.VisitRequestChecker.Slot;
+import com.sairo.be.domain.visit.service.VisitScheduleLocks.Locked;
 import com.sairo.be.global.config.VisitReviewProperties;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.ApplyGrantPort;
 import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.port.VisitWorkHooks;
-import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.TimeRules;
-import jakarta.persistence.EntityManager;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -89,6 +88,7 @@ public class ApproverSelectionExecutor {
     }
   }
 
+  private static final String REVOKED_REASON = "출입승인이 철회된 방문이 남아 있다.";
   private static final Set<String> CONDITION_RULES =
       Set.of(
           ApproverConditionEvaluator.CONDITION_EXPIRED,
@@ -112,17 +112,16 @@ public class ApproverSelectionExecutor {
   private final ScheduleItemRepository itemRepository;
   private final ScheduleResultRepository resultRepository;
   private final ScheduleOutcomeService outcomeService;
-  private final ScheduleBusyRepository busyRepository;
+  private final ScheduleStateService stateService;
   private final TrustSummaryRepository trustRepository;
   private final VisitReviewProperties reviewPolicy;
   private final FeasibilityContextFactory contextFactory;
   private final ApplyGrantPort applyGrants;
   private final VisitWorkHooks workHooks;
-  private final AdvisoryLock advisoryLock;
+  private final VisitScheduleLocks locks;
   private final ManagingMemberDirectory memberDirectory;
   private final DeputyQuotaService deputyQuotaService;
   private final OfficeWriteRestriction writeRestriction;
-  private final EntityManager entityManager;
   private final GuestLinkConsentService guestConsent;
   private final Clock clock;
 
@@ -140,17 +139,16 @@ public class ApproverSelectionExecutor {
       ScheduleItemRepository itemRepository,
       ScheduleResultRepository resultRepository,
       ScheduleOutcomeService outcomeService,
-      ScheduleBusyRepository busyRepository,
+      ScheduleStateService stateService,
       TrustSummaryRepository trustRepository,
       VisitReviewProperties reviewPolicy,
       FeasibilityContextFactory contextFactory,
       ApplyGrantPort applyGrants,
       VisitWorkHooks workHooks,
-      AdvisoryLock advisoryLock,
+      VisitScheduleLocks locks,
       ManagingMemberDirectory memberDirectory,
       DeputyQuotaService deputyQuotaService,
       OfficeWriteRestriction writeRestriction,
-      EntityManager entityManager,
       GuestLinkConsentService guestConsent,
       Clock clock) {
     this.approvalRepository = approvalRepository;
@@ -166,17 +164,16 @@ public class ApproverSelectionExecutor {
     this.itemRepository = itemRepository;
     this.resultRepository = resultRepository;
     this.outcomeService = outcomeService;
-    this.busyRepository = busyRepository;
+    this.stateService = stateService;
     this.trustRepository = trustRepository;
     this.reviewPolicy = reviewPolicy;
     this.contextFactory = contextFactory;
     this.applyGrants = applyGrants;
     this.workHooks = workHooks;
-    this.advisoryLock = advisoryLock;
+    this.locks = locks;
     this.memberDirectory = memberDirectory;
     this.deputyQuotaService = deputyQuotaService;
     this.writeRestriction = writeRestriction;
-    this.entityManager = entityManager;
     this.guestConsent = guestConsent;
     this.clock = clock;
   }
@@ -196,33 +193,23 @@ public class ApproverSelectionExecutor {
         candidateRepository
             .findById(preview.getCandidatePropertyId())
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    Long officeId = previewCoordination.getOfficeId();
-    Long managerId = previewCoordination.getManagerMembershipId();
     if (previewCoordination.getCustomerId() == null) {
       throw new BusinessException(ErrorCode.VISIT_REQUEST_INVALID_STATE);
     }
-    Long finalCustomer = busyRepository.rootCustomer(previewCoordination.getCustomerId());
-    advisoryLock.lockAllForTransaction(
-        List.of(
-            ApprovalAccess.lockKey(in.approvalId()),
-            ScheduleLockKeys.manager(officeId, managerId),
-            ScheduleLockKeys.customer(officeId, finalCustomer),
+    Locked locked =
+        locks.lock(
+            previewCoordination.getId(),
+            in.approvalId(),
             ScheduleLockKeys.property(
-                previewCandidate.getPropertyOfficeId(), previewCandidate.getPropertyId())));
-    entityManager.clear();
-
+                previewCandidate.getPropertyOfficeId(), previewCandidate.getPropertyId()));
     PropertyAccessApproval approval =
         approvalRepository
             .findForUpdateById(in.approvalId())
             .orElseThrow(() -> new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND));
-    VisitCoordination coordination =
-        coordinationRepository
-            .findForUpdateById(previewCoordination.getId())
-            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    if (!coordination.getManagerMembershipId().equals(managerId)
-        || !busyRepository.rootCustomer(coordination.getCustomerId()).equals(finalCustomer)) {
+    if (!locked.unchanged()) {
       return Result.again();
     }
+    VisitCoordination coordination = locked.coordination();
     VisitRequest request =
         requestRepository
             .findForUpdate(in.requestId())
@@ -364,12 +351,7 @@ public class ApproverSelectionExecutor {
     if (change) {
       outcomeService.settle(coordination, StatusChangeSource.APPROVER, null, "변경 신청 확정");
     } else if (confirmed >= candidateRepository.countByCoordinationId(coordination.getId())) {
-      coordinationStatusService.move(
-          coordination,
-          CoordinationStatus.CONFIRMED,
-          StatusChangeSource.APPROVER,
-          null,
-          "모든 후보 매물이 확정되었다.");
+      conclude(coordination);
     } else {
       requestStatusService.reopenIfNoActive(
           coordination, RequestStatusSource.APPROVER, null, "확정되지 않은 매물에 새 신청을 받는다.");
@@ -382,6 +364,23 @@ public class ApproverSelectionExecutor {
             new ApproverSelectionResponse.Revalidation(
                 "PASSED", null, null, TimeRules.toDisplayOffset(now)),
             closed));
+  }
+
+  private void conclude(VisitCoordination coordination) {
+    List<ItemRow> items = itemRepository.listByCoordination(coordination.getId());
+    Optional<Long> revoked =
+        stateService.revokedApproval(items, stateService.states(coordination, items));
+    if (revoked.isPresent()) {
+      coordinationStatusService.raiseAccessRevoked(
+          coordination, revoked.get(), StatusChangeSource.APPROVER, null, REVOKED_REASON);
+      return;
+    }
+    coordinationStatusService.move(
+        coordination,
+        CoordinationStatus.CONFIRMED,
+        StatusChangeSource.APPROVER,
+        null,
+        "모든 후보 매물이 확정되었다.");
   }
 
   private ItemHead replacedItem(VisitRequest request) {
