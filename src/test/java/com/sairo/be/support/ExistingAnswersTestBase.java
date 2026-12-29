@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.YearMonth;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -40,6 +41,7 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
   protected static final JsonMapper MAPPER = JsonMapper.builder().build();
   private static final String ANSWERS = "/scope/existing-answers.json";
   private static final long NONE = 999_999_999L;
+  private static final Set<String> MONTH_DAYS = Set.of("calendarDays", "monthDays");
   private static final Pattern DATE = Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
   private static final Pattern INSTANT = Pattern.compile("\\d{4}-\\d{2}-\\d{2}T\\S+");
   private static final Map<String, String> QUERIES =
@@ -47,6 +49,8 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
           Map.entry("GET /api/calendar/days", "?from={from}&to={to}"),
           Map.entry("GET /api/calendar/items", "?from={from}&to={to}"),
           Map.entry("GET /api/home/calendar", "?date={dueDate}"),
+          Map.entry("GET /api/contracts/{contractId}/fees/preview", "?assetKind=OTHER"),
+          Map.entry("GET /api/settlements/{yearMonth}/details", "?metric=CUSTOMER_COUNT_NEW"),
           Map.entry("GET /api/customers/duplicate-candidates", "?name=나루 고객&phone=01022222222"),
           Map.entry("GET /api/properties/duplicate-check", "?address=시험로 나루"),
           Map.entry("GET /api/work/lookup", "?targetType=CUSTOMER&ids={customerId}"),
@@ -54,14 +58,14 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
           Map.entry("GET /api/work/changes", "?targetType=CUSTOMER&targetId={customerId}"));
   private static final Map<String, String> SEARCHES =
       Map.of(
-          "POST /api/customers/search", "{}",
+          "POST /api/customers/search", "{\"criteria\":{}}",
           "POST /api/customers/slice", "{\"criteria\":{}}",
           "POST /api/customers/count", "{\"criteria\":{}}",
           "POST /api/customers/filter", "{\"criteria\":{}}",
-          "POST /api/properties/search", "{}",
+          "POST /api/properties/search", "{\"criteria\":{}}",
           "POST /api/properties/slice", "{\"criteria\":{}}",
           "POST /api/properties/count", "{\"criteria\":{}}",
-          "POST /api/contracts/search", "{}",
+          "POST /api/contracts/search", "{\"criteria\":{}}",
           "POST /api/tasks/slice", "{}");
   private static final List<String> READS =
       List.of(
@@ -225,6 +229,9 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
     variables.put("taskId", task);
     variables.put("contractId", contract);
     variables.put("coordinationId", coordination);
+    variables.put(
+        "itemId", id("SELECT id FROM visit_schedule_item WHERE coordination_id = ?", coordination));
+    variables.put("categoryId", categoryIdOf("APARTMENT"));
     variables.put("yearMonth", today.toString().substring(0, 7));
     variables.put("dueDate", today.plusDays(6));
     variables.put("from", today);
@@ -325,7 +332,9 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
     if (node.isObject()) {
       ObjectNode sorted = MAPPER.createObjectNode();
       for (String field : new TreeSet<>(node.propertyNames())) {
-        if (!"traceId".equals(field)) {
+        if (MONTH_DAYS.contains(field)) {
+          sorted.put(field, "<days>");
+        } else if (!"traceId".equals(field)) {
           sorted.set(field, stable(field, node.get(field)));
         }
       }
@@ -413,6 +422,62 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
     }
     assertThat(expected.size()).isGreaterThan(100);
     assertThat(differences).isEmpty();
+    for (TestData.Staff staff : List.of(owner, mine)) {
+      assertMonthDays(staff, "/api/home", "calendarDays", today(), 1, 2, 1, 2);
+      assertMonthDays(
+          staff,
+          "/api/home/calendar?date=" + today().plusDays(6),
+          "monthDays",
+          today().plusDays(6),
+          1,
+          2,
+          1,
+          2);
+    }
+    assertMonthDays(deputy, "/api/home", "calendarDays", today(), 0, 1, 0, 0);
+  }
+
+  private void assertMonthDays(
+      TestData.Staff staff,
+      String path,
+      String field,
+      LocalDate month,
+      int pastTasks,
+      int todayTasks,
+      int laterTasks,
+      int visits)
+      throws Exception {
+    List<String> expected = new ArrayList<>();
+    addDay(expected, month, -2, pastTasks, 0);
+    addDay(expected, month, 0, todayTasks, 0);
+    addDay(expected, month, 3, 0, visits);
+    addDay(expected, month, 6, laterTasks, 0);
+    JsonNode body =
+        MAPPER.readTree(
+            mockMvc
+                .perform(authedGet(path, cookieOf(staff)))
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8));
+    assertThat(
+            body.get(field)
+                .valueStream()
+                .map(
+                    day ->
+                        day.get("date").asString()
+                            + " "
+                            + day.get("taskCount")
+                            + " "
+                            + day.get("visitCount")))
+        .containsExactlyElementsOf(expected);
+  }
+
+  private static void addDay(
+      List<String> days, LocalDate month, int offset, int tasks, int visits) {
+    LocalDate date = today().plusDays(offset);
+    if (YearMonth.from(date).equals(YearMonth.from(month)) && tasks + visits > 0) {
+      days.add(date + " " + tasks + " " + visits);
+    }
   }
 
   private static void compare(
