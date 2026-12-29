@@ -51,7 +51,6 @@ public class FieldSearchRepository {
       String dealType,
       String contractStatus,
       LocalDate signedDate,
-      LocalDate leaseStartDate,
       LocalDate leaseEndDate,
       boolean assigned,
       String sellerLandlordName,
@@ -124,7 +123,7 @@ public class FieldSearchRepository {
       return "(^|[^0-9])0*" + ho + "([^0-9동층]|$)";
     }
     String prefix = "(^|[^0-9])0*" + dong;
-    return ho == null ? prefix + "(동|-)" : prefix + "(동(.*[^0-9])?|-)0*" + ho + "([^0-9]|$)";
+    return ho == null ? prefix + "(동|-)" : prefix + "(동(.*[^0-9])?|-)0*" + ho + "([^0-9동층]|$)";
   }
 
   public List<Long> findByLastDigits(long officeId, String digits, String name, int limit) {
@@ -271,7 +270,7 @@ public class FieldSearchRepository {
     if (partyName != null || phonePattern != null) {
       StringBuilder party =
           new StringBuilder(
-              "SELECT c.id FROM contract c JOIN contract_party cp ON cp.contract_id = c.id"
+              "SELECT DISTINCT c.id FROM contract c JOIN contract_party cp ON cp.contract_id = c.id"
                   + " AND cp.removed_at IS NULL WHERE c.office_id = :officeId"
                   + " AND c.managing_membership_id = :me");
       if (partyName != null) {
@@ -292,7 +291,7 @@ public class FieldSearchRepository {
             """
             WITH hits AS MATERIALIZED (%s)
             SELECT c.id, c.property_id, p.name, p.address_detail, c.deal_type, c.contract_status,
-                   c.signed_date, c.lease_start_date, c.lease_end_date,
+                   c.signed_date, c.lease_end_date,
                    c.managing_membership_id = :me AS mine,
                    CASE WHEN c.managing_membership_id = :me THEN c.seller_landlord_name END
                        AS seller,
@@ -314,7 +313,6 @@ public class FieldSearchRepository {
                     rs.getString("deal_type"),
                     rs.getString("contract_status"),
                     rs.getObject("signed_date", LocalDate.class),
-                    rs.getObject("lease_start_date", LocalDate.class),
                     rs.getObject("lease_end_date", LocalDate.class),
                     rs.getBoolean("mine"),
                     rs.getString("seller"),

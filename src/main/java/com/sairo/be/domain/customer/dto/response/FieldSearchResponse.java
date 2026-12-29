@@ -11,7 +11,8 @@ public record FieldSearchResponse(
     boolean moreProperties,
     List<CustomerHit> customers,
     boolean moreCustomers,
-    @Schema(description = "일부 조회가 제한 시간 안에 끝나지 않아 빠진 결과가 있을 수 있으면 참이다.") boolean incomplete,
+    @Schema(description = "일부 조회가 제한 시간 안에 끝나지 않았거나 매물이 많아 계약을 다 살피지 못해 빠진 결과가 있을 수 있으면 참이다.")
+        boolean incomplete,
     @Schema(description = "찾은 매물의 계약과 내가 담당하는 계약. 최대 10건") List<ContractHit> contracts,
     @Schema(description = "계약이 더 있으면 참이다.") boolean moreContracts) {
 
@@ -24,7 +25,6 @@ public record FieldSearchResponse(
       String dealType,
       String contractStatus,
       @Schema(nullable = true) LocalDate signedDate,
-      @Schema(nullable = true) LocalDate leaseStartDate,
       @Schema(nullable = true) LocalDate leaseEndDate,
       boolean assignedToMe,
       @Schema(description = "내가 담당하는 계약에서만 주고 아니면 null이다.", nullable = true)

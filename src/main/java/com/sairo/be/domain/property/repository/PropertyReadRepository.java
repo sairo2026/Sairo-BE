@@ -873,7 +873,7 @@ public class PropertyReadRepository {
 
   private static String dealStatusClause(ListFilter filter, Map<String, Object> params) {
     String offer = " EXISTS (SELECT 1 FROM property_offer o WHERE o.property_id = p.id";
-    String priced = dealConditions(filter, params);
+    String priced = dealConditions("o", filter, params);
     if (filter.dealStatus().open()) {
       return " AND"
           + offer
@@ -888,14 +888,15 @@ public class PropertyReadRepository {
     String signed =
         " EXISTS (SELECT 1 FROM contract signed WHERE signed.office_id = :officeId"
             + " AND signed.property_id = p.id AND signed.contract_status = 'SIGNED'"
-            + " AND signed.duplicate_excluded_at IS NULL"
-            + (filter.dealType() == null ? "" : " AND signed.deal_type = :dealType")
-            + ")";
+            + " AND signed.duplicate_excluded_at IS NULL";
+    String signedType = filter.dealType() == null ? "" : " AND signed.deal_type = :dealType";
     String closed = " AND NOT" + offer + " AND " + OPEN_OFFER + type + ")";
     if (filter.dealStatus() == DealStatus.WITHDRAWN) {
       return closed
           + " AND NOT"
           + signed
+          + signedType
+          + ")"
           + " AND NOT"
           + offer
           + " AND o.status = 'COMPLETED'"
@@ -906,40 +907,40 @@ public class PropertyReadRepository {
           + priced
           + ")";
     }
-    boolean byPrice = filter.priceMin() != null || filter.priceMax() != null;
     return closed
         + " AND ("
         + offer
         + " AND o.status = 'COMPLETED'"
         + priced
-        + ")"
-        + (byPrice ? "" : " OR" + signed)
-        + ")";
+        + ") OR"
+        + signed
+        + dealConditions("signed", filter, params)
+        + "))";
   }
 
   private static String offerConditions(ListFilter filter, Map<String, Object> params) {
     return " AND o.status IN "
         + ACTIVE_OFFER_STATUSES
         + (filter.manualSearch() == null ? "" : NOT_SIGNED_OFFER)
-        + dealConditions(filter, params);
+        + dealConditions("o", filter, params);
   }
 
-  private static String dealConditions(ListFilter filter, Map<String, Object> params) {
-    var offer = new StringBuilder();
+  private static String dealConditions(String deal, ListFilter filter, Map<String, Object> params) {
+    var conditions = new StringBuilder();
     if (filter.dealType() != null) {
       params.put("dealType", filter.dealType().name());
-      offer.append(" AND o.deal_type = :dealType");
-      String priceColumn = priceColumn(filter.dealType());
+      conditions.append(" AND ").append(deal).append(".deal_type = :dealType");
+      String price = deal + "." + priceColumn(filter.dealType());
       if (filter.priceMin() != null) {
         params.put("priceMin", filter.priceMin());
-        offer.append(" AND o.").append(priceColumn).append(" >= :priceMin");
+        conditions.append(" AND ").append(price).append(" >= :priceMin");
       }
       if (filter.priceMax() != null) {
         params.put("priceMax", filter.priceMax());
-        offer.append(" AND o.").append(priceColumn).append(" <= :priceMax");
+        conditions.append(" AND ").append(price).append(" <= :priceMax");
       }
     }
-    return offer.toString();
+    return conditions.toString();
   }
 
   private static String areaColumn(AreaType areaType) {

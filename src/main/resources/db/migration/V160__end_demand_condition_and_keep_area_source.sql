@@ -9,7 +9,8 @@ ALTER TABLE public.customer_demand_condition
     ADD COLUMN deleted_by_membership_id bigint,
     ADD CONSTRAINT ck_customer_demand_condition_end CHECK (
         (ended_at IS NULL) = (end_reason IS NULL)
-        AND (end_reason IS NULL OR end_reason IN ('CONTRACTED', 'FAILED', 'OTHER')));
+        AND (end_reason IS NULL OR end_reason IN ('CONTRACTED', 'FAILED', 'OTHER')))
+        NOT VALID;
 
 COMMENT ON COLUMN public.customer_demand_condition.ended_at IS '희망 조건을 끝낸 시각. 진행 중이면 NULL이다.';
 COMMENT ON COLUMN public.customer_demand_condition.end_reason IS '끝낸 이유: CONTRACTED 계약 완료, FAILED 성사 안 됨, OTHER 그 밖';
@@ -57,12 +58,15 @@ EXECUTE FUNCTION public.sairo_demand_condition_deleted_changed();
 ALTER TABLE public.property
     ADD COLUMN area_source character varying(20),
     ADD COLUMN area_source_date date,
+    ADD COLUMN area_source_basis character varying(100),
     ADD CONSTRAINT ck_property_area_source CHECK (
         (area_source IS NULL OR area_source IN ('OFFICIAL', 'MANUAL'))
-        AND (area_source_date IS NULL OR area_source IS NOT DISTINCT FROM 'OFFICIAL'));
+        AND (area_source_date IS NULL OR area_source IS NOT DISTINCT FROM 'OFFICIAL'))
+        NOT VALID;
 
 COMMENT ON COLUMN public.property.area_source IS '면적 출처: OFFICIAL 건축물대장, MANUAL 직접 입력. 모르면 NULL이다.';
 COMMENT ON COLUMN public.property.area_source_date IS '건축물대장 자료의 기준일. 출처가 OFFICIAL일 때만 있다.';
+COMMENT ON COLUMN public.property.area_source_basis IS '출처를 저장할 때의 다섯 면적. 지금 면적과 다르면 출처를 모르는 것으로 본다.';
 
 DO $$
 DECLARE

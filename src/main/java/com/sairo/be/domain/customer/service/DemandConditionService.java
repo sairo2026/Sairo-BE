@@ -56,6 +56,7 @@ public class DemandConditionService {
   private final PropertyCategoryRepository categoryRepository;
   private final CustomerGuard guard;
   private final CustomerDetailAssembler assembler;
+  private final DemandEndPolicy endPolicy;
 
   private final OfficeConsentRestriction consentRestriction;
   private final Clock clock;
@@ -67,6 +68,7 @@ public class DemandConditionService {
       PropertyCategoryRepository categoryRepository,
       CustomerGuard guard,
       CustomerDetailAssembler assembler,
+      DemandEndPolicy endPolicy,
       OfficeConsentRestriction consentRestriction,
       Clock clock) {
     this.clock = clock;
@@ -77,6 +79,7 @@ public class DemandConditionService {
     this.categoryRepository = categoryRepository;
     this.guard = guard;
     this.assembler = assembler;
+    this.endPolicy = endPolicy;
   }
 
   @Transactional
@@ -121,6 +124,7 @@ public class DemandConditionService {
   @Transactional
   public DemandConditionResponse end(
       StaffPrincipal principal, Long conditionId, long expectedVersion, JsonNode body) {
+    endPolicy.requireEnabled();
     CustomerInput.requireObject(body, Set.of("reason"));
     DemandEndReason reason = CustomerInput.requiredEnum(body, "reason", DemandEndReason.class);
     Customer customer = lockCustomerOf(principal, conditionId);
@@ -148,6 +152,7 @@ public class DemandConditionService {
 
   @Transactional
   public void delete(StaffPrincipal principal, Long conditionId, long expectedVersion) {
+    endPolicy.requireEnabled();
     Customer customer = lockCustomerOf(principal, conditionId);
     CustomerDemandCondition condition = conditionRepository.findById(conditionId).orElseThrow();
     if (condition.isDeleted()) {

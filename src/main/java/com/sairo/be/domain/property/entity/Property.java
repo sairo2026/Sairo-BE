@@ -12,8 +12,11 @@ import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -67,6 +70,9 @@ public class Property {
 
   @Column(name = "area_source_date")
   private LocalDate areaSourceDate;
+
+  @Column(name = "area_source_basis", length = 100)
+  private String areaSourceBasis;
 
   @Column(name = "move_in_date")
   private LocalDate moveInDate;
@@ -141,6 +147,7 @@ public class Property {
     this.grossFloorAreaSqm = attributes.grossFloorAreaSqm();
     this.areaSource = attributes.areaSource();
     this.areaSourceDate = attributes.areaSourceDate();
+    this.areaSourceBasis = areaSource == null ? null : areas();
     this.moveInDate = attributes.moveInDate();
     this.moveInNegotiable = attributes.moveInNegotiable();
     this.maintenanceFeeAmount = attributes.maintenanceFeeAmount();
@@ -165,8 +172,8 @@ public class Property {
         supplyAreaSqm,
         landAreaSqm,
         grossFloorAreaSqm,
-        areaSource,
-        areaSourceDate,
+        getAreaSource(),
+        getAreaSourceDate(),
         moveInDate,
         moveInNegotiable,
         maintenanceFeeAmount,
@@ -177,6 +184,20 @@ public class Property {
         referenceLeaseEndDate,
         referenceLeaseEndSource,
         duplicateOverrideReason);
+  }
+
+  public AreaSource getAreaSource() {
+    return areas().equals(areaSourceBasis) ? areaSource : null;
+  }
+
+  public LocalDate getAreaSourceDate() {
+    return areas().equals(areaSourceBasis) ? areaSourceDate : null;
+  }
+
+  private String areas() {
+    return Stream.of(exclusiveAreaSqm, commonAreaSqm, supplyAreaSqm, landAreaSqm, grossFloorAreaSqm)
+        .map(area -> area == null ? "" : area.setScale(2, RoundingMode.HALF_UP).toPlainString())
+        .collect(Collectors.joining(","));
   }
 
   public void activate() {

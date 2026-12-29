@@ -22,10 +22,13 @@ public class CustomerDetailAssembler {
 
   private final CustomerReadRepository readRepository;
   private final Clock clock;
+  private final DemandEndPolicy endPolicy;
 
-  public CustomerDetailAssembler(CustomerReadRepository readRepository, Clock clock) {
+  public CustomerDetailAssembler(
+      CustomerReadRepository readRepository, Clock clock, DemandEndPolicy endPolicy) {
     this.readRepository = readRepository;
     this.clock = clock;
+    this.endPolicy = endPolicy;
   }
 
   public CustomerDetailResponse assemble(Customer customer) {
@@ -196,7 +199,8 @@ public class CustomerDetailAssembler {
         TimeRules.toDisplayOffset(customer.getUpdatedAt()),
         customer.getVersion(),
         TimeRules.toDisplayOffset(row.endedAt()),
-        row.endReason());
+        row.endReason(),
+        endPolicy.enabled());
   }
 
   private static CustomerDetailResponse.RelatedProperty relatedItem(

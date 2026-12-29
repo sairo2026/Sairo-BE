@@ -27,7 +27,8 @@ public record DemandConditionResponse(
     Long version,
     @Schema(description = "끝낸 시각. 진행 중이면 null이다.", nullable = true) OffsetDateTime endedAt,
     @Schema(description = "CONTRACTED, FAILED, OTHER 중 하나. 진행 중이면 null이다.", nullable = true)
-        String endReason) {
+        String endReason,
+    @Schema(description = "이 서버에서 끝내기와 삭제를 할 수 있으면 참이다.") boolean endSupported) {
 
   public record Region(Long regionId, Long demandConditionId, String regionName) {}
 }

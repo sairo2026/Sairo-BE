@@ -127,14 +127,17 @@ public class FieldSearchService {
     var links = read(detailsUntil, () -> links(officeId, matches.customers(), today));
     var contracts = read(detailsUntil, () -> contracts(principal, ids, query));
     incomplete |= cards.isEmpty() || people.isEmpty() || links.isEmpty() || contracts.isEmpty();
+    boolean moreProperties = found.size() > LIMIT;
+    boolean moreContracts = contracts.orElse(List.of()).size() > LIMIT;
+    incomplete |= moreProperties && !moreContracts;
     return new FieldSearchResponse(
         propertyHits(ids, cards.orElse(new Cards(Map.of(), Map.of())), people.orElse(Map.of())),
-        found.size() > LIMIT,
+        moreProperties,
         customerHits(matches.customers(), links.orElse(Map.of())),
         matches.more(),
         incomplete,
         contracts.orElse(List.of()).stream().limit(LIMIT).toList(),
-        contracts.orElse(List.of()).size() > LIMIT);
+        moreContracts);
   }
 
   private List<ContractHit> contracts(
@@ -166,7 +169,6 @@ public class FieldSearchService {
                     row.dealType(),
                     row.contractStatus(),
                     row.signedDate(),
-                    row.leaseStartDate(),
                     row.leaseEndDate(),
                     row.assigned(),
                     row.sellerLandlordName(),
