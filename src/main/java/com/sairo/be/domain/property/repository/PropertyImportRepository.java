@@ -90,7 +90,7 @@ public class PropertyImportRepository {
         .orElse(null);
   }
 
-  public ImportedRecordState inspect(long officeId, long propertyId) {
+  public ImportedRecordState inspect(long officeId, long propertyId, Long importedOfferId) {
     return jdbcClient
         .sql(
             "SELECT p.version, p.deleted_at IS NOT NULL, p.registration_stage <> 'DRAFT' AND NOT"
@@ -102,13 +102,15 @@ public class PropertyImportRepository {
                 + " (SELECT 1 FROM visit_property_apply_grant WHERE property_id = p.id), EXISTS"
                 + " (SELECT 1 FROM property_owner_occupant WHERE property_id = p.id) OR EXISTS"
                 + " (SELECT 1 FROM customer_property_interest WHERE property_id = p.id) OR EXISTS"
-                + " (SELECT 1 FROM property_offer WHERE property_id = p.id) OR EXISTS (SELECT 1"
+                + " (SELECT 1 FROM property_offer WHERE property_id = p.id AND id IS DISTINCT FROM"
+                + " CAST(:importedOfferId AS bigint)) OR EXISTS (SELECT 1"
                 + " FROM property_field_value WHERE property_id = p.id) OR EXISTS (SELECT 1 FROM"
                 + " property_photo WHERE property_id = p.id) OR EXISTS (SELECT 1 FROM task WHERE"
                 + " related_property_id = p.id) FROM property p WHERE p.id = :id AND p.office_id ="
                 + " :officeId FOR UPDATE OF p")
         .param("id", propertyId)
         .param("officeId", officeId)
+        .param("importedOfferId", importedOfferId)
         .query(
             (rs, rowNum) -> {
               if (rs.getBoolean(4)) {

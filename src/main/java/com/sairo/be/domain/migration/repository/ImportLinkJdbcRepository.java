@@ -22,6 +22,9 @@ public class ImportLinkJdbcRepository {
       long depositAmount,
       long monthlyRentAmount) {}
 
+  public record SavedOffers(
+      String dealType, long offers, long salePrice, long depositAmount, long monthlyRentAmount) {}
+
   private final JdbcClient jdbcClient;
 
   public ImportLinkJdbcRepository(JdbcClient jdbcClient) {
@@ -105,5 +108,81 @@ public class ImportLinkJdbcRepository {
                     rs.getLong(7),
                     rs.getLong(8)))
         .list();
+  }
+
+  public void recordSavedProperty(long linkId, long propertyId, String managerKey) {
+    jdbcClient
+        .sql(
+            """
+            UPDATE import_record_link SET saved_values = (
+              SELECT jsonb_build_object(
+                       'offerId', o.id, 'dealType', o.deal_type, 'salePrice', o.sale_price,
+                       'depositAmount', o.deposit_amount,
+                       'monthlyRentAmount', o.monthly_rent_amount,
+                       'managerMatched', coalesce(lower(regexp_replace(u.name, '\\s+', '', 'g'))
+                                                    = CAST(:manager AS text), false))
+                FROM property p
+                LEFT JOIN property_offer o ON o.property_id = p.id
+                LEFT JOIN office_membership m ON m.id = p.managing_membership_id
+                LEFT JOIN app_user u ON u.id = m.user_id
+               WHERE p.id = :property)
+             WHERE id = :link
+            """)
+        .param("manager", managerKey)
+        .param("property", propertyId)
+        .param("link", linkId)
+        .update();
+  }
+
+  public Long findImportedOffer(long linkId) {
+    return jdbcClient
+        .sql(
+            "SELECT CAST(saved_values->>'offerId' AS bigint) FROM import_record_link"
+                + " WHERE id = :link AND saved_values->>'offerId' IS NOT NULL")
+        .param("link", linkId)
+        .query(Long.class)
+        .optional()
+        .orElse(null);
+  }
+
+  public List<SavedOffers> sumOffers(long batchId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT saved_values->>'dealType', count(*),
+                   coalesce(sum(CAST(saved_values->>'salePrice' AS bigint)), 0),
+                   coalesce(sum(CAST(saved_values->>'depositAmount' AS bigint)), 0),
+                   coalesce(sum(CAST(saved_values->>'monthlyRentAmount' AS bigint)), 0)
+              FROM import_record_link
+             WHERE batch_id = :batchId AND saved_values->>'dealType' IS NOT NULL
+             GROUP BY 1 ORDER BY 1
+            """)
+        .param("batchId", batchId)
+        .query(
+            (rs, rowNum) ->
+                new SavedOffers(
+                    rs.getString(1), rs.getLong(2), rs.getLong(3), rs.getLong(4), rs.getLong(5)))
+        .list();
+  }
+
+  public boolean mapsPropertyDeal(long batchId) {
+    return jdbcClient
+        .sql(
+            "SELECT EXISTS (SELECT 1 FROM import_mapping_version v JOIN import_mapping_item i"
+                + " ON i.mapping_version_id = v.id WHERE v.import_batch_id = :batchId"
+                + " AND i.target_field IN ('propertyDealType', 'propertyManagerName'))")
+        .param("batchId", batchId)
+        .query(Boolean.class)
+        .single();
+  }
+
+  public long countNamedManagers(long batchId) {
+    return jdbcClient
+        .sql(
+            "SELECT count(*) FROM import_record_link WHERE batch_id = :batchId"
+                + " AND saved_values->>'managerMatched' = 'true'")
+        .param("batchId", batchId)
+        .query(Long.class)
+        .single();
   }
 }

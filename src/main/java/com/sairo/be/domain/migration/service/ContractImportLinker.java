@@ -37,6 +37,7 @@ public class ContractImportLinker {
   private final PropertyImportService propertyImportService;
   private final CustomerImportService customerImportService;
   private final ContractImportService contractImportService;
+  private final PropertyManagerLinker managerLinker;
   private final Clock clock;
 
   public ContractImportLinker(
@@ -44,11 +45,13 @@ public class ContractImportLinker {
       PropertyImportService propertyImportService,
       CustomerImportService customerImportService,
       ContractImportService contractImportService,
+      PropertyManagerLinker managerLinker,
       Clock clock) {
     this.linkRepository = linkRepository;
     this.propertyImportService = propertyImportService;
     this.customerImportService = customerImportService;
     this.contractImportService = contractImportService;
+    this.managerLinker = managerLinker;
     this.clock = clock;
   }
 
@@ -60,6 +63,9 @@ public class ContractImportLinker {
 
   public List<NormalizedRow> link(
       long officeId, ImportTargetType type, String sourceSystem, List<NormalizedRow> rows) {
+    if (type == ImportTargetType.PROPERTY) {
+      return managerLinker.link(officeId, rows);
+    }
     if (type != ImportTargetType.CONTRACT) {
       return rows;
     }

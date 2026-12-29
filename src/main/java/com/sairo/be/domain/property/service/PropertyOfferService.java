@@ -98,6 +98,13 @@ public class PropertyOfferService {
   }
 
   @Transactional
+  public void openImported(long propertyId, DealType dealType, Long sale, Long deposit, Long rent) {
+    validateShape(dealType, sale, deposit, rent);
+    offerRepository.saveAndFlush(
+        PropertyOffer.open(propertyId, dealType, sale, deposit, rent, null));
+  }
+
+  @Transactional
   public PropertyOfferResponse update(
       StaffPrincipal principal,
       Long propertyId,

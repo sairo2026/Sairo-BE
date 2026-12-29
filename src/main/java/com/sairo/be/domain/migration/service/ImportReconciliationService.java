@@ -3,12 +3,15 @@ package com.sairo.be.domain.migration.service;
 import com.sairo.be.domain.migration.dto.response.ImportReconciliationResponse;
 import com.sairo.be.domain.migration.dto.response.ImportReconciliationResponse.Amounts;
 import com.sairo.be.domain.migration.dto.response.ImportReconciliationResponse.ContractGroup;
+import com.sairo.be.domain.migration.dto.response.ImportReconciliationResponse.Managers;
+import com.sairo.be.domain.migration.dto.response.ImportReconciliationResponse.OfferGroup;
 import com.sairo.be.domain.migration.dto.response.ImportReconciliationResponse.Rows;
 import com.sairo.be.domain.migration.entity.ImportBatch;
 import com.sairo.be.domain.migration.entity.ImportRowOutcome;
 import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.domain.migration.repository.ImportLinkJdbcRepository;
 import com.sairo.be.domain.migration.repository.ImportLinkJdbcRepository.SavedContracts;
+import com.sairo.be.domain.migration.repository.ImportLinkJdbcRepository.SavedOffers;
 import com.sairo.be.domain.migration.repository.ImportRowCorrectionJdbcRepository;
 import com.sairo.be.domain.migration.repository.ImportRowResultRepository;
 import com.sairo.be.domain.migration.service.parser.ParsedRow;
@@ -31,6 +34,8 @@ public class ImportReconciliationService {
   private static final Amounts ZERO = new Amounts(0, 0, 0);
 
   private record Source(long rows, Amounts amounts) {}
+
+  private record Sources(Map<String, Source> deals, long named) {}
 
   private final ImportGuard guard;
   private final ImportFileReader fileReader;
@@ -60,7 +65,7 @@ public class ImportReconciliationService {
     long total = batch.getRowCount() == null ? 0 : batch.getRowCount();
     if (batch.getExecutedAt() == null) {
       return new ImportReconciliationResponse(
-          false, false, new Rows(total, 0, 0, 0, total), 0, List.of());
+          false, false, new Rows(total, 0, 0, 0, total), 0, List.of(), List.of(), null);
     }
     long succeeded = count(batchId, ImportRowOutcome.SUCCEEDED);
     long failed = count(batchId, ImportRowOutcome.FAILED);
@@ -68,8 +73,22 @@ public class ImportReconciliationService {
     long saved = linkRepository.countByBatch(batchId);
     List<ContractGroup> contracts =
         batch.getTargetType() == ImportTargetType.CONTRACT ? contracts(batch) : List.of();
+    List<OfferGroup> offers = List.of();
+    Managers managers = null;
+    if (batch.getTargetType() == ImportTargetType.PROPERTY
+        && linkRepository.mapsPropertyDeal(batchId)) {
+      Sources sources = sources(batch);
+      offers = offers(batchId, sources.deals());
+      managers = new Managers(sources.named(), linkRepository.countNamedManagers(batchId));
+    }
     boolean matched =
         succeeded == saved
+            && (managers == null || managers.sourceRows() == managers.savedRows())
+            && offers.stream()
+                .allMatch(
+                    group ->
+                        group.sourceRows() == group.savedOffers()
+                            && group.source().equals(group.saved()))
             && contracts.stream()
                 .allMatch(
                     group ->
@@ -81,7 +100,32 @@ public class ImportReconciliationService {
         new Rows(
             total, succeeded, failed, skipped, Math.max(0, total - succeeded - failed - skipped)),
         saved,
-        contracts);
+        contracts,
+        offers,
+        managers);
+  }
+
+  private List<OfferGroup> offers(long batchId, Map<String, Source> sources) {
+    Map<String, SavedOffers> saved = new TreeMap<>();
+    for (SavedOffers group : linkRepository.sumOffers(batchId)) {
+      saved.put(group.dealType(), group);
+    }
+    Set<String> types = new HashSet<>(sources.keySet());
+    types.addAll(saved.keySet());
+    return types.stream()
+        .sorted()
+        .map(
+            type -> {
+              Source source = sources.getOrDefault(type, new Source(0, ZERO));
+              SavedOffers row = saved.getOrDefault(type, new SavedOffers(type, 0, 0, 0, 0));
+              return new OfferGroup(
+                  type,
+                  source.rows(),
+                  row.offers(),
+                  source.amounts(),
+                  new Amounts(row.salePrice(), row.depositAmount(), row.monthlyRentAmount()));
+            })
+        .toList();
   }
 
   private long count(long batchId, ImportRowOutcome outcome) {
@@ -89,7 +133,7 @@ public class ImportReconciliationService {
   }
 
   private List<ContractGroup> contracts(ImportBatch batch) {
-    Map<String, Source> sources = sources(batch);
+    Map<String, Source> sources = sources(batch).deals();
     Map<String, SavedContracts> saved = new TreeMap<>();
     for (SavedContracts group : linkRepository.sumContracts(batch.getId())) {
       saved.put(group.dealType(), group);
@@ -114,7 +158,8 @@ public class ImportReconciliationService {
     return groups;
   }
 
-  private Map<String, Source> sources(ImportBatch batch) {
+  private Sources sources(ImportBatch batch) {
+    boolean contract = batch.getTargetType() == ImportTargetType.CONTRACT;
     Set<Integer> succeeded =
         new HashSet<>(
             rowResultRepository.findRowNumbersByResult(batch.getId(), ImportRowOutcome.SUCCEEDED));
@@ -123,6 +168,7 @@ public class ImportReconciliationService {
     Map<Integer, Map<String, String>> corrections = correctionRepository.findByBatch(batch.getId());
     Map<String, String> columns = data.columnByFieldMarked();
     Map<String, Source> sources = new TreeMap<>();
+    long named = 0;
     for (ParsedRow row : data.sheet().rows()) {
       if (!succeeded.contains(row.rowNumber())) {
         continue;
@@ -130,21 +176,35 @@ public class ImportReconciliationService {
       Map<String, Object> values =
           normalizer
               .normalize(
-                  ImportTargetType.CONTRACT,
+                  batch.getTargetType(),
                   data.rawByField(row, corrections.getOrDefault(row.rowNumber(), Map.of())),
                   columns)
               .values();
+      if (values.get(ImportTargetFields.PROPERTY_MANAGER_NAME) != null) {
+        named++;
+      }
+      Object dealType =
+          values.get(
+              contract
+                  ? ImportTargetFields.CONTRACT_DEAL_TYPE
+                  : ImportTargetFields.PROPERTY_DEAL_TYPE);
+      if (!contract && dealType == null) {
+        continue;
+      }
       Amounts amounts =
-          new Amounts(
-              amount(values, ImportTargetFields.CONTRACT_SALE_PRICE),
-              amount(values, ImportTargetFields.CONTRACT_DEPOSIT),
-              amount(values, ImportTargetFields.CONTRACT_MONTHLY_RENT));
+          contract
+              ? new Amounts(
+                  amount(values, ImportTargetFields.CONTRACT_SALE_PRICE),
+                  amount(values, ImportTargetFields.CONTRACT_DEPOSIT),
+                  amount(values, ImportTargetFields.CONTRACT_MONTHLY_RENT))
+              : new Amounts(
+                  amount(values, ImportTargetFields.PROPERTY_SALE_PRICE),
+                  amount(values, ImportTargetFields.PROPERTY_DEPOSIT),
+                  amount(values, ImportTargetFields.PROPERTY_MONTHLY_RENT));
       sources.merge(
-          String.valueOf(values.get(ImportTargetFields.CONTRACT_DEAL_TYPE)),
-          new Source(1, amounts),
-          ImportReconciliationService::add);
+          String.valueOf(dealType), new Source(1, amounts), ImportReconciliationService::add);
     }
-    return sources;
+    return new Sources(sources, named);
   }
 
   private static long amount(Map<String, Object> values, String field) {

@@ -9,6 +9,7 @@ import com.sairo.be.domain.migration.entity.ImportNotCancelledItem;
 import com.sairo.be.domain.migration.entity.ImportRecordLink;
 import com.sairo.be.domain.migration.mapper.ImportBatchMapper;
 import com.sairo.be.domain.migration.repository.ImportBatchJdbcRepository;
+import com.sairo.be.domain.migration.repository.ImportLinkJdbcRepository;
 import com.sairo.be.domain.migration.repository.ImportRecordLinkRepository;
 import com.sairo.be.domain.property.service.PropertyImportService;
 import com.sairo.be.global.error.BusinessException;
@@ -33,6 +34,7 @@ public class ImportCancelService {
 
   private final ImportGuard guard;
   private final ImportRecordLinkRepository linkRepository;
+  private final ImportLinkJdbcRepository linkJdbcRepository;
   private final ImportBatchJdbcRepository jdbcRepository;
   private final CustomerImportService customerImportService;
   private final PropertyImportService propertyImportService;
@@ -43,6 +45,7 @@ public class ImportCancelService {
   public ImportCancelService(
       ImportGuard guard,
       ImportRecordLinkRepository linkRepository,
+      ImportLinkJdbcRepository linkJdbcRepository,
       ImportBatchJdbcRepository jdbcRepository,
       CustomerImportService customerImportService,
       PropertyImportService propertyImportService,
@@ -51,6 +54,7 @@ public class ImportCancelService {
       Clock clock) {
     this.guard = guard;
     this.linkRepository = linkRepository;
+    this.linkJdbcRepository = linkJdbcRepository;
     this.jdbcRepository = jdbcRepository;
     this.customerImportService = customerImportService;
     this.propertyImportService = propertyImportService;
@@ -124,7 +128,11 @@ public class ImportCancelService {
   private ImportedRecordState inspect(Long officeId, ImportRecordLink link) {
     return switch (link.getTargetEntityType()) {
       case CUSTOMER -> customerImportService.inspect(officeId, link.getTargetEntityId());
-      case PROPERTY -> propertyImportService.inspect(officeId, link.getTargetEntityId());
+      case PROPERTY ->
+          propertyImportService.inspect(
+              officeId,
+              link.getTargetEntityId(),
+              linkJdbcRepository.findImportedOffer(link.getId()));
       case CONTRACT -> contractImportService.inspect(officeId, link.getTargetEntityId());
     };
   }

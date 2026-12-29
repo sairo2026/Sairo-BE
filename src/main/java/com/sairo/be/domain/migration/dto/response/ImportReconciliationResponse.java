@@ -9,7 +9,9 @@ public record ImportReconciliationResponse(
     boolean matched,
     Rows rows,
     long savedRecords,
-    List<ContractGroup> contracts) {
+    List<ContractGroup> contracts,
+    List<OfferGroup> offers,
+    @Schema(nullable = true) Managers managers) {
 
   public record Rows(long total, long succeeded, long failed, long skipped, long unprocessed) {}
 
@@ -22,6 +24,11 @@ public record ImportReconciliationResponse(
       long buyerLinked,
       Amounts source,
       Amounts saved) {}
+
+  public record OfferGroup(
+      String dealType, long sourceRows, long savedOffers, Amounts source, Amounts saved) {}
+
+  public record Managers(long sourceRows, long savedRows) {}
 
   public record Amounts(long salePrice, long depositAmount, long monthlyRentAmount) {}
 }

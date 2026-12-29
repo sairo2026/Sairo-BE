@@ -10,9 +10,11 @@ import com.sairo.be.domain.migration.entity.ImportSkipReason;
 import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.domain.migration.repository.ImportBatchJdbcRepository;
 import com.sairo.be.domain.migration.repository.ImportBatchRepository;
+import com.sairo.be.domain.migration.repository.ImportLinkJdbcRepository;
 import com.sairo.be.domain.migration.repository.ImportRecordLinkRepository;
 import com.sairo.be.domain.migration.repository.ImportRowResultRepository;
 import com.sairo.be.domain.property.service.PropertyImportService;
+import com.sairo.be.domain.property.service.PropertyImportService.ImportedOffer;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
@@ -21,6 +23,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
+import java.util.Map;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
@@ -53,6 +56,7 @@ public class ImportRunTransactions {
   private final Clock clock;
   private final ImportWriteGate gate;
   private final ImportBatchJdbcRepository batches;
+  private final ImportLinkJdbcRepository links;
 
   public ImportRunTransactions(
       ImportPermissions permissions,
@@ -65,7 +69,8 @@ public class ImportRunTransactions {
       ImportRecordBodyBuilder bodyBuilder,
       Clock clock,
       ImportWriteGate gate,
-      ImportBatchJdbcRepository batches) {
+      ImportBatchJdbcRepository batches,
+      ImportLinkJdbcRepository links) {
     this.permissions = permissions;
     this.batchRepository = batchRepository;
     this.linkRepository = linkRepository;
@@ -77,6 +82,7 @@ public class ImportRunTransactions {
     this.clock = clock;
     this.gate = gate;
     this.batches = batches;
+    this.links = links;
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -108,9 +114,13 @@ public class ImportRunTransactions {
       return RowDisposition.LINKED;
     }
     long targetId = create(principal, type, normalized, managingMembershipId);
-    linkRepository.save(
-        ImportRecordLink.of(
-            batch.getId(), batch.getOfficeId(), sourceSystem, type, sourceId, targetId));
+    ImportRecordLink link =
+        linkRepository.saveAndFlush(
+            ImportRecordLink.of(
+                batch.getId(), batch.getOfficeId(), sourceSystem, type, sourceId, targetId));
+    if (type == ImportTargetType.PROPERTY) {
+      recordSavedProperty(link.getId(), targetId, normalized.values());
+    }
     saveResult(batch, rowNumber, ImportRowOutcome.SUCCEEDED, null, null, null, resultRecorded);
     return RowDisposition.CREATED;
   }
@@ -280,7 +290,10 @@ public class ImportRunTransactions {
       }
       case PROPERTY ->
           propertyImportService.create(
-              principal, bodyBuilder.property(normalized.values(), managingMembershipId));
+              principal,
+              bodyBuilder.property(normalized.values(), managingMembershipId),
+              normalized.managerMembershipId(),
+              offer(normalized.values()));
       case CONTRACT ->
           contractImportService.create(
               principal,
@@ -289,6 +302,26 @@ public class ImportRunTransactions {
                   principal, normalized.values(), normalized.contract(), managingMembershipId),
               normalized.contract().endedOn());
     };
+  }
+
+  private void recordSavedProperty(long linkId, long propertyId, Map<String, Object> values) {
+    Object manager = values.get(ImportTargetFields.PROPERTY_MANAGER_NAME);
+    if (manager != null || values.get(ImportTargetFields.PROPERTY_DEAL_TYPE) != null) {
+      links.recordSavedProperty(
+          linkId,
+          propertyId,
+          manager == null ? null : PropertyManagerLinker.compact(manager.toString()));
+    }
+  }
+
+  private static ImportedOffer offer(Map<String, Object> values) {
+    return values.get(ImportTargetFields.PROPERTY_DEAL_TYPE) instanceof String dealType
+        ? new ImportedOffer(
+            dealType,
+            (Long) values.get(ImportTargetFields.PROPERTY_SALE_PRICE),
+            (Long) values.get(ImportTargetFields.PROPERTY_DEPOSIT),
+            (Long) values.get(ImportTargetFields.PROPERTY_MONTHLY_RENT))
+        : null;
   }
 
   private void saveResult(

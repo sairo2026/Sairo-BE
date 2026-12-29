@@ -151,7 +151,7 @@ class ImportMappingIntegrationTest extends ImportIntegrationTestBase {
     mockMvc
         .perform(authedGet("/api/import-batches/" + batchId + "/mapping-suggestion", cookie))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.availableTargetFields.length()").value(16))
+        .andExpect(jsonPath("$.availableTargetFields.length()").value(21))
         .andExpect(jsonPath("$.availableTargetFields[0].field").value("propertySourceId"))
         .andExpect(jsonPath("$.availableTargetFields[4].field").value("exclusiveAreaSqm"))
         .andExpect(jsonPath("$.availableTargetFields[4].type").value("number"))

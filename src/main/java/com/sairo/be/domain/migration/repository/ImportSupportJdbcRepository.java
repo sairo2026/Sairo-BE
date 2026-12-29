@@ -2,6 +2,7 @@ package com.sairo.be.domain.migration.repository;
 
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -10,6 +11,8 @@ import org.springframework.stereotype.Repository;
 @Profile("!migrate")
 @Repository
 public class ImportSupportJdbcRepository {
+
+  public record NamedMember(long membershipId, long userId, String name, boolean manageable) {}
 
   private final JdbcClient jdbcClient;
 
@@ -23,6 +26,21 @@ public class ImportSupportJdbcRepository {
         .param("id", operatorId)
         .query(String.class)
         .optional();
+  }
+
+  public List<NamedMember> findNamedMembers(long officeId) {
+    return jdbcClient
+        .sql(
+            "SELECT m.id, m.user_id, u.name, m.status = 'APPROVED' AND m.role IN ('OWNER', 'AGENT')"
+                + " AND u.account_status = 'ACTIVE' FROM office_membership m"
+                + " JOIN app_user u ON u.id = m.user_id WHERE m.office_id = :officeId"
+                + " AND m.status NOT IN ('PENDING', 'REJECTED', 'CANCELLED') AND u.name IS NOT NULL"
+                + " ORDER BY m.id")
+        .param("officeId", officeId)
+        .query(
+            (rs, rowNum) ->
+                new NamedMember(rs.getLong(1), rs.getLong(2), rs.getString(3), rs.getBoolean(4)))
+        .list();
   }
 
   public Optional<StaffPrincipal> findMemberPrincipal(long membershipId, long officeId) {

@@ -110,6 +110,11 @@ public class RuleBasedHeaderMappingSuggester implements HeaderMappingSuggester {
     weak(ImportTargetFields.PROPERTY_DESCRIPTION, "특징");
     strong(ImportTargetFields.PROPERTY_MEMO, "매물메모", "특이사항", "propertymemo");
     weak(ImportTargetFields.PROPERTY_MEMO, "메모", "비고", "참고", "memo", "note");
+    weak(ImportTargetFields.PROPERTY_DEAL_TYPE, "거래유형", "거래종류", "거래구분");
+    weak(ImportTargetFields.PROPERTY_SALE_PRICE, "매매가", "매매금액", "매매가격");
+    weak(ImportTargetFields.PROPERTY_DEPOSIT, "보증금", "임대보증금", "전세금", "전세가");
+    weak(ImportTargetFields.PROPERTY_MONTHLY_RENT, "월세", "월차임", "월임대료");
+    weak(ImportTargetFields.PROPERTY_MANAGER_NAME, "담당자", "담당자명", "담당직원", "담당중개사");
 
     strong(ImportTargetFields.CONTRACT_SOURCE_ID, "계약번호", "계약id", "계약코드", "contractid");
     weak(ImportTargetFields.CONTRACT_SOURCE_ID, "번호", "id", "no", "일련번호", "관리번호");

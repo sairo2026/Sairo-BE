@@ -2,6 +2,7 @@ SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '60s';
 
 ALTER TABLE public.contract ADD COLUMN imported boolean;
+ALTER TABLE public.import_record_link ADD COLUMN saved_values jsonb;
 
 CREATE TABLE public.import_session (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

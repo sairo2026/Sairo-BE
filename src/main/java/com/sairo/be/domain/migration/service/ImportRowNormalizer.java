@@ -74,6 +74,7 @@ public class ImportRowNormalizer {
           Map.entry(ImportTargetFields.MAINTENANCE_FEE_ITEMS, 500),
           Map.entry(ImportTargetFields.PROPERTY_DESCRIPTION, 10_000),
           Map.entry(ImportTargetFields.PROPERTY_MEMO, 10_000),
+          Map.entry(ImportTargetFields.PROPERTY_MANAGER_NAME, 100),
           Map.entry(ImportTargetFields.CONTRACT_SOURCE_ID, 200),
           Map.entry(ImportTargetFields.CONTRACT_PROPERTY_SOURCE_ID, 200),
           Map.entry(ImportTargetFields.CONTRACT_SELLER_SOURCE_ID, 200),
@@ -90,6 +91,7 @@ public class ImportRowNormalizer {
       Set.of(
           ImportTargetFields.PROPERTY_NAME,
           ImportTargetFields.PROPERTY_ADDRESS,
+          ImportTargetFields.PROPERTY_MANAGER_NAME,
           ImportTargetFields.CUSTOMER_NAME,
           ImportTargetFields.CUSTOMER_PHONE,
           ImportTargetFields.CUSTOMER_SECONDARY_PHONE,
@@ -108,6 +110,8 @@ public class ImportRowNormalizer {
           ImportTargetFields.CONTRACT_MEMO);
 
   private static final String ORIGINAL_SUFFIX = "(원본값)";
+
+  private static final List<String> DEAL_WORDS = List.of("매매", "전세", "월세");
 
   private static final Set<String> TRUE_VALUES =
       Set.of("true", "t", "y", "yes", "1", "예", "네", "맞음", "o", "법인", "가능");
@@ -188,6 +192,7 @@ public class ImportRowNormalizer {
           warnings,
           ImportTargetFields.PROPERTY_ADDRESS,
           ImportTargetFields.PROPERTY_ADDRESS_DETAIL);
+      checkOffer(values, warnings);
     } else if (type == ImportTargetType.CONTRACT) {
       splitExplicitPropertyUnit(
           values,
@@ -333,7 +338,10 @@ public class ImportRowNormalizer {
       return occupancy(raw, warnings, dropped, column);
     }
     if (ImportTargetFields.CONTRACT_DEAL_TYPE.equals(field)) {
-      return dealType(raw, warnings);
+      return dealType(field, raw, warnings);
+    }
+    if (ImportTargetFields.PROPERTY_DEAL_TYPE.equals(field)) {
+      return offerDealType(raw, warnings);
     }
     int max = MAX_LENGTH.getOrDefault(field, 500);
     if (InputRules.containsHtml(raw)) {
@@ -391,20 +399,78 @@ public class ImportRowNormalizer {
     return SENSITIVE_CHECKED.contains(field) ? grouped : raw;
   }
 
-  private Object dealType(String raw, List<RowWarning> warnings) {
+  private Object offerDealType(String raw, List<RowWarning> warnings) {
+    String text = raw.replaceAll("\\s+", "");
+    long kinds = DEAL_WORDS.stream().filter(text::contains).count();
+    if (kinds > 1 || text.contains("전월세")) {
+      warnings.add(
+          error(
+              "MULTIPLE_DEAL_TYPES",
+              ImportTargetFields.PROPERTY_DEAL_TYPE,
+              "한 줄에 거래유형이 둘 이상 있습니다. 거래유형 하나만 적어 주세요."));
+      return null;
+    }
+    return dealType(ImportTargetFields.PROPERTY_DEAL_TYPE, raw, warnings);
+  }
+
+  private Object dealType(String field, String raw, List<RowWarning> warnings) {
     return switch (raw.replaceAll("\\s+", "").toLowerCase(Locale.ROOT)) {
       case "매매", "sale" -> "SALE";
       case "전세", "jeonse" -> "JEONSE";
       case "월세", "반전세", "monthly" -> "MONTHLY";
       default -> {
-        warnings.add(
-            error(
-                "INVALID_DEAL_TYPE",
-                ImportTargetFields.CONTRACT_DEAL_TYPE,
-                "매매, 전세, 월세 중 하나로 읽을 수 없습니다."));
+        warnings.add(error("INVALID_DEAL_TYPE", field, "매매, 전세, 월세 중 하나로 읽을 수 없습니다."));
         yield null;
       }
     };
+  }
+
+  private static boolean hasError(List<RowWarning> warnings, String field) {
+    return warnings.stream()
+        .anyMatch(w -> field.equals(w.field()) && w.severity() == Severity.ERROR);
+  }
+
+  private static void checkOffer(Map<String, Object> values, List<RowWarning> warnings) {
+    Object dealType = values.get(ImportTargetFields.PROPERTY_DEAL_TYPE);
+    if (dealType == null && hasError(warnings, ImportTargetFields.PROPERTY_DEAL_TYPE)) {
+      return;
+    }
+    Set<String> required =
+        switch (String.valueOf(dealType)) {
+          case "SALE" -> Set.of(ImportTargetFields.PROPERTY_SALE_PRICE);
+          case "JEONSE" -> Set.of(ImportTargetFields.PROPERTY_DEPOSIT);
+          case "MONTHLY" ->
+              Set.of(ImportTargetFields.PROPERTY_DEPOSIT, ImportTargetFields.PROPERTY_MONTHLY_RENT);
+          default -> Set.of();
+        };
+    boolean priced = false;
+    for (String field :
+        List.of(
+            ImportTargetFields.PROPERTY_SALE_PRICE,
+            ImportTargetFields.PROPERTY_DEPOSIT,
+            ImportTargetFields.PROPERTY_MONTHLY_RENT)) {
+      Object value = values.get(field);
+      if (required.contains(field)) {
+        if (value == null && !hasError(warnings, field)) {
+          warnings.add(error("REQUIRED_VALUE_MISSING", field, "이 거래유형에 필요한 값이 비어 있습니다."));
+        }
+      } else if (value instanceof Number amount) {
+        if (amount.longValue() == 0) {
+          values.put(field, null);
+        } else if (dealType != null) {
+          warnings.add(error("DEAL_VALUE_MISMATCH", field, "이 거래유형에는 쓰지 않는 금액입니다."));
+        } else {
+          priced = true;
+        }
+      }
+    }
+    if (priced) {
+      warnings.add(
+          error(
+              "REQUIRED_VALUE_MISSING",
+              ImportTargetFields.PROPERTY_DEAL_TYPE,
+              "금액을 저장하려면 거래유형이 필요합니다."));
+    }
   }
 
   private static void checkContract(Map<String, Object> values, List<RowWarning> warnings) {

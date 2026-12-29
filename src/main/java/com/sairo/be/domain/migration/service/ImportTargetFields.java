@@ -30,6 +30,11 @@ public final class ImportTargetFields {
   public static final String OCCUPANCY_STATUS = "occupancyStatus";
   public static final String PROPERTY_DESCRIPTION = "propertyDescription";
   public static final String PROPERTY_MEMO = "propertyMemo";
+  public static final String PROPERTY_DEAL_TYPE = "propertyDealType";
+  public static final String PROPERTY_SALE_PRICE = "propertySalePrice";
+  public static final String PROPERTY_DEPOSIT = "propertyDepositAmount";
+  public static final String PROPERTY_MONTHLY_RENT = "propertyMonthlyRentAmount";
+  public static final String PROPERTY_MANAGER_NAME = "propertyManagerName";
 
   public static final String CONTRACT_SOURCE_ID = "contractSourceId";
   public static final String CONTRACT_PROPERTY_SOURCE_ID = "contractPropertySourceId";
@@ -97,7 +102,12 @@ public final class ImportTargetFields {
           new ImportTargetField(MAINTENANCE_FEE_ITEMS, "관리비 포함 항목", "string", false),
           new ImportTargetField(OCCUPANCY_STATUS, "점유상태", "string", false),
           new ImportTargetField(PROPERTY_DESCRIPTION, "매물 설명", "string", false),
-          new ImportTargetField(PROPERTY_MEMO, "매물 메모", "string", false));
+          new ImportTargetField(PROPERTY_MEMO, "매물 메모", "string", false),
+          new ImportTargetField(PROPERTY_DEAL_TYPE, "거래유형", "string", false),
+          new ImportTargetField(PROPERTY_SALE_PRICE, "매매가", "number", false),
+          new ImportTargetField(PROPERTY_DEPOSIT, "보증금", "number", false),
+          new ImportTargetField(PROPERTY_MONTHLY_RENT, "월세", "number", false),
+          new ImportTargetField(PROPERTY_MANAGER_NAME, "담당자 이름", "string", false));
 
   private static final List<ImportTargetField> CONTRACT =
       List.of(
@@ -132,13 +142,25 @@ public final class ImportTargetFields {
           CONTRACT_BUYER_SOURCE_ID);
 
   private static final Set<String> MONEY =
-      Set.of(MAINTENANCE_FEE_AMOUNT, CONTRACT_SALE_PRICE, CONTRACT_DEPOSIT, CONTRACT_MONTHLY_RENT);
+      Set.of(
+          MAINTENANCE_FEE_AMOUNT,
+          PROPERTY_SALE_PRICE,
+          PROPERTY_DEPOSIT,
+          PROPERTY_MONTHLY_RENT,
+          CONTRACT_SALE_PRICE,
+          CONTRACT_DEPOSIT,
+          CONTRACT_MONTHLY_RENT);
 
   private static final Set<String> PHONES =
       Set.of(CUSTOMER_PHONE, CUSTOMER_SECONDARY_PHONE, CONTRACT_SELLER_PHONE, CONTRACT_BUYER_PHONE);
 
   private static final Set<String> NAMES =
-      Set.of(CUSTOMER_NAME, PROPERTY_NAME, CONTRACT_SELLER_NAME, CONTRACT_BUYER_NAME);
+      Set.of(
+          CUSTOMER_NAME,
+          PROPERTY_NAME,
+          PROPERTY_MANAGER_NAME,
+          CONTRACT_SELLER_NAME,
+          CONTRACT_BUYER_NAME);
 
   private ImportTargetFields() {}
 

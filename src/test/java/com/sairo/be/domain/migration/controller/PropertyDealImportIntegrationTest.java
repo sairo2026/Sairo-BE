@@ -1,0 +1,232 @@
+package com.sairo.be.domain.migration.controller;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.support.AuthFlowSupport;
+import com.sairo.be.support.ImportIntegrationTestBase;
+import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.fixture.TestData;
+import jakarta.servlet.http.Cookie;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+
+@IntegrationTest
+class PropertyDealImportIntegrationTest extends ImportIntegrationTestBase {
+
+  private static final String HEADER = "매물번호,매물명,주소,거래유형,매매가(만원),보증금(만원),월세(만원),담당자";
+  private static final String MAPPING =
+      "{\"sourceSystem\":\"양셀\",\"mappings\":["
+          + "{\"sourceColumn\":\"매물번호\",\"targetField\":\"propertySourceId\"},"
+          + "{\"sourceColumn\":\"매물명\",\"targetField\":\"propertyName\"},"
+          + "{\"sourceColumn\":\"주소\",\"targetField\":\"propertyAddress\"},"
+          + "{\"sourceColumn\":\"거래유형\",\"targetField\":\"propertyDealType\"},"
+          + "{\"sourceColumn\":\"매매가(만원)\",\"targetField\":\"propertySalePrice\"},"
+          + "{\"sourceColumn\":\"보증금(만원)\",\"targetField\":\"propertyDepositAmount\"},"
+          + "{\"sourceColumn\":\"월세(만원)\",\"targetField\":\"propertyMonthlyRentAmount\"},"
+          + "{\"sourceColumn\":\"담당자\",\"targetField\":\"propertyManagerName\"}]}";
+
+  private long ready(Cookie cookie, String... rows) throws Exception {
+    long batch = uploadBatch(cookie, "매물.csv", csvWith(HEADER, rows), "PROPERTY");
+    confirmMapping(cookie, batch, MAPPING);
+    return batch;
+  }
+
+  private void rename(TestData.Staff staff, String name) {
+    jdbcTemplate.update(
+        "UPDATE app_user SET name = ? WHERE id = ?", name, staff.principal().userId());
+  }
+
+  private JsonNode get(Cookie cookie, String url) throws Exception {
+    return AuthFlowSupport.json(
+        mockMvc.perform(authedGet(url, cookie)).andExpect(status().isOk()).andReturn());
+  }
+
+  private JsonNode preview(Cookie cookie, long batch) throws Exception {
+    return get(cookie, "/api/import-batches/" + batch + "/preview?page=0&size=25").get("rows");
+  }
+
+  private Map<String, Object> saved(String name) {
+    return jdbcTemplate.queryForMap(
+        "SELECT p.managing_membership_id, p.version, o.deal_type, o.status, o.sale_price,"
+            + " o.deposit_amount, o.monthly_rent_amount FROM property p"
+            + " LEFT JOIN property_offer o ON o.property_id = p.id WHERE p.name = ?",
+        name);
+  }
+
+  @Test
+  void 거래_조건과_담당자를_저장하고_원본과_맞춰_보고_취소까지_된다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    rename(owner, "합성대표");
+    rename(agent, "합성직원");
+    Cookie cookie = cookieOf(owner);
+    long batch =
+        ready(
+            cookie,
+            "P1,첫째,서울 합성로 1,매매,5억,,,합성 직원",
+            "P2,둘째,서울 합성로 2,전세,,20000,0,",
+            "P3,셋째,서울 합성로 3,월세,,1000,50,합성대표",
+            "P4,넷째,서울 합성로 4,,,,,");
+
+    executeBatch(cookie, batch);
+
+    assertThat(batchStatus(batch)).isEqualTo("COMPLETED");
+    assertThat(saved("첫째"))
+        .containsEntry("managing_membership_id", agent.membership().getId())
+        .containsEntry("deal_type", "SALE")
+        .containsEntry("status", "AVAILABLE")
+        .containsEntry("sale_price", 500_000_000L)
+        .containsEntry("version", 1L);
+    assertThat(saved("둘째"))
+        .containsEntry("managing_membership_id", owner.membership().getId())
+        .containsEntry("deal_type", "JEONSE")
+        .containsEntry("deposit_amount", 200_000_000L)
+        .containsEntry("monthly_rent_amount", null);
+    assertThat(saved("셋째"))
+        .containsEntry("deal_type", "MONTHLY")
+        .containsEntry("deposit_amount", 10_000_000L)
+        .containsEntry("monthly_rent_amount", 500_000L);
+    assertThat(saved("넷째")).containsEntry("deal_type", null);
+
+    JsonNode report = get(cookie, "/api/import-batches/" + batch + "/reconciliation");
+    assertThat(report.get("matched").asBoolean()).isTrue();
+    assertThat(report.get("offers")).hasSize(3);
+    JsonNode sale = report.get("offers").get(2);
+    assertThat(sale.get("dealType").asString()).isEqualTo("SALE");
+    assertThat(sale.get("source").get("salePrice").longValue()).isEqualTo(500_000_000L);
+    assertThat(sale.get("source")).isEqualTo(sale.get("saved"));
+    assertThat(report.get("managers").get("sourceRows").asInt()).isEqualTo(2);
+    assertThat(report.get("managers").get("savedRows").asInt()).isEqualTo(2);
+
+    Long second =
+        jdbcTemplate.queryForObject("SELECT id FROM property WHERE name = '둘째'", Long.class);
+    insertOffer(second, "SALE", "AVAILABLE", 1L, null, null);
+    mockMvc
+        .perform(jsonPostAs("/api/import-batches/" + batch + "/cancel", "", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.notCancelled.length()").value(1));
+    assertThat(jdbcTemplate.queryForList("SELECT name FROM property", String.class))
+        .containsExactly("둘째");
+  }
+
+  @Test
+  void 저장한_금액이_원본과_다르면_대조에서_드러난다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long batch = ready(cookie, "P1,첫째,서울 합성로 1,매매,50000,,,");
+    executeBatch(cookie, batch);
+    jdbcTemplate.update(
+        "UPDATE import_record_link SET saved_values ="
+            + " jsonb_set(saved_values, '{salePrice}', '1') WHERE batch_id = ?",
+        batch);
+
+    JsonNode report = get(cookie, "/api/import-batches/" + batch + "/reconciliation");
+
+    assertThat(report.get("matched").asBoolean()).isFalse();
+    assertThat(report.get("offers").get(0).get("saved").get("salePrice").longValue()).isEqualTo(1);
+  }
+
+  @Test
+  void 섞인_거래와_맞지_않는_금액은_저장하지_않고_줄마다_이유를_남긴다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    List<String> codes =
+        List.of(
+            "MULTIPLE_DEAL_TYPES",
+            "MULTIPLE_DEAL_TYPES",
+            "DEAL_VALUE_MISMATCH",
+            "DEAL_VALUE_MISMATCH",
+            "REQUIRED_VALUE_MISSING",
+            "REQUIRED_VALUE_MISSING",
+            "INVALID_DEAL_TYPE",
+            "INVALID_NUMBER");
+    long batch =
+        ready(
+            cookie,
+            "P1,가,서울 합성로 1,매매/전세,50000,20000,,",
+            "P2,나,서울 합성로 2,전월세,,20000,50,",
+            "P3,다,서울 합성로 3,매매,50000,20000,,",
+            "P4,라,서울 합성로 4,전세,,20000,50,",
+            "P5,마,서울 합성로 5,월세,,1000,,",
+            "P6,바,서울 합성로 6,,50000,,,",
+            "P7,사,서울 합성로 7,교환,,,,",
+            "P8,아,서울 합성로 8,매매,5억~6억,,,");
+    JsonNode rows = preview(cookie, batch);
+    for (int index = 0; index < codes.size(); index++) {
+      assertThat(rows.get(index).get("warnings").toString())
+          .as("%d", index)
+          .contains(codes.get(index));
+    }
+
+    executeBatch(cookie, batch);
+
+    assertThat(count("property")).isZero();
+    assertThat(count("property_offer")).isZero();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM import_row_result WHERE result = 'FAILED'", Long.class))
+        .isEqualTo(8);
+  }
+
+  @Test
+  void 한_사람으로_정할_수_없거나_담당할_수_없는_직원은_기본값으로_바꾸지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var first = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var twin = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var gone = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    var stranger = newStaff(OfficeMembershipRole.OWNER);
+    rename(owner, "합성대표");
+    rename(first, "동명");
+    rename(twin, "동명");
+    rename(gone, "퇴사자");
+    rename(deputy, "보조원");
+    rename(stranger, "남의대표");
+    jdbcTemplate.update(
+        "UPDATE office_membership SET status = 'REVOKED' WHERE id = ?", gone.membership().getId());
+    Cookie cookie = cookieOf(owner);
+    long batch =
+        ready(
+            cookie,
+            "P1,가,서울 합성로 1,,,,,동명",
+            "P2,나,서울 합성로 2,,,,,퇴사자",
+            "P3,다,서울 합성로 3,,,,,보조원",
+            "P4,라,서울 합성로 4,,,,,남의대표");
+    JsonNode rows = preview(cookie, batch);
+    assertThat(rows.get(0).get("warnings").toString()).contains("MANAGER_AMBIGUOUS");
+    assertThat(rows.get(1).get("warnings").toString()).contains("MANAGER_UNAVAILABLE");
+    assertThat(rows.get(2).get("warnings").toString()).contains("MANAGER_UNAVAILABLE");
+    assertThat(rows.get(3).get("warnings").toString()).contains("MANAGER_NOT_FOUND");
+
+    executeBatch(cookie, batch);
+
+    assertThat(count("property")).isZero();
+  }
+
+  @Test
+  void 새_항목을_연결하지_않은_기존_양식은_열_값을_메모에_그대로_둔다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long batch =
+        uploadBatch(
+            cookie, "매물.csv", csvWith("매물명,주소,거래유형,매매가(억)", "가,서울 합성로 1,매매/전세,5"), "PROPERTY");
+    confirmMapping(
+        cookie,
+        batch,
+        "{\"sourceSystem\":\"양셀\",\"mappings\":["
+            + "{\"sourceColumn\":\"매물명\",\"targetField\":\"propertyName\"},"
+            + "{\"sourceColumn\":\"주소\",\"targetField\":\"propertyAddress\"}]}");
+
+    executeBatch(cookie, batch);
+
+    assertThat(batchStatus(batch)).isEqualTo("COMPLETED");
+    assertThat(jdbcTemplate.queryForObject("SELECT memo FROM property", String.class))
+        .contains("거래유형: 매매/전세", "매매가(억): 5");
+    assertThat(count("property_offer")).isZero();
+    JsonNode report = get(cookie, "/api/import-batches/" + batch + "/reconciliation");
+    assertThat(report.get("offers")).isEmpty();
+    assertThat(report.get("managers").isNull()).isTrue();
+  }
+}
