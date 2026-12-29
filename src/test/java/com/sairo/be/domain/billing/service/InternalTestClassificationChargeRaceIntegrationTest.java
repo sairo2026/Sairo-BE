@@ -834,6 +834,21 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
   }
 
   @Test
+  void 재결제_전에_늦게_승인된_결제는_버리지_않고_그_주문의_결제로_확정한다() {
+    Due due = renewalDue();
+    long invoiceId = invoice(due, "UNBILLED");
+    beforeFirstChargeIsSent(() -> loseLockAndConfirmOrderMissing(invoiceId));
+
+    chargeService.chargeScheduledRenewal(invoiceId);
+    jobService.runRetries(Instant.now());
+
+    assertThat(gateway.charges()).hasSize(1);
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("PAID");
+    assertThat(count("SELECT count(*) FROM billing_charge_attempt WHERE result = 'SUCCESS'"))
+        .isEqualTo(1);
+  }
+
+  @Test
   void 늦게_깨어난_요청의_거절은_다시_보낸_같은_주문을_실패로_닫지_않는다() {
     Due due = renewalDue();
     long invoiceId = invoice(due, "UNBILLED");

@@ -80,7 +80,7 @@ stop_without_new_jobs paying-service "'hold-host'" || outcome=$?
 as_role boundary_migrator isolated-migrator -c "DELETE FROM public.system_job_run"
 [[ $(billing_cycle_state) == "billing-cycle:idle" ]]
 for sample in "10 minutes|20 minutes|billing-cycle:running:1200" "31 minutes|-1 minutes|billing-cycle:overrun" \
-    "10 minutes|-9 minutes|billing-cycle:idle"; do
+    "10 minutes|-9 minutes|billing-cycle:idle" "180 minutes|-150 minutes|billing-cycle:idle"; do
     IFS='|' read -r started remaining expected <<<"$sample"
     as_role boundary_migrator isolated-migrator -c "INSERT INTO public.shedlock (name, lock_until, locked_at, locked_by)
         VALUES ('billing-cycle', timezone('utc', now()) + interval '$remaining', timezone('utc', now()) - interval '$started', 'old-host')"
