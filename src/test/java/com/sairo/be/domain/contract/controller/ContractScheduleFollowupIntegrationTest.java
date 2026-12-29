@@ -15,9 +15,14 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
@@ -26,6 +31,7 @@ class ContractScheduleFollowupIntegrationTest extends ContractIntegrationTestBas
 
   @Autowired private ContractFollowupService followupService;
   @Autowired private ContractScheduleNoticeService noticeService;
+  @Autowired private PlatformTransactionManager transactionManager;
 
   private long schedule(long contractId, String type, int sequence, LocalDate date, long amount)
       throws Exception {
@@ -286,5 +292,147 @@ class ContractScheduleFollowupIntegrationTest extends ContractIntegrationTestBas
     jdbcTemplate.update("UPDATE contract SET contract_status = 'ENDED' WHERE id = ?", id);
     assertThat(getJson("/api/contracts/" + id + "/followup-plan", ownerCookie).get("items"))
         .isEmpty();
+  }
+
+  private void settle(long contractId, String status) throws Exception {
+    mockMvc
+        .perform(
+            jsonPatchAs(
+                "/api/contracts/" + contractId + "/settlement-status",
+                "{\"toStatus\":\"" + status + "\",\"reason\":\"현장에서 확인\"}",
+                ownerCookie,
+                contractVersion(contractId)))
+        .andExpect(status().isOk());
+  }
+
+  @Test
+  void 자동으로_끝난_잔금에_회차를_더하면_상태와_업무를_다시_연다() throws Exception {
+    long id = createJeonse(property, today().plusDays(20), today().plusYears(2));
+    long first = schedule(id, "BALANCE", 1, today().plusDays(20), 60_000_000);
+    pay(first, 60_000_000, "");
+    assertThat(settlement(id)).isEqualTo("COMPLETE");
+    assertThat(task("CONTRACT_BALANCE", id)).containsEntry("status", "DONE");
+
+    long second = schedule(id, "BALANCE", 2, today().plusDays(25), 40_000_000);
+
+    assertThat(settlement(id)).isEqualTo("PARTIAL");
+    assertThat(task("CONTRACT_BALANCE", id)).containsEntry("status", "TODO");
+    pay(second, 40_000_000, "");
+    assertThat(settlement(id)).isEqualTo("COMPLETE");
+    assertThat(task("CONTRACT_BALANCE", id)).containsEntry("status", "DONE");
+  }
+
+  @Test
+  void 사람이_끝낸_잔금은_회차를_더해도_그대로_둔다() throws Exception {
+    long id = createJeonse(property, today().plusDays(20), today().plusYears(2));
+    long first = schedule(id, "BALANCE", 1, today().plusDays(20), 60_000_000);
+    pay(first, 10_000_000, "");
+    settle(id, "COMPLETE");
+
+    schedule(id, "BALANCE", 2, today().plusDays(25), 40_000_000);
+
+    assertThat(settlement(id)).isEqualTo("COMPLETE");
+    assertThat(task("CONTRACT_BALANCE", id)).containsEntry("status", "DONE");
+  }
+
+  @Test
+  void 잔금_완료를_되돌리면_잔금_업무만_다시_열린다() throws Exception {
+    long id = createJeonse(property, today().plusDays(20), today().plusYears(2));
+    schedule(id, "INTERIM", 1, today().plusDays(5), 50_000_000);
+    schedule(id, "BALANCE", 1, today().plusDays(20), 60_000_000);
+    settle(id, "COMPLETE");
+    assertThat(task("CONTRACT_BALANCE", id)).containsEntry("status", "DONE");
+    jdbcTemplate.update(
+        "UPDATE task SET status = 'DONE', completed_at = now() WHERE source_type ="
+            + " 'CONTRACT_INTERIM' AND source_id = ?",
+        id);
+
+    settle(id, "PARTIAL");
+
+    assertThat(task("CONTRACT_BALANCE", id)).containsEntry("status", "TODO");
+    assertThat(task("CONTRACT_INTERIM", id)).containsEntry("status", "DONE");
+  }
+
+  private int publishWhile(String change, Object... args) throws Exception {
+    var pool = Executors.newSingleThreadExecutor();
+    try {
+      Future<Integer> published =
+          new TransactionTemplate(transactionManager)
+              .execute(
+                  tx -> {
+                    jdbcTemplate.update(change, args);
+                    Future<Integer> submitted = pool.submit(() -> noticeService.publishDue());
+                    boolean waiting = false;
+                    for (int i = 0; i < 100 && !waiting && !submitted.isDone(); i++) {
+                      jdbcTemplate.queryForList("SELECT pg_sleep(0.1)::text", String.class);
+                      waiting =
+                          Boolean.TRUE.equals(
+                              jdbcTemplate.queryForObject(
+                                  "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND"
+                                      + " pg_backend_pid() = ANY (pg_blocking_pids(pid)))",
+                                  Boolean.class));
+                    }
+                    return submitted;
+                  });
+      return published.get(60, TimeUnit.SECONDS);
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  private long dueContract() throws Exception {
+    return createJeonse(property, today().plusDays(7), today().plusYears(2));
+  }
+
+  @Test
+  void 알림을_보내기_직전에_잔금일이_바뀌면_이전_날짜로_보내지_않는다() throws Exception {
+    long id = dueContract();
+
+    publishWhile(
+        "UPDATE contract SET balance_due_date = ? WHERE id = ?",
+        Date.valueOf(today().plusDays(5)),
+        id);
+
+    assertThat(notices(id, "잔금 예정일이 7일 남았습니다")).isZero();
+    noticeService.publishDue();
+    assertThat(notices(id, "잔금 예정일이 5일 남았습니다")).isEqualTo(1);
+  }
+
+  @Test
+  void 알림을_보내기_직전에_잔금이_끝나면_보내지_않고_되돌리면_다시_보낸다() throws Exception {
+    long id = dueContract();
+
+    publishWhile("UPDATE contract SET settlement_status = 'COMPLETE' WHERE id = ?", id);
+    assertThat(notices(id, "잔금 예정일")).isZero();
+
+    jdbcTemplate.update("UPDATE contract SET settlement_status = 'SCHEDULED' WHERE id = ?", id);
+    noticeService.publishDue();
+    assertThat(notices(id, "잔금 예정일이 7일 남았습니다")).isEqualTo(1);
+  }
+
+  @Test
+  void 알림을_보내기_직전에_담당자가_바뀌면_새_담당자에게_보낸다() throws Exception {
+    TestData.Staff before = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    TestData.Staff after = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long id = dueContract();
+    jdbcTemplate.update(
+        "UPDATE contract SET managing_membership_id = ? WHERE id = ?",
+        before.membership().getId(),
+        id);
+
+    publishWhile(
+        "UPDATE contract SET managing_membership_id = ? WHERE id = ?",
+        after.membership().getId(),
+        id);
+
+    assertThat(scheduleNoticesOf(before)).isZero();
+    assertThat(scheduleNoticesOf(after)).isPositive();
+  }
+
+  private long scheduleNoticesOf(TestData.Staff staff) {
+    return longValue(
+        "SELECT count(*) FROM notification WHERE notification_type = 'CONTRACT_SCHEDULE_DUE' AND"
+            + " recipient_user_id = ?",
+        staff.user().getId());
   }
 }

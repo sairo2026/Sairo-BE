@@ -9,7 +9,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.domain.visit.service.ScheduleLockKeys;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.VisitSelectionTestBase;
@@ -17,11 +19,19 @@ import jakarta.servlet.http.Cookie;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
@@ -31,6 +41,9 @@ import tools.jackson.databind.JsonNode;
       "sairo.visit.deferred-customer-enabled=true"
     })
 class StaffCoordinationIntegrationTest extends VisitSelectionTestBase {
+
+  @Autowired private PlatformTransactionManager transactionManager;
+  @Autowired private AdvisoryLock advisoryLock;
 
   private static String base(long coordinationId) {
     return "/api/visit-coordinations/" + coordinationId;
@@ -565,5 +578,304 @@ class StaffCoordinationIntegrationTest extends VisitSelectionTestBase {
                 approverConsent() + customerConsent()),
             f.cookie()),
         ErrorCode.VISIT_REQUEST_INVALID_STATE);
+  }
+
+  private static String availability(LocalDate day, int from, int to, String heardAt) {
+    return "{\"contactMethod\":\"PHONE\",\"heardAt\":\""
+        + heardAt
+        + "\",\"timeSlots\":["
+        + slot(day, from, to)
+        + "]}";
+  }
+
+  private static String slot(LocalDate day, int from, int to) {
+    return "{\"startsAt\":\""
+        + day
+        + "T"
+        + String.format("%02d", from)
+        + ":00:00+09:00\",\"endsAt\":\""
+        + day
+        + "T"
+        + String.format("%02d", to)
+        + ":00:00+09:00\"}";
+  }
+
+  private ResultActions recordTimes(long coordinationId, String body, Cookie cookie)
+      throws Exception {
+    return mockMvc.perform(
+        jsonPostAs(base(coordinationId) + "/customer-availability", body, cookie));
+  }
+
+  private void sendTimes(String token, String slots, String key) throws Exception {
+    mockMvc
+        .perform(
+            jsonPostAs(
+                    "/api/public/customer-visit-links/" + token + "/available-times",
+                    "{\"timeSlots\":["
+                        + slots
+                        + "],\"acknowledgedNoticeVersion\":\""
+                        + NOTICE_VERSION
+                        + "\","
+                        + CONSENT_FIELD
+                        + "}",
+                    null)
+                .header("Idempotency-Key", key))
+        .andExpect(status().isOk());
+  }
+
+  private ResultActions restore(long coordinationId, long candidateId, Cookie cookie)
+      throws Exception {
+    return mockMvc.perform(
+        deleteAs(base(coordinationId) + "/candidate-properties/" + candidateId + "/skip", cookie)
+            .header("If-Match", String.valueOf(coordinationVersion(coordinationId))));
+  }
+
+  private record OwnVisit(Cookie cookie, long customerId, long coordinationId, long candidateId) {}
+
+  private OwnVisit otherManagersVisit(RequestFixture f, long customerId) throws Exception {
+    Cookie cookie = cookieOf(staffIn(f.owner().office(), OfficeMembershipRole.AGENT));
+    long property = newProperty(cookie);
+    long approvalId = registerApproval(cookie, property, null, -1, 30);
+    mockMvc
+        .perform(
+            jsonPutAs(
+                approvalsUrl(property) + "/" + approvalId + "/approver-conditions/proxy",
+                conditionJson(true),
+                cookie,
+                null))
+        .andExpect(status().isOk());
+    long id =
+        createCoordination(cookie, customerId, null, today(), today().plusDays(10), property)
+            .get("coordinationId")
+            .longValue();
+    return new OwnVisit(cookie, customerId, id, candidateOf(id));
+  }
+
+  private long customerOf(RequestFixture f, String name) {
+    return insertCustomer(f.owner().office().getId(), f.owner().membership().getId(), name);
+  }
+
+  private static String mergeBody(long primary, long merged) {
+    return "{\"primaryCustomerId\":"
+        + primary
+        + ",\"mergedCustomerId\":"
+        + merged
+        + ",\"conflictResolutionNote\":\"중복 등록\",\"mergedCustomerVersion\":1}";
+  }
+
+  private ResultActions merge(long primary, long merged, Cookie cookie) throws Exception {
+    return mockMvc.perform(
+        jsonPostAs("/api/customers/merge", mergeBody(primary, merged), cookie)
+            .header("If-Match", "1"));
+  }
+
+  @Test
+  void 고객이_시간을_거둔_뒤_늦게_적은_이전_통화는_이력으로만_남는다() throws Exception {
+    RequestFixture f = requestFixture();
+    long id = freshCoordination(f, "김철회");
+    LocalDate day = today().plusDays(4);
+    String token = issueToken(f.cookie(), id);
+    sendTimes(token, slot(day, 9, 11), "times-1");
+    sendTimes(token, "", "times-2");
+    assertThat(coordinationStatus(id)).isEqualTo("TIME_COLLECTING");
+
+    recordTimes(id, availability(day, 9, 11, minutesAgo(10)), f.cookie())
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.status").value("TIME_COLLECTING"));
+
+    get(base(id), f.cookie())
+        .andExpect(jsonPath("$.status").value("TIME_COLLECTING"))
+        .andExpect(jsonPath("$.customerTimeSlots.length()").value(0));
+    get(base(id) + "/staff-coordination", f.cookie())
+        .andExpect(jsonPath("$.customerAvailability.inUse").value(false))
+        .andExpect(jsonPath("$.customerAvailability.timeSlots.length()").value(1));
+  }
+
+  @Test
+  void 나중에_입력해도_먼저_들은_시간은_더_최근에_들은_시간을_덮지_않는다() throws Exception {
+    RequestFixture f = requestFixture();
+    long id = freshCoordination(f, "김순서");
+    LocalDate day = today().plusDays(4);
+    recordTimes(id, availability(day, 13, 15, minutesAgo(10)), f.cookie())
+        .andExpect(status().isCreated());
+    recordTimes(id, availability(day, 9, 11, minutesAgo(60)), f.cookie())
+        .andExpect(status().isCreated());
+
+    get(base(id), f.cookie())
+        .andExpect(jsonPath("$.customerTimeSlots.length()").value(1))
+        .andExpect(jsonPath("$.customerTimeSlots[0].startsAt").value(day + "T13:00:00+09:00"));
+  }
+
+  @Test
+  void 직원_기록_뒤에_고객이_같은_시간을_새로_보내면_고객_응답을_쓰고_재전송이면_그대로_둔다() throws Exception {
+    RequestFixture f = requestFixture();
+    long id = freshCoordination(f, "김재응답");
+    LocalDate day = today().plusDays(4);
+    String token = issueToken(f.cookie(), id);
+    sendTimes(token, slot(day, 9, 11), "times-1");
+    recordTimes(id, availability(day, 13, 15, Instant.now().toString()), f.cookie())
+        .andExpect(status().isCreated());
+
+    sendTimes(token, slot(day, 9, 11), "times-1");
+    get(base(id), f.cookie())
+        .andExpect(jsonPath("$.customerTimeSlots[0].startsAt").value(day + "T13:00:00+09:00"));
+
+    sendTimes(token, slot(day, 9, 11), "times-2");
+    get(base(id), f.cookie())
+        .andExpect(jsonPath("$.customerTimeSlots.length()").value(1))
+        .andExpect(jsonPath("$.customerTimeSlots[0].startsAt").value(day + "T09:00:00+09:00"));
+  }
+
+  @Test
+  void 이동하는_동안_다른_방문이_있는_고객은_함께_볼_고객으로_넣지_못한다() throws Exception {
+    RequestFixture f = requestFixture();
+    addCandidateWithApproval(f);
+    jdbcTemplate.update(
+        "UPDATE visit_candidate_property SET travel_duration_minutes = 20 WHERE id = ?",
+        f.candidateId());
+    confirmedItem(f, "10:00", "10:30");
+    OwnVisit own = otherManagersVisit(f, customerOf(f, "박이동"));
+    insertBusyItem(
+        own.coordinationId(),
+        own.candidateId(),
+        f.owner().office().getId(),
+        today().plusDays(3),
+        "10:40",
+        "11:10",
+        null);
+
+    assertError(
+            addCompanion(f.coordinationId(), own.customerId(), f.cookie()),
+            ErrorCode.APPROVER_CONDITION_VIOLATED)
+        .andExpect(jsonPath("$.violatedRules", contains("CUSTOMER_CONFLICT")));
+  }
+
+  @Test
+  void 건너뛰어_확정된_조율도_되돌리면_확정_방문을_남긴_채_다시_조율한다() throws Exception {
+    RequestFixture f = requestFixture();
+    ExtraCandidate extra = addCandidateWithApproval(f);
+    long kept = confirmedItem(f, "10:00", "10:30");
+    skip(f.coordinationId(), extra.candidateId(), f.cookie())
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("CONFIRMED"));
+
+    restore(f.coordinationId(), extra.candidateId(), f.cookie())
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("FINAL_CONFIRMATION_REQUIRED"));
+
+    assertThat(result(kept)).isEqualTo("SCHEDULED");
+    confirm(
+            f.coordinationId(),
+            confirmBody(
+                extra.candidateId(), today().plusDays(3), "14:00", "14:30", approverConsent()),
+            f.cookie())
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.coordinationStatus").value("CONFIRMED"));
+    assertThat(result(kept)).isEqualTo("SCHEDULED");
+  }
+
+  @Test
+  void 동행_일정과_겹치는_고객은_병합하지_않는다() throws Exception {
+    RequestFixture f = requestFixture();
+    long companion = customerOf(f, "박동행");
+    addCompanion(f.coordinationId(), companion, f.cookie()).andExpect(status().isOk());
+    confirmedItem(f, "10:00", "10:30");
+    OwnVisit own = otherManagersVisit(f, customerOf(f, "박동행 중복"));
+    confirm(
+            own.coordinationId(),
+            confirmBody(
+                own.candidateId(),
+                today().plusDays(3),
+                "10:00",
+                "10:30",
+                approverConsent() + customerConsent()),
+            own.cookie())
+        .andExpect(status().isCreated());
+
+    assertError(merge(companion, own.customerId(), f.cookie()), ErrorCode.SCHEDULE_CONFLICT);
+    assertError(merge(own.customerId(), companion, f.cookie()), ErrorCode.SCHEDULE_CONFLICT);
+  }
+
+  @Test
+  void 고객_병합은_그_고객의_방문_확정이_끝날_때까지_기다린다() throws Exception {
+    RequestFixture f = requestFixture();
+    long primary = customerOf(f, "박대표");
+    long merged = customerOf(f, "박중복");
+    var pool = Executors.newSingleThreadExecutor();
+    try {
+      var merging =
+          new TransactionTemplate(transactionManager)
+              .execute(
+                  tx -> {
+                    advisoryLock.lockForTransaction(
+                        ScheduleLockKeys.customer(f.owner().office().getId(), merged));
+                    var submitted = pool.submit(() -> merge(primary, merged, f.cookie()));
+                    assertThat(waitsForUs(submitted)).isTrue();
+                    return submitted;
+                  });
+      merging.get(60, TimeUnit.SECONDS).andExpect(status().isOk());
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  private boolean waitsForUs(Future<?> other) {
+    boolean waiting = false;
+    for (int i = 0; i < 100 && !waiting && !other.isDone(); i++) {
+      jdbcTemplate.queryForList("SELECT pg_sleep(0.1)::text", String.class);
+      waiting =
+          Boolean.TRUE.equals(
+              jdbcTemplate.queryForObject(
+                  "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() ="
+                      + " ANY (pg_blocking_pids(pid)))",
+                  Boolean.class));
+    }
+    return waiting;
+  }
+
+  @Test
+  void 같은_고객의_대표_방문과_동행_방문을_동시에_확정해도_하나만_확정된다() throws Exception {
+    RequestFixture f = requestFixture();
+    long companion = customerOf(f, "박동시");
+    addCompanion(f.coordinationId(), companion, f.cookie()).andExpect(status().isOk());
+    OwnVisit own = otherManagersVisit(f, companion);
+    LocalDate day = today().plusDays(3);
+    String consents = approverConsent() + customerConsent();
+    CountDownLatch start = new CountDownLatch(1);
+    var pool = Executors.newFixedThreadPool(2);
+    try {
+      Future<Integer> first =
+          pool.submit(
+              () -> {
+                start.await();
+                return confirm(
+                        f.coordinationId(),
+                        confirmBody(f.candidateId(), day, "10:00", "10:30", consents),
+                        f.cookie())
+                    .andReturn()
+                    .getResponse()
+                    .getStatus();
+              });
+      Future<Integer> second =
+          pool.submit(
+              () -> {
+                start.await();
+                return confirm(
+                        own.coordinationId(),
+                        confirmBody(own.candidateId(), day, "10:00", "10:30", consents),
+                        own.cookie())
+                    .andReturn()
+                    .getResponse()
+                    .getStatus();
+              });
+      start.countDown();
+      List<Integer> statuses =
+          List.of(first.get(60, TimeUnit.SECONDS), second.get(60, TimeUnit.SECONDS));
+      assertThat(statuses).containsOnlyOnce(201).noneMatch(value -> value >= 500);
+    } finally {
+      pool.shutdownNow();
+    }
+    assertThat(scheduleItemCount(f.coordinationId()) + scheduleItemCount(own.coordinationId()))
+        .isEqualTo(1);
   }
 }

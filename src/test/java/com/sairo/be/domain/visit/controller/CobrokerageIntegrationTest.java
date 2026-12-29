@@ -411,4 +411,116 @@ class CobrokerageIntegrationTest extends VisitOutcomeTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.items[0].region").value(""));
   }
+
+  private record SharedVisit(RequestFixture f, Partner partner, long offerId, long visitId) {}
+
+  private SharedVisit confirmedVisit(String shareItems) throws Exception {
+    RequestFixture f = owner();
+    Partner partner = partner();
+    long offerId = offer(f, body(partner, shareItems));
+    accept(offerId, partner.cookie());
+    long id =
+        createCoordination(
+                partner.cookie(),
+                insertCustomer(partner.officeId(), partner.membershipId(), "박수요"),
+                null,
+                today(),
+                today().plusDays(10),
+                f.propertyId())
+            .get("coordinationId")
+            .longValue();
+    long candidateId =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM visit_candidate_property WHERE coordination_id = ?", Long.class, id);
+    submitCustomerSlots(partner.cookie(), id, visitDay(), 10, 16);
+    setCoordinationStatus(id, "FINAL_CONFIRMATION_REQUIRED");
+    long requestId =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(
+                        jsonPostAs(
+                            requestUrl(id),
+                            requestBody(candidateId, visitDay(), "10:00", "10:30"),
+                            partner.cookie()))
+                    .andExpect(status().isCreated())
+                    .andReturn())
+            .get("requestId")
+            .longValue();
+    selectNow(issueApproverToken(f.cookie(), f.propertyId(), f.approvalId()), requestId)
+        .andExpect(status().isOk());
+    return new SharedVisit(f, partner, offerId, id);
+  }
+
+  private String content(String url, Cookie cookie) throws Exception {
+    return get(url, cookie)
+        .andExpect(status().isOk())
+        .andReturn()
+        .getResponse()
+        .getContentAsString();
+  }
+
+  @Test
+  void 상세주소를_공유하지_않으면_방문을_확정해도_어느_화면에서도_보이지_않는다() throws Exception {
+    SharedVisit v = confirmedVisit("\"PRICE\"");
+    Cookie cookie = v.partner().cookie();
+
+    get(coordinationUrl(v.visitId()), cookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("CONFIRMED"))
+        .andExpect(jsonPath("$.candidateProperties[0].grantId").isNumber())
+        .andExpect(jsonPath("$.candidateProperties[0].grantState").value("ACTIVE"))
+        .andExpect(jsonPath("$.candidateProperties[0].propertyAddress").value("서울 강남구 시험로 77"))
+        .andExpect(jsonPath("$.candidateProperties[0].propertyAddressDetail").doesNotExist());
+    for (String url :
+        new String[] {
+          "/api/visit-coordinations",
+          coordinationUrl(v.visitId()) + "/confirmation-messages",
+          "/api/tasks",
+          "/api/notifications",
+          "/api/home",
+          "/api/home/calendar?date=" + visitDay()
+        }) {
+      assertThat(content(url, cookie)).as(url).doesNotContain("1203호", "이수요");
+    }
+  }
+
+  @Test
+  void 공유한_상세주소는_확정된_방문에서만_보이고_협업이_끝나면_가린다() throws Exception {
+    SharedVisit v = confirmedVisit("\"ADDRESS_DETAIL\"");
+    Cookie cookie = v.partner().cookie();
+    get(coordinationUrl(v.visitId()), cookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.candidateProperties[0].propertyAddressDetail").value("101동 1203호"));
+
+    respond(v.offerId(), "withdraw", cookie).andExpect(status().isOk());
+
+    get(coordinationUrl(v.visitId()), cookie)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.scheduleItems[0].result").value("SCHEDULED"))
+        .andExpect(jsonPath("$.candidateProperties[0].grantId").isNumber())
+        .andExpect(jsonPath("$.candidateProperties[0].grantState").value("REVOKED"))
+        .andExpect(jsonPath("$.candidateProperties[0].propertyAddressDetail").doesNotExist());
+  }
+
+  @Test
+  void 매물을_보관했다가_되살려도_지난_제안은_다시_열리지_않는다() throws Exception {
+    RequestFixture f = owner();
+    Partner partner = partner();
+    long offerId = offer(f, body(partner, ""));
+    cancel(f.cookie(), f.coordinationId(), "{\"reason\":\"매물 거래 종료\"}").andExpect(status().isOk());
+    mockMvc
+        .perform(deleteAs("/api/properties/" + f.propertyId(), f.cookie()))
+        .andExpect(status().isNoContent());
+    mockMvc
+        .perform(jsonPostAs("/api/properties/" + f.propertyId() + "/restore", "{}", f.cookie()))
+        .andExpect(status().isOk());
+
+    get(RECEIVED + "/received", partner.cookie())
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].state").value("EXPIRED"));
+    assertError(respond(offerId, "accept", partner.cookie()), ErrorCode.INVALID_TRANSITION);
+    get(offersUrl(f) + "/" + offerId + "/events", f.cookie())
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[*].eventType", contains("OFFERED", "EXPIRED")));
+  }
 }
