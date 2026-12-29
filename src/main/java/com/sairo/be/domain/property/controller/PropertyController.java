@@ -185,9 +185,7 @@ public class PropertyController {
   public record PropertyCountRequest(
       @NotNull PropertyListRequest criteria,
       @Schema(description = "검색·필터 결과를 이 수까지만 센다. 없으면 10,000까지만 센다. 검색어와 필터가 없으면 항상 정확하게 센다.")
-          @Min(1)
-          @Max(BoundedCount.MAX_LIMIT)
-          Integer limit) {}
+          @Min(1) @Max(BoundedCount.MAX_LIMIT) Integer limit) {}
 
   public record PropertyCountResponse(
       @Schema(description = "일치 건수. capped이면 limit과 같고 실제 일치 건수는 이보다 많다.") long totalElements,
