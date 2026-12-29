@@ -27,6 +27,33 @@ class V167ResubscriptionUpgradeTest {
   private static final String MIGRATOR = "boundary_migrator";
   private static final String PASSWORD = UUID.randomUUID().toString();
 
+  private static final String FUNCTIONS =
+      """
+      SELECT string_agg(pg_get_functiondef(p.oid) || coalesce(p.proacl::text, ''), E'\n'
+                        ORDER BY p.oid::regprocedure::text)
+        FROM pg_proc p
+       WHERE p.pronamespace = 'public'::regnamespace AND p.prokind = 'f'
+      """;
+
+  private static final String RELATIONS =
+      """
+      SELECT string_agg(line, E'\n' ORDER BY line)
+        FROM (SELECT c.relname || ' ' || c.relkind || ' ' || coalesce(c.relacl::text, '') AS line
+                FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace
+              UNION ALL
+              SELECT a.attrelid::regclass || ' ' || a.attname || ' '
+                     || format_type(a.atttypid, a.atttypmod) || ' ' || a.attnotnull
+                FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+               WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
+                 AND a.attnum > 0 AND NOT a.attisdropped
+              UNION ALL
+              SELECT k.conrelid::regclass || ' ' || k.conname || ' ' || pg_get_constraintdef(k.oid)
+                FROM pg_constraint k WHERE k.connamespace = 'public'::regnamespace
+              UNION ALL
+              SELECT pg_get_triggerdef(t.oid) || ' ' || t.tgenabled
+                FROM pg_trigger t WHERE NOT t.tgisinternal) lines
+      """;
+
   private static final Map<String, String> EARLIER_IMAGE_QUERIES = new LinkedHashMap<>();
 
   static {
@@ -115,7 +142,8 @@ class V167ResubscriptionUpgradeTest {
 
   @Container
   private final PostgreSQLContainer postgres =
-      new PostgreSQLContainer(DockerImageName.parse("postgres:17-alpine"));
+      new PostgreSQLContainer(DockerImageName.parse("postgres:17-alpine"))
+          .withDatabaseName("boundary_test");
 
   @Test
   void anEarlierImageSeesNoDifferenceBeforeTheRuntimeGrantsAreAppliedAgain() throws Exception {
@@ -173,6 +201,46 @@ class V167ResubscriptionUpgradeTest {
                   "INSERT INTO billing_flat_rate_contract_closure (contract_id)"
                       + " VALUES (gen_random_uuid())"))
           .startsWith("42501");
+    }
+  }
+
+  @Test
+  void theReversalRestoresEveryReplacedDefinitionAndRefusesOnceAContractWasRenewed()
+      throws Exception {
+    try (var admin = connect(postgres.getUsername(), postgres.getPassword())) {
+      execute(admin, "CREATE ROLE " + MIGRATOR + " LOGIN NOINHERIT PASSWORD '" + PASSWORD + "'");
+      execute(admin, "ALTER DATABASE " + postgres.getDatabaseName() + " OWNER TO " + MIGRATOR);
+      flyway("166?").migrate();
+      String functions = read(admin, FUNCTIONS);
+      String relations = read(admin, RELATIONS);
+      flyway("latest").migrate();
+      assertThat(read(admin, FUNCTIONS)).isNotEqualTo(functions);
+      assertThat(read(admin, RELATIONS)).isNotEqualTo(relations);
+
+      String reversal = Files.readString(Path.of("deploy/db-runtime/rollback-v167.sql"));
+      try (var migrator = connect(MIGRATOR, PASSWORD)) {
+        execute(admin, "SET session_replication_role = replica");
+        general(admin, 1);
+        for (String renewed :
+            List.of(
+                "UPDATE billing_flat_rate_contract SET contract_round = 2",
+                "INSERT INTO billing_flat_rate_contract_closure (contract_id, office_id,"
+                    + " subscription_id, subscription_ended_at, closed_by_membership_id)"
+                    + " SELECT id, 1, 1, '2027-01-05', 1 FROM billing_flat_rate_contract")) {
+          execute(admin, renewed);
+          assertThat(attempt(migrator, reversal)).startsWith("P0001").contains("preserve");
+          execute(migrator, "ROLLBACK");
+          execute(admin, "UPDATE billing_flat_rate_contract SET contract_round = 1");
+          execute(admin, "DELETE FROM billing_flat_rate_contract_closure");
+        }
+        execute(admin, "SET session_replication_role = origin");
+
+        execute(migrator, reversal);
+      }
+
+      assertThat(read(admin, FUNCTIONS)).isEqualTo(functions);
+      assertThat(read(admin, RELATIONS)).isEqualTo(relations);
+      assertThat(read(admin, "SELECT count(*) FROM billing_flat_rate_contract")).isEqualTo("1");
     }
   }
 
