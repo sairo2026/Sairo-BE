@@ -414,8 +414,6 @@ SQL
     prefix_budget=',"customer":{"keyword-prefix-budget":0}'
   elif [[ "$variant" == "u" ]]; then
     prefix_budget=',"warmup":{"import-budget":"PT0S"}'
-  elif [[ "$variant" == "r" ]]; then
-    prefix_budget=',"warmup":{"read-budget":"PT0S","import-budget":"PT3S","budget":"PT45S"}'
   fi
   if [[ "$variant" =~ ^[stur]$ ]]; then
     prefix_budget+=',"privacy":{"subprocessing-consent":{"enabled":true,"customer-email-gate":true,"launch-guard":true}}'
@@ -424,7 +422,7 @@ SQL
   export PERF_PGSS=false
   unset PERF_JVM_ARGS PERF_REQUEST_PROBE
   if [[ ",$TRIAL_ORDER," == *,[ur],* ]]; then
-    export PERF_REQUEST_PROBE=true
+    if [[ ",$TRIAL_ORDER," == *,u,* ]]; then export PERF_REQUEST_PROBE=true; fi
     export PERF_JVM_ARGS="-Xlog:gc*:file=$result/gc.log:time,uptime -Xlog:jit+compilation=debug:file=$result/jit.log:time,uptime:filecount=0"
   fi
   if [[ "$DIAGNOSTICS" == "true" ]]; then

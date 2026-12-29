@@ -112,6 +112,8 @@ public class StartupWarmupRunner implements ApplicationRunner {
               "POST",
               "/api/properties/count",
               "{\"criteria\":{\"keyword\":\"예열\"},\"limit\":1000}"),
+          new Call("GET", "/api/property-categories", null),
+          new Call("GET", "/api/terms", null),
           new Call(
               "POST",
               "/api/customers",
@@ -125,6 +127,7 @@ public class StartupWarmupRunner implements ApplicationRunner {
   private final ApplicationContext context;
   private final SessionRepository sessions;
   private final Clock clock;
+  private final ResultReadWarmup resultReads;
   private final String runtimeMode;
   private final int rounds;
   private final Duration budget;
@@ -134,12 +137,14 @@ public class StartupWarmupRunner implements ApplicationRunner {
       ApplicationContext context,
       SessionRepository sessions,
       Clock clock,
+      ResultReadWarmup resultReads,
       @Value("${sairo.db.runtime-mode:LEGACY}") String runtimeMode,
       @Value("${sairo.warmup.rounds:200}") int rounds,
-      @Value("${sairo.warmup.budget:PT40S}") Duration budget) {
+      @Value("${sairo.warmup.budget:PT44S}") Duration budget) {
     this.context = context;
     this.sessions = sessions;
     this.clock = clock;
+    this.resultReads = resultReads;
     this.runtimeMode = runtimeMode;
     this.rounds = rounds;
     this.budget = budget;
@@ -214,6 +219,8 @@ public class StartupWarmupRunner implements ApplicationRunner {
     try {
       for (; round < rounds && System.nanoTime() < deadline; round++) {
         List<Future<?>> pending = new ArrayList<>();
+        int current = round;
+        pending.add(workers.submit(() -> resultReads.round(current)));
         for (int index = 0; index < CALLS.size(); index++) {
           int slot = index;
           pending.add(

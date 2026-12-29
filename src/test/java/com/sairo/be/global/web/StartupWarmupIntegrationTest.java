@@ -96,7 +96,7 @@ class StartupWarmupIntegrationTest {
         .containsExactlyElementsOf(
             List.of(
                 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200,
-                404, 404));
+                200, 200, 404, 404));
   }
 
   private Long countAll(String table) {

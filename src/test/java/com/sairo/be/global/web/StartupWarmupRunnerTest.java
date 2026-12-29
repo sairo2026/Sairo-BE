@@ -34,7 +34,7 @@ class StartupWarmupRunnerTest {
     when(sessions.createSession()).thenThrow(new RedisConnectionFailureException("끊김"));
     var runner =
         new StartupWarmupRunner(
-            webContext(), sessions, Clock.systemUTC(), "LEGACY", 2, Duration.ofSeconds(5));
+            webContext(), sessions, Clock.systemUTC(), null, "LEGACY", 2, Duration.ofSeconds(5));
     assertThatCode(() -> runner.run(null)).doesNotThrowAnyException();
     assertThat(runner.lastResult()).isNull();
   }
@@ -44,7 +44,7 @@ class StartupWarmupRunnerTest {
     SessionRepository sessions = mock(SessionRepository.class);
     var runner =
         new StartupWarmupRunner(
-            webContext(), sessions, Clock.systemUTC(), "OPERATOR", 2, Duration.ofSeconds(5));
+            webContext(), sessions, Clock.systemUTC(), null, "OPERATOR", 2, Duration.ofSeconds(5));
     runner.run(null);
     verify(sessions, never()).createSession();
     assertThat(runner.lastResult()).isNull();
@@ -58,7 +58,7 @@ class StartupWarmupRunnerTest {
     when(sessions.createSession()).thenReturn(session);
     var runner =
         new StartupWarmupRunner(
-            webContext(), sessions, Clock.systemUTC(), "LEGACY", 40, Duration.ZERO);
+            webContext(), sessions, Clock.systemUTC(), null, "LEGACY", 40, Duration.ZERO);
     runner.run(null);
     assertThat(runner.lastResult().rounds()).isZero();
     assertThat(runner.lastResult().ok()).isZero();
