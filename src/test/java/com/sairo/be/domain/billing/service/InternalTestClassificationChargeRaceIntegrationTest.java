@@ -1,6 +1,7 @@
 package com.sairo.be.domain.billing.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
@@ -565,6 +566,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
         .uuid();
 
     ErrorCode stopped = errorOf(() -> chargeService.chargeScheduledRenewal(invoiceId));
+    jobService.recoverInterruptedCharges(Instant.now());
 
     assertThat(gateway.charges()).isEmpty();
     assertThat(stopped).isEqualTo(ErrorCode.PAYMENT_VERIFYING);
@@ -573,19 +575,193 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
   }
 
   private void recoverInAnotherWorker() {
+    inAnotherWorker(
+        () -> {
+          ageAttempts(Duration.ofMinutes(20));
+          jobService.recoverInterruptedCharges(Instant.now());
+        });
+  }
+
+  private void ageAttempts(Duration age) {
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = ?",
+        Timestamp.from(Instant.now().minus(age)));
+  }
+
+  private void inAnotherWorker(Runnable work) {
     try {
-      executor
-          .submit(
-              () -> {
-                jdbcTemplate.update(
-                    "UPDATE billing_charge_attempt SET attempted_at = ?",
-                    Timestamp.from(Instant.now().minus(Duration.ofMinutes(20))));
-                jobService.recoverInterruptedCharges(Instant.now());
-              })
-          .get(WAIT_SECONDS, TimeUnit.SECONDS);
+      executor.submit(work).get(WAIT_SECONDS, TimeUnit.SECONDS);
     } catch (Exception e) {
       throw new IllegalStateException(e);
     }
+  }
+
+  private void beforeFirstChargeIsSent(Runnable meanwhile) {
+    AtomicBoolean once = new AtomicBoolean();
+    doAnswer(
+            invocation -> {
+              if (once.compareAndSet(false, true)) {
+                inAnotherWorker(meanwhile);
+              }
+              return invocation.callRealMethod();
+            })
+        .when(gateway)
+        .charge(any());
+  }
+
+  @Test
+  void 전송_직전에_오래_멈춘_요청이_살아_있으면_회수도_404_확정도_미루고_한_번만_승인한다() {
+    Due due = renewalDue();
+    long invoiceId = invoice(due, "UNBILLED");
+    AtomicReference<String> whileStopped = new AtomicReference<>();
+    AtomicReference<Optional<ErrorCode>> refused = new AtomicReference<>();
+    beforeFirstChargeIsSent(
+        () -> {
+          ageAttempts(Duration.ofHours(2));
+          jobService.recoverInterruptedCharges(Instant.now());
+          jobService.runReconciliation();
+          whileStopped.set(invoiceStatus(invoiceId));
+          jdbcTemplate.update(
+              "UPDATE billing_invoice SET next_retry_at = now() - interval '1 minute'"
+                  + " WHERE status = 'FAILED'");
+          jobService.runRetries(Instant.now());
+          refused.set(Optional.ofNullable(errorOf(() -> classify(due))));
+        });
+
+    chargeService.chargeScheduledRenewal(invoiceId);
+
+    assertThat(gateway.charges()).hasSize(1);
+    assertThat(whileStopped.get()).isEqualTo("PROCESSING");
+    assertThat(refused.get()).contains(ErrorCode.PAYMENT_VERIFYING);
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("PAID");
+    assertThat(count("SELECT count(*) FROM billing_charge_attempt")).isEqualTo(1);
+    classify(due);
+    assertThat(classified(due)).isTrue();
+  }
+
+  @Test
+  void 이전_이미지가_이미_회수한_시도도_보내는_작업자가_살아_있으면_404로_실패_확정하지_않는다() {
+    Due due = renewalDue();
+    long invoiceId = invoice(due, "UNBILLED");
+    AtomicReference<String> whileStopped = new AtomicReference<>();
+    beforeFirstChargeIsSent(
+        () -> {
+          ageAttempts(Duration.ofHours(2));
+          jdbcTemplate.update("UPDATE billing_charge_attempt SET result = 'VERIFYING'");
+          jdbcTemplate.update("UPDATE billing_invoice SET status = 'VERIFYING'");
+          jobService.runReconciliation();
+          whileStopped.set(invoiceStatus(invoiceId));
+        });
+
+    chargeService.chargeScheduledRenewal(invoiceId);
+
+    assertThat(whileStopped.get()).isEqualTo("VERIFYING");
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("PAID");
+    assertThat(gateway.charges()).hasSize(1);
+  }
+
+  @Test
+  void 보내지_못한_시도는_작업자가_끝난_뒤_회수되고_주문이_없으면_실패로_확정된다() {
+    Due due = renewalDue();
+    long invoiceId = invoice(due, "UNBILLED");
+    doThrow(new AssertionError("프로세스 중단")).doCallRealMethod().when(gateway).charge(any());
+
+    assertThatThrownBy(() -> chargeService.chargeScheduledRenewal(invoiceId))
+        .isInstanceOf(AssertionError.class);
+    ageAttempts(Duration.ofHours(2));
+    jobService.recoverInterruptedCharges(Instant.now());
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("VERIFYING");
+    jobService.runReconciliation();
+
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("FAILED");
+    assertThat(gateway.charges()).isEmpty();
+    classify(due);
+    assertThat(classified(due)).isTrue();
+  }
+
+  private long refund(Due due, long invoiceId) {
+    return count(
+        "INSERT INTO refund_request (office_id, invoice_id, reason_code, reason_event_type,"
+            + " reason_event_id, status, refund_amount) VALUES (?, ?, 'SERVICE_FAILURE',"
+            + " 'SERVICE_INCIDENT', 1, 'APPROVED', 1000) RETURNING id",
+        due.officeId(),
+        invoiceId);
+  }
+
+  @Test
+  void 환불_준비를_저장하기_전부터_분류가_바뀌지_않게_잠그고_분류를_거절한다() throws Exception {
+    Due due = renewalDue();
+    jobService.runRenewals(Instant.now());
+    long refundId = refund(due, onlyInvoice());
+    CountDownLatch prepared = new CountDownLatch(1);
+    CountDownLatch commit = new CountDownLatch(1);
+    doAnswer(
+            invocation -> {
+              prepared.countDown();
+              awaitLatch(commit);
+              return invocation.callRealMethod();
+            })
+        .doCallRealMethod()
+        .when(tokenGenerator)
+        .uuid();
+    Future<?> refunding = executor.submit(() -> refunds.execute(refundId, operatorId));
+    Boolean changeable;
+    Future<ErrorCode> classification;
+    try {
+      awaitLatch(prepared);
+      changeable =
+          transactionTemplate.execute(
+              status ->
+                  advisoryLock.tryLockForTransaction(
+                      InternalTestOffices.LOCK_PREFIX + due.officeId()));
+      classification = executor.submit(() -> errorOf(() -> classify(due)));
+      awaitDoneOrBlocked(classification);
+    } finally {
+      commit.countDown();
+    }
+    refunding.get(WAIT_SECONDS, TimeUnit.SECONDS);
+
+    assertThat(changeable).isFalse();
+    assertThat(classification.get(WAIT_SECONDS, TimeUnit.SECONDS))
+        .isEqualTo(ErrorCode.REFUND_VERIFICATION_PENDING);
+    assertThat(gateway.cancels()).hasSize(1);
+  }
+
+  @Test
+  void 청구서_잠금만_쓰는_이전_이미지가_환불을_저장하는_중이면_분류를_거절한다() throws Exception {
+    Due due = renewalDue();
+    jobService.runRenewals(Instant.now());
+    long invoiceId = onlyInvoice();
+    long refundId = refund(due, invoiceId);
+    CountDownLatch stored = new CountDownLatch(1);
+    CountDownLatch commit = new CountDownLatch(1);
+    Future<?> preparing =
+        executor.submit(
+            () ->
+                transactionTemplate.executeWithoutResult(
+                    status -> {
+                      advisoryLock.lockForTransaction("billing:invoice:" + invoiceId);
+                      jdbcTemplate.update(
+                          "UPDATE refund_request SET status = 'PROCESSING',"
+                              + " pg_idempotency_key = ?, pg_requested_at = now() WHERE id = ?",
+                          UUID.randomUUID().toString(),
+                          refundId);
+                      stored.countDown();
+                      awaitLatch(commit);
+                    }));
+    Future<ErrorCode> classification;
+    try {
+      awaitLatch(stored);
+      classification = executor.submit(() -> errorOf(() -> classify(due)));
+      awaitDoneOrBlocked(classification);
+    } finally {
+      commit.countDown();
+    }
+    preparing.get(WAIT_SECONDS, TimeUnit.SECONDS);
+
+    assertThat(classification.get(WAIT_SECONDS, TimeUnit.SECONDS))
+        .isEqualTo(ErrorCode.REFUND_VERIFICATION_PENDING);
+    assertThat(classified(due)).isFalse();
   }
 
   @Test
@@ -594,13 +770,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     jobService.runRenewals(Instant.now());
     long invoiceId = onlyInvoice();
     assertThat(invoiceStatus(invoiceId)).isEqualTo("PAID");
-    long refundId =
-        count(
-            "INSERT INTO refund_request (office_id, invoice_id, reason_code, reason_event_type,"
-                + " reason_event_id, status, refund_amount) VALUES (?, ?, 'SERVICE_FAILURE',"
-                + " 'SERVICE_INCIDENT', 1, 'APPROVED', 1000) RETURNING id",
-            due.officeId(),
-            invoiceId);
+    long refundId = refund(due, invoiceId);
     AtomicReference<Optional<ErrorCode>> refused = new AtomicReference<>();
     gateway.beforeNextCancel(
         () -> {

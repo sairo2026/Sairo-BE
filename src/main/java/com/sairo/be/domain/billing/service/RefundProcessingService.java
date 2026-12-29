@@ -332,7 +332,6 @@ public class RefundProcessingService {
           "결제 출처와 맞는 자격증명이 없어 PG 취소를 보내지 않습니다. refundId={} reason={}", refundId, route.decision());
       throw new BusinessException(ErrorCode.REFUND_VERIFICATION_PENDING);
     }
-    advisoryLock.lockSharedForTransaction(InternalTestOffices.LOCK_PREFIX + refund.getOfficeId());
     refund.beginProcessing(tokenGenerator.uuid(), clock.instant().truncatedTo(ChronoUnit.MICROS));
     refundRepository.saveAndFlush(refund);
     return new Prepared(
