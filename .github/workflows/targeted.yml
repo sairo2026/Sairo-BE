@@ -57,6 +57,7 @@ jobs:
             *DemandMatch*
             *MatchScanTest
             *V13UpgradeTest
+            *TermsNoticeGuardCoverageTest
             *FieldSearch*
             *PropertyBuildingUnits*
             *UnitAddressTest
