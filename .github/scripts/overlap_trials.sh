@@ -351,7 +351,7 @@ for variant in "${ORDER[@]}"; do
   mkdir -p "$result"
   printf '%s\n' "$sha" > "$result/sha.txt"
   unset PERF_EXPECTED_INDEXES
-  if [[ "$variant" =~ ^[stur]$ ]]; then
+  if [[ "$variant" =~ ^[st]$ ]]; then
     [[ "$PGHOST" == 127.0.0.1 ]] || exit 1
     trial_db="sairo_trial_${index}"
     psql -X -v ON_ERROR_STOP=1 -v isolated_perf=1 -d "$trial_db" \
@@ -412,22 +412,16 @@ SQL
   prefix_budget=""
   if [[ "$variant" == "n" ]]; then
     prefix_budget=',"customer":{"keyword-prefix-budget":0}'
-  elif [[ "$variant" == "u" ]]; then
-    prefix_budget=',"warmup":{"import-budget":"PT0S"}'
   fi
-  if [[ "$variant" =~ ^[stur]$ ]]; then
+  if [[ "$variant" =~ ^[st]$ ]]; then
     prefix_budget+=',"privacy":{"subprocessing-consent":{"enabled":true,"customer-email-gate":true,"launch-guard":true,"post-grace-policy":"RESTRICT_NEW_CUSTOMER_DATA_WRITES","grace-ends-on":"2026-01-01","effective-on":"2026-01-01"}}'
   fi
   printf -v SPRING_APPLICATION_JSON '{"sairo":{"launch":{"customer-intake":true}%s},"spring":{"data":{"redis":{"database":%d}}}}' "$prefix_budget" "$index"
   export PERF_PGSS=false
-  unset PERF_JVM_ARGS PERF_REQUEST_PROBE
-  if [[ ",$TRIAL_ORDER," == *,[ur],* ]]; then
-    if [[ ",$TRIAL_ORDER," == *,u,* ]]; then export PERF_REQUEST_PROBE=true; fi
-    export PERF_JVM_ARGS="-Xlog:gc*:file=$result/gc.log:time,uptime -Xlog:jit+compilation=debug:file=$result/jit.log:time,uptime:filecount=0"
-  fi
+  unset PERF_JVM_ARGS
   if [[ "$DIAGNOSTICS" == "true" ]]; then
     export PERF_PGSS=true
-    export PERF_JVM_ARGS="-XX:StartFlightRecording=filename=$result/profile.jfr,settings=profile,dumponexit=true,jdk.Compilation#threshold=0ms -Xlog:gc:file=$result/gc.log:time,uptime"
+    export PERF_JVM_ARGS="-XX:StartFlightRecording=filename=$result/profile.jfr,settings=profile,dumponexit=true -Xlog:gc:file=$result/gc.log:time,uptime"
     psql -X -d "sairo_trial_${index}" -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements' > /dev/null
   fi
   if [[ -n "$tweak" ]]; then

@@ -1209,10 +1209,6 @@ class ScalePerformanceTest {
           long beganEpochMillis = System.currentTimeMillis();
           long began = System.nanoTime();
           mixedBegan = began;
-          RequestProbe.begin(began, pool);
-          for (int i = 0; i < users; i++) {
-            RequestProbe.kind(cookies.get(i), actors.get(i).get("kind").toString());
-          }
           long requestNanos;
           List<MixedSample> samples = new ArrayList<>();
           List<MixedSample> sweepSamples = Collections.synchronizedList(new ArrayList<>());
@@ -1220,8 +1216,7 @@ class ScalePerformanceTest {
           PREVIEW_ATTEMPTS.clear();
           IMPORT_STEPS.clear();
           ExecutorService workers =
-              Executors.newFixedThreadPool(
-                  users + (withImport ? 2 : 0) + previewOffices + (RequestProbe.ENABLED ? 1 : 0));
+              Executors.newFixedThreadPool(users + (withImport ? 2 : 0) + previewOffices);
           var dbTiming = SqlRecorder.beginMixedTiming();
           try (dbTiming;
               var failures = new MixedFailureRecorder()) {
@@ -1321,18 +1316,6 @@ class ScalePerformanceTest {
                         return null;
                       });
             }
-            if (RequestProbe.ENABLED && sweepUser >= 0) {
-              Cookie probeCookie = cookies.get(sweepUser);
-              workers.submit(
-                  () -> {
-                    Thread.sleep(5_000L);
-                    while (System.nanoTime() - began < 16_000_000_000L) {
-                      mixedHttp(as(HOME_FE_PATH, probeCookie));
-                      Thread.sleep(400L);
-                    }
-                    return null;
-                  });
-            }
             List<Future<List<MixedSample>>> futures = new ArrayList<>();
             for (int i = 0; i < users; i++) {
               int user = i;
@@ -1403,62 +1386,6 @@ class ScalePerformanceTest {
             sampler.shutdownNow();
           }
 
-          RequestProbe.write();
-          if (RequestProbe.ENABLED) {
-            StringBuilder nameSort = new StringBuilder("kind,sort,call,status,ms\n");
-            for (String kind : List.of("LARGE", "MID")) {
-              int actor = 0;
-              while (!kind.equals(actors.get(actor).get("kind"))) {
-                actor++;
-              }
-              for (String sort : List.of("", "\"sort\":\"name,asc\"")) {
-                for (int n = 0; n < 12; n++) {
-                  long started = System.nanoTime();
-                  var result =
-                      mixedHttp(
-                          sliceBody(
-                              cookies.get(actor),
-                              "/api/properties/slice",
-                              sort,
-                              "\"page\":0,\"size\":25"));
-                  nameSort.append(
-                      String.format(
-                          "%s,%s,%d,%d,%.1f%n",
-                          kind,
-                          sort.isEmpty() ? "default" : "name",
-                          n,
-                          result.status(),
-                          (System.nanoTime() - started) / 1e6));
-                }
-              }
-            }
-            PerfReport.write("name-sort.csv", nameSort.toString());
-            var attempts = List.copyOf(PREVIEW_ATTEMPTS);
-            var steps = List.copyOf(IMPORT_STEPS);
-            PREVIEW_ATTEMPTS.clear();
-            for (int k = previewOffices; k < Math.min(previewOffices + 8, other.size()); k++) {
-              var office = other.get(k);
-              runPreviewOnly(
-                  cookie(
-                      sessions,
-                      ((Number) office.get("user_id")).longValue(),
-                      ((Number) office.get("id")).longValue(),
-                      ((Number) office.get("office_id")).longValue(),
-                      StaffRole.valueOf(office.get("role").toString())),
-                  ((Number) office.get("office_id")).longValue(),
-                  k,
-                  began);
-            }
-            PerfReport.write(
-                "warmed-preview.csv",
-                "who,attempt,status,started_ms,elapsed_ms,retry_after_s\n"
-                    + String.join("\n", PREVIEW_ATTEMPTS)
-                    + "\n");
-            PREVIEW_ATTEMPTS.clear();
-            PREVIEW_ATTEMPTS.addAll(attempts);
-            IMPORT_STEPS.clear();
-            IMPORT_STEPS.addAll(steps);
-          }
           writeMixedTimeline(samples, began, beganEpochMillis, importTiming);
           if (!judgeSweep(sweepSamples, began, importTiming)) {
             failures++;
