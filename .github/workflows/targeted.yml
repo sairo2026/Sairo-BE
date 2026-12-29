@@ -50,8 +50,23 @@ jobs:
       - name: Run formatting checks and selected tests
         env:
           TARGETED_TESTS: |
-            com.sairo.be.domain.billing.service.InternalTestClassificationChargeRaceIntegrationTest
-            com.sairo.be.domain.migration.controller.ImportSupportPaymentLockIntegrationTest
+            com.sairo.be.architecture.*
+            com.sairo.be.domain.billing.*
+            com.sairo.be.domain.migration.controller.ImportSupport*
+            com.sairo.be.domain.migration.service.ImportSupport*
+            com.sairo.be.domain.office.controller.InternalTestOfficeApplicationIntegrationTest
+            com.sairo.be.domain.office.controller.MembershipIntegrationTest
+            com.sairo.be.domain.ops.controller.OpsBillingIntegrationTest
+            com.sairo.be.domain.ops.controller.OpsImportSupportIntegrationTest
+            com.sairo.be.domain.ops.controller.OpsInternalTestIntegrationTest
+            com.sairo.be.domain.ops.controller.OpsLiveBillingIntegrationTest
+            com.sairo.be.domain.ops.controller.OpsSystemIntegrationTest
+            com.sairo.be.domain.ops.controller.RefundPgCheckIntegrationTest
+            com.sairo.be.domain.ops.controller.RefundVerificationAttributionIntegrationTest
+            com.sairo.be.domain.visit.controller.ApplyGrantIntegrationTest
+            com.sairo.be.global.config.OpenApiDocumentationTest
+            com.sairo.be.global.error.ErrorCodeTest
+            com.sairo.be.schema.DatabaseRuntimePolicyTest
         run: |
           set -euo pipefail
           args=()
