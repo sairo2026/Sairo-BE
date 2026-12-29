@@ -113,7 +113,7 @@ RULE
     IFS= read -r opening || true
     if [[ "${opening}" == *"LOCK TABLE public.shedlock IN SHARE ROW EXCLUSIVE MODE;"* ]]; then
       while IFS= read -r line; do
-        if [[ "${line}" == *"interval '60 minutes'));" ]]; then break; fi
+        if [[ "${line}" == *"interval '2 minutes');" ]]; then break; fi
       done
       echo "FENCE held" >> "${STUB_DIR}/docker.log"
       answers="${STUB_DIR}/fenced-work"
@@ -121,7 +121,7 @@ RULE
         head -n 1 "${answers}"
         sed -i 1d "${answers}"
       else
-        echo "ids:;locks:0"
+        echo "imports:0;locks:0;charges:0"
       fi
       cat > /dev/null
       echo "FENCE released" >> "${STUB_DIR}/docker.log"
@@ -136,7 +136,7 @@ RULE
         head -n 1 "${answers}"
         if [ "$(wc -l < "${answers}")" -gt 1 ]; then sed -i 1d "${answers}"; fi
       else
-        echo "ids:;locks:0"
+        echo "imports:0;locks:0;charges:0"
       fi
     elif grep -qx "SELECT COALESCE(max(version::int), 0) FROM public.flyway_schema_history" "${STUB_DIR}/psql-last-input"; then
       cat "${STUB_DIR}/flyway-version" 2>/dev/null || echo 63
@@ -148,6 +148,9 @@ RULE
     else echo t; fi ;;
   *"run --rm migrate"*|*"run --rm -e SPRING_FLYWAY_INIT_SQLS="*" migrate"*)
     touch "${STUB_DIR}/migrated"
+    if [ -f "${STUB_DIR}/route-lost-after-migrate" ]; then
+      printf 'upstream sairo_ops {\n}\n' > "${SAIRO_NGINX_DIR}/conf.d/$(cd "${SAIRO_NGINX_DIR}/conf.d" && grep -l 'upstream sairo_ops' ./* | head -n 1)"
+    fi
     exit "$(cat "${STUB_DIR}/migrate-exit" 2>/dev/null || echo 0)" ;;
   *"up -d api-ops-alt"*)
     echo "${IMAGE_TAG}" > "${STUB_DIR}/running-api-ops-alt" ;;
@@ -2874,7 +2877,7 @@ class DeployScriptTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         log = self.docker_log()
-        migration = "SPRING_FLYWAY_INIT_SQLS=SET sairo.defer_customer_phone_pair_backfill = 'on'"
+        migration = "SPRING_FLYWAY_INIT_SQLS=SET statement_timeout = '900s'; SET sairo.defer_customer_phone_pair_backfill = 'on'"
         self.assertLess(log.index(migration), log.index("cp sairo-runtime-grant-fixture:"))
         self.assertLess(log.index("cp sairo-runtime-grant-fixture:"), log.index("up -d api-ops"))
         self.assertTrue((self.stub / "reviewed-grants-applied").is_file())
@@ -3912,7 +3915,7 @@ class DeployScriptTests(unittest.TestCase):
         self.split_ready()
         (self.stub / "open-connections").write_text("3", encoding="utf-8")
         (self.stub / "running-imports").write_text(
-            "ids:5,6;locks:0\nids:6;locks:1\nids:;locks:2\nids:;locks:0\n", encoding="utf-8"
+            "imports:2;locks:0;charges:0\nimports:1;locks:1;charges:0\nimports:0;locks:2;charges:0\nimports:0;locks:0;charges:0\n", encoding="utf-8"
         )
 
         result = self.run_deploy()
@@ -3922,11 +3925,11 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("dst 127.0.0.1:8080", self.docker_log())
         query = (self.stub / "psql-last-input").read_text(encoding="utf-8")
         self.assertIn("l.locked_by IN ('host-stub-api-ops')", query)
-        self.assertIn("waiting for running imports and scheduled jobs", result.stdout)
+        self.assertIn("waiting for running imports, scheduled jobs and charges", result.stdout)
         self.assertEqual(self.stopped(), [["api"], ["api-ops"]])
 
     def test_instances_with_unfinished_or_unknown_work_are_never_stopped(self):
-        for name in ("import", "job", "database", "sockets", "requests"):
+        for name in ("import", "job", "charge", "database", "sockets", "requests"):
             with self.subTest(work=name):
                 self.reset_run_state()
                 self.split_ready()
@@ -3935,7 +3938,7 @@ class DeployScriptTests(unittest.TestCase):
                 elif name == "requests":
                     (self.stub / "open-connections").write_text("100000", encoding="utf-8")
                 else:
-                    answer = {"import": "ids:5;locks:0", "job": "ids:;locks:1", "database": "failed"}[name]
+                    answer = {"import": "imports:1;locks:0;charges:0", "job": "imports:0;locks:1;charges:0", "charge": "imports:0;locks:0;charges:1", "database": "failed"}[name]
                     (self.stub / "running-imports").write_text(answer + "\n", encoding="utf-8")
 
                 result = self.run_deploy(
@@ -3952,7 +3955,7 @@ class DeployScriptTests(unittest.TestCase):
         self.split_ready()
         self.set_healthy(OLD_TAG)
         (self.stub / "healthy-ops-tags").write_text(NEW_TAG + "\n", encoding="utf-8")
-        (self.stub / "running-imports").write_text("ids:5;locks:0\n", encoding="utf-8")
+        (self.stub / "running-imports").write_text("imports:1;locks:0;charges:0\n", encoding="utf-8")
 
         result = self.run_deploy(extra_env={"WORK_DRAIN_SECONDS": "10"})
 
@@ -3969,7 +3972,7 @@ class DeployScriptTests(unittest.TestCase):
                     self.split_ready()
                     (self.stub / f"running-{leftover}").write_text(OLD_TAG + "\n", encoding="utf-8")
                     if busy:
-                        (self.stub / "running-imports").write_text("ids:5;locks:0\n", encoding="utf-8")
+                        (self.stub / "running-imports").write_text("imports:1;locks:0;charges:0\n", encoding="utf-8")
 
                     result = self.run_deploy(extra_env={"WORK_DRAIN_SECONDS": "10"})
 
@@ -4057,7 +4060,7 @@ class DeployScriptTests(unittest.TestCase):
 
     def test_no_scheduled_job_can_start_while_an_instance_is_stopped(self):
         self.split_ready()
-        (self.stub / "fenced-work").write_text("ids:;locks:1\nids:;locks:0\n", encoding="utf-8")
+        (self.stub / "fenced-work").write_text("imports:0;locks:1;charges:0\nimports:0;locks:0;charges:0\n", encoding="utf-8")
 
         result = self.run_deploy(extra_env={"WORK_DRAIN_SECONDS": "10"})
 
@@ -4076,13 +4079,24 @@ class DeployScriptTests(unittest.TestCase):
 
     def test_work_that_never_ends_under_the_hold_keeps_the_instance(self):
         self.split_ready()
-        (self.stub / "fenced-work").write_text("ids:;locks:1\n" * 20, encoding="utf-8")
+        (self.stub / "fenced-work").write_text("imports:0;locks:1;charges:0\n" * 20, encoding="utf-8")
 
         result = self.run_deploy(extra_env={"WORK_DRAIN_SECONDS": "10"})
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.stopped(), [])
         self.assertIn("is left running", result.stderr)
+
+    def test_a_route_that_changes_after_the_check_is_never_guessed(self):
+        self.split_ready()
+        (self.stub / "route-lost-after-migrate").touch()
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no longer matches the confirmed one", result.stderr)
+        self.assertEqual(self.started(), [])
+        self.assertEqual(self.stopped(), [])
 
     def test_silent_previous_operator_never_gets_the_route_back(self):
         self.split_ready()

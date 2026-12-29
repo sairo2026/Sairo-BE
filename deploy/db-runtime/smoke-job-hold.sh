@@ -21,6 +21,7 @@ done
 DB_MIGRATOR_USERNAME=boundary_migrator
 SPLIT_MIGRATOR_PASSWORD=isolated-migrator
 db_split_query() { as_role "$1" "$2" -f -; }
+IDLE_WORK="imports:0;locks:0;charges:0"
 stops=0
 blocked=0
 stop_service() {
@@ -30,12 +31,12 @@ stop_service() {
     fi
 }
 
-[[ $(running_work "'hold-host'" 0) == "ids:;locks:0" ]]
-stop_without_new_jobs held-service "'hold-host'" 0
+[[ $(running_work "'hold-host'") == "$IDLE_WORK" ]]
+stop_without_new_jobs held-service "'hold-host'"
 [[ $stops == 1 && $blocked == 1 ]]
 as_role sairo_operator_runtime isolated-operator -c "$start_job"
 outcome=0
-stop_without_new_jobs busy-service "'hold-host'" 0 || outcome=$?
+stop_without_new_jobs busy-service "'hold-host'" || outcome=$?
 [[ $outcome == 1 && $stops == 1 ]]
 [[ $(as_role boundary_migrator isolated-migrator -c "WITH gone AS (DELETE FROM public.shedlock WHERE name = 'hold-probe' RETURNING 1) SELECT count(*) FROM gone") == 1 ]]
 echo "JOB_HOLD_PASS no scheduled job can start while an instance is being stopped"

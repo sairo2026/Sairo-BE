@@ -131,6 +131,8 @@ OVERLAP_MIN_AVAILABLE_MB="${OVERLAP_MIN_AVAILABLE_MB:-900}"
 DRAIN_SECONDS="${DRAIN_SECONDS:-5}"
 DRAIN_MAX_SECONDS="${DRAIN_MAX_SECONDS:-120}"
 WORK_DRAIN_SECONDS="${WORK_DRAIN_SECONDS:-600}"
+REQUEST_SETTLE_SECONDS=70
+IDLE_WORK="imports:0;locks:0;charges:0"
 NGINX_UNCERTAIN=false
 NGINX_REVISION=0
 if [[ "${DEPLOY_MODE}" != "auto" && "${DEPLOY_MODE}" != "in-place" ]]; then
@@ -1078,7 +1080,7 @@ db_split_query() {
   shift 2
   PGHOST="${DB_HOST}" PGPORT="${DB_PORT}" PGDATABASE="${DB_NAME}" PGUSER="${username}" PGPASSWORD="${password}" \
     PGSSLMODE=require PGCONNECT_TIMEOUT=10 \
-    timeout -k 5s 90s docker run --rm -i \
+    timeout -k 5s "${DB_QUERY_LIMIT_SECONDS:-90}s" docker run --rm -i \
       -e PGHOST -e PGPORT -e PGDATABASE -e PGUSER -e PGPASSWORD -e PGSSLMODE -e PGCONNECT_TIMEOUT \
       "${DB_CHECK_IMAGE}" psql -X -qAt -v ON_ERROR_STOP=1 "$@" -f -
 }
@@ -1138,7 +1140,7 @@ apply_reviewed_split_grants() (
   PGHOST="${DB_HOST}" PGPORT="${DB_PORT}" PGDATABASE="${DB_NAME}" PGSSLMODE=require \
     SAIRO_DB_MIGRATOR_USER="${DB_MIGRATOR_USERNAME}" \
     SAIRO_DB_MIGRATOR_PASSWORD="${SPLIT_MIGRATOR_PASSWORD}" \
-    bash "${bundle_dir}/split-apply.sh" apply
+    timeout -k 10s 600s bash "${bundle_dir}/split-apply.sh" apply
 )
 
 db_split_can_resume_v115() {
@@ -1202,7 +1204,7 @@ run_migration() {
   local tag="$1"
   local -a migration_env=()
   if [ "${SPLIT_FLOW}" = "split" ] && [ "$(runtime_schema_through "${tag}")" -ge 115 ]; then
-    migration_env=(-e "SPRING_FLYWAY_INIT_SQLS=SET sairo.defer_customer_phone_pair_backfill = 'on'")
+    migration_env=(-e "SPRING_FLYWAY_INIT_SQLS=SET statement_timeout = '900s'; SET sairo.defer_customer_phone_pair_backfill = 'on'")
   fi
   echo "[deploy] running migration for ${tag}"
   IMAGE_TAG="${tag}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
@@ -1323,6 +1325,7 @@ drain_connections() {
     fi
     active="$(grep -c . <<<"${listing}" || true)"
     if [ "${active}" = "0" ]; then
+      sleep "${REQUEST_SETTLE_SECONDS}"
       return 0
     fi
     if [ "${waited}" -ge "${DRAIN_MAX_SECONDS}" ]; then
@@ -1335,24 +1338,21 @@ drain_connections() {
 }
 
 work_query() {
-  local hosts="$1" filter=""
-  if [ -n "${2:-}" ]; then
-    filter="AND b.id IN ($2)"
-  fi
   cat <<SQL
-SELECT 'ids:' || COALESCE(string_agg(b.id::text, ',' ORDER BY b.id), '') || ';locks:' ||
-       (SELECT count(*) FROM public.shedlock l
-         WHERE l.locked_by IN (${hosts}) AND l.lock_until > timezone('utc', now()))
-  FROM public.import_batch b
- WHERE b.status = 'EXECUTING' ${filter}
-   AND (b.updated_at >= now() - interval '60 minutes'
-     OR EXISTS (SELECT 1 FROM public.import_row_result r
-                 WHERE r.batch_id = b.id AND r.updated_at >= now() - interval '60 minutes'));
+SELECT 'imports:' || (SELECT count(*) FROM public.import_batch b
+         WHERE b.status = 'EXECUTING'
+           AND (b.updated_at >= now() - interval '60 minutes'
+             OR EXISTS (SELECT 1 FROM public.import_row_result r
+                         WHERE r.batch_id = b.id AND r.updated_at >= now() - interval '60 minutes'))) ||
+       ';locks:' || (SELECT count(*) FROM public.shedlock l
+         WHERE l.locked_by IN ($1) AND l.lock_until > timezone('utc', now())) ||
+       ';charges:' || (SELECT count(*) FROM public.billing_charge_attempt a
+         WHERE a.result = 'PROCESSING' AND a.attempted_at >= now() - interval '2 minutes');
 SQL
 }
 
 running_work() {
-  work_query "$1" "${2:-}" | db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}"
+  work_query "$1" | db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}"
 }
 
 # A scheduled job starts only by writing its row in public.shedlock. Holding the
@@ -1360,18 +1360,18 @@ running_work() {
 # moment in which a job can start on the instance being stopped. No row changes,
 # and the lock ends with this connection if the script dies.
 stop_without_new_jobs() {
-  local service="$1" hosts="$2" pending="$3" answer="" status=1 fence_pid fence_in fence_out
+  local service="$1" hosts="$2" answer="" status=1 fence_pid fence_in fence_out
   trap '' PIPE
-  coproc WORK_FENCE { db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}"; }
+  coproc WORK_FENCE { DB_QUERY_LIMIT_SECONDS=180 db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}"; }
   fence_pid="${WORK_FENCE_PID}"
   exec {fence_out}<&"${WORK_FENCE[0]}" {fence_in}>&"${WORK_FENCE[1]}"
   eval "exec ${WORK_FENCE[1]}>&-"
   { {
-    echo "BEGIN; SET LOCAL lock_timeout = '10s'; SET LOCAL idle_in_transaction_session_timeout = '120s'; LOCK TABLE public.shedlock IN SHARE ROW EXCLUSIVE MODE;"
-    work_query "${hosts}" "${pending}"
+    echo "BEGIN; SET LOCAL lock_timeout = '10s'; SET LOCAL idle_in_transaction_session_timeout = '170s'; LOCK TABLE public.shedlock IN SHARE ROW EXCLUSIVE MODE;"
+    work_query "${hosts}"
   } >&"${fence_in}"; } 2>/dev/null || true
   read -r -t 45 answer <&"${fence_out}" || answer=""
-  if [ "${answer}" = "ids:;locks:0" ]; then
+  if [ "${answer}" = "${IDLE_WORK}" ] && kill -0 "${fence_pid}" 2>/dev/null; then
     if stop_service "${service}"; then
       status=0
       if ! kill -0 "${fence_pid}" 2>/dev/null; then
@@ -1389,7 +1389,7 @@ stop_without_new_jobs() {
 
 
 drain_work_and_stop() {
-  local service="$1" containers="$2" purpose="$3" waited=0 outcome answer pending="" first=true container host hosts=""
+  local service="$1" containers="$2" purpose="$3" waited=0 outcome answer first=true container host hosts=""
   while IFS= read -r container; do
     [ -n "${container}" ] || continue
     host="$(docker inspect --format '{{.Config.Hostname}}' "${container}")" || return 1
@@ -1397,28 +1397,27 @@ drain_work_and_stop() {
     hosts="${hosts:+${hosts},}'${host}'"
   done <<<"${containers}"
   while :; do
-    answer="$(running_work "${hosts}" "${pending}" || true)"
-    if [[ ! "${answer}" =~ ^ids:([0-9,]*)\;locks:([0-9]+)$ ]]; then
-      echo "[deploy] running imports and scheduled jobs could not be checked" >&2
+    answer="$(running_work "${hosts}" || true)"
+    if [[ ! "${answer}" =~ ^imports:[0-9]+\;locks:[0-9]+\;charges:[0-9]+$ ]]; then
+      echo "[deploy] running imports, scheduled jobs and charges could not be checked" >&2
       return 1
     fi
-    pending="${BASH_REMATCH[1]:-0}"
-    if [ "${pending}" = "0" ] && [ "${BASH_REMATCH[2]}" = "0" ]; then
+    if [ "${answer}" = "${IDLE_WORK}" ]; then
       if [ "${purpose}" != "recovery" ] && ! require_change_window 120 "stopping ${service}"; then
         return 1
       fi
       outcome=0
-      stop_without_new_jobs "${service}" "${hosts}" "${pending}" || outcome=$?
+      stop_without_new_jobs "${service}" "${hosts}" || outcome=$?
       if [ "${outcome}" -ne 1 ]; then
         return "${outcome}"
       fi
     fi
     if [ "${first}" = "true" ]; then
-      echo "[deploy] waiting for running imports and scheduled jobs to finish"
+      echo "[deploy] waiting for running imports, scheduled jobs and charges to finish"
       first=false
     fi
     if [ "${waited}" -ge "${WORK_DRAIN_SECONDS}" ]; then
-      echo "[deploy] running imports or scheduled jobs remain after ${waited}s" >&2
+      echo "[deploy] running imports, scheduled jobs or charges remain after ${waited}s" >&2
       return 1
     fi
     sleep 5
@@ -1792,6 +1791,7 @@ if [ "${SPLIT_FLOW}" = "split" ] && [ "${SPLIT_ACTIVE}" != "true" ]; then
   FIRST_SPLIT=true
 fi
 OPS_SWITCHED=false
+CONFIRMED_ROUTE=""
 OPS_ACTIVE_PORT="${OPS_PORT}"
 OPS_ACTIVE_SERVICE="${OPS_SERVICE}"
 OPS_TARGET_PORT="${OPS_PORT}"
@@ -1837,6 +1837,7 @@ split_preflight() {
     echo "[deploy] the live nginx route could not be confirmed" >&2
     return 1
   fi
+  CONFIRMED_ROUTE="${member_port}:${ops_port}"
   retire_service "$(other_port "${member_port}")" "${idle_member}" || return 1
   retire_service "${idle_ops_port}" "${idle_ops}" || return 1
   needed=$((OPS_OVERLAP_MIN_AVAILABLE_MB + SPLIT_OVERLAP_MIN_AVAILABLE_MB))
@@ -1908,6 +1909,11 @@ split_flow() {
   ACTIVE_PORT=$(nginx_current_port || true)
   if [ "${ACTIVE_PORT}" != "${SLOT_PRIMARY_PORT}" ] && [ "${ACTIVE_PORT}" != "${SLOT_ALT_PORT}" ]; then
     ACTIVE_PORT="${SLOT_PRIMARY_PORT}"
+  fi
+  if [ "${SPLIT_FLOW}" = "split" ] && [ "${SPLIT_ACTIVE}" = "true" ] \
+    && [ "$(nginx_current_port || true):$(nginx_current_ops_port || true)" != "${CONFIRMED_ROUTE}" ]; then
+    echo "[deploy] the live route no longer matches the confirmed one, current containers untouched" >&2
+    exit 1
   fi
   ACTIVE_SERVICE=$(service_for_port "${ACTIVE_PORT}")
   trap restore_split_routing EXIT
@@ -2134,14 +2140,14 @@ if [ "${SPLIT_FLOW}" = "split" ]; then
   fi
 fi
 
-if ! require_change_window $((3 * HEALTH_WAIT_SECONDS + 1200)) "live route check"; then
+if ! require_change_window $((3 * HEALTH_WAIT_SECONDS + 2100)) "live route check"; then
   exit 1
 fi
 if ! split_preflight; then
   echo "[deploy] refusing ${IMAGE_TAG} before migration, current api containers untouched" >&2
   exit 1
 fi
-if ! require_change_window $((3 * HEALTH_WAIT_SECONDS + 600)) "migration"; then
+if ! require_change_window $((3 * HEALTH_WAIT_SECONDS + 1500)) "migration"; then
   exit 1
 fi
 

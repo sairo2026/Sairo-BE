@@ -142,6 +142,7 @@ services:
       - ALL
     environment:
       SPRING_PROFILES_ACTIVE: migrate
+      SPRING_FLYWAY_INIT_SQLS: "SET statement_timeout = '900s'"
     env_file:
       - path: ./env/migrate.env
         format: raw

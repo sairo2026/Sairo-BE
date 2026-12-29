@@ -34,6 +34,8 @@ jobs:
           CREATE TABLE public.shedlock (name varchar(64) PRIMARY KEY, lock_until timestamp NOT NULL, locked_at timestamp NOT NULL, locked_by varchar(255) NOT NULL);
           CREATE TABLE public.import_batch (id bigint, status text, updated_at timestamptz);
           CREATE TABLE public.import_row_result (batch_id bigint, updated_at timestamptz);
+          CREATE TABLE public.billing_charge_attempt (result text, attempted_at timestamptz);
+          ALTER TABLE public.billing_charge_attempt OWNER TO boundary_migrator;
           ALTER TABLE public.shedlock OWNER TO boundary_migrator;
           ALTER TABLE public.import_batch OWNER TO boundary_migrator;
           ALTER TABLE public.import_row_result OWNER TO boundary_migrator;
