@@ -183,6 +183,8 @@ class BillingJobIntegrationTest extends AuthIntegrationTestBase {
     String orderId =
         jdbcTemplate.queryForObject("SELECT pg_order_id FROM billing_charge_attempt", String.class);
     gateway.resolve(orderId, PaymentStatus.SUCCEEDED);
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = attempted_at - interval '5 minutes'");
     jobService.runReconciliation();
     assertThat(jdbcTemplate.queryForObject("SELECT status FROM billing_invoice", String.class))
         .isEqualTo("PAID");
@@ -204,6 +206,8 @@ class BillingJobIntegrationTest extends AuthIntegrationTestBase {
     String orderId =
         jdbcTemplate.queryForObject("SELECT pg_order_id FROM billing_charge_attempt", String.class);
     gateway.resolve(orderId, PaymentStatus.FAILED);
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = attempted_at - interval '5 minutes'");
     jobService.runReconciliation();
     assertThat(jdbcTemplate.queryForObject("SELECT status FROM billing_invoice", String.class))
         .isEqualTo("FAILED");
@@ -328,7 +332,7 @@ class BillingJobIntegrationTest extends AuthIntegrationTestBase {
     Instant periodEnd = daysFromNow(-1);
     Ready ready = activeDue(periodEnd.minus(30, ChronoUnit.DAYS), periodEnd);
     gateway.respondWith(PaymentStatus.FAILED);
-    gateway.failWithCode("EXPIRED_CARD");
+    gateway.failWithCode("INVALID_STOPPED_CARD");
     jobService.runRenewals(Instant.now());
     assertThat(
             jdbcTemplate.queryForObject(
@@ -823,16 +827,16 @@ class BillingJobIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
-  void 호출_전에_중단된_갱신은_토스에_주문이_없으면_실패로_확정하고_미납_유예로_들어간다() {
+  void 호출_전에_중단된_갱신은_토스에_주문이_없어도_실패로_확정하지_않고_보류한다() {
     Crashed crashed = crashedRenewal(Duration.ofHours(2));
     gateway.reset();
 
     jobService.recoverInterruptedCharges(Instant.now());
     jobService.runReconciliation();
 
-    assertThat(invoiceStatus()).isEqualTo("FAILED");
-    assertThat(attemptResult()).isEqualTo("FAILED");
-    assertThat(subscription(crashed.ready()).get("status")).isEqualTo("PAST_DUE_GRACE");
+    assertThat(invoiceStatus()).isEqualTo("VERIFYING");
+    assertThat(attemptResult()).isEqualTo("VERIFYING");
+    assertThat(subscription(crashed.ready()).get("status")).isEqualTo("ACTIVE");
     assertThat(gateway.charges()).isEmpty();
     assertThat(count("SELECT count(*) FROM billing_charge_attempt")).isEqualTo(1);
   }

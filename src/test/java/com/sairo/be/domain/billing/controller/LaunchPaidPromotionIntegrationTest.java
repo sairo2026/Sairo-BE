@@ -845,7 +845,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void aV2FirstPurchaseConsentIsRefusedWhenTheRegisteredCardHasNoLastFourDigits() {
+  void aV2FirstPurchaseConsentNamesOnlyTheIssuerWhenEveryLastDigitIsMasked() {
     seedPolicy(
         databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
     publishPrices();
@@ -854,17 +854,88 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     StaffPrincipal principal = office.principal();
     txContract(
         v2, principal, contractRequest(v2.status(principal, PlanCode.PERSONAL).offer(), true), "k");
-    PromotionStatus ready = v2.status(principal, null);
+    PromotionStatus described = v2.status(principal, null);
     jdbcTemplate.update(
         "UPDATE billing_customer SET card_last4 = NULL WHERE office_id = ?", office.officeId());
 
     PromotionStatus withoutLast4 = v2.status(principal, null);
-    assertThat(withoutLast4.consent().statement()).isNull();
-    assertThat(withoutLast4.consent().statementHash()).isNull();
+    assertThat(withoutLast4.consent().statement())
+        .contains("첫 결제를 직접 승인하면 국민카드 카드로 19,500원")
+        .doesNotContain("끝 4자리");
     assertBusiness(
-        () -> txConsent(v2, principal, consentRequest(ready, true), "v2-no-last4"),
-        ErrorCode.PAYMENT_METHOD_REQUIRED);
+        () -> txConsent(v2, principal, consentRequest(described, true), "v2-other-card-text"),
+        ErrorCode.CONSENT_TERMS_MISMATCH);
     assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isZero();
+    txConsent(v2, principal, consentRequest(withoutLast4, true), "v2-no-last4");
+    firstPayment(principal);
+    assertThat(paymentGateway.charges()).singleElement().returns(19_500L, c -> c.amount());
+  }
+
+  @Test
+  void aCardWhoseLastDigitsAreMaskedIsNeverDescribedByThemInANewConsent() {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    LaunchPaidPromotionService v2 = serviceWithStatementVersion("V2");
+    Owner office = office();
+    StaffPrincipal principal = office.principal();
+    txContract(
+        v2, principal, contractRequest(v2.status(principal, PlanCode.PERSONAL).offer(), true), "k");
+    jdbcTemplate.update(
+        "UPDATE billing_customer SET card_last4 = '159*' WHERE office_id = ?", office.officeId());
+
+    PromotionStatus ready = v2.status(principal, null);
+    assertThat(ready.consent().statement())
+        .contains("첫 결제를 직접 승인하면 국민카드 카드로 19,500원")
+        .doesNotContain("159")
+        .doesNotContain("끝 4자리");
+    assertThat(txConsent(v2, principal, consentRequest(ready, true), "masked").state())
+        .isEqualTo(State.READY_FOR_FIRST_PAYMENT);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT statement_text FROM billing_flat_rate_paid_consent WHERE office_id = ?",
+                String.class,
+                office.officeId()))
+        .isEqualTo(ready.consent().statement());
+  }
+
+  @Test
+  void aPromotionConsentGivenEarlierStillPaysAndRenewsWhenTheStoredDigitsAreMasked() {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    LaunchPaidPromotionService v2 = serviceWithStatementVersion("V2");
+    Owner office = office();
+    StaffPrincipal principal = office.principal();
+    txContract(
+        v2, principal, contractRequest(v2.status(principal, PlanCode.PERSONAL).offer(), true), "k");
+    txConsent(v2, principal, consentRequest(v2.status(principal, null), true), "first");
+    String storedFirst =
+        "SELECT statement_text || statement_hash FROM billing_flat_rate_paid_consent"
+            + " WHERE office_id = ? AND statement_version = 'LAUNCH_PAID_PROMOTION_CONSENT_V2'";
+    String given = jdbcTemplate.queryForObject(storedFirst, String.class, office.officeId());
+    assertThat(given).contains("국민카드 카드 끝 4자리 1234로");
+    jdbcTemplate.update(
+        "UPDATE billing_customer SET card_last4 = '159*' WHERE office_id = ?", office.officeId());
+
+    assertThat(v2.status(principal, null).state()).isEqualTo(State.READY_FOR_FIRST_PAYMENT);
+    firstPayment(principal);
+    assertThat(paymentGateway.charges()).hasSize(1);
+    Instant freeEnd = currentPeriodEnd(office.subscriptionId());
+    offsetClock.advanceTo(freeEnd.minus(7, ChronoUnit.DAYS));
+    PromotionStatus renewal = v2.status(principal, null);
+    assertThat(renewal.consent().statement())
+        .contains("결제 수단은 등록한 카드(국민카드)입니다.")
+        .doesNotContain("159")
+        .doesNotContain("끝 4자리");
+    txConsent(v2, principal, consentRequest(renewal, true), "renewal");
+
+    offsetClock.advanceTo(freeEnd.plusSeconds(30));
+    billingJob.runRenewals(offsetClock.instant());
+    assertThat(paymentGateway.charges()).hasSize(2);
+    assertThat(v2.status(principal, null).state()).isEqualTo(State.NORMAL_BILLING);
+    assertThat(jdbcTemplate.queryForObject(storedFirst, String.class, office.officeId()))
+        .isEqualTo(given);
   }
 
   @Test
@@ -1088,6 +1159,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     long invoiceId =
         jdbcTemplate.queryForObject("SELECT id FROM billing_invoice", Long.class).longValue();
     paymentGateway.resolve(orderId, PaymentStatus.SUCCEEDED);
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = attempted_at - interval '5 minutes'");
     assertThat(chargeService.reconcile(invoiceId)).isPresent();
     assertThat(paymentGateway.charges()).hasSize(2);
     assertThat(paymentGateway.charges()).allMatch(charge -> charge.amount() == 29500L);
@@ -2963,6 +3036,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(chargeService.recoverStaleProcessing(Instant.now().plus(16, ChronoUnit.MINUTES)))
         .isEqualTo(1);
     paymentGateway.resolve(paymentGateway.charges().getLast().orderId(), PaymentStatus.SUCCEEDED);
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = attempted_at - interval '5 minutes'");
     assertThat(chargeService.reconcile(invoiceId)).isPresent();
     assertThat(paymentGateway.charges()).hasSize(1);
     assertThat(
@@ -3197,7 +3272,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         status.contract().firstPaymentAmountWon(),
         status.consent().statementHash(),
         true,
-        refundTermsAcknowledged);
+        refundTermsAcknowledged,
+        status.consent().cardRegisteredAt());
   }
 
   private long seedPolicy(Instant startsAt, Instant endsAt, Integer capacity) {
