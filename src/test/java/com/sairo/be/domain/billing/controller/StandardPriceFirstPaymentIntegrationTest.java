@@ -12,6 +12,7 @@ import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
 import com.sairo.be.domain.billing.service.BillingChargeService;
 import com.sairo.be.domain.billing.service.BillingJobService;
+import com.sairo.be.domain.billing.service.BillingReconciliationService;
 import com.sairo.be.domain.billing.service.ConsentWithdrawals;
 import com.sairo.be.domain.billing.service.DirectPaymentService;
 import com.sairo.be.domain.billing.service.FlatRateContractService;
@@ -36,8 +37,10 @@ import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.WithdrawRe
 import com.sairo.be.domain.billing.service.LaunchPromotionEnrollmentService;
 import com.sairo.be.domain.billing.service.LaunchPromotionPolicy;
 import com.sairo.be.domain.billing.service.LiveChargingGuard;
+import com.sairo.be.domain.billing.service.ReconciliationAlertService;
 import com.sairo.be.domain.billing.service.SubscriptionCurrentService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.domain.ops.service.OpsBillingService;
 import com.sairo.be.domain.ops.service.OpsLaunchPromotionTargetService;
 import com.sairo.be.global.config.BillingProperties;
 import com.sairo.be.global.error.BusinessException;
@@ -46,8 +49,10 @@ import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
 import com.sairo.be.global.port.stub.StubPaymentGateway;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PaymentSendLock;
 import com.sairo.be.global.support.TextCipher;
+import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.OpsConsoleTestBase;
 import com.sairo.be.support.fixture.AppUserBuilder;
@@ -180,6 +185,9 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   @Autowired private JdbcClient jdbcClient;
   @Autowired private StubPaymentGateway paymentGateway;
   @Autowired private PaymentSendLock paymentSendLock;
+  @Autowired private BillingReconciliationService reconciliation;
+  @Autowired private ReconciliationAlertService reconciliationAlerts;
+  @Autowired private OpsBillingService opsBilling;
   @Autowired private LiveChargingGuard guard;
   @Autowired private TransactionTemplate transactionTemplate;
 
@@ -758,34 +766,49 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void anOrderFoundAgainAfterItsClosingNeverGetsAnotherCharge() {
+  void anApprovalFoundAfterTheClosingAlertsTheOperatorsOnceAndNeverChargesAgain() {
     Office office = readyToPay();
     StaffPrincipal principal = office.principal();
     closedADayAgo(principal);
     String orderId = paymentGateway.charges().getFirst().orderId();
+    clock.pin(clock.instant());
 
     paymentGateway.resolve(orderId, PaymentStatus.VERIFYING);
     assertStillHeld(principal, 1);
-    paymentGateway.resolve(orderId, PaymentStatus.SUCCEEDED);
+    assertThat(count("SELECT count(*) FROM billing_reconciliation_entry")).isZero();
+
+    paymentGateway.recordApproval(orderId, "stub-payment-" + orderId, 39_000);
     assertStillHeld(principal, 1);
-    assertThat(
-            count(
-                "SELECT count(*) FROM billing_charge_attempt WHERE resolved_at >= ?",
-                Timestamp.from(clock.instant().minusSeconds(60))))
-        .isEqualTo(1);
-    paymentGateway.forgetOrder(orderId);
+    assertAlertedOnce(orderId, clock.instant(), 39_000);
+
     assertStillHeld(principal, 1);
+    reconciliationAlerts.scan(clock.instant());
+    assertAlertedOnce(orderId, clock.instant(), 39_000);
   }
 
   @Test
-  void aCancelledOrderIsNeverReleasedWithoutAnOperator() {
+  void aCanceledOrderReachesTheOperatorsAndIsNeverReleasedByItself() {
     Office office = readyToPay();
     StaffPrincipal principal = office.principal();
-    decline(() -> pay(principal), "CANCELED");
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    pay(principal);
+    String orderId = paymentGateway.charges().getFirst().orderId();
+    clock.runFrom(clock.instant().plus(Duration.ofHours(2)));
+    paymentGateway.recordCanceledApproval(orderId, 39_000);
+    long invoiceId = jdbcTemplate.queryForObject("SELECT id FROM billing_invoice", Long.class);
+    assertThat(chargeService.reconcile(invoiceId)).isPresent();
+    Instant closedAt = clock.instant();
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
     assertStillHeld(principal, 1);
 
-    clock.runFrom(clock.instant().plus(Duration.ofDays(32)));
-    paymentGateway.forgetOrder(paymentGateway.charges().getFirst().orderId());
+    clock.pin(closedAt.plus(Duration.ofDays(1)));
+    assertThat(reconciliation.run(TimeRules.displayDate(closedAt))).isTrue();
+    reconciliationAlerts.scan(clock.instant());
+    reconciliationAlerts.scan(clock.instant());
+    assertAlertedOnce(orderId, closedAt, 0);
+
+    clock.runFrom(closedAt.plus(Duration.ofDays(32)));
+    paymentGateway.forgetOrder(orderId);
     assertStillHeld(principal, 1);
   }
 
@@ -822,6 +845,37 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     clock.runFrom(clock.instant().plus(Duration.ofMinutes(2)));
     pay(principal);
     assertPaidOnceAsOf(office, paidFrom, 1);
+  }
+
+  private void assertAlertedOnce(String orderId, Instant businessTime, long pgAmount) {
+    assertThat(
+            opsBilling
+                .reconciliation(
+                    TimeRules.displayDate(businessTime).toString(),
+                    "PG_ONLY",
+                    null,
+                    true,
+                    PageQuery.of(null, null))
+                .items())
+        .singleElement()
+        .satisfies(
+            item -> {
+              assertThat(item.pgOrderId()).isEqualTo(orderId);
+              assertThat(item.pgAmount()).isEqualTo(pgAmount);
+            });
+    String alert = "PG_ONLY_TRANSACTION:order:" + orderId;
+    assertThat(
+            count(
+                "SELECT count(*) FROM incident_log WHERE title LIKE ? AND status = 'DETECTED'"
+                    + " AND summary LIKE 'CRITICAL %'",
+                "%" + alert))
+        .isEqualTo(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM system_job_run WHERE status = 'SUCCESS'"
+                    + " AND idempotency_key LIKE ?",
+                "recon-alert:" + alert + ":CRITICAL:%"))
+        .isEqualTo(1);
   }
 
   private Office readyToPay() {

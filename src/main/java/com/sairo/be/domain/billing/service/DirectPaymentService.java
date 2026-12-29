@@ -46,6 +46,7 @@ public class DirectPaymentService {
   private final InvoiceIssuer invoiceIssuer;
   private final ConsentChecker consentChecker;
   private final BillingChargeService chargeService;
+  private final ClosedOrderRecheck closedOrderRecheck;
   private final LiveChargingGuard liveChargingGuard;
   private final AdvisoryLock advisoryLock;
   private final TransactionTemplate transactionTemplate;
@@ -60,6 +61,7 @@ public class DirectPaymentService {
       InvoiceIssuer invoiceIssuer,
       ConsentChecker consentChecker,
       BillingChargeService chargeService,
+      ClosedOrderRecheck closedOrderRecheck,
       LiveChargingGuard liveChargingGuard,
       AdvisoryLock advisoryLock,
       TransactionTemplate transactionTemplate,
@@ -72,6 +74,7 @@ public class DirectPaymentService {
     this.invoiceIssuer = invoiceIssuer;
     this.consentChecker = consentChecker;
     this.chargeService = chargeService;
+    this.closedOrderRecheck = closedOrderRecheck;
     this.liveChargingGuard = liveChargingGuard;
     this.advisoryLock = advisoryLock;
     this.transactionTemplate = transactionTemplate;
@@ -81,7 +84,7 @@ public class DirectPaymentService {
   public SubscriptionStateResponse firstPayment(
       StaffPrincipal principal, FirstPaymentRequest request) {
     liveChargingGuard.requireChargeAllowed(principal.officeId());
-    MissingOrders missing = chargeService.recheckClosedOrders(principal.officeId());
+    MissingOrders missing = closedOrderRecheck.recheck(principal.officeId());
     Long invoiceId =
         transactionTemplate.execute(
             status -> {

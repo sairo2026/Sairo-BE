@@ -35,7 +35,6 @@ import com.sairo.be.global.support.TokenGenerator;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -59,8 +58,6 @@ public class BillingChargeService {
   static final Duration UNSENT_INVOICE_REUSE = Duration.ofMinutes(1);
 
   static final Duration DECLINED_INVOICE_REUSE = Duration.ofDays(1);
-
-  static final Duration CLOSED_ORDER_RECHECK_AFTER = Duration.ofDays(1);
 
   static final String CHARGE_REFUSED_NOT_FOUND = "CHARGE_NOT_FOUND";
 
@@ -429,65 +426,6 @@ public class BillingChargeService {
         && queryRepository.cardRegisteredAfterLatestPaidConsent(terms.contractId());
   }
 
-  MissingOrders recheckClosedOrders(Long officeId) {
-    Instant closedBy = clock.instant().minus(CLOSED_ORDER_RECHECK_AFTER);
-    List<BillingChargeAttempt> closed =
-        transactionTemplate.execute(
-            status ->
-                subscriptionRepository
-                    .findIdByOfficeId(officeId)
-                    .map(id -> attemptRepository.findClosedOnUnpaidInvoices(id, closedBy))
-                    .orElse(List.of()));
-    Map<Long, Instant> missing = new HashMap<>();
-    for (BillingChargeAttempt attempt : closed) {
-      if (declined(attempt) || canceled(attempt)) {
-        continue;
-      }
-      PaymentResult found = inquireClosedOrder(attempt);
-      if (found.status() == PaymentStatus.FAILED
-          && (PaymentGateway.ORDER_NOT_FOUND.equals(found.failureCode())
-              || FailureCategories.isConfirmedDecline(found.failureCode()))) {
-        missing.put(attempt.getId(), attempt.getResolvedAt());
-      } else if (found.status() == PaymentStatus.SUCCEEDED
-          || FailureCategories.ORDER_CANCELED.equals(found.failureCode())) {
-        reportFoundAgain(attempt, found);
-      }
-    }
-    return new MissingOrders(missing);
-  }
-
-  private PaymentResult inquireClosedOrder(BillingChargeAttempt attempt) {
-    try {
-      return paymentGatewayRouter.inquire(attempt.getPgOrderId(), attempt.provenance());
-    } catch (RuntimeException e) {
-      log.warn(
-          "닫힌 결제의 주문 조회에 실패했습니다. invoiceId={} reason={}",
-          attempt.getInvoiceId(),
-          e.getClass().getSimpleName());
-      return new PaymentResult(PaymentStatus.VERIFYING, null, null);
-    }
-  }
-
-  private void reportFoundAgain(BillingChargeAttempt closed, PaymentResult found) {
-    log.error("실패로 닫힌 결제의 승인 기록을 결제대행사에서 찾았습니다. invoiceId={}", closed.getInvoiceId());
-    transactionTemplate.executeWithoutResult(
-        status -> {
-          lockSubscriptionOf(closed.getInvoiceId());
-          attemptRepository
-              .findById(closed.getId())
-              .filter(attempt -> attempt.getResult() == AttemptResult.FAILED)
-              .filter(attempt -> closed.getResolvedAt().equals(attempt.getResolvedAt()))
-              .ifPresent(
-                  attempt ->
-                      attempt.markFailed(
-                          attempt.getFailureCategory(),
-                          found.status() == PaymentStatus.SUCCEEDED
-                              ? attempt.getFailureReason()
-                              : FailureCategories.ORDER_CANCELED,
-                          clock.instant()));
-        });
-  }
-
   record MissingOrders(Map<Long, Instant> closedAt) {
 
     static final MissingOrders NONE = new MissingOrders(Map.of());
@@ -522,12 +460,12 @@ public class BillingChargeService {
     return true;
   }
 
-  private static boolean declined(BillingChargeAttempt attempt) {
+  static boolean declined(BillingChargeAttempt attempt) {
     return attempt.getResult() == AttemptResult.FAILED
         && FailureCategories.isConfirmedDecline(attempt.getFailureReason());
   }
 
-  private static boolean canceled(BillingChargeAttempt attempt) {
+  static boolean canceled(BillingChargeAttempt attempt) {
     return attempt.getResult() == AttemptResult.FAILED
         && FailureCategories.ORDER_CANCELED.equals(attempt.getFailureReason());
   }

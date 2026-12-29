@@ -132,22 +132,37 @@ public class ReconciliationAlertService {
       if (incident.created()) {
         opened++;
       }
-      long bucket = now.getEpochSecond() / alert.severity().resendEvery.toSeconds();
-      String key =
-          "recon-alert:"
-              + alert.key()
-              + ":"
-              + alert.severity()
-              + ":"
-              + incident.id()
-              + ":"
-              + bucket;
-      if (jobRunService.runOnce(JOB_NAME, null, key, now, () -> deliver(alert))) {
+      if (sendOnce(alert, incident, now)) {
         sent++;
       }
     }
     int recovered = recoverCleared(alerts, now);
     return new ScanResult(alerts.size(), sent, opened, recovered);
+  }
+
+  void open(String orderId, Instant now) {
+    approvedElsewhere(orderId, now).forEach(alert -> openIncident(alert, now));
+  }
+
+  void send(String orderId, Instant now) {
+    approvedElsewhere(orderId, now)
+        .forEach(alert -> sendOnce(alert, openIncident(alert, now), now));
+  }
+
+  private List<Alert> approvedElsewhere(String orderId, Instant now) {
+    List<Alert> alerts = new ArrayList<>();
+    entryAlerts(now, alerts);
+    return alerts.stream()
+        .filter(alert -> alert.type() == Type.PG_ONLY_TRANSACTION)
+        .filter(alert -> alert.subject().equals(subject(orderId, null)))
+        .toList();
+  }
+
+  private boolean sendOnce(Alert alert, OpenedIncident incident, Instant now) {
+    long bucket = now.getEpochSecond() / alert.severity().resendEvery.toSeconds();
+    String key =
+        "recon-alert:" + alert.key() + ":" + alert.severity() + ":" + incident.id() + ":" + bucket;
+    return jobRunService.runOnce(JOB_NAME, null, key, now, () -> deliver(alert));
   }
 
   private void deliver(Alert alert) {

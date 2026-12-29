@@ -322,6 +322,7 @@ class BlockedChargingTest {
             invoiceIssuer,
             consentChecker,
             chargeService,
+            mock(ClosedOrderRecheck.class),
             liveGuard(false),
             advisoryLock,
             transactionTemplate,

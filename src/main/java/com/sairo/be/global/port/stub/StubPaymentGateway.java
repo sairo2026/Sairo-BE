@@ -113,6 +113,12 @@ public class StubPaymentGateway implements PaymentGateway {
     }
   }
 
+  public void recordCanceledApproval(String orderId, long amount) {
+    recordApproval(orderId, "stub-payment-" + orderId, amount);
+    orders.put(orderId, new PaymentResult(PaymentStatus.FAILED, null, "CANCELED"));
+    cancelledAmounts.put(orderId, amount);
+  }
+
   /** 시험용으로 결제대행사가 주문을 모르는 상태를 만든다. 주문 조회가 404가 된다. */
   public void forgetOrder(String orderId) {
     PaymentResult removed = orders.remove(orderId);
@@ -312,12 +318,12 @@ public class StubPaymentGateway implements PaymentGateway {
     if (found == null) {
       return new TransactionSnapshot(PaymentStatus.FAILED, null, null);
     }
+    boolean approved =
+        found.status() == PaymentStatus.SUCCEEDED || "CANCELED".equals(found.failureCode());
     return new TransactionSnapshot(
-        found.status(),
+        approved ? PaymentStatus.SUCCEEDED : found.status(),
         approvedAmounts.get(orderId),
-        found.status() == PaymentStatus.SUCCEEDED
-            ? cancelledAmounts.getOrDefault(orderId, 0L)
-            : null,
+        approved ? cancelledAmounts.getOrDefault(orderId, 0L) : null,
         cancelRecords.getOrDefault(orderId, List.of()));
   }
 

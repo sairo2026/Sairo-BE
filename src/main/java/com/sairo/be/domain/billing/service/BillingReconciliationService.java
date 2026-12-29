@@ -316,6 +316,34 @@ public class BillingReconciliationService {
     return confirmed;
   }
 
+  Entry approvedElsewhere(String orderId) {
+    ChargeRow charge = chargeByOrder(orderId);
+    if (charge == null) {
+      return new Entry(orderId, null, null, null, null, null, "PG_ONLY");
+    }
+    Entry entry = chargeEntry(charge, lookup(orderId, charge.provenance()));
+    return entry != null && "PG_ONLY".equals(entry.status())
+        ? entry
+        : new Entry(orderId, charge.invoiceId(), null, charge.officeId(), null, null, "PG_ONLY");
+  }
+
+  boolean recordOnce(Instant now, Entry entry) {
+    boolean recorded =
+        jdbcClient
+            .sql(
+                "SELECT EXISTS (SELECT FROM billing_reconciliation_entry WHERE pg_order_id ="
+                    + " :orderId AND refund_request_id IS NULL AND status = :status)")
+            .param("orderId", entry.orderId())
+            .param("status", entry.status())
+            .query(Boolean.class)
+            .single();
+    if (recorded) {
+      return false;
+    }
+    insert(TimeRules.displayDate(now), entry);
+    return true;
+  }
+
   private ChargeRow chargeByOrder(String orderId) {
     return jdbcClient
         .sql(CHARGE_SELECT + " WHERE a.result IN ('SUCCESS','FAILED') AND a.pg_order_id = :orderId")
