@@ -41,6 +41,8 @@ public class ReconciliationAlertService {
   static final String TITLE_PREFIX = "[대사경보] ";
   static final String LOG_TOKEN = "RECON_ALERT";
   public static final String AFFECTED_SERVICES = "결제·환불 거래 대사";
+  public static final String REVOKED_OFFICE_TITLE =
+      TITLE_PREFIX + Type.OFFICE_REVOKED_HANDLING_REQUIRED.name() + ":office:";
 
   /** 확인 중(결과 불명확) 상태가 이 시간을 넘으면 주의, 아래 시간을 넘으면 높음·긴급으로 올린다. */
   static final Duration UNDETERMINED_WARNING_AFTER = Duration.ofHours(2);
@@ -88,6 +90,7 @@ public class ReconciliationAlertService {
     LAUNCH_PAID_BENEFIT_UNRECORDED,
     LATE_FIRST_PAYMENT_RENEWAL_STOPPED,
     OFFICE_NOT_APPROVED_CHARGE_STOPPED,
+    OFFICE_REVOKED_HANDLING_REQUIRED,
     JOB_FAILED,
     JOB_REPEATED_FAILURE,
     JOB_MISSING,
@@ -340,6 +343,7 @@ public class ReconciliationAlertService {
     launchPaidBenefitUnrecorded(alerts);
     renewalsStoppedByLateFirstPayment(alerts);
     chargesStoppedByUnapprovedOffice(now, alerts);
+    revokedOffices(alerts);
     jobAlerts(now, alerts);
     return alerts;
   }
@@ -450,6 +454,18 @@ public class ReconciliationAlertService {
               Severity.HIGH,
               "subscription:" + stopped.subscriptionId(),
               stopped.detail()));
+    }
+  }
+
+  private void revokedOffices(List<Alert> alerts) {
+    for (UnapprovedOfficeCharges.RevokedOffice revoked :
+        new UnapprovedOfficeCharges(jdbcClient).revokedOffices()) {
+      alerts.add(
+          new Alert(
+              Type.OFFICE_REVOKED_HANDLING_REQUIRED,
+              Severity.HIGH,
+              "office:" + revoked.officeId(),
+              revoked.detail()));
     }
   }
 
