@@ -940,7 +940,8 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
                      exclude_special_targets, public_visible, evidence_reference, proposed_at,
                      approved_at)
                 VALUES (?, 'SCHEDULE', '2026-12-07T00:00:00+09:00', '2026-12-07T00:00:00+09:00',
-                        ?, 50, 3, ARRAY['PERSONAL', 'PRO', 'BUSINESS'], true, true, 'QA-POLICY',
+                        ?, 50, 3, ARRAY['PERSONAL', 'PRO', 'BUSINESS'], true, true,
+                        'REPRESENTATIVE_DIRECTIVE_20261206',
                         '2026-12-06T00:00:00+09:00', '2026-12-06T00:00:00+09:00')
                 """,
                 LaunchPaidPromotionPolicyService.DEFAULT_PROGRAM,
@@ -958,7 +959,8 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
                     (action, effective_at, joined_from, joined_through, free_months,
                      evidence_reference, proposed_at, approved_at)
                 VALUES ('PAUSE', '2026-12-08T00:00:00+09:00', '2026-12-07', '2027-03-31', 3,
-                        'QA-PAUSE', '2026-12-07T00:00:00+09:00', '2026-12-07T00:00:00+09:00')
+                        'REPRESENTATIVE_DIRECTIVE_20261206',
+                        '2026-12-07T00:00:00+09:00', '2026-12-07T00:00:00+09:00')
                 """));
   }
 
