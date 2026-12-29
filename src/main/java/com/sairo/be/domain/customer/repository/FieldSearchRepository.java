@@ -2,6 +2,7 @@ package com.sairo.be.domain.customer.repository;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -40,6 +41,20 @@ public class FieldSearchRepository {
 
   public record PropertyLink(
       long customerId, long propertyId, String name, String addressDetail, String role) {}
+
+  public record ContractRow(
+      long contractId,
+      long propertyId,
+      String propertyName,
+      String addressDetail,
+      String dealType,
+      String contractStatus,
+      LocalDate signedDate,
+      LocalDate leaseStartDate,
+      LocalDate leaseEndDate,
+      boolean assigned,
+      String sellerLandlordName,
+      String buyerTenantName) {}
 
   public void limitTime(long millis) {
     jdbcClient
@@ -227,6 +242,78 @@ public class FieldSearchRepository {
                     rs.getString("name"),
                     rs.getString("address_detail"),
                     rs.getString("role")))
+        .list();
+  }
+
+  public List<ContractRow> findContracts(
+      long officeId,
+      long membershipId,
+      Collection<Long> propertyIds,
+      String partyName,
+      String phonePattern,
+      int limit) {
+    Map<String, Object> params = new HashMap<>();
+    params.put("officeId", officeId);
+    params.put("me", membershipId);
+    params.put("limit", limit);
+    List<String> hits = new ArrayList<>();
+    if (!propertyIds.isEmpty()) {
+      params.put("propertyIds", propertyIds);
+      hits.add(
+          "SELECT c.id FROM contract c WHERE c.office_id = :officeId"
+              + " AND c.property_id IN (:propertyIds)");
+    }
+    if (partyName != null || phonePattern != null) {
+      StringBuilder party =
+          new StringBuilder(
+              "SELECT c.id FROM contract c JOIN contract_party cp ON cp.contract_id = c.id"
+                  + " AND cp.removed_at IS NULL WHERE c.office_id = :officeId"
+                  + " AND c.managing_membership_id = :me");
+      if (partyName != null) {
+        params.put("partyName", "%" + escapeLike(partyName) + "%");
+        party.append(" AND lower(cp.name) LIKE :partyName");
+      }
+      if (phonePattern != null) {
+        params.put("phone", phonePattern);
+        party.append(" AND regexp_replace(coalesce(cp.phone, ''), '\\D', '', 'g') LIKE :phone");
+      }
+      hits.add(party.toString());
+    }
+    if (hits.isEmpty()) {
+      return List.of();
+    }
+    return jdbcClient
+        .sql(
+            """
+            WITH hits AS MATERIALIZED (%s)
+            SELECT c.id, c.property_id, p.name, p.address_detail, c.deal_type, c.contract_status,
+                   c.signed_date, c.lease_start_date, c.lease_end_date,
+                   c.managing_membership_id = :me AS mine,
+                   CASE WHEN c.managing_membership_id = :me THEN c.seller_landlord_name END
+                       AS seller,
+                   CASE WHEN c.managing_membership_id = :me THEN c.buyer_tenant_name END AS buyer
+            FROM hits JOIN contract c ON c.id = hits.id
+            JOIN property p ON p.id = c.property_id
+            WHERE c.duplicate_excluded_at IS NULL
+            ORDER BY c.created_at DESC, c.id DESC LIMIT :limit
+            """
+                .formatted(String.join(" UNION ", hits)))
+        .params(params)
+        .query(
+            (rs, i) ->
+                new ContractRow(
+                    rs.getLong("id"),
+                    rs.getLong("property_id"),
+                    rs.getString("name"),
+                    rs.getString("address_detail"),
+                    rs.getString("deal_type"),
+                    rs.getString("contract_status"),
+                    rs.getObject("signed_date", LocalDate.class),
+                    rs.getObject("lease_start_date", LocalDate.class),
+                    rs.getObject("lease_end_date", LocalDate.class),
+                    rs.getBoolean("mine"),
+                    rs.getString("seller"),
+                    rs.getString("buyer")))
         .list();
   }
 

@@ -1,6 +1,7 @@
 package com.sairo.be.domain.customer.service;
 
 import com.sairo.be.domain.customer.dto.response.FieldSearchResponse;
+import com.sairo.be.domain.customer.dto.response.FieldSearchResponse.ContractHit;
 import com.sairo.be.domain.customer.dto.response.FieldSearchResponse.CustomerHit;
 import com.sairo.be.domain.customer.dto.response.FieldSearchResponse.LinkedProperty;
 import com.sairo.be.domain.customer.dto.response.FieldSearchResponse.PropertyHit;
@@ -116,13 +117,53 @@ public class FieldSearchService {
                     propertyRepository.findCoverPhotos(ids)));
     var people = read(detailsUntil, () -> linkedPeople.of(officeId, ids, today, LINKS));
     var links = read(detailsUntil, () -> links(officeId, matches.customers(), today));
-    incomplete |= cards.isEmpty() || people.isEmpty() || links.isEmpty();
+    var contracts = read(detailsUntil, () -> contracts(principal, ids, query));
+    incomplete |= cards.isEmpty() || people.isEmpty() || links.isEmpty() || contracts.isEmpty();
     return new FieldSearchResponse(
         propertyHits(ids, cards.orElse(new Cards(Map.of(), Map.of())), people.orElse(Map.of())),
         found.size() > LIMIT,
         customerHits(matches.customers(), links.orElse(Map.of())),
         matches.more(),
-        incomplete);
+        incomplete,
+        contracts.orElse(List.of()).stream().limit(LIMIT).toList(),
+        contracts.orElse(List.of()).size() > LIMIT);
+  }
+
+  private List<ContractHit> contracts(
+      StaffPrincipal principal, List<Long> propertyIds, FieldSearchQuery query) {
+    var nameAndDigits = query.nameAndLastDigits();
+    String name = null;
+    String phone = null;
+    if (nameAndDigits != null) {
+      name = nameAndDigits.name();
+      phone = "%" + nameAndDigits.digits();
+    } else if (query.lastDigitsOnly()) {
+      phone = "%" + query.digits();
+    } else if (query.partialPhone()) {
+      phone = "%" + query.digits() + "%";
+    } else if (query.searchesPeopleByText()) {
+      name = query.text();
+    }
+    return searchRepository
+        .findContracts(
+            principal.officeId(), principal.membershipId(), propertyIds, name, phone, LIMIT + 1)
+        .stream()
+        .map(
+            row ->
+                new ContractHit(
+                    row.contractId(),
+                    row.propertyId(),
+                    row.propertyName(),
+                    row.addressDetail(),
+                    row.dealType(),
+                    row.contractStatus(),
+                    row.signedDate(),
+                    row.leaseStartDate(),
+                    row.leaseEndDate(),
+                    row.assigned(),
+                    row.sellerLandlordName(),
+                    row.buyerTenantName()))
+        .toList();
   }
 
   private <T> Optional<T> read(long until, Supplier<T> search) {

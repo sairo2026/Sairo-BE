@@ -33,7 +33,9 @@ public class FieldSearchController {
 
   @Operation(
       summary = "현장 빠른 검색",
-      description = "매물 이름, 주소, 동·호, 사람 이름, 전화번호 끝 네 자리로 매물과 고객을 각각 최대 10건 찾는다.")
+      description =
+          "매물 이름, 주소, 동·호, 사람 이름, 전화번호 끝 네 자리로 매물과 고객, 계약을 각각 최대 10건 찾는다."
+              + " 계약 당사자 이름은 내가 담당하는 계약에서만 준다.")
   @PostMapping("/field-search")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public ResponseEntity<FieldSearchResponse> search(

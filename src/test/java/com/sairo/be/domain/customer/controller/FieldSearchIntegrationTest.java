@@ -121,6 +121,98 @@ class FieldSearchIntegrationTest extends CustomerIntegrationTestBase {
         .isEqualTo("가상타워");
   }
 
+  private long contract(
+      long officeId, long property, long assignee, String seller, String buyer, String phone) {
+    Long id =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO contract (office_id, property_id, deal_type, managing_membership_id,"
+                + " contract_status, seller_landlord_name, buyer_tenant_name, signed_date,"
+                + " balance_due_date, sale_price) VALUES (?, ?, 'SALE', ?, 'SIGNED', ?, ?,"
+                + " '2026-01-01', '2026-02-01', 1) RETURNING id",
+            Long.class,
+            officeId,
+            property,
+            assignee,
+            seller,
+            buyer);
+    long contract = id == null ? -1 : id;
+    jdbcTemplate.update(
+        "INSERT INTO contract_party (contract_id, side, sequence_no, name, phone)"
+            + " VALUES (?, 'SELLER_LANDLORD', 1, ?, NULL), (?, 'BUYER_TENANT', 1, ?, ?)",
+        contract,
+        seller,
+        contract,
+        buyer,
+        phone);
+    return contract;
+  }
+
+  @Test
+  void 찾은_매물의_계약을_보여_주되_당사자_이름은_내가_맡은_계약에서만_준다() throws Exception {
+    long colleague = staffIn(owner.office(), OfficeMembershipRole.AGENT).membership().getId();
+    long unit = property(office, "가상빌라", "서울 마포구 가상로 7", "201호");
+    long mine = contract(office, unit, manager, "김매도", "이매수", "010-7777-1212");
+    long theirs = contract(office, unit, colleague, "박매도", "최매수", "010-8888-3434");
+    long excluded = contract(office, unit, manager, "김매도", "이매수", null);
+    jdbcTemplate.update(
+        "UPDATE contract SET duplicate_of_contract_id = ?, duplicate_excluded_at = now(),"
+            + " duplicate_exclusion_reason = '중복', duplicate_excluded_by_membership_id = ?"
+            + " WHERE id = ?",
+        mine,
+        manager,
+        excluded);
+    long foreignOffice = newStaff(OfficeMembershipRole.OWNER).office().getId();
+    Long foreignMember =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM office_membership WHERE office_id = ?", Long.class, foreignOffice);
+    contract(
+        foreignOffice,
+        property(foreignOffice, "가상빌라", "서울 마포구 가상로 7", "202호"),
+        foreignMember,
+        "김매도",
+        "이매수",
+        "010-7777-1212");
+
+    JsonNode found = search("가상빌라");
+    assertThat(found.get("incomplete").asBoolean()).isFalse();
+    assertThat(found.get("moreContracts").asBoolean()).isFalse();
+    assertThat(ids(found.get("contracts"), "contractId")).containsExactly(theirs, mine);
+    JsonNode hidden = found.get("contracts").get(0);
+    assertThat(hidden.get("assignedToMe").asBoolean()).isFalse();
+    assertThat(hidden.get("sellerLandlordName").isNull()).isTrue();
+    assertThat(hidden.get("buyerTenantName").isNull()).isTrue();
+    assertThat(hidden.get("propertyName").asString()).isEqualTo("가상빌라");
+    assertThat(hidden.get("contractStatus").asString()).isEqualTo("SIGNED");
+    JsonNode shown = found.get("contracts").get(1);
+    assertThat(shown.get("assignedToMe").asBoolean()).isTrue();
+    assertThat(shown.get("sellerLandlordName").asString()).isEqualTo("김매도");
+    assertThat(shown.get("buyerTenantName").asString()).isEqualTo("이매수");
+    assertThat(found.toString()).doesNotContain("박매도", "최매수");
+
+    for (String query : List.of("이매수", "이매수 1212", "1212", "010-7777-12")) {
+      assertThat(ids(search(query).get("contracts"), "contractId")).as(query).containsExactly(mine);
+    }
+    for (String query : List.of("최매수", "박매도", "3434", "010-8888-34")) {
+      assertThat(search(query).get("contracts").size()).as(query).isZero();
+    }
+  }
+
+  @Test
+  void 계약은_열_건까지만_주고_더_있음을_알리며_느리면_계약만_비운다() throws Exception {
+    long unit = property(office, "계약많음", "서울 마포구 가상로 8", "301호");
+    for (int i = 0; i < 11; i++) {
+      contract(office, unit, manager, "김매도", "이매수", null);
+    }
+    JsonNode found = search("계약많음");
+    assertThat(found.get("contracts").size()).isEqualTo(10);
+    assertThat(found.get("moreContracts").asBoolean()).isTrue();
+
+    JsonNode late = searchWhileLocked("contract_party", "계약많음");
+    assertThat(late.get("incomplete").asBoolean()).isTrue();
+    assertThat(late.get("contracts").size()).isZero();
+    assertThat(ids(late.get("properties"), "propertyId")).containsExactly(unit);
+  }
+
   @Test
   void 기본_제한_시간에_걸린_쪽만_비우고_찾은_것은_주며_없음과_구분해_알린다() throws Exception {
     long customer = createCustomer(cookie, "늦은집", "010-1234-5678", manager);
