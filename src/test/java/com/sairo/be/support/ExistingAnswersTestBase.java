@@ -50,7 +50,7 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
           Map.entry("GET /api/calendar/items", "?from={from}&to={to}"),
           Map.entry("GET /api/home/calendar", "?date={dueDate}"),
           Map.entry("GET /api/contracts/{contractId}/fees/preview", "?assetKind=OTHER"),
-          Map.entry("GET /api/settlements/{yearMonth}/details", "?metric=CUSTOMER_COUNT_NEW"),
+          Map.entry("GET /api/settlements/{yearMonth}/details", "?metric=customerCountNew"),
           Map.entry("GET /api/customers/duplicate-candidates", "?name=나루 고객&phone=01022222222"),
           Map.entry("GET /api/properties/duplicate-check", "?address=시험로 나루"),
           Map.entry("GET /api/work/lookup", "?targetType=CUSTOMER&ids={customerId}"),
