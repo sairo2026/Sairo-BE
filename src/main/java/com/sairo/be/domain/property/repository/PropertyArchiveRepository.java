@@ -1,6 +1,5 @@
 package com.sairo.be.domain.property.repository;
 
-import com.sairo.be.global.support.DeletedRecordCleanup;
 import java.util.List;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -62,7 +61,6 @@ public class PropertyArchiveRepository {
   }
 
   public void deleteDraftRows(long propertyId) {
-    DeletedRecordCleanup.beforeDelete(jdbcClient, "PROPERTY", propertyId);
     for (String table :
         List.of(
             "property_offer", "property_field_value", "property_photo", "entity_lifecycle_event")) {

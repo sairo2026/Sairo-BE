@@ -2,7 +2,6 @@ package com.sairo.be.domain.customer.repository;
 
 import com.sairo.be.global.security.scope.RecordScopeSql;
 import com.sairo.be.global.support.BoundedCount;
-import com.sairo.be.global.support.DeletedRecordCleanup;
 import com.sairo.be.global.support.KeywordPageProbe;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.Seek;
@@ -1919,7 +1918,6 @@ public class CustomerReadRepository {
   }
 
   public void deleteCustomerRows(long customerId) {
-    DeletedRecordCleanup.beforeDelete(jdbcClient, "CUSTOMER", customerId);
     jdbcClient
         .sql("DELETE FROM entity_lifecycle_event WHERE customer_id = :id")
         .param("id", customerId)

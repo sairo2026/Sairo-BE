@@ -127,7 +127,7 @@ public class HomeOverviewService {
     if (deputy && !"VISIT".equals(type)) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
-    if (!repository.exists(
+    if (!repository.lockTarget(
         principal.officeId(), type, id, deputy ? principal.membershipId() : null)) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }

@@ -366,7 +366,7 @@ public class HomeOverviewRepository {
         + " ORDER BY y.at DESC, y.id DESC LIMIT :recentLimit)";
   }
 
-  public boolean exists(long officeId, String targetType, long targetId, Long manager) {
+  public boolean lockTarget(long officeId, String targetType, long targetId, Long manager) {
     String sql =
         switch (targetType) {
           case "CUSTOMER" -> "SELECT 1 FROM customer WHERE id = :id AND office_id = :office";
@@ -383,10 +383,11 @@ public class HomeOverviewRepository {
       params.put("manager", manager);
     }
     return jdbcClient
-        .sql("SELECT EXISTS (" + sql + ")")
+        .sql(sql + " FOR KEY SHARE")
         .params(params)
-        .query(Boolean.class)
-        .single();
+        .query(Integer.class)
+        .optional()
+        .isPresent();
   }
 
   public void opened(
