@@ -18,6 +18,7 @@ public class HomeOverviewRepository {
   public enum Section {
     PROBLEM,
     TODAY,
+    UPCOMING,
     OVERDUE,
     WAITING,
     RECENT,
@@ -65,6 +66,7 @@ public class HomeOverviewRepository {
       LocalDate today,
       Instant from,
       Instant to,
+      Instant now,
       Limits limits) {
     Map<String, Object> params = new HashMap<>();
     params.put("office", officeId);
@@ -72,6 +74,7 @@ public class HomeOverviewRepository {
     params.put("today", today);
     params.put("start", Timestamp.from(from));
     params.put("end", Timestamp.from(to));
+    params.put("now", Timestamp.from(now));
     params.put("limit", limits.today());
     params.put("waitingLimit", limits.waiting());
     params.put("recentLimit", limits.recent());
@@ -93,14 +96,13 @@ public class HomeOverviewRepository {
             ? ownVisit("si.coordination_id")
             : "(SELECT si.coordination_id FROM visit_schedule_item si WHERE t.source_type = 'VISIT'"
                 + " AND si.id = t.source_id AND si.office_id = t.office_id)";
+    String property = RecordScopeSql.propertyName("coalesce(p.name, '방문')", "p.id", visibleTo);
     String union =
         String.join(
             " UNION ALL ",
             coordination("PROBLEM", "RESCHEDULE_REQUIRED", "VISIT_PROBLEM", manager, customer),
-            todayVisits(
-                manager,
-                customer,
-                RecordScopeSql.propertyName("coalesce(p.name, '방문')", "p.id", visibleTo)),
+            visits("TODAY", ":start", manager, customer, property, ":limit"),
+            visits("UPCOMING", ":now", manager, customer, property, ":priorityLimit"),
             tasks("TODAY", "= :today", "DUE_TODAY", taskScope, source, visit),
             tasks("OVERDUE", "< :today", "OVERDUE", taskScope, source, visit),
             coordination("WAITING", "TIME_COLLECTING", "CUSTOMER_TIME", manager, customer),
@@ -201,10 +203,15 @@ public class HomeOverviewRepository {
         + " ORDER BY vc.created_at, vc.id LIMIT :waitingLimit)";
   }
 
-  private static String todayVisits(
-      String managerClause, String customerName, String propertyName) {
+  private static String visits(
+      String section,
+      String from,
+      String managerClause,
+      String customerName,
+      String propertyName,
+      String limit) {
     return head(
-            "TODAY",
+            section,
             "'VISIT'",
             "si.id",
             "si.coordination_id",
@@ -221,10 +228,13 @@ public class HomeOverviewRepository {
         + " c.office_id = si.office_id JOIN visit_candidate_property vcp ON vcp.id ="
         + " si.candidate_property_id LEFT JOIN property p ON p.id = vcp.property_id AND"
         + " p.office_id = si.office_id WHERE si.office_id = :office AND si.result = 'SCHEDULED'"
-        + " AND vc.status <> 'CANCELLED' AND si.scheduled_start_at >= :start AND"
-        + " si.scheduled_start_at < :end"
+        + " AND vc.status <> 'CANCELLED' AND si.scheduled_start_at >= "
+        + from
+        + " AND si.scheduled_start_at < :end"
         + managerClause
-        + " ORDER BY si.scheduled_start_at, si.id LIMIT :limit)";
+        + " ORDER BY si.scheduled_start_at, si.id LIMIT "
+        + limit
+        + ")";
   }
 
   private static String ownVisit(String column) {

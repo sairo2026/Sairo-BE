@@ -85,6 +85,7 @@ public class HomeOverviewService {
             today,
             TimeRules.startOfDisplayDay(today),
             TimeRules.endOfDisplayDayExclusive(today),
+            now,
             new Limits(TODAY_LIMIT + 1, WAITING_LIMIT + 1, RECENT_LIMIT + 1, PRIORITY_LIMIT + 1));
     Map<Section, List<Row>> sections = rows.stream().collect(Collectors.groupingBy(Row::section));
     Map<Long, String> names =
@@ -95,9 +96,7 @@ public class HomeOverviewService {
     Comparator<Row> byDate = Comparator.comparing(Row::date).thenComparing(BY_TIME);
     List<Row> overdue = sorted(sections, Section.OVERDUE, byDate);
     List<Row> priority = new ArrayList<>(sorted(sections, Section.PROBLEM, BY_TIME));
-    todayRows.stream()
-        .filter(row -> "VISIT".equals(row.kind()) && !row.at().isBefore(now))
-        .forEach(priority::add);
+    priority.addAll(sorted(sections, Section.UPCOMING, BY_TIME));
     priority.addAll(sorted(sections, Section.HIGH, byDate));
     Stream.concat(overdue.stream(), todayRows.stream())
         .filter(row -> "TASK".equals(row.kind()) && row.importance() != HIGH)

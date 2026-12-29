@@ -13,6 +13,7 @@ import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -195,6 +196,48 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
             jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM recent_record WHERE membership_id = ?", Long.class, member))
         .isEqualTo(50);
+  }
+
+  private void visitAt(TestData.Staff staff, long customer, long property, Instant start) {
+    long office = staff.office().getId();
+    long coordination = coordination(staff, customer, "CONFIRMED");
+    long candidate =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO visit_candidate_property (coordination_id, office_id, property_id,"
+                + " property_office_id, sort_order) VALUES (?, ?, ?, ?, 1) RETURNING id",
+            Long.class,
+            coordination,
+            office,
+            property,
+            office);
+    jdbcTemplate.update(
+        "INSERT INTO visit_schedule_item (coordination_id, office_id, candidate_property_id,"
+            + " scheduled_start_at, scheduled_end_at, sort_order) VALUES (?, ?, ?, ?, ?, 1)",
+        coordination,
+        office,
+        candidate,
+        Timestamp.from(start),
+        Timestamp.from(start.plusSeconds(60)));
+  }
+
+  @Test
+  void 오늘_지난_방문이_많이_남아_있어도_앞으로의_방문이_우선순위에_나온다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long customer = insertCustomer(owner.office().getId(), owner.membership().getId(), "고객");
+    long past = createProperty(cookie, "지난 매물", categoryIdOf("APARTMENT"));
+    long next = createProperty(cookie, "다음 매물", categoryIdOf("APARTMENT"));
+    for (int i = 0; i < 22; i++) {
+      visitAt(owner, customer, past, TimeRules.startOfDisplayDay(today).plusMillis(i));
+    }
+    visitAt(owner, customer, next, TimeRules.endOfDisplayDayExclusive(today).minusSeconds(1));
+
+    JsonNode body = overview(cookie, "");
+
+    assertThat(values(body.get("priority"), "title")).containsExactly("다음 매물");
+    assertThat(body.get("today").get("items")).hasSize(20);
+    assertThat(values(body.get("today").get("items"), "title")).containsOnly("지난 매물");
+    assertThat(body.get("today").get("hasMore").booleanValue()).isTrue();
   }
 
   @Test
