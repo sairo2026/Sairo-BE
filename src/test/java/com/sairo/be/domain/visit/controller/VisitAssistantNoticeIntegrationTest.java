@@ -113,7 +113,7 @@ class VisitAssistantNoticeIntegrationTest extends VisitOutcomeTestBase {
 
     confirm(ownerCookie, noticeId, "{}")
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.confirmedByMembershipId").value(nullValue()))
+        .andExpect(jsonPath("$.confirmedByMembershipId").value(v.owner().membership().getId()))
         .andExpect(jsonPath("$.confirmedAt").isNotEmpty())
         .andExpect(jsonPath("$.supervisorAdditionalNotice").value(nullValue()))
         .andExpect(jsonPath("$.supervisorAdditionalNoticedAt").value(nullValue()));

@@ -250,8 +250,7 @@ class PublicConfirmedScheduleIntegrationTest extends VisitOutcomeTestBase {
         .andExpect(jsonPath("$.state").value("VALID"))
         .andExpect(jsonPath("$.items.length()").value(1));
     jdbcTemplate.update(
-        "UPDATE visit_customer_link SET retention_until = CURRENT_DATE - 1 WHERE coordination_id ="
-            + " ?",
+        "UPDATE visit_customer_link SET retention_until = CURRENT_DATE - 1 WHERE coordination_id = ?",
         f.coordinationId());
     assertThat(
             scheduleItems.viewableCustomerCoordinationIds(
@@ -260,8 +259,7 @@ class PublicConfirmedScheduleIntegrationTest extends VisitOutcomeTestBase {
                 LocalDate.now(ZoneId.of("Asia/Seoul"))))
         .isEmpty();
     jdbcTemplate.update(
-        "UPDATE visit_customer_link SET retention_until = CURRENT_DATE + 30 WHERE coordination_id ="
-            + " ?",
+        "UPDATE visit_customer_link SET retention_until = CURRENT_DATE + 30 WHERE coordination_id = ?",
         f.coordinationId());
     assertError(
         mockMvc.perform(
@@ -293,8 +291,7 @@ class PublicConfirmedScheduleIntegrationTest extends VisitOutcomeTestBase {
         .perform(get("/api/public/customer-visit-links/portal").cookie(session))
         .andExpect(jsonPath("$.items[0].canViewSchedule").value(false));
     jdbcTemplate.update(
-        "UPDATE visit_customer_link SET retention_until = CURRENT_DATE - 1 WHERE coordination_id ="
-            + " ?",
+        "UPDATE visit_customer_link SET retention_until = CURRENT_DATE - 1 WHERE coordination_id = ?",
         f.coordinationId());
     assertError(mockMvc.perform(get(url).cookie(session)), ErrorCode.PUBLIC_LINK_NOT_FOUND);
     jdbcTemplate.update(
@@ -317,7 +314,7 @@ class PublicConfirmedScheduleIntegrationTest extends VisitOutcomeTestBase {
             .andExpect(jsonPath("$.items[0].scheduleItemId").value(item))
             .andExpect(jsonPath("$.items[0].result").value("SCHEDULED"))
             .andExpect(jsonPath("$.items[0].state").value("VALID"))
-            .andExpect(jsonPath("$.items[0].confirmedRequestId").value(nullValue()))
+            .andExpect(jsonPath("$.items[0].confirmedRequestId").value(s.requestId()))
             .andExpect(jsonPath("$.items[0].applicantRelation").value("OWNER_OFFICE"))
             .andExpect(jsonPath("$.items[0].applicantBrokerName").isNotEmpty())
             .andExpect(jsonPath("$.officeName").isNotEmpty())

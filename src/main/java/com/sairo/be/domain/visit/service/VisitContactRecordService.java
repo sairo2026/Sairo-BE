@@ -187,7 +187,7 @@ public class VisitContactRecordService {
         row.approverConsentMethod(),
         TimeRules.toDisplayOffset(row.approverConsentedAt()),
         row.memo(),
-        null,
+        row.recordedByMembershipId(),
         TimeRules.toDisplayOffset(row.recordedAt()),
         recordedByName);
   }
