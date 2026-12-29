@@ -68,6 +68,7 @@ jobs:
             com.sairo.be.domain.property.controller.PropertyRegistration*
             com.sairo.be.domain.property.controller.PropertySlice*
             com.sairo.be.domain.property.entity.*
+            com.sairo.be.domain.property.service.PropertyChange*
             com.sairo.be.domain.property.service.PropertyPhoto*
             com.sairo.be.domain.task.*
             com.sairo.be.domain.visit.controller.DeputyAssignment*
