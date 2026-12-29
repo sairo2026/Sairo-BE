@@ -89,7 +89,8 @@ public class ImportPreviewWarmup implements ApplicationRunner {
   }
 
   private int preview(byte[] csv) {
-    ParsedSheet sheet = SpreadsheetParser.parse(csv, "warmup.csv", SHEET_NAME).find(SHEET_NAME).orElseThrow();
+    ParsedSheet sheet =
+        SpreadsheetParser.parse(csv, "warmup.csv", SHEET_NAME).find(SHEET_NAME).orElseThrow();
     var headers = new ImportSensitiveColumns.PreviewHeaders();
     List<NormalizedRow> rows = new ArrayList<>(sheet.rows().size());
     for (ParsedRow row : sheet.rows()) {
