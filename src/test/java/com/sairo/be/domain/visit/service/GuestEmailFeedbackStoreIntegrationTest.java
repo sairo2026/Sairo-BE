@@ -2,12 +2,14 @@ package com.sairo.be.domain.visit.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.visit.service.GuestEmailFeedbackStore.Outcome;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.VisitIntegrationTestBase;
+import jakarta.servlet.http.Cookie;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.UUID;
@@ -106,6 +108,47 @@ class GuestEmailFeedbackStoreIntegrationTest extends VisitIntegrationTestBase {
         .isEqualTo(1);
   }
 
+  @Test
+  void 고객을_보관했다가_복원해도_차단한_주소로_다시_보내지_않고_사무소가_종료되면_차단_기록을_지운다() throws Exception {
+    Subject subject = subject();
+    UUID send =
+        store.reserve(subject.office(), subject.customer(), subject.link(), ADDRESS).orElseThrow();
+    store.completeSafely(send, "archived-complaint", Outcome.ACCEPTED);
+    store.record(send, "archived-complaint", ADDRESS, Outcome.COMPLAINT);
+
+    mockMvc
+        .perform(deleteAs("/api/customers/" + subject.customer(), subject.cookie()))
+        .andExpect(status().isNoContent());
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT deleted_at IS NOT NULL FROM customer WHERE id = ?",
+                Boolean.class,
+                subject.customer()))
+        .isTrue();
+    store.purge(Instant.now());
+    assertThat(suppressions(subject)).isEqualTo(1);
+
+    mockMvc
+        .perform(
+            jsonPostAs("/api/customers/" + subject.customer() + "/restore", "{}", subject.cookie()))
+        .andExpect(status().isOk());
+    assertThatThrownBy(
+            () -> store.reserve(subject.office(), subject.customer(), subject.link(), ADDRESS))
+        .isInstanceOf(BusinessException.class);
+
+    jdbcTemplate.update("UPDATE office SET closed_at = now() WHERE id = ?", subject.office());
+    store.purge(Instant.now());
+    assertThat(suppressions(subject)).isZero();
+  }
+
+  private Long suppressions(Subject subject) {
+    return jdbcTemplate.queryForObject(
+        "SELECT COUNT(*) FROM guest_email_suppression WHERE office_id = ? AND customer_id = ?",
+        Long.class,
+        subject.office(),
+        subject.customer());
+  }
+
   private Subject subject() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var cookie = cookieOf(owner);
@@ -122,7 +165,7 @@ class GuestEmailFeedbackStoreIntegrationTest extends VisitIntegrationTestBase {
             "SELECT id FROM visit_customer_link WHERE coordination_id = ?",
             Long.class,
             coordination);
-    return new Subject(owner.office().getId(), customer, link);
+    return new Subject(owner.office().getId(), customer, link, cookie);
   }
 
   @Test
@@ -151,5 +194,5 @@ class GuestEmailFeedbackStoreIntegrationTest extends VisitIntegrationTestBase {
         .isPresent();
   }
 
-  private record Subject(long office, long customer, long link) {}
+  private record Subject(long office, long customer, long link, Cookie cookie) {}
 }

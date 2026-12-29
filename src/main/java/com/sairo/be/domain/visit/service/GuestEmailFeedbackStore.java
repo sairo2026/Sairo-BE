@@ -241,9 +241,8 @@ public class GuestEmailFeedbackStore {
             """
             DELETE FROM guest_email_suppression WHERE (office_id, customer_id, recipient_hash) IN (
               SELECT s.office_id, s.customer_id, s.recipient_hash FROM guest_email_suppression s
-              JOIN customer c ON c.id = s.customer_id AND c.office_id = s.office_id
-              JOIN office o ON o.id = c.office_id
-              WHERE c.deleted_at IS NOT NULL OR o.closed_at IS NOT NULL
+              JOIN office o ON o.id = s.office_id
+              WHERE o.closed_at IS NOT NULL
               ORDER BY s.recorded_at LIMIT 1000
             )
             """)
