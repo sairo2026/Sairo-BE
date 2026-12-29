@@ -6,6 +6,7 @@ import com.sairo.be.domain.home.dto.response.TaskResponse;
 import com.sairo.be.domain.home.dto.response.TaskSliceResponse;
 import com.sairo.be.domain.home.entity.NotificationTargetType;
 import com.sairo.be.domain.home.entity.NotificationType;
+import com.sairo.be.domain.home.entity.TaskKind;
 import com.sairo.be.domain.home.entity.TaskSourceType;
 import com.sairo.be.domain.home.entity.TaskStatus;
 import com.sairo.be.domain.home.repository.TaskRepository;
@@ -70,7 +71,8 @@ public class TaskService {
           "dueTime",
           "relatedCustomerId",
           "relatedPropertyId",
-          "memo");
+          "memo",
+          "taskKind");
   private static final Set<String> UPDATE_KEYS =
       Set.of(
           "title",
@@ -80,7 +82,8 @@ public class TaskService {
           "relatedCustomerId",
           "relatedPropertyId",
           "memo",
-          "status");
+          "status",
+          "taskKind");
   private static final Set<String> AUTO_EDITABLE_KEYS = Set.of("status", "memo");
   static final String ASSIGNED_MESSAGE = "새 업무가 배정됐습니다.";
   static final String REASSIGNED_MESSAGE = "업무 담당자로 지정됐습니다.";
@@ -342,6 +345,7 @@ public class TaskService {
     Long customer = CustomerInput.optionalLong(body, "relatedCustomerId");
     Long property = CustomerInput.optionalLong(body, "relatedPropertyId");
     String memo = memo(body);
+    String kind = taskKind(body);
     lockAuthorizedMembership(principal);
     if (principal.role() == StaffRole.DEPUTY && !assignee.equals(principal.membershipId())) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
@@ -360,7 +364,8 @@ public class TaskService {
                 property,
                 memo,
                 TaskStatus.TODO.name(),
-                null),
+                null,
+                kind),
             TaskSourceType.MANUAL.name(),
             null,
             now);
@@ -420,6 +425,7 @@ public class TaskService {
             ? CustomerInput.optionalLong(body, "relatedPropertyId")
             : task.relatedPropertyId();
     String memo = body.has("memo") ? memo(body) : task.memo();
+    String kind = body.has("taskKind") ? taskKind(body) : task.taskKind();
     if (principal.role() == StaffRole.DEPUTY && !assignee.equals(principal.membershipId())) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
@@ -437,7 +443,16 @@ public class TaskService {
     repository.update(
         task.id(),
         new TaskValues(
-            title, assignee, dueDate, dueTime, customer, property, memo, next.name(), completedAt),
+            title,
+            assignee,
+            dueDate,
+            dueTime,
+            customer,
+            property,
+            memo,
+            next.name(),
+            completedAt,
+            kind),
         now);
     if (!assignee.equals(task.assigneeMembershipId())) {
       repository.endOpen(taskId);
@@ -585,7 +600,14 @@ public class TaskService {
         row.completedAt() == null ? null : TimeRules.toDisplayOffset(row.completedAt()),
         TimeRules.toDisplayOffset(row.createdAt()),
         TimeRules.toDisplayOffset(row.updatedAt()),
-        row.version());
+        row.version(),
+        row.taskKind());
+  }
+
+  private static String taskKind(JsonNode body) {
+    return CustomerInput.isNull(body, "taskKind")
+        ? null
+        : CustomerInput.enumValue(body, "taskKind", TaskKind.class).name();
   }
 
   private static String parseView(String view) {
@@ -667,7 +689,8 @@ public class TaskService {
             : TimeRules.toDisplayOffset(attribution.createdAt()),
         origin,
         origin == null ? null : names.get(origin),
-        revealWho ? openTask(attribution, names) : null);
+        revealWho ? openTask(attribution, names) : null,
+        row.taskKind());
   }
 
   private static String keyword(String raw) {

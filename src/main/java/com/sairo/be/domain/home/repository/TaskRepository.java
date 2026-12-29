@@ -42,7 +42,8 @@ public class TaskRepository {
       Instant completedAt,
       Instant createdAt,
       Instant updatedAt,
-      long version) {}
+      long version,
+      String taskKind) {}
 
   public record TaskListRow(
       TaskRow task, String assigneeName, String relatedCustomerName, String relatedPropertyName) {}
@@ -56,7 +57,32 @@ public class TaskRepository {
       Long relatedPropertyId,
       String memo,
       String status,
-      Instant completedAt) {}
+      Instant completedAt,
+      String taskKind) {
+
+    public TaskValues(
+        String title,
+        Long assigneeMembershipId,
+        LocalDate dueDate,
+        LocalTime dueTime,
+        Long relatedCustomerId,
+        Long relatedPropertyId,
+        String memo,
+        String status,
+        Instant completedAt) {
+      this(
+          title,
+          assigneeMembershipId,
+          dueDate,
+          dueTime,
+          relatedCustomerId,
+          relatedPropertyId,
+          memo,
+          status,
+          completedAt,
+          null);
+    }
+  }
 
   public record TaskAttribution(
       boolean shared,
@@ -146,7 +172,7 @@ public class TaskRepository {
   private static final String COLUMNS =
       "t.id, t.office_id, t.title, t.assignee_membership_id, t.due_date, t.due_time,"
           + " t.related_customer_id, t.related_property_id, t.memo, t.status, t.source_type,"
-          + " t.source_id, t.completed_at, t.created_at, t.updated_at, t.version";
+          + " t.source_id, t.completed_at, t.created_at, t.updated_at, t.version, t.task_kind";
 
   private final JdbcClient jdbcClient;
 
@@ -160,9 +186,9 @@ public class TaskRepository {
         .sql(
             "INSERT INTO task (office_id, title, assignee_membership_id, due_date, due_time,"
                 + " related_customer_id, related_property_id, memo, status, source_type,"
-                + " source_id, completed_at, created_at, updated_at, version) VALUES (:office,"
+                + " source_id, completed_at, task_kind, created_at, updated_at, version) VALUES (:office,"
                 + " :title, :assignee, :dueDate, :dueTime, :customer, :property, :memo, :status,"
-                + " :sourceType, :sourceId, :completedAt, :now, :now, 1) RETURNING id")
+                + " :sourceType, :sourceId, :completedAt, :kind, :now, :now, 1) RETURNING id")
         .param("office", officeId)
         .param("title", values.title())
         .param("assignee", values.assigneeMembershipId())
@@ -172,6 +198,7 @@ public class TaskRepository {
         .param("property", values.relatedPropertyId())
         .param("memo", values.memo())
         .param("status", values.status())
+        .param("kind", values.taskKind())
         .param("sourceType", sourceType)
         .param("sourceId", sourceId)
         .param("completedAt", timestamp(values.completedAt()))
@@ -220,7 +247,7 @@ public class TaskRepository {
             "UPDATE task SET title = :title, assignee_membership_id = :assignee, due_date ="
                 + " :dueDate, due_time = :dueTime, related_customer_id = :customer,"
                 + " related_property_id = :property, memo = :memo, status = :status,"
-                + " completed_at = :completedAt, updated_at = :now, version = version + 1"
+                + " completed_at = :completedAt, task_kind = :kind, updated_at = :now, version = version + 1"
                 + " WHERE id = :id")
         .param("title", values.title())
         .param("assignee", values.assigneeMembershipId())
@@ -231,6 +258,7 @@ public class TaskRepository {
         .param("memo", values.memo())
         .param("status", values.status())
         .param("completedAt", timestamp(values.completedAt()))
+        .param("kind", values.taskKind())
         .param("now", Timestamp.from(now))
         .param("id", taskId)
         .update();
@@ -576,7 +604,8 @@ public class TaskRepository {
         instant(rs, "completed_at"),
         instant(rs, "created_at"),
         instant(rs, "updated_at"),
-        rs.getLong("version"));
+        rs.getLong("version"),
+        rs.getString("task_kind"));
   }
 
   static Instant instant(ResultSet rs, String column) throws SQLException {

@@ -294,7 +294,8 @@ public class CustomerReadRepository {
       int revisionCount,
       Instant createdAt,
       Instant updatedAt,
-      long version) {}
+      long version,
+      String contactMethod) {}
 
   public record VisitRow(
       long coordinationId,
@@ -1784,8 +1785,8 @@ public class CustomerReadRepository {
             "SELECT cc.id, cc.customer_id, cc.consultation_type, cc.occurred_at, cc.content,"
                 + " cc.author_membership_id, u.name, (u.account_status = 'WITHDRAWN'),"
                 + " m.withdrawn_alias_no, (SELECT count(*) FROM customer_consultation_revision r"
-                + " WHERE r.consultation_id = cc.id), cc.created_at, cc.updated_at, cc.version"
-                + " FROM customer_consultation cc JOIN office_membership m ON m.id ="
+                + " WHERE r.consultation_id = cc.id), cc.created_at, cc.updated_at, cc.version,"
+                + " cc.contact_method FROM customer_consultation cc JOIN office_membership m ON m.id ="
                 + " cc.author_membership_id JOIN app_user u ON u.id = m.user_id WHERE"
                 + " cc.customer_id IN (:ids) ORDER BY cc.occurred_at DESC, cc.id DESC")
         .param("ids", customerIds)
@@ -1807,7 +1808,8 @@ public class CustomerReadRepository {
         rs.getInt(10),
         instant(rs, 11),
         instant(rs, 12),
-        rs.getLong(13));
+        rs.getLong(13),
+        rs.getString(14));
   }
 
   public List<VisitRow> findVisits(long officeId, Collection<Long> customerIds) {
@@ -2011,7 +2013,8 @@ public class CustomerReadRepository {
       boolean correctorWithdrawn,
       Integer correctorAliasNo,
       Instant correctedAt,
-      String correctionReason) {}
+      String correctionReason,
+      String previousContactMethod) {}
 
   public List<Long> firstInquiryIds(Collection<Long> customerIds) {
     return jdbcClient
@@ -2057,7 +2060,8 @@ public class CustomerReadRepository {
         .sql(
             "SELECT r.previous_occurred_at, r.previous_content, r.previous_consultation_type,"
                 + " u.name, (u.account_status = 'WITHDRAWN'), m.withdrawn_alias_no,"
-                + " r.corrected_at, r.correction_reason FROM customer_consultation_revision r"
+                + " r.corrected_at, r.correction_reason, r.previous_contact_method"
+                + " FROM customer_consultation_revision r"
                 + " JOIN office_membership m ON m.id = r.corrected_by_membership_id JOIN app_user u"
                 + " ON u.id = m.user_id WHERE r.consultation_id = :id ORDER BY r.id")
         .param("id", consultationId)
@@ -2071,7 +2075,8 @@ public class CustomerReadRepository {
                     rs.getBoolean(5),
                     (Integer) rs.getObject(6),
                     instant(rs, 7),
-                    rs.getString(8)))
+                    rs.getString(8),
+                    rs.getString(9)))
         .list();
   }
 

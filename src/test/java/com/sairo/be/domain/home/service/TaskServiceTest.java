@@ -100,7 +100,8 @@ class TaskServiceTest {
         null,
         NOW,
         NOW,
-        1L);
+        1L,
+        null);
   }
 
   private static JsonNode body(long assignee, String extra) {

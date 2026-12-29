@@ -41,7 +41,13 @@ public record TaskListItem(
     @Schema(nullable = true) String originName,
     @JsonInclude(JsonInclude.Include.NON_NULL)
         @Schema(nullable = true, description = "여럿에게 올린 업무의 상태. 올리지 않은 업무에는 없다")
-        OpenTask openTask) {
+        OpenTask openTask,
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Schema(
+            nullable = true,
+            allowableValues = {"RECONTACT"},
+            description = "업무의 종류. 재연락이면 RECONTACT, 정하지 않았으면 없다")
+        String taskKind) {
 
   @Schema(name = "TaskOpenState")
   public record OpenTask(

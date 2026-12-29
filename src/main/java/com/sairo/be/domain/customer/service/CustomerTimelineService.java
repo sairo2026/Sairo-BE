@@ -97,7 +97,9 @@ public class CustomerTimelineService {
         row.fromStatus(),
         row.toStatus(),
         row.actorId() == null ? null : names.get(row.actorId()),
-        row.subjectId() == null ? null : names.get(row.subjectId()));
+        row.subjectId() == null ? null : names.get(row.subjectId()),
+        "TASK".equals(row.kind().group()) ? row.label() : null,
+        row.kind() == Kind.CONSULTATION ? row.label() : null);
   }
 
   private static Set<Kind> kinds(List<String> types) {
