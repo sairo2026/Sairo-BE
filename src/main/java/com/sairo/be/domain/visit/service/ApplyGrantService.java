@@ -60,6 +60,7 @@ public class ApplyGrantService {
   static final String REASON_REVOKED = "GRANT_REVOKED";
   static final String REASON_EXPIRED = "GRANT_EXPIRED";
   static final String REASON_PROPERTY_ARCHIVED = "PROPERTY_ARCHIVED";
+  static final String REASON_GRANTEE_WITHDRAWN = "GRANTEE_WITHDRAWN";
   private static final Set<String> CREATE_KEYS =
       Set.of("granteeOfficeId", "granteeMembershipId", "expiresAt");
   private static final Set<String> REVOKE_KEYS = Set.of("reason");
@@ -81,6 +82,7 @@ public class ApplyGrantService {
   private final VisitRequestNoticeRepository noticeRepository;
   private final RequestRateLimiter rateLimiter;
   private final AdvisoryLock advisoryLock;
+  private final CobrokeragePolicy cobrokeragePolicy;
   private final Clock clock;
 
   public ApplyGrantService(
@@ -95,6 +97,7 @@ public class ApplyGrantService {
       VisitRequestNoticeRepository noticeRepository,
       RequestRateLimiter rateLimiter,
       AdvisoryLock advisoryLock,
+      CobrokeragePolicy cobrokeragePolicy,
       Clock clock) {
     this.access = access;
     this.grantRepository = grantRepository;
@@ -107,6 +110,7 @@ public class ApplyGrantService {
     this.noticeRepository = noticeRepository;
     this.rateLimiter = rateLimiter;
     this.advisoryLock = advisoryLock;
+    this.cobrokeragePolicy = cobrokeragePolicy;
     this.clock = clock;
   }
 
@@ -114,6 +118,9 @@ public class ApplyGrantService {
   public ApplyGrantResponse create(
       StaffPrincipal principal, Long propertyId, Long approvalId, JsonNode body) {
     access.requireAgentOrOwner(principal);
+    if (cobrokeragePolicy.acceptanceRequired()) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
     rateLimiter.hit(CREATE_USER_LIMIT, String.valueOf(principal.userId()));
     rateLimiter.hit(CREATE_OFFICE_LIMIT, String.valueOf(principal.officeId()));
     CustomerInput.requireObject(body, CREATE_KEYS);
@@ -135,21 +142,56 @@ public class ApplyGrantService {
       throw CustomerInput.invalid(
           "expiresAt", FieldErrorCode.OUT_OF_RANGE, "현재 이후이고 출입승인 유효 종료 이하여야 합니다.");
     }
+    Long grantId =
+        issue(
+            approvalId,
+            propertyId,
+            principal.officeId(),
+            granteeOfficeId,
+            granteeMembershipId,
+            principal.membershipId(),
+            expiresAt,
+            now);
+    return response(grantRepository.find(grantId, approvalId, now).orElseThrow());
+  }
+
+  @Transactional(propagation = Propagation.MANDATORY)
+  public void requireGrantable(
+      Long approvalId,
+      Long ownerOfficeId,
+      Long granteeOfficeId,
+      Long granteeMembershipId,
+      Instant now) {
     advisoryLock.lockSharedForTransaction("billing:internal-test-office:" + granteeOfficeId);
-    if (granteeOfficeId.equals(principal.officeId())
+    if (granteeOfficeId.equals(ownerOfficeId)
         || !grantRepository.isVerifiedOffice(granteeOfficeId)
         || (granteeMembershipId != null
             && !grantRepository.isApprovedBroker(granteeMembershipId, granteeOfficeId))) {
       throw new BusinessException(ErrorCode.APPLY_GRANT_TARGET_INVALID);
     }
     for (GrantRow existing : grantRepository.unrevokedFor(approvalId, granteeOfficeId, now)) {
-      boolean sameTarget =
-          java.util.Objects.equals(existing.granteeMembershipId(), granteeMembershipId);
-      if (ApplyGrantState.ACTIVE.name().equals(existing.state())) {
-        if (sameTarget || existing.granteeMembershipId() == null) {
-          throw new BusinessException(ErrorCode.APPLY_GRANT_DUPLICATE_ACTIVE);
-        }
-      } else if (sameTarget) {
+      if (ApplyGrantState.ACTIVE.name().equals(existing.state())
+          && (existing.granteeMembershipId() == null
+              || existing.granteeMembershipId().equals(granteeMembershipId))) {
+        throw new BusinessException(ErrorCode.APPLY_GRANT_DUPLICATE_ACTIVE);
+      }
+    }
+  }
+
+  @Transactional(propagation = Propagation.MANDATORY)
+  public Long issue(
+      Long approvalId,
+      Long propertyId,
+      Long ownerOfficeId,
+      Long granteeOfficeId,
+      Long granteeMembershipId,
+      Long grantedByMembershipId,
+      Instant expiresAt,
+      Instant now) {
+    requireGrantable(approvalId, ownerOfficeId, granteeOfficeId, granteeMembershipId, now);
+    for (GrantRow existing : grantRepository.unrevokedFor(approvalId, granteeOfficeId, now)) {
+      if (!ApplyGrantState.ACTIVE.name().equals(existing.state())
+          && java.util.Objects.equals(existing.granteeMembershipId(), granteeMembershipId)) {
         grantRepository.revokeBySystem(existing.id(), "만료된 허용을 새 허용으로 대체", now);
         grantRepository.recordEvent(existing.id(), "EXPIRED", null, REASON_EXPIRED, 0, now);
       }
@@ -158,14 +200,22 @@ public class ApplyGrantService {
         grantRepository.insert(
             approvalId,
             propertyId,
-            principal.officeId(),
+            ownerOfficeId,
             granteeOfficeId,
             granteeMembershipId,
-            principal.membershipId(),
+            grantedByMembershipId,
             now,
             expiresAt);
-    grantRepository.recordEvent(grantId, "GRANTED", principal.membershipId(), null, 0, now);
-    return response(grantRepository.find(grantId, approvalId, now).orElseThrow());
+    grantRepository.recordEvent(grantId, "GRANTED", grantedByMembershipId, null, 0, now);
+    return grantId;
+  }
+
+  @Transactional(propagation = Propagation.MANDATORY)
+  public void endByGrantee(Long grantId, Instant now) {
+    grantRepository.revokeBySystem(grantId, REASON_GRANTEE_WITHDRAWN, now);
+    List<Long> closed = closePending(grantId, REASON_REVOKED, now);
+    grantRepository.recordEvent(
+        grantId, "REVOKED", null, REASON_GRANTEE_WITHDRAWN, closed.size(), now);
   }
 
   @Transactional(readOnly = true)
