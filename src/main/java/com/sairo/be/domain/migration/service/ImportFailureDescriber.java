@@ -55,6 +55,9 @@ public final class ImportFailureDescriber {
           Map.entry("MANAGER_NOT_FOUND", "사무소 직원의 이름과 똑같이 고치거나 칸을 비워 주세요."),
           Map.entry("MANAGER_AMBIGUOUS", "이름이 같은 직원이 있어 칸을 비우고, 가져온 뒤 매물 화면에서 담당자를 정해 주세요."),
           Map.entry("MANAGER_UNAVAILABLE", "대표나 중개사 직원의 이름으로 고치거나 칸을 비워 주세요."),
+          Map.entry("MANAGER_CHANGED", "담당자 이름을 확인한 뒤 다시 처리하거나 칸을 비워 주세요."),
+          Map.entry("CONTRACT_END_UNCLEAR", "끝난 계약이면 '종료 여부'에 예를, 계속되는 계약이면 아니오를 적어 주세요."),
+          Map.entry("CONTRACT_END_DATE_REQUIRED", "계약이 실제로 끝난 날짜를 '실제 종료일'에 적어 주세요."),
           Map.entry("CONTRACT_VALUE_MISMATCH", "거래유형을 바꾸거나 이 칸을 비워 주세요."),
           Map.entry("LEASE_PERIOD_REVERSED", "임대 시작일과 만기일을 확인해 고쳐 주세요."),
           Map.entry("SAVE_ERROR", "잠시 뒤 실패한 줄만 다시 처리해 주세요. 계속 실패하면 문의해 주세요."));

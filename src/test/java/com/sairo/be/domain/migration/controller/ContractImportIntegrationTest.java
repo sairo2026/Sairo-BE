@@ -44,7 +44,8 @@ class ContractImportIntegrationTest extends ImportIntegrationTestBase {
           new String[] {"임대인연락처", "contractSellerPhone"},
           new String[] {"임대인고객번호", "contractSellerSourceId"},
           new String[] {"임차인", "contractBuyerName"},
-          new String[] {"임차인연락처", "contractBuyerPhone"});
+          new String[] {"임차인연락처", "contractBuyerPhone"},
+          new String[] {"종료여부", "contractEnded"});
 
   private final LocalDate today = TimeRules.displayDate(Instant.now());
 
@@ -86,7 +87,7 @@ class ContractImportIntegrationTest extends ImportIntegrationTestBase {
         + today.minusDays(90)
         + ","
         + today.plusDays(600)
-        + ",홍길동,,C-1,김임차,010-3333-4444";
+        + ",홍길동,,C-1,김임차,010-3333-4444,";
   }
 
   private String ended(String id, String address, String detail) {
@@ -103,7 +104,7 @@ class ContractImportIntegrationTest extends ImportIntegrationTestBase {
         + today.minusDays(880)
         + ","
         + today.minusDays(150)
-        + ",홍길동,010-1111-2222,,박임차,";
+        + ",홍길동,010-1111-2222,,박임차,,예";
   }
 
   private JsonNode get(Cookie cookie, String url) throws Exception {
@@ -141,7 +142,7 @@ class ContractImportIntegrationTest extends ImportIntegrationTestBase {
     assertThat(preview.get("rows").get(0).get("relationMatches").get(0).get("targetId").longValue())
         .isEqualTo(propertyOf("P1"));
     assertThat(preview.get("rows").get(1).get("warnings").toString())
-        .contains("CONTRACT_ENDED_ASSUMED", "CUSTOMER_NOT_LINKED");
+        .contains("CONTRACT_END_DATE_FROM_TERM", "CUSTOMER_NOT_LINKED");
     assertThat(preview.get("rows").get(2).get("warnings").toString())
         .contains("PROPERTY_NOT_FOUND");
     assertThat(preview.get("rows").get(3).get("warnings").toString())

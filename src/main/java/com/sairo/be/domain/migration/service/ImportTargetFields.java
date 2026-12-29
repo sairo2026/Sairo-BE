@@ -52,6 +52,7 @@ public final class ImportTargetFields {
   public static final String CONTRACT_LEASE_START = "contractLeaseStartDate";
   public static final String CONTRACT_LEASE_END = "contractLeaseEndDate";
   public static final String CONTRACT_ENDED = "contractEnded";
+  public static final String CONTRACT_ENDED_DATE = "contractEndedDate";
   public static final String CONTRACT_SELLER_NAME = "contractSellerName";
   public static final String CONTRACT_SELLER_PHONE = "contractSellerPhone";
   public static final String CONTRACT_SELLER_SOURCE_ID = "contractSellerSourceId";
@@ -133,6 +134,7 @@ public final class ImportTargetFields {
           new ImportTargetField(CONTRACT_LEASE_START, "임대 시작일", "date", false),
           new ImportTargetField(CONTRACT_LEASE_END, "임대 만기일", "date", false),
           new ImportTargetField(CONTRACT_ENDED, "종료 여부", "boolean", false),
+          new ImportTargetField(CONTRACT_ENDED_DATE, "실제 종료일", "date", false),
           new ImportTargetField(CONTRACT_SELLER_NAME, "매도인·임대인", "string", true),
           new ImportTargetField(CONTRACT_SELLER_PHONE, "매도인·임대인 연락처", "string", false),
           new ImportTargetField(CONTRACT_SELLER_SOURCE_ID, "매도인·임대인 원본 고객 번호", "string", false),

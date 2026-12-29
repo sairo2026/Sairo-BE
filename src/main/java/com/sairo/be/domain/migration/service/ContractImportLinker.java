@@ -226,8 +226,29 @@ public class ContractImportLinker {
 
   private static LocalDate endedOn(NormalizedRow row, LocalDate today, List<RowWarning> added) {
     Object ended = row.values().get(ImportTargetFields.CONTRACT_ENDED);
+    LocalDate stated = date(row, ImportTargetFields.CONTRACT_ENDED_DATE);
     if (Boolean.FALSE.equals(ended)) {
+      if (stated != null) {
+        added.add(
+            issue(
+                "CONTRACT_VALUE_MISMATCH",
+                ImportTargetFields.CONTRACT_ENDED_DATE,
+                "계속되는 계약에는 실제 종료일을 넣을 수 없습니다.",
+                Severity.ERROR));
+      }
       return null;
+    }
+    LocalDate signed = date(row, ImportTargetFields.CONTRACT_SIGNED_DATE);
+    if (stated != null) {
+      if (!between(signed, stated, today)) {
+        added.add(
+            issue(
+                "OUT_OF_RANGE",
+                ImportTargetFields.CONTRACT_ENDED_DATE,
+                "실제 종료일은 체결일과 오늘 사이여야 합니다.",
+                Severity.ERROR));
+      }
+      return stated;
     }
     String field =
         "SALE".equals(row.values().get(ImportTargetFields.CONTRACT_DEAL_TYPE))
@@ -235,18 +256,36 @@ public class ContractImportLinker {
             : ImportTargetFields.CONTRACT_LEASE_END;
     LocalDate last = date(row, field);
     if (Boolean.TRUE.equals(ended)) {
-      return last == null ? today : last;
-    }
-    if (last == null || !last.isBefore(today)) {
+      if (last != null && between(signed, last, today)) {
+        added.add(
+            issue(
+                "CONTRACT_END_DATE_FROM_TERM",
+                field,
+                "실제 종료일이 따로 없어 이 날짜를 종료일로 저장합니다.",
+                Severity.WARNING));
+        return last;
+      }
+      added.add(
+          issue(
+              "CONTRACT_END_DATE_REQUIRED",
+              ImportTargetFields.CONTRACT_ENDED_DATE,
+              "끝난 계약인데 언제 끝났는지 알 수 없습니다.",
+              Severity.ERROR));
       return null;
     }
-    added.add(
-        issue(
-            "CONTRACT_ENDED_ASSUMED",
-            field,
-            "날짜가 지나 끝난 계약으로 저장합니다. 계속되는 계약이면 '종료 여부'를 아니오로 적어 주세요.",
-            Severity.WARNING));
-    return last;
+    if (last != null && last.isBefore(today)) {
+      added.add(
+          issue(
+              "CONTRACT_END_UNCLEAR",
+              ImportTargetFields.CONTRACT_ENDED,
+              "날짜는 지났는데 끝난 계약인지 적혀 있지 않습니다.",
+              Severity.ERROR));
+    }
+    return null;
+  }
+
+  private static boolean between(LocalDate signed, LocalDate day, LocalDate today) {
+    return !day.isAfter(today) && (signed == null || !day.isBefore(signed));
   }
 
   private List<NormalizedRow> withExisting(long officeId, List<NormalizedRow> rows) {

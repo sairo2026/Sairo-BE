@@ -137,6 +137,7 @@ public class RuleBasedHeaderMappingSuggester implements HeaderMappingSuggester {
     weak(ImportTargetFields.CONTRACT_LEASE_END, "종료일", "만기");
     strong(ImportTargetFields.CONTRACT_ENDED, "종료여부", "계약종료여부");
     weak(ImportTargetFields.CONTRACT_ENDED, "계약상태", "상태");
+    strong(ImportTargetFields.CONTRACT_ENDED_DATE, "실제종료일", "해지일", "계약해지일", "중도해지일");
     strong(ImportTargetFields.CONTRACT_SELLER_NAME, "매도인", "임대인", "매도인임대인", "집주인", "임대인명");
     strong(ImportTargetFields.CONTRACT_SELLER_PHONE, "임대인연락처", "매도인연락처", "임대인전화번호");
     strong(ImportTargetFields.CONTRACT_SELLER_SOURCE_ID, "임대인고객번호", "매도인고객번호");

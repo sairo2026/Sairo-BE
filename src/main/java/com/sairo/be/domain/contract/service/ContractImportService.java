@@ -74,7 +74,10 @@ public class ContractImportService {
     importRepository.markImported(id);
     ContractRow row = contracts.find(principal.officeId(), id).orElseThrow();
     support.recordImported(
-        row, endedAt(values.signedDate(), endedOn, today), principal.membershipId(), now);
+        row,
+        endedOn == null ? null : TimeRules.startOfDisplayDay(endedOn),
+        principal.membershipId(),
+        now);
     return id;
   }
 
@@ -103,13 +106,5 @@ public class ContractImportService {
     List<Instant> times = support.recordedTimes(row);
     importRepository.remove(contractId);
     support.recalculate(officeId, times);
-  }
-
-  private static Instant endedAt(LocalDate signed, LocalDate endedOn, LocalDate today) {
-    if (endedOn == null) {
-      return null;
-    }
-    LocalDate day = endedOn.isAfter(today) ? today : endedOn;
-    return TimeRules.startOfDisplayDay(day.isBefore(signed) ? signed : day);
   }
 }
