@@ -7,6 +7,7 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReadParam;
@@ -17,6 +18,8 @@ import javax.imageio.stream.MemoryCacheImageOutputStream;
 final class PhotoThumbnailer {
 
   static final int MAX_EDGE = 320;
+  static final int MAX_SIDE = 20_000;
+  static final int MAX_WEBP_SIDE = 1_280;
   static final long MAX_PIXELS = 60_000_000L;
   static final long MAX_PROGRESSIVE_PIXELS = 16_000_000L;
 
@@ -38,7 +41,10 @@ final class PhotoThumbnailer {
       int width = reader.getWidth(0);
       int height = reader.getHeight(0);
       long limit = progressiveJpeg(source) ? MAX_PROGRESSIVE_PIXELS : MAX_PIXELS;
-      if (width < 1 || height < 1 || (long) width * height > limit) {
+      if (width < 1
+          || height < 1
+          || Math.max(width, height) > MAX_SIDE
+          || (long) width * height > limit) {
         return Optional.empty();
       }
       int step = Math.max(1, Math.max(width, height) / (MAX_EDGE * 2));
@@ -52,6 +58,41 @@ final class PhotoThumbnailer {
     } finally {
       reader.dispose();
     }
+  }
+
+  static boolean smallWebp(byte[] data) {
+    if (data.length < 30) {
+      return false;
+    }
+    int width;
+    int height;
+    switch (new String(data, 12, 4, StandardCharsets.ISO_8859_1)) {
+      case "VP8X" -> {
+        width = 1 + little(data, 24, 3);
+        height = 1 + little(data, 27, 3);
+      }
+      case "VP8L" -> {
+        int bits = little(data, 21, 4);
+        width = 1 + (bits & 0x3FFF);
+        height = 1 + (bits >>> 14 & 0x3FFF);
+      }
+      case "VP8 " -> {
+        width = little(data, 26, 2) & 0x3FFF;
+        height = little(data, 28, 2) & 0x3FFF;
+      }
+      default -> {
+        return false;
+      }
+    }
+    return width > 0 && height > 0 && Math.max(width, height) <= MAX_WEBP_SIDE;
+  }
+
+  private static int little(byte[] data, int from, int length) {
+    int value = 0;
+    for (int i = 0; i < length; i++) {
+      value |= (data[from + i] & 0xFF) << 8 * i;
+    }
+    return value;
   }
 
   private static BufferedImage shrink(BufferedImage image) {

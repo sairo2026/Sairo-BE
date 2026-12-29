@@ -149,7 +149,7 @@ public class PropertyReadRepository {
       BigDecimal landAreaSqm,
       BigDecimal grossFloorAreaSqm) {}
 
-  public record CoverPhotoRow(long propertyId, long photoId, boolean thumbnailAvailable) {}
+  public record CoverPhotoRow(long propertyId, long photoId) {}
 
   public record OfferRow(
       long propertyId,
@@ -895,16 +895,10 @@ public class PropertyReadRepository {
     Map<Long, CoverPhotoRow> covers = new HashMap<>();
     jdbcClient
         .sql(
-            "SELECT DISTINCT ON (property_id) property_id, id,"
-                + " thumbnail_unavailable_at IS NULL AS thumbnail_available FROM property_photo"
+            "SELECT DISTINCT ON (property_id) property_id, id FROM property_photo"
                 + " WHERE property_id IN (:ids) ORDER BY property_id, sort_order, id")
         .param("ids", propertyIds)
-        .query(
-            (rs, i) ->
-                new CoverPhotoRow(
-                    rs.getLong("property_id"),
-                    rs.getLong("id"),
-                    rs.getBoolean("thumbnail_available")))
+        .query((rs, i) -> new CoverPhotoRow(rs.getLong("property_id"), rs.getLong("id")))
         .list()
         .forEach(row -> covers.put(row.propertyId(), row));
     return covers;

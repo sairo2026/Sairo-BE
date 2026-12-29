@@ -1,13 +1,6 @@
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '10min';
 
-ALTER TABLE public.property_photo
-    ADD COLUMN thumbnail_object_key varchar(500),
-    ADD COLUMN thumbnail_unavailable_at timestamptz;
-
-COMMENT ON COLUMN public.property_photo.thumbnail_object_key IS '목록용 작은 그림의 스토리지 객체 키. 아직 만들지 않았으면 비어 있다.';
-COMMENT ON COLUMN public.property_photo.thumbnail_unavailable_at IS '작은 그림을 만들 수 없는 사진으로 판정한 일시';
-
 DO $$
 DECLARE
     existing oid := to_regclass('public.ix_property_photo_property_order');

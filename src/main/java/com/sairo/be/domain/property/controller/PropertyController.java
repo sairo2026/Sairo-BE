@@ -299,8 +299,9 @@ public class PropertyController {
   @Operation(
       summary = "매물 사진 작은 그림",
       description =
-          "긴 변 320픽셀 이하의 그림을 돌려준다. ETag를 If-None-Match로 보내면 바뀌지 않은 그림은 304로 응답한다."
-              + " 작은 그림을 만들 수 없는 사진은 404, 처음 만드는 요청이 몰리면 429이다.")
+          "긴 변 320픽셀 이하의 그림을 돌려준다. 512KB, 긴 변 1,280픽셀 이하인 WebP는 원본을 그대로 준다."
+              + " ETag를 If-None-Match로 보내면 바뀌지 않은 그림은 304로 응답한다."
+              + " 작은 그림을 만들 수 없는 사진은 404, 만드는 요청이 몰리면 429이다.")
   @GetMapping("/{propertyId}/photos/{photoId}/thumbnail")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public ResponseEntity<byte[]> photoThumbnail(

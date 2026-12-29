@@ -37,8 +37,7 @@ public record PropertyListItemResponse(
 
   public record CoverPhoto(
       Long photoId,
-      @Schema(description = "같은 출처의 작은 그림 경로이다. 만들 수 없는 사진이면 null이다.", nullable = true)
-          String thumbnailUrl) {}
+      @Schema(description = "같은 출처의 작은 그림 경로이다. 만들 수 없는 사진이면 그 경로가 404이다.") String thumbnailUrl) {}
 
   public record ActiveOfferSummary(
       String dealType,

@@ -99,11 +99,9 @@ public final class PropertyMapper {
     if (cover == null) {
       return null;
     }
-    String url =
-        cover.thumbnailAvailable()
-            ? "/api/properties/" + cover.propertyId() + "/photos/" + cover.photoId() + "/thumbnail"
-            : null;
-    return new PropertyListItemResponse.CoverPhoto(cover.photoId(), url);
+    return new PropertyListItemResponse.CoverPhoto(
+        cover.photoId(),
+        "/api/properties/" + cover.propertyId() + "/photos/" + cover.photoId() + "/thumbnail");
   }
 
   public static PropertyDetailResponse toDetail(PropertyView view) {

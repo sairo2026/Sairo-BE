@@ -7,6 +7,7 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
@@ -105,6 +106,41 @@ public class PhotoThumbnailerTest {
     crc.update(png, 12, 17);
     java.nio.ByteBuffer.wrap(png).putInt(29, (int) crc.getValue());
     assertThat(PhotoThumbnailer.jpeg(png, "png")).isEmpty();
+  }
+
+  public static byte[] webp(int width, int height) {
+    var bytes = java.nio.ByteBuffer.allocate(30).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+    bytes.put("RIFF".getBytes(StandardCharsets.US_ASCII)).putInt(22);
+    bytes.put("WEBPVP8X".getBytes(StandardCharsets.US_ASCII)).putInt(10).putInt(0);
+    bytes.put((byte) (width - 1)).putShort((short) (width - 1 >> 8));
+    bytes.put((byte) (height - 1)).putShort((short) (height - 1 >> 8));
+    return bytes.array();
+  }
+
+  @Test
+  void WebP는_세_가지_머리말에서_크기를_읽어_긴_변을_제한한다() {
+    assertThat(PhotoThumbnailer.smallWebp(webp(1_280, 720))).isTrue();
+    assertThat(PhotoThumbnailer.smallWebp(webp(720, 1_281))).isFalse();
+    assertThat(PhotoThumbnailer.smallWebp(webp(70_000, 10))).isFalse();
+    byte[] lossless = webp(1, 1);
+    lossless[15] = 'L';
+    java.nio.ByteBuffer.wrap(lossless)
+        .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        .putInt(21, 1_279 | 1_279 << 14);
+    assertThat(PhotoThumbnailer.smallWebp(lossless)).isTrue();
+    java.nio.ByteBuffer.wrap(lossless)
+        .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        .putInt(21, 1_279 | 1_280 << 14);
+    assertThat(PhotoThumbnailer.smallWebp(lossless)).isFalse();
+    byte[] lossy = webp(1, 1);
+    lossy[15] = ' ';
+    var sizes = java.nio.ByteBuffer.wrap(lossy).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+    sizes.putShort(26, (short) 1_280).putShort(28, (short) 900);
+    assertThat(PhotoThumbnailer.smallWebp(lossy)).isTrue();
+    sizes.putShort(26, (short) 4_000);
+    assertThat(PhotoThumbnailer.smallWebp(lossy)).isFalse();
+    assertThat(PhotoThumbnailer.smallWebp(new byte[29])).isFalse();
+    assertThat(PhotoThumbnailer.smallWebp(new byte[40])).isFalse();
   }
 
   @ParameterizedTest

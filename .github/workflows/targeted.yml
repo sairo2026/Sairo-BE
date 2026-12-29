@@ -52,6 +52,7 @@ jobs:
           TARGETED_TESTS: |
             *domain.property.*
             *OfficeDataPurger*
+            *S3ObjectStorageTest
             *ListSortTest
             *DemandMatch*
             *MatchScanTest

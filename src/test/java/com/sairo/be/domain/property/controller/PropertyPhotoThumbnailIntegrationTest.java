@@ -2,6 +2,7 @@ package com.sairo.be.domain.property.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -15,6 +16,7 @@ import com.sairo.be.domain.property.service.PhotoSanitizerTest;
 import com.sairo.be.domain.property.service.PhotoThumbnailerTest;
 import com.sairo.be.domain.property.service.PropertyPhotoService;
 import com.sairo.be.domain.property.service.PropertyPhotoThumbnailService;
+import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.stub.InMemoryObjectStorage;
 import com.sairo.be.support.AuthFlowSupport;
@@ -75,11 +77,6 @@ class PropertyPhotoThumbnailIntegrationTest extends PropertyIntegrationTestBase 
         .path("coverPhoto");
   }
 
-  private String thumbnailKey(long photoId) {
-    return jdbcTemplate.queryForObject(
-        "SELECT thumbnail_object_key FROM property_photo WHERE id = ?", String.class, photoId);
-  }
-
   @Test
   void 목록은_첫_사진의_작은_그림_경로를_주고_순서를_바꾸거나_지우면_대표가_바뀐다() throws Exception {
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
@@ -118,7 +115,6 @@ class PropertyPhotoThumbnailIntegrationTest extends PropertyIntegrationTestBase 
                 propertyVersion(id)))
         .andExpect(status().isOk());
     assertThat(cover(cookie).get("photoId").longValue()).isEqualTo(second);
-    assertThat(thumbnailKey(first)).isNotNull();
     mockMvc
         .perform(deleteAs("/api/properties/" + id + "/photos/" + second, cookie))
         .andExpect(status().isNoContent());
@@ -126,52 +122,39 @@ class PropertyPhotoThumbnailIntegrationTest extends PropertyIntegrationTestBase 
   }
 
   @Test
-  void 작은_그림은_한_번만_만들고_객체가_없어지면_다시_만들며_사진이나_임시저장을_지우면_함께_지운다() throws Exception {
-    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+  void 작은_그림은_저장하지_않고_한_번_만든_것을_다시_쓰며_사진을_지우면_바로_404이다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
     long id = createProperty(cookie, "정리", categoryIdOf("OFFICETEL"));
     long photo = upload(cookie, id, room(), "image/jpeg");
-    long kept = upload(cookie, id, room(), "image/jpeg");
-    String url = "/api/properties/" + id + "/photos/" + photo + "/thumbnail";
-    String version = String.valueOf(propertyVersion(id));
-    List<Callable<Integer>> calls =
+    long version = propertyVersion(id);
+    var storage = new WatchedStorage();
+    var service = freshService(storage);
+    List<Callable<byte[]>> calls =
         IntStream.range(0, 4)
-            .<Callable<Integer>>mapToObj(
-                i ->
-                    () ->
-                        mockMvc
-                            .perform(authedGet(url, cookie))
-                            .andReturn()
-                            .getResponse()
-                            .getStatus())
+            .<Callable<byte[]>>mapToObj(
+                i -> () -> service.read(owner.principal(), id, photo, null).orElseThrow().content())
             .toList();
     try (var pool = Executors.newFixedThreadPool(4)) {
-      for (var result : pool.invokeAll(calls)) {
-        assertThat(result.get()).isEqualTo(200);
+      var results = pool.invokeAll(calls);
+      for (var result : results) {
+        assertThat(result.get()).isEqualTo(results.getFirst().get());
       }
     }
-    String key = thumbnailKey(photo);
-    assertThat(objectStorage.find(key)).isPresent();
-    assertThat(String.valueOf(propertyVersion(id))).isEqualTo(version);
-    objectStorage.delete(key);
-    mockMvc.perform(authedGet(url, cookie)).andExpect(status().isOk());
-    assertThat(thumbnailKey(photo)).isEqualTo(key);
-    assertThat(objectStorage.find(key)).isPresent();
+    assertThat(storage.reads.get()).isEqualTo(1);
+    assertThat(storage.stored).isEmpty();
+    assertThat(propertyVersion(id)).isEqualTo(version);
 
-    mockMvc
-        .perform(authedGet("/api/properties/" + id + "/photos/" + kept + "/thumbnail", cookie))
-        .andExpect(status().isOk());
-    String keptKey = thumbnailKey(kept);
-    mockMvc
-        .perform(deleteAs("/api/properties/" + id + "/photos/" + photo, cookie))
-        .andExpect(status().isNoContent());
-    assertThat(objectStorage.find(key)).isEmpty();
-    assertThat(objectStorage.find(keptKey)).isPresent();
-    mockMvc.perform(deleteAs("/api/properties/" + id, cookie)).andExpect(status().isNoContent());
-    assertThat(objectStorage.find(keptKey)).isEmpty();
+    photoService.delete(owner.principal(), id, photo);
+    assertThatThrownBy(() -> service.read(owner.principal(), id, photo, null))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.RESOURCE_NOT_FOUND));
+    assertThat(storage.reads.get()).isEqualTo(1);
   }
 
   @Test
-  void 만들_수_없는_사진은_404이고_목록은_경로를_비우며_작은_WebP는_그대로_준다() throws Exception {
+  void 만들_수_없는_사진과_큰_WebP는_404이고_작은_WebP는_그대로_준다() throws Exception {
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
     long id = createProperty(cookie, "형식", categoryIdOf("OFFICETEL"));
     long broken = upload(cookie, id, PhotoSanitizerTest.minimalPng(), "image/png");
@@ -179,11 +162,12 @@ class PropertyPhotoThumbnailIntegrationTest extends PropertyIntegrationTestBase 
     String url = cover(cookie).get("thumbnailUrl").asString();
     assertError(mockMvc.perform(authedGet(url, cookie)), ErrorCode.RESOURCE_NOT_FOUND);
     assertThat(cover(cookie).get("photoId").longValue()).isEqualTo(broken);
-    assertThat(
-            cover(cookie).path("thumbnailUrl").isNull()
-                || cover(cookie).path("thumbnailUrl").isMissingNode())
-        .isTrue();
     assertError(mockMvc.perform(authedGet(url, cookie)), ErrorCode.RESOURCE_NOT_FOUND);
+    long wide = upload(cookie, id, PhotoThumbnailerTest.webp(1_281, 100), "image/webp");
+    assertError(
+        mockMvc.perform(
+            authedGet("/api/properties/" + id + "/photos/" + wide + "/thumbnail", cookie)),
+        ErrorCode.RESOURCE_NOT_FOUND);
     mockMvc
         .perform(authedGet("/api/properties/" + id + "/photos/" + webp + "/thumbnail", cookie))
         .andExpect(status().isOk())
@@ -224,7 +208,6 @@ class PropertyPhotoThumbnailIntegrationTest extends PropertyIntegrationTestBase 
           .andExpect(status().isOk())
           .andExpect(content().string(containsString("/photos/" + photo + "/thumbnail")))
           .andExpect(content().string(not(containsString(key))))
-          .andExpect(content().string(not(containsString(thumbnailKey(photo)))))
           .andExpect(content().string(not(containsString("objectKey"))));
     }
   }
@@ -261,6 +244,7 @@ class PropertyPhotoThumbnailIntegrationTest extends PropertyIntegrationTestBase 
   private final class WatchedStorage extends InMemoryObjectStorage {
     private final List<String> stored = new CopyOnWriteArrayList<>();
     private final AtomicInteger unlimitedReads = new AtomicInteger();
+    private final AtomicInteger reads = new AtomicInteger();
     private final AtomicInteger reading = new AtomicInteger();
     private final AtomicInteger mostReading = new AtomicInteger();
     private Consumer<String> whileReading = key -> {};
@@ -277,6 +261,7 @@ class PropertyPhotoThumbnailIntegrationTest extends PropertyIntegrationTestBase 
       return read(key);
     }
 
+    @Override
     public Optional<byte[]> findUpTo(String key, long maxBytes) {
       return read(key).filter(content -> content.length <= maxBytes);
     }
@@ -287,6 +272,7 @@ class PropertyPhotoThumbnailIntegrationTest extends PropertyIntegrationTestBase 
     }
 
     private Optional<byte[]> read(String key) {
+      reads.incrementAndGet();
       mostReading.accumulateAndGet(reading.incrementAndGet(), Math::max);
       try {
         whileReading.accept(key);

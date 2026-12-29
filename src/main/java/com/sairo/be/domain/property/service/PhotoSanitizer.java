@@ -30,6 +30,7 @@ public final class PhotoSanitizer {
   private static final int WEBP_EXIF_FLAG = 0x08;
   private static final int WEBP_XMP_FLAG = 0x04;
   private static final int ORIENTATION_ROOM = 64;
+  static final long MAX_STORED_BYTES = MAX_BYTES + ORIENTATION_ROOM;
   private static final int JPEG_COMMENT = 0xFE;
 
   public record Sanitized(String extension, String contentType, byte[] content) {}

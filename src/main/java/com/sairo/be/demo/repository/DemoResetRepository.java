@@ -184,9 +184,8 @@ public class DemoResetRepository {
 
   public List<String> photoKeys(Collection<Long> officeIds) {
     return jdbc.sql(
-            "SELECT k.key FROM property_photo ph JOIN property p ON p.id = ph.property_id"
-                + " CROSS JOIN LATERAL (VALUES (ph.object_key), (ph.thumbnail_object_key)) k(key)"
-                + " WHERE p.office_id IN (:offices) AND k.key IS NOT NULL")
+            "SELECT ph.object_key FROM property_photo ph JOIN property p ON p.id = ph.property_id"
+                + " WHERE p.office_id IN (:offices)")
         .param("offices", officeIds)
         .query(String.class)
         .list();

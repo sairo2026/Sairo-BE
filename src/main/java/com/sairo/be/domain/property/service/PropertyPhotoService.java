@@ -5,7 +5,6 @@ import com.sairo.be.domain.property.entity.Property;
 import com.sairo.be.domain.property.entity.PropertyPhoto;
 import com.sairo.be.domain.property.mapper.PropertyMapper;
 import com.sairo.be.domain.property.repository.PropertyPhotoRepository;
-import com.sairo.be.domain.property.repository.PropertyPhotoThumbnailRepository;
 import com.sairo.be.domain.property.repository.PropertyRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -45,7 +44,6 @@ public class PropertyPhotoService {
 
   private final PropertyRepository propertyRepository;
   private final PropertyPhotoRepository photoRepository;
-  private final PropertyPhotoThumbnailRepository thumbnailRepository;
   private final PropertyGuard guard;
   private final PropertyViewAssembler assembler;
   private final ObjectStorage objectStorage;
@@ -57,7 +55,6 @@ public class PropertyPhotoService {
   public PropertyPhotoService(
       PropertyRepository propertyRepository,
       PropertyPhotoRepository photoRepository,
-      PropertyPhotoThumbnailRepository thumbnailRepository,
       PropertyGuard guard,
       PropertyViewAssembler assembler,
       ObjectStorage objectStorage,
@@ -67,7 +64,6 @@ public class PropertyPhotoService {
       OfficeWriteRestriction writeRestriction) {
     this.propertyRepository = propertyRepository;
     this.photoRepository = photoRepository;
-    this.thumbnailRepository = thumbnailRepository;
     this.guard = guard;
     this.assembler = assembler;
     this.objectStorage = objectStorage;
@@ -314,7 +310,7 @@ public class PropertyPhotoService {
         photoRepository
             .findByIdAndPropertyId(photoId, propertyId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    List<String> keys = thumbnailRepository.lockObjectKeys(propertyId, photoId);
+    String key = photo.getObjectKey();
     photoRepository.delete(photo);
     property.touch();
     propertyRepository.saveAndFlush(property);
@@ -322,7 +318,7 @@ public class PropertyPhotoService {
         new TransactionSynchronization() {
           @Override
           public void afterCommit() {
-            keys.forEach(objectStorage::delete);
+            objectStorage.delete(key);
           }
         });
   }
