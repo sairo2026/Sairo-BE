@@ -23,10 +23,10 @@ def remote_time(url=CLOCK_URL, opener=urllib.request.urlopen):
     return value
 
 
-def trusted_now(remote, local):
+def trusted_clocks(remote, local):
     if abs((remote - local).total_seconds()) > MAX_SKEW_SECONDS:
         raise ValueError("clocks disagree")
-    return max(remote, local)
+    return remote, local
 
 
 def refusal(now, need_seconds):
@@ -48,8 +48,9 @@ def main(argv=None):
     parser.add_argument("--step", required=True)
     args = parser.parse_args(argv)
     try:
-        now = trusted_now(remote_time(), dt.datetime.now(dt.timezone.utc))
-        reason = refusal(now, args.need_minutes * 60)
+        clocks = trusted_clocks(remote_time(), dt.datetime.now(dt.timezone.utc))
+        now = max(clocks)
+        reason = next(filter(None, (refusal(c, args.need_minutes * 60) for c in clocks)), None)
     except Exception as error:
         print(f"::error::{args.step} refused: clock unavailable ({type(error).__name__})")
         return 1

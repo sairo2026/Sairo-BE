@@ -66,7 +66,7 @@ fi
 
 CHANGE_WINDOW_RULE="kst-0000-0700"
 CHANGE_WINDOW_CLOCK_URL="https://sts.${AWS_REGION}.amazonaws.com/"
-if [[ "${COMPOSE_DIR}" == "/opt/sairo" && -n "${SAIRO_DEPLOY_NOW_EPOCH:-}" ]]; then
+if [[ "$(readlink -m "${COMPOSE_DIR}")" == "/opt/sairo" && -n "${SAIRO_DEPLOY_NOW_EPOCH:-}" ]]; then
   echo "[deploy] SAIRO_DEPLOY_NOW_EPOCH is not accepted on the production host" >&2
   exit 1
 fi
@@ -74,7 +74,7 @@ fi
 change_window_now() {
   local header remote current skew
   if [[ -n "${SAIRO_DEPLOY_NOW_EPOCH:-}" ]]; then
-    printf '%s\n' "${SAIRO_DEPLOY_NOW_EPOCH}"
+    printf '%s %s\n' "${SAIRO_DEPLOY_NOW_EPOCH}" "${SAIRO_DEPLOY_NOW_EPOCH}"
     return 0
   fi
   header="$(curl -sSI --max-time 5 "${CHANGE_WINDOW_CLOCK_URL}" 2>/dev/null \
@@ -85,29 +85,26 @@ change_window_now() {
   [[ "${remote}" =~ ^[0-9]+$ && "${current}" =~ ^[0-9]+$ ]] || return 1
   skew=$((remote - current))
   [ "${skew#-}" -le 60 ] || return 1
-  if [ "${remote}" -gt "${current}" ]; then
-    printf '%s\n' "${remote}"
-  else
-    printf '%s\n' "${current}"
-  fi
+  printf '%s %s\n' "${remote}" "${current}"
 }
 
 require_change_window() {
-  local need="$1" step="$2" now elapsed left
-  if ! now="$(change_window_now)"; then
+  local need="$1" step="$2" clocks now left
+  if ! clocks="$(change_window_now)"; then
     echo "[deploy] refusing ${step}: the production change window clock is unavailable or disagrees" >&2
     return 1
   fi
-  elapsed=$(((now + 32400) % 86400))
-  left=$((25200 - elapsed))
-  if [ "${left}" -le 0 ]; then
-    echo "[deploy] refusing ${step}: production changes are allowed only from 00:00 to 07:00 KST (${CHANGE_WINDOW_RULE})" >&2
-    return 1
-  fi
-  if [ "${left}" -lt "${need}" ]; then
-    echo "[deploy] refusing ${step}: ${left}s left in the production change window, ${need}s needed" >&2
-    return 1
-  fi
+  for now in ${clocks}; do
+    left=$((25200 - (now + 32400) % 86400))
+    if [ "${left}" -le 0 ]; then
+      echo "[deploy] refusing ${step}: production changes are allowed only from 00:00 to 07:00 KST (${CHANGE_WINDOW_RULE})" >&2
+      return 1
+    fi
+    if [ "${left}" -lt "${need}" ]; then
+      echo "[deploy] refusing ${step}: ${left}s left in the production change window, ${need}s needed" >&2
+      return 1
+    fi
+  done
 }
 
 if ! require_change_window 1200 "deployment start"; then
@@ -141,15 +138,18 @@ MEMINFO_FILE="${SAIRO_MEMINFO_FILE:-/proc/meminfo}"
 DEPLOY_MODE="${DEPLOY_MODE:-auto}"
 OVERLAP_MIN_AVAILABLE_MB="${OVERLAP_MIN_AVAILABLE_MB:-900}"
 DRAIN_SECONDS="${DRAIN_SECONDS:-5}"
-DRAIN_MAX_SECONDS="${DRAIN_MAX_SECONDS:-60}"
-IMPORT_DRAIN_SECONDS="${IMPORT_DRAIN_SECONDS:-600}"
+DRAIN_MAX_SECONDS="${DRAIN_MAX_SECONDS:-120}"
+WORK_DRAIN_SECONDS="${WORK_DRAIN_SECONDS:-600}"
+ALLOW_INTERRUPTION="${SAIRO_ALLOW_INTERRUPTION:-false}"
+NGINX_UNCERTAIN=false
+NGINX_REVISION=0
 if [[ "${DEPLOY_MODE}" != "auto" && "${DEPLOY_MODE}" != "in-place" ]]; then
   echo "[deploy] DEPLOY_MODE must be auto or in-place" >&2
   exit 1
 fi
 if [[ ! "${OVERLAP_MIN_AVAILABLE_MB}" =~ ^[0-9]+$ || ! "${DRAIN_SECONDS}" =~ ^[0-9]+$ \
-  || ! "${DRAIN_MAX_SECONDS}" =~ ^[0-9]+$ || ! "${IMPORT_DRAIN_SECONDS}" =~ ^[0-9]+$ ]]; then
-  echo "[deploy] OVERLAP_MIN_AVAILABLE_MB, DRAIN_SECONDS, DRAIN_MAX_SECONDS and IMPORT_DRAIN_SECONDS must be non-negative integers" >&2
+  || ! "${DRAIN_MAX_SECONDS}" =~ ^[0-9]+$ || ! "${WORK_DRAIN_SECONDS}" =~ ^[0-9]+$ ]]; then
+  echo "[deploy] OVERLAP_MIN_AVAILABLE_MB, DRAIN_SECONDS, DRAIN_MAX_SECONDS and WORK_DRAIN_SECONDS must be non-negative integers" >&2
   exit 1
 fi
 
@@ -706,9 +706,9 @@ if [ "${SAIRO_DB_RUNTIME_SPLIT}" = "true" ]; then
       exit 1
     fi
   done
-  SPLIT_MIGRATOR_PASSWORD="${DB_MIGRATOR_PASSWORD}"
   unset MEMBER_SECRET_JSON OPERATOR_SECRET_JSON runtime_json runtime_password
 fi
+SPLIT_MIGRATOR_PASSWORD="${DB_MIGRATOR_PASSWORD}"
 SAIRO_LEASE_PERIOD_SCAN_CRON=$(jq -r '.leasePeriodScanCron // "" | tostring' <<<"${APP_SECRETS_JSON}")
 if [[ -n "${SAIRO_LEASE_PERIOD_SCAN_CRON}" && ! "${SAIRO_LEASE_PERIOD_SCAN_CRON}" =~ ^[0-9*/,?-]+(\ [0-9*/,?-]+){5}$ ]]; then
   echo "[deploy] leasePeriodScanCron must be a six-field cron expression using digits and the characters * / , ? -" >&2
@@ -1318,25 +1318,36 @@ operator_slot_ready() {
 }
 
 drain_connections() {
-  local port="$1" waited=0 active=0
+  local port="$1" waited=0 listing active
   sleep "${DRAIN_SECONDS}"
-  command -v ss >/dev/null 2>&1 || return 0
-  while [ "${waited}" -lt "${DRAIN_MAX_SECONDS}" ]; do
-    active="$(ss -Htn state established "( dport = :${port} )" 2>/dev/null | wc -l || true)"
-    [ "${active:-0}" -gt 0 ] || return 0
+  while :; do
+    if ! listing="$(ss -Htn state established dst "127.0.0.1:${port}" 2>/dev/null)"; then
+      echo "[deploy] open connections to port ${port} could not be checked" >&2
+      return 1
+    fi
+    active="$(grep -c . <<<"${listing}" || true)"
+    if [ "${active}" = "0" ]; then
+      return 0
+    fi
+    if [ "${waited}" -ge "${DRAIN_MAX_SECONDS}" ]; then
+      echo "[deploy] ${active} connections to port ${port} remain after ${waited}s" >&2
+      return 1
+    fi
     sleep 1
     waited=$((waited + 1))
   done
-  echo "[deploy] ${active} connections to port ${port} remained after ${DRAIN_MAX_SECONDS}s, relying on graceful shutdown"
 }
 
-running_imports() {
-  local filter=""
-  if [ -n "${1:-}" ]; then
-    filter="AND b.id IN ($1)"
+running_work() {
+  local hosts="$1" filter=""
+  if [ -n "${2:-}" ]; then
+    filter="AND b.id IN ($2)"
   fi
   db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}" <<SQL
-SELECT 'ids:' || COALESCE(string_agg(b.id::text, ',' ORDER BY b.id), '') FROM public.import_batch b
+SELECT 'ids:' || COALESCE(string_agg(b.id::text, ',' ORDER BY b.id), '') || ';locks:' ||
+       (SELECT count(*) FROM public.shedlock l
+         WHERE l.locked_by IN (${hosts}) AND l.lock_until > timezone('utc', now()))
+  FROM public.import_batch b
  WHERE b.status = 'EXECUTING' ${filter}
    AND (b.updated_at >= now() - interval '60 minutes'
      OR EXISTS (SELECT 1 FROM public.import_row_result r
@@ -1344,24 +1355,30 @@ SELECT 'ids:' || COALESCE(string_agg(b.id::text, ',' ORDER BY b.id), '') FROM pu
 SQL
 }
 
-drain_imports() {
-  local waited=0 answer pending="" first=true
+drain_work() {
+  local containers="$1" waited=0 answer pending="" first=true container host hosts=""
+  while IFS= read -r container; do
+    [ -n "${container}" ] || continue
+    host="$(docker inspect --format '{{.Config.Hostname}}' "${container}")" || return 1
+    [[ "${host}" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
+    hosts="${hosts:+${hosts},}'${host}'"
+  done <<<"${containers}"
   while :; do
-    answer="$(running_imports "${pending}" || true)"
-    if [[ ! "${answer}" =~ ^ids:[0-9,]*$ ]]; then
-      echo "[deploy] running imports could not be checked" >&2
+    answer="$(running_work "${hosts}" "${pending}" || true)"
+    if [[ ! "${answer}" =~ ^ids:([0-9,]*)\;locks:([0-9]+)$ ]]; then
+      echo "[deploy] running imports and scheduled jobs could not be checked" >&2
       return 1
     fi
-    pending="${answer#ids:}"
-    if [ -z "${pending}" ]; then
+    pending="${BASH_REMATCH[1]:-0}"
+    if [ "${pending}" = "0" ] && [ "${BASH_REMATCH[2]}" = "0" ]; then
       return 0
     fi
     if [ "${first}" = "true" ]; then
-      echo "[deploy] waiting for running imports to finish before stopping the previous instances"
+      echo "[deploy] waiting for running imports and scheduled jobs to finish"
       first=false
     fi
-    if [ "${waited}" -ge "${IMPORT_DRAIN_SECONDS}" ] || ! require_change_window 120 "stopping the previous instances"; then
-      echo "[deploy] running imports remain after ${waited}s" >&2
+    if [ "${waited}" -ge "${WORK_DRAIN_SECONDS}" ]; then
+      echo "[deploy] running imports or scheduled jobs remain after ${waited}s" >&2
       return 1
     fi
     sleep 5
@@ -1369,7 +1386,27 @@ drain_imports() {
   done
 }
 
+retire_service() {
+  local port="$1" service="$2" containers
+  if [ "${NGINX_UNCERTAIN}" != "true" ] \
+    && containers="$(compose_run ps --status running -q "${service}")"; then
+    if [ -z "${containers}" ]; then
+      return 0
+    fi
+    if drain_connections "${port}" && drain_work "${containers}" \
+      && require_change_window 30 "stopping ${service}" && stop_service "${service}"; then
+      return 0
+    fi
+  fi
+  echo "[deploy] ACTION REQUIRED: ${service} is left running; stop it once it has no traffic and no running work" >&2
+  return 1
+}
+
 stop_service() {
+  if [ "${NGINX_UNCERTAIN}" = "true" ]; then
+    echo "[deploy] ACTION REQUIRED: the live nginx route is not confirmed, $* left running" >&2
+    return 1
+  fi
   IMAGE_TAG="${IMAGE_TAG}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
     docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" stop "$@"
 }
@@ -1410,6 +1447,7 @@ nginx_reload() {
 render_upstream_conf() {
   local port="$1"
   local state="${2:-}"
+  NGINX_REVISION=$((NGINX_REVISION + 1))
   cat <<EOF
 # Managed by deploy.sh from the Sairo-BE repository. Do not edit by hand.
 # sairo_api points at the live api slot. The backup server below only answers
@@ -1422,6 +1460,11 @@ upstream sairo_api {
 server {
     listen 127.0.0.1:${MAINTENANCE_PORT};
     access_log off;
+
+    location = /route {
+        default_type text/plain;
+        return 200 "route-${IMAGE_TAG:0:12}-${port}-${OPS_ROUTE_PORT}-${NGINX_REVISION}";
+    }
 
     location / {
         default_type application/json;
@@ -1453,11 +1496,14 @@ nginx_routing_ready() {
 nginx_validate_and_reload() {
   nginx -t >/dev/null 2>&1 || return 1
   nginx_reload >/dev/null 2>&1 || return 1
-  local code
+  local code expected
+  expected="$(sed -n 's/^ *return 200 "\(route-[0-9a-z-]*\)";$/\1/p' "${NGINX_UPSTREAM_CONF}" 2>/dev/null || true)"
   for _ in 1 2 3 4 5; do
     code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 \
       "http://127.0.0.1:${MAINTENANCE_PORT}/" 2>/dev/null || true)
-    if [ "${code}" = "503" ]; then
+    if [ "${code}" = "503" ] && { [ -z "${expected}" ] \
+      || [ "$(curl -s --max-time 3 "http://127.0.0.1:${MAINTENANCE_PORT}/route" 2>/dev/null || true)" = "${expected}" ]; }; then
+      NGINX_UNCERTAIN=false
       return 0
     fi
     sleep 1
@@ -1484,8 +1530,9 @@ nginx_switch_port() {
   echo "[deploy] nginx did not accept the switch to port ${port}, restoring the previous upstream" >&2
   cp -p "${saved}" "${NGINX_UPSTREAM_CONF}"
   rm -f "${saved}"
-  if ! { nginx -t >/dev/null 2>&1 && nginx_reload >/dev/null 2>&1; }; then
-    echo "[deploy] WARNING: nginx could not be reloaded with the restored upstream, check it manually" >&2
+  if ! nginx_validate_and_reload; then
+    NGINX_UNCERTAIN=true
+    echo "[deploy] ACTION REQUIRED: nginx could not be confirmed on the restored upstream, check it manually" >&2
   fi
   return 1
 }
@@ -1576,8 +1623,9 @@ nginx_apply() {
     cp -p "${saved}/${saved_index}" "${saved_file}"
   done < "${saved}/manifest"
   rm -rf "${saved}"
-  if ! { nginx -t >/dev/null 2>&1 && nginx_reload >/dev/null 2>&1; }; then
-    echo "[deploy] WARNING: nginx could not be reloaded with the restored configuration, check it manually" >&2
+  if ! nginx_validate_and_reload; then
+    NGINX_UNCERTAIN=true
+    echo "[deploy] ACTION REQUIRED: nginx could not be confirmed on the restored configuration, check it manually" >&2
   fi
   return 1
 }
@@ -1651,7 +1699,8 @@ nginx_bootstrap() {
   done < "${backup_dir}/manifest"
   rm -f "${NGINX_UPSTREAM_CONF}"
   if ! { nginx -t >/dev/null 2>&1 && nginx_reload >/dev/null 2>&1; }; then
-    echo "[deploy] WARNING: nginx could not be reloaded with the restored configuration, check it manually" >&2
+    NGINX_UNCERTAIN=true
+    echo "[deploy] ACTION REQUIRED: nginx could not be reloaded with the restored configuration, check it manually" >&2
   fi
   return 1
 }
@@ -1715,9 +1764,29 @@ split_overlap_requested() {
     && [ "${DEPLOY_MODE}" = "auto" ] && [ ! -f "${ZERO_DOWNTIME_DISABLED_FILE}" ]
 }
 
-split_capacity_preflight() {
-  local available needed
-  split_overlap_requested || return 0
+split_preflight() {
+  local available needed port
+  if [ "${SPLIT_FLOW}" != "split" ] || [ "${SPLIT_ACTIVE}" != "true" ]; then
+    return 0
+  fi
+  if ! split_overlap_requested; then
+    if [ "${ALLOW_INTERRUPTION}" = "true" ]; then
+      return 0
+    fi
+    echo "[deploy] an in-place replacement interrupts the live runtimes and is not allowed" >&2
+    return 1
+  fi
+  port="$(nginx_current_port || true)"
+  if [ "${port}" = "${SLOT_PRIMARY_PORT}" ] || [ "${port}" = "${SLOT_ALT_PORT}" ]; then
+    port="$(other_port "${port}")"
+    retire_service "${port}" "$(service_for_port "${port}")" || return 1
+  fi
+  port="$(nginx_current_ops_port || true)"
+  if [ "${port}" = "${OPS_PORT}" ]; then
+    retire_service "${OPS_ALT_PORT}" "${OPS_ALT_SERVICE}" || return 1
+  elif [ "${port}" = "${OPS_ALT_PORT}" ]; then
+    retire_service "${OPS_PORT}" "${OPS_SERVICE}" || return 1
+  fi
   needed=$((OPS_OVERLAP_MIN_AVAILABLE_MB + SPLIT_OVERLAP_MIN_AVAILABLE_MB))
   available="$(available_memory_mb)"
   if [[ ! "${available}" =~ ^[0-9]+$ ]] || [ "${available}" -lt "${needed}" ]; then
@@ -1732,8 +1801,7 @@ revert_operator_slot() {
   if nginx_apply "${ACTIVE_PORT}" "" "" split; then
     OPS_SWITCHED=false
     echo "[deploy] nginx routes the operator paths back to ${OPS_ACTIVE_SERVICE}" >&2
-    drain_connections "${OPS_TARGET_PORT}"
-    stop_service "${OPS_TARGET_SERVICE}" || true
+    retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" || true
   else
     echo "[deploy] ACTION REQUIRED: the operator paths stay on ${OPS_TARGET_SERVICE}, both operator instances are left running" >&2
     OPS_SWITCHED=false
@@ -1761,7 +1829,7 @@ restore_split_routing() {
 abandon_first_split() {
   if [ "${FIRST_SPLIT}" = "true" ] && [ "${FIRST_SPLIT_ABANDONED}" != "true" ]; then
     FIRST_SPLIT_ABANDONED=true
-    stop_service "${OPS_SERVICE}" "${OPS_ALT_SERVICE}" || true
+    retire_service "${OPS_PORT}" "${OPS_SERVICE}" || true
     if [ -f "${LEGACY_ENV_FILE}" ]; then
       cp -p "${LEGACY_ENV_FILE}" "${ENV_FILE}"
     fi
@@ -1813,6 +1881,9 @@ split_flow() {
       OPS_TARGET_PORT="${OPS_ACTIVE_PORT}"
       OPS_TARGET_SERVICE="${OPS_ACTIVE_SERVICE}"
     fi
+    if ! require_change_window $((2 * HEALTH_WAIT_SECONDS + 300)) "operator start"; then
+      exit 1
+    fi
     if split_overlap_requested; then
       if [ "${OPS_ACTIVE_PORT}" = "${OPS_PORT}" ]; then
         OPS_TARGET_PORT="${OPS_ALT_PORT}"
@@ -1821,26 +1892,23 @@ split_flow() {
         OPS_TARGET_PORT="${OPS_PORT}"
         OPS_TARGET_SERVICE="${OPS_SERVICE}"
       fi
-      if ! require_change_window $((2 * HEALTH_WAIT_SECONDS + 300)) "operator start"; then
-        exit 1
-      fi
       deploy_tag "${IMAGE_TAG}" "${OPS_TARGET_SERVICE}"
       echo "[deploy] waiting up to ${HEALTH_WAIT_SECONDS}s for the ${OPS_TARGET_SERVICE} health check"
       if ! operator_slot_ready "${OPS_TARGET_PORT}"; then
         echo "[deploy] ${OPS_TARGET_SERVICE} never became ready for ${IMAGE_TAG}, ${OPS_ACTIVE_SERVICE} and ${ACTIVE_SERVICE} keep serving" >&2
         compose_run logs --tail 80 "${OPS_TARGET_SERVICE}" >&2 || true
-        stop_service "${OPS_TARGET_SERVICE}" || true
+        retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" || true
         exit 1
       fi
       if ! require_change_window $((HEALTH_WAIT_SECONDS + 240)) "operator switch"; then
-        stop_service "${OPS_TARGET_SERVICE}" || true
+        retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" || true
         exit 1
       fi
       OPS_ROUTE_PORT="${OPS_TARGET_PORT}"
       if ! nginx_apply "${ACTIVE_PORT}" "" "" split; then
         OPS_ROUTE_PORT="${OPS_ACTIVE_PORT}"
         echo "[deploy] nginx kept the operator paths on ${OPS_ACTIVE_SERVICE}, stopping ${OPS_TARGET_SERVICE}" >&2
-        stop_service "${OPS_TARGET_SERVICE}" || true
+        retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" || true
         exit 1
       fi
       OPS_SWITCHED=true
@@ -1943,29 +2011,15 @@ split_flow() {
     local operator_replaced="${OPS_SWITCHED}"
     OPS_SWITCHED=false
     if [ "${USE_BLUE_GREEN}" = "true" ]; then
-      local drained=true
-      drain_connections "${ACTIVE_PORT}"
+      retire_service "${ACTIVE_PORT}" "${ACTIVE_SERVICE}" || true
       if [ "${operator_replaced}" = "true" ]; then
-        drain_connections "${OPS_ACTIVE_PORT}"
-      fi
-      if [ "${SPLIT_FLOW}" = "split" ] && [ "${SPLIT_ACTIVE}" = "true" ]; then
-        drain_imports || drained=false
-      fi
-      unset SPLIT_MIGRATOR_PASSWORD
-      if [ "${drained}" = "true" ]; then
-        echo "[deploy] stopping previous instance ${ACTIVE_SERVICE}"
-        stop_service "${ACTIVE_SERVICE}" || echo "[deploy] could not stop ${ACTIVE_SERVICE}, continuing" >&2
-        if [ "${operator_replaced}" = "true" ]; then
-          echo "[deploy] stopping previous instance ${OPS_ACTIVE_SERVICE}"
-          stop_service "${OPS_ACTIVE_SERVICE}" || echo "[deploy] could not stop ${OPS_ACTIVE_SERVICE}, continuing" >&2
-        fi
-      else
-        echo "[deploy] ACTION REQUIRED: previous instances ${ACTIVE_SERVICE} ${OPS_ACTIVE_SERVICE} are left running without traffic; stop them after the imports finish" >&2
+        retire_service "${OPS_ACTIVE_PORT}" "${OPS_ACTIVE_SERVICE}" || true
       fi
     fi
     if [ "${SPLIT_FLOW}" = "unsplit" ]; then
-      echo "[deploy] every route is served by the legacy database runtime, stopping ${OPS_SERVICE}"
-      stop_service "${OPS_SERVICE}" "${OPS_ALT_SERVICE}" || echo "[deploy] could not stop ${OPS_SERVICE}, continuing" >&2
+      echo "[deploy] every route is served by the legacy database runtime"
+      retire_service "${OPS_PORT}" "${OPS_SERVICE}" || true
+      retire_service "${OPS_ALT_PORT}" "${OPS_ALT_SERVICE}" || true
       rm -f "${OPS_ENV_FILE}" "${LEGACY_ENV_FILE}"
     fi
     echo "[deploy] healthy, recording ${IMAGE_TAG} as last-good"
@@ -2056,7 +2110,7 @@ if [ "${SPLIT_FLOW}" = "split" ]; then
   fi
 fi
 
-if ! split_capacity_preflight; then
+if ! split_preflight; then
   echo "[deploy] refusing ${IMAGE_TAG} before migration, current api containers untouched" >&2
   exit 1
 fi
@@ -2146,6 +2200,9 @@ fi
 # Whatever way the script ends after this point, nginx must not be left in the
 # maintenance state.
 trap 'leave_maintenance "${ACTIVE_PORT}"' EXIT
+if ! require_change_window $((HEALTH_WAIT_SECONDS + 180)) "member start"; then
+  exit 1
+fi
 if [ "${NGINX_MANAGED}" = "true" ] && [ "${USE_BLUE_GREEN}" != "true" ]; then
   if ! enter_maintenance "${ACTIVE_PORT}"; then
     echo "[deploy] aborting before recreating the live api container" >&2

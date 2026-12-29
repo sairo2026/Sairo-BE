@@ -37,9 +37,21 @@ class ChangeWindowTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             change_window.refusal(dt.datetime(2026, 12, 30, 1), 0)
         now = at(2026, 12, 30, 1)
-        self.assertEqual(change_window.trusted_now(now, now + dt.timedelta(seconds=60)), now + dt.timedelta(seconds=60))
+        later = now + dt.timedelta(seconds=60)
+        self.assertEqual(change_window.trusted_clocks(now, later), (now, later))
         with self.assertRaises(ValueError):
-            change_window.trusted_now(now, now + dt.timedelta(seconds=61))
+            change_window.trusted_clocks(now, now + dt.timedelta(seconds=61))
+
+    def test_both_clocks_must_be_inside_the_window(self):
+        original = change_window.trusted_clocks
+        self.addCleanup(setattr, change_window, "trusted_clocks", original)
+        self.addCleanup(setattr, change_window, "remote_time", change_window.remote_time)
+        change_window.remote_time = lambda: None
+        before, inside = at(2026, 12, 29, 23, 59, 40), at(2026, 12, 30, 0, 0, 10)
+        for clocks, code in (((before, inside), 1), ((inside, before), 1), ((inside, inside), 0)):
+            with self.subTest(clocks=clocks):
+                change_window.trusted_clocks = lambda *_, pair=clocks: pair
+                self.assertEqual(change_window.main(["--need-minutes", "1", "--step", "test"]), code)
 
     def test_missing_clock_refuses(self):
         original = change_window.remote_time
@@ -53,33 +65,43 @@ class ChangeWindowTests(unittest.TestCase):
 
 
 class VerifiedTreeTests(unittest.TestCase):
-    def answers(self, parents="m b h", merge_tree="t", head_tree="t", merge_base="b"):
-        return lambda *args: {
-            ("rev-list", "--parents", "-n", "1", "HEAD"): parents,
-            ("rev-parse", "HEAD^{tree}"): merge_tree,
-            ("rev-parse", "h^{tree}"): head_tree,
-            ("merge-base", "b", "h"): merge_base,
-        }[args]
-
-    def test_only_an_identical_up_to_date_merge_is_reused(self):
-        self.assertEqual(verified_tree.merged_head(self.answers()), "h")
-        self.assertIsNone(verified_tree.merged_head(self.answers(parents="m b")))
-        self.assertIsNone(verified_tree.merged_head(self.answers(head_tree="other")))
-        self.assertIsNone(verified_tree.merged_head(self.answers(merge_base="old")))
-
-    def test_only_a_successful_pull_request_ci_of_that_head_counts(self):
+    def answer(self, artifact=None, run=None):
+        source = {"id": 7, "head_sha": "h", "repository_id": 1, "head_repository_id": 1}
+        item = {"name": "tested-tree-t", "expired": False, "workflow_run": source}
         good = {
             "head_sha": "h", "event": "pull_request", "status": "completed",
             "conclusion": "success", "path": ".github/workflows/ci.yml",
         }
-        self.assertTrue(verified_tree.ci_passed({"workflow_runs": [good]}, "h"))
-        for change in (
+        artifact, run = artifact or {}, run or {}
+        item.update({k: v for k, v in artifact.items() if k in item})
+        item["workflow_run"] = {**source, **{k: v for k, v in artifact.items() if k in source}}
+
+        def fetch(path):
+            return {"artifacts": [item]} if path.startswith("actions/artifacts") else {**good, **run}
+
+        return verified_tree.tree_was_tested("t", "h", fetch)
+
+    def test_the_exact_tree_tested_by_a_successful_pull_request_ci_is_reused(self):
+        self.assertTrue(self.answer())
+
+    def test_any_doubt_runs_the_tests_again(self):
+        for artifact in (
+            {"name": "tested-tree-x"}, {"expired": True}, {"head_sha": "x"}, {"head_repository_id": 2},
+        ):
+            with self.subTest(artifact=artifact):
+                self.assertFalse(self.answer(artifact=artifact))
+        for run in (
             {"head_sha": "x"}, {"event": "workflow_dispatch"}, {"status": "in_progress"},
             {"conclusion": "failure"}, {"path": ".github/workflows/other.yml"},
         ):
-            with self.subTest(change=change):
-                self.assertFalse(verified_tree.ci_passed({"workflow_runs": [{**good, **change}]}, "h"))
-        self.assertFalse(verified_tree.ci_passed({}, "h"))
+            with self.subTest(run=run):
+                self.assertFalse(self.answer(run=run))
+        self.assertFalse(verified_tree.tree_was_tested("t", None, lambda path: {}))
+        self.assertFalse(verified_tree.tree_was_tested("t", "h", lambda path: {}))
+
+    def test_only_a_merge_commit_has_a_merged_head(self):
+        self.assertEqual(verified_tree.merged_head(lambda *_: "m b h"), "h")
+        self.assertIsNone(verified_tree.merged_head(lambda *_: "m b"))
 
 
 if __name__ == "__main__":

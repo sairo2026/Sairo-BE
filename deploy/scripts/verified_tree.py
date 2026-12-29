@@ -11,31 +11,34 @@ def git(*args):
 
 def merged_head(run=git):
     parents = run("rev-list", "--parents", "-n", "1", "HEAD").split()[1:]
-    if len(parents) != 2:
-        return None
-    base, head = parents
-    if run("rev-parse", "HEAD^{tree}") != run("rev-parse", f"{head}^{{tree}}"):
-        return None
-    if run("merge-base", base, head) != base:
-        return None
-    return head
+    return parents[1] if len(parents) == 2 else None
 
 
-def ci_passed(payload, head):
-    return any(
+def source_run_ids(payload, tree, head):
+    return [
+        item["workflow_run"]["id"]
+        for item in payload.get("artifacts", [])
+        if item.get("name") == f"tested-tree-{tree}"
+        and not item.get("expired")
+        and item.get("workflow_run", {}).get("head_sha") == head
+        and item["workflow_run"].get("repository_id")
+        == item["workflow_run"].get("head_repository_id")
+    ]
+
+
+def full_ci_passed(item, head):
+    return (
         item.get("head_sha") == head
         and item.get("event") == "pull_request"
         and item.get("status") == "completed"
         and item.get("conclusion") == "success"
         and item.get("path", "").split("@")[0] == ".github/workflows/ci.yml"
-        for item in payload.get("workflow_runs", [])
     )
 
 
-def fetch(head):
+def fetch(path):
     request = urllib.request.Request(
-        f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}"
-        f"/actions/workflows/ci.yml/runs?head_sha={head}&per_page=20",
+        f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}/{path}",
         headers={
             "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
             "Accept": "application/vnd.github+json",
@@ -45,11 +48,20 @@ def fetch(head):
         return json.load(response)
 
 
+def tree_was_tested(tree, head, fetch=fetch):
+    if head is None:
+        return False
+    artifacts = fetch(f"actions/artifacts?name=tested-tree-{tree}&per_page=50")
+    return any(
+        full_ci_passed(fetch(f"actions/runs/{run_id}"), head)
+        for run_id in source_run_ids(artifacts, tree, head)
+    )
+
+
 def main():
     verified = False
     try:
-        head = merged_head()
-        verified = head is not None and ci_passed(fetch(head), head)
+        verified = tree_was_tested(git("rev-parse", "HEAD^{tree}"), merged_head())
     except Exception as error:
         print(f"verified tree lookup failed: {type(error).__name__}")
     print(f"identical tree already passed CI: {verified}")
