@@ -9,6 +9,7 @@ import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.time.Duration;
 import java.time.LocalDate;
@@ -24,13 +25,14 @@ class FieldSearchIntegrationTest extends CustomerIntegrationTestBase {
 
   @Autowired private FieldSearchRepository searchRepository;
 
+  private TestData.Staff owner;
   private Cookie cookie;
   private long office;
   private long manager;
 
   @BeforeEach
   void setUp() {
-    var owner = newStaff(OfficeMembershipRole.OWNER);
+    owner = newStaff(OfficeMembershipRole.OWNER);
     cookie = cookieOf(owner);
     office = owner.office().getId();
     manager = owner.membership().getId();
