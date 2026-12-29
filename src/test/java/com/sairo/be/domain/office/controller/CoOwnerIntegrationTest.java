@@ -72,11 +72,12 @@ class CoOwnerIntegrationTest extends PropertyIntegrationTestBase {
   private void history(String from, String to, String reason) {
     jdbcTemplate.update(
         "INSERT INTO office_membership_status_history (membership_id, from_status, to_status,"
-            + " changed_by_type, reason, created_at) VALUES (?, ?, ?, 'OWNER', ?,"
-            + " clock_timestamp())",
+            + " changed_by_type, changed_by_membership_id, reason, created_at) VALUES (?, ?, ?,"
+            + " 'OWNER', ?, ?, clock_timestamp())",
         partner.membership().getId(),
         from,
         to,
+        owner.membership().getId(),
         reason);
   }
 
