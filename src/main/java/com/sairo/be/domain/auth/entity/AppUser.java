@@ -70,6 +70,12 @@ public class AppUser {
   @Column(name = "kakao_unlinked_at")
   private Instant kakaoUnlinkedAt;
 
+  @Column(name = "email_linked_at")
+  private Instant emailLinkedAt;
+
+  @Column(name = "kakao_linked_at")
+  private Instant kakaoLinkedAt;
+
   @Column(name = "signup_privacy_version", length = 20)
   private String signupPrivacyVersion;
 
@@ -80,6 +86,7 @@ public class AppUser {
     user.accountStatus = AccountStatus.ACTIVE;
     user.failedLoginCount = 0;
     user.createdAt = Instant.now();
+    user.kakaoLinkedAt = user.createdAt;
     return user;
   }
 
@@ -111,6 +118,7 @@ public class AppUser {
     user.accountStatus = AccountStatus.ACTIVE;
     user.failedLoginCount = 0;
     user.createdAt = createdAt;
+    user.emailLinkedAt = createdAt;
     return user;
   }
 
@@ -160,31 +168,37 @@ public class AppUser {
     this.email = email;
     this.passwordHash = passwordHash;
     this.emailVerifiedAt = verifiedAt;
+    this.emailLinkedAt = verifiedAt;
   }
 
   public void unlinkEmail() {
     this.email = null;
     this.passwordHash = null;
     this.emailVerifiedAt = null;
+    this.emailLinkedAt = null;
   }
 
-  public void linkKakao(String kakaoProviderKey) {
+  public void linkKakao(String kakaoProviderKey, Instant linkedAt) {
     this.kakaoProviderKey = kakaoProviderKey;
     this.kakaoUnlinkedAt = null;
+    this.kakaoLinkedAt = linkedAt;
   }
 
   public void unlinkKakao() {
     this.kakaoProviderKey = null;
+    this.kakaoLinkedAt = null;
     this.kakaoUnlinkedAt = null;
     this.kakaoReferenceEmail = null;
   }
 
-  public void reconnectKakao() {
+  public void reconnectKakao(Instant linkedAt) {
     this.kakaoUnlinkedAt = null;
+    this.kakaoLinkedAt = linkedAt;
   }
 
   public void applyKakaoUnlinkedByProvider(Instant at) {
     this.kakaoUnlinkedAt = at;
+    this.kakaoLinkedAt = null;
     this.kakaoReferenceEmail = null;
     if (hasEmailLogin()) {
       this.kakaoProviderKey = null;
@@ -214,6 +228,7 @@ public class AppUser {
   public static AppUser registerPendingKakao(String kakaoProviderKey, Instant createdAt) {
     AppUser user = registerWithKakao(kakaoProviderKey, PENDING_NAME);
     user.createdAt = createdAt;
+    user.kakaoLinkedAt = createdAt;
     return user;
   }
 

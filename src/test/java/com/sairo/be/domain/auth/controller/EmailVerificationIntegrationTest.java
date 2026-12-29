@@ -38,7 +38,8 @@ class EmailVerificationIntegrationTest extends AuthIntegrationTestBase {
         .perform(jsonPost("/api/auth/signup/email/verification", "{\"email\":\"" + EMAIL + "\"}"))
         .andExpect(status().isAccepted())
         .andExpect(jsonPath("$.accepted").value(true))
-        .andExpect(jsonPath("$.resendAfterSeconds").value(60));
+        .andExpect(jsonPath("$.resendAfterSeconds").value(60))
+        .andExpect(jsonPath("$.maskedEmail").value("ag***@example.com"));
 
     String token = flow.lastMailToken(EMAIL);
     String storedHash =

@@ -1,0 +1,189 @@
+package com.sairo.be.domain.auth.controller;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.verify;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sairo.be.domain.auth.service.AuthRateLimits;
+import com.sairo.be.support.AuthFlowSupport;
+import com.sairo.be.support.IntegrationTest;
+import jakarta.servlet.http.Cookie;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+@IntegrationTest
+class AccountDisclosureIntegrationTest extends AccountDisclosureTestBase {
+
+  private static final Duration LOGIN_FLOOR = Duration.ofMillis(1500);
+
+  @DynamicPropertySource
+  static void settings(DynamicPropertyRegistry registry) {
+    registry.add("sairo.launch.member-signup", () -> false);
+    registry.add("sairo.auth.background-dispatch", () -> "async");
+    registry.add("sairo.auth.login-failure-floor", () -> LOGIN_FLOOR.toMillis() + "ms");
+  }
+
+  @Test
+  void 비밀번호_재설정_요청은_메일_발송을_기다리지_않고_같은_응답을_준다() throws Exception {
+    saveEmailUser(REGISTERED, null);
+
+    assertSameWithoutWaitingForMail(
+        "/api/auth/password/reset-request", emailBody(REGISTERED), emailBody(UNKNOWN), 200, 1);
+  }
+
+  @Test
+  void 가입을_닫은_동안_이메일_인증_요청은_메일_발송을_기다리지_않고_같은_응답을_준다() throws Exception {
+    saveEmailUser(REGISTERED, null);
+
+    assertSameWithoutWaitingForMail(
+        "/api/auth/signup/email/verification", emailBody(REGISTERED), emailBody(UNKNOWN), 202, 1);
+  }
+
+  @Test
+  void 가입을_닫은_동안_인증번호_요청은_문자_발송을_기다리지_않고_같은_응답을_준다() throws Exception {
+    saveEmailUser(REGISTERED, REGISTERED_PHONE);
+    CountDownLatch release = new CountDownLatch(1);
+    doAnswer(blockedUntil(release)).when(sms).send(any());
+
+    assertSameWhileSendingIsBlocked(
+        release,
+        "/api/auth/phone-verification",
+        phoneBody(REGISTERED_PHONE),
+        phoneBody(UNKNOWN_PHONE),
+        202);
+    verify(sms, timeout(10_000).times(1)).send(any());
+  }
+
+  @Test
+  void 가입을_닫은_동안_틀린_인증번호는_가입한_번호와_가입하지_않은_번호에_같은_오류를_준다() throws Exception {
+    saveEmailUser(REGISTERED, REGISTERED_PHONE);
+    perform("/api/auth/phone-verification", phoneBody(REGISTERED_PHONE));
+    perform("/api/auth/phone-verification", phoneBody(UNKNOWN_PHONE));
+    for (int i = 0; i < 100 && smsSender.sent().isEmpty(); i++) {
+      TimeUnit.MILLISECONDS.sleep(100);
+    }
+    assertThat(smsSender.sent()).hasSize(1);
+    String sent = flow.lastSmsCode(REGISTERED_PHONE);
+    String wrong = sent.equals("000000") ? "000001" : "000000";
+
+    MockHttpServletResponse registered =
+        perform("/api/auth/phone-verification/verify", verifyBody(REGISTERED_PHONE, wrong));
+    MockHttpServletResponse unknown =
+        perform("/api/auth/phone-verification/verify", verifyBody(UNKNOWN_PHONE, wrong));
+
+    assertThat(unknown.getStatus()).isEqualTo(registered.getStatus());
+    assertThat(comparable(unknown)).isEqualTo(comparable(registered));
+  }
+
+  @Test
+  void 로그인_실패는_계정_유무와_관계없이_같은_응답이고_정한_시간보다_빨리_끝나지_않는다() throws Exception {
+    saveEmailUser(REGISTERED, null);
+
+    long registeredStart = System.nanoTime();
+    MockHttpServletResponse registered = perform("/api/auth/login", loginBody(REGISTERED));
+    Duration registeredTime = Duration.ofNanos(System.nanoTime() - registeredStart);
+    long unknownStart = System.nanoTime();
+    MockHttpServletResponse unknown = perform("/api/auth/login", loginBody(UNKNOWN));
+    Duration unknownTime = Duration.ofNanos(System.nanoTime() - unknownStart);
+
+    assertThat(registered.getStatus()).isEqualTo(401);
+    assertThat(unknown.getStatus()).isEqualTo(401);
+    assertThat(comparable(unknown)).isEqualTo(comparable(registered));
+    assertThat(registeredTime).isGreaterThanOrEqualTo(LOGIN_FLOOR);
+    assertThat(unknownTime).isGreaterThanOrEqualTo(LOGIN_FLOOR);
+  }
+
+  @Test
+  void 기다렸다_보내는_로그인_실패는_바로_보내는_오류와_머리글이_같고_한_번씩만_세며_기존_세션을_건드리지_않는다() throws Exception {
+    saveEmailUser(REGISTERED, null);
+    Cookie session = login(REGISTERED, PASSWORD);
+    Set<String> delayedHeaders = null;
+    for (int attempt = 1; attempt <= 5; attempt++) {
+      MockHttpServletResponse failed = perform("/api/auth/login", loginBody(REGISTERED), session);
+      assertThat(failed.getStatus()).isEqualTo(401);
+      assertThat(failed.getContentAsString())
+          .contains("\"code\":\"INVALID_CREDENTIALS\"", "\"failedAttempts\":" + attempt)
+          .contains("\"traceId\":\"" + failed.getHeader("X-Trace-Id") + "\"");
+      assertThat(AuthFlowSupport.sessionCookie(failed)).isNull();
+      delayedHeaders = new HashSet<>(failed.getHeaderNames());
+    }
+    MockHttpServletResponse locked = perform("/api/auth/login", loginBody(REGISTERED), session);
+    assertThat(locked.getContentAsString()).contains("\"code\":\"LOGIN_LOCKED\"");
+    Set<String> immediateHeaders = new HashSet<>(locked.getHeaderNames());
+    immediateHeaders.remove("Retry-After");
+    assertThat(delayedHeaders).isEqualTo(immediateHeaders);
+    mockMvc.perform(get("/api/me").cookie(session)).andExpect(status().isOk());
+  }
+
+  @Test
+  void 대기열에서_기다리는_사이_다시_받으면_나중_인증번호만_보낸다() throws Exception {
+    CountDownLatch release = occupySenders();
+    MockHttpServletResponse first =
+        perform("/api/auth/phone-verification", phoneBody(REGISTERED_PHONE));
+    Set<Object> firstCodes = issuedCodes();
+    rateLimiter.reset(AuthRateLimits.PHONE_SEND_INTERVAL, REGISTERED_PHONE);
+    MockHttpServletResponse second =
+        perform("/api/auth/phone-verification", phoneBody(REGISTERED_PHONE));
+    Set<Object> secondCodes = issuedCodes();
+    release.countDown();
+    awaitQueuedTasks();
+
+    assertThat(first.getStatus()).isEqualTo(202);
+    assertThat(second.getStatus()).isEqualTo(202);
+    assertThat(secondCodes).hasSameSizeAs(firstCodes);
+    assertThat(firstCodes.stream().filter(code -> !secondCodes.contains(code))).hasSize(1);
+    assertThat(smsSender.sent()).filteredOn(m -> m.toPhone().equals(REGISTERED_PHONE)).hasSize(1);
+    MockHttpServletResponse verified =
+        perform(
+            "/api/auth/phone-verification/verify",
+            verifyBody(REGISTERED_PHONE, flow.lastSmsCode(REGISTERED_PHONE)));
+    assertThat(verified.getStatus()).isEqualTo(200);
+  }
+
+  @Test
+  void 대기열에서_기다리는_사이_5분이_지난_인증번호는_보내지_않는다() throws Exception {
+    CountDownLatch release = occupySenders();
+    perform("/api/auth/phone-verification", phoneBody(REGISTERED_PHONE));
+    String expired = String.valueOf(Instant.now().minusSeconds(301).getEpochSecond());
+    redisTemplate
+        .keys("sairo:phone-code:SIGNUP:*")
+        .forEach(key -> redisTemplate.opsForHash().put(key, "issuedAt", expired));
+    release.countDown();
+    awaitQueuedTasks();
+
+    assertThat(smsSender.sent()).filteredOn(m -> m.toPhone().equals(REGISTERED_PHONE)).isEmpty();
+  }
+
+  private Set<Object> issuedCodes() {
+    Set<Object> codes = new HashSet<>();
+    redisTemplate
+        .keys("sairo:phone-code:SIGNUP:*")
+        .forEach(key -> codes.add(redisTemplate.opsForHash().get(key, "codeHash")));
+    return codes;
+  }
+
+  private CountDownLatch occupySenders() throws Exception {
+    saveEmailUser(REGISTERED, REGISTERED_PHONE);
+    CountDownLatch release = new CountDownLatch(1);
+    doAnswer(blockedUntil(release)).when(sms).send(any());
+    for (String phone : List.of("010-1111-2222", "010-3333-4444")) {
+      saveEmailUser(phone + "@example.com", phone);
+      perform("/api/auth/phone-verification", phoneBody(phone));
+    }
+    verify(sms, timeout(10_000).times(2)).send(any());
+    return release;
+  }
+}

@@ -35,6 +35,7 @@ public class PasswordResetService {
   private final AuthMailComposer mailComposer;
   private final RequestRateLimiter rateLimiter;
   private final PasswordAttemptGuard attemptGuard;
+  private final AuthBackgroundTasks backgroundTasks;
   private final Clock clock;
 
   public PasswordResetService(
@@ -48,6 +49,7 @@ public class PasswordResetService {
       AuthMailComposer mailComposer,
       RequestRateLimiter rateLimiter,
       PasswordAttemptGuard attemptGuard,
+      AuthBackgroundTasks backgroundTasks,
       Clock clock) {
     this.appUserRepository = appUserRepository;
     this.tokenRepository = tokenRepository;
@@ -59,6 +61,7 @@ public class PasswordResetService {
     this.mailComposer = mailComposer;
     this.rateLimiter = rateLimiter;
     this.attemptGuard = attemptGuard;
+    this.backgroundTasks = backgroundTasks;
     this.clock = clock;
   }
 
@@ -67,16 +70,20 @@ public class PasswordResetService {
     rateLimiter.hit(AuthRateLimits.PASSWORD_RESET_IP, clientIp);
     rateLimiter.hit(AuthRateLimits.PASSWORD_RESET_INTERVAL, email);
     rateLimiter.hit(AuthRateLimits.PASSWORD_RESET_HOURLY, email);
-    Optional<String> token = tokenIssuer.issueToken(email);
-    token.ifPresent(
-        value -> {
-          try {
-            mailComposer.sendPasswordResetLink(email, value);
-          } catch (MailDeliveryException e) {
-            log.warn("비밀번호 재설정 메일 발송 실패 permanent={} code={}", e.isPermanent(), e.code());
-          }
-        });
+    backgroundTasks.run("password-reset-link", () -> sendResetLink(email));
     return new PasswordResetLinkResponse(true);
+  }
+
+  private void sendResetLink(String email) {
+    Optional<String> token = tokenIssuer.issueToken(email);
+    if (token.isEmpty()) {
+      return;
+    }
+    try {
+      mailComposer.sendPasswordResetLink(email, token.get());
+    } catch (MailDeliveryException e) {
+      log.warn("비밀번호 재설정 메일 발송 실패 permanent={} code={}", e.isPermanent(), e.code());
+    }
   }
 
   @Transactional
