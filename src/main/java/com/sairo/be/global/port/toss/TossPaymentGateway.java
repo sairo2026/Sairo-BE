@@ -47,6 +47,7 @@ public class TossPaymentGateway implements PaymentGateway {
       Set.of(
           "IDEMPOTENT_REQUEST_PROCESSING",
           "DUPLICATED_ORDER_ID",
+          "ALREADY_PROCESSED_PAYMENT",
           "FAILED_INTERNAL_SYSTEM_PROCESSING",
           "UNKNOWN_PAYMENT_ERROR");
 
