@@ -512,6 +512,71 @@ class ImportCancelIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 이메일_차단과_발송_기록과_방문_선호와_보관_이력이_있는_고객은_취소해도_지우지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long office = owner.office().getId();
+    long batchId =
+        readyCustomerBatch(cookie, "C-1,차단,,,", "C-2,발송,,,", "C-3,선호,,,", "C-4,보관,,,", "C-5,취소,,,");
+    executeBatch(cookie, batchId);
+    long suppressed = customerBySource("C-1");
+    long mailed = customerBySource("C-2");
+    long preferring = customerBySource("C-3");
+    long archived = customerBySource("C-4");
+    jdbcTemplate.update(
+        "INSERT INTO guest_email_suppression (office_id, customer_id, recipient_hash, cause,"
+            + " recorded_at) VALUES (?, ?, repeat('a', 64), 6, now())",
+        office,
+        suppressed);
+    jdbcTemplate.update(
+        "INSERT INTO guest_email_delivery_feedback (id, office_id, customer_id, link_id,"
+            + " recipient_hash, created_at, updated_at) VALUES (gen_random_uuid(), ?, ?, 1,"
+            + " repeat('b', 64), now(), now())",
+        office,
+        mailed);
+    jdbcTemplate.update(
+        "INSERT INTO customer_visit_preference (office_id, customer_id, preferred_weekdays,"
+            + " retention_until, confirmed_at, updated_at) VALUES (?, ?, 'MONDAY',"
+            + " current_date + 30, now(), now())",
+        office,
+        preferring);
+    jdbcTemplate.update(
+        "INSERT INTO customer_demand_condition (customer_id, deal_type) VALUES (?, 'JEONSE')",
+        archived);
+    mockMvc
+        .perform(deleteAs("/api/customers/" + archived, cookie))
+        .andExpect(status().isNoContent());
+    mockMvc
+        .perform(jsonPostAs("/api/customers/" + archived + "/restore", "{}", cookie))
+        .andExpect(status().isOk());
+    jdbcTemplate.update("DELETE FROM customer_demand_condition WHERE customer_id = ?", archived);
+
+    JsonNode result = cancel(cookie, batchId);
+
+    assertThat(result.get("cancelledCount").asInt()).isEqualTo(1);
+    Map<Long, String> reasons = new java.util.HashMap<>();
+    result
+        .get("notCancelled")
+        .forEach(row -> reasons.put(row.get("entityId").longValue(), row.get("reason").asString()));
+    assertThat(reasons)
+        .containsEntry(suppressed, "EXTERNAL_LINK")
+        .containsEntry(mailed, "EXTERNAL_LINK")
+        .containsEntry(preferring, "FOLLOW_UP_EDIT")
+        .containsEntry(archived, "FOLLOW_UP_EDIT")
+        .hasSize(4);
+    assertThat(count("guest_email_suppression")).isEqualTo(1);
+    assertThat(count("guest_email_delivery_feedback")).isEqualTo(1);
+    assertThat(count("customer_visit_preference")).isEqualTo(1);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM entity_lifecycle_event WHERE customer_id = ?"
+                    + " AND event_type IN ('ARCHIVED', 'RESTORED')",
+                Long.class,
+                archived))
+        .isEqualTo(2);
+  }
+
+  @Test
   void 가져온_매물에_문의나_공유를_연결하면_취소하지_않는다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);

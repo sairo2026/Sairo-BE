@@ -308,8 +308,49 @@ class CalendarIntegrationTest extends CustomerIntegrationTestBase {
             Long.class);
     feeTransaction(fee, "RECEIPT", 90, receipt, member);
     assertThat(feeDone(cookie)).isFalse();
-    feeRevision(fee, "ADJUSTED", "2027-06-01", 10, member);
+    feeRevision(fee, "ADJUSTED", LocalDate.now().plusYears(1).toString(), 10, member);
     assertThat(feeDone(cookie)).isFalse();
+  }
+
+  @Test
+  void 계약의_잔금일이_없거나_다르면_잔금_납부_일정을_따로_보이고_같으면_한_번만_보인다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long property = createProperty(cookie, "잔금 매물", categoryIdOf("APARTMENT"));
+    long undecided = contract(owner, property, "SIGNED");
+    jdbcTemplate.update("UPDATE contract SET balance_due_date = NULL WHERE id = ?", undecided);
+    long different = contract(owner, property, "SIGNED");
+    long same = contract(owner, property, "SIGNED");
+    for (Object[] row :
+        new Object[][] {
+          {undecided, "2027-01-11"}, {different, "2027-01-12"}, {same, "2027-01-20"}
+        }) {
+      jdbcTemplate.update(
+          "INSERT INTO contract_payment_schedule (contract_id, installment_type, scheduled_date,"
+              + " scheduled_amount) VALUES (?, 'BALANCE', CAST(? AS date), 900)",
+          row);
+    }
+
+    JsonNode items = get("/api/calendar/items?" + RANGE, cookie).get("items");
+
+    List<String> balances = new ArrayList<>();
+    items.forEach(
+        item -> {
+          if (List.of("PAYMENT_DUE", "BALANCE_DUE").contains(item.get("kind").asString())) {
+            balances.add(
+                item.get("kind").asString()
+                    + " "
+                    + item.get("date").asString()
+                    + " "
+                    + item.get("parentId").longValue());
+          }
+        });
+    assertThat(balances)
+        .containsExactlyInAnyOrder(
+            "PAYMENT_DUE 2027-01-11 " + undecided,
+            "PAYMENT_DUE 2027-01-12 " + different,
+            "BALANCE_DUE 2027-01-20 " + different,
+            "BALANCE_DUE 2027-01-20 " + same);
   }
 
   @Test

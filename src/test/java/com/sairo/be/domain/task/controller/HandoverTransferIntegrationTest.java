@@ -409,6 +409,47 @@ class HandoverTransferIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(manager("customer", "managing_membership_id", kept)).isEqualTo(fromId());
   }
 
+  private void mergeTakingManager(long primary, long merged) throws Exception {
+    mockMvc
+        .perform(
+            jsonPostAs(
+                    "/api/customers/merge",
+                    "{\"primaryCustomerId\":"
+                        + primary
+                        + ",\"mergedCustomerId\":"
+                        + merged
+                        + ",\"conflictResolutionNote\":\"같은 사람\",\"mergedCustomerVersion\":"
+                        + customerVersion(merged)
+                        + ",\"fieldChoices\":{\"managingMembershipId\":\"MERGED\"}}",
+                    cookie)
+                .header("If-Match", String.valueOf(customerVersion(primary))))
+        .andExpect(status().isOk());
+  }
+
+  @Test
+  void 위임한_고객의_담당이_병합으로_바뀌면_돌려받기가_덮어쓰지_않는다() throws Exception {
+    long customer = insertCustomer(office, fromId(), "고객");
+    long delegation =
+        ok(TRANSFER, body("LEAVE", leave(), item("CUSTOMER", customer, customerVersion(customer))))
+            .get("delegationId")
+            .longValue();
+    long other = owner.membership().getId();
+    mergeTakingManager(customer, insertCustomer(office, other, "대표가 맡은 고객"));
+    mergeTakingManager(customer, insertCustomer(office, toId(), "다시 맡긴 고객"));
+    assertThat(manager("customer", "managing_membership_id", customer)).isEqualTo(toId());
+
+    JsonNode returned = giveBack(delegation);
+
+    assertThat(results(returned)).containsEntry("CUSTOMER" + customer, "ASSIGNEE_CHANGED");
+    assertThat(manager("customer", "managing_membership_id", customer)).isEqualTo(toId());
+    assertThat(
+            count(
+                "SELECT count(*) FROM work_assignment_event WHERE action = 'ASSIGN' AND"
+                    + " target_id = ?",
+                customer))
+        .isEqualTo(2);
+  }
+
   @Test
   void 위임한_고객을_지우면_위임_항목과_최근_기록이_남지_않는다() throws Exception {
     long gone = insertCustomer(office, fromId(), "지울 고객");

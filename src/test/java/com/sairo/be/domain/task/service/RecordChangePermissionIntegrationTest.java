@@ -59,8 +59,7 @@ class RecordChangePermissionIntegrationTest extends CustomerIntegrationTestBase 
               jdbcTemplate.execute(
                   "REVOKE ALL ON SEQUENCE record_change_event_id_seq FROM " + ROLE);
               if (granted) {
-                jdbcTemplate.execute(
-                    "GRANT SELECT, INSERT, DELETE ON record_change_event TO " + ROLE);
+                jdbcTemplate.execute("GRANT SELECT, INSERT ON record_change_event TO " + ROLE);
                 jdbcTemplate.execute(
                     "GRANT USAGE ON SEQUENCE record_change_event_id_seq TO " + ROLE);
               }
@@ -95,10 +94,9 @@ class RecordChangePermissionIntegrationTest extends CustomerIntegrationTestBase 
   }
 
   @Test
-  void 이력_표_권한이_없는_역할은_수정과_삭제가_실패하고_아무것도_바뀌지_않는다() {
+  void 이력_표_권한이_없는_역할은_수정이_실패하고_아무것도_바뀌지_않는다() {
     denied(this::editCustomer);
     denied(this::editProperty);
-    denied(this::deleteCustomer);
 
     assertThat(count("SELECT count(*) FROM customer WHERE id = ? AND name = '권한 고객'", customer))
         .isEqualTo(1);
@@ -108,7 +106,17 @@ class RecordChangePermissionIntegrationTest extends CustomerIntegrationTestBase 
   }
 
   @Test
-  void 이력_표_권한을_받은_역할은_수정하고_이력을_남기고_삭제하면_함께_지운다() {
+  void 이력_표_권한이_없는_역할도_고객을_삭제할_수_있다() {
+    asMemberRole(
+        false,
+        () -> {
+          deleteCustomer();
+          assertThat(count("SELECT count(*) FROM customer WHERE id = ?", customer)).isZero();
+        });
+  }
+
+  @Test
+  void 읽기와_추가_권한만_받은_역할은_수정하고_이력을_남기고_삭제하면_함께_지운다() {
     asMemberRole(
         true,
         () -> {

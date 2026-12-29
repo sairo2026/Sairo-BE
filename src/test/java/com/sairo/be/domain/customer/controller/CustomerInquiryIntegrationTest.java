@@ -145,6 +145,75 @@ class CustomerInquiryIntegrationTest extends CustomerIntegrationTestBase {
     mockMvc.perform(authedGet(url(customer), cookieOf(deputy))).andExpect(status().isForbidden());
   }
 
+  private void merge(long primary, long merged) throws Exception {
+    mockMvc
+        .perform(
+            jsonPostAs(
+                    "/api/customers/merge",
+                    "{\"primaryCustomerId\":"
+                        + primary
+                        + ",\"mergedCustomerId\":"
+                        + merged
+                        + ",\"conflictResolutionNote\":\"같은 사람\",\"mergedCustomerVersion\":"
+                        + customerVersion(merged)
+                        + "}",
+                    cookie)
+                .header("If-Match", String.valueOf(customerVersion(primary))))
+        .andExpect(status().isOk());
+  }
+
+  private void saveHours(long id, String day, String note) throws Exception {
+    mockMvc
+        .perform(
+            jsonPutAs(
+                "/api/customers/" + id + "/contact-hours",
+                "{\"windows\":[{\"day\":\""
+                    + day
+                    + "\",\"from\":\"10:00\",\"to\":\"12:00\"}],\"note\":\""
+                    + note
+                    + "\"}",
+                cookie,
+                null))
+        .andExpect(status().isOk());
+  }
+
+  @Test
+  void 합친_뒤에도_연락_가능_시간이_사라지지_않고_남은_고객의_값을_먼저_보인다() throws Exception {
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    long first = insertCustomer(office, member, "먼저 합친 고객");
+    long second = insertCustomer(office, member, "나중에 합친 고객");
+    String hours = "/api/customers/" + customer + "/contact-hours";
+    saveHours(first, "MON", "첫 고객");
+    merge(customer, first);
+    mockMvc
+        .perform(authedGet(hours, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.windows[0].day").value("MON"))
+        .andExpect(jsonPath("$.note").value("첫 고객"))
+        .andExpect(jsonPath("$.sourceCustomerId").value(first))
+        .andExpect(jsonPath("$.version").value(0))
+        .andExpect(jsonPath("$.mergedHours.length()").value(0));
+
+    saveHours(second, "TUE", "둘째 고객");
+    saveHours(customer, "FRI", "남는 고객");
+    merge(customer, second);
+    mockMvc
+        .perform(authedGet(hours, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.windows[0].day").value("FRI"))
+        .andExpect(jsonPath("$.note").value("남는 고객"))
+        .andExpect(jsonPath("$.sourceCustomerId").doesNotExist())
+        .andExpect(jsonPath("$.version").value(1))
+        .andExpect(jsonPath("$.mergedHours.length()").value(2))
+        .andExpect(jsonPath("$.mergedHours[0].customerId").value(second))
+        .andExpect(jsonPath("$.mergedHours[0].windows[0].day").value("TUE"))
+        .andExpect(jsonPath("$.mergedHours[1].note").value("첫 고객"));
+    assertThat(
+            jdbcTemplate.queryForObject("SELECT count(*) FROM customer_contact_hours", Long.class))
+        .isEqualTo(3);
+  }
+
   @Test
   void 연락_가능_시간은_버전을_맞춰_저장한다() throws Exception {
     String hours = "/api/customers/" + customer + "/contact-hours";

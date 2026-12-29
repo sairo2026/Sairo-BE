@@ -33,6 +33,7 @@ class ClosedFeatureIntegrationTest extends CustomerIntegrationTestBase {
     registry.add("sairo.record-scope.settings-enabled", () -> "false");
     registry.add("sairo.quick-record.unclassified-property-enabled", () -> "false");
     registry.add("sairo.task.site-visit-kind-enabled", () -> "false");
+    registry.add("sairo.work.handoff-enabled", () -> "false");
   }
 
   @BeforeEach
@@ -65,6 +66,10 @@ class ClosedFeatureIntegrationTest extends CustomerIntegrationTestBase {
         .andExpect(jsonPath("$.changeHistory").value(true))
         .andExpect(jsonPath("$.recordScope").value(false))
         .andExpect(jsonPath("$.myRecordScope").value("ALL"))
+        .andExpect(jsonPath("$.openTasks").value(false))
+        .andExpect(jsonPath("$.workDelegation").value(false))
+        .andExpect(jsonPath("$.taskCreateRetry").value(false))
+        .andExpect(jsonPath("$.handoverPreview").value(true))
         .andExpect(jsonPath("$.quickRecords").value(true));
     assertError(
         mockMvc.perform(jsonPostAs(url + "/inquiries", "{\"role\":\"DEMAND\"}", cookie)),
@@ -125,6 +130,77 @@ class ClosedFeatureIntegrationTest extends CustomerIntegrationTestBase {
     mockMvc.perform(jsonPostAs(url + "/preview", body, cookie)).andExpect(status().isOk());
     assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM office_record_scope", Long.class))
         .isZero();
+  }
+
+  private long openTask(long assignee) {
+    long task =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO task (office_id, title, assignee_membership_id, due_date) VALUES (?,"
+                + " '맡을 업무', ?, '2027-01-05') RETURNING id",
+            Long.class,
+            owner.office().getId(),
+            assignee);
+    jdbcTemplate.update(
+        "INSERT INTO open_task (task_id, office_id, opened_by_membership_id, opened_at) VALUES"
+            + " (?, ?, ?, now())",
+        task,
+        owner.office().getId(),
+        assignee);
+    return task;
+  }
+
+  @Test
+  void 업무_넘기기가_닫혀_있으면_나눠_맡기와_휴가_위임을_막고_올린_업무는_내릴_수_있다() throws Exception {
+    long member = owner.membership().getId();
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long waiting = openTask(member);
+    long customer = insertCustomer(owner.office().getId(), member, "넘길 고객");
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(
+                "/api/tasks/open", "{\"title\":\"새 업무\",\"dueDate\":\"2027-01-05\"}", cookie)),
+        ErrorCode.FEATURE_NOT_OPEN);
+    for (String action : List.of("open", "take", "put-back")) {
+      assertError(
+          mockMvc.perform(
+              jsonPostAs("/api/tasks/" + waiting + "/" + action, "", cookie)
+                  .header("If-Match", "1")),
+          ErrorCode.FEATURE_NOT_OPEN);
+    }
+    mockMvc
+        .perform(authedGet("/api/tasks/open", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items").isEmpty());
+    mockMvc
+        .perform(authedGet("/api/tasks/" + waiting, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.openTask").doesNotExist());
+    mockMvc
+        .perform(deleteAs("/api/tasks/" + waiting + "/open", cookie).header("If-Match", "1"))
+        .andExpect(status().isOk());
+
+    String transfer =
+        "{\"fromMembershipId\":"
+            + member
+            + ",\"toMembershipId\":"
+            + agent.membership().getId()
+            + ",\"mode\":\"%s\"%s,\"items\":[{\"targetType\":\"CUSTOMER\",\"targetId\":"
+            + customer
+            + ",\"version\":1}]}";
+    String url = "/api/work/handover/transfer";
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(url, transfer.formatted("LEAVE", ",\"returnOn\":\"2099-01-01\""), cookie)),
+        ErrorCode.FEATURE_NOT_OPEN);
+    assertError(
+        mockMvc.perform(jsonPostAs("/api/work/handover/delegations/1/return", "", cookie)),
+        ErrorCode.FEATURE_NOT_OPEN);
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM work_delegation", Long.class))
+        .isZero();
+    mockMvc
+        .perform(jsonPostAs(url, transfer.formatted("TRANSFER", ""), cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.moved").value(1));
   }
 
   @Test
