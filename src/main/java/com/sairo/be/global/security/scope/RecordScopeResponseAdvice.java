@@ -17,14 +17,14 @@ import org.springframework.http.server.ServerHttpRequest;
 import org.springframework.http.server.ServerHttpResponse;
 import org.springframework.http.server.ServletServerHttpRequest;
 import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.web.bind.annotation.ControllerAdvice;
+import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseBodyAdvice;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 @Profile("!migrate")
-@ControllerAdvice
+@Component
 public class RecordScopeResponseAdvice implements ResponseBodyAdvice<Object> {
 
   private static final List<String> CUSTOMER_CONTACTS = List.of("phone", "secondaryPhone");

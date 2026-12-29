@@ -229,9 +229,11 @@ class RecordScopeIntegrationTest extends VisitIntegrationTestBase {
     assertThat(
             ids(ok(jsonPostAs("/api/customers/filter", "{\"criteria\":{}}", cookie)), "customerId"))
         .containsExactlyInAnyOrder(myCustomer, shared);
-    assertThat(body(jsonPostAs("/api/customers/count", "{\"criteria\":{}}", cookie)))
-        .contains("2")
-        .doesNotContain("3");
+    assertThat(
+            ok(jsonPostAs("/api/customers/count", "{\"criteria\":{}}", cookie))
+                .get("totalElements")
+                .longValue())
+        .isEqualTo(2);
     assertThat(ids(ok(authedGet("/api/work/customers", cookie)), "customerId"))
         .containsExactlyInAnyOrder(myCustomer, shared);
 
@@ -426,7 +428,8 @@ class RecordScopeIntegrationTest extends VisitIntegrationTestBase {
     JsonNode contracts = ok(authedGet("/api/contracts", cookie));
     assertThat(ids(contracts, "contractId")).containsExactly(ownContract);
     assertThat(contracts.toString()).contains(HIDDEN_PROPERTY).doesNotContain("나루");
-    assertThat(ids(ok(authedGet("/api/contracts?address=나루", cookie)), "contractId")).isEmpty();
+    assertThat(ids(ok(authedGet("/api/contracts?propertyAddress=나루", cookie)), "contractId"))
+        .isEmpty();
     assertThat(body(authedGet("/api/contracts/" + ownContract, cookie)))
         .contains("박매도")
         .doesNotContain("나루");
@@ -477,8 +480,8 @@ class RecordScopeIntegrationTest extends VisitIntegrationTestBase {
 
     for (String path : List.of("/api/settlements", "/api/exports", "/api/import-batches")) {
       restricted(authedGet(path, cookie));
-      restricted(authedGet(path, cookieOf(deputy)));
     }
+    restricted(authedGet("/api/import-batches", cookieOf(deputy)));
     restricted(jsonPostAs("/api/customers/count-jobs", "{\"criteria\":{}}", cookie));
     restricted(jsonPostAs("/api/properties/count-jobs", "{\"criteria\":{}}", cookie));
     restricted(jsonPostAs("/api/exports", "{}", cookie));

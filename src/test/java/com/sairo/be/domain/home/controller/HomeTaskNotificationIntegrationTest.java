@@ -339,13 +339,9 @@ class HomeTaskNotificationIntegrationTest extends VisitOutcomeTestBase {
     TestData.Staff deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
     Cookie cookie = cookieOf(owner);
     long taskId =
-        createTask(cookie, agent.membership().getId(), "한 건 업무", today())
-            .get("taskId")
-            .longValue();
+        createTask(cookie, agent.membership().getId(), "한 건 업무", today()).get("taskId").longValue();
     long deputyTask =
-        createTask(cookie, deputy.membership().getId(), "보조 업무", today())
-            .get("taskId")
-            .longValue();
+        createTask(cookie, deputy.membership().getId(), "보조 업무", today()).get("taskId").longValue();
 
     for (Cookie viewer : List.of(cookie, cookieOf(agent))) {
       JsonNode listed =

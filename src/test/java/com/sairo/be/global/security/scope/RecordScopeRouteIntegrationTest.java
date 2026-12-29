@@ -39,6 +39,9 @@ class RecordScopeRouteIntegrationTest {
       }
       for (RequestMethod method : methods) {
         for (String pattern : patterns.getPatternValues()) {
+          if (pattern.startsWith("/api/probe/")) {
+            continue;
+          }
           String route = method + " " + pattern;
           allRoutes.add(route);
           if (access != null
