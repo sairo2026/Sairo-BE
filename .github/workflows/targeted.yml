@@ -59,7 +59,7 @@ jobs:
             com.sairo.be.domain.property.controller.*
             com.sairo.be.domain.contract.*
             com.sairo.be.domain.home.*
-            com.sairo.be.domain.legal.service.OfficeDataPurger*
+            com.sairo.be.domain.legal.*
             com.sairo.be.domain.office.service.*Handover*
             com.sairo.be.domain.task.*
             com.sairo.be.demo.*
