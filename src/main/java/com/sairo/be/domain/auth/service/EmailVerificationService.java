@@ -17,6 +17,7 @@ import com.sairo.be.global.security.SignedTicketService;
 import com.sairo.be.global.security.SignedTicketService.IssuedTicket;
 import com.sairo.be.global.security.TicketType;
 import com.sairo.be.global.security.access.LaunchAccess;
+import com.sairo.be.global.support.ContactMasking;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.global.support.TimeRules;
@@ -48,6 +49,7 @@ public class EmailVerificationService {
   private final RequestRateLimiter rateLimiter;
   private final Clock clock;
   private final LaunchAccess launchAccess;
+  private final AuthBackgroundTasks backgroundTasks;
 
   public EmailVerificationService(
       AppUserRepository appUserRepository,
@@ -57,7 +59,8 @@ public class EmailVerificationService {
       SignedTicketService ticketService,
       RequestRateLimiter rateLimiter,
       Clock clock,
-      LaunchAccess launchAccess) {
+      LaunchAccess launchAccess,
+      AuthBackgroundTasks backgroundTasks) {
     this.appUserRepository = appUserRepository;
     this.tokenRepository = tokenRepository;
     this.tokenIssuer = tokenIssuer;
@@ -66,6 +69,7 @@ public class EmailVerificationService {
     this.rateLimiter = rateLimiter;
     this.clock = clock;
     this.launchAccess = launchAccess;
+    this.backgroundTasks = backgroundTasks;
   }
 
   public static String normalizeEmail(String email) {
@@ -77,35 +81,56 @@ public class EmailVerificationService {
     String email = normalizeEmail(rawEmail);
     rateLimiter.hit(AuthRateLimits.EMAIL_SEND_INTERVAL, email);
     rateLimiter.hit(AuthRateLimits.EMAIL_SEND_HOURLY, email);
-    boolean recoveryOnly =
-        purpose == EmailVerificationPurpose.SIGNUP && !launchAccess.availability().memberSignup();
-    if (recoveryOnly) {
-      // 기존 계정 찾기도 같은 인증을 사용한다.
-      if (!appUserRepository.existsByEmailAndEmailVerifiedAtIsNotNullAndAccountStatus(
-          email, AccountStatus.ACTIVE)) {
-        return new VerificationSendResponse(true, (int) AuthRateLimits.RESEND_INTERVAL.toSeconds());
-      }
-    } else if (purpose != EmailVerificationPurpose.SIGNUP
-        && appUserRepository.existsByEmail(email)) {
-      throw new BusinessException(ErrorCode.EMAIL_ALREADY_REGISTERED);
+    boolean signup = purpose == EmailVerificationPurpose.SIGNUP;
+    if (signup && !launchAccess.availability().memberSignup()) {
+      backgroundTasks.run("signup-email-recovery", () -> sendRecoveryLink(email));
+      return accepted(email, null);
     }
     String token = tokenIssuer.issue(userId, email, purpose);
-    try {
+    if (signup) {
+      backgroundTasks.run("signup-email-link", () -> sendCurrentSignupLink(email, token));
+    } else {
       mailComposer.sendVerificationLink(email, purpose, token);
-    } catch (MailDeliveryException e) {
-      if (purpose != EmailVerificationPurpose.SIGNUP) {
-        throw e;
-      }
-      log.warn("가입·계정 복구 인증 메일 발송 실패 permanent={} code={}", e.isPermanent(), e.code());
     }
-    return new VerificationSendResponse(
-        true,
-        (int) AuthRateLimits.RESEND_INTERVAL.toSeconds(),
-        recoveryOnly ? null : statusTicket(purpose, token));
+    return accepted(email, statusTicket(purpose, token));
   }
 
   public VerificationSendResponse sendLink(Long userId, String rawEmail) {
     return send(userId, EmailVerificationPurpose.LINK, rawEmail);
+  }
+
+  private void sendRecoveryLink(String email) {
+    if (appUserRepository.existsByEmailAndEmailVerifiedAtIsNotNullAndAccountStatus(
+        email, AccountStatus.ACTIVE)) {
+      sendSignupLink(email, tokenIssuer.issue(null, email, EmailVerificationPurpose.SIGNUP));
+    }
+  }
+
+  private void sendCurrentSignupLink(String email, String token) {
+    if (tokenRepository
+        .findByTokenHash(HmacSupport.sha256Hex(token))
+        .filter(stored -> stored.stateAt(clock.instant()) == EmailVerificationToken.State.PENDING)
+        .isEmpty()) {
+      log.info("AUTH_BACKGROUND_STALE task=signup-email-link");
+      return;
+    }
+    sendSignupLink(email, token);
+  }
+
+  private void sendSignupLink(String email, String token) {
+    try {
+      mailComposer.sendVerificationLink(email, EmailVerificationPurpose.SIGNUP, token);
+    } catch (MailDeliveryException e) {
+      log.warn("가입·계정 복구 인증 메일 발송 실패 permanent={} code={}", e.isPermanent(), e.code());
+    }
+  }
+
+  private static VerificationSendResponse accepted(String email, String statusTicket) {
+    return new VerificationSendResponse(
+        true,
+        (int) AuthRateLimits.RESEND_INTERVAL.toSeconds(),
+        statusTicket,
+        ContactMasking.email(email));
   }
 
   @Transactional(readOnly = true)

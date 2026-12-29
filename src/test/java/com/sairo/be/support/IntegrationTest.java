@@ -29,6 +29,8 @@ import org.springframework.test.context.TestPropertySource;
       "sairo.migration.import-executor=sync",
       "sairo.billing.held-order-release-enabled=true",
       "sairo.support.scan-dispatch=manual",
+      "sairo.auth.background-dispatch=sync",
+      "sairo.auth.login-failure-floor=0ms",
       "sairo.count-job.office-interval-seconds=0"
     })
 public @interface IntegrationTest {}

@@ -47,10 +47,10 @@ public class RequestLatencyFilter extends OncePerRequestFilter {
     try {
       filterChain.doFilter(request, response);
     } finally {
-      record(
-          RequestLatencyGroups.of(pattern(request)),
-          RequestLatencyGroups.kind(request.getMethod()),
-          System.nanoTime() - startedAt);
+      String group = RequestLatencyGroups.of(pattern(request));
+      String kind = RequestLatencyGroups.kind(request.getMethod());
+      RequestCompletion.whenAnswered(
+          request, () -> record(group, kind, System.nanoTime() - startedAt));
     }
   }
 

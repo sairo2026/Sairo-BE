@@ -70,6 +70,14 @@ jobs:
             *OfficeSubprocessing*
             *SubprocessingConsent*
             *domain.auth.*
+            *RedisAuthenticatedIntegrationTest
+            *global.web.*
+            *global.port.prod.*
+            *LaunchAccessIntegrationTest
+            *SecurityHeadersTest
+            *OpsDeletionQueueIntegrationTest
+            *RetentionGroupPurgerIntegrationTest
+            *LegalRetentionBatchIntegrationTest
             *OfficeInfoIntegrationTest
             *DeletionEffectIntegrationTest
             *domain.legal.seed.*

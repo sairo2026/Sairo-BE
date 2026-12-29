@@ -199,6 +199,7 @@ public class DeletionTargetService {
                   "UPDATE app_user SET email = NULL, password_hash = NULL, email_verified_at ="
                       + " NULL, kakao_reference_email = NULL, phone = NULL, phone_verified_at ="
                       + " NULL, kakao_provider_key = 'deleted-' || id, name = '탈퇴한 구성원',"
+                      + " email_linked_at = NULL, kakao_linked_at = NULL,"
                       + " failed_login_locked_until = NULL WHERE id = :id AND account_status ="
                       + " 'WITHDRAWN'")
               .param("id", targetId)
