@@ -186,7 +186,7 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
         property);
     jdbcTemplate.update(
         "UPDATE property SET managing_membership_id = ? WHERE id = ?", me, ownProperty);
-    insertOffer(property, "SALE", "ACTIVE", 500_000_000L, null, null);
+    insertOffer(property, "SALE", "AVAILABLE", 500_000_000L, null, null);
     linkOwnerOccupant(office, property, customer, "OWNER", today.minusDays(30).toString());
     long consultation = createConsultationRow(customer, them, "FOLLOWUP");
     long condition =
