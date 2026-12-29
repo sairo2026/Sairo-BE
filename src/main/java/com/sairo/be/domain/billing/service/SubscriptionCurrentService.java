@@ -6,6 +6,7 @@ import com.sairo.be.domain.auth.entity.TermsAgreement;
 import com.sairo.be.domain.auth.repository.TermsAgreementRepository;
 import com.sairo.be.domain.billing.dto.response.SubscriptionCurrentResponse;
 import com.sairo.be.domain.billing.entity.BillingCustomer;
+import com.sairo.be.domain.billing.entity.InvoiceStatus;
 import com.sairo.be.domain.billing.entity.Subscription;
 import com.sairo.be.domain.billing.entity.SubscriptionPurchaseConsent;
 import com.sairo.be.domain.billing.entity.SubscriptionStatus;
@@ -15,6 +16,7 @@ import com.sairo.be.domain.billing.repository.BillingQueryRepository.ApprovedAgr
 import com.sairo.be.domain.billing.repository.BillingQueryRepository.FlatRateTerms;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository.LatestInvoiceRow;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository.LaunchPaidPromotionTerms;
+import com.sairo.be.domain.billing.repository.HeldChargeOrders;
 import com.sairo.be.domain.billing.repository.PromotionRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionPurchaseConsentRepository;
 import com.sairo.be.domain.billing.service.PriceScheduleSelector.PriceSelection;
@@ -23,6 +25,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -46,6 +49,7 @@ public class SubscriptionCurrentService {
   private final PromotionRepository promotionRepository;
   private final VatCalculator vatCalculator;
   private final BillingKeyService billingKeyService;
+  private final HeldChargeOrders heldOrders;
 
   public SubscriptionCurrentService(
       BillingContextService context,
@@ -58,7 +62,8 @@ public class SubscriptionCurrentService {
       TermsCatalogService termsCatalogService,
       PromotionRepository promotionRepository,
       VatCalculator vatCalculator,
-      BillingKeyService billingKeyService) {
+      BillingKeyService billingKeyService,
+      HeldChargeOrders heldOrders) {
     this.context = context;
     this.priceSelector = priceSelector;
     this.purchaseQuote = purchaseQuote;
@@ -70,6 +75,7 @@ public class SubscriptionCurrentService {
     this.promotionRepository = promotionRepository;
     this.vatCalculator = vatCalculator;
     this.billingKeyService = billingKeyService;
+    this.heldOrders = heldOrders;
   }
 
   public SubscriptionCurrentResponse current(StaffPrincipal principal) {
@@ -191,6 +197,9 @@ public class SubscriptionCurrentService {
             : null;
 
     Optional<LatestInvoiceRow> latest = queryRepository.findLatestInvoice(officeId);
+    List<Long> onHold =
+        heldOrders.invoicesBlockingPayment(
+            subscription.getId(), !pastDue && status != SubscriptionStatus.ACTIVE);
     ErrorCode blockedReason = billingKeyService.registrationBlockedReason(officeId);
 
     return new SubscriptionCurrentResponse(
@@ -219,16 +228,11 @@ public class SubscriptionCurrentService {
             : null,
         toDisplayOffset(cancellation.orElse(null)),
         queryRepository.outstandingAmount(officeId),
-        retryTarget && !refundClosed && !queryRepository.hasInProgressPayment(officeId),
-        latest
-            .map(
-                row ->
-                    new SubscriptionCurrentResponse.LatestInvoice(
-                        row.id(),
-                        row.status(),
-                        toDisplayOffset(row.nextRetryAt()),
-                        row.lastFailureCategory()))
-            .orElse(null),
+        retryTarget
+            && !refundClosed
+            && onHold.isEmpty()
+            && !queryRepository.hasInProgressInvoice(officeId),
+        latestInvoice(latest, onHold),
         paymentMethod,
         new SubscriptionCurrentResponse.Readiness(
             hasPrice && hasValidConsent(subscription, consentAmount),
@@ -250,6 +254,25 @@ public class SubscriptionCurrentService {
             ? SubscriptionCurrentResponse.PlanBasis.STORED
             : SubscriptionCurrentResponse.PlanBasis.MEMBER_COUNT,
         contract.map(FlatRateTerms::planCode).orElse(null));
+  }
+
+  private static SubscriptionCurrentResponse.LatestInvoice latestInvoice(
+      Optional<LatestInvoiceRow> latest, List<Long> onHold) {
+    if (!onHold.isEmpty()) {
+      Long invoiceId =
+          latest.map(LatestInvoiceRow::id).filter(onHold::contains).orElseGet(onHold::getLast);
+      return new SubscriptionCurrentResponse.LatestInvoice(
+          invoiceId, InvoiceStatus.VERIFYING.name(), null, null);
+    }
+    return latest
+        .map(
+            row ->
+                new SubscriptionCurrentResponse.LatestInvoice(
+                    row.id(),
+                    row.status(),
+                    toDisplayOffset(row.nextRetryAt()),
+                    row.lastFailureCategory()))
+        .orElse(null);
   }
 
   private Long prePaymentAmount(Long officeId, Subscription subscription) {

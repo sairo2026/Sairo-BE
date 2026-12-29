@@ -341,8 +341,21 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
         .containsExactly(
             org.assertj.core.groups.Tuple.tuple(
                 Type.CHARGE_ORDER_ON_HOLD, Severity.CRITICAL, "invoice:" + invoice));
+    jdbcTemplate.update(
+        "INSERT INTO billing_reconciliation_entry (business_date, source_type, pg_order_id,"
+            + " invoice_id, office_id, internal_amount, status) VALUES (DATE '2027-01-05',"
+            + " 'PG_QUERY', 'ORDER-U1', ?, ?, 33000, 'VERIFYING')",
+        invoice,
+        owner.office().getId());
+    assertThat(detect(NOW))
+        .singleElement()
+        .satisfies(
+            alert ->
+                assertThat(alert.detail())
+                    .contains("/ops/billing/reconciliation?businessDate=2027-01-05 "));
     assertThat(service.scan(NOW).opened()).isEqualTo(1);
 
+    jdbcTemplate.update("UPDATE billing_reconciliation_entry SET resolved_at = now()");
     jdbcTemplate.update(
         "UPDATE billing_charge_attempt SET result = 'FAILED', failure_category = 'OTHER',"
             + " failure_reason = 'REJECT_CARD_COMPANY', resolved_at = ?",

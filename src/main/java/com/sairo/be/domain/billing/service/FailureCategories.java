@@ -75,9 +75,7 @@ public final class FailureCategories {
           "EXCEED_MAX_ONE_DAY_WITHDRAW_AMOUNT",
           "EXCEED_MAX_ONE_TIME_WITHDRAW_AMOUNT",
           "KYC_BLOCKED",
-          "STUB_DECLINED",
-          "ABORTED",
-          "EXPIRED");
+          "STUB_DECLINED");
 
   private static final List<Duration> RETRY_OFFSETS =
       List.of(Duration.ofHours(1), Duration.ofDays(3), Duration.ofDays(7));

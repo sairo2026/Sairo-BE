@@ -438,7 +438,12 @@ public class ReconciliationAlertService {
     String entry =
         order.entryId() == null
             ? "대사 항목 없음"
-            : "영업일 " + order.entryDate() + " 대사 항목 " + order.entryId();
+            : "영업일 "
+                + order.entryDate()
+                + " 대사 항목 "
+                + order.entryId()
+                + " 이동 /ops/billing/reconciliation?businessDate="
+                + order.entryDate();
     return entry
         + " 결제액 "
         + order.amount()

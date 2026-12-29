@@ -856,13 +856,19 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
         "CARD_PROCESSING_ERROR",
         "NOT_FOUND",
         "FDS_ERROR",
-        "EXCEED_UNKNOWN_CASE"
+        "EXCEED_UNKNOWN_CASE",
+        "ABORTED",
+        "EXPIRED"
       })
   void anUnclearFailureIsNeverSentAgainUntilTheOperatorReleasesIt(String code) {
     Office office = readyToPay();
     StaffPrincipal principal = office.principal();
     payWithUnclearFailure(principal, code);
+    clock.runFrom(clock.instant().plus(Duration.ofMinutes(10)));
+    assertThat(chargeService.reconcile(onlyInvoice())).isEmpty();
     assertStillHeld(principal, 1);
+    assertThat(subscriptionCurrent.current(principal).latestInvoice().status())
+        .isEqualTo("VERIFYING");
     replaceCard(office);
     conversions.consent(principal, consent(conversions.status(principal)), null);
     assertBusiness(() -> pay(principal), ErrorCode.PAYMENT_VERIFYING);

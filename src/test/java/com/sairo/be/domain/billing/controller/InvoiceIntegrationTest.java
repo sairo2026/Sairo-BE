@@ -163,10 +163,10 @@ class InvoiceIntegrationTest extends BillingIntegrationTestBase {
             .insert();
     jdbcTemplate.update(
         "INSERT INTO billing_charge_attempt (pg_environment, pg_merchant_id, pg_credential_ref,"
-            + " invoice_id, attempt_no, result, failure_category, pg_order_id, idempotency_key,"
-            + " attempted_at, pg_receipt_url) VALUES ('TEST', 'sairo-stub',"
-            + " 'sairo-stub-credential', ?, 1, 'FAILED', 'INSUFFICIENT_FUNDS', 'ORD-20270701-01',"
-            + " ?, ?, 'https://dashboard.tosspayments.com/invalid')",
+            + " invoice_id, attempt_no, result, failure_category, failure_reason, pg_order_id,"
+            + " idempotency_key, attempted_at, pg_receipt_url) VALUES ('TEST', 'sairo-stub',"
+            + " 'sairo-stub-credential', ?, 1, 'FAILED', 'INSUFFICIENT_FUNDS',"
+            + " 'REJECT_CARD_PAYMENT', 'ORD-20270701-01', ?, ?, 'https://dashboard.tosspayments.com/invalid')",
         invoiceId,
         java.util.UUID.randomUUID().toString(),
         Timestamp.from(Instant.parse("2027-07-01T00:00:05Z")));
@@ -267,5 +267,46 @@ class InvoiceIntegrationTest extends BillingIntegrationTestBase {
   void 청구서_목록과_상세는_대표만_조회할_수_있다() throws Exception {
     assertOwnerOnly(getRequest(LIST_URL));
     assertOwnerOnly(getRequest(LIST_URL + "/1"));
+  }
+
+  @Test
+  void 결과를_모르는_주문이_있는_미납_청구서는_목록과_상세에서_확인_중이고_재시도를_안내하지_않는다() throws Exception {
+    long failed = invoice("FAILED", 39_900, "2027-05-01T00:00:00Z", "2027-06-01T00:00:00Z");
+    long cancelled = invoice("CANCELLED", 39_900, "2027-06-01T00:00:00Z", "2027-07-01T00:00:00Z");
+    long declined = invoice("FAILED", 39_900, "2027-07-01T00:00:00Z", "2027-08-01T00:00:00Z");
+    failedAttempt(failed, "NOT_FOUND");
+    failedAttempt(cancelled, "UNKNOWN");
+    failedAttempt(declined, "REJECT_CARD_PAYMENT");
+    jdbcTemplate.update("UPDATE billing_invoice SET next_retry_at = now() WHERE status = 'FAILED'");
+
+    mockMvc
+        .perform(getRequest(LIST_URL).apply(cookieOf(owner)))
+        .andExpect(jsonPath("$.items[0].status").value("FAILED"))
+        .andExpect(jsonPath("$.items[1].status").value("VERIFYING"))
+        .andExpect(jsonPath("$.items[2].status").value("VERIFYING"));
+    mockMvc
+        .perform(getRequest(LIST_URL + "/" + failed).apply(cookieOf(owner)))
+        .andExpect(jsonPath("$.status").value("VERIFYING"))
+        .andExpect(jsonPath("$.nextRetryAt").value(nullValue()))
+        .andExpect(jsonPath("$.attempts[0].result").value("VERIFYING"))
+        .andExpect(jsonPath("$.attempts[0].failureCategory").value(nullValue()));
+    mockMvc
+        .perform(getRequest(LIST_URL + "/" + declined).apply(cookieOf(owner)))
+        .andExpect(jsonPath("$.status").value("FAILED"))
+        .andExpect(jsonPath("$.nextRetryAt").exists())
+        .andExpect(jsonPath("$.attempts[0].result").value("FAILED"))
+        .andExpect(jsonPath("$.attempts[0].failureCategory").value("OTHER"));
+  }
+
+  private void failedAttempt(long invoiceId, String reason) {
+    jdbcTemplate.update(
+        "INSERT INTO billing_charge_attempt (pg_environment, pg_merchant_id, pg_credential_ref,"
+            + " invoice_id, attempt_no, result, failure_category, failure_reason, pg_order_id,"
+            + " idempotency_key, attempted_at) VALUES ('TEST', 'sairo-stub',"
+            + " 'sairo-stub-credential', ?, 1, 'FAILED', 'OTHER', ?, ?, ?, now())",
+        invoiceId,
+        reason,
+        "ORDER-HOLD-" + invoiceId,
+        java.util.UUID.randomUUID().toString());
   }
 }

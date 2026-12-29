@@ -10,6 +10,7 @@ import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
@@ -77,6 +78,27 @@ public class HeldChargeOrders {
 
   public boolean onSubscription(long subscriptionId) {
     return !held(" AND i.subscription_id = :id", subscriptionId).isEmpty();
+  }
+
+  public List<Order> onInvoices(Collection<Long> invoiceIds) {
+    if (invoiceIds.isEmpty()) {
+      return List.of();
+    }
+    return jdbcClient
+        .sql(ORDER_COLUMNS + HELD + " AND i.id IN (:ids) ORDER BY a.id")
+        .param("closed", FailureCategories.confirmedDeclineCodes())
+        .param("ids", invoiceIds)
+        .query(HeldChargeOrders::map)
+        .list();
+  }
+
+  public List<Long> invoicesBlockingPayment(long subscriptionId, boolean wholeSubscription) {
+    String scope =
+        wholeSubscription
+            ? " AND i.subscription_id = :id"
+            : " AND i.subscription_id = :id"
+                + " AND i.status IN ('UNBILLED', 'PROCESSING', 'VERIFYING', 'FAILED')";
+    return held(scope, subscriptionId).stream().map(Order::invoiceId).distinct().toList();
   }
 
   public boolean onOffice(long officeId) {

@@ -776,6 +776,10 @@ public class BillingQueryRepository {
   }
 
   public boolean hasInProgressPayment(long officeId) {
+    return hasInProgressInvoice(officeId) || new HeldChargeOrders(jdbcClient).onOffice(officeId);
+  }
+
+  public boolean hasInProgressInvoice(long officeId) {
     Integer count =
         jdbcClient
             .sql(
@@ -784,7 +788,7 @@ public class BillingQueryRepository {
             .param("officeId", officeId)
             .query(Integer.class)
             .single();
-    return count > 0 || new HeldChargeOrders(jdbcClient).onOffice(officeId);
+    return count > 0;
   }
 
   public Optional<LatestInvoiceRow> findLatestInvoice(long officeId) {
