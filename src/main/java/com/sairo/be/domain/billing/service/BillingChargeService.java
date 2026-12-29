@@ -520,6 +520,22 @@ public class BillingChargeService {
             attempt.getIdempotencyKey()));
   }
 
+  boolean isOrderOnHold(BillingInvoice invoice) {
+    return attemptRepository
+        .findFirstByInvoiceIdOrderByAttemptNoDesc(invoice.getId())
+        .filter(BillingChargeAttempt::isOrderNotFound)
+        .flatMap(
+            missing ->
+                customerRepository
+                    .findByOfficeId(invoice.getOfficeId())
+                    .filter(BillingCustomer::hasBillingKey)
+                    .map(BillingCustomer::billingKeyProvenance)
+                    .map(key -> paymentGatewayRouter.forRecorded(key, PgAccess.CHARGE))
+                    .filter(PgRoute::isUsable)
+                    .map(route -> !missing.provenance().equals(route.provenance())))
+        .orElse(false);
+  }
+
   private BillingChargeAttempt sameOrderAgain(
       BillingChargeAttempt missing, PgProvenance provenance, BillingCustomer customer) {
     if (!missing.provenance().equals(provenance)) {

@@ -1018,6 +1018,14 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     assertThat(count("SELECT count(*) FROM billing_charge_attempt")).isEqualTo(1);
     assertThat(orderOf(invoiceId)).isEqualTo(order);
     assertThat(ordersOnHold()).containsExactly("CHARGE_ORDER_ON_HOLD:invoice:" + invoiceId);
+
+    doReturn(StubPaymentGateway.PROVENANCE).when(gateway).provenance();
+    jobService.runRetries(Instant.now());
+
+    assertThat(gateway.charges()).hasSize(1);
+    assertThat(gateway.charges().getFirst().orderId()).isEqualTo(order);
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("PAID");
+    assertThat(ordersOnHold()).isEmpty();
   }
 
   @Test

@@ -421,7 +421,8 @@ public class BillingJobService {
     for (BillingInvoice invoice :
         invoiceRepository.findByStatusAndNextRetryAtLessThanEqual(InvoiceStatus.FAILED, now)) {
       if (!liveChargingGuard.officeAllowedForScheduledRun(invoice.getOfficeId())
-          || testOffices.contains(invoice.getOfficeId())) {
+          || testOffices.contains(invoice.getOfficeId())
+          || chargeService.isOrderOnHold(invoice)) {
         continue;
       }
       String key = "retry:" + invoice.getId() + ":" + invoice.getNextRetryAt().getEpochSecond();
