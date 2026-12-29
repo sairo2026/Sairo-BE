@@ -86,6 +86,10 @@ tasks.named('test') {
         excludeTags 'perf'
     }
     maxHeapSize = providers.gradleProperty('testMaxHeapSize').getOrElse('1g')
+    testLogging {
+        events 'started', 'passed', 'failed'
+        exceptionFormat = 'full'
+    }
 }
 
 tasks.register('perfTest', Test) {
