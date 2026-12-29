@@ -1,0 +1,51 @@
+package com.sairo.be.domain.home.dto.response;
+
+import io.swagger.v3.oas.annotations.media.Schema;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.util.List;
+
+public record HomeOverviewResponse(
+    LocalDate date,
+    List<OverviewItem> priority,
+    OverviewSection today,
+    OverviewSection overdue,
+    OverviewSection waiting,
+    OverviewSection recent) {
+
+  public record OverviewSection(List<OverviewItem> items, boolean hasMore) {}
+
+  public record OverviewItem(
+      @Schema(
+              allowableValues = {
+                "TASK",
+                "VISIT",
+                "COORDINATION",
+                "VISIT_REQUEST",
+                "CUSTOMER",
+                "PROPERTY",
+                "CONTRACT"
+              })
+          String kind,
+      Long id,
+      @Schema(description = "방문 항목과 방문 신청이 속한 방문 조율", nullable = true) Long parentId,
+      @Schema(nullable = true) LocalDate date,
+      @Schema(nullable = true) OffsetDateTime at,
+      String title,
+      @Schema(nullable = true) String subtitle,
+      @Schema(nullable = true) String status,
+      @Schema(
+              nullable = true,
+              allowableValues = {
+                "VISIT_PROBLEM",
+                "VISIT_TODAY",
+                "OVERDUE",
+                "DUE_TODAY",
+                "CUSTOMER_TIME",
+                "VISIT_CONFIRM",
+                "APPROVER_ANSWER"
+              })
+          String reason,
+      @Schema(nullable = true) Long assigneeMembershipId,
+      @Schema(nullable = true) String assigneeName) {}
+}

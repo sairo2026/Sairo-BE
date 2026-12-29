@@ -89,6 +89,8 @@ public class OfficeDataPurger {
           new Step("work_assignment_event", "office_id = :o", null),
           new Step("work_share", "office_id = :o", null),
           new Step("quick_record", "office_id = :o", null),
+          new Step("recent_record", "office_id = :o", null),
+          new Step("view_preference", "office_id = :o", null),
           new Step("office_customer_intake_default", "office_id = :o", null),
           new Step("visit_approver_condition_date_rule", "condition_id IN " + COND, null),
           new Step("visit_approver_condition_window", "condition_id IN " + COND, null),
