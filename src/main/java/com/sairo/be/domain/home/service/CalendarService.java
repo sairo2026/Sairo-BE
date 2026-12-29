@@ -17,6 +17,7 @@ import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.security.scope.RecordScope;
 import com.sairo.be.global.support.MemberDisplayNames;
+import com.sairo.be.global.support.TaskKinds;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.DateTimeException;
@@ -42,16 +43,19 @@ public class CalendarService {
   private final CalendarRepository repository;
   private final RecordScope recordScope;
   private final MemberDisplayNames displayNames;
+  private final TaskKinds taskKinds;
   private final Clock clock;
 
   public CalendarService(
       CalendarRepository repository,
       RecordScope recordScope,
       MemberDisplayNames displayNames,
+      TaskKinds taskKinds,
       Clock clock) {
     this.repository = repository;
     this.recordScope = recordScope;
     this.displayNames = displayNames;
+    this.taskKinds = taskKinds;
     this.clock = clock;
   }
 
@@ -114,7 +118,7 @@ public class CalendarService {
         hasNext);
   }
 
-  private static Item item(ItemRow row, Map<Long, String> names) {
+  private Item item(ItemRow row, Map<Long, String> names) {
     return new Item(
         row.kind().name(),
         row.id(),
@@ -127,7 +131,8 @@ public class CalendarService {
         row.status(),
         row.done(),
         row.memberId(),
-        names.get(row.memberId()));
+        names.get(row.memberId()),
+        taskKinds.shown(row.taskKind()));
   }
 
   private Filter filter(

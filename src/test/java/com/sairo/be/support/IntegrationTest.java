@@ -31,6 +31,7 @@ import org.springframework.test.context.TestPropertySource;
       "sairo.count-job.office-interval-seconds=0",
       "sairo.customer.inquiry-enabled=true",
       "sairo.record-scope.settings-enabled=true",
-      "sairo.quick-record.unclassified-property-enabled=true"
+      "sairo.quick-record.unclassified-property-enabled=true",
+      "sairo.task.site-visit-kind-enabled=true"
     })
 public @interface IntegrationTest {}

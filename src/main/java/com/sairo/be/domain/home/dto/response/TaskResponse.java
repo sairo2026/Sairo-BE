@@ -27,6 +27,6 @@ public record TaskResponse(
     @JsonInclude(JsonInclude.Include.NON_NULL)
         @Schema(
             nullable = true,
-            allowableValues = {"RECONTACT"},
-            description = "업무의 종류. 재연락이면 RECONTACT, 정하지 않았으면 없다")
+            allowableValues = {"RECONTACT", "SITE_VISIT"},
+            description = "재연락 RECONTACT, 임장 SITE_VISIT(기능이 켜진 때만). 정하지 않았으면 없다")
         String taskKind) {}

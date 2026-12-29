@@ -25,6 +25,7 @@ public record WorkFeaturesResponse(
     @Schema(description = "삭제 전 안내 조회 제공 여부. true일 때의 404는 없는 기록이다") boolean deletionEffects,
     @Schema(description = "고객 목록과 상세의 lastContactAt, nextContactOn") boolean contactDates,
     @Schema(description = "홈의 recontact 묶음") boolean homeRecontact,
+    @Schema(description = "업무 종류 SITE_VISIT") boolean siteVisitTask,
     @Schema(
             allowableValues = {"ALL", "ASSIGNED_AND_SHARED"},
             description = "지금 로그인한 사람에게 적용되는 기록 범위. 대표는 항상 ALL")

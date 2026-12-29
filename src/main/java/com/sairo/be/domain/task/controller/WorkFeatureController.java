@@ -5,6 +5,7 @@ import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.security.scope.RecordScope;
+import com.sairo.be.global.support.TaskKinds;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Value;
@@ -22,6 +23,7 @@ public class WorkFeatureController {
   private final boolean inquiryEnabled;
   private final boolean unclassifiedPropertyEnabled;
   private final boolean recordScopeSettingsEnabled;
+  private final TaskKinds taskKinds;
   private final RecordScope recordScope;
 
   public WorkFeatureController(
@@ -29,10 +31,12 @@ public class WorkFeatureController {
       @Value("${sairo.quick-record.unclassified-property-enabled:false}")
           boolean unclassifiedPropertyEnabled,
       @Value("${sairo.record-scope.settings-enabled:false}") boolean recordScopeSettingsEnabled,
+      TaskKinds taskKinds,
       RecordScope recordScope) {
     this.inquiryEnabled = inquiryEnabled;
     this.unclassifiedPropertyEnabled = unclassifiedPropertyEnabled;
     this.recordScopeSettingsEnabled = recordScopeSettingsEnabled;
+    this.taskKinds = taskKinds;
     this.recordScope = recordScope;
   }
 
@@ -61,6 +65,7 @@ public class WorkFeatureController {
         false,
         true,
         true,
+        taskKinds.siteVisitEnabled(),
         recordScope.narrowed(principal) ? "ASSIGNED_AND_SHARED" : "ALL");
   }
 }

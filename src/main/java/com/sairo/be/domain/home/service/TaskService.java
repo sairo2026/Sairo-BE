@@ -37,6 +37,7 @@ import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import com.sairo.be.global.support.StatusFilter;
+import com.sairo.be.global.support.TaskKinds;
 import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.WorkAssignmentEvents;
 import java.time.Clock;
@@ -98,6 +99,7 @@ public class TaskService {
   private final MemberDisplayNames displayNames;
   private final RecordScope recordScope;
   private final IdempotentRequests idempotentRequests;
+  private final TaskKinds taskKinds;
   private final Clock clock;
 
   public TaskService(
@@ -109,6 +111,7 @@ public class TaskService {
       MemberDisplayNames displayNames,
       RecordScope recordScope,
       IdempotentRequests idempotentRequests,
+      TaskKinds taskKinds,
       Clock clock) {
     this.repository = repository;
     this.assistantAssignments = assistantAssignments;
@@ -118,6 +121,7 @@ public class TaskService {
     this.displayNames = displayNames;
     this.recordScope = recordScope;
     this.idempotentRequests = idempotentRequests;
+    this.taskKinds = taskKinds;
     this.clock = clock;
   }
 
@@ -616,7 +620,7 @@ public class TaskService {
     return time == null ? null : time.format(HH_MM);
   }
 
-  private static TaskResponse response(TaskRow row) {
+  private TaskResponse response(TaskRow row) {
     return new TaskResponse(
         row.id(),
         row.officeId(),
@@ -634,13 +638,18 @@ public class TaskService {
         TimeRules.toDisplayOffset(row.createdAt()),
         TimeRules.toDisplayOffset(row.updatedAt()),
         row.version(),
-        row.taskKind());
+        taskKinds.shown(row.taskKind()));
   }
 
-  private static String taskKind(JsonNode body) {
-    return CustomerInput.isNull(body, "taskKind")
-        ? null
-        : CustomerInput.enumValue(body, "taskKind", TaskKind.class).name();
+  private String taskKind(JsonNode body) {
+    if (CustomerInput.isNull(body, "taskKind")) {
+      return null;
+    }
+    String kind = CustomerInput.enumValue(body, "taskKind", TaskKind.class).name();
+    if (taskKinds.shown(kind) == null) {
+      throw CustomerInput.invalid("taskKind", FieldErrorCode.NOT_ALLOWED, "허용되지 않는 값입니다.");
+    }
+    return kind;
   }
 
   private static String parseView(String view) {
@@ -672,7 +681,7 @@ public class TaskService {
         claimed == null ? null : names.get(claimed));
   }
 
-  private static TaskListItem listItem(
+  private TaskListItem listItem(
       TaskListRow listRow,
       TaskAttribution attribution,
       Map<Long, String> names,
@@ -723,7 +732,7 @@ public class TaskService {
         origin,
         origin == null ? null : names.get(origin),
         revealWho ? openTask(attribution, names) : null,
-        row.taskKind());
+        taskKinds.shown(row.taskKind()));
   }
 
   private static String keyword(String raw) {

@@ -3,6 +3,9 @@ package com.sairo.be.domain.customer.controller;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -12,6 +15,7 @@ import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -28,6 +32,7 @@ class ClosedFeatureIntegrationTest extends CustomerIntegrationTestBase {
     registry.add("sairo.customer.inquiry-enabled", () -> "false");
     registry.add("sairo.record-scope.settings-enabled", () -> "false");
     registry.add("sairo.quick-record.unclassified-property-enabled", () -> "false");
+    registry.add("sairo.task.site-visit-kind-enabled", () -> "false");
   }
 
   @BeforeEach
@@ -55,6 +60,7 @@ class ClosedFeatureIntegrationTest extends CustomerIntegrationTestBase {
         .andExpect(jsonPath("$.deletionEffects").value(false))
         .andExpect(jsonPath("$.contactDates").value(true))
         .andExpect(jsonPath("$.homeRecontact").value(true))
+        .andExpect(jsonPath("$.siteVisitTask").value(false))
         .andExpect(jsonPath("$.recordScope").value(false))
         .andExpect(jsonPath("$.myRecordScope").value("ALL"))
         .andExpect(jsonPath("$.quickRecords").value(true));
@@ -117,5 +123,45 @@ class ClosedFeatureIntegrationTest extends CustomerIntegrationTestBase {
     mockMvc.perform(jsonPostAs(url + "/preview", body, cookie)).andExpect(status().isOk());
     assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM office_record_scope", Long.class))
         .isZero();
+  }
+
+  @Test
+  void 임장이_닫혀_있으면_받지_않고_저장된_값도_어느_응답에도_내지_않는다() throws Exception {
+    long customer = insertCustomer(owner.office().getId(), owner.membership().getId(), "임장 고객");
+    String body =
+        "{\"title\":\"임장\",\"dueDate\":\"2027-01-05\",\"assigneeMembershipId\":"
+            + owner.membership().getId()
+            + ",\"taskKind\":\"SITE_VISIT\"}";
+    assertFieldError(
+        mockMvc.perform(jsonPostAs("/api/tasks", body, cookie)), "taskKind", "NOT_ALLOWED");
+    long task =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO task (office_id, title, assignee_membership_id, due_date,"
+                + " related_customer_id, task_kind) VALUES (?, '임장', ?, '2027-01-05', ?,"
+                + " 'SITE_VISIT') RETURNING id",
+            Long.class,
+            owner.office().getId(),
+            owner.membership().getId(),
+            customer);
+    for (String url :
+        List.of(
+            "/api/tasks",
+            "/api/tasks/" + task,
+            "/api/customers/" + customer + "/timeline",
+            "/api/calendar/items?from=2027-01-01&to=2027-01-31",
+            "/api/home/overview")) {
+      mockMvc
+          .perform(authedGet(url, cookie))
+          .andExpect(status().isOk())
+          .andExpect(content().string(not(containsString("SITE_VISIT"))));
+    }
+    mockMvc
+        .perform(jsonPatchAs("/api/tasks/" + task, "{\"title\":\"현장\"}", cookie, 1))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.taskKind").doesNotExist());
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT task_kind FROM task WHERE id = ?", String.class, task))
+        .isEqualTo("SITE_VISIT");
   }
 }

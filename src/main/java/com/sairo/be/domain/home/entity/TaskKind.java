@@ -1,5 +1,6 @@
 package com.sairo.be.domain.home.entity;
 
 public enum TaskKind {
-  RECONTACT
+  RECONTACT,
+  SITE_VISIT
 }
