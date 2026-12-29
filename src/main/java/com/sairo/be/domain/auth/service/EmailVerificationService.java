@@ -23,6 +23,7 @@ import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import lombok.extern.slf4j.Slf4j;
@@ -88,7 +89,7 @@ public class EmailVerificationService {
     }
     String token = tokenIssuer.issue(userId, email, purpose);
     if (signup) {
-      sendSignupLink(email, token);
+      backgroundTasks.run("signup-email-link", () -> sendCurrentSignupLink(email, token));
     } else {
       mailComposer.sendVerificationLink(email, purpose, token);
     }
@@ -104,6 +105,18 @@ public class EmailVerificationService {
         email, AccountStatus.ACTIVE)) {
       sendSignupLink(email, tokenIssuer.issue(null, email, EmailVerificationPurpose.SIGNUP));
     }
+  }
+
+  private void sendCurrentSignupLink(String email, String token) {
+    Instant now = clock.instant();
+    if (tokenRepository
+        .findByTokenHash(HmacSupport.sha256Hex(token))
+        .filter(stored -> stored.stateAt(now) == EmailVerificationToken.State.PENDING)
+        .isEmpty()) {
+      log.info("AUTH_BACKGROUND_STALE task=signup-email-link");
+      return;
+    }
+    sendSignupLink(email, token);
   }
 
   private void sendSignupLink(String email, String token) {

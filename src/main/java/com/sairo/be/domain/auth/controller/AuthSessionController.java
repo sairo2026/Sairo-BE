@@ -39,6 +39,9 @@ import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.security.access.RequiresLaunchFeature;
 import com.sairo.be.global.web.ClientRequestInfo;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -127,10 +130,15 @@ public class AuthSessionController {
           "이메일과 비밀번호로 로그인하고 세션을 발급한다. 비밀번호가 맞지 않으면 401 INVALID_CREDENTIALS를 돌려주며 "
               + "failedAttempts(연속 실패 횟수), remainingAttempts(잠기기까지 남은 횟수), maxAttempts(최대 횟수), "
               + "lockMinutes(잠금 시간, 분) 필드가 함께 내려간다. 가입되지 않은 이메일도 같은 방식으로 세어 같은 형태로 응답한다. "
-              + "5번째 실패 응답은 remainingAttempts가 0이고 이후 요청은 429 LOGIN_LOCKED가 된다.")
+              + "5번째 실패 응답은 remainingAttempts가 0이고 이후 요청은 429 LOGIN_LOCKED가 된다.",
+      responses =
+          @ApiResponse(
+              responseCode = "200",
+              description = "OK",
+              content = @Content(schema = @Schema(implementation = AccessConditionResponse.class))))
   @RequiresAccess(AccessPermission.PUBLIC)
   @PostMapping("/login")
-  public AccessConditionResponse login(
+  public Object login(
       @Valid @RequestBody LoginRequest request,
       HttpServletRequest httpRequest,
       HttpServletResponse httpResponse) {
@@ -145,7 +153,7 @@ public class AuthSessionController {
               authenticated -> sessionManager.begin(httpRequest, httpResponse, authenticated));
     } catch (BusinessException e) {
       if (e.getErrorCode() == ErrorCode.INVALID_CREDENTIALS) {
-        loginFailureFloor.await(startedNanos);
+        return loginFailureFloor.answerAfterFloor(startedNanos, e);
       }
       throw e;
     }

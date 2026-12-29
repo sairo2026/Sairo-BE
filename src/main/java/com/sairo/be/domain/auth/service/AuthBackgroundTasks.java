@@ -18,6 +18,7 @@ public class AuthBackgroundTasks implements SmartLifecycle {
   private static final int THREADS = 2;
   private static final int QUEUE_LIMIT = 200;
   private static final long STOP_WAIT_SECONDS = 10;
+  private static final int STOP_BEFORE_REDIS = 1;
 
   private final boolean async;
   private final ThreadPoolExecutor pool =
@@ -65,11 +66,18 @@ public class AuthBackgroundTasks implements SmartLifecycle {
     pool.shutdown();
     try {
       if (!pool.awaitTermination(STOP_WAIT_SECONDS, TimeUnit.SECONDS)) {
-        log.error("AUTH_BACKGROUND_DROPPED remaining={}", pool.getQueue().size());
+        drop();
       }
     } catch (InterruptedException e) {
+      drop();
       Thread.currentThread().interrupt();
     }
+  }
+
+  private void drop() {
+    int running = pool.getActiveCount();
+    int waiting = pool.shutdownNow().size();
+    log.error("AUTH_BACKGROUND_DROPPED waiting={} running={}", waiting, running);
   }
 
   @Override
@@ -79,6 +87,6 @@ public class AuthBackgroundTasks implements SmartLifecycle {
 
   @Override
   public int getPhase() {
-    return 0;
+    return STOP_BEFORE_REDIS;
   }
 }
