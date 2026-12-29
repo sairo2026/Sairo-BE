@@ -760,6 +760,52 @@ class PropertyQueryIntegrationTest extends PropertyIntegrationTestBase {
     }
   }
 
+  @Test
+  void 완료_거래의_가격은_체결된_계약이_있으면_계약_금액만_보고_없을_때만_완료_제안_금액을_본다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long category = categoryIdOf("APARTMENT");
+    long sale = createProperty(cookie, "깎아 판 집", category);
+    long monthly = createProperty(cookie, "월세를 깎은 집", category);
+    long otherType = createProperty(cookie, "매매 제안과 전세 계약", category);
+    insertOffer(sale, "SALE", "COMPLETED", 500L, null, null);
+    signedSale(owner, sale);
+    jdbcTemplate.update("UPDATE contract SET sale_price = 450 WHERE property_id = ?", sale);
+    insertOffer(monthly, "MONTHLY", "COMPLETED", null, 100L, 80L);
+    signedLease(owner, monthly, 100, 70L);
+    insertOffer(otherType, "SALE", "COMPLETED", 600L, null, null);
+    signedLease(owner, otherType, 300, null);
+    assertCompletedAt(cookie, "SALE", 450, sale);
+    assertCompletedAt(cookie, "SALE", 500);
+    assertCompletedAt(cookie, "MONTHLY", 70, monthly);
+    assertCompletedAt(cookie, "MONTHLY", 80);
+    assertCompletedAt(cookie, "SALE", 600, otherType);
+    assertCompletedAt(cookie, "JEONSE", 300, otherType);
+    assertDealStatus(
+        cookie, List.of(sale, otherType), "dealStatus", "COMPLETED", "dealType", "SALE");
+    assertDealStatus(cookie, List.of(sale, monthly, otherType), "dealStatus", "COMPLETED");
+
+    jdbcTemplate.update(
+        "UPDATE contract SET contract_status = 'CANCELLED' WHERE property_id = ?", sale);
+    assertCompletedAt(cookie, "SALE", 450);
+    assertCompletedAt(cookie, "SALE", 500, sale);
+  }
+
+  private void assertCompletedAt(Cookie cookie, String dealType, int price, Long... expected)
+      throws Exception {
+    assertDealStatus(
+        cookie,
+        List.of(expected),
+        "dealStatus",
+        "COMPLETED",
+        "dealType",
+        dealType,
+        "priceMin",
+        String.valueOf(price),
+        "priceMax",
+        String.valueOf(price));
+  }
+
   private void assertDealStatus(Cookie cookie, List<Long> expected, String... criteria)
       throws Exception {
     var slice =

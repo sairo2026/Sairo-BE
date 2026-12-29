@@ -88,8 +88,12 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   private JsonNode get(String url) throws Exception {
+    return get(url, cookie);
+  }
+
+  private JsonNode get(String url, Cookie viewer) throws Exception {
     return AuthFlowSupport.json(
-        mockMvc.perform(authedGet(url, cookie)).andExpect(status().isOk()).andReturn());
+        mockMvc.perform(authedGet(url, viewer)).andExpect(status().isOk()).andReturn());
   }
 
   private JsonNode properties(long condition) throws Exception {
@@ -275,6 +279,144 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
           mockMvc.perform(authedGet(url, cookie).param("cursor", "x")), "cursor", "INVALID_FORMAT");
       assertFieldError(
           mockMvc.perform(authedGet(url, cookie).param("size", "26")), "size", "NOT_ALLOWED");
+    }
+  }
+
+  @Test
+  void 직원에게는_맡은_고객의_희망_조건만_자세히_주고_남의_고객은_목록_항목만_한_번씩_준다() throws Exception {
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie agentCookie = cookieOf(agent);
+    long me = agent.membership().getId();
+    long target = property("매물", "서울 마포구 1", null, null);
+    insertOffer(target, "SALE", "AVAILABLE", 500L, null, null);
+    long theirs = createCustomer(cookie, "남의 고객", "010-1111-1111", manager);
+    long joined = createCustomer(cookie, "남에게 합친 고객", "010-2222-2222", me);
+    long mine = createCustomer(cookie, "내 고객", "010-3333-3333", me);
+    long gathered = createCustomer(cookie, "나에게 합친 고객", "010-4444-4444", manager);
+    String body = "{\"dealType\":\"SALE\",\"priceMax\":987654321,\"regions\":[\"서울 마포구\"]}";
+    long first = condition(theirs, body);
+    long own = condition(mine, body);
+    long second = condition(joined, body);
+    long ownMerged = condition(gathered, body);
+    condition(theirs, "{\"dealType\":\"JEONSE\"}");
+    mergeRow(theirs, joined, manager);
+    mergeRow(mine, gathered, manager);
+    String url = "/api/properties/" + target + "/matching-customers";
+
+    JsonNode whole = get(url);
+    assertThat(ids(whole, "conditionId")).containsExactly(ownMerged, second, own, first);
+    whole
+        .get("items")
+        .forEach(item -> assertThat(item.get("priceMax").longValue()).isEqualTo(987654321));
+
+    JsonNode seen = get(url, agentCookie);
+    assertThat(ids(seen, "customerId")).containsExactly(mine, theirs, mine);
+    assertThat(seen.get("hasNext").asBoolean()).isFalse();
+    for (int i : new int[] {0, 2}) {
+      JsonNode item = seen.get("items").get(i);
+      assertThat(item.get("conditionId").longValue()).isEqualTo(i == 0 ? ownMerged : own);
+      assertThat(item.get("priceMax").longValue()).isEqualTo(987654321);
+      assertThat(item.get("regions").size()).isEqualTo(1);
+      assertThat(reasons(item)).containsOnlyKeys("DEAL_TYPE", "SALE_PRICE", "REGION");
+    }
+    JsonNode hidden = seen.get("items").get(1);
+    assertThat(hidden.get("customerName").asString()).isEqualTo("남의 고객");
+    assertThat(hidden.get("phone").asString()).isEqualTo("010-1111-1111");
+    hidden
+        .properties()
+        .forEach(
+            field -> {
+              if (!List.of("customerId", "customerName", "phone").contains(field.getKey())) {
+                assertThat(field.getValue().toString()).as(field.getKey()).isIn("null", "[]");
+              }
+            });
+
+    for (long id : List.of(own, ownMerged)) {
+      String forward = "/api/demand-conditions/" + id + "/matching-properties";
+      assertThat(ids(get(forward, agentCookie), "propertyId")).containsExactly(target);
+    }
+    for (long id : List.of(first, second)) {
+      String forward = "/api/demand-conditions/" + id + "/matching-properties";
+      assertThat(ids(get(forward), "propertyId")).containsExactly(target);
+      assertError(mockMvc.perform(authedGet(forward, agentCookie)), ErrorCode.RESOURCE_NOT_FOUND);
+    }
+
+    jdbcTemplate.update("UPDATE customer SET managing_membership_id = ? WHERE id = ?", me, theirs);
+    assertThat(ids(get(url, agentCookie), "conditionId"))
+        .containsExactly(ownMerged, second, own, first);
+  }
+
+  @Test
+  void 남의_고객은_맞는_조건이_여러_쪽에_걸쳐도_한_번만_나온다() throws Exception {
+    Cookie agentCookie = cookieOf(staffIn(owner.office(), OfficeMembershipRole.AGENT));
+    long target = property("매물", "서울 마포구 1", null, null);
+    insertOffer(target, "SALE", "AVAILABLE", 500L, null, null);
+    List<Long> expected = new ArrayList<>();
+    for (int i = 0; i < 27; i++) {
+      long customer = createCustomer(cookie, "고객 " + i, null, manager);
+      expected.addFirst(customer);
+      jdbcTemplate.update(
+          "INSERT INTO customer_demand_condition (customer_id, deal_type) VALUES (?, 'SALE')",
+          customer);
+    }
+    for (long customer : expected.reversed()) {
+      jdbcTemplate.update(
+          "INSERT INTO customer_demand_condition (customer_id, deal_type)"
+              + " SELECT ?, 'SALE' FROM generate_series(1, 2)",
+          customer);
+    }
+    String url = "/api/properties/" + target + "/matching-customers";
+    List<Long> seen = new ArrayList<>();
+    JsonNode page = get(url, agentCookie);
+    seen.addAll(ids(page, "customerId"));
+    while (page.get("hasNext").asBoolean()) {
+      page = get(url + "?cursor=" + page.get("nextCursor").asString(), agentCookie);
+      seen.addAll(ids(page, "customerId"));
+    }
+    assertThat(seen).containsExactlyElementsOf(expected);
+    assertThat(walk(url, "customerId")).hasSize(81);
+  }
+
+  @Test
+  void 지역은_두_방향에서_같은_규칙으로_견준다() throws Exception {
+    record Place(String address, String region, boolean matched) {}
+    String mapo = "서울특별시 마포구 양화로 1 (합정동, 행복빌라)";
+    var places =
+        List.of(
+            new Place(mapo, "서울 마포구", true),
+            new Place(mapo, "서울시", true),
+            new Place(mapo, "마포", true),
+            new Place(mapo, "합정동", true),
+            new Place(mapo, "부산 마포구", false),
+            new Place("서울 성동구 왕십리로 1", "동구", false),
+            new Place("경기 성남시 분당구 1", "경기도 분당", true),
+            new Place("경기도 광주시 1", "광주광역시", false),
+            new Place("충북 청주시 1", "충청", true),
+            new Place("충청남도 천안시 1", "충남", true),
+            new Place("전북특별자치도 전주시 1", "전라", true),
+            new Place("경북 포항시 1", "경상도", false),
+            new Place("청주시 충북로 1", "충청", false),
+            new Place("충북", "충청북도", true),
+            new Place("서울(마포구)", "서울특별시 마포구", true),
+            new Place("서울\t마포구 1", "마포구", true),
+            new Place("  ", "서울", true),
+            new Place("( )", "서울", true));
+    long customer = createCustomer(cookie, "희망", null, manager);
+    List<Long> listed = new ArrayList<>();
+    List<Long> wanted = new ArrayList<>();
+    for (var place : places) {
+      long id = property("매물", place.address(), null, null);
+      insertOffer(id, "SALE", "AVAILABLE", 500L, null, null);
+      listed.add(id);
+      wanted.add(
+          condition(customer, "{\"dealType\":\"SALE\",\"regions\":[\"" + place.region() + "\"]}"));
+    }
+    for (int i = 0; i < places.size(); i++) {
+      boolean forward = ids(properties(wanted.get(i)), "propertyId").contains(listed.get(i));
+      boolean backward = ids(customers(listed.get(i)), "conditionId").contains(wanted.get(i));
+      assertThat(List.of(forward, backward))
+          .as("%s", places.get(i))
+          .containsOnly(places.get(i).matched());
     }
   }
 

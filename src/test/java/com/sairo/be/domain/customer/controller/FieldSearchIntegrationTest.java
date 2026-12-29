@@ -220,6 +220,43 @@ class FieldSearchIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
+  void 매물과_계약이_함께_열_건을_넘어도_빠졌을_수_있다고_알린다() throws Exception {
+    long oldest = property(office, "묶음상가 0", "서울 마포구 가상로 9", "1호");
+    jdbcTemplate.update("UPDATE property SET updated_at = '2026-01-01' WHERE id = ?", oldest);
+    for (int i = 1; i <= 10; i++) {
+      contract(
+          office, property(office, "묶음상가 " + i, "서울 마포구 가상로 9", null), manager, "김매도", "이매수", null);
+    }
+    long crowded = property(office, "묶음상가 11", "서울 마포구 가상로 9", null);
+    contract(office, crowded, manager, "김매도", "이매수", null);
+    contract(office, crowded, manager, "김매도", "이매수", null);
+    long latest = contract(office, oldest, manager, "김매도", "이매수", null);
+
+    JsonNode cut = search("묶음상가");
+    assertThat(cut.get("moreProperties").asBoolean()).isTrue();
+    assertThat(cut.get("moreContracts").asBoolean()).isTrue();
+    assertThat(ids(cut.get("contracts"), "contractId")).doesNotContain(latest);
+    assertThat(cut.get("incomplete").asBoolean()).isTrue();
+  }
+
+  @Test
+  void 동_호를_적은_검색은_상세주소와_매물_이름에서_앞뒤_숫자까지_맞춘다() throws Exception {
+    long unit = property(office, "가온집", "서울 마포구 1", "101동 12호");
+    property(office, "나래집", "서울 마포구 2", "1101동 12호");
+    long longer = property(office, "다온집", "서울 마포구 3", "101동 120호");
+    long named = property(office, "라온 101동 12호", "서울 마포구 4", null);
+    property(office, "라온 1101동 12호", "서울 마포구 5", null);
+    long dashed = property(office, "마온 1-23", "서울 마포구 6", null);
+    property(office, "마온 11-23", "서울 마포구 7", null);
+    long lot = property(office, "바온집", "서울 마포구 가상로 11-23", null);
+    assertThat(properties("101동 12호")).containsExactlyInAnyOrder(unit, named);
+    assertThat(properties("101동 12")).containsExactlyInAnyOrder(unit, named);
+    assertThat(properties("101동12호")).containsExactly(unit);
+    assertThat(properties("101동")).containsExactlyInAnyOrder(unit, named, longer);
+    assertThat(properties("1-23")).containsExactlyInAnyOrder(dashed, lot);
+  }
+
+  @Test
   void 한_계약의_두_당사자가_함께_맞아도_계약은_한_번만_나온다() throws Exception {
     long unit = property(office, "가상빌라", "서울 마포구 가상로 7", "201호");
     long joint = contract(office, unit, manager, "공동 매도인", "공동 매수인", null);
@@ -304,9 +341,7 @@ class FieldSearchIntegrationTest extends CustomerIntegrationTestBase {
             "합정동 101동 1203호")) {
       assertThat(properties(query)).as(query).containsExactlyInAnyOrder(unit, dashed);
     }
-    List<Long> byHo = properties("1203호");
-    assertThat(byHo).containsExactlyInAnyOrder(unit, dashed, near);
-    assertThat(byHo.getLast()).isEqualTo(near);
+    assertThat(properties("1203호")).containsExactlyInAnyOrder(unit, dashed);
     assertThat(properties("합정")).containsExactlyInAnyOrder(unit, dashed, near);
     assertThat(properties("햇살")).containsExactlyInAnyOrder(unit, dashed, near);
     assertThat(properties("마포 햇살")).containsExactlyInAnyOrder(unit, dashed, near);
