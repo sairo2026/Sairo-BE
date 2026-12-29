@@ -66,6 +66,7 @@ public class FlatRatePaidConversionService {
   private final BillingCustomerRepository customers;
   private final BillingQueryRepository queries;
   private final BillingContextService context;
+  private final ResubscriptionAccess resubscriptions;
   private final PaymentGatewayRouter router;
   private final IdempotentRequests idempotency;
   private final ObjectMapper mapper;
@@ -84,6 +85,7 @@ public class FlatRatePaidConversionService {
       BillingCustomerRepository customers,
       BillingQueryRepository queries,
       BillingContextService context,
+      ResubscriptionAccess resubscriptions,
       PaymentGatewayRouter router,
       IdempotentRequests idempotency,
       ObjectMapper mapper,
@@ -101,6 +103,7 @@ public class FlatRatePaidConversionService {
     this.customers = customers;
     this.queries = queries;
     this.context = context;
+    this.resubscriptions = resubscriptions;
     this.router = router;
     this.idempotency = idempotency;
     this.mapper = mapper;
@@ -162,7 +165,7 @@ public class FlatRatePaidConversionService {
         || chargeNotBefore == null
         || now.isBefore(chargeNotBefore)) {
       state = State.FREE_PERIOD;
-    } else if (subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT && !paidStatus) {
+    } else if (!paidStatus && !startable(subscription, now)) {
       state = State.NOT_AVAILABLE;
     } else if (GENERAL_KIND.equals(contract.kind()) && !generalOpen(owner.officeId())) {
       state = State.NOT_AVAILABLE;
@@ -311,7 +314,7 @@ public class FlatRatePaidConversionService {
     VerifiedEmailRequirement.require(jdbc, owner.userId());
     Instant now = now();
     Instant chargeNotBefore = chargeNotBefore(officeId);
-    if ((subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT && !paidStatus(subscription))
+    if ((!paidStatus(subscription) && !startable(subscription, now))
         || chargeNotBefore == null
         || now.isBefore(chargeNotBefore)
         || (GENERAL_KIND.equals(contract.kind()) && !generalOpen(officeId))) {
@@ -444,6 +447,11 @@ public class FlatRatePaidConversionService {
     }
     subscription.markEventRecorded(now);
     return status(owner);
+  }
+
+  private boolean startable(Subscription subscription, Instant now) {
+    return subscription.getStatus() == SubscriptionStatus.PRE_PAYMENT
+        || resubscriptions.payable(subscription.getOfficeId(), now);
   }
 
   private static boolean paidStatus(Subscription subscription) {

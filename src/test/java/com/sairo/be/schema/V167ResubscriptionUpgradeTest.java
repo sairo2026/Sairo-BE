@@ -14,7 +14,6 @@ import java.util.Map;
 import java.util.UUID;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
-import org.postgresql.util.PSQLException;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -342,10 +341,8 @@ class V167ResubscriptionUpgradeTest {
       try (var rows = statement.getResultSet()) {
         return rows.next() ? String.valueOf(rows.getString(1)) : "none";
       }
-    } catch (PSQLException e) {
-      return e.getSQLState() + " " + e.getServerErrorMessage().getMessage();
     } catch (SQLException e) {
-      throw new IllegalStateException(e);
+      return e.getSQLState() + " " + e.getMessage().lines().findFirst().orElse("");
     }
   }
 

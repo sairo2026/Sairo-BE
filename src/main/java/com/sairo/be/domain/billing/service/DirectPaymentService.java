@@ -39,6 +39,7 @@ public class DirectPaymentService {
       List.of(InvoiceStatus.PROCESSING, InvoiceStatus.VERIFYING);
 
   private final BillingContextService context;
+  private final ResubscriptionAccess resubscriptions;
   private final SubscriptionRepository subscriptionRepository;
   private final BillingInvoiceRepository invoiceRepository;
   private final BillingCustomerRepository customerRepository;
@@ -54,6 +55,7 @@ public class DirectPaymentService {
 
   public DirectPaymentService(
       BillingContextService context,
+      ResubscriptionAccess resubscriptions,
       SubscriptionRepository subscriptionRepository,
       BillingInvoiceRepository invoiceRepository,
       BillingCustomerRepository customerRepository,
@@ -67,6 +69,7 @@ public class DirectPaymentService {
       TransactionTemplate transactionTemplate,
       Clock clock) {
     this.context = context;
+    this.resubscriptions = resubscriptions;
     this.subscriptionRepository = subscriptionRepository;
     this.invoiceRepository = invoiceRepository;
     this.customerRepository = customerRepository;
@@ -88,7 +91,8 @@ public class DirectPaymentService {
         transactionTemplate.execute(
             status -> {
               Subscription subscription = lockedSubscription(principal.officeId());
-              if (subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT) {
+              if (subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT
+                  && !resubscriptions.payable(principal.officeId(), clock.instant())) {
                 throw new BusinessException(ErrorCode.INVALID_TRANSITION);
               }
               return prepareInvoice(subscription, true, request).getId();
@@ -151,7 +155,8 @@ public class DirectPaymentService {
             || current == SubscriptionStatus.PAST_DUE_RESTRICTED;
     boolean returnPeriod =
         current == SubscriptionStatus.ENDED
-            && BillingPeriods.isInReturnPeriod(subscription.getEndedAt(), now);
+            && BillingPeriods.isInReturnPeriod(subscription.getEndedAt(), now)
+            && !resubscriptions.replacesRetry(officeId);
     if (!pastDue && !returnPeriod) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }

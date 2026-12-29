@@ -62,6 +62,7 @@ public class FlatRateContractService {
   private final boolean enabled;
   private final BillingContextService context;
   private final GeneralFirstPaidAccess access;
+  private final ResubscriptionAccess resubscriptions;
 
   public FlatRateContractService(
       JdbcClient jdbc,
@@ -75,6 +76,7 @@ public class FlatRateContractService {
       GeneralFlatRateEvidence generalEvidence,
       BillingContextService context,
       GeneralFirstPaidAccess access,
+      ResubscriptionAccess resubscriptions,
       @Value("${sairo.billing.flat-rate-contract-confirmation-enabled:false}") boolean enabled) {
     this.jdbc = jdbc;
     this.clock = clock;
@@ -87,6 +89,7 @@ public class FlatRateContractService {
     this.generalEvidence = generalEvidence;
     this.context = context;
     this.access = access;
+    this.resubscriptions = resubscriptions;
     this.enabled = enabled;
   }
 
@@ -97,7 +100,10 @@ public class FlatRateContractService {
     }
     Instant now = now();
     boolean open = access.contractOpenFor(owner.officeId(), enabled);
-    Optional<Contract> existing = stored(owner.officeId()).map(Stored::contract);
+    Optional<Contract> existing =
+        resubscriptions.contractableSince(owner.officeId(), now).isPresent()
+            ? Optional.empty()
+            : stored(owner.officeId()).map(Stored::contract);
     if (existing.isPresent()) {
       boolean general = existing.get().kind() == Kind.GENERAL_FIRST_PAID;
       return new ContractStatus(
@@ -178,7 +184,9 @@ public class FlatRateContractService {
       throw GeneralFirstPaidAccess.notOpen(context, officeId);
     }
 
-    Optional<Stored> existing = stored(officeId);
+    Instant now = now();
+    boolean resubscribing = resubscriptions.contractableSince(officeId, now).isPresent();
+    Optional<Stored> existing = resubscribing ? Optional.empty() : stored(officeId);
     if (existing.isPresent()) {
       Stored record = existing.get();
       if (record.membershipId() != owner.membershipId()) {
@@ -191,7 +199,6 @@ public class FlatRateContractService {
     }
 
     VerifiedEmailRequirement.require(jdbc, owner.userId());
-    Instant now = now();
     Draft draft = requireDraft(owner, request.quoteId(), now);
     Offer offer = draft.offer();
     if (!offer.quoteId().equals(request.quoteId())) {
@@ -213,6 +220,7 @@ public class FlatRateContractService {
     if (offer.kind() == Kind.GENERAL_FIRST_PAID) {
       access.recordCandidate(officeId);
     }
+    int round = resubscribing ? resubscriptions.closeEarlierContracts(owner) : 1;
     UUID contractId = UUID.randomUUID();
     jdbc.sql(
             """
@@ -220,12 +228,13 @@ public class FlatRateContractService {
                 confirmed_by_membership_id, confirmed_by_user_id, seat_revision, plan_code,
                 price_revision, member_limit, occupied_seats, monthly_amount_won, vat_amount_won,
                 vat_rate_bp, terms_code, terms_version, terms_content_hash, statement_version,
-                statement_text, statement_hash, first_charge_eligible_at, confirmed_at, status)
+                statement_text, statement_hash, first_charge_eligible_at, confirmed_at, status,
+                contract_round)
             SELECT :id, :office, :kind, q.id, :membership, :user, CAST(:seat AS bigint),
                    q.plan_code, q.price_revision, p.member_limit, :occupied, q.total_amount_won,
                    q.vat_amount_won, p.vat_rate_bp, p.terms_code, p.terms_version,
                    p.terms_content_hash, :version, :statement, :hash,
-                   CAST(:eligible AS timestamptz), :now, :status
+                   CAST(:eligible AS timestamptz), :now, :status, :round
               FROM billing_flat_rate_quote q
               JOIN billing_flat_rate_price_version p
                 ON (p.plan_code, p.revision) = (q.plan_code, q.price_revision)
@@ -245,6 +254,7 @@ public class FlatRateContractService {
         .param("eligible", offer.firstChargeEligibleAt(), Types.TIMESTAMP_WITH_TIMEZONE)
         .param("now", Timestamp.from(now))
         .param("status", offer.status())
+        .param("round", round)
         .update();
     if (!offer.checkItems().isEmpty()) {
       generalEvidence.record(
@@ -313,7 +323,8 @@ public class FlatRateContractService {
       seatRevision = null;
       eligibleAt = null;
     }
-    QuoteTerms quote = requireQuoteTerms(owner, quoteId, now);
+    QuoteTerms quote =
+        requireQuoteTerms(owner, quoteId, resubscriptions.contractableSince(officeId, now), now);
     if (!inForceVersion.equals(quote.termsVersion())) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
@@ -454,7 +465,8 @@ public class FlatRateContractService {
         .optional();
   }
 
-  private QuoteTerms requireQuoteTerms(StaffPrincipal owner, UUID quoteId, Instant now) {
+  private QuoteTerms requireQuoteTerms(
+      StaffPrincipal owner, UUID quoteId, Optional<Instant> endedAt, Instant now) {
     QuoteTerms quote =
         jdbc.sql(
                 """
@@ -468,11 +480,14 @@ public class FlatRateContractService {
                                SELECT FROM billing_flat_rate_price_version newer
                                 WHERE newer.plan_code = p.plan_code AND newer.effective_at <= :now
                                   AND (newer.effective_at, newer.revision) > (p.effective_at, p.revision))
-                           AND NOT EXISTS (
+                           AND CASE WHEN CAST(:ended AS timestamptz) IS NULL THEN NOT EXISTS (
                                SELECT FROM billing_invoice i
                                  LEFT JOIN subscription s ON s.id = i.subscription_id
                                 WHERE i.invoice_kind = 'SUBSCRIPTION'
                                   AND (i.office_id = q.office_id OR s.office_id = q.office_id))
+                               ELSE q.accepted_at >= CAST(:ended AS timestamptz) AND NOT EXISTS (
+                               SELECT FROM billing_flat_rate_contract c WHERE c.quote_id = q.id)
+                               END
                            AS valid
                   FROM billing_flat_rate_quote q
                   JOIN billing_flat_rate_price_version p
@@ -486,6 +501,8 @@ public class FlatRateContractService {
             .param("office", owner.officeId())
             .param("membership", owner.membershipId())
             .param("now", Timestamp.from(now))
+            .param(
+                "ended", endedAt.map(Timestamp::from).orElse(null), Types.TIMESTAMP_WITH_TIMEZONE)
             .query(
                 (rs, row) ->
                     new QuoteTerms(
@@ -519,6 +536,7 @@ public class FlatRateContractService {
               FROM billing_flat_rate_contract c
              WHERE c.office_id = :office
                AND c.kind IN ('LAUNCH_TRIAL_CONTINUATION', 'GENERAL_FIRST_PAID')
+               AND NOT billing_flat_rate_contract_ended(c.id)
                AND (c.kind = 'LAUNCH_TRIAL_CONTINUATION' OR EXISTS (
                    SELECT FROM billing_launch_promotion_enrollment e
                     WHERE e.office_id = c.office_id AND e.status = 'INELIGIBLE' AND e.offer = 'NONE'))

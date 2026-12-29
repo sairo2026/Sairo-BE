@@ -39,6 +39,7 @@ public class SubscriptionCurrentService {
   public static final String PURCHASE_TERMS_CODE = "SUBSCRIPTION_PURCHASE";
 
   private final BillingContextService context;
+  private final ResubscriptionAccess resubscriptions;
   private final PriceScheduleSelector priceSelector;
   private final PurchaseQuoteService purchaseQuote;
   private final BillingQueryRepository queryRepository;
@@ -53,6 +54,7 @@ public class SubscriptionCurrentService {
 
   public SubscriptionCurrentService(
       BillingContextService context,
+      ResubscriptionAccess resubscriptions,
       PriceScheduleSelector priceSelector,
       PurchaseQuoteService purchaseQuote,
       BillingQueryRepository queryRepository,
@@ -65,6 +67,7 @@ public class SubscriptionCurrentService {
       BillingKeyService billingKeyService,
       HeldChargeOrders heldOrders) {
     this.context = context;
+    this.resubscriptions = resubscriptions;
     this.priceSelector = priceSelector;
     this.purchaseQuote = purchaseQuote;
     this.queryRepository = queryRepository;
@@ -188,7 +191,10 @@ public class SubscriptionCurrentService {
         status == SubscriptionStatus.ENDED
             && BillingPeriods.isInReturnPeriod(subscription.getEndedAt(), now);
     boolean retryTarget =
-        pastDue || (inReturnPeriod && !queryRepository.launchRenewalConsentMissing(officeId, now));
+        pastDue
+            || (inReturnPeriod
+                && !resubscriptions.replacesRetry(officeId)
+                && !queryRepository.launchRenewalConsentMissing(officeId, now));
 
     Optional<BillingCustomer> customer = customerRepository.findByOfficeId(officeId);
     boolean hasBillingKey = customer.map(BillingCustomer::hasBillingKey).orElse(false);
