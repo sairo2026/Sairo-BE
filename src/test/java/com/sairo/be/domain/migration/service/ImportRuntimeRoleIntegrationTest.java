@@ -182,6 +182,35 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 내보내기_표의_검사_조건도_기존_행까지_확인해야_검증을_통과한다() throws Exception {
+    for (String name : List.of("export_job_status_check", "ck_export_job_period")) {
+      String definition =
+          jdbcTemplate.queryForObject(
+              "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = ?"
+                  + " AND conrelid = 'public.export_job'::regclass",
+              String.class,
+              name);
+      assertThat(definition).startsWith("CHECK").doesNotContain("NOT VALID");
+      String table = "ALTER TABLE public.export_job ";
+      admin(
+          table
+              + "DROP CONSTRAINT "
+              + name
+              + ", ADD CONSTRAINT "
+              + name
+              + " "
+              + definition
+              + " NOT VALID");
+      try {
+        assertThat(verified(PENDING.resolve("verify-v162.sql"))).as(name).isFalse();
+      } finally {
+        admin(table + "VALIDATE CONSTRAINT " + name);
+      }
+      assertThat(verified(PENDING.resolve("verify-v162.sql"))).as(name).isTrue();
+    }
+  }
+
+  @Test
   void 검사_조건을_더하는_이전과_확인하는_이전은_나뉘어_있다() throws IOException {
     Pattern validated = Pattern.compile("VALIDATE CONSTRAINT (\\w+)");
     try (var migrations = Files.list(Path.of("src/main/resources/db/migration"))) {

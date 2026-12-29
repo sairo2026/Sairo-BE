@@ -136,12 +136,7 @@ class ImportAmountUnitTest {
   @ParameterizedTest
   @CsvSource(
       delimiter = '|',
-      value = {
-        "관리비(100만원)|5만원",
-        "관리비(100만원기준)|50,000원",
-        "관리비(100만원)|1억 2천만원",
-        "관리비(10배)|5만원"
-      })
+      value = {"관리비(100만원)|5만원", "관리비(100만원기준)|50,000원", "관리비(100만원)|1억 2천만원", "관리비(10배)|5만원"})
   void 머리글에_숫자_배율이_있으면_칸에_단위가_있어도_저장하지_않는다(String header, String cell) {
     assertRejected(header, cell, "AMOUNT_UNIT_UNCLEAR");
   }

@@ -14,7 +14,7 @@ public class ImportRunResumer {
 
   private static final int BATCH_LIMIT = 20;
   private static final Duration HEARTBEAT_LOST = Duration.ofMinutes(3);
-  private static final int MAX_ATTEMPTS = 3;
+  static final int MAX_ATTEMPTS = 3;
 
   private final ImportBatchJdbcRepository batches;
   private final ImportRunTransactions transactions;

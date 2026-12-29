@@ -9,6 +9,7 @@ CREATE TABLE public.import_session (
     office_id bigint NOT NULL REFERENCES public.office(id),
     created_by_membership_id bigint NOT NULL,
     name varchar(100),
+    auto_created boolean NOT NULL DEFAULT false,
     status varchar(10) NOT NULL DEFAULT 'IDLE' CHECK (status IN ('IDLE', 'RUNNING')),
     run_mode varchar(10) CHECK (run_mode IN ('EXECUTE', 'RETRY')),
     run_membership_id bigint,

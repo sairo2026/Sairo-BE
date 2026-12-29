@@ -698,6 +698,10 @@ public class ImportRowNormalizer {
     if (malformed || !matcher.matches()) {
       BigDecimal korean = money ? ImportAmounts.readKorean(trimmed).orElse(null) : null;
       if (korean != null) {
+        if (korean.signum() != 0 && ImportAmounts.headerMultiplied(column)) {
+          warnings.add(amountUnitUnclear(field));
+          return null;
+        }
         if (korean.compareTo(MAX_MONEY) > 0) {
           warnings.add(error("OUT_OF_RANGE", field, "금액이 너무 큽니다."));
           return null;
@@ -713,9 +717,10 @@ public class ImportRowNormalizer {
     String unit = matcher.group(2) == null ? "" : matcher.group(2).toLowerCase(Locale.ROOT);
     String hint = column == null ? "" : column;
     if (money) {
-      if (unit.isEmpty() && number.signum() != 0 && ImportAmounts.headerUnitUnclear(column)) {
-        warnings.add(
-            error("AMOUNT_UNIT_UNCLEAR", field, "열 이름의 금액 단위를 원이나 만원으로 읽을 수 없어 저장하지 않았습니다."));
+      if (number.signum() != 0
+          && (ImportAmounts.headerMultiplied(column)
+              || (unit.isEmpty() && ImportAmounts.headerUnitUnclear(column)))) {
+        warnings.add(amountUnitUnclear(field));
         return null;
       }
       boolean manWon = unit.startsWith("만") || (unit.isEmpty() && hint.contains("만원"));
@@ -774,6 +779,10 @@ public class ImportRowNormalizer {
       return null;
     }
     return area.stripTrailingZeros().scale() < 0 ? area.setScale(0) : area;
+  }
+
+  private static RowWarning amountUnitUnclear(String field) {
+    return error("AMOUNT_UNIT_UNCLEAR", field, "열 이름의 금액 단위를 원이나 만원으로 읽을 수 없어 저장하지 않았습니다.");
   }
 
   private static boolean belowWon(String field, BigDecimal amount, List<RowWarning> warnings) {

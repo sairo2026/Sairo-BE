@@ -61,6 +61,7 @@ public class ImportRunTransactions {
   private final ImportLinkJdbcRepository links;
   private final PropertyManagerLinker managers;
   private final OfficeMembershipLock officeLock;
+  private final ContractImportLinker contractLinker;
 
   public ImportRunTransactions(
       ImportPermissions permissions,
@@ -76,7 +77,8 @@ public class ImportRunTransactions {
       ImportBatchJdbcRepository batches,
       ImportLinkJdbcRepository links,
       PropertyManagerLinker managers,
-      OfficeMembershipLock officeLock) {
+      OfficeMembershipLock officeLock,
+      ContractImportLinker contractLinker) {
     this.permissions = permissions;
     this.batchRepository = batchRepository;
     this.linkRepository = linkRepository;
@@ -91,6 +93,7 @@ public class ImportRunTransactions {
     this.links = links;
     this.managers = managers;
     this.officeLock = officeLock;
+    this.contractLinker = contractLinker;
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -123,6 +126,20 @@ public class ImportRunTransactions {
       return RowDisposition.LINKED;
     }
     managers.requireUnchanged(batch.getOfficeId(), normalized);
+    if (type == ImportTargetType.CONTRACT) {
+      Optional<Long> same = contractLinker.lockSameContract(batch.getOfficeId(), normalized);
+      if (same.isPresent()) {
+        saveResult(
+            batch,
+            rowNumber,
+            ImportRowOutcome.SKIPPED,
+            null,
+            ImportSkipReason.DUPLICATE_EXISTING,
+            same.get(),
+            resultRecorded);
+        return RowDisposition.LINKED;
+      }
+    }
     long targetId = create(principal, type, normalized, managingMembershipId);
     ImportRecordLink link =
         linkRepository.saveAndFlush(
@@ -191,14 +208,19 @@ public class ImportRunTransactions {
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
-  public boolean markFailedIfStale(long batchId, java.time.Duration staleAfter) {
+  public boolean markFailedIfStale(
+      long batchId,
+      java.time.Duration staleAfter,
+      java.time.Duration resumeDeadline,
+      int maxAttempts) {
     ImportBatch batch = lock(batchId);
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     Instant since = now.minus(staleAfter);
     if (batch.getStatus() != com.sairo.be.domain.migration.entity.ImportBatchStatus.EXECUTING
         || !batch.getUpdatedAt().isBefore(since)
         || (batch.getRunHeartbeatAt() != null && !batch.getRunHeartbeatAt().isBefore(since))
-        || rowResultRepository.existsUpdatedSince(batchId, since)) {
+        || rowResultRepository.existsUpdatedSince(batchId, since)
+        || batches.isResumable(batchId, resumeDeadline, maxAttempts)) {
       return false;
     }
     fail(batch, INTERRUPTED);

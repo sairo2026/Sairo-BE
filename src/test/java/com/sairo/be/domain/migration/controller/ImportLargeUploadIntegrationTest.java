@@ -275,8 +275,7 @@ class ImportLargeUploadIntegrationTest extends ImportIntegrationTestBase {
     long room =
         AuthFlowSupport.json(
                 mockMvc
-                    .perform(
-                        jsonPostAs("/api/import-sessions", "{\"name\":\"고객.csv\"}", cookie))
+                    .perform(jsonPostAs("/api/import-sessions", "{\"name\":\"고객.csv\"}", cookie))
                     .andExpect(status().isCreated())
                     .andReturn())
             .get("sessionId")

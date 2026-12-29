@@ -20,32 +20,30 @@ final class ImportAmounts {
   private static final Pattern HEADER_WORD = Pattern.compile("[^가-힣a-z$]+");
   private static final Pattern WON_WORD = Pattern.compile("(단위)?(원|krw)(단위)?");
   private static final Pattern UNKNOWN_UNIT =
-      Pattern.compile(
-          "(단위)?([십백천]?[만억]|만억|[십백천])원?(단위)?|.*([십백천]?만|[십백천만]?억|[십백천])원"
-              + "|\\$|달러|usd|엔|엔화|jpy|유로|eur|위안|cny");
+      Pattern.compile("(단위)?([십백천]?[만억]|만억|[십백천])원?(단위)?|.*([십백천]?만|[십백천만]?억|[십백천])원|\\$|엔");
+  private static final Pattern SCALED_WORD =
+      Pattern.compile("[십백천]만?원|[십백천]만|억원|^억|^[십백천만억]+기준|달러|usd|엔화|jpy|유로|eur|위안|cny");
 
-  private static final String UNIT_END = "(?=단위|당|대|씩|정|[^가-힣a-z]|$)";
   private static final Pattern NUMBERED_UNIT =
       Pattern.compile(
-          "\\p{Nd}[\\p{Nd},.]*\\s*([십백천만억]+원?|원|krw|won)"
-              + UNIT_END
+          "\\p{Nd}[\\p{Nd},.]*\\s*([십백천만억원]|krw|won)"
               + "|(?<![가-힣])[일이삼사오육칠팔구][십백천만억]+\\s*원"
-              + UNIT_END
               + "|(?<![a-z])[x×*]\\s*\\p{Nd}|단위\\s*[:：]?\\s*\\p{Nd}|\\p{Nd}\\s*\\^"
-              + "|\\p{Nd}\\s*배(?![가-힣])|[/÷]\\s*1[0,]{2,}|1e\\p{Nd}|\\p{Nd}의\\s*\\p{Nd}+\\s*승"
+              + "|\\p{Nd}\\s*배|[/÷]\\s*1[0,]{2,}|1e\\p{Nd}|\\p{Nd}의\\s*\\p{Nd}+\\s*승"
               + "|[⁰¹²³⁴⁵⁶⁷⁸⁹]"
-              + "|[(\\[（]\\s*1[0,]{2,}\\s*[)\\]）]");
+              + "|[(\\[（]\\s*1[0,]{2,}");
 
   private ImportAmounts() {}
+
+  static boolean headerMultiplied(String header) {
+    return header != null && NUMBERED_UNIT.matcher(header.toLowerCase(Locale.ROOT)).find();
+  }
 
   static boolean headerUnitUnclear(String header) {
     if (header == null) {
       return false;
     }
     String lower = header.toLowerCase(Locale.ROOT);
-    if (NUMBERED_UNIT.matcher(lower).find()) {
-      return true;
-    }
     String text = PLAIN_MAN_WON.matcher(lower).replaceAll(" ");
     boolean manWon = !text.equals(lower);
     return HEADER_WORD
@@ -53,6 +51,7 @@ final class ImportAmounts {
         .anyMatch(
             word ->
                 UNKNOWN_UNIT.matcher(word).matches()
+                    || SCALED_WORD.matcher(word).find()
                     || (manWon && WON_WORD.matcher(word).matches()));
   }
 

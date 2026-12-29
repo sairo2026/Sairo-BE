@@ -113,10 +113,9 @@ public class ImportUploadService {
     String fileName = fileName(file);
     if (sessionId != null) {
       sessionPolicy.requireEnabled();
-      sessionService.requireRoom(principal, sessionId);
     }
     if (idempotencyKey == null) {
-      return createBatch(principal, targetType, content, fileName, sessionId);
+      return addBatch(principal, targetType, content, fileName, sessionId);
     }
     ObjectNode fingerprint =
         JsonNodeFactory.instance
@@ -135,9 +134,21 @@ public class ImportUploadService {
             fingerprint,
             Long.class,
             200,
-            () -> createBatch(principal, targetType, content, fileName, sessionId).batchId());
+            () -> addBatch(principal, targetType, content, fileName, sessionId).batchId());
     return ImportBatchMapper.toStatus(
         guard.find(principal.officeId(), batchId), jdbcRepository.findSheets(batchId));
+  }
+
+  private ImportBatchStatusResponse addBatch(
+      StaffPrincipal principal,
+      ImportTargetType targetType,
+      byte[] content,
+      String fileName,
+      Long sessionId) {
+    if (sessionId != null) {
+      sessionService.requireRoom(principal, sessionId);
+    }
+    return createBatch(principal, targetType, content, fileName, sessionId);
   }
 
   public ImportBatchStatusResponse createBatch(

@@ -138,8 +138,8 @@ public class ContractStatusService {
         target == null ? null : target.id(),
         now);
     contracts.updateStatus(contractId, to, row.leasePeriodStatus(), row.settlementStatus(), now);
-    support.recalculate(principal.officeId(), times);
     support.syncFollowups(principal.officeId(), contractId, now);
+    support.recalculate(principal.officeId(), times);
     return ContractCommandService.state(reload(principal, contractId));
   }
 
@@ -210,8 +210,8 @@ public class ContractStatusService {
     contracts.exclude(contractId, duplicateOf, reason, principal.membershipId(), now);
     List<Instant> times = new ArrayList<>(ContractSupport.affectedTimes(row.values()));
     histories.validContractEvents(contractId).forEach(event -> times.add(event.effectiveAt()));
-    support.recalculate(principal.officeId(), times);
     support.syncFollowups(principal.officeId(), contractId, now);
+    support.recalculate(principal.officeId(), times);
     ContractRow updated = reload(principal, contractId);
     return new ContractDuplicateExclusionResponse(
         updated.id(),

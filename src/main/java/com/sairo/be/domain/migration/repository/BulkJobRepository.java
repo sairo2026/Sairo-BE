@@ -76,6 +76,7 @@ public class BulkJobRepository {
   public record ReasonCount(String reason, long count) {}
 
   private static final String CONFLICT = "VERSION_CONFLICT";
+  private static final String MISSING = "RESOURCE_NOT_FOUND";
   private static final String COLUMNS =
       "id, office_id, kind, status, managing_membership_id, category_id, only_unassigned,"
           + " source_batch_id, created_by_membership_id, run_by_membership_id, run_by_role,"
@@ -136,25 +137,28 @@ public class BulkJobRepository {
     return id;
   }
 
-  public void settleMismatchedVersions(long officeId, long id, String targetType, Instant now) {
+  public void settleUnusableTargets(long officeId, long id, String targetType, Instant now) {
     String table = "CUSTOMER".equals(targetType) ? "customer" : "property";
-    int conflicts =
+    int settled =
         jdbc.sql(
-                "UPDATE bulk_job_item i SET result = 'FAILED', reason = :conflict,"
-                    + " processed_at = :now FROM "
+                "UPDATE bulk_job_item i SET result = 'FAILED', processed_at = :now,"
+                    + " reason = CASE WHEN t.id IS NULL THEN :missing ELSE :conflict END"
+                    + " FROM bulk_job_item o LEFT JOIN "
                     + table
-                    + " t WHERE i.job_id = :job AND t.id = i.target_id AND t.office_id = :office"
-                    + " AND t.version <> i.target_version")
+                    + " t ON t.id = o.target_id AND t.office_id = :office"
+                    + " WHERE o.job_id = :job AND i.job_id = o.job_id AND i.item_no = o.item_no"
+                    + " AND t.version IS DISTINCT FROM o.target_version")
             .param("conflict", CONFLICT)
+            .param("missing", MISSING)
             .param("now", Timestamp.from(now))
             .param("job", id)
             .param("office", officeId)
             .update();
-    if (conflicts > 0) {
+    if (settled > 0) {
       jdbc.sql(
-              "UPDATE bulk_job SET failed_count = :conflicts, conflict_count = :conflicts"
+              "UPDATE bulk_job SET failed_count = :settled, conflict_count = :settled"
                   + " WHERE id = :job")
-          .param("conflicts", conflicts)
+          .param("settled", settled)
           .param("job", id)
           .update();
     }
@@ -307,7 +311,7 @@ public class BulkJobRepository {
                 + column
                 + " + 1, conflict_count = conflict_count + :conflict, updated_at = :now"
                 + " WHERE id = :job")
-        .param("conflict", CONFLICT.equals(reason) ? 1 : 0)
+        .param("conflict", CONFLICT.equals(reason) || MISSING.equals(reason) ? 1 : 0)
         .param("now", Timestamp.from(now))
         .param("job", jobId)
         .update();
@@ -344,9 +348,11 @@ public class BulkJobRepository {
   public void reopen(Job job, long membershipId, String role, Instant now) {
     jdbc.sql(
             "UPDATE bulk_job_item SET result = 'PENDING', reason = NULL, processed_at = NULL"
-                + " WHERE job_id = :job AND result = 'FAILED' AND reason <> :conflict")
+                + " WHERE job_id = :job AND result = 'FAILED'"
+                + " AND reason NOT IN (:conflict, :missing)")
         .param("job", job.id())
         .param("conflict", CONFLICT)
+        .param("missing", MISSING)
         .update();
     jdbc.sql(
             """

@@ -151,7 +151,7 @@ public class BulkJobService {
             plan.targets(),
             clock.instant());
     if (plan.listed()) {
-      repository.settleMismatchedVersions(officeId, id, plan.kind().targetType(), clock.instant());
+      repository.settleUnusableTargets(officeId, id, plan.kind().targetType(), clock.instant());
     }
     AfterCommit.run(() -> runner.dispatch(id));
     return BulkJobMapper.toResponse(repository.find(officeId, id).orElseThrow());

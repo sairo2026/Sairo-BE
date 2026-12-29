@@ -9,6 +9,7 @@ AND NOT EXISTS (
         ('import_record_link', 'saved_values', 'jsonb', false),
         ('import_batch', 'session_id', 'bigint', false),
         ('import_batch', 'assignee_membership_id', 'bigint', false),
+        ('import_session', 'auto_created', 'boolean', true),
         ('import_session', 'run_requested_at', 'timestamp with time zone', false),
         ('import_session', 'stopped_reason', 'character varying(30)', false),
         ('import_upload', 'selected_sheet_name', 'character varying(255)', false),

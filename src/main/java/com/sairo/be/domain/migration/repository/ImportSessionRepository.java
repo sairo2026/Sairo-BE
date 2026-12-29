@@ -76,16 +76,26 @@ public class ImportSessionRepository {
   }
 
   public long insert(long officeId, long membershipId, String name, Instant now) {
+    return insert(officeId, membershipId, name, false, now);
+  }
+
+  public long insertForUpload(long officeId, long membershipId, String name, Instant now) {
+    return insert(officeId, membershipId, name, true, now);
+  }
+
+  private long insert(
+      long officeId, long membershipId, String name, boolean autoCreated, Instant now) {
     return jdbc.sql(
             """
-            INSERT INTO import_session (office_id, created_by_membership_id, name, created_at,
-                updated_at)
-            VALUES (:office, :member, :name, :now, :now)
+            INSERT INTO import_session (office_id, created_by_membership_id, name, auto_created,
+                created_at, updated_at)
+            VALUES (:office, :member, :name, :auto, :now, :now)
             RETURNING id
             """)
         .param("office", officeId)
         .param("member", membershipId)
         .param("name", name)
+        .param("auto", autoCreated)
         .param("now", Timestamp.from(now))
         .query(Long.class)
         .single();

@@ -201,8 +201,8 @@ class ContractSupport {
     ContractValues values = row.values();
     insertSigned(row, fromStatus, actorMembershipId, now);
     contracts.completeOffers(row.propertyId(), values.dealType(), now);
-    recalculate(row.officeId(), affectedTimes(values));
     syncFollowups(row.officeId(), row.id(), now);
+    recalculate(row.officeId(), affectedTimes(values));
   }
 
   void recordImported(ContractRow row, Instant endedAt, Long actorMembershipId, Instant now) {
@@ -219,8 +219,8 @@ class ContractSupport {
           null,
           now);
     }
-    recalculate(row.officeId(), recordedTimes(row));
     syncFollowups(row.officeId(), row.id(), now);
+    recalculate(row.officeId(), recordedTimes(row));
   }
 
   List<Instant> recordedTimes(ContractRow row) {
