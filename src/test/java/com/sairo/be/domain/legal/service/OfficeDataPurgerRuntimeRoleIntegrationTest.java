@@ -30,6 +30,7 @@ class OfficeDataPurgerRuntimeRoleIntegrationTest extends VisitOutcomeTestBase {
           "customer_contact_hours",
           "quick_record",
           "recent_record",
+          "record_change_event",
           "view_preference",
           "office_customer_intake_default");
 
@@ -116,6 +117,12 @@ class OfficeDataPurgerRuntimeRoleIntegrationTest extends VisitOutcomeTestBase {
         member,
         office,
         customer);
+    jdbcTemplate.update(
+        "INSERT INTO record_change_event (office_id, target_type, target_id, actor_membership_id,"
+            + " changed_fields, changed_at) VALUES (?, 'CUSTOMER', ?, ?, '{name}', now())",
+        office,
+        customer,
+        member);
     jdbcTemplate.update(
         "INSERT INTO view_preference (office_id, membership_id, view_key, value, updated_at)"
             + " VALUES (?, ?, 'menu', '{}', now())",

@@ -7,6 +7,7 @@ import com.sairo.be.domain.customer.dto.response.CustomerConsultationListRespons
 import com.sairo.be.domain.customer.dto.response.CustomerConsultationResponse;
 import com.sairo.be.domain.customer.dto.response.CustomerConsultationRevisionListResponse;
 import com.sairo.be.domain.customer.entity.ConsultationType;
+import com.sairo.be.domain.customer.entity.ContactMethod;
 import com.sairo.be.domain.customer.entity.Customer;
 import com.sairo.be.domain.customer.entity.CustomerConsultation;
 import com.sairo.be.domain.customer.entity.CustomerConsultationRevision;
@@ -34,9 +35,9 @@ import tools.jackson.databind.JsonNode;
 public class CustomerConsultationService {
 
   private static final Set<String> CREATE_KEYS =
-      Set.of("occurredAt", "content", "consultationType");
+      Set.of("occurredAt", "content", "consultationType", "contactMethod");
   private static final Set<String> UPDATE_KEYS =
-      Set.of("occurredAt", "content", "consultationType", "correctionReason");
+      Set.of("occurredAt", "content", "consultationType", "contactMethod", "correctionReason");
   private static final int CONTENT_MAX = 10_000;
   private static final int REASON_MAX = 500;
 
@@ -81,7 +82,8 @@ public class CustomerConsultationService {
                             row.authorWithdrawn(), row.authorName(), row.authorAliasNo()),
                         row.revisionCount(),
                         principal.officeId(),
-                        row.version()))
+                        row.version(),
+                        row.contactMethod()))
             .toList());
   }
 
@@ -105,7 +107,12 @@ public class CustomerConsultationService {
     CustomerConsultation saved =
         consultationRepository.saveAndFlush(
             CustomerConsultation.record(
-                customer.getId(), occurredAt, principal.membershipId(), content, type));
+                customer.getId(),
+                occurredAt,
+                principal.membershipId(),
+                content,
+                type,
+                contactMethod(body)));
     return response(saved, principal.officeId());
   }
 
@@ -114,7 +121,10 @@ public class CustomerConsultationService {
       StaffPrincipal principal, Long consultationId, long expectedVersion, JsonNode body) {
     CustomerInput.requireObject(body, UPDATE_KEYS);
     String reason = CustomerInput.requiredText(body, "correctionReason", REASON_MAX, false);
-    if (!has(body, "occurredAt") && !has(body, "content") && !has(body, "consultationType")) {
+    if (!has(body, "occurredAt")
+        && !has(body, "content")
+        && !has(body, "consultationType")
+        && !has(body, "contactMethod")) {
       throw CustomerInput.invalid("body", FieldErrorCode.REQUIRED, "정정할 항목을 하나 이상 보내야 합니다.");
     }
     Instant occurredAt =
@@ -142,6 +152,8 @@ public class CustomerConsultationService {
     if (consultation.getVersion() != expectedVersion) {
       throw BusinessException.versionConflict(consultation.getVersion());
     }
+    ContactMethod nextMethod =
+        has(body, "contactMethod") ? contactMethod(body) : consultation.getContactMethod();
     ConsultationType nextType = type != null ? type : consultation.getConsultationType();
     if (nextType == ConsultationType.FIRST_INQUIRY
         && consultation.getConsultationType() != ConsultationType.FIRST_INQUIRY
@@ -153,7 +165,8 @@ public class CustomerConsultationService {
     boolean unchanged =
         (occurredAt == null || occurredAt.equals(consultation.getOccurredAt()))
             && (content == null || content.equals(consultation.getContent()))
-            && nextType == consultation.getConsultationType();
+            && nextType == consultation.getConsultationType()
+            && nextMethod == consultation.getContactMethod();
     if (unchanged) {
       return response(consultation, principal.officeId());
     }
@@ -167,6 +180,7 @@ public class CustomerConsultationService {
         occurredAt != null ? occurredAt : consultation.getOccurredAt(),
         content != null ? content : consultation.getContent(),
         nextType);
+    consultation.changeContactMethod(nextMethod);
     try {
       return response(consultationRepository.saveAndFlush(consultation), principal.officeId());
     } catch (OptimisticLockingFailureException e) {
@@ -191,7 +205,8 @@ public class CustomerConsultationService {
                         WithdrawnMemberDisplay.name(
                             row.correctorWithdrawn(), row.correctedBy(), row.correctorAliasNo()),
                         TimeRules.toDisplayOffset(row.correctedAt()),
-                        row.correctionReason()))
+                        row.correctionReason(),
+                        row.previousContactMethod()))
             .toList());
   }
 
@@ -206,6 +221,13 @@ public class CustomerConsultationService {
         TimeRules.toDisplayOffset(saved.getCreatedAt()),
         TimeRules.toDisplayOffset(saved.getUpdatedAt()),
         saved.getVersion(),
-        officeId);
+        officeId,
+        saved.getContactMethod() == null ? null : saved.getContactMethod().name());
+  }
+
+  private static ContactMethod contactMethod(JsonNode body) {
+    return CustomerInput.isNull(body, "contactMethod")
+        ? null
+        : CustomerInput.enumValue(body, "contactMethod", ContactMethod.class);
   }
 }

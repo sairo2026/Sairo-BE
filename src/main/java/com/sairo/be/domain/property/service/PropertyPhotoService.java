@@ -15,10 +15,12 @@ import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.OfficeMembershipLock;
+import com.sairo.be.global.support.RecordChangeEvents;
 import java.io.IOException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -45,6 +47,7 @@ public class PropertyPhotoService {
   private final PropertyRepository propertyRepository;
   private final PropertyPhotoRepository photoRepository;
   private final PropertyGuard guard;
+  private final RecordChangeEvents changeEvents;
   private final PropertyViewAssembler assembler;
   private final ObjectStorage objectStorage;
   private final Clock clock;
@@ -56,6 +59,7 @@ public class PropertyPhotoService {
       PropertyRepository propertyRepository,
       PropertyPhotoRepository photoRepository,
       PropertyGuard guard,
+      RecordChangeEvents changeEvents,
       PropertyViewAssembler assembler,
       ObjectStorage objectStorage,
       Clock clock,
@@ -65,6 +69,7 @@ public class PropertyPhotoService {
     this.propertyRepository = propertyRepository;
     this.photoRepository = photoRepository;
     this.guard = guard;
+    this.changeEvents = changeEvents;
     this.assembler = assembler;
     this.objectStorage = objectStorage;
     this.clock = clock;
@@ -155,6 +160,7 @@ public class PropertyPhotoService {
                               PropertyPhoto.of(propertyId, key, description, sortOrder));
                       property.touch();
                       propertyRepository.saveAndFlush(property);
+                      recordChange(principal, propertyId);
                       return pending.photo.getId();
                     });
             return pending.photo == null
@@ -291,6 +297,9 @@ public class PropertyPhotoService {
         photoRepository
             .findByIdAndPropertyId(photoId, propertyId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    boolean changed =
+        (body.has("description") && !Objects.equals(photo.getDescription(), description))
+            || (sortOrder != null && !sortOrder.equals(photo.getSortOrder()));
     if (body.has("description")) {
       photo.changeDescription(description);
     }
@@ -299,6 +308,9 @@ public class PropertyPhotoService {
     }
     PropertyPhoto saved = photoRepository.saveAndFlush(photo);
     property.touch();
+    if (changed) {
+      recordChange(principal, propertyId);
+    }
     return toResponse(saved, propertyRepository.saveAndFlush(property));
   }
 
@@ -314,6 +326,7 @@ public class PropertyPhotoService {
     photoRepository.delete(photo);
     property.touch();
     propertyRepository.saveAndFlush(property);
+    recordChange(principal, propertyId);
     TransactionSynchronizationManager.registerSynchronization(
         new TransactionSynchronization() {
           @Override
@@ -321,6 +334,10 @@ public class PropertyPhotoService {
             objectStorage.delete(key);
           }
         });
+  }
+
+  private void recordChange(StaffPrincipal principal, Long propertyId) {
+    changeEvents.record(principal, RecordChangeEvents.PROPERTY, propertyId, List.of("photos"));
   }
 
   private PropertyPhotoResponse toResponse(PropertyPhoto photo, Property property) {

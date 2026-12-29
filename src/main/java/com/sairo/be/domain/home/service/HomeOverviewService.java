@@ -4,6 +4,7 @@ import com.sairo.be.domain.customer.service.CustomerInput;
 import com.sairo.be.domain.home.dto.response.HomeOverviewResponse;
 import com.sairo.be.domain.home.dto.response.HomeOverviewResponse.OverviewItem;
 import com.sairo.be.domain.home.dto.response.HomeOverviewResponse.OverviewSection;
+import com.sairo.be.domain.home.entity.TaskImportance;
 import com.sairo.be.domain.home.repository.HomeOverviewRepository;
 import com.sairo.be.domain.home.repository.HomeOverviewRepository.Limits;
 import com.sairo.be.domain.home.repository.HomeOverviewRepository.Row;
@@ -40,6 +41,7 @@ public class HomeOverviewService {
   static final int WAITING_LIMIT = 10;
   static final int RECENT_LIMIT = 10;
   static final int RECENT_KEEP = 50;
+  private static final int HIGH = TaskImportance.HIGH.level();
   private static final Set<String> TARGET_TYPES =
       Set.of("CUSTOMER", "PROPERTY", "CONTRACT", "VISIT");
   private static final Comparator<Row> BY_TIME =
@@ -89,8 +91,9 @@ public class HomeOverviewService {
     List<Row> overdue = sorted(sections, Section.OVERDUE, byDate);
     List<Row> priority = new ArrayList<>(sorted(sections, Section.PROBLEM, BY_TIME));
     priority.addAll(sorted(sections, Section.UPCOMING, BY_TIME));
+    priority.addAll(sorted(sections, Section.HIGH, byDate));
     Stream.concat(overdue.stream(), todayRows.stream())
-        .filter(row -> "TASK".equals(row.kind()))
+        .filter(row -> "TASK".equals(row.kind()) && row.importance() != HIGH)
         .forEach(priority::add);
     return new HomeOverviewResponse(
         today,
@@ -99,7 +102,8 @@ public class HomeOverviewService {
         section(todayRows, TODAY_LIMIT, names),
         section(overdue, TODAY_LIMIT, names),
         section(sorted(sections, Section.WAITING, BY_TIME), WAITING_LIMIT, names),
-        section(sorted(sections, Section.RECENT, BY_TIME.reversed()), RECENT_LIMIT, names));
+        section(sorted(sections, Section.RECENT, BY_TIME.reversed()), RECENT_LIMIT, names),
+        section(sorted(sections, Section.RECONTACT, byDate), TODAY_LIMIT, names));
   }
 
   @Transactional
@@ -147,6 +151,7 @@ public class HomeOverviewService {
         row.memberId(),
         row.memberId() == null ? null : names.get(row.memberId()),
         row.sourceType(),
-        row.sourceId());
+        row.sourceId(),
+        row.importance() == null ? null : TaskImportance.nameOf(row.importance()));
   }
 }

@@ -34,6 +34,7 @@ import org.springframework.test.context.TestPropertySource;
       "sairo.quick-record.enabled=true",
       "sairo.quick-record.unclassified-property-enabled=true",
       "sairo.task.create-retry-enabled=true",
+      "sairo.task.site-visit-kind-enabled=true",
       "sairo.work.handoff-enabled=true"
     })
 public @interface IntegrationTest {}

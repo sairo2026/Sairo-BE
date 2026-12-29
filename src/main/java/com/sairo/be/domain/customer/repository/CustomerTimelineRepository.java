@@ -51,7 +51,8 @@ public class CustomerTimelineRepository {
       String fromStatus,
       String toStatus,
       Long actorId,
-      Long subjectId) {}
+      Long subjectId,
+      String label) {}
 
   private record Source(
       String id,
@@ -63,7 +64,23 @@ public class CustomerTimelineRepository {
       String toStatus,
       String actor,
       String subject,
-      String from) {}
+      String label,
+      String from) {
+
+    Source(
+        String id,
+        String at,
+        String sourceId,
+        String title,
+        String detail,
+        String fromStatus,
+        String toStatus,
+        String actor,
+        String subject,
+        String from) {
+      this(id, at, sourceId, title, detail, fromStatus, toStatus, actor, subject, NO_TEXT, from);
+    }
+  }
 
   private static final String NO_TEXT = "NULL::text";
   private static final String NO_ID = "NULL::bigint";
@@ -111,7 +128,8 @@ public class CustomerTimelineRepository {
                     rs.getString("from_status"),
                     rs.getString("to_status"),
                     rs.getObject("actor", Long.class),
-                    rs.getObject("subject", Long.class)))
+                    rs.getObject("subject", Long.class),
+                    rs.getString("label")))
         .list();
   }
 
@@ -138,7 +156,9 @@ public class CustomerTimelineRepository {
         + source.actor()
         + " AS actor, "
         + source.subject()
-        + " AS subject FROM "
+        + " AS subject, "
+        + source.label()
+        + " AS label FROM "
         + source.from()
         + (after
             ? " AND "
@@ -167,6 +187,7 @@ public class CustomerTimelineRepository {
               "cc.consultation_type::text",
               "cc.author_membership_id",
               NO_ID,
+              "cc.contact_method::text",
               "customer_consultation cc WHERE cc.customer_id IN (:ids)");
       case VISIT_STATUS ->
           new Source(
@@ -272,6 +293,7 @@ public class CustomerTimelineRepository {
         NO_TEXT,
         NO_ID,
         "t.assignee_membership_id",
+        "t.task_kind::text",
         "task t WHERE t.related_customer_id IN (:ids) AND t.office_id = :office AND " + condition);
   }
 }

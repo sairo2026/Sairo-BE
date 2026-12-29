@@ -51,11 +51,12 @@ public class TaskController {
   @Operation(
       summary = "업무 목록",
       description =
-          "status(쉼표로 여러 값)와 assigneeMembershipId로 거른다. sourceType(쉼표로 여러 값: MANUAL,"
-              + " VISIT, CONTRACT_BALANCE, CONTRACT_MATURITY), relatedCustomerId,"
-              + " relatedPropertyId로도 거를 수 있다. q(선택)는 제목과 메모에 부분 일치하며 대소문자를 가리지 않고 100자를 넘으면 400이다."
-              + " 앞뒤 공백만 있는 q는 무시한다. view(PERSONAL 본인이 만든 개인 업무, ASSIGNED 다른 사람이 배정한 업무, SHARED 공유 업무)로"
-              + " 구분하고 view=SHARED에는 participantMembershipId로 참여자를 거를 수 있다. 중개보조원은 q와 상관없이 본인 담당 업무만 본다.")
+          "status(쉼표로 여러 값)와 assigneeMembershipId로 거른다. sourceType(쉼표로 여러 값: MANUAL, VISIT,"
+              + " CONTRACT_BALANCE, CONTRACT_MATURITY), relatedCustomerId, relatedPropertyId로도 거를 수"
+              + " 있다. q(선택)는 제목과 메모에 부분 일치하며 대소문자를 가리지 않고 100자를 넘으면 400이다. 앞뒤 공백만 있는 q는 무시한다."
+              + " view(PERSONAL 본인이 만든 개인 업무, ASSIGNED 다른 사람이 배정한 업무, SHARED 공유 업무)로 구분하고"
+              + " view=SHARED에는 participantMembershipId로 참여자를 거를 수 있다. 중개보조원은 q와 상관없이 본인 담당 업무만"
+              + " 본다.")
   @GetMapping
   public PageResponse<TaskListItem> list(
       @RequestParam(required = false) String status,
@@ -108,7 +109,7 @@ public class TaskController {
       summary = "전체 건수를 세지 않는 업무 목록",
       description =
           "criteria는 업무 목록과 같은 조건에 dueFrom, dueTo(양 끝 포함)를 더한다. sort는 dueDate,asc(기본),"
-              + " dueDate,desc다. nextCursor로 이어 읽는다.")
+              + " dueDate,desc, importance,desc(중요한 것부터, 같으면 이른 예정일부터)다. nextCursor로 이어 읽는다.")
   @PostMapping("/slice")
   public ResponseEntity<TaskSliceResponse> slice(
       @Valid @RequestBody TaskSliceRequest request,
@@ -160,7 +161,8 @@ public class TaskController {
 
   @Operation(
       summary = "업무 수정",
-      description = "변경할 필드만 보낸다. 자동 생성 업무는 완료 처리, 완료 취소, 메모만 바꿀 수 있다. If-Match에 현재 version을 보낸다.")
+      description =
+          "변경할 필드만 보낸다. 자동 생성 업무는 완료 처리, 완료 취소, 메모, 중요도만 바꿀 수 있다. If-Match에 현재 version을 보낸다.")
   @PatchMapping("/{taskId}")
   public TaskResponse update(
       @PathVariable Long taskId,

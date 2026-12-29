@@ -191,9 +191,10 @@ public class CustomerQueryService {
 
   private List<CustomerListItemResponse> listItems(
       long officeId, List<CustomerReadRepository.ListRow> rows) {
-    Map<Long, CustomerReadRepository.RoleFlags> roles =
-        readRepository.findRoles(
-            officeId, rows.stream().map(CustomerReadRepository.ListRow::customerId).toList());
+    List<Long> ids = rows.stream().map(CustomerReadRepository.ListRow::customerId).toList();
+    Map<Long, CustomerReadRepository.RoleFlags> roles = readRepository.findRoles(officeId, ids);
+    Map<Long, CustomerReadRepository.ContactDates> contacts =
+        readRepository.findContactDates(officeId, ids);
     return rows.stream()
         .map(
             row ->
@@ -207,7 +208,9 @@ public class CustomerQueryService {
                     TimeRules.toDisplayOffset(row.updatedAt()),
                     row.officeId(),
                     TimeRules.toDisplayOffset(row.createdAt()),
-                    row.version()))
+                    row.version(),
+                    TimeRules.toDisplayOffset(contacts.get(row.customerId()).lastContactAt()),
+                    contacts.get(row.customerId()).nextContactOn()))
         .toList();
   }
 

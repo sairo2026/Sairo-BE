@@ -17,12 +17,14 @@ import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.InputRules;
+import com.sairo.be.global.support.RecordChangeEvents;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -47,12 +49,14 @@ public class DemandConditionService {
           "moveInDate",
           "regions");
   private static final int REGION_MAX = 20;
+  private static final List<String> CHANGED = List.of("demandConditions");
 
   private final CustomerRepository customerRepository;
   private final CustomerDemandConditionRepository conditionRepository;
   private final CustomerReadRepository readRepository;
   private final PropertyCategoryRepository categoryRepository;
   private final CustomerGuard guard;
+  private final RecordChangeEvents changeEvents;
   private final CustomerDetailAssembler assembler;
 
   private final OfficeConsentRestriction consentRestriction;
@@ -63,6 +67,7 @@ public class DemandConditionService {
       CustomerReadRepository readRepository,
       PropertyCategoryRepository categoryRepository,
       CustomerGuard guard,
+      RecordChangeEvents changeEvents,
       CustomerDetailAssembler assembler,
       OfficeConsentRestriction consentRestriction) {
     this.consentRestriction = consentRestriction;
@@ -71,6 +76,7 @@ public class DemandConditionService {
     this.readRepository = readRepository;
     this.categoryRepository = categoryRepository;
     this.guard = guard;
+    this.changeEvents = changeEvents;
     this.assembler = assembler;
   }
 
@@ -88,6 +94,7 @@ public class DemandConditionService {
         conditionRepository.saveAndFlush(CustomerDemandCondition.create(customer.getId(), values));
     readRepository.replaceRegions(saved.getId(), regions == null ? List.of() : regions);
     customer.touch();
+    changeEvents.record(principal, RecordChangeEvents.CUSTOMER, customer.getId(), CHANGED);
     return response(customerRepository.saveAndFlush(customer), saved.getId());
   }
 
@@ -105,16 +112,33 @@ public class DemandConditionService {
     Customer customer = guard.lockFinal(principal.officeId(), condition.getCustomerId());
     guard.requireNotArchived(customer);
     guard.requireVersion(customer, expectedVersion);
-    CustomerDemandCondition.Values merged = values(body, condition.values());
+    CustomerDemandCondition.Values before = condition.values();
+    CustomerDemandCondition.Values merged = values(body, before);
     List<String> regions = has(body, "regions") ? regions(body) : null;
     requireCategory(principal.officeId(), merged.categoryId());
+    boolean changed =
+        !RecordChangeEvents.changed(
+                    CustomerChangeFields.of(before), CustomerChangeFields.of(merged))
+                .isEmpty()
+            || (has(body, "regions") && regionsChanged(conditionId, regions));
     condition.apply(merged);
     conditionRepository.saveAndFlush(condition);
     if (has(body, "regions")) {
       readRepository.replaceRegions(conditionId, regions == null ? List.of() : regions);
     }
     customer.touch();
+    if (changed) {
+      changeEvents.record(principal, RecordChangeEvents.CUSTOMER, customer.getId(), CHANGED);
+    }
     return response(customerRepository.saveAndFlush(customer), conditionId);
+  }
+
+  private boolean regionsChanged(Long conditionId, List<String> next) {
+    Set<String> current =
+        readRepository.findRegions(List.of(conditionId)).stream()
+            .map(CustomerReadRepository.RegionRow::regionName)
+            .collect(Collectors.toSet());
+    return !current.equals(next == null ? Set.of() : Set.copyOf(next));
   }
 
   private DemandConditionResponse response(Customer customer, Long conditionId) {

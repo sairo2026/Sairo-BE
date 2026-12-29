@@ -66,13 +66,24 @@ class DeletedRecordCleanupIntegrationTest extends CustomerIntegrationTestBase {
           colleague,
           member);
     }
+    if ("CUSTOMER".equals(type) || "PROPERTY".equals(type)) {
+      jdbcTemplate.update(
+          "INSERT INTO record_change_event (office_id, target_type, target_id,"
+              + " actor_membership_id, changed_fields, changed_at) VALUES (?, ?, ?, ?,"
+              + " ARRAY['name'], now())",
+          office,
+          type,
+          target,
+          member);
+    }
   }
 
   private long traces(long target) {
     return id(
         "SELECT (SELECT count(*) FROM work_delegation_item WHERE target_id = ?) + (SELECT count(*)"
             + " FROM recent_record WHERE target_id = ?) + (SELECT count(*) FROM work_share WHERE"
-            + " target_id = ?)",
+            + " target_id = ?) + (SELECT count(*) FROM record_change_event WHERE target_id = ?)",
+        target,
         target,
         target,
         target);
@@ -89,7 +100,7 @@ class DeletedRecordCleanupIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
-  void 옛_서버가_행만_지워도_공유와_최근_기록과_위임_항목이_남지_않는다() throws Exception {
+  void 옛_서버가_행만_지워도_공유와_최근_기록과_이력과_위임_항목이_남지_않는다() throws Exception {
     long property = createProperty(cookie, "매물", categoryIdOf("APARTMENT"));
     long contractProperty = createProperty(cookie, "계약 매물", categoryIdOf("APARTMENT"));
     long customer = customer("지울 고객");
@@ -147,7 +158,7 @@ class DeletedRecordCleanupIntegrationTest extends CustomerIntegrationTestBase {
     jdbcTemplate.update("DELETE FROM customer WHERE id = ?", customer);
 
     targets.forEach((type, target) -> assertThat(traces(target)).as(type).isZero());
-    assertThat(traces(kept)).isEqualTo(4);
+    assertThat(traces(kept)).isEqualTo(5);
     assertThat(
             jdbcTemplate.queryForMap(
                 "SELECT total_count, remaining_count, status FROM work_delegation WHERE id = ?",

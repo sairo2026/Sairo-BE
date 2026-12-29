@@ -15,7 +15,9 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.RecordChangeEvents;
 import com.sairo.be.global.support.TimeRules;
+import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
@@ -34,21 +36,25 @@ public class PropertyOfferService {
   private static final Set<OfferStatus> ACTIVE =
       EnumSet.of(OfferStatus.AVAILABLE, OfferStatus.NEGOTIATING);
   private static final long NO_EXCLUDE = -1L;
+  private static final List<String> CHANGED = List.of("offers");
 
   private final PropertyRepository propertyRepository;
   private final PropertyOfferRepository offerRepository;
   private final PropertyCategoryRepository categoryRepository;
   private final PropertyGuard guard;
+  private final RecordChangeEvents changeEvents;
 
   public PropertyOfferService(
       PropertyRepository propertyRepository,
       PropertyOfferRepository offerRepository,
       PropertyCategoryRepository categoryRepository,
-      PropertyGuard guard) {
+      PropertyGuard guard,
+      RecordChangeEvents changeEvents) {
     this.propertyRepository = propertyRepository;
     this.offerRepository = offerRepository;
     this.categoryRepository = categoryRepository;
     this.guard = guard;
+    this.changeEvents = changeEvents;
   }
 
   @Transactional(readOnly = true)
@@ -94,6 +100,7 @@ public class PropertyOfferService {
         offerRepository.saveAndFlush(
             PropertyOffer.open(propertyId, dealType, sale, deposit, rent, premium));
     property.touch();
+    changeEvents.record(principal, RecordChangeEvents.PROPERTY, propertyId, CHANGED);
     return toResponse(offer, propertyRepository.saveAndFlush(property));
   }
 
@@ -121,6 +128,7 @@ public class PropertyOfferService {
     if (terminal && ((status != null && status != offer.getStatus()) || touchesPrice)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
+    List<Object> before = values(offer);
     if (touchesPrice) {
       Long sale = body.has("salePrice") ? price(body, "salePrice", true) : offer.getSalePrice();
       Long deposit =
@@ -142,7 +150,19 @@ public class PropertyOfferService {
     }
     offerRepository.saveAndFlush(offer);
     property.touch();
+    if (!before.equals(values(offer))) {
+      changeEvents.record(principal, RecordChangeEvents.PROPERTY, propertyId, CHANGED);
+    }
     return toResponse(offer, propertyRepository.saveAndFlush(property));
+  }
+
+  private static List<Object> values(PropertyOffer offer) {
+    return Arrays.asList(
+        offer.getStatus(),
+        offer.getSalePrice(),
+        offer.getDepositAmount(),
+        offer.getMonthlyRentAmount(),
+        offer.getPremiumAmount());
   }
 
   private void requirePremiumAllowed(Property property, Long premium) {

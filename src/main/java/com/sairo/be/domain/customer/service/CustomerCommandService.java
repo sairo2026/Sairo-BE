@@ -23,11 +23,13 @@ import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.PhoneNumbers;
+import com.sairo.be.global.support.RecordChangeEvents;
 import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.WorkAssignmentEvents;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -74,6 +76,7 @@ public class CustomerCommandService {
   private final CustomerReadRepository readRepository;
   private final EntityLifecycleEventRepository lifecycleEventRepository;
   private final CustomerGuard guard;
+  private final RecordChangeEvents changeEvents;
   private final CustomerDetailAssembler assembler;
   private final NotificationPublisher notificationPublisher;
   private final IdempotentRequests idempotentRequests;
@@ -87,6 +90,7 @@ public class CustomerCommandService {
       CustomerReadRepository readRepository,
       EntityLifecycleEventRepository lifecycleEventRepository,
       CustomerGuard guard,
+      RecordChangeEvents changeEvents,
       CustomerDetailAssembler assembler,
       NotificationPublisher notificationPublisher,
       IdempotentRequests idempotentRequests,
@@ -98,6 +102,7 @@ public class CustomerCommandService {
     this.readRepository = readRepository;
     this.lifecycleEventRepository = lifecycleEventRepository;
     this.guard = guard;
+    this.changeEvents = changeEvents;
     this.assembler = assembler;
     this.notificationPublisher = notificationPublisher;
     this.idempotentRequests = idempotentRequests;
@@ -215,6 +220,7 @@ public class CustomerCommandService {
     if (!Objects.equals(secondary, customer.getSecondaryPhone())) {
       requireContactFormat("secondaryPhone", secondary);
     }
+    Map<String, Object> before = CustomerChangeFields.of(customer);
     if (name != null) {
       customer.changeName(name);
     }
@@ -256,7 +262,13 @@ public class CustomerCommandService {
         basis != null ? basis : customer.getProcessingBasis(),
         purpose != null ? purpose : customer.getDataPurpose(),
         retention != null ? retention : customer.getRetentionUntil());
-    return assembler.assemble(customerRepository.saveAndFlush(customer));
+    Customer saved = customerRepository.saveAndFlush(customer);
+    changeEvents.record(
+        principal,
+        RecordChangeEvents.CUSTOMER,
+        customerId,
+        RecordChangeEvents.changed(before, CustomerChangeFields.of(saved)));
+    return assembler.assemble(saved);
   }
 
   private static boolean addsValue(String current, String next) {

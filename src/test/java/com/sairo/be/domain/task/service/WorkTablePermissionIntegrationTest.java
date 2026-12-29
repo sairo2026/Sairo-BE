@@ -57,6 +57,18 @@ class WorkTablePermissionIntegrationTest extends CustomerIntegrationTestBase {
               roles.allowEverythingExceptWork(RuntimeRoles.MEMBER);
               roles.act(RuntimeRoles.MEMBER);
               try {
+                done(
+                    jsonPatchAs(
+                        "/api/customers/" + customer,
+                        "{\"memo\":\"새 메모\"}",
+                        cookie,
+                        customerVersion(customer)));
+                assertThat(
+                        done(authedGet(
+                                "/api/work/changes?targetType=CUSTOMER&targetId=" + customer,
+                                cookie))
+                            .get("items"))
+                    .hasSize(1);
                 quickRecords(cookie);
                 personalRecords(cookie, customer);
                 inquiries(cookie, customer);

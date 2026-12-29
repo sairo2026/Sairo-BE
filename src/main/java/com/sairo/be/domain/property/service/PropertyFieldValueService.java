@@ -16,6 +16,7 @@ import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.InputRules;
+import com.sairo.be.global.support.RecordChangeEvents;
 import com.sairo.be.global.support.TimeRules;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -40,18 +41,21 @@ public class PropertyFieldValueService {
   private final PropertyCustomFieldDefinitionRepository definitionRepository;
   private final PropertyFieldValueRepository fieldValueRepository;
   private final PropertyGuard guard;
+  private final RecordChangeEvents changeEvents;
 
   public PropertyFieldValueService(
       PropertyRepository propertyRepository,
       PropertyCategoryRepository categoryRepository,
       PropertyCustomFieldDefinitionRepository definitionRepository,
       PropertyFieldValueRepository fieldValueRepository,
-      PropertyGuard guard) {
+      PropertyGuard guard,
+      RecordChangeEvents changeEvents) {
     this.propertyRepository = propertyRepository;
     this.categoryRepository = categoryRepository;
     this.definitionRepository = definitionRepository;
     this.fieldValueRepository = fieldValueRepository;
     this.guard = guard;
+    this.changeEvents = changeEvents;
   }
 
   @Transactional
@@ -100,6 +104,11 @@ public class PropertyFieldValueService {
       fieldValueRepository.save(target);
     }
     if (changed) {
+      changeEvents.record(
+          principal,
+          RecordChangeEvents.PROPERTY,
+          propertyId,
+          List.of("customField:" + fieldDefinitionId));
       property.touch();
     }
     fieldValueRepository.flush();
