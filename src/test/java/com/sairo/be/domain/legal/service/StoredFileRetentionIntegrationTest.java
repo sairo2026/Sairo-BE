@@ -14,8 +14,10 @@ import com.sairo.be.domain.migration.service.ImportFileReader;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.ops.dto.request.OpsFileRetentionRequests.HoldRequest;
 import com.sairo.be.domain.ops.dto.request.OpsFileRetentionRequests.ReleaseRequest;
+import com.sairo.be.domain.ops.dto.request.OpsOfficeRevokeRequest;
 import com.sairo.be.domain.ops.repository.OperatorAccountRepository;
 import com.sairo.be.domain.ops.repository.OpsAuditLogRepository;
+import com.sairo.be.domain.ops.service.OperatorRegistrationReviewService;
 import com.sairo.be.domain.ops.service.OpsFileRetentionService;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -63,6 +65,7 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
   @Autowired private ImportFileReader fileReader;
   @Autowired private OperatorAccountRepository accounts;
   @Autowired private DeletionHoldService deletionHolds;
+  @Autowired private OperatorRegistrationReviewService reviewService;
   @MockitoSpyBean private InMemoryObjectStorage storage;
   @MockitoSpyBean private OpsAuditLogRepository auditLog;
 
@@ -770,6 +773,41 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
         });
 
     assertThat(officeDeletionInFlight(officeId)).isFalse();
+  }
+
+  private long approvedOffice(long registrationId) {
+    long officeId = newStaff(OfficeMembershipRole.OWNER).office().getId();
+    jdbcTemplate.update(
+        "UPDATE office_registration SET status = 'APPROVED', rejection_reason = NULL,"
+            + " resulting_office_id = ? WHERE id = ?",
+        officeId,
+        registrationId);
+    return officeId;
+  }
+
+  @Test
+  void 멈춘_삭제가_살아_있으면_30분이_지나도_사무소_인증을_회수하지_않는다() throws Exception {
+    long id = registration(applicant(), 40, "reg/revoke-paused.pdf");
+    long officeId = approvedOffice(id);
+    long operatorId = operatorId();
+    service(false).sweep();
+    long retentionId = retentionId("REGISTRATION_EVIDENCE", id);
+
+    deleteWhilePaused(
+        retentionId,
+        () -> {
+          interruptedDeletion(retentionId);
+          assertRejected(
+              () ->
+                  reviewService.revokeOffice(
+                      operatorId, officeId, new OpsOfficeRevokeRequest("허위 서류")),
+              ErrorCode.INVALID_TRANSITION);
+        });
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM office_registration WHERE id = ?", String.class, id))
+        .isEqualTo("APPROVED");
   }
 
   private boolean officeDeletionInFlight(long officeId) {
