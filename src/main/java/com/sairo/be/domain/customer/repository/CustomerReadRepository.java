@@ -4,6 +4,7 @@ import com.sairo.be.global.support.BoundedCount;
 import com.sairo.be.global.support.KeywordPageProbe;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.Seek;
+import com.sairo.be.global.support.VersionedId;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -17,6 +18,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.env.Environment;
@@ -1008,6 +1010,30 @@ public class CustomerReadRepository {
             .query(Long.class)
             .single();
     return count == null ? 0 : count;
+  }
+
+  public List<VersionedId> findTargets(long officeId, ListFilter filter, int limit) {
+    Map<String, Object> params = new HashMap<>();
+    params.put("officeId", officeId);
+    params.put("countProbe", limit);
+    String hits =
+        filter.keyword() == null
+            ? "SELECT c.id, c.version FROM customer c" + listWhere(officeId, filter, params)
+            : probeBranches(filter, params, "c.id, c.version", "countProbe", false, "");
+    Supplier<List<VersionedId>> read =
+        () ->
+            jdbcClient
+                .sql(
+                    closureWith(filter, params)
+                        + "SELECT hit.id, hit.version FROM ("
+                        + hits
+                        + " LIMIT :countProbe) hit ORDER BY hit.id")
+                .params(params)
+                .query((rs, rowNum) -> new VersionedId(rs.getLong(1), rs.getLong(2)))
+                .list();
+    return filter.keyword() == null
+        ? read.get()
+        : KeywordPageProbe.withoutSeqScan(jdbcClient, read);
   }
 
   public long countListBounded(long officeId, ListFilter filter, long limit) {

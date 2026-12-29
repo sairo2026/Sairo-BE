@@ -73,6 +73,7 @@ public class OfficeDataPurger {
               "primary_customer_id IN " + CUST + " OR merged_customer_id IN " + CUST,
               null),
           new Step("customer_property_interest", "office_id = :o", null),
+          new Step("bulk_job", "office_id = :o", null),
           new Step("export_job", "office_id = :o", "file_object_key"),
           new Step("import_mapping_item", "mapping_version_id IN " + MAPV, null),
           new Step("import_record_link", "office_id = :o", null),

@@ -7,6 +7,7 @@ import com.sairo.be.global.support.BoundedCount;
 import com.sairo.be.global.support.KeywordPageProbe;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.Seek;
+import com.sairo.be.global.support.VersionedId;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -639,6 +640,20 @@ public class PropertyReadRepository {
             .query(Long.class)
             .single();
     return count == null ? 0 : count;
+  }
+
+  public List<VersionedId> findTargets(long officeId, ListFilter filter, int limit) {
+    Map<String, Object> params = new HashMap<>();
+    String where = whereClause(officeId, filter, params);
+    params.put("limit", limit);
+    return jdbcClient
+        .sql(
+            "WITH hits AS MATERIALIZED (SELECT p.id, p.version FROM property p"
+                + where
+                + " LIMIT :limit) SELECT id, version FROM hits ORDER BY id")
+        .params(params)
+        .query((rs, rowNum) -> new VersionedId(rs.getLong(1), rs.getLong(2)))
+        .list();
   }
 
   private String whereClause(long officeId, ListFilter filter, Map<String, Object> params) {

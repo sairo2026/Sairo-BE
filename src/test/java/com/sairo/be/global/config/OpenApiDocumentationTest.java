@@ -762,6 +762,13 @@ class OpenApiDocumentationTest {
           Map.entry(
               "GET /api/archive-grants/{grantId}/documents/exports/{exportId}", Set.of("200")),
           Map.entry("POST /api/import-batches", Set.of("200")),
+          Map.entry("POST /api/bulk-jobs/preview", Set.of("200")),
+          Map.entry("POST /api/bulk-jobs", Set.of("201")),
+          Map.entry("GET /api/bulk-jobs", Set.of("200")),
+          Map.entry("GET /api/bulk-jobs/{jobId}", Set.of("200")),
+          Map.entry("GET /api/bulk-jobs/{jobId}/items", Set.of("200")),
+          Map.entry("POST /api/bulk-jobs/{jobId}/cancel", Set.of("200")),
+          Map.entry("POST /api/bulk-jobs/{jobId}/retry", Set.of("200")),
           Map.entry("GET /api/import-permissions/me", Set.of("200")),
           Map.entry("GET /api/import-permissions/{membershipId}", Set.of("200")),
           Map.entry("PUT /api/import-permissions/{membershipId}", Set.of("200")),

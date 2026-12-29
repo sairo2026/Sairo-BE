@@ -1,0 +1,411 @@
+package com.sairo.be.domain.migration.repository;
+
+import com.sairo.be.domain.migration.entity.BulkItemResult;
+import com.sairo.be.domain.migration.entity.BulkJobKind;
+import com.sairo.be.domain.migration.entity.BulkJobStatus;
+import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StaffRole;
+import com.sairo.be.global.support.VersionedId;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.stream.Collectors;
+import org.springframework.context.annotation.Profile;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+
+@Profile("!migrate")
+@Repository
+public class BulkJobRepository {
+
+  public record Job(
+      long id,
+      long officeId,
+      BulkJobKind kind,
+      BulkJobStatus status,
+      Long managingMembershipId,
+      Long categoryId,
+      boolean onlyUnassigned,
+      Long sourceBatchId,
+      long createdByMembershipId,
+      long runByMembershipId,
+      String runByRole,
+      int runToken,
+      int total,
+      int succeeded,
+      int unchanged,
+      int failed,
+      int announced,
+      String failureReason,
+      Instant createdAt,
+      Instant startedAt,
+      Instant finishedAt) {
+
+    public int processed() {
+      return succeeded + unchanged + failed;
+    }
+  }
+
+  public record NewJob(
+      long officeId,
+      BulkJobKind kind,
+      Long managingMembershipId,
+      Long categoryId,
+      boolean onlyUnassigned,
+      Long sourceBatchId,
+      long membershipId,
+      String role) {}
+
+  public record Item(int itemNo, long targetId, long targetVersion) {}
+
+  public record ItemView(
+      int itemNo, long targetId, String name, String result, String reason, long version) {}
+
+  public record ReasonCount(String reason, long count) {}
+
+  private static final String COLUMNS =
+      "id, office_id, kind, status, managing_membership_id, category_id, only_unassigned,"
+          + " source_batch_id, created_by_membership_id, run_by_membership_id, run_by_role,"
+          + " run_token, total_count, succeeded_count, unchanged_count, failed_count,"
+          + " announced_count, failure_reason, created_at, started_at, finished_at";
+
+  private final JdbcClient jdbc;
+
+  public BulkJobRepository(JdbcClient jdbc) {
+    this.jdbc = jdbc;
+  }
+
+  public long insert(NewJob job, List<VersionedId> targets, Instant now) {
+    long id =
+        jdbc.sql(
+                """
+                INSERT INTO bulk_job (office_id, kind, managing_membership_id, category_id,
+                    only_unassigned, source_batch_id, created_by_membership_id,
+                    run_by_membership_id, run_by_role, total_count, created_at, updated_at)
+                VALUES (:office, :kind, :manager, :category, :unassigned, :batch, :member, :member,
+                    :role, :total, :now, :now)
+                RETURNING id
+                """)
+            .param("office", job.officeId())
+            .param("kind", job.kind().name())
+            .param("manager", job.managingMembershipId())
+            .param("category", job.categoryId())
+            .param("unassigned", job.onlyUnassigned())
+            .param("batch", job.sourceBatchId())
+            .param("member", job.membershipId())
+            .param("role", job.role())
+            .param("total", targets.size())
+            .param("now", Timestamp.from(now))
+            .query(Long.class)
+            .single();
+    jdbc.sql(
+            """
+            INSERT INTO bulk_job_item (job_id, item_no, target_id, target_version)
+            SELECT :job, t.no, t.id, t.version
+              FROM unnest(CAST(:ids AS bigint[]), CAST(:versions AS bigint[]))
+                   WITH ORDINALITY AS t(id, version, no)
+            """)
+        .param("job", id)
+        .param("ids", array(targets.stream().map(VersionedId::id).toList()))
+        .param("versions", array(targets.stream().map(VersionedId::version).toList()))
+        .update();
+    return id;
+  }
+
+  public Optional<Job> find(long officeId, long id) {
+    return jdbc.sql("SELECT " + COLUMNS + " FROM bulk_job WHERE id = :id AND office_id = :office")
+        .param("id", id)
+        .param("office", officeId)
+        .query(BulkJobRepository::map)
+        .optional();
+  }
+
+  public Optional<Job> findById(long id) {
+    return jdbc.sql("SELECT " + COLUMNS + " FROM bulk_job WHERE id = :id")
+        .param("id", id)
+        .query(BulkJobRepository::map)
+        .optional();
+  }
+
+  public Optional<StaffPrincipal> findActor(Job job) {
+    return jdbc.sql(
+            "SELECT m.user_id, u.name FROM office_membership m JOIN app_user u ON u.id = m.user_id"
+                + " WHERE m.id = :member AND m.office_id = :office")
+        .param("member", job.runByMembershipId())
+        .param("office", job.officeId())
+        .query(
+            (rs, n) ->
+                new StaffPrincipal(
+                    rs.getLong(1),
+                    job.runByMembershipId(),
+                    job.officeId(),
+                    rs.getString(2),
+                    StaffRole.valueOf(job.runByRole())))
+        .optional();
+  }
+
+  public Optional<Job> lock(long id) {
+    return jdbc.sql("SELECT " + COLUMNS + " FROM bulk_job WHERE id = :id FOR UPDATE")
+        .param("id", id)
+        .query(BulkJobRepository::map)
+        .optional();
+  }
+
+  public List<Job> list(long officeId, Long creator, int limit, long offset) {
+    return jdbc.sql(
+            "SELECT "
+                + COLUMNS
+                + " FROM bulk_job WHERE office_id = :office"
+                + (creator == null ? "" : " AND created_by_membership_id = :creator")
+                + " ORDER BY id DESC LIMIT :limit OFFSET :offset")
+        .param("office", officeId)
+        .param("creator", creator)
+        .param("limit", limit)
+        .param("offset", offset)
+        .query(BulkJobRepository::map)
+        .list();
+  }
+
+  public int countActive(long officeId) {
+    return jdbc.sql(
+            "SELECT count(*) FROM bulk_job WHERE office_id = :office"
+                + " AND status IN ('PENDING', 'RUNNING')")
+        .param("office", officeId)
+        .query(Integer.class)
+        .single();
+  }
+
+  public Optional<Integer> claim(long id, Instant now, Instant staleBefore) {
+    return jdbc.sql(
+            """
+            UPDATE bulk_job SET status = 'RUNNING', run_token = run_token + 1,
+                   started_at = coalesce(started_at, :now), updated_at = :now
+             WHERE id = :id
+               AND (status = 'PENDING' OR (status = 'RUNNING' AND updated_at < :stale))
+            RETURNING run_token
+            """)
+        .param("id", id)
+        .param("now", Timestamp.from(now))
+        .param("stale", Timestamp.from(staleBefore))
+        .query(Integer.class)
+        .optional();
+  }
+
+  public List<Long> findResumable(Instant pendingBefore, Instant staleBefore, int limit) {
+    return jdbc.sql(
+            """
+            SELECT id FROM bulk_job
+             WHERE status IN ('PENDING', 'RUNNING')
+               AND ((status = 'PENDING' AND updated_at < :pending)
+                 OR (status = 'RUNNING' AND updated_at < :stale))
+             ORDER BY id LIMIT :limit
+            """)
+        .param("pending", Timestamp.from(pendingBefore))
+        .param("stale", Timestamp.from(staleBefore))
+        .param("limit", limit)
+        .query(Long.class)
+        .list();
+  }
+
+  public List<Item> pendingItems(long jobId, int limit) {
+    return jdbc.sql(
+            "SELECT item_no, target_id, target_version FROM bulk_job_item"
+                + " WHERE job_id = :job AND result = 'PENDING' ORDER BY item_no LIMIT :limit")
+        .param("job", jobId)
+        .param("limit", limit)
+        .query((rs, n) -> new Item(rs.getInt(1), rs.getLong(2), rs.getLong(3)))
+        .list();
+  }
+
+  public void record(long jobId, int itemNo, BulkItemResult result, String reason, Instant now) {
+    int changed =
+        jdbc.sql(
+                "UPDATE bulk_job_item SET result = :result, reason = :reason, processed_at = :now"
+                    + " WHERE job_id = :job AND item_no = :no AND result = 'PENDING'")
+            .param("result", result.name())
+            .param("reason", reason)
+            .param("now", Timestamp.from(now))
+            .param("job", jobId)
+            .param("no", itemNo)
+            .update();
+    if (changed != 1) {
+      return;
+    }
+    String column =
+        switch (result) {
+          case SUCCEEDED -> "succeeded_count";
+          case UNCHANGED -> "unchanged_count";
+          case FAILED -> "failed_count";
+          case PENDING -> throw new IllegalArgumentException(result.name());
+        };
+    jdbc.sql(
+            "UPDATE bulk_job SET "
+                + column
+                + " = "
+                + column
+                + " + 1, updated_at = :now WHERE id = :job")
+        .param("now", Timestamp.from(now))
+        .param("job", jobId)
+        .update();
+  }
+
+  public void close(long id, BulkJobStatus status, String reason, Instant now) {
+    jdbc.sql(
+            "UPDATE bulk_job SET status = :status, failure_reason = :reason, finished_at = :now,"
+                + " updated_at = :now WHERE id = :id")
+        .param("status", status.name())
+        .param("reason", reason)
+        .param("now", Timestamp.from(now))
+        .param("id", id)
+        .update();
+  }
+
+  public void markAnnounced(long id, int count) {
+    jdbc.sql("UPDATE bulk_job SET announced_count = :count WHERE id = :id")
+        .param("count", count)
+        .param("id", id)
+        .update();
+  }
+
+  public void reopen(Job job, long membershipId, String role, Instant now) {
+    String table = "CUSTOMER".equals(job.kind().targetType()) ? "customer" : "property";
+    jdbc.sql(
+            "UPDATE bulk_job_item i SET result = 'PENDING', reason = NULL, processed_at = NULL,"
+                + " target_version = coalesce((SELECT t.version FROM "
+                + table
+                + " t WHERE t.id = i.target_id AND t.office_id = :office), i.target_version)"
+                + " WHERE i.job_id = :job AND i.result = 'FAILED'")
+        .param("office", job.officeId())
+        .param("job", job.id())
+        .update();
+    jdbc.sql(
+            """
+            UPDATE bulk_job SET status = 'PENDING', failed_count = 0, failure_reason = NULL,
+                   finished_at = NULL, run_by_membership_id = :member, run_by_role = :role,
+                   updated_at = :now
+             WHERE id = :job
+            """)
+        .param("member", membershipId)
+        .param("role", role)
+        .param("now", Timestamp.from(now))
+        .param("job", job.id())
+        .update();
+  }
+
+  public List<ItemView> items(Job job, BulkItemResult result, int after, int limit) {
+    String table = "CUSTOMER".equals(job.kind().targetType()) ? "customer" : "property";
+    return jdbc.sql(
+            "SELECT i.item_no, i.target_id, t.name, i.result, i.reason, coalesce(t.version,"
+                + " i.target_version) FROM bulk_job_item i LEFT JOIN "
+                + table
+                + " t ON t.id = i.target_id AND t.office_id = :office WHERE i.job_id = :job"
+                + " AND i.item_no > :after"
+                + (result == null ? "" : " AND i.result = :result")
+                + " ORDER BY i.item_no LIMIT :limit")
+        .param("office", job.officeId())
+        .param("job", job.id())
+        .param("after", after)
+        .param("result", result == null ? null : result.name())
+        .param("limit", limit)
+        .query(
+            (rs, n) ->
+                new ItemView(
+                    rs.getInt(1),
+                    rs.getLong(2),
+                    rs.getString(3),
+                    rs.getString(4),
+                    rs.getString(5),
+                    rs.getLong(6)))
+        .list();
+  }
+
+  public List<VersionedId> batchTargets(
+      long officeId, long batchId, String targetType, boolean draftOnly, int limit) {
+    String table = "CUSTOMER".equals(targetType) ? "customer" : "property";
+    return jdbc.sql(
+            "SELECT t.id, t.version FROM import_record_link l JOIN "
+                + table
+                + " t ON t.id = l.target_entity_id AND t.office_id = l.office_id"
+                + " WHERE l.batch_id = :batch AND l.office_id = :office"
+                + " AND l.target_entity_type = :type AND t.deleted_at IS NULL"
+                + (draftOnly ? " AND t.registration_stage = 'DRAFT'" : "")
+                + " ORDER BY l.id LIMIT :limit")
+        .param("batch", batchId)
+        .param("office", officeId)
+        .param("type", targetType)
+        .param("limit", limit)
+        .query((rs, n) -> new VersionedId(rs.getLong(1), rs.getLong(2)))
+        .list();
+  }
+
+  public List<ReasonCount> activationReasons(long officeId, List<Long> propertyIds) {
+    return jdbc.sql(
+            """
+            SELECT reason, count(*) FROM (
+              SELECT CASE
+                       WHEN p.registration_stage = 'ACTIVE' THEN 'ALREADY_ACTIVE'
+                       WHEN p.deleted_at IS NOT NULL THEN 'PROPERTY_ARCHIVED'
+                       WHEN nullif(btrim(p.address), '') IS NULL THEN 'ADDRESS_REQUIRED'
+                       WHEN p.managing_membership_id IS NOT NULL
+                        AND p.managing_membership_id NOT IN (
+                            SELECT m.id FROM office_membership m JOIN app_user u ON u.id = m.user_id
+                             WHERE m.office_id = :office AND m.status = 'APPROVED'
+                               AND m.role IN ('OWNER', 'AGENT') AND u.account_status = 'ACTIVE')
+                         THEN 'MANAGER_UNAVAILABLE'
+                       ELSE 'READY' END AS reason
+                FROM unnest(CAST(:ids AS bigint[])) AS target(id)
+                JOIN property p ON p.id = target.id AND p.office_id = :office
+            ) judged GROUP BY reason ORDER BY reason
+            """)
+        .param("office", officeId)
+        .param("ids", array(propertyIds))
+        .query((rs, n) -> new ReasonCount(rs.getString(1), rs.getLong(2)))
+        .list();
+  }
+
+  public int purgeFinishedBefore(Instant before, int limit) {
+    return jdbc.sql(
+            "DELETE FROM bulk_job WHERE id IN (SELECT id FROM bulk_job WHERE finished_at < :before"
+                + " AND status IN ('COMPLETED', 'CANCELLED', 'FAILED') ORDER BY id LIMIT :limit)")
+        .param("before", Timestamp.from(before))
+        .param("limit", limit)
+        .update();
+  }
+
+  private static String array(List<Long> values) {
+    return values.stream().map(String::valueOf).collect(Collectors.joining(",", "{", "}"));
+  }
+
+  private static Job map(ResultSet rs, int row) throws SQLException {
+    return new Job(
+        rs.getLong(1),
+        rs.getLong(2),
+        BulkJobKind.valueOf(rs.getString(3)),
+        BulkJobStatus.valueOf(rs.getString(4)),
+        (Long) rs.getObject(5),
+        (Long) rs.getObject(6),
+        rs.getBoolean(7),
+        (Long) rs.getObject(8),
+        rs.getLong(9),
+        rs.getLong(10),
+        rs.getString(11),
+        rs.getInt(12),
+        rs.getInt(13),
+        rs.getInt(14),
+        rs.getInt(15),
+        rs.getInt(16),
+        rs.getInt(17),
+        rs.getString(18),
+        rs.getTimestamp(19).toInstant(),
+        instant(rs, 20),
+        instant(rs, 21));
+  }
+
+  private static Instant instant(ResultSet rs, int column) throws SQLException {
+    Timestamp value = rs.getTimestamp(column);
+    return value == null ? null : value.toInstant();
+  }
+}

@@ -94,12 +94,14 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "POST /api/customers/search",
           "POST /api/customers/slice",
           "POST /api/customers/count",
-          "POST /api/contracts/search");
+          "POST /api/contracts/search",
+          "POST /api/bulk-jobs/preview");
 
   // 승인된 구성원이 가드 밖에서 호출하는 기존 변경 경로를 명시한다.
   private static final Set<String> MEMBERSHIP_WRITE_EXEMPTIONS =
       Set.of(
           "DELETE /api/customers/count-jobs/{jobId}",
+          "POST /api/bulk-jobs/{jobId}/cancel",
           "DELETE /api/devices/{deviceId}",
           "DELETE /api/properties/count-jobs/{jobId}",
           "DELETE /api/memberships/{membershipId}",
@@ -170,7 +172,8 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "/api/customer-consultations/1", "{}");
 
   @Autowired
-  @Qualifier("requestMappingHandlerMapping") private RequestMappingHandlerMapping handlerMapping;
+  @Qualifier("requestMappingHandlerMapping")
+  private RequestMappingHandlerMapping handlerMapping;
 
   private static String taskBody(long assignee) {
     return "{\"title\":\"제한 시험\",\"assigneeMembershipId\":"

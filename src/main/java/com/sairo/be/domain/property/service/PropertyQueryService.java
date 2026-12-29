@@ -28,6 +28,7 @@ import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageTotals;
 import com.sairo.be.global.support.SliceNavigation;
 import com.sairo.be.global.support.TimeRules;
+import com.sairo.be.global.support.VersionedId;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.util.List;
@@ -140,6 +141,12 @@ public class PropertyQueryService {
     }
     return BoundedCount.ofProbe(
         readRepository.countListBounded(principal.officeId(), filter, limit), limit);
+  }
+
+  public List<VersionedId> bulkTargets(long officeId, PropertyListRequest request, int limit) {
+    var filter = toFilter(request);
+    readRepository.useCustomPlans();
+    return readRepository.findTargets(officeId, filter, limit);
   }
 
   private List<PropertyListItemResponse> listItems(
