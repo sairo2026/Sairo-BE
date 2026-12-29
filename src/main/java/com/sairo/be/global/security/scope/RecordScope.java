@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.Authentication;
@@ -47,14 +48,19 @@ public class RecordScope {
 
   private final JdbcClient jdbcClient;
   private final RequestRateLimiter rateLimiter;
+  private final boolean enabled;
 
-  public RecordScope(JdbcClient jdbcClient, RequestRateLimiter rateLimiter) {
+  public RecordScope(
+      JdbcClient jdbcClient,
+      RequestRateLimiter rateLimiter,
+      @Value("${sairo.record-scope.settings-enabled:false}") boolean enabled) {
     this.jdbcClient = jdbcClient;
     this.rateLimiter = rateLimiter;
+    this.enabled = enabled;
   }
 
   public boolean narrowed(StaffPrincipal principal) {
-    if (principal == null || principal.role() == StaffRole.OWNER) {
+    if (!enabled || principal == null || principal.role() == StaffRole.OWNER) {
       return false;
     }
     RequestAttributes request = RequestContextHolder.getRequestAttributes();
