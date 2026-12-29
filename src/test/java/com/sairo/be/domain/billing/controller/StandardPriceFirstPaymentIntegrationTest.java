@@ -236,8 +236,10 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertThat(count("SELECT count(*) FROM billing_launch_promotion_enrollment")).isZero();
 
     Contract contract = contracts.confirm(principal, confirmation(offered), "standard-contract");
-    assertThat(contracts.confirm(principal, confirmation(offered), "standard-contract"))
-        .isEqualTo(contract);
+    assertThat(
+            contracts.confirm(principal, confirmation(offered), "standard-contract").contractId())
+        .isEqualTo(contract.contractId());
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isEqualTo(1);
     assertThat(contract.firstChargeEligibleAt()).isNotNull();
     assertThat(
             count(
@@ -618,9 +620,19 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     pauseGeneralWindow();
     Office trial = office();
     open(trial);
+    long trialEvent =
+        new BillingFixtures(jdbcTemplate)
+            .trialEvent(
+                "GENERAL",
+                "DURATION",
+                JOINED_AT.minus(Duration.ofDays(1)),
+                CUTOFF.plus(Duration.ofDays(60)),
+                null,
+                "ACTIVE");
     jdbcTemplate.update(
-        "UPDATE subscription SET status = 'TRIAL', trial_started_at = ?, trial_ends_at = ?"
-            + " WHERE id = ?",
+        "UPDATE subscription SET status = 'TRIAL', trial_event_id = ?, trial_started_at = ?,"
+            + " trial_ends_at = ? WHERE id = ?",
+        trialEvent,
         Timestamp.from(JOINED_AT),
         Timestamp.from(CUTOFF.plus(Duration.ofDays(60))),
         trial.subscriptionId());
