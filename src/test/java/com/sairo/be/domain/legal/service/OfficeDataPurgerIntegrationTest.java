@@ -64,6 +64,24 @@ class OfficeDataPurgerIntegrationTest extends VisitOutcomeTestBase {
   }
 
   @Test
+  void 결과를_모르는_도입_지원_결제가_있으면_확정될_때까지_파기를_보류한다() {
+    closeOffice();
+    jdbcTemplate.update(
+        "INSERT INTO system_job_run (job_name, office_id, idempotency_key, status)"
+            + " VALUES ('import-support-payment', ?, 'import-support-payment:order:m:k',"
+            + " 'RUNNING')",
+        officeId);
+
+    assertThat(purger.holdReasons(officeId, Instant.now()))
+        .containsExactly("결과를 확인 중인 도입 지원 결제 있음");
+
+    jdbcTemplate.update(
+        "UPDATE system_job_run SET status = 'FAILED'"
+            + " WHERE idempotency_key = 'import-support-payment:order:m:k'");
+    assertThat(purger.holdReasons(officeId, Instant.now())).isEmpty();
+  }
+
+  @Test
   void 업무_데이터를_참조하는_쪽부터_지우고_계약이_가리키는_고객과_매물은_남긴다() {
     long customer = visit.base().customer();
     long property = visit.base().propertyId();
