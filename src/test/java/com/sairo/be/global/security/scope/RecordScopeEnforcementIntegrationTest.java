@@ -323,8 +323,11 @@ class RecordScopeEnforcementIntegrationTest extends VisitIntegrationTestBase {
         .andExpect(status().isNoContent());
     long survivor = createCustomer(ownerCookie, "나루 고객", "010-2222-2222", them);
     mergeRow(survivor, merged, owner.membership().getId());
+    long myProperty = property("가람 매물", me);
+    linkOwnerOccupant(office, myProperty, merged, "OWNER", "2026-01-01");
     narrow();
 
+    assertThat(ids(ok(authedGet("/api/properties?keyword=라온", cookie)), "propertyId")).isEmpty();
     assertThat(ok(authedGet("/api/home/overview", cookie)).get("recent").get("items")).isEmpty();
   }
 

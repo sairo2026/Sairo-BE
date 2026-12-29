@@ -282,8 +282,8 @@ public class PropertyReadRepository {
             "lower(p.name)", "lower(coalesce(p.address, ''))", unitKey != null)
         + " OR EXISTS (SELECT 1 FROM property_owner_occupant oo JOIN customer cu ON cu.id ="
         + " oo.customer_id WHERE oo.property_id = p.id AND oo.office_id = :officeId AND"
-        + " lower(cu.name) LIKE :keyword ESCAPE '\\' AND cu.id IN "
-        + RecordScopeSql.visibleCustomers()
+        + " lower(cu.name) LIKE :keyword ESCAPE '\\' AND "
+        + RecordScopeSql.visibleCustomer("cu.id")
         + "))";
   }
 
