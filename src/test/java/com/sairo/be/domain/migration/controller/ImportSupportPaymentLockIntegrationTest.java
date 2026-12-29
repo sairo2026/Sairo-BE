@@ -3,25 +3,34 @@ package com.sairo.be.domain.migration.controller;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doReturn;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.billing.service.LiveChargingGuard;
+import com.sairo.be.domain.migration.repository.ImportSupportPaymentRepository;
+import com.sairo.be.domain.migration.repository.ImportSupportPaymentRepository.Attempt;
 import com.sairo.be.domain.migration.service.ImportSupportPaymentService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.ops.dto.request.OpsInternalTestRequests.InternalTestOfficeRequest;
 import com.sairo.be.domain.ops.service.OpsInternalTestService;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.PaymentGateway;
+import com.sairo.be.global.port.PaymentGateway.PaymentResult;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
 import com.sairo.be.global.port.stub.StubPaymentGateway;
 import com.sairo.be.global.security.OperatorStepUpState;
+import com.sairo.be.global.support.PaymentSendLock;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.SupportIntegrationTestBase;
 import com.sairo.be.support.fixture.BillingFixtures;
 import jakarta.servlet.http.Cookie;
+import java.time.Duration;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -29,6 +38,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
@@ -39,6 +49,8 @@ import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
@@ -52,6 +64,7 @@ class ImportSupportPaymentLockIntegrationTest extends SupportIntegrationTestBase
   @Autowired private OperatorStepUpState operatorStepUp;
   @MockitoSpyBean private StubPaymentGateway spiedGateway;
   @MockitoSpyBean private LiveChargingGuard liveChargingGuard;
+  @MockitoSpyBean private ImportSupportPaymentRepository attempts;
 
   private Object originalClassifiable;
   private Cookie cookie;
@@ -278,5 +291,139 @@ class ImportSupportPaymentLockIntegrationTest extends SupportIntegrationTestBase
     assertThat(classify()).isNull();
     cancel().andExpect(status().isOk());
     assertThat(supportStatus(requestId)).isEqualTo("CANCELLED");
+  }
+
+  private void loseSendLock() {
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory'"
+                    + " AND granted AND objsubid = 1"
+                    + " AND ((classid::bigint << 32) | objid::bigint) = hashtextextended(?, 0)",
+                Boolean.class,
+                PaymentSendLock.importSupport(requestId)))
+        .containsExactly(true);
+  }
+
+  @Test
+  void 도입_지원_결제를_저장한_뒤_잠금_접속이_끊기면_보내지_않고_나중에_한_번만_승인한다() throws Exception {
+    AtomicInteger checks = new AtomicInteger();
+    doAnswer(
+            invocation -> {
+              if (checks.incrementAndGet() == 2) {
+                TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                      @Override
+                      public void afterCommit() {
+                        CompletableFuture.runAsync(
+                                ImportSupportPaymentLockIntegrationTest.this::loseSendLock)
+                            .join();
+                      }
+                    });
+              }
+              return invocation.callRealMethod();
+            })
+        .when(liveChargingGuard)
+        .requireChargeAllowed(any());
+
+    assertError(confirm(), ErrorCode.PAYMENT_VERIFYING);
+    assertThat(spiedGateway.confirms()).isEmpty();
+    assertError(cancel(), ErrorCode.PAYMENT_VERIFYING);
+
+    agePayment();
+    assertThat(payments.settleUnfinished()).isEqualTo(1);
+    confirm().andExpect(status().isOk()).andExpect(jsonPath("$.status").value("PAID"));
+    assertThat(spiedGateway.confirms()).hasSize(1);
+  }
+
+  @Test
+  void 도입_지원_결제를_저장하고_오래_지나면_보내지_않는다() throws Exception {
+    doAnswer(
+            invocation -> {
+              Optional<?> started = (Optional<?>) invocation.callRealMethod();
+              return started
+                  .map(Attempt.class::cast)
+                  .map(
+                      attempt ->
+                          new Attempt(
+                              attempt.id(),
+                              attempt.key(),
+                              attempt.attemptCount(),
+                              attempt.startedAt().minus(Duration.ofMinutes(1)),
+                              attempt.requestId(),
+                              attempt.orderId(),
+                              attempt.amount()));
+            })
+        .when(attempts)
+        .start(anyLong(), anyLong(), anyString(), any(), anyString());
+
+    assertError(confirm(), ErrorCode.PAYMENT_VERIFYING);
+
+    assertThat(spiedGateway.confirms()).isEmpty();
+    assertThat(supportStatus(requestId)).isEqualTo("ACCEPTED");
+  }
+
+  @Test
+  void 승인_응답이_주문_없음이어도_한_시간_동안은_실패로_확정하지_않는다() throws Exception {
+    doReturn(new PaymentResult(PaymentStatus.FAILED, null, PaymentGateway.ORDER_NOT_FOUND))
+        .doCallRealMethod()
+        .when(spiedGateway)
+        .confirm(any());
+
+    assertError(confirm(), ErrorCode.PAYMENT_VERIFYING);
+    assertError(cancel(), ErrorCode.PAYMENT_VERIFYING);
+    assertThat(classify()).isEqualTo(ErrorCode.PAYMENT_VERIFYING);
+    assertThat(payments.settleUnfinished()).isZero();
+
+    agePayment();
+    assertThat(payments.settleUnfinished()).isEqualTo(1);
+    confirm().andExpect(status().isOk()).andExpect(jsonPath("$.status").value("PAID"));
+  }
+
+  @Test
+  void 이미_확정된_시도에_늦게_도착한_성공_조회는_신청을_바꾸지_않는다() throws Exception {
+    paymentGateway.throwOnNextCharge(new IllegalStateException("timeout"));
+    assertError(confirm(), ErrorCode.PAYMENT_VERIFYING);
+    paymentGateway.forgetOrder(orderId());
+    agePayment();
+    AtomicBoolean once = new AtomicBoolean();
+    AtomicInteger settled = new AtomicInteger();
+    doAnswer(
+            invocation -> {
+              if (once.compareAndSet(false, true)) {
+                settled.set(CompletableFuture.supplyAsync(payments::settleUnfinished).join());
+                return new PaymentResult(PaymentStatus.SUCCEEDED, "toss_key_1", null);
+              }
+              return invocation.callRealMethod();
+            })
+        .when(spiedGateway)
+        .inquire(anyString(), anyLong());
+
+    assertError(confirm(), ErrorCode.PAYMENT_VERIFYING);
+
+    assertThat(settled).hasValue(1);
+    assertThat(supportStatus(requestId)).isEqualTo("ACCEPTED");
+    confirm().andExpect(status().isOk()).andExpect(jsonPath("$.status").value("PAID"));
+    assertThat(spiedGateway.confirms()).hasSize(2);
+  }
+
+  @Test
+  void 확정되지_않는_결제가_백_건을_넘어도_그_뒤의_결제를_조회한다() throws Exception {
+    paymentGateway.throwOnNextCharge(new IllegalStateException("timeout"));
+    assertError(confirm(), ErrorCode.PAYMENT_VERIFYING);
+    jdbcTemplate.update(
+        "INSERT INTO system_job_run (job_name, office_id, idempotency_key, status)"
+            + " SELECT 'import-support-payment', ?, 'import-support-payment:' || ?"
+            + " || ':other-merchant:' || n, 'RUNNING' FROM generate_series(1, 120) n",
+        officeId,
+        orderId());
+    jdbcTemplate.update(
+        "UPDATE system_job_run SET id = (SELECT max(id) + 1000 FROM system_job_run)"
+            + " WHERE job_name = 'import-support-payment'"
+            + " AND idempotency_key NOT LIKE '%:other-merchant:%'");
+    paymentGateway.resolve(orderId(), PaymentStatus.SUCCEEDED);
+
+    assertThat(payments.settleUnfinished()).isEqualTo(1);
+
+    assertThat(supportStatus(requestId)).isEqualTo("PAID");
   }
 }
