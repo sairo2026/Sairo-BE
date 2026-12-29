@@ -43,7 +43,8 @@ public class TaskRepository {
       Instant createdAt,
       Instant updatedAt,
       long version,
-      String taskKind) {}
+      String taskKind,
+      int importance) {}
 
   public record TaskListRow(
       TaskRow task, String assigneeName, String relatedCustomerName, String relatedPropertyName) {}
@@ -58,7 +59,8 @@ public class TaskRepository {
       String memo,
       String status,
       Instant completedAt,
-      String taskKind) {
+      String taskKind,
+      Integer importance) {
 
     public TaskValues(
         String title,
@@ -80,6 +82,7 @@ public class TaskRepository {
           memo,
           status,
           completedAt,
+          null,
           null);
     }
   }
@@ -172,7 +175,8 @@ public class TaskRepository {
   private static final String COLUMNS =
       "t.id, t.office_id, t.title, t.assignee_membership_id, t.due_date, t.due_time,"
           + " t.related_customer_id, t.related_property_id, t.memo, t.status, t.source_type,"
-          + " t.source_id, t.completed_at, t.created_at, t.updated_at, t.version, t.task_kind";
+          + " t.source_id, t.completed_at, t.created_at, t.updated_at, t.version, t.task_kind,"
+          + " t.importance";
 
   private final JdbcClient jdbcClient;
 
@@ -186,10 +190,11 @@ public class TaskRepository {
         .sql(
             "INSERT INTO task (office_id, title, assignee_membership_id, due_date, due_time,"
                 + " related_customer_id, related_property_id, memo, status, source_type,"
-                + " source_id, completed_at, task_kind, created_at, updated_at, version) VALUES"
-                + " (:office,"
+                + " source_id, completed_at, task_kind, importance, created_at, updated_at, version)"
+                + " VALUES (:office,"
                 + " :title, :assignee, :dueDate, :dueTime, :customer, :property, :memo, :status,"
-                + " :sourceType, :sourceId, :completedAt, :kind, :now, :now, 1) RETURNING id")
+                + " :sourceType, :sourceId, :completedAt, :kind,"
+                + " coalesce(CAST(:importance AS smallint), 2), :now, :now, 1) RETURNING id")
         .param("office", officeId)
         .param("title", values.title())
         .param("assignee", values.assigneeMembershipId())
@@ -200,6 +205,7 @@ public class TaskRepository {
         .param("memo", values.memo())
         .param("status", values.status())
         .param("kind", values.taskKind())
+        .param("importance", values.importance())
         .param("sourceType", sourceType)
         .param("sourceId", sourceId)
         .param("completedAt", timestamp(values.completedAt()))
@@ -248,9 +254,9 @@ public class TaskRepository {
             "UPDATE task SET title = :title, assignee_membership_id = :assignee, due_date ="
                 + " :dueDate, due_time = :dueTime, related_customer_id = :customer,"
                 + " related_property_id = :property, memo = :memo, status = :status,"
-                + " completed_at = :completedAt, task_kind = :kind, updated_at = :now, version ="
-                + " version + 1"
-                + " WHERE id = :id")
+                + " completed_at = :completedAt, task_kind = :kind, importance ="
+                + " coalesce(CAST(:importance AS smallint), importance), updated_at = :now,"
+                + " version = version + 1 WHERE id = :id")
         .param("title", values.title())
         .param("assignee", values.assigneeMembershipId())
         .param("dueDate", values.dueDate())
@@ -261,6 +267,7 @@ public class TaskRepository {
         .param("status", values.status())
         .param("completedAt", timestamp(values.completedAt()))
         .param("kind", values.taskKind())
+        .param("importance", values.importance())
         .param("now", Timestamp.from(now))
         .param("id", taskId)
         .update();
@@ -285,7 +292,23 @@ public class TaskRepository {
 
   public record DueRange(LocalDate from, LocalDate to) {}
 
-  public record DuePosition(LocalDate dueDate, int second, long id) {}
+  public record DuePosition(int importance, LocalDate dueDate, int second, long id) {}
+
+  public enum SliceOrder {
+    DUE_ASC("A"),
+    DUE_DESC("D"),
+    IMPORTANCE("I");
+
+    private final String code;
+
+    SliceOrder(String code) {
+      this.code = code;
+    }
+
+    public String code() {
+      return code;
+    }
+  }
 
   public static final int NO_TIME = 86_400;
   private static final String DUE_ORDER = "t.due_date, t.due_time NULLS LAST, t.id";
@@ -293,7 +316,9 @@ public class TaskRepository {
       "t.due_date DESC, t.due_time DESC NULLS FIRST, t.id DESC";
 
   public List<TaskListRow> slice(
-      ListFilter filter, DueRange due, boolean descending, DuePosition after, int limit) {
+      ListFilter filter, DueRange due, SliceOrder order, DuePosition after, int limit) {
+    boolean descending = order == SliceOrder.DUE_DESC;
+    boolean important = order == SliceOrder.IMPORTANCE;
     Map<String, Object> params = filterParams(filter);
     StringBuilder extra = new StringBuilder();
     if (due.from() != null) {
@@ -308,17 +333,30 @@ public class TaskRepository {
       params.put("afterDate", after.dueDate());
       params.put("afterSecond", after.second());
       params.put("afterId", after.id());
+      if (important) {
+        params.put("afterImportance", after.importance());
+        extra.append(" AND t.importance >= :afterImportance");
+      } else {
+        extra.append(" AND t.due_date ").append(descending ? "<=" : ">=").append(" :afterDate");
+      }
       extra
-          .append(" AND t.due_date ")
-          .append(descending ? "<=" : ">=")
-          .append(" :afterDate AND (t.due_date, coalesce(extract(epoch FROM t.due_time), ")
+          .append(" AND (")
+          .append(important ? "t.importance, " : "")
+          .append("t.due_date, coalesce(extract(epoch FROM t.due_time), ")
           .append(NO_TIME)
           .append(")::int, t.id) ")
           .append(descending ? "<" : ">")
-          .append(" (CAST(:afterDate AS date), :afterSecond, :afterId)");
+          .append(" (")
+          .append(important ? ":afterImportance, " : "")
+          .append("CAST(:afterDate AS date), :afterSecond, :afterId)");
     }
-    return rows(
-        filter, params, extra.toString(), descending ? DUE_ORDER_DESC : DUE_ORDER, limit, 0);
+    String orderBy =
+        switch (order) {
+          case DUE_ASC -> DUE_ORDER;
+          case DUE_DESC -> DUE_ORDER_DESC;
+          case IMPORTANCE -> "t.importance, " + DUE_ORDER;
+        };
+    return rows(filter, params, extra.toString(), orderBy, limit, 0);
   }
 
   public List<TaskListRow> list(ListFilter filter, int limit, long offset) {
@@ -608,7 +646,8 @@ public class TaskRepository {
         instant(rs, "created_at"),
         instant(rs, "updated_at"),
         rs.getLong("version"),
-        rs.getString("task_kind"));
+        rs.getString("task_kind"),
+        rs.getInt("importance"));
   }
 
   static Instant instant(ResultSet rs, String column) throws SQLException {

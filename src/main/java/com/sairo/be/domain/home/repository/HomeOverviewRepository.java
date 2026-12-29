@@ -21,10 +21,11 @@ public class HomeOverviewRepository {
     OVERDUE,
     WAITING,
     RECENT,
-    RECONTACT
+    RECONTACT,
+    HIGH
   }
 
-  public record Limits(int today, int waiting, int recent) {}
+  public record Limits(int today, int waiting, int recent, int priority) {}
 
   public record Row(
       Section section,
@@ -39,12 +40,14 @@ public class HomeOverviewRepository {
       String reason,
       Long memberId,
       String sourceType,
-      Long sourceId) {}
+      Long sourceId,
+      Integer importance) {}
 
   private static final String VISIT_FROM =
       " FROM visit_coordination vc JOIN customer c ON c.id = vc.customer_id AND c.office_id ="
           + " vc.office_id";
-  private static final String NO_SOURCE = ", NULL::text AS source_type, NULL::bigint AS source_id";
+  private static final String NO_SOURCE =
+      ", NULL::text AS source_type, NULL::bigint AS source_id, NULL::smallint AS importance";
   private static final String NO_DAY = "NULL::date";
 
   private final JdbcClient jdbcClient;
@@ -72,6 +75,7 @@ public class HomeOverviewRepository {
     params.put("limit", limits.today());
     params.put("waitingLimit", limits.waiting());
     params.put("recentLimit", limits.recent());
+    params.put("priorityLimit", limits.priority());
     if (assignee != null) {
       params.put("assignee", assignee);
     }
@@ -104,7 +108,16 @@ public class HomeOverviewRepository {
                 "WAITING", "FINAL_CONFIRMATION_REQUIRED", "VISIT_CONFIRM", manager, customer),
             requests(manager, customer),
             recent(deputy, visibleTo),
-            recontact(taskScope, source, visit, deputy ? "NULL" : customerOf(customer)));
+            dueTasks(
+                "RECONTACT",
+                "t.task_kind = 'RECONTACT'",
+                deputy ? "NULL" : customerOf(customer),
+                taskScope,
+                source,
+                visit,
+                ":limit"),
+            dueTasks(
+                "HIGH", "t.importance = 1", "NULL", taskScope, source, visit, ":priorityLimit"));
     return jdbcClient
         .sql(union)
         .params(params)
@@ -123,7 +136,8 @@ public class HomeOverviewRepository {
                     rs.getString("reason"),
                     rs.getObject("member", Long.class),
                     rs.getString("source_type"),
-                    rs.getObject("source_id", Long.class)))
+                    rs.getObject("source_id", Long.class),
+                    rs.getObject("importance", Integer.class)))
         .list();
   }
 
@@ -237,8 +251,8 @@ public class HomeOverviewRepository {
             "t.assignee_membership_id")
         + ", t.source_type::text AS source_type, "
         + source
-        + " AS source_id FROM task t WHERE t.office_id = :office AND t.status = 'TODO' AND"
-        + " t.due_date "
+        + " AS source_id, t.importance FROM task t WHERE t.office_id = :office AND t.status ="
+        + " 'TODO' AND t.due_date "
         + due
         + scope
         + " ORDER BY t.due_date, t.due_time, t.id LIMIT :limit)";
@@ -250,25 +264,36 @@ public class HomeOverviewRepository {
         + " FROM customer c WHERE c.id = t.related_customer_id AND c.office_id = t.office_id)";
   }
 
-  private static String recontact(String scope, String source, String visit, String customer) {
+  private static String dueTasks(
+      String section,
+      String condition,
+      String subtitle,
+      String scope,
+      String source,
+      String visit,
+      String limit) {
     return head(
-            "RECONTACT",
+            section,
             "'TASK'",
             "t.id",
             visit,
             "t.due_date",
             "(t.due_date + t.due_time) AT TIME ZONE 'Asia/Seoul'",
             "t.title",
-            customer,
+            subtitle,
             "t.status",
             "(CASE WHEN t.due_date < :today THEN 'OVERDUE' ELSE 'DUE_TODAY' END)",
             "t.assignee_membership_id")
         + ", t.source_type::text AS source_type, "
         + source
-        + " AS source_id FROM task t WHERE t.office_id = :office AND t.status = 'TODO' AND"
-        + " t.task_kind = 'RECONTACT' AND t.due_date <= :today"
+        + " AS source_id, t.importance FROM task t WHERE t.office_id = :office AND t.status ="
+        + " 'TODO' AND "
+        + condition
+        + " AND t.due_date <= :today"
         + scope
-        + " ORDER BY t.due_date, t.due_time, t.id LIMIT :limit)";
+        + " ORDER BY t.due_date, t.due_time, t.id LIMIT "
+        + limit
+        + ")";
   }
 
   private static String requests(String managerClause, String customerName) {

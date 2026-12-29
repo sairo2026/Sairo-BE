@@ -61,6 +61,7 @@ class ClosedFeatureIntegrationTest extends CustomerIntegrationTestBase {
         .andExpect(jsonPath("$.contactDates").value(true))
         .andExpect(jsonPath("$.homeRecontact").value(true))
         .andExpect(jsonPath("$.siteVisitTask").value(false))
+        .andExpect(jsonPath("$.taskImportance").value(true))
         .andExpect(jsonPath("$.recordScope").value(false))
         .andExpect(jsonPath("$.myRecordScope").value("ALL"))
         .andExpect(jsonPath("$.quickRecords").value(true));

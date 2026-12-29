@@ -26,6 +26,7 @@ public record WorkFeaturesResponse(
     @Schema(description = "고객 목록과 상세의 lastContactAt, nextContactOn") boolean contactDates,
     @Schema(description = "홈의 recontact 묶음") boolean homeRecontact,
     @Schema(description = "업무 종류 SITE_VISIT") boolean siteVisitTask,
+    @Schema(description = "업무의 importance와 중요도 정렬") boolean taskImportance,
     @Schema(
             allowableValues = {"ALL", "ASSIGNED_AND_SHARED"},
             description = "지금 로그인한 사람에게 적용되는 기록 범위. 대표는 항상 ALL")

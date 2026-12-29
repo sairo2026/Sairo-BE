@@ -345,4 +345,24 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(values(narrowed, "title")).containsExactly("지난 전화", "다른 고객 전화");
     assertThat(narrowed.toString()).contains("담당 고객").doesNotContain("대표 고객");
   }
+
+  @Test
+  void 중요한_업무는_지난_업무보다_먼저_나오고_한_번만_보인다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    task(owner, "오래된 업무", today.minusDays(9));
+    task(owner, "중요한 지난 업무", today.minusDays(1));
+    task(owner, "오늘 업무", today);
+    task(owner, "중요한 오늘 업무", today);
+    task(owner, "중요한 내일 업무", today.plusDays(1));
+    jdbcTemplate.update("UPDATE task SET importance = 1 WHERE title LIKE '중요한%'");
+
+    JsonNode body = overview(cookieOf(owner), "");
+
+    assertThat(values(body.get("priority"), "title"))
+        .containsExactly("중요한 지난 업무", "중요한 오늘 업무", "오래된 업무", "오늘 업무");
+    assertThat(values(body.get("priority"), "importance"))
+        .containsExactly("HIGH", "HIGH", "NORMAL", "NORMAL");
+    assertThat(values(body.get("overdue").get("items"), "title"))
+        .containsExactly("오래된 업무", "중요한 지난 업무");
+  }
 }

@@ -6,6 +6,7 @@ import com.sairo.be.domain.home.dto.response.TaskResponse;
 import com.sairo.be.domain.home.dto.response.TaskSliceResponse;
 import com.sairo.be.domain.home.entity.NotificationTargetType;
 import com.sairo.be.domain.home.entity.NotificationType;
+import com.sairo.be.domain.home.entity.TaskImportance;
 import com.sairo.be.domain.home.entity.TaskKind;
 import com.sairo.be.domain.home.entity.TaskSourceType;
 import com.sairo.be.domain.home.entity.TaskStatus;
@@ -13,6 +14,7 @@ import com.sairo.be.domain.home.repository.TaskRepository;
 import com.sairo.be.domain.home.repository.TaskRepository.DuePosition;
 import com.sairo.be.domain.home.repository.TaskRepository.DueRange;
 import com.sairo.be.domain.home.repository.TaskRepository.ListFilter;
+import com.sairo.be.domain.home.repository.TaskRepository.SliceOrder;
 import com.sairo.be.domain.home.repository.TaskRepository.TaskAttribution;
 import com.sairo.be.domain.home.repository.TaskRepository.TaskListRow;
 import com.sairo.be.domain.home.repository.TaskRepository.TaskRow;
@@ -59,7 +61,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.JsonNode;
 
-/** 홈 업무 목록·생성·수정·삭제(HOME-02)다. 자동 생성 업무는 완료 처리, 완료 취소, 메모만 바꿀 수 있다. */
+/** 홈 업무 목록·생성·수정·삭제(HOME-02)다. 자동 생성 업무는 완료 처리, 완료 취소, 메모, 중요도만 바꿀 수 있다. */
 @Profile("!migrate")
 @Service
 public class TaskService {
@@ -75,7 +77,8 @@ public class TaskService {
           "relatedCustomerId",
           "relatedPropertyId",
           "memo",
-          "taskKind");
+          "taskKind",
+          "importance");
   private static final Set<String> UPDATE_KEYS =
       Set.of(
           "title",
@@ -86,8 +89,9 @@ public class TaskService {
           "relatedPropertyId",
           "memo",
           "status",
-          "taskKind");
-  private static final Set<String> AUTO_EDITABLE_KEYS = Set.of("status", "memo");
+          "taskKind",
+          "importance");
+  private static final Set<String> AUTO_EDITABLE_KEYS = Set.of("status", "memo", "importance");
   static final String ASSIGNED_MESSAGE = "새 업무가 배정됐습니다.";
   static final String REASSIGNED_MESSAGE = "업무 담당자로 지정됐습니다.";
 
@@ -228,34 +232,57 @@ public class TaskService {
         && criteria.dueFrom().isAfter(criteria.dueTo())) {
       throw CustomerInput.invalid("dueTo", FieldErrorCode.OUT_OF_RANGE, "종료일이 시작일보다 빠를 수 없습니다.");
     }
-    ListSort order = ListSort.parse(sort, Map.of("dueDate", "t.due_date"));
-    boolean descending = order != null && order.descending();
+    SliceOrder order = sliceOrder(sort);
     List<TaskListRow> rows =
         repository.slice(
             filter,
             new DueRange(criteria.dueFrom(), criteria.dueTo()),
-            descending,
-            decode(cursor, descending),
+            order,
+            decode(cursor, order),
             size + 1);
     boolean hasNext = rows.size() > size;
     List<TaskListRow> shown = hasNext ? rows.subList(0, size) : rows;
     return new TaskSliceResponse(
         items(principal, shown),
-        hasNext ? encode(shown.get(size - 1).task(), descending) : null,
+        hasNext ? encode(shown.get(size - 1).task(), order) : null,
         hasNext);
   }
 
-  private static String encode(TaskRow task, boolean descending) {
-    int second = task.dueTime() == null ? TaskRepository.NO_TIME : task.dueTime().toSecondOfDay();
-    return (descending ? "D." : "A.") + task.dueDate() + "." + second + "." + task.id();
+  private static SliceOrder sliceOrder(String sort) {
+    ListSort parsed =
+        ListSort.parse(sort, Map.of("dueDate", "t.due_date", "importance", "t.importance"));
+    if (parsed == null) {
+      return SliceOrder.DUE_ASC;
+    }
+    if ("t.importance".equals(parsed.column())) {
+      if (!parsed.descending()) {
+        throw CustomerInput.invalid("sort", FieldErrorCode.NOT_ALLOWED, "허용되지 않는 정렬입니다.");
+      }
+      return SliceOrder.IMPORTANCE;
+    }
+    return parsed.descending() ? SliceOrder.DUE_DESC : SliceOrder.DUE_ASC;
   }
 
-  private static DuePosition decode(String raw, boolean descending) {
+  private static String encode(TaskRow task, SliceOrder order) {
+    int second = task.dueTime() == null ? TaskRepository.NO_TIME : task.dueTime().toSecondOfDay();
+    return order.code()
+        + (order == SliceOrder.IMPORTANCE ? task.importance() : "")
+        + "."
+        + task.dueDate()
+        + "."
+        + second
+        + "."
+        + task.id();
+  }
+
+  private static DuePosition decode(String raw, SliceOrder order) {
     if (raw == null || raw.isBlank()) {
       return null;
     }
     String[] parts = raw.split("\\.", -1);
-    if (raw.length() > 60 || parts.length != 4 || !parts[0].equals(descending ? "D" : "A")) {
+    if (raw.length() > 60
+        || parts.length != 4
+        || !parts[0].matches(order.code() + (order == SliceOrder.IMPORTANCE ? "[1-3]" : ""))) {
       throw invalidCursor();
     }
     try {
@@ -264,7 +291,8 @@ public class TaskService {
       if (second < 0 || second > TaskRepository.NO_TIME || id < 1) {
         throw invalidCursor();
       }
-      return new DuePosition(LocalDate.parse(parts[1]), second, id);
+      int importance = order == SliceOrder.IMPORTANCE ? Integer.parseInt(parts[0].substring(1)) : 0;
+      return new DuePosition(importance, LocalDate.parse(parts[1]), second, id);
     } catch (NumberFormatException | DateTimeException e) {
       throw invalidCursor();
     }
@@ -383,6 +411,7 @@ public class TaskService {
     Long property = CustomerInput.optionalLong(body, "relatedPropertyId");
     String memo = memo(body);
     String kind = taskKind(body);
+    Integer importance = importance(body);
     lockAuthorizedMembership(principal);
     if (principal.role() == StaffRole.DEPUTY && !assignee.equals(principal.membershipId())) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
@@ -402,7 +431,8 @@ public class TaskService {
                 memo,
                 TaskStatus.TODO.name(),
                 null,
-                kind),
+                kind,
+                importance),
             TaskSourceType.MANUAL.name(),
             null,
             now);
@@ -463,6 +493,7 @@ public class TaskService {
             : task.relatedPropertyId();
     String memo = body.has("memo") ? memo(body) : task.memo();
     String kind = body.has("taskKind") ? taskKind(body) : task.taskKind();
+    Integer importance = importance(body);
     if (principal.role() == StaffRole.DEPUTY && !assignee.equals(principal.membershipId())) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
@@ -489,7 +520,8 @@ public class TaskService {
             memo,
             next.name(),
             completedAt,
-            kind),
+            kind,
+            importance),
         now);
     if (!assignee.equals(task.assigneeMembershipId())) {
       repository.endOpen(taskId);
@@ -638,7 +670,8 @@ public class TaskService {
         TimeRules.toDisplayOffset(row.createdAt()),
         TimeRules.toDisplayOffset(row.updatedAt()),
         row.version(),
-        taskKinds.shown(row.taskKind()));
+        taskKinds.shown(row.taskKind()),
+        TaskImportance.nameOf(row.importance()));
   }
 
   private String taskKind(JsonNode body) {
@@ -650,6 +683,12 @@ public class TaskService {
       throw CustomerInput.invalid("taskKind", FieldErrorCode.NOT_ALLOWED, "허용되지 않는 값입니다.");
     }
     return kind;
+  }
+
+  private static Integer importance(JsonNode body) {
+    return body.has("importance")
+        ? CustomerInput.requiredEnum(body, "importance", TaskImportance.class).level()
+        : null;
   }
 
   private static String parseView(String view) {
@@ -732,7 +771,8 @@ public class TaskService {
         origin,
         origin == null ? null : names.get(origin),
         revealWho ? openTask(attribution, names) : null,
-        taskKinds.shown(row.taskKind()));
+        taskKinds.shown(row.taskKind()),
+        TaskImportance.nameOf(row.importance()));
   }
 
   private static String keyword(String raw) {

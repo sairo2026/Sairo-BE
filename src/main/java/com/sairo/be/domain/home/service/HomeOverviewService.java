@@ -4,6 +4,7 @@ import com.sairo.be.domain.customer.service.CustomerInput;
 import com.sairo.be.domain.home.dto.response.HomeOverviewResponse;
 import com.sairo.be.domain.home.dto.response.HomeOverviewResponse.OverviewItem;
 import com.sairo.be.domain.home.dto.response.HomeOverviewResponse.OverviewSection;
+import com.sairo.be.domain.home.entity.TaskImportance;
 import com.sairo.be.domain.home.repository.HomeOverviewRepository;
 import com.sairo.be.domain.home.repository.HomeOverviewRepository.Limits;
 import com.sairo.be.domain.home.repository.HomeOverviewRepository.Row;
@@ -26,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -40,6 +42,7 @@ public class HomeOverviewService {
   static final int WAITING_LIMIT = 10;
   static final int RECENT_LIMIT = 10;
   static final int RECENT_KEEP = 50;
+  private static final int HIGH = TaskImportance.HIGH.level();
   private static final Set<String> TARGET_TYPES =
       Set.of("CUSTOMER", "PROPERTY", "CONTRACT", "VISIT");
   private static final Comparator<Row> BY_TIME =
@@ -82,7 +85,7 @@ public class HomeOverviewService {
             today,
             TimeRules.startOfDisplayDay(today),
             TimeRules.endOfDisplayDayExclusive(today),
-            new Limits(TODAY_LIMIT + 1, WAITING_LIMIT + 1, RECENT_LIMIT + 1));
+            new Limits(TODAY_LIMIT + 1, WAITING_LIMIT + 1, RECENT_LIMIT + 1, PRIORITY_LIMIT + 1));
     Map<Section, List<Row>> sections = rows.stream().collect(Collectors.groupingBy(Row::section));
     Map<Long, String> names =
         displayNames.names(
@@ -95,8 +98,10 @@ public class HomeOverviewService {
     todayRows.stream()
         .filter(row -> "VISIT".equals(row.kind()) && !row.at().isBefore(now))
         .forEach(priority::add);
-    priority.addAll(overdue);
-    todayRows.stream().filter(row -> "TASK".equals(row.kind())).forEach(priority::add);
+    priority.addAll(sorted(sections, Section.HIGH, byDate));
+    Stream.concat(overdue.stream(), todayRows.stream())
+        .filter(row -> "TASK".equals(row.kind()) && row.importance() != HIGH)
+        .forEach(priority::add);
     return new HomeOverviewResponse(
         today,
         priority.stream().limit(PRIORITY_LIMIT).map(row -> item(row, names)).toList(),
@@ -155,6 +160,7 @@ public class HomeOverviewService {
         row.memberId(),
         row.memberId() == null ? null : names.get(row.memberId()),
         row.sourceType(),
-        row.sourceId());
+        row.sourceId(),
+        row.importance() == null ? null : TaskImportance.nameOf(row.importance()));
   }
 }

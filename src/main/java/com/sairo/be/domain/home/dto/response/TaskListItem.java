@@ -47,7 +47,11 @@ public record TaskListItem(
             nullable = true,
             allowableValues = {"RECONTACT", "SITE_VISIT"},
             description = "재연락 RECONTACT, 임장 SITE_VISIT(기능이 켜진 때만). 정하지 않았으면 없다")
-        String taskKind) {
+        String taskKind,
+    @Schema(
+            allowableValues = {"HIGH", "NORMAL", "LOW"},
+            description = "업무의 중요도. 정하지 않았으면 NORMAL")
+        String importance) {
 
   @Schema(name = "TaskOpenState")
   public record OpenTask(

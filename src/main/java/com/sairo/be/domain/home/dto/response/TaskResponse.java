@@ -29,4 +29,32 @@ public record TaskResponse(
             nullable = true,
             allowableValues = {"RECONTACT", "SITE_VISIT"},
             description = "재연락 RECONTACT, 임장 SITE_VISIT(기능이 켜진 때만). 정하지 않았으면 없다")
-        String taskKind) {}
+        String taskKind,
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Schema(
+            allowableValues = {"HIGH", "NORMAL", "LOW"},
+            description = "업무의 중요도. 정하지 않았으면 NORMAL. 공유 업무 만들기 응답에는 없다")
+        String importance) {
+
+  public TaskResponse withoutImportance() {
+    return new TaskResponse(
+        taskId,
+        officeId,
+        title,
+        assigneeMembershipId,
+        dueDate,
+        dueTime,
+        relatedCustomerId,
+        relatedPropertyId,
+        memo,
+        status,
+        sourceType,
+        sourceId,
+        completedAt,
+        createdAt,
+        updatedAt,
+        version,
+        taskKind,
+        null);
+  }
+}
