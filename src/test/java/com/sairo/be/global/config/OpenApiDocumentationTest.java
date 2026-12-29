@@ -47,6 +47,8 @@ class OpenApiDocumentationTest {
           Map.entry("DELETE /api/devices/{deviceId}", Set.of("204")),
           Map.entry("POST /api/devices/unregister", Set.of("204")),
           Map.entry("GET /api/work/features", Set.of("200")),
+          Map.entry("GET /api/calendar/days", Set.of("200")),
+          Map.entry("GET /api/calendar/items", Set.of("200")),
           Map.entry("GET /api/quick-records", Set.of("200")),
           Map.entry("GET /api/quick-records/customer-defaults", Set.of("200")),
           Map.entry("PUT /api/quick-records/customer-defaults", Set.of("200")),
