@@ -215,7 +215,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   @MockitoSpyBean private RefundSubscriptionEndService subscriptionEnds;
 
   @Autowired
-  @Qualifier("billingKeyCipher") private TextCipher billingKeyCipher;
+  @Qualifier("billingKeyCipher")
+  private TextCipher billingKeyCipher;
 
   @DynamicPropertySource
   static void enableLaunchPaidPromotion(DynamicPropertyRegistry properties) {
@@ -1333,7 +1334,9 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     Owner special = office();
     var proposer = operator("Target proposer", OperatorRole.OPS);
     insertTarget(
-        special.owner(), proposer.id(), special.owner().office().getRealEstateLicenseNumber());
+        special.owner(),
+        proposer.id(),
+        "\u00A0" + special.owner().office().getRealEstateLicenseNumber().replace("-", " \u2013 "));
     assertThat(promotions.status(special.principal(), PlanCode.PRO).unavailableReason())
         .isEqualTo("SPECIAL_TARGET");
 

@@ -276,10 +276,10 @@ public class LaunchTrialEntitlementService {
               JOIN office o ON o.id = e.office_id
              WHERE e.office_id = :office AND e.policy_version = :policy AND e.status = 'ACTIVATED'
                AND e.starts_at <= :now AND :now < e.ends_at AND r.status = 'APPROVED'
-               AND (r.registration_authority, r.real_estate_license_number, r.reviewed_at)
-                   = (e.registration_authority, e.real_estate_license_number, e.joined_at)
-               AND (o.registration_authority, o.real_estate_license_number)
-                   = (e.registration_authority, e.real_estate_license_number)
+               AND (r.registration_authority, office_license_key(r.real_estate_license_number), r.reviewed_at)
+                   = (e.registration_authority, office_license_key(e.real_estate_license_number), e.joined_at)
+               AND (o.registration_authority, office_license_key(o.real_estate_license_number))
+                   = (e.registration_authority, office_license_key(e.real_estate_license_number))
             """
                 + (lock ? " FOR UPDATE OF e" : ""))
         .param("office", officeId)
