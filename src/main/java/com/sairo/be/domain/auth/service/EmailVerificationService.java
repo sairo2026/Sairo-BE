@@ -95,6 +95,10 @@ public class EmailVerificationService {
     return accepted(email, statusTicket(purpose, token));
   }
 
+  public VerificationSendResponse sendLink(Long userId, String rawEmail) {
+    return send(userId, EmailVerificationPurpose.LINK, rawEmail);
+  }
+
   private void sendRecoveryLink(String email) {
     if (appUserRepository.existsByEmailAndEmailVerifiedAtIsNotNullAndAccountStatus(
         email, AccountStatus.ACTIVE)) {

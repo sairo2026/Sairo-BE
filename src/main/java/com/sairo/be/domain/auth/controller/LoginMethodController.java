@@ -7,7 +7,6 @@ import com.sairo.be.domain.auth.dto.request.LinkKakaoRequest;
 import com.sairo.be.domain.auth.dto.response.EmailVerifyResponse;
 import com.sairo.be.domain.auth.dto.response.LoginMethodLinkResponse;
 import com.sairo.be.domain.auth.dto.response.VerificationSendResponse;
-import com.sairo.be.domain.auth.entity.EmailVerificationPurpose;
 import com.sairo.be.domain.auth.service.EmailVerificationService;
 import com.sairo.be.domain.auth.service.KakaoAuthFlow;
 import com.sairo.be.domain.auth.service.KakaoAuthorizationService;
@@ -66,8 +65,7 @@ public class LoginMethodController {
       @Valid @RequestBody LinkEmailVerificationRequest request,
       @AuthenticationPrincipal StaffPrincipal principal) {
     loginMethodService.requireEmailLinkable(principal.userId());
-    return emailVerificationService.send(
-        principal.userId(), EmailVerificationPurpose.LINK, request.email());
+    return emailVerificationService.sendLink(principal.userId(), request.email());
   }
 
   @Operation(summary = "이메일 연결 인증 토큰 확인", description = "링크 토큰을 소진하고 이메일 인증 티켓을 발급한다.")
