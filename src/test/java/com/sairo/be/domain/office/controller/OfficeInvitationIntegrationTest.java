@@ -261,7 +261,7 @@ class OfficeInvitationIntegrationTest extends AuthIntegrationTestBase {
         .perform(
             get(INVITATIONS)
                 .param("size", "2")
-                .param("beforeId", first.get("nextBeforeId").asString())
+                .param("beforeId", String.valueOf(first.get("nextBeforeId").asLong()))
                 .cookie(ownerCookie))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.items.length()").value(1))
