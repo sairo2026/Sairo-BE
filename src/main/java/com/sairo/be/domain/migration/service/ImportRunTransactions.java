@@ -125,6 +125,8 @@ public class ImportRunTransactions {
                 batch.getId(), batch.getOfficeId(), sourceSystem, type, sourceId, targetId));
     if (type == ImportTargetType.PROPERTY) {
       recordSavedProperty(link.getId(), targetId, normalized.values());
+    } else if (type == ImportTargetType.CUSTOMER) {
+      recordSavedCustomer(link.getId(), targetId, normalized.values());
     }
     saveResult(batch, rowNumber, ImportRowOutcome.SUCCEEDED, null, null, null, resultRecorded);
     return RowDisposition.CREATED;
@@ -294,7 +296,8 @@ public class ImportRunTransactions {
         if (managingMembershipId != null) {
           body.put("managingMembershipId", managingMembershipId);
         }
-        yield customerImportService.create(principal, body);
+        yield customerImportService.create(
+            principal, body, CustomerDemandReader.bodies(normalized.values()));
       }
       case PROPERTY ->
           propertyImportService.create(
@@ -310,6 +313,13 @@ public class ImportRunTransactions {
                   principal, normalized.values(), normalized.contract(), managingMembershipId),
               normalized.contract().endedOn());
     };
+  }
+
+  private void recordSavedCustomer(long linkId, long customerId, Map<String, Object> values) {
+    Object roles = values.get(ImportTargetFields.CUSTOMER_ROLE);
+    if (roles != null || values.get(ImportTargetFields.CUSTOMER_DEMAND_DEAL_TYPE) != null) {
+      links.recordSavedCustomer(linkId, customerId, (String) roles);
+    }
   }
 
   private void recordSavedProperty(long linkId, long propertyId, Map<String, Object> values) {

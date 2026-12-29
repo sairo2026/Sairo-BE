@@ -202,7 +202,15 @@ public class CustomerImportRepository {
         .list();
   }
 
-  public ImportedRecordState inspect(long officeId, long customerId) {
+  public void deleteDemandConditions(long customerId) {
+    jdbcClient
+        .sql("DELETE FROM customer_demand_condition WHERE customer_id = :id")
+        .param("id", customerId)
+        .update();
+  }
+
+  public ImportedRecordState inspect(
+      long officeId, long customerId, long importedVersion, List<Long> importedDemandIds) {
     return jdbcClient
         .sql(
             "SELECT c.version, c.deleted_at IS NOT NULL,"
@@ -210,7 +218,8 @@ public class CustomerImportRepository {
                 + " EXISTS (SELECT 1 FROM visit_coordination WHERE customer_id = c.id),"
                 + " EXISTS (SELECT 1 FROM property_owner_occupant WHERE customer_id = c.id)"
                 + " OR EXISTS (SELECT 1 FROM customer_property_interest WHERE customer_id = c.id)"
-                + " OR EXISTS (SELECT 1 FROM customer_demand_condition WHERE customer_id = c.id)"
+                + " OR EXISTS (SELECT 1 FROM customer_demand_condition WHERE customer_id = c.id"
+                + " AND id <> ALL (:demands))"
                 + " OR EXISTS (SELECT 1 FROM customer_consultation WHERE customer_id = c.id)"
                 + " OR EXISTS (SELECT 1 FROM customer_merge_log WHERE primary_customer_id = c.id"
                 + " OR merged_customer_id = c.id)"
@@ -218,6 +227,7 @@ public class CustomerImportRepository {
                 + " FROM customer c WHERE c.id = :id AND c.office_id = :officeId")
         .param("id", customerId)
         .param("officeId", officeId)
+        .param("demands", importedDemandIds.toArray(Long[]::new))
         .query(
             (rs, rowNum) -> {
               if (rs.getBoolean(3)) {
@@ -226,7 +236,7 @@ public class CustomerImportRepository {
               if (rs.getBoolean(4)) {
                 return ImportedRecordState.blockedBy(ImportedRecordBlocker.EXTERNAL_LINK);
               }
-              if (rs.getLong(1) > 1 || rs.getBoolean(2) || rs.getBoolean(5)) {
+              if (rs.getLong(1) > importedVersion || rs.getBoolean(2) || rs.getBoolean(5)) {
                 return ImportedRecordState.blockedBy(ImportedRecordBlocker.FOLLOW_UP_EDIT);
               }
               return ImportedRecordState.removable();

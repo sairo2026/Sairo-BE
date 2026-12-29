@@ -2,6 +2,7 @@ package com.sairo.be.domain.migration.service;
 
 import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.domain.property.service.PropertyInputParser;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -16,6 +17,17 @@ public final class ImportTargetFields {
   public static final String CUSTOMER_SECONDARY_PHONE = "customerSecondaryPhone";
   public static final String CUSTOMER_EMAIL = "customerEmail";
   public static final String CUSTOMER_MEMO = "customerMemo";
+  public static final String CUSTOMER_ROLE = "customerRole";
+  public static final String CUSTOMER_DEMAND_DEAL_TYPE = "customerDemandDealType";
+  public static final String CUSTOMER_DEMAND_REGION = "customerDemandRegion";
+  public static final String CUSTOMER_DEMAND_PRICE_MIN = "customerDemandPriceMin";
+  public static final String CUSTOMER_DEMAND_PRICE_MAX = "customerDemandPriceMax";
+  public static final String CUSTOMER_DEMAND_DEPOSIT_MIN = "customerDemandDepositMin";
+  public static final String CUSTOMER_DEMAND_DEPOSIT_MAX = "customerDemandDepositMax";
+  public static final String CUSTOMER_DEMAND_RENT_MIN = "customerDemandRentMin";
+  public static final String CUSTOMER_DEMAND_RENT_MAX = "customerDemandRentMax";
+  public static final String CUSTOMER_DEMAND_AREA_MIN = "customerDemandAreaMin";
+  public static final String CUSTOMER_DEMAND_AREA_MAX = "customerDemandAreaMax";
   public static final String PROPERTY_SOURCE_ID = "propertySourceId";
   public static final String PROPERTY_NAME = "propertyName";
   public static final String PROPERTY_ADDRESS = "propertyAddress";
@@ -87,7 +99,32 @@ public final class ImportTargetFields {
           new ImportTargetField(CUSTOMER_PHONE, "연락처", "string", false),
           new ImportTargetField(CUSTOMER_SECONDARY_PHONE, "보조 연락처", "string", false),
           new ImportTargetField(CUSTOMER_EMAIL, "이메일", "string", false),
-          new ImportTargetField(CUSTOMER_MEMO, "고객 메모", "string", false));
+          new ImportTargetField(CUSTOMER_MEMO, "고객 메모", "string", false),
+          new ImportTargetField(CUSTOMER_ROLE, "고객 구분(매수·매도·임대·임차)", "string", false),
+          new ImportTargetField(CUSTOMER_DEMAND_DEAL_TYPE, "희망 거래유형", "string", false),
+          new ImportTargetField(CUSTOMER_DEMAND_REGION, "희망 지역", "string", false),
+          new ImportTargetField(CUSTOMER_DEMAND_PRICE_MIN, "희망 매매가 최소", "number", false),
+          new ImportTargetField(CUSTOMER_DEMAND_PRICE_MAX, "희망 매매가 최대", "number", false),
+          new ImportTargetField(CUSTOMER_DEMAND_DEPOSIT_MIN, "희망 보증금 최소", "number", false),
+          new ImportTargetField(CUSTOMER_DEMAND_DEPOSIT_MAX, "희망 보증금 최대", "number", false),
+          new ImportTargetField(CUSTOMER_DEMAND_RENT_MIN, "희망 월세 최소", "number", false),
+          new ImportTargetField(CUSTOMER_DEMAND_RENT_MAX, "희망 월세 최대", "number", false),
+          new ImportTargetField(CUSTOMER_DEMAND_AREA_MIN, "희망 면적(㎡) 최소", "number", false),
+          new ImportTargetField(CUSTOMER_DEMAND_AREA_MAX, "희망 면적(㎡) 최대", "number", false));
+
+  static final Set<String> CUSTOMER_DEMAND =
+      new LinkedHashSet<>(
+          List.of(
+              CUSTOMER_DEMAND_DEAL_TYPE,
+              CUSTOMER_DEMAND_REGION,
+              CUSTOMER_DEMAND_PRICE_MIN,
+              CUSTOMER_DEMAND_PRICE_MAX,
+              CUSTOMER_DEMAND_DEPOSIT_MIN,
+              CUSTOMER_DEMAND_DEPOSIT_MAX,
+              CUSTOMER_DEMAND_RENT_MIN,
+              CUSTOMER_DEMAND_RENT_MAX,
+              CUSTOMER_DEMAND_AREA_MIN,
+              CUSTOMER_DEMAND_AREA_MAX));
 
   private static final List<ImportTargetField> PROPERTY =
       List.of(
@@ -155,6 +192,12 @@ public final class ImportTargetFields {
   private static final Set<String> MONEY =
       Set.of(
           MAINTENANCE_FEE_AMOUNT,
+          CUSTOMER_DEMAND_PRICE_MIN,
+          CUSTOMER_DEMAND_PRICE_MAX,
+          CUSTOMER_DEMAND_DEPOSIT_MIN,
+          CUSTOMER_DEMAND_DEPOSIT_MAX,
+          CUSTOMER_DEMAND_RENT_MIN,
+          CUSTOMER_DEMAND_RENT_MAX,
           PROPERTY_SALE_PRICE,
           PROPERTY_DEPOSIT,
           PROPERTY_MONTHLY_RENT,
@@ -189,8 +232,12 @@ public final class ImportTargetFields {
         && (CONTRACT_ENDED.equals(field) || CONTRACT_ENDED_DATE.equals(field));
   }
 
+  static boolean isCustomerDemand(String field) {
+    return CUSTOMER_ROLE.equals(field) || CUSTOMER_DEMAND.contains(field);
+  }
+
   static boolean isNew(String field) {
-    return NEW_FIELDS.contains(field);
+    return NEW_FIELDS.contains(field) || isCustomerDemand(field);
   }
 
   public static boolean isSourceId(String field) {

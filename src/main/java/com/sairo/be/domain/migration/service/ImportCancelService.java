@@ -7,6 +7,7 @@ import com.sairo.be.domain.migration.entity.ImportBatch;
 import com.sairo.be.domain.migration.entity.ImportBatchStatus;
 import com.sairo.be.domain.migration.entity.ImportNotCancelledItem;
 import com.sairo.be.domain.migration.entity.ImportRecordLink;
+import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.domain.migration.mapper.ImportBatchMapper;
 import com.sairo.be.domain.migration.repository.ImportBatchJdbcRepository;
 import com.sairo.be.domain.migration.repository.ImportLinkJdbcRepository;
@@ -23,6 +24,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -31,6 +33,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Profile("!migrate")
 @Service
 public class ImportCancelService {
+
+  private static final ImportLinkJdbcRepository.SavedCustomer UNTOUCHED =
+      new ImportLinkJdbcRepository.SavedCustomer(1, List.of());
 
   private final ImportGuard guard;
   private final ImportRecordLinkRepository linkRepository;
@@ -93,8 +98,13 @@ public class ImportCancelService {
     List<Long> ids = links.stream().map(ImportRecordLink::getTargetEntityId).toList();
     Set<Long> locked =
         jdbcRepository.lockCancellationTargets(principal.officeId(), batch.getTargetType(), ids);
+    Map<Long, ImportLinkJdbcRepository.SavedCustomer> customers =
+        batch.getTargetType() == ImportTargetType.CUSTOMER
+            ? linkJdbcRepository.findImportedCustomers(batchId)
+            : Map.of();
     for (ImportRecordLink link : links) {
-      ImportedRecordState state = inspect(principal.officeId(), link);
+      ImportedRecordState state =
+          inspect(principal.officeId(), link, customers.getOrDefault(link.getId(), UNTOUCHED));
       if (state.exists() != locked.contains(link.getTargetEntityId())) {
         throw new BusinessException(ErrorCode.IMPORT_NOT_CANCELLABLE);
       }
@@ -125,9 +135,12 @@ public class ImportCancelService {
     return ImportBatchMapper.toCancel(batch, removable.size(), notCancelled);
   }
 
-  private ImportedRecordState inspect(Long officeId, ImportRecordLink link) {
+  private ImportedRecordState inspect(
+      Long officeId, ImportRecordLink link, ImportLinkJdbcRepository.SavedCustomer saved) {
     return switch (link.getTargetEntityType()) {
-      case CUSTOMER -> customerImportService.inspect(officeId, link.getTargetEntityId());
+      case CUSTOMER ->
+          customerImportService.inspect(
+              officeId, link.getTargetEntityId(), saved.version(), saved.demandIds());
       case PROPERTY ->
           propertyImportService.inspect(
               officeId,

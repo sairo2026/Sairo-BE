@@ -64,6 +64,17 @@ public class RuleBasedHeaderMappingSuggester implements HeaderMappingSuggester {
     weak(ImportTargetFields.CUSTOMER_EMAIL, "메일");
     strong(ImportTargetFields.CUSTOMER_MEMO, "고객메모", "특이사항", "customermemo");
     weak(ImportTargetFields.CUSTOMER_MEMO, "메모", "비고", "참고", "note", "memo");
+    weak(ImportTargetFields.CUSTOMER_ROLE, "고객구분", "고객유형", "고객역할", "의뢰구분");
+    weak(ImportTargetFields.CUSTOMER_DEMAND_DEAL_TYPE, "희망거래유형", "희망거래", "거래유형", "거래종류");
+    weak(ImportTargetFields.CUSTOMER_DEMAND_REGION, "희망지역", "선호지역", "관심지역");
+    weak(ImportTargetFields.CUSTOMER_DEMAND_PRICE_MIN, "최소매매가");
+    weak(ImportTargetFields.CUSTOMER_DEMAND_PRICE_MAX, "최대매매가");
+    weak(ImportTargetFields.CUSTOMER_DEMAND_DEPOSIT_MIN, "최소보증금");
+    weak(ImportTargetFields.CUSTOMER_DEMAND_DEPOSIT_MAX, "최대보증금");
+    weak(ImportTargetFields.CUSTOMER_DEMAND_RENT_MIN, "최소월세");
+    weak(ImportTargetFields.CUSTOMER_DEMAND_RENT_MAX, "최대월세");
+    weak(ImportTargetFields.CUSTOMER_DEMAND_AREA_MIN, "최소면적");
+    weak(ImportTargetFields.CUSTOMER_DEMAND_AREA_MAX, "최대면적");
 
     strong(
         ImportTargetFields.PROPERTY_SOURCE_ID,

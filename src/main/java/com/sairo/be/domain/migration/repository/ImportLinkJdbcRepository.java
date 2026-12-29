@@ -110,6 +110,48 @@ public class ImportLinkJdbcRepository {
         .list();
   }
 
+  public record SavedCustomer(long version, List<Long> demandIds) {}
+
+  public void recordSavedCustomer(long linkId, long customerId, String roles) {
+    jdbcClient
+        .sql(
+            """
+            UPDATE import_record_link SET saved_values = (
+              SELECT jsonb_build_object(
+                       'customerVersion', c.version,
+                       'roles', to_jsonb(string_to_array(CAST(:roles AS text), ',')),
+                       'demandIds', (SELECT coalesce(jsonb_agg(d.id ORDER BY d.id), '[]')
+                                       FROM customer_demand_condition d
+                                      WHERE d.customer_id = c.id))
+                FROM customer c WHERE c.id = :customer)
+             WHERE id = :link
+            """)
+        .param("roles", roles)
+        .param("customer", customerId)
+        .param("link", linkId)
+        .update();
+  }
+
+  public Map<Long, SavedCustomer> findImportedCustomers(long batchId) {
+    Map<Long, SavedCustomer> found = new HashMap<>();
+    jdbcClient
+        .sql(
+            """
+            SELECT id, CAST(saved_values->>'customerVersion' AS bigint),
+                   ARRAY(SELECT CAST(jsonb_array_elements_text(saved_values->'demandIds') AS bigint))
+              FROM import_record_link
+             WHERE batch_id = :batchId AND saved_values->>'customerVersion' IS NOT NULL
+            """)
+        .param("batchId", batchId)
+        .query(
+            (rs, rowNum) ->
+                found.put(
+                    rs.getLong(1),
+                    new SavedCustomer(rs.getLong(2), List.of((Long[]) rs.getArray(3).getArray()))))
+        .list();
+    return found;
+  }
+
   public void recordSavedProperty(long linkId, long propertyId, String managerKey) {
     jdbcClient
         .sql(

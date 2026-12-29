@@ -178,6 +178,10 @@ public class ImportRowNormalizer {
         values.put(field, null);
         continue;
       }
+      if (ImportTargetFields.isCustomerDemand(field)) {
+        values.put(field, null);
+        continue;
+      }
       Object value =
           switch (target.type()) {
             case "number" ->
@@ -187,6 +191,18 @@ public class ImportRowNormalizer {
             default -> text(field, raw, warnings, dropped, columnByField.get(field), headers);
           };
       values.put(field, value);
+    }
+    if (type == ImportTargetType.CUSTOMER
+        && warnings.stream().noneMatch(ImportRowNormalizer::holdsDemandSecret)) {
+      CustomerDemandReader.read(
+          values,
+          rawByField,
+          columnByField,
+          conversions,
+          warnings,
+          dropped,
+          (field, raw, column, found, rounded) ->
+              number(field, raw, column, conversions, found, rounded));
     }
     if (type == ImportTargetType.PROPERTY) {
       splitExplicitPropertyUnit(
@@ -221,6 +237,11 @@ public class ImportRowNormalizer {
     }
     return new NormalizedRow(
         values, conversions, warnings, sourceId == null ? null : sourceId.toString());
+  }
+
+  private static boolean holdsDemandSecret(RowWarning warning) {
+    return "SENSITIVE_DATA_DETECTED".equals(warning.code())
+        && ImportTargetFields.isCustomerDemand(warning.field());
   }
 
   private void applyExtras(
