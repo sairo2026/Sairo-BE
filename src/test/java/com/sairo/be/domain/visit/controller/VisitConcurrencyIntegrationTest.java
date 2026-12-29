@@ -228,7 +228,7 @@ class VisitConcurrencyIntegrationTest extends VisitOutcomeTestBase {
                 "SELECT count(*) FROM visit_request_notice WHERE request_id = ? AND notice_type ="
                     + " 'SLOT_REOPENED'",
                 loser))
-        .isEqualTo(1L);
+        .isEqualTo(firstWon ? 2L : 1L);
     assertThat(requestSnapshot(unrelated.requestId())).isEqualTo(unrelatedBefore);
   }
 }

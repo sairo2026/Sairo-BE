@@ -36,9 +36,6 @@ public class VisitCoordination {
   @Column(name = "manager_membership_id", nullable = false)
   private Long managerMembershipId;
 
-  @Column(name = "manager_changed_at")
-  private Instant managerChangedAt;
-
   @Enumerated(EnumType.STRING)
   @Column(nullable = false, length = 30)
   private CoordinationStatus status;
@@ -180,7 +177,6 @@ public class VisitCoordination {
 
   public void changeManager(Long membershipId, Instant at) {
     this.managerMembershipId = membershipId;
-    this.managerChangedAt = at;
     touch(at);
   }
 
