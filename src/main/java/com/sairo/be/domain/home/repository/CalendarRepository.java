@@ -316,7 +316,8 @@ public class CalendarRepository {
               "s.id",
               "s.scheduled_date",
               "c.contract_status",
-              " AND s.installment_type <> 'BALANCE'",
+              " AND (s.installment_type <> 'BALANCE' OR s.scheduled_date IS DISTINCT FROM"
+                  + " c.balance_due_date)",
               PAID + " >= s.scheduled_amount",
               filter);
       case FEE_DUE ->
