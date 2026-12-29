@@ -42,6 +42,7 @@ public class PropertyAddressCatalog {
   private static final int APPLICATION_ID = 1396787538;
   private static final int SCHEMA_VERSION = 1;
   private static final int RESULT_LIMIT = 20;
+  private static final int CANDIDATE_LIMIT = 100;
   private static final long SEARCH_BUDGET_NANOS = Duration.ofMillis(450).toNanos();
   private static final Pattern VALID_QUERY = Pattern.compile("[\\p{L}\\p{N} ()-]{2,100}");
   private static final Pattern SEARCH_TERM = Pattern.compile("[\\p{L}\\p{N}]+");
@@ -89,7 +90,7 @@ public class PropertyAddressCatalog {
   public record Result(
       boolean available,
       List<Address> items,
-      @Schema(description = "제한 시간 안에 끝나지 않아 빠진 주소가 있을 수 있으면 참이다.") boolean incomplete) {
+      @Schema(description = "제한 시간이나 최대 건수에 걸려 빠진 주소가 있을 수 있으면 참이다.") boolean incomplete) {
 
     Result(boolean available, List<Address> items) {
       this(available, items, false);
@@ -161,8 +162,8 @@ public class PropertyAddressCatalog {
               return nanoTime.getAsLong() - beganAt >= SEARCH_BUDGET_NANOS ? 1 : 0;
             }
           });
-      searchCatalog(connection, search, matches);
-      return new Result(true, List.copyOf(matches.values()));
+      boolean more = searchCatalog(connection, search, matches);
+      return new Result(true, List.copyOf(matches.values()), more);
     } catch (SQLException ex) {
       if (ex.getErrorCode() == SQLiteErrorCode.SQLITE_INTERRUPT.code) {
         log.warn("기본 주소 카탈로그 조회 시간 초과");
@@ -175,7 +176,7 @@ public class PropertyAddressCatalog {
     }
   }
 
-  private static void searchCatalog(
+  private static boolean searchCatalog(
       Connection connection, Search search, Map<String, Address> matches) throws SQLException {
     try (var statement =
         connection.prepareStatement(search.number() == null ? QUERY : NUMBERED_QUERY)) {
@@ -192,11 +193,21 @@ public class PropertyAddressCatalog {
         statement.setString(4, suffix);
       }
       try (var rows = statement.executeQuery()) {
-        while (matches.size() < RESULT_LIMIT && rows.next()) {
-          matches.putIfAbsent(
-              rows.getString("building_id"),
+        int read = 0;
+        while (rows.next()) {
+          read++;
+          String building = rows.getString("building_id");
+          if (matches.containsKey(building)) {
+            continue;
+          }
+          if (matches.size() == RESULT_LIMIT) {
+            return true;
+          }
+          matches.put(
+              building,
               new Address(rows.getString("road_address"), rows.getString("jibun_address")));
         }
+        return read >= CANDIDATE_LIMIT;
       }
     }
   }
