@@ -52,6 +52,8 @@ public class BillingChargeService {
   /** 토스페이먼츠 자동결제 승인 API는 0원 승인을 지원하지 않고 100원 이상을 안내한다. */
   static final long MIN_PG_CHARGE_AMOUNT = 100;
 
+  static final String CHARGE_REFUSED_NOT_FOUND = "CHARGE_NOT_FOUND";
+
   /** 토스 승인 요청 제한 시간(65초)을 넘겨도 결과를 반영하지 못한 시도는 프로세스가 중단된 것으로 본다. */
   static final Duration STALE_PROCESSING_AFTER = Duration.ofMinutes(15);
 
@@ -186,6 +188,11 @@ public class BillingChargeService {
             "결제 승인 응답의 상점이 청구 출처와 달라 확인 중으로 둡니다. invoiceId={} reason=merchant_mismatch", invoiceId);
         SecurityEventLog.of(SecurityEventLog.Type.PG_MERCHANT_MISMATCH).invoiceId(invoiceId).log();
         result = new PaymentResult(PaymentStatus.VERIFYING, result.paymentKey(), null);
+      }
+      if (result.status() == PaymentStatus.FAILED
+          && PaymentGateway.ORDER_NOT_FOUND.equals(result.failureCode())) {
+        result =
+            new PaymentResult(PaymentStatus.FAILED, result.paymentKey(), CHARGE_REFUSED_NOT_FOUND);
       }
       if (result.status() == PaymentStatus.VERIFYING) {
         log.warn("결제 승인 결과가 확정되지 않아 확인 중으로 둡니다. invoiceId={} reason=pg_undetermined", invoiceId);

@@ -888,6 +888,23 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
   }
 
   @Test
+  void 승인_요청에_직접_받은_없음_거절은_주문_없음과_달리_새_주문으로_다시_보낸다() {
+    renewalDue();
+    gateway.respondWith(PaymentStatus.FAILED);
+    gateway.failWithCode("NOT_FOUND");
+    jobService.runRenewals(Instant.now());
+    long invoiceId = onlyInvoice();
+    makeRetryDue();
+    gateway.respondWith(PaymentStatus.SUCCEEDED);
+
+    jobService.runRetries(Instant.now());
+
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("PAID");
+    assertThat(sentOrders()).isEqualTo(2);
+    assertThat(sentIdempotencyKeys()).isEqualTo(2);
+  }
+
+  @Test
   void 주문_없음으로_닫힌_결제를_다시_보내도_자동_재시도_간격은_줄지_않는다() {
     Due due = renewalDue();
     long invoiceId = invoice(due, "UNBILLED");
