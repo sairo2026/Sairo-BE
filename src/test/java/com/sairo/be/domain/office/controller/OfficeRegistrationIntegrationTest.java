@@ -274,6 +274,70 @@ class OfficeRegistrationIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
+  void 신청_작성은_개설등록번호가_사업자등록번호와_같으면_표기가_달라도_400이다() throws Exception {
+    for (String license : new String[] {"5555555555", "555-55-55555", "５５５–５５–５５５５５"}) {
+      assertError(
+              mockMvc.perform(createRequest(session, license, "555-55-55555")),
+              ErrorCode.INVALID_REQUEST)
+          .andExpect(jsonPath("$.fieldErrors[0].field").value("realEstateLicenseNumber"))
+          .andExpect(jsonPath("$.fieldErrors[0].code").value("INVALID_VALUE"));
+    }
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM office_registration", Long.class))
+        .isZero();
+  }
+
+  @Test
+  void 신청_작성은_번호_표기를_통일하고_흔한_형식이면_확인_안내가_없다() throws Exception {
+    mockMvc
+        .perform(createRequest(session, " １１１１０ – 2026—00001 ", "5555555555"))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.licenseNumberNotice").doesNotExist());
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT real_estate_license_number FROM office_registration", String.class))
+        .isEqualTo("11110-2026-00001");
+  }
+
+  @Test
+  void 낯선_형식의_번호는_거절하지_않고_확인_안내만_준다() throws Exception {
+    mockMvc
+        .perform(createRequest(session, "가1234-567", "5555555555"))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.licenseNumberNotice").value("CHECK_FORMAT"));
+    mockMvc
+        .perform(
+            get("/api/offices/lookup")
+                .param("entityType", "INDIVIDUAL")
+                .param("registrationAuthority", "서울특별시 종로구")
+                .param("realEstateLicenseNumber", "가1234-567")
+                .cookie(session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.existingOfficeId").doesNotExist())
+        .andExpect(jsonPath("$.licenseNumberNotice").value("CHECK_FORMAT"));
+  }
+
+  @Test
+  void 예전_표기로_저장된_사무소도_조회와_중복_확인에서_찾는다() throws Exception {
+    long officeId = testData().approvedStaff(OfficeMembershipRole.OWNER).office().getId();
+    jdbcTemplate.update(
+        "UPDATE office SET registration_authority = '서울특별시 종로구', real_estate_license_number ="
+            + " '11110 – 2019 – 00007' WHERE id = ?",
+        officeId);
+    mockMvc
+        .perform(
+            get("/api/offices/lookup")
+                .param("entityType", "INDIVIDUAL")
+                .param("registrationAuthority", "서울특별시 종로구")
+                .param("realEstateLicenseNumber", "11110-2019-00007")
+                .cookie(session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.existingOfficeId").value(officeId));
+    assertError(
+        mockMvc.perform(createRequest(session, "11110-2019-00007", "5555555555")),
+        ErrorCode.OFFICE_ALREADY_EXISTS);
+  }
+
+  @Test
   void 신청_작성은_같은_등록관청과_개설등록번호의_사무소가_있으면_409이다() throws Exception {
     var staff = testData().approvedStaff(OfficeMembershipRole.OWNER);
     String body =
