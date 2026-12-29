@@ -164,9 +164,8 @@ public final class ImportBatchMapper {
         unprocessed,
         unprocessed != null
             && retryable(
-                batch,
-                support != null,
-                (long) unprocessed + Objects.requireNonNullElse(failed, 0)));
+                batch, support != null, (long) unprocessed + Objects.requireNonNullElse(failed, 0)),
+        batch.getSessionId());
   }
 
   private static boolean retryable(ImportBatch batch, boolean managedBySupport, long remaining) {

@@ -13,6 +13,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.DisposableBean;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Component;
@@ -28,6 +29,7 @@ public class ImportRunDispatcher implements DisposableBean {
   private final ImportRunService runService;
   private final ImportBatchJdbcRepository batches;
   private final Clock clock;
+  private final ApplicationEventPublisher events;
   private final Map<Long, Instant> active = new ConcurrentHashMap<>();
   private final ScheduledExecutorService heartbeat;
 
@@ -35,7 +37,9 @@ public class ImportRunDispatcher implements DisposableBean {
       ImportJobExecutor jobExecutor,
       ImportRunService runService,
       ImportBatchJdbcRepository batches,
-      Clock clock) {
+      Clock clock,
+      ApplicationEventPublisher events) {
+    this.events = events;
     this.jobExecutor = jobExecutor;
     this.runService = runService;
     this.batches = batches;
@@ -73,9 +77,22 @@ public class ImportRunDispatcher implements DisposableBean {
                       managingMembershipId);
                 } finally {
                   active.remove(batchId, generation);
+                  announce(batchId);
                 }
               });
         });
+  }
+
+  private void announce(long batchId) {
+    try {
+      events.publishEvent(new ImportRunFinishedEvent(batchId));
+    } catch (RuntimeException exception) {
+      log.warn(
+          "가져오기 끝을 알리지 못했습니다. batchId={} failureType={} sqlState={}",
+          batchId,
+          exception.getClass().getSimpleName(),
+          LogMasking.sqlState(exception));
+    }
   }
 
   private void beat() {

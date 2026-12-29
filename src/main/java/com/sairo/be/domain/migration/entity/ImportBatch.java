@@ -101,6 +101,9 @@ public class ImportBatch {
   @Column(name = "run_attempts")
   private Integer runAttempts;
 
+  @Column(name = "session_id")
+  private Long sessionId;
+
   @Column(name = "created_at", nullable = false, updatable = false)
   private Instant createdAt;
 
@@ -128,6 +131,14 @@ public class ImportBatch {
     batch.selectedSheetName = selectedSheetName;
     batch.status = ImportBatchStatus.UPLOADED;
     return batch;
+  }
+
+  public void joinSession(Long sessionId) {
+    this.sessionId = sessionId;
+  }
+
+  public void leaveSession() {
+    this.sessionId = null;
   }
 
   public void selectSheet(String sheetName) {

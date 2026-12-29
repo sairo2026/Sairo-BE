@@ -63,6 +63,7 @@ public class ImportBatchJdbcRepository {
       node.put("name", sheet.name());
       node.put("row_count", sheet.rowCount());
       node.put("column_count", sheet.columnCount());
+      node.put("header_hash", sheet.headerHash());
     }
     jdbcClient
         .sql("UPDATE import_batch SET sheets = CAST(:sheets AS jsonb) WHERE id = :id")
@@ -88,7 +89,8 @@ public class ImportBatchJdbcRepository {
           new ImportSheetInfo(
               node.get("name").asString(),
               node.get("row_count").asInt(),
-              node.get("column_count").asInt()));
+              node.get("column_count").asInt(),
+              node.path("header_hash").asString(null)));
     }
     return sheets;
   }

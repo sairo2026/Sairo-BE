@@ -1,0 +1,305 @@
+package com.sairo.be.domain.migration.service;
+
+import com.sairo.be.domain.migration.dto.response.ImportSessionListResponse;
+import com.sairo.be.domain.migration.dto.response.ImportSessionMappingResponse;
+import com.sairo.be.domain.migration.dto.response.ImportSessionMappingResponse.Skipped;
+import com.sairo.be.domain.migration.dto.response.ImportSessionResponse;
+import com.sairo.be.domain.migration.entity.ImportBatch;
+import com.sairo.be.domain.migration.entity.ImportMappingVersion;
+import com.sairo.be.domain.migration.entity.ImportSheetInfo;
+import com.sairo.be.domain.migration.repository.ImportBatchJdbcRepository;
+import com.sairo.be.domain.migration.repository.ImportBatchRepository;
+import com.sairo.be.domain.migration.repository.ImportMappingVersionRepository;
+import com.sairo.be.domain.migration.repository.ImportSessionRepository;
+import com.sairo.be.domain.migration.repository.ImportSessionRepository.Session;
+import com.sairo.be.domain.migration.repository.ImportSessionRepository.Totals;
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StaffRole;
+import com.sairo.be.global.support.AfterCommit;
+import com.sairo.be.global.support.PageQuery;
+import com.sairo.be.global.support.TimeRules;
+import java.time.Clock;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import org.springframework.context.annotation.Profile;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+
+@Profile("!migrate")
+@Service
+public class ImportSessionService {
+
+  public static final int MAX_FILES = 200;
+  private static final int NAME_MAX = 100;
+
+  private final ImportGuard guard;
+  private final ImportSessionRepository sessions;
+  private final ImportBatchRepository batches;
+  private final ImportBatchJdbcRepository batchJdbc;
+  private final ImportMappingVersionRepository mappings;
+  private final ImportQueryService queries;
+  private final ImportSessionRunner runner;
+  private final TransactionTemplate transaction;
+  private final Clock clock;
+
+  public ImportSessionService(
+      ImportGuard guard,
+      ImportSessionRepository sessions,
+      ImportBatchRepository batches,
+      ImportBatchJdbcRepository batchJdbc,
+      ImportMappingVersionRepository mappings,
+      ImportQueryService queries,
+      ImportSessionRunner runner,
+      TransactionTemplate transaction,
+      Clock clock) {
+    this.guard = guard;
+    this.sessions = sessions;
+    this.batches = batches;
+    this.batchJdbc = batchJdbc;
+    this.mappings = mappings;
+    this.queries = queries;
+    this.runner = runner;
+    this.transaction = transaction;
+    this.clock = clock;
+  }
+
+  @Transactional
+  public ImportSessionResponse create(StaffPrincipal principal, String name) {
+    guard.requirePermission(principal, null);
+    String trimmed = name == null || name.isBlank() ? null : name.strip();
+    if (trimmed != null && trimmed.length() > NAME_MAX) {
+      throw ImportRequestParser.invalid(
+          "name", FieldErrorCode.OUT_OF_RANGE, NAME_MAX + "자 이하여야 합니다.");
+    }
+    long id =
+        sessions.insert(principal.officeId(), principal.membershipId(), trimmed, clock.instant());
+    return view(own(principal, id, false), Totals.EMPTY, List.of());
+  }
+
+  @Transactional(readOnly = true)
+  public ImportSessionListResponse list(StaffPrincipal principal, PageQuery page) {
+    List<Session> found =
+        sessions.list(
+            principal.officeId(),
+            principal.role() == StaffRole.OWNER ? null : principal.membershipId(),
+            page.size() + 1,
+            (long) page.page() * page.size());
+    List<Session> shown = found.subList(0, Math.min(page.size(), found.size()));
+    Map<Long, Totals> totals = sessions.totals(shown.stream().map(Session::id).toList());
+    return new ImportSessionListResponse(
+        shown.stream()
+            .map(session -> view(session, totals.getOrDefault(session.id(), Totals.EMPTY), null))
+            .toList(),
+        page.page(),
+        page.size(),
+        found.size() > page.size());
+  }
+
+  @Transactional(readOnly = true)
+  public ImportSessionResponse get(StaffPrincipal principal, long sessionId) {
+    return detail(own(principal, sessionId, false));
+  }
+
+  @Transactional
+  public void removeFile(StaffPrincipal principal, long sessionId, long batchId) {
+    guard.requirePermission(principal, batchId);
+    own(principal, sessionId, true);
+    ImportBatch batch = guard.lock(principal.officeId(), batchId);
+    if (!Objects.equals(batch.getSessionId(), sessionId)) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
+    if (!batch.getStatus().isEditable()) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    batch.leaveSession();
+    batches.saveAndFlush(batch);
+  }
+
+  public ImportSessionMappingResponse applyMapping(
+      StaffPrincipal principal, long sessionId, Long sourceBatchId) {
+    guard.requirePermission(principal, sourceBatchId);
+    if (sourceBatchId == null) {
+      throw ImportRequestParser.invalid("batchId", FieldErrorCode.REQUIRED, "필수 입력입니다.");
+    }
+    own(principal, sessionId, false);
+    ImportBatch source = guard.find(principal.officeId(), sourceBatchId);
+    if (!Objects.equals(source.getSessionId(), sessionId)) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
+    ImportMappingVersion mapping =
+        mappings
+            .findFirstByImportBatchIdOrderByVersionNoDesc(sourceBatchId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
+    String header = headerHash(source, source.getSelectedSheetName());
+    List<Long> applied = new ArrayList<>();
+    List<Skipped> skipped = new ArrayList<>();
+    for (ImportBatch target : batches.findBySessionIdOrderById(sessionId)) {
+      if (target.getId().equals(sourceBatchId)) {
+        continue;
+      }
+      String reason =
+          transaction.execute(
+              status -> applyTo(principal, sessionId, target.getId(), source, mapping, header));
+      if (reason == null) {
+        applied.add(target.getId());
+      } else {
+        skipped.add(new Skipped(target.getId(), reason));
+      }
+    }
+    return new ImportSessionMappingResponse(applied, skipped);
+  }
+
+  private String applyTo(
+      StaffPrincipal principal,
+      long sessionId,
+      long batchId,
+      ImportBatch source,
+      ImportMappingVersion mapping,
+      String header) {
+    guard.requirePermission(principal, batchId);
+    ImportBatch batch = guard.lock(principal.officeId(), batchId);
+    if (!Objects.equals(batch.getSessionId(), sessionId)
+        || !batch.getStatus().isEditable()
+        || batch.getFileDeletedAt() != null
+        || guard.managedBySupport(batchId)) {
+      return "NOT_EDITABLE";
+    }
+    if (batch.getTargetType() != source.getTargetType()) {
+      return "TYPE_MISMATCH";
+    }
+    ImportSheetInfo sheet = sheet(batch, batch.getSelectedSheetName());
+    if (header == null || sheet == null || !header.equals(sheet.headerHash())) {
+      return "HEADER_MISMATCH";
+    }
+    ImportMappingVersion copied =
+        mappings.saveAndFlush(
+            ImportMappingVersion.byMembership(
+                batch,
+                mappings.findMaxVersionNo(batchId) + 1,
+                mapping.getSourceSystem(),
+                principal.membershipId()));
+    sessions.copyMapping(mapping.getId(), copied.getId());
+    batch.confirmMapping(mapping.getSourceSystem(), sheet.rowCount());
+    batches.saveAndFlush(batch);
+    return null;
+  }
+
+  @Transactional
+  public ImportSessionResponse execute(
+      StaffPrincipal principal, long sessionId, Long managingMembershipId) {
+    return start(principal, sessionId, ImportSessionRepository.EXECUTE, managingMembershipId);
+  }
+
+  @Transactional
+  public ImportSessionResponse retryFailed(StaffPrincipal principal, long sessionId) {
+    return start(principal, sessionId, ImportSessionRepository.RETRY, null);
+  }
+
+  private ImportSessionResponse start(
+      StaffPrincipal principal, long sessionId, String mode, Long managingMembershipId) {
+    guard.requirePermission(principal, null);
+    Session session = own(principal, sessionId, true);
+    if (session.running() || sessions.next(sessionId, mode, clock.instant()).isEmpty()) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    if (managingMembershipId != null
+        && !sessions.approvedMember(principal.officeId(), managingMembershipId)) {
+      throw ImportRequestParser.invalid(
+          "managingMembershipId", FieldErrorCode.INVALID_VALUE, "담당으로 정할 수 없는 직원입니다.");
+    }
+    sessions.start(
+        sessionId, mode, principal.membershipId(), managingMembershipId, clock.instant());
+    AfterCommit.run(() -> runner.advanceAll(List.of(sessionId)));
+    return detail(own(principal, sessionId, false));
+  }
+
+  @Transactional
+  public ImportSessionResponse stop(StaffPrincipal principal, long sessionId) {
+    guard.requirePermission(principal, null);
+    if (!own(principal, sessionId, true).running()) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    sessions.stop(sessionId, ImportSessionRunner.STOPPED, null, clock.instant());
+    return detail(own(principal, sessionId, false));
+  }
+
+  @Transactional
+  public void requireRoom(StaffPrincipal principal, long sessionId) {
+    own(principal, sessionId, true);
+    if (sessions.countFiles(sessionId) >= MAX_FILES) {
+      throw new BusinessException(ErrorCode.IMPORT_LIMIT_EXCEEDED);
+    }
+  }
+
+  private Session own(StaffPrincipal principal, long sessionId, boolean lock) {
+    return sessions
+        .find(principal.officeId(), sessionId, lock)
+        .filter(
+            session ->
+                principal.role() == StaffRole.OWNER
+                    || session.createdByMembershipId() == principal.membershipId())
+        .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+  }
+
+  private String headerHash(ImportBatch batch, String sheetName) {
+    ImportSheetInfo sheet = sheet(batch, sheetName);
+    return sheet == null ? null : sheet.headerHash();
+  }
+
+  private ImportSheetInfo sheet(ImportBatch batch, String sheetName) {
+    return batchJdbc.findSheets(batch.getId()).stream()
+        .filter(sheet -> sheet.name().equals(sheetName))
+        .findFirst()
+        .orElse(null);
+  }
+
+  private ImportSessionResponse detail(Session session) {
+    List<ImportBatch> files = batches.findBySessionIdOrderById(session.id());
+    var items = queries.toItems(files);
+    List<ImportSessionResponse.File> views = new ArrayList<>();
+    for (int index = 0; index < files.size(); index++) {
+      ImportBatch batch = files.get(index);
+      views.add(
+          new ImportSessionResponse.File(
+              ImportBatch.UNSPECIFIED_SOURCE_SYSTEM.equals(batch.getSourceSystem())
+                  ? null
+                  : batch.getSourceSystem(),
+              batch.getSelectedSheetName(),
+              items.get(index)));
+    }
+    Totals totals = sessions.totals(List.of(session.id())).getOrDefault(session.id(), Totals.EMPTY);
+    return view(session, totals, views);
+  }
+
+  private static ImportSessionResponse view(
+      Session session, Totals totals, List<ImportSessionResponse.File> files) {
+    return new ImportSessionResponse(
+        session.id(),
+        session.name(),
+        session.status(),
+        session.runMode(),
+        session.stoppedReason(),
+        session.stoppedBatchId(),
+        TimeRules.toDisplayOffset(session.createdAt()),
+        TimeRules.toDisplayOffset(session.updatedAt()),
+        new ImportSessionResponse.Summary(
+            totals.files(),
+            totals.waitingMapping(),
+            totals.ready(),
+            totals.executing(),
+            totals.completed(),
+            totals.failed(),
+            totals.cancelled(),
+            totals.rows(),
+            totals.succeededRows(),
+            totals.failedRows(),
+            totals.skippedRows()),
+        files);
+  }
+}

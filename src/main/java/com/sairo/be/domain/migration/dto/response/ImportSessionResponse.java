@@ -1,0 +1,45 @@
+package com.sairo.be.domain.migration.dto.response;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
+import io.swagger.v3.oas.annotations.media.Schema;
+import java.time.OffsetDateTime;
+import java.util.List;
+
+@Schema(description = "가져오기 묶음. files와 uploads는 하나를 조회할 때만 온다.")
+public record ImportSessionResponse(
+    long sessionId,
+    @Schema(nullable = true) String name,
+    @Schema(allowableValues = {"IDLE", "RUNNING"}) String status,
+    @Schema(
+            nullable = true,
+            allowableValues = {"EXECUTE", "RETRY"})
+        String runMode,
+    @Schema(
+            nullable = true,
+            allowableValues = {"PERMISSION_REVOKED", "FILE_DELETED", "CANNOT_START", "STOPPED"})
+        String stoppedReason,
+    @Schema(nullable = true) Long stoppedBatchId,
+    OffsetDateTime createdAt,
+    OffsetDateTime updatedAt,
+    Summary summary,
+    @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true) List<File> files) {
+
+  @Schema(description = "줄 수는 끝난 파일 기준이다.")
+  public record Summary(
+      int files,
+      int waitingMapping,
+      int ready,
+      int executing,
+      int completed,
+      int failed,
+      int cancelled,
+      long rows,
+      long succeededRows,
+      long failedRows,
+      long skippedRows) {}
+
+  public record File(
+      @Schema(nullable = true, description = "열 연결 전이면 null") String sourceSystem,
+      @Schema(nullable = true) String selectedSheetName,
+      ImportBatchListResponse.Item batch) {}
+}

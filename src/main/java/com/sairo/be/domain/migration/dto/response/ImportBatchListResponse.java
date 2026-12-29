@@ -18,14 +18,45 @@ public record ImportBatchListResponse(
     @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true) Integer size,
     @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true) Long totalElements,
     @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true) Boolean hasNext,
-    @Schema(description = "이 직원이 올릴 수 있는 자료 유형") List<String> targetTypes) {
+    @Schema(description = "이 직원이 올릴 수 있는 자료 유형") List<String> targetTypes,
+    @Schema(description = "가져오기 묶음(/api/import-sessions)을 쓸 수 있으면 true") boolean sessions) {
 
   public ImportBatchListResponse(
       List<Item> items,
       int remainingThisMonth,
       boolean monthlyLimitUnlimited,
       List<String> targetTypes) {
-    this(items, remainingThisMonth, monthlyLimitUnlimited, null, null, null, null, targetTypes);
+    this(
+        items,
+        remainingThisMonth,
+        monthlyLimitUnlimited,
+        null,
+        null,
+        null,
+        null,
+        targetTypes,
+        true);
+  }
+
+  public ImportBatchListResponse(
+      List<Item> items,
+      int remainingThisMonth,
+      boolean monthlyLimitUnlimited,
+      Integer page,
+      Integer size,
+      Long totalElements,
+      Boolean hasNext,
+      List<String> targetTypes) {
+    this(
+        items,
+        remainingThisMonth,
+        monthlyLimitUnlimited,
+        page,
+        size,
+        totalElements,
+        hasNext,
+        targetTypes,
+        true);
   }
 
   public record Item(
@@ -47,5 +78,6 @@ public record ImportBatchListResponse(
       OffsetDateTime updatedAt,
       Long version,
       @Schema(nullable = true) Integer unprocessedCount,
-      @Schema(description = "실패했거나 처리하지 못한 줄을 다시 처리할 수 있으면 true") boolean retryable) {}
+      @Schema(description = "실패했거나 처리하지 못한 줄을 다시 처리할 수 있으면 true") boolean retryable,
+      @Schema(nullable = true, description = "가져오기 묶음 번호") Long sessionId) {}
 }

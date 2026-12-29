@@ -21,6 +21,7 @@ import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.IdempotentRequests;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -33,6 +34,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.web.multipart.MultipartFile;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 @Profile("!migrate")
 @Service
@@ -51,6 +53,7 @@ public class ImportUploadService {
   private final IdempotentRequests idempotentRequests;
 
   private final OfficeConsentRestriction consentRestriction;
+  private final ImportSessionService sessionService;
 
   public ImportUploadService(
       ImportBatchRepository batchRepository,
@@ -58,7 +61,9 @@ public class ImportUploadService {
       ImportGuard guard,
       ObjectStorage objectStorage,
       IdempotentRequests idempotentRequests,
-      OfficeConsentRestriction consentRestriction) {
+      OfficeConsentRestriction consentRestriction,
+      ImportSessionService sessionService) {
+    this.sessionService = sessionService;
     this.consentRestriction = consentRestriction;
     this.batchRepository = batchRepository;
     this.jdbcRepository = jdbcRepository;
@@ -69,7 +74,17 @@ public class ImportUploadService {
 
   @Transactional
   public ImportBatchStatusResponse upload(
-      StaffPrincipal principal, MultipartFile file, String targetTypeInput, String idempotencyKey) {
+      StaffPrincipal principal, MultipartFile file, String targetType, String idempotencyKey) {
+    return upload(principal, file, targetType, null, idempotencyKey);
+  }
+
+  @Transactional
+  public ImportBatchStatusResponse upload(
+      StaffPrincipal principal,
+      MultipartFile file,
+      String targetTypeInput,
+      Long sessionId,
+      String idempotencyKey) {
     guard.requirePermission(principal, null);
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     ImportTargetType targetType = parseTargetType(targetTypeInput);
@@ -89,15 +104,21 @@ public class ImportUploadService {
       throw new BusinessException(ErrorCode.FILE_TOO_LARGE);
     }
     String fileName = fileName(file);
-    if (idempotencyKey == null) {
-      return createBatch(principal, targetType, content, fileName);
+    if (sessionId != null) {
+      sessionService.requireRoom(principal, sessionId);
     }
-    JsonNode fingerprint =
+    if (idempotencyKey == null) {
+      return createBatch(principal, targetType, content, fileName, sessionId);
+    }
+    ObjectNode fingerprint =
         JsonNodeFactory.instance
             .objectNode()
             .put("targetType", targetType.name())
             .put("fileName", fileName)
             .put("fileSha256", HmacSupport.sha256Hex(content));
+    if (sessionId != null) {
+      fingerprint.put("sessionId", sessionId);
+    }
     long batchId =
         idempotentRequests.execute(
             principal,
@@ -106,17 +127,27 @@ public class ImportUploadService {
             fingerprint,
             Long.class,
             200,
-            () -> createBatch(principal, targetType, content, fileName).batchId());
+            () -> createBatch(principal, targetType, content, fileName, sessionId).batchId());
     return ImportBatchMapper.toStatus(
         guard.find(principal.officeId(), batchId), jdbcRepository.findSheets(batchId));
   }
 
-  private ImportBatchStatusResponse createBatch(
-      StaffPrincipal principal, ImportTargetType targetType, byte[] content, String fileName) {
+  ImportBatchStatusResponse createBatch(
+      StaffPrincipal principal,
+      ImportTargetType targetType,
+      byte[] content,
+      String fileName,
+      Long sessionId) {
     ParsedFile parsed = SpreadsheetParser.parse(content, fileName, null);
     List<ImportSheetInfo> sheets =
         parsed.sheets().stream()
-            .map(sheet -> new ImportSheetInfo(sheet.name(), sheet.rowCount(), sheet.columnCount()))
+            .map(
+                sheet ->
+                    new ImportSheetInfo(
+                        sheet.name(),
+                        sheet.rowCount(),
+                        sheet.columnCount(),
+                        headerHash(sheet.headers())))
             .toList();
     String key =
         "import-batches/" + principal.officeId() + "/" + UUID.randomUUID() + extension(fileName);
@@ -130,15 +161,16 @@ public class ImportUploadService {
           }
         });
     objectStorage.put(key, content, contentType(fileName));
-    ImportBatch batch =
-        batchRepository.saveAndFlush(
-            ImportBatch.upload(
-                principal.officeId(),
-                principal.membershipId(),
-                targetType,
-                key,
-                fileName,
-                sheets.get(0).name()));
+    ImportBatch uploaded =
+        ImportBatch.upload(
+            principal.officeId(),
+            principal.membershipId(),
+            targetType,
+            key,
+            fileName,
+            sheets.get(0).name());
+    uploaded.joinSession(sessionId);
+    ImportBatch batch = batchRepository.saveAndFlush(uploaded);
     jdbcRepository.saveSheets(batch.getId(), sheets);
     return ImportBatchMapper.toStatus(batch, sheets);
   }
@@ -164,6 +196,10 @@ public class ImportUploadService {
     batch.selectSheet(request.sheetName());
     ImportBatch saved = batchRepository.saveAndFlush(batch);
     return ImportBatchMapper.toStatus(saved, sheets);
+  }
+
+  private static String headerHash(List<String> headers) {
+    return HmacSupport.sha256Hex(String.join("\u0000", headers).getBytes(StandardCharsets.UTF_8));
   }
 
   private static ImportTargetType parseTargetType(String input) {

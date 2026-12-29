@@ -91,26 +91,7 @@ public class ImportQueryService {
             ? batchRepository.findRecent(principal.officeId(), request)
             : batchRepository.findByOfficeIdAndUploadedByMembershipIdOrderByIdDesc(
                 principal.officeId(), principal.membershipId(), request);
-    Map<Long, ActiveRequest> support =
-        supportLinkRepository.findActiveByBatchIds(
-            batches.stream().map(ImportBatch::getId).toList());
-    Map<Long, RowCounts> running =
-        jdbcRepository.countRows(
-            batches.stream()
-                .filter(batch -> batch.getStatus() == ImportBatchStatus.EXECUTING)
-                .map(ImportBatch::getId)
-                .toList());
-    List<ImportBatchListResponse.Item> items =
-        batches.stream()
-            .map(
-                batch ->
-                    ImportBatchMapper.toListItem(
-                        batch,
-                        support.get(batch.getId()),
-                        batch.getStatus() == ImportBatchStatus.EXECUTING
-                            ? running.getOrDefault(batch.getId(), NO_ROWS)
-                            : null))
-            .toList();
+    List<ImportBatchListResponse.Item> items = toItems(batches);
     if (pageQuery == null) {
       return new ImportBatchListResponse(
           items,
@@ -128,6 +109,28 @@ public class ImportQueryService {
         total,
         hasNext,
         targetTypes(principal));
+  }
+
+  List<ImportBatchListResponse.Item> toItems(List<ImportBatch> batches) {
+    Map<Long, ActiveRequest> support =
+        supportLinkRepository.findActiveByBatchIds(
+            batches.stream().map(ImportBatch::getId).toList());
+    Map<Long, RowCounts> running =
+        jdbcRepository.countRows(
+            batches.stream()
+                .filter(batch -> batch.getStatus() == ImportBatchStatus.EXECUTING)
+                .map(ImportBatch::getId)
+                .toList());
+    return batches.stream()
+        .map(
+            batch ->
+                ImportBatchMapper.toListItem(
+                    batch,
+                    support.get(batch.getId()),
+                    batch.getStatus() == ImportBatchStatus.EXECUTING
+                        ? running.getOrDefault(batch.getId(), NO_ROWS)
+                        : null))
+        .toList();
   }
 
   private static List<String> targetTypes(StaffPrincipal principal) {

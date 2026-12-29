@@ -1,0 +1,136 @@
+package com.sairo.be.domain.migration.service;
+
+import com.sairo.be.domain.migration.entity.ImportTargetType;
+import com.sairo.be.domain.migration.repository.ImportSessionRepository;
+import com.sairo.be.domain.migration.repository.ImportSessionRepository.Next;
+import com.sairo.be.domain.migration.repository.ImportSessionRepository.Session;
+import com.sairo.be.domain.migration.repository.ImportSupportJdbcRepository;
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.LogMasking;
+import java.time.Clock;
+import java.util.List;
+import java.util.Optional;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.annotation.Profile;
+import org.springframework.context.event.EventListener;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
+
+@Slf4j
+@Profile("!migrate")
+@Component
+public class ImportSessionRunner {
+
+  static final String PERMISSION_REVOKED = "PERMISSION_REVOKED";
+  static final String FILE_DELETED = "FILE_DELETED";
+  static final String CANNOT_START = "CANNOT_START";
+  static final String STOPPED = "STOPPED";
+  private static final int OFFICE_LIMIT = 10;
+
+  private static final class CannotStart extends RuntimeException {
+    private final long batchId;
+    private final ErrorCode code;
+
+    private CannotStart(long batchId, ErrorCode code) {
+      super(null, null, false, false);
+      this.batchId = batchId;
+      this.code = code;
+    }
+  }
+
+  private final ImportSessionRepository sessions;
+  private final ImportSupportJdbcRepository members;
+  private final ImportExecutionService executionService;
+  private final TransactionTemplate transaction;
+  private final Clock clock;
+
+  public ImportSessionRunner(
+      ImportSessionRepository sessions,
+      ImportSupportJdbcRepository members,
+      ImportExecutionService executionService,
+      PlatformTransactionManager transactionManager,
+      Clock clock) {
+    this.sessions = sessions;
+    this.members = members;
+    this.executionService = executionService;
+    this.transaction = new TransactionTemplate(transactionManager);
+    this.transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    this.clock = clock;
+  }
+
+  @EventListener
+  public void onFinished(ImportRunFinishedEvent event) {
+    advanceAll(sessions.runningInOfficeOf(event.batchId(), OFFICE_LIMIT));
+  }
+
+  public void advanceAll(List<Long> sessionIds) {
+    for (Long sessionId : sessionIds) {
+      try {
+        advance(sessionId);
+      } catch (RuntimeException exception) {
+        log.error(
+            "가져오기 묶음을 이어 실행하지 못했습니다. sessionId={} failureType={} sqlState={}",
+            sessionId,
+            exception.getClass().getSimpleName(),
+            LogMasking.sqlState(exception));
+      }
+    }
+  }
+
+  public void advance(long sessionId) {
+    try {
+      transaction.executeWithoutResult(status -> startNext(sessionId));
+    } catch (CannotStart blocked) {
+      if (blocked.code != ErrorCode.RATE_LIMITED) {
+        transaction.executeWithoutResult(
+            status ->
+                sessions.stop(sessionId, reason(blocked.code), blocked.batchId, clock.instant()));
+      }
+    }
+  }
+
+  private void startNext(long sessionId) {
+    Optional<Session> found = sessions.lockRunning(sessionId);
+    if (found.isEmpty() || sessions.hasExecuting(sessionId)) {
+      return;
+    }
+    Session session = found.get();
+    Optional<Next> next = sessions.next(sessionId, session.runMode(), session.runRequestedAt());
+    if (next.isEmpty()) {
+      sessions.stop(sessionId, null, null, clock.instant());
+      return;
+    }
+    long batchId = next.get().batchId();
+    Optional<StaffPrincipal> principal =
+        members.findMemberPrincipal(session.runMembershipId(), session.officeId());
+    if (principal.isEmpty()) {
+      sessions.stop(sessionId, PERMISSION_REVOKED, batchId, clock.instant());
+      return;
+    }
+    Long managing =
+        next.get().targetType() == ImportTargetType.CUSTOMER
+            ? null
+            : session.runManagingMembershipId();
+    try {
+      if (ImportSessionRepository.RETRY.equals(session.runMode())) {
+        executionService.retryFailed(principal.get(), batchId, null, managing);
+      } else {
+        executionService.execute(principal.get(), batchId, null, managing);
+      }
+    } catch (BusinessException exception) {
+      throw new CannotStart(batchId, exception.getErrorCode());
+    }
+  }
+
+  private static String reason(ErrorCode code) {
+    return switch (code) {
+      case FORBIDDEN, RESOURCE_NOT_FOUND -> PERMISSION_REVOKED;
+      case IMPORT_FILE_DELETED -> FILE_DELETED;
+      default -> CANNOT_START;
+    };
+  }
+}

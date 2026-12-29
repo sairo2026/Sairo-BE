@@ -49,8 +49,12 @@ public class ImportGuard {
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 
+  public boolean managedBySupport(Long batchId) {
+    return supportLinkRepository.findActive(batchId).isPresent();
+  }
+
   public void requireNotManagedBySupport(Long batchId) {
-    if (supportLinkRepository.findActive(batchId).isPresent()) {
+    if (managedBySupport(batchId)) {
       throw new BusinessException(ErrorCode.IMPORT_MANAGED_BY_SUPPORT);
     }
   }

@@ -102,10 +102,11 @@ public class ImportBatchController {
   public ImportBatchStatusResponse upload(
       @RequestPart(value = "file", required = false) MultipartFile file,
       @RequestParam(required = false) String targetType,
+      @RequestParam(required = false) Long sessionId,
       @RequestHeader(value = IdempotentRequests.HEADER, required = false) String idempotencyKey,
       @AuthenticationPrincipal StaffPrincipal principal) {
     permissions.require(principal, null);
-    return uploadService.upload(principal, file, targetType, idempotencyKey);
+    return uploadService.upload(principal, file, targetType, sessionId, idempotencyKey);
   }
 
   @Operation(

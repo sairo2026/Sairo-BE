@@ -1,0 +1,245 @@
+package com.sairo.be.domain.migration.controller;
+
+import static com.sairo.be.support.ErrorResponseAssertions.assertError;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.contains;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sairo.be.domain.migration.service.ImportSessionRunner;
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.support.AuthFlowSupport;
+import com.sairo.be.support.ImportIntegrationTestBase;
+import com.sairo.be.support.IntegrationTest;
+import jakarta.servlet.http.Cookie;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.web.servlet.RequestBuilder;
+import tools.jackson.databind.JsonNode;
+
+@IntegrationTest
+class ImportSessionIntegrationTest extends ImportIntegrationTestBase {
+
+  private static final String SESSIONS = "/api/import-sessions";
+
+  @Autowired private ImportSessionRunner runner;
+
+  private long session(Cookie cookie) throws Exception {
+    return AuthFlowSupport.json(
+            mockMvc
+                .perform(jsonPostAs(SESSIONS, "{\"name\":\"합성 묶음\"}", cookie))
+                .andExpect(status().isCreated())
+                .andReturn())
+        .get("sessionId")
+        .longValue();
+  }
+
+  private static RequestBuilder addRequest(
+      Cookie cookie, long sessionId, byte[] content, String type) {
+    return multipart("/api/import-batches")
+        .file(new MockMultipartFile("file", "자료.csv", "application/octet-stream", content))
+        .param("targetType", type)
+        .param("sessionId", String.valueOf(sessionId))
+        .cookie(cookie)
+        .cookie(new Cookie("XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE))
+        .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE);
+  }
+
+  private long add(Cookie cookie, long sessionId, byte[] content, String type) throws Exception {
+    return AuthFlowSupport.json(
+            mockMvc
+                .perform(addRequest(cookie, sessionId, content, type))
+                .andExpect(status().isOk())
+                .andReturn())
+        .get("batchId")
+        .longValue();
+  }
+
+  private JsonNode view(Cookie cookie, long sessionId) throws Exception {
+    return AuthFlowSupport.json(
+        mockMvc
+            .perform(authedGet(SESSIONS + "/" + sessionId, cookie))
+            .andExpect(status().isOk())
+            .andReturn());
+  }
+
+  @Test
+  void 여러_파일의_열_연결을_한_번에_적용하고_차례대로_실행한_뒤_실패한_줄만_다시_처리한다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long id = session(cookie);
+    long properties = add(cookie, id, propertyCsv("P1,첫째,서울 합성로 1,101호,,,,"), "PROPERTY");
+    long first = add(cookie, id, customerCsv("C-1,가람,,,"), "CUSTOMER");
+    long second = add(cookie, id, customerCsv("C-2,나래,,,", "C-3,,,,"), "CUSTOMER");
+    long different = add(cookie, id, csvWith("고객번호,성명", "C-9,다온"), "CUSTOMER");
+    confirmMapping(cookie, first, CUSTOMER_MAPPING);
+
+    mockMvc
+        .perform(
+            jsonPostAs(SESSIONS + "/" + id + "/mapping", "{\"batchId\":" + first + "}", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.applied", contains((int) second)))
+        .andExpect(jsonPath("$.skipped[0].batchId").value(properties))
+        .andExpect(jsonPath("$.skipped[0].reason").value("TYPE_MISMATCH"))
+        .andExpect(jsonPath("$.skipped[1].batchId").value(different))
+        .andExpect(jsonPath("$.skipped[1].reason").value("HEADER_MISMATCH"));
+    confirmMapping(cookie, properties, PROPERTY_MAPPING);
+    assertThat(view(cookie, id).get("summary").get("ready").asInt()).isEqualTo(3);
+
+    mockMvc
+        .perform(jsonPostAs(SESSIONS + "/" + id + "/execute", "{}", cookie))
+        .andExpect(status().isOk());
+
+    JsonNode done = view(cookie, id);
+    assertThat(done.get("status").asString()).isEqualTo("IDLE");
+    assertThat(done.get("stoppedReason").isNull()).isTrue();
+    assertThat(done.get("summary").get("completed").asInt()).isEqualTo(3);
+    assertThat(done.get("summary").get("waitingMapping").asInt()).isEqualTo(1);
+    assertThat(done.get("summary").get("succeededRows").asInt()).isEqualTo(3);
+    assertThat(done.get("summary").get("failedRows").asInt()).isEqualTo(1);
+    assertThat(done.get("files").get(0).get("sourceSystem").asString()).isEqualTo("양셀");
+    assertThat(done.get("files").get(3).get("sourceSystem").isNull()).isTrue();
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT id FROM import_batch WHERE executed_at IS NOT NULL ORDER BY executed_at,"
+                    + " id",
+                Long.class))
+        .containsExactly(first, second, properties);
+
+    mockMvc
+        .perform(
+            jsonPutAs(
+                "/api/import-batches/" + second + "/rows/3/correction",
+                "{\"values\":{\"customerName\":\"다솜\"}}",
+                cookie,
+                null))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(jsonPostAs(SESSIONS + "/" + id + "/retry-failed", "", cookie))
+        .andExpect(status().isOk());
+    assertThat(count("customer")).isEqualTo(3);
+    assertThat(view(cookie, id).get("summary").get("failedRows").asInt()).isZero();
+    assertError(
+        mockMvc.perform(jsonPostAs(SESSIONS + "/" + id + "/retry-failed", "", cookie)),
+        ErrorCode.INVALID_TRANSITION);
+    assertError(
+        mockMvc.perform(deleteAs(SESSIONS + "/" + id + "/files/" + first, cookie)),
+        ErrorCode.INVALID_TRANSITION);
+    mockMvc
+        .perform(deleteAs(SESSIONS + "/" + id + "/files/" + different, cookie))
+        .andExpect(status().isNoContent());
+    assertThat(view(cookie, id).get("files")).hasSize(3);
+    assertThat(batchStatus(different)).isEqualTo("UPLOADED");
+  }
+
+  @Test
+  void 고칠_수_없는_실패만_남아도_다시_처리는_한_번씩만_돌고_끝난다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long id = session(cookie);
+    long batchId = add(cookie, id, customerCsv("C-1,,,,"), "CUSTOMER");
+    confirmMapping(cookie, batchId, CUSTOMER_MAPPING);
+    mockMvc
+        .perform(jsonPostAs(SESSIONS + "/" + id + "/execute", "", cookie))
+        .andExpect(status().isOk());
+    assertThat(batchStatus(batchId)).isEqualTo("FAILED");
+    mockMvc
+        .perform(jsonPostAs(SESSIONS + "/" + id + "/retry-failed", "", cookie))
+        .andExpect(status().isOk());
+    assertThat(view(cookie, id).get("status").asString()).isEqualTo("IDLE");
+    assertThat(batchStatus(batchId)).isEqualTo("FAILED");
+  }
+
+  @Test
+  void 자리가_없으면_기다렸다가_이어_실행하고_권한이_회수되면_멈춘다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie boss = cookieOf(owner);
+    Cookie member = cookieOf(agent);
+    long busyA = readyCustomerBatch(boss, "B-1,가람,,,");
+    long busyB = readyCustomerBatch(boss, "B-2,나래,,,");
+    forceStatus(busyA, "EXECUTING");
+    forceStatus(busyB, "EXECUTING");
+    long id = session(member);
+    long first = add(member, id, customerCsv("C-1,다온,,,"), "CUSTOMER");
+    confirmMapping(member, first, CUSTOMER_MAPPING);
+
+    mockMvc
+        .perform(jsonPostAs(SESSIONS + "/" + id + "/execute", "", member))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("RUNNING"));
+    assertThat(view(member, id).get("status").asString()).isEqualTo("RUNNING");
+    assertThat(batchStatus(first)).isEqualTo("MAPPING");
+    assertError(
+        mockMvc.perform(jsonPostAs(SESSIONS + "/" + id + "/execute", "", member)),
+        ErrorCode.INVALID_TRANSITION);
+
+    forceStatus(busyA, "COMPLETED");
+    runner.advanceAll(List.of(id));
+    assertThat(batchStatus(first)).isEqualTo("COMPLETED");
+    assertThat(view(member, id).get("status").asString()).isEqualTo("IDLE");
+
+    long second = add(member, id, customerCsv("C-2,라온,,,"), "CUSTOMER");
+    confirmMapping(member, second, CUSTOMER_MAPPING);
+    forceStatus(busyA, "EXECUTING");
+    mockMvc
+        .perform(jsonPostAs(SESSIONS + "/" + id + "/execute", "", member))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(
+            jsonPutAs(
+                "/api/import-permissions/" + agent.membership().getId(),
+                "{\"allowed\":false}",
+                boss,
+                null))
+        .andExpect(status().isOk());
+    forceStatus(busyA, "COMPLETED");
+    runner.advanceAll(List.of(id));
+
+    assertThat(batchStatus(second)).isEqualTo("MAPPING");
+    JsonNode stopped = view(boss, id);
+    assertThat(stopped.get("status").asString()).isEqualTo("IDLE");
+    assertThat(stopped.get("stoppedReason").asString()).isEqualTo("PERMISSION_REVOKED");
+    assertThat(stopped.get("stoppedBatchId").longValue()).isEqualTo(second);
+    assertError(mockMvc.perform(authedGet(SESSIONS + "/" + id, member)), ErrorCode.FORBIDDEN);
+  }
+
+  @Test
+  void 직원은_자기_묶음만_보고_다른_사무소_묶음에는_올릴_수_없다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie boss = cookieOf(owner);
+    Cookie member = cookieOf(staffIn(owner.office(), OfficeMembershipRole.AGENT));
+    Cookie stranger = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long bossSession = session(boss);
+    long memberSession = session(member);
+
+    mockMvc
+        .perform(authedGet(SESSIONS, member))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(1))
+        .andExpect(jsonPath("$.items[0].sessionId").value(memberSession))
+        .andExpect(jsonPath("$.items[0].files").doesNotExist())
+        .andExpect(jsonPath("$.hasNext").value(false));
+    mockMvc.perform(authedGet(SESSIONS, boss)).andExpect(jsonPath("$.items.length()").value(2));
+    mockMvc
+        .perform(authedGet("/api/import-batches", member))
+        .andExpect(jsonPath("$.sessions").value(true));
+    for (Cookie other : List.of(member, stranger)) {
+      assertError(
+          mockMvc.perform(authedGet(SESSIONS + "/" + bossSession, other)),
+          ErrorCode.RESOURCE_NOT_FOUND);
+      assertError(
+          mockMvc.perform(addRequest(other, bossSession, customerCsv("C-1,가람,,,"), "CUSTOMER")),
+          ErrorCode.RESOURCE_NOT_FOUND);
+      assertError(
+          mockMvc.perform(jsonPostAs(SESSIONS + "/" + bossSession + "/execute", "", other)),
+          ErrorCode.RESOURCE_NOT_FOUND);
+    }
+    assertThat(count("import_batch")).isZero();
+    assertError(
+        mockMvc.perform(jsonPostAs(SESSIONS + "/" + bossSession + "/execute", "", boss)),
+        ErrorCode.INVALID_TRANSITION);
+  }
+}

@@ -45,7 +45,8 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
               "/api/customers/count-jobs",
               "/api/contracts/search",
               "/api/bulk-jobs/preview",
-              "/api/bulk-jobs/*/cancel")
+              "/api/bulk-jobs/*/cancel",
+              "/api/import-sessions/*/stop")
           .stream()
           .map(PARSER::parse)
           .toList();
@@ -75,6 +76,7 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
               "/api/settlements/**",
               "/api/entity-lifecycle-events/**",
               "/api/import-batches/**",
+              "/api/import-sessions/**",
               "/api/import-permissions/**",
               "/api/visit-coordinations/**",
               "/api/visit-requests/**",
@@ -113,6 +115,8 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
           rule("POST", "/api/import-batches/{id}/execute", CUSTOMER_DATA_SAVE),
           rule("POST", "/api/import-batches/{id}/retry-failed", CUSTOMER_DATA_SAVE),
           rule("POST", "/api/import-batches/{id}/property-activation", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/import-sessions/{id}/execute", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/import-sessions/{id}/retry-failed", CUSTOMER_DATA_SAVE),
           rule("POST", "/api/import-support-requests", CUSTOMER_DATA_SAVE),
           rule("POST", "/api/visit-coordinations", NEW_VISIT_LINK),
           rule("POST", "/api/visit-coordinations/{id}/clone", NEW_VISIT_LINK),
