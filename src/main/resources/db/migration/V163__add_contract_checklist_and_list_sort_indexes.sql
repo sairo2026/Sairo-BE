@@ -7,9 +7,9 @@ BEGIN
         SELECT FROM pg_catalog.pg_index i
         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
         WHERE i.indrelid = 'public.contract'::regclass
-          AND c.relname IN ('ix_contract_office_signed_date',
-                            'ix_contract_office_balance_due_date',
-                            'ix_contract_office_manager_created')
+          AND c.relname IN ('ix_contract_list_signed_date',
+                            'ix_contract_list_balance_due_date',
+                            'ix_contract_list_manager_created')
           AND NOT i.indisvalid
     ) THEN
         RAISE EXCEPTION 'contract list index is invalid; drop it and build it again';
@@ -17,11 +17,11 @@ BEGIN
 END;
 $$;
 
-CREATE INDEX IF NOT EXISTS ix_contract_office_signed_date
+CREATE INDEX IF NOT EXISTS ix_contract_list_signed_date
     ON public.contract (office_id, signed_date, id);
-CREATE INDEX IF NOT EXISTS ix_contract_office_balance_due_date
+CREATE INDEX IF NOT EXISTS ix_contract_list_balance_due_date
     ON public.contract (office_id, balance_due_date, id);
-CREATE INDEX IF NOT EXISTS ix_contract_office_manager_created
+CREATE INDEX IF NOT EXISTS ix_contract_list_manager_created
     ON public.contract (office_id, managing_membership_id, created_at DESC, id DESC);
 
 CREATE TABLE public.contract_checklist_setting (
