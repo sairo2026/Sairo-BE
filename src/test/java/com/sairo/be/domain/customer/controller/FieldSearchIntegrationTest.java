@@ -293,6 +293,32 @@ class FieldSearchIntegrationTest extends CustomerIntegrationTestBase {
         .containsExactlyInAnyOrder(tower, towerSolid, named, namedSolid);
   }
 
+  private long building(String name, String building, String detail) {
+    long id = property(office, name, "서울 마포구 1", detail);
+    jdbcTemplate.update("UPDATE property SET building_name = ? WHERE id = ?", building, id);
+    return id;
+  }
+
+  @Test
+  void 단지와_차수는_동이나_호로_보지_않는다() throws Exception {
+    building("가온집", "가온아파트 2단지", "101동 304호");
+    long second = building("나래집", "가온아파트", "2호");
+    building("다온집", "래미안 3차", "201호");
+    long third = building("라온집", "래미안 3동", "202호");
+    assertThat(properties("가온아파트 2호")).containsExactly(second);
+    assertThat(properties("래미안 3동")).containsExactly(third);
+  }
+
+  @Test
+  void 최근_매물이_모두_비슷한_동이어도_오래된_정확한_동을_찾는다() throws Exception {
+    long exact = building("가온집", "가온아파트 101동", null);
+    for (int i = 0; i < 12; i++) {
+      building("나래집 " + i, "가온아파트 1101동", null);
+    }
+    assertThat(properties("101동")).containsExactly(exact);
+    assertThat(properties("가온아파트 101동")).containsExactly(exact);
+  }
+
   @Test
   void 한_계약의_두_당사자가_함께_맞아도_계약은_한_번만_나온다() throws Exception {
     long unit = property(office, "가상빌라", "서울 마포구 가상로 7", "201호");

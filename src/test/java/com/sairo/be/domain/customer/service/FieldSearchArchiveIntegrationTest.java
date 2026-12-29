@@ -149,20 +149,17 @@ class FieldSearchArchiveIntegrationTest extends CustomerIntegrationTestBase {
             return super.findCoverPhotos(propertyIds);
           }
         };
-    var response =
-        new FieldSearchService(
-                properties,
-                customerRepository,
-                details,
-                matches,
-                linkedPeople,
-                rateLimiter,
-                clock,
-                timedReads,
-                10_000)
-            .search(owner.principal(), "묶음집");
-    assertThat(response.incomplete()).isFalse();
-    return response;
+    return new FieldSearchService(
+            properties,
+            customerRepository,
+            details,
+            matches,
+            linkedPeople,
+            rateLimiter,
+            clock,
+            timedReads,
+            10_000)
+        .search(owner.principal(), "묶음집");
   }
 
   private static List<Long> properties(FieldSearchResponse response) {
@@ -180,10 +177,12 @@ class FieldSearchArchiveIntegrationTest extends CustomerIntegrationTestBase {
   @Test
   void 찾는_사이에_보관한_매물은_매물과_계약과_연결에서_모두_빠진다() {
     var before = search(() -> {}, () -> {});
+    assertThat(before.incomplete()).isFalse();
     assertThat(properties(before)).containsExactlyInAnyOrder(gone, kept);
     assertThat(contracts(before)).containsExactlyInAnyOrder(goneContract, keptContract);
 
     var found = search(() -> archiveNow("property", gone), () -> {});
+    assertThat(found.incomplete()).isFalse();
     assertThat(properties(found)).containsExactly(kept);
     assertThat(contracts(found)).containsExactly(keptContract);
     assertThat(customers(found)).containsExactlyInAnyOrder(goneCustomer, keptCustomer);
@@ -207,7 +206,33 @@ class FieldSearchArchiveIntegrationTest extends CustomerIntegrationTestBase {
     assertGone(search(() -> {}, () -> {}, () -> archiveNow("property", gone)));
   }
 
+  @Test
+  void 연결을_잘라_읽은_뒤_매물이_빠지면_불완전하다고_알린다() {
+    for (int i = 0; i < 5; i++) {
+      link(property("연결 " + i), goneCustomer);
+    }
+    var found = search(() -> {}, () -> {}, () -> archiveNow("property", gone));
+    assertThat(found.incomplete()).isTrue();
+    assertThat(found.customers())
+        .filteredOn(hit -> hit.customerId() == goneCustomer)
+        .flatExtracting(FieldSearchResponse.CustomerHit::properties)
+        .hasSize(4)
+        .extracting(FieldSearchResponse.LinkedProperty::propertyId)
+        .doesNotContain(gone);
+  }
+
+  @Test
+  void 빠진_매물의_계약이_많아도_남은_매물의_계약은_준다() {
+    for (int i = 0; i < 10; i++) {
+      contract(gone);
+    }
+    var found = search(() -> {}, () -> {}, () -> archiveNow("property", gone));
+    assertThat(contracts(found)).containsExactly(keptContract);
+    assertThat(found.incomplete()).isTrue();
+  }
+
   private void assertGone(FieldSearchResponse found) {
+    assertThat(found.incomplete()).isTrue();
     assertThat(properties(found)).containsExactly(kept);
     assertThat(contracts(found)).containsExactly(keptContract);
     assertThat(found.properties())
@@ -224,6 +249,7 @@ class FieldSearchArchiveIntegrationTest extends CustomerIntegrationTestBase {
   @Test
   void 찾는_사이에_보관한_고객은_고객과_매물의_사람에서_모두_빠진다() {
     var found = search(() -> {}, () -> archiveNow("customer", goneCustomer));
+    assertThat(found.incomplete()).isFalse();
     assertThat(customers(found)).containsExactly(keptCustomer);
     assertThat(found.properties())
         .flatExtracting(FieldSearchResponse.PropertyHit::people)
