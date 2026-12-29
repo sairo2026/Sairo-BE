@@ -1,0 +1,102 @@
+package com.sairo.be.domain.customer.repository;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.support.CustomerIntegrationTestBase;
+import com.sairo.be.support.IntegrationTest;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.dao.DataAccessException;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+@IntegrationTest
+class DemandMatchMigrationIntegrationTest extends CustomerIntegrationTestBase {
+
+  private static final List<String> INDEXES =
+      List.of(
+          "ix_property_photo_property_order",
+          "ix_customer_demand_condition_office_recent",
+          "ix_customer_demand_region_condition",
+          "ix_property_office_listed_updated");
+
+  @Autowired private PlatformTransactionManager transactions;
+
+  private static List<String> indexSteps() throws IOException {
+    return List.of(
+        indexStep("V141__add_property_photo_thumbnail.sql"),
+        indexStep("V142__match_demand_with_property.sql"));
+  }
+
+  private static String indexStep(String file) throws IOException {
+    String sql =
+        new ClassPathResource("db/migration/" + file).getContentAsString(StandardCharsets.UTF_8);
+    return sql.substring(sql.indexOf("DO $$"));
+  }
+
+  private void rolledBack(Runnable work) {
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              work.run();
+            });
+  }
+
+  private long built() {
+    return INDEXES.stream()
+        .filter(
+            name ->
+                Boolean.TRUE.equals(
+                    jdbcTemplate.queryForObject(
+                        "SELECT to_regclass('public.' || ?) IS NOT NULL", Boolean.class, name)))
+        .count();
+  }
+
+  @Test
+  void 다시_실행해도_그대로이고_미루면_건너뛰며_다른_정의의_색인은_거부한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long customer = createCustomer(cookieOf(owner), "희망", null, owner.membership().getId());
+    List<String> steps = indexSteps();
+    rolledBack(
+        () -> {
+          jdbcTemplate.update(
+              "INSERT INTO customer_demand_condition (customer_id, deal_type) VALUES (?, 'SALE')",
+              customer);
+          jdbcTemplate.update("UPDATE customer_demand_condition SET office_id = NULL");
+          steps.forEach(jdbcTemplate::execute);
+          assertThat(built()).isEqualTo(INDEXES.size());
+          assertThat(
+                  jdbcTemplate.queryForObject(
+                      "SELECT office_id FROM customer_demand_condition WHERE customer_id = ?",
+                      Long.class,
+                      customer))
+              .isEqualTo(owner.office().getId());
+        });
+    rolledBack(
+        () -> {
+          INDEXES.forEach(name -> jdbcTemplate.execute("DROP INDEX public." + name));
+          jdbcTemplate.execute("SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on'");
+          steps.forEach(jdbcTemplate::execute);
+          assertThat(built()).isZero();
+          jdbcTemplate.execute("SET LOCAL sairo.defer_customer_phone_pair_backfill = 'off'");
+          steps.forEach(jdbcTemplate::execute);
+          assertThat(built()).isEqualTo(INDEXES.size());
+        });
+    rolledBack(
+        () -> {
+          jdbcTemplate.execute("DROP INDEX public.ix_property_office_listed_updated");
+          jdbcTemplate.execute(
+              "CREATE INDEX ix_property_office_listed_updated ON public.property (office_id)");
+          assertThatThrownBy(() -> jdbcTemplate.execute(steps.get(1)))
+              .isInstanceOf(DataAccessException.class)
+              .hasMessageContaining("ix_property_office_listed_updated");
+        });
+  }
+}
