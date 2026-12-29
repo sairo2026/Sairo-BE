@@ -64,6 +64,7 @@ public class MembershipDecisionService {
   private final Clock clock;
   private final String frontendBaseUrl;
   private final InternalTestOfficeMembers internalTestOffices;
+  private final boolean resultNoticeEnabled;
 
   public MembershipDecisionService(
       MembershipRecordRepository repository,
@@ -81,7 +82,9 @@ public class MembershipDecisionService {
       MemberWorkHandoverService workHandoverService,
       OfficeWriteRestriction writeRestriction,
       InternalTestOfficeMembers internalTestOffices,
-      @Value("${app.frontend-base-url:http://localhost:3000}") String frontendBaseUrl) {
+      @Value("${app.frontend-base-url:http://localhost:3000}") String frontendBaseUrl,
+      @Value("${sairo.membership.result-notice.enabled:false}") boolean resultNoticeEnabled) {
+    this.resultNoticeEnabled = resultNoticeEnabled;
     this.repository = repository;
     this.historyRepository = historyRepository;
     this.quotaService = quotaService;
@@ -179,7 +182,6 @@ public class MembershipDecisionService {
     legalNoticeService.record(owner.userId(), legalNotice, owner.officeId());
     sessionRefreshService.refreshAfterCommit(row.userId());
     publishResult(
-        owner.officeId(),
         row.userId(),
         MembershipNotices.approved(officeName(owner.officeId())),
         "MEMBERSHIP_APPROVED",
@@ -202,7 +204,6 @@ public class MembershipDecisionService {
         reason.strip(),
         now);
     publishResult(
-        null,
         row.userId(),
         MembershipNotices.rejected(officeName(owner.officeId())),
         "MEMBERSHIP_REJECTED",
@@ -406,11 +407,13 @@ public class MembershipDecisionService {
             membershipId));
   }
 
-  private void publishResult(
-      Long officeId, long userId, String message, String eventCode, String emailSubject) {
-    notificationPublisher.publish(
+  private void publishResult(long userId, String message, String eventCode, String emailSubject) {
+    if (!resultNoticeEnabled) {
+      return;
+    }
+    notificationPublisher.publishWithoutFailingCaller(
         new Notice(
-            officeId,
+            null,
             userId,
             "MEMBERSHIP_RESULT",
             message,

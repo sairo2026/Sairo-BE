@@ -54,6 +54,8 @@ jobs:
             *OfficeRegistrationIntegrationTest
             *MembershipIntegrationTest
             *MembershipNotificationIntegrationTest
+            *MembershipResultNoticeDisabledIntegrationTest
+            *NotificationDelivery*
             *OfficeMembershipLockOrderTest
             *InternalTestOfficeApplicationIntegrationTest
             *OpsInternalTestIntegrationTest

@@ -153,8 +153,7 @@ public class NotificationDeliveryService {
   }
 
   private static boolean ownerOnly(String type) {
-    return !NotificationType.OWNER_TRANSFER.name().equals(type)
-        && !NotificationType.MEMBERSHIP_RESULT.name().equals(type);
+    return !NotificationType.OWNER_TRANSFER.name().equals(type);
   }
 
   private void markOutcomeUnknown(DueRow row, int attempt, Instant now) {
