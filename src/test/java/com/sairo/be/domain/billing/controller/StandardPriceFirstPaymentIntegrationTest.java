@@ -3,6 +3,10 @@ package com.sairo.be.domain.billing.controller;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -102,6 +106,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.core.env.Environment;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -1011,6 +1016,82 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void anApprovalSeenByTheOperatorLookupIsKeptEvenWhenTheOrderIsMissingAfterwards() {
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    pay(principal);
+    clock.runFrom(clock.instant().plus(Duration.ofHours(2)));
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    String orderId = paymentGateway.charges().getFirst().orderId();
+    paymentGateway.recordApproval(orderId, "stub-payment-" + orderId, 39_000);
+    assertReleaseRefused("APPROVAL_FOUND", 2);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_reconciliation_entry WHERE status = 'PG_ONLY'"
+                    + " AND pg_order_id = ? AND resolved_at IS NULL",
+                orderId))
+        .isEqualTo(1);
+
+    paymentGateway.forgetOrder(orderId);
+
+    assertReleaseRefused("LOOKUP_UNDETERMINED", 2);
+    assertBusiness(() -> pay(principal), ErrorCode.PAYMENT_VERIFYING);
+    assertThat(paymentGateway.charges()).hasSize(1);
+  }
+
+  @Test
+  void aReleaseWaitsAnHourFromTheLatestMomentTheOrderCouldHaveBeenSent() {
+    Office office = readyToPay();
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    pay(office.principal());
+    Instant attemptedAt =
+        jdbcTemplate
+            .queryForObject("SELECT attempted_at FROM billing_charge_attempt", Timestamp.class)
+            .toInstant();
+    clock.pin(attemptedAt.plus(Duration.ofHours(1)).plusSeconds(30).minusMillis(1));
+    orderMissing();
+    assertReleaseRefused("TOO_SOON");
+
+    clock.pin(attemptedAt.plus(Duration.ofHours(1)).plusSeconds(30));
+    releaseByOperator();
+  }
+
+  @Test
+  void aReleasedOrderCancelledInFullStaysReleasedAfterAFailedDailyLookup() {
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    String orderId = releasedOrder(principal);
+    Instant day = clock.instant();
+    paymentGateway.recordCanceledApproval(orderId, 39_000);
+    paymentGateway.resolve(orderId, PaymentStatus.VERIFYING);
+    clock.runFrom(day.plus(Duration.ofDays(1)));
+    assertThat(reconciliation.run(TimeRules.displayDate(day))).isTrue();
+    assertThat(count(UNRESOLVED_ENTRIES)).isEqualTo(1);
+
+    paymentGateway.recordCanceledApproval(orderId, 39_000);
+    clock.runFrom(day.plus(Duration.ofDays(2)));
+    assertThat(reconciliation.run(TimeRules.displayDate(day.plus(Duration.ofDays(1))))).isTrue();
+
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_reconciliation_entry WHERE status = 'PG_ONLY'"
+                    + " AND pg_order_id = ?",
+                orderId))
+        .isZero();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM billing_reconciliation_entry WHERE pg_order_id = ?"
+                    + " ORDER BY id DESC LIMIT 1",
+                String.class,
+                orderId))
+        .isEqualTo("MATCHED");
+    pay(principal);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    assertThat(paymentGateway.charges()).hasSize(2);
+  }
+
+  @Test
   void anApprovalFoundAgainAfterItsEntryWasResolvedIsRecordedAgainAndBlocksTheNextOrder() {
     Office office = readyToPay();
     StaffPrincipal principal = office.principal();
@@ -1397,10 +1478,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
       assertThat(stoppedMails(mails)).hasSize(1);
       mails.clear();
     }
-    jdbcTemplate.update(
-        "UPDATE subscription SET status = 'ENDED', ended_at = ? WHERE id = ?",
-        Timestamp.from(clock.instant()),
-        office.subscriptionId());
+    end(office);
 
     alerts.scan(clock.instant());
     alerts.scan(clock.instant());
@@ -1413,6 +1491,95 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     } else {
       assertThat(recovered).contains("발생 후 복구", "첫 결제 승인이 늦게 확인돼");
     }
+  }
+
+  @Test
+  void anAlertSkippedForAMissingAddressDoesNotCountAsAnnounced() {
+    Office office = readyToPay();
+    approvedAfter(office, Duration.ofDays(34));
+    new ReconciliationAlertService(
+            jdbcClient,
+            jobRuns,
+            paymentGatewayRouter,
+            message -> {
+              throw new AssertionError(message);
+            },
+            "")
+        .scan(clock.instant());
+    end(office);
+    List<MailMessage> mails = new ArrayList<>();
+
+    alertsMailing(mails::add).scan(clock.instant());
+
+    onlyStoppedIncident(office, "RECOVERED");
+    assertThat(stoppedMails(mails)).hasSize(1);
+    assertThat(stoppedMails(mails).getFirst()).contains("발생 후 복구", "자동 갱신을 멈췄던 건입니다");
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aStoppedRenewalKeepsItsReasonEvenWhenTheSummaryWasEdited(boolean cleared) {
+    Office office = readyToPay();
+    approvedAfter(office, Duration.ofDays(34));
+    jdbcTemplate.update(
+        "UPDATE incident_log SET summary = ? WHERE id = ?",
+        cleared ? null : "고객 확인 중",
+        onlyStoppedIncident(office, "DETECTED"));
+    end(office);
+    List<MailMessage> mails = new ArrayList<>();
+
+    alertsMailing(mails::add).scan(clock.instant());
+
+    assertThat(stoppedMails(mails)).hasSize(1);
+    String recovered = stoppedMails(mails).getFirst();
+    assertThat(recovered).contains("자동 갱신을 멈췄던 건입니다").doesNotContain("null");
+    if (!cleared) {
+      assertThat(recovered).contains("고객 확인 중");
+    }
+  }
+
+  @Test
+  void anUnreadableMailHistoryLeavesThatIncidentOpenAndStillRecoversTheRest() {
+    Office office = readyToPay();
+    approvedAfter(office, Duration.ofDays(34));
+    onlyStoppedIncident(office, "DETECTED");
+    end(office);
+    String other = "[대사경보] AMOUNT_MISMATCH:order:cleared";
+    jdbcTemplate.update(
+        "INSERT INTO incident_log (title, affected_services, status, detected_at)"
+            + " VALUES (?, ?, 'DETECTED', ?)",
+        other,
+        ReconciliationAlertService.AFFECTED_SERVICES,
+        Timestamp.from(clock.instant()));
+    JdbcClient unreadable = mock(JdbcClient.class, delegatesTo(jdbcClient));
+    doThrow(new QueryTimeoutException("history"))
+        .when(unreadable)
+        .sql(contains("starts_with(idempotency_key"));
+    List<MailMessage> mails = new ArrayList<>();
+
+    new ReconciliationAlertService(
+            unreadable, jobRuns, paymentGatewayRouter, mails::add, "ops@example.invalid")
+        .scan(clock.instant());
+
+    onlyStoppedIncident(office, "DETECTED");
+    assertThat(stoppedMails(mails)).isEmpty();
+    assertThat(
+            count(
+                "SELECT count(*) FROM incident_log WHERE title = ? AND status = 'RECOVERED'",
+                other))
+        .isEqualTo(1);
+
+    alertsMailing(mails::add).scan(clock.instant());
+
+    onlyStoppedIncident(office, "RECOVERED");
+    assertThat(stoppedMails(mails)).hasSize(1);
+  }
+
+  private void end(Office office) {
+    jdbcTemplate.update(
+        "UPDATE subscription SET status = 'ENDED', ended_at = ? WHERE id = ?",
+        Timestamp.from(clock.instant()),
+        office.subscriptionId());
   }
 
   private ReconciliationAlertService alertsMailing(MailSender sender) {
@@ -1635,7 +1802,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertStillHeld(principal, 1);
     String orderId = paymentGateway.charges().getFirst().orderId();
     paymentGateway.recordApproval(orderId, "stub-payment-" + orderId, 39_000);
-    assertReleaseRefused("APPROVAL_FOUND");
+    assertReleaseRefused("APPROVAL_FOUND", 2);
 
     assertThat(chargeService.reconcile(onlyInvoice())).isPresent();
     assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
@@ -1791,7 +1958,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
 
   private void releaseByOperator() {
     List<Long> open = jdbcTemplate.queryForList(UNRESOLVED_ENTRY_IDS, Long.class);
-    assertThat(open).hasSize(1);
+    assertThat(open).isNotEmpty();
     opsBilling.resolve(
         operatorId,
         open.getFirst(),
@@ -1800,6 +1967,10 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   }
 
   private void assertReleaseRefused(String reason) {
+    assertReleaseRefused(reason, 1);
+  }
+
+  private void assertReleaseRefused(String reason, int openEntries) {
     assertThatThrownBy(this::releaseByOperator)
         .isInstanceOfSatisfying(
             BusinessException.class,
@@ -1807,7 +1978,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
               assertThat(refused.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_VERIFYING);
               assertThat(refused.getDetails()).containsEntry("reason", reason);
             });
-    assertThat(count(UNRESOLVED_ENTRIES)).isEqualTo(1);
+    assertThat(count(UNRESOLVED_ENTRIES)).isEqualTo(openEntries);
   }
 
   private long onlyInvoice() {
