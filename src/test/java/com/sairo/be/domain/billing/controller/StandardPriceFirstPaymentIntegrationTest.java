@@ -3,6 +3,7 @@ package com.sairo.be.domain.billing.controller;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -1014,6 +1015,224 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     clock.runFrom(clock.instant().plus(Duration.ofMinutes(2)));
     pay(principal);
     assertPaidOnceAsOf(office, paidFrom, 1);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aPaymentFoundOnceKeepsBlockingAfterTheGatewayNoLongerShowsIt(boolean canceled) {
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    closedADayAgo(principal);
+    String orderId = paymentGateway.charges().getFirst().orderId();
+    if (canceled) {
+      paymentGateway.recordCanceledApproval(orderId, 39_000);
+    } else {
+      paymentGateway.recordApproval(orderId, "stub-payment-" + orderId, 39_000);
+    }
+    assertStillHeld(principal, 1);
+
+    paymentGateway.forgetOrder(orderId);
+    assertStillHeld(principal, 1);
+    clock.runFrom(clock.instant().plus(Duration.ofDays(40)));
+    assertStillHeld(principal, 1);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"UNKNOWN", "PROVIDER_ERROR", "CARD_PROCESSING_ERROR"})
+  void anUnclearFailureNeverSendsAnotherOrderWithTheSameCard(String code) {
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    paymentGateway.respondWith(PaymentStatus.FAILED);
+    paymentGateway.failWithCode(code);
+    catchThrowable(() -> pay(principal));
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+
+    assertBusiness(() -> pay(principal), ErrorCode.PAYMENT_VERIFYING);
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(count("SELECT count(*) FROM billing_charge_attempt")).isEqualTo(1);
+  }
+
+  @Test
+  void aRenewalAndItsRetryNeverChargeACardRegisteredWithoutItsConsent() throws Exception {
+    Office office = readyToPay();
+    pay(office.principal());
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+
+    whileReplacingTheCard(
+        office,
+        () -> {
+          billingJob.runRenewals(clock.instant());
+          return null;
+        });
+
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(subscriptionStatus(office)).isEqualTo("PAST_DUE_GRACE");
+  }
+
+  @Test
+  void aRetryWaitsForTheCardBeingReplacedAndNeverChargesIt() throws Exception {
+    Office office = readyToPay();
+    pay(office.principal());
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    paymentGateway.respondWith(PaymentStatus.FAILED);
+    billingJob.runRenewals(clock.instant());
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    assertThat(paymentGateway.charges()).hasSize(2);
+    clock.runFrom(clock.instant().plus(Duration.ofHours(2)));
+
+    whileReplacingTheCard(
+        office,
+        () -> {
+          billingJob.runRetries(clock.instant());
+          return null;
+        });
+
+    assertThat(paymentGateway.charges()).hasSize(2);
+  }
+
+  @Test
+  void aPromotionStatementReadBeforeAnotherMaskedCardIsNeverAcceptedForIt() {
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+    clock.runFrom(CUTOFF.minusSeconds(600));
+    promotions.contract(
+        principal,
+        promotionContract(promotions.status(principal, PlanCode.PERSONAL).offer()),
+        null);
+    registerCard(office);
+    maskDigits(office);
+    LaunchPaidPromotionService.ConsentRequest read =
+        promotionConsent(promotions.status(principal, null));
+    clock.runFrom(CUTOFF.minusSeconds(300));
+    registerAnotherMaskedCard(office);
+
+    assertBusiness(
+        () -> promotions.consent(principal, read, null), ErrorCode.CONSENT_TERMS_MISMATCH);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isZero();
+  }
+
+  private void maskDigits(Office office) {
+    jdbcTemplate.update(
+        "UPDATE billing_customer SET card_last4 = '****' WHERE office_id = ?", office.id());
+  }
+
+  private void registerAnotherMaskedCard(Office office) {
+    jdbcTemplate.update(
+        "UPDATE billing_customer SET billing_key_encrypted = ?, billing_key_registered_at = ?"
+            + " WHERE office_id = ?",
+        billingKeyCipher.encrypt("plain-billing-key-2"),
+        Timestamp.from(clock.instant()),
+        office.id());
+  }
+
+  @Test
+  void aDeclinedOwnerWhoPaysAfterMidnightIsServedFromThatDay() {
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+    clock.runFrom(Instant.parse("2027-02-28T23:58:00+09:00"));
+    confirmedWithCard(office);
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+    decline(() -> pay(principal), "REJECT_CARD_PAYMENT");
+
+    Instant paidFrom = Instant.parse("2027-03-01T00:01:00+09:00");
+    clock.runFrom(paidFrom);
+    pay(principal);
+
+    assertPaidOnceAsOf(office, paidFrom, 1);
+    assertThat(TimeRules.displayDate(currentPeriodEnd(office))).isEqualTo("2027-04-01");
+  }
+
+  @Test
+  void aConsentGivenAfterAMissingOrderHoldsItInsteadOfSendingItAgain() {
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    pay(principal);
+    clock.runFrom(clock.instant().plus(Duration.ofHours(2)));
+    closeWithoutAnOrder();
+    new BillingFixtures(jdbcTemplate)
+        .purchaseTermsRevision("v-reconsent", clock.instant().minusSeconds(5), true);
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+
+    assertStillHeld(principal, 1);
+    clock.runFrom(clock.instant().plus(Duration.ofHours(25)));
+    Instant paidFrom = clock.instant().minusSeconds(1);
+    pay(principal);
+    assertPaidOnceAsOf(office, paidFrom, 1);
+    assertThat(paymentGateway.charges()).hasSize(2);
+  }
+
+  @Test
+  void anInvoiceOfAnEarlierConsentIsNeverChargedAfterANewConsent() throws Exception {
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    assertBusiness(() -> whileClosing(office, () -> paid(principal)), ErrorCode.FEATURE_NOT_OPEN);
+    assertInvoicedWithoutAnyCharge(office);
+    open(office);
+    new BillingFixtures(jdbcTemplate)
+        .purchaseTermsRevision("v-reconsent", clock.instant().minusSeconds(5), true);
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+    long invoiceId = jdbcTemplate.queryForObject("SELECT id FROM billing_invoice", Long.class);
+    var terms = billingQueries.findFlatRateTerms(office.id()).orElseThrow();
+
+    assertBusiness(
+        () ->
+            chargeService.chargeFirstPayment(
+                invoiceId,
+                new FirstPaymentRequest(terms.contractId(), terms.priceRevision(), 39_000)),
+        ErrorCode.QUOTE_SUPERSEDED);
+    assertThat(paymentGateway.charges()).isEmpty();
+    pay(principal);
+    assertThat(paymentGateway.charges()).hasSize(1);
+  }
+
+  @Test
+  void anOfficeClassifiedAsInternalTestNeverStartsOrPaysTheRegularPrice() {
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+    Quote quote = acceptedQuote(principal);
+    ConfirmRequest confirmation = confirmation(contracts.status(principal, quote.quoteId()));
+    classify(office, "CLASSIFY");
+    assertOverview(overview(principal), false, Reason.INTERNAL_TEST_OFFICE);
+    assertRefused(
+        () -> contracts.confirm(principal, confirmation, null),
+        ErrorCode.FEATURE_NOT_OPEN,
+        Reason.INTERNAL_TEST_OFFICE);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isZero();
+
+    classify(office, "RELEASE");
+    contracts.confirm(principal, confirmation, null);
+    registerCard(office);
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+    classify(office, "CLASSIFY");
+    assertBusiness(() -> pay(principal), ErrorCode.FEATURE_NOT_OPEN);
+    assertThat(paymentGateway.charges()).isEmpty();
+  }
+
+  @Test
+  void anOfficeClassifiedAsInternalTestKeepsItsManualPromotionPayment() {
+    Office office = promotionConsentedBeforeMidnight();
+    classify(office, "CLASSIFY");
+    payPromotion(office.principal());
+    assertThat(paymentGateway.charges()).singleElement().returns(19_500L, c -> c.amount());
+  }
+
+  private void classify(Office office, String action) {
+    jdbcTemplate.update(
+        "INSERT INTO billing_internal_test_office_event (office_id, action, operator_id, reason)"
+            + " VALUES (?, ?, ?, 'QA')",
+        office.id(),
+        action,
+        operatorId);
   }
 
   private void assertAlertedOnce(String orderId, Instant businessTime, long pgAmount) {
