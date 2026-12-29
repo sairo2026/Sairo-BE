@@ -29,8 +29,15 @@ public final class LockWaits {
           key);
     }
 
+    public static Lock inserts(String table) {
+      return new Lock(
+          "LOCK TABLE " + table + " IN SHARE MODE",
+          "w.locktype = 'relation' AND w.relation = CAST(? AS regclass)",
+          table);
+    }
+
     public void hold(JdbcTemplate jdbc) {
-      jdbc.queryForList(acquire);
+      jdbc.execute(acquire);
     }
   }
 

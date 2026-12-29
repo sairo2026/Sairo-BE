@@ -472,6 +472,9 @@ class OpsPrivacyRecordIntegrationTest extends OpsConsoleTestBase {
             + "\"2026-11-02T10:00:00+09:00\",\"officeNoticeStatus\":\"DEFERRED\"}";
     assertError(post(path, provide, bothSession), ErrorCode.SELF_APPROVAL_FORBIDDEN);
     assertError(post(path, provide, privacySession), ErrorCode.FORBIDDEN);
+    assertError(
+        post(AUTHORITY + "/" + recordAuthority(privacySession) + "/close", provide, privacySession),
+        ErrorCode.SELF_APPROVAL_FORBIDDEN);
     assertFieldError(
         post(
             path,
