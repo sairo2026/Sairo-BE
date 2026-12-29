@@ -2762,6 +2762,9 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_BOOTSTRAP_OPERATOR_ENABLED=false", member)
         self.assertIn("JAVA_TOOL_OPTIONS=-Xmx640m -XX:+ExitOnOutOfMemoryError", member)
         self.assertIn("SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=10", member)
+        self.assertFalse(
+            [line for line in member if line.startswith("SAIRO_INDEPENDENT_POOL_MAXIMUM_SIZE=")]
+        )
         self.assertNotIn("DB_APP_USERNAME=user", member)
         operator = self.env_lines("ops.env")
         self.assertIn("DB_APP_USERNAME=sairo_operator_runtime", operator)
@@ -2769,6 +2772,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_DB_RUNTIME_MODE=OPERATOR", operator)
         self.assertIn("JAVA_TOOL_OPTIONS=-Xmx384m -XX:+ExitOnOutOfMemoryError", operator)
         self.assertIn("SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=5", operator)
+        self.assertIn("SAIRO_INDEPENDENT_POOL_MAXIMUM_SIZE=3", operator)
         self.assertNotIn("SAIRO_BATCH_ENABLED=false", operator)
         self.assertIn("DB_APP_USERNAME=user", self.env_lines("legacy.env"))
         self.assertFalse((self.deploy_dir / "env" / "app.env.next").exists())
