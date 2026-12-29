@@ -259,6 +259,10 @@ public class BillingChargeService {
       log.warn("보류한 결제가 있어 승인 요청을 보내지 않습니다. invoiceId={} reason=held_order", invoiceId);
       throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
     }
+    if (prepared.scheduled() && queryRepository.chargeStoppedByUnapprovedOffice(subscriptionId)) {
+      log.warn("사무소 인증이 승인 상태가 아니어서 승인 요청을 보내지 않습니다. invoiceId={}", invoiceId);
+      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+    }
     return attempt.getAttemptedAt();
   }
 
@@ -689,6 +693,9 @@ public class BillingChargeService {
       liveChargingGuard.requireScheduledChargeAllowed(
           invoice.getOfficeId(), mode == ScheduledMode.FIRST);
       internalTestOffices.requireAutomaticBillingAllowed(invoice.getOfficeId());
+      if (queryRepository.chargeStoppedByUnapprovedOffice(subscriptionId)) {
+        throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+      }
     }
     advisoryLock.lockForTransaction(BillingKeyService.lockKey(invoice.getOfficeId()));
     boolean wholeSubscription =
@@ -757,7 +764,8 @@ public class BillingChargeService {
             invoice.getAmount(),
             ORDER_NAME,
             attempt.getIdempotencyKey()),
-        wholeSubscription);
+        wholeSubscription,
+        mode != ScheduledMode.NONE);
   }
 
   private boolean hasEnded(Long subscriptionId) {
@@ -938,7 +946,11 @@ public class BillingChargeService {
   }
 
   private record Prepared(
-      Long attemptId, PgRoute route, ChargeCommand command, boolean wholeSubscription) {}
+      Long attemptId,
+      PgRoute route,
+      ChargeCommand command,
+      boolean wholeSubscription,
+      boolean scheduled) {}
 
   private record InFlight(
       Long attemptId, String orderId, PgProvenance provenance, Long expectedAmount) {}

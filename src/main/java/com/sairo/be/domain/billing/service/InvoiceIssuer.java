@@ -12,10 +12,12 @@ import com.sairo.be.domain.billing.repository.BillingQueryRepository.LaunchRenew
 import com.sairo.be.domain.billing.repository.PromotionRepository;
 import com.sairo.be.domain.billing.service.PriceScheduleSelector.PriceSelection;
 import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -64,6 +66,16 @@ public class InvoiceIssuer {
 
   public boolean renewalStoppedByLateFirstPayment(Long subscriptionId) {
     return queryRepository.renewalStoppedByLateFirstPayment(subscriptionId);
+  }
+
+  public Set<Long> subscriptionsStoppedByUnapprovedOffice() {
+    return queryRepository.subscriptionsStoppedByUnapprovedOffice();
+  }
+
+  public void requireOfficeApprovedForCharge(Long subscriptionId) {
+    if (queryRepository.chargeStoppedByUnapprovedOffice(subscriptionId)) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
   }
 
   public boolean launchRenewalConsentMissing(Long officeId, Instant periodStart) {
