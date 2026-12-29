@@ -31,7 +31,6 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.OperatorRole;
-import com.sairo.be.global.security.OperatorStepUpState;
 import com.sairo.be.global.support.ContactMasking;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
@@ -65,13 +64,15 @@ public class OpsPrivacyRecordService {
   static final Set<String> DECISIONS =
       Set.of("PENDING", "PROVIDED", "PARTIALLY_PROVIDED", "REFUSED", "FORWARDED_TO_OFFICE");
   private static final Set<String> PROVIDING = Set.of("PROVIDED", "PARTIALLY_PROVIDED");
+  private static final OperatorRole[] PROVIDERS = {OperatorRole.SECURITY_ADMIN};
+  private static final OperatorRole[] CLOSERS = {OperatorRole.PRIVACY, OperatorRole.SECURITY_ADMIN};
 
   private final OpsPrivacyRecordRepository records;
   private final PrivacyRequestService privacyRequests;
   private final RetentionRuleLookup retentionRules;
   private final OperatorAccountRepository accounts;
   private final OpsAuditLogRepository auditLog;
-  private final OperatorStepUpState stepUp;
+  private final OperatorDecisionGuard decisions;
   private final TextCipher cipher;
   private final Clock clock;
 
@@ -81,7 +82,7 @@ public class OpsPrivacyRecordService {
       RetentionRuleLookup retentionRules,
       OperatorAccountRepository accounts,
       OpsAuditLogRepository auditLog,
-      OperatorStepUpState stepUp,
+      OperatorDecisionGuard decisions,
       TextCipher cipher,
       Clock clock) {
     this.records = records;
@@ -89,7 +90,7 @@ public class OpsPrivacyRecordService {
     this.retentionRules = retentionRules;
     this.accounts = accounts;
     this.auditLog = auditLog;
-    this.stepUp = stepUp;
+    this.decisions = decisions;
     this.cipher = cipher;
     this.clock = clock;
   }
@@ -150,7 +151,7 @@ public class OpsPrivacyRecordService {
   @Transactional
   public GuestPrivacyIntakeResolveResponse resolveIntake(
       long operatorId, long intakeId, GuestPrivacyIntakeResolveRequest body, HttpSession session) {
-    stepUp.require(session);
+    decisions.begin(operatorId, session, OperatorRole.PRIVACY);
     boolean convert = body.action().equals("CONVERT");
     if (convert && body.verificationResult().equals("FAILED")) {
       throw OpsQueryParams.invalid(
@@ -176,8 +177,6 @@ public class OpsPrivacyRecordService {
       case "CLOSED" -> throw new BusinessException(ErrorCode.INVALID_TRANSITION);
       default -> {}
     }
-    requireActive(operatorId, OperatorRole.PRIVACY);
-    stepUp.require(session);
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     if (!convert) {
       records.closeIntake(intakeId, body.verificationResult(), body.closeReason(), now);
@@ -309,8 +308,8 @@ public class OpsPrivacyRecordService {
   @Transactional
   public AuthorityRequestResponse closeAuthorityRequest(
       long operatorId, long requestId, AuthorityRequestCloseRequest body, HttpSession session) {
-    stepUp.require(session);
     boolean providing = PROVIDING.contains(body.decision());
+    decisions.begin(operatorId, session, providing ? PROVIDERS : CLOSERS);
     String providedItems = blankToNull(body.providedItems());
     Instant now = clock.instant();
     Instant providedAt = body.providedAt() == null ? null : body.providedAt().toInstant();
@@ -338,16 +337,9 @@ public class OpsPrivacyRecordService {
     if (row.closedAt() != null) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    if (providing) {
-      if (row.recordedByOperatorId() == operatorId) {
-        throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
-      }
-      requireActive(operatorId, OperatorRole.SECURITY_ADMIN);
-    } else if (!accounts.isActiveWithRole(operatorId, OperatorRole.PRIVACY)
-        && !accounts.isActiveWithRole(operatorId, OperatorRole.SECURITY_ADMIN)) {
-      throw new BusinessException(ErrorCode.FORBIDDEN);
+    if (providing && row.recordedByOperatorId() == operatorId) {
+      throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
     }
-    stepUp.require(session);
     LocalDate retentionUntil =
         TimeRules.displayDate(now)
             .plusDays(

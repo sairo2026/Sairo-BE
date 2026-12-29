@@ -33,6 +33,14 @@ public class AdvisoryLock {
         .single();
   }
 
+  public boolean tryLockSharedForTransaction(String key) {
+    return jdbcClient
+        .sql("SELECT pg_try_advisory_xact_lock_shared(hashtextextended(:key, 0))")
+        .param("key", key)
+        .query(Boolean.class)
+        .single();
+  }
+
   public void lockSharedForTransaction(String key) {
     jdbcClient
         .sql("SELECT pg_advisory_xact_lock_shared(hashtextextended(:key, 0))")

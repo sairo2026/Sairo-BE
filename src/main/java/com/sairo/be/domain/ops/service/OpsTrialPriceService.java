@@ -72,6 +72,7 @@ public class OpsTrialPriceService {
   private final OpsAuditLogRepository auditLog;
   private final AdvisoryLock advisoryLock;
   private final OperatorStepUpState stepUp;
+  private final OperatorDecisionGuard decisions;
   private final RepresentativeAuthority representatives;
   private final Clock clock;
 
@@ -81,6 +82,7 @@ public class OpsTrialPriceService {
       OpsAuditLogRepository auditLog,
       AdvisoryLock advisoryLock,
       OperatorStepUpState stepUp,
+      OperatorDecisionGuard decisions,
       RepresentativeAuthority representatives,
       Clock clock) {
     this.repository = repository;
@@ -88,6 +90,7 @@ public class OpsTrialPriceService {
     this.auditLog = auditLog;
     this.advisoryLock = advisoryLock;
     this.stepUp = stepUp;
+    this.decisions = decisions;
     this.representatives = representatives;
     this.clock = clock;
   }
@@ -313,12 +316,11 @@ public class OpsTrialPriceService {
   @Transactional
   public TrialEventApproveResponse approveEvent(
       long operatorId, long eventId, HttpSession session) {
-    stepUp.require(session);
+    decisions.begin(operatorId, session, OperatorRole.OPS);
     EventRow row = repository.lockEvent(eventId).orElseThrow(OpsTrialPriceService::notFound);
     if (row.createdByOperatorId() == operatorId && !representatives.holds(operatorId)) {
       throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
     }
-    requireActiveOps(operatorId);
     if (!row.status().equals("REVIEW")) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
@@ -328,8 +330,6 @@ public class OpsTrialPriceService {
         throw new BusinessException(ErrorCode.TRIAL_EVENT_WINDOW_OVERLAP);
       }
     }
-    requireActiveOps(operatorId);
-    stepUp.require(session);
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     String status = row.startsAt().isAfter(now) ? "SCHEDULED" : "ACTIVE";
     if (!representatives.permitsDecision(
@@ -344,10 +344,8 @@ public class OpsTrialPriceService {
 
   @Transactional
   public TrialEventStopResponse stopEvent(long operatorId, long eventId, HttpSession session) {
-    stepUp.require(session);
+    decisions.begin(operatorId, session, OperatorRole.OPS);
     EventRow row = repository.lockEvent(eventId).orElseThrow(OpsTrialPriceService::notFound);
-    requireActiveOps(operatorId);
-    stepUp.require(session);
     if (!row.status().equals("SCHEDULED") && !row.status().equals("ACTIVE")) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
@@ -356,12 +354,6 @@ public class OpsTrialPriceService {
     repository.stopEvent(eventId, endsAt);
     auditLog.insert(operatorId, "TRIAL_EVENT_STOPPED", "TRIAL_EVENT", eventId, row.name(), now);
     return new TrialEventStopResponse(eventId, "ENDED", toDisplayOffset(endsAt));
-  }
-
-  private void requireActiveOps(long operatorId) {
-    if (!accounts.isActiveWithRole(operatorId, OperatorRole.OPS)) {
-      throw new BusinessException(ErrorCode.FORBIDDEN);
-    }
   }
 
   // 영업일 달력

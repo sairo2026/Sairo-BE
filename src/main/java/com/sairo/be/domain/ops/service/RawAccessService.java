@@ -76,6 +76,7 @@ public class RawAccessService {
   private final RawAccessTargetRepository queries;
   private final OpsAuditLogRepository auditLog;
   private final OperatorStepUpState stepUp;
+  private final OperatorDecisionGuard decisions;
   private final ObjectStorage objectStorage;
   private final TransactionTemplate transactions;
   private final Clock clock;
@@ -87,6 +88,7 @@ public class RawAccessService {
       RawAccessTargetRepository queries,
       OpsAuditLogRepository auditLog,
       OperatorStepUpState stepUp,
+      OperatorDecisionGuard decisions,
       ObjectStorage objectStorage,
       PlatformTransactionManager transactionManager,
       Clock clock) {
@@ -96,6 +98,7 @@ public class RawAccessService {
     this.queries = queries;
     this.auditLog = auditLog;
     this.stepUp = stepUp;
+    this.decisions = decisions;
     this.objectStorage = objectStorage;
     this.transactions = new TransactionTemplate(transactionManager);
     this.clock = clock;
@@ -248,12 +251,10 @@ public class RawAccessService {
 
   @Transactional
   public RawAccessApproveResponse approve(long operatorId, long requestId, HttpSession session) {
-    stepUp.require(session);
+    decisions.begin(operatorId, session, OperatorRole.PRIVACY);
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     Row row = lock(requestId, now);
     requireNotParty(row, operatorId);
-    requireActivePrivacy(operatorId);
-    stepUp.require(session);
     if (!row.status().equals("PENDING")) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }

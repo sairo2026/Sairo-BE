@@ -12,11 +12,9 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
-import java.util.function.Function;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
-import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -27,7 +25,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class StoredFileRetentionService {
 
   static final String LOG_TOKEN = "FILE_RETENTION";
-  private static final Duration DELETE_TIME_BUDGET = Duration.ofMinutes(15);
+  private static final Duration DELETE_SEND_LIMIT = Duration.ofMinutes(15);
   static final String INCIDENT_PREFIX = "[파일보관] ";
   static final String FAILURE_TITLE = INCIDENT_PREFIX + "삭제 실패";
   static final String BACKLOG_TITLE = INCIDENT_PREFIX + "삭제 적체";
@@ -154,6 +152,7 @@ public class StoredFileRetentionService {
   }
 
   private Outcome process(long id, Instant now, StoredFileDeletionLease lease) {
+    Instant startedAt = clock.instant();
     Prepared prepared = transaction.execute(status -> prepare(id, now));
     if (prepared == null) {
       return Outcome.SKIPPED;
@@ -170,20 +169,19 @@ public class StoredFileRetentionService {
     }
     String error = null;
     boolean storageCallStarted = false;
-    long startedAt = System.nanoTime();
     try {
       if (!lease.tryShareOffice(item.officeId())) {
         throw new IllegalStateException("OFFICE_HOLD_IN_PROGRESS");
       }
       for (String key : prepared.keys()) {
-        if (System.nanoTime() - startedAt > DELETE_TIME_BUDGET.toNanos()) {
-          throw new IllegalStateException("DELETE_TIME_BUDGET_EXCEEDED");
-        }
         if (!repository.sourceStillDue(item, now) || repository.officeHoldActive(item.officeId())) {
           throw new IllegalStateException("SOURCE_NO_LONGER_DUE");
         }
         if (!repository.claimStillValid(lease.client(), item.id(), prepared.claimToken())) {
           throw new IllegalStateException("CLAIM_NOT_VALID");
+        }
+        if (clock.instant().isAfter(startedAt.plus(DELETE_SEND_LIMIT))) {
+          throw new IllegalStateException("DELETE_TIME_BUDGET_EXCEEDED");
         }
         storageCallStarted = true;
         objectStorage.delete(key);
@@ -261,23 +259,7 @@ public class StoredFileRetentionService {
 
   public record OriginalCheck(ErrorCode refusal, Timestamp claim, Integer attempts) {}
 
-  public <T> T withOriginalsChecked(long id, Function<OriginalCheck, T> work) {
-    StoredFileDeletionLease lease;
-    try {
-      lease = repository.tryHoldLease(id).orElse(null);
-    } catch (DataAccessException e) {
-      log.warn("{}_LEASE_FAILED retentionId={} reason={}", LOG_TOKEN, id, errorCode(e));
-      return work.apply(refused(ErrorCode.SERVICE_UNAVAILABLE));
-    }
-    if (lease == null) {
-      return work.apply(refused(ErrorCode.INVALID_TRANSITION));
-    }
-    try (lease) {
-      return work.apply(checkOriginals(id));
-    }
-  }
-
-  private OriginalCheck checkOriginals(long id) {
+  public OriginalCheck checkOriginals(long id) {
     DeletionTrace trace = repository.deletionTrace(id).orElse(null);
     Row row = repository.find(id).orElse(null);
     if (trace == null || row == null || !trace.claimSettled()) {

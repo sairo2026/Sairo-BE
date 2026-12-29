@@ -44,15 +44,25 @@ public class DeletionHoldService {
   public boolean registrationEvidenceDeletionInFlight(long registrationId) {
     return jdbcClient
         .sql(
-            "SELECT claimed_at IS NOT NULL AND claimed_at > clock_timestamp() - interval '30"
-                + " minutes' OR NOT pg_try_advisory_xact_lock_shared(hashtextextended(CAST(:key AS text) ||"
-                + " id, 0)) FROM stored_file_retention WHERE target_type = 'REGISTRATION_EVIDENCE' AND"
-                + " target_id = :id AND status = 'PENDING'")
-        .param("key", StoredFileDeletionLease.FILE_KEY)
+            "SELECT id FROM stored_file_retention WHERE target_type = 'REGISTRATION_EVIDENCE' AND"
+                + " target_id = :id")
         .param("id", registrationId)
-        .query(Boolean.class)
+        .query(Long.class)
         .optional()
+        .map(this::storedFileDeletionInFlight)
         .orElse(false);
+  }
+
+  public boolean storedFileDeletionInFlight(long retentionId) {
+    return !advisoryLock.tryLockSharedForTransaction(StoredFileDeletionLease.FILE_KEY + retentionId)
+        || jdbcClient
+                .sql(
+                    "SELECT count(*) FROM stored_file_retention WHERE id = :id AND status = 'PENDING'"
+                        + " AND claimed_at > clock_timestamp() - interval '30 minutes'")
+                .param("id", retentionId)
+                .query(Long.class)
+                .single()
+            > 0;
   }
 
   public boolean hasActiveHold(

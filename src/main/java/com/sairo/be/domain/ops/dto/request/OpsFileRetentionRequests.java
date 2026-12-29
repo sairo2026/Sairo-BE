@@ -16,6 +16,7 @@ public final class OpsFileRetentionRequests {
       @Schema(description = "화면이 본 holdVersion(선택). 지금 값과 다르면 409") Long holdVersion) {}
 
   public record ReleaseRequest(
-      @Schema(description = "해제 사유(선택). 비어 있으면 사유 없음으로 기록한다") @Size(max = 500) String reason,
+      @Schema(description = "해제 사유(선택). 문장은 저장하지 않고 감사 기록에 유무와 글자 수만 남긴다") @Size(max = 500)
+          String reason,
       @Schema(description = "화면이 본 holdVersion(선택). 지금 값과 다르면 409") Long holdVersion) {}
 }

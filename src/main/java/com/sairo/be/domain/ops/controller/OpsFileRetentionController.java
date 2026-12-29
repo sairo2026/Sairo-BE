@@ -61,7 +61,8 @@ public class OpsFileRetentionController {
 
   @Operation(
       summary = "삭제 보류",
-      description = "5분 재인증이 필요하다. 1~90일 동안 자동 삭제에서 빼고 사유와 운영자를 감사 기록에 남긴다.")
+      description =
+          "5분 재인증이 필요하다. 1~90일 동안 자동 삭제에서 빼고 사유는 보류 기록에만 둔다. 감사 기록에는 보류 기록 번호와 사유 글자 수만 남긴다.")
   @PostMapping("/{id}/hold")
   public Item hold(
       @PathVariable Long id,
@@ -73,7 +74,8 @@ public class OpsFileRetentionController {
 
   @Operation(
       summary = "보류 해제",
-      description = "5분 재인증이 필요하다. 보류를 풀면 기한이 지난 대상은 다음 정리 때 삭제된다. 해제 사유를 감사 기록에 남긴다.")
+      description =
+          "5분 재인증이 필요하다. 보류를 풀면 기한이 지난 대상은 다음 정리 때 삭제된다. 해제 사유는 문장을 저장하지 않고 감사 기록에 유무와 글자 수만 남긴다. 삭제가 진행 중이면 409다.")
   @PostMapping("/{id}/release")
   public Item release(
       @PathVariable Long id,

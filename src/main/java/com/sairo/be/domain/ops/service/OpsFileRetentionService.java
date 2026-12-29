@@ -8,7 +8,6 @@ import com.sairo.be.domain.ops.dto.request.OpsFileRetentionRequests.HoldRequest;
 import com.sairo.be.domain.ops.dto.request.OpsFileRetentionRequests.ReleaseRequest;
 import com.sairo.be.domain.ops.dto.response.OpsFileRetentionResponses.Item;
 import com.sairo.be.domain.ops.dto.response.OpsFileRetentionResponses.Summary;
-import com.sairo.be.domain.ops.repository.OperatorAccountRepository;
 import com.sairo.be.domain.ops.repository.OpsAuditLogRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -42,7 +41,7 @@ public class OpsFileRetentionService {
   private final StoredFileRetentionRepository repository;
   private final StoredFileRetentionService retentionService;
   private final OpsAuditLogRepository auditLogRepository;
-  private final OperatorAccountRepository accounts;
+  private final OperatorDecisionGuard decisions;
   private final OperatorStepUpState stepUp;
   private final TransactionTemplate transaction;
   private final Clock clock;
@@ -52,7 +51,7 @@ public class OpsFileRetentionService {
       StoredFileRetentionRepository repository,
       StoredFileRetentionService retentionService,
       OpsAuditLogRepository auditLogRepository,
-      OperatorAccountRepository accounts,
+      OperatorDecisionGuard decisions,
       OperatorStepUpState stepUp,
       TransactionTemplate transaction,
       Clock clock) {
@@ -60,7 +59,7 @@ public class OpsFileRetentionService {
     this.repository = repository;
     this.retentionService = retentionService;
     this.auditLogRepository = auditLogRepository;
-    this.accounts = accounts;
+    this.decisions = decisions;
     this.stepUp = stepUp;
     this.transaction = transaction;
     this.clock = clock;
@@ -98,11 +97,9 @@ public class OpsFileRetentionService {
   public Item hold(long operatorId, long id, HoldRequest request, HttpSession session) {
     stepUp.require(session);
     long seenVersion = seenVersion(id, request.holdVersion());
-    return retentionService.withOriginalsChecked(
-        id,
-        check ->
-            transaction.execute(
-                status -> hold(operatorId, id, request, session, seenVersion, check)));
+    OriginalCheck check = retentionService.checkOriginals(id);
+    return transaction.execute(
+        status -> hold(operatorId, id, request, session, seenVersion, check));
   }
 
   private Item hold(
@@ -128,14 +125,20 @@ public class OpsFileRetentionService {
         == 0) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
+    Item held = find(id);
     auditLogRepository.insert(
         operatorId,
         "FILE_RETENTION_HELD",
         "FILE_RETENTION",
         id,
-        FileRetentionAuditDetail.held(request.days(), request.reason(), current.holdReason()),
+        holdNumber(held.holdVersion())
+            + "; days="
+            + request.days()
+            + "; "
+            + reasonPresence(request.reason())
+            + (current.holdReason() == null ? "" : "; 이전 " + holdNumber(current.holdVersion())),
         now);
-    return find(id);
+    return held;
   }
 
   @Transactional
@@ -152,10 +155,20 @@ public class OpsFileRetentionService {
         "FILE_RETENTION_RELEASED",
         "FILE_RETENTION",
         id,
-        FileRetentionAuditDetail.released(
-            request == null ? null : request.reason(), current.holdReason()),
+        holdNumber(current.holdVersion())
+            + "; "
+            + reasonPresence(request == null ? null : request.reason()),
         now);
     return find(id);
+  }
+
+  private static String holdNumber(long version) {
+    return "보류 기록=" + (version == 0 ? "없음" : version);
+  }
+
+  private static String reasonPresence(String reason) {
+    String text = blankToNull(reason);
+    return text == null ? "사유 없음" : "사유 있음(" + text.codePointCount(0, text.length()) + "자)";
   }
 
   private long seenVersion(long id, Long requested) {
@@ -163,16 +176,15 @@ public class OpsFileRetentionService {
   }
 
   private Row lockUnchanged(long operatorId, long id, long seenVersion, HttpSession session) {
-    accounts.lockAuthority(operatorId);
+    decisions.begin(operatorId, session, OperatorRole.PRIVACY);
     holds.lock();
     repository.lockRow(id);
-    if (!accounts.isActiveWithRole(operatorId, OperatorRole.PRIVACY)) {
-      throw new BusinessException(ErrorCode.FORBIDDEN);
-    }
-    stepUp.require(session);
     Row row = row(id);
     if (seenVersion != row.holdVersion()) {
       throw BusinessException.versionConflict(row.holdVersion());
+    }
+    if (holds.storedFileDeletionInFlight(id)) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     return row;
   }

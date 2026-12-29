@@ -59,6 +59,7 @@ public class OpsDeletionQueueService {
   private final OperatorAccountRepository accounts;
   private final OpsAuditLogRepository auditLog;
   private final OperatorStepUpState stepUp;
+  private final OperatorDecisionGuard decisions;
   private final DeletionHoldService holds;
   private final Clock clock;
 
@@ -68,6 +69,7 @@ public class OpsDeletionQueueService {
       OperatorAccountRepository accounts,
       OpsAuditLogRepository auditLog,
       OperatorStepUpState stepUp,
+      OperatorDecisionGuard decisions,
       DeletionHoldService holds,
       Clock clock) {
     this.repository = repository;
@@ -75,6 +77,7 @@ public class OpsDeletionQueueService {
     this.accounts = accounts;
     this.auditLog = auditLog;
     this.stepUp = stepUp;
+    this.decisions = decisions;
     this.holds = holds;
     this.clock = clock;
   }
@@ -345,13 +348,9 @@ public class OpsDeletionQueueService {
   }
 
   private Row lockAuthorized(long operatorId, long queueId, HttpSession session) {
-    requireActivePrivacy(operatorId);
-    stepUp.require(session);
+    decisions.begin(operatorId, session, OperatorRole.PRIVACY);
     holds.lock();
-    Row row = repository.lock(queueId).orElseThrow(OpsDeletionQueueService::notFound);
-    requireActivePrivacy(operatorId);
-    stepUp.require(session);
-    return row;
+    return repository.lock(queueId).orElseThrow(OpsDeletionQueueService::notFound);
   }
 
   private static boolean pending(Row row) {

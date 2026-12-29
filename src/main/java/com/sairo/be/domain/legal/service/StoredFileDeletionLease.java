@@ -7,6 +7,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.concurrent.Semaphore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.jdbc.autoconfigure.JdbcConnectionDetails;
@@ -20,6 +21,8 @@ public final class StoredFileDeletionLease implements AutoCloseable {
   static final String OFFICE_KEY = "stored-file-deletion-office:";
   static final String FILE_KEY = "stored-file-deletion:";
 
+  private static final Semaphore SLOT = new Semaphore(1);
+
   private final Connection connection;
   private final JdbcClient client;
 
@@ -28,32 +31,27 @@ public final class StoredFileDeletionLease implements AutoCloseable {
     this.client = JdbcClient.create(new SingleConnectionDataSource(connection, true));
   }
 
-  static Optional<StoredFileDeletionLease> tryDelete(JdbcConnectionDetails details, long id) {
-    return tryOpen(details, "pg_try_advisory_lock", id);
-  }
-
-  static Optional<StoredFileDeletionLease> tryHold(JdbcConnectionDetails details, long id) {
-    return tryOpen(details, "pg_try_advisory_lock_shared", id);
-  }
-
-  private static Optional<StoredFileDeletionLease> tryOpen(
-      JdbcConnectionDetails details, String function, long id) {
+  static Optional<StoredFileDeletionLease> tryOpen(JdbcConnectionDetails details, long id) {
     Properties properties = new Properties();
     properties.setProperty("user", details.getUsername());
     properties.setProperty("password", details.getPassword());
     properties.setProperty("connectTimeout", "10");
     properties.setProperty("socketTimeout", "30");
     properties.setProperty("tcpKeepAlive", "true");
+    if (!SLOT.tryAcquire()) {
+      return Optional.empty();
+    }
     StoredFileDeletionLease lease;
     try {
       lease =
           new StoredFileDeletionLease(
               DriverManager.getConnection(details.getJdbcUrl(), properties));
     } catch (SQLException e) {
+      SLOT.release();
       throw new DataAccessResourceFailureException("파일 삭제 잠금 연결을 열지 못했습니다.", e);
     }
     try {
-      if (lease.tryLock(function, FILE_KEY + id)) {
+      if (lease.tryLock("pg_try_advisory_lock", FILE_KEY + id)) {
         return Optional.of(lease);
       }
     } catch (RuntimeException e) {
@@ -87,6 +85,8 @@ public final class StoredFileDeletionLease implements AutoCloseable {
       statement.execute("SELECT pg_advisory_unlock_all()");
     } catch (SQLException e) {
       log.warn("STORED_FILE_DELETION_LEASE_CLOSE_FAILED sqlState={}", LogMasking.sqlState(e));
+    } finally {
+      SLOT.release();
     }
   }
 }

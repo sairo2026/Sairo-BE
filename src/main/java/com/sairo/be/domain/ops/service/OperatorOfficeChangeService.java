@@ -11,12 +11,10 @@ import com.sairo.be.domain.ops.dto.request.OpsOfficeChangeRejectRequest;
 import com.sairo.be.domain.ops.dto.response.OpsOfficeChangeItemResponse;
 import com.sairo.be.domain.ops.dto.response.OpsOfficeChangeResultResponse;
 import com.sairo.be.domain.ops.mapper.OpsReviewMapper;
-import com.sairo.be.domain.ops.repository.OperatorAccountRepository;
 import com.sairo.be.domain.ops.repository.OpsAuditLogRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.OperatorRole;
-import com.sairo.be.global.security.OperatorStepUpState;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import com.sairo.be.global.support.StatusFilter;
@@ -40,8 +38,7 @@ public class OperatorOfficeChangeService {
   private final OfficeRepository officeRepository;
   private final ChangeValuesCodec codec;
   private final OpsAuditLogRepository auditLogRepository;
-  private final OperatorAccountRepository accounts;
-  private final OperatorStepUpState stepUp;
+  private final OperatorDecisionGuard decisions;
   private final Clock clock;
 
   public OperatorOfficeChangeService(
@@ -49,15 +46,13 @@ public class OperatorOfficeChangeService {
       OfficeRepository officeRepository,
       ChangeValuesCodec codec,
       OpsAuditLogRepository auditLogRepository,
-      OperatorAccountRepository accounts,
-      OperatorStepUpState stepUp,
+      OperatorDecisionGuard decisions,
       Clock clock) {
     this.changeRequestRepository = changeRequestRepository;
     this.officeRepository = officeRepository;
     this.codec = codec;
     this.auditLogRepository = auditLogRepository;
-    this.accounts = accounts;
-    this.stepUp = stepUp;
+    this.decisions = decisions;
     this.clock = clock;
   }
 
@@ -75,12 +70,8 @@ public class OperatorOfficeChangeService {
   @Transactional
   public OpsOfficeChangeResultResponse approve(
       long operatorId, Long requestId, HttpSession session) {
-    stepUp.require(session);
+    decisions.begin(operatorId, session, OperatorRole.REVIEW);
     OfficeChangeRequest request = lock(requestId);
-    if (!accounts.isActiveWithRole(operatorId, OperatorRole.REVIEW)) {
-      throw new BusinessException(ErrorCode.FORBIDDEN);
-    }
-    stepUp.require(session);
     Instant now = clock.instant();
     Office office =
         officeRepository

@@ -21,7 +21,6 @@ import com.sairo.be.domain.ops.dto.response.OpsPricingResponses.NoticeItem;
 import com.sairo.be.domain.ops.dto.response.OpsPricingResponses.NoticeListResponse;
 import com.sairo.be.domain.ops.dto.response.OpsPricingResponses.NoticeSummary;
 import com.sairo.be.domain.ops.dto.response.OpsPricingResponses.SkippedOffice;
-import com.sairo.be.domain.ops.repository.OperatorAccountRepository;
 import com.sairo.be.domain.ops.repository.OpsAuditLogRepository;
 import com.sairo.be.domain.ops.repository.OpsPricingRepository;
 import com.sairo.be.domain.ops.repository.OpsPricingRepository.AgreementFilter;
@@ -35,7 +34,6 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.OperatorRole;
-import com.sairo.be.global.security.OperatorStepUpState;
 import com.sairo.be.global.security.RepresentativeAuthority;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.IfMatchVersion;
@@ -73,9 +71,8 @@ public class OpsPricingService {
   private final OpsPricingRepository pricing;
   private final PriceChangeNoticeIssuer noticeIssuer;
   private final SubscriptionAllocationService allocation;
-  private final OperatorAccountRepository accounts;
   private final OpsAuditLogRepository auditLog;
-  private final OperatorStepUpState stepUp;
+  private final OperatorDecisionGuard decisions;
   private final AdvisoryLock advisoryLock;
   private final RepresentativeAuthority representatives;
   private final Clock clock;
@@ -84,18 +81,16 @@ public class OpsPricingService {
       OpsPricingRepository pricing,
       PriceChangeNoticeIssuer noticeIssuer,
       SubscriptionAllocationService allocation,
-      OperatorAccountRepository accounts,
       OpsAuditLogRepository auditLog,
-      OperatorStepUpState stepUp,
+      OperatorDecisionGuard decisions,
       AdvisoryLock advisoryLock,
       RepresentativeAuthority representatives,
       Clock clock) {
     this.pricing = pricing;
     this.noticeIssuer = noticeIssuer;
     this.allocation = allocation;
-    this.accounts = accounts;
     this.auditLog = auditLog;
-    this.stepUp = stepUp;
+    this.decisions = decisions;
     this.advisoryLock = advisoryLock;
     this.representatives = representatives;
     this.clock = clock;
@@ -211,13 +206,12 @@ public class OpsPricingService {
   @Transactional
   public AgreementApproveResponse approve(
       long operatorId, long agreementId, String ifMatch, HttpSession session) {
-    stepUp.require(session);
+    decisions.begin(operatorId, session, OperatorRole.BILLING);
     long expected = IfMatchVersion.parse(ifMatch);
     AgreementRow row = pricing.lockAgreement(agreementId).orElseThrow(OpsPricingService::notFound);
     if (row.createdByOperatorId() == operatorId && !representatives.holds(operatorId)) {
       throw new BusinessException(ErrorCode.SELF_APPROVAL_FORBIDDEN);
     }
-    requireActiveBilling(operatorId);
     if (row.version() != expected) {
       throw new BusinessException(ErrorCode.VERSION_CONFLICT);
     }
@@ -225,8 +219,6 @@ public class OpsPricingService {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     advisoryLock.lockForTransaction("billing:start-customer-event:" + row.trialEventId());
-    requireActiveBilling(operatorId);
-    stepUp.require(session);
     EventRow event = pricing.event(row.trialEventId()).orElseThrow();
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     if (now.isBefore(event.startsAt()) || !now.isBefore(event.endsAt())) {
@@ -287,11 +279,9 @@ public class OpsPricingService {
       String ifMatch,
       StartCustomerAgreementRevokeRequest body,
       HttpSession session) {
-    stepUp.require(session);
+    decisions.begin(operatorId, session, OperatorRole.BILLING);
     long expected = IfMatchVersion.parse(ifMatch);
     AgreementRow row = pricing.lockAgreement(agreementId).orElseThrow(OpsPricingService::notFound);
-    requireActiveBilling(operatorId);
-    stepUp.require(session);
     if (row.version() != expected) {
       throw new BusinessException(ErrorCode.VERSION_CONFLICT);
     }
@@ -323,12 +313,6 @@ public class OpsPricingService {
         true,
         noticeId,
         row.version() + 1);
-  }
-
-  private void requireActiveBilling(long operatorId) {
-    if (!accounts.isActiveWithRole(operatorId, OperatorRole.BILLING)) {
-      throw new BusinessException(ErrorCode.FORBIDDEN);
-    }
   }
 
   // 가격 변경 안내
