@@ -131,12 +131,20 @@ class AccountDisclosureIntegrationTest extends AccountDisclosureTestBase {
   @Test
   void 대기열에서_기다리는_사이_다시_받으면_나중_인증번호만_보낸다() throws Exception {
     CountDownLatch release = occupySenders();
-    perform("/api/auth/phone-verification", phoneBody(REGISTERED_PHONE));
+    MockHttpServletResponse first =
+        perform("/api/auth/phone-verification", phoneBody(REGISTERED_PHONE));
+    Set<Object> firstCodes = issuedCodes();
     rateLimiter.reset(AuthRateLimits.PHONE_SEND_INTERVAL, REGISTERED_PHONE);
-    perform("/api/auth/phone-verification", phoneBody(REGISTERED_PHONE));
+    MockHttpServletResponse second =
+        perform("/api/auth/phone-verification", phoneBody(REGISTERED_PHONE));
+    Set<Object> secondCodes = issuedCodes();
     release.countDown();
     awaitQueuedTasks();
 
+    assertThat(first.getStatus()).isEqualTo(202);
+    assertThat(second.getStatus()).isEqualTo(202);
+    assertThat(secondCodes).hasSameSizeAs(firstCodes);
+    assertThat(firstCodes.stream().filter(code -> !secondCodes.contains(code))).hasSize(1);
     assertThat(smsSender.sent()).filteredOn(m -> m.toPhone().equals(REGISTERED_PHONE)).hasSize(1);
     MockHttpServletResponse verified =
         perform(
@@ -157,6 +165,14 @@ class AccountDisclosureIntegrationTest extends AccountDisclosureTestBase {
     awaitQueuedTasks();
 
     assertThat(smsSender.sent()).filteredOn(m -> m.toPhone().equals(REGISTERED_PHONE)).isEmpty();
+  }
+
+  private Set<Object> issuedCodes() {
+    Set<Object> codes = new HashSet<>();
+    redisTemplate
+        .keys("sairo:phone-code:SIGNUP:*")
+        .forEach(key -> codes.add(redisTemplate.opsForHash().get(key, "codeHash")));
+    return codes;
   }
 
   private CountDownLatch occupySenders() throws Exception {

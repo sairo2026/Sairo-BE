@@ -131,6 +131,32 @@ class SlowRequestLogFilterTest {
   }
 
   @Test
+  void 나중에_답하는_요청은_답이_끝난_때의_상태와_시간과_추적_번호로_한_번만_남긴다() throws Exception {
+    MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/auth/login");
+    request.setAsyncSupported(true);
+    MockHttpServletResponse response = new MockHttpServletResponse();
+    new SlowRequestLogFilter(100)
+        .doFilter(
+            request,
+            response,
+            (req, res) -> {
+              req.setAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE, "/api/auth/login");
+              req.startAsync();
+            });
+    assertThat(appender.list).isEmpty();
+    MDC.remove(TraceIds.MDC_KEY);
+    pause(150);
+    response.setStatus(401);
+    request.getAsyncContext().complete();
+
+    assertThat(appender.list).hasSize(1);
+    assertThat(appender.list.get(0).getFormattedMessage())
+        .matches(
+            "slow request method=POST path=/api/auth/login status=401"
+                + " elapsedMs=(1[5-9]\\d|[2-9]\\d\\d|\\d{4,}) traceId=trace-1");
+  }
+
+  @Test
   void API_경로가_아닌_요청은_측정하지_않는다() throws Exception {
     MockHttpServletRequest request = new MockHttpServletRequest("GET", "/actuator/health");
 

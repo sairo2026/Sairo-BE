@@ -85,9 +85,12 @@ class AccountDisclosureOpenSignupIntegrationTest extends AccountDisclosureTestBa
                     "UPDATE email_verification_token SET issued_at = now() - interval '31"
                         + " minutes', expires_at = now() - interval '1 minute' WHERE email ="
                         + " 'late@example.com'");
-                perform(EMAIL_VERIFICATION, emailBody(UNKNOWN));
+                assertThat(perform(EMAIL_VERIFICATION, emailBody(UNKNOWN)).getStatus())
+                    .isEqualTo(202);
                 rateLimiter.reset(AuthRateLimits.EMAIL_SEND_INTERVAL, UNKNOWN);
-                return perform(EMAIL_VERIFICATION, emailBody(UNKNOWN));
+                assertThat(perform(EMAIL_VERIFICATION, emailBody(UNKNOWN)).getStatus())
+                    .isEqualTo(202);
+                return null;
               })
           .get(20, TimeUnit.SECONDS);
     } finally {
@@ -97,6 +100,13 @@ class AccountDisclosureOpenSignupIntegrationTest extends AccountDisclosureTestBa
     }
     awaitQueuedTasks();
 
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT superseded_at IS NOT NULL FROM email_verification_token WHERE email = ?"
+                    + " ORDER BY id",
+                Boolean.class,
+                UNKNOWN))
+        .containsExactly(true, false);
     assertThat(mailSender.sent()).extracting(m -> m.to()).doesNotContain("late@example.com");
     assertThat(mailSender.sent()).filteredOn(m -> m.to().equals(UNKNOWN)).hasSize(1);
     assertThat(

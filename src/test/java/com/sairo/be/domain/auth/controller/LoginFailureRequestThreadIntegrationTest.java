@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -14,6 +16,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -31,6 +34,7 @@ import org.springframework.test.context.DynamicPropertySource;
 class LoginFailureRequestThreadIntegrationTest extends AuthIntegrationTestBase {
 
   @LocalServerPort private int port;
+  @Autowired private MeterRegistry meterRegistry;
 
   @DynamicPropertySource
   static void settings(DynamicPropertyRegistry registry) {
@@ -59,6 +63,26 @@ class LoginFailureRequestThreadIntegrationTest extends AuthIntegrationTestBase {
       }
       assertThat(elapsed).isBetween(Duration.ofSeconds(5), Duration.ofSeconds(20));
     }
+    assertRecordedUntilAnswered(12);
+  }
+
+  private void assertRecordedUntilAnswered(int requests) throws Exception {
+    Timer latency = latency();
+    for (int i = 0; i < 100 && (latency == null || latency.count() < requests); i++) {
+      TimeUnit.MILLISECONDS.sleep(50);
+      latency = latency();
+    }
+    assertThat(latency).isNotNull();
+    assertThat(latency.count()).isEqualTo(requests);
+    assertThat(latency.mean(TimeUnit.MILLISECONDS)).isGreaterThanOrEqualTo(4_900);
+  }
+
+  private Timer latency() {
+    return meterRegistry
+        .find("sairo_request_latency")
+        .tag("group", "auth")
+        .tag("kind", "write")
+        .timer();
   }
 
   private HttpRequest login(int index) {
