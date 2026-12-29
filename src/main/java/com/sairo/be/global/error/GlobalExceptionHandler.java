@@ -42,6 +42,7 @@ import tools.jackson.databind.exc.MismatchedInputException;
 public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
   private static final String OBJECT_NOT_IN_PREREQUISITE_STATE = "55000";
+  private static final java.util.Set<String> LOCK_CONFLICTS = java.util.Set.of("40P01", "55P03");
   private static final int MAX_CAUSE_DEPTH = 32;
   private static final long OUTAGE_RETRY_AFTER_SECONDS = 5;
   private static final java.util.Set<String> NOT_PROCESSED_SQL_STATES =
@@ -109,6 +110,13 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             TraceIds.currentOrNew(),
             OBJECT_NOT_IN_PREREQUISITE_STATE);
         return respond(ErrorCode.INVALID_TRANSITION);
+      }
+      if (cause instanceof SQLException sql && LOCK_CONFLICTS.contains(sql.getSQLState())) {
+        log.warn(
+            "DB 잠금이 다른 처리와 겹쳤다. traceId={} sqlState={}",
+            TraceIds.currentOrNew(),
+            sql.getSQLState());
+        return respond(ErrorCode.VERSION_CONFLICT);
       }
       cause = cause.getCause();
     }

@@ -14,6 +14,7 @@ import com.sairo.be.domain.visit.dto.response.ApproverConditionResponse.PrivacyN
 import com.sairo.be.domain.visit.dto.response.ApproverConditionResponse.WindowView;
 import com.sairo.be.domain.visit.entity.ConditionStatus;
 import com.sairo.be.domain.visit.entity.ConsentGuestNoticeAck;
+import com.sairo.be.domain.visit.entity.CoordinationStatus;
 import com.sairo.be.domain.visit.entity.InputSource;
 import com.sairo.be.domain.visit.entity.PropertyAccessApproval;
 import com.sairo.be.domain.visit.entity.RescheduleTriggerType;
@@ -29,6 +30,7 @@ import com.sairo.be.domain.visit.repository.VisitApproverConditionRepository;
 import com.sairo.be.domain.visit.repository.VisitApproverPropertyLinkRepository;
 import com.sairo.be.domain.visit.repository.VisitApproverPropertyLinkRepository.LinkHead;
 import com.sairo.be.domain.visit.repository.VisitCoordinationRepository;
+import com.sairo.be.domain.visit.repository.VisitLockRepository;
 import com.sairo.be.domain.visit.service.ApproverConditionEvaluator.Violation;
 import com.sairo.be.domain.visit.service.ApproverConditionParser.Mode;
 import com.sairo.be.domain.visit.service.ApproverConditionParser.Parsed;
@@ -49,7 +51,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
-import java.util.TreeSet;
+import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -70,6 +72,9 @@ public class ApproverConditionService {
   private final ConfirmedVisitRepository confirmedVisits;
   private final VisitCoordinationRepository coordinationRepository;
   private final CoordinationStatusService statusService;
+  private final ScheduleOutcomeService outcomeService;
+  private final VisitScheduleLocks locks;
+  private final VisitLockRepository lockRepository;
   private final ConsentGuestNoticeAckRepository ackRepository;
   private final PropertyReferenceService propertyReferences;
   private final ApproverLinkNoticeProvider noticeProvider;
@@ -93,6 +98,9 @@ public class ApproverConditionService {
       ConfirmedVisitRepository confirmedVisits,
       VisitCoordinationRepository coordinationRepository,
       CoordinationStatusService statusService,
+      ScheduleOutcomeService outcomeService,
+      VisitScheduleLocks locks,
+      VisitLockRepository lockRepository,
       ConsentGuestNoticeAckRepository ackRepository,
       PropertyReferenceService propertyReferences,
       ApproverLinkNoticeProvider noticeProvider,
@@ -115,6 +123,9 @@ public class ApproverConditionService {
     this.confirmedVisits = confirmedVisits;
     this.coordinationRepository = coordinationRepository;
     this.statusService = statusService;
+    this.outcomeService = outcomeService;
+    this.locks = locks;
+    this.lockRepository = lockRepository;
     this.ackRepository = ackRepository;
     this.propertyReferences = propertyReferences;
     this.noticeProvider = noticeProvider;
@@ -173,6 +184,8 @@ public class ApproverConditionService {
       StaffPrincipal principal, Long propertyId, Long approvalId, JsonNode body) {
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     access.requireAgentOrOwner(principal);
+    access.requireReadableProperty(principal, propertyId);
+    Set<Long> offices = lockOffices(approvalId, principal.officeId());
     PropertyAccessApproval approval = access.lock(principal, propertyId, approvalId);
     Parsed parsed = ApproverConditionParser.parse(body, Mode.PROXY);
     Instant now = now();
@@ -185,6 +198,7 @@ public class ApproverConditionService {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     return save(
+        offices,
         approval,
         parsed,
         InputSource.PROXY,
@@ -236,6 +250,7 @@ public class ApproverConditionService {
     LinkHead head = linkResolver.resolve(token, clientIp);
     Parsed parsed = ApproverConditionParser.parse(body, Mode.LINK_SAVE);
     GuestLinkConsentInput.Claim claim = GuestLinkConsentInput.parse(body);
+    Set<Long> offices = lockOffices(head.getApprovalId());
     PropertyAccessApproval approval = lockForLinkWrite(head);
     ApproverLinkNoticeProvider.Notice notice = noticeProvider.current();
     if (!notice.noticeVersion().equals(parsed.acknowledgedNoticeVersion())) {
@@ -255,7 +270,17 @@ public class ApproverConditionService {
           active.get(), parsed.normalizedRanges(), parsed.dateRuleReplacedCount(), notice);
     }
     return save(
-        approval, parsed, InputSource.DIRECT, null, head.getId(), null, notice, consent, now, null);
+        offices,
+        approval,
+        parsed,
+        InputSource.DIRECT,
+        null,
+        head.getId(),
+        null,
+        notice,
+        consent,
+        now,
+        null);
   }
 
   /** 승인자 세션으로 조건 새 버전을 등록한다. 입력한 프로필을 조건 버전과 안내 확인 기록에 남긴다. */
@@ -264,6 +289,8 @@ public class ApproverConditionService {
       Long profileId, Long approvalId, JsonNode body, String idempotencyKey) {
     Parsed parsed = ApproverConditionParser.parse(body, Mode.LINK_SAVE);
     GuestLinkConsentInput.Claim claim = GuestLinkConsentInput.parse(body);
+    portalAccess.primary(profileId, approvalId);
+    Set<Long> offices = lockOffices(approvalId);
     PropertyAccessApproval approval = portalAccess.lockForWrite(profileId, approvalId);
     ApproverLinkNoticeProvider.Notice notice = noticeProvider.current();
     if (!notice.noticeVersion().equals(parsed.acknowledgedNoticeVersion())) {
@@ -282,7 +309,17 @@ public class ApproverConditionService {
           active.get(), parsed.normalizedRanges(), parsed.dateRuleReplacedCount(), notice);
     }
     return save(
-        approval, parsed, InputSource.DIRECT, null, null, profileId, notice, consent, now, null);
+        offices,
+        approval,
+        parsed,
+        InputSource.DIRECT,
+        null,
+        null,
+        profileId,
+        notice,
+        consent,
+        now,
+        null);
   }
 
   @Transactional
@@ -309,7 +346,7 @@ public class ApproverConditionService {
       String failureCode,
       int affectedItemCount) {}
 
-  /** 일괄 적용의 출입승인 한 건이다. 출입승인마다 독립 트랜잭션이며 이 출입승인의 잠금 키 하나만 잡는다. 영향 방문이 있는데 확인 목록에 없으면 적용하지 않는다. */
+  /** 일괄 적용의 출입승인 한 건이다. 출입승인마다 독립 트랜잭션이며 다른 출입승인은 잠그지 않는다. 영향 방문이 있는데 확인 목록에 없으면 적용하지 않는다. */
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public BulkItemOutcome applyBulkItem(
       Long profileId,
@@ -321,6 +358,7 @@ public class ApproverConditionService {
     if (!profileRepository.isLinked(profileId, approvalId)) {
       return new BulkItemOutcome("FAILED", null, null, "NOT_LINKED", 0);
     }
+    Set<Long> offices = lockOffices(approvalId);
     advisoryLock.lockForTransaction(ApprovalAccess.lockKey(approvalId));
     Optional<PropertyAccessApproval> locked = approvalRepository.findForUpdateById(approvalId);
     if (locked.isEmpty() || !profileRepository.isLinked(profileId, approvalId)) {
@@ -350,6 +388,7 @@ public class ApproverConditionService {
             notice.noticeVersion());
     ApproverConditionResponse saved =
         save(
+            offices,
             approval,
             acknowledged,
             InputSource.DIRECT,
@@ -400,7 +439,12 @@ public class ApproverConditionService {
     return approval;
   }
 
+  private Set<Long> lockOffices(Long approvalId, Long... officeIds) {
+    return locks.offices(lockRepository.upcomingOfApproval(approvalId, now()), officeIds);
+  }
+
   private ApproverConditionResponse save(
+      Set<Long> offices,
       PropertyAccessApproval approval,
       Parsed parsed,
       InputSource source,
@@ -412,6 +456,10 @@ public class ApproverConditionService {
       Instant now,
       Long actorMembershipId) {
     ConditionSpec spec = parsed.spec();
+    List<Long> coordinationIds = lockRepository.upcomingOfApproval(approval.getId(), now);
+    if (!locks.coordinations(offices, coordinationIds, null)) {
+      throw new BusinessException(ErrorCode.VERSION_CONFLICT);
+    }
     List<Violation> violations =
         ApproverConditionEvaluator.evaluate(
             spec, confirmedVisits.findByApproval(approval.getId()), now);
@@ -481,30 +529,36 @@ public class ApproverConditionService {
             now);
       }
     }
-    markImpact(violations, source, actorMembershipId);
+    markImpact(
+        coordinationIds,
+        violations,
+        source == InputSource.PROXY ? StatusChangeSource.STAFF : StatusChangeSource.APPROVER,
+        actorMembershipId);
     return response(saved, parsed.normalizedRanges(), parsed.dateRuleReplacedCount(), notice);
   }
 
-  private void markImpact(List<Violation> violations, InputSource source, Long actorMembershipId) {
-    if (violations.isEmpty()) {
-      return;
-    }
-    TreeSet<Long> coordinationIds = new TreeSet<>();
+  private void markImpact(
+      List<Long> coordinationIds,
+      List<Violation> violations,
+      StatusChangeSource source,
+      Long actorMembershipId) {
+    Set<Long> broken = new HashSet<>();
     for (Violation violation : violations) {
-      coordinationIds.add(violation.visit().coordinationId());
+      broken.add(violation.visit().coordinationId());
       confirmedVisits.recordConditionChangeNotice(
           violation.visit().requestId(), violation.visit().applicantMembershipId());
     }
     for (Long coordinationId : coordinationIds) {
       VisitCoordination coordination =
-          coordinationRepository.findForUpdateById(coordinationId).orElse(null);
-      if (coordination != null
-          && coordination.getStatus()
-              == com.sairo.be.domain.visit.entity.CoordinationStatus.CONFIRMED) {
+          coordinationRepository.findById(coordinationId).orElseThrow();
+      if (coordination.isRescheduledByVisitCheck()) {
+        outcomeService.settle(coordination, source, actorMembershipId, IMPACT_REASON);
+      } else if (broken.contains(coordinationId)
+          && coordination.getStatus() == CoordinationStatus.CONFIRMED) {
         statusService.raiseReschedule(
             coordination,
             RescheduleTriggerType.SCHEDULE_CHANGED,
-            source == InputSource.PROXY ? StatusChangeSource.STAFF : StatusChangeSource.APPROVER,
+            source,
             actorMembershipId,
             IMPACT_REASON);
       }
