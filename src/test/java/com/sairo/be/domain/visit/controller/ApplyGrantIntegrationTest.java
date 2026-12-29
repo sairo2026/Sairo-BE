@@ -11,6 +11,7 @@ import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.LockProbe;
 import com.sairo.be.support.VisitOutcomeTestBase;
 import com.sairo.be.support.fixture.BillingFixtures;
 import com.sairo.be.support.fixture.TestData;
@@ -694,6 +695,58 @@ class ApplyGrantIntegrationTest extends VisitOutcomeTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.items[0].state").value("EXPIRED"))
         .andExpect(jsonPath("$.items[0].revokedAt").doesNotExist());
+  }
+
+  @Test
+  void 보관은_승인을_기다리는_동안_매물과_허용과_조율을_잡지_않는다() throws Exception {
+    CrossRequest c = crossRequest();
+    RequestFixture owner = c.granted().owner();
+    cancel(owner.cookie(), owner.coordinationId(), "{\"reason\":\"매물 거래 종료\"}")
+        .andExpect(status().isOk());
+    LockProbe probe = new LockProbe(jdbcTemplate, transactionManager);
+
+    probe
+        .waiting(
+            () -> probe.lockRow("property_access_approval", owner.approvalId()),
+            () ->
+                mockMvc.perform(deleteAs("/api/properties/" + owner.propertyId(), owner.cookie())),
+            () -> {
+              probe.requireFree("property", owner.propertyId());
+              probe.requireFree("visit_property_apply_grant", c.granted().grantId());
+              probe.requireFree("visit_coordination", c.coordinationId());
+            })
+        .andExpect(status().isNoContent());
+
+    assertThat(requestStatus(c.requestId())).isEqualTo("EXPIRED");
+  }
+
+  @Test
+  void 철회는_신청_허용을_기다리는_동안_다른_사무소의_조율을_잡지_않는다() throws Exception {
+    CrossRequest c = crossRequest();
+    RequestFixture owner = c.granted().owner();
+    long version = coordinationVersion(owner.coordinationId());
+    LockProbe probe = new LockProbe(jdbcTemplate, transactionManager);
+
+    probe
+        .waiting(
+            () -> probe.lockRow("visit_property_apply_grant", c.granted().grantId()),
+            () ->
+                postVersioned(
+                    coordinationUrl(owner.coordinationId()) + "/access-revocations",
+                    "{\"approvalId\":"
+                        + owner.approvalId()
+                        + ",\"revokedAt\":\""
+                        + minutesAgo(1)
+                        + "\",\"revocationReason\":\"점유자 요청\"}",
+                    owner.cookie(),
+                    version),
+            () -> {
+              probe.requireFree("visit_coordination", c.coordinationId());
+              probe.requireFree("visit_coordination", owner.coordinationId());
+            })
+        .andExpect(status().isOk());
+
+    assertThat(requestStatus(c.requestId())).isEqualTo("EXPIRED");
   }
 
   @Test

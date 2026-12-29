@@ -26,6 +26,7 @@ import com.sairo.be.domain.visit.repository.ScheduleResultRepository;
 import com.sairo.be.domain.visit.repository.ScheduleResultRepository.ItemHead;
 import com.sairo.be.domain.visit.repository.VisitCandidatePropertyRepository;
 import com.sairo.be.domain.visit.repository.VisitCoordinationRepository;
+import com.sairo.be.domain.visit.repository.VisitLockRepository;
 import com.sairo.be.domain.visit.repository.VisitRequestRepository;
 import com.sairo.be.domain.visit.service.ScheduleStateService.ItemState;
 import com.sairo.be.domain.visit.service.ScheduleStateService.Plan;
@@ -43,6 +44,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -72,6 +75,8 @@ public class CoordinationDisruptionService {
   private final ScheduleStateService stateService;
   private final CustomerReferenceService customerReferences;
   private final ApplyGrantService grantService;
+  private final VisitScheduleLocks locks;
+  private final VisitLockRepository lockRepository;
   private final Clock clock;
 
   public CoordinationDisruptionService(
@@ -88,6 +93,8 @@ public class CoordinationDisruptionService {
       ScheduleStateService stateService,
       CustomerReferenceService customerReferences,
       ApplyGrantService grantService,
+      VisitScheduleLocks locks,
+      VisitLockRepository lockRepository,
       Clock clock) {
     this.access = access;
     this.coordinationRepository = coordinationRepository;
@@ -102,6 +109,8 @@ public class CoordinationDisruptionService {
     this.stateService = stateService;
     this.customerReferences = customerReferences;
     this.grantService = grantService;
+    this.locks = locks;
+    this.lockRepository = lockRepository;
     this.clock = clock;
   }
 
@@ -243,19 +252,16 @@ public class CoordinationDisruptionService {
     if (revokedAt.toInstant().isAfter(now)) {
       throw CustomerInput.invalid("revokedAt", FieldErrorCode.OUT_OF_RANGE, "미래 시각은 입력할 수 없습니다.");
     }
+    access.view(principal, coordinationId);
+    boolean known = ownApproval(principal, coordinationId, approvalId).isPresent();
+    boolean unchanged = !known || lockForRevocation(principal, coordinationId, approvalId);
     VisitCoordination coordination = locked(principal, coordinationId, expectedVersion);
-    Set<Long> ownProperties =
-        new java.util.HashSet<>(
-            candidateRepository
-                .findByCoordinationIdOrderBySortOrderAscIdAsc(coordinationId)
-                .stream()
-                .filter(candidate -> candidate.getPropertyOfficeId().equals(principal.officeId()))
-                .map(VisitCandidateProperty::getPropertyId)
-                .toList());
+    if (!unchanged) {
+      throw BusinessException.versionConflict(coordination.getVersion());
+    }
     PropertyAccessApproval approval =
-        approvalRepository
-            .findForUpdateById(approvalId)
-            .filter(found -> ownProperties.contains(found.getPropertyId()))
+        ownApproval(principal, coordinationId, approvalId)
+            .filter(found -> known)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     if (!approval.isRevoked()) {
       approval.revoke(
@@ -285,6 +291,29 @@ public class CoordinationDisruptionService {
         approval.getRevokedByUserId(),
         coordination.getStatus().name(),
         coordination.getVersion());
+  }
+
+  private boolean lockForRevocation(
+      StaffPrincipal principal, Long coordinationId, Long approvalId) {
+    Set<Long> offices =
+        locks.offices(lockRepository.pendingOfApproval(approvalId), principal.officeId());
+    locks.approvals(List.of(approvalId));
+    grantService.lockUnrevoked(approvalId);
+    Set<Long> coordinationIds = new TreeSet<>(lockRepository.pendingOfApproval(approvalId));
+    coordinationIds.add(coordinationId);
+    return locks.coordinations(offices, coordinationIds, null);
+  }
+
+  private Optional<PropertyAccessApproval> ownApproval(
+      StaffPrincipal principal, Long coordinationId, Long approvalId) {
+    Set<Long> ownProperties =
+        candidateRepository.findByCoordinationIdOrderBySortOrderAscIdAsc(coordinationId).stream()
+            .filter(candidate -> candidate.getPropertyOfficeId().equals(principal.officeId()))
+            .map(VisitCandidateProperty::getPropertyId)
+            .collect(Collectors.toSet());
+    return approvalRepository
+        .findById(approvalId)
+        .filter(found -> ownProperties.contains(found.getPropertyId()));
   }
 
   private boolean usesApproval(Long coordinationId, Long approvalId, Instant now) {

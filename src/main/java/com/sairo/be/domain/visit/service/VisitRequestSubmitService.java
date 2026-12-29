@@ -85,6 +85,7 @@ public class VisitRequestSubmitService {
   private final CoordinationStatusService coordinationStatus;
   private final ApplyGrantPort applyGrants;
   private final AdvisoryLock advisoryLock;
+  private final VisitScheduleLocks locks;
   private final RequestRateLimiter rateLimiter;
   private final EntityManager entityManager;
   private final Clock clock;
@@ -104,6 +105,7 @@ public class VisitRequestSubmitService {
       CoordinationStatusService coordinationStatus,
       ApplyGrantPort applyGrants,
       AdvisoryLock advisoryLock,
+      VisitScheduleLocks locks,
       RequestRateLimiter rateLimiter,
       EntityManager entityManager,
       Clock clock) {
@@ -121,6 +123,7 @@ public class VisitRequestSubmitService {
     this.coordinationStatus = coordinationStatus;
     this.applyGrants = applyGrants;
     this.advisoryLock = advisoryLock;
+    this.locks = locks;
     this.rateLimiter = rateLimiter;
     this.entityManager = entityManager;
     this.clock = clock;
@@ -184,6 +187,7 @@ public class VisitRequestSubmitService {
     PropertyAccessApproval approval = usableApproval(property.propertyId(), now, crossOffice);
     entityManager.clear();
 
+    locks.offices(List.of(), principal.officeId());
     advisoryLock.lockAllForTransaction(
         List.of(
             memberQuotaLockKey(principal.membershipId()),

@@ -93,7 +93,10 @@ public class VisitCoordinationHandover implements MemberWorkHandover {
     if (ids.isEmpty()) {
       return 0;
     }
-    advisoryLock.lockForTransaction(ScheduleLockKeys.manager(officeId, toMembershipId));
+    advisoryLock.lockAllForTransaction(
+        List.of(
+            ScheduleLockKeys.manager(officeId, fromMembershipId),
+            ScheduleLockKeys.manager(officeId, toMembershipId)));
     int changed = 0;
     for (Long id : ids) {
       VisitCoordination coordination =

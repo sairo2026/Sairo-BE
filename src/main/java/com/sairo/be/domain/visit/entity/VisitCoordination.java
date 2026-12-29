@@ -165,6 +165,12 @@ public class VisitCoordination {
         at);
   }
 
+  public boolean isRescheduledByVisitCheck() {
+    return status == CoordinationStatus.RESCHEDULE_REQUIRED
+        && (rescheduleTriggerType == RescheduleTriggerType.ACCESS_REVOKED
+            || rescheduleTriggerType == RescheduleTriggerType.SCHEDULE_CHANGED);
+  }
+
   public void attachCustomer(Long customerId, Instant at) {
     if (this.customerId != null
         || customerId == null

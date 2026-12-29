@@ -21,5 +21,6 @@ public class VisitRequestExpiryScheduler {
   @SchedulerLock(name = "visit-request-expiry", lockAtMostFor = "PT15M", lockAtLeastFor = "PT1M")
   public void run() {
     expiryService.expireOverdue();
+    expiryService.recoverPassedReschedules();
   }
 }

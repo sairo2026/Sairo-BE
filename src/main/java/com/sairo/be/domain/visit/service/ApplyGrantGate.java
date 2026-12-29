@@ -4,6 +4,7 @@ import com.sairo.be.domain.visit.repository.ApplyGrantRepository;
 import com.sairo.be.global.port.ApplyGrantPort;
 import java.time.Clock;
 import java.util.Optional;
+import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -31,7 +32,12 @@ public class ApplyGrantGate implements ApplyGrantPort {
   }
 
   @Override
-  public int revokeForArchivedProperty(Long propertyId) {
-    return applyGrantService.revokeForArchivedProperty(propertyId);
+  public Set<Long> lockForArchive(Long ownerOfficeId, Long propertyId) {
+    return applyGrantService.lockForArchive(ownerOfficeId, propertyId);
+  }
+
+  @Override
+  public int revokeForArchivedProperty(Long propertyId, Set<Long> lockedGrantIds) {
+    return applyGrantService.revokeForArchivedProperty(propertyId, lockedGrantIds);
   }
 }
