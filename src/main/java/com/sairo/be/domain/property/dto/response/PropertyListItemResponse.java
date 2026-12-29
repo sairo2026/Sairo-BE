@@ -1,6 +1,7 @@
 package com.sairo.be.domain.property.dto.response;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -26,7 +27,12 @@ public record PropertyListItemResponse(
     OffsetDateTime updatedAt,
     Long officeId,
     OffsetDateTime createdAt,
-    Long version) {
+    Long version,
+    @Schema(nullable = true) BigDecimal exclusiveAreaSqm,
+    @Schema(nullable = true) BigDecimal commonAreaSqm,
+    @Schema(nullable = true) BigDecimal supplyAreaSqm,
+    @Schema(nullable = true) BigDecimal landAreaSqm,
+    @Schema(nullable = true) BigDecimal grossFloorAreaSqm) {
 
   public record ActiveOfferSummary(
       String dealType,

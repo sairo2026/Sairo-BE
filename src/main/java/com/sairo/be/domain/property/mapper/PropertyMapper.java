@@ -84,7 +84,12 @@ public final class PropertyMapper {
         TimeRules.toDisplayOffset(row.updatedAt()),
         row.officeId(),
         TimeRules.toDisplayOffset(row.createdAt()),
-        row.version());
+        row.version(),
+        row.exclusiveAreaSqm(),
+        row.commonAreaSqm(),
+        row.supplyAreaSqm(),
+        row.landAreaSqm(),
+        row.grossFloorAreaSqm());
   }
 
   public static PropertyDetailResponse toDetail(PropertyView view) {

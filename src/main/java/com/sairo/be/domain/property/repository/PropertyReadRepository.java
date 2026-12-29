@@ -34,7 +34,9 @@ public class PropertyReadRepository {
           + " c.name AS category_name, p.registration_stage, p.managing_membership_id,"
           + " u.name AS manager_name, (u.account_status = 'WITHDRAWN') AS manager_withdrawn,"
           + " m.withdrawn_alias_no, p.occupancy_status, p.reference_lease_end_date,"
-          + " p.reference_lease_end_source, p.memo, p.created_at, p.updated_at, p.version";
+          + " p.reference_lease_end_source, p.memo, p.created_at, p.updated_at, p.version,"
+          + " p.exclusive_area_sqm, p.common_area_sqm, p.supply_area_sqm, p.land_area_sqm,"
+          + " p.gross_floor_area_sqm";
 
   private static final String LIST_JOINS =
       " FROM property p JOIN property_category c ON c.id = p.category_id"
@@ -140,7 +142,12 @@ public class PropertyReadRepository {
       String memo,
       Instant createdAt,
       Instant updatedAt,
-      long version) {}
+      long version,
+      BigDecimal exclusiveAreaSqm,
+      BigDecimal commonAreaSqm,
+      BigDecimal supplyAreaSqm,
+      BigDecimal landAreaSqm,
+      BigDecimal grossFloorAreaSqm) {}
 
   public record OfferRow(
       long propertyId,
@@ -870,7 +877,12 @@ public class PropertyReadRepository {
         rs.getString("memo"),
         rs.getObject("created_at", java.time.OffsetDateTime.class).toInstant(),
         rs.getObject("updated_at", java.time.OffsetDateTime.class).toInstant(),
-        rs.getLong("version"));
+        rs.getLong("version"),
+        rs.getBigDecimal("exclusive_area_sqm"),
+        rs.getBigDecimal("common_area_sqm"),
+        rs.getBigDecimal("supply_area_sqm"),
+        rs.getBigDecimal("land_area_sqm"),
+        rs.getBigDecimal("gross_floor_area_sqm"));
   }
 
   public Map<Long, List<OfferRow>> findActiveOffers(Collection<Long> propertyIds) {
