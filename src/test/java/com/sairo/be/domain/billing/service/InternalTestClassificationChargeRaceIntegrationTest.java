@@ -16,6 +16,7 @@ import com.sairo.be.domain.ops.dto.request.OpsInternalTestRequests.InternalTestO
 import com.sairo.be.domain.ops.service.OpsInternalTestService;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.PaymentGateway.ChargeCommand;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
 import com.sairo.be.global.port.stub.StubPaymentGateway;
 import com.sairo.be.global.security.OperatorStepUpState;
@@ -59,7 +60,6 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** 내부 시험 분류·해제가 자동 청구, 재시도, 첫 결제, 환불과 겹치는 순서를 재현한다. 결제대행사는 모의 구현만 쓴다. */
 @IntegrationTest
 class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegrationTestBase {
 
@@ -743,7 +743,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     assertThat(gateway.charges()).hasSize(1);
     assertThat(stopped).isEqualTo(ErrorCode.PAYMENT_VERIFYING);
     assertThat(invoiceStatus(invoiceId)).isEqualTo("PAID");
-    assertThat(count("SELECT count(*) FROM billing_charge_attempt")).isEqualTo(2);
+    assertThat(count("SELECT count(*) FROM billing_charge_attempt")).isEqualTo(1);
     assertThat(count("SELECT count(*) FROM billing_charge_attempt WHERE result = 'SUCCESS'"))
         .isEqualTo(1);
   }
@@ -790,6 +790,131 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     assertThat(gateway.charges()).isEmpty();
     assertThat(stopped).isEqualTo(ErrorCode.PAYMENT_VERIFYING);
     assertThat(invoiceStatus(invoiceId)).isEqualTo("PROCESSING");
+  }
+
+  private void loseLockAndConfirmOrderMissing(long invoiceId) {
+    loseSendLock(invoiceId);
+    ageAttempts(Duration.ofHours(2));
+    jobService.recoverInterruptedCharges(Instant.now());
+    jobService.runReconciliation();
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("FAILED");
+    makeRetryDue();
+  }
+
+  private void makeRetryDue() {
+    jdbcTemplate.update("UPDATE billing_invoice SET next_retry_at = now() - interval '1 minute'");
+  }
+
+  private long sentOrders() {
+    return gateway.charges().stream().map(ChargeCommand::orderId).distinct().count();
+  }
+
+  private long sentIdempotencyKeys() {
+    return gateway.charges().stream().map(ChargeCommand::idempotencyKey).distinct().count();
+  }
+
+  @Test
+  void 마지막_확인_뒤_멈추고_잠금까지_잃은_요청은_재결제와_같은_주문과_멱등키로만_나간다() {
+    Due due = renewalDue();
+    long invoiceId = invoice(due, "UNBILLED");
+    beforeFirstChargeIsSent(
+        () -> {
+          loseLockAndConfirmOrderMissing(invoiceId);
+          jobService.runRetries(Instant.now());
+        });
+
+    chargeService.chargeScheduledRenewal(invoiceId);
+
+    assertThat(gateway.charges()).hasSize(2);
+    assertThat(sentOrders()).isEqualTo(1);
+    assertThat(sentIdempotencyKeys()).isEqualTo(1);
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("PAID");
+    assertThat(count("SELECT count(*) FROM billing_charge_attempt WHERE result = 'SUCCESS'"))
+        .isEqualTo(1);
+  }
+
+  @Test
+  void 늦게_깨어난_요청의_거절은_다시_보낸_같은_주문을_실패로_닫지_않는다() {
+    Due due = renewalDue();
+    long invoiceId = invoice(due, "UNBILLED");
+    beforeFirstChargeIsSent(
+        () -> {
+          loseLockAndConfirmOrderMissing(invoiceId);
+          gateway.respondWith(PaymentStatus.VERIFYING);
+          jobService.runRetries(Instant.now());
+          gateway.respondWith(PaymentStatus.FAILED);
+        });
+
+    chargeService.chargeScheduledRenewal(invoiceId);
+
+    assertThat(sentOrders()).isEqualTo(1);
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("VERIFYING");
+    gateway.resolve(orderOf(invoiceId), PaymentStatus.SUCCEEDED);
+    jobService.runReconciliation();
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("PAID");
+  }
+
+  @Test
+  void 카드사가_거절한_뒤의_재시도는_새_주문과_새_멱등키로_보낸다() {
+    Due due = renewalDue();
+    gateway.respondWith(PaymentStatus.FAILED);
+    jobService.runRenewals(Instant.now());
+    long invoiceId = onlyInvoice();
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("FAILED");
+    makeRetryDue();
+    gateway.respondWith(PaymentStatus.SUCCEEDED);
+
+    jobService.runRetries(Instant.now());
+
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("PAID");
+    assertThat(sentOrders()).isEqualTo(2);
+    assertThat(sentIdempotencyKeys()).isEqualTo(2);
+    assertThat(classified(due)).isFalse();
+  }
+
+  @Test
+  void 주문_없음으로_닫힌_결제를_다시_보내도_자동_재시도_간격은_줄지_않는다() {
+    Due due = renewalDue();
+    long invoiceId = invoice(due, "UNBILLED");
+    gateway.respondWith(PaymentStatus.VERIFYING);
+    chargeService.chargeScheduledRenewal(invoiceId);
+    for (String overdue : List.of("1 hour", "4 hours")) {
+      gateway.forgetOrder(orderOf(invoiceId));
+      ageAttempts(Duration.ofHours(2));
+      jdbcTemplate.update(
+          "UPDATE billing_invoice SET due_at = now() - CAST(? AS interval)", overdue);
+      jobService.runReconciliation();
+      assertThat(
+              count(
+                  "SELECT EXTRACT(EPOCH FROM next_retry_at - due_at)::bigint"
+                      + " FROM billing_invoice WHERE id = ?",
+                  invoiceId))
+          .isEqualTo(
+              ("1 hour".equals(overdue) ? Duration.ofHours(1) : Duration.ofDays(3)).toSeconds());
+      makeRetryDue();
+      jobService.runRetries(Instant.now());
+      assertThat(invoiceStatus(invoiceId)).isEqualTo("VERIFYING");
+    }
+  }
+
+  @Test
+  void 승인_요청이_끝나기_전에_조회된_성공은_요청이_끝난_뒤에_확정한다() {
+    Due due = renewalDue();
+    long invoiceId = invoice(due, "UNBILLED");
+    AtomicReference<String> whileSending = new AtomicReference<>();
+    beforeFirstChargeIsSent(
+        () -> {
+          jdbcTemplate.update("UPDATE billing_charge_attempt SET result = 'VERIFYING'");
+          jdbcTemplate.update("UPDATE billing_invoice SET status = 'VERIFYING'");
+          gateway.resolve(orderOf(invoiceId), PaymentStatus.SUCCEEDED);
+          jobService.runReconciliation();
+          whileSending.set(invoiceStatus(invoiceId));
+        });
+
+    chargeService.chargeScheduledRenewal(invoiceId);
+
+    assertThat(whileSending.get()).isEqualTo("VERIFYING");
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("PAID");
   }
 
   private long refund(Due due, long invoiceId) {

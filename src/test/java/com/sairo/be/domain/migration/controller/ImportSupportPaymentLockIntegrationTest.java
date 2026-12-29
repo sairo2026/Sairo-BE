@@ -426,4 +426,29 @@ class ImportSupportPaymentLockIntegrationTest extends SupportIntegrationTestBase
 
     assertThat(supportStatus(requestId)).isEqualTo("PAID");
   }
+
+  @Test
+  void 도입_지원_결제를_보내는_동안_조회가_성공해도_확정과_분류를_미룬다() throws Exception {
+    AtomicInteger settled = new AtomicInteger(-1);
+    AtomicReference<Optional<ErrorCode>> refused = new AtomicReference<>(Optional.empty());
+    doAnswer(
+            invocation -> {
+              paymentGateway.resolve(orderId(), PaymentStatus.SUCCEEDED);
+              settled.set(
+                  CompletableFuture.supplyAsync(payments::settleUnfinished)
+                      .get(5, TimeUnit.SECONDS));
+              refused.set(
+                  Optional.ofNullable(
+                      CompletableFuture.supplyAsync(this::classify).get(5, TimeUnit.SECONDS)));
+              return invocation.callRealMethod();
+            })
+        .when(spiedGateway)
+        .confirm(any());
+
+    confirm().andExpect(status().isOk()).andExpect(jsonPath("$.status").value("PAID"));
+
+    assertThat(settled).hasValue(0);
+    assertThat(refused.get()).contains(ErrorCode.PAYMENT_VERIFYING);
+    assertThat(classify()).isNull();
+  }
 }

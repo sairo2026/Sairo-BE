@@ -8,6 +8,7 @@ import base64
 import gzip
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -111,7 +112,7 @@ RULE
     done ;;
   "run --rm -i "*)
     IFS= read -r opening || true
-    if [[ "${opening}" == *"LOCK TABLE public.shedlock, public.import_batch, public.billing_charge_attempt, public.refund_request IN SHARE ROW EXCLUSIVE MODE NOWAIT;"* ]]; then
+    if [[ "${opening}" == *"LOCK TABLE public.shedlock, public.import_batch, public.billing_charge_attempt, public.refund_request, public.system_job_run IN SHARE ROW EXCLUSIVE MODE NOWAIT;"* ]]; then
       while IFS= read -r line; do
         if [[ "${line}" == "SELECT 'opened:'"*";" ]]; then break; fi
       done
@@ -136,7 +137,16 @@ RULE
     { printf '%s\n' "${opening}"; cat; } > "${STUB_DIR}/psql-last-input"
     echo "${PGUSER:-}" >> "${STUB_DIR}/psql-users"
     echo "${PGPASSWORD:-}" >> "${STUB_DIR}/psql-passwords"
-    if grep -q "FROM public.import_batch b" "${STUB_DIR}/psql-last-input"; then
+    if grep -q "WHERE l.name = 'billing-cycle'" "${STUB_DIR}/psql-last-input"; then
+      echo "BILLING CYCLE checked" >> "${STUB_DIR}/docker.log"
+      answers="${STUB_DIR}/billing-cycle"
+      if [ -s "${answers}" ]; then
+        head -n 1 "${answers}"
+        if [ "$(wc -l < "${answers}")" -gt 1 ]; then sed -i 1d "${answers}"; fi
+      else
+        echo "billing-cycle:idle"
+      fi
+    elif grep -q "FROM public.import_batch b" "${STUB_DIR}/psql-last-input"; then
       answers="${STUB_DIR}/running-imports"
       if [ -s "${answers}" ]; then
         head -n 1 "${answers}"
@@ -2779,7 +2789,7 @@ class DeployScriptTests(unittest.TestCase):
 
     def test_split_route_follows_the_operator_path_constants(self):
         resolver = (
-            DEPLOY_SCRIPT.parents[1]
+            DEPLOY_DEPLOY_SCRIPT.parents[1]
             / "src/main/java/com/sairo/be/global/security/PathAwareSessionIdResolver.java"
         ).read_text(encoding="utf-8")
         self.assertIn('OPERATOR_PATH_PREFIX = "/api/ops/";', resolver)
@@ -3932,6 +3942,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("dst 127.0.0.1:8080", self.docker_log())
         query = (self.stub / "psql-last-input").read_text(encoding="utf-8")
         self.assertIn("l.locked_by IN ('host-stub-api-ops')", query)
+        self.assertIn("j.job_name = 'import-support-payment' AND j.status = 'RUNNING'", query)
         self.assertIn("waiting for running imports, scheduled jobs and charges", result.stdout)
         self.assertEqual(self.stopped(), [["api"], ["api-ops"]])
 
@@ -3959,6 +3970,64 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertIn("ACTION REQUIRED: api-ops is left running", result.stderr)
                 self.assertEqual(self.stopped(), [])
                 self.assertEqual(self.upstream_port(), "8081")
+
+    def test_new_operator_waits_until_the_previous_billing_cycle_ends(self):
+        self.split_ready()
+        (self.stub / "billing-cycle").write_text(
+            "billing-cycle:running:1500\nbilling-cycle:running:40\nbilling-cycle:idle\n", encoding="utf-8"
+        )
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self.docker_log().splitlines()
+        self.assertEqual(log.count("BILLING CYCLE checked"), 3)
+        last_check = max(i for i, line in enumerate(log) if line == "BILLING CYCLE checked")
+        self.assertLess(last_check, min(i for i, line in enumerate(log) if " up " in line and "api-ops-alt" in line))
+
+    def test_new_operator_never_starts_beside_an_unfinished_billing_cycle(self):
+        for answer in ("billing-cycle:running:300", "billing-cycle:overrun", "failed"):
+            with self.subTest(answer=answer):
+                self.reset_run_state()
+                self.split_ready()
+                (self.stub / "billing-cycle").write_text(answer + "\n", encoding="utf-8")
+
+                result = self.run_deploy(extra_env={"BILLING_CYCLE_WAIT_SECONDS": "10"})
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("previous billing cycle", result.stderr)
+                self.assertEqual(self.started(), [])
+                self.assertEqual(self.stopped(), [])
+                self.assertEqual(self.upstream_port(), "8080")
+
+    def test_stopping_outlasts_the_payment_wait_inside_the_window(self):
+        root = DEPLOY_SCRIPT.parents[1]
+        script = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+        compose = (root / "deploy" / "docker-compose.prod.yml").read_text(encoding="utf-8")
+        settings = (root / "src/main/resources/application-prod.yml").read_text(encoding="utf-8")
+        lock = (root / "src/main/java/com/sairo/be/global/support/PaymentSendLock.java").read_text(encoding="utf-8")
+
+        def seconds(pattern, text):
+            return int(re.search(pattern, text).group(1))
+
+        payment = seconds(r"FINISH_WAIT = Duration\.ofSeconds\((\d+)\)", lock)
+        phase = seconds(r"timeout-per-shutdown-phase: (\d+)s", settings)
+        grace = seconds(r"stop_grace_period: (\d+)s", compose)
+        idle = seconds(r"idle_in_transaction_session_timeout = '(\d+)s'", script)
+        hold = seconds(r"DB_QUERY_LIMIT_SECONDS=(\d+) db_split_query", script)
+        stopping = seconds(r'require_change_window (\d+) "stopping', script)
+        answers = 45 + 15 + 3 + 15
+        self.assertLess(payment, phase)
+        self.assertLess(phase, grace)
+        self.assertLess(grace, idle)
+        self.assertLess(answers + grace, hold)
+        self.assertLessEqual(answers + grace, stopping)
+        drain = 5 + 120 + seconds(r"REQUEST_SETTLE_SECONDS=(\d+)", script)
+        work = seconds(r"WORK_DRAIN_SECONDS:-(\d+)", script)
+        cycle = seconds(r"BILLING_CYCLE_WAIT_SECONDS:-(\d+)", script)
+        migration = seconds(r"MIGRATION_LIMIT_SECONDS=(\d+)", script)
+        total = migration + 3 * 180 + cycle + 2 * (drain + work + answers + grace)
+        self.assertLessEqual(total, 3600)
 
     def test_reverted_operator_with_running_work_is_left_running(self):
         self.split_ready()
@@ -4552,7 +4621,7 @@ class ApiSlotComposeTests(unittest.TestCase):
                 service = services[name]
                 self.assertEqual(service["environment"]["SPRING_PROFILES_ACTIVE"], "prod")
                 self.assertEqual(service["restart"], "unless-stopped")
-                self.assertEqual(service["stop_grace_period"], "40s")
+                self.assertEqual(service["stop_grace_period"], "2m30s")
                 self.assertIn("redis", service["depends_on"])
                 self.assertEqual(service["volumes"][0]["source"], "bootstrap-data")
 
@@ -4581,7 +4650,7 @@ class ApiSlotComposeTests(unittest.TestCase):
             self.assertEqual(alternate[key], ops[key])
         self.assertEqual(ops["environment"]["SAIRO_DB_RUNTIME_MODE"], "OPERATOR")
         self.assertEqual(ops["environment"]["SPRING_PROFILES_ACTIVE"], "prod")
-        self.assertEqual(ops["stop_grace_period"], "40s")
+        self.assertEqual(ops["stop_grace_period"], "2m30s")
         self.assertTrue(ops.get("mem_limit"))
         for name in ("api", "api-alt"):
             self.assertEqual(services[name]["environment"]["SAIRO_DB_RUNTIME_MODE"], "MEMBER")
