@@ -56,6 +56,8 @@ jobs:
             *SensitiveData*
             *CustomerImport*
             *CustomerInput*
+            *PropertyImport*
+            com.sairo.be.architecture.*
         run: |
           set -euo pipefail
           args=()
