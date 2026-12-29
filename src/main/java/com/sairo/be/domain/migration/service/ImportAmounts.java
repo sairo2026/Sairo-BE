@@ -18,6 +18,7 @@ final class ImportAmounts {
       Pattern.compile("(?:([1-9])천)?(?:([1-9])백)?(?:([1-9])십)?(\\d{1,4})?");
   private static final Pattern PLAIN_MAN_WON = Pattern.compile("(?<![십백천])만원");
   private static final Pattern HEADER_WORD = Pattern.compile("[^가-힣a-z$]+");
+  private static final Pattern WON_WORD = Pattern.compile("(단위)?(원|krw)(단위)?");
   private static final Pattern UNKNOWN_UNIT =
       Pattern.compile(
           "(단위)?([십백천]?[만억]|만억|[십백천])원?(단위)?|.*([십백천]?만|[십백천만]?억|[십백천])원"
@@ -29,8 +30,15 @@ final class ImportAmounts {
     if (header == null) {
       return false;
     }
-    String text = PLAIN_MAN_WON.matcher(header.toLowerCase(Locale.ROOT)).replaceAll(" ");
-    return HEADER_WORD.splitAsStream(text).anyMatch(word -> UNKNOWN_UNIT.matcher(word).matches());
+    String lower = header.toLowerCase(Locale.ROOT);
+    String text = PLAIN_MAN_WON.matcher(lower).replaceAll(" ");
+    boolean manWon = !text.equals(lower);
+    return HEADER_WORD
+        .splitAsStream(text)
+        .anyMatch(
+            word ->
+                UNKNOWN_UNIT.matcher(word).matches()
+                    || (manWon && WON_WORD.matcher(word).matches()));
   }
 
   static Optional<BigDecimal> readKorean(String raw) {
@@ -47,6 +55,9 @@ final class ImportAmounts {
     boolean won = text.endsWith("원");
     if (won) {
       text = text.substring(0, text.length() - 1);
+    }
+    if (text.isEmpty()) {
+      return Optional.empty();
     }
     BigDecimal total = BigDecimal.ZERO;
     int eok = text.indexOf('억');
