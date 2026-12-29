@@ -6,6 +6,7 @@ import com.sairo.be.domain.visit.service.ConditionSpec.LimitKind;
 import com.sairo.be.domain.visit.service.ConditionSpec.RuleItem;
 import com.sairo.be.domain.visit.service.ConditionSpec.Window;
 import com.sairo.be.domain.visit.service.ConditionSpec.WindowType;
+import com.sairo.be.domain.visit.service.VisitRequestChecker.Slot;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Duration;
 import java.time.Instant;
@@ -146,6 +147,26 @@ public final class ApproverConditionEvaluator {
       day = day.plusDays(1);
     }
     return true;
+  }
+
+  static List<Slot> openSlots(
+      ConditionSpec spec, LocalDate from, LocalDate to, Instant notBefore, Instant notAfter) {
+    Instant lower = spec.appliesFrom().isAfter(notBefore) ? spec.appliesFrom() : notBefore;
+    Instant upper = spec.appliesUntil().isBefore(notAfter) ? spec.appliesUntil() : notAfter;
+    List<Slot> slots = new ArrayList<>();
+    for (LocalDate day = from; !day.isAfter(to); day = day.plusDays(1)) {
+      Instant dayStart = TimeRules.startOfDisplayDay(day);
+      for (Range range : allowedRanges(spec, day)) {
+        Instant start = dayStart.plus(Duration.ofMinutes(range.start()));
+        Instant end = dayStart.plus(Duration.ofMinutes(range.end()));
+        Instant clippedStart = start.isBefore(lower) ? lower : start;
+        Instant clippedEnd = end.isAfter(upper) ? upper : end;
+        if (clippedStart.isBefore(clippedEnd)) {
+          slots.add(new Slot(clippedStart, clippedEnd));
+        }
+      }
+    }
+    return ScheduleSlotCalculator.mergedSlots(slots);
   }
 
   private static List<Range> allowedRanges(ConditionSpec spec, LocalDate date) {

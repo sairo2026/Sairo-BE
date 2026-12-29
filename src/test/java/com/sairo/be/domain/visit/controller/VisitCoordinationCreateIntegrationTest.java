@@ -40,11 +40,54 @@ class VisitCoordinationCreateIntegrationTest extends VisitIntegrationTestBase {
         mockMvc.perform(jsonPostAs("/api/visit-coordinations", body, cookie)),
         "customerId",
         "REQUIRED");
+    long customer = insertCustomer(owner.office().getId(), owner.membership().getId(), "나중연결");
+    long id =
+        createCoordination(cookie, customer, null, today(), today().plusDays(1), property)
+            .get("coordinationId")
+            .longValue();
     assertError(
         mockMvc.perform(
-            jsonPostAs("/api/visit-coordinations/1/customer", "{\"customerId\":1}", cookie)
-                .header("If-Match", 1)),
-        ErrorCode.FEATURE_NOT_OPEN);
+            jsonPostAs(
+                    "/api/visit-coordinations/" + id + "/customer",
+                    "{\"customerId\":" + customer + "}",
+                    cookie)
+                .header("If-Match", coordinationVersion(id))),
+        ErrorCode.INVALID_TRANSITION);
+  }
+
+  @Test
+  void 기능을_닫은_뒤에도_이미_만든_미지정_조율에는_고객을_연결할_수_있다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long property = newProperty(cookie);
+    long officeId = owner.office().getId();
+    Long id =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO visit_coordination (office_id, manager_membership_id, status,"
+                + " period_start_date, period_end_date) VALUES (?, ?, 'TIME_COLLECTING', ?, ?)"
+                + " RETURNING id",
+            Long.class,
+            officeId,
+            owner.membership().getId(),
+            today(),
+            today().plusDays(3));
+    jdbcTemplate.update(
+        "INSERT INTO visit_candidate_property (coordination_id, office_id, property_id,"
+            + " property_office_id, sort_order) VALUES (?, ?, ?, ?, 1)",
+        id,
+        officeId,
+        property,
+        officeId);
+    long customer = insertCustomer(officeId, owner.membership().getId(), "나중연결");
+    mockMvc
+        .perform(
+            jsonPostAs(
+                    "/api/visit-coordinations/" + id + "/customer",
+                    "{\"customerId\":" + customer + "}",
+                    cookie)
+                .header("If-Match", coordinationVersion(id)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.customerId").value(customer));
   }
 
   @Test

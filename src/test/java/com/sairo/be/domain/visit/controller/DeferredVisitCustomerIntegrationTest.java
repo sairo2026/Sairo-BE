@@ -326,4 +326,95 @@ class DeferredVisitCustomerIntegrationTest extends ApproverIntegrationTestBase {
       pool.shutdownNow();
     }
   }
+
+  @Test
+  void 고객이_없어도_상세에서_승인자가_연_시간대를_보여_준다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long property = newProperty(cookie);
+    long id = open(cookie, property, true).get("coordinationId").longValue();
+    String path = BASE + "/" + id;
+    long approval = registerApproval(cookie, property, null, 0, 30);
+    jdbcTemplate.update(
+        "UPDATE property_access_approval SET valid_from = now() - interval '1 day' WHERE id = ?",
+        approval);
+    mockMvc
+        .perform(authedGet(path, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.candidateProperties[0].approvalId").value(approval))
+        .andExpect(jsonPath("$.candidateProperties[0].approverRespondedAt").value(nullValue()))
+        .andExpect(jsonPath("$.candidateProperties[0].approverTimeSlots").isEmpty());
+
+    String token = issueApproverToken(cookie, property, approval);
+    mockMvc
+        .perform(jsonPutAs(conditionsUrl(token), conditionJson(false), null, null))
+        .andExpect(status().isOk());
+
+    JsonNode candidate =
+        AuthFlowSupport.json(
+                mockMvc.perform(authedGet(path, cookie)).andExpect(status().isOk()).andReturn())
+            .get("candidateProperties")
+            .get(0);
+    assertThat(candidate.get("approverRespondedAt").isNull()).isFalse();
+    assertThat(candidate.get("applicableSlots")).isEmpty();
+    JsonNode slots = candidate.get("approverTimeSlots");
+    JsonNode last = slots.get(slots.size() - 1);
+    assertThat(last.get("startsAt").asString()).startsWith(today().plusDays(5) + "T09:00");
+    assertThat(last.get("endsAt").asString()).startsWith(today().plusDays(5) + "T18:00");
+
+    mockMvc
+        .perform(jsonPostAs(path + "/cancel", "{}", cookie).header("If-Match", 1))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(authedGet(path, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.candidateProperties[0].approverTimeSlots").isEmpty());
+  }
+
+  @Test
+  void 미지정_조율이_있어도_홈과_캘린더와_매물_상세와_담당_변경이_동작한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie cookie = cookieOf(owner);
+    long property = newProperty(cookie);
+    long id = open(cookie, property, true).get("coordinationId").longValue();
+    mockMvc
+        .perform(authedGet("/api/home", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.activeCoordinationCount").value(1))
+        .andExpect(jsonPath("$.coordinationStatusCounts[0].count").value(1))
+        .andExpect(jsonPath("$.todayScheduledVisits").isEmpty())
+        .andExpect(jsonPath("$.openTasks").isEmpty());
+    mockMvc
+        .perform(authedGet("/api/properties/" + property, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.activeCoordinations[0].coordinationId").value(id));
+    mockMvc
+        .perform(
+            jsonPatchAs(
+                BASE + "/" + id + "/manager",
+                "{\"managerMembershipId\":" + agent.membership().getId() + "}",
+                cookie,
+                coordinationVersion(id)))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(authedGet(BASE, cookieOf(agent)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].managerMembershipId").value(agent.membership().getId()))
+        .andExpect(jsonPath("$.items[0].customerId").value(nullValue()));
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM task WHERE office_id = ?",
+                Long.class,
+                owner.office().getId()))
+        .isZero();
+
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    assertError(
+        mockMvc.perform(authedGet(BASE + "/" + id, cookieOf(other))), ErrorCode.RESOURCE_NOT_FOUND);
+    mockMvc
+        .perform(authedGet("/api/home", cookieOf(other)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.activeCoordinationCount").value(0));
+  }
 }

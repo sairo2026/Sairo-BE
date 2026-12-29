@@ -8,6 +8,7 @@ import com.sairo.be.domain.visit.dto.response.VisitCoordinationDetailResponse;
 import com.sairo.be.domain.visit.dto.response.VisitCoordinationListResponse;
 import com.sairo.be.domain.visit.entity.ConditionStatus;
 import com.sairo.be.domain.visit.entity.CoordinationStatus;
+import com.sairo.be.domain.visit.entity.InputSource;
 import com.sairo.be.domain.visit.entity.PropertyAccessApproval;
 import com.sairo.be.domain.visit.entity.VisitApproverCondition;
 import com.sairo.be.domain.visit.entity.VisitCandidateProperty;
@@ -15,8 +16,10 @@ import com.sairo.be.domain.visit.entity.VisitCoordination;
 import com.sairo.be.domain.visit.entity.VisitCustomerLink;
 import com.sairo.be.domain.visit.entity.VisitCustomerTimeSlot;
 import com.sairo.be.domain.visit.mapper.VisitCoordinationMapper;
+import com.sairo.be.domain.visit.mapper.VisitCoordinationMapper.ApproverAvailability;
 import com.sairo.be.domain.visit.mapper.VisitCoordinationMapper.CandidateGrant;
 import com.sairo.be.domain.visit.repository.ApplyGrantRepository;
+import com.sairo.be.domain.visit.repository.ApproverConditionRowRepository;
 import com.sairo.be.domain.visit.repository.PropertyAccessApprovalRepository;
 import com.sairo.be.domain.visit.repository.ScheduleItemRepository;
 import com.sairo.be.domain.visit.repository.ScheduleItemRepository.ItemRow;
@@ -34,6 +37,7 @@ import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.port.OfficeDirectory;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.PageQuery;
+import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -64,6 +68,7 @@ public class VisitCoordinationQueryService {
   private final ScheduleItemRepository itemRepository;
   private final PropertyAccessApprovalRepository approvalRepository;
   private final VisitApproverConditionRepository conditionRepository;
+  private final ApproverConditionRowRepository conditionRowRepository;
   private final FeasibilityContextFactory contextFactory;
   private final ScheduleSlotCalculator slotCalculator;
   private final ScheduleStateService stateService;
@@ -84,6 +89,7 @@ public class VisitCoordinationQueryService {
       ScheduleItemRepository itemRepository,
       PropertyAccessApprovalRepository approvalRepository,
       VisitApproverConditionRepository conditionRepository,
+      ApproverConditionRowRepository conditionRowRepository,
       FeasibilityContextFactory contextFactory,
       ScheduleSlotCalculator slotCalculator,
       ScheduleStateService stateService,
@@ -103,6 +109,7 @@ public class VisitCoordinationQueryService {
     this.itemRepository = itemRepository;
     this.approvalRepository = approvalRepository;
     this.conditionRepository = conditionRepository;
+    this.conditionRowRepository = conditionRowRepository;
     this.contextFactory = contextFactory;
     this.slotCalculator = slotCalculator;
     this.stateService = stateService;
@@ -184,14 +191,8 @@ public class VisitCoordinationQueryService {
                     grants.put(candidate.getId(), new CandidateGrant(grant.id(), grant.state())));
       }
     }
-    Map<Long, Long> approvalIds = new LinkedHashMap<>();
-    for (VisitCandidateProperty candidate : candidates) {
-      if (!candidate.isCrossOffice()) {
-        approvalRepository.findUsablePrimaries(candidate.getPropertyId(), clock.instant()).stream()
-            .findFirst()
-            .ifPresent(approval -> approvalIds.put(candidate.getId(), approval.getId()));
-      }
-    }
+    Map<Long, ApproverAvailability> availabilities =
+        approverAvailabilities(coordination, candidates);
     Optional<VisitCustomerLink> link =
         linkRepository.findFirstByCoordinationIdOrderByIdDesc(coordinationId);
     List<VisitCustomerTimeSlot> slots =
@@ -249,7 +250,94 @@ public class VisitCoordinationQueryService {
         states,
         alternatives,
         grants,
-        approvalIds);
+        availabilities);
+  }
+
+  private Map<Long, ApproverAvailability> approverAvailabilities(
+      VisitCoordination coordination, List<VisitCandidateProperty> candidates) {
+    List<VisitCandidateProperty> own =
+        candidates.stream().filter(candidate -> !candidate.isCrossOffice()).toList();
+    Map<Long, ApproverAvailability> result = new LinkedHashMap<>();
+    if (own.isEmpty()) {
+      return result;
+    }
+    Instant now = clock.instant();
+    Instant periodEnd = TimeRules.endOfDisplayDayExclusive(coordination.getPeriodEndDate());
+    List<PropertyAccessApproval> approvals =
+        approvalRepository.findOpenPrimariesOf(
+            own.stream().map(VisitCandidateProperty::getPropertyId).toList(),
+            now,
+            periodEnd.isAfter(now) ? periodEnd : now);
+    Map<Long, VisitApproverCondition> conditions = new LinkedHashMap<>();
+    if (!coordination.getStatus().isFinished() && !approvals.isEmpty()) {
+      for (VisitApproverCondition condition :
+          conditionRepository.findByApprovalIdInAndStatus(
+              approvals.stream().map(PropertyAccessApproval::getId).toList(),
+              ConditionStatus.ACTIVE)) {
+        conditions.put(condition.getApprovalId(), condition);
+      }
+    }
+    Map<Long, List<ConditionSpec.Window>> windows =
+        conditionRowRepository.windowsOfAll(
+            conditions.values().stream().map(VisitApproverCondition::getId).toList());
+    for (VisitCandidateProperty candidate : own) {
+      Long approvalId = null;
+      Instant respondedAt = null;
+      List<Slot> slots = new ArrayList<>();
+      for (PropertyAccessApproval approval : approvals) {
+        if (!approval.getPropertyId().equals(candidate.getPropertyId())) {
+          continue;
+        }
+        if (approvalId == null && !approval.getValidFrom().isAfter(now)) {
+          approvalId = approval.getId();
+        }
+        VisitApproverCondition condition = conditions.get(approval.getId());
+        if (condition == null) {
+          continue;
+        }
+        if (condition.getSource() == InputSource.DIRECT
+            && (respondedAt == null || condition.getRegisteredAt().isAfter(respondedAt))) {
+          respondedAt = condition.getRegisteredAt();
+        }
+        slots.addAll(
+            openSlots(
+                coordination,
+                approval,
+                condition,
+                windows.getOrDefault(condition.getId(), List.of()),
+                now));
+      }
+      result.put(
+          candidate.getId(),
+          new ApproverAvailability(
+              approvalId, respondedAt, ScheduleSlotCalculator.mergedSlots(slots)));
+    }
+    return result;
+  }
+
+  private static List<Slot> openSlots(
+      VisitCoordination coordination,
+      PropertyAccessApproval approval,
+      VisitApproverCondition condition,
+      List<ConditionSpec.Window> windows,
+      Instant now) {
+    ConditionSpec spec =
+        new ConditionSpec(
+            condition.getAppliesFrom(),
+            condition.getAppliesUntil(),
+            condition.getMaxVisitsPerDay(),
+            condition.getMinGapMinutes(),
+            condition.getMinLeadMinutes(),
+            condition.getSingleVisitMaxMinutes(),
+            condition.getGroupingPreference(),
+            windows,
+            List.of());
+    return ApproverConditionEvaluator.openSlots(
+        spec,
+        coordination.getPeriodStartDate(),
+        coordination.getPeriodEndDate(),
+        approval.getValidFrom().isAfter(now) ? approval.getValidFrom() : now,
+        approval.getValidUntil());
   }
 
   private Map<Long, List<Slot>> applicableSlots(
