@@ -256,6 +256,9 @@ public class VisitCoordinationCommandService {
   public VisitCustomerAttachResponse attachCustomer(
       StaffPrincipal principal, Long coordinationId, long expectedVersion, JsonNode body) {
     consentRestriction.requireWriteAllowed(principal.officeId(), NEW_VISIT_LINK);
+    if (!deferredCustomer.enabled()) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
     CustomerInput.requireObject(body, Set.of("customerId"));
     Long requestedId = CustomerInput.requiredLong(body, "customerId");
     VisitCoordination coordination = access.lock(principal, coordinationId);
