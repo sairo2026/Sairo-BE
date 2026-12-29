@@ -20,6 +20,7 @@ import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.RuntimeRoleDataSource;
 import com.zaxxer.hikari.HikariDataSource;
 import jakarta.servlet.http.Cookie;
 import java.io.IOException;
@@ -43,6 +44,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -55,6 +57,7 @@ import org.springframework.test.web.servlet.request.AbstractMockHttpServletReque
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @IntegrationTest
+@Import(RuntimeRoleDataSource.Config.class)
 @TestPropertySource(properties = "sairo.export.schedule-enabled=true")
 class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
 
@@ -68,11 +71,6 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     private Crash() {
       super("합성 중단", null, false, false);
     }
-  }
-
-  @FunctionalInterface
-  private interface Work {
-    void run() throws Exception;
   }
 
   @Autowired private PostgreSQLContainer postgres;
@@ -399,6 +397,43 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     return file;
   }
 
+  @Test
+  void 역할을_쓰는_동안과_끝난_뒤에도_공용_연결은_원래_계정을_쓴다() throws Exception {
+    HikariDataSource shared = dataSource.unwrap(HikariDataSource.class);
+    as(
+        MEMBER,
+        () -> {
+          shared.getHikariPoolMXBean().softEvictConnections();
+          assertThat(users(shared, 2)).containsOnly(postgres.getUsername());
+          assertThat(jdbcTemplate.queryForObject("SELECT current_user", String.class))
+              .isEqualTo(MEMBER);
+        });
+    assertThat(users(shared, shared.getMaximumPoolSize())).containsOnly(postgres.getUsername());
+    assertThat(jdbcTemplate.queryForObject("SELECT current_user", String.class))
+        .isEqualTo(postgres.getUsername());
+  }
+
+  private static List<String> users(DataSource pool, int count) throws SQLException {
+    List<Connection> held = new ArrayList<>();
+    List<String> users = new ArrayList<>();
+    try {
+      for (int i = 0; i < count; i++) {
+        Connection connection = pool.getConnection();
+        held.add(connection);
+        try (var statement = connection.createStatement();
+            var result = statement.executeQuery("SELECT current_user")) {
+          result.next();
+          users.add(result.getString(1));
+        }
+      }
+    } finally {
+      for (Connection connection : held) {
+        connection.close();
+      }
+    }
+    return users;
+  }
+
   private static int version(Path path) {
     String name = path.getFileName().toString();
     if ("apply-trusted-devices.sql".equals(name)) {
@@ -408,20 +443,8 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     return matcher.find() ? Integer.parseInt(matcher.group(1)) : 0;
   }
 
-  private void as(String role, Work work) throws Exception {
-    admin("ALTER ROLE " + postgres.getUsername() + " SET role = '" + role + "'");
-    reconnect();
-    try {
-      assertThat(jdbcTemplate.queryForObject("SELECT current_user", String.class)).isEqualTo(role);
-      work.run();
-    } finally {
-      admin("ALTER ROLE " + postgres.getUsername() + " RESET role");
-      reconnect();
-    }
-  }
-
-  private void reconnect() throws SQLException {
-    dataSource.unwrap(HikariDataSource.class).getHikariPoolMXBean().softEvictConnections();
+  private void as(String role, RuntimeRoleDataSource.Work work) throws Exception {
+    RuntimeRoleDataSource.as(dataSource, role, work);
   }
 
   private static <T extends AbstractMockHttpServletRequestBuilder<T>> T signed(
