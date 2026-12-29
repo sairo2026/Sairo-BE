@@ -66,6 +66,7 @@ jobs:
             com.sairo.be.domain.customer.controller.CustomerAccessMatrixIntegrationTest
             *OfficeWriteRestrictionIntegrationTest
             *OpenApiDocumentationTest
+            *IdempotentRegistrationIntegrationTest
             *ErrorCode*
         run: |
           set -euo pipefail
