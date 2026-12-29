@@ -305,8 +305,12 @@ class FieldSearchIntegrationTest extends CustomerIntegrationTestBase {
     long second = building("나래집", "가온아파트", "2호");
     building("다온집", "래미안 3차", "201호");
     long third = building("라온집", "래미안 3동", "202호");
+    building("마온집", "가온아파트 2 블록", "101동 304호");
+    building("바온집", "다래빌라", "101동 304 평");
+    long noted = building("사온집", "다래빌라", "101-304 평일 방문 가능");
     assertThat(properties("가온아파트 2호")).containsExactly(second);
     assertThat(properties("래미안 3동")).containsExactly(third);
+    assertThat(properties("다래빌라 101동 304호")).containsExactly(noted);
   }
 
   @Test

@@ -110,6 +110,11 @@ class FieldSearchArchiveIntegrationTest extends CustomerIntegrationTestBase {
 
   private FieldSearchResponse search(
       Runnable afterProperties, Runnable afterCustomers, Runnable afterContracts) {
+    return search("묶음집", afterProperties, afterCustomers, afterContracts);
+  }
+
+  private FieldSearchResponse search(
+      String query, Runnable afterProperties, Runnable afterCustomers, Runnable afterContracts) {
     var details =
         new FieldSearchRepository(JdbcClient.create(jdbcTemplate)) {
           @Override
@@ -159,7 +164,7 @@ class FieldSearchArchiveIntegrationTest extends CustomerIntegrationTestBase {
             clock,
             timedReads,
             10_000)
-        .search(owner.principal(), "묶음집");
+        .search(owner.principal(), query);
   }
 
   private static List<Long> properties(FieldSearchResponse response) {
@@ -211,8 +216,16 @@ class FieldSearchArchiveIntegrationTest extends CustomerIntegrationTestBase {
     for (int i = 0; i < 5; i++) {
       link(property("연결 " + i), goneCustomer);
     }
-    var found = search(() -> {}, () -> {}, () -> archiveNow("property", gone));
+    jdbcTemplate.update(
+        "UPDATE customer SET secondary_phone = '010-2222-7777' WHERE id = ?", goneCustomer);
+    var before = search("7777", () -> {}, () -> {}, () -> {});
+    assertThat(before.incomplete()).isFalse();
+    assertThat(properties(before)).isEmpty();
+    assertThat(customers(before)).containsExactly(goneCustomer);
+
+    var found = search("7777", () -> {}, () -> {}, () -> archiveNow("property", gone));
     assertThat(found.incomplete()).isTrue();
+    assertThat(properties(found)).isEmpty();
     assertThat(found.customers())
         .filteredOn(hit -> hit.customerId() == goneCustomer)
         .flatExtracting(FieldSearchResponse.CustomerHit::properties)
