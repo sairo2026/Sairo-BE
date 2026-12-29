@@ -40,9 +40,11 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.OperatorRole;
+import com.sairo.be.global.security.OperatorStepUpState;
 import com.sairo.be.global.support.IfMatchVersion;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
+import jakarta.servlet.http.HttpSession;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -77,6 +79,7 @@ public class OpsImportSupportService {
   private final OpsSupportQueryRepository supportQuery;
   private final OperatorAccountRepository accounts;
   private final OpsAuditLogRepository auditLog;
+  private final OperatorStepUpState stepUp;
   private final Clock clock;
 
   public OpsImportSupportService(
@@ -91,6 +94,7 @@ public class OpsImportSupportService {
       OpsSupportQueryRepository supportQuery,
       OperatorAccountRepository accounts,
       OpsAuditLogRepository auditLog,
+      OperatorStepUpState stepUp,
       Clock clock) {
     this.operatorService = operatorService;
     this.requests = requests;
@@ -103,6 +107,7 @@ public class OpsImportSupportService {
     this.supportQuery = supportQuery;
     this.accounts = accounts;
     this.auditLog = auditLog;
+    this.stepUp = stepUp;
     this.clock = clock;
   }
 
@@ -276,10 +281,14 @@ public class OpsImportSupportService {
   }
 
   @Transactional
-  public ImportSupportExecuteResponse execute(long operatorId, long requestId, String ifMatch) {
-    long expected = IfMatchVersion.parse(ifMatch);
+  public ImportSupportExecuteResponse execute(
+      long operatorId, long requestId, String ifMatch, HttpSession session) {
     requireActiveMigration(operatorId);
+    stepUp.require(session);
+    long expected = IfMatchVersion.parse(ifMatch);
     var started = operatorService.execute(requestId, operatorId, expected);
+    requireActiveMigration(operatorId);
+    stepUp.require(session);
     ImportSupportRequest request = find(requestId);
     Integer versionNo = versionNo(request.getApprovedMappingVersionId());
     audit(operatorId, "IMPORT_SUPPORT_EXECUTED", requestId, "매핑 버전 " + versionNo);

@@ -31,11 +31,13 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.OperatorRole;
+import com.sairo.be.global.security.OperatorStepUpState;
 import com.sairo.be.global.support.ContactMasking;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import com.sairo.be.global.support.TextCipher;
 import com.sairo.be.global.support.TimeRules;
+import jakarta.servlet.http.HttpSession;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -69,6 +71,7 @@ public class OpsPrivacyRecordService {
   private final RetentionRuleLookup retentionRules;
   private final OperatorAccountRepository accounts;
   private final OpsAuditLogRepository auditLog;
+  private final OperatorStepUpState stepUp;
   private final TextCipher cipher;
   private final Clock clock;
 
@@ -78,6 +81,7 @@ public class OpsPrivacyRecordService {
       RetentionRuleLookup retentionRules,
       OperatorAccountRepository accounts,
       OpsAuditLogRepository auditLog,
+      OperatorStepUpState stepUp,
       TextCipher cipher,
       Clock clock) {
     this.records = records;
@@ -85,6 +89,7 @@ public class OpsPrivacyRecordService {
     this.retentionRules = retentionRules;
     this.accounts = accounts;
     this.auditLog = auditLog;
+    this.stepUp = stepUp;
     this.cipher = cipher;
     this.clock = clock;
   }
@@ -144,7 +149,8 @@ public class OpsPrivacyRecordService {
 
   @Transactional
   public GuestPrivacyIntakeResolveResponse resolveIntake(
-      long operatorId, long intakeId, GuestPrivacyIntakeResolveRequest body) {
+      long operatorId, long intakeId, GuestPrivacyIntakeResolveRequest body, HttpSession session) {
+    stepUp.require(session);
     boolean convert = body.action().equals("CONVERT");
     if (convert && body.verificationResult().equals("FAILED")) {
       throw OpsQueryParams.invalid(
@@ -171,6 +177,7 @@ public class OpsPrivacyRecordService {
       default -> {}
     }
     requireActive(operatorId, OperatorRole.PRIVACY);
+    stepUp.require(session);
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     if (!convert) {
       records.closeIntake(intakeId, body.verificationResult(), body.closeReason(), now);
@@ -301,7 +308,8 @@ public class OpsPrivacyRecordService {
   /** 제공·일부 제공은 기록자와 다른 활성 보안관리자만 한다. 거절·사무소 이관 종결은 개인정보담당이나 보안관리자가 한다. 역할은 세션과 DB 둘 다 확인한다. */
   @Transactional
   public AuthorityRequestResponse closeAuthorityRequest(
-      long operatorId, long requestId, AuthorityRequestCloseRequest body) {
+      long operatorId, long requestId, AuthorityRequestCloseRequest body, HttpSession session) {
+    stepUp.require(session);
     boolean providing = PROVIDING.contains(body.decision());
     String providedItems = blankToNull(body.providedItems());
     Instant now = clock.instant();
@@ -339,6 +347,7 @@ public class OpsPrivacyRecordService {
         && !accounts.isActiveWithRole(operatorId, OperatorRole.SECURITY_ADMIN)) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
+    stepUp.require(session);
     LocalDate retentionUntil =
         TimeRules.displayDate(now)
             .plusDays(

@@ -224,6 +224,11 @@ public class RefundProcessingService {
   }
 
   @Transactional(propagation = Propagation.MANDATORY)
+  public void lock(long refundId) {
+    lockedRefund(refundId);
+  }
+
+  @Transactional(propagation = Propagation.MANDATORY)
   public RefundRequest lockLegalWithdrawalForReview(long refundId) {
     RefundRequest refund = lockedRefund(refundId);
     if (refund.getReasonCode() != RefundReasonCode.LEGAL_WITHDRAWAL || !refund.isAwaitingReview()) {

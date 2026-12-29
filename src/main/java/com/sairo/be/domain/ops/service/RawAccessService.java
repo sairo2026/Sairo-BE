@@ -247,11 +247,13 @@ public class RawAccessService {
   }
 
   @Transactional
-  public RawAccessApproveResponse approve(long operatorId, long requestId) {
+  public RawAccessApproveResponse approve(long operatorId, long requestId, HttpSession session) {
+    stepUp.require(session);
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     Row row = lock(requestId, now);
     requireNotParty(row, operatorId);
     requireActivePrivacy(operatorId);
+    stepUp.require(session);
     if (!row.status().equals("PENDING")) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
