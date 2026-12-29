@@ -61,9 +61,13 @@ jobs:
             com.sairo.be.domain.legal.service.OfficeDataPurger*
             com.sairo.be.domain.legal.seed.TermsNoticeGuardCoverageTest
             com.sairo.be.demo.DemoEnvironment*
+            com.sairo.be.domain.property.entity.*
+            com.sairo.be.domain.property.controller.Property*
+            com.sairo.be.domain.migration.controller.ImportCancel*
             com.sairo.be.schema.DatabaseRuntimePolicyTest
             com.sairo.be.schema.V13UpgradeTest
             com.sairo.be.schema.LargeTableMigrationTest
+            com.sairo.be.schema.CustomerReferenceIndexTest
         run: |
           set -euo pipefail
           args=()
