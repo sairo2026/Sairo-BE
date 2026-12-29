@@ -215,6 +215,92 @@ class ImportLargeUploadIntegrationTest extends ImportIntegrationTestBase {
         .containsExactly("고객 고객 2-3행.csv");
   }
 
+  private JsonNode startIn(Cookie cookie, byte[] content, Long sessionId, String sheet)
+      throws Exception {
+    return AuthFlowSupport.json(
+        mockMvc
+            .perform(
+                jsonPostAs(
+                    UPLOADS,
+                    "{\"fileName\":\"고객.xlsx\",\"size\":"
+                        + content.length
+                        + ",\"sha256\":\""
+                        + HmacSupport.sha256Hex(content)
+                        + "\",\"targetType\":\"CUSTOMER\",\"sessionId\":"
+                        + sessionId
+                        + ",\"sheetName\":\""
+                        + sheet
+                        + "\"}",
+                    cookie))
+            .andExpect(status().isCreated())
+            .andReturn());
+  }
+
+  private long session(Cookie cookie) throws Exception {
+    return AuthFlowSupport.json(
+            mockMvc
+                .perform(jsonPostAs("/api/import-sessions", "{\"name\":\"합성 묶음\"}", cookie))
+                .andExpect(status().isCreated())
+                .andReturn())
+        .get("sessionId")
+        .longValue();
+  }
+
+  @Test
+  void 같은_파일이라도_다른_묶음이나_다른_시트를_고르면_먼저_올리던_것을_바꾸지_않는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    byte[] content = customerCsv("C-1,가람,,,");
+    long roomA = session(cookie);
+    long roomB = session(cookie);
+    JsonNode first = startIn(cookie, content, roomA, "가");
+    long id = first.get("uploadId").longValue();
+
+    JsonNode other = startIn(cookie, content, roomB, "나");
+    assertThat(other.get("uploadId").longValue()).isNotEqualTo(id);
+    assertThat(other.get("sessionId").longValue()).isEqualTo(roomB);
+    mockMvc
+        .perform(deleteAs(UPLOADS + "/" + other.get("uploadId").longValue(), cookie))
+        .andExpect(status().isNoContent());
+    JsonNode sheet = startIn(cookie, content, roomA, "나");
+    assertThat(sheet.get("uploadId").longValue()).isNotEqualTo(id);
+
+    assertThat(view(cookie, id).get("selectedSheetName").asString()).isEqualTo("가");
+    assertThat(startIn(cookie, content, roomA, "가").get("uploadId").longValue()).isEqualTo(id);
+  }
+
+  @Test
+  void 나누기를_시작한_뒤에_다른_시트를_고르면_거절한다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long id = sentWorkbook(cookie, ",\"sheetName\":\"고객\"");
+    complete(cookie, id);
+
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(UPLOADS + "/" + id + "/complete", "{\"sheetName\":\"표지\"}", cookie)),
+        ErrorCode.INVALID_TRANSITION);
+    mockMvc
+        .perform(jsonPostAs(UPLOADS + "/" + id + "/complete", "{\"sheetName\":\"고객\"}", cookie))
+        .andExpect(status().isOk());
+  }
+
+  @Test
+  void 실패한_올리기를_다시_나눌_때도_사무소의_동시_두_건_한도를_지킨다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long waiting = sentWorkbook(cookie, "");
+    assertThat(complete(cookie, waiting).get("failureCode").asString()).isEqualTo("SHEET_REQUIRED");
+    long one = started(cookie, customerCsv("C-1,가람,,,")).get("uploadId").longValue();
+    started(cookie, customerCsv("C-2,나래,,,"));
+    String url = UPLOADS + "/" + waiting + "/complete";
+
+    assertError(
+        mockMvc.perform(jsonPostAs(url, "{\"sheetName\":\"고객\"}", cookie)), ErrorCode.RATE_LIMITED);
+    assertThat(view(cookie, waiting).get("status").asString()).isEqualTo("FAILED");
+
+    mockMvc.perform(deleteAs(UPLOADS + "/" + one, cookie)).andExpect(status().isNoContent());
+    mockMvc.perform(jsonPostAs(url, "{\"sheetName\":\"고객\"}", cookie)).andExpect(status().isOk());
+    assertThat(view(cookie, waiting).get("status").asString()).isEqualTo("COMPLETED");
+  }
+
   @Test
   void 처음에_고른_시트는_이어서_나눌_때도_그대로_쓴다() throws Exception {
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));

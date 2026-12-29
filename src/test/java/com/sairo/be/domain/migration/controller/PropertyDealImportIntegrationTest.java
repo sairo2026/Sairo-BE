@@ -1,6 +1,7 @@
 package com.sairo.be.domain.migration.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
@@ -15,11 +16,16 @@ import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.util.AopTestUtils;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
@@ -244,6 +250,48 @@ class PropertyDealImportIntegrationTest extends ImportIntegrationTestBase {
                 "SELECT failure_reason FROM import_row_result WHERE result = 'FAILED'",
                 String.class))
         .startsWith("MANAGER_AMBIGUOUS(propertyManagerName)");
+  }
+
+  @Test
+  void 담당자를_확인한_줄을_저장하는_동안에는_같은_이름으로_바꿀_수_없다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var twin = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    rename(agent, "합성직원");
+    rename(twin, "다른직원");
+    Cookie cookie = cookieOf(owner);
+    long batch = ready(cookie, "P1,가,서울 합성로 1,,,,,합성직원");
+    AtomicBoolean changedBeforeSave = new AtomicBoolean();
+    AtomicReference<CompletableFuture<Void>> renaming = new AtomicReference<>();
+    PropertyManagerLinker target = AopTestUtils.getUltimateTargetObject(linker);
+    doAnswer(
+            invocation -> {
+              invocation.callRealMethod();
+              CompletableFuture<Void> change =
+                  CompletableFuture.runAsync(() -> rename(twin, "합성 직원"));
+              renaming.set(change);
+              Awaitility.await()
+                  .atMost(Duration.ofSeconds(20))
+                  .until(() -> change.isDone() || waitingForRename());
+              changedBeforeSave.set(change.isDone());
+              return null;
+            })
+        .when(target)
+        .requireUnchanged(anyLong(), any());
+
+    executeBatch(cookie, batch);
+    renaming.get().join();
+
+    assertThat(changedBeforeSave).isFalse();
+    assertThat(saved("가").get("managing_membership_id")).isEqualTo(agent.membership().getId());
+  }
+
+  private boolean waitingForRename() {
+    return Boolean.TRUE.equals(
+        jdbcTemplate.queryForObject(
+            "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE wait_event_type = 'Lock'"
+                + " AND query LIKE 'UPDATE app_user SET name%')",
+            Boolean.class));
   }
 
   @Test

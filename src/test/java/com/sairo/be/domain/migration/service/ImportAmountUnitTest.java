@@ -64,6 +64,13 @@ class ImportAmountUnitTest {
         "인천 관리비|50000|50000",
         "추천 금액|50000|50000",
         "만기 보증금|50000|50000",
+        "1 만기 보증금|50000|50000",
+        "관리비2|50000|50000",
+        "2차 관리비(만원)|5|50000",
+        "2026년 관리비(원)|50000|50000",
+        "이천 관리비|50000|50000",
+        "관리비(100만원)|5만원|50000",
+        "관리비|50000.00|50000",
         "기억할 금액|50000|50000",
         "KRW|50000|50000"
       })
@@ -93,7 +100,18 @@ class ImportAmountUnitTest {
         "관리비(원 또는 만원)",
         "관리비(KRW/만원)",
         "관리비(USD)",
-        "관리비(달러)"
+        "관리비(달러)",
+        "관리비(100만원)",
+        "관리비(100 만원)",
+        "관리비(100만 원)",
+        "관리비(1,000원)",
+        "관리비 단위:10만원",
+        "관리비(1000만)",
+        "관리비(100krw)",
+        "관리비(오만원)",
+        "관리비(x1000)",
+        "관리비(단위 1000)",
+        "관리비(1,000)"
       })
   void 머리글_단위를_모르면_숫자만_있는_칸을_원으로_저장하지_않는다(String header) {
     assertRejected(header, "50", "AMOUNT_UNIT_UNCLEAR");
@@ -132,6 +150,40 @@ class ImportAmountUnitTest {
                         assertThat(conversion.ruleCode()).isEqualTo("KOREAN_AMOUNT_TO_WON");
                       }));
     }
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "금액|0.4원",
+        "금액|0.5",
+        "금액|50000.5",
+        "금액(만원)|1.23456",
+        "금액|1.23456만원",
+        "금액(만원)|0.00001"
+      })
+  void 원_단위로_떨어지지_않는_거래_금액은_반올림하지_않고_확인_대상으로_남긴다(String header, String cell) {
+    Map.of(
+            ImportTargetFields.CONTRACT_SALE_PRICE, ImportTargetType.CONTRACT,
+            ImportTargetFields.CONTRACT_DEPOSIT, ImportTargetType.CONTRACT,
+            ImportTargetFields.CONTRACT_MONTHLY_RENT, ImportTargetType.CONTRACT,
+            ImportTargetFields.PROPERTY_SALE_PRICE, ImportTargetType.PROPERTY,
+            ImportTargetFields.PROPERTY_DEPOSIT, ImportTargetType.PROPERTY,
+            ImportTargetFields.PROPERTY_MONTHLY_RENT, ImportTargetType.PROPERTY)
+        .forEach(
+            (field, type) -> {
+              NormalizedRow row = row(type, field, header, cell);
+              assertThat(row.values().get(field)).as(field).isNull();
+              assertThat(row.warnings())
+                  .as(field)
+                  .anySatisfy(
+                      issue -> {
+                        assertThat(issue.code()).isEqualTo("AMOUNT_NOT_WHOLE_WON");
+                        assertThat(issue.field()).isEqualTo(field);
+                        assertThat(issue.severity()).isEqualTo(Severity.ERROR);
+                      });
+            });
   }
 
   @ParameterizedTest

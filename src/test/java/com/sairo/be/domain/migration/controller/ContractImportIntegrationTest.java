@@ -318,6 +318,16 @@ class ContractImportIntegrationTest extends ImportIntegrationTestBase {
     assertThat(contracts()).containsExactly("SIGNED " + today.plusDays(300));
 
     String url = "/api/import-batches/" + batchId;
+    for (String body :
+        List.of(
+            "{\"source\":\"TERM\"}",
+            "{\"source\":\"TERM\",\"rowNumbers\":null}",
+            "{\"source\":\"TERM\",\"rowNumbers\":[]}",
+            "{\"source\":\"TERM\",\"rowNumbers\":[null]}")) {
+      assertError(
+          mockMvc.perform(jsonPostAs(url + "/rows/contract-end-dates", body, cookie)),
+          ErrorCode.INVALID_REQUEST);
+    }
     mockMvc
         .perform(
             jsonPostAs(

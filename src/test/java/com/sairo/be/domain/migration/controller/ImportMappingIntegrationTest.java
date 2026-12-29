@@ -7,6 +7,7 @@ import static com.sairo.be.support.SpreadsheetFixtures.row;
 import static com.sairo.be.support.SpreadsheetFixtures.sheets;
 import static com.sairo.be.support.SpreadsheetFixtures.xlsx;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -120,7 +121,28 @@ class ImportMappingIntegrationTest extends ImportIntegrationTestBase {
         .andExpect(jsonPath("$.suggestedMappings[0].sourceColumn").value("고객번호"))
         .andExpect(jsonPath("$.suggestedMappings[0].targetField").value("customerSourceId"))
         .andExpect(jsonPath("$.suggestedMappings[0].confidence").value(0.95))
-        .andExpect(jsonPath("$.availableTargetFields.length()").value(18))
+        .andExpect(
+            jsonPath(
+                "$.availableTargetFields[*].field",
+                containsInAnyOrder(
+                    "customerSourceId",
+                    "customerName",
+                    "customerIsCorporation",
+                    "customerPhone",
+                    "customerSecondaryPhone",
+                    "customerEmail",
+                    "customerMemo",
+                    "customerRole",
+                    "customerDemandDealType",
+                    "customerDemandRegion",
+                    "customerDemandPriceMin",
+                    "customerDemandPriceMax",
+                    "customerDemandDepositMin",
+                    "customerDemandDepositMax",
+                    "customerDemandRentMin",
+                    "customerDemandRentMax",
+                    "customerDemandAreaMin",
+                    "customerDemandAreaMax")))
         .andExpect(jsonPath("$.availableTargetFields[0].field").value("customerSourceId"))
         .andExpect(jsonPath("$.availableTargetFields[0].label").value("원본 고객 ID"))
         .andExpect(jsonPath("$.availableTargetFields[0].type").value("string"))
@@ -175,7 +197,31 @@ class ImportMappingIntegrationTest extends ImportIntegrationTestBase {
     mockMvc
         .perform(authedGet("/api/import-batches/" + batchId + "/mapping-suggestion", cookie))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.availableTargetFields.length()").value(21))
+        .andExpect(
+            jsonPath(
+                "$.availableTargetFields[*].field",
+                containsInAnyOrder(
+                    "contractSourceId",
+                    "contractPropertySourceId",
+                    "contractPropertyAddress",
+                    "contractPropertyAddressDetail",
+                    "contractDealType",
+                    "contractSignedDate",
+                    "contractSalePrice",
+                    "contractDepositAmount",
+                    "contractMonthlyRentAmount",
+                    "contractBalanceDueDate",
+                    "contractLeaseStartDate",
+                    "contractLeaseEndDate",
+                    "contractEnded",
+                    "contractEndedDate",
+                    "contractSellerName",
+                    "contractSellerPhone",
+                    "contractSellerSourceId",
+                    "contractBuyerName",
+                    "contractBuyerPhone",
+                    "contractBuyerSourceId",
+                    "contractMemo")))
         .andExpect(jsonPath("$.availableTargetFields[0].field").value("contractSourceId"))
         .andExpect(jsonPath("$.suggestedMappings.length()").value(1))
         .andExpect(jsonPath("$.sourceColumns.length()").value(2));

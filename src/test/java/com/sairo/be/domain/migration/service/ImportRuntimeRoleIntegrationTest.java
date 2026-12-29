@@ -153,6 +153,50 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 확인하지_않은_검사_조건이_남아_있으면_검증_SQL이_통과하지_않는다() throws Exception {
+    String name = "notification_notification_type_check";
+    String definition =
+        jdbcTemplate.queryForObject(
+            "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = ?"
+                + " AND conrelid = 'public.notification'::regclass",
+            String.class,
+            name);
+    assertThat(definition).contains("EXPORT_SCHEDULE").doesNotContain("NOT VALID");
+    admin(
+        "ALTER TABLE public.notification DROP CONSTRAINT "
+            + name
+            + ", ADD CONSTRAINT "
+            + name
+            + " "
+            + definition
+            + " NOT VALID");
+    try {
+      assertThat(verified(PENDING.resolve("verify-v162.sql"))).isFalse();
+    } finally {
+      admin("ALTER TABLE public.notification VALIDATE CONSTRAINT " + name);
+    }
+    assertThat(verified(PENDING.resolve("verify-v162.sql"))).isTrue();
+  }
+
+  @Test
+  void 검사_조건을_더하는_이전과_확인하는_이전은_나뉘어_있다() throws IOException {
+    Pattern validated = Pattern.compile("VALIDATE CONSTRAINT (\\w+)");
+    try (var migrations = Files.list(Path.of("src/main/resources/db/migration"))) {
+      for (Path migration : migrations.toList()) {
+        String name = migration.getFileName().toString();
+        if (Integer.parseInt(name.substring(1, name.indexOf("__"))) < 136) {
+          continue;
+        }
+        String sql = Files.readString(migration);
+        Matcher matcher = validated.matcher(sql);
+        while (matcher.find()) {
+          assertThat(sql).as(name).doesNotContain("ADD CONSTRAINT " + matcher.group(1));
+        }
+      }
+    }
+  }
+
+  @Test
   void 배포_묶음이_다루는_버전의_권한_SQL은_시험_자료에_남겨_두지_않는다() throws IOException {
     Matcher covered =
         Pattern.compile("(?m)^COVERED_THROUGH=(\\d+)$")
