@@ -245,6 +245,30 @@ class InternalTestOfficeApplicationIntegrationTest extends OpsConsoleTestBase {
             ErrorCode.FEATURE_NOT_OPEN)
         .andExpect(jsonPath("$.reason").value("INTERNAL_TEST_OFFICE"))
         .andExpect(jsonPath("$.nextAction").value("CONTACT_SUPPORT"));
+    assertError(
+            post(
+                "/api/subscriptions/flat-rate-contract",
+                """
+                {"quoteId":"%s","monthlyAmountWon":39000,"vatAmountWon":3545,"memberLimit":1,
+                 "confirmed":true}
+                """
+                    .formatted(UUID.randomUUID()),
+                owner),
+            ErrorCode.FEATURE_NOT_OPEN)
+        .andExpect(jsonPath("$.reason").value("INTERNAL_TEST_OFFICE"))
+        .andExpect(jsonPath("$.nextAction").value("CONTACT_SUPPORT"));
+    assertError(
+            post(
+                "/api/subscriptions/flat-rate-paid-conversion",
+                """
+                {"contractId":"%s","monthlyAmountWon":39000,"vatAmountWon":3545,"memberLimit":1,
+                 "confirmed":true}
+                """
+                    .formatted(UUID.randomUUID()),
+                owner),
+            ErrorCode.FEATURE_NOT_OPEN)
+        .andExpect(jsonPath("$.reason").value("INTERNAL_TEST_OFFICE"))
+        .andExpect(jsonPath("$.nextAction").value("CONTACT_SUPPORT"));
   }
 
   @Test
