@@ -1,0 +1,38 @@
+name: Targeted tests
+
+on:
+  push:
+    branches:
+      - "work-1229/ops-connection-limits*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: targeted-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  targeted:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Checkout rollback runtime
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 1cc9d84b7e9dc00dce8a62f0d7dda4c7cf656528
+          path: runtime-app
+
+      - name: Lint
+        run: shellcheck deploy/deploy.sh deploy/scripts/connection-limits.sh
+
+      - name: Test the runtime role connection limits against PostgreSQL
+        run: |
+          python3 -B deploy/scripts/tests/test_send_connection_limits.py -v
+          bash deploy/scripts/tests/test_connection_limits.sh
+
+      - name: Compare the rollback runtime sources
+        run: bash deploy/scripts/verify-runtime-sources.sh
