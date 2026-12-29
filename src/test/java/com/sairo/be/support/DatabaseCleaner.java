@@ -71,6 +71,10 @@ public final class DatabaseCleaner {
                 "ON CONFLICT (category_id, field_name) DO NOTHING",
                 "ON CONFLICT (category_id, field_name) WHERE office_id IS NULL DO NOTHING"));
       }
+      jdbcTemplate.execute(
+          "INSERT INTO property_category (office_id, code, name, is_system, active) VALUES (NULL,"
+              + " 'UNCLASSIFIED', '미분류', true, false) ON CONFLICT (code) WHERE office_id IS NULL"
+              + " DO NOTHING");
     } catch (IOException e) {
       throw new IllegalStateException("기본 카테고리 시드를 읽을 수 없습니다.", e);
     }

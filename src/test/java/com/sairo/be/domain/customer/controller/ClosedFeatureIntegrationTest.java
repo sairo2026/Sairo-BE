@@ -1,0 +1,110 @@
+package com.sairo.be.domain.customer.controller;
+
+import static com.sairo.be.support.ErrorResponseAssertions.assertError;
+import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.support.CustomerIntegrationTestBase;
+import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.fixture.TestData;
+import jakarta.servlet.http.Cookie;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+@IntegrationTest
+class ClosedFeatureIntegrationTest extends CustomerIntegrationTestBase {
+
+  private TestData.Staff owner;
+  private Cookie cookie;
+
+  @DynamicPropertySource
+  static void closeFeatures(DynamicPropertyRegistry registry) {
+    registry.add("sairo.customer.inquiry-enabled", () -> "false");
+    registry.add("sairo.quick-record.unclassified-property-enabled", () -> "false");
+  }
+
+  @BeforeEach
+  void member() {
+    owner = newStaff(OfficeMembershipRole.OWNER);
+    cookie = cookieOf(owner);
+  }
+
+  @Test
+  void 문의_등록이_닫혀_있어도_고객_상세와_문의_조회와_고객_등록은_그대로_된다() throws Exception {
+    long customer = createCustomer(cookie, "기존 고객", "010-1111-2222", owner.membership().getId());
+    String url = "/api/customers/" + customer;
+    mockMvc
+        .perform(authedGet("/api/work/features", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.inquiryStatus").value(false))
+        .andExpect(jsonPath("$.unclassifiedProperty").value(false))
+        .andExpect(jsonPath("$.recommendationReasons").value(false))
+        .andExpect(jsonPath("$.propertyFieldSearch").value(false))
+        .andExpect(jsonPath("$.coverPhoto").value(false))
+        .andExpect(jsonPath("$.matchExclusion").value(false))
+        .andExpect(jsonPath("$.propertyBuildingName").value(false))
+        .andExpect(jsonPath("$.contactDetails").value(false))
+        .andExpect(jsonPath("$.taskDetail").value(true))
+        .andExpect(jsonPath("$.deletionEffects").value(false))
+        .andExpect(jsonPath("$.contactDates").value(false))
+        .andExpect(jsonPath("$.homeRecontact").value(false))
+        .andExpect(jsonPath("$.siteVisitTask").value(false))
+        .andExpect(jsonPath("$.taskImportance").value(false))
+        .andExpect(jsonPath("$.changeHistory").value(false))
+        .andExpect(jsonPath("$.recordScope").value(false))
+        .andExpect(jsonPath("$.myRecordScope").value("ALL"))
+        .andExpect(jsonPath("$.openTasks").value(false))
+        .andExpect(jsonPath("$.workDelegation").value(false))
+        .andExpect(jsonPath("$.taskCreateRetry").value(false))
+        .andExpect(jsonPath("$.handoverPreview").value(false))
+        .andExpect(jsonPath("$.quickRecords").value(true));
+    assertError(
+        mockMvc.perform(jsonPostAs(url + "/inquiries", "{\"role\":\"DEMAND\"}", cookie)),
+        ErrorCode.FEATURE_NOT_OPEN);
+    assertError(
+        mockMvc.perform(jsonPutAs(url + "/contact-hours", "{\"windows\":[]}", cookie, null)),
+        ErrorCode.FEATURE_NOT_OPEN);
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM customer_inquiry", Long.class))
+        .isZero();
+
+    mockMvc
+        .perform(authedGet(url, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.name").value("기존 고객"));
+    mockMvc
+        .perform(authedGet(url + "/inquiries", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items").isEmpty());
+    mockMvc
+        .perform(authedGet(url + "/contact-hours", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.version").value(0));
+    mockMvc.perform(authedGet(url + "/timeline", cookie)).andExpect(status().isOk());
+    mockMvc
+        .perform(
+            deleteAs(url, cookie).header("If-Match", String.valueOf(customerVersion(customer))))
+        .andExpect(status().isNoContent());
+  }
+
+  @Test
+  void 분류_없는_매물_저장이_닫혀_있으면_분류를_요구하고_분류를_고르면_저장한다() throws Exception {
+    String url = "/api/quick-records/properties";
+    assertFieldError(
+        mockMvc.perform(jsonPostAs(url, "{\"name\":\"현장 매물\"}", cookie)), "categoryId", "REQUIRED");
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM property", Long.class)).isZero();
+    mockMvc
+        .perform(
+            jsonPostAs(
+                url,
+                "{\"name\":\"현장 매물\",\"categoryId\":" + categoryIdOf("APARTMENT") + "}",
+                cookie))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.unclassified").value(false));
+  }
+}

@@ -146,6 +146,7 @@ public class DemoResetRepository {
           "DELETE FROM task WHERE office_id IN (:offices)",
           "DELETE FROM notification_delivery WHERE notification_id IN " + NOTIFICATIONS,
           "DELETE FROM notification WHERE id IN " + NOTIFICATIONS,
+          "DELETE FROM customer_inquiry WHERE office_id IN (:offices)",
           "DELETE FROM customer_property_interest WHERE office_id IN (:offices)",
           "DELETE FROM property_owner_occupant WHERE office_id IN (:offices)",
           "DELETE FROM entity_lifecycle_event WHERE office_id IN (:offices)",

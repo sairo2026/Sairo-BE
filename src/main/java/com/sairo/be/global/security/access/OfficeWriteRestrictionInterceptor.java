@@ -70,6 +70,7 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
               "/api/payment-schedules/**",
               "/api/tasks/**",
               "/api/work/**",
+              "/api/quick-records/**",
               "/api/view-preferences/**",
               "/api/home/recent",
               "/api/offices/current/memberships/*/work-handover",
@@ -95,7 +96,10 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
   private static final List<ConsentRule> CONSENT_RULES =
       List.of(
           rule("POST", "/api/customers", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/quick-records/customers", CUSTOMER_DATA_SAVE),
           rule("POST", "/api/customers/{id}/consultations", CUSTOMER_DATA_SAVE),
+          rule("POST", "/api/customers/{id}/inquiries", CUSTOMER_DATA_SAVE),
+          rule("PUT", "/api/customers/{id}/contact-hours", CUSTOMER_DATA_SAVE),
           rule("POST", "/api/customers/{id}/demand-conditions", CUSTOMER_DATA_SAVE),
           rule("POST", "/api/customers/{id}/property-interests", CUSTOMER_DATA_SAVE),
           rule("POST", "/api/customers/{id}/restore", CUSTOMER_DATA_SAVE),

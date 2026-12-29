@@ -13,7 +13,9 @@ import org.junit.jupiter.api.Test;
 class LargeTableMigrationTest {
 
   private static final List<String> FILES =
-      List.of("V143__add_work_calendar_and_personal_views.sql");
+      List.of(
+          "V143__add_work_calendar_and_personal_views.sql",
+          "V144__add_quick_record_and_inquiry.sql");
   private static final Pattern EXISTING_TABLE_INDEX =
       Pattern.compile(
           "CREATE INDEX (\\w+)\\s+ON (?:public\\.)?(contract|contract_payment_schedule|contract_fee"

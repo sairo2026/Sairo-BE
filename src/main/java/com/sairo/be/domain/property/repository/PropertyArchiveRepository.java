@@ -14,6 +14,7 @@ public class PropertyArchiveRepository {
     "customer_property_interest",
     "visit_candidate_property",
     "contract",
+    "customer_inquiry",
     "property_access_approval",
     "visit_property_apply_grant"
   };

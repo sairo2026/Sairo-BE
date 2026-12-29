@@ -12,11 +12,11 @@ import org.junit.jupiter.api.Test;
 class PropertySeedTest extends AuthIntegrationTestBase {
 
   @Test
-  void 기본_카테고리_열_개가_코드와_이름으로_시드된다() {
+  void 기본_카테고리_열_개와_비활성_미분류가_코드와_이름으로_시드된다() {
     List<Map<String, Object>> rows =
         jdbcTemplate.queryForList(
             "SELECT code, name, is_system, active, office_id FROM property_category ORDER BY id");
-    assertThat(rows).hasSize(10);
+    assertThat(rows).hasSize(11);
     assertThat(rows)
         .extracting(row -> row.get("code"))
         .containsExactly(
@@ -29,11 +29,17 @@ class PropertySeedTest extends AuthIntegrationTestBase {
             "OFFICETEL",
             "ROWHOUSE_MULTI",
             "LODGING",
-            "PRESALE_RIGHT");
+            "PRESALE_RIGHT",
+            "UNCLASSIFIED");
     assertThat(rows)
         .extracting(row -> row.get("name"))
         .containsExactly(
-            "상업용건물", "토지", "상가·사무실", "공장·창고", "단독·다가구", "아파트", "오피스텔", "연립·다세대", "숙박시설", "분양권");
+            "상업용건물", "토지", "상가·사무실", "공장·창고", "단독·다가구", "아파트", "오피스텔", "연립·다세대", "숙박시설", "분양권",
+            "미분류");
+    assertThat(rows)
+        .filteredOn(row -> !Boolean.TRUE.equals(row.get("active")))
+        .extracting(row -> row.get("code"))
+        .containsExactly("UNCLASSIFIED");
     assertThat(rows).allSatisfy(row -> assertThat(row.get("office_id")).isNull());
     assertThat(rows).allSatisfy(row -> assertThat(row.get("is_system")).isEqualTo(true));
   }
