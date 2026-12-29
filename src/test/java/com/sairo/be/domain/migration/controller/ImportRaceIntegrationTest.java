@@ -1,26 +1,38 @@
 package com.sairo.be.domain.migration.controller;
 
+import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doNothing;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.migration.repository.ImportSessionRepository;
+import com.sairo.be.domain.migration.repository.ImportUploadRepository;
 import com.sairo.be.domain.migration.service.BulkJobRunner;
 import com.sairo.be.domain.migration.service.PropertyManagerLinker;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.domain.settlement.repository.SettlementMetricRepository;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.OfficeMembershipLock;
+import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
@@ -33,6 +45,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.util.AopTestUtils;
@@ -46,6 +59,8 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
   @MockitoSpyBean private BulkJobRunner runner;
   @MockitoSpyBean private PropertyManagerLinker linker;
   @MockitoSpyBean private ImportSessionRepository sessionRows;
+  @MockitoSpyBean private ImportUploadRepository uploadRows;
+  @MockitoSpyBean private SettlementMetricRepository metrics;
   @Autowired private OfficeMembershipLock officeLock;
   @Autowired private TransactionTemplate transactions;
 
@@ -156,6 +171,356 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
 
     assertThat(jobState(job)).isEqualTo("COMPLETED 1 1 1");
     assertThat(assignedTo(requested)).isEqualTo(1);
+  }
+
+  @Test
+  void 만들_때_없던_대상은_실패로_정하고_나중에_같은_번호가_생겨도_바꾸지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long requested = staffIn(owner.office(), OfficeMembershipRole.AGENT).membership().getId();
+    Cookie cookie = cookieOf(owner);
+    long next = properties(cookie, 1).getFirst() + 1;
+    doNothing().when(runner).dispatch(anyLong());
+    long job =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(
+                        jsonPostAs(
+                            "/api/bulk-jobs",
+                            "{\"kind\":\"PROPERTY_ASSIGN\",\"managingMembershipId\":"
+                                + requested
+                                + ",\"selection\":{\"type\":\"ITEMS\",\"items\":[{\"id\":"
+                                + next
+                                + ",\"version\":1}]}}",
+                            cookie))
+                    .andExpect(status().isCreated())
+                    .andReturn())
+            .get("jobId")
+            .longValue();
+    doCallRealMethod().when(runner).dispatch(anyLong());
+    assertThat(properties(cookie, 1)).containsExactly(next);
+    assertThat(propertyVersion(next)).isEqualTo(1);
+
+    runner.dispatch(job);
+
+    assertThat(assignedTo(requested)).isZero();
+    assertThat(jobState(job)).isEqualTo("COMPLETED 0 1 1");
+    assertError(
+        mockMvc.perform(jsonPostAs("/api/bulk-jobs/" + job + "/retry", "", cookie)),
+        ErrorCode.INVALID_TRANSITION);
+    assertThat(assignedTo(requested)).isZero();
+  }
+
+  private static final String CONTRACT_HEADER =
+      "매물번호,거래유형,계약일,보증금(만원),잔금일,시작일,만기일,임대인,임차인,종료여부,해지일";
+
+  private static final String CONTRACT_MAPPING =
+      "{\"sourceSystem\":\"양셀\",\"mappings\":["
+          + String.join(
+              ",",
+              map("매물번호", "contractPropertySourceId"),
+              map("거래유형", "contractDealType"),
+              map("계약일", "contractSignedDate"),
+              map("보증금(만원)", "contractDepositAmount"),
+              map("잔금일", "contractBalanceDueDate"),
+              map("시작일", "contractLeaseStartDate"),
+              map("만기일", "contractLeaseEndDate"),
+              map("임대인", "contractSellerName"),
+              map("임차인", "contractBuyerName"),
+              map("종료여부", "contractEnded"),
+              map("해지일", "contractEndedDate"))
+          + "]}";
+
+  private static String map(String column, String field) {
+    return "{\"sourceColumn\":\"" + column + "\",\"targetField\":\"" + field + "\"}";
+  }
+
+  private static String contract(
+      String property, LocalDate signed, LocalDate start, LocalDate last, LocalDate ended) {
+    return String.join(
+        ",",
+        property,
+        "전세",
+        signed.toString(),
+        "20000",
+        start.toString(),
+        start.toString(),
+        last.toString(),
+        "홍길동",
+        "박임차",
+        ended == null ? "아니오" : "예",
+        ended == null ? "" : ended.toString());
+  }
+
+  private long readyContracts(Cookie cookie, String... rows) throws Exception {
+    long batch = uploadBatch(cookie, "계약.csv", csvWith(CONTRACT_HEADER, rows), "CONTRACT");
+    confirmMapping(cookie, batch, CONTRACT_MAPPING);
+    return batch;
+  }
+
+  private void importProperties(Cookie cookie) throws Exception {
+    executeBatch(
+        cookie, readyPropertyBatch(cookie, "P1,첫째,서울 합성로 1,101호,,,,", "P2,둘째,서울 합성로 2,201호,,,,"));
+  }
+
+  @Test
+  void 원본_번호가_없는_같은_종료_계약을_동시에_가져와도_하나만_만든다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    importProperties(cookie);
+    LocalDate today = TimeRules.displayDate(Instant.now());
+    String row =
+        contract(
+            "P1",
+            today.minusDays(900),
+            today.minusDays(880),
+            today.minusDays(150),
+            today.minusDays(150));
+    long first = readyContracts(cookie, row);
+    long second = readyContracts(cookie, row);
+    AtomicInteger started = new AtomicInteger();
+    PropertyManagerLinker target = AopTestUtils.getUltimateTargetObject(linker);
+    doAnswer(
+            invocation -> {
+              if (started.incrementAndGet() == 1) {
+                CompletableFuture.runAsync(() -> execute(cookie, second)).join();
+              }
+              return invocation.callRealMethod();
+            })
+        .when(target)
+        .requireUnchanged(anyLong(), any());
+
+    executeBatch(cookie, first);
+
+    assertThat(started).hasValue(2);
+    assertThat(batchStatus(second)).isEqualTo("COMPLETED");
+    assertThat(count("contract")).isEqualTo(1);
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT concat_ws(' ', result, skip_reason) FROM import_row_result"
+                    + " WHERE batch_id IN (?, ?) ORDER BY batch_id",
+                String.class,
+                first,
+                second))
+        .containsExactly("SKIPPED DUPLICATE_EXISTING", "SUCCEEDED");
+  }
+
+  private void execute(Cookie cookie, long batch) {
+    try {
+      executeBatch(cookie, batch);
+    } catch (Exception exception) {
+      throw new IllegalStateException(exception);
+    }
+  }
+
+  @Test
+  void 같은_달의_계약을_동시에_저장해도_저장된_결산에_모두_들어간다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    importProperties(cookie);
+    YearMonth month = YearMonth.from(TimeRules.displayDate(Instant.now())).minusMonths(1);
+    jdbcTemplate.update(
+        "UPDATE office SET created_at = now() - interval '1 year' WHERE id = ?",
+        owner.office().getId());
+    mockMvc
+        .perform(authedGet("/api/settlements/" + month, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.contractSignedCount").value(0));
+    LocalDate day = month.atDay(10);
+    long first = readyContracts(cookie, contract("P1", day, day, day.plusDays(5), day.plusDays(5)));
+    long second =
+        readyContracts(cookie, contract("P2", day, day, day.plusDays(5), day.plusDays(5)));
+    AtomicInteger started = new AtomicInteger();
+    SettlementMetricRepository target = AopTestUtils.getUltimateTargetObject(metrics);
+    try (ExecutorService pool = Executors.newSingleThreadExecutor()) {
+      List<Future<?>> other = new ArrayList<>();
+      doAnswer(
+              invocation -> {
+                Object totals = invocation.callRealMethod();
+                if (started.incrementAndGet() == 1) {
+                  Future<?> running = pool.submit(() -> execute(cookie, second));
+                  other.add(running);
+                  Awaitility.await()
+                      .atMost(Duration.ofSeconds(20))
+                      .until(() -> running.isDone() || waitingForLock("%"));
+                }
+                return totals;
+              })
+          .when(target)
+          .aggregateContracts(any());
+
+      executeBatch(cookie, first);
+
+      assertThat(other).hasSize(1);
+      other.getFirst().get(60, TimeUnit.SECONDS);
+    }
+
+    assertThat(count("contract")).isEqualTo(2);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT contract_signed_count FROM monthly_settlement WHERE office_id = ?",
+                Long.class,
+                owner.office().getId()))
+        .isEqualTo(2);
+  }
+
+  @Test
+  void 가져오기를_취소하는_동안_직원이_고친_업무와_그_계약은_지우지_않는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    importProperties(cookie);
+    LocalDate today = TimeRules.displayDate(Instant.now());
+    LocalDate start = today.plusDays(20);
+    long batch =
+        readyContracts(
+            cookie,
+            contract("P1", today.minusDays(10), start, today.plusDays(700), null),
+            contract("P2", today.minusDays(10), start, today.plusDays(700), null));
+    executeBatch(cookie, batch);
+    List<Long> tasks =
+        jdbcTemplate.queryForList(
+            "SELECT id FROM task WHERE source_type = 'CONTRACT_BALANCE' ORDER BY id", Long.class);
+    assertThat(tasks).hasSize(2);
+
+    try (ExecutorService pool = Executors.newSingleThreadExecutor()) {
+      Future<?> cancelling =
+          transactions.execute(
+              tx -> {
+                jdbcTemplate.update(
+                    "UPDATE task SET memo = '직원 메모', version = version + 1 WHERE id = ?",
+                    tasks.getFirst());
+                Future<?> running =
+                    pool.submit(
+                        () ->
+                            mockMvc
+                                .perform(
+                                    jsonPostAs(
+                                        "/api/import-batches/" + batch + "/cancel", "", cookie))
+                                .andExpect(status().isOk())
+                                .andExpect(jsonPath("$.cancelledCount").value(1))
+                                .andExpect(
+                                    jsonPath("$.notCancelled[0].reason").value("FOLLOW_UP_EDIT")));
+                Awaitility.await()
+                    .atMost(Duration.ofSeconds(20))
+                    .until(() -> running.isDone() || waitingForLock("%"));
+                assertThat(running.isDone()).isFalse();
+                return running;
+              });
+      assertThat(CompletableFuture.supplyAsync(() -> outcome(cancelling)).join()).isEmpty();
+    }
+
+    assertThat(jdbcTemplate.queryForList("SELECT memo FROM task", String.class))
+        .containsExactly("직원 메모");
+    assertThat(count("contract")).isEqualTo(1);
+  }
+
+  private static String outcome(Future<?> work) {
+    try {
+      work.get(60, TimeUnit.SECONDS);
+      return "";
+    } catch (Exception exception) {
+      return String.valueOf(exception.getCause());
+    }
+  }
+
+  private void fillSession(TestData.Staff staff, long session, int files) {
+    jdbcTemplate.update(
+        "INSERT INTO import_batch (office_id, uploaded_by_membership_id, source_system,"
+            + " target_type, file_object_key, file_name, status, session_id)"
+            + " SELECT ?, ?, '합성', 'CUSTOMER', 'k' || n, 'f.csv', 'UPLOADED', ?"
+            + " FROM generate_series(1, ?) AS n",
+        staff.office().getId(),
+        staff.membership().getId(),
+        session,
+        files);
+  }
+
+  @Test
+  void 큰_파일을_나누는_사이에_묶음이_차면_이백_장을_넘기지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    byte[] content = customerCsv("C-1,가람,,,");
+    JsonNode upload =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(
+                    jsonPostAs(
+                        "/api/import-uploads",
+                        "{\"fileName\":\"고객.csv\",\"size\":"
+                            + content.length
+                            + ",\"sha256\":\""
+                            + HmacSupport.sha256Hex(content)
+                            + "\",\"targetType\":\"CUSTOMER\"}",
+                        cookie))
+                .andExpect(status().isCreated())
+                .andReturn());
+    String url = "/api/import-uploads/" + upload.get("uploadId").longValue();
+    long session = upload.get("sessionId").longValue();
+    fillSession(owner, session, 199);
+    mockMvc
+        .perform(
+            put(url + "/parts/0")
+                .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                .content(content)
+                .cookie(cookie)
+                .cookie(new Cookie("XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE))
+                .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE))
+        .andExpect(status().isNoContent());
+    ImportUploadRepository target = AopTestUtils.getUltimateTargetObject(uploadRows);
+    doAnswer(
+            invocation -> {
+              Object saved = invocation.callRealMethod();
+              fillSession(owner, session, 1);
+              return saved;
+            })
+        .when(target)
+        .saveTotals(anyLong(), anyInt(), any(), anyInt(), anyInt(), any());
+
+    mockMvc.perform(jsonPostAs(url + "/complete", "", cookie)).andExpect(status().isOk());
+
+    mockMvc
+        .perform(authedGet(url, cookie))
+        .andExpect(jsonPath("$.status").value("FAILED"))
+        .andExpect(jsonPath("$.failureCode").value("TOO_LARGE"));
+    assertThat(count("import_batch")).isEqualTo(200);
+  }
+
+  @Test
+  void 묶음의_마지막_자리에_올린_파일은_같은_멱등_키로_다시_보내도_그대로_돌려준다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long session =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(jsonPostAs("/api/import-sessions", "{}", cookie))
+                    .andExpect(status().isCreated())
+                    .andReturn())
+            .get("sessionId")
+            .longValue();
+    fillSession(owner, session, 199);
+    long first = addWithKey(cookie, session, "4f9c2c1e-6a53-4f0e-9d0a-3c1b5a7e8d21");
+
+    assertThat(addWithKey(cookie, session, "4f9c2c1e-6a53-4f0e-9d0a-3c1b5a7e8d21"))
+        .isEqualTo(first);
+
+    assertThat(count("import_batch")).isEqualTo(200);
+  }
+
+  private long addWithKey(Cookie cookie, long session, String key) throws Exception {
+    return AuthFlowSupport.json(
+            mockMvc
+                .perform(
+                    multipart("/api/import-batches")
+                        .file(
+                            new MockMultipartFile(
+                                "file", "고객.csv", "text/csv", customerCsv("C-1,가람,,,")))
+                        .param("targetType", "CUSTOMER")
+                        .param("sessionId", String.valueOf(session))
+                        .header("Idempotency-Key", key)
+                        .cookie(cookie)
+                        .cookie(new Cookie("XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE))
+                        .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE))
+                .andExpect(status().isOk())
+                .andReturn())
+        .get("batchId")
+        .longValue();
   }
 
   private void subscribe(TestData.Staff staff) {

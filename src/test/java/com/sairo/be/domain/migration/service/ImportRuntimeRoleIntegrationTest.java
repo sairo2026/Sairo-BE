@@ -30,8 +30,11 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -194,6 +197,38 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
         }
       }
     }
+  }
+
+  @Test
+  void 이미_쓰던_표에_더하는_검사_조건은_기존_행을_읽지_않고_붙인다() throws IOException {
+    List<Integer> owned = List.of(136, 137, 138, 139, 140, 158, 162);
+    Pattern created = Pattern.compile("CREATE TABLE public\\.(\\w+)");
+    Pattern altered = Pattern.compile("^\\s*ALTER TABLE public\\.(\\w+)");
+    Pattern added = Pattern.compile("ADD CONSTRAINT \\w+\\s+CHECK");
+    List<String> statements = new ArrayList<>();
+    Set<String> fresh = new HashSet<>();
+    try (var migrations = Files.list(Path.of("src/main/resources/db/migration"))) {
+      for (Path migration : migrations.toList()) {
+        String name = migration.getFileName().toString();
+        if (!owned.contains(Integer.parseInt(name.substring(1, name.indexOf("__"))))) {
+          continue;
+        }
+        String sql = Files.readString(migration);
+        created.matcher(sql).results().forEach(match -> fresh.add(match.group(1)));
+        statements.addAll(List.of(sql.split(";")));
+      }
+    }
+    int checked = 0;
+    for (String statement : statements) {
+      Matcher table = altered.matcher(statement);
+      if (!table.find() || fresh.contains(table.group(1))) {
+        continue;
+      }
+      long checks = added.matcher(statement).results().count();
+      checked += (int) checks;
+      assertThat(statement.split("NOT VALID", -1).length - 1L).as(statement).isEqualTo(checks);
+    }
+    assertThat(checked).isEqualTo(4);
   }
 
   @Test

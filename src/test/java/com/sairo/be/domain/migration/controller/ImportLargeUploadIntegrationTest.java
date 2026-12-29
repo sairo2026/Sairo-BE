@@ -269,6 +269,44 @@ class ImportLargeUploadIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 파일_이름과_같은_이름으로_직접_만든_묶음에는_묶음_없이_올린_파일을_넣지_않는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    byte[] content = customerCsv("C-1,가람,,,");
+    long room =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(
+                        jsonPostAs("/api/import-sessions", "{\"name\":\"고객.csv\"}", cookie))
+                    .andExpect(status().isCreated())
+                    .andReturn())
+            .get("sessionId")
+            .longValue();
+    JsonNode inRoom =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(
+                    jsonPostAs(
+                        UPLOADS,
+                        "{\"fileName\":\"고객.csv\",\"size\":"
+                            + content.length
+                            + ",\"sha256\":\""
+                            + HmacSupport.sha256Hex(content)
+                            + "\",\"targetType\":\"CUSTOMER\",\"sessionId\":"
+                            + room
+                            + "}",
+                        cookie))
+                .andExpect(status().isCreated())
+                .andReturn());
+
+    JsonNode alone = started(cookie, content);
+
+    assertThat(alone.get("uploadId").longValue()).isNotEqualTo(inRoom.get("uploadId").longValue());
+    assertThat(alone.get("sessionId").longValue()).isNotEqualTo(room);
+    assertThat(started(cookie, content).get("uploadId").longValue())
+        .isEqualTo(alone.get("uploadId").longValue());
+  }
+
+  @Test
   void 나누기를_시작한_뒤에_다른_시트를_고르면_거절한다() throws Exception {
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
     long id = sentWorkbook(cookie, ",\"sheetName\":\"고객\"");
