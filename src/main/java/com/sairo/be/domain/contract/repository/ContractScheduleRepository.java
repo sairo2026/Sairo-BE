@@ -41,6 +41,23 @@ public class ContractScheduleRepository {
           + " t.schedule_id = s.id AND NOT EXISTS (SELECT 1 FROM contract_payment_transaction x"
           + " WHERE x.supersedes_transaction_id = t.id)), 0)";
 
+  private static final String BALANCE_INSTALLMENTS =
+      " FROM contract_payment_schedule s WHERE s.contract_id = c.id AND s.installment_type ="
+          + " 'BALANCE'";
+
+  private static final String BALANCE_DATE =
+      "CASE WHEN c.balance_due_date IS NOT NULL AND NOT EXISTS (SELECT 1"
+          + BALANCE_INSTALLMENTS
+          + " AND s.scheduled_amount <= "
+          + PAID
+          + ") THEN c.balance_due_date ELSE COALESCE((SELECT min(s.scheduled_date)"
+          + BALANCE_INSTALLMENTS
+          + " AND s.scheduled_amount > "
+          + PAID
+          + "), c.balance_due_date, (SELECT max(s.scheduled_date)"
+          + BALANCE_INSTALLMENTS
+          + ")) END";
+
   private static final String ACTIVE =
       " c.contract_status = 'SIGNED' AND c.duplicate_excluded_at IS NULL";
 
@@ -136,9 +153,9 @@ public class ContractScheduleRepository {
                     + scope
                     + " UNION ALL SELECT b.* FROM ("
                     + columns
-                    + "'BALANCE' AS kind, 0 AS sequence_no, COALESCE(c.balance_due_date, (SELECT"
-                    + " min(s.scheduled_date) FROM contract_payment_schedule s WHERE s.contract_id"
-                    + " = c.id AND s.installment_type = 'BALANCE')) AS due_date, (SELECT"
+                    + "'BALANCE' AS kind, 0 AS sequence_no, "
+                    + BALANCE_DATE
+                    + " AS due_date, (SELECT"
                     + " max(s.created_at) FROM contract_payment_schedule s WHERE s.contract_id ="
                     + " c.id AND s.installment_type = 'BALANCE') AS schedule_created_at FROM"
                     + " contract c JOIN property p ON p.id = c.property_id WHERE"

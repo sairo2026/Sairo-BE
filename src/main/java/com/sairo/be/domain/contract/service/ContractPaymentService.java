@@ -200,13 +200,18 @@ public class ContractPaymentService {
       throw CustomerInput.invalid(
           "correctionReason", FieldErrorCode.NOT_ALLOWED, "정정 거래에만 사유를 받습니다.");
     }
+    boolean paidBefore = supersedes != null && paid(contractId, scheduleId);
     Long id =
         payments.insertPayment(
             scheduleId, amount, actualDate, supersedes, principal.membershipId(), reason, now);
     contracts.bumpVersion(contractId, now);
     if (support.extendedFollowups()) {
       applySettlement(principal, contractId, true, supersedes != null, now);
-      support.paymentChanged(contractId, supersedes != null ? Reopen.PAYMENTS : Reopen.NONE);
+      support.paymentChanged(
+          contractId,
+          paidBefore && !paid(contractId, scheduleId)
+              ? reopenOf(contractId, scheduleId)
+              : Reopen.NONE);
     }
     ContractRow row = reload(principal, contractId);
     return new ContractPaymentScheduleResponse.PaymentResult(
@@ -217,6 +222,31 @@ public class ContractPaymentService {
         TimeRules.toDisplayOffset(now),
         row.officeId(),
         row.version());
+  }
+
+  private boolean paid(Long contractId, Long scheduleId) {
+    ScheduleRow schedule = schedule(contractId, scheduleId);
+    long paid =
+        payments.payments(contractId).stream()
+            .filter(p -> p.scheduleId().equals(scheduleId) && !p.superseded())
+            .mapToLong(PaymentRow::actualAmount)
+            .sum();
+    return paid >= schedule.scheduledAmount();
+  }
+
+  private Reopen reopenOf(Long contractId, Long scheduleId) {
+    return switch (InstallmentType.valueOf(schedule(contractId, scheduleId).installmentType())) {
+      case DEPOSIT -> Reopen.NONE;
+      case INTERIM -> Reopen.INTERIM;
+      case BALANCE -> Reopen.BALANCE;
+    };
+  }
+
+  private ScheduleRow schedule(Long contractId, Long scheduleId) {
+    return payments.schedules(contractId).stream()
+        .filter(row -> row.id().equals(scheduleId))
+        .findFirst()
+        .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 
   private boolean applySettlement(

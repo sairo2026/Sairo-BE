@@ -6,7 +6,7 @@ public interface ContractWorkHooks {
   enum Reopen {
     NONE,
     BALANCE,
-    PAYMENTS
+    INTERIM
   }
 
   /** 계약의 현재 값으로 그 계약의 자동 업무를 만들거나 고치거나 취소한다. 계약 트랜잭션 안에서 부른다. */

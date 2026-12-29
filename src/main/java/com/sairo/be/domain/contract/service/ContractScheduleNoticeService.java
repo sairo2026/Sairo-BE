@@ -1,5 +1,6 @@
 package com.sairo.be.domain.contract.service;
 
+import com.sairo.be.domain.billing.service.SystemJobFailure;
 import com.sairo.be.domain.billing.service.SystemJobRunService;
 import com.sairo.be.domain.billing.service.SystemJobSkipped;
 import com.sairo.be.domain.contract.entity.ContractNoticeKind;
@@ -144,7 +145,7 @@ public class ContractScheduleNoticeService {
 
   private void notify(NoticeTarget candidate, long daysLeft) {
     NoticeTarget target =
-        lockCurrent(candidate).orElseThrow(() -> new SystemJobSkipped("TARGET_CHANGED"));
+        lockCurrent(candidate).orElseThrow(() -> new SystemJobFailure("TARGET_CHANGED"));
     List<Long> userIds =
         recipients.recipientUserIds(target.officeId(), target.managingMembershipId());
     if (userIds.isEmpty()) {

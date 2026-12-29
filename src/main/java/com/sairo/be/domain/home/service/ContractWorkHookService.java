@@ -54,18 +54,18 @@ public class ContractWorkHookService implements ContractWorkHooks {
   @Override
   @Transactional
   public void contractChanged(Long contractId) {
-    synchronize(contractId, Reopen.NONE);
+    synchronize(contractId, false, Reopen.NONE);
   }
 
   @Override
   @Transactional
   public void contractPaymentChanged(Long contractId, Reopen reopen) {
     if (extended) {
-      synchronize(contractId, reopen);
+      synchronize(contractId, true, reopen);
     }
   }
 
-  private void synchronize(Long contractId, Reopen reopen) {
+  private void synchronize(Long contractId, boolean paymentChanged, Reopen reopen) {
     Optional<ContractSource> found = sourceRepository.find(contractId);
     if (found.isEmpty()) {
       return;
@@ -87,12 +87,13 @@ public class ContractWorkHookService implements ContractWorkHooks {
       finish(source, TaskSourceType.CONTRACT_BALANCE, now);
     } else {
       LocalDate due = active && schedule != null ? schedule.balanceDate() : balance;
-      boolean open = reopen != Reopen.NONE;
-      sync(source, TaskSourceType.CONTRACT_BALANCE, BALANCE_PREFIX, due, now, open);
+      TaskSourceType type = TaskSourceType.CONTRACT_BALANCE;
+      boolean open = reopen == Reopen.BALANCE || (paymentChanged && movedLater(source, type, due));
+      sync(source, type, BALANCE_PREFIX, due, now, open);
     }
     sync(source, TaskSourceType.CONTRACT_MATURITY, MATURITY_PREFIX, maturity, now, false);
     if (schedule != null) {
-      syncSchedule(source, schedule, active, today, now, reopen == Reopen.PAYMENTS);
+      syncSchedule(source, schedule, active, today, now, reopen == Reopen.INTERIM);
     }
   }
 
@@ -108,13 +109,8 @@ public class ContractWorkHookService implements ContractWorkHooks {
       finish(source, interim, now);
     } else {
       LocalDate due = active ? schedule.interimDate() : null;
-      boolean next =
-          due != null
-              && taskRepository
-                  .lockBySource(source.officeId(), interim.name(), source.contractId())
-                  .filter(row -> due.isAfter(row.dueDate()))
-                  .isPresent();
-      sync(source, interim, interimPrefix(schedule.interimSequence()), due, now, reopen || next);
+      boolean open = reopen || movedLater(source, interim, due);
+      sync(source, interim, interimPrefix(schedule.interimSequence()), due, now, open);
     }
     TaskSourceType moveIn = TaskSourceType.CONTRACT_MOVE_IN;
     LocalDate moveInDate = active ? schedule.moveInDate() : null;
@@ -126,6 +122,14 @@ public class ContractWorkHookService implements ContractWorkHooks {
       return;
     }
     sync(source, moveIn, MOVE_IN_PREFIX, moveInDate, now, false);
+  }
+
+  private boolean movedLater(ContractSource source, TaskSourceType type, LocalDate due) {
+    return due != null
+        && taskRepository
+            .lockBySource(source.officeId(), type.name(), source.contractId())
+            .filter(row -> due.isAfter(row.dueDate()))
+            .isPresent();
   }
 
   static String interimPrefix(Integer sequence) {

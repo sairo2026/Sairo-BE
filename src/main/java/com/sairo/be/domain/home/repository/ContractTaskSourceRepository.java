@@ -36,6 +36,23 @@ public class ContractTaskSourceRepository {
           + " contract_payment_transaction t WHERE t.schedule_id = s.id AND NOT EXISTS (SELECT 1"
           + " FROM contract_payment_transaction x WHERE x.supersedes_transaction_id = t.id)), 0)";
 
+  private static final String BALANCE_INSTALLMENTS =
+      " FROM contract_payment_schedule s WHERE s.contract_id = c.id AND s.installment_type ="
+          + " 'BALANCE'";
+
+  private static final String BALANCE_DATE =
+      "CASE WHEN c.balance_due_date IS NOT NULL AND NOT EXISTS (SELECT 1"
+          + BALANCE_INSTALLMENTS
+          + " AND NOT ("
+          + UNPAID
+          + ")) THEN c.balance_due_date ELSE COALESCE((SELECT min(s.scheduled_date)"
+          + BALANCE_INSTALLMENTS
+          + " AND"
+          + UNPAID
+          + "), c.balance_due_date, (SELECT max(s.scheduled_date)"
+          + BALANCE_INSTALLMENTS
+          + ")) END";
+
   private final JdbcClient jdbcClient;
 
   public ContractTaskSourceRepository(JdbcClient jdbcClient) {
@@ -71,9 +88,9 @@ public class ContractTaskSourceRepository {
         .sql(
             "SELECT CASE WHEN c.deal_type IN ('JEONSE','MONTHLY') AND c.previous_contract_id IS"
                 + " NULL THEN c.lease_start_date END AS move_in_date,"
-                + " COALESCE(c.balance_due_date, (SELECT min(b.scheduled_date) FROM"
-                + " contract_payment_schedule b WHERE b.contract_id = c.id AND"
-                + " b.installment_type = 'BALANCE')) AS balance_date, c.settlement_status IN"
+                + " "
+                + BALANCE_DATE
+                + " AS balance_date, c.settlement_status IN"
                 + " ('COMPLETE','NONE') AS balance_settled, EXISTS (SELECT 1 FROM"
                 + " contract_payment_schedule i WHERE i.contract_id = c.id AND i.installment_type"
                 + " = 'INTERIM' AND i.scheduled_date IS NOT NULL) AS interim_scheduled,"

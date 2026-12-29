@@ -21,6 +21,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.springframework.context.annotation.Profile;
@@ -95,10 +96,7 @@ public class ContractFollowupPlanService {
                 today));
       }
     }
-    LocalDate balance =
-        row.values().balanceDueDate() == null
-            ? firstBalanceDate(installments)
-            : row.values().balanceDueDate();
+    LocalDate balance = balanceDate(row.values().balanceDueDate(), installments);
     boolean settled =
         row.settlementStatus() == SettlementStatus.COMPLETE
             || row.settlementStatus() == SettlementStatus.NONE;
@@ -142,6 +140,27 @@ public class ContractFollowupPlanService {
         state,
         task == null ? null : task.taskId(),
         task == null ? null : task.status());
+  }
+
+  private static LocalDate balanceDate(LocalDate contractDate, List<Installment> installments) {
+    List<Installment> balances =
+        installments.stream().filter(i -> "BALANCE".equals(i.installmentType())).toList();
+    if (contractDate != null && balances.stream().noneMatch(Installment::paid)) {
+      return contractDate;
+    }
+    return balances.stream()
+        .filter(i -> !i.paid())
+        .map(Installment::scheduledDate)
+        .filter(Objects::nonNull)
+        .min(Comparator.naturalOrder())
+        .or(() -> Optional.ofNullable(contractDate))
+        .or(
+            () ->
+                balances.stream()
+                    .map(Installment::scheduledDate)
+                    .filter(Objects::nonNull)
+                    .max(Comparator.naturalOrder()))
+        .orElse(null);
   }
 
   private static LocalDate firstBalanceDate(List<Installment> installments) {
