@@ -1422,6 +1422,31 @@ class ScalePerformanceTest {
               }
             }
             PerfReport.write("name-sort.csv", nameSort.toString());
+            var attempts = List.copyOf(PREVIEW_ATTEMPTS);
+            var steps = List.copyOf(IMPORT_STEPS);
+            PREVIEW_ATTEMPTS.clear();
+            for (int k = previewOffices; k < Math.min(previewOffices + 8, other.size()); k++) {
+              var office = other.get(k);
+              runPreviewOnly(
+                  cookie(
+                      sessions,
+                      ((Number) office.get("user_id")).longValue(),
+                      ((Number) office.get("id")).longValue(),
+                      ((Number) office.get("office_id")).longValue(),
+                      StaffRole.valueOf(office.get("role").toString())),
+                  ((Number) office.get("office_id")).longValue(),
+                  k,
+                  began);
+            }
+            PerfReport.write(
+                "warmed-preview.csv",
+                "who,attempt,status,started_ms,elapsed_ms,retry_after_s\n"
+                    + String.join("\n", PREVIEW_ATTEMPTS)
+                    + "\n");
+            PREVIEW_ATTEMPTS.clear();
+            PREVIEW_ATTEMPTS.addAll(attempts);
+            IMPORT_STEPS.clear();
+            IMPORT_STEPS.addAll(steps);
           }
           writeMixedTimeline(samples, began, beganEpochMillis, importTiming);
           if (!judgeSweep(sweepSamples, began, importTiming)) {

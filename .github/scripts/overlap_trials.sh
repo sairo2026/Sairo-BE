@@ -351,7 +351,7 @@ for variant in "${ORDER[@]}"; do
   mkdir -p "$result"
   printf '%s\n' "$sha" > "$result/sha.txt"
   unset PERF_EXPECTED_INDEXES
-  if [[ "$variant" =~ ^[stuvmk]$ ]]; then
+  if [[ "$variant" =~ ^[stuvjk]$ ]]; then
     [[ "$PGHOST" == 127.0.0.1 ]] || exit 1
     trial_db="sairo_trial_${index}"
     psql -X -v ON_ERROR_STOP=1 -v isolated_perf=1 -d "$trial_db" \
@@ -412,17 +412,16 @@ SQL
     prefix_budget=',"customer":{"keyword-prefix-budget":0}'
   elif [[ "$variant" == "u" ]]; then
     prefix_budget=',"warmup":{"import-budget":"PT0S"}'
-  elif [[ "$variant" =~ ^[vmk]$ ]]; then
+  elif [[ "$variant" =~ ^[vk]$ ]]; then
     prefix_budget=',"migration":{"preview-slots":1}'
   fi
   printf -v SPRING_APPLICATION_JSON '{"sairo":{"launch":{"customer-intake":true}%s},"spring":{"data":{"redis":{"database":%d}}}}' "$prefix_budget" "$index"
   export PERF_PGSS=false
   unset PERF_JVM_ARGS PERF_REQUEST_PROBE
-  if [[ ",$TRIAL_ORDER," == *,[uv],* ]]; then
+  if [[ ",$TRIAL_ORDER," == *,[uvjk],* ]]; then
     export PERF_REQUEST_PROBE=true
     export PERF_JVM_ARGS="-Xlog:gc*:file=$result/gc.log:time,uptime -Xlog:jit+compilation=debug:file=$result/jit.log:time,uptime:filecount=0"
-    if [[ "$variant" =~ ^[mk]$ ]]; then PERF_JVM_ARGS+=" -Xms1g"; fi
-    if [[ "$variant" == "k" ]]; then PERF_JVM_ARGS+=" -XX:TieredStopAtLevel=1"; fi
+    if [[ "$variant" =~ ^[jk]$ ]]; then PERF_JVM_ARGS+=" -XX:TieredStopAtLevel=1"; fi
   fi
   if [[ "$DIAGNOSTICS" == "true" ]]; then
     export PERF_PGSS=true
