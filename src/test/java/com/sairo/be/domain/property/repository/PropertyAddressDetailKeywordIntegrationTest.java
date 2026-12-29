@@ -12,11 +12,15 @@ import com.sairo.be.support.PropertyIntegrationTestBase;
 import com.sairo.be.support.TableReads;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -164,21 +168,22 @@ class PropertyAddressDetailKeywordIntegrationTest extends PropertyIntegrationTes
         .executeWithoutResult(
             status -> {
               status.setRollbackOnly();
+              jdbcTemplate.execute("SET LOCAL statement_timeout = 0");
               jdbcTemplate.update(
                   "INSERT INTO property (office_id, category_id, name, address, address_detail,"
                       + " occupancy_status, managing_membership_id, registration_stage)"
                       + " SELECT ?, ?, '매물 ' || n, '서울시 ' || n, n || '호', 'VACANT', ?, 'ACTIVE'"
-                      + " FROM generate_series(1, 20500) n",
+                      + " FROM generate_series(1, 40000) n",
                   office,
                   category,
                   owner.membership().getId());
-              jdbcTemplate.execute("ANALYZE property");
+              settle();
               var before = searches("매물 1234", 11);
               jdbcTemplate.update(
                   "UPDATE property SET building_name = '건물 ' || id WHERE office_id = ?", office);
               jdbcTemplate.update(
                   "UPDATE property SET building_name = '가상타워' WHERE id = ?", lowFloor);
-              jdbcTemplate.execute("ANALYZE property");
+              settle();
               var after = searches("매물 1234", 11);
               for (int i = 0; i < before.size(); i++) {
                 assertThat(after.get(i)).as("%s: %s", i, before).isLessThan(before.get(i) + 100);
@@ -187,14 +192,39 @@ class PropertyAddressDetailKeywordIntegrationTest extends PropertyIntegrationTes
             });
   }
 
+  private void settle() {
+    jdbcTemplate.queryForList(
+        "SELECT gin_clean_pending_list(i.indexrelid) FROM pg_index i"
+            + " JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am a ON a.oid = c.relam"
+            + " WHERE i.indrelid = 'public.property'::regclass AND a.amname = 'gin'",
+        Long.class);
+    jdbcTemplate.execute("ANALYZE property");
+  }
+
   private List<Long> searches(String keyword, int expected) {
-    var repository = new PropertyReadRepository(jdbcClient);
-    var fields = new FieldSearchRepository(jdbcClient);
+    List<String> plans = new ArrayList<>();
+    var planned =
+        new JdbcTemplate(jdbcTemplate.getDataSource()) {
+          @Override
+          protected void handleWarnings(Statement statement) throws SQLException {
+            for (var notice = statement.getWarnings();
+                notice != null;
+                notice = notice.getNextWarning()) {
+              plans.add(notice.getMessage());
+            }
+          }
+        };
+    jdbcTemplate.execute("LOAD 'auto_explain'");
+    jdbcTemplate.execute("SET LOCAL auto_explain.log_min_duration = 0");
+    jdbcTemplate.execute("SET LOCAL auto_explain.log_level = 'notice'");
+    var client = JdbcClient.create(planned);
+    var repository = new PropertyReadRepository(client);
+    var fields = new FieldSearchRepository(client);
     var plain = filter(keyword, false);
     var narrowed =
         new PropertyReadRepository.ListFilter(
             keyword, category, null, null, null, null, null, null, null, null, false, null, null);
-    fields.limitTime(10_000);
+    jdbcTemplate.execute("SET LOCAL plan_cache_mode = 'force_custom_plan'");
     List<Supplier<Integer>> searches =
         List.of(
             () -> repository.findKeywordSlice(office, plain, 26, 0).size(),
@@ -204,9 +234,13 @@ class PropertyAddressDetailKeywordIntegrationTest extends PropertyIntegrationTes
     return searches.stream()
         .map(
             search -> {
+              plans.clear();
               var reads =
                   TableReads.of(jdbcTemplate, () -> assertThat(search.get()).isEqualTo(expected));
-              assertThat(reads.scans().get("property")).as("%s %s", keyword, reads).isZero();
+              planned.queryForObject("SELECT 1", Integer.class);
+              String plan = String.join("\n", plans);
+              assertThat(plan).contains("ix_property_name_trgm", "ix_property_building_name_trgm");
+              assertThat(reads.scans().get("property")).as("%s%n%s", keyword, plan).isZero();
               return reads.rows().get("property");
             })
         .toList();
