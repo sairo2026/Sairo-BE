@@ -70,6 +70,8 @@ jobs:
             com.sairo.be.global.port.*
             com.sairo.be.global.support.PaymentSendLockIntegrationTest
             com.sairo.be.schema.DatabaseRuntimePolicyTest
+            com.sairo.be.schema.V13UpgradeTest
+            com.sairo.be.schema.V167ResubscriptionUpgradeTest
         run: |
           set -euo pipefail
           args=()

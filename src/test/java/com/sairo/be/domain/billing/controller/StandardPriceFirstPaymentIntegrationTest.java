@@ -878,6 +878,51 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
         .isEqualTo(1);
   }
 
+  @Test
+  void anOfficeEndedForNonpaymentStillPaysAgainOnItsFormerContractAndConsent() {
+    Office office = endedForNonpayment();
+    StaffPrincipal principal = office.principal();
+    List<Map<String, Object>> given = storedConsents(office);
+    int charges = paymentGateway.charges().size();
+
+    clock.runFrom(clock.instant().plus(Duration.ofDays(29)));
+    directPayment.retryPayment(principal);
+
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    assertThat(paymentGateway.charges()).hasSize(charges + 1);
+    assertThat(paymentGateway.charges().getLast().amount()).isEqualTo(39_000);
+    assertThat(storedConsents(office)).isEqualTo(given);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isEqualTo(1);
+  }
+
+  @Test
+  void anOfficeEndedForNonpaymentCannotPayAgainAfterThirtyDays() {
+    Office office = endedForNonpayment();
+    int charges = paymentGateway.charges().size();
+
+    clock.runFrom(clock.instant().plus(Duration.ofDays(30)));
+
+    assertBusiness(
+        () -> directPayment.retryPayment(office.principal()), ErrorCode.INVALID_TRANSITION);
+    assertThat(subscriptionStatus(office)).isEqualTo("ENDED");
+    assertThat(paymentGateway.charges()).hasSize(charges);
+  }
+
+  private Office endedForNonpayment() {
+    Office office = readyToPay();
+    pay(office.principal());
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    paymentGateway.respondWith(PaymentStatus.FAILED);
+    paymentGateway.failWithCode("REJECT_CARD_COMPANY");
+    billingJob.runRenewals(clock.instant());
+    assertThat(subscriptionStatus(office)).isEqualTo("PAST_DUE_GRACE");
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    clock.runFrom(clock.instant().plus(Duration.ofDays(30)));
+    billingJob.runDelinquency(clock.instant());
+    assertThat(subscriptionStatus(office)).isEqualTo("ENDED");
+    return office;
+  }
+
   private Office readyToPay() {
     publishPrices();
     pauseGeneralWindow();
