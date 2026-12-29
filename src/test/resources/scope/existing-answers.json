@@ -461,65 +461,64 @@
     }
   },
   "AGENT GET /api/import-batches" : {
-    "status" : 403,
+    "status" : 200,
     "body" : {
-      "code" : "FORBIDDEN",
-      "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "items" : [ ],
+      "remainingThisMonth" : 20
     }
   },
   "AGENT GET /api/import-batches/{batchId}" : {
-    "status" : 403,
+    "status" : 404,
     "body" : {
-      "code" : "FORBIDDEN",
-      "message" : "접근 권한이 없습니다.",
+      "code" : "RESOURCE_NOT_FOUND",
+      "message" : "요청한 리소스를 찾을 수 없습니다.",
       "retryable" : false
     }
   },
   "AGENT GET /api/import-batches/{batchId}/failed-rows.csv" : {
-    "status" : 403,
+    "status" : 404,
     "body" : {
-      "code" : "FORBIDDEN",
-      "message" : "접근 권한이 없습니다.",
+      "code" : "RESOURCE_NOT_FOUND",
+      "message" : "요청한 리소스를 찾을 수 없습니다.",
       "retryable" : false
     }
   },
   "AGENT GET /api/import-batches/{batchId}/mapping-suggestion" : {
-    "status" : 403,
+    "status" : 404,
     "body" : {
-      "code" : "FORBIDDEN",
-      "message" : "접근 권한이 없습니다.",
+      "code" : "RESOURCE_NOT_FOUND",
+      "message" : "요청한 리소스를 찾을 수 없습니다.",
       "retryable" : false
     }
   },
   "AGENT GET /api/import-batches/{batchId}/preservation" : {
-    "status" : 403,
+    "status" : 404,
     "body" : {
-      "code" : "FORBIDDEN",
-      "message" : "접근 권한이 없습니다.",
+      "code" : "RESOURCE_NOT_FOUND",
+      "message" : "요청한 리소스를 찾을 수 없습니다.",
       "retryable" : false
     }
   },
   "AGENT GET /api/import-batches/{batchId}/preview" : {
-    "status" : 403,
+    "status" : 404,
     "body" : {
-      "code" : "FORBIDDEN",
-      "message" : "접근 권한이 없습니다.",
+      "code" : "RESOURCE_NOT_FOUND",
+      "message" : "요청한 리소스를 찾을 수 없습니다.",
       "retryable" : false
     }
   },
   "AGENT GET /api/import-batches/{batchId}/rows" : {
-    "status" : 403,
+    "status" : 404,
     "body" : {
-      "code" : "FORBIDDEN",
-      "message" : "접근 권한이 없습니다.",
+      "code" : "RESOURCE_NOT_FOUND",
+      "message" : "요청한 리소스를 찾을 수 없습니다.",
       "retryable" : false
     }
   },
   "AGENT GET /api/import-permissions/me" : {
     "status" : 200,
     "body" : {
-      "allowed" : false
+      "allowed" : true
     }
   },
   "AGENT GET /api/notifications" : {
