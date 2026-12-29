@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.sairo.be.domain.auth.entity.AccessCondition;
 import com.sairo.be.domain.auth.entity.AppUser;
 import com.sairo.be.domain.auth.service.AccessContextService;
+import com.sairo.be.domain.billing.service.LiveBillingOpenings;
 import com.sairo.be.domain.legal.entity.LegalNoticeRoute;
 import com.sairo.be.domain.legal.service.LegalNoticeCatalog;
 import com.sairo.be.global.error.ErrorCode;
@@ -17,9 +18,12 @@ import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.OpsConsoleTestBase;
 import com.sairo.be.support.fixture.AppUserBuilder;
 import jakarta.servlet.http.Cookie;
+import java.util.Set;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.util.ReflectionTestUtils;
 
 @IntegrationTest
 @TestPropertySource(
@@ -34,6 +38,7 @@ class InternalTestOfficeApplicationIntegrationTest extends OpsConsoleTestBase {
   private static final String TEST_OFFICE_NAME = "합성 내부 시험 사무소";
 
   @Autowired private AccessContextService access;
+  @Autowired private LiveBillingOpenings openings;
 
   @Test
   void onlyBoundAccountsCanUseTheSeparateAdmissionAndStaffApprovalFlow() throws Exception {
@@ -200,8 +205,70 @@ class InternalTestOfficeApplicationIntegrationTest extends OpsConsoleTestBase {
                 "SELECT count(*) FROM billing_live_office_opening_event WHERE office_id = ?",
                 officeId))
         .isZero();
+    assertRegularPriceExcluded(applicantSession);
+    Object approvedOffices = ReflectionTestUtils.getField(openings, "internalTestPaymentOfficeIds");
+    ReflectionTestUtils.setField(openings, "internalTestPaymentOfficeIds", Set.of(officeId));
+    try {
+      post(
+              "/api/ops/billing/live-billing-offices/" + officeId + "/open",
+              "{\"reason\":\"합성 개방 확인\"}",
+              billing)
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.open").value(true));
+      assertRegularPriceExcluded(applicantSession);
+    } finally {
+      ReflectionTestUtils.setField(openings, "internalTestPaymentOfficeIds", approvedOffices);
+    }
+    assertThat(
+            count("SELECT count(*) FROM billing_flat_rate_contract WHERE office_id = ?", officeId))
+        .isZero();
     assertThat(count("SELECT count(*) FROM billing_invoice WHERE office_id = ?", officeId))
         .isZero();
+  }
+
+  private void assertRegularPriceExcluded(Cookie owner) throws Exception {
+    mockMvc
+        .perform(get("/api/subscriptions/flat-rate-contract").cookie(owner))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.enabled").value(false))
+        .andExpect(jsonPath("$.generalFirstPaid.available").value(false))
+        .andExpect(jsonPath("$.generalFirstPaid.firstPaymentReady").value(false))
+        .andExpect(jsonPath("$.generalFirstPaid.reason").value("INTERNAL_TEST_OFFICE"))
+        .andExpect(jsonPath("$.generalFirstPaid.nextAction").value("CONTACT_SUPPORT"));
+    assertError(
+            post(
+                "/api/subscriptions/flat-rate-quotes/" + UUID.randomUUID() + "/accept",
+                """
+                {"totalAmountWon":39000,"termsVersion":"v","termsContentHash":"h","agreed":true}
+                """,
+                owner),
+            ErrorCode.FEATURE_NOT_OPEN)
+        .andExpect(jsonPath("$.reason").value("INTERNAL_TEST_OFFICE"))
+        .andExpect(jsonPath("$.nextAction").value("CONTACT_SUPPORT"));
+    assertError(
+            post(
+                "/api/subscriptions/flat-rate-contract",
+                """
+                {"quoteId":"%s","monthlyAmountWon":39000,"vatAmountWon":3545,"memberLimit":1,
+                 "confirmed":true}
+                """
+                    .formatted(UUID.randomUUID()),
+                owner),
+            ErrorCode.FEATURE_NOT_OPEN)
+        .andExpect(jsonPath("$.reason").value("INTERNAL_TEST_OFFICE"))
+        .andExpect(jsonPath("$.nextAction").value("CONTACT_SUPPORT"));
+    assertError(
+            post(
+                "/api/subscriptions/flat-rate-paid-conversion",
+                """
+                {"contractId":"%s","monthlyAmountWon":39000,"vatAmountWon":3545,"memberLimit":1,
+                 "confirmed":true}
+                """
+                    .formatted(UUID.randomUUID()),
+                owner),
+            ErrorCode.FEATURE_NOT_OPEN)
+        .andExpect(jsonPath("$.reason").value("INTERNAL_TEST_OFFICE"))
+        .andExpect(jsonPath("$.nextAction").value("CONTACT_SUPPORT"));
   }
 
   @Test

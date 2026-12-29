@@ -1265,6 +1265,7 @@ public class LaunchPaidPromotionService {
 
   private boolean current(Subscription subscription, PaidConsent paid, Instant notBefore) {
     return !paid.recordedAt().isBefore(notBefore)
+        && terms.isAgreementCurrent(PurchaseConsentService.PURCHASE_TERMS_CODE, paid.termsVersion())
         && consents
             .findFirstBySubscriptionIdOrderByIdDesc(subscription.getId())
             .filter(SubscriptionPurchaseConsent::isAgreed)
@@ -1360,13 +1361,14 @@ public class LaunchPaidPromotionService {
     if (!firstPurchaseFreeMonthsSupported(contract)) {
       throw new IllegalStateException("first purchase consent V2 requires 3 free months");
     }
+    String lastFour = BillingCustomer.fullLastFour(cardLast4);
     return LaunchPromotionStatementV2.render(
-        LaunchPromotionStatementV2.firstPurchaseTemplate(!blank(cardIssuer)),
+        LaunchPromotionStatementV2.firstPurchaseTemplate(!blank(cardIssuer), lastFour != null),
         Map.ofEntries(
             Map.entry("요금제명", contract.planName()),
             Map.entry("정원", String.valueOf(contract.memberLimit())),
             Map.entry("카드사", blank(cardIssuer) ? "" : cardIssuer),
-            Map.entry("끝 4자리", cardLast4),
+            Map.entry("끝 4자리", lastFour == null ? "" : lastFour),
             Map.entry("첫 결제 금액", won(contract.firstPaymentAmountWon())),
             Map.entry("첫 결제 VAT", won(contract.firstPaymentVatAmountWon())),
             Map.entry("정상가", won(contract.monthlyAmountWon())),
@@ -1488,8 +1490,9 @@ public class LaunchPaidPromotionService {
       StoredContract contract, String termsVersion, String cardIssuer, String cardLast4) {
     ZonedDateTime deadline = toDisplay(contract.freePeriodEndsAt());
     long previousAmount = contract.freeMonths() == 0 ? contract.firstPaymentAmountWon() : 0L;
+    String lastFour = BillingCustomer.fullLastFour(cardLast4);
     return LaunchPromotionStatementV2.render(
-        LaunchPromotionStatementV2.renewalTemplate(!blank(cardIssuer)),
+        LaunchPromotionStatementV2.renewalTemplate(!blank(cardIssuer), lastFour != null),
         Map.ofEntries(
             Map.entry("요금제명", contract.planName()),
             Map.entry("정원", String.valueOf(contract.memberLimit())),
@@ -1499,7 +1502,7 @@ public class LaunchPaidPromotionService {
             Map.entry("정상가", won(contract.monthlyAmountWon())),
             Map.entry("정상가 VAT", won(contract.vatAmountWon())),
             Map.entry("카드사", blank(cardIssuer) ? "" : cardIssuer),
-            Map.entry("끝 4자리", cardLast4),
+            Map.entry("끝 4자리", lastFour == null ? "" : lastFour),
             Map.entry("해지·환불 고지", CANCELLATION_REFUND_NOTICE),
             Map.entry("약관 버전", termsVersion),
             Map.entry(
@@ -1524,11 +1527,12 @@ public class LaunchPaidPromotionService {
       String cardIssuer,
       String cardLast4,
       String tail) {
+    String lastFour = BillingCustomer.fullLastFour(cardLast4);
     long previousAmount = contract.freeMonths() == 0 ? contract.firstPaymentAmountWon() : 0L;
     return String.format(
         Locale.KOREA,
         "%s %s 정액 요금제(정원 %d명)의 최초 정상 결제 예정 시각은 %s입니다. 직전 이용료 %,d원에서 정상 월 이용료 %,d원"
-            + "(부가가치세 %,d원 포함)으로 전환됩니다. 결제 수단은 등록한 카드(%s, 끝 4자리 %s)입니다. 이 동의만으로 결제하지 않으며,"
+            + "(부가가치세 %,d원 포함)으로 전환됩니다. 결제 수단은 등록한 카드(%s)입니다. 이 동의만으로 결제하지 않으며,"
             + " 예정 시각부터 한 달 단위로 정상 요금으로 자동 갱신합니다. 전환하기 전에 구독을 해지하면 최초 정상 요금은 청구하지 않습니다."
             + " %s 구독 구매 약관 %s에 동의합니다.",
         BillingQueryRepository.LAUNCH_RENEWAL_STATEMENT_PREFIX,
@@ -1538,8 +1542,7 @@ public class LaunchPaidPromotionService {
         previousAmount,
         contract.monthlyAmountWon(),
         contract.vatAmountWon(),
-        cardIssuer,
-        cardLast4,
+        lastFour == null ? cardIssuer : cardIssuer + ", 끝 4자리 " + lastFour,
         tail,
         termsVersion);
   }

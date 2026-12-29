@@ -1,5 +1,6 @@
 package com.sairo.be.domain.billing.service;
 
+import com.sairo.be.domain.billing.entity.BillingCustomer;
 import com.sairo.be.domain.billing.service.BillingNoticeComposer.BillingNotice;
 import com.sairo.be.domain.billing.service.BillingNoticeFacts.PaymentContext;
 import com.sairo.be.domain.legal.service.CompanyMailIdentity;
@@ -411,7 +412,7 @@ public class BillingNoticeDispatcher {
     values.put("금액", String.format("%,d", amount));
     values.put(
         "결제수단",
-        cardLast4 != null && cardLast4.matches("[0-9]{4}")
+        BillingCustomer.fullLastFour(cardLast4) != null
             ? "등록된 카드(끝 4자리 " + cardLast4 + ")"
             : "구독 화면에서 확인할 수 있습니다");
     return send(officeId, "PLAN_CHANGED", BillingNoticeTemplate.LAUNCH_RENEWAL_CONSENT, values);

@@ -46,7 +46,11 @@ public record SubscriptionCurrentResponse(
   public record LatestInvoice(
       Long invoiceId, String status, OffsetDateTime nextRetryAt, String lastFailureCategory) {}
 
-  public record PaymentMethod(String cardIssuer, String cardLast4, OffsetDateTime registeredAt) {}
+  public record PaymentMethod(
+      String cardIssuer,
+      @Schema(description = "카드 끝 네 자리. 결제대행사가 일부를 가려 실제 번호를 모르면 null", nullable = true)
+          String cardLast4,
+      OffsetDateTime registeredAt) {}
 
   public record Readiness(
       boolean hasValidConsent,
