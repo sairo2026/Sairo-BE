@@ -35,7 +35,6 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -44,8 +43,6 @@ import org.springframework.stereotype.Service;
 @Service
 public class ImportPreviewService {
 
-  private static final Pattern WHITESPACE = Pattern.compile("\\s+");
-  private static final Pattern NON_DIGIT = Pattern.compile("\\D");
   private static final int LOOKUP_CHUNK = 500;
   private static final int MAX_OFFICE_PREVIEW_ROWS = 10_000;
   private static final int CUSTOMER_RELATION_LOOKUP_CHUNK = 2_000;
@@ -459,7 +456,8 @@ public class ImportPreviewService {
     String[] keys = new String[computed.size()];
     for (int i = 0; i < computed.size(); i++) {
       Computed item = computed.get(i);
-      String name = compact(item.normalized().values().get(ImportTargetFields.CUSTOMER_NAME));
+      String name =
+          ImportMatchKeys.compact(item.normalized().values().get(ImportTargetFields.CUSTOMER_NAME));
       keys[i] = name;
       if (!name.isEmpty()) {
         names.add(name);
@@ -486,7 +484,8 @@ public class ImportPreviewService {
         continue;
       }
       Computed item = computed.get(i);
-      String phone = digits(item.normalized().values().get(ImportTargetFields.CUSTOMER_PHONE));
+      String phone =
+          ImportMatchKeys.digits(item.normalized().values().get(ImportTargetFields.CUSTOMER_PHONE));
       for (CustomerImportService.MatchCandidate candidate : candidates) {
         if (item.matches().size() >= MAX_MATCHES_PER_ROW
             || (item.existingTargetId() != null
@@ -517,7 +516,9 @@ public class ImportPreviewService {
     String[] keys = new String[computed.size()];
     for (int i = 0; i < computed.size(); i++) {
       Computed item = computed.get(i);
-      String address = compact(item.normalized().values().get(ImportTargetFields.PROPERTY_ADDRESS));
+      String address =
+          ImportMatchKeys.compact(
+              item.normalized().values().get(ImportTargetFields.PROPERTY_ADDRESS));
       keys[i] = address;
       if (!address.isEmpty()) {
         addresses.add(address);
@@ -544,7 +545,8 @@ public class ImportPreviewService {
       }
       Computed item = computed.get(i);
       String detail =
-          compact(item.normalized().values().get(ImportTargetFields.PROPERTY_ADDRESS_DETAIL));
+          ImportMatchKeys.compact(
+              item.normalized().values().get(ImportTargetFields.PROPERTY_ADDRESS_DETAIL));
       for (PropertyImportService.MatchCandidate candidate : candidates) {
         if (item.matches().size() >= MAX_MATCHES_PER_ROW
             || (item.existingTargetId() != null
@@ -563,13 +565,5 @@ public class ImportPreviewService {
                     column, ImportTargetType.PROPERTY.name(), candidate.propertyId(), confidence));
       }
     }
-  }
-
-  private static String compact(Object value) {
-    return value == null ? "" : WHITESPACE.matcher(value.toString()).replaceAll("").toLowerCase();
-  }
-
-  private static String digits(Object value) {
-    return value == null ? "" : NON_DIGIT.matcher(value.toString()).replaceAll("");
   }
 }

@@ -31,7 +31,7 @@ public final class InputRules {
   }
 
   public static boolean containsHtml(CharSequence value) {
-    return HTML_MARKUP.matcher(value).find();
+    return value.toString().indexOf('<') >= 0 && HTML_MARKUP.matcher(value).find();
   }
 
   public static boolean isAcceptedText(CharSequence value, int min, int max) {

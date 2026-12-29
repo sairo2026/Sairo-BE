@@ -24,7 +24,11 @@ public final class PhoneNumbers {
     if (raw == null) {
       return Optional.empty();
     }
-    Matcher matcher = MOBILE.matcher(raw.strip());
+    String value = raw.strip();
+    if (!value.startsWith("01")) {
+      return Optional.empty();
+    }
+    Matcher matcher = MOBILE.matcher(value);
     if (!matcher.matches()) {
       return Optional.empty();
     }
@@ -36,8 +40,19 @@ public final class PhoneNumbers {
       return false;
     }
     String value = raw.strip();
-    return MOBILE_WITHOUT_ZERO_CHARACTERS.matcher(value).matches()
+    return firstDigit(value) == '1'
+        && MOBILE_WITHOUT_ZERO_CHARACTERS.matcher(value).matches()
         && MOBILE_WITHOUT_ZERO_DIGITS.matcher(value.replaceAll("\\D", "")).matches();
+  }
+
+  private static char firstDigit(String value) {
+    for (int i = 0; i < value.length(); i++) {
+      char c = value.charAt(i);
+      if (c >= '0' && c <= '9') {
+        return c;
+      }
+    }
+    return 0;
   }
 
   public static boolean suspectsLandlineLeadingZero(String raw) {

@@ -332,7 +332,7 @@ public class ImportRowNormalizer {
         && (ImportSensitiveColumns.cellHoldsSecret(
                 ownColumn != null ? ownColumn : field, grouped, raw)
             || ImportSensitiveColumns.headerHoldsCode(ownColumn, raw, headers)
-            || ImportSensitiveColumns.statusHoldsValue(ownColumn, raw))) {
+            || ImportSensitiveColumns.statusHoldsValue(ownColumn, raw, headers))) {
       warnings.add(error("SENSITIVE_DATA_DETECTED", field, SENSITIVE_MESSAGE));
       return raw;
     }
