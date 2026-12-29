@@ -1,6 +1,7 @@
 package com.sairo.be.domain.visit.repository;
 
 import java.sql.Timestamp;
+import java.sql.Types;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
@@ -63,6 +64,51 @@ public class ScheduleItemRepository {
         .param("request", requestId)
         .param("travelStart", travelStartsAt == null ? null : Timestamp.from(travelStartsAt))
         .param("travelEnd", travelEndsAt == null ? null : Timestamp.from(travelEndsAt))
+        .query(Long.class)
+        .single();
+  }
+
+  public void updateTravel(Long itemId, Instant travelStartsAt, Instant travelEndsAt) {
+    jdbcClient
+        .sql(
+            "UPDATE visit_schedule_item SET travel_starts_at = :start, travel_ends_at = :end WHERE"
+                + " id = :id")
+        .param(
+            "start",
+            travelStartsAt == null ? null : Timestamp.from(travelStartsAt),
+            Types.TIMESTAMP_WITH_TIMEZONE)
+        .param(
+            "end",
+            travelEndsAt == null ? null : Timestamp.from(travelEndsAt),
+            Types.TIMESTAMP_WITH_TIMEZONE)
+        .param("id", itemId)
+        .update();
+  }
+
+  public Long insertCompleted(
+      Long coordinationId,
+      Long officeId,
+      Long candidateId,
+      Instant visitedAt,
+      Instant endedAt,
+      int sortOrder,
+      Long recorderMembershipId,
+      Instant recordedAt) {
+    return jdbcClient
+        .sql(
+            "INSERT INTO visit_schedule_item (coordination_id, office_id, candidate_property_id,"
+                + " scheduled_start_at, scheduled_end_at, sort_order, result, actual_visited_at,"
+                + " result_recorded_at, result_recorded_by_membership_id) VALUES (:coordination,"
+                + " :office, :candidate, :visited, :ended, :sort, 'COMPLETED', :visited,"
+                + " :recorded, :recorder) RETURNING id")
+        .param("coordination", coordinationId)
+        .param("office", officeId)
+        .param("candidate", candidateId)
+        .param("visited", Timestamp.from(visitedAt))
+        .param("ended", Timestamp.from(endedAt))
+        .param("sort", sortOrder)
+        .param("recorded", Timestamp.from(recordedAt))
+        .param("recorder", recorderMembershipId)
         .query(Long.class)
         .single();
   }

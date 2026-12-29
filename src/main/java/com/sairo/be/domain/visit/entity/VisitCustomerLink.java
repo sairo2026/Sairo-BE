@@ -46,6 +46,9 @@ public class VisitCustomerLink {
   @Column(name = "responded_at")
   private Instant respondedAt;
 
+  @Column(name = "response_key_hash", length = 64)
+  private String responseKeyHash;
+
   @Column(name = "retention_until", nullable = false)
   private LocalDate retentionUntil;
 
@@ -93,8 +96,9 @@ public class VisitCustomerLink {
     return !now.isBefore(expiresAt);
   }
 
-  public int recordResponse(Instant at) {
+  public int recordResponse(Instant at, String keyHash) {
     responseVersion += 1;
+    responseKeyHash = keyHash;
     respondedAt = at.truncatedTo(java.time.temporal.ChronoUnit.MICROS);
     return responseVersion;
   }

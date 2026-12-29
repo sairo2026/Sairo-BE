@@ -114,7 +114,11 @@ public class CandidatePropertyService {
     }
     List<VisitCandidateProperty> candidates =
         candidateRepository.findByCoordinationIdOrderBySortOrderAscIdAsc(coordinationId);
-    if (candidates.size() <= 1) {
+    boolean othersRemain =
+        candidates.stream()
+            .anyMatch(
+                candidate -> !candidate.getId().equals(target.getId()) && !candidate.isSkipped());
+    if (!othersRemain) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     candidateRepository.delete(target);

@@ -210,7 +210,8 @@ public class VisitRequestSubmitService {
               .orElseThrow(() -> new BusinessException(ErrorCode.APPLY_GRANT_INACTIVE));
     }
     VisitCoordination coordination = access.lock(principal, coordinationId);
-    if (coordination.getCustomerId() == null) {
+    if (coordination.getCustomerId() == null
+        || candidateRepository.existsByIdAndSkippedAtIsNotNull(candidate.getId())) {
       throw new BusinessException(ErrorCode.VISIT_REQUEST_INVALID_STATE);
     }
     if (replacedItemId == null) {

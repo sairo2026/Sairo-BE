@@ -164,11 +164,12 @@ public class PropertyReadRepository {
   public record VisitRow(
       long scheduleItemId,
       long coordinationId,
-      long customerId,
+      Long customerId,
       String customerName,
       Instant scheduledStartAt,
       String result,
-      Instant actualVisitedAt) {}
+      Instant actualVisitedAt,
+      boolean directlyRecorded) {}
 
   public record ContractRow(
       long contractId,
@@ -988,12 +989,14 @@ public class PropertyReadRepository {
     return jdbcClient
         .sql(
             "SELECT s.id, s.coordination_id, vc.customer_id, cu.name, s.scheduled_start_at,"
-                + " s.result, s.actual_visited_at FROM visit_schedule_item s"
+                + " s.result, s.actual_visited_at, vc.record_origin IS NOT NULL"
+                + " FROM visit_schedule_item s"
                 + " JOIN visit_candidate_property cp ON cp.id = s.candidate_property_id"
                 + " JOIN visit_coordination vc ON vc.id = s.coordination_id"
-                + " JOIN customer cu ON cu.id = vc.customer_id"
+                + " LEFT JOIN customer cu ON cu.id = vc.customer_id"
                 + " WHERE cp.property_id = :propertyId AND vc.office_id = :officeId"
                 + " AND s.result <> 'SCHEDULED'"
+                + " AND (cu.id IS NOT NULL OR vc.record_origin IS NOT NULL)"
                 + " ORDER BY s.scheduled_start_at DESC NULLS LAST, s.id DESC")
         .param("propertyId", propertyId)
         .param("officeId", officeId)
@@ -1002,11 +1005,12 @@ public class PropertyReadRepository {
                 new VisitRow(
                     rs.getLong(1),
                     rs.getLong(2),
-                    rs.getLong(3),
+                    rs.getObject(3, Long.class),
                     rs.getString(4),
                     instant(rs, 5),
                     rs.getString(6),
-                    instant(rs, 7)))
+                    instant(rs, 7),
+                    rs.getBoolean(8)))
         .list();
   }
 

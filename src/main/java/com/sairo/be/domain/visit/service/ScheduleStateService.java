@@ -11,6 +11,7 @@ import com.sairo.be.domain.visit.entity.VisitRequest;
 import com.sairo.be.domain.visit.repository.ConfirmedVisitRepository;
 import com.sairo.be.domain.visit.repository.PropertyAccessApprovalRepository;
 import com.sairo.be.domain.visit.repository.ScheduleItemRepository.ItemRow;
+import com.sairo.be.domain.visit.repository.StaffCoordinationRepository;
 import com.sairo.be.domain.visit.repository.VisitApproverConditionRepository;
 import com.sairo.be.domain.visit.repository.VisitCandidatePropertyRepository;
 import com.sairo.be.domain.visit.repository.VisitRequestRepository;
@@ -27,6 +28,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -62,6 +64,8 @@ public class ScheduleStateService {
   private final VisitCandidatePropertyRepository candidateRepository;
   private final FeasibilityContextFactory contextFactory;
   private final ScheduleSlotCalculator slotCalculator;
+  private final StaffCoordinationRepository staffRepository;
+  private final VisitIntentResolver intentResolver;
   private final Clock clock;
 
   public ScheduleStateService(
@@ -72,6 +76,8 @@ public class ScheduleStateService {
       VisitCandidatePropertyRepository candidateRepository,
       FeasibilityContextFactory contextFactory,
       ScheduleSlotCalculator slotCalculator,
+      StaffCoordinationRepository staffRepository,
+      VisitIntentResolver intentResolver,
       Clock clock) {
     this.requestRepository = requestRepository;
     this.approvalRepository = approvalRepository;
@@ -80,6 +86,8 @@ public class ScheduleStateService {
     this.candidateRepository = candidateRepository;
     this.contextFactory = contextFactory;
     this.slotCalculator = slotCalculator;
+    this.staffRepository = staffRepository;
+    this.intentResolver = intentResolver;
     this.clock = clock;
   }
 
@@ -92,12 +100,29 @@ public class ScheduleStateService {
             .sorted(Comparator.comparing(ItemRow::startAt).thenComparing(ItemRow::id))
             .toList();
     Map<Long, List<Violation>> violationCache = new HashMap<>();
+    Map<Long, Set<String>> agreedRules =
+        kept.isEmpty()
+            ? Map.of()
+            : staffRepository.overriddenRules(coordination.getOfficeId(), coordination.getId());
+    Set<Long> againstCustomer =
+        intentResolver.visitsAgainstCustomer(
+            coordination.getOfficeId(),
+            coordination.getId(),
+            kept.stream().filter(item -> upcoming(item, now)).toList());
     Map<Long, ItemState> result = new LinkedHashMap<>();
     ItemRow previous = null;
     for (ItemRow item : kept) {
       String reason = null;
-      if ("SCHEDULED".equals(item.result()) && item.endAt().isAfter(now)) {
-        reason = reasonOf(coordination, item, previous, now, violationCache);
+      if (upcoming(item, now)) {
+        reason =
+            reasonOf(
+                coordination,
+                item,
+                previous,
+                now,
+                violationCache,
+                agreedRules,
+                againstCustomer.contains(item.id()));
       }
       result.put(
           item.id(),
@@ -115,6 +140,10 @@ public class ScheduleStateService {
     return result;
   }
 
+  private static boolean upcoming(ItemRow item, Instant now) {
+    return "SCHEDULED".equals(item.result()) && item.endAt().isAfter(now);
+  }
+
   public Optional<Long> revokedApproval(List<ItemRow> items, Map<Long, ItemState> states) {
     return items.stream()
         .filter(item -> item.confirmedRequestId() != null && states.get(item.id()).affected())
@@ -125,23 +154,40 @@ public class ScheduleStateService {
         .findFirst();
   }
 
-  public boolean breaksCondition(List<ItemRow> items) {
+  public boolean breaksCondition(VisitCoordination coordination, List<ItemRow> items) {
     Instant now = clock.instant();
+    Map<Long, Set<String>> agreedRules =
+        staffRepository.overriddenRules(coordination.getOfficeId(), coordination.getId());
     Map<Long, List<Violation>> violationCache = new HashMap<>();
     return items.stream()
-        .filter(item -> "SCHEDULED".equals(item.result()) && item.confirmedRequestId() != null)
-        .filter(item -> item.endAt() != null && item.endAt().isAfter(now))
+        .filter(item -> item.confirmedRequestId() != null && item.endAt() != null)
+        .filter(item -> upcoming(item, now))
         .anyMatch(
             item ->
                 requestRepository
                     .findById(item.confirmedRequestId())
-                    .map(
+                    .filter(
                         request ->
-                            violationCache.computeIfAbsent(
-                                request.getApprovalId(), id -> violationsOf(id, now)))
-                    .orElse(List.of())
-                    .stream()
-                    .anyMatch(violation -> violation.visit().scheduleItemId().equals(item.id())));
+                            !brokenRules(request, item, now, violationCache, agreedRules).isEmpty())
+                    .isPresent());
+  }
+
+  private List<String> brokenRules(
+      VisitRequest request,
+      ItemRow item,
+      Instant now,
+      Map<Long, List<Violation>> violationCache,
+      Map<Long, Set<String>> agreedRules) {
+    List<String> rules = new ArrayList<>();
+    for (Violation violation :
+        violationCache.computeIfAbsent(request.getApprovalId(), id -> violationsOf(id, now))) {
+      if (violation.visit().scheduleItemId().equals(item.id())) {
+        Set<String> agreed =
+            agreedUnderCurrentCondition(request, request.getApprovalId(), agreedRules);
+        violation.rules().stream().filter(rule -> !agreed.contains(rule)).forEach(rules::add);
+      }
+    }
+    return rules;
   }
 
   public boolean hasAffected(Map<Long, ItemState> states) {
@@ -252,8 +298,13 @@ public class ScheduleStateService {
       ItemRow item,
       ItemRow previous,
       Instant now,
-      Map<Long, List<Violation>> violationCache) {
+      Map<Long, List<Violation>> violationCache,
+      Map<Long, Set<String>> agreedRules,
+      boolean againstCustomer) {
     List<String> rules = new ArrayList<>();
+    if (againstCustomer) {
+      rules.add(VisitRequestChecker.CUSTOMER_TIME_MISMATCH);
+    }
     if (previous != null
         && previous.travelEndsAt() != null
         && previous.travelEndsAt().isAfter(item.startAt())) {
@@ -277,18 +328,25 @@ public class ScheduleStateService {
             || item.endAt().isAfter(found.getValidUntil())) {
           rules.add(VisitRequestChecker.NO_PERMISSION);
         }
-        List<Violation> violations =
-            violationCache.computeIfAbsent(found.getId(), id -> violationsOf(id, now));
-        for (Violation violation : violations) {
-          if (violation.visit().scheduleItemId().equals(item.id())) {
-            rules.addAll(violation.rules());
-          }
-        }
+        rules.addAll(brokenRules(request.get(), item, now, violationCache, agreedRules));
       }
     }
     return rules.stream()
         .min(Comparator.comparingInt(VisitFeasibility.RULE_ORDER::indexOf))
         .orElse(null);
+  }
+
+  private Set<String> agreedUnderCurrentCondition(
+      VisitRequest request, Long approvalId, Map<Long, Set<String>> agreedRules) {
+    Set<String> agreed = agreedRules.getOrDefault(request.getId(), Set.of());
+    if (agreed.isEmpty()) {
+      return agreed;
+    }
+    return conditionRepository
+        .findFirstByApprovalIdAndStatus(approvalId, ConditionStatus.ACTIVE)
+        .filter(condition -> condition.getId().equals(request.getConditionId()))
+        .map(condition -> agreed)
+        .orElse(Set.of());
   }
 
   private List<Violation> violationsOf(Long approvalId, Instant now) {

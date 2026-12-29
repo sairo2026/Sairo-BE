@@ -9,6 +9,7 @@ import com.sairo.be.domain.visit.service.ConditionSpec.Limit;
 import com.sairo.be.domain.visit.service.ConditionSpec.LimitKind;
 import com.sairo.be.domain.visit.service.ConditionSpec.Window;
 import com.sairo.be.domain.visit.service.ConditionSpec.WindowType;
+import com.sairo.be.domain.visit.service.VisitRequestChecker.Slot;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -254,6 +255,38 @@ class ApproverConditionEvaluatorTest {
                 spec(null, 30, null, List.of(), List.of()),
                 List.of(visit(3, MONDAY, 9, 0, 30)),
                 at(MONDAY, 12, 0)))
+        .isEmpty();
+  }
+
+  @Test
+  void 열린_시간대는_기간과_적용_범위로_자르고_제외_구간과_날짜_우선을_지킨다() {
+    ConditionSpec spec =
+        spec(
+            null,
+            null,
+            null,
+            List.of(
+                weekday(1, 9, 18, false),
+                weekday(1, 12, 13, true),
+                weekday(2, 9, 18, false),
+                date(MONDAY.plusDays(1), 20, 24, false),
+                date(MONDAY.plusDays(2), 0, 2, false)),
+            List.of());
+
+    assertThat(
+            ApproverConditionEvaluator.openSlots(
+                spec, MONDAY, MONDAY.plusDays(3), at(MONDAY, 10, 0), at(MONDAY.plusDays(9), 0, 0)))
+        .containsExactly(
+            new Slot(at(MONDAY, 10, 0), at(MONDAY, 12, 0)),
+            new Slot(at(MONDAY, 13, 0), at(MONDAY, 18, 0)),
+            new Slot(at(MONDAY.plusDays(1), 20, 0), at(MONDAY.plusDays(2), 2, 0)));
+    assertThat(
+            ApproverConditionEvaluator.openSlots(
+                spec, MONDAY, MONDAY.plusDays(3), NOW, at(MONDAY, 11, 0)))
+        .containsExactly(new Slot(at(MONDAY, 9, 0), at(MONDAY, 11, 0)));
+    assertThat(
+            ApproverConditionEvaluator.openSlots(
+                spec, MONDAY, MONDAY, at(MONDAY.plusDays(1), 0, 0), at(MONDAY.plusDays(9), 0, 0)))
         .isEmpty();
   }
 }

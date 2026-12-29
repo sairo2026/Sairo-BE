@@ -18,6 +18,7 @@ import com.sairo.be.domain.visit.repository.ScheduleResultRepository.ItemHead;
 import com.sairo.be.domain.visit.repository.VisitCoordinationRepository;
 import com.sairo.be.domain.visit.service.ScheduleStateService.ItemState;
 import com.sairo.be.domain.visit.service.VisitScheduleLocks.Locked;
+import com.sairo.be.domain.visit.service.VisitScheduleSettler.Change;
 import com.sairo.be.global.config.VisitReviewProperties;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -54,6 +55,7 @@ public class ScheduleResultService {
   private final ScheduleItemRepository itemRepository;
   private final VisitCoordinationRepository coordinationRepository;
   private final ScheduleOutcomeService outcomeService;
+  private final VisitScheduleSettler settler;
   private final VisitScheduleLocks locks;
   private final ScheduleStateService stateService;
   private final MembershipNameRepository nameRepository;
@@ -67,6 +69,7 @@ public class ScheduleResultService {
       ScheduleItemRepository itemRepository,
       VisitCoordinationRepository coordinationRepository,
       ScheduleOutcomeService outcomeService,
+      VisitScheduleSettler settler,
       VisitScheduleLocks locks,
       ScheduleStateService stateService,
       MembershipNameRepository nameRepository,
@@ -78,6 +81,7 @@ public class ScheduleResultService {
     this.itemRepository = itemRepository;
     this.coordinationRepository = coordinationRepository;
     this.outcomeService = outcomeService;
+    this.settler = settler;
     this.locks = locks;
     this.stateService = stateService;
     this.nameRepository = nameRepository;
@@ -172,8 +176,12 @@ public class ScheduleResultService {
           correction ? item.result() : null);
     }
     coordination.touch(now);
-    outcomeService.settle(
-        coordination, StatusChangeSource.STAFF, principal.membershipId(), "방문 결과 기록");
+    settler.recompute(
+        coordination,
+        Change.RESULT_RECORDED,
+        StatusChangeSource.STAFF,
+        principal.membershipId(),
+        "방문 결과 기록");
     coordinationRepository.saveAndFlush(coordination);
     if (correction) {
       List<Instant> times = new ArrayList<>();

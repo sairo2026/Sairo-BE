@@ -3,7 +3,6 @@ package com.sairo.be.domain.visit.service;
 import com.sairo.be.domain.visit.entity.VisitCoordination;
 import com.sairo.be.domain.visit.repository.ApproverSelectionRepository;
 import com.sairo.be.domain.visit.repository.PropertyAccessApprovalRepository;
-import com.sairo.be.domain.visit.repository.ScheduleBusyRepository;
 import com.sairo.be.domain.visit.repository.ScheduleItemRepository;
 import com.sairo.be.domain.visit.repository.VisitCoordinationRepository;
 import com.sairo.be.global.error.BusinessException;
@@ -31,7 +30,7 @@ public class VisitScheduleLocks {
   private final PropertyAccessApprovalRepository approvalRepository;
   private final ApproverSelectionRepository selectionRepository;
   private final ScheduleItemRepository itemRepository;
-  private final ScheduleBusyRepository busyRepository;
+  private final FeasibilityContextFactory contextFactory;
   private final AdvisoryLock advisoryLock;
   private final EntityManager entityManager;
 
@@ -40,14 +39,14 @@ public class VisitScheduleLocks {
       PropertyAccessApprovalRepository approvalRepository,
       ApproverSelectionRepository selectionRepository,
       ScheduleItemRepository itemRepository,
-      ScheduleBusyRepository busyRepository,
+      FeasibilityContextFactory contextFactory,
       AdvisoryLock advisoryLock,
       EntityManager entityManager) {
     this.coordinationRepository = coordinationRepository;
     this.approvalRepository = approvalRepository;
     this.selectionRepository = selectionRepository;
     this.itemRepository = itemRepository;
-    this.busyRepository = busyRepository;
+    this.contextFactory = contextFactory;
     this.advisoryLock = advisoryLock;
     this.entityManager = entityManager;
   }
@@ -96,10 +95,7 @@ public class VisitScheduleLocks {
   private Set<String> scheduleKeys(VisitCoordination coordination) {
     Set<String> keys = new LinkedHashSet<>();
     if (coordination.getCustomerId() != null) {
-      keys.add(
-          ScheduleLockKeys.customer(
-              coordination.getOfficeId(),
-              busyRepository.rootCustomer(coordination.getCustomerId())));
+      keys.addAll(contextFactory.customerLockKeys(coordination));
     }
     keys.add(
         ScheduleLockKeys.manager(
