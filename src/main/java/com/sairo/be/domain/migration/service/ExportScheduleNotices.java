@@ -55,6 +55,6 @@ public class ExportScheduleNotices {
 
   private static String subject(List<String> codes) {
     String first = ExportTables.valueOf(codes.getFirst()).label();
-    return codes.size() == 1 ? first : first + " 외 " + (codes.size() - 1) + "개 표";
+    return codes.size() == 1 ? first : first + " 외 " + (codes.size() - 1) + "개 표의";
   }
 }

@@ -187,7 +187,9 @@ class PropertyDealImportIntegrationTest extends ImportIntegrationTestBase {
     rename(deputy, "보조원");
     rename(stranger, "남의대표");
     jdbcTemplate.update(
-        "UPDATE office_membership SET status = 'REVOKED' WHERE id = ?", gone.membership().getId());
+        "UPDATE office_membership SET status = 'REVOKED', revoked_at = now(), revoked_by_type ="
+            + " 'OWNER' WHERE id = ?",
+        gone.membership().getId());
     Cookie cookie = cookieOf(owner);
     long batch =
         ready(
