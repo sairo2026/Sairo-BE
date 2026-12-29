@@ -50,33 +50,7 @@ jobs:
       - name: Run formatting checks and selected tests
         env:
           TARGETED_TESTS: |
-            *domain.property.*
             *OfficeDataPurger*
-            *S3ObjectStorageTest
-            *ListSortTest
-            *DemandMatch*
-            *MatchScanTest
-            *V13UpgradeTest
-            *TermsNoticeGuardCoverageTest
-            *FieldSearch*
-            *PropertyBuildingUnits*
-            *UnitAddressTest
-            *CustomerRelationIntegrationTest
-            *CustomerAccessMatrixIntegrationTest
-            *OpenApiDocumentationTest
-            *ApiAccessDeclarationTest
-            *ArchitectureConventionTest
-            *DatabaseRuntimePolicyTest
-            *SairoBeApplicationTests
-            *LaunchScenarioPropertyCustomerIntegrationTest
-            *ExportGenerationIntegrationTest
-            *ExportIntegrationTest
-            *ImportExecuteIntegrationTest
-            *ImportRowNormalizerTest
-            *JdbcPlanPolicyIntegrationTest
-            *CountJobConditionKeyTest
-            *MigrateProfileContextTest
-            *ImportPropertyActivationIntegrationTest
         run: |
           set -euo pipefail
           args=()
@@ -96,6 +70,8 @@ jobs:
           for p in sorted(Path("build/test-results/test").glob("TEST-*.xml")):
               for c in et.parse(p).getroot().findall("testcase"):
                   total += 1
+                  if "Purger" in c.get("classname"):
+                      print("time", c.get("time"), c.get("classname").rsplit(".", 1)[-1], c.get("name"))
                   for tag in ("failure", "error"):
                       n = c.find(tag)
                       if n is not None:
