@@ -237,12 +237,17 @@ class PropertyAddressDetailKeywordIntegrationTest extends PropertyIntegrationTes
             search -> {
               plans.clear();
               var reads =
-                  TableReads.of(jdbcTemplate, () -> assertThat(search.get()).isEqualTo(expected));
-              planned.queryForObject("SELECT 1", Integer.class);
+                  TableReads.of(
+                      jdbcTemplate,
+                      () -> {
+                        assertThat(search.get()).isEqualTo(expected);
+                        planned.queryForObject("SELECT 1", Integer.class);
+                      });
               String plan =
                   plans.stream()
+                      .filter(text -> !text.contains("pg_stat_xact_user_tables"))
                       .flatMap(String::lines)
-                      .filter(line -> line.contains("(cost=") && !line.contains("pg_"))
+                      .filter(line -> line.contains("(cost="))
                       .map(line -> line.strip().replaceAll(" width=[0-9]+", ""))
                       .collect(Collectors.joining(" | "));
               assertThat(reads.scans().get("property")).as("%s %s", keyword, plan).isZero();
