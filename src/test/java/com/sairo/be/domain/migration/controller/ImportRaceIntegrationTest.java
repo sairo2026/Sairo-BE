@@ -181,12 +181,15 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
   }
 
   private boolean waitingForLock(String query) {
-    return Boolean.TRUE.equals(
-        jdbcTemplate.queryForObject(
-            "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE wait_event_type = 'Lock'"
-                + " AND query ILIKE ?)",
-            Boolean.class,
-            query));
+    return CompletableFuture.supplyAsync(
+            () ->
+                Boolean.TRUE.equals(
+                    jdbcTemplate.queryForObject(
+                        "SELECT EXISTS (SELECT FROM pg_stat_activity"
+                            + " WHERE wait_event_type = 'Lock' AND query ILIKE ?)",
+                        Boolean.class,
+                        query)))
+        .join();
   }
 
   @Test

@@ -287,11 +287,15 @@ class PropertyDealImportIntegrationTest extends ImportIntegrationTestBase {
   }
 
   private boolean waitingForRename() {
-    return Boolean.TRUE.equals(
-        jdbcTemplate.queryForObject(
-            "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE wait_event_type = 'Lock'"
-                + " AND query LIKE 'UPDATE app_user SET name%')",
-            Boolean.class));
+    return CompletableFuture.supplyAsync(
+            () ->
+                Boolean.TRUE.equals(
+                    jdbcTemplate.queryForObject(
+                        "SELECT EXISTS (SELECT FROM pg_stat_activity"
+                            + " WHERE wait_event_type = 'Lock'"
+                            + " AND query LIKE 'UPDATE app_user SET name%')",
+                        Boolean.class)))
+        .join();
   }
 
   @Test
