@@ -6,6 +6,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.function.BooleanSupplier;
+import java.util.function.IntSupplier;
 import lombok.extern.slf4j.Slf4j;
 import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -48,24 +49,36 @@ public class ImportUploadScheduler {
     long started = System.nanoTime();
     Instant now = clock.instant();
     Instant idle = now.minus(ImportLargeUploadPolicy.IDLE_LIMIT);
-    int cancelled = uploads.cancelIdle(idle, now);
+    int cancelled = step(() -> uploads.cancelIdle(idle, now));
     for (Kind kind : Kind.values()) {
-      cancelled += uploads.cancelIdle(kind, now.minus(kind.idleLimit()), now);
+      cancelled += step(() -> uploads.cancelIdle(kind, now.minus(kind.idleLimit()), now));
     }
-    uploads.expireFailed(idle, now);
-    deleteLeftoverParts(() -> System.nanoTime() - started > budget.toNanos());
-    uploads.deleteFinishedDocuments(idle);
+    step(() -> uploads.expireFailed(idle, now));
+    step(() -> deleteLeftoverParts(() -> System.nanoTime() - started > budget.toNanos()));
+    step(() -> uploads.deleteFinishedDocuments(idle));
     if (cancelled > 0) {
       log.info("이어지지 않은 큰 파일 올리기를 취소했습니다. count={}", cancelled);
     }
   }
 
-  private void deleteLeftoverParts(BooleanSupplier expired) {
+  private static int step(IntSupplier cleanup) {
+    try {
+      return cleanup.getAsInt();
+    } catch (RuntimeException exception) {
+      log.warn(
+          "큰 파일 올리기 정리 한 단계를 다음 차례로 미룹니다. failureType={}", exception.getClass().getSimpleName());
+      return 0;
+    }
+  }
+
+  private int deleteLeftoverParts(BooleanSupplier expired) {
+    int cleaned = 0;
     for (long uploadId : uploads.findWithLeftoverParts(MAX_PER_RUN)) {
       try {
         if (!splitter.deleteParts(uploadId, expired)) {
-          return;
+          break;
         }
+        cleaned++;
       } catch (RuntimeException exception) {
         log.warn(
             "큰 파일 조각을 지우지 못했습니다. uploadId={} failureType={}",
@@ -74,5 +87,6 @@ public class ImportUploadScheduler {
         uploads.postponeCleanup(uploadId, clock.instant());
       }
     }
+    return cleaned;
   }
 }

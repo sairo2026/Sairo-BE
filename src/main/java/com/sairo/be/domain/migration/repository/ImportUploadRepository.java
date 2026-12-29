@@ -2,6 +2,7 @@ package com.sairo.be.domain.migration.repository;
 
 import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.global.port.PartUploads.Kind;
+import com.sairo.be.global.support.CleanupTimeLimit;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -11,6 +12,8 @@ import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 @Profile("!migrate")
 @Repository
@@ -188,17 +191,21 @@ public class ImportUploadRepository {
         .update();
   }
 
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
   public void deletePartRows(long uploadId, List<Integer> partNos) {
     if (partNos.isEmpty()) {
       return;
     }
+    CleanupTimeLimit.apply(jdbc);
     jdbc.sql("DELETE FROM import_upload_part WHERE upload_id = :id AND part_no IN (:parts)")
         .param("id", uploadId)
         .param("parts", partNos)
         .update();
   }
 
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
   public void postponeCleanup(long uploadId, Instant now) {
+    CleanupTimeLimit.apply(jdbc);
     jdbc.sql("UPDATE import_upload SET updated_at = :now WHERE id = :id")
         .param("now", Timestamp.from(now))
         .param("id", uploadId)
@@ -305,7 +312,9 @@ public class ImportUploadRepository {
         .list();
   }
 
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
   public int cancelIdle(Instant before, Instant now) {
+    CleanupTimeLimit.apply(jdbc);
     return jdbc.sql(
             "UPDATE import_upload SET status = 'CANCELLED', updated_at = :now"
                 + " WHERE status = 'UPLOADING' AND updated_at < :before")
@@ -314,7 +323,9 @@ public class ImportUploadRepository {
         .update();
   }
 
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
   public int cancelIdle(Kind kind, Instant before, Instant now) {
+    CleanupTimeLimit.apply(jdbc);
     return jdbc.sql(
             "UPDATE import_upload SET status = 'CANCELLED', updated_at = :now"
                 + " WHERE kind = :kind AND status = 'UPLOADING' AND updated_at < :before")
@@ -324,7 +335,9 @@ public class ImportUploadRepository {
         .update();
   }
 
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
   public int expireFailed(Instant before, Instant now) {
+    CleanupTimeLimit.apply(jdbc);
     return jdbc.sql(
             "UPDATE import_upload SET failure_code = 'EXPIRED', updated_at = :now"
                 + " WHERE status = 'FAILED' AND failure_code = 'INTERNAL_ERROR'"
@@ -334,7 +347,9 @@ public class ImportUploadRepository {
         .update();
   }
 
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
   public int deleteFinishedDocuments(Instant before) {
+    CleanupTimeLimit.apply(jdbc);
     return jdbc.sql(
             """
             DELETE FROM import_upload u
@@ -345,7 +360,9 @@ public class ImportUploadRepository {
         .update();
   }
 
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
   public List<Long> findWithLeftoverParts(int limit) {
+    CleanupTimeLimit.apply(jdbc);
     return jdbc.sql(
             """
             SELECT u.id FROM import_upload u

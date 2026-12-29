@@ -397,6 +397,10 @@ public class OpsPrivacyRecordService {
       throw OpsQueryParams.invalid(
           "validUntil", FieldErrorCode.OUT_OF_RANGE, "유효 종료일은 체결일 이후여야 합니다.");
     }
+    if (body.storageKey().strip().startsWith("properties/")) {
+      throw OpsQueryParams.invalid(
+          "storageKey", FieldErrorCode.NOT_ALLOWED, "매물 사진 위치는 계약서 사본으로 등록할 수 없습니다.");
+    }
     if (!records.integrationExists(integrationId)) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }

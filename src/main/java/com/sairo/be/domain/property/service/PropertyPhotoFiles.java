@@ -6,12 +6,17 @@ import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.support.AfterCommit;
 import java.time.Duration;
 import java.util.List;
+import java.util.regex.Pattern;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
 final class PropertyPhotoFiles {
 
   static final Duration DELETE_TIMEOUT = Duration.ofSeconds(10);
+  static final Duration RETRY_DELAY = Duration.ofHours(1);
+  private static final Pattern OWN_KEY =
+      Pattern.compile(
+          "properties/[1-9][0-9]*/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\.(jpg|png|webp)");
 
   private final PropertyPhotoDeletionRepository deletions;
   private final ObjectStorage storage;
@@ -26,7 +31,26 @@ final class PropertyPhotoFiles {
     AfterCommit.run(() -> deleteNow(photos));
   }
 
+  void discard(String objectKey) {
+    try {
+      storage.delete(objectKey, DELETE_TIMEOUT);
+    } catch (RuntimeException failure) {
+      log.warn("등록하지 못한 매물 사진 정리 실패 reason={}", failure.getClass().getSimpleName());
+      try {
+        deletions.enqueueUnregistered(objectKey);
+      } catch (RuntimeException unrecorded) {
+        log.error(
+            "등록하지 못한 매물 사진을 삭제 대기에 남기지 못했습니다. reason={}", unrecorded.getClass().getSimpleName());
+      }
+    }
+  }
+
   void delete(PendingPhoto photo) {
+    if (!OWN_KEY.matcher(photo.objectKey()).matches()) {
+      log.error("서버가 만든 사진 이름이 아니어서 지우지 않고 삭제 대기에 남깁니다. photoId={}", photo.photoId());
+      deletions.postpone(photo, RETRY_DELAY);
+      return;
+    }
     if (!deletions.isUsed(photo.objectKey())) {
       storage.delete(photo.objectKey(), DELETE_TIMEOUT);
     }

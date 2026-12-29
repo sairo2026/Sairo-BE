@@ -20,7 +20,6 @@ public class PropertyPhotoDeletionScheduler {
 
   private static final int MAX_PER_RUN = 200;
   private static final Duration BUDGET = Duration.ofSeconds(40);
-  private static final Duration RETRY_DELAY = Duration.ofHours(1);
 
   private final PropertyPhotoDeletionRepository deletions;
   private final PropertyPhotoFiles files;
@@ -57,11 +56,19 @@ public class PropertyPhotoDeletionScheduler {
       } catch (RuntimeException exception) {
         failures++;
         failureType = exception.getClass().getSimpleName();
-        deletions.postpone(photo, RETRY_DELAY);
+        postpone(photo);
       }
     }
     if (failures > 0) {
       log.warn("삭제한 매물 사진 파일을 지우지 못했습니다. count={} failureType={}", failures, failureType);
+    }
+  }
+
+  private void postpone(PendingPhoto photo) {
+    try {
+      deletions.postpone(photo, PropertyPhotoFiles.RETRY_DELAY);
+    } catch (RuntimeException exception) {
+      log.warn("사진 삭제 대기를 미루지 못했습니다. failureType={}", exception.getClass().getSimpleName());
     }
   }
 }

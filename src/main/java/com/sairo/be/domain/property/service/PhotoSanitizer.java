@@ -65,6 +65,8 @@ public final class PhotoSanitizer {
     out.write(data, 0, 2);
     int pos = 2;
     boolean framed = false;
+    int width = 0;
+    int height = 0;
     boolean scanned = false;
     while (pos < data.length) {
       if ((data[pos] & 0xFF) != 0xFF) {
@@ -80,7 +82,7 @@ public final class PhotoSanitizer {
       int markerStart = pos - 1;
       pos++;
       if (marker == 0xD9) {
-        if (!scanned) {
+        if (!scanned || height == 0) {
           throw invalid("손상된 이미지입니다.");
         }
         out.write(data, markerStart, pos - markerStart);
@@ -102,13 +104,17 @@ public final class PhotoSanitizer {
         if (length < 8) {
           throw invalid("손상된 이미지입니다.");
         }
-        int height = (int) readBig(data, pos + 3, 2);
-        int width = (int) readBig(data, pos + 5, 2);
+        height = (int) readBig(data, pos + 3, 2);
+        width = (int) readBig(data, pos + 5, 2);
         if (width == 0) {
           throw invalid("손상된 이미지입니다.");
         }
         requireDimensions(width, height);
         framed = true;
+      }
+      if (marker == 0xDC && height == 0 && length == 4) {
+        height = (int) readBig(data, pos + 2, 2);
+        requireDimensions(width, height);
       }
       if (marker == 0xDA) {
         if (!framed) {

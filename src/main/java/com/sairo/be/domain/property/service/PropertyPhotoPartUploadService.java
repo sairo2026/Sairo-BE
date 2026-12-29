@@ -9,6 +9,7 @@ import com.sairo.be.global.support.IdempotentRequests;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.util.Set;
 import java.util.concurrent.Semaphore;
 import java.util.function.Supplier;
 import org.springframework.context.annotation.Profile;
@@ -22,6 +23,8 @@ public class PropertyPhotoPartUploadService {
 
   private static final String OPERATION = "property-photo-part-upload";
   private static final String COMPLETED = "COMPLETED";
+  private static final Set<ErrorCode> SETTLED =
+      Set.of(ErrorCode.INVALID_TRANSITION, ErrorCode.INVALID_REQUEST);
   private static final int MAX_ASSEMBLING = 2;
   private static final int RETRY_SECONDS = 2;
 
@@ -75,7 +78,7 @@ public class PropertyPhotoPartUploadService {
       long uploadId,
       String description,
       Integer sortOrder) {
-    uploads.requireAssembling(PartUploads.Kind.PROPERTY_PHOTO);
+    uploads.requireReceiving(PartUploads.Kind.PROPERTY_PHOTO);
     PartUploads.Target target = target(principal, propertyId);
     if (completed(target, uploadId)) {
       return save(principal, target, uploadId, null, description, sortOrder);
@@ -87,7 +90,7 @@ public class PropertyPhotoPartUploadService {
       byte[] original = uploads.read(target, uploadId).getBytes();
       return save(principal, target, uploadId, original, description, sortOrder);
     } catch (BusinessException failure) {
-      if (failure.getErrorCode() == ErrorCode.INVALID_TRANSITION && completed(target, uploadId)) {
+      if (SETTLED.contains(failure.getErrorCode()) && completed(target, uploadId)) {
         return save(principal, target, uploadId, null, description, sortOrder);
       }
       throw failure;

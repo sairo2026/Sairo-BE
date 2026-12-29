@@ -144,6 +144,7 @@ public class DocumentPartUploadService implements PartUploads {
   @Override
   @Transactional(readOnly = true)
   public Progress progress(Target target, long uploadId) {
+    requireReceiving(target.kind());
     return view(target, own(target, uploadId, false));
   }
 
@@ -203,6 +204,7 @@ public class DocumentPartUploadService implements PartUploads {
   @Override
   @Transactional
   public void cancel(Target target, long uploadId) {
+    requireReceiving(target.kind());
     if ("COMPLETED".equals(own(target, uploadId, true).status())) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }

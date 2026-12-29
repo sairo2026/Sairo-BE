@@ -132,7 +132,7 @@ public class PropertyPhotoService {
     writes.executeWithoutResult(
         status -> {
           lockUploader(principal);
-          guard.requireNotArchived(find(principal, propertyId));
+          requireTarget(principal, propertyId);
         });
     PhotoSanitizer.Sanitized sanitized = PhotoSanitizer.sanitize(original);
     java.util.Arrays.fill(original, (byte) 0);
@@ -175,7 +175,7 @@ public class PropertyPhotoService {
     } catch (RuntimeException | Error failure) {
       // PUT 응답 유실과 트랜잭션 시작 실패에도 같은 키를 정리한다.
       if (!pending.tracked) {
-        pending.discard();
+        files.discard(key);
       }
       throw failure;
     }
@@ -246,17 +246,9 @@ public class PropertyPhotoService {
     @Override
     public void afterCompletion(int status) {
       if (status == STATUS_ROLLED_BACK || (status == STATUS_COMMITTED && photo == null)) {
-        discard();
+        files.discard(key);
       } else if (status == STATUS_UNKNOWN) {
         log.warn("매물 사진 등록 커밋 여부를 확인할 수 없어 저장소 객체를 유지합니다.");
-      }
-    }
-
-    private void discard() {
-      try {
-        objectStorage.delete(key);
-      } catch (RuntimeException cleanupFailure) {
-        log.warn("등록하지 못한 매물 사진 정리 실패 reason={}", cleanupFailure.getClass().getSimpleName());
       }
     }
   }
