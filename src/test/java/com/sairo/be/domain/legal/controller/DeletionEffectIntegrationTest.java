@@ -10,6 +10,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.ResultActions;
 
@@ -84,6 +85,51 @@ class DeletionEffectIntegrationTest extends CustomerIntegrationTestBase {
         .perform(jsonPostAs("/api/customers/" + person + "/restore", "{}", cookie))
         .andExpect(status().isOk());
     customer(cookie, person).andExpect(jsonPath("$.effect").value("ARCHIVE"));
+  }
+
+  @Test
+  void 할_일이나_방문_연락_기록이_연결된_임시_매물은_보관이라고_답하고_실제로_보관된다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long withTask = createProperty(cookie, "할일", categoryIdOf("OFFICETEL"));
+    jdbcTemplate.update(
+        "INSERT INTO task (office_id, title, assignee_membership_id, due_date,"
+            + " related_property_id) VALUES (?, '전화', ?, current_date, ?)",
+        owner.office().getId(),
+        owner.membership().getId(),
+        withTask);
+    long withRecord = createProperty(cookie, "연락", categoryIdOf("OFFICETEL"));
+    Long coordination =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO visit_coordination (office_id, customer_id, manager_membership_id,"
+                + " status, period_start_date, period_end_date) VALUES (?, ?, ?, 'VISIT_COMPLETED',"
+                + " current_date, current_date) RETURNING id",
+            Long.class,
+            owner.office().getId(),
+            createCustomer(cookie, "방문", null, owner.membership().getId()),
+            owner.membership().getId());
+    jdbcTemplate.update(
+        "INSERT INTO visit_contact_record (office_id, coordination_id, property_id, record_kind,"
+            + " contact_party, contact_method, visit_starts_at, outside_approved_time,"
+            + " recorded_by_membership_id, recorded_at) VALUES (?, ?, ?, 'WALK_IN', 'CUSTOMER',"
+            + " 'PHONE', now(), false, ?, now())",
+        owner.office().getId(),
+        coordination,
+        withRecord,
+        owner.membership().getId());
+
+    for (Map.Entry<Long, String> linked :
+        Map.of(withTask, "TASK", withRecord, "CONTACT_RECORD").entrySet()) {
+      property(cookie, linked.getKey())
+          .andExpect(jsonPath("$.effect").value("ARCHIVE"))
+          .andExpect(jsonPath("$.links.length()").value(1))
+          .andExpect(jsonPath("$.links[0].type").value(linked.getValue()))
+          .andExpect(jsonPath("$.links[0].count").value(1));
+      mockMvc
+          .perform(deleteAs("/api/properties/" + linked.getKey(), cookie))
+          .andExpect(status().isNoContent());
+      property(cookie, linked.getKey()).andExpect(jsonPath("$.effect").value("ALREADY_ARCHIVED"));
+    }
   }
 
   @Test

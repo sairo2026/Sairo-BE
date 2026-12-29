@@ -77,6 +77,15 @@ jobs:
             *PublicCustomerVisitLinkIntegrationTest
             *PublicConfirmedScheduleIntegrationTest
             *ApproverAccountIntegrationTest
+            *DeletionEffectCrossOfficeIntegrationTest
+            *PropertyDraftReferenceIntegrationTest
+            *PropertyLifecycleIntegrationTest
+            *PropertyRegistrationIntegrationTest
+            *ImportLifecycle*
+            *LicenseNumbersTest
+            *VisitRequestCrossOfficeIntegrationTest
+            *MigrateProfileContextTest
+            *domain.customer.controller.CustomerRegistrationIntegrationTest
         run: |
           set -euo pipefail
           args=()

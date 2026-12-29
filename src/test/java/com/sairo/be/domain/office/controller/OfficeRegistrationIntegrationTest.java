@@ -338,6 +338,40 @@ class OfficeRegistrationIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
+  void 보이지_않는_문자가_섞여_저장된_사무소도_같은_번호로_찾는다() throws Exception {
+    long officeId = testData().approvedStaff(OfficeMembershipRole.OWNER).office().getId();
+    for (String hidden :
+        new String[] {
+          "\u200B",
+          "\uFEFF",
+          "\u2060",
+          "\u00AD",
+          "\u202A",
+          "\u180E",
+          "\u00A0",
+          "\u3000",
+          "\u2028",
+          "\t",
+          "\uDB40\uDC20"
+        }) {
+      jdbcTemplate.update(
+          "UPDATE office SET registration_authority = '서울특별시 종로구', real_estate_license_number = ?"
+              + " WHERE id = ?",
+          hidden + "11110-20" + hidden + "19-00007" + hidden,
+          officeId);
+      mockMvc
+          .perform(
+              get("/api/offices/lookup")
+                  .param("entityType", "INDIVIDUAL")
+                  .param("registrationAuthority", "서울특별시 종로구")
+                  .param("realEstateLicenseNumber", "11110-2019-00007")
+                  .cookie(session))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.existingOfficeId").value(officeId));
+    }
+  }
+
+  @Test
   void 신청_작성은_같은_등록관청과_개설등록번호의_사무소가_있으면_409이다() throws Exception {
     var staff = testData().approvedStaff(OfficeMembershipRole.OWNER);
     String body =

@@ -122,6 +122,8 @@ class OfficeInfoIntegrationTest extends AuthIntegrationTestBase {
         .andExpect(jsonPath("$.businessContactPhone").value("02-000-0000"))
         .andExpect(jsonPath("$.customerContactPhone").value("02-000-0000"))
         .andExpect(jsonPath("$.customerContactSource").value("BUSINESS"))
+        .andExpect(jsonPath("$.contactPhoneWithoutBusiness").value("010-0000-0000"))
+        .andExpect(jsonPath("$.contactSourceWithoutBusiness").value("REPRESENTATIVE"))
         .andExpect(jsonPath("$.version").value(2));
     assertThat(officeDirectory.find(officeId).orElseThrow().contactPhone())
         .isEqualTo("02-000-0000");
@@ -130,7 +132,8 @@ class OfficeInfoIntegrationTest extends AuthIntegrationTestBase {
         .perform(patchPhone(cookie, "2", "{\"representativePhone\":\"010-9876-5432\"}"))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.businessContactPhone").value("02-000-0000"))
-        .andExpect(jsonPath("$.customerContactPhone").value("02-000-0000"));
+        .andExpect(jsonPath("$.customerContactPhone").value("02-000-0000"))
+        .andExpect(jsonPath("$.contactPhoneWithoutBusiness").value("010-9876-5432"));
 
     mockMvc
         .perform(patchPhone(cookie, "3", "{\"businessContactPhone\":null}"))
@@ -172,7 +175,9 @@ class OfficeInfoIntegrationTest extends AuthIntegrationTestBase {
         .andExpect(status().isOk());
     mockMvc
         .perform(get("/api/offices/current").cookie(cookieOf(deputy)))
-        .andExpect(jsonPath("$.customerContactPhone").value("02-000-0000"));
+        .andExpect(jsonPath("$.customerContactPhone").value("02-000-0000"))
+        .andExpect(jsonPath("$.contactPhoneWithoutBusiness").doesNotExist())
+        .andExpect(jsonPath("$.contactSourceWithoutBusiness").value("REPRESENTATIVE"));
   }
 
   @Test
