@@ -15,7 +15,7 @@ spring:
         configure-action: none
 
   lifecycle:
-    timeout-per-shutdown-phase: 30m
+    timeout-per-shutdown-phase: 30s
 
   # Flyway runs separately via the "migrate" profile (see application-migrate.yml).
   flyway:

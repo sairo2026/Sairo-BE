@@ -110,7 +110,24 @@ RULE
       if [ -f "${STUB_DIR}/running-${service}" ]; then echo "stub-${service}"; fi
     done ;;
   "run --rm -i "*)
-    cat > "${STUB_DIR}/psql-last-input"
+    IFS= read -r opening || true
+    if [[ "${opening}" == *"LOCK TABLE public.shedlock IN SHARE ROW EXCLUSIVE MODE;"* ]]; then
+      while IFS= read -r line; do
+        if [[ "${line}" == *"interval '60 minutes'));" ]]; then break; fi
+      done
+      echo "FENCE held" >> "${STUB_DIR}/docker.log"
+      answers="${STUB_DIR}/fenced-work"
+      if [ -s "${answers}" ]; then
+        head -n 1 "${answers}"
+        sed -i 1d "${answers}"
+      else
+        echo "ids:;locks:0"
+      fi
+      cat > /dev/null
+      echo "FENCE released" >> "${STUB_DIR}/docker.log"
+      exit 0
+    fi
+    { printf '%s\n' "${opening}"; cat; } > "${STUB_DIR}/psql-last-input"
     echo "${PGUSER:-}" >> "${STUB_DIR}/psql-users"
     echo "${PGPASSWORD:-}" >> "${STUB_DIR}/psql-passwords"
     if grep -q "FROM public.import_batch b" "${STUB_DIR}/psql-last-input"; then
@@ -2121,9 +2138,9 @@ class DeployScriptTests(unittest.TestCase):
 
     def stopped(self):
         return [
-            line.split(" stop -t 1860 ", 1)[1].split()
+            line.split(" stop ", 1)[1].split()
             for line in self.docker_lines()
-            if " stop -t " in line
+            if " stop " in line
         ]
 
     def reloads(self):
@@ -2247,7 +2264,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(self.stopped(), [["api"]])
         up = self.index_of("up -d api-alt")
         reload_index = self.index_of("NGINX reload", up)
-        stop = self.index_of(" stop -t 1860 api", reload_index)
+        stop = self.index_of(" stop api", reload_index)
         self.assertLess(up, reload_index)
         self.assertLess(reload_index, stop)
         self.assertEqual(self.read("last-good-tag"), NEW_TAG)
@@ -2628,7 +2645,7 @@ class DeployScriptTests(unittest.TestCase):
                 f"IMAGE_TAG={NEW_TAG} {base} run --rm migrate",
                 f"IMAGE_TAG={NEW_TAG} {base} pull api-alt",
                 f"IMAGE_TAG={NEW_TAG} {base} up -d api-alt",
-                f"IMAGE_TAG={NEW_TAG} {base} stop -t 1860 api",
+                f"IMAGE_TAG={NEW_TAG} {base} stop api",
                 f"IMAGE_TAG={NEW_TAG} {base} ps -q api-alt",
             ],
         )
@@ -3823,7 +3840,7 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.started(), [new, "api-alt"])
                 self.assertEqual(self.stopped(), [["api"], [old]])
-                self.assertLess(self.index_of("up -d api-alt"), self.index_of(f" stop -t 1860 {old}"))
+                self.assertLess(self.index_of("up -d api-alt"), self.index_of(f" stop {old}"))
                 route = self.route_conf().read_text(encoding="utf-8")
                 self.assertIn(f"server 127.0.0.1:{target} max_fails=0;", route)
                 self.assertNotIn(f"127.0.0.1:{current}", route)
@@ -3842,14 +3859,16 @@ class DeployScriptTests(unittest.TestCase):
                     (self.stub / "healthy-ops-tags").write_text(OLD_TAG + "\n", encoding="utf-8")
                 else:
                     (self.stub / "probe-fail").write_text("8083", encoding="utf-8")
-                route = self.route_conf().read_bytes()
 
                 result = self.run_deploy()
 
                 self.assertEqual(result.returncode, 1)
                 self.assertEqual(self.started(), ["api-ops-alt"])
                 self.assertEqual(self.stopped(), [["api-ops-alt"]])
-                self.assertEqual(self.route_conf().read_bytes(), route)
+                route = self.route_conf().read_text(encoding="utf-8")
+                self.assertIn("server 127.0.0.1:8082 max_fails=0;", route)
+                self.assertNotIn("8083", route)
+                self.assertTrue((self.stub / "running-api-ops").is_file())
                 self.assertEqual(self.upstream_port(), "8080")
                 self.assertEqual(self.read("last-good-tag"), OLD_TAG)
 
@@ -3962,7 +3981,7 @@ class DeployScriptTests(unittest.TestCase):
                     else:
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertEqual(self.stopped()[0], [leftover])
-                        self.assertLess(self.index_of(f" stop -t 1860 {leftover}"), self.index_of("run --rm migrate"))
+                        self.assertLess(self.index_of(f" stop {leftover}"), self.index_of("run --rm migrate"))
 
     def test_in_place_replacement_of_live_split_runtimes_needs_explicit_permission(self):
         for option in ("mode", "file"):
@@ -4035,6 +4054,47 @@ class DeployScriptTests(unittest.TestCase):
                 else:
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(self.upstream_port(), "8081")
+
+    def test_no_scheduled_job_can_start_while_an_instance_is_stopped(self):
+        self.split_ready()
+        (self.stub / "fenced-work").write_text("ids:;locks:1\nids:;locks:0\n", encoding="utf-8")
+
+        result = self.run_deploy(extra_env={"WORK_DRAIN_SECONDS": "10"})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        held, stops, opened = False, 0, 0
+        for line in self.docker_log().splitlines():
+            if line == "FENCE held":
+                held, opened = True, opened + 1
+            elif line == "FENCE released":
+                held = False
+            elif " stop " in line:
+                self.assertTrue(held, line)
+                stops += 1
+        self.assertFalse(held)
+        self.assertEqual((stops, opened), (2, 3))
+
+    def test_work_that_never_ends_under_the_hold_keeps_the_instance(self):
+        self.split_ready()
+        (self.stub / "fenced-work").write_text("ids:;locks:1\n" * 20, encoding="utf-8")
+
+        result = self.run_deploy(extra_env={"WORK_DRAIN_SECONDS": "10"})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.stopped(), [])
+        self.assertIn("is left running", result.stderr)
+
+    def test_silent_previous_operator_never_gets_the_route_back(self):
+        self.split_ready()
+        (self.stub / "probe-fail").write_text("8082", encoding="utf-8")
+        (self.stub / "stale-route").write_text("127.0.0.1:8081", encoding="utf-8")
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("127.0.0.1:8083 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+        self.assertTrue((self.stub / "running-api-ops-alt").is_file())
+        self.assertNotIn(["api-ops-alt"], self.stopped())
 
     def test_unreadable_live_ports_are_refused_before_migration(self):
         self.split_ready()
@@ -4113,13 +4173,14 @@ class DeployScriptTests(unittest.TestCase):
         opened = kst_epoch(2026, 12, 30, 6, 0, 0)
         late = kst_epoch(2026, 12, 30, 6, 59, 0)
         steps = (
-            ("migration", 1, [], []),
-            ("operator start", 2, [], []),
-            ("starting api-ops-alt", 3, [], []),
-            ("operator switch", 4, ["api-ops-alt"], [["api-ops-alt"]]),
-            ("member start", 5, ["api-ops-alt"], [["api-ops-alt"]]),
-            ("starting api-alt", 6, ["api-ops-alt"], [["api-ops-alt"]]),
-            ("member switch", 7, ["api-ops-alt", "api-alt"], [["api-alt"], ["api-ops-alt"]]),
+            ("live route check", 1, [], []),
+            ("migration", 2, [], []),
+            ("operator start", 3, [], []),
+            ("starting api-ops-alt", 4, [], []),
+            ("operator switch", 5, ["api-ops-alt"], [["api-ops-alt"]]),
+            ("member start", 6, ["api-ops-alt"], [["api-ops-alt"]]),
+            ("starting api-alt", 7, ["api-ops-alt"], [["api-ops-alt"]]),
+            ("member switch", 8, ["api-ops-alt", "api-alt"], [["api-alt"], ["api-ops-alt"]]),
         )
         for step, passed, started, stopped in steps:
             with self.subTest(step=step):
@@ -4446,7 +4507,7 @@ class ApiSlotComposeTests(unittest.TestCase):
                 service = services[name]
                 self.assertEqual(service["environment"]["SPRING_PROFILES_ACTIVE"], "prod")
                 self.assertEqual(service["restart"], "unless-stopped")
-                self.assertEqual(service["stop_grace_period"], "31m0s")
+                self.assertEqual(service["stop_grace_period"], "40s")
                 self.assertIn("redis", service["depends_on"])
                 self.assertEqual(service["volumes"][0]["source"], "bootstrap-data")
 
@@ -4475,7 +4536,7 @@ class ApiSlotComposeTests(unittest.TestCase):
             self.assertEqual(alternate[key], ops[key])
         self.assertEqual(ops["environment"]["SAIRO_DB_RUNTIME_MODE"], "OPERATOR")
         self.assertEqual(ops["environment"]["SPRING_PROFILES_ACTIVE"], "prod")
-        self.assertEqual(ops["stop_grace_period"], "31m0s")
+        self.assertEqual(ops["stop_grace_period"], "40s")
         self.assertTrue(ops.get("mem_limit"))
         for name in ("api", "api-alt"):
             self.assertEqual(services[name]["environment"]["SAIRO_DB_RUNTIME_MODE"], "MEMBER")

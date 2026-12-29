@@ -270,6 +270,8 @@ issued=$(sql sairo_operator_runtime isolated-operator -c "
 [[ $issued == t ]]
 echo "SQL_PASS V52 shared readback and no billing side effects"
 
+bash "$workdir/smoke-job-hold.sh" "$workdir/../deploy.sh" "$project" "$workdir/compose.smoke.yml"
+
 v120_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '120'")
 if [[ "$v120_installed" == 1 ]]; then

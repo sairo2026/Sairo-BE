@@ -131,7 +131,6 @@ OVERLAP_MIN_AVAILABLE_MB="${OVERLAP_MIN_AVAILABLE_MB:-900}"
 DRAIN_SECONDS="${DRAIN_SECONDS:-5}"
 DRAIN_MAX_SECONDS="${DRAIN_MAX_SECONDS:-120}"
 WORK_DRAIN_SECONDS="${WORK_DRAIN_SECONDS:-600}"
-STOP_GRACE_SECONDS=1860
 NGINX_UNCERTAIN=false
 NGINX_REVISION=0
 if [[ "${DEPLOY_MODE}" != "auto" && "${DEPLOY_MODE}" != "in-place" ]]; then
@@ -934,7 +933,7 @@ pull_migrate_image() {
   local tag="$1"
   echo "[deploy] pulling migrate image ${tag}"
   IMAGE_TAG="${tag}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
-    docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" pull migrate
+    timeout -k 5s 600s docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" pull migrate
 }
 
 image_has_consent_rule() {
@@ -1220,7 +1219,7 @@ deploy_tag() {
   local service="$2"
   echo "[deploy] pulling ${tag} for ${service}"
   IMAGE_TAG="${tag}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
-    docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" pull "${service}"
+    timeout -k 5s 600s docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" pull "${service}"
   if [ "${tag}" = "${IMAGE_TAG}" ] && ! require_change_window $((HEALTH_WAIT_SECONDS + 120)) "starting ${service}"; then
     return 1
   fi
@@ -1278,10 +1277,13 @@ report_runtime() {
 HEALTH_STABLE_PASSES=3
 wait_for_healthy() {
   local port="$1"
-  local passes=0
+  local passes=0 deadline=$((SECONDS + HEALTH_WAIT_SECONDS + 15))
   for _ in $(seq 1 "${HEALTH_ATTEMPTS}"); do
-    if curl -fsS "http://127.0.0.1:${port}/actuator/health" >/dev/null 2>&1 \
-      && curl -fsS "http://127.0.0.1:${port}/actuator/health/readiness" >/dev/null 2>&1; then
+    if [ "${SECONDS}" -ge "${deadline}" ]; then
+      return 1
+    fi
+    if curl -fsS --max-time 5 "http://127.0.0.1:${port}/actuator/health" >/dev/null 2>&1 \
+      && curl -fsS --max-time 5 "http://127.0.0.1:${port}/actuator/health/readiness" >/dev/null 2>&1; then
       passes=$((passes + 1))
       if [ "${passes}" -ge "${HEALTH_STABLE_PASSES}" ]; then
         return 0
@@ -1332,12 +1334,12 @@ drain_connections() {
   done
 }
 
-running_work() {
+work_query() {
   local hosts="$1" filter=""
   if [ -n "${2:-}" ]; then
     filter="AND b.id IN ($2)"
   fi
-  db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}" <<SQL
+  cat <<SQL
 SELECT 'ids:' || COALESCE(string_agg(b.id::text, ',' ORDER BY b.id), '') || ';locks:' ||
        (SELECT count(*) FROM public.shedlock l
          WHERE l.locked_by IN (${hosts}) AND l.lock_until > timezone('utc', now()))
@@ -1349,8 +1351,45 @@ SELECT 'ids:' || COALESCE(string_agg(b.id::text, ',' ORDER BY b.id), '') || ';lo
 SQL
 }
 
-drain_work() {
-  local containers="$1" waited=0 answer pending="" first=true container host hosts=""
+running_work() {
+  work_query "$1" "${2:-}" | db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}"
+}
+
+# A scheduled job starts only by writing its row in public.shedlock. Holding the
+# table lock from the last idle check until the container is gone leaves no
+# moment in which a job can start on the instance being stopped. No row changes,
+# and the lock ends with this connection if the script dies.
+stop_without_new_jobs() {
+  local service="$1" hosts="$2" pending="$3" answer="" status=1 fence_pid fence_in fence_out
+  trap '' PIPE
+  coproc WORK_FENCE { db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}"; }
+  fence_pid="${WORK_FENCE_PID}"
+  exec {fence_out}<&"${WORK_FENCE[0]}" {fence_in}>&"${WORK_FENCE[1]}"
+  eval "exec ${WORK_FENCE[1]}>&-"
+  {
+    echo "BEGIN; SET LOCAL lock_timeout = '10s'; SET LOCAL idle_in_transaction_session_timeout = '120s'; LOCK TABLE public.shedlock IN SHARE ROW EXCLUSIVE MODE;"
+    work_query "${hosts}" "${pending}"
+  } >&"${fence_in}" 2>/dev/null || true
+  read -r -t 45 answer <&"${fence_out}" || answer=""
+  if [ "${answer}" = "ids:;locks:0" ]; then
+    if stop_service "${service}"; then
+      status=0
+      if ! kill -0 "${fence_pid}" 2>/dev/null; then
+        echo "[deploy] ACTION REQUIRED: the scheduled job hold ended before ${service} stopped, check its last jobs" >&2
+      fi
+    else
+      status=2
+    fi
+  fi
+  exec {fence_in}>&- {fence_out}<&-
+  wait "${fence_pid}" 2>/dev/null || true
+  trap - PIPE
+  return "${status}"
+}
+
+
+drain_work_and_stop() {
+  local service="$1" containers="$2" purpose="$3" waited=0 outcome answer pending="" first=true container host hosts=""
   while IFS= read -r container; do
     [ -n "${container}" ] || continue
     host="$(docker inspect --format '{{.Config.Hostname}}' "${container}")" || return 1
@@ -1365,7 +1404,14 @@ drain_work() {
     fi
     pending="${BASH_REMATCH[1]:-0}"
     if [ "${pending}" = "0" ] && [ "${BASH_REMATCH[2]}" = "0" ]; then
-      return 0
+      if [ "${purpose}" != "recovery" ] && ! require_change_window 120 "stopping ${service}"; then
+        return 1
+      fi
+      outcome=0
+      stop_without_new_jobs "${service}" "${hosts}" "${pending}" || outcome=$?
+      if [ "${outcome}" -ne 1 ]; then
+        return "${outcome}"
+      fi
     fi
     if [ "${first}" = "true" ]; then
       echo "[deploy] waiting for running imports and scheduled jobs to finish"
@@ -1387,9 +1433,7 @@ retire_service() {
     if [ -z "${containers}" ]; then
       return 0
     fi
-    if drain_connections "${port}" && drain_work "${containers}" \
-      && { [ "${purpose}" = "recovery" ] || require_change_window 120 "stopping ${service}"; } \
-      && stop_service "${service}"; then
+    if drain_connections "${port}" && drain_work_and_stop "${service}" "${containers}" "${purpose}"; then
       return 0
     fi
   fi
@@ -1403,7 +1447,7 @@ stop_service() {
     return 1
   fi
   IMAGE_TAG="${IMAGE_TAG}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
-    docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" stop -t "${STOP_GRACE_SECONDS}" "$@"
+    docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" stop "$@"
 }
 
 service_for_port() {
@@ -1805,6 +1849,11 @@ split_preflight() {
 
 revert_operator_slot() {
   [ "${OPS_SWITCHED}" = "true" ] || return 0
+  if ! probe_slot "${OPS_ACTIVE_PORT}" /api/ops/me 401; then
+    OPS_SWITCHED=false
+    echo "[deploy] ACTION REQUIRED: ${OPS_ACTIVE_SERVICE} does not answer, the operator paths stay on ${OPS_TARGET_SERVICE}" >&2
+    return 0
+  fi
   OPS_ROUTE_PORT="${OPS_ACTIVE_PORT}"
   if nginx_apply "${ACTIVE_PORT}" "" "" split; then
     OPS_SWITCHED=false
@@ -2085,6 +2134,9 @@ if [ "${SPLIT_FLOW}" = "split" ]; then
   fi
 fi
 
+if ! require_change_window $((3 * HEALTH_WAIT_SECONDS + 1200)) "live route check"; then
+  exit 1
+fi
 if ! split_preflight; then
   echo "[deploy] refusing ${IMAGE_TAG} before migration, current api containers untouched" >&2
   exit 1

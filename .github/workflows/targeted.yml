@@ -25,3 +25,19 @@ jobs:
           shellcheck deploy/deploy.sh
           python3 -B deploy/scripts/tests/test_change_window.py
           python3 -B deploy/scripts/tests/test_deploy_script.py
+
+      - name: Verify the job hold against PostgreSQL
+        run: |
+          compose=(docker --context default compose -p hold -f deploy/db-runtime/compose.smoke.yml)
+          "${compose[@]}" up -d --wait db
+          "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -d boundary_test -U boundary_admin <<'SQL'
+          CREATE TABLE public.shedlock (name varchar(64) PRIMARY KEY, lock_until timestamp NOT NULL, locked_at timestamp NOT NULL, locked_by varchar(255) NOT NULL);
+          CREATE TABLE public.import_batch (id bigint, status text, updated_at timestamptz);
+          CREATE TABLE public.import_row_result (batch_id bigint, updated_at timestamptz);
+          ALTER TABLE public.shedlock OWNER TO boundary_migrator;
+          ALTER TABLE public.import_batch OWNER TO boundary_migrator;
+          ALTER TABLE public.import_row_result OWNER TO boundary_migrator;
+          GRANT USAGE ON SCHEMA public TO sairo_operator_runtime;
+          GRANT SELECT, INSERT, UPDATE ON public.shedlock TO sairo_operator_runtime;
+          SQL
+          bash deploy/db-runtime/smoke-job-hold.sh deploy/deploy.sh hold deploy/db-runtime/compose.smoke.yml
