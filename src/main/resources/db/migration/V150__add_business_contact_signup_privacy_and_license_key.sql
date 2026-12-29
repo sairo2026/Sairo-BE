@@ -90,7 +90,7 @@ BEGIN
          WHERE (t.policy_version, t.registration_authority, office_license_key(t.real_estate_license_number)) =
                (NEW.policy_version, NEW.registration_authority, office_license_key(NEW.real_estate_license_number))
            AND t.approved_at IS NOT NULL
-         ORDER BY t.offer = 'INTERVIEW' DESC, t.real_estate_license_number = NEW.real_estate_license_number DESC, t.id
+         ORDER BY t.offer = 'INTERVIEW' DESC, t.real_estate_license_number = NEW.real_estate_license_number DESC, t.real_estate_license_number
          LIMIT 1;
         IF approved_offer IS NOT NULL
            AND (NEW.offer <> 'GENERAL' OR NEW.free_months <=
