@@ -4,6 +4,7 @@ import com.sairo.be.domain.property.dto.response.PropertyPhotoResponse;
 import com.sairo.be.domain.property.entity.Property;
 import com.sairo.be.domain.property.entity.PropertyPhoto;
 import com.sairo.be.domain.property.mapper.PropertyMapper;
+import com.sairo.be.domain.property.repository.PropertyPhotoDeletionRepository;
 import com.sairo.be.domain.property.repository.PropertyPhotoRepository;
 import com.sairo.be.domain.property.repository.PropertyRepository;
 import com.sairo.be.global.error.BusinessException;
@@ -44,6 +45,7 @@ public class PropertyPhotoService {
 
   private final PropertyRepository propertyRepository;
   private final PropertyPhotoRepository photoRepository;
+  private final PropertyPhotoDeletionRepository deletions;
   private final PropertyGuard guard;
   private final PropertyViewAssembler assembler;
   private final ObjectStorage objectStorage;
@@ -55,6 +57,7 @@ public class PropertyPhotoService {
   public PropertyPhotoService(
       PropertyRepository propertyRepository,
       PropertyPhotoRepository photoRepository,
+      PropertyPhotoDeletionRepository deletions,
       PropertyGuard guard,
       PropertyViewAssembler assembler,
       ObjectStorage objectStorage,
@@ -64,6 +67,7 @@ public class PropertyPhotoService {
       OfficeWriteRestriction writeRestriction) {
     this.propertyRepository = propertyRepository;
     this.photoRepository = photoRepository;
+    this.deletions = deletions;
     this.guard = guard;
     this.assembler = assembler;
     this.objectStorage = objectStorage;
@@ -312,13 +316,18 @@ public class PropertyPhotoService {
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     String key = photo.getObjectKey();
     photoRepository.delete(photo);
+    deletions.enqueue(photoId, key);
     property.touch();
     propertyRepository.saveAndFlush(property);
     TransactionSynchronizationManager.registerSynchronization(
         new TransactionSynchronization() {
           @Override
           public void afterCommit() {
-            objectStorage.delete(key);
+            try {
+              objectStorage.delete(key);
+            } catch (RuntimeException failure) {
+              log.warn("매물 사진 파일을 지우지 못해 다시 시도합니다. reason={}", failure.getClass().getSimpleName());
+            }
           }
         });
   }

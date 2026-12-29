@@ -5,10 +5,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.property.entity.PropertyPhoto;
+import com.sairo.be.domain.property.repository.PropertyPhotoDeletionRepository;
 import com.sairo.be.domain.property.repository.PropertyPhotoRepository;
 import com.sairo.be.domain.property.repository.PropertyRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.port.stub.InMemoryObjectStorage;
 import com.sairo.be.global.support.OfficeMembershipLock;
@@ -34,6 +36,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 class PropertyPhotoStorageIntegrationTest extends PropertyIntegrationTestBase {
   @Autowired PropertyRepository properties;
   @Autowired PropertyPhotoRepository photos;
+  @Autowired PropertyPhotoDeletionRepository deletions;
   @Autowired PropertyGuard guard;
   @Autowired PropertyViewAssembler assembler;
   @Autowired Clock clock;
@@ -44,7 +47,7 @@ class PropertyPhotoStorageIntegrationTest extends PropertyIntegrationTestBase {
 
   // 실제 저장 후 응답 직전의 실패나 경합만 주입한다. 조회·URL 발급은 기존 저장소를 사용한다.
   private PropertyPhotoService whenStored(Consumer<String> afterPut) {
-    var storage =
+    return serviceWith(
         new InMemoryObjectStorage() {
           @Override
           public void put(String key, byte[] content, String contentType) {
@@ -56,10 +59,14 @@ class PropertyPhotoStorageIntegrationTest extends PropertyIntegrationTestBase {
           public void delete(String key) {
             objectStorage.delete(key);
           }
-        };
+        });
+  }
+
+  private PropertyPhotoService serviceWith(ObjectStorage storage) {
     return new PropertyPhotoService(
         properties,
         photos,
+        deletions,
         guard,
         assembler,
         storage,
@@ -116,7 +123,44 @@ class PropertyPhotoStorageIntegrationTest extends PropertyIntegrationTestBase {
         });
     assertThat(objectStorage.find(kept.objectKey())).isPresent();
     assertThat(photos.existsById(kept.photoId())).isTrue();
+    assertThat(pendingDeletions(kept.photoId())).isZero();
     assertThat(propertyVersion(id)).isEqualTo(2);
+  }
+
+  private int pendingDeletions(long photoId) {
+    return jdbcTemplate.queryForObject(
+        "SELECT count(*) FROM deletion_pending_object WHERE target_type = 'PROPERTY_PHOTO'"
+            + " AND target_id = ?",
+        Integer.class,
+        photoId);
+  }
+
+  @Test
+  void 저장소가_삭제에_실패해도_사진은_지우고_파일은_지워질_때까지_다시_시도한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long id = createProperty(cookieOf(owner), "삭제 재시도", categoryIdOf("OFFICETEL"));
+    var photo = service.upload(owner.principal(), id, png(), null, null);
+    var broken =
+        new InMemoryObjectStorage() {
+          @Override
+          public void delete(String key) {
+            throw new IllegalStateException("DELETE failed");
+          }
+        };
+
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> serviceWith(broken).delete(owner.principal(), id, photo.photoId()));
+
+    assertThat(photos.existsById(photo.photoId())).isFalse();
+    assertThat(objectStorage.find(photo.objectKey())).isPresent();
+    assertThat(pendingDeletions(photo.photoId())).isOne();
+    new PropertyPhotoDeletionScheduler(deletions, broken).deletePending();
+    assertThat(pendingDeletions(photo.photoId())).isOne();
+
+    new PropertyPhotoDeletionScheduler(deletions, objectStorage).deletePending();
+    assertThat(objectStorage.find(photo.objectKey())).isEmpty();
+    assertThat(pendingDeletions(photo.photoId())).isZero();
   }
 
   @Test
