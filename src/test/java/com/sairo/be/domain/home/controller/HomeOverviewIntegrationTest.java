@@ -295,4 +295,54 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
         item);
     return item;
   }
+
+  private void recontact(TestData.Staff staff, long customer, String title, LocalDate due) {
+    jdbcTemplate.update(
+        "INSERT INTO task (office_id, title, assignee_membership_id, due_date, related_customer_id,"
+            + " task_kind) VALUES (?, ?, ?, ?, ?, 'RECONTACT')",
+        staff.office().getId(),
+        title,
+        staff.membership().getId(),
+        due,
+        customer);
+  }
+
+  @Test
+  void 오늘까지_연락할_업무를_오래된_것부터_따로_모으고_볼_수_없는_이름은_가린다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    long office = owner.office().getId();
+    long theirs = insertCustomer(office, owner.membership().getId(), "대표 고객");
+    long own = insertCustomer(office, agent.membership().getId(), "담당 고객");
+    recontact(owner, theirs, "오늘 전화", today);
+    recontact(owner, theirs, "내일 전화", today.plusDays(1));
+    recontact(agent, own, "지난 전화", today.minusDays(2));
+    recontact(agent, theirs, "다른 고객 전화", today);
+    recontact(deputy, theirs, "보조원 전화", today);
+    task(owner, "일반 업무", today);
+
+    JsonNode all = overview(cookieOf(owner), "").get("recontact");
+    assertThat(values(all.get("items"), "title"))
+        .startsWith("지난 전화")
+        .containsExactlyInAnyOrder("지난 전화", "오늘 전화", "다른 고객 전화", "보조원 전화");
+    assertThat(all.get("items").get(0).get("subtitle").asString()).isEqualTo("담당 고객");
+    assertThat(all.get("items").get(0).get("reason").asString()).isEqualTo("OVERDUE");
+    assertThat(all.get("items").get(1).get("reason").asString()).isEqualTo("DUE_TODAY");
+    assertThat(all.get("hasMore").booleanValue()).isFalse();
+    assertThat(values(overview(cookieOf(owner), "?mine=true").at("/recontact/items"), "title"))
+        .containsExactly("오늘 전화");
+    JsonNode assisted = overview(cookieOf(deputy), "").at("/recontact/items");
+    assertThat(values(assisted, "title")).containsExactly("보조원 전화");
+    assertThat(assisted.get(0).get("subtitle").isNull()).isTrue();
+
+    jdbcTemplate.update(
+        "INSERT INTO office_record_scope (office_id, staff_scope, changed_by_membership_id,"
+            + " changed_at) VALUES (?, 'ASSIGNED_AND_SHARED', ?, now())",
+        office,
+        owner.membership().getId());
+    JsonNode narrowed = overview(cookieOf(agent), "").at("/recontact/items");
+    assertThat(values(narrowed, "title")).containsExactly("지난 전화", "다른 고객 전화");
+    assertThat(narrowed.toString()).contains("담당 고객").doesNotContain("대표 고객");
+  }
 }

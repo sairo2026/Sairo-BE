@@ -20,7 +20,8 @@ public class HomeOverviewRepository {
     TODAY,
     OVERDUE,
     WAITING,
-    RECENT
+    RECENT,
+    RECONTACT
   }
 
   public record Limits(int today, int waiting, int recent) {}
@@ -102,7 +103,8 @@ public class HomeOverviewRepository {
             coordination(
                 "WAITING", "FINAL_CONFIRMATION_REQUIRED", "VISIT_CONFIRM", manager, customer),
             requests(manager, customer),
-            recent(deputy, visibleTo));
+            recent(deputy, visibleTo),
+            recontact(taskScope, source, visit, deputy ? "NULL" : customerOf(customer)));
     return jdbcClient
         .sql(union)
         .params(params)
@@ -238,6 +240,33 @@ public class HomeOverviewRepository {
         + " AS source_id FROM task t WHERE t.office_id = :office AND t.status = 'TODO' AND"
         + " t.due_date "
         + due
+        + scope
+        + " ORDER BY t.due_date, t.due_time, t.id LIMIT :limit)";
+  }
+
+  private static String customerOf(String customerName) {
+    return "(SELECT "
+        + customerName
+        + " FROM customer c WHERE c.id = t.related_customer_id AND c.office_id = t.office_id)";
+  }
+
+  private static String recontact(String scope, String source, String visit, String customer) {
+    return head(
+            "RECONTACT",
+            "'TASK'",
+            "t.id",
+            visit,
+            "t.due_date",
+            "(t.due_date + t.due_time) AT TIME ZONE 'Asia/Seoul'",
+            "t.title",
+            customer,
+            "t.status",
+            "(CASE WHEN t.due_date < :today THEN 'OVERDUE' ELSE 'DUE_TODAY' END)",
+            "t.assignee_membership_id")
+        + ", t.source_type::text AS source_type, "
+        + source
+        + " AS source_id FROM task t WHERE t.office_id = :office AND t.status = 'TODO' AND"
+        + " t.task_kind = 'RECONTACT' AND t.due_date <= :today"
         + scope
         + " ORDER BY t.due_date, t.due_time, t.id LIMIT :limit)";
   }

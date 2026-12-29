@@ -13,9 +13,11 @@ import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
@@ -365,5 +367,76 @@ class CustomerTimelineIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(seen).hasSize(41).doesNotHaveDuplicates();
     assertThat(seen.subList(0, 20)).allMatch(key -> key.startsWith("VISIT_APPOINTMENT"));
     assertThat(seen.getLast()).startsWith("CONSULTATION");
+  }
+
+  private void task(TestData.Staff staff, long customer, String kind, String due, String status) {
+    jdbcTemplate.update(
+        "INSERT INTO task (office_id, title, assignee_membership_id, due_date, related_customer_id,"
+            + " task_kind, status, completed_at) VALUES (?, '전화', ?, CAST(? AS date), ?, ?, ?,"
+            + " CASE WHEN ? = 'DONE' THEN now() END)",
+        staff.office().getId(),
+        staff.membership().getId(),
+        due,
+        customer,
+        kind,
+        status,
+        status);
+  }
+
+  @Test
+  void 최근_연락일과_다음_연락일은_병합된_고객까지_모으고_없으면_비운다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    long primary = insertCustomer(office, member, "연락 고객");
+    long merged = insertCustomer(office, member, "합친 고객");
+    long quiet = insertCustomer(office, member, "조용한 고객");
+    consultation(owner, primary, "먼저", "2026-02-01T00:00:00Z");
+    consultation(owner, merged, "나중", "2026-02-03T00:00:00Z");
+    task(owner, primary, "RECONTACT", "2026-05-02", "TODO");
+    task(owner, merged, "RECONTACT", "2026-05-01", "TODO");
+    task(owner, primary, "RECONTACT", "2026-04-01", "DONE");
+    task(owner, primary, null, "2026-04-02", "TODO");
+    mergeRow(primary, merged, member);
+
+    for (JsonNode items :
+        List.of(
+            read(authedGet("/api/customers", cookie)).get("items"),
+            read(jsonPostAs("/api/customers/search", "{\"criteria\":{}}", cookie)).get("items"),
+            read(jsonPostAs("/api/customers/slice", "{\"criteria\":{}}", cookie)).get("items"),
+            read(jsonPostAs("/api/customers/filter", "{\"criteria\":{}}", cookie)).get("items"))) {
+      assertContact(itemOf(items, primary), "2026-02-03T09:00:00+09:00", "2026-05-01");
+      assertContact(itemOf(items, quiet), null, null);
+    }
+    assertContact(
+        read(authedGet("/api/customers/" + primary, cookie)),
+        "2026-02-03T09:00:00+09:00",
+        "2026-05-01");
+    assertContact(read(authedGet("/api/customers/" + merged, cookie)), null, null);
+  }
+
+  private JsonNode read(MockHttpServletRequestBuilder request) throws Exception {
+    return AuthFlowSupport.json(mockMvc.perform(request).andExpect(status().isOk()).andReturn());
+  }
+
+  private static JsonNode itemOf(JsonNode items, long customer) {
+    for (JsonNode item : items) {
+      if (item.get("customerId").longValue() == customer) {
+        return item;
+      }
+    }
+    throw new AssertionError(customer);
+  }
+
+  private static void assertContact(JsonNode item, String last, String next) {
+    if (last == null) {
+      assertThat(item.get("lastContactAt").isNull()).isTrue();
+      assertThat(item.get("nextContactOn").isNull()).isTrue();
+      return;
+    }
+    assertThat(OffsetDateTime.parse(item.get("lastContactAt").asString()))
+        .isEqualTo(OffsetDateTime.parse(last));
+    assertThat(item.get("nextContactOn").asString()).isEqualTo(next);
   }
 }

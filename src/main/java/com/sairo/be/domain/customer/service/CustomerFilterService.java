@@ -102,6 +102,8 @@ public class CustomerFilterService {
   private List<CustomerFilterResponse.Item> items(long officeId, List<FilterRow> rows) {
     Map<Long, CustomerReadRepository.RoleFlags> roles =
         readRepository.findRoles(officeId, rows.stream().map(FilterRow::id).toList());
+    Map<Long, CustomerReadRepository.ContactDates> contacts =
+        readRepository.findContactDates(officeId, rows.stream().map(FilterRow::id).toList());
     Map<Long, String> names =
         displayNames.names(
             officeId, rows.stream().map(FilterRow::managerId).collect(Collectors.toSet()));
@@ -119,7 +121,9 @@ public class CustomerFilterService {
                     TimeRules.toDisplayOffset(row.deletedAt()),
                     TimeRules.toDisplayOffset(row.createdAt()),
                     TimeRules.toDisplayOffset(row.updatedAt()),
-                    row.version()))
+                    row.version(),
+                    TimeRules.toDisplayOffset(contacts.get(row.id()).lastContactAt()),
+                    contacts.get(row.id()).nextContactOn()))
         .toList();
   }
 

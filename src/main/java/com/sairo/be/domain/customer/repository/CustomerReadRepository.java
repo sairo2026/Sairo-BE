@@ -9,6 +9,7 @@ import com.sairo.be.global.support.Seek;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -1629,6 +1630,40 @@ public class CustomerReadRepository {
         .list()
         .forEach(entry -> roles.put(entry.getKey(), entry.getValue()));
     return roles;
+  }
+
+  public record ContactDates(Instant lastContactAt, LocalDate nextContactOn) {}
+
+  public Map<Long, ContactDates> findContactDates(long officeId, Collection<Long> customerIds) {
+    Map<Long, ContactDates> dates = new LinkedHashMap<>();
+    customerIds.forEach(id -> dates.put(id, new ContactDates(null, null)));
+    if (customerIds.isEmpty()) {
+      return dates;
+    }
+    jdbcClient
+        .sql(
+            CLOSURE_OF_IDS
+                + "SELECT c.id, (SELECT max(k.occurred_at) FROM closure cl CROSS JOIN LATERAL"
+                + " (SELECT x.occurred_at FROM customer_consultation x WHERE x.customer_id ="
+                + " cl.member_id ORDER BY x.occurred_at DESC, x.id DESC LIMIT 1) k WHERE"
+                + " cl.root_id = c.id) AS last_contact, (SELECT min(t.due_date) FROM closure cl"
+                + " JOIN task t ON t.related_customer_id = cl.member_id AND t.office_id ="
+                + " :officeId WHERE cl.root_id = c.id AND t.task_kind = 'RECONTACT' AND t.status ="
+                + " 'TODO') AS next_contact FROM customer c WHERE c.id IN (:ids)")
+        .param("officeId", officeId)
+        .param("ids", customerIds)
+        .query(
+            (rs, rowNum) -> {
+              Timestamp last = rs.getTimestamp("last_contact");
+              return Map.entry(
+                  rs.getLong("id"),
+                  new ContactDates(
+                      last == null ? null : last.toInstant(),
+                      rs.getObject("next_contact", LocalDate.class)));
+            })
+        .list()
+        .forEach(entry -> dates.put(entry.getKey(), entry.getValue()));
+    return dates;
   }
 
   public List<RelatedProperty> findRelatedProperties(Collection<Long> customerIds) {

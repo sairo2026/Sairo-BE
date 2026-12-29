@@ -89,8 +89,8 @@ public class HomeOverviewService {
             principal.officeId(), rows.stream().map(Row::memberId).collect(Collectors.toSet()));
 
     List<Row> todayRows = sorted(sections, Section.TODAY, BY_TIME);
-    List<Row> overdue =
-        sorted(sections, Section.OVERDUE, Comparator.comparing(Row::date).thenComparing(BY_TIME));
+    Comparator<Row> byDate = Comparator.comparing(Row::date).thenComparing(BY_TIME);
+    List<Row> overdue = sorted(sections, Section.OVERDUE, byDate);
     List<Row> priority = new ArrayList<>(sorted(sections, Section.PROBLEM, BY_TIME));
     todayRows.stream()
         .filter(row -> "VISIT".equals(row.kind()) && !row.at().isBefore(now))
@@ -106,7 +106,8 @@ public class HomeOverviewService {
         section(todayRows, TODAY_LIMIT, names),
         section(overdue, TODAY_LIMIT, names),
         section(sorted(sections, Section.WAITING, BY_TIME), WAITING_LIMIT, names),
-        section(sorted(sections, Section.RECENT, BY_TIME.reversed()), RECENT_LIMIT, names));
+        section(sorted(sections, Section.RECENT, BY_TIME.reversed()), RECENT_LIMIT, names),
+        section(sorted(sections, Section.RECONTACT, byDate), TODAY_LIMIT, names));
   }
 
   @Transactional

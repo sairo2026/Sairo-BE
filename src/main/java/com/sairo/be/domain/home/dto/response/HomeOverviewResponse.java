@@ -12,7 +12,9 @@ public record HomeOverviewResponse(
     OverviewSection today,
     OverviewSection overdue,
     OverviewSection waiting,
-    OverviewSection recent) {
+    OverviewSection recent,
+    @Schema(description = "예정일이 오늘이거나 지난 재연락 업무. today와 overdue에도 같은 업무가 있다")
+        OverviewSection recontact) {
 
   public record OverviewSection(List<OverviewItem> items, boolean hasMore) {}
 
