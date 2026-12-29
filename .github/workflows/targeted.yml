@@ -66,6 +66,7 @@ jobs:
             com.sairo.be.domain.visit.controller.ApplyGrantIntegrationTest
             com.sairo.be.global.config.OpenApiDocumentationTest
             com.sairo.be.global.error.ErrorCodeTest
+            com.sairo.be.global.support.PaymentSendLockIntegrationTest
             com.sairo.be.schema.DatabaseRuntimePolicyTest
         run: |
           set -euo pipefail
