@@ -187,9 +187,10 @@ public class DemandMatchRepository {
                 + " o.deposit_amount, o.monthly_rent_amount,"
                 + " btrim(place.words) <> '' AS address_known FROM property p"
                 + ADDRESS_WORDS
-                + " JOIN property_offer o ON o.property_id = p.id AND o.deal_type = :dealType AND "
+                + " CROSS JOIN LATERAL (SELECT o.* FROM property_offer o WHERE o.property_id = p.id"
+                + " AND o.deal_type = :dealType AND "
                 + OPEN_OFFER
-                + " JOIN property_category pc ON pc.id = p.category_id WHERE "
+                + " OFFSET 0) o JOIN property_category pc ON pc.id = p.category_id WHERE "
                 + where
                 + " ORDER BY p.updated_at DESC, p.id DESC LIMIT :limit")
         .params(params)
