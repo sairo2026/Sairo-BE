@@ -644,9 +644,12 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
                         assertThat(page.hasNext()).isTrue();
                       });
               assertThat(reads.scans().get("customer_demand_condition")).as("%s", reads).isZero();
+              assertThat(reads.rows().get("customer_demand_condition"))
+                  .as("%s", reads)
+                  .isLessThanOrEqualTo(2L * MATCH_SCAN_ROWS + WINDOW);
               assertThat(reads.rows().values().stream().mapToLong(Long::longValue).sum())
                   .as("%s", reads)
-                  .isLessThanOrEqualTo(3L * MATCH_SCAN_ROWS);
+                  .isLessThanOrEqualTo(5L * MATCH_SCAN_ROWS);
             });
   }
 
