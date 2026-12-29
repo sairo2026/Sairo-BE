@@ -69,7 +69,7 @@ public class ResubscriptionAccess {
     if (ended.verifying() || heldOrders.onSubscription(ended.subscriptionId())) {
       return Optional.of(Reason.PAYMENT_VERIFYING);
     }
-    return ended.unsettled() || (ended.freeUntil() != null && ended.freeUntil().isAfter(now))
+    return ended.underReview() || (ended.freeUntil() != null && ended.freeUntil().isAfter(now))
         ? Optional.of(Reason.ELIGIBILITY_UNDER_REVIEW)
         : Optional.empty();
   }
@@ -173,7 +173,11 @@ public class ResubscriptionAccess {
                        OR EXISTS (
                            SELECT FROM billing_reconciliation_entry e
                             WHERE e.office_id = o.id AND e.status = 'PG_ONLY'
-                              AND e.resolved_at IS NULL) AS unsettled,
+                              AND e.resolved_at IS NULL)
+                       OR EXISTS (
+                           SELECT FROM office_registration r
+                            WHERE r.resulting_office_id = o.id AND r.status = 'REVOKED')
+                       AS under_review,
                    (SELECT max(b.free_period_ends_at)
                       FROM billing_launch_paid_promotion_benefit b
                      WHERE b.office_id = o.id
@@ -194,7 +198,7 @@ public class ResubscriptionAccess {
                     rs.getBoolean("recontracted"),
                     rs.getBoolean("other_benefit"),
                     rs.getBoolean("verifying"),
-                    rs.getBoolean("unsettled"),
+                    rs.getBoolean("under_review"),
                     Optional.ofNullable(rs.getObject("free_until", OffsetDateTime.class))
                         .map(OffsetDateTime::toInstant)
                         .orElse(null)))
@@ -208,6 +212,6 @@ public class ResubscriptionAccess {
       boolean recontracted,
       boolean otherBenefit,
       boolean verifying,
-      boolean unsettled,
+      boolean underReview,
       Instant freeUntil) {}
 }

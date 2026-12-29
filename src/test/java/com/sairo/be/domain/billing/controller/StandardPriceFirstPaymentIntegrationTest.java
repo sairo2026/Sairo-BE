@@ -2422,6 +2422,43 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).hasSize(1);
   }
 
+  @Test
+  void anOfficeWhoseApprovalWasRevokedNeverResubscribesUntilItIsApprovedAgain() {
+    Office office = endedForNonpayment();
+    openResubscription(office);
+    StaffPrincipal principal = office.principal();
+    approval(office, false);
+
+    assertOverview(overview(principal), false, Reason.ELIGIBILITY_UNDER_REVIEW);
+    Quote quote = acceptedQuote(principal);
+    assertThatThrownBy(() -> contracts.confirm(principal, unsupported(quote), null))
+        .isInstanceOf(BusinessException.class);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract_closure")).isZero();
+
+    approval(office, true);
+    contracts.confirm(principal, confirmation(contracts.status(principal, quote.quoteId())), null);
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+    approval(office, false);
+    int charges = paymentGateway.charges().size();
+    assertBusiness(() -> pay(principal), ErrorCode.INVALID_TRANSITION);
+    assertThat(paymentGateway.charges()).hasSize(charges);
+    assertThat(subscriptionStatus(office)).isEqualTo("ENDED");
+
+    approval(office, true);
+    pay(principal);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+  }
+
+  private void approval(Office office, boolean approved) {
+    jdbcTemplate.update(
+        approved
+            ? "UPDATE office_registration SET status = 'APPROVED', revoked_at = NULL,"
+                + " revocation_reason = NULL WHERE resulting_office_id = ?"
+            : "UPDATE office_registration SET status = 'REVOKED', revoked_at = now(),"
+                + " revocation_reason = '합성' WHERE resulting_office_id = ?",
+        office.id());
+  }
+
   private void cancelNow(Office office) throws Exception {
     Cookie session =
         sessions.cookie(
