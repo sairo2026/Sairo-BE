@@ -15,6 +15,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.sairo.be.domain.migration.entity.ImportBatch;
 import com.sairo.be.domain.migration.service.ImportFileReader;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.domain.property.service.PropertyInputParser;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ImportIntegrationTestBase;
@@ -151,7 +152,9 @@ class ImportMappingIntegrationTest extends ImportIntegrationTestBase {
     mockMvc
         .perform(authedGet("/api/import-batches/" + batchId + "/mapping-suggestion", cookie))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.availableTargetFields.length()").value(21))
+        .andExpect(
+            jsonPath("$.availableTargetFields.length()")
+                .value(PropertyInputParser.accepts("buildingName") ? 22 : 21))
         .andExpect(jsonPath("$.availableTargetFields[0].field").value("propertySourceId"))
         .andExpect(jsonPath("$.availableTargetFields[4].field").value("exclusiveAreaSqm"))
         .andExpect(jsonPath("$.availableTargetFields[4].type").value("number"))

@@ -74,6 +74,7 @@ public class ImportRowNormalizer {
           Map.entry(ImportTargetFields.MAINTENANCE_FEE_ITEMS, 500),
           Map.entry(ImportTargetFields.PROPERTY_DESCRIPTION, 10_000),
           Map.entry(ImportTargetFields.PROPERTY_MEMO, 10_000),
+          Map.entry(ImportTargetFields.PROPERTY_BUILDING_NAME, 100),
           Map.entry(ImportTargetFields.PROPERTY_MANAGER_NAME, 100),
           Map.entry(ImportTargetFields.CONTRACT_SOURCE_ID, 200),
           Map.entry(ImportTargetFields.CONTRACT_PROPERTY_SOURCE_ID, 200),
@@ -91,6 +92,7 @@ public class ImportRowNormalizer {
       Set.of(
           ImportTargetFields.PROPERTY_NAME,
           ImportTargetFields.PROPERTY_ADDRESS,
+          ImportTargetFields.PROPERTY_BUILDING_NAME,
           ImportTargetFields.PROPERTY_MANAGER_NAME,
           ImportTargetFields.CUSTOMER_NAME,
           ImportTargetFields.CUSTOMER_PHONE,

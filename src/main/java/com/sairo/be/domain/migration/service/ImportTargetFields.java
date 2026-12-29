@@ -1,9 +1,11 @@
 package com.sairo.be.domain.migration.service;
 
 import com.sairo.be.domain.migration.entity.ImportTargetType;
+import com.sairo.be.domain.property.service.PropertyInputParser;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Stream;
 
 public final class ImportTargetFields {
 
@@ -30,6 +32,7 @@ public final class ImportTargetFields {
   public static final String OCCUPANCY_STATUS = "occupancyStatus";
   public static final String PROPERTY_DESCRIPTION = "propertyDescription";
   public static final String PROPERTY_MEMO = "propertyMemo";
+  public static final String PROPERTY_BUILDING_NAME = "propertyBuildingName";
   public static final String PROPERTY_DEAL_TYPE = "propertyDealType";
   public static final String PROPERTY_SALE_PRICE = "propertySalePrice";
   public static final String PROPERTY_DEPOSIT = "propertyDepositAmount";
@@ -109,6 +112,12 @@ public final class ImportTargetFields {
           new ImportTargetField(PROPERTY_MONTHLY_RENT, "월세", "number", false),
           new ImportTargetField(PROPERTY_MANAGER_NAME, "담당자 이름", "string", false));
 
+  private static final List<ImportTargetField> PROPERTY_WITH_BUILDING =
+      Stream.concat(
+              PROPERTY.stream(),
+              Stream.of(new ImportTargetField(PROPERTY_BUILDING_NAME, "건물명", "string", false)))
+          .toList();
+
   private static final List<ImportTargetField> CONTRACT =
       List.of(
           new ImportTargetField(CONTRACT_SOURCE_ID, "원본 계약 번호", "string", false),
@@ -183,7 +192,8 @@ public final class ImportTargetFields {
   public static List<ImportTargetField> forType(ImportTargetType type) {
     return switch (type) {
       case CUSTOMER -> CUSTOMER;
-      case PROPERTY -> PROPERTY;
+      case PROPERTY ->
+          PropertyInputParser.accepts("buildingName") ? PROPERTY_WITH_BUILDING : PROPERTY;
       case CONTRACT -> CONTRACT;
     };
   }

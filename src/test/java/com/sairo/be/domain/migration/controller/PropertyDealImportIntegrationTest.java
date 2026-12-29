@@ -5,6 +5,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.domain.property.service.PropertyInputParser;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
@@ -204,6 +205,34 @@ class PropertyDealImportIntegrationTest extends ImportIntegrationTestBase {
     executeBatch(cookie, batch);
 
     assertThat(count("property")).isZero();
+  }
+
+  @Test
+  void 건물명은_매물이_받을_수_있을_때만_연결할_수_있고_매물명과_따로_저장한다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long batch =
+        uploadBatch(cookie, "매물.csv", csvWith("매물명,건물명,주소", "가,합성타워,서울 합성로 1"), "PROPERTY");
+    String mapping =
+        "{\"sourceSystem\":\"양셀\",\"mappings\":["
+            + "{\"sourceColumn\":\"매물명\",\"targetField\":\"propertyName\"},"
+            + "{\"sourceColumn\":\"건물명\",\"targetField\":\"propertyBuildingName\"},"
+            + "{\"sourceColumn\":\"주소\",\"targetField\":\"propertyAddress\"}]}";
+    if (!PropertyInputParser.accepts("buildingName")) {
+      mockMvc
+          .perform(
+              jsonPutAs(
+                  "/api/import-batches/" + batch + "/mapping",
+                  mapping,
+                  cookie,
+                  batchVersion(batch)))
+          .andExpect(status().isBadRequest());
+      return;
+    }
+    confirmMapping(cookie, batch, mapping);
+    executeBatch(cookie, batch);
+    assertThat(jdbcTemplate.queryForMap("SELECT name, building_name FROM property"))
+        .containsEntry("name", "가")
+        .containsEntry("building_name", "합성타워");
   }
 
   @Test
