@@ -546,13 +546,13 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     jobService.runRenewals(Instant.now());
     long invoiceId = onlyInvoice();
     String firstOrder = orderOf(invoiceId);
-    gateway.resolve(firstOrder, PaymentStatus.FAILED);
+    gateway.forgetOrder(firstOrder);
     AtomicBoolean once = new AtomicBoolean();
     doAnswer(
             invocation -> {
               Object late = invocation.callRealMethod();
               if (once.compareAndSet(false, true)) {
-                assertThat(chargeService.reconcile(invoiceId)).isPresent();
+                releaseOrder();
                 assertThat(invoiceStatus(invoiceId)).isEqualTo("FAILED");
                 jdbcTemplate.update(
                     "UPDATE billing_invoice SET next_retry_at = now() - interval '1 minute'");
@@ -564,7 +564,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
         .when(gateway)
         .inquire(any());
 
-    ageAttempts(Duration.ofMinutes(5));
+    ageAttempts(Duration.ofHours(2));
     chargeService.reconcile(invoiceId);
 
     String secondOrder = orderOf(invoiceId);
@@ -877,6 +877,33 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     assertThat(unresolvedEntries()).isEmpty();
     assertThat(count("SELECT count(*) FROM billing_charge_attempt WHERE result = 'SUCCESS'"))
         .isEqualTo(1);
+  }
+
+  @Test
+  void 확인_중으로_바뀐_뒤_늦게_온_거절은_보류를_풀지_않고_새_주문도_만들지_않는다() {
+    Due due = renewalDue();
+    long invoiceId = invoice(due, "UNBILLED");
+    gateway.respondWith(PaymentStatus.FAILED);
+    gateway.failWithCode("REJECT_CARD_COMPANY");
+    beforeFirstChargeIsSent(() -> loseLockAndHoldTheOrder(invoiceId));
+
+    chargeService.chargeScheduledRenewal(invoiceId);
+    gateway.respondWith(PaymentStatus.SUCCEEDED);
+    jobService.runReconciliation();
+    makeRetryDue();
+    jobService.runRetries(Instant.now());
+
+    assertThat(gateway.charges()).hasSize(1);
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("VERIFYING");
+    assertThat(unresolvedEntries()).hasSize(1);
+    assertThat(ordersOnHold()).containsExactly("CHARGE_ORDER_ON_HOLD:invoice:" + invoiceId);
+
+    String order = orderOf(invoiceId);
+    gateway.recordApproval(order, "late-payment-key", 39_900);
+    jobService.runReconciliation();
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("PAID");
+    assertThat(unresolvedEntries()).isEmpty();
+    assertThat(gateway.charges()).hasSize(1);
   }
 
   @Test

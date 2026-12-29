@@ -413,13 +413,9 @@ public class BillingChargeService {
 
   private Optional<ChargeOutcome> reconcile(Long invoiceId, InFlight order) {
     PaymentResult result = inquire(order.orderId(), order.provenance(), order.expectedAmount());
-    if (result.status() == PaymentStatus.VERIFYING
-        || (result.status() == PaymentStatus.FAILED
-            && !FailureCategories.isConfirmedDecline(result.failureCode()))) {
+    if (result.status() != PaymentStatus.SUCCEEDED) {
       log.warn(
-          "주문 조회로도 결제 결과가 확정되지 않아 보류를 유지합니다. invoiceId={} code={}",
-          invoiceId,
-          result.failureCode());
+          "주문 조회로도 승인이 확인되지 않아 보류를 유지합니다. invoiceId={} code={}", invoiceId, result.failureCode());
       return Optional.empty();
     }
     return Optional.ofNullable(
@@ -656,6 +652,10 @@ public class BillingChargeService {
         && !context.generalFirstPaidOpenFor(invoice.getOfficeId())) {
       throw GeneralFirstPaidAccess.notOpen(context, invoice.getOfficeId());
     }
+    if (confirmed.filter(ConfirmedFirstPayment::promotion).isPresent()
+        && !context.launchPaidPromotionOpenFor(invoice.getOfficeId())) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
     if (confirmed.filter(this::cardReplacedAfterPromotionConsent).isPresent()) {
       throw new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED);
     }
@@ -826,8 +826,11 @@ public class BillingChargeService {
     }
     if (result.status() == PaymentStatus.FAILED
         && !FailureCategories.RELEASED_BY_OPERATOR.equals(result.failureCode())
-        && hasRecordedApproval(attempt)) {
-      log.error("승인이 확인된 결제에 거절 응답이 와 보류합니다. invoiceId={}", invoiceId);
+        && (attempt.getResult() == AttemptResult.VERIFYING || hasRecordedApproval(attempt))) {
+      log.error(
+          "보류했거나 승인이 확인된 결제에 거절 응답이 와 보류를 유지합니다. invoiceId={} code={}",
+          invoiceId,
+          result.failureCode());
       return apply(
           invoiceId,
           attemptId,
@@ -858,6 +861,8 @@ public class BillingChargeService {
           // 출시 유료 프로모션 첫 할인 결제면 같은 트랜잭션에서 혜택 일정을 기록하고 무료 기간 끝까지 이용 기간을 늘린다.
           launchPaidPromotionBenefits.recordOnPaid(subscription, invoice, now);
           if ("SUBSCRIPTION".equals(invoice.getInvoiceKind())) {
+            attemptRepository.flush();
+            queryRepository.recordStoppedRenewalIncident(subscriptionId, now);
             notifyPaid(subscription, invoice);
           }
         }

@@ -206,6 +206,14 @@ public enum BillingNoticeTemplate {
       null,
       "{사무소명}의 해지 예약이 취소되었습니다. 구독은 종료되지 않고 이어지며 다음 결제는 정해진 일정에 따라 진행됩니다."),
 
+  CANCELLATION_REVOKED_RENEWAL_STOPPED(
+      "[사이로] 해지 예약이 취소되어 구독이 이어집니다",
+      """
+      {사무소명}의 해지 예약이 취소되었습니다. 구독은 종료되지 않고 이어집니다.
+      """,
+      null,
+      "{사무소명}의 해지 예약이 취소되었습니다. 구독은 종료되지 않고 이어집니다."),
+
   PURCHASE_CONSENT_NEEDED_BEFORE_RENEWAL(
       "[사이로] 구독을 이어가려면 구매 동의가 필요합니다",
       """

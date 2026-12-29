@@ -296,7 +296,8 @@ public class BillingJobService {
     for (var target : invoiceIssuer.launchRenewalNotices(now, now.plus(consentWindow))) {
       if ((!launchConversionNoticeEnabled
               && !liveChargingGuard.officeAllowedForScheduledRun(target.officeId()))
-          || testOffices.contains(target.officeId())) {
+          || testOffices.contains(target.officeId())
+          || invoiceIssuer.renewalStoppedByLateFirstPayment(target.subscriptionId())) {
         continue;
       }
       try {
@@ -385,7 +386,9 @@ public class BillingJobService {
         subscriptionRepository.findByStatusAndCurrentPeriodEndLessThanEqual(
             SubscriptionStatus.ACTIVE, now)) {
       if (!liveChargingGuard.officeAllowedForScheduledRun(subscription.getOfficeId())
-          || testOffices.contains(subscription.getOfficeId())) {
+          || testOffices.contains(subscription.getOfficeId())
+          || (invoiceIssuer.renewalStoppedByLateFirstPayment(subscription.getId())
+              && effectiveCancellation(subscription, now).isEmpty())) {
         continue;
       }
       String key =
@@ -760,6 +763,10 @@ public class BillingJobService {
                 consentWithdrawals.record(subscription, now);
                 subscription.end(cancellation.get().getEffectiveAt());
                 subscriptionRepository.save(subscription);
+                return ChargeStart.NOT_CHARGED;
+              }
+              if (invoiceIssuer.renewalStoppedByLateFirstPayment(subscriptionId)) {
+                log.warn("첫 결제 승인이 늦게 확인된 구독이라 자동 갱신하지 않습니다. subscriptionId={}", subscriptionId);
                 return ChargeStart.NOT_CHARGED;
               }
               Instant periodStart = subscription.getCurrentPeriodEnd();

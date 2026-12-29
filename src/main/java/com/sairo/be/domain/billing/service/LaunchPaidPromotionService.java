@@ -16,6 +16,7 @@ import com.sairo.be.domain.billing.entity.SubscriptionStatus;
 import com.sairo.be.domain.billing.repository.BillingCustomerRepository;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.HeldChargeOrders;
+import com.sairo.be.domain.billing.repository.LateFirstPayments;
 import com.sairo.be.domain.billing.repository.SubscriptionPurchaseConsentRepository;
 import com.sairo.be.domain.billing.service.FlatRateQuoteService.PlanCode;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionPolicyService.Revision;
@@ -673,6 +674,9 @@ public class LaunchPaidPromotionService {
     boolean reconsent = paidStatus(subscription) && contract.benefitRecorded();
     Instant now = now();
     boolean renewalConsentWindow = reconsent && renewalConsentWindow(contract, now);
+    if (renewalConsentWindow && renewalStopped(subscription)) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
     if (!reconsent
         && (!openFor(officeId) || subscription.getStatus() != SubscriptionStatus.PRE_PAYMENT)) {
       throw new BusinessException(
@@ -857,6 +861,7 @@ public class LaunchPaidPromotionService {
     boolean paid = paidStatus(subscription);
     boolean reconsent = contract.benefitRecorded() && paid;
     boolean renewalConsentWindow = reconsent && renewalConsentWindow(contract, now);
+    boolean renewalStopped = renewalConsentWindow && renewalStopped(subscription);
     boolean renewalConsentRecorded =
         reconsent && BillingQueryRepository.hasLaunchRenewalConsent(jdbc, contract.contractId());
     if (renewalConsentWindow) {
@@ -871,7 +876,9 @@ public class LaunchPaidPromotionService {
     boolean firstPurchaseV2 = statementV2 && !reconsent;
     String statement;
     List<CheckItem> checkItems = null;
-    if (renewalStatement && statementV2) {
+    if (renewalStopped) {
+      statement = null;
+    } else if (renewalStatement && statementV2) {
       statement =
           readyCard
               .map(
@@ -979,7 +986,7 @@ public class LaunchPaidPromotionService {
         consentView,
         schedule,
         cardReady,
-        reconsent && !consentCurrent && !contract.closedByRefund(),
+        reconsent && !consentCurrent && !contract.closedByRefund() && !renewalStopped,
         true);
   }
 
@@ -1492,6 +1499,10 @@ public class LaunchPaidPromotionService {
         contract.vatAmountWon(),
         CANCELLATION_REFUND_NOTICE,
         termsVersion);
+  }
+
+  private boolean renewalStopped(Subscription subscription) {
+    return new LateFirstPayments(jdbc).stopsRenewal(subscription.getId());
   }
 
   private static boolean renewalConsentWindow(StoredContract contract, Instant now) {

@@ -7,6 +7,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.auth.entity.AccessCondition;
+import com.sairo.be.domain.auth.service.AccessContextService;
+import com.sairo.be.domain.auth.service.OfficeWriteRestrictionJudge;
 import com.sairo.be.domain.billing.dto.request.FirstPaymentRequest;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
@@ -42,6 +45,7 @@ import com.sairo.be.domain.billing.service.ReconciliationAlertService;
 import com.sairo.be.domain.billing.service.SubscriptionAllocationService;
 import com.sairo.be.domain.billing.service.SubscriptionAllocationService.VerificationFacts;
 import com.sairo.be.domain.billing.service.SubscriptionCurrentService;
+import com.sairo.be.domain.billing.service.SystemJobRunService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.ops.dto.request.OpsBillingRequests.ReconciliationResolveRequest;
 import com.sairo.be.domain.ops.service.OpsBillingService;
@@ -49,10 +53,14 @@ import com.sairo.be.domain.ops.service.OpsLaunchPromotionTargetService;
 import com.sairo.be.global.config.BillingProperties;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.MailSender;
+import com.sairo.be.global.port.MailSender.MailMessage;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
+import com.sairo.be.global.port.PaymentGatewayRouter;
 import com.sairo.be.global.port.stub.StubPaymentGateway;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StepUpState;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PaymentSendLock;
 import com.sairo.be.global.support.TextCipher;
@@ -200,8 +208,12 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   @Autowired private PaymentSendLock paymentSendLock;
   @Autowired private BillingReconciliationService reconciliation;
   @Autowired private ReconciliationAlertService reconciliationAlerts;
+  @Autowired private SystemJobRunService jobRuns;
+  @Autowired private PaymentGatewayRouter paymentGatewayRouter;
   @Autowired private OpsBillingService opsBilling;
   @Autowired private LiveChargingGuard guard;
+  @Autowired private AccessContextService accessContext;
+  @Autowired private OfficeWriteRestrictionJudge writeRestriction;
   @Autowired private TransactionTemplate transactionTemplate;
 
   @Autowired
@@ -612,6 +624,22 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     open(office);
     pay(principal);
     assertThat(paymentGateway.charges()).singleElement().returns(39_000L, c -> c.amount());
+  }
+
+  @Test
+  void aCloseAfterThePromotionInvoiceStopsTheFirstChargeOfAnEnvironmentAllowedOffice()
+      throws Exception {
+    Office office = promotionConsentedBeforeMidnight();
+    ReflectionTestUtils.setField(guard, "testOfficeIds", Set.of(office.id()));
+    StaffPrincipal principal = office.principal();
+
+    assertBusiness(
+        () -> whileClosing(office, () -> paidPromotion(principal)), ErrorCode.FEATURE_NOT_OPEN);
+    assertInvoicedWithoutAnyCharge(office);
+
+    open(office);
+    payPromotion(principal);
+    assertThat(paymentGateway.charges()).singleElement().returns(19_500L, c -> c.amount());
   }
 
   @Test
@@ -1148,6 +1176,400 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).hasSize(1);
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aFirstPaymentApprovedDaysLaterIsNeverRenewedForThePeriodNobodyCouldUse(boolean promotion) {
+    long amount = promotion ? 19_500 : 39_000;
+    Office office = promotion ? promotionConsentedBeforeMidnight() : readyToPay();
+    StaffPrincipal principal = office.principal();
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    pay(principal, amount);
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    String orderId = paymentGateway.charges().getFirst().orderId();
+    clock.runFrom(clock.instant().plus(Duration.ofDays(34)));
+    paymentGateway.recordApproval(orderId, "stub-payment-" + orderId, amount);
+    billingJob.runReconciliation();
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    assertThat(paidMail(office)).contains("첫 결제가 완료되었습니다").doesNotContain("다음 결제 예정일", "정상 월 이용료");
+    assertNoChargeAnnounced(principal);
+    if (promotion) {
+      clock.runFrom(currentPeriodEnd(office).minus(Duration.ofDays(10)));
+      billingJob.runLaunchRenewalNotices(clock.instant());
+      assertThat(
+              count(
+                  "SELECT count(*) FROM system_job_run"
+                      + " WHERE job_name = 'billing-launch-renewal-consent-notice'"))
+          .isZero();
+      long consents = consentRows();
+      PromotionStatus stopped = promotions.status(principal, null);
+      assertThat(stopped.consent().statement()).isNull();
+      assertThat(stopped.reconsentRequired()).isFalse();
+      assertBusiness(
+          () -> promotions.consent(principal, promotionConsent(stopped), null),
+          ErrorCode.INVALID_TRANSITION);
+      assertThat(consentRows()).isEqualTo(consents);
+      assertThat(noticesTo(office)).doesNotContain("전환 동의가 완료");
+      assertNoChargeAnnounced(principal);
+      clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    }
+
+    for (int days : List.of(0, 1, 40, 100)) {
+      clock.runFrom(clock.instant().plus(Duration.ofDays(days)));
+      Instant now = clock.instant();
+      billingJob.runFirstCharges(now);
+      billingJob.runRenewals(now);
+      billingJob.runRetries(now);
+      billingJob.runDelinquency(now);
+      billingJob.runPrePaymentExpiry(now);
+      planNotices.runPaymentUpcomingNotices(now);
+
+      assertThat(paymentGateway.charges()).hasSize(1);
+      assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
+      assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+      assertThat(accessContext.judge(principal.userId()).accessCondition())
+          .isEqualTo(AccessCondition.ACTIVE);
+      assertThat(writeRestriction.restricted(office.id())).isFalse();
+      assertThat(writeRestriction.businessDataWriteBlocked(office.id())).isFalse();
+      assertNoChargeAnnounced(principal);
+      assertRenewalStoppedAlert(office, true);
+    }
+  }
+
+  @Test
+  void aPeriodPartlyLostToALateApprovalIsNotAnnouncedForTheNextCharge() {
+    Office office = readyToPay();
+    approvedAfter(office, Duration.ofDays(20));
+    clock.runFrom(currentPeriodEnd(office).minus(Duration.ofDays(3)));
+
+    planNotices.runPaymentUpcomingNotices(clock.instant());
+
+    assertThat(
+            count(
+                "SELECT count(*) FROM system_job_run"
+                    + " WHERE job_name = 'billing-payment-upcoming-notice'"))
+        .isZero();
+    assertNoChargeAnnounced(office.principal());
+  }
+
+  @Test
+  void aStoppedRenewalContinuesFromThePeriodEndThatWasMoved() {
+    Office office = readyToPay();
+    approvedAfter(office, Duration.ofDays(34));
+    billingJob.runRenewals(clock.instant());
+    movePeriod(office, 34);
+    assertRenewalStoppedAlert(office, false);
+    billingJob.runRenewals(clock.instant());
+    assertThat(paymentGateway.charges()).hasSize(1);
+
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    billingJob.runRenewals(clock.instant());
+
+    assertThat(paymentGateway.charges()).hasSize(2);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+  }
+
+  @Test
+  void aStoppedRenewalNeverTakesAReconsentThatNamesTheNextCharge() {
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    approvedAfter(office, Duration.ofDays(20));
+    clock.runFrom(clock.instant().plus(Duration.ofDays(1)));
+    replaceCard(office);
+    long consents = consentRows();
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = attempted_at + interval '20 days'");
+    Conversion renewing = conversions.status(principal);
+    assertThat(renewing.state()).isEqualTo(FlatRatePaidConversionService.State.READY_FOR_CONSENT);
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = attempted_at - interval '20 days'");
+
+    Conversion stopped = conversions.status(principal);
+
+    assertThat(stopped.state()).isEqualTo(FlatRatePaidConversionService.State.NOT_AVAILABLE);
+    assertThat(stopped.statement()).isNull();
+    assertThat(stopped.checkItems()).isEmpty();
+    for (Conversion shown : List.of(renewing, stopped)) {
+      assertBusiness(
+          () -> conversions.consent(principal, consent(shown), null),
+          ErrorCode.CONSENT_TERMS_MISMATCH);
+    }
+    assertThat(consentRows()).isEqualTo(consents);
+
+    movePeriod(office, 20);
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+    assertThat(consentRows()).isGreaterThan(consents);
+    assertThat(conversions.status(principal).state())
+        .isEqualTo(FlatRatePaidConversionService.State.PAID);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void withdrawingACancellationAnnouncesTheNextChargeOnlyWhenOneWillHappen(boolean stopped)
+      throws Exception {
+    Office office = readyToPay();
+    approvedAfter(office, stopped ? Duration.ofDays(20) : Duration.ofHours(1));
+    Cookie session =
+        sessions.cookie(
+            sessions.createMemberSession(office.principal(), clock.instant(), clock.instant()));
+    setSessionAttribute(
+        session, StepUpState.STEP_UP_UNTIL_ATTRIBUTE, clock.instant().plusSeconds(300));
+
+    post("/api/subscriptions/cancel", "", session).andExpect(status().isOk());
+    post("/api/subscriptions/cancel/withdraw", "", session).andExpect(status().isOk());
+
+    List<String> notices =
+        jdbcTemplate.queryForList(
+            "SELECT concat_ws(' ', n.message, d.email_body) FROM notification n"
+                + " JOIN notification_delivery d ON d.notification_id = n.id"
+                + " WHERE n.office_id = ? AND n.message LIKE '%해지 예약이 취소되었습니다%'",
+            String.class, office.id());
+    assertThat(notices).hasSize(1);
+    if (stopped) {
+      assertThat(notices.getFirst()).contains("구독은 종료되지 않고 이어집니다").doesNotContain("다음 결제");
+    } else {
+      assertThat(notices.getFirst()).contains("다음 결제는 정해진 일정에 따라 진행됩니다");
+    }
+  }
+
+  @Test
+  void aLateApprovalLeavesItsAlertBeforeAnyScanRuns() {
+    Office office = readyToPay();
+    approvedAfter(office, Duration.ofDays(20));
+
+    long recorded = onlyStoppedIncident(office, "DETECTED");
+
+    List<MailMessage> mails = new ArrayList<>();
+    ReconciliationAlertService alerts = alertsMailing(mails::add);
+    alerts.scan(clock.instant());
+    alerts.scan(clock.instant());
+    assertThat(onlyStoppedIncident(office, "DETECTED")).isEqualTo(recorded);
+    assertThat(stoppedMails(mails)).hasSize(1);
+    assertThat(stoppedMails(mails).getFirst())
+        .contains("HIGH", "첫 결제 승인이 늦게 확인돼")
+        .doesNotContain("복구");
+  }
+
+  @Test
+  void anApprovalCommittedDuringAScanKeepsTheAlertItOpened() {
+    Office office = readyToPay();
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    pay(office.principal());
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    String orderId = paymentGateway.charges().getFirst().orderId();
+    clock.runFrom(clock.instant().plus(Duration.ofDays(20)));
+    paymentGateway.recordApproval(orderId, "stub-payment-" + orderId, 39_000);
+    List<MailMessage> mails = new ArrayList<>();
+    List<Long> openedByApproval = new ArrayList<>();
+    ReconciliationAlertService alerts =
+        alertsMailing(
+            message -> {
+              mails.add(message);
+              if (openedByApproval.isEmpty()
+                  && message.subject().contains("CHARGE_ORDER_ON_HOLD")) {
+                billingJob.runReconciliation();
+                openedByApproval.add(onlyStoppedIncident(office, "DETECTED"));
+              }
+            });
+
+    alerts.scan(clock.instant());
+
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    assertThat(openedByApproval).containsExactly(onlyStoppedIncident(office, "DETECTED"));
+    assertThat(mails).noneMatch(mail -> mail.subject().contains("복구"));
+    assertThat(stoppedMails(mails)).isEmpty();
+
+    alerts.scan(clock.instant());
+
+    assertThat(openedByApproval).containsExactly(onlyStoppedIncident(office, "DETECTED"));
+    assertThat(stoppedMails(mails)).hasSize(1);
+    assertThat(stoppedMails(mails).getFirst()).contains("HIGH").doesNotContain("복구");
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aStoppedRenewalThatEndsIsReportedEvenWhenItsStartNeverWas(boolean announced) {
+    Office office = readyToPay();
+    approvedAfter(office, Duration.ofDays(34));
+    List<MailMessage> mails = new ArrayList<>();
+    ReconciliationAlertService alerts = alertsMailing(mails::add);
+    if (announced) {
+      alerts.scan(clock.instant());
+      assertThat(stoppedMails(mails)).hasSize(1);
+      mails.clear();
+    }
+    jdbcTemplate.update(
+        "UPDATE subscription SET status = 'ENDED', ended_at = ? WHERE id = ?",
+        Timestamp.from(clock.instant()),
+        office.subscriptionId());
+
+    alerts.scan(clock.instant());
+    alerts.scan(clock.instant());
+
+    onlyStoppedIncident(office, "RECOVERED");
+    assertThat(stoppedMails(mails)).hasSize(1);
+    String recovered = stoppedMails(mails).getFirst();
+    if (announced) {
+      assertThat(recovered).contains("복구").doesNotContain("발생", "첫 결제 승인이 늦게 확인돼");
+    } else {
+      assertThat(recovered).contains("발생 후 복구", "첫 결제 승인이 늦게 확인돼");
+    }
+  }
+
+  private ReconciliationAlertService alertsMailing(MailSender sender) {
+    return new ReconciliationAlertService(
+        jdbcClient, jobRuns, paymentGatewayRouter, sender, "ops@example.invalid");
+  }
+
+  private static List<String> stoppedMails(List<MailMessage> mails) {
+    return mails.stream()
+        .map(mail -> mail.subject() + "\n" + mail.body())
+        .filter(text -> text.contains("LATE_FIRST_PAYMENT_RENEWAL_STOPPED"))
+        .toList();
+  }
+
+  private long onlyStoppedIncident(Office office, String status) {
+    List<Map<String, Object>> incidents =
+        jdbcTemplate.queryForList(
+            "SELECT id, status FROM incident_log WHERE title LIKE ?",
+            "%LATE_FIRST_PAYMENT_RENEWAL_STOPPED:subscription:" + office.subscriptionId());
+    assertThat(incidents).hasSize(1);
+    assertThat(incidents.getFirst().get("status")).isEqualTo(status);
+    return ((Number) incidents.getFirst().get("id")).longValue();
+  }
+
+  @ParameterizedTest
+  @ValueSource(longs = {0, 1})
+  void aFirstPaymentStopsRenewalFromExactlyOneDayLate(long millisShort) {
+    Office office = readyToPay();
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    pay(office.principal());
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    String orderId = paymentGateway.charges().getFirst().orderId();
+    Instant attemptedAt =
+        jdbcTemplate
+            .queryForObject("SELECT attempted_at FROM billing_charge_attempt", Timestamp.class)
+            .toInstant();
+    clock.pin(attemptedAt.plus(Duration.ofDays(1)).minusMillis(millisShort));
+    paymentGateway.recordApproval(orderId, "stub-payment-" + orderId, 39_000);
+    billingJob.runReconciliation();
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    assertRenewalStoppedAlert(office, millisShort == 0);
+
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    billingJob.runRenewals(clock.instant());
+
+    assertThat(paymentGateway.charges()).hasSize(millisShort == 0 ? 1 : 2);
+  }
+
+  @Test
+  void aRenewalApprovedAfterMoreThanADayRenewsAgainTheNextMonth() {
+    Office office = readyToPay();
+    pay(office.principal());
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    billingJob.runRenewals(clock.instant());
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    assertThat(paymentGateway.charges()).hasSize(2);
+    String orderId = paymentGateway.charges().getLast().orderId();
+    clock.runFrom(clock.instant().plus(Duration.ofDays(2)));
+    paymentGateway.recordApproval(orderId, "stub-payment-" + orderId, 39_000);
+    billingJob.runReconciliation();
+    assertThat(currentPeriodEnd(office)).isAfter(clock.instant());
+    assertThat(subscriptionCurrent.current(office.principal()).nextChargeAt()).isNotNull();
+    assertRenewalStoppedAlert(office, false);
+
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    billingJob.runRenewals(clock.instant());
+
+    assertThat(paymentGateway.charges()).hasSize(3);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    assertThat(currentPeriodEnd(office)).isAfter(clock.instant());
+  }
+
+  private long consentRows() {
+    return count("SELECT count(*) FROM billing_flat_rate_paid_consent")
+        + count("SELECT count(*) FROM subscription_purchase_consent");
+  }
+
+  private void movePeriod(Office office, int days) {
+    jdbcTemplate.update(
+        "UPDATE subscription SET current_period_start = current_period_start"
+            + " + make_interval(days => ?), current_period_end = current_period_end"
+            + " + make_interval(days => ?), cycle_anchor_at = cycle_anchor_at"
+            + " + make_interval(days => ?) WHERE id = ?",
+        days,
+        days,
+        days,
+        office.subscriptionId());
+  }
+
+  private void assertNoChargeAnnounced(StaffPrincipal principal) {
+    var current = subscriptionCurrent.current(principal);
+    assertThat(current.nextChargeAt()).isNull();
+    assertThat(current.nextChargeAmount()).isNull();
+  }
+
+  private String paidMail(Office office) {
+    return jdbcTemplate.queryForObject(
+        "SELECT d.email_body FROM notification n JOIN notification_delivery d"
+            + " ON d.notification_id = n.id WHERE n.office_id = ?"
+            + " AND d.email_body LIKE '%첫 결제가 완료되었습니다%'",
+        String.class, office.id());
+  }
+
+  @Test
+  void aRenewalStoppedByALateFirstPaymentStillEndsWhenTheOwnerCancelled() {
+    Office office = readyToPay();
+    approvedAfter(office, Duration.ofDays(34));
+    billingJob.runRenewals(clock.instant());
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    jdbcTemplate.update(
+        "INSERT INTO subscription_cancellation (subscription_id, requested_at, effective_at,"
+            + " cancelled_by_membership_id) VALUES (?, ?, ?, ?)",
+        office.subscriptionId(),
+        Timestamp.from(clock.instant().minusSeconds(60)),
+        Timestamp.from(clock.instant().minusSeconds(30)),
+        office.principal().membershipId());
+
+    billingJob.runRenewals(clock.instant());
+
+    assertThat(subscriptionStatus(office)).isEqualTo("ENDED");
+    assertThat(paymentGateway.charges()).hasSize(1);
+  }
+
+  @Test
+  void aFirstPaymentApprovedWithinADayIsRenewedAsUsual() {
+    Office office = readyToPay();
+    approvedAfter(office, Duration.ofHours(23));
+    assertRenewalStoppedAlert(office, false);
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+
+    billingJob.runRenewals(clock.instant());
+
+    assertThat(paymentGateway.charges()).hasSize(2);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+  }
+
+  private void approvedAfter(Office office, Duration held) {
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    pay(office.principal());
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    String orderId = paymentGateway.charges().getFirst().orderId();
+    clock.runFrom(clock.instant().plus(held));
+    paymentGateway.recordApproval(orderId, "stub-payment-" + orderId, 39_000);
+    billingJob.runReconciliation();
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+  }
+
+  private void assertRenewalStoppedAlert(Office office, boolean open) {
+    reconciliationAlerts.scan(clock.instant());
+    assertThat(
+            count(
+                "SELECT count(*) FROM incident_log WHERE title LIKE ? AND status = 'DETECTED'",
+                "%LATE_FIRST_PAYMENT_RENEWAL_STOPPED:subscription:" + office.subscriptionId()))
+        .isEqualTo(open ? 1 : 0);
+  }
+
   @Test
   void aCloseCommittedDuringAPromotionRequestLeavesNoContractOrConsent() throws Exception {
     publishPrices();
@@ -1407,6 +1829,22 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
 
     assertThat(paymentGateway.charges()).hasSize(1);
     assertThat(subscriptionStatus(office)).isEqualTo("PAST_DUE_GRACE");
+  }
+
+  @Test
+  void aConsentWaitsForTheCardBeingReplacedAndNeverCoversIt() throws Exception {
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+    confirmedWithCard(office);
+    FlatRatePaidConversionService.ConsentRequest consent = consent(conversions.status(principal));
+
+    assertBusiness(
+        () -> whileReplacingTheCard(office, () -> conversions.consent(principal, consent, null)),
+        ErrorCode.CONSENT_TERMS_MISMATCH);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isZero();
   }
 
   @Test

@@ -52,7 +52,7 @@ class BillingNoticeDispatcherEmailTest {
   private static PaymentContext context(
       boolean first, Instant freeEndsAt, Long normalAmount, boolean cancelling) {
     return new PaymentContext(
-        first, "팀 요금제", 5, "샘플카드", "1234", freeEndsAt, normalAmount, cancelling);
+        first, "팀 요금제", 5, "샘플카드", "1234", freeEndsAt, normalAmount, cancelling, false);
   }
 
   @Test
