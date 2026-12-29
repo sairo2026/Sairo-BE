@@ -17,6 +17,7 @@ import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
+import com.sairo.be.global.port.PropertyAdHooks;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.OfficeMembershipLock;
@@ -47,6 +48,7 @@ public class PropertyCommandService {
   private final IdempotentRequests idempotentRequests;
   private final OfficeMembershipLock officeLock;
   private final WorkAssignmentEvents assignmentEvents;
+  private final PropertyAdHooks adHooks;
   private final Clock clock;
 
   public PropertyCommandService(
@@ -59,6 +61,7 @@ public class PropertyCommandService {
       IdempotentRequests idempotentRequests,
       OfficeMembershipLock officeLock,
       WorkAssignmentEvents assignmentEvents,
+      PropertyAdHooks adHooks,
       Clock clock) {
     this.propertyRepository = propertyRepository;
     this.lifecycleEventRepository = lifecycleEventRepository;
@@ -69,6 +72,7 @@ public class PropertyCommandService {
     this.idempotentRequests = idempotentRequests;
     this.officeLock = officeLock;
     this.assignmentEvents = assignmentEvents;
+    this.adHooks = adHooks;
     this.clock = clock;
   }
 
@@ -191,6 +195,7 @@ public class PropertyCommandService {
       }
       notifyManager(principal, saved, merged.managingMembershipId());
     }
+    adHooks.propertyChanged(principal.officeId(), propertyId);
     return PropertyMapper.toUpdate(assembler.assemble(saved, false));
   }
 

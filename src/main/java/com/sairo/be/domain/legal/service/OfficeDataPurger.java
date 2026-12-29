@@ -63,6 +63,10 @@ public class OfficeDataPurger {
               "contract_id IN (SELECT id FROM contract WHERE office_id = :o) AND"
                   + " retention_end_date IS NOT NULL AND retention_end_date < :today",
               "object_key"),
+          new Step("ad_posting", "office_id = :o", null),
+          new Step("property_ad_profile", "office_id = :o", null),
+          new Step("ad_channel", "office_id = :o", null),
+          new Step("ad_contact", "office_id = :o", null),
           new Step("approver_auth_event", "approval_id IN " + APPR, null),
           new Step("approver_condition_bulk_item", "approval_id IN " + APPR, null),
           new Step("consent_guest_notice_ack", "office_id = :o", null),

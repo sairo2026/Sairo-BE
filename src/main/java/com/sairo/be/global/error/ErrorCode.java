@@ -153,6 +153,8 @@ public enum ErrorCode {
   APPLY_GRANT_DUPLICATE_ACTIVE(HttpStatus.CONFLICT, "같은 출입승인·같은 허용 대상의 활성 허용이 이미 있음"),
   PRIMARY_APPROVER_EXISTS(HttpStatus.CONFLICT, "같은 기간 유효한 대표 승인자 출입승인이 이미 있음"),
   APPROVER_APPROVAL_ALREADY_LINKED(HttpStatus.CONFLICT, "출입승인이 이미 다른 승인자 프로필에 연결됨"),
+  AD_POSTING_DUPLICATED(HttpStatus.CONFLICT, "같은 채널에 이미 올렸거나 올리려고 확인한 매물입니다."),
+  AD_EXPORT_BLOCKED(HttpStatus.CONFLICT, "광고로 내보내기 전에 확인하거나 채워야 할 항목이 있습니다."),
   FILE_TOO_LARGE(HttpStatus.CONTENT_TOO_LARGE, "이전 파일이 20MB를 넘음"),
   CANDIDATE_NOT_ALLOWED(
       HttpStatus.UNPROCESSABLE_CONTENT, "조율 후보·기간 제약 위반(허용이 없거나 회수된 다른 사무소 매물 포함)"),

@@ -18,6 +18,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.port.ContractWorkHooks;
+import com.sairo.be.global.port.PropertyAdHooks;
 import com.sairo.be.global.port.SettlementRecalculator;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
@@ -52,6 +53,7 @@ class ContractSupport {
   private final ContractFollowupRepository followups;
   private final SettlementRecalculator recalculator;
   private final ContractWorkHooks workHooks;
+  private final PropertyAdHooks adHooks;
   private final Clock clock;
 
   ContractSupport(
@@ -61,6 +63,7 @@ class ContractSupport {
       ContractFollowupRepository followups,
       SettlementRecalculator recalculator,
       ContractWorkHooks workHooks,
+      PropertyAdHooks adHooks,
       Clock clock) {
     this.contracts = contracts;
     this.parties = parties;
@@ -68,6 +71,7 @@ class ContractSupport {
     this.followups = followups;
     this.recalculator = recalculator;
     this.workHooks = workHooks;
+    this.adHooks = adHooks;
     this.clock = clock;
   }
 
@@ -232,6 +236,7 @@ class ContractSupport {
         null,
         now);
     contracts.completeOffers(row.propertyId(), values.dealType(), now);
+    adHooks.propertyChanged(row.officeId(), row.propertyId());
     recalculate(row.officeId(), affectedTimes(values));
     syncFollowups(row.officeId(), row.id(), now);
   }

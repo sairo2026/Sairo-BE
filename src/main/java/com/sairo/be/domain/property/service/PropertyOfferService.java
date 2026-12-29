@@ -14,6 +14,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
+import com.sairo.be.global.port.PropertyAdHooks;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.TimeRules;
 import java.util.EnumSet;
@@ -39,16 +40,19 @@ public class PropertyOfferService {
   private final PropertyOfferRepository offerRepository;
   private final PropertyCategoryRepository categoryRepository;
   private final PropertyGuard guard;
+  private final PropertyAdHooks adHooks;
 
   public PropertyOfferService(
       PropertyRepository propertyRepository,
       PropertyOfferRepository offerRepository,
       PropertyCategoryRepository categoryRepository,
-      PropertyGuard guard) {
+      PropertyGuard guard,
+      PropertyAdHooks adHooks) {
     this.propertyRepository = propertyRepository;
     this.offerRepository = offerRepository;
     this.categoryRepository = categoryRepository;
     this.guard = guard;
+    this.adHooks = adHooks;
   }
 
   @Transactional(readOnly = true)
@@ -94,7 +98,9 @@ public class PropertyOfferService {
         offerRepository.saveAndFlush(
             PropertyOffer.open(propertyId, dealType, sale, deposit, rent, premium));
     property.touch();
-    return toResponse(offer, propertyRepository.saveAndFlush(property));
+    Property saved = propertyRepository.saveAndFlush(property);
+    adHooks.propertyChanged(principal.officeId(), propertyId);
+    return toResponse(offer, saved);
   }
 
   @Transactional
@@ -142,7 +148,9 @@ public class PropertyOfferService {
     }
     offerRepository.saveAndFlush(offer);
     property.touch();
-    return toResponse(offer, propertyRepository.saveAndFlush(property));
+    Property saved = propertyRepository.saveAndFlush(property);
+    adHooks.propertyChanged(principal.officeId(), propertyId);
+    return toResponse(offer, saved);
   }
 
   private void requirePremiumAllowed(Property property, Long premium) {

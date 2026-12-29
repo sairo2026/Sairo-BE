@@ -71,13 +71,15 @@ public class PropertyImportRepository {
                 + " EXISTS (SELECT 1 FROM contract WHERE property_id = p.id),"
                 + " EXISTS (SELECT 1 FROM visit_candidate_property WHERE property_id = p.id)"
                 + " OR EXISTS (SELECT 1 FROM property_access_approval WHERE property_id = p.id)"
-                + " OR EXISTS (SELECT 1 FROM visit_property_apply_grant WHERE property_id = p.id),"
+                + " OR EXISTS (SELECT 1 FROM visit_property_apply_grant WHERE property_id = p.id)"
+                + " OR EXISTS (SELECT 1 FROM ad_posting WHERE property_id = p.id),"
                 + " EXISTS (SELECT 1 FROM property_owner_occupant WHERE property_id = p.id)"
                 + " OR EXISTS (SELECT 1 FROM customer_property_interest WHERE property_id = p.id)"
                 + " OR EXISTS (SELECT 1 FROM property_offer WHERE property_id = p.id)"
                 + " OR EXISTS (SELECT 1 FROM property_field_value WHERE property_id = p.id)"
                 + " OR EXISTS (SELECT 1 FROM property_photo WHERE property_id = p.id)"
                 + " OR EXISTS (SELECT 1 FROM task WHERE related_property_id = p.id)"
+                + " OR EXISTS (SELECT 1 FROM property_ad_profile WHERE property_id = p.id)"
                 + " FROM property p WHERE p.id = :id AND p.office_id = :officeId FOR UPDATE OF p")
         .param("id", propertyId)
         .param("officeId", officeId)

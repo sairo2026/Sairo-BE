@@ -15,7 +15,8 @@ public class PropertyArchiveRepository {
     "visit_candidate_property",
     "contract",
     "property_access_approval",
-    "visit_property_apply_grant"
+    "visit_property_apply_grant",
+    "ad_posting"
   };
 
   private final JdbcClient jdbcClient;

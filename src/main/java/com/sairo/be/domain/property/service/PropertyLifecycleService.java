@@ -19,6 +19,7 @@ import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.port.ApplyGrantPort;
 import com.sairo.be.global.port.ObjectStorage;
+import com.sairo.be.global.port.PropertyAdHooks;
 import com.sairo.be.global.security.StaffPrincipal;
 import java.time.Clock;
 import java.time.Instant;
@@ -44,6 +45,7 @@ public class PropertyLifecycleService {
   private final ManagingMemberDirectory managingMemberDirectory;
   private final ObjectStorage objectStorage;
   private final ApplyGrantPort applyGrants;
+  private final PropertyAdHooks adHooks;
   private final Clock clock;
 
   public PropertyLifecycleService(
@@ -57,6 +59,7 @@ public class PropertyLifecycleService {
       ManagingMemberDirectory managingMemberDirectory,
       ObjectStorage objectStorage,
       ApplyGrantPort applyGrants,
+      PropertyAdHooks adHooks,
       Clock clock) {
     this.propertyRepository = propertyRepository;
     this.archiveRepository = archiveRepository;
@@ -68,6 +71,7 @@ public class PropertyLifecycleService {
     this.managingMemberDirectory = managingMemberDirectory;
     this.objectStorage = objectStorage;
     this.applyGrants = applyGrants;
+    this.adHooks = adHooks;
     this.clock = clock;
   }
 
@@ -101,6 +105,7 @@ public class PropertyLifecycleService {
         EntityLifecycleEvent.propertyArchived(
             principal.officeId(), propertyId, now, principal.membershipId()));
     propertyRepository.saveAndFlush(property);
+    adHooks.propertyChanged(principal.officeId(), propertyId);
   }
 
   @Transactional
@@ -119,6 +124,7 @@ public class PropertyLifecycleService {
         EntityLifecycleEvent.propertyRestored(
             principal.officeId(), propertyId, clock.instant(), principal.membershipId()));
     Property saved = propertyRepository.saveAndFlush(property);
+    adHooks.propertyChanged(principal.officeId(), propertyId);
     return PropertyMapper.toUpdate(assembler.assemble(saved, false));
   }
 
@@ -148,6 +154,7 @@ public class PropertyLifecycleService {
             principal.membershipId()));
     fieldValueRepository.flush();
     Property saved = propertyRepository.saveAndFlush(property);
+    adHooks.propertyChanged(principal.officeId(), propertyId);
     return PropertyMapper.toUpdate(assembler.assemble(saved, false));
   }
 

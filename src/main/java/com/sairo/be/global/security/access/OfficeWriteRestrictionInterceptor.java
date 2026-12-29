@@ -56,6 +56,8 @@ public class OfficeWriteRestrictionInterceptor implements HandlerInterceptor {
   private static final List<PathPattern> RESTRICTED_PATHS =
       List.of(
               "/api/properties/**",
+              "/api/ad-channels/**",
+              "/api/ad-postings/**",
               "/api/property-categories/**",
               "/api/customers/**",
               "/api/customer-consultations/**",
