@@ -206,6 +206,16 @@ class PropertyBuildingUnitsIntegrationTest extends CustomerIntegrationTestBase {
                           String.class,
                           office));
               assertThat(plan).contains("ix_property_office_building_key").doesNotContain("Sort");
+              var reads =
+                  TableReads.of(
+                      jdbcTemplate,
+                      () -> {
+                        var buildings = buildingRepository.findBuildings(office, "", 26, 1_001);
+                        assertThat(buildings).hasSize(26);
+                        assertThat(buildings).allMatch(building -> building.count() == 10);
+                      });
+              assertThat(reads.scans().get("property")).as("%s", reads).isZero();
+              assertThat(reads.rows().get("property")).as("%s", reads).isLessThanOrEqualTo(600);
             });
   }
 

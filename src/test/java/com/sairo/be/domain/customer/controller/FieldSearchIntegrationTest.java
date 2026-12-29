@@ -357,6 +357,30 @@ class FieldSearchIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
+  void 두_자리_숫자도_호실로_찾고_앞의_영은_무시하며_이름과_주소_결과를_밀어내지_않는다() throws Exception {
+    long padded = property(office, "가온집", "서울 마포구 1", "01호");
+    long named = property(office, "나래집", "서울 마포구 2", "101동 12호");
+    long dashed = property(office, "다온집", "서울 마포구 3", "101-12");
+    long bare = property(office, "라온집", "서울 마포구 4", "012호");
+    property(office, "마온집", "서울 마포구 5", "112호");
+    property(office, "바온집", "서울 마포구 6", "12층");
+    property(office, "사온집", "서울 마포구 7", "12동 3호");
+    assertThat(properties("1호")).containsExactly(padded);
+    assertThat(properties("01호")).containsExactly(padded);
+    assertThat(properties("12")).containsExactlyInAnyOrder(named, dashed, bare);
+    assertThat(properties("012호")).containsExactlyInAnyOrder(named, dashed, bare);
+
+    long addressed = property(office, "아온집", "서울 마포구 가상로 12", null);
+    for (int i = 0; i < 12; i++) {
+      property(office, "자온집 " + (char) ('가' + i), "서울 마포구 8", "12호");
+    }
+    JsonNode crowded = search("12");
+    assertThat(crowded.get("properties").size()).isEqualTo(10);
+    assertThat(crowded.get("moreProperties").asBoolean()).isTrue();
+    assertThat(ids(crowded.get("properties"), "propertyId")).contains(addressed);
+  }
+
+  @Test
   void 연결이_네_건을_넘으면_더_있다고_알리고_넘지_않으면_알리지_않는다() throws Exception {
     long crowded = property(office, "북적집", "서울 마포구 1", "1호");
     long busy = createCustomer(cookie, "집부자", null, manager);

@@ -4,17 +4,22 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.customer.repository.FieldSearchRepository;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.PropertyIntegrationTestBase;
+import com.sairo.be.support.TableReads;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.util.List;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
 @IntegrationTest
@@ -23,6 +28,7 @@ class PropertyAddressDetailKeywordIntegrationTest extends PropertyIntegrationTes
   private static final JsonMapper JSON = JsonMapper.builder().build();
 
   @Autowired private JdbcClient jdbcClient;
+  @Autowired private PlatformTransactionManager transactions;
 
   private TestData.Staff owner;
   private TestData.Staff other;
@@ -150,6 +156,60 @@ class PropertyAddressDetailKeywordIntegrationTest extends PropertyIntegrationTes
     assertEveryPath("가상 tower", spaced, lowFloor);
     assertThat(new PropertyReadRepository(jdbcClient).countList(office, filter("tower", true)))
         .isEqualTo(1);
+  }
+
+  @Test
+  void 건물명_검색은_건물명이_채워져도_색인으로_찾은_매물만_읽는다() {
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              jdbcTemplate.update(
+                  "INSERT INTO property (office_id, category_id, name, address, address_detail,"
+                      + " occupancy_status, managing_membership_id, registration_stage)"
+                      + " SELECT ?, ?, '매물 ' || n, '서울시 ' || n, n || '호', 'VACANT', ?, 'ACTIVE'"
+                      + " FROM generate_series(1, 20500) n",
+                  office,
+                  category,
+                  owner.membership().getId());
+              jdbcTemplate.execute("ANALYZE property");
+              var before = searches("매물 1234", 11);
+              jdbcTemplate.update(
+                  "UPDATE property SET building_name = '건물 ' || id WHERE office_id = ?", office);
+              jdbcTemplate.update(
+                  "UPDATE property SET building_name = '가상타워' WHERE id = ?", lowFloor);
+              jdbcTemplate.execute("ANALYZE property");
+              var after = searches("매물 1234", 11);
+              for (int i = 0; i < before.size(); i++) {
+                assertThat(after.get(i)).as("%s: %s", i, before).isLessThan(before.get(i) + 100);
+              }
+              assertThat(searches("가상타워", 1)).allMatch(rows -> rows < 1_000);
+            });
+  }
+
+  private List<Long> searches(String keyword, int expected) {
+    var repository = new PropertyReadRepository(jdbcClient);
+    var fields = new FieldSearchRepository(jdbcClient);
+    var plain = filter(keyword, false);
+    var narrowed =
+        new PropertyReadRepository.ListFilter(
+            keyword, category, null, null, null, null, null, null, null, null, false, null, null);
+    fields.limitTime(10_000);
+    List<Supplier<Integer>> searches =
+        List.of(
+            () -> repository.findKeywordSlice(office, plain, 26, 0).size(),
+            () -> repository.findKeywordSlice(office, narrowed, 26, 0).size(),
+            () -> (int) repository.countListBounded(office, plain, 10_000),
+            () -> fields.findByWordsAndUnit(office, List.of(keyword), null, null, 26).size());
+    return searches.stream()
+        .map(
+            search -> {
+              var reads =
+                  TableReads.of(jdbcTemplate, () -> assertThat(search.get()).isEqualTo(expected));
+              assertThat(reads.scans().get("property")).as("%s %s", keyword, reads).isZero();
+              return reads.rows().get("property");
+            })
+        .toList();
   }
 
   @Test

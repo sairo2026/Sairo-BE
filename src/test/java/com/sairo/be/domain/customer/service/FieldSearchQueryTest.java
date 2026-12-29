@@ -21,7 +21,9 @@ class FieldSearchQueryTest {
     "행복빌라201호,행복빌라,,201,true",
     "행복아파트101동203호,행복아파트,101,203,true",
     "합정 행복 제101동,합정|행복,101,,true",
-    "합정동 12,합정동,,12,false"
+    "합정동 12,합정동,,12,false",
+    "제012동 01호,'',12,1,true",
+    "00호,'',,0,true"
   })
   void 끝에_붙은_동과_호를_갈라_읽는다(String text, String words, String dong, String ho, boolean explicit) {
     var query = FieldSearchQuery.parse(text);
@@ -44,7 +46,7 @@ class FieldSearchQueryTest {
   }
 
   @ParameterizedTest
-  @CsvSource({"1호,true", "2동,true", "2동 1호,true", "1203,true", "12,false"})
+  @CsvSource({"1호,true", "2동,true", "2동 1호,true", "1203,true", "12,true", "05,true"})
   void 동이나_호라고_적은_말은_짧아도_상세주소에서_찾는다(String text, boolean searched) {
     assertThat(FieldSearchQuery.parse(text).needsWordSearch()).isEqualTo(searched);
   }

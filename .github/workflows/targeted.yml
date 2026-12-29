@@ -73,6 +73,7 @@ jobs:
             *ImportExecuteIntegrationTest
             *ImportRowNormalizerTest
             *JdbcPlanPolicyIntegrationTest
+            *CountJobConditionKeyTest
             *MigrateProfileContextTest
             *ImportPropertyActivationIntegrationTest
         run: |

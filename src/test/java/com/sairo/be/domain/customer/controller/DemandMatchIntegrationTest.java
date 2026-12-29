@@ -25,6 +25,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -302,7 +304,18 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
         foreign,
         MATCH_SCAN_ROWS + 1);
     jdbcTemplate.update("UPDATE customer_demand_condition SET office_id = NULL");
+    JsonNode only = customers(target);
+    assertThat(ids(only, "conditionId")).containsExactly(older, oldest);
+    assertThat(only.get("hasNext").asBoolean()).isFalse();
+    assertThat(matchRepository.conditionWindowEnd(office, null, 2, true)).contains(oldest);
+    assertThat(matchRepository.conditionWindowEnd(office, null, WINDOW, true)).isEmpty();
 
+    jdbcTemplate.update(
+        "INSERT INTO customer_demand_condition (customer_id, deal_type)"
+            + " SELECT ?, 'JEONSE' FROM generate_series(1, ?)",
+        customer,
+        MATCH_SCAN_ROWS + 1);
+    jdbcTemplate.update("UPDATE customer_demand_condition SET office_id = NULL");
     JsonNode first = customers(target);
     assertThat(first.get("items").size()).isZero();
     assertThat(first.get("hasNext").asBoolean()).isTrue();
@@ -314,6 +327,7 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
     jdbcTemplate.update(
         "UPDATE customer_demand_condition SET office_id = ? WHERE id = ?", office, older);
     assertThat(walk(url, "conditionId")).containsExactly(recent, older, oldest);
+    jdbcTemplate.update("DELETE FROM customer_demand_condition WHERE deal_type = 'JEONSE'");
     jdbcTemplate.update(
         "UPDATE customer_demand_condition d SET office_id = c.office_id FROM customer c"
             + " WHERE c.id = d.customer_id");
@@ -446,6 +460,135 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
                       });
               assertOneWindow(backward, "customer_demand_condition", "customer_demand_region");
             });
+  }
+
+  @Test
+  void 사무소를_채우기_전에도_다른_사무소_조건은_읽지_않는다() throws Exception {
+    long target = property("매물", "서울 마포구 1", null, null);
+    insertOffer(target, "SALE", "AVAILABLE", 100L, null, null);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              for (long[] seed :
+                  new long[][] {
+                    {office, manager, 20},
+                    {other.office().getId(), other.membership().getId(), 3_000}
+                  }) {
+                jdbcTemplate.update(
+                    """
+                    WITH created AS (
+                        INSERT INTO customer (office_id, name, managing_membership_id,
+                                              data_source, data_purpose, retention_until)
+                        SELECT ?, '고객 ' || g, ?, 'test', 'test', current_date + 30
+                        FROM generate_series(1, ?) g RETURNING id)
+                    INSERT INTO customer_demand_condition (customer_id, deal_type)
+                    SELECT created.id, 'SALE' FROM created, generate_series(1, 10)
+                    """,
+                    seed[0],
+                    seed[1],
+                    seed[2]);
+              }
+              jdbcTemplate.update("UPDATE customer_demand_condition SET office_id = NULL");
+              jdbcTemplate.execute("ANALYZE customer");
+              jdbcTemplate.execute("ANALYZE customer_demand_condition");
+              searchRepository.limitTime(10_000);
+              var reads =
+                  TableReads.of(
+                      jdbcTemplate,
+                      () -> {
+                        assertThat(matchRepository.conditionWindowEnd(office, null, WINDOW, true))
+                            .isEmpty();
+                        assertThat(
+                                matchRepository.findConditions(
+                                    office, target, " 서울 마포구 1", null, null, 26, true))
+                            .hasSize(26);
+                      });
+              assertThat(reads.scans().get("customer_demand_condition")).as("%s", reads).isZero();
+              assertThat(reads.rows().get("customer_demand_condition"))
+                  .as("%s", reads)
+                  .isLessThanOrEqualTo(1_000);
+            });
+  }
+
+  private void sign(long property, String dealType) {
+    jdbcTemplate.update(
+        "INSERT INTO contract (office_id, property_id, deal_type, managing_membership_id,"
+            + " contract_status, seller_landlord_name, buyer_tenant_name, signed_date,"
+            + " balance_due_date, sale_price) VALUES (?, ?, ?, ?, 'SIGNED', '매도', '매수',"
+            + " '2026-01-01', '2026-02-01', 1)",
+        office,
+        property,
+        dealType,
+        manager);
+  }
+
+  @Test
+  void 체결된_계약이_있는_거래는_다시_올려도_양쪽에서_추천하지_않는다() throws Exception {
+    long signed = property("체결", "서울 마포구 1", null, null);
+    insertOffer(signed, "SALE", "AVAILABLE", 500_000_000L, null, null);
+    sign(signed, "SALE");
+    long partly = property("전세는 가능", "서울 마포구 2", null, null);
+    insertOffer(partly, "SALE", "AVAILABLE", 500_000_000L, null, null);
+    insertOffer(partly, "JEONSE", "AVAILABLE", null, 300_000_000L, null);
+    sign(partly, "SALE");
+    long open = property("거래 가능", "서울 마포구 3", null, null);
+    insertOffer(open, "SALE", "AVAILABLE", 500_000_000L, null, null);
+    long customer = createCustomer(cookie, "희망", null, manager);
+    long sale = condition(customer, "{\"dealType\":\"SALE\"}");
+    long jeonse = condition(customer, "{\"dealType\":\"JEONSE\"}");
+
+    assertThat(ids(properties(sale), "propertyId")).containsExactly(open);
+    assertThat(ids(properties(jeonse), "propertyId")).containsExactly(partly);
+    assertThat(ids(customers(open), "conditionId")).containsExactly(sale);
+    assertThat(ids(customers(partly), "conditionId")).containsExactly(jeonse);
+    JsonNode closed = customers(signed);
+    assertThat(closed.get("items").size()).isZero();
+    assertThat(closed.get("unavailableReason").asString()).isEqualTo("NO_OPEN_OFFER");
+
+    jdbcTemplate.update(
+        "UPDATE contract SET contract_status = 'CANCELLED' WHERE property_id = ?", signed);
+    assertThat(ids(properties(sale), "propertyId")).containsExactlyInAnyOrder(open, signed);
+    assertThat(ids(customers(signed), "conditionId")).containsExactly(sale);
+  }
+
+  @Test
+  void 찾는_사이에_매물이_바뀌어도_주소와_가격을_한_시점으로_맞춘다() throws Exception {
+    long target = property("매물", "서울 마포구 1", null, null);
+    insertOffer(target, "SALE", "AVAILABLE", 1_000L, null, null);
+    long customer = createCustomer(cookie, "희망", null, manager);
+    condition(customer, "{\"dealType\":\"SALE\",\"priceMax\":500,\"regions\":[\"서울 마포구\"]}");
+    try (var worker = Executors.newSingleThreadExecutor();
+        var editor = jdbcTemplate.getDataSource().getConnection()) {
+      editor.setAutoCommit(false);
+      try (var statement = editor.createStatement()) {
+        statement.execute("LOCK TABLE public.customer_demand_condition IN ACCESS EXCLUSIVE MODE");
+        var found = worker.submit(() -> customers(target));
+        long until = System.nanoTime() + Duration.ofSeconds(2).toNanos();
+        while (!waitingForConditions() && System.nanoTime() < until) {
+          Thread.sleep(20);
+        }
+        assertThat(waitingForConditions()).isTrue();
+        statement.executeUpdate("UPDATE property SET address = '서울 성동구 1' WHERE id = " + target);
+        statement.executeUpdate(
+            "UPDATE property_offer SET sale_price = 100 WHERE property_id = " + target);
+        editor.commit();
+        assertThat(found.get(10, TimeUnit.SECONDS).get("items").size()).isZero();
+      } finally {
+        editor.rollback();
+        editor.setAutoCommit(true);
+      }
+    }
+    assertThat(customers(target).get("items").size()).isZero();
+  }
+
+  private boolean waitingForConditions() {
+    return Boolean.TRUE.equals(
+        jdbcTemplate.queryForObject(
+            "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted"
+                + " AND relation = 'public.customer_demand_condition'::regclass)",
+            Boolean.class));
   }
 
   private static void assertOneWindow(TableReads reads, String... tables) {

@@ -122,6 +122,46 @@ class PropertyAddressCatalogTest {
   }
 
   @Test
+  void 스무_건을_넘거나_후보_상한에_닿으면_더_있을_수_있다고_알린다() throws SQLException {
+    var catalog = catalog();
+    try (var db =
+            DriverManager.getConnection("jdbc:sqlite:" + directory.resolve("catalog.sqlite"));
+        var stmt = db.createStatement()) {
+      stmt.execute(
+          """
+          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 21)
+          INSERT INTO address_fts SELECT 'many' || i, '세종특별자치시 많은로 ' || i, '세종특별자치시 많은동 ' || i
+          FROM n
+          """);
+      stmt.execute(
+          """
+          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20)
+          INSERT INTO address_fts SELECT 'exact' || i, '세종특별자치시 꼭로 ' || i, '세종특별자치시 꼭동 ' || i
+          FROM n
+          """);
+      stmt.execute(
+          """
+          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 120)
+          INSERT INTO address_fts
+          SELECT 'one', '세종특별자치시 한채로 1', '세종특별자치시 한채동 ' || i FROM n
+          """);
+      stmt.execute(
+          "INSERT OR IGNORE INTO address SELECT building_id, road_address, jibun_address"
+              + " FROM address_fts");
+    }
+    var many = catalog.search(17L, "많은로");
+    assertThat(many.items()).hasSize(20);
+    assertThat(many.available()).isTrue();
+    assertThat(many.incomplete()).isTrue();
+    var exact = catalog.search(17L, "꼭로");
+    assertThat(exact.items()).hasSize(20);
+    assertThat(exact.incomplete()).isFalse();
+    var repeated = catalog.search(17L, "한채로");
+    assertThat(repeated.items()).hasSize(1);
+    assertThat(repeated.incomplete()).isTrue();
+  }
+
+  @Test
   void 회원별_검색_한도를_지킨다() throws SQLException {
     var catalog = catalog();
     when(redis.execute(any(RedisScript.class), anyList(), eq("60"))).thenReturn(61L);
