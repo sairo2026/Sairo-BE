@@ -1116,7 +1116,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
 
   private void maskDigits(Office office) {
     jdbcTemplate.update(
-        "UPDATE billing_customer SET card_last4 = '****' WHERE office_id = ?", office.id());
+        "UPDATE billing_customer SET card_last4 = NULL WHERE office_id = ?", office.id());
   }
 
   private void registerAnotherMaskedCard(Office office) {
