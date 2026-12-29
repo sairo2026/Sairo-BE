@@ -19,7 +19,6 @@ import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.port.VisitWorkHooks;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
-import com.sairo.be.global.support.AdvisoryLock;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -44,7 +43,7 @@ public class ManagerChangeService {
   private final VisitCustomerLinkRepository linkRepository;
   private final VisitCoordinationRepository coordinationRepository;
   private final VisitCoordinationQueryService queryService;
-  private final AdvisoryLock advisoryLock;
+  private final VisitScheduleLocks locks;
   private final VisitWorkHooks workHooks;
   private final Clock clock;
 
@@ -56,7 +55,7 @@ public class ManagerChangeService {
       VisitCustomerLinkRepository linkRepository,
       VisitCoordinationRepository coordinationRepository,
       VisitCoordinationQueryService queryService,
-      AdvisoryLock advisoryLock,
+      VisitScheduleLocks locks,
       VisitWorkHooks workHooks,
       Clock clock) {
     this.access = access;
@@ -66,7 +65,7 @@ public class ManagerChangeService {
     this.linkRepository = linkRepository;
     this.coordinationRepository = coordinationRepository;
     this.queryService = queryService;
-    this.advisoryLock = advisoryLock;
+    this.locks = locks;
     this.workHooks = workHooks;
     this.clock = clock;
   }
@@ -92,15 +91,15 @@ public class ManagerChangeService {
       throw CustomerInput.invalid(
           "managerMembershipId", FieldErrorCode.INVALID_VALUE, "승인된 대표 또는 직원만 담당자가 될 수 있습니다.");
     }
-    List<String> keys = new ArrayList<>();
-    keys.add(ScheduleLockKeys.manager(principal.officeId(), newManagerId));
-    if (preview.getCustomerId() != null) {
-      Long finalCustomer = busyRepository.rootCustomer(preview.getCustomerId());
-      keys.add(ScheduleLockKeys.customer(principal.officeId(), finalCustomer));
-    }
-    advisoryLock.lockAllForTransaction(keys);
+    Set<Long> offices = locks.offices(List.of(), principal.officeId());
+    boolean unchanged =
+        locks.coordinations(
+            offices,
+            List.of(preview.getId()),
+            preview.getId(),
+            ScheduleLockKeys.manager(principal.officeId(), newManagerId));
     VisitCoordination coordination = access.lock(principal, coordinationId);
-    if (coordination.getVersion() != expectedVersion) {
+    if (!unchanged || coordination.getVersion() != expectedVersion) {
       throw BusinessException.versionConflict(coordination.getVersion());
     }
     CoordinationStatus status = coordination.getStatus();

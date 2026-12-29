@@ -18,6 +18,7 @@ import com.sairo.be.domain.visit.repository.ApplyGrantRepository.PendingRequest;
 import com.sairo.be.domain.visit.repository.ApplyGrantRepository.ReceivedRow;
 import com.sairo.be.domain.visit.repository.MembershipNameRepository;
 import com.sairo.be.domain.visit.repository.VisitCoordinationRepository;
+import com.sairo.be.domain.visit.repository.VisitLockRepository;
 import com.sairo.be.domain.visit.repository.VisitRequestNoticeRepository;
 import com.sairo.be.domain.visit.repository.VisitRequestRepository;
 import com.sairo.be.global.error.BusinessException;
@@ -81,6 +82,8 @@ public class ApplyGrantService {
   private final VisitRequestNoticeRepository noticeRepository;
   private final RequestRateLimiter rateLimiter;
   private final AdvisoryLock advisoryLock;
+  private final VisitScheduleLocks locks;
+  private final VisitLockRepository lockRepository;
   private final Clock clock;
 
   public ApplyGrantService(
@@ -95,6 +98,8 @@ public class ApplyGrantService {
       VisitRequestNoticeRepository noticeRepository,
       RequestRateLimiter rateLimiter,
       AdvisoryLock advisoryLock,
+      VisitScheduleLocks locks,
+      VisitLockRepository lockRepository,
       Clock clock) {
     this.access = access;
     this.grantRepository = grantRepository;
@@ -107,6 +112,8 @@ public class ApplyGrantService {
     this.noticeRepository = noticeRepository;
     this.rateLimiter = rateLimiter;
     this.advisoryLock = advisoryLock;
+    this.locks = locks;
+    this.lockRepository = lockRepository;
     this.clock = clock;
   }
 
@@ -200,10 +207,14 @@ public class ApplyGrantService {
     access.requireAgentOrOwner(principal);
     CustomerInput.requireObject(body, REVOKE_KEYS);
     String reason = CustomerInput.requiredText(body, "reason", REASON_MAX, false);
+    access.requireReadableProperty(principal, propertyId);
+    Set<Long> offices =
+        locks.offices(lockRepository.pendingOfGrant(approvalId, grantId), principal.officeId());
     access.lock(principal, propertyId, approvalId);
     if (!grantRepository.lock(grantId, approvalId)) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
+    requireLocked(offices, lockRepository.pendingOfGrant(approvalId, grantId));
     Instant now = now();
     GrantRow grant = grantRepository.find(grantId, approvalId, now).orElseThrow();
     if (!ApplyGrantState.ACTIVE.name().equals(grant.state())) {
@@ -235,14 +246,43 @@ public class ApplyGrantService {
     return closedCount;
   }
 
+  @Transactional(propagation = Propagation.MANDATORY)
+  public void lockUnrevoked(Long approvalId) {
+    grantRepository.unrevokedIdsByApproval(approvalId);
+  }
+
+  @Transactional(propagation = Propagation.MANDATORY)
+  public Set<Long> lockForArchive(Long ownerOfficeId, Long propertyId) {
+    Set<Long> offices =
+        locks.offices(
+            lockRepository.pendingOfGrantedProperty(ownerOfficeId, propertyId), ownerOfficeId);
+    List<Long> approvals = lockRepository.grantedApprovals(ownerOfficeId, propertyId);
+    if (approvals.isEmpty()) {
+      return Set.of();
+    }
+    locks.approvals(approvals);
+    Set<Long> grantIds = Set.copyOf(grantRepository.activeIdsByProperty(propertyId, now()));
+    requireLocked(offices, lockRepository.pendingOfGrantedProperty(ownerOfficeId, propertyId));
+    return grantIds;
+  }
+
+  private void requireLocked(Set<Long> offices, List<Long> coordinationIds) {
+    if (!locks.coordinations(offices, coordinationIds, null)) {
+      throw new BusinessException(ErrorCode.VERSION_CONFLICT);
+    }
+  }
+
   /**
    * 매물 보관 때 그 매물의 활성 허용을 시스템 회수(PROPERTY_ARCHIVED)하고 허용 근거 신청 대기 신청을 GRANT_REVOKED로 종결한다. 신청 상태 이력,
    * 신청자 알림, 조율 상태 재계산은 사무소 회수와 같은 경로를 쓴다.
    */
   @Transactional(propagation = Propagation.MANDATORY)
-  public int revokeForArchivedProperty(Long propertyId) {
+  public int revokeForArchivedProperty(Long propertyId, Set<Long> lockedGrantIds) {
     Instant now = now();
     List<Long> grantIds = grantRepository.activeIdsByProperty(propertyId, now);
+    if (!lockedGrantIds.containsAll(grantIds)) {
+      throw new BusinessException(ErrorCode.VERSION_CONFLICT);
+    }
     for (Long grantId : grantIds) {
       grantRepository.revokeBySystem(grantId, REASON_PROPERTY_ARCHIVED, now);
       List<Long> closed = closePending(grantId, REASON_REVOKED, now);

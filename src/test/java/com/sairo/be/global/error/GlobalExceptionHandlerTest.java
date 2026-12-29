@@ -377,6 +377,23 @@ class GlobalExceptionHandlerTest {
     mockMvc.perform(get("/unexpected")).andExpect(jsonPath("$.retryable").doesNotExist());
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({
+    "40P01,409,VERSION_CONFLICT",
+    "55P03,409,VERSION_CONFLICT",
+    "40001,500,INTERNAL_ERROR"
+  })
+  void 교착과_잠금_대기_초과는_충돌로_응답한다(String sqlState, int status, String code) {
+    var exception =
+        new org.springframework.dao.CannotAcquireLockException(
+            "lock", new java.sql.SQLException("lock", sqlState));
+
+    var response = new GlobalExceptionHandler().handleDataAccess(exception);
+
+    org.assertj.core.api.Assertions.assertThat(response.getStatusCode().value()).isEqualTo(status);
+    org.assertj.core.api.Assertions.assertThat(response.getBody().code()).isEqualTo(code);
+  }
+
   @Test
   void 원인_체인이_순환해도_멈추지_않고_500으로_응답한다() {
     // 스프링의 예외 해석기도 원인 체인을 따라가 순환하면 MockMvc로는 재현되지 않는다. 핸들러를 직접 호출한다.
