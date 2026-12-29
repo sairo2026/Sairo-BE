@@ -333,6 +333,7 @@ class PublicCustomerVisitLinkIntegrationTest extends VisitIntegrationTestBase {
     Fixture f = fixture();
     jdbcTemplate.update(
         "UPDATE property SET address = '서울시 강남구 역삼동 123-4', address_detail = '101동 202호'");
+    jdbcTemplate.update("UPDATE office SET business_contact_phone = '02-000-0000'");
 
     String json =
         mockMvc
@@ -343,7 +344,7 @@ class PublicCustomerVisitLinkIntegrationTest extends VisitIntegrationTestBase {
             .andExpect(jsonPath("$.role").value("CUSTOMER"))
             .andExpect(jsonPath("$.managerLegalRole").value("REPRESENTATIVE_AGENT"))
             .andExpect(jsonPath("$.officeName").value(f.owner().office().getName()))
-            .andExpect(jsonPath("$.officeContactPhone").exists())
+            .andExpect(jsonPath("$.officeContactPhone").value("02-000-0000"))
             .andExpect(jsonPath("$.linkExpiresAt").exists())
             .andExpect(jsonPath("$.candidateWindow.startDate").value(f.start().toString()))
             .andExpect(jsonPath("$.candidateProperties.length()").value(2))

@@ -52,6 +52,9 @@ public class Office {
   @Column(name = "representative_phone", length = 30)
   private String representativePhone;
 
+  @Column(name = "business_contact_phone", length = 30)
+  private String businessContactPhone;
+
   @Column(length = 300)
   private String address;
 
@@ -96,6 +99,10 @@ public class Office {
 
   public void changeRepresentativePhone(String representativePhone) {
     this.representativePhone = representativePhone;
+  }
+
+  public void changeBusinessContactPhone(String businessContactPhone) {
+    this.businessContactPhone = businessContactPhone;
   }
 
   public void changeAddress(String address) {

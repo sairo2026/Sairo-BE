@@ -14,6 +14,8 @@ public final class OfficeMapper {
 
   public static OfficeDetailResponse toDetail(
       Office office, boolean includePhone, boolean includeRegistrationNumbers) {
+    String representativePhone = includePhone ? office.getRepresentativePhone() : null;
+    String businessPhone = office.getBusinessContactPhone();
     return new OfficeDetailResponse(
         office.getId(),
         office.getName(),
@@ -22,12 +24,22 @@ public final class OfficeMapper {
         includeRegistrationNumbers ? office.getRealEstateLicenseNumber() : null,
         includeRegistrationNumbers ? office.getBusinessRegistrationNumber() : null,
         office.getRepresentativeName(),
-        includePhone ? office.getRepresentativePhone() : null,
+        representativePhone,
         office.getAddress(),
         TimeRules.toDisplayOffset(office.getCreatedAt()),
         TimeRules.toDisplayOffset(office.getUpdatedAt()),
         office.getVersion(),
-        office.getInternalTestId() != null);
+        office.getInternalTestId() != null,
+        businessPhone,
+        businessPhone != null ? businessPhone : representativePhone,
+        customerContactSource(office));
+  }
+
+  private static String customerContactSource(Office office) {
+    if (office.getBusinessContactPhone() != null) {
+      return "BUSINESS";
+    }
+    return office.getRepresentativePhone() != null ? "REPRESENTATIVE" : "NONE";
   }
 
   public static OfficeChangeRequestResponse toChangeResponse(
