@@ -98,7 +98,7 @@ require_change_window() {
   done
 }
 
-if ! require_change_window 1200 "deployment start"; then
+if ! require_change_window 3600 "deployment start"; then
   exit 1
 fi
 
@@ -132,6 +132,7 @@ DRAIN_SECONDS="${DRAIN_SECONDS:-5}"
 DRAIN_MAX_SECONDS="${DRAIN_MAX_SECONDS:-120}"
 WORK_DRAIN_SECONDS="${WORK_DRAIN_SECONDS:-600}"
 REQUEST_SETTLE_SECONDS=70
+OPEN_TRANSACTION_SECONDS=3
 MIGRATION_LIMIT_SECONDS=1200
 IDLE_WORK="imports:0;locks:0;charges:0"
 NGINX_UNCERTAIN=false
@@ -1218,7 +1219,8 @@ run_migration() {
     if [ -n "${leftover}" ]; then
       echo "[deploy] stopping the unfinished migration, its open transaction rolls back" >&2
       while IFS= read -r container; do
-        docker stop -t 30 "${container}" >/dev/null 2>&1 || true
+        docker stop -t 30 "${container}" >/dev/null 2>&1 \
+          || echo "[deploy] ACTION REQUIRED: migration container ${container} may still be running" >&2
       done <<<"${leftover}"
     fi
   fi
@@ -1373,21 +1375,30 @@ running_work() {
 
 # Scheduled jobs, imports, charges and refunds each commit a row before their
 # work starts. Holding these tables from the last idle check until the container
-# is gone leaves no moment in which the instance being stopped can start one. No
-# row changes, and the hold ends with this connection if the script dies.
+# is gone leaves no moment in which the instance being stopped can start one.
+# Transactions already open when the hold begins must end first, otherwise the
+# hold is released and tried again. No row changes, and the hold ends with this
+# connection if the script dies.
 stop_without_new_jobs() {
-  local service="$1" hosts="$2" answer="" status=1 fence_pid fence_in fence_out
+  local service="$1" hosts="$2" answer="" opened="" remaining="" status=1 fence_pid fence_in fence_out
   trap '' PIPE
   coproc WORK_FENCE { DB_QUERY_LIMIT_SECONDS=180 db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}"; }
   fence_pid="${WORK_FENCE_PID}"
   exec {fence_out}<&"${WORK_FENCE[0]}" {fence_in}>&"${WORK_FENCE[1]}"
   eval "exec ${WORK_FENCE[1]}>&-"
   { {
-    echo "BEGIN; SET LOCAL lock_timeout = '10s'; SET LOCAL idle_in_transaction_session_timeout = '170s'; LOCK TABLE public.shedlock, public.import_batch, public.billing_charge_attempt, public.refund_request IN SHARE ROW EXCLUSIVE MODE;"
+    echo "BEGIN; SET LOCAL idle_in_transaction_session_timeout = '170s'; LOCK TABLE public.shedlock, public.import_batch, public.billing_charge_attempt, public.refund_request IN SHARE ROW EXCLUSIVE MODE NOWAIT;"
     work_query "${hosts}"
+    echo "SELECT 'opened:' || COALESCE(string_agg(quote_literal(l.virtualtransaction), ','), quote_literal('none')) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE l.locktype = 'virtualxid' AND l.granted AND a.datname = current_database() AND a.usename NOT IN (current_user, 'rdsadmin');"
   } >&"${fence_in}"; } 2>/dev/null || true
   read -r -t 45 answer <&"${fence_out}" || answer=""
-  if [ "${answer}" = "${IDLE_WORK}" ] && kill -0 "${fence_pid}" 2>/dev/null; then
+  read -r -t 15 opened <&"${fence_out}" || opened=""
+  if [ "${answer}" = "${IDLE_WORK}" ] && [[ "${opened}" =~ ^opened:([0-9a-z/\',]+)$ ]]; then
+    sleep "${OPEN_TRANSACTION_SECONDS}"
+    { echo "SELECT 'remaining:' || count(*) FROM pg_locks WHERE locktype = 'virtualxid' AND granted AND virtualtransaction IN (${BASH_REMATCH[1]});" >&"${fence_in}"; } 2>/dev/null || true
+    read -r -t 15 remaining <&"${fence_out}" || remaining=""
+  fi
+  if [ "${remaining}" = "remaining:0" ] && kill -0 "${fence_pid}" 2>/dev/null; then
     if stop_service "${service}"; then
       status=0
       if ! kill -0 "${fence_pid}" 2>/dev/null; then
@@ -2078,7 +2089,9 @@ split_flow() {
     if [ "${SPLIT_FLOW}" = "split" ]; then
       report_runtime "${OPS_TARGET_SERVICE}"
     fi
-    prune_old_images "${IMAGE_TAG}" "${PREVIOUS_TAG}" "${ROLLBACK_TAG}"
+    if require_change_window 60 "removing old images"; then
+      prune_old_images "${IMAGE_TAG}" "${PREVIOUS_TAG}" "${ROLLBACK_TAG}"
+    fi
     restore_split_routing
     exit 0
   fi

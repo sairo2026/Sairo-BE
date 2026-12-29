@@ -48,6 +48,9 @@ jobs:
           python3 -B .github/scripts/tests/test_trial_server_address.py
           bash deploy/scripts/tests/test_v128_list_index_recovery.sh
 
+      - name: Test the hold on new work against PostgreSQL
+        run: bash deploy/scripts/tests/test_work_hold.sh
+
       - name: Run Redis compose authentication tests
         run: python3 deploy/scripts/tests/test_redis_compose.py -v
 

@@ -111,9 +111,9 @@ RULE
     done ;;
   "run --rm -i "*)
     IFS= read -r opening || true
-    if [[ "${opening}" == *"LOCK TABLE public.shedlock, public.import_batch, public.billing_charge_attempt, public.refund_request IN SHARE ROW EXCLUSIVE MODE;"* ]]; then
+    if [[ "${opening}" == *"LOCK TABLE public.shedlock, public.import_batch, public.billing_charge_attempt, public.refund_request IN SHARE ROW EXCLUSIVE MODE NOWAIT;"* ]]; then
       while IFS= read -r line; do
-        if [[ "${line}" == *"interval '2 minutes');" ]]; then break; fi
+        if [[ "${line}" == "SELECT 'opened:'"*";" ]]; then break; fi
       done
       echo "FENCE held" >> "${STUB_DIR}/docker.log"
       answers="${STUB_DIR}/fenced-work"
@@ -122,6 +122,12 @@ RULE
         sed -i 1d "${answers}"
       else
         echo "imports:0;locks:0;charges:0"
+      fi
+      echo "opened:'7/42'"
+      if IFS= read -r line; then
+        [[ "${line}" == *"virtualtransaction IN ('7/42');" ]] || exit 1
+        echo "remaining:$(head -n 1 "${STUB_DIR}/open-transactions" 2>/dev/null || echo 0)"
+        if [ -s "${STUB_DIR}/open-transactions" ]; then sed -i 1d "${STUB_DIR}/open-transactions"; fi
       fi
       cat > /dev/null
       echo "FENCE released" >> "${STUB_DIR}/docker.log"
@@ -4078,6 +4084,16 @@ class DeployScriptTests(unittest.TestCase):
         self.assertFalse(held)
         self.assertEqual((stops, opened), (2, 3))
 
+    def test_open_transactions_release_the_hold_until_they_end(self):
+        self.split_ready()
+        (self.stub / "open-transactions").write_text("2\n1\n0\n0\n", encoding="utf-8")
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.stopped(), [["api"], ["api-ops"]])
+        self.assertEqual(self.docker_log().count("FENCE held"), 4)
+
     def test_work_that_never_ends_under_the_hold_keeps_the_instance(self):
         self.split_ready()
         (self.stub / "fenced-work").write_text("imports:0;locks:1;charges:0\n" * 20, encoding="utf-8")
@@ -4138,8 +4154,8 @@ class DeployScriptTests(unittest.TestCase):
         cases = (
             (kst_epoch(2026, 12, 29, 23, 59, 59), False),
             (kst_epoch(2026, 12, 30, 0, 0, 0), True),
-            (kst_epoch(2026, 12, 30, 6, 40, 0), True),
-            (kst_epoch(2026, 12, 30, 6, 40, 1), False),
+            (kst_epoch(2026, 12, 30, 6, 0, 0), True),
+            (kst_epoch(2026, 12, 30, 6, 0, 1), False),
             (kst_epoch(2026, 12, 30, 6, 59, 59), False),
             (kst_epoch(2026, 12, 30, 7, 0, 0), False),
             (kst_epoch(2026, 12, 31, 23, 59, 59), False),
@@ -4226,7 +4242,7 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertIn(f"refusing {step}", result.stderr)
                 self.assertEqual(self.started(), started)
                 self.assertEqual(self.stopped(), stopped)
-                self.assertEqual("run --rm migrate" in self.docker_log(), passed > 1)
+                self.assertEqual("run --rm migrate" in self.docker_log(), passed > 2)
                 self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
                 self.assertEqual(self.upstream_port(), "8080")
                 self.assertEqual(self.read("last-good-tag"), OLD_TAG)
@@ -4372,7 +4388,7 @@ class SsmDocumentTests(unittest.TestCase):
 
     def test_script_without_the_change_window_guard_is_refused(self):
         partial = DEPLOY_SCRIPT.read_text(encoding="utf-8").replace(
-            'if ! require_change_window 1200 "deployment start"; then', "if false; then"
+            'if ! require_change_window 3600 "deployment start"; then', "if false; then"
         )
 
         result, installed = self.run_install(partial.encode("utf-8"))

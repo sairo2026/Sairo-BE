@@ -203,7 +203,7 @@ jobs:
 
       - name: Recheck the window before replacing servers
         if: steps.rollout-mode.outputs.staged == 'false'
-        run: python3 deploy/scripts/change_window.py --need-minutes 40 --step "recheck the window before replacing servers"
+        run: python3 deploy/scripts/change_window.py --need-minutes 65 --step "recheck the window before replacing servers"
 
       - name: Deploy via SSM
         if: steps.rollout-mode.outputs.staged == 'false'
