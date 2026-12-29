@@ -634,7 +634,10 @@ class RecordScopeIntegrationTest extends VisitIntegrationTestBase {
           .doesNotContain(
               "박매도", "정매수", "010-7777", "010-8888", "\"contractId\":" + hidden, "CONTRACT_STATUS");
     }
-    assertThat(body(jsonPostAs("/api/contracts/search", "{\"partyName\":\"박매도\"}", cookie)))
+    assertThat(
+            body(
+                jsonPostAs(
+                    "/api/contracts/search", "{\"criteria\":{\"partyName\":\"박매도\"}}", cookie)))
         .doesNotContain("박매도", "정매수");
     for (String path :
         List.of(
