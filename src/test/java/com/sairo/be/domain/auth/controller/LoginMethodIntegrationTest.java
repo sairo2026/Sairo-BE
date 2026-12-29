@@ -285,11 +285,13 @@ class LoginMethodIntegrationTest extends AuthIntegrationTestBase {
 
     Instant relinked = Instant.parse("2026-12-30T01:02:03Z");
     AppUser user = appUserRepository.findById(id).orElseThrow();
-    user.applyKakaoUnlinkedByProvider(relinked.minusSeconds(60));
     user.unlinkEmail();
     user = appUserRepository.saveAndFlush(user);
-    assertThat(user.getKakaoLinkedAt()).isNull();
     user.linkEmail("again@example.com", "$2a$y", relinked);
+    user = appUserRepository.saveAndFlush(user);
+    user.applyKakaoUnlinkedByProvider(relinked.minusSeconds(60));
+    user = appUserRepository.saveAndFlush(user);
+    assertThat(links(id)).containsEntry("kakao_linked_at", null);
     user.linkKakao("8001034", relinked);
     appUserRepository.saveAndFlush(user);
     assertThat(appUserRepository.findById(id).orElseThrow())
