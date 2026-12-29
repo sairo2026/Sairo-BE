@@ -9,11 +9,10 @@ import com.sairo.be.domain.property.service.PropertyCommandService;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
-import java.sql.SQLException;
+import com.sairo.be.support.RuntimeRoles;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.core.NestedExceptionUtils;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
@@ -21,8 +20,6 @@ import tools.jackson.databind.json.JsonMapper;
 
 @IntegrationTest
 class RecordChangePermissionIntegrationTest extends CustomerIntegrationTestBase {
-
-  private static final String ROLE = "record_change_member_test";
 
   @Autowired private CustomerCommandService customers;
   @Autowired private PropertyCommandService properties;
@@ -51,19 +48,14 @@ class RecordChangePermissionIntegrationTest extends CustomerIntegrationTestBase 
         .executeWithoutResult(
             status -> {
               status.setRollbackOnly();
-              jdbcTemplate.execute("CREATE ROLE " + ROLE + " NOLOGIN");
-              jdbcTemplate.execute("GRANT USAGE ON SCHEMA public TO " + ROLE);
-              jdbcTemplate.execute("GRANT ALL ON ALL TABLES IN SCHEMA public TO " + ROLE);
-              jdbcTemplate.execute("GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO " + ROLE);
-              jdbcTemplate.execute("REVOKE ALL ON record_change_event FROM " + ROLE);
-              jdbcTemplate.execute(
-                  "REVOKE ALL ON SEQUENCE record_change_event_id_seq FROM " + ROLE);
-              if (granted) {
-                jdbcTemplate.execute("GRANT SELECT, INSERT ON record_change_event TO " + ROLE);
+              RuntimeRoles roles = new RuntimeRoles(jdbcTemplate);
+              roles.create();
+              roles.allowEverythingExceptWork(RuntimeRoles.MEMBER);
+              if (!granted) {
                 jdbcTemplate.execute(
-                    "GRANT USAGE ON SEQUENCE record_change_event_id_seq TO " + ROLE);
+                    "REVOKE ALL ON record_change_event FROM " + RuntimeRoles.MEMBER);
               }
-              jdbcTemplate.execute("SET LOCAL ROLE " + ROLE);
+              roles.act(RuntimeRoles.MEMBER);
               work.run();
             });
   }
@@ -81,12 +73,8 @@ class RecordChangePermissionIntegrationTest extends CustomerIntegrationTestBase 
   }
 
   private void denied(Runnable work) {
-    Throwable failure = catchThrowable(() -> asMemberRole(false, work));
-    assertThat(failure).isNotNull();
-    Throwable cause = NestedExceptionUtils.getMostSpecificCause(failure);
-    assertThat(cause).isInstanceOf(SQLException.class);
-    assertThat(((SQLException) cause).getSQLState()).isEqualTo("42501");
-    assertThat(cause.getMessage()).contains("record_change_event");
+    RuntimeRoles.assertDenied(
+        catchThrowable(() -> asMemberRole(false, work)), "record_change_event");
   }
 
   private long count(String sql, Object... args) {
@@ -116,7 +104,7 @@ class RecordChangePermissionIntegrationTest extends CustomerIntegrationTestBase 
   }
 
   @Test
-  void 읽기와_추가_권한만_받은_역할은_수정하고_이력을_남기고_삭제하면_함께_지운다() {
+  void 권한_목록만_받은_역할은_수정하고_이력을_남기고_삭제하면_함께_지운다() {
     asMemberRole(
         true,
         () -> {

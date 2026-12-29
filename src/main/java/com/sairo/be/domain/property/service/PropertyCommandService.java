@@ -225,6 +225,9 @@ public class PropertyCommandService {
     if (parsed.activate() && !property.isActive()) {
       changed.add("registrationStage");
     }
+    if (managerChanged && merged.managingMembershipId() == null) {
+      changed.add("managingMembershipId");
+    }
     property.applyAttributes(merged);
     if (parsed.activate()) {
       property.activate();

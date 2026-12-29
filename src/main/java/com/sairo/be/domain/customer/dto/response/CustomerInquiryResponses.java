@@ -90,5 +90,6 @@ public final class CustomerInquiryResponses {
               description = "남은 고객이 저장한 값이 없어 합쳐진 고객의 값을 보일 때 그 고객. 이때 version은 0이다")
           Long sourceCustomerId,
       @Schema(description = "보이는 값과 별개로 합쳐진 고객들에게 저장돼 있던 값. 최근 20건")
-          List<MergedContactHours> mergedHours) {}
+          List<MergedContactHours> mergedHours,
+      @Schema(description = "mergedHours에 담지 못한 값이 더 있는지") boolean mergedHoursHasMore) {}
 }

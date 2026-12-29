@@ -172,8 +172,7 @@ public class GuestEmailFeedbackStore {
             SELECT d.id, d.office_id, d.customer_id, d.recipient_hash FROM guest_email_delivery_feedback d
             JOIN customer c ON c.id = d.customer_id AND c.office_id = d.office_id
             JOIN office o ON o.id = d.office_id
-            WHERE c.deleted_at IS NULL AND o.closed_at IS NULL
-              AND
+            WHERE o.closed_at IS NULL AND
             """
                 + match
                 + " FOR UPDATE OF c");
@@ -229,9 +228,8 @@ public class GuestEmailFeedbackStore {
             """
             DELETE FROM guest_email_delivery_feedback WHERE id IN (
               SELECT d.id FROM guest_email_delivery_feedback d
-              JOIN customer c ON c.id = d.customer_id AND c.office_id = d.office_id
-              JOIN office o ON o.id = c.office_id
-              WHERE d.created_at <= :due OR c.deleted_at IS NOT NULL OR o.closed_at IS NOT NULL
+              JOIN office o ON o.id = d.office_id
+              WHERE d.created_at <= :due OR o.closed_at IS NOT NULL
               ORDER BY d.created_at, d.id LIMIT 1000
             )
             """)
