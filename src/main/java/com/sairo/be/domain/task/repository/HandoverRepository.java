@@ -1,5 +1,6 @@
 package com.sairo.be.domain.task.repository;
 
+import com.sairo.be.global.port.TransferableTaskCounter;
 import java.sql.Date;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -16,7 +17,7 @@ import org.springframework.stereotype.Repository;
 
 @Profile("!migrate")
 @Repository
-public class HandoverRepository {
+public class HandoverRepository implements TransferableTaskCounter {
 
   public record ItemRow(long id, String title, long version, long micros) {}
 
@@ -87,6 +88,11 @@ public class HandoverRepository {
               null);
       default -> throw new IllegalArgumentException(type);
     };
+  }
+
+  @Override
+  public int countTransferableTasks(long officeId, long membershipId, int limit) {
+    return count(officeId, "TASK", membershipId, limit);
   }
 
   public int count(long officeId, String type, long membershipId, int limit) {

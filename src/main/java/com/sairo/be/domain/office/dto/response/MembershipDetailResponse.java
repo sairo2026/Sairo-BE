@@ -33,5 +33,12 @@ public record MembershipDetailResponse(
         boolean legalIdentityNeedsConfirmation) {
 
   public record AssignedCounts(
-      long customers, long properties, long tasks, long contracts, long confirmedVisits) {}
+      long customers,
+      long properties,
+      long tasks,
+      long contracts,
+      long confirmedVisits,
+      @Schema(description = "직접 만든 미완료 업무 수(자동 업무 제외). 인계 미리보기의 업무와 같은 조건이고 1000건까지만 센다")
+          long manualTasks,
+      @Schema(description = "직접 만든 미완료 업무가 1000건을 넘어 끊어 셌으면 true") boolean manualTasksCapped) {}
 }

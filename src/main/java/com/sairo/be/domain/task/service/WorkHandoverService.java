@@ -29,6 +29,7 @@ import com.sairo.be.global.port.DesignatedWorkMove;
 import com.sairo.be.global.port.DesignatedWorkMove.Outcome;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
+import com.sairo.be.global.port.TransferableTaskCounter;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.MemberDisplayNames;
@@ -55,7 +56,7 @@ public class WorkHandoverService {
 
   private record Move(StaffPrincipal principal, long from, long to, boolean toAgent, Instant now) {}
 
-  private static final int COUNT_CAP = 1000;
+  private static final int COUNT_CAP = TransferableTaskCounter.CAP;
   private static final Set<String> KEYS =
       Set.of("fromMembershipId", "toMembershipId", "mode", "returnOn", "delegationId", "items");
   private static final String MOVED = "MOVED";
