@@ -14,6 +14,7 @@ import com.sairo.be.global.security.TicketType;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.fixture.TermsFixtures;
 import jakarta.servlet.http.Cookie;
 import java.time.Duration;
 import java.util.List;
@@ -114,6 +115,55 @@ class EmailSignupIntegrationTest extends AuthIntegrationTestBase {
     assertThat(row.get("email_verified_at")).isNotNull();
     assertThat((String) row.get("password_hash")).startsWith("$2").doesNotContain(PASSWORD);
     assertThat(row.get("account_status")).isEqualTo("ACTIVE");
+  }
+
+  @Test
+  void 가입하면_약관_목록에_게시된_처리방침_판을_남기고_새_판이_게시되면_그_판을_남긴다() throws Exception {
+    signup(PASSWORD, "홍길동", requiredTerms());
+    assertThat(signupPrivacyVersion()).isEqualTo("2026-09-01");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM terms_agreement WHERE terms_code = 'PRIVACY'", Long.class))
+        .isZero();
+
+    jdbcTemplate.update("UPDATE app_user SET signup_privacy_version = NULL");
+    TermsFixtures.insert(
+        jdbcTemplate,
+        "PRIVACY",
+        "2026-12-01",
+        "개인정보처리방침",
+        "NOTICE",
+        false,
+        "2026-06-01T00:00:00Z",
+        false,
+        null);
+    TermsFixtures.insert(
+        jdbcTemplate,
+        "PRIVACY",
+        "2099-01-01",
+        "개인정보처리방침",
+        "NOTICE",
+        false,
+        "2099-01-01T00:00:00Z",
+        false,
+        null);
+    String emailTicket = flow.sendAndVerifyEmail("second@example.com");
+    String phoneTicket = flow.sendAndVerifyPhone("010-7777-8888");
+    mockMvc
+        .perform(
+            jsonPost(
+                "/api/auth/signup/email",
+                signupBody(emailTicket, phoneTicket, PASSWORD, "김길동", requiredTerms())))
+        .andExpect(status().isCreated());
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT signup_privacy_version FROM app_user WHERE email = 'second@example.com'",
+                String.class))
+        .isEqualTo("2026-12-01");
+  }
+
+  private String signupPrivacyVersion() {
+    return jdbcTemplate.queryForObject("SELECT signup_privacy_version FROM app_user", String.class);
   }
 
   @Test
