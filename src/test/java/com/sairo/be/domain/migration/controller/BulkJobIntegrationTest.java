@@ -364,7 +364,10 @@ class BulkJobIntegrationTest extends ImportIntegrationTestBase {
         .andExpect(jsonPath("$.items[0].reason").value("VERSION_CONFLICT"))
         .andExpect(jsonPath("$.items[1].reason").value("RESOURCE_NOT_FOUND"))
         .andExpect(jsonPath("$.items[1].name").doesNotExist());
-    mockMvc.perform(jsonPostAs(JOBS + "/" + id + "/retry", "", cookie)).andExpect(status().isOk());
+    assertThat(job(cookie, id).get("retryable").booleanValue()).isFalse();
+    assertError(
+        mockMvc.perform(jsonPostAs(JOBS + "/" + id + "/retry", "", cookie)),
+        ErrorCode.INVALID_TRANSITION);
     assertCounts(job(cookie, id), "COMPLETED", 0, 0, 2, 0);
     assertThat(managerOf(other)).isNull();
   }

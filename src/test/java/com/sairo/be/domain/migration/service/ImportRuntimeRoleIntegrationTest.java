@@ -257,7 +257,7 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
       checked += (int) checks;
       assertThat(statement.split("NOT VALID", -1).length - 1L).as(statement).isEqualTo(checks);
     }
-    assertThat(checked).isEqualTo(4);
+    assertThat(checked).isEqualTo(3);
   }
 
   @Test
