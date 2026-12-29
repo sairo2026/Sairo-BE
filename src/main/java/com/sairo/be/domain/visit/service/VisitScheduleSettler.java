@@ -128,6 +128,9 @@ public class VisitScheduleSettler {
       advanceToApplying(coordination, source, actorMembershipId, reason);
       conclude(coordination, source, actorMembershipId, reason);
     }
+    if (change == Change.CONFIRMED) {
+      return;
+    }
     outcomeService.settle(coordination, source, actorMembershipId, reason);
   }
 
@@ -169,13 +172,17 @@ public class VisitScheduleSettler {
           coordination, revoked.get(), source, actorMembershipId, REVOKED_REASON);
       return;
     }
-    List<ItemRow> items =
-        doubtful.isEmpty() && !staffPolicy.enabled()
-            ? List.of()
-            : itemRepository.listByCoordination(coordination.getId());
+    if (doubtful.isEmpty() && !staffPolicy.enabled()) {
+      coordinationStatusService.move(
+          coordination, CoordinationStatus.CONFIRMED, source, actorMembershipId, reason);
+      return;
+    }
+    List<ItemRow> items = itemRepository.listByCoordination(coordination.getId());
     Set<Long> changedConditions =
         doubtful.stream().map(ApprovalInUse::approvalId).collect(Collectors.toSet());
-    boolean conditionBroken = stateService.breaksCondition(coordination, items, changedConditions);
+    boolean conditionBroken =
+        !changedConditions.isEmpty()
+            && stateService.breaksCondition(coordination, items, changedConditions);
     if (conditionBroken
         || (staffPolicy.enabled()
             && stateService.hasAffected(stateService.states(coordination, items)))) {

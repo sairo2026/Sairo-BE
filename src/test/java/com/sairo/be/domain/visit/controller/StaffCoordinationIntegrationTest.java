@@ -1239,6 +1239,48 @@ class StaffCoordinationIntegrationTest extends VisitSelectionTestBase {
   }
 
   @Test
+  void 전화_확정은_승인을_기다리는_동안_조율을_잡고_있지_않는다() throws Exception {
+    RequestFixture f = requestFixture();
+    String body =
+        confirmBody(f.candidateId(), today().plusDays(3), "10:00", "10:30", approverConsent());
+
+    waiting(
+            () -> lockRow("property_access_approval", f.approvalId(), ""),
+            () -> confirm(f.coordinationId(), body, f.cookie()),
+            () -> lockRow("visit_coordination", f.coordinationId(), " NOWAIT"))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.coordinationStatus").value("CONFIRMED"));
+  }
+
+  @Test
+  void 잠금을_기다리는_사이_담당자가_바뀌면_건너뛰지_않고_충돌로_응답한다() throws Exception {
+    RequestFixture f = requestFixture();
+    ExtraCandidate extra = addCandidateWithApproval(f);
+    long office = f.owner().office().getId();
+    long agent = staffIn(f.owner().office(), OfficeMembershipRole.AGENT).membership().getId();
+
+    ResultActions skipped =
+        waiting(
+            () ->
+                advisoryLock.lockForTransaction(
+                    ScheduleLockKeys.manager(office, f.owner().membership().getId())),
+            () -> skip(f.coordinationId(), extra.candidateId(), f.cookie()),
+            () ->
+                jdbcTemplate.update(
+                    "UPDATE visit_coordination SET manager_membership_id = ? WHERE id = ?",
+                    agent,
+                    f.coordinationId()));
+
+    assertError(skipped, ErrorCode.VERSION_CONFLICT);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT skipped_at IS NULL FROM visit_candidate_property WHERE id = ?",
+                Boolean.class,
+                extra.candidateId()))
+        .isTrue();
+  }
+
+  @Test
   void 다른_조율의_신청을_마감하는_확정은_조율을_번호_순서로_잠근다() throws Exception {
     RequestFixture f = requestFixture();
     long pending = submit(f);
