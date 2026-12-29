@@ -46,6 +46,7 @@ public class TossPaymentGateway implements PaymentGateway {
   private static final Set<String> UNDETERMINED_CODES =
       Set.of(
           "IDEMPOTENT_REQUEST_PROCESSING",
+          "DUPLICATED_ORDER_ID",
           "FAILED_INTERNAL_SYSTEM_PROCESSING",
           "UNKNOWN_PAYMENT_ERROR");
 
@@ -305,7 +306,12 @@ public class TossPaymentGateway implements PaymentGateway {
       return new PaymentResult(PaymentStatus.FAILED, null, ORDER_NOT_FOUND);
     }
     if (reply.status() != 200) {
-      return failureOrVerifying("inquire", reply, null);
+      if (reply.isAccessPolicyDenied()) {
+        logAccessPolicyDenied("inquire", reply);
+      } else {
+        logUndetermined("inquire", reply);
+      }
+      return new PaymentResult(PaymentStatus.VERIFYING, null, null);
     }
     String status = reply.body().path("status").asString("");
     String paymentKey = reply.body().path("paymentKey").asString(null);
@@ -452,6 +458,7 @@ public class TossPaymentGateway implements PaymentGateway {
     }
     boolean undetermined =
         reply.status() >= 500
+            || reply.status() == 408
             || reply.status() == 429
             || UNDETERMINED_CODES.contains(reply.code(""));
     if (undetermined) {

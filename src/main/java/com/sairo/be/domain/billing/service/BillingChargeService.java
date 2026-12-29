@@ -203,7 +203,7 @@ public class BillingChargeService {
         finalResult,
         () ->
             transactionTemplate.execute(
-                status -> apply(invoiceId, prepared.attemptId(), finalResult)));
+                status -> apply(invoiceId, prepared.attemptId(), attemptedAt, finalResult)));
   }
 
   private Instant requireUnsettled(Long invoiceId, Long attemptId) {
@@ -342,10 +342,14 @@ public class BillingChargeService {
                 transactionTemplate.execute(
                     status -> {
                       lockSubscriptionOf(invoiceId);
-                      if (orderNotFound && !senderFinished(invoiceId)) {
+                      if (!senderFinished(invoiceId)) {
                         return null;
                       }
-                      return apply(invoiceId, inFlight.get().attemptId(), result);
+                      return apply(
+                          invoiceId,
+                          inFlight.get().attemptId(),
+                          inFlight.get().attemptedAt(),
+                          result);
                     })));
   }
 
@@ -460,18 +464,12 @@ public class BillingChargeService {
             .filter(BillingCustomer::hasBillingKey)
             .orElseThrow(() -> new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED));
     PgRoute route = chargeRoute(customer.billingKeyProvenance(), invoiceId);
-    int attemptNo = last.map(attempt -> attempt.getAttemptNo() + 1).orElse(1);
-    String orderId = "SAIRO-" + invoiceId + "-" + attemptNo + "-" + tokenGenerator.randomToken(16);
-    String idempotencyKey = tokenGenerator.uuid();
     BillingChargeAttempt attempt =
         attemptRepository.saveAndFlush(
-            BillingChargeAttempt.begin(
-                invoiceId,
-                attemptNo,
-                orderId,
-                idempotencyKey,
-                clock.instant(),
-                route.provenance()));
+            last.filter(BillingChargeAttempt::isOrderNotFound)
+                .filter(missing -> missing.provenance().equals(route.provenance()))
+                .map(this::sameOrderAgain)
+                .orElseGet(() -> newOrder(invoiceId, last, route.provenance())));
     invoice.markProcessing();
     invoiceRepository.saveAndFlush(invoice);
     return new Prepared(
@@ -480,10 +478,27 @@ public class BillingChargeService {
         new ChargeCommand(
             billingKeyCipher.decrypt(customer.getBillingKeyEncrypted()),
             customer.getTossCustomerKey(),
-            orderId,
+            attempt.getPgOrderId(),
             invoice.getAmount(),
             ORDER_NAME,
-            idempotencyKey));
+            attempt.getIdempotencyKey()));
+  }
+
+  private BillingChargeAttempt sameOrderAgain(BillingChargeAttempt missing) {
+    missing.resend(clock.instant());
+    return missing;
+  }
+
+  private BillingChargeAttempt newOrder(
+      Long invoiceId, Optional<BillingChargeAttempt> last, PgProvenance provenance) {
+    int attemptNo = last.map(attempt -> attempt.getAttemptNo() + 1).orElse(1);
+    return BillingChargeAttempt.begin(
+        invoiceId,
+        attemptNo,
+        "SAIRO-" + invoiceId + "-" + attemptNo + "-" + tokenGenerator.randomToken(16),
+        tokenGenerator.uuid(),
+        clock.instant(),
+        provenance);
   }
 
   /**
@@ -520,12 +535,22 @@ public class BillingChargeService {
     }
   }
 
-  private ChargeOutcome apply(Long invoiceId, Long attemptId, PaymentResult result) {
+  private ChargeOutcome apply(
+      Long invoiceId, Long attemptId, Instant sentAt, PaymentResult result) {
     Long subscriptionId = lockSubscriptionOf(invoiceId);
     BillingInvoice invoice = invoiceRepository.findById(invoiceId).orElseThrow();
     BillingChargeAttempt attempt = attemptRepository.findById(attemptId).orElseThrow();
-    if (!attempt.isInFlight()) {
+    boolean approvedLate = result.status() == PaymentStatus.SUCCEEDED && attempt.isOrderNotFound();
+    if (approvedLate && !invoice.isUnpaid()) {
+      log.error(
+          "주문 없음으로 닫힌 결제가 늦게 승인됐지만 청구서에 반영할 수 없습니다. invoiceId={} reason=late_approval", invoiceId);
+    }
+    if (!attempt.isInFlight() && !(approvedLate && invoice.isUnpaid())) {
       // 같은 시도를 다른 작업자가 이미 확정했다. 다시 반영하면 안내와 구독 기간이 중복된다.
+      return new ChargeOutcome(invoice.getStatus(), null, invoiceId);
+    }
+    if (result.status() != PaymentStatus.SUCCEEDED && !attempt.getAttemptedAt().equals(sentAt)) {
+      log.warn("다시 보낸 주문의 이전 요청 결과라 반영하지 않습니다. invoiceId={}", invoiceId);
       return new ChargeOutcome(invoice.getStatus(), null, invoiceId);
     }
     Subscription subscription = subscriptionRepository.findById(subscriptionId).orElseThrow();
@@ -563,7 +588,10 @@ public class BillingChargeService {
         }
         if (transitions.isPastDue(subscription)) {
           invoice.markFailed(
-              FailureCategories.nextRetryAt(invoice.getDueAt(), attempt.getAttemptNo(), category));
+              attempt.isOrderNotFound()
+                  ? FailureCategories.nextResendAt(invoice.getDueAt(), attempt.getAttemptedAt())
+                  : FailureCategories.nextRetryAt(
+                      invoice.getDueAt(), attempt.getAttemptNo(), category));
           if (attempt.getAttemptNo() == 1) {
             noticeDispatcher.paymentFailed(
                 invoice.getOfficeId(), invoice.getAmount(), FailureCategories.label(category));

@@ -223,12 +223,12 @@ public class ImportSupportPaymentService {
         status -> {
           ImportSupportRequest request =
               requestRepository.findForUpdateById(attempt.requestId()).orElseThrow();
+          if (inquired
+              && !advisoryLock.tryLockForTransaction(
+                  PaymentSendLock.importSupport(attempt.requestId()))) {
+            return PaymentStatus.VERIFYING;
+          }
           if (result.status() == PaymentStatus.FAILED) {
-            if (inquired
-                && !advisoryLock.tryLockForTransaction(
-                    PaymentSendLock.importSupport(attempt.requestId()))) {
-              return PaymentStatus.VERIFYING;
-            }
             return payments.finish(attempt, "FAILED", ErrorCode.PAYMENT_FAILED.name())
                 ? PaymentStatus.FAILED
                 : recorded(request);
