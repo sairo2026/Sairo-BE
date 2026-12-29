@@ -175,7 +175,7 @@ public class QuickRecordService {
 
   private Long createCustomerRow(StaffPrincipal principal, JsonNode body) {
     String name = CustomerInput.optionalText(body, "name", InputRules.NAME_MAX, true);
-    String phone = CustomerInput.optionalText(body, "phone", 30, true);
+    String phone = CustomerInput.optionalText(body, "phone", 30, false);
     if (name == null && phone == null) {
       throw CustomerInput.invalid("name", FieldErrorCode.REQUIRED, "이름이나 연락처 중 하나는 입력해 주세요.");
     }
