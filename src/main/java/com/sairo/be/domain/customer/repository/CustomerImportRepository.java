@@ -207,7 +207,11 @@ public class CustomerImportRepository {
         .sql(
             "SELECT c.version, c.deleted_at IS NOT NULL,"
                 + " EXISTS (SELECT 1 FROM contract_party WHERE customer_id = c.id),"
-                + " EXISTS (SELECT 1 FROM visit_coordination WHERE customer_id = c.id),"
+                + " EXISTS (SELECT 1 FROM visit_coordination WHERE customer_id = c.id)"
+                + " OR EXISTS (SELECT 1 FROM guest_email_suppression WHERE office_id ="
+                + " c.office_id AND customer_id = c.id)"
+                + " OR EXISTS (SELECT 1 FROM guest_email_delivery_feedback WHERE office_id ="
+                + " c.office_id AND customer_id = c.id),"
                 + " EXISTS (SELECT 1 FROM property_owner_occupant WHERE customer_id = c.id)"
                 + " OR EXISTS (SELECT 1 FROM customer_property_interest WHERE customer_id = c.id)"
                 + " OR EXISTS (SELECT 1 FROM customer_demand_condition WHERE customer_id = c.id)"
