@@ -60,6 +60,7 @@ public class MembershipDecisionService {
   private final OfficeWriteRestriction writeRestriction;
   private final Clock clock;
   private final String frontendBaseUrl;
+  private final InternalTestOfficeMembers internalTestOffices;
 
   public MembershipDecisionService(
       MembershipRecordRepository repository,
@@ -76,6 +77,7 @@ public class MembershipDecisionService {
       ContractAssignments contractAssignments,
       MemberWorkHandoverService workHandoverService,
       OfficeWriteRestriction writeRestriction,
+      InternalTestOfficeMembers internalTestOffices,
       @Value("${app.frontend-base-url:http://localhost:3000}") String frontendBaseUrl) {
     this.repository = repository;
     this.historyRepository = historyRepository;
@@ -91,6 +93,7 @@ public class MembershipDecisionService {
     this.contractAssignments = contractAssignments;
     this.workHandoverService = workHandoverService;
     this.writeRestriction = writeRestriction;
+    this.internalTestOffices = internalTestOffices;
     this.frontendBaseUrl = frontendBaseUrl;
   }
 
@@ -119,9 +122,9 @@ public class MembershipDecisionService {
     Row row = lockInOffice(owner, membershipId);
     Instant now = clock.instant();
     requireDecidable(row, now);
-    if (internalTestOffice(owner.officeId())
+    if (internalTestOffices.isInternalTest(owner.officeId())
         && (row.requestSource() != OfficeRequestSource.INVITE
-            || !designatedInternalTestStaff(owner.officeId(), row.userId())
+            || !internalTestOffices.isDesignatedStaff(owner.officeId(), row.userId())
             || (legalIdentity != null && legalIdentity != MemberLegalIdentity.UNCONFIRMED))) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
@@ -209,9 +212,9 @@ public class MembershipDecisionService {
             .query(Long.class)
             .optional()
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    if (internalTestOffice(owner.officeId())
+    if (internalTestOffices.isInternalTest(owner.officeId())
         && (!MembershipRules.isGenericStaff(request.role())
-            || !designatedInternalTestStaff(owner.officeId(), targetUserId))) {
+            || !internalTestOffices.isDesignatedStaff(owner.officeId(), targetUserId))) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
     advisoryLock.lockForTransaction("membership:user:" + targetUserId);
@@ -253,30 +256,6 @@ public class MembershipDecisionService {
     return MembershipMapper.toInvitation(repository.find(id).orElseThrow());
   }
 
-  private boolean internalTestOffice(long officeId) {
-    return jdbcClient
-        .sql(
-            "SELECT internal_test_id IS NOT NULL OR billing_internal_test_office(id) FROM office"
-                + " WHERE id = :office")
-        .param("office", officeId)
-        .query(Boolean.class)
-        .optional()
-        .orElse(false);
-  }
-
-  private boolean designatedInternalTestStaff(long officeId, long userId) {
-    return jdbcClient
-        .sql(
-            """
-            SELECT EXISTS (SELECT 1 FROM internal_test_office_application
-              WHERE office_id = :office AND staff_user_id = :user AND decision = 'APPROVED')
-            """)
-        .param("office", officeId)
-        .param("user", userId)
-        .query(Boolean.class)
-        .single();
-  }
-
   private void requireApprovedOwner(StaffPrincipal owner) {
     Row caller = repository.find(owner.membershipId()).orElse(null);
     if (caller == null
@@ -314,8 +293,12 @@ public class MembershipDecisionService {
   @Transactional
   public MembershipInvitationResponse resendInvitation(StaffPrincipal owner, Long membershipId) {
     requireWritable(owner);
+    advisoryLock.lockSharedForTransaction("billing:internal-test-office:" + owner.officeId());
     Row row = lockInOffice(owner, membershipId);
     requireInvitePending(row);
+    if (internalTestOffices.isClosedTo(owner.officeId(), row.userId())) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
     Instant now = clock.instant();
     repository.extendInvitation(membershipId, now.plus(MembershipRules.INVITATION_VALIDITY), now);
     String email =

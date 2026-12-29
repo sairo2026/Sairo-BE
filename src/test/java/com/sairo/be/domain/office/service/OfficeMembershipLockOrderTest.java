@@ -136,6 +136,7 @@ class OfficeMembershipLockOrderTest {
             mock(ContractAssignments.class),
             handover,
             mock(OfficeWriteRestriction.class),
+            mock(InternalTestOfficeMembers.class),
             "http://localhost");
     when(repository.lock(TARGET)).thenReturn(Optional.empty());
     catchThrowable(() -> service.approve(owner, TARGET));
@@ -225,6 +226,7 @@ class OfficeMembershipLockOrderTest {
             mock(ContractAssignments.class),
             handover,
             mock(OfficeWriteRestriction.class),
+            mock(InternalTestOfficeMembers.class),
             "http://localhost");
     catchThrowable(
         () ->
@@ -251,6 +253,7 @@ class OfficeMembershipLockOrderTest {
             mock(LegalNoticeService.class),
             publisher,
             mock(com.sairo.be.global.support.RequestRateLimiter.class),
+            mock(InternalTestOfficeMembers.class),
             CLOCK);
     MembershipRecordRepository.Row row = mock(MembershipRecordRepository.Row.class);
     when(row.officeId()).thenReturn(OFFICE);
