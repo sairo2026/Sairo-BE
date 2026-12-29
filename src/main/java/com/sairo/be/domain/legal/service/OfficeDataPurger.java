@@ -88,6 +88,11 @@ public class OfficeDataPurger {
           new Step("task", "office_id = :o", null),
           new Step("work_assignment_event", "office_id = :o", null),
           new Step("work_share", "office_id = :o", null),
+          new Step(
+              "work_delegation_item",
+              "delegation_id IN (SELECT id FROM work_delegation WHERE office_id = :o)",
+              null),
+          new Step("work_delegation", "office_id = :o", null),
           new Step("quick_record", "office_id = :o", null),
           new Step("recent_record", "office_id = :o", null),
           new Step("view_preference", "office_id = :o", null),

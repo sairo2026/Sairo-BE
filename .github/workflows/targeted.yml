@@ -58,6 +58,8 @@ jobs:
             com.sairo.be.global.error.ErrorCodeTest
             com.sairo.be.global.security.access.*
             com.sairo.be.domain.legal.service.OfficeDataPurger*
+            com.sairo.be.domain.auth.controller.WithdrawalHandover*
+            com.sairo.be.domain.visit.controller.DeputyAssignment*
             com.sairo.be.domain.property.entity.*
             com.sairo.be.domain.property.controller.PropertyCategory*
             com.sairo.be.domain.property.controller.PropertyLifecycle*

@@ -18,6 +18,6 @@ public class WorkFeatureController {
   @Operation(summary = "업무 기능 제공 여부", description = "true인 기능만 화면에 보인다. 권한은 각 API가 따로 검사한다.")
   @GetMapping("/api/work/features")
   public WorkFeaturesResponse features() {
-    return new WorkFeaturesResponse(true, true, true, true, true, true, false, false, false, false);
+    return new WorkFeaturesResponse(true, true, true, true, true, true, true, false, false, false);
   }
 }

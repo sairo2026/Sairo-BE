@@ -32,6 +32,8 @@ public class WorkAssignmentEvents {
       case "CUSTOMER" -> "customer";
       case "PROPERTY" -> "property";
       case "TASK" -> "task";
+      case "CONTRACT" -> "contract";
+      case "VISIT" -> "visit_coordination";
       default -> throw new IllegalArgumentException(targetType);
     };
   }
@@ -106,8 +108,8 @@ public class WorkAssignmentEvents {
             .sql(
                 "INSERT INTO work_assignment_event (office_id, target_type, target_id, action,"
                     + " from_membership_id, to_membership_id, origin_membership_id,"
-                    + " actor_membership_id, created_at) SELECT :office, :type, :id, :action, :from,"
-                    + " :to, :origin, :actor, :now WHERE EXISTS (SELECT 1 FROM "
+                    + " actor_membership_id, created_at) SELECT :office, :type, :id, :action,"
+                    + " :from, :to, :origin, :actor, :now WHERE EXISTS (SELECT 1 FROM "
                     + targetTable(targetType)
                     + " WHERE id = :id AND office_id = :office)")
             .param("office", officeId)
