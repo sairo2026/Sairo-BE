@@ -29,6 +29,7 @@ public class ImportRowNormalizer {
 
   public static final String PYEONG_TO_SQM = "PYEONG_TO_SQM";
   public static final String MAN_WON_TO_WON = "MAN_WON_TO_WON";
+  public static final String KOREAN_AMOUNT_TO_WON = "KOREAN_AMOUNT_TO_WON";
 
   private static final String LEADING_ZERO_MESSAGE =
       "앞자리 0이 빠진 휴대전화 번호로 보입니다. 원본과 대조해 전화번호가 맞으면 앞에 0이 있는 올바른 번호로 고쳐 주세요."
@@ -593,6 +594,16 @@ public class ImportRowNormalizer {
     String compact = trimmed.replace(",", "").replaceAll("\\s+", "");
     Matcher matcher = (money ? MONEY : AREA).matcher(compact);
     if (malformed || !matcher.matches()) {
+      BigDecimal korean = money ? ImportAmounts.readKorean(trimmed).orElse(null) : null;
+      if (korean != null) {
+        if (korean.compareTo(MAX_MONEY) > 0) {
+          warnings.add(error("OUT_OF_RANGE", field, "금액이 너무 큽니다."));
+          return null;
+        }
+        long won = korean.longValueExact();
+        conversions.add(new UnitConversion(field, raw, won, KOREAN_AMOUNT_TO_WON));
+        return won;
+      }
       warnings.add(error("INVALID_NUMBER", field, "숫자로 해석할 수 없습니다."));
       return null;
     }
@@ -600,6 +611,11 @@ public class ImportRowNormalizer {
     String unit = matcher.group(2) == null ? "" : matcher.group(2).toLowerCase(Locale.ROOT);
     String hint = column == null ? "" : column;
     if (money) {
+      if (unit.isEmpty() && number.signum() != 0 && ImportAmounts.headerUnitUnclear(column)) {
+        warnings.add(
+            error("AMOUNT_UNIT_UNCLEAR", field, "열 이름의 금액 단위를 원이나 만원으로 읽을 수 없어 저장하지 않았습니다."));
+        return null;
+      }
       boolean manWon = unit.startsWith("만") || (unit.isEmpty() && hint.contains("만원"));
       if (manWon) {
         BigDecimal exact = number.multiply(MAN_WON);
