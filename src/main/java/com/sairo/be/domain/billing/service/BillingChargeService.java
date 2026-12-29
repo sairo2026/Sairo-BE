@@ -61,6 +61,8 @@ public class BillingChargeService {
    */
   static final Duration ORDER_NOT_FOUND_CONFIRM_AFTER = Duration.ofHours(1);
 
+  static final Duration SEND_WITHIN = Duration.ofSeconds(30);
+
   private final BillingInvoiceRepository invoiceRepository;
   private final BillingChargeAttemptRepository attemptRepository;
   private final SubscriptionRepository subscriptionRepository;
@@ -148,7 +150,7 @@ public class BillingChargeService {
         paymentSendLock.hold(PaymentSendLock.billingInvoice(invoiceId))) {
       Prepared prepared =
           transactionTemplate.execute(status -> prepare(invoiceId, firstPayment, request, mode));
-      return sendAndApply(invoiceId, prepared);
+      return sendAndApply(held, invoiceId, prepared);
     }
   }
 
@@ -164,13 +166,18 @@ public class BillingChargeService {
                 validateLockedSubscription.run();
                 return prepare(invoiceId, false, null, ScheduledMode.NONE);
               });
-      return sendAndApply(invoiceId, prepared);
+      return sendAndApply(held, invoiceId, prepared);
     }
   }
 
-  private ChargeOutcome sendAndApply(Long invoiceId, Prepared prepared) {
-    transactionTemplate.executeWithoutResult(
-        status -> requireStillSendable(invoiceId, prepared.attemptId()));
+  private ChargeOutcome sendAndApply(PaymentSendLock.Held held, Long invoiceId, Prepared prepared) {
+    Instant attemptedAt =
+        transactionTemplate.execute(status -> requireUnsettled(invoiceId, prepared.attemptId()));
+    held.requireStillHeld();
+    if (!clock.instant().isBefore(attemptedAt.plus(SEND_WITHIN))) {
+      log.warn("만든 지 오래된 결제 시도라 승인 요청을 보내지 않습니다. invoiceId={} reason=stale_attempt", invoiceId);
+      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+    }
     PaymentResult result;
     try {
       result = prepared.route().gateway().charge(prepared.command());
@@ -199,14 +206,14 @@ public class BillingChargeService {
                 status -> apply(invoiceId, prepared.attemptId(), finalResult)));
   }
 
-  private void requireStillSendable(Long invoiceId, Long attemptId) {
+  private Instant requireUnsettled(Long invoiceId, Long attemptId) {
     lockSubscriptionOf(invoiceId);
     BillingChargeAttempt attempt = attemptRepository.findById(attemptId).orElseThrow();
-    if (attempt.getResult() != AttemptResult.PROCESSING
-        || !attempt.getAttemptedAt().isAfter(clock.instant().minus(STALE_PROCESSING_AFTER))) {
-      log.warn("회수 대상이 된 결제 시도라 승인 요청을 보내지 않습니다. invoiceId={} reason=stale_attempt", invoiceId);
+    if (attempt.getResult() != AttemptResult.PROCESSING) {
+      log.warn("이미 회수된 결제 시도라 승인 요청을 보내지 않습니다. invoiceId={} reason=settled_attempt", invoiceId);
       throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
     }
+    return attempt.getAttemptedAt();
   }
 
   private Long lockSubscriptionOf(Long invoiceId) {

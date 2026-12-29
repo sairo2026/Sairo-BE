@@ -206,7 +206,21 @@ public class OfficeDataPurger {
     if (returnActive) {
       reasons.add("반환권한 유효 기간 중");
     }
+    if (unsettledImportSupportPayment(officeId)) {
+      reasons.add("결과를 확인 중인 도입 지원 결제 있음");
+    }
     return reasons;
+  }
+
+  private boolean unsettledImportSupportPayment(long officeId) {
+    return Boolean.TRUE.equals(
+        jdbcClient
+            .sql(
+                "SELECT EXISTS (SELECT 1 FROM system_job_run WHERE job_name ="
+                    + " 'import-support-payment' AND office_id = :o AND status = 'RUNNING')")
+            .param("o", officeId)
+            .query(Boolean.class)
+            .single());
   }
 
   /** 사무소 업무 데이터를 지우고 지운 행 수를 돌려준다. 호출한 쪽 트랜잭션에서 실행한다. */
