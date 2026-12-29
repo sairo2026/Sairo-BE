@@ -263,17 +263,16 @@ class ContractRecordIntegrationTest extends ContractIntegrationTestBase {
   void 계약_등록과_중개보수_청구와_대금_예정은_같은_멱등_키로_다시_보내면_새로_만들지_않는다() throws Exception {
     String contractBody = sale(ownerMembership, today().minusDays(3), "");
     String contractsUrl = "/api/properties/" + property + "/contracts";
-    long id = keyedPost(contractsUrl, contractBody, "contract-key-1").get("contractId").longValue();
-    assertThat(
-            keyedPost(contractsUrl, contractBody, "contract-key-1").get("contractId").longValue())
-        .isEqualTo(id);
+    JsonNode contract = keyedPost(contractsUrl, contractBody, "contract-key-1");
+    long id = contract.get("contractId").longValue();
+    assertThat(keyedPost(contractsUrl, contractBody, "contract-key-1")).isEqualTo(contract);
     assertThat(longValue("SELECT count(*) FROM contract WHERE id = ?", id)).isEqualTo(1);
 
     long seller = partyId(id, "sellerLandlordParties", 0);
     String feesUrl = "/api/contracts/" + id + "/fees";
     String feeBody = feeBody("SELLER_LANDLORD", seller, 1_000_000, 100_000);
-    long feeId = keyedPost(feesUrl, feeBody, "fee-key-1").get("feeId").longValue();
-    assertThat(keyedPost(feesUrl, feeBody, "fee-key-1").get("feeId").longValue()).isEqualTo(feeId);
+    JsonNode fee = keyedPost(feesUrl, feeBody, "fee-key-1");
+    assertThat(keyedPost(feesUrl, feeBody, "fee-key-1")).isEqualTo(fee);
     assertThat(longValue("SELECT count(*) FROM contract_fee")).isEqualTo(1);
     mockMvc
         .perform(
@@ -287,11 +286,17 @@ class ContractRecordIntegrationTest extends ContractIntegrationTestBase {
         "{\"installmentType\":\"DEPOSIT\",\"sequenceNo\":1,\"scheduledDate\":\""
             + today()
             + "\",\"scheduledAmount\":30000000}";
-    long scheduleId =
-        keyedPost(scheduleUrl, scheduleBody, "schedule-key-1").get("scheduleId").longValue();
-    assertThat(keyedPost(scheduleUrl, scheduleBody, "schedule-key-1").get("scheduleId").longValue())
-        .isEqualTo(scheduleId);
+    JsonNode schedule = keyedPost(scheduleUrl, scheduleBody, "schedule-key-1");
+    assertThat(keyedPost(scheduleUrl, scheduleBody, "schedule-key-1")).isEqualTo(schedule);
     assertThat(longValue("SELECT count(*) FROM contract_payment_schedule")).isEqualTo(1);
+
+    String payUrl =
+        "/api/payment-schedules/" + schedule.get("scheduleId").longValue() + "/transactions";
+    String payBody = "{\"actualAmount\":30000000,\"actualDate\":\"" + today() + "\"}";
+    JsonNode payment = keyedPost(payUrl, payBody, "payment-key-1");
+    assertThat(payment.get("confirmedAt").asString()).endsWith("+09:00");
+    assertThat(keyedPost(payUrl, payBody, "payment-key-1")).isEqualTo(payment);
+    assertThat(longValue("SELECT count(*) FROM contract_payment_transaction")).isEqualTo(1);
   }
 
   @Test
