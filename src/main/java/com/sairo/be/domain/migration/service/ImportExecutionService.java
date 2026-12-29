@@ -28,7 +28,7 @@ public class ImportExecutionService {
   private final ImportGuard guard;
   private final ImportBatchRepository batchRepository;
   private final ImportRowResultRepository rowResultRepository;
-  private final ImportQuotaService quotaService;
+  private final ImportTechnicalProtection technicalProtection;
   private final ImportJobExecutor jobExecutor;
   private final ImportRunService runService;
   private final AdvisoryLock advisoryLock;
@@ -40,7 +40,7 @@ public class ImportExecutionService {
       ImportGuard guard,
       ImportBatchRepository batchRepository,
       ImportRowResultRepository rowResultRepository,
-      ImportQuotaService quotaService,
+      ImportTechnicalProtection technicalProtection,
       ImportJobExecutor jobExecutor,
       ImportRunService runService,
       AdvisoryLock advisoryLock,
@@ -51,7 +51,7 @@ public class ImportExecutionService {
     this.guard = guard;
     this.batchRepository = batchRepository;
     this.rowResultRepository = rowResultRepository;
-    this.quotaService = quotaService;
+    this.technicalProtection = technicalProtection;
     this.jobExecutor = jobExecutor;
     this.runService = runService;
     this.advisoryLock = advisoryLock;
@@ -77,8 +77,7 @@ public class ImportExecutionService {
     }
     guard.requireFileAvailable(batch);
     guard.requireVersionIfPresent(batch, expectedVersion);
-    quotaService.requireAvailable(principal.officeId());
-    quotaService.requireExecutionSlot(principal.officeId());
+    technicalProtection.requireExecutionSlot(principal.officeId());
     fileReader.requireNoSensitiveMapping(fileReader.latestMapping(batch));
     if (managingMembershipId != null
         && (managingMembershipId <= 0 || batch.getTargetType() != ImportTargetType.PROPERTY)) {
@@ -123,7 +122,7 @@ public class ImportExecutionService {
     if (total - finished <= 0) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    quotaService.requireExecutionSlot(principal.officeId());
+    technicalProtection.requireExecutionSlot(principal.officeId());
     if (managingMembershipId != null
         && (managingMembershipId <= 0 || batch.getTargetType() != ImportTargetType.PROPERTY)) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);

@@ -7,17 +7,21 @@ import java.util.List;
 
 @Schema(
     description =
-        "이전 실행 이력과 이번 달 잔여 횟수. page 또는 size를 보낸 요청에만 page, size, totalElements, hasNext가 함께 온다.")
+        "이전 실행 이력. 월 실행 횟수 제한은 없다. page 또는 size를 보낸 요청에만 page, size, totalElements, hasNext가 함께"
+            + " 온다.")
 public record ImportBatchListResponse(
     List<Item> items,
-    int remainingThisMonth,
+    @Schema(description = "옛 화면을 위한 고정값. monthlyLimitUnlimited가 true이면 쓰지 않는다.")
+        int remainingThisMonth,
+    @Schema(description = "월 실행 횟수 제한이 없으면 true") boolean monthlyLimitUnlimited,
     @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true) Integer page,
     @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true) Integer size,
     @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true) Long totalElements,
     @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(nullable = true) Boolean hasNext) {
 
-  public ImportBatchListResponse(List<Item> items, int remainingThisMonth) {
-    this(items, remainingThisMonth, null, null, null, null);
+  public ImportBatchListResponse(
+      List<Item> items, int remainingThisMonth, boolean monthlyLimitUnlimited) {
+    this(items, remainingThisMonth, monthlyLimitUnlimited, null, null, null, null);
   }
 
   public record Item(

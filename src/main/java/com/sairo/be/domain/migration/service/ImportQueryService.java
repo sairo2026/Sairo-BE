@@ -34,21 +34,18 @@ public class ImportQueryService {
   private final ImportBatchJdbcRepository jdbcRepository;
   private final ImportRowResultRepository rowResultRepository;
   private final ImportSupportLinkRepository supportLinkRepository;
-  private final ImportQuotaService quotaService;
 
   public ImportQueryService(
       ImportGuard guard,
       ImportBatchRepository batchRepository,
       ImportBatchJdbcRepository jdbcRepository,
       ImportRowResultRepository rowResultRepository,
-      ImportSupportLinkRepository supportLinkRepository,
-      ImportQuotaService quotaService) {
+      ImportSupportLinkRepository supportLinkRepository) {
     this.guard = guard;
     this.batchRepository = batchRepository;
     this.jdbcRepository = jdbcRepository;
     this.rowResultRepository = rowResultRepository;
     this.supportLinkRepository = supportLinkRepository;
-    this.quotaService = quotaService;
   }
 
   @Transactional(readOnly = true)
@@ -70,7 +67,8 @@ public class ImportQueryService {
     if (offset >= total) {
       return new ImportBatchListResponse(
           List.of(),
-          quotaService.remaining(principal.officeId()),
+          ImportMonthlyPolicy.LEGACY_REMAINING,
+          ImportMonthlyPolicy.UNLIMITED,
           pageQuery.page(),
           pageQuery.size(),
           total,
@@ -93,13 +91,19 @@ public class ImportQueryService {
         batches.stream()
             .map(batch -> ImportBatchMapper.toListItem(batch, support.get(batch.getId())))
             .toList();
-    int remaining = quotaService.remaining(principal.officeId());
     if (pageQuery == null) {
-      return new ImportBatchListResponse(items, remaining);
+      return new ImportBatchListResponse(
+          items, ImportMonthlyPolicy.LEGACY_REMAINING, ImportMonthlyPolicy.UNLIMITED);
     }
     boolean hasNext = (long) pageQuery.page() * pageQuery.size() + items.size() < total;
     return new ImportBatchListResponse(
-        items, remaining, pageQuery.page(), pageQuery.size(), total, hasNext);
+        items,
+        ImportMonthlyPolicy.LEGACY_REMAINING,
+        ImportMonthlyPolicy.UNLIMITED,
+        pageQuery.page(),
+        pageQuery.size(),
+        total,
+        hasNext);
   }
 
   @Transactional(readOnly = true)

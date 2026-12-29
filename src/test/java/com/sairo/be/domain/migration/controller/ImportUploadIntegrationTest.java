@@ -13,7 +13,7 @@ import static org.hamcrest.Matchers.matchesPattern;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.sairo.be.domain.migration.service.ImportQuotaService;
+import com.sairo.be.domain.migration.service.ImportMonthlyPolicy;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
@@ -92,7 +92,8 @@ class ImportUploadIntegrationTest extends ImportIntegrationTestBase {
         .isEqualTo(1);
     assertThat(
             jdbcTemplate.queryForObject(
-                "SELECT response_body::text FROM idempotency_record WHERE operation = 'POST /api/import-batches'",
+                "SELECT response_body::text FROM idempotency_record WHERE operation = 'POST"
+                    + " /api/import-batches'",
                 String.class))
         .isEqualTo(Long.toString(batchId));
     confirmMapping(cookie, batchId, CUSTOMER_MAPPING);
@@ -108,7 +109,7 @@ class ImportUploadIntegrationTest extends ImportIntegrationTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.items.length()").value(1))
         .andExpect(jsonPath("$.items[0].batchId").value(batchId))
-        .andExpect(jsonPath("$.remainingThisMonth").value(ImportQuotaService.MONTHLY_LIMIT - 1));
+        .andExpect(jsonPath("$.remainingThisMonth").value(ImportMonthlyPolicy.LEGACY_REMAINING));
     assertError(
         mockMvc.perform(authedGet("/api/import-batches/" + batchId, cookieOf(another))),
         ErrorCode.RESOURCE_NOT_FOUND);
@@ -177,9 +178,9 @@ class ImportUploadIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 월_한도를_다_쓴_대표도_파일은_올릴_수_있다() throws Exception {
+  void 이번_달_실행이_많아도_파일을_올릴_수_있다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
-    useUpMonthlyQuota(owner, ImportQuotaService.MONTHLY_LIMIT);
+    useUpMonthlyQuota(owner, ImportMonthlyPolicy.LEGACY_REMAINING);
 
     mockMvc
         .perform(uploadRequest(cookieOf(owner), "고객.csv", customerCsv("1,홍길동,,,"), "CUSTOMER"))

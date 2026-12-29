@@ -3,7 +3,7 @@ package com.sairo.be.perf;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.sairo.be.domain.migration.service.ImportQuotaService;
+import com.sairo.be.domain.migration.service.ImportMonthlyPolicy;
 import com.sairo.be.domain.migration.service.parser.SpreadsheetParser;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.support.AuthFlowSupport;
@@ -30,7 +30,7 @@ class AssistedImportScaleIntegrationTest extends SupportIntegrationTestBase {
     var staff = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(staff);
     long operator = insertOperator("합성 이전담당");
-    useUpMonthlyQuota(staff, ImportQuotaService.MONTHLY_LIMIT);
+    useUpMonthlyQuota(staff, ImportMonthlyPolicy.LEGACY_REMAINING);
     Instant started = Instant.now();
 
     for (int offset = 0; offset < total; offset += SpreadsheetParser.MAX_ROWS) {

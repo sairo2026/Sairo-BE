@@ -170,23 +170,4 @@ public class ImportBatchJdbcRepository {
             .single();
     return running == null ? 0 : running;
   }
-
-  public int countQuotaUsed(long officeId, Instant monthStart, Instant monthEnd) {
-    Integer used =
-        jdbcClient
-            .sql(
-                "SELECT count(*) FROM import_batch b WHERE b.office_id = :officeId"
-                    + " AND COALESCE(b.executed_at, b.updated_at) >= :start"
-                    + " AND COALESCE(b.executed_at, b.updated_at) < :end"
-                    + " AND (b.status = 'EXECUTING' OR b.cancelled_count >= 1"
-                    + " OR b.cancellable_until IS NOT NULL)"
-                    + " AND NOT EXISTS (SELECT 1 FROM import_support_request r WHERE"
-                    + " r.import_batch_id = b.id AND r.status NOT IN ('CANCELLED','REJECTED'))")
-            .param("officeId", officeId)
-            .param("start", Timestamp.from(monthStart))
-            .param("end", Timestamp.from(monthEnd))
-            .query(Integer.class)
-            .single();
-    return used == null ? 0 : used;
-  }
 }
