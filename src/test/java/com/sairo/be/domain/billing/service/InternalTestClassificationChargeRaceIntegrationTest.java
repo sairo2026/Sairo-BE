@@ -910,11 +910,12 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     long invoiceId = invoice(due, "UNBILLED");
     gateway.respondWith(PaymentStatus.VERIFYING);
     chargeService.chargeScheduledRenewal(invoiceId);
-    for (String overdue : List.of("1 hour", "4 hours")) {
+    for (String sentAfterDue : List.of("30 minutes", "2 hours")) {
       gateway.forgetOrder(orderOf(invoiceId));
-      ageAttempts(Duration.ofHours(2));
       jdbcTemplate.update(
-          "UPDATE billing_invoice SET due_at = now() - CAST(? AS interval)", overdue);
+          "UPDATE billing_charge_attempt a SET attempted_at = i.due_at + CAST(? AS interval)"
+              + " FROM billing_invoice i WHERE i.id = a.invoice_id",
+          sentAfterDue);
       jobService.runReconciliation();
       assertThat(
               count(
@@ -922,7 +923,8 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
                       + " FROM billing_invoice WHERE id = ?",
                   invoiceId))
           .isEqualTo(
-              ("1 hour".equals(overdue) ? Duration.ofHours(1) : Duration.ofDays(3)).toSeconds());
+              ("2 hours".equals(sentAfterDue) ? Duration.ofDays(3) : Duration.ofHours(1))
+                  .toSeconds());
       makeRetryDue();
       jobService.runRetries(Instant.now());
       assertThat(invoiceStatus(invoiceId)).isEqualTo("VERIFYING");
