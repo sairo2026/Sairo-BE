@@ -62,7 +62,7 @@ class CustomerFilterSnapshotIntegrationTest extends CustomerIntegrationTestBase 
               return rows;
             })
         .when(filterRepository)
-        .find(any(), any(), anyInt(), anyInt());
+        .find(any(), any(), any(), anyInt(), anyInt());
 
     List<String> found = new ArrayList<>();
     String cursor = "";
