@@ -2,6 +2,7 @@ package com.sairo.be.domain.contract.service;
 
 import com.sairo.be.domain.billing.service.SystemJobRunService;
 import com.sairo.be.domain.billing.service.SystemJobSkipped;
+import com.sairo.be.domain.contract.entity.ContractNoticeKind;
 import com.sairo.be.domain.contract.repository.ContractExpiryNoticeRepository;
 import com.sairo.be.domain.contract.repository.ContractExpiryNoticeRepository.Target;
 import com.sairo.be.domain.home.entity.NotificationTargetType;
@@ -11,6 +12,7 @@ import com.sairo.be.global.port.NotificationPublisher.Notice;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -38,13 +40,18 @@ public class ContractExpiryNoticeService {
   private final SystemJobRunService jobRunService;
   private final ContractSupport support;
   private final TransactionTemplate transactionTemplate;
+  private final ContractNoticeTimings timings;
+
+  private record Due(Target target, long daysLeft, int stage) {}
 
   public ContractExpiryNoticeService(
       ContractExpiryNoticeRepository repository,
       NotificationPublisher publisher,
       SystemJobRunService jobRunService,
       ContractSupport support,
-      TransactionTemplate transactionTemplate) {
+      TransactionTemplate transactionTemplate,
+      ContractNoticeTimings timings) {
+    this.timings = timings;
     this.repository = repository;
     this.publisher = publisher;
     this.jobRunService = jobRunService;
@@ -56,26 +63,43 @@ public class ContractExpiryNoticeService {
   public int publishDue() {
     Instant now = support.now();
     LocalDate today = ContractSupport.today(now);
-    int done = 0;
+    List<Due> candidates = new ArrayList<>();
     for (Target target : repository.targets(today, today.plusDays(MAX_STAGE))) {
       List<Integer> stages = stagesOf(target.leadDays());
       long daysLeft = ChronoUnit.DAYS.between(today, target.leaseEndDate());
       if (daysLeft > stages.getLast()) {
         continue;
       }
-      int stage = stageOf(stages, daysLeft);
+      candidates.add(new Due(target, daysLeft, stageOf(stages, daysLeft)));
+    }
+    int done = 0;
+    for (Due due : timings.plan().withoutPassed(candidates, ContractExpiryNoticeService::stage)) {
+      Target target = due.target();
       boolean started =
           jobRunService.runOnce(
               JOB_NAME,
               target.officeId(),
-              "contract-expiry-notice:" + target.contractId() + ":D" + stage,
+              "contract-expiry-notice:" + target.contractId() + ":D" + due.stage(),
               now,
-              () -> transactionTemplate.executeWithoutResult(status -> notify(target, daysLeft)));
+              () ->
+                  transactionTemplate.executeWithoutResult(
+                      status -> notify(target, due.daysLeft())));
       if (started) {
         done++;
       }
     }
     return done;
+  }
+
+  private static ContractNoticeTimings.Stage stage(Due due) {
+    Target target = due.target();
+    return new ContractNoticeTimings.Stage(
+        target.officeId(),
+        ContractNoticeKind.LEASE_EXPIRY,
+        target.contractId(),
+        target.leaseEndDate(),
+        due.stage(),
+        null);
   }
 
   /** 사무소가 정한 기간을 작은 값부터 정렬한 단계로 바꾼다. 정하지 않았으면 기본 단계다. */

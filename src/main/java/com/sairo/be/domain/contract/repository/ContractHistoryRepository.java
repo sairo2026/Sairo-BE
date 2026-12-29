@@ -79,6 +79,16 @@ public class ContractHistoryRepository {
         .single();
   }
 
+  public Optional<String> latestSettlementReason(Long contractId) {
+    return jdbcClient
+        .sql(
+            "SELECT COALESCE(reason, '') FROM contract_status_history WHERE contract_id = :contract"
+                + " AND track = 'SETTLEMENT' ORDER BY id DESC LIMIT 1")
+        .param("contract", contractId)
+        .query(String.class)
+        .optional();
+  }
+
   public Optional<StatusHistoryRow> findStatus(Long contractId, Long historyId) {
     return jdbcClient
         .sql(

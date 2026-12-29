@@ -14,6 +14,7 @@ import com.sairo.be.domain.customer.service.CustomerInput;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.port.ContractWorkHooks.Reopen;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Instant;
@@ -181,6 +182,8 @@ public class ContractStatusService {
         null,
         now);
     contracts.updateStatus(contractId, row.contractStatus(), row.leasePeriodStatus(), to, now);
+    support.paymentChanged(
+        contractId, settled(row.settlementStatus()) && !settled(to) ? Reopen.BALANCE : Reopen.NONE);
     ContractRow updated = reload(principal, contractId);
     return new ContractSettlementStatusResponse(
         updated.id(),
@@ -189,6 +192,10 @@ public class ContractStatusService {
         updated.officeId(),
         TimeRules.toDisplayOffset(updated.createdAt()),
         TimeRules.toDisplayOffset(updated.updatedAt()));
+  }
+
+  private static boolean settled(SettlementStatus status) {
+    return status == SettlementStatus.COMPLETE || status == SettlementStatus.NONE;
   }
 
   @Transactional

@@ -398,7 +398,9 @@ public class HomeSummaryRepository {
   private static String taskScope(Long assignee, boolean excludeContract) {
     String clause = assignee == null ? "" : " AND t.assignee_membership_id = :assignee";
     if (excludeContract) {
-      clause += " AND t.source_type NOT IN ('CONTRACT_BALANCE','CONTRACT_MATURITY')";
+      clause +=
+          " AND t.source_type NOT IN ('CONTRACT_BALANCE','CONTRACT_MATURITY','CONTRACT_INTERIM',"
+              + "'CONTRACT_MOVE_IN')";
     }
     return clause;
   }

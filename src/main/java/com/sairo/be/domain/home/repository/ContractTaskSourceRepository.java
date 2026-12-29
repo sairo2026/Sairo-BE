@@ -23,6 +23,32 @@ public class ContractTaskSourceRepository {
       LocalDate balanceDueDate,
       LocalDate leaseEndDate) {}
 
+  public record ContractSchedule(
+      LocalDate moveInDate,
+      LocalDate balanceDate,
+      boolean balanceSettled,
+      boolean interimScheduled,
+      Integer interimSequence,
+      LocalDate interimDate) {}
+
+  private static final String UNPAID =
+      " s.scheduled_amount > COALESCE((SELECT sum(t.actual_amount) FROM"
+          + " contract_payment_transaction t WHERE t.schedule_id = s.id AND NOT EXISTS (SELECT 1"
+          + " FROM contract_payment_transaction x WHERE x.supersedes_transaction_id = t.id)), 0)";
+
+  private static final String BALANCE_INSTALLMENTS =
+      " FROM contract_payment_schedule s WHERE s.contract_id = c.id AND s.installment_type ="
+          + " 'BALANCE'";
+
+  private static final String BALANCE_DATE =
+      "COALESCE((SELECT min(s.scheduled_date)"
+          + BALANCE_INSTALLMENTS
+          + " AND"
+          + UNPAID
+          + "), c.balance_due_date, (SELECT max(s.scheduled_date)"
+          + BALANCE_INSTALLMENTS
+          + "))";
+
   private final JdbcClient jdbcClient;
 
   public ContractTaskSourceRepository(JdbcClient jdbcClient) {
@@ -51,5 +77,35 @@ public class ContractTaskSourceRepository {
                     rs.getObject("balance_due_date", LocalDate.class),
                     rs.getObject("lease_end_date", LocalDate.class)))
         .optional();
+  }
+
+  public ContractSchedule schedule(Long contractId) {
+    return jdbcClient
+        .sql(
+            "SELECT CASE WHEN c.deal_type IN ('JEONSE','MONTHLY') AND c.previous_contract_id IS"
+                + " NULL THEN c.lease_start_date END AS move_in_date,"
+                + " "
+                + BALANCE_DATE
+                + " AS balance_date, c.settlement_status IN"
+                + " ('COMPLETE','NONE') AS balance_settled, EXISTS (SELECT 1 FROM"
+                + " contract_payment_schedule i WHERE i.contract_id = c.id AND i.installment_type"
+                + " = 'INTERIM' AND i.scheduled_date IS NOT NULL) AS interim_scheduled,"
+                + " n.sequence_no, n.scheduled_date FROM contract c LEFT JOIN LATERAL (SELECT"
+                + " s.sequence_no, s.scheduled_date FROM contract_payment_schedule s WHERE"
+                + " s.contract_id = c.id AND s.installment_type = 'INTERIM' AND s.scheduled_date"
+                + " IS NOT NULL AND"
+                + UNPAID
+                + " ORDER BY s.scheduled_date, s.sequence_no LIMIT 1) n ON true WHERE c.id = :id")
+        .param("id", contractId)
+        .query(
+            (rs, rowNum) ->
+                new ContractSchedule(
+                    rs.getObject("move_in_date", LocalDate.class),
+                    rs.getObject("balance_date", LocalDate.class),
+                    rs.getBoolean("balance_settled"),
+                    rs.getBoolean("interim_scheduled"),
+                    rs.getObject("sequence_no", Integer.class),
+                    rs.getObject("scheduled_date", LocalDate.class)))
+        .single();
   }
 }
