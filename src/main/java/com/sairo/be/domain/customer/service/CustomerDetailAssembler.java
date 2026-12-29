@@ -111,7 +111,9 @@ public class CustomerDetailAssembler {
                             row.taskId(), row.title(), row.dueDate(), row.status()))
                 .toList();
     CustomerReadRepository.ContactDates contact =
-        readRepository.findContactDates(customer.getOfficeId(), List.of(id)).get(id);
+        readRepository
+            .findContactDates(customer.getOfficeId(), List.of(id), recordScope.currentMember())
+            .get(id);
     String status = merged ? "MERGED" : customer.isArchived() ? "ARCHIVED" : "ACTIVE";
     return new CustomerDetailResponse(
         id,

@@ -1633,11 +1633,16 @@ public class CustomerReadRepository {
 
   public record ContactDates(Instant lastContactAt, LocalDate nextContactOn) {}
 
-  public Map<Long, ContactDates> findContactDates(long officeId, Collection<Long> customerIds) {
+  public Map<Long, ContactDates> findContactDates(
+      long officeId, Collection<Long> customerIds, Long visibleTo) {
     Map<Long, ContactDates> dates = new LinkedHashMap<>();
     customerIds.forEach(id -> dates.put(id, new ContactDates(null, null)));
     if (customerIds.isEmpty()) {
       return dates;
+    }
+    Map<String, Object> scope = new HashMap<>();
+    if (visibleTo != null) {
+      RecordScopeSql.bind(scope, officeId, visibleTo);
     }
     jdbcClient
         .sql(
@@ -1648,7 +1653,10 @@ public class CustomerReadRepository {
                 + " cl.root_id = c.id) AS last_contact, (SELECT min(t.due_date) FROM closure cl"
                 + " JOIN task t ON t.related_customer_id = cl.member_id AND t.office_id ="
                 + " :officeId WHERE cl.root_id = c.id AND t.task_kind = 'RECONTACT' AND t.status ="
-                + " 'TODO') AS next_contact FROM customer c WHERE c.id IN (:ids)")
+                + " 'TODO'"
+                + RecordScopeSql.visibleTask(visibleTo)
+                + ") AS next_contact FROM customer c WHERE c.id IN (:ids)")
+        .params(scope)
         .param("officeId", officeId)
         .param("ids", customerIds)
         .query(

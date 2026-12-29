@@ -328,6 +328,43 @@ class RecordScopeEnforcementIntegrationTest extends VisitIntegrationTestBase {
         .size();
   }
 
+  private void recontact(String title, long assignee, int days) {
+    jdbcTemplate.update(
+        "UPDATE task SET task_kind = 'RECONTACT', due_date = ? WHERE id = ?",
+        Date.valueOf(today().plusDays(days)),
+        manualTask(title, assignee, myCustomer));
+  }
+
+  private void assertNextContact(Cookie viewer, int days) throws Exception {
+    String expected = today().plusDays(days).toString();
+    assertThat(ok(authedGet("/api/customers/" + myCustomer, viewer)).get("nextContactOn"))
+        .hasToString("\"" + expected + "\"");
+    for (JsonNode page :
+        List.of(
+            ok(authedGet("/api/customers", viewer)),
+            ok(jsonPostAs("/api/customers/slice", "{\"criteria\":{}}", viewer)),
+            ok(jsonPostAs("/api/customers/filter", "{\"criteria\":{}}", viewer)))) {
+      assertThat(page.get("items").get(0).get("nextContactOn").asString()).isEqualTo(expected);
+    }
+  }
+
+  @Test
+  void 볼_수_없는_재연락_업무는_고객의_다음_연락일을_정하지_않는다() throws Exception {
+    recontact("동료 재연락", them, 2);
+    recontact("내 재연락", me, 4);
+    assertNextContact(cookie, 2);
+
+    narrow();
+
+    assertNextContact(cookie, 4);
+    assertNextContact(ownerCookie, 2);
+    share(
+        "TASK",
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM task WHERE office_id = ? AND title = '동료 재연락'", Long.class, office));
+    assertNextContact(cookie, 2);
+  }
+
   @Test
   void 최근_본_고객은_병합된_뒤_마지막_고객을_볼_수_있을_때만_보인다() throws Exception {
     long merged = createCustomer(ownerCookie, "라온 고객", "010-4444-4444", me);

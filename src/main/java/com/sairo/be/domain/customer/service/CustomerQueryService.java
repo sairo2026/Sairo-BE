@@ -101,7 +101,8 @@ public class CustomerQueryService {
     }
     var totals = PageTotals.resolve(result.total(), result.rows().size(), page.size(), offset);
     var rows = result.rows().subList(0, Math.min(result.rows().size(), page.size()));
-    return CappedPageResponse.of(listItems(officeId, rows), page.page(), page.size(), totals);
+    return CappedPageResponse.of(
+        listItems(officeId, rows, member), page.page(), page.size(), totals);
   }
 
   public CustomerListSliceResponse slice(
@@ -161,7 +162,7 @@ public class CustomerQueryService {
             CustomerReadRepository.ListRow::customerId,
             page.page());
     return new CustomerListSliceResponse(
-        listItems(officeId, result.rows()),
+        listItems(officeId, result.rows(), member),
         page.page(),
         page.size(),
         result.hasNext(),
@@ -221,11 +222,11 @@ public class CustomerQueryService {
   }
 
   private List<CustomerListItemResponse> listItems(
-      long officeId, List<CustomerReadRepository.ListRow> rows) {
+      long officeId, List<CustomerReadRepository.ListRow> rows, Long visibleTo) {
     List<Long> ids = rows.stream().map(CustomerReadRepository.ListRow::customerId).toList();
     Map<Long, CustomerReadRepository.RoleFlags> roles = readRepository.findRoles(officeId, ids);
     Map<Long, CustomerReadRepository.ContactDates> contacts =
-        readRepository.findContactDates(officeId, ids);
+        readRepository.findContactDates(officeId, ids, visibleTo);
     return rows.stream()
         .map(
             row ->

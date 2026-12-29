@@ -91,7 +91,7 @@ public class CustomerFilterService {
               : "NO_CUSTOMERS";
     }
     return new CustomerFilterResponse(
-        items(officeId, shown),
+        items(officeId, shown, filter.visibleTo()),
         next.map(position -> SliceCursor.encode(false, sort, position.at(), position.id()))
             .orElse(null),
         next.isPresent(),
@@ -99,11 +99,13 @@ public class CustomerFilterService {
         emptyReason);
   }
 
-  private List<CustomerFilterResponse.Item> items(long officeId, List<FilterRow> rows) {
+  private List<CustomerFilterResponse.Item> items(
+      long officeId, List<FilterRow> rows, Long visibleTo) {
     Map<Long, CustomerReadRepository.RoleFlags> roles =
         readRepository.findRoles(officeId, rows.stream().map(FilterRow::id).toList());
     Map<Long, CustomerReadRepository.ContactDates> contacts =
-        readRepository.findContactDates(officeId, rows.stream().map(FilterRow::id).toList());
+        readRepository.findContactDates(
+            officeId, rows.stream().map(FilterRow::id).toList(), visibleTo);
     Map<Long, String> names =
         displayNames.names(
             officeId, rows.stream().map(FilterRow::managerId).collect(Collectors.toSet()));
