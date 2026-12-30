@@ -99,7 +99,9 @@ public class ImportSessionController {
 
   @Operation(
       summary = "묶음 차례대로 실행",
-      description = "열 연결을 마친 파일을 고객, 매물, 계약 순서로 하나씩 실행한다. 사무소 동시 실행은 2건까지다.")
+      description =
+          "files로 보낸 파일만 고객, 매물, 계약 순서로 하나씩 실행한다. 하나라도 버전이 다르거나 실행할 수 없으면"
+              + " 아무것도 실행하지 않고 409와 changedFiles를 돌려준다. 사무소 동시 실행은 2건까지다.")
   @PostMapping("/{sessionId}/execute")
   @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   public ImportSessionResponse execute(
@@ -112,18 +114,23 @@ public class ImportSessionController {
         principal,
         sessionId,
         request == null ? null : request.managingMembershipId(),
+        request == null ? null : request.files(),
         idempotencyKey);
   }
 
-  @Operation(summary = "묶음에서 실패한 줄만 다시 처리", description = "성공했거나 중복으로 건너뛴 줄은 다시 처리하지 않는다.")
+  @Operation(
+      summary = "묶음에서 실패한 줄만 다시 처리",
+      description = "files로 보낸 파일만 다시 처리한다. 성공했거나 중복으로 건너뛴 줄은 다시 처리하지 않는다.")
   @PostMapping("/{sessionId}/retry-failed")
   @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
   public ImportSessionResponse retryFailed(
       @PathVariable Long sessionId,
+      @RequestBody(required = false) ImportSessionRequests.Retry request,
       @RequestHeader(value = IdempotentRequests.HEADER, required = false) String idempotencyKey,
       @AuthenticationPrincipal StaffPrincipal principal) {
     permissions.require(principal, null);
-    return service.retryFailed(principal, sessionId, idempotencyKey);
+    return service.retryFailed(
+        principal, sessionId, request == null ? null : request.files(), idempotencyKey);
   }
 
   @Operation(summary = "묶음 실행 멈추기", description = "지금 처리하는 파일은 끝까지 간다. 다음 파일로 넘어가지 않는다.")

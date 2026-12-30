@@ -1,5 +1,8 @@
 package com.sairo.be.domain.migration.dto.request;
 
+import io.swagger.v3.oas.annotations.media.Schema;
+import java.util.List;
+
 public final class ImportSessionRequests {
 
   private ImportSessionRequests() {}
@@ -8,5 +11,13 @@ public final class ImportSessionRequests {
 
   public record Mapping(Long batchId) {}
 
-  public record Execute(Long managingMembershipId) {}
+  @Schema(name = "ImportSessionRunFile", description = "사용자가 화면에서 확인한 파일과 그때의 버전")
+  public record File(Long batchId, Long version) {}
+
+  @Schema(name = "ImportSessionExecute")
+  public record Execute(
+      Long managingMembershipId, @Schema(description = "실행할 파일. 1개 이상") List<File> files) {}
+
+  @Schema(name = "ImportSessionRetry")
+  public record Retry(@Schema(description = "다시 처리할 파일. 1개 이상") List<File> files) {}
 }

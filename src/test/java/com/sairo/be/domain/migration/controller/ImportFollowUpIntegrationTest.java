@@ -71,18 +71,22 @@ class ImportFollowUpIntegrationTest extends ImportIntegrationTestBase {
     confirmMapping(cookie, batchId, CUSTOMER_MAPPING);
     assertThat(detail(cookie, batchId).get("sessionId").longValue()).isEqualTo(id);
     String url = SESSIONS + "/" + id;
-    post(cookie, url + "/execute", "{}", "run-1").andExpect(status().isOk());
-    post(cookie, url + "/execute", "{}", "run-1")
+    String chosen = sessionFiles(batchId);
+    post(cookie, url + "/execute", chosen, "run-1").andExpect(status().isOk());
+    post(cookie, url + "/execute", chosen, "run-1")
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.status").value("IDLE"))
         .andExpect(jsonPath("$.summary.succeededRows").value(1));
-    assertError(post(cookie, url + "/execute", "{}", "run-2"), ErrorCode.INVALID_TRANSITION);
-    post(cookie, url + "/retry-failed", "", "again-1").andExpect(status().isOk());
-    post(cookie, url + "/retry-failed", "", "again-1")
+    assertError(
+        post(cookie, url + "/execute", sessionFiles(batchId), "run-2"),
+        ErrorCode.INVALID_TRANSITION);
+    String again = sessionFiles(batchId);
+    post(cookie, url + "/retry-failed", again, "again-1").andExpect(status().isOk());
+    post(cookie, url + "/retry-failed", again, "again-1")
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.summary.failedRows").value(1));
     assertThat(count("customer")).isEqualTo(1);
-    assertError(post(agent, url + "/execute", "{}", "run-1"), ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(post(agent, url + "/execute", chosen, "run-1"), ErrorCode.RESOURCE_NOT_FOUND);
   }
 
   @Test

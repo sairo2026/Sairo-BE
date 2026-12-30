@@ -332,7 +332,9 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
               .when(rows)
               .writeRow(any(), any(), any(), any(), eq(3), anyBoolean(), any(), any());
           mockMvc
-              .perform(jsonPostAs("/api/import-sessions/" + session + "/execute", "", member))
+              .perform(
+                  jsonPostAs(
+                      "/api/import-sessions/" + session + "/execute", sessionFiles(file), member))
               .andExpect(status().isOk());
           assertThat(batchStatus(file)).isEqualTo("EXECUTING");
           assertThat(count("customer")).isEqualTo(1);
@@ -492,7 +494,9 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
           long session = id(jsonPostAs("/api/import-sessions", "{}", member), "sessionId");
           long file = addToSession(member, session, customerCsv("C-1,가람,,,"));
           mockMvc
-              .perform(jsonPostAs("/api/import-sessions/" + session + "/execute", "", member))
+              .perform(
+                  jsonPostAs(
+                      "/api/import-sessions/" + session + "/execute", sessionFiles(file), member))
               .andExpect(status().isOk());
           assertThat(batchStatus(file)).isEqualTo("COMPLETED");
 

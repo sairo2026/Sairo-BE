@@ -61,6 +61,17 @@ public class ImportRowCorrectionJdbcRepository {
                 .toArray(String[]::new))
         .param("batchId", batchId)
         .update();
+    raiseVersion(batchId);
+  }
+
+  private void raiseVersion(long batchId) {
+    jdbcClient
+        .sql(
+            "UPDATE import_batch SET correction_base_version = CASE WHEN corrected_version ="
+                + " version THEN correction_base_version ELSE version END,"
+                + " corrected_version = version + 1, version = version + 1 WHERE id = :id")
+        .param("id", batchId)
+        .update();
   }
 
   private static ObjectNode json(Map<String, String> values) {
@@ -79,6 +90,7 @@ public class ImportRowCorrectionJdbcRepository {
         .param("batchId", batchId)
         .param("row", rowNumber)
         .update();
+    raiseVersion(batchId);
   }
 
   private static Map<String, String> parse(String json) {

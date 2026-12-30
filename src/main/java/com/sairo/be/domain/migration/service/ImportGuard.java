@@ -79,7 +79,7 @@ public class ImportGuard {
   }
 
   public void requireVersionIfPresent(ImportBatch batch, Long expectedVersion) {
-    if (expectedVersion != null) {
+    if (expectedVersion != null && !batch.onlyCorrectedSince(expectedVersion)) {
       requireVersion(batch, expectedVersion);
     }
   }

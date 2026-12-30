@@ -56,7 +56,9 @@ public class ImportSessionRepository {
     public static final Totals EMPTY = new Totals(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
   }
 
-  public record Next(long batchId, ImportTargetType targetType) {}
+  public record Next(long batchId, long version, ImportTargetType targetType) {}
+
+  public record Target(long batchId, long version, boolean runnable) {}
 
   private static final String COLUMNS =
       "id, office_id, created_by_membership_id, name, status, run_mode, run_membership_id,"
@@ -65,7 +67,6 @@ public class ImportSessionRepository {
   private static final String READY = "b.status IN ('MAPPING', 'PREVIEW')";
   private static final String RETRYABLE =
       "b.status IN ('COMPLETED', 'FAILED')"
-          + " AND COALESCE(b.executed_at, b.updated_at) < CAST(:requestedAt AS timestamptz)"
           + " AND COALESCE(b.row_count, 0) > COALESCE(b.succeeded_count, 0)"
           + " + COALESCE(b.skipped_duplicate_count, 0)";
 
@@ -206,18 +207,22 @@ public class ImportSessionRepository {
         .single();
   }
 
-  public void start(long id, String mode, long membershipId, Long managingId, Instant now) {
+  public void start(
+      long id, String mode, long membershipId, Long managingId, List<Target> targets, Instant now) {
     jdbc.sql(
             """
             UPDATE import_session
                SET status = 'RUNNING', run_mode = :mode, run_membership_id = :member,
                    run_managing_membership_id = :managing, run_requested_at = :now,
+                   run_batch_ids = :batches, run_batch_versions = :versions, run_position = 0,
                    stopped_reason = NULL, stopped_batch_id = NULL, updated_at = :now
              WHERE id = :id
             """)
         .param("mode", mode)
         .param("member", membershipId)
         .param("managing", managingId)
+        .param("batches", targets.stream().map(Target::batchId).toArray(Long[]::new))
+        .param("versions", targets.stream().map(Target::version).toArray(Long[]::new))
         .param("now", Timestamp.from(now))
         .param("id", id)
         .update();
@@ -247,19 +252,41 @@ public class ImportSessionRepository {
         .single();
   }
 
-  public Optional<Next> next(long sessionId, String mode, Instant requestedAt) {
+  public List<Target> targets(long sessionId, String mode, List<Long> batchIds) {
     return jdbc.sql(
-            "SELECT b.id, b.target_type FROM import_batch b WHERE b.session_id = :id AND "
+            "SELECT b.id, b.version, ("
                 + (RETRY.equals(mode) ? RETRYABLE : READY)
                 + " AND b.file_deleted_at IS NULL"
                 + " AND NOT EXISTS (SELECT 1 FROM import_support_request r"
-                + " WHERE r.import_batch_id = b.id AND r.status NOT IN ('CANCELLED','REJECTED'))"
+                + " WHERE r.import_batch_id = b.id AND r.status NOT IN ('CANCELLED','REJECTED')))"
+                + " FROM import_batch b WHERE b.id = ANY(:batches) AND b.session_id = :id"
                 + " ORDER BY CASE b.target_type WHEN 'CUSTOMER' THEN 1 WHEN 'PROPERTY' THEN 2"
-                + " ELSE 3 END, b.id LIMIT 1")
+                + " ELSE 3 END, b.id")
+        .param("batches", batchIds.toArray(Long[]::new))
         .param("id", sessionId)
-        .param("requestedAt", Timestamp.from(requestedAt))
-        .query((rs, n) -> new Next(rs.getLong(1), ImportTargetType.valueOf(rs.getString(2))))
+        .query((rs, n) -> new Target(rs.getLong(1), rs.getLong(2), rs.getBoolean(3)))
+        .list();
+  }
+
+  public Optional<Next> next(long sessionId) {
+    return jdbc.sql(
+            """
+            SELECT b.id, s.run_batch_versions[s.run_position + 1], b.target_type
+              FROM import_session s
+              JOIN import_batch b ON b.id = s.run_batch_ids[s.run_position + 1]
+             WHERE s.id = :id
+            """)
+        .param("id", sessionId)
+        .query(
+            (rs, n) ->
+                new Next(rs.getLong(1), rs.getLong(2), ImportTargetType.valueOf(rs.getString(3))))
         .optional();
+  }
+
+  public void advance(long sessionId) {
+    jdbc.sql("UPDATE import_session SET run_position = run_position + 1 WHERE id = :id")
+        .param("id", sessionId)
+        .update();
   }
 
   public List<Long> runningInOfficeOf(long batchId, int limit) {
