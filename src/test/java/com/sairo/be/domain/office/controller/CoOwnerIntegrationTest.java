@@ -241,16 +241,60 @@ class CoOwnerIntegrationTest extends PropertyIntegrationTestBase {
     assertError(
         mockMvc.perform(jsonPostAs(target(partner) + "/resume", "{}", ownerCookie)),
         ErrorCode.STEP_UP_REQUIRED);
-    grantStepUp(ownerCookie);
-    mockMvc
-        .perform(jsonPostAs(target(partner) + "/resume", "{}", ownerCookie))
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.status").value("ACTIVE"));
+    resume("2").andExpect(status().isOk()).andExpect(jsonPath("$.status").value("ACTIVE"));
     mockMvc.perform(authedGet(WORK_STATUS, partnerCookie)).andExpect(status().isOk());
 
     mockMvc.perform(deleteAs(target(partner), ownerCookie)).andExpect(status().isNoContent());
     mockMvc.perform(deleteAs(target(partner), ownerCookie)).andExpect(status().isNoContent());
     assertError(mockMvc.perform(authedGet(WORK_STATUS, partnerCookie)), ErrorCode.FORBIDDEN);
+  }
+
+  private ResultActions resume(String ifMatch) throws Exception {
+    grantStepUp(ownerCookie);
+    var request = jsonPostAs(target(partner) + "/resume", "{}", ownerCookie);
+    return mockMvc.perform(ifMatch == null ? request : request.header("If-Match", ifMatch));
+  }
+
+  private void suspendCoOwner() throws Exception {
+    mockMvc
+        .perform(jsonPostAs(target(partner) + "/suspend", "{}", ownerCookie))
+        .andExpect(status().isOk());
+  }
+
+  @Test
+  void 정지_해제는_지금_버전을_보내야_하고_예전에_본_버전으로는_풀리지_않는다() throws Exception {
+    grantStaff();
+    suspendCoOwner();
+
+    assertError(resume(null), ErrorCode.INVALID_REQUEST);
+    assertError(resume("1"), ErrorCode.VERSION_CONFLICT)
+        .andExpect(jsonPath("$.currentVersion").value(2));
+    assertThat(storedStatus()).isEqualTo("SUSPENDED");
+
+    resume("2").andExpect(status().isOk()).andExpect(jsonPath("$.version").value(3));
+    suspendCoOwner();
+    for (String stale : List.of("1", "2", "3")) {
+      assertError(resume(stale), ErrorCode.VERSION_CONFLICT)
+          .andExpect(jsonPath("$.currentVersion").value(4));
+    }
+    assertThat(storedStatus()).isEqualTo("SUSPENDED");
+    assertError(mockMvc.perform(authedGet(WORK_STATUS, cookieOf(partner))), ErrorCode.FORBIDDEN);
+  }
+
+  @Test
+  void 이미_풀린_정지도_예전_버전이면_거절하고_해제된_공동_대표는_찾을_수_없다() throws Exception {
+    grantStaff();
+    suspendCoOwner();
+    resume("2").andExpect(status().isOk());
+    assertError(resume("2"), ErrorCode.VERSION_CONFLICT);
+    resume("3").andExpect(status().isOk()).andExpect(jsonPath("$.version").value(3));
+
+    mockMvc.perform(deleteAs(target(partner), ownerCookie)).andExpect(status().isNoContent());
+    for (String version : List.of("3", "4")) {
+      assertError(resume(version), ErrorCode.RESOURCE_NOT_FOUND);
+    }
+    assertError(resume(null), ErrorCode.RESOURCE_NOT_FOUND);
+    assertThat(storedStatus()).isEqualTo("ENDED");
   }
 
   @Test
