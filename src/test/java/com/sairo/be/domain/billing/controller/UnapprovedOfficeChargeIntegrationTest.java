@@ -217,13 +217,16 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
     paymentGateway.delayCharges(6_000);
     CompletableFuture<Void> running =
         CompletableFuture.runAsync(() -> jobs.runRenewals(Instant.now()));
-    await(() -> !paymentGateway.charges().isEmpty() || running.isDone());
+    try {
+      await(() -> !paymentGateway.charges().isEmpty() || running.isDone());
 
-    revoke(ready);
+      revoke(ready);
 
-    assertThat(running).isNotDone();
-    assertThat(revocationSummary(ready)).contains("진행 중 결제 있음");
-    running.join();
+      assertThat(running).isNotDone();
+      assertThat(revocationSummary(ready)).contains("진행 중 결제 있음");
+    } finally {
+      running.join();
+    }
     assertThat(paymentGateway.charges()).hasSize(1);
     assertThat(invoiceStatus(ready)).isEqualTo("PAID");
     List<MailMessage> mails = new ArrayList<>();
@@ -301,36 +304,25 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
   }
 
   @Test
-  void 인증이_취소된_동안_보류를_해소하면_절차만_끝내고_미납_전환과_실패_안내를_하지_않는다() {
+  void 인증이_취소된_동안_갱신_보류를_해소하면_절차만_끝내고_미납_전환과_실패_안내를_하지_않는다() {
+    Ready renewal = renewalDue(-1);
+    beforeFinalCheck(renewal, () -> revoke(renewal));
+    jobs.runRenewals(Instant.now());
+
+    assertReleasedWithoutChange(renewal, "ACTIVE");
+  }
+
+  @Test
+  void 인증이_취소된_동안_첫_결제_보류를_해소하면_절차만_끝내고_체험을_끝내지_않는다() {
     live(true);
     long event =
         fixtures.trialEvent(
             "GENERAL", "DURATION", daysFromNow(-90), daysFromNow(30), null, "ACTIVE");
-    Ready renewal = renewalDue(-1);
     Ready trial = trialDue(event);
-    beforeFinalCheck(renewal, () -> revoke(renewal));
-    jobs.runRenewals(Instant.now());
     beforeFinalCheck(trial, () -> revoke(trial));
     jobs.runFirstCharges(Instant.now());
-    assertThat(paymentGateway.charges()).isEmpty();
 
-    for (Ready ready : List.of(renewal, trial)) {
-      jdbcTemplate.update(
-          "UPDATE billing_charge_attempt SET attempted_at = ? WHERE invoice_id = ?",
-          Timestamp.from(Instant.now().minus(Duration.ofHours(2))),
-          invoiceOf(ready));
-      charges.recoverStaleProcessing(Instant.now());
-      release(ready);
-      assertThat(heldOrders.onSubscription(ready.subscriptionId())).isFalse();
-      assertThat(invoiceStatus(ready)).isEqualTo("FAILED");
-      assertThat(paymentNotices(ready)).isZero();
-    }
-    assertThat(status(renewal)).isEqualTo("ACTIVE");
-    assertThat(status(trial)).isEqualTo("TRIAL");
-    jobs.runAll(Instant.now());
-    assertThat(paymentGateway.charges()).isEmpty();
-    assertThat(status(renewal)).isEqualTo("ACTIVE");
-    assertThat(status(trial)).isEqualTo("TRIAL");
+    assertReleasedWithoutChange(trial, "TRIAL");
   }
 
   @Test
@@ -551,6 +543,28 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
         "ENDED".equals(status) ? Timestamp.from(Instant.now()) : null,
         "SUSPENDED".equals(status) ? Timestamp.from(Instant.now()) : null,
         ready.subscriptionId());
+  }
+
+  private void assertReleasedWithoutChange(Ready ready, String status) {
+    assertThat(attempts(ready)).isEqualTo(1);
+    assertThat(paymentGateway.charges()).isEmpty();
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = ? WHERE invoice_id = ?",
+        Timestamp.from(Instant.now().minus(Duration.ofHours(2))),
+        invoiceOf(ready));
+    charges.recoverStaleProcessing(Instant.now());
+    assertThat(invoiceStatus(ready)).isEqualTo("VERIFYING");
+    assertThat(heldOrders.onSubscription(ready.subscriptionId())).isTrue();
+
+    release(ready);
+
+    assertThat(heldOrders.onSubscription(ready.subscriptionId())).isFalse();
+    assertThat(invoiceStatus(ready)).isEqualTo("FAILED");
+    assertThat(status(ready)).isEqualTo(status);
+    assertThat(paymentNotices(ready)).isZero();
+    jobs.runAll(Instant.now());
+    assertThat(paymentGateway.charges()).isEmpty();
+    assertThat(status(ready)).isEqualTo(status);
   }
 
   private void release(Ready ready) {
