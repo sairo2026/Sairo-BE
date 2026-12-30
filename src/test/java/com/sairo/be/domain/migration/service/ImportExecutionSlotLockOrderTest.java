@@ -44,6 +44,7 @@ class ImportExecutionSlotLockOrderTest {
     service =
         new ImportExecutionService(
             guard,
+            mock(ImportMonthlyPolicy.class),
             mock(ImportBatchRepository.class),
             rowResultRepository,
             technicalProtection,

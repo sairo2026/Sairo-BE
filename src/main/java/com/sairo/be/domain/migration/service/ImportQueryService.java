@@ -37,6 +37,7 @@ public class ImportQueryService {
   private static final RowCounts NO_ROWS = new RowCounts(0, 0, 0);
 
   private final ImportGuard guard;
+  private final ImportMonthlyPolicy monthlyPolicy;
   private final ImportBatchRepository batchRepository;
   private final ImportBatchJdbcRepository jdbcRepository;
   private final ImportRowResultRepository rowResultRepository;
@@ -51,6 +52,7 @@ public class ImportQueryService {
 
   public ImportQueryService(
       ImportGuard guard,
+      ImportMonthlyPolicy monthlyPolicy,
       ImportBatchRepository batchRepository,
       ImportBatchJdbcRepository jdbcRepository,
       ImportRowResultRepository rowResultRepository,
@@ -68,6 +70,7 @@ public class ImportQueryService {
     this.newFields = newFields;
     this.largeUploadPolicy = largeUploadPolicy;
     this.guard = guard;
+    this.monthlyPolicy = monthlyPolicy;
     this.batchRepository = batchRepository;
     this.jdbcRepository = jdbcRepository;
     this.rowResultRepository = rowResultRepository;
@@ -93,8 +96,8 @@ public class ImportQueryService {
     if (offset >= total) {
       return new ImportBatchListResponse(
           List.of(),
-          ImportMonthlyPolicy.LEGACY_REMAINING,
-          ImportMonthlyPolicy.UNLIMITED,
+          monthlyPolicy.remaining(principal.officeId()),
+          monthlyPolicy.unlimited(),
           pageQuery.page(),
           pageQuery.size(),
           total,
@@ -127,8 +130,8 @@ public class ImportQueryService {
     if (pageQuery == null) {
       return new ImportBatchListResponse(
           items,
-          ImportMonthlyPolicy.LEGACY_REMAINING,
-          ImportMonthlyPolicy.UNLIMITED,
+          monthlyPolicy.remaining(principal.officeId()),
+          monthlyPolicy.unlimited(),
           targetTypes(principal),
           sessionPolicy.enabled(),
           largeUploadPolicy.describe(),
@@ -137,8 +140,8 @@ public class ImportQueryService {
     boolean hasNext = (long) pageQuery.page() * pageQuery.size() + items.size() < total;
     return new ImportBatchListResponse(
         items,
-        ImportMonthlyPolicy.LEGACY_REMAINING,
-        ImportMonthlyPolicy.UNLIMITED,
+        monthlyPolicy.remaining(principal.officeId()),
+        monthlyPolicy.unlimited(),
         pageQuery.page(),
         pageQuery.size(),
         total,

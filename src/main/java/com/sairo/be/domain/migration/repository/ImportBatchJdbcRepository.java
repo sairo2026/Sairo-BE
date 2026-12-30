@@ -169,6 +169,36 @@ public class ImportBatchJdbcRepository {
     return items;
   }
 
+  // 실행 중은 월 경계를 넘어도 자리를 예약한다. 종료 후에는 해당 월에 실제 저장 또는 취소한
+  // 묶음만 센다. 재시도는 같은 묶음의 사용량을 대체한다. 지원 요청은 기존과 같이 별도다.
+  public int countMonthlyUsage(
+      long officeId, long sameBatch, Instant start, Instant end, int limit) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT count(*) FROM (
+              SELECT 1 FROM import_batch b
+               WHERE b.office_id = :officeId AND b.id <> :sameBatch
+                 AND (b.status = 'EXECUTING' OR (
+                      coalesce(b.executed_at,b.updated_at) >= :start
+                      AND coalesce(b.executed_at,b.updated_at) < :end
+                      AND (b.cancelled_count >= 1 OR EXISTS (
+                        SELECT 1 FROM import_record_link l WHERE l.batch_id = b.id))))
+                 AND NOT EXISTS (
+                   SELECT 1 FROM import_support_request r
+                    WHERE r.import_batch_id = b.id AND r.status NOT IN ('CANCELLED','REJECTED'))
+               LIMIT :limit
+            ) counted
+            """)
+        .param("officeId", officeId)
+        .param("sameBatch", sameBatch)
+        .param("start", Timestamp.from(start))
+        .param("end", Timestamp.from(end))
+        .param("limit", limit)
+        .query(Integer.class)
+        .single();
+  }
+
   public int countExecuting(long officeId) {
     Integer running =
         jdbcClient

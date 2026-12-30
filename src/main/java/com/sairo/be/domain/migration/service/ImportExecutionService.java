@@ -28,6 +28,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class ImportExecutionService {
 
   private final ImportGuard guard;
+  private final ImportMonthlyPolicy monthlyPolicy;
   private final ImportBatchRepository batchRepository;
   private final ImportRowResultRepository rowResultRepository;
   private final ImportTechnicalProtection technicalProtection;
@@ -41,6 +42,7 @@ public class ImportExecutionService {
 
   public ImportExecutionService(
       ImportGuard guard,
+      ImportMonthlyPolicy monthlyPolicy,
       ImportBatchRepository batchRepository,
       ImportRowResultRepository rowResultRepository,
       ImportTechnicalProtection technicalProtection,
@@ -53,6 +55,7 @@ public class ImportExecutionService {
     this.fileReader = fileReader;
     this.consentRestriction = consentRestriction;
     this.guard = guard;
+    this.monthlyPolicy = monthlyPolicy;
     this.batchRepository = batchRepository;
     this.rowResultRepository = rowResultRepository;
     this.technicalProtection = technicalProtection;
@@ -84,6 +87,7 @@ public class ImportExecutionService {
     guard.requireVersionIfPresent(batch, expectedVersion);
     guard.requireTypeAllowed(principal, batch.getTargetType());
     technicalProtection.requireExecutionSlot(principal.officeId());
+    monthlyPolicy.requireAvailable(principal.officeId(), batchId);
     fileReader.requireNoSensitiveMapping(fileReader.latestMapping(batch));
     if (managingMembershipId != null
         && (managingMembershipId <= 0 || batch.getTargetType() == ImportTargetType.CUSTOMER)) {
@@ -149,6 +153,7 @@ public class ImportExecutionService {
     }
     guard.requireTypeAllowed(principal, batch.getTargetType());
     technicalProtection.requireExecutionSlot(principal.officeId());
+    monthlyPolicy.requireAvailable(principal.officeId(), batchId);
     if (managingMembershipId != null
         && (managingMembershipId <= 0 || batch.getTargetType() == ImportTargetType.CUSTOMER)) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);

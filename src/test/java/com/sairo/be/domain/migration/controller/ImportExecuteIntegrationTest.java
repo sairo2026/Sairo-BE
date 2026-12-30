@@ -320,9 +320,11 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
     assertThat(count("customer")).isEqualTo(2);
   }
 
+  @org.springframework.beans.factory.annotation.Autowired private ImportMonthlyPolicy monthlyPolicy;
+
   @Test
   void 월_한도는_없고_기술_보호로_동시_실행만_2건이다() {
-    assertThat(ImportMonthlyPolicy.UNLIMITED).isTrue();
+    assertThat(monthlyPolicy.unlimited()).isTrue();
     assertThat(ImportTechnicalProtection.MAX_EXECUTING_PER_OFFICE).isEqualTo(2);
   }
 
