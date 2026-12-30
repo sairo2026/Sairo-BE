@@ -67,12 +67,14 @@ public class ContractReadRepository {
       " JOIN office_membership m ON m.id = c.managing_membership_id JOIN app_user u ON u.id ="
           + " m.user_id JOIN property p ON p.id = c.property_id";
 
+  // A single-office ordered range permits either the narrow partial index or the older
+  // list index. The total does not need the page's timestamps or row identifiers.
   public static final String LISTED_COUNT_SQL =
       """
       SELECT count(*) FROM (
-        SELECT c.created_at, c.id FROM contract c
-        WHERE c.office_id = :office AND c.duplicate_excluded_at IS NULL
-        ORDER BY c.created_at DESC, c.id DESC OFFSET 0
+        SELECT c.office_id FROM contract c
+        WHERE c.office_id BETWEEN :office AND :office AND c.duplicate_excluded_at IS NULL
+        ORDER BY c.office_id OFFSET 0
       ) listed
       """;
 

@@ -1422,10 +1422,13 @@ class ScalePerformanceTest {
                         for (int n = 0; n < totalActions; n++) {
                           if (n == actions && importResult != null) {
                             int batches = Math.ceilDiv(IMPORT_ROWS, SpreadsheetParser.MAX_ROWS);
-                            if (firstWait.compareAndSet(false, true))
+                            boolean firstWaitingUser = firstWait.compareAndSet(false, true);
+                            if (firstWaitingUser)
                               recordImportProgress("first_post_import_wait", "BEGIN");
                             try {
                               importResult.get(3L * batches, TimeUnit.MINUTES);
+                              if (firstWaitingUser)
+                                recordImportProgress("first_post_import_wait", "COMPLETE");
                             } catch (java.util.concurrent.TimeoutException timeout) {
                               if (firstTimeout.compareAndSet(false, true))
                                 recordImportProgress("first_post_import_wait", "TIMEOUT");

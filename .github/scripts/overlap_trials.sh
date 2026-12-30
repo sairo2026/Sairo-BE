@@ -385,9 +385,26 @@ if (( ! has_base || ! has_head )); then
   printf '시도 순서에 기준 제품과 후보 제품이 모두 있어야 한다: %s\n' "$TRIAL_ORDER" >&2
   exit 1
 fi
-for i in "${!ORDER[@]}"; do
-  psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_trial_$((i + 1)) TEMPLATE sairo"
-done
+# Diagnostic pair only. Clone from disk after index creation, never warm the measured
+# database with the index build. Require exactly the isolated additive index difference.
+if [[ "$DIAGNOSTICS" == true && "$TRIAL_ORDER" == s,t ]]; then
+  [[ "$PGHOST" == 127.0.0.1 ]] || exit 1
+  psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_trial_1 TEMPLATE sairo" || exit 1
+  psql -X -v ON_ERROR_STOP=1 -v isolated_perf=1 -d sairo \
+    -f "$HEAD_DIR/tools/perf/require-property-fixture.sql" \
+    -c "CREATE INDEX CONCURRENTLY ix_contract_active_office_count ON public.contract (office_id) WHERE duplicate_excluded_at IS NULL" \
+    -c "SELECT pg_relation_size('public.ix_contract_active_office_count')" > "$PUBLISH/contract-index-size.txt" || exit 1
+  index_definitions sairo > "$PUBLISH/indexes-contract.txt" || exit 1
+  sed '/^ix_contract_active_office_count|/d' "$PUBLISH/indexes-contract.txt" | cmp - "$PUBLISH/indexes-base.txt" || exit 1
+  grep -Fxq 'ix_contract_active_office_count|true|true|CREATE INDEX ix_contract_active_office_count ON public.contract USING btree (office_id) WHERE (duplicate_excluded_at IS NULL)' "$PUBLISH/indexes-contract.txt" || exit 1
+  psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_trial_2 TEMPLATE sairo" || exit 1
+  psql -X -v ON_ERROR_STOP=1 -d sairo -c "DROP INDEX public.ix_contract_active_office_count" || exit 1
+  index_definitions sairo | cmp - "$PUBLISH/indexes-base.txt" || exit 1
+else
+  for i in "${!ORDER[@]}"; do
+    psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_trial_$((i + 1)) TEMPLATE sairo" || exit 1
+  done
+fi
 
 cap_root=""
 app_group=""
@@ -491,6 +508,9 @@ for variant in "${ORDER[@]}"; do
     export PERF_EXPECTED_INDEXES="$PUBLISH/indexes-head.txt"
     if [[ "$variant" == "s" ]]; then
       export PERF_EXPECTED_INDEXES="$PUBLISH/indexes-base.txt"
+    elif [[ "$DIAGNOSTICS" == true && "$TRIAL_ORDER" == s,t ]]; then
+      cmp "$PUBLISH/indexes-base.txt" "$PUBLISH/indexes-head.txt" || exit 1
+      export PERF_EXPECTED_INDEXES="$PUBLISH/indexes-contract.txt"
     fi
     [[ -s "$PERF_EXPECTED_INDEXES" ]] || exit 1
   fi

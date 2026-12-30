@@ -69,6 +69,37 @@ class ContractListCountQueryPlanIntegrationTest extends ContractIntegrationTestB
     assertThat(readRepository.count(filter("SIGNED", false))).isEqualTo(direct);
   }
 
+  @Test
+  void 좁은_부분색인은_유효한_사무소_계약만_세고_제거해도_값은_같다() throws Exception {
+    seed(officeId, ownerMembership, property);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    seed(
+        other.office().getId(),
+        other.membership().getId(),
+        addressedProperty(cookieOf(other), "다른 사무소 매물", "가상시 가상로 3"));
+    jdbcTemplate.execute(
+        "CREATE INDEX ix_contract_active_office_count ON contract (office_id) WHERE"
+            + " duplicate_excluded_at IS NULL");
+    try {
+      jdbcTemplate.execute("VACUUM (ANALYZE) contract");
+      List<String> lines =
+          jdbcClient
+              .sql("EXPLAIN " + ContractReadRepository.LISTED_COUNT_SQL)
+              .param("office", officeId)
+              .query(String.class)
+              .list();
+      assertThat(String.join("\n", lines))
+          .contains("Index Only Scan using ix_contract_active_office_count")
+          .doesNotContain("Seq Scan")
+          .doesNotContain("Sort");
+      assertThat(readRepository.count(filter(null, false))).isEqualTo(ROWS - EXCLUDED);
+      assertThat(readRepository.count(filter(null, true))).isEqualTo(ROWS);
+    } finally {
+      jdbcTemplate.execute("DROP INDEX ix_contract_active_office_count");
+    }
+    assertThat(readRepository.count(filter(null, false))).isEqualTo(ROWS - EXCLUDED);
+  }
+
   private ListFilter filter(String status, boolean includeExcluded) {
     return new ListFilter(officeId, status, null, null, includeExcluded, null, today());
   }
