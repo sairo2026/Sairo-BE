@@ -47,7 +47,10 @@ public class ImportPermissions {
   public Result set(StaffPrincipal actor, long membershipId, boolean allowed) {
     requireOwner(actor);
     Member target = employee(actor, membershipId, true);
-    if (granted(actor.officeId(), target) != allowed) {
+    Decision latest = decision(actor.officeId(), target);
+    // 기본 차단이나 소속 버전 만료는 대표가 명시적으로 회수한 기록이 아니다.
+    // 지금 차단되어 있어도 이후 역할 변경에 대비해 첫 명시 회수를 남긴다.
+    if (allowed ? !latest.effective() : !latest.revoked()) {
       jdbc.sql(
               """
               INSERT INTO import_permission_event
@@ -146,11 +149,17 @@ public class ImportPermissions {
         .orElseThrow(() -> new BusinessException(missing));
   }
 
+  private record Decision(boolean effective, boolean revoked) {}
+
   private boolean granted(long officeId, Member target) {
+    return decision(officeId, target).effective();
+  }
+
+  private Decision decision(long officeId, Member target) {
     boolean agent = "AGENT".equals(target.role());
     return jdbc.sql(
             """
-            SELECT allowed AND (:agent OR membership_version = :version)
+            SELECT allowed AND (:agent OR membership_version = :version), NOT allowed
               FROM import_permission_event WHERE office_id = :office AND membership_id = :member
              ORDER BY id DESC LIMIT 1
             """)
@@ -158,8 +167,8 @@ public class ImportPermissions {
         .param("member", target.id())
         .param("version", target.version())
         .param("agent", agent)
-        .query(Boolean.class)
+        .query((rs, n) -> new Decision(rs.getBoolean(1), rs.getBoolean(2)))
         .optional()
-        .orElse(agent);
+        .orElse(new Decision(agent, false));
   }
 }

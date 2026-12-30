@@ -10,6 +10,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
+import java.util.List;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 
@@ -107,6 +108,44 @@ class ImportPermissionIntegrationTest extends ImportIntegrationTestBase {
     change(boss, agentId, true);
     jdbcTemplate.update("UPDATE office_membership SET version = version + 1 WHERE id = ?", agentId);
     mockMvc.perform(authedGet(BATCHES, agentCookie)).andExpect(status().isOk());
+  }
+
+  @Test
+  void 이미_기본_차단되거나_허용이_만료된_보조원의_명시_회수는_역할이_바뀌어도_남는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie boss = cookieOf(owner);
+    for (boolean expired : List.of(false, true)) {
+      var employee = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+      long id = employee.membership().getId();
+      if (expired) {
+        change(boss, id, true);
+        jdbcTemplate.update("UPDATE office_membership SET version=version+1 WHERE id=?", id);
+      }
+      mockMvc
+          .perform(authedGet(PERMISSIONS + id, boss))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.allowed").value(false));
+      change(boss, id, false);
+      change(boss, id, false);
+      assertThat(
+              jdbcTemplate.queryForObject(
+                  "SELECT count(*) FROM import_permission_event WHERE membership_id=? AND NOT"
+                      + " allowed",
+                  Integer.class,
+                  id))
+          .isOne();
+      jdbcTemplate.update(
+          "UPDATE office_membership SET role='AGENT',version=version+1 WHERE id=?", id);
+      mockMvc
+          .perform(authedGet(PERMISSIONS + id, boss))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.allowed").value(false));
+      change(boss, id, true);
+      mockMvc
+          .perform(authedGet(PERMISSIONS + id, boss))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.allowed").value(true));
+    }
   }
 
   @Test
