@@ -31,6 +31,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.PaymentGatewayRouter;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.PaymentSendLock;
 import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.global.support.TextCipher;
 import com.sairo.be.global.support.TokenGenerator;
@@ -296,6 +297,8 @@ class BlockedChargingTest {
             liveGuard(false),
             mock(LateApprovalRefunds.class),
             mock(LaunchPaidPromotionBenefits.class),
+            mock(InternalTestOffices.class),
+            mock(PaymentSendLock.class),
             CLOCK);
 
     assertThatThrownBy(() -> service.charge(1L))

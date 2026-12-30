@@ -27,6 +27,7 @@ import com.sairo.be.global.port.PgAccess;
 import com.sairo.be.global.port.PgProvenance;
 import com.sairo.be.global.port.PgRoute;
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.PaymentSendLock;
 import com.sairo.be.global.support.SecurityEventLog;
 import com.sairo.be.global.support.TextCipher;
 import com.sairo.be.global.support.TokenGenerator;
@@ -60,6 +61,8 @@ public class BillingChargeService {
    */
   static final Duration ORDER_NOT_FOUND_CONFIRM_AFTER = Duration.ofHours(1);
 
+  static final Duration SEND_WITHIN = Duration.ofSeconds(30);
+
   private final BillingInvoiceRepository invoiceRepository;
   private final BillingChargeAttemptRepository attemptRepository;
   private final SubscriptionRepository subscriptionRepository;
@@ -75,6 +78,8 @@ public class BillingChargeService {
   private final LiveChargingGuard liveChargingGuard;
   private final LateApprovalRefunds lateApprovalRefunds;
   private final LaunchPaidPromotionBenefits launchPaidPromotionBenefits;
+  private final InternalTestOffices internalTestOffices;
+  private final PaymentSendLock paymentSendLock;
   private final Clock clock;
 
   public BillingChargeService(
@@ -93,6 +98,8 @@ public class BillingChargeService {
       LiveChargingGuard liveChargingGuard,
       LateApprovalRefunds lateApprovalRefunds,
       LaunchPaidPromotionBenefits launchPaidPromotionBenefits,
+      InternalTestOffices internalTestOffices,
+      PaymentSendLock paymentSendLock,
       Clock clock) {
     this.invoiceRepository = invoiceRepository;
     this.attemptRepository = attemptRepository;
@@ -109,6 +116,8 @@ public class BillingChargeService {
     this.liveChargingGuard = liveChargingGuard;
     this.lateApprovalRefunds = lateApprovalRefunds;
     this.launchPaidPromotionBenefits = launchPaidPromotionBenefits;
+    this.internalTestOffices = internalTestOffices;
+    this.paymentSendLock = paymentSendLock;
     this.clock = clock;
   }
 
@@ -137,25 +146,38 @@ public class BillingChargeService {
   private ChargeOutcome charge(
       Long invoiceId, boolean firstPayment, FirstPaymentRequest request, ScheduledMode mode) {
     liveChargingGuard.requireChargeAllowed();
-    Prepared prepared =
-        transactionTemplate.execute(status -> prepare(invoiceId, firstPayment, request, mode));
-    return sendAndApply(invoiceId, prepared);
+    try (PaymentSendLock.Held held =
+        paymentSendLock.hold(PaymentSendLock.billingInvoice(invoiceId))) {
+      Prepared prepared =
+          transactionTemplate.execute(status -> prepare(invoiceId, firstPayment, request, mode));
+      return sendAndApply(held, invoiceId, prepared);
+    }
   }
 
   ChargeOutcome chargeConfirmedRetry(Long invoiceId, Runnable validateLockedSubscription) {
     liveChargingGuard.requireChargeAllowed();
-    Prepared prepared =
-        transactionTemplate.execute(
-            status -> {
-              // The office-scoped subscription lock must cover both confirmation and attempt
-              // creation.
-              validateLockedSubscription.run();
-              return prepare(invoiceId, false, null, ScheduledMode.NONE);
-            });
-    return sendAndApply(invoiceId, prepared);
+    try (PaymentSendLock.Held held =
+        paymentSendLock.hold(PaymentSendLock.billingInvoice(invoiceId))) {
+      Prepared prepared =
+          transactionTemplate.execute(
+              status -> {
+                // The office-scoped subscription lock must cover both confirmation and attempt
+                // creation.
+                validateLockedSubscription.run();
+                return prepare(invoiceId, false, null, ScheduledMode.NONE);
+              });
+      return sendAndApply(held, invoiceId, prepared);
+    }
   }
 
-  private ChargeOutcome sendAndApply(Long invoiceId, Prepared prepared) {
+  private ChargeOutcome sendAndApply(PaymentSendLock.Held held, Long invoiceId, Prepared prepared) {
+    Instant attemptedAt =
+        transactionTemplate.execute(status -> requireUnsettled(invoiceId, prepared.attemptId()));
+    held.requireStillHeld();
+    if (!clock.instant().isBefore(attemptedAt.plus(SEND_WITHIN))) {
+      log.warn("만든 지 오래된 결제 시도라 승인 요청을 보내지 않습니다. invoiceId={} reason=stale_attempt", invoiceId);
+      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+    }
     PaymentResult result;
     try {
       result = prepared.route().gateway().charge(prepared.command());
@@ -182,6 +204,25 @@ public class BillingChargeService {
         () ->
             transactionTemplate.execute(
                 status -> apply(invoiceId, prepared.attemptId(), finalResult)));
+  }
+
+  private Instant requireUnsettled(Long invoiceId, Long attemptId) {
+    lockSubscriptionOf(invoiceId);
+    BillingChargeAttempt attempt = attemptRepository.findById(attemptId).orElseThrow();
+    if (attempt.getResult() != AttemptResult.PROCESSING) {
+      log.warn("이미 회수된 결제 시도라 승인 요청을 보내지 않습니다. invoiceId={} reason=settled_attempt", invoiceId);
+      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+    }
+    return attempt.getAttemptedAt();
+  }
+
+  private Long lockSubscriptionOf(Long invoiceId) {
+    Long subscriptionId =
+        queryRepository
+            .findInvoiceSubscriptionId(invoiceId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    advisoryLock.lockForTransaction("billing:subscription:" + subscriptionId);
+    return subscriptionId;
   }
 
   /**
@@ -231,7 +272,8 @@ public class BillingChargeService {
         attemptRepository.findFirstByInvoiceIdOrderByAttemptNoDesc(invoiceId).orElse(null);
     if (attempt == null
         || attempt.getResult() != AttemptResult.PROCESSING
-        || attempt.getAttemptedAt().isAfter(threshold)) {
+        || attempt.getAttemptedAt().isAfter(threshold)
+        || !senderFinished(invoiceId)) {
       return false;
     }
     attempt.markVerifying(null);
@@ -253,6 +295,7 @@ public class BillingChargeService {
                     .map(
                         attempt ->
                             new InFlight(
+                                attempt.getId(),
                                 attempt.getPgOrderId(),
                                 attempt.getAttemptedAt(),
                                 attempt.provenance(),
@@ -280,8 +323,10 @@ public class BillingChargeService {
     if (result.status() == PaymentStatus.VERIFYING) {
       return Optional.empty();
     }
-    if (result.status() == PaymentStatus.FAILED
-        && PaymentGateway.ORDER_NOT_FOUND.equals(result.failureCode())
+    boolean orderNotFound =
+        result.status() == PaymentStatus.FAILED
+            && PaymentGateway.ORDER_NOT_FOUND.equals(result.failureCode());
+    if (orderNotFound
         && clock
             .instant()
             .isBefore(inFlight.get().attemptedAt().plus(ORDER_NOT_FOUND_CONFIRM_AFTER))) {
@@ -296,21 +341,20 @@ public class BillingChargeService {
             () ->
                 transactionTemplate.execute(
                     status -> {
-                      // 잠금을 먼저 잡고 시도를 읽어야 다른 작업자가 방금 확정한 상태를 본다.
-                      Long subscriptionId =
-                          queryRepository
-                              .findInvoiceSubscriptionId(invoiceId)
-                              .orElseThrow(
-                                  () -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-                      advisoryLock.lockForTransaction("billing:subscription:" + subscriptionId);
-                      Long attemptId =
-                          attemptRepository
-                              .findFirstByInvoiceIdOrderByAttemptNoDesc(invoiceId)
-                              .map(BillingChargeAttempt::getId)
-                              .orElseThrow(
-                                  () -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-                      return apply(invoiceId, attemptId, result);
+                      lockSubscriptionOf(invoiceId);
+                      if (orderNotFound && !senderFinished(invoiceId)) {
+                        return null;
+                      }
+                      return apply(invoiceId, inFlight.get().attemptId(), result);
                     })));
+  }
+
+  private boolean senderFinished(Long invoiceId) {
+    if (advisoryLock.tryLockForTransaction(PaymentSendLock.billingInvoice(invoiceId))) {
+      return true;
+    }
+    log.warn("결제를 보내는 작업자가 아직 끝나지 않아 확정을 미룹니다. invoiceId={}", invoiceId);
+    return false;
   }
 
   Optional<ConfirmedFirstPayment> confirmFirstPaymentTerms(
@@ -356,21 +400,19 @@ public class BillingChargeService {
 
   private Prepared prepare(
       Long invoiceId, boolean firstPayment, FirstPaymentRequest request, ScheduledMode mode) {
-    Long subscriptionId =
-        queryRepository
-            .findInvoiceSubscriptionId(invoiceId)
-            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    advisoryLock.lockForTransaction("billing:subscription:" + subscriptionId);
+    Long subscriptionId = lockSubscriptionOf(invoiceId);
     BillingInvoice invoice =
         invoiceRepository
             .findById(invoiceId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     advisoryLock.lockSharedForTransaction(LiveBillingOpenings.LOCK_PREFIX + invoice.getOfficeId());
+    advisoryLock.lockSharedForTransaction(InternalTestOffices.LOCK_PREFIX + invoice.getOfficeId());
     if (mode == ScheduledMode.NONE) {
       liveChargingGuard.requireOfficeAllowed(invoice.getOfficeId());
     } else {
       liveChargingGuard.requireScheduledChargeAllowed(
           invoice.getOfficeId(), mode == ScheduledMode.FIRST);
+      internalTestOffices.requireAutomaticBillingAllowed(invoice.getOfficeId());
     }
     if (firstPayment) {
       if (queryRepository.hasFlatRateContract(invoice.getOfficeId())
@@ -479,11 +521,7 @@ public class BillingChargeService {
   }
 
   private ChargeOutcome apply(Long invoiceId, Long attemptId, PaymentResult result) {
-    Long subscriptionId =
-        queryRepository
-            .findInvoiceSubscriptionId(invoiceId)
-            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    advisoryLock.lockForTransaction("billing:subscription:" + subscriptionId);
+    Long subscriptionId = lockSubscriptionOf(invoiceId);
     BillingInvoice invoice = invoiceRepository.findById(invoiceId).orElseThrow();
     BillingChargeAttempt attempt = attemptRepository.findById(attemptId).orElseThrow();
     if (!attempt.isInFlight()) {
@@ -576,7 +614,11 @@ public class BillingChargeService {
   private record Prepared(Long attemptId, PgRoute route, ChargeCommand command) {}
 
   private record InFlight(
-      String orderId, Instant attemptedAt, PgProvenance provenance, Long expectedAmount) {}
+      Long attemptId,
+      String orderId,
+      Instant attemptedAt,
+      PgProvenance provenance,
+      Long expectedAmount) {}
 
   public record ChargeOutcome(
       InvoiceStatus invoiceStatus, FailureCategory category, Long invoiceId) {

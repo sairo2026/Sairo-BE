@@ -2753,7 +2753,14 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn(f"DB_APP_PASSWORD={self.OPERATOR_PASSWORD}", operator)
         self.assertIn("SAIRO_DB_RUNTIME_MODE=OPERATOR", operator)
         self.assertIn("JAVA_TOOL_OPTIONS=-Xmx384m -XX:+ExitOnOutOfMemoryError", operator)
-        self.assertIn("SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=5", operator)
+        self.assertEqual(
+            [line for line in operator if "POOL_SIZE" in line],
+            [
+                "SAIRO_INDEPENDENT_POOL_MAXIMUM_SIZE=1",
+                "SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=3",
+            ],
+        )
+        self.assertFalse([line for line in member if "INDEPENDENT_POOL" in line])
         self.assertNotIn("SAIRO_BATCH_ENABLED=false", operator)
         self.assertIn("DB_APP_USERNAME=user", self.env_lines("legacy.env"))
         self.assertFalse((self.deploy_dir / "env" / "app.env.next").exists())
