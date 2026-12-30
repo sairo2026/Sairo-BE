@@ -77,7 +77,7 @@ public class ImportPreviewService {
       ImportBatchJdbcRepository jdbcRepository,
       CustomerImportService customerImportService,
       PropertyImportService propertyImportService,
-      @Value("${sairo.migration.preview-slots:1}") int previewSlots,
+      @Value("${sairo.migration.preview-slots:2}") int previewSlots,
       @Value("${sairo.migration.preview-snapshots:4}") int previewSnapshots) {
     if (previewSlots < 1 || previewSnapshots < previewSlots) {
       throw new IllegalArgumentException("preview-slots >= 1, preview-snapshots >= preview-slots");

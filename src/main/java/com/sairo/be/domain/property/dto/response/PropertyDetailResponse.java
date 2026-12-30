@@ -12,6 +12,7 @@ public record PropertyDetailResponse(
     String name,
     @Schema(nullable = true) String address,
     @Schema(nullable = true) String addressDetail,
+    @Schema(nullable = true) String buildingName,
     Long categoryId,
     String categoryName,
     @Schema(nullable = true) Long managingMembershipId,
@@ -22,6 +23,9 @@ public record PropertyDetailResponse(
     @Schema(nullable = true) BigDecimal supplyAreaSqm,
     @Schema(nullable = true) BigDecimal landAreaSqm,
     @Schema(nullable = true) BigDecimal grossFloorAreaSqm,
+    @Schema(description = "OFFICIAL 건축물대장, MANUAL 직접 입력. 모르면 null이다.", nullable = true)
+        String areaSource,
+    @Schema(description = "건축물대장 자료의 기준일", nullable = true) LocalDate areaSourceDate,
     @Schema(nullable = true) LocalDate moveInDate,
     boolean moveInNegotiable,
     @Schema(nullable = true) Long maintenanceFeeAmount,
@@ -86,7 +90,8 @@ public record PropertyDetailResponse(
       String customerName,
       String role,
       LocalDate startDate,
-      @Schema(nullable = true) LocalDate endDate) {}
+      @Schema(nullable = true) LocalDate endDate,
+      @Schema(nullable = true) String phone) {}
 
   public record VisitItem(
       Long scheduleItemId,

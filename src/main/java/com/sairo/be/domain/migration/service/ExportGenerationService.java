@@ -117,11 +117,13 @@ public class ExportGenerationService {
           + " CASE t.document_type WHEN 'SALES_CONTRACT' THEN 'OFFICE_CONTRACT_DOCUMENT'"
           + " ELSE 'OFFICE_EXPLANATION_DOCUMENT' END)";
 
-  private static final List<ExportTables.Source> ARCHIVE_SOURCES =
+  static final List<ExportTables.Source> ARCHIVE_SOURCES =
       List.of(
           new ExportTables.Source(
               "contract.csv",
-              "SELECT t.* FROM contract t WHERE t.office_id = :officeId ORDER BY t.id"),
+              "SELECT "
+                  + ExportTables.Columns.CONTRACT
+                  + " FROM contract t WHERE t.office_id = :officeId ORDER BY t.id"),
           new ExportTables.Source(
               "contract_document.csv",
               "SELECT t.id, t.contract_id, t.contract_revision_id, t.document_type, t.version_no,"
@@ -134,20 +136,28 @@ public class ExportGenerationService {
                   + " ORDER BY t.id"),
           new ExportTables.Source(
               "contract_fee.csv",
-              "SELECT t.* FROM contract_fee t JOIN contract c ON c.id = t.contract_id"
+              "SELECT "
+                  + ExportTables.Columns.CONTRACT_FEE
+                  + " FROM contract_fee t JOIN contract c ON c.id = t.contract_id"
                   + " WHERE c.office_id = :officeId ORDER BY t.id"),
           new ExportTables.Source(
               "contract_fee_transaction.csv",
-              "SELECT t.* FROM contract_fee_transaction t JOIN contract_fee f ON f.id = t.fee_id"
+              "SELECT "
+                  + ExportTables.Columns.CONTRACT_FEE_TRANSACTION
+                  + " FROM contract_fee_transaction t JOIN contract_fee f ON f.id = t.fee_id"
                   + " JOIN contract c ON c.id = f.contract_id WHERE c.office_id = :officeId"
                   + " ORDER BY t.id"),
           new ExportTables.Source(
               "contract_payment_schedule.csv",
-              "SELECT t.* FROM contract_payment_schedule t JOIN contract c ON c.id ="
+              "SELECT "
+                  + ExportTables.Columns.CONTRACT_PAYMENT_SCHEDULE
+                  + " FROM contract_payment_schedule t JOIN contract c ON c.id ="
                   + " t.contract_id WHERE c.office_id = :officeId ORDER BY t.id"),
           new ExportTables.Source(
               "contract_payment_transaction.csv",
-              "SELECT t.* FROM contract_payment_transaction t JOIN contract_payment_schedule s ON"
+              "SELECT "
+                  + ExportTables.Columns.CONTRACT_PAYMENT_TRANSACTION
+                  + " FROM contract_payment_transaction t JOIN contract_payment_schedule s ON"
                   + " s.id = t.schedule_id JOIN contract c ON c.id = s.contract_id WHERE"
                   + " c.office_id = :officeId ORDER BY t.id"));
 

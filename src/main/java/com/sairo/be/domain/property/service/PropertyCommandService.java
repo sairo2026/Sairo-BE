@@ -102,7 +102,13 @@ public class PropertyCommandService {
     }
     if (importing) {
       Long requested = attributes.managingMembershipId();
-      Long manager = requested == null ? guard.approvedOwner(principal.officeId()) : requested;
+      Long manager = requested;
+      if (requested == null) {
+        manager =
+            guard.canManage(principal.officeId(), principal.membershipId())
+                ? principal.membershipId()
+                : guard.approvedOwner(principal.officeId());
+      }
       // An explicitly selected manager who became unavailable must never be replaced silently.
       if (requested != null && !guard.canManage(principal.officeId(), requested)) {
         manager = null;

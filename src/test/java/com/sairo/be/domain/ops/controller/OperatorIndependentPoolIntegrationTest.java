@@ -2,24 +2,27 @@ package com.sairo.be.domain.ops.controller;
 
 import static com.sairo.be.support.AuthFlowSupport.jsonPost;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.fail;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.global.support.IndependentTransactions;
 import com.sairo.be.global.support.RateLimitRule;
 import com.sairo.be.global.support.RequestRateLimiter;
+import com.sairo.be.support.ConnectionPoolSnapshot;
 import com.sairo.be.support.IntegrationTest;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.jdbc.autoconfigure.JdbcConnectionDetails;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
@@ -50,10 +53,13 @@ class OperatorIndependentPoolIntegrationTest {
   @Autowired private RequestRateLimiter rateLimiter;
   @Autowired private IndependentTransactions independent;
   @Autowired private PlatformTransactionManager transactionManager;
+  @Autowired private DataSource dataSource;
+  @Autowired private JdbcConnectionDetails connectionDetails;
 
   @Test
   void 업무_연결을_모두_쥔_요청이_한꺼번에_횟수를_적어도_세_연결로_모두_끝난다() throws Exception {
-    CyclicBarrier allHoldConnection = new CyclicBarrier(BUSINESS_POOL);
+    CountDownLatch allHoldConnection = new CountDownLatch(BUSINESS_POOL);
+    CountDownLatch record = new CountDownLatch(1);
     TransactionTemplate outer = new TransactionTemplate(transactionManager);
     ExecutorService executor = Executors.newFixedThreadPool(BUSINESS_POOL);
     try {
@@ -66,7 +72,8 @@ class OperatorIndependentPoolIntegrationTest {
                     outer.execute(
                         status -> {
                           jdbcTemplate.queryForObject("SELECT 1", Integer.class);
-                          await(allHoldConnection);
+                          allHoldConnection.countDown();
+                          awaitRelease(record);
                           for (int round = 0; round < ROUNDS; round++) {
                             rateLimiter.hit(RULE, subject);
                           }
@@ -74,12 +81,41 @@ class OperatorIndependentPoolIntegrationTest {
                         })));
       }
 
+      if (!allHoldConnection.await(10, TimeUnit.SECONDS)) {
+        String snapshot = ConnectionPoolSnapshot.take(dataSource, connectionDetails);
+        for (Future<Integer> result : results) {
+          if (result.isDone()) {
+            result.get();
+          }
+        }
+        fail(snapshot);
+      }
+      record.countDown();
       for (Future<Integer> result : results) {
         assertThat(result.get(20, TimeUnit.SECONDS)).isEqualTo(ROUNDS);
       }
     } finally {
+      record.countDown();
       executor.shutdownNow();
     }
+  }
+
+  @Test
+  void 연결이_모이지_않을_때_남기는_기록에_연결을_쥔_쪽이_보인다() {
+    String snapshot =
+        new TransactionTemplate(transactionManager)
+            .execute(
+                status -> {
+                  jdbcTemplate.queryForObject("SELECT 1 AS held_by_test", Integer.class);
+                  return ConnectionPoolSnapshot.take(dataSource, connectionDetails);
+                });
+
+    assertThat(snapshot)
+        .contains("pool max=" + BUSINESS_POOL)
+        .contains("active=1")
+        .contains("adderQueued=")
+        .containsPattern("state=idle in transaction .*held_by_test")
+        .doesNotContain("read failed");
   }
 
   @Test
@@ -123,14 +159,6 @@ class OperatorIndependentPoolIntegrationTest {
                 "{\"token\":\"unknown-operator-invitation-token\"}"))
         .andExpect(status().is(expectedStatus))
         .andExpect(jsonPath("$.code").value(expectedCode));
-  }
-
-  private static void await(CyclicBarrier barrier) {
-    try {
-      barrier.await(10, TimeUnit.SECONDS);
-    } catch (Exception e) {
-      throw new IllegalStateException(e);
-    }
   }
 
   private static void awaitRelease(CountDownLatch release) {

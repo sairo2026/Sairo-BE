@@ -1,6 +1,9 @@
 package com.sairo.be.global.port.prod;
 
 import com.sairo.be.global.port.ObjectStorage;
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
@@ -8,10 +11,12 @@ import java.util.Optional;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
+import software.amazon.awssdk.core.ResponseInputStream;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
+import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
@@ -52,6 +57,36 @@ class S3ObjectStorage implements ObjectStorage {
               .asByteArray());
     } catch (NoSuchKeyException missing) {
       return Optional.empty();
+    }
+  }
+
+  @Override
+  public Optional<byte[]> findUpTo(String key, long maxBytes) {
+    GetObjectRequest request =
+        GetObjectRequest.builder()
+            .bucket(bucket)
+            .key(key)
+            .overrideConfiguration(
+                config ->
+                    config
+                        .apiCallTimeout(Duration.ofSeconds(10))
+                        .apiCallAttemptTimeout(Duration.ofSeconds(5)))
+            .build();
+    try (ResponseInputStream<GetObjectResponse> object = client.getObject(request)) {
+      Long length = object.response().contentLength();
+      if (length == null || length > maxBytes) {
+        object.abort();
+        return Optional.empty();
+      }
+      byte[] content = new byte[Math.toIntExact(length)];
+      if (object.readNBytes(content, 0, content.length) != content.length) {
+        throw new EOFException("저장된 파일이 알려진 크기보다 짧습니다.");
+      }
+      return Optional.of(content);
+    } catch (NoSuchKeyException missing) {
+      return Optional.empty();
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
     }
   }
 

@@ -206,6 +206,15 @@ class OfficeSubprocessingRestrictionIntegrationTest extends CustomerIntegrationT
                 "/api/customers", customerBody("제한 시험", "010-7777-0001", managerId, ""), cookie)),
         ErrorCode.SUBPROCESSING_CONSENT_REQUIRED);
     mockMvc.perform(authedGet("/api/customers", cookie)).andExpect(status().isOk());
+    for (String[] query :
+        new String[][] {
+          {"/api/customers/slice", "{\"criteria\":{}}"},
+          {"/api/field-search", "{\"query\":\"제한 시험\"}"},
+          {"/api/property-buildings/slice", "{}"},
+          {"/api/property-buildings/units", "{\"address\":\"서울\"}"}
+        }) {
+      mockMvc.perform(jsonPostAs(query[0], query[1], cookie)).andExpect(status().isOk());
+    }
     mockMvc
         .perform(authedGet(URL, cookie))
         .andExpect(status().isOk())

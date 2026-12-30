@@ -3,6 +3,7 @@ package com.sairo.be.domain.property.controller;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -14,6 +15,10 @@ import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.PropertyIntegrationTestBase;
 import jakarta.servlet.http.Cookie;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Executors;
 import org.junit.jupiter.api.Test;
 
 @IntegrationTest
@@ -218,6 +223,168 @@ class PropertyPhotoIntegrationTest extends PropertyIntegrationTestBase {
     assertError(
         mockMvc.perform(jsonPatchAs(url, "{\"sortOrder\":1}", cookie, 2)),
         ErrorCode.PROPERTY_ARCHIVED);
+  }
+
+  private String coverUrl(long propertyId) {
+    return "/api/properties/" + propertyId + "/cover-photo";
+  }
+
+  private static String cover(long photoId) {
+    return "{\"photoId\":" + photoId + "}";
+  }
+
+  private List<Long> order(long propertyId) {
+    return jdbcTemplate.queryForList(
+        "SELECT id FROM property_photo WHERE property_id = ? ORDER BY sort_order, id",
+        Long.class,
+        propertyId);
+  }
+
+  @Test
+  void 대표로_지정하면_나머지_순서를_지키며_맨_앞으로_옮기고_다시_보내도_그대로다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long id = createProperty(cookie, "대표", categoryIdOf("OFFICETEL"));
+    byte[] png = PhotoSanitizerTest.minimalPng();
+    long first = upload(cookie, id, png, "image/png");
+    long second = upload(cookie, id, png, "image/png");
+    long third = upload(cookie, id, png, "image/png");
+    jdbcTemplate.update(
+        "UPDATE property_photo SET sort_order = ? WHERE property_id = ?", Integer.MIN_VALUE, id);
+    long version = propertyVersion(id);
+    String changed =
+        mockMvc
+            .perform(jsonPutAs(coverUrl(id), cover(third), cookie, version))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.propertyId").value(id))
+            .andExpect(jsonPath("$.photos[0].photoId").value(third))
+            .andExpect(jsonPath("$.photos[0].sortOrder").value(1))
+            .andExpect(jsonPath("$.photos[1].photoId").value(first))
+            .andExpect(jsonPath("$.photos[2].photoId").value(second))
+            .andExpect(jsonPath("$.photos[2].sortOrder").value(3))
+            .andExpect(jsonPath("$.version").value(version + 1))
+            .andReturn()
+            .getResponse()
+            .getContentAsString(StandardCharsets.UTF_8);
+    assertThat(changed).doesNotContain("objectKey").doesNotContain("properties/");
+    assertThat(order(id)).containsExactly(third, first, second);
+    mockMvc
+        .perform(authedGet("/api/properties", cookie))
+        .andExpect(jsonPath("$.items[0].coverPhoto.photoId").value(third));
+
+    mockMvc
+        .perform(jsonPutAs(coverUrl(id), cover(third), cookie, version))
+        .andExpect(status().isOk())
+        .andExpect(content().json(changed));
+    assertThat(propertyVersion(id)).isEqualTo(version + 1);
+  }
+
+  @Test
+  void 대표_지정의_잘못된_요청은_순서를_바꾸지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    Cookie other = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long id = createProperty(cookie, "대표 오류", categoryIdOf("OFFICETEL"));
+    long elsewhere = createProperty(cookie, "다른 매물", categoryIdOf("OFFICETEL"));
+    byte[] png = PhotoSanitizerTest.minimalPng();
+    long first = upload(cookie, id, png, "image/png");
+    long second = upload(cookie, id, png, "image/png");
+    long foreign = upload(cookie, elsewhere, png, "image/png");
+    long version = propertyVersion(id);
+    String url = coverUrl(id);
+    assertFieldError(mockMvc.perform(jsonPutAs(url, "{}", cookie, version)), "photoId", "REQUIRED");
+    assertError(
+        mockMvc.perform(jsonPutAs(url, cover(second), cookie, null)), ErrorCode.INVALID_REQUEST);
+    assertError(
+        mockMvc.perform(jsonPutAs(url, cover(second), cookie, version - 1)),
+        ErrorCode.VERSION_CONFLICT);
+    assertError(
+        mockMvc.perform(jsonPutAs(url, cover(foreign), cookie, version)),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(
+        mockMvc.perform(jsonPutAs(url, cover(second), other, version)),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    archive(id);
+    assertError(
+        mockMvc.perform(jsonPutAs(url, cover(second), cookie, version)),
+        ErrorCode.PROPERTY_ARCHIVED);
+    assertThat(order(id)).containsExactly(first, second);
+    assertThat(propertyVersion(id)).isEqualTo(version);
+  }
+
+  private List<Integer> atOnce(List<Callable<Integer>> requests) throws Exception {
+    List<Integer> statuses = new ArrayList<>();
+    try (var pool = Executors.newFixedThreadPool(requests.size())) {
+      for (var result : pool.invokeAll(requests)) {
+        statuses.add(result.get());
+      }
+    }
+    return statuses;
+  }
+
+  private int coverStatus(Cookie cookie, long propertyId, long photoId, long version)
+      throws Exception {
+    return mockMvc
+        .perform(jsonPutAs(coverUrl(propertyId), cover(photoId), cookie, version))
+        .andReturn()
+        .getResponse()
+        .getStatus();
+  }
+
+  @Test
+  void 동시에_대표를_바꾸면_하나만_반영되고_같은_요청이면_한_번만_바뀐다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    byte[] png = PhotoSanitizerTest.minimalPng();
+    for (int round = 0; round < 5; round++) {
+      long id = createProperty(cookie, "동시 " + round, categoryIdOf("OFFICETEL"));
+      long first = upload(cookie, id, png, "image/png");
+      long second = upload(cookie, id, png, "image/png");
+      long third = upload(cookie, id, png, "image/png");
+      long version = propertyVersion(id);
+      assertThat(
+              atOnce(
+                  List.of(
+                      () -> coverStatus(cookie, id, second, version),
+                      () -> coverStatus(cookie, id, third, version))))
+          .containsExactlyInAnyOrder(200, 409);
+      assertThat(propertyVersion(id)).isEqualTo(version + 1);
+      assertThat(order(id)).isIn(List.of(second, first, third), List.of(third, first, second));
+
+      long last = order(id).getLast();
+      assertThat(
+              atOnce(
+                  List.of(
+                      () -> coverStatus(cookie, id, last, version + 1),
+                      () -> coverStatus(cookie, id, last, version + 1))))
+          .containsExactly(200, 200);
+      assertThat(propertyVersion(id)).isEqualTo(version + 2);
+      assertThat(order(id).getFirst()).isEqualTo(last);
+    }
+  }
+
+  @Test
+  void 대표로_지정하는_사진을_동시에_지워도_남은_사진의_순서가_맞다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    byte[] png = PhotoSanitizerTest.minimalPng();
+    for (int round = 0; round < 5; round++) {
+      long id = createProperty(cookie, "삭제 동시 " + round, categoryIdOf("OFFICETEL"));
+      long first = upload(cookie, id, png, "image/png");
+      long second = upload(cookie, id, png, "image/png");
+      long third = upload(cookie, id, png, "image/png");
+      long version = propertyVersion(id);
+      var statuses =
+          atOnce(
+              List.of(
+                  () -> coverStatus(cookie, id, third, version),
+                  () ->
+                      mockMvc
+                          .perform(deleteAs(photos(id) + "/" + third, cookie))
+                          .andReturn()
+                          .getResponse()
+                          .getStatus()));
+      assertThat(statuses.get(0)).isIn(200, 404);
+      assertThat(statuses.get(1)).isEqualTo(204);
+      assertThat(order(id)).containsExactly(first, second);
+    }
   }
 
   @Test

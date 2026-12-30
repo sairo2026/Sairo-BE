@@ -45,6 +45,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
@@ -63,6 +64,10 @@ public class OpsPrivacyRecordService {
   static final Set<String> INTAKE_STATUSES = Set.of("RECEIVED", "CONVERTED", "CLOSED");
   static final Set<String> DECISIONS =
       Set.of("PENDING", "PROVIDED", "PARTIALLY_PROVIDED", "REFUSED", "FORWARDED_TO_OFFICE");
+  private static final Pattern PROPERTY_PHOTO_LOCATION =
+      Pattern.compile(
+          "(?i)(?:^|/|%2f)properties(?:/|%2f)+[1-9][0-9]*(?:/|%2f)+"
+              + "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\\.(?:jpg|png|webp)(?![a-z0-9])");
   private static final Set<String> PROVIDING = Set.of("PROVIDED", "PARTIALLY_PROVIDED");
   private static final OperatorRole[] PROVIDERS = {OperatorRole.SECURITY_ADMIN};
   private static final OperatorRole[] CLOSERS = {OperatorRole.PRIVACY, OperatorRole.SECURITY_ADMIN};
@@ -400,6 +405,10 @@ public class OpsPrivacyRecordService {
         && body.validUntil().isBefore(body.signedOn())) {
       throw OpsQueryParams.invalid(
           "validUntil", FieldErrorCode.OUT_OF_RANGE, "유효 종료일은 체결일 이후여야 합니다.");
+    }
+    if (PROPERTY_PHOTO_LOCATION.matcher(body.storageKey().strip()).find()) {
+      throw OpsQueryParams.invalid(
+          "storageKey", FieldErrorCode.NOT_ALLOWED, "매물 사진 위치는 계약서 사본으로 등록할 수 없습니다.");
     }
     if (!records.integrationExists(integrationId)) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);

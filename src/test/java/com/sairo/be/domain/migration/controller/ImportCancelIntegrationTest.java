@@ -452,7 +452,8 @@ class ImportCancelIntegrationTest extends ImportIntegrationTestBase {
         .andExpect(jsonPath("$.code").value("VERSION_CONFLICT"));
     assertError(
         mockMvc.perform(jsonPostAs(url, "", cookieOf(other))), ErrorCode.RESOURCE_NOT_FOUND);
-    assertError(mockMvc.perform(jsonPostAs(url, "", cookieOf(agent))), ErrorCode.FORBIDDEN);
+    assertError(
+        mockMvc.perform(jsonPostAs(url, "", cookieOf(agent))), ErrorCode.RESOURCE_NOT_FOUND);
     assertError(mockMvc.perform(jsonPostAs(url, "", null)), ErrorCode.UNAUTHENTICATED);
     assertThat(count("customer")).isEqualTo(1);
   }

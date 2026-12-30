@@ -265,7 +265,9 @@ public class CustomerReadRepository {
       BigDecimal areaMin,
       BigDecimal areaMax,
       LocalDate moveInDate,
-      Instant createdAt) {}
+      Instant createdAt,
+      Instant endedAt,
+      String endReason) {}
 
   public record RegionRow(long regionId, long conditionId, String regionName) {}
 
@@ -1573,8 +1575,9 @@ public class CustomerReadRepository {
   private static String roleClause(String role) {
     String demand =
         "c.id IN (SELECT d.customer_id FROM customer_demand_condition d JOIN customer dc ON dc.id ="
-            + " d.customer_id WHERE dc.office_id = :officeId UNION ALL SELECT cl.root_id FROM"
-            + " closure cl JOIN customer_demand_condition d ON d.customer_id = cl.member_id)";
+            + " d.customer_id WHERE dc.office_id = :officeId AND d.deleted_at IS NULL UNION ALL"
+            + " SELECT cl.root_id FROM closure cl JOIN customer_demand_condition d"
+            + " ON d.customer_id = cl.member_id AND d.deleted_at IS NULL)";
     String occupant = partyRole("OCCUPANT");
     return switch (role) {
       case "DEMAND" -> " AND " + demand;
@@ -1610,7 +1613,8 @@ public class CustomerReadRepository {
         .sql(
             CLOSURE_OF_IDS
                 + "SELECT c.id, EXISTS (SELECT 1 FROM closure cl JOIN customer_demand_condition d"
-                + " ON d.customer_id = cl.member_id WHERE cl.root_id = c.id), EXISTS (SELECT 1"
+                + " ON d.customer_id = cl.member_id AND d.deleted_at IS NULL"
+                + " WHERE cl.root_id = c.id), EXISTS (SELECT 1"
                 + " FROM closure cl JOIN property_owner_occupant oo ON oo.customer_id ="
                 + " cl.member_id WHERE cl.root_id = c.id AND oo.role = 'OWNER'), EXISTS (SELECT 1"
                 + " FROM closure cl JOIN property_owner_occupant oo ON oo.customer_id ="
@@ -1687,8 +1691,9 @@ public class CustomerReadRepository {
     return jdbcClient
         .sql(
             "SELECT id, customer_id, deal_type, category_id, price_min, price_max, deposit_min,"
-                + " deposit_max, rent_min, rent_max, area_min, area_max, move_in_date, created_at"
-                + " FROM customer_demand_condition WHERE customer_id IN (:ids) ORDER BY id")
+                + " deposit_max, rent_min, rent_max, area_min, area_max, move_in_date, created_at,"
+                + " ended_at, end_reason FROM customer_demand_condition"
+                + " WHERE customer_id IN (:ids) AND deleted_at IS NULL ORDER BY id")
         .param("ids", customerIds)
         .query(this::mapCondition)
         .list();
@@ -1699,7 +1704,8 @@ public class CustomerReadRepository {
         .sql(
             "SELECT id, customer_id, deal_type, category_id, price_min, price_max,"
                 + " deposit_min, deposit_max, rent_min, rent_max, area_min, area_max,"
-                + " move_in_date, created_at FROM customer_demand_condition WHERE id = :id")
+                + " move_in_date, created_at, ended_at, end_reason FROM customer_demand_condition"
+                + " WHERE id = :id AND deleted_at IS NULL")
         .param("id", conditionId)
         .query(this::mapCondition)
         .optional();
@@ -1720,7 +1726,9 @@ public class CustomerReadRepository {
         rs.getBigDecimal(11),
         rs.getBigDecimal(12),
         rs.getObject(13, LocalDate.class),
-        instant(rs, 14));
+        instant(rs, 14),
+        instant(rs, 15),
+        rs.getString(16));
   }
 
   public List<RegionRow> findRegions(Collection<Long> conditionIds) {

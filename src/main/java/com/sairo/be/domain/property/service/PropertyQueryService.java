@@ -6,6 +6,7 @@ import com.sairo.be.domain.property.dto.response.PropertyDuplicateCheckResponse;
 import com.sairo.be.domain.property.dto.response.PropertyListItemResponse;
 import com.sairo.be.domain.property.dto.response.PropertyListSliceResponse;
 import com.sairo.be.domain.property.entity.AreaType;
+import com.sairo.be.domain.property.entity.DealStatus;
 import com.sairo.be.domain.property.entity.DealType;
 import com.sairo.be.domain.property.entity.Property;
 import com.sairo.be.domain.property.entity.RegistrationStage;
@@ -156,6 +157,7 @@ public class PropertyQueryService {
             ? readRepository.findActiveOffers(ids)
             : readRepository.findMatchingOffers(officeId, ids, filter);
     Map<Long, LocalDate> leaseEnds = readRepository.findContractLeaseEnds(ids);
+    Map<Long, PropertyReadRepository.CoverPhotoRow> covers = readRepository.findCoverPhotos(ids);
     return rows.stream()
         .map(
             row ->
@@ -164,7 +166,8 @@ public class PropertyQueryService {
                     owners.getOrDefault(row.propertyId(), List.of()),
                     occupants.getOrDefault(row.propertyId(), List.of()),
                     offers.getOrDefault(row.propertyId(), List.of()),
-                    leaseEnds.get(row.propertyId())))
+                    leaseEnds.get(row.propertyId()),
+                    covers.get(row.propertyId())))
         .toList();
   }
 
@@ -199,7 +202,7 @@ public class PropertyQueryService {
   private static final Map<String, String> SORT_COLUMNS =
       Map.of("updatedAt", "p.updated_at", "name", "p.name", "createdAt", "p.created_at");
 
-  private static final String SEARCH_RULE_VERSION = "detail1";
+  private static final String SEARCH_RULE_VERSION = "detail2";
 
   public static String countJobCondition(PropertyListRequest request) {
     var filter = toFilter(request).withoutSort();
@@ -218,6 +221,10 @@ public class PropertyQueryService {
     AreaType areaType = enumValue("areaType", request.areaType(), AreaType.class);
     RegistrationStage stage =
         enumValue("registrationStage", request.registrationStage(), RegistrationStage.class);
+    DealStatus dealStatus = enumValue("dealStatus", request.dealStatus(), DealStatus.class);
+    if (dealStatus != null && !dealStatus.open() && request.searchScope() != null) {
+      throw invalid("dealStatus", FieldErrorCode.NOT_ALLOWED, "이 검색 범위에는 진행 중인 거래 상태만 쓸 수 있습니다.");
+    }
     if ((request.priceMin() != null || request.priceMax() != null) && dealType == null) {
       throw invalid("dealType", FieldErrorCode.REQUIRED, "가격 범위에는 거래유형이 필요합니다.");
     }
@@ -255,7 +262,8 @@ public class PropertyQueryService {
         stage,
         Boolean.TRUE.equals(request.archived()),
         ListSort.parse(request.sort(), SORT_COLUMNS),
-        manualSearch(request));
+        manualSearch(request),
+        dealStatus);
   }
 
   private static ManualSearch manualSearch(PropertyListRequest request) {

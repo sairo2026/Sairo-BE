@@ -48,6 +48,27 @@ class BuildingLookupDisabledIntegrationTest extends PropertyIntegrationTestBase 
   }
 
   @Test
+  void 주소_자료와_건물_조회가_모두_꺼져_있어도_직접_적은_주소와_면적으로_등록한다() throws Exception {
+    Cookie owner = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    mockMvc
+        .perform(jsonPostAs("/api/addresses/search", "{\"query\":\"가상로 912\"}", owner))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.available").value(false))
+        .andExpect(jsonPath("$.incomplete").value(false))
+        .andExpect(jsonPath("$.items").isEmpty());
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/properties",
+                "{\"name\":\"직접 입력\",\"categoryId\":"
+                    + categoryIdOf("OFFICETEL")
+                    + ",\"address\":\"가상시 가상로 912\",\"addressDetail\":\"101동 1호\","
+                    + "\"exclusiveAreaSqm\":42.35}",
+                owner))
+        .andExpect(status().isCreated());
+  }
+
+  @Test
   void 꺼져_있어도_형식이_틀린_요청은_400이다() throws Exception {
     Cookie owner = cookieOf(newStaff(OfficeMembershipRole.OWNER));
     assertError(

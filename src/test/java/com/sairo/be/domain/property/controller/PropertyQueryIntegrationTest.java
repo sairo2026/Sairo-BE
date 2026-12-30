@@ -3,6 +3,7 @@ package com.sairo.be.domain.property.controller;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -15,6 +16,8 @@ import com.sairo.be.support.PropertyIntegrationTestBase;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -571,6 +574,32 @@ class PropertyQueryIntegrationTest extends PropertyIntegrationTestBase {
   }
 
   @Test
+  void 상세의_소유_점유자_전화번호는_고객_상세와_같고_없으면_null이다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long officeId = owner.office().getId();
+    long membershipId = owner.membership().getId();
+    long id = createProperty(cookie, "연락처", categoryIdOf("OFFICETEL"));
+    long landlord = insertCustomer(officeId, membershipId, "김소유");
+    long tenant = insertCustomer(officeId, membershipId, "박점유");
+    jdbcTemplate.update(
+        "UPDATE customer SET phone = '010-0000-0001', deleted_at = now() WHERE id = ?", landlord);
+    linkOwnerOccupant(officeId, id, landlord, "OWNER", "2024-02-01");
+    linkOwnerOccupant(officeId, id, tenant, "OCCUPANT", "2024-01-01");
+    mockMvc
+        .perform(authedGet("/api/customers/" + landlord, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.phone").value("010-0000-0001"));
+    mockMvc
+        .perform(authedGet("/api/properties/" + id, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.ownerOccupants[0].customerId").value(landlord))
+        .andExpect(jsonPath("$.ownerOccupants[0].phone").value("010-0000-0001"))
+        .andExpect(jsonPath("$.ownerOccupants[1].customerId").value(tenant))
+        .andExpect(jsonPath("$.ownerOccupants[1].phone").value(nullValue()));
+  }
+
+  @Test
   void 상세는_보관된_매물도_돌려주고_보관된_필드값은_이전_카테고리와_함께_돌려준다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
@@ -668,6 +697,236 @@ class PropertyQueryIntegrationTest extends PropertyIntegrationTestBase {
         candidateId,
         result,
         result);
+  }
+
+  private void signedSale(TestData.Staff staff, long propertyId) {
+    jdbcTemplate.update(
+        "INSERT INTO contract (office_id, property_id, deal_type, managing_membership_id,"
+            + " contract_status, seller_landlord_name, buyer_tenant_name, signed_date,"
+            + " balance_due_date, sale_price) VALUES (?, ?, 'SALE', ?, 'SIGNED', '갑', '을',"
+            + " '2026-01-01', '2026-02-01', 1)",
+        staff.office().getId(),
+        propertyId,
+        staff.membership().getId());
+  }
+
+  private void signedLease(TestData.Staff staff, long propertyId, long deposit, Long rent) {
+    jdbcTemplate.update(
+        "INSERT INTO contract (office_id, property_id, deal_type, managing_membership_id,"
+            + " contract_status, seller_landlord_name, buyer_tenant_name, signed_date,"
+            + " balance_due_date, lease_start_date, lease_end_date, deposit_amount,"
+            + " monthly_rent_amount) VALUES (?, ?, ?, ?, 'SIGNED', '갑', '을', '2026-01-01',"
+            + " '2026-02-01', '2026-02-01', '2028-01-31', ?, ?)",
+        staff.office().getId(),
+        propertyId,
+        rent == null ? "JEONSE" : "MONTHLY",
+        staff.membership().getId(),
+        deposit,
+        rent);
+  }
+
+  @Test
+  void 완료_거래의_가격은_체결된_계약의_금액으로도_찾는다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long category = categoryIdOf("APARTMENT");
+    long sale = createProperty(cookie, "매매 계약", category);
+    long jeonse = createProperty(cookie, "전세 계약", category);
+    long monthly = createProperty(cookie, "월세 계약", category);
+    signedSale(owner, sale);
+    jdbcTemplate.update("UPDATE contract SET sale_price = 500 WHERE property_id = ?", sale);
+    signedLease(owner, jeonse, 300, null);
+    signedLease(owner, monthly, 100, 70L);
+    record Deal(String type, long property, int price) {}
+    for (var deal :
+        List.of(
+            new Deal("SALE", sale, 500),
+            new Deal("JEONSE", jeonse, 300),
+            new Deal("MONTHLY", monthly, 70))) {
+      for (int[] range : new int[][] {{0, 0}, {-1, 1}, {1, 2}, {-2, -1}}) {
+        boolean inside = range[0] <= 0 && range[1] >= 0;
+        assertDealStatus(
+            cookie,
+            inside ? List.of(deal.property()) : List.of(),
+            "dealStatus",
+            "COMPLETED",
+            "dealType",
+            deal.type(),
+            "priceMin",
+            String.valueOf(deal.price() + range[0]),
+            "priceMax",
+            String.valueOf(deal.price() + range[1]));
+      }
+    }
+  }
+
+  @Test
+  void 완료_거래의_가격은_체결된_계약이_있으면_계약_금액만_보고_없을_때만_완료_제안_금액을_본다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long category = categoryIdOf("APARTMENT");
+    long sale = createProperty(cookie, "깎아 판 집", category);
+    long monthly = createProperty(cookie, "월세를 깎은 집", category);
+    long otherType = createProperty(cookie, "매매 제안과 전세 계약", category);
+    insertOffer(sale, "SALE", "COMPLETED", 500L, null, null);
+    signedSale(owner, sale);
+    jdbcTemplate.update("UPDATE contract SET sale_price = 450 WHERE property_id = ?", sale);
+    insertOffer(monthly, "MONTHLY", "COMPLETED", null, 100L, 80L);
+    signedLease(owner, monthly, 100, 70L);
+    insertOffer(otherType, "SALE", "COMPLETED", 600L, null, null);
+    signedLease(owner, otherType, 300, null);
+    assertCompletedAt(cookie, "SALE", 450, sale);
+    assertCompletedAt(cookie, "SALE", 500);
+    assertCompletedAt(cookie, "MONTHLY", 70, monthly);
+    assertCompletedAt(cookie, "MONTHLY", 80);
+    assertCompletedAt(cookie, "SALE", 600, otherType);
+    assertCompletedAt(cookie, "JEONSE", 300, otherType);
+    assertDealStatus(
+        cookie, List.of(sale, otherType), "dealStatus", "COMPLETED", "dealType", "SALE");
+    assertDealStatus(cookie, List.of(sale, monthly, otherType), "dealStatus", "COMPLETED");
+
+    jdbcTemplate.update(
+        "UPDATE contract SET contract_status = 'CANCELLED' WHERE property_id = ?", sale);
+    assertCompletedAt(cookie, "SALE", 450);
+    assertCompletedAt(cookie, "SALE", 500, sale);
+  }
+
+  private void assertCompletedAt(Cookie cookie, String dealType, int price, Long... expected)
+      throws Exception {
+    assertDealStatus(
+        cookie,
+        List.of(expected),
+        "dealStatus",
+        "COMPLETED",
+        "dealType",
+        dealType,
+        "priceMin",
+        String.valueOf(price),
+        "priceMax",
+        String.valueOf(price));
+  }
+
+  private void assertDealStatus(Cookie cookie, List<Long> expected, String... criteria)
+      throws Exception {
+    var slice =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(jsonPostAs("/api/properties/slice", queryBody(null, criteria), cookie))
+                .andExpect(status().isOk())
+                .andReturn());
+    List<Long> found = new ArrayList<>();
+    slice.get("items").forEach(item -> found.add(item.get("propertyId").longValue()));
+    assertThat(found).containsExactlyInAnyOrderElementsOf(expected);
+    mockMvc
+        .perform(jsonPostAs("/api/properties/count", queryBody(null, criteria), cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(expected.size()));
+    var list = authedGet("/api/properties", cookie);
+    for (int i = 0; i < criteria.length; i += 2) {
+      list.param(criteria[i], criteria[i + 1]);
+    }
+    mockMvc
+        .perform(list)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(expected.size()));
+  }
+
+  @Test
+  void 거래_상태로_가능_협의_완료_보류_매물을_나눈다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long category = categoryIdOf("APARTMENT");
+    long available = createProperty(cookie, "가능", category);
+    long negotiating = createProperty(cookie, "협의", category);
+    long both = createProperty(cookie, "둘 다", category);
+    long completed = createProperty(cookie, "완료", category);
+    long signedOnly = createProperty(cookie, "계약만", category);
+    long signedOpen = createProperty(cookie, "체결 뒤 제안이 남음", category);
+    long withdrawn = createProperty(cookie, "보류", category);
+    long completedThenWithdrawn = createProperty(cookie, "완료 뒤 거둠", category);
+    long reopened = createProperty(cookie, "완료 뒤 다시 내놓음", category);
+    createProperty(cookie, "제안 없음", category);
+    insertOffer(available, "SALE", "AVAILABLE", 100L, null, null);
+    insertOffer(negotiating, "SALE", "NEGOTIATING", 200L, null, null);
+    insertOffer(both, "SALE", "AVAILABLE", 300L, null, null);
+    insertOffer(both, "JEONSE", "NEGOTIATING", null, 50L, null);
+    insertOffer(completed, "SALE", "COMPLETED", 400L, null, null);
+    signedSale(owner, signedOnly);
+    insertOffer(signedOpen, "SALE", "AVAILABLE", 500L, null, null);
+    signedSale(owner, signedOpen);
+    insertOffer(withdrawn, "SALE", "WITHDRAWN", 600L, null, null);
+    insertOffer(completedThenWithdrawn, "SALE", "COMPLETED", 700L, null, null);
+    insertOffer(completedThenWithdrawn, "SALE", "WITHDRAWN", 800L, null, null);
+    insertOffer(reopened, "SALE", "COMPLETED", 900L, null, null);
+    insertOffer(reopened, "JEONSE", "AVAILABLE", null, 60L, null);
+    TestData.Staff other = newStaff(OfficeMembershipRole.OWNER);
+    long foreign = createProperty(cookieOf(other), "타사 완료", category);
+    insertOffer(foreign, "SALE", "COMPLETED", 400L, null, null);
+
+    assertDealStatus(cookie, List.of(available, both, reopened), "dealStatus", "AVAILABLE");
+    assertDealStatus(cookie, List.of(negotiating, both), "dealStatus", "NEGOTIATING");
+    assertDealStatus(
+        cookie,
+        List.of(completed, signedOnly, signedOpen, completedThenWithdrawn),
+        "dealStatus",
+        "COMPLETED");
+    assertDealStatus(cookie, List.of(withdrawn), "dealStatus", "WITHDRAWN");
+
+    assertDealStatus(
+        cookie,
+        List.of(completed, signedOnly, signedOpen, completedThenWithdrawn, reopened),
+        "dealStatus",
+        "COMPLETED",
+        "dealType",
+        "SALE");
+    assertDealStatus(cookie, List.of(both), "dealStatus", "NEGOTIATING", "dealType", "JEONSE");
+    assertDealStatus(
+        cookie,
+        List.of(completed),
+        "dealStatus",
+        "COMPLETED",
+        "dealType",
+        "SALE",
+        "priceMin",
+        "350",
+        "priceMax",
+        "450");
+    assertDealStatus(
+        cookie,
+        List.of(completed, completedThenWithdrawn),
+        "dealStatus",
+        "COMPLETED",
+        "keyword",
+        "완료");
+    archive(completed);
+    assertDealStatus(cookie, List.of(completed), "dealStatus", "COMPLETED", "archived", "true");
+    assertDealStatus(cookie, List.of(negotiating), "dealStatus", "NEGOTIATING", "dealType", "SALE");
+  }
+
+  @Test
+  void 거래_상태가_모르는_값이거나_거래_가능_범위와_어긋나면_400이다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    assertFieldError(
+        mockMvc.perform(authedGet("/api/properties", cookie).param("dealStatus", "ON_HOLD")),
+        "dealStatus",
+        "NOT_ALLOWED");
+    for (String scope : List.of("AVAILABLE", "VISIT")) {
+      assertFieldError(
+          mockMvc.perform(
+              jsonPostAs(
+                  "/api/properties/slice",
+                  queryBody(null, "dealStatus", "COMPLETED", "searchScope", scope),
+                  cookie)),
+          "dealStatus",
+          "NOT_ALLOWED");
+      mockMvc
+          .perform(
+              jsonPostAs(
+                  "/api/properties/slice",
+                  queryBody(null, "dealStatus", "NEGOTIATING", "searchScope", scope),
+                  cookie))
+          .andExpect(status().isOk());
+    }
   }
 
   @Test

@@ -41,7 +41,8 @@ public final class PropertyMapper {
       List<String> ownerNames,
       List<String> occupantNames,
       List<PropertyReadRepository.OfferRow> activeOffers,
-      java.time.LocalDate contractLeaseEnd) {
+      java.time.LocalDate contractLeaseEnd,
+      PropertyReadRepository.CoverPhotoRow cover) {
     String leaseSource = null;
     java.time.LocalDate leaseEnd = null;
     if (contractLeaseEnd != null) {
@@ -56,6 +57,7 @@ public final class PropertyMapper {
         row.name(),
         row.address(),
         row.addressDetail(),
+        row.buildingName(),
         row.categoryId(),
         row.categoryName(),
         row.registrationStage(),
@@ -84,7 +86,23 @@ public final class PropertyMapper {
         TimeRules.toDisplayOffset(row.updatedAt()),
         row.officeId(),
         TimeRules.toDisplayOffset(row.createdAt()),
-        row.version());
+        row.version(),
+        row.exclusiveAreaSqm(),
+        row.commonAreaSqm(),
+        row.supplyAreaSqm(),
+        row.landAreaSqm(),
+        row.grossFloorAreaSqm(),
+        coverPhoto(cover));
+  }
+
+  public static PropertyListItemResponse.CoverPhoto coverPhoto(
+      PropertyReadRepository.CoverPhotoRow cover) {
+    if (cover == null) {
+      return null;
+    }
+    return new PropertyListItemResponse.CoverPhoto(
+        cover.photoId(),
+        "/api/properties/" + cover.propertyId() + "/photos/" + cover.photoId() + "/thumbnail");
   }
 
   public static PropertyDetailResponse toDetail(PropertyView view) {
@@ -95,6 +113,7 @@ public final class PropertyMapper {
         p.getName(),
         p.getAddress(),
         p.getAddressDetail(),
+        p.getBuildingName(),
         p.getCategoryId(),
         view.categoryName(),
         p.getManagingMembershipId(),
@@ -105,6 +124,8 @@ public final class PropertyMapper {
         p.getSupplyAreaSqm(),
         p.getLandAreaSqm(),
         p.getGrossFloorAreaSqm(),
+        p.getAreaSource() == null ? null : p.getAreaSource().name(),
+        p.getAreaSourceDate(),
         p.getMoveInDate(),
         p.isMoveInNegotiable(),
         p.getMaintenanceFeeAmount(),
@@ -153,7 +174,8 @@ public final class PropertyMapper {
                         row.customerName(),
                         row.role(),
                         row.startDate(),
-                        row.endDate()))
+                        row.endDate(),
+                        row.phone()))
             .toList(),
         linked.visits().stream()
             .map(
@@ -194,6 +216,7 @@ public final class PropertyMapper {
         p.getName(),
         p.getAddress(),
         p.getAddressDetail(),
+        p.getBuildingName(),
         p.getCategoryId(),
         view.categoryName(),
         p.getManagingMembershipId(),
@@ -204,6 +227,8 @@ public final class PropertyMapper {
         p.getSupplyAreaSqm(),
         p.getLandAreaSqm(),
         p.getGrossFloorAreaSqm(),
+        p.getAreaSource() == null ? null : p.getAreaSource().name(),
+        p.getAreaSourceDate(),
         p.getMoveInDate(),
         p.isMoveInNegotiable(),
         p.getMaintenanceFeeAmount(),

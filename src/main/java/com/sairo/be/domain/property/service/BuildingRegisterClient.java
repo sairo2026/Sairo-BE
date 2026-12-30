@@ -43,7 +43,8 @@ public class BuildingRegisterClient {
       String roadAddress,
       String jibunAddress,
       BigDecimal landArea,
-      BigDecimal grossFloorArea) {}
+      BigDecimal grossFloorArea,
+      String sourceDate) {}
 
   public record AreaRow(
       String ledgerKey,
@@ -57,7 +58,8 @@ public class BuildingRegisterClient {
       String mainAttachName,
       String mainPurpose,
       String otherPurpose,
-      BigDecimal area) {}
+      BigDecimal area,
+      String sourceDate) {}
 
   public record Page<R>(List<R> rows, boolean complete) {}
 
@@ -385,7 +387,8 @@ public class BuildingRegisterClient {
         BuildingUpstreamHttp.text(node, "newPlatPlc"),
         BuildingUpstreamHttp.text(node, "platPlc"),
         decimal(BuildingUpstreamHttp.text(node, "platArea")),
-        decimal(BuildingUpstreamHttp.text(node, "totArea")));
+        decimal(BuildingUpstreamHttp.text(node, "totArea")),
+        BuildingUpstreamHttp.text(node, "crtnDay"));
   }
 
   private static AreaRow areaRow(JsonNode node) {
@@ -421,7 +424,8 @@ public class BuildingRegisterClient {
         BuildingUpstreamHttp.text(node, "mainAtchGbCdNm"),
         BuildingUpstreamHttp.text(node, "mainPurpsCdNm"),
         BuildingUpstreamHttp.text(node, "etcPurps"),
-        area);
+        area,
+        BuildingUpstreamHttp.text(node, "crtnDay"));
   }
 
   private static final Pattern PLAIN_NUMBER = Pattern.compile("[0-9]+(\\.[0-9]+)?");

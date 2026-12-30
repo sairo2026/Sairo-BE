@@ -203,8 +203,38 @@ class CustomerAccessMatrixIntegrationTest extends CustomerIntegrationTestBase {
         "PATCH /api/demand-conditions/{id}",
         c -> jsonPatchAs("/api/demand-conditions/" + ids.condition(), "{\"rentMax\":1}", c, 9));
     map.put(
+        "POST /api/demand-conditions/{id}/end",
+        c ->
+            jsonPostAs(
+                    "/api/demand-conditions/" + ids.condition() + "/end",
+                    "{\"reason\":\"FAILED\"}",
+                    c)
+                .header("If-Match", 9));
+    map.put(
+        "POST /api/demand-conditions/{id}/reopen",
+        c ->
+            jsonPostAs("/api/demand-conditions/" + ids.condition() + "/reopen", "{}", c)
+                .header("If-Match", 9));
+    map.put(
+        "DELETE /api/demand-conditions/{id}",
+        c -> deleteAs("/api/demand-conditions/" + ids.condition(), c).header("If-Match", 9));
+    map.put(
         "GET /api/demand-conditions/{id}/candidate-properties",
         c -> authedGet("/api/demand-conditions/" + ids.condition() + "/candidate-properties", c));
+    map.put(
+        "GET /api/demand-conditions/{id}/matching-properties",
+        c -> authedGet("/api/demand-conditions/" + ids.condition() + "/matching-properties", c));
+    map.put(
+        "GET /api/properties/{id}/matching-customers",
+        c -> authedGet("/api/properties/" + ids.property() + "/matching-customers", c));
+    map.put(
+        "POST /api/field-search", c -> jsonPostAs("/api/field-search", "{\"query\":\"없는 검색\"}", c));
+    map.put(
+        "POST /api/property-buildings/slice",
+        c -> jsonPostAs("/api/property-buildings/slice", "{}", c));
+    map.put(
+        "POST /api/property-buildings/units",
+        c -> jsonPostAs("/api/property-buildings/units", "{\"address\":\"없는 주소\"}", c));
     map.put("DELETE /api/customers/{id}", c -> deleteAs("/api/customers/" + ids.customer(), c));
     return map;
   }
@@ -255,16 +285,15 @@ class CustomerAccessMatrixIntegrationTest extends CustomerIntegrationTestBase {
 
   private String rowsOf(Ids ids) {
     return jdbcTemplate.queryForObject(
-        "SELECT (SELECT c.version || ':' || c.updated_at::text || ':'"
-            + " || coalesce(c.deleted_at::text, '-') || ':' || c.name FROM customer c WHERE c.id = ?)"
-            + " || '|' || (SELECT coalesce(string_agg(o.id || ':' || o.role || ':'"
-            + " || coalesce(o.end_date::text, '-'), ',' ORDER BY o.id), '-')"
-            + " FROM property_owner_occupant o WHERE o.customer_id = ?)"
-            + " || '|' || (SELECT coalesce(string_agg(i.id || ':' || coalesce(i.note, '-'), ','"
-            + " ORDER BY i.id), '-') FROM customer_property_interest i WHERE i.customer_id = ?)"
-            + " || '|' || (SELECT coalesce(string_agg(d.id || ':' || coalesce(d.rent_max::text,"
-            + " '-'), ',' ORDER BY d.id), '-') FROM customer_demand_condition d"
-            + " WHERE d.customer_id = ?)",
+        "SELECT (SELECT c.version || ':' || c.updated_at::text || ':' ||"
+            + " coalesce(c.deleted_at::text, '-') || ':' || c.name FROM customer c WHERE c.id = ?)"
+            + " || '|' || (SELECT coalesce(string_agg(o.id || ':' || o.role || ':' ||"
+            + " coalesce(o.end_date::text, '-'), ',' ORDER BY o.id), '-') FROM"
+            + " property_owner_occupant o WHERE o.customer_id = ?) || '|' || (SELECT"
+            + " coalesce(string_agg(i.id || ':' || coalesce(i.note, '-'), ',' ORDER BY i.id), '-')"
+            + " FROM customer_property_interest i WHERE i.customer_id = ?) || '|' || (SELECT"
+            + " coalesce(string_agg(d.id || ':' || coalesce(d.rent_max::text, '-'), ',' ORDER BY"
+            + " d.id), '-') FROM customer_demand_condition d WHERE d.customer_id = ?)",
         String.class,
         ids.customer(),
         ids.customer(),

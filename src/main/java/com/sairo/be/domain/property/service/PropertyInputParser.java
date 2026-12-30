@@ -1,5 +1,6 @@
 package com.sairo.be.domain.property.service;
 
+import com.sairo.be.domain.property.entity.AreaSource;
 import com.sairo.be.domain.property.entity.OccupancyStatus;
 import com.sairo.be.domain.property.entity.PropertyAttributes;
 import com.sairo.be.global.error.BusinessException;
@@ -25,12 +26,15 @@ public final class PropertyInputParser {
           "name",
           "address",
           "addressDetail",
+          "buildingName",
           "managingMembershipId",
           "exclusiveAreaSqm",
           "commonAreaSqm",
           "supplyAreaSqm",
           "landAreaSqm",
           "grossFloorAreaSqm",
+          "areaSource",
+          "areaSourceDate",
           "moveInDate",
           "moveInNegotiable",
           "maintenanceFeeAmount",
@@ -96,6 +100,9 @@ public final class PropertyInputParser {
             null,
             null,
             null,
+            null,
+            null,
+            null,
             false,
             null,
             null,
@@ -109,16 +116,26 @@ public final class PropertyInputParser {
   }
 
   public static PropertyAttributes merge(PropertyAttributes base, Map<String, Object> values) {
+    boolean keepsSource =
+        !values.containsKey("areaSource")
+            && sameArea(values, "exclusiveAreaSqm", base.exclusiveAreaSqm())
+            && sameArea(values, "commonAreaSqm", base.commonAreaSqm())
+            && sameArea(values, "supplyAreaSqm", base.supplyAreaSqm())
+            && sameArea(values, "landAreaSqm", base.landAreaSqm())
+            && sameArea(values, "grossFloorAreaSqm", base.grossFloorAreaSqm());
     return new PropertyAttributes(
         pick(values, "name", base.name()),
         pick(values, "address", base.address()),
         pick(values, "addressDetail", base.addressDetail()),
+        pick(values, "buildingName", base.buildingName()),
         pick(values, "managingMembershipId", base.managingMembershipId()),
         pick(values, "exclusiveAreaSqm", base.exclusiveAreaSqm()),
         pick(values, "commonAreaSqm", base.commonAreaSqm()),
         pick(values, "supplyAreaSqm", base.supplyAreaSqm()),
         pick(values, "landAreaSqm", base.landAreaSqm()),
         pick(values, "grossFloorAreaSqm", base.grossFloorAreaSqm()),
+        pick(values, "areaSource", keepsSource ? base.areaSource() : null),
+        pick(values, "areaSourceDate", keepsSource ? base.areaSourceDate() : null),
         pick(values, "moveInDate", base.moveInDate()),
         pick(values, "moveInNegotiable", base.moveInNegotiable()),
         pick(values, "maintenanceFeeAmount", base.maintenanceFeeAmount()),
@@ -139,6 +156,17 @@ public final class PropertyInputParser {
         && attributes.referenceLeaseEndSource() == null) {
       throw invalid("referenceLeaseEndSource", FieldErrorCode.REQUIRED, "참고 만기일에는 출처가 필요합니다.");
     }
+    if (attributes.areaSourceDate() != null && attributes.areaSource() != AreaSource.OFFICIAL) {
+      throw invalid("areaSourceDate", FieldErrorCode.NOT_ALLOWED, "기준일은 건축물대장 면적에만 보낼 수 있습니다.");
+    }
+  }
+
+  private static boolean sameArea(Map<String, Object> values, String key, BigDecimal base) {
+    if (!values.containsKey(key)) {
+      return true;
+    }
+    BigDecimal value = (BigDecimal) values.get(key);
+    return value == null || base == null ? value == base : value.compareTo(base) == 0;
   }
 
   @SuppressWarnings("unchecked")
@@ -162,7 +190,7 @@ public final class PropertyInputParser {
     return switch (key) {
       case "name" -> text(key, node, 1, InputRules.NAME_MAX);
       case "address" -> isNull ? null : text(key, node, 1, 300);
-      case "addressDetail" -> isNull ? null : text(key, node, 1, 100);
+      case "addressDetail", "buildingName" -> isNull ? null : text(key, node, 1, 100);
       case "maintenanceFeeItems" -> isNull ? null : text(key, node, 1, InputRules.SHORT_MEMO_MAX);
       case "description", "memo" -> isNull ? null : text(key, node, 1, InputRules.BODY_MEMO_MAX);
       case "referenceLeaseEndSource" -> isNull ? null : text(key, node, 1, 200);
@@ -174,7 +202,9 @@ public final class PropertyInputParser {
           "landAreaSqm",
           "grossFloorAreaSqm" ->
           isNull ? null : area(key, node);
-      case "moveInDate", "referenceLeaseEndDate" -> isNull ? null : date(key, node);
+      case "areaSource" -> isNull ? null : areaSource(key, node);
+      case "moveInDate", "referenceLeaseEndDate", "areaSourceDate" ->
+          isNull ? null : date(key, node);
       case "moveInNegotiable" -> bool(key, node);
       case "maintenanceFeeAmount" -> isNull ? null : nonNegative(key, node);
       case "occupancyStatus" -> occupancy(key, node, create);
@@ -234,6 +264,17 @@ public final class PropertyInputParser {
       throw invalid(key, FieldErrorCode.TYPE_MISMATCH, "true 또는 false여야 합니다.");
     }
     return node.booleanValue();
+  }
+
+  private static AreaSource areaSource(String key, JsonNode node) {
+    if (!node.isString()) {
+      throw invalid(key, FieldErrorCode.TYPE_MISMATCH, "문자열이어야 합니다.");
+    }
+    try {
+      return AreaSource.valueOf(node.asString());
+    } catch (IllegalArgumentException e) {
+      throw invalid(key, FieldErrorCode.NOT_ALLOWED, "허용되지 않는 값입니다.");
+    }
   }
 
   private static OccupancyStatus occupancy(String key, JsonNode node, boolean create) {

@@ -73,17 +73,19 @@ class BuildingRegisterClientTest {
 
   private static String item(int index) {
     return """
-        {"rnum":%d,"sigunguCd":"11680","bjdongCd":"10300","platGbCd":"0","bun":"0012","ji":"0000",\
-        "platPlc":"서울특별시 강남구 가상동 12번지","bldNm":"가상아파트","dongNm":"%d동","hoNm":"%d호","flrNoNm":"1층",\
-        "exposPubuseGbCd":"1","exposPubuseGbCdNm":"전유","mainAtchGbCd":"0","mainAtchGbCdNm":"주건축물",\
-        "mainPurpsCdNm":"공동주택","etcPurps":"아파트","area":84.97}"""
+    {"rnum":%d,"sigunguCd":"11680","bjdongCd":"10300","platGbCd":"0","bun":"0012","ji":"0000",\
+    "platPlc":"서울특별시 강남구 가상동 12번지","bldNm":"가상아파트","dongNm":"%d동","hoNm":"%d호","flrNoNm":"1층",\
+    "exposPubuseGbCd":"1","exposPubuseGbCdNm":"전유","mainAtchGbCd":"0","mainAtchGbCdNm":"주건축물",\
+    "mainPurpsCdNm":"공동주택","etcPurps":"아파트","area":84.97}\
+    """
         .formatted(index, 100 + index, 1000 + index);
   }
 
   private static String page(int total, int pageNo, String items) {
     return """
-        {"response":{"header":{"resultCode":"00","resultMsg":"NORMAL SERVICE."},\
-        "body":{"items":%s,"numOfRows":100,"pageNo":%d,"totalCount":%d}}}"""
+    {"response":{"header":{"resultCode":"00","resultMsg":"NORMAL SERVICE."},\
+    "body":{"items":%s,"numOfRows":100,"pageNo":%d,"totalCount":%d}}}\
+    """
         .formatted(items, pageNo, total);
   }
 
@@ -102,7 +104,7 @@ class BuildingRegisterClientTest {
        "platPlc":"서울특별시 강남구 가상동 12번지","newPlatPlc":"서울특별시 강남구 가상로 34",
        "bldNm":"가상아파트","dongNm":"101동","regstrKindCdNm":"집합","mainAtchGbCd":"0","mainAtchGbCdNm":"주건축물",
        "mainPurpsCdNm":"공동주택","etcPurps":"아파트","platArea":0,"totArea":12345.670,"archArea":3000.1,
-       "useAprDay":"20090320","mgmBldrgstPk":"fixture-title-0001","ownrNm":"가상소유자","ownrAddr":"가상주소"}
+       "useAprDay":"20090320","crtnDay":"20261105","mgmBldrgstPk":"fixture-title-0001","ownrNm":"가상소유자","ownrAddr":"가상주소"}
       ]},"numOfRows":100,"pageNo":1,"totalCount":1}}}
       """;
 
@@ -124,6 +126,7 @@ class BuildingRegisterClientTest {
     assertThat(page.complete()).isTrue();
     TitleRow row = page.rows().get(0);
     assertThat(row.ledgerKey()).isEqualTo("fixture-title-0001");
+    assertThat(row.sourceDate()).isEqualTo("20261105");
     assertThat(row.landArea()).isEqualByComparingTo("0");
     assertThat(row.grossFloorArea()).isEqualByComparingTo("12345.67");
     assertThat(row.grossFloorArea().toPlainString()).isEqualTo("12345.67");
@@ -266,7 +269,8 @@ class BuildingRegisterClientTest {
 
   private static String gateway(String code) {
     return """
-        {"OpenAPI_ServiceResponse":{"cmmMsgHeader":{"errMsg":"SERVICE ERROR","returnAuthMsg":"fixture","returnReasonCode":"%s"}}}"""
+    {"OpenAPI_ServiceResponse":{"cmmMsgHeader":{"errMsg":"SERVICE ERROR","returnAuthMsg":"fixture","returnReasonCode":"%s"}}}\
+    """
         .formatted(code);
   }
 
