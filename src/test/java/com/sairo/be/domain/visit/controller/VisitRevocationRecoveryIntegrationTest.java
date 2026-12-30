@@ -5,6 +5,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.visit.service.VisitRequestExpiryService;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
@@ -20,9 +21,11 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.context.TestPropertySource;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
+@TestPropertySource(properties = "sairo.visit.reschedule-recovery.enabled=true")
 class VisitRevocationRecoveryIntegrationTest extends VisitOutcomeTestBase {
 
   private static final String CANCELLED =
@@ -255,5 +258,134 @@ class VisitRevocationRecoveryIntegrationTest extends VisitOutcomeTestBase {
             "취소=RESCHEDULE_REQUIRED/RESCHEDULE_REQUIRED(0)",
             "조건 원복=CONFIRMED/SUPERSEDED(0)",
             "새 고객 링크=CONFIRMED/VALID(2)");
+  }
+
+  enum Recovery {
+    CONDITION_RESTORED,
+    TIME_PASSED
+  }
+
+  enum Conflict {
+    MANAGER_OVERLAP,
+    MANAGER_TRAVEL,
+    CUSTOMER_OVERLAP,
+    CUSTOMER_TIME
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "CONDITION_RESTORED,MANAGER_OVERLAP",
+    "CONDITION_RESTORED,MANAGER_TRAVEL",
+    "CONDITION_RESTORED,CUSTOMER_OVERLAP",
+    "CONDITION_RESTORED,CUSTOMER_TIME",
+    "TIME_PASSED,MANAGER_OVERLAP",
+    "TIME_PASSED,MANAGER_TRAVEL",
+    "TIME_PASSED,CUSTOMER_OVERLAP",
+    "TIME_PASSED,CUSTOMER_TIME"
+  })
+  void 처음_확정할_때의_검사를_다시_통과하지_못하면_재조율로_두고_지금_담당자에게_알린다(Recovery recovery, Conflict conflict)
+      throws Exception {
+    confirm(third);
+    if (recovery == Recovery.TIME_PASSED) {
+      revokeFirst();
+      customerToken = issueToken(f.cookie(), f.coordinationId());
+      customerTimes("10:00", "16:00");
+      passed(first);
+    } else {
+      conditionOfSecond(Map.of("windows", MORNINGS, "impactAcknowledged", "true"));
+    }
+    assertThat(coordinationStatus(f.coordinationId())).isEqualTo("RESCHEDULE_REQUIRED");
+    long manager = collide(conflict);
+
+    recover(recovery);
+    assertThat(coordinationStatus(f.coordinationId())).isEqualTo("RESCHEDULE_REQUIRED");
+    long told = noticesOf(manager);
+    assertThat(told).isPositive();
+    recover(recovery);
+    assertThat(coordinationStatus(f.coordinationId())).isEqualTo("RESCHEDULE_REQUIRED");
+    assertThat(noticesOf(manager)).isEqualTo(told);
+
+    if (conflict == Conflict.CUSTOMER_TIME) {
+      customerTimes("10:00", "16:00");
+    } else {
+      jdbcTemplate.update(
+          "DELETE FROM visit_schedule_item WHERE coordination_id <> ?", f.coordinationId());
+    }
+    recover(recovery);
+    assertThat(coordinationStatus(f.coordinationId())).isEqualTo("CONFIRMED");
+  }
+
+  private void recover(Recovery recovery) throws Exception {
+    if (recovery == Recovery.TIME_PASSED) {
+      expiryService.recoverPassedReschedules();
+    } else {
+      conditionOfSecond(Map.of());
+    }
+  }
+
+  private long noticesOf(long membershipId) {
+    return count(
+        "SELECT count(*) FROM visit_request_notice WHERE recipient_membership_id = ? AND"
+            + " notice_type = 'CONDITION_CHANGE_IMPACT'",
+        membershipId);
+  }
+
+  private long collide(Conflict conflict) throws Exception {
+    long owner = f.owner().membership().getId();
+    long office = f.owner().office().getId();
+    long agent = staffIn(f.owner().office(), OfficeMembershipRole.AGENT).membership().getId();
+    switch (conflict) {
+      case MANAGER_OVERLAP ->
+          visitOf(insertCustomer(office, owner, "박다른"), agent, "14:10", "14:40", null);
+      case MANAGER_TRAVEL ->
+          visitOf(insertCustomer(office, owner, "박다른"), agent, "13:00", "13:30", "14:10");
+      case CUSTOMER_OVERLAP -> visitOf(f.customer(), agent, "15:10", "15:40", null);
+      case CUSTOMER_TIME -> customerTimes("10:00", "12:00");
+    }
+    if (conflict == Conflict.MANAGER_OVERLAP || conflict == Conflict.MANAGER_TRAVEL) {
+      jdbcTemplate.update(
+          "UPDATE visit_coordination SET manager_membership_id = ? WHERE id = ?",
+          agent,
+          f.coordinationId());
+      return agent;
+    }
+    return owner;
+  }
+
+  private void visitOf(long customer, long manager, String from, String to, String travelEnd)
+      throws Exception {
+    long other =
+        createCoordination(
+                f.cookie(), customer, null, today(), today().plusDays(10), newProperty(f.cookie()))
+            .get("coordinationId")
+            .longValue();
+    jdbcTemplate.update(
+        "UPDATE visit_coordination SET manager_membership_id = ? WHERE id = ?", manager, other);
+    long candidate =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM visit_candidate_property WHERE coordination_id = ?", Long.class, other);
+    insertBusyItem(other, candidate, f.owner().office().getId(), visitDay(), from, to, travelEnd);
+  }
+
+  private void customerTimes(String from, String to) throws Exception {
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/public/customer-visit-links/" + customerToken + "/available-times",
+                "{\"timeSlots\":[{\"startsAt\":\""
+                    + visitDay()
+                    + "T"
+                    + from
+                    + ":00+09:00\",\"endsAt\":\""
+                    + visitDay()
+                    + "T"
+                    + to
+                    + ":00+09:00\"}],\"acknowledgedNoticeVersion\":\""
+                    + NOTICE_VERSION
+                    + "\","
+                    + CONSENT_FIELD
+                    + "}",
+                null))
+        .andExpect(status().isOk());
   }
 }

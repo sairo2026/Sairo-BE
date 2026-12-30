@@ -13,14 +13,11 @@ import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.LockProbe;
 import com.sairo.be.support.VisitOutcomeTestBase;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
 class VisitLockOrderIntegrationTest extends VisitOutcomeTestBase {
@@ -235,24 +232,95 @@ class VisitLockOrderIntegrationTest extends VisitOutcomeTestBase {
   void 잠금을_정한_시간_안에_얻지_못하면_아무것도_바꾸지_않고_충돌로_응답한다() throws Exception {
     RequestFixture f = confirmed().base();
     long version = coordinationVersion(f.coordinationId());
-    var pool = Executors.newSingleThreadExecutor();
-    try {
-      ResultActions revoked =
-          new TransactionTemplate(transactionManager)
-              .execute(
-                  tx -> {
-                    probe.lockRow(APPROVAL, f.approvalId());
-                    try {
-                      return pool.submit(() -> revoke(f, version)).get(60, TimeUnit.SECONDS);
-                    } catch (Exception failed) {
-                      throw new IllegalStateException(failed);
-                    }
-                  });
-      assertError(revoked, ErrorCode.VERSION_CONFLICT);
-    } finally {
-      pool.shutdownNow();
-    }
+    assertError(
+        probe.holding(() -> probe.lockRow(APPROVAL, f.approvalId()), () -> revoke(f, version)),
+        ErrorCode.VERSION_CONFLICT);
     assertThat(coordinationStatus(f.coordinationId())).isEqualTo("CONFIRMED");
     revoke(f, version).andExpect(status().isOk());
+  }
+
+  @Test
+  void 병합과_매물_보관도_잠금을_정한_시간_안에_얻지_못하면_충돌로_응답한다() throws Exception {
+    RequestFixture f = requestFixture();
+    long office = f.owner().office().getId();
+    long duplicate = insertCustomer(office, f.owner().membership().getId(), "이수요 중복");
+    assertError(
+        probe.holding(
+            () -> advisoryLock.lockForTransaction(ScheduleLockKeys.customer(office, f.customer())),
+            () -> merge(f, f.customer(), duplicate)),
+        ErrorCode.VERSION_CONFLICT);
+
+    assertError(
+        probe.holding(
+            () -> officeLock.lockExclusive(office),
+            () -> mockMvc.perform(deleteAs("/api/properties/" + f.propertyId(), f.cookie()))),
+        ErrorCode.VERSION_CONFLICT);
+  }
+
+  @Test
+  void 철회_재요청이_담당자를_기다리는_동안에도_다른_조율이_그_승인을_근거로_적을_수_있다() throws Exception {
+    RequestFixture f = confirmed().base();
+    revoke(f, coordinationVersion(f.coordinationId())).andExpect(status().isOk());
+    long version = coordinationVersion(f.coordinationId());
+
+    probe
+        .waiting(
+            () ->
+                advisoryLock.lockForTransaction(
+                    ScheduleLockKeys.manager(
+                        f.owner().office().getId(), f.owner().membership().getId())),
+            () -> revoke(f, version),
+            () -> probe.requireReferable(APPROVAL, f.approvalId()))
+        .andExpect(status().isOk());
+  }
+
+  @Test
+  void 조율_행을_기다리는_동안에도_먼저_잠근_조율을_가리키는_행은_넣을_수_있다() throws Exception {
+    RequestFixture f = requestFixture();
+    submit(f);
+    SecondRequest later = secondRequest(f, f.cookie(), "10:00", "10:30", 9, 12);
+    String token = issueApproverToken(f.cookie(), f.propertyId(), f.approvalId());
+
+    probe
+        .waiting(
+            () -> probe.lockRow(COORDINATION, later.coordinationId()),
+            () -> selectNow(token, later.requestId()),
+            () -> probe.requireReferable(COORDINATION, f.coordinationId()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.requestStatus").value("CONFIRMED"));
+  }
+
+  @Test
+  void 담당자로_정하려던_직원이_기다리는_사이_정지되면_담당자로_정하지_않는다() throws Exception {
+    RequestFixture f = requestFixture();
+    long agent = agentOf(f);
+    long version = coordinationVersion(f.coordinationId());
+
+    probe
+        .waiting(
+            () -> {
+              officeLock.lockExclusive(f.owner().office().getId());
+              jdbcTemplate.update(
+                  "UPDATE office_membership SET status = 'SUSPENDED', suspended_at = now(),"
+                      + " suspension_reason = '정지' WHERE id = ?",
+                  agent);
+            },
+            () ->
+                mockMvc.perform(
+                    jsonPatchAs(
+                        coordinationUrl(f.coordinationId()) + "/manager",
+                        "{\"managerMembershipId\":" + agent + "}",
+                        f.cookie(),
+                        version)),
+            () -> {})
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.fieldErrors[0].field").value("managerMembershipId"));
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT manager_membership_id FROM visit_coordination WHERE id = ?",
+                Long.class,
+                f.coordinationId()))
+        .isEqualTo(f.owner().membership().getId());
   }
 }
