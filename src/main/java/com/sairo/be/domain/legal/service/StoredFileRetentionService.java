@@ -1,6 +1,9 @@
 package com.sairo.be.domain.legal.service;
 
+import com.sairo.be.domain.legal.service.StoredFileRetentionRepository.DeletionTrace;
 import com.sairo.be.domain.legal.service.StoredFileRetentionRepository.Item;
+import com.sairo.be.domain.legal.service.StoredFileRetentionRepository.Row;
+import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.MailSender;
 import com.sairo.be.global.port.MailSender.MailMessage;
 import com.sairo.be.global.port.ObjectStorage;
@@ -22,7 +25,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class StoredFileRetentionService {
 
   static final String LOG_TOKEN = "FILE_RETENTION";
-  private static final Duration DELETE_TIME_BUDGET = Duration.ofMinutes(15);
+  private static final Duration DELETE_SEND_LIMIT = Duration.ofMinutes(15);
   static final String INCIDENT_PREFIX = "[파일보관] ";
   static final String FAILURE_TITLE = INCIDENT_PREFIX + "삭제 실패";
   static final String BACKLOG_TITLE = INCIDENT_PREFIX + "삭제 적체";
@@ -136,6 +139,20 @@ public class StoredFileRetentionService {
       Item item, List<String> keys, int totalKeys, boolean dryRun, Timestamp claimToken) {}
 
   Outcome process(long id, Instant now) {
+    if (!deleteEnabled) {
+      return process(id, now, null);
+    }
+    StoredFileDeletionLease lease = repository.tryDeletionLease(id).orElse(null);
+    if (lease == null) {
+      return Outcome.SKIPPED;
+    }
+    try (lease) {
+      return process(id, now, lease);
+    }
+  }
+
+  private Outcome process(long id, Instant now, StoredFileDeletionLease lease) {
+    Instant startedAt = clock.instant();
     Prepared prepared = transaction.execute(status -> prepare(id, now));
     if (prepared == null) {
       return Outcome.SKIPPED;
@@ -152,17 +169,19 @@ public class StoredFileRetentionService {
     }
     String error = null;
     boolean storageCallStarted = false;
-    long startedAt = System.nanoTime();
     try {
+      if (!lease.tryShareOffice(item.officeId())) {
+        throw new IllegalStateException("OFFICE_HOLD_IN_PROGRESS");
+      }
       for (String key : prepared.keys()) {
-        if (System.nanoTime() - startedAt > DELETE_TIME_BUDGET.toNanos()) {
-          throw new IllegalStateException("DELETE_TIME_BUDGET_EXCEEDED");
-        }
-        if (!repository.claimStillValid(item.id(), prepared.claimToken())) {
-          throw new IllegalStateException("CLAIM_NOT_VALID");
-        }
         if (!repository.sourceStillDue(item, now) || repository.officeHoldActive(item.officeId())) {
           throw new IllegalStateException("SOURCE_NO_LONGER_DUE");
+        }
+        if (!repository.claimStillValid(lease.client(), item.id(), prepared.claimToken())) {
+          throw new IllegalStateException("CLAIM_NOT_VALID");
+        }
+        if (clock.instant().isAfter(startedAt.plus(DELETE_SEND_LIMIT))) {
+          throw new IllegalStateException("DELETE_TIME_BUDGET_EXCEEDED");
         }
         storageCallStarted = true;
         objectStorage.delete(key);
@@ -236,6 +255,32 @@ public class StoredFileRetentionService {
     Timestamp claimToken = repository.claim(item, now);
     repository.hideSourceFile(item, now);
     return new Prepared(item, keys, total, false, claimToken);
+  }
+
+  public record OriginalCheck(ErrorCode refusal, Timestamp claim, Integer attempts) {}
+
+  public OriginalCheck checkOriginals(long id) {
+    DeletionTrace trace = repository.deletionTrace(id).orElse(null);
+    Row row = repository.find(id).orElse(null);
+    if (trace == null || row == null || !trace.claimSettled()) {
+      return refused(ErrorCode.INVALID_TRANSITION);
+    }
+    OriginalCheck allowed = new OriginalCheck(null, trace.claim(), trace.attempts());
+    if (trace.claim() == null && trace.attempts() == 0) {
+      return allowed;
+    }
+    List<String> keys = repository.allObjectKeys(row.targetType(), row.targetId());
+    try {
+      boolean present = !keys.isEmpty() && keys.stream().allMatch(objectStorage::exists);
+      return present ? allowed : refused(ErrorCode.INVALID_TRANSITION);
+    } catch (RuntimeException e) {
+      log.warn("{}_ORIGINAL_CHECK_FAILED retentionId={} reason={}", LOG_TOKEN, id, errorCode(e));
+      return refused(ErrorCode.SERVICE_UNAVAILABLE);
+    }
+  }
+
+  private static OriginalCheck refused(ErrorCode refusal) {
+    return new OriginalCheck(refusal, null, null);
   }
 
   private static String errorCode(RuntimeException e) {

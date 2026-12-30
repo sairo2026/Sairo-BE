@@ -124,6 +124,7 @@ public class OpsBillingService {
   private final OpsAuditLogRepository auditLog;
   private final RetentionRuleLookup retentionRules;
   private final OperatorStepUpState stepUp;
+  private final OperatorDecisionGuard decisions;
   private final HeldChargeOrders heldOrders;
   private final BillingChargeService charges;
   private final TransactionTemplate transactionTemplate;
@@ -139,6 +140,7 @@ public class OpsBillingService {
       OpsAuditLogRepository auditLog,
       RetentionRuleLookup retentionRules,
       OperatorStepUpState stepUp,
+      OperatorDecisionGuard decisions,
       HeldChargeOrders heldOrders,
       BillingChargeService charges,
       TransactionTemplate transactionTemplate,
@@ -152,6 +154,7 @@ public class OpsBillingService {
     this.auditLog = auditLog;
     this.retentionRules = retentionRules;
     this.stepUp = stepUp;
+    this.decisions = decisions;
     this.heldOrders = heldOrders;
     this.charges = charges;
     this.transactionTemplate = transactionTemplate;
@@ -547,16 +550,11 @@ public class OpsBillingService {
   @Transactional
   public RefundReviewResponse review(
       long operatorId, long refundId, RefundReviewRequest body, HttpSession session) {
+    decisions.begin(operatorId, session, OperatorRole.BILLING);
     boolean approve = body.decision().equals("APPROVE");
     String note = blankToNull(body.note());
     if (!approve && note == null) {
       throw OpsQueryParams.invalid("note", FieldErrorCode.REQUIRED, "거절하려면 사유를 적어야 합니다.");
-    }
-    if (refunds.find(refundId).getReasonCode() == RefundReasonCode.LEGAL_WITHDRAWAL) {
-      stepUp.require(session);
-      if (!accounts.isActiveWithRole(operatorId, OperatorRole.BILLING)) {
-        throw new BusinessException(ErrorCode.FORBIDDEN);
-      }
     }
     Long eventId = body.reasonEventId() == null ? null : Long.valueOf(body.reasonEventId());
     RefundRequest refund =

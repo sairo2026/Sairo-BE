@@ -78,16 +78,21 @@ public class OpsDeletionQueueController {
     return service.preview(principal.operatorId(), queueId);
   }
 
-  @Operation(summary = "보존 예외 처리", description = "근거·보류 만료 시각·재검토 예정일과 요청한 운영자와 다른 승인자가 필요하다.")
+  @Operation(
+      summary = "보존 예외 처리",
+      description = "5분 재인증이 필요하다. 근거·보류 만료 시각·재검토 예정일과 요청한 운영자와 다른 승인자가 필요하다.")
   @PostMapping("/{queueId}/exclude")
   public DeletionQueueExcludeResponse exclude(
       @PathVariable Long queueId,
       @Valid @RequestBody DeletionQueueExcludeRequest request,
-      @AuthenticationPrincipal OperatorPrincipal principal) {
-    return service.exclude(principal.operatorId(), queueId, request);
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    return service.exclude(principal.operatorId(), queueId, request, session);
   }
 
-  @Operation(summary = "보존 예외 독립 승인", description = "지명된 개인정보담당이 5분 이내 재인증하고 확인한 요청 버전을 승인한다.")
+  @Operation(
+      summary = "보존 예외 독립 승인",
+      description = "지명된 개인정보담당이 5분 이내 재인증하고 확인한 요청 버전을 승인한다. 잠금을 얻다가 DB 연결이 끊기면 503이고 바뀐 것은 없다.")
   @PostMapping("/{queueId}/exclude/approve")
   public DeletionQueueExcludeResponse approveHold(
       @PathVariable Long queueId,
@@ -99,7 +104,8 @@ public class OpsDeletionQueueController {
 
   @Operation(
       summary = "파기 실행",
-      description = "5분 재인증이 필요하다. 예정 시각이 지난 대기 건만 실행하고 검증 전에는 result가 비어 있다.")
+      description =
+          "5분 재인증이 필요하다. 예정 시각이 지난 대기 건만 실행하고 검증 전에는 result가 비어 있다. 지우기 전에 DB 연결이 끊기거나 지울 연결을 얻지 못하면 503이고 바뀐 것은 없다.")
   @PostMapping("/{queueId}/execute")
   @ResponseStatus(HttpStatus.ACCEPTED)
   public DeletionQueueExecuteResponse execute(
@@ -122,12 +128,13 @@ public class OpsDeletionQueueController {
     return service.verify(principal.operatorId(), queueId, request, session);
   }
 
-  @Operation(summary = "파기 취소", description = "실행 전 대기 건만 사유와 함께 취소한다.")
+  @Operation(summary = "파기 취소", description = "5분 재인증이 필요하다. 실행 전 대기 건만 사유와 함께 취소한다.")
   @PostMapping("/{queueId}/cancel")
   public DeletionQueueCancelResponse cancel(
       @PathVariable Long queueId,
       @Valid @RequestBody DeletionQueueCancelRequest request,
-      @AuthenticationPrincipal OperatorPrincipal principal) {
-    return service.cancel(principal.operatorId(), queueId, request);
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    return service.cancel(principal.operatorId(), queueId, request, session);
   }
 }

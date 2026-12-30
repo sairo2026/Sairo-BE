@@ -83,12 +83,16 @@ public class RawAccessController {
     return service.detail(principal, requestId);
   }
 
-  @Operation(summary = "원문 접근 승인", description = "요청자·수혜자가 아닌 개인정보담당만 승인한다. 승인 유효기간은 24시간이다.")
+  @Operation(
+      summary = "원문 접근 승인",
+      description = "5분 재인증이 필요하다. 요청자·수혜자가 아닌 개인정보담당만 승인한다. 승인 유효기간은 24시간이다.")
   @PostMapping("/raw-access-requests/{requestId}/approve")
   @RequiresOperatorRole(OperatorRole.PRIVACY)
   public RawAccessApproveResponse approve(
-      @PathVariable Long requestId, @AuthenticationPrincipal OperatorPrincipal principal) {
-    return service.approve(principal.operatorId(), requestId);
+      @PathVariable Long requestId,
+      @AuthenticationPrincipal OperatorPrincipal principal,
+      HttpSession session) {
+    return service.approve(principal.operatorId(), requestId, session);
   }
 
   @Operation(summary = "원문 접근 거절", description = "요청자·수혜자가 아닌 개인정보담당이 사유와 함께 거절한다.")

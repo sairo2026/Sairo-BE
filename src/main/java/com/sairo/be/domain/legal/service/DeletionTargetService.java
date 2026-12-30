@@ -5,6 +5,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
 import java.util.stream.Stream;
 import org.slf4j.Logger;
@@ -69,6 +70,13 @@ public class DeletionTargetService {
       String searchIndexResult,
       String fileResult,
       String temporaryExportResult) {}
+
+  public static final class NotStartedException extends RuntimeException {
+
+    private NotStartedException(RuntimeException cause) {
+      super(cause);
+    }
+  }
 
   private final JdbcClient jdbcClient;
   private final DeletionObjectCleanup cleanup;
@@ -235,10 +243,18 @@ public class DeletionTargetService {
   private Outcome isolated(String targetType, LongSupplier work) {
     TransactionTemplate template = new TransactionTemplate(transactionManager);
     template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    AtomicBoolean started = new AtomicBoolean();
     try {
-      template.execute(status -> work.getAsLong());
+      template.execute(
+          status -> {
+            started.set(true);
+            return work.getAsLong();
+          });
       return new Outcome(RESULT_SUCCESS, RESULT_SUCCESS, RESULT_SUCCESS, RESULT_SUCCESS);
     } catch (RuntimeException e) {
+      if (!started.get()) {
+        throw new NotStartedException(e);
+      }
       log.warn("파기 실행 실패 targetType={} error={}", targetType, e.getClass().getSimpleName());
       return new Outcome(RESULT_FAILED, RESULT_SUCCESS, RESULT_SUCCESS, RESULT_SUCCESS);
     }

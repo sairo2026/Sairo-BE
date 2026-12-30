@@ -73,9 +73,9 @@ class RefundVerificationAttributionIntegrationTest extends OpsConsoleTestBase {
     long invoiceId = paidInvoice(30_000);
     long first = refund(invoiceId, 1L);
     long second = refund(invoiceId, 2L);
+    stepUp(billingSession);
     approve(first, 3_000);
     approve(second, 5_000);
-    stepUp(billingSession);
 
     paymentGateway.loseNextCancelResponse();
     execute(first).andExpect(jsonPath("$.status").value("VERIFYING"));

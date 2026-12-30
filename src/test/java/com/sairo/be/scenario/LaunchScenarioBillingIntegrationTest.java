@@ -541,6 +541,7 @@ class LaunchScenarioBillingIntegrationTest extends OpsConsoleTestBase {
     }
     Cookie ops = sessionOf(operator("최운영", OperatorRole.OPS));
     Cookie billing = sessionOf(operator("박결제", OperatorRole.BILLING));
+    stepUp(billing);
     long firstOffice = staff(OfficeMembershipRole.OWNER).office().getId();
     long secondOffice = staff(OfficeMembershipRole.OWNER).office().getId();
     long first = register(ops, firstOffice, event, price);
