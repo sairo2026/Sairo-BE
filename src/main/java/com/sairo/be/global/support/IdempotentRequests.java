@@ -13,6 +13,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.springframework.context.annotation.Profile;
@@ -79,31 +80,10 @@ public class IdempotentRequests {
     advisoryLock.lockForTransaction("idempotency:" + membershipId + ":" + operation + ":" + key);
     String hash = hash(body);
     Instant now = clock.instant();
-    StoredRecord stored =
-        jdbcClient
-            .sql(
-                "SELECT request_hash, response_body::text, created_at FROM idempotency_record"
-                    + " WHERE membership_id = :membershipId AND operation = :operation"
-                    + " AND idempotency_key = :key")
-            .param("membershipId", membershipId)
-            .param("operation", operation)
-            .param("key", key)
-            .query(
-                (rs, rowNum) ->
-                    new StoredRecord(
-                        rs.getString(1), rs.getString(2), rs.getTimestamp(3).toInstant()))
-            .optional()
-            .orElse(null);
+    StoredRecord stored = find(membershipId, operation, key).orElse(null);
     if (stored != null) {
       if (now.isBefore(stored.createdAt().plus(RETENTION))) {
-        if (!stored.requestHash().equals(hash)) {
-          throw BusinessException.withFieldErrors(
-              ErrorCode.INVALID_REQUEST,
-              List.of(
-                  new FieldErrorItem(
-                      HEADER, FieldErrorCode.NOT_ALLOWED, "같은 멱등 키로 다른 내용의 요청을 보낼 수 없습니다.")));
-        }
-        return objectMapper.readValue(stored.responseBody(), responseType);
+        return sameRequest(stored, hash, responseType);
       }
       jdbcClient
           .sql(
@@ -131,6 +111,44 @@ public class IdempotentRequests {
         .param("now", java.sql.Timestamp.from(now))
         .update();
     return result;
+  }
+
+  @Transactional(propagation = Propagation.MANDATORY)
+  public <T> Optional<T> replay(
+      StaffPrincipal principal,
+      String operation,
+      String key,
+      JsonNode body,
+      Class<T> responseType) {
+    return find(principal.membershipId(), operation, key)
+        .filter(stored -> clock.instant().isBefore(stored.createdAt().plus(RETENTION)))
+        .map(stored -> sameRequest(stored, hash(body), responseType));
+  }
+
+  private Optional<StoredRecord> find(long membershipId, String operation, String key) {
+    return jdbcClient
+        .sql(
+            "SELECT request_hash, response_body::text, created_at FROM idempotency_record"
+                + " WHERE membership_id = :membershipId AND operation = :operation"
+                + " AND idempotency_key = :key")
+        .param("membershipId", membershipId)
+        .param("operation", operation)
+        .param("key", key)
+        .query(
+            (rs, rowNum) ->
+                new StoredRecord(rs.getString(1), rs.getString(2), rs.getTimestamp(3).toInstant()))
+        .optional();
+  }
+
+  private <T> T sameRequest(StoredRecord stored, String hash, Class<T> responseType) {
+    if (!stored.requestHash().equals(hash)) {
+      throw BusinessException.withFieldErrors(
+          ErrorCode.INVALID_REQUEST,
+          List.of(
+              new FieldErrorItem(
+                  HEADER, FieldErrorCode.NOT_ALLOWED, "같은 멱등 키로 다른 내용의 요청을 보낼 수 없습니다.")));
+    }
+    return objectMapper.readValue(stored.responseBody(), responseType);
   }
 
   private record StoredRecord(String requestHash, String responseBody, Instant createdAt) {}

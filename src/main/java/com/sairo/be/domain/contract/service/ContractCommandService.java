@@ -265,7 +265,7 @@ public class ContractCommandService {
     return row;
   }
 
-  private static PartySnapshot firstParties(Parsed parsed) {
+  static PartySnapshot firstParties(Parsed parsed) {
     PartyInput seller =
         parsed.sellers() == null || parsed.sellers().isEmpty() ? null : parsed.sellers().get(0);
     PartyInput buyer =

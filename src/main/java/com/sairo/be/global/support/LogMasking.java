@@ -22,7 +22,12 @@ public final class LogMasking {
 
   private static final Pattern JSON_LINK_TOKEN_PATTERN =
       Pattern.compile(
-          "(?i)(\"(?:token|linkToken|previousToken)\"\\s*:\\s*\")(?:[^\"\\\\]|\\\\.)*+(\"|$)");
+          "(?i)(\"(?:token|linkToken|previousToken|access_?token|refresh_?token|id_?token)\"\\s*:\\s*\")(?:[^\"\\\\]|\\\\.)*+(\"|$)");
+
+  private static final Pattern BEARER_PATTERN =
+      Pattern.compile(
+          "(?i)(\\bauthorization[\"']?\\s*[:=]\\s*[\\[\"']*\\s*bearer\\s+"
+              + "|\\bbearer\\s+(?=[A-Za-z0-9._~+/=-]{20}))[^\\s\"',;\\]}]++");
 
   private LogMasking() {}
 
@@ -111,6 +116,7 @@ public final class LogMasking {
     String masked = EMAIL_PATTERN.matcher(text).replaceAll("$1" + MASK + "$2");
     masked = PHONE_PATTERN.matcher(masked).replaceAll(MASK + "$1");
     masked = LINK_PATH_TOKEN_PATTERN.matcher(masked).replaceAll("$1" + MASK);
+    masked = BEARER_PATTERN.matcher(masked).replaceAll("$1" + MASK);
     masked = JSON_LINK_TOKEN_PATTERN.matcher(masked).replaceAll("$1" + MASK + "$2");
     return SECRET_PARAMETER_PATTERN.matcher(masked).replaceAll("$1=" + MASK);
   }

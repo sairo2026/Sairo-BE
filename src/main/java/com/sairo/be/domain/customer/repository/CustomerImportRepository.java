@@ -61,40 +61,40 @@ public class CustomerImportRepository {
         .sql(
             scanOffice
                 ? """
-                    WITH office_active AS MATERIALIZED (
-                      SELECT c.id, c.phone, c.secondary_phone,
-                             lower(regexp_replace(c.name, '\\s+', '', 'g')) AS name_key
-                      FROM customer c
-                      WHERE c.office_id = :officeId AND c.deleted_at IS NULL
-                        AND NOT EXISTS (
-                            SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id)
-                    ), ranked AS (
-                      SELECT c.*, row_number() OVER (PARTITION BY c.name_key ORDER BY c.id) AS position
-                      FROM office_active c
-                      JOIN (SELECT DISTINCT unnest(CAST(:names AS text[])) AS name_key) wanted
-                        USING (name_key)
-                    )
-                    SELECT id, name_key, regexp_replace(coalesce(phone, ''), '\\D', '', 'g'),
-                           regexp_replace(coalesce(secondary_phone, ''), '\\D', '', 'g')
-                    FROM ranked WHERE position <= :perNameLimit ORDER BY id
-                    """
+                WITH office_active AS MATERIALIZED (
+                  SELECT c.id, c.phone, c.secondary_phone,
+                         lower(regexp_replace(c.name, '\\s+', '', 'g')) AS name_key
+                  FROM customer c
+                  WHERE c.office_id = :officeId AND c.deleted_at IS NULL
+                    AND NOT EXISTS (
+                        SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id)
+                ), ranked AS (
+                  SELECT c.*, row_number() OVER (PARTITION BY c.name_key ORDER BY c.id) AS position
+                  FROM office_active c
+                  JOIN (SELECT DISTINCT unnest(CAST(:names AS text[])) AS name_key) wanted
+                    USING (name_key)
+                )
+                SELECT id, name_key, regexp_replace(coalesce(phone, ''), '\\D', '', 'g'),
+                       regexp_replace(coalesce(secondary_phone, ''), '\\D', '', 'g')
+                FROM ranked WHERE position <= :perNameLimit ORDER BY id
+                """
                 : """
-            SELECT matched.id, wanted.name_key,
-                   regexp_replace(coalesce(matched.phone, ''), '\\D', '', 'g'),
-                   regexp_replace(coalesce(matched.secondary_phone, ''), '\\D', '', 'g')
-            FROM (SELECT DISTINCT unnest(CAST(:names AS text[])) AS name_key) wanted
-            CROSS JOIN LATERAL (
-                SELECT c.id, c.phone, c.secondary_phone
-                FROM customer c
-                WHERE c.office_id = :officeId AND c.deleted_at IS NULL
-                  AND lower(regexp_replace(c.name, '\\s+', '', 'g')) = wanted.name_key
-                  AND NOT EXISTS (
-                      SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id)
-                ORDER BY c.id
-                LIMIT :perNameLimit
-            ) matched
-            ORDER BY matched.id
-            """)
+                SELECT matched.id, wanted.name_key,
+                       regexp_replace(coalesce(matched.phone, ''), '\\D', '', 'g'),
+                       regexp_replace(coalesce(matched.secondary_phone, ''), '\\D', '', 'g')
+                FROM (SELECT DISTINCT unnest(CAST(:names AS text[])) AS name_key) wanted
+                CROSS JOIN LATERAL (
+                    SELECT c.id, c.phone, c.secondary_phone
+                    FROM customer c
+                    WHERE c.office_id = :officeId AND c.deleted_at IS NULL
+                      AND lower(regexp_replace(c.name, '\\s+', '', 'g')) = wanted.name_key
+                      AND NOT EXISTS (
+                          SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id)
+                    ORDER BY c.id
+                    LIMIT :perNameLimit
+                ) matched
+                ORDER BY matched.id
+                """)
         .param("officeId", officeId)
         .param("names", normalizedNames.toArray(String[]::new))
         .param("perNameLimit", perNameLimit)
@@ -136,7 +136,7 @@ public class CustomerImportRepository {
                 SELECT c.* FROM office_contacts c
                 WHERE (c.name_key, c.phone_digits) IN (SELECT name_key, phone_digits FROM keys)
                    OR (c.name_key, c.secondary_digits) IN (SELECT name_key, phone_digits FROM keys)
-              """
+            """
             : """
             ), hits AS MATERIALIZED (
                 SELECT p.id, k.name_key
@@ -155,7 +155,7 @@ public class CustomerImportRepository {
                        c.deleted_at IS NOT NULL AS archived
                 FROM hits h
                 JOIN customer c ON c.id = h.id AND c.office_id = :officeId
-              """;
+            """;
     return jdbcClient
         .sql(
             """
@@ -169,24 +169,24 @@ public class CustomerImportRepository {
                 + (scanOffice ? "" : " ORDER BY name_key, phone_digits")
                 + matches
                 + """
-            ), up(start_id, current_id) AS (
-                SELECT m.id, l.primary_customer_id
-                FROM matched m JOIN customer_merge_log l ON l.merged_customer_id = m.id
-                WHERE l.office_id = :officeId
-                UNION
-                SELECT up.start_id, l.primary_customer_id
-                FROM up JOIN customer_merge_log l ON l.merged_customer_id = up.current_id
-                WHERE l.office_id = :officeId
-            ), roots AS (
-                SELECT up.start_id, r.id, r.deleted_at IS NOT NULL AS archived
-                FROM up JOIN customer r ON r.id = up.current_id AND r.office_id = :officeId
-                WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = r.id)
-            )
-            SELECT coalesce(r.id, m.id), m.name_key, m.phone_digits, m.secondary_digits,
-                   coalesce(r.archived, m.archived)
-            FROM matched m LEFT JOIN roots r ON r.start_id = m.id
-            ORDER BY m.id
-            """)
+                ), up(start_id, current_id) AS (
+                    SELECT m.id, l.primary_customer_id
+                    FROM matched m JOIN customer_merge_log l ON l.merged_customer_id = m.id
+                    WHERE l.office_id = :officeId
+                    UNION
+                    SELECT up.start_id, l.primary_customer_id
+                    FROM up JOIN customer_merge_log l ON l.merged_customer_id = up.current_id
+                    WHERE l.office_id = :officeId
+                ), roots AS (
+                    SELECT up.start_id, r.id, r.deleted_at IS NOT NULL AS archived
+                    FROM up JOIN customer r ON r.id = up.current_id AND r.office_id = :officeId
+                    WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = r.id)
+                )
+                SELECT coalesce(r.id, m.id), m.name_key, m.phone_digits, m.secondary_digits,
+                       coalesce(r.archived, m.archived)
+                FROM matched m LEFT JOIN roots r ON r.start_id = m.id
+                ORDER BY m.id
+                """)
         .param("officeId", officeId)
         .param("names", normalizedNames.toArray(String[]::new))
         .param("keyNames", keyNames)
@@ -202,7 +202,15 @@ public class CustomerImportRepository {
         .list();
   }
 
-  public ImportedRecordState inspect(long officeId, long customerId) {
+  public void deleteDemandConditions(long customerId) {
+    jdbcClient
+        .sql("DELETE FROM customer_demand_condition WHERE customer_id = :id")
+        .param("id", customerId)
+        .update();
+  }
+
+  public ImportedRecordState inspect(
+      long officeId, long customerId, long importedVersion, List<Long> importedDemandIds) {
     return jdbcClient
         .sql(
             "SELECT c.version, c.deleted_at IS NOT NULL,"
@@ -210,7 +218,8 @@ public class CustomerImportRepository {
                 + " EXISTS (SELECT 1 FROM visit_coordination WHERE customer_id = c.id),"
                 + " EXISTS (SELECT 1 FROM property_owner_occupant WHERE customer_id = c.id)"
                 + " OR EXISTS (SELECT 1 FROM customer_property_interest WHERE customer_id = c.id)"
-                + " OR EXISTS (SELECT 1 FROM customer_demand_condition WHERE customer_id = c.id)"
+                + " OR EXISTS (SELECT 1 FROM customer_demand_condition WHERE customer_id = c.id"
+                + " AND id <> ALL (:demands))"
                 + " OR EXISTS (SELECT 1 FROM customer_consultation WHERE customer_id = c.id)"
                 + " OR EXISTS (SELECT 1 FROM customer_merge_log WHERE primary_customer_id = c.id"
                 + " OR merged_customer_id = c.id)"
@@ -218,6 +227,7 @@ public class CustomerImportRepository {
                 + " FROM customer c WHERE c.id = :id AND c.office_id = :officeId")
         .param("id", customerId)
         .param("officeId", officeId)
+        .param("demands", importedDemandIds.toArray(Long[]::new))
         .query(
             (rs, rowNum) -> {
               if (rs.getBoolean(3)) {
@@ -226,7 +236,7 @@ public class CustomerImportRepository {
               if (rs.getBoolean(4)) {
                 return ImportedRecordState.blockedBy(ImportedRecordBlocker.EXTERNAL_LINK);
               }
-              if (rs.getLong(1) > 1 || rs.getBoolean(2) || rs.getBoolean(5)) {
+              if (rs.getLong(1) > importedVersion || rs.getBoolean(2) || rs.getBoolean(5)) {
                 return ImportedRecordState.blockedBy(ImportedRecordBlocker.FOLLOW_UP_EDIT);
               }
               return ImportedRecordState.removable();

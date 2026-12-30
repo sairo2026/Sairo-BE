@@ -1,0 +1,354 @@
+package com.sairo.be.domain.migration.repository;
+
+import com.sairo.be.domain.migration.entity.ImportTargetType;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import org.springframework.context.annotation.Profile;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+
+@Profile("!migrate")
+@Repository
+public class ImportSessionRepository {
+
+  public static final String EXECUTE = "EXECUTE";
+  public static final String RETRY = "RETRY";
+
+  public record Session(
+      long id,
+      long officeId,
+      long createdByMembershipId,
+      String name,
+      String status,
+      String runMode,
+      Long runMembershipId,
+      Long runManagingMembershipId,
+      Instant runRequestedAt,
+      String stoppedReason,
+      Long stoppedBatchId,
+      Instant createdAt,
+      Instant updatedAt) {
+
+    public boolean running() {
+      return "RUNNING".equals(status);
+    }
+  }
+
+  public record Totals(
+      int files,
+      int waitingMapping,
+      int ready,
+      int executing,
+      int completed,
+      int failed,
+      int cancelled,
+      long rows,
+      long succeededRows,
+      long failedRows,
+      long skippedRows) {
+
+    public static final Totals EMPTY = new Totals(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+  }
+
+  public record Next(long batchId, long version, ImportTargetType targetType) {}
+
+  public record Target(long batchId, long version, boolean runnable) {}
+
+  private static final String COLUMNS =
+      "id, office_id, created_by_membership_id, name, status, run_mode, run_membership_id,"
+          + " run_managing_membership_id, run_requested_at, stopped_reason, stopped_batch_id,"
+          + " created_at, updated_at";
+  private static final String READY = "b.status IN ('MAPPING', 'PREVIEW')";
+  private static final String RETRYABLE =
+      "b.status IN ('COMPLETED', 'FAILED')"
+          + " AND COALESCE(b.row_count, 0) > COALESCE(b.succeeded_count, 0)"
+          + " + COALESCE(b.skipped_duplicate_count, 0)";
+
+  private final JdbcClient jdbc;
+
+  public ImportSessionRepository(JdbcClient jdbc) {
+    this.jdbc = jdbc;
+  }
+
+  public long insert(long officeId, long membershipId, String name, Instant now) {
+    return insert(officeId, membershipId, name, false, now);
+  }
+
+  public long insertForUpload(long officeId, long membershipId, String name, Instant now) {
+    return insert(officeId, membershipId, name, true, now);
+  }
+
+  private long insert(
+      long officeId, long membershipId, String name, boolean autoCreated, Instant now) {
+    return jdbc.sql(
+            """
+            INSERT INTO import_session (office_id, created_by_membership_id, name, auto_created,
+                created_at, updated_at)
+            VALUES (:office, :member, :name, :auto, :now, :now)
+            RETURNING id
+            """)
+        .param("office", officeId)
+        .param("member", membershipId)
+        .param("name", name)
+        .param("auto", autoCreated)
+        .param("now", Timestamp.from(now))
+        .query(Long.class)
+        .single();
+  }
+
+  public Optional<Session> find(long officeId, long id, boolean lock) {
+    return jdbc.sql(
+            "SELECT "
+                + COLUMNS
+                + " FROM import_session WHERE id = :id AND office_id = :office"
+                + (lock ? " FOR UPDATE" : ""))
+        .param("id", id)
+        .param("office", officeId)
+        .query(ImportSessionRepository::map)
+        .optional();
+  }
+
+  public Optional<Session> lockRunning(long id) {
+    return jdbc.sql(
+            "SELECT "
+                + COLUMNS
+                + " FROM import_session WHERE id = :id AND status = 'RUNNING' FOR UPDATE")
+        .param("id", id)
+        .query(ImportSessionRepository::map)
+        .optional();
+  }
+
+  public List<Session> list(long officeId, Long membershipId, int limit, long offset) {
+    return jdbc.sql(
+            "SELECT "
+                + COLUMNS
+                + " FROM import_session WHERE office_id = :office"
+                + (membershipId == null ? "" : " AND created_by_membership_id = :member")
+                + " ORDER BY id DESC LIMIT :limit OFFSET :offset")
+        .param("office", officeId)
+        .param("member", membershipId)
+        .param("limit", limit)
+        .param("offset", offset)
+        .query(ImportSessionRepository::map)
+        .list();
+  }
+
+  public Map<Long, Totals> totals(List<Long> sessionIds) {
+    if (sessionIds.isEmpty()) {
+      return Map.of();
+    }
+    Map<Long, Totals> totals = new HashMap<>();
+    jdbc.sql(
+            """
+            SELECT b.session_id, count(*),
+                   count(*) FILTER (WHERE status = 'UPLOADED'),
+                   count(*) FILTER (WHERE status IN ('MAPPING', 'PREVIEW')),
+                   count(*) FILTER (WHERE status = 'EXECUTING'),
+                   count(*) FILTER (WHERE status = 'COMPLETED'),
+                   count(*) FILTER (WHERE status = 'FAILED'),
+                   count(*) FILTER (WHERE status = 'CANCELLED'),
+                   COALESCE(sum(row_count), 0),
+                   COALESCE(sum(CASE WHEN status = 'EXECUTING' THEN r.succeeded
+                                     ELSE succeeded_count END), 0),
+                   COALESCE(sum(CASE WHEN status = 'EXECUTING' THEN r.failed
+                                     ELSE failed_count END), 0),
+                   COALESCE(sum(CASE WHEN status = 'EXECUTING' THEN r.skipped
+                                     ELSE skipped_duplicate_count END), 0)
+              FROM import_batch b
+              LEFT JOIN LATERAL (
+                SELECT count(*) FILTER (WHERE result = 'SUCCEEDED') AS succeeded,
+                       count(*) FILTER (WHERE result = 'FAILED') AS failed,
+                       count(*) FILTER (WHERE result = 'SKIPPED') AS skipped
+                  FROM import_row_result WHERE batch_id = b.id AND b.status = 'EXECUTING'
+              ) r ON TRUE
+             WHERE b.session_id IN (:ids) GROUP BY b.session_id
+            """)
+        .param("ids", sessionIds)
+        .query(
+            (rs, n) ->
+                totals.put(
+                    rs.getLong(1),
+                    new Totals(
+                        rs.getInt(2),
+                        rs.getInt(3),
+                        rs.getInt(4),
+                        rs.getInt(5),
+                        rs.getInt(6),
+                        rs.getInt(7),
+                        rs.getInt(8),
+                        rs.getLong(9),
+                        rs.getLong(10),
+                        rs.getLong(11),
+                        rs.getLong(12))))
+        .list();
+    return totals;
+  }
+
+  public int countFiles(long sessionId) {
+    return jdbc.sql("SELECT count(*) FROM import_batch WHERE session_id = :id")
+        .param("id", sessionId)
+        .query(Integer.class)
+        .single();
+  }
+
+  public boolean approvedMember(long officeId, long membershipId) {
+    return jdbc.sql(
+            "SELECT EXISTS (SELECT FROM office_membership WHERE id = :id AND office_id = :office"
+                + " AND status = 'APPROVED')")
+        .param("id", membershipId)
+        .param("office", officeId)
+        .query(Boolean.class)
+        .single();
+  }
+
+  public void start(
+      long id, String mode, long membershipId, Long managingId, List<Target> targets, Instant now) {
+    jdbc.sql(
+            """
+            UPDATE import_session
+               SET status = 'RUNNING', run_mode = :mode, run_membership_id = :member,
+                   run_managing_membership_id = :managing, run_requested_at = :now,
+                   run_batch_ids = :batches, run_batch_versions = :versions, run_position = 0,
+                   stopped_reason = NULL, stopped_batch_id = NULL, updated_at = :now
+             WHERE id = :id
+            """)
+        .param("mode", mode)
+        .param("member", membershipId)
+        .param("managing", managingId)
+        .param("batches", targets.stream().map(Target::batchId).toArray(Long[]::new))
+        .param("versions", targets.stream().map(Target::version).toArray(Long[]::new))
+        .param("now", Timestamp.from(now))
+        .param("id", id)
+        .update();
+  }
+
+  public void stop(long id, String reason, Long batchId, Instant now) {
+    jdbc.sql(
+            """
+            UPDATE import_session
+               SET status = 'IDLE', stopped_reason = :reason, stopped_batch_id = :batch,
+                   updated_at = :now
+             WHERE id = :id AND status = 'RUNNING'
+            """)
+        .param("reason", reason)
+        .param("batch", batchId)
+        .param("now", Timestamp.from(now))
+        .param("id", id)
+        .update();
+  }
+
+  public boolean hasExecuting(long sessionId) {
+    return jdbc.sql(
+            "SELECT EXISTS (SELECT FROM import_batch WHERE session_id = :id"
+                + " AND status = 'EXECUTING')")
+        .param("id", sessionId)
+        .query(Boolean.class)
+        .single();
+  }
+
+  public List<Target> targets(long sessionId, String mode, List<Long> batchIds) {
+    return jdbc.sql(
+            "SELECT b.id, b.version, ("
+                + (RETRY.equals(mode) ? RETRYABLE : READY)
+                + " AND b.file_deleted_at IS NULL"
+                + " AND NOT EXISTS (SELECT 1 FROM import_support_request r"
+                + " WHERE r.import_batch_id = b.id AND r.status NOT IN ('CANCELLED','REJECTED')))"
+                + " FROM import_batch b WHERE b.id = ANY(:batches) AND b.session_id = :id"
+                + " ORDER BY CASE b.target_type WHEN 'CUSTOMER' THEN 1 WHEN 'PROPERTY' THEN 2"
+                + " ELSE 3 END, b.id")
+        .param("batches", batchIds.toArray(Long[]::new))
+        .param("id", sessionId)
+        .query((rs, n) -> new Target(rs.getLong(1), rs.getLong(2), rs.getBoolean(3)))
+        .list();
+  }
+
+  public Optional<Next> next(long sessionId) {
+    return jdbc.sql(
+            """
+            SELECT b.id, s.run_batch_versions[s.run_position + 1], b.target_type
+              FROM import_session s
+              JOIN import_batch b ON b.id = s.run_batch_ids[s.run_position + 1]
+             WHERE s.id = :id
+            """)
+        .param("id", sessionId)
+        .query(
+            (rs, n) ->
+                new Next(rs.getLong(1), rs.getLong(2), ImportTargetType.valueOf(rs.getString(3))))
+        .optional();
+  }
+
+  public void advance(long sessionId) {
+    jdbc.sql("UPDATE import_session SET run_position = run_position + 1 WHERE id = :id")
+        .param("id", sessionId)
+        .update();
+  }
+
+  public List<Long> runningInOfficeOf(long batchId, int limit) {
+    return jdbc.sql(
+            """
+            SELECT s.id FROM import_session s JOIN import_batch b ON b.office_id = s.office_id
+             WHERE b.id = :id AND s.status = 'RUNNING' ORDER BY s.id LIMIT :limit
+            """)
+        .param("id", batchId)
+        .param("limit", limit)
+        .query(Long.class)
+        .list();
+  }
+
+  public List<Long> runningIdle(int limit) {
+    return jdbc.sql(
+            """
+            SELECT s.id FROM import_session s
+             WHERE s.status = 'RUNNING'
+               AND NOT EXISTS (SELECT 1 FROM import_batch b
+                                WHERE b.session_id = s.id AND b.status = 'EXECUTING')
+             ORDER BY s.run_requested_at LIMIT :limit
+            """)
+        .param("limit", limit)
+        .query(Long.class)
+        .list();
+  }
+
+  public int copyMapping(long fromVersionId, long toVersionId) {
+    return jdbc.sql(
+            """
+            INSERT INTO import_mapping_item (mapping_version_id, source_column, target_field,
+                confidence)
+            SELECT :target, source_column, target_field, confidence
+              FROM import_mapping_item
+             WHERE mapping_version_id = :source AND target_field <> 'EXCLUDED:EMPTY'
+             ORDER BY id
+            """)
+        .param("target", toVersionId)
+        .param("source", fromVersionId)
+        .update();
+  }
+
+  private static Session map(ResultSet rs, int rowNum) throws SQLException {
+    return new Session(
+        rs.getLong("id"),
+        rs.getLong("office_id"),
+        rs.getLong("created_by_membership_id"),
+        rs.getString("name"),
+        rs.getString("status"),
+        rs.getString("run_mode"),
+        rs.getObject("run_membership_id", Long.class),
+        rs.getObject("run_managing_membership_id", Long.class),
+        instant(rs, "run_requested_at"),
+        rs.getString("stopped_reason"),
+        rs.getObject("stopped_batch_id", Long.class),
+        instant(rs, "created_at"),
+        instant(rs, "updated_at"));
+  }
+
+  private static Instant instant(ResultSet rs, String column) throws SQLException {
+    Timestamp value = rs.getTimestamp(column);
+    return value == null ? null : value.toInstant();
+  }
+}

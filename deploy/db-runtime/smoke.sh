@@ -716,6 +716,70 @@ if [[ "$property_tail" == *138 ]]; then
     echo "SQL_PASS V133-V138 objects and the post-deploy read check detect each broken state"
 fi
 
+import_tail=$(migrator -c "
+    SELECT coalesce(string_agg(version, ' ' ORDER BY installed_rank), '')
+    FROM public.flyway_schema_history
+    WHERE success AND version IN ('139', '140', '141', '142', '143', '144', '145')")
+case "$import_tail" in
+    ''|'139'|'139 140'|'139 140 141'|'139 140 141 142'|'139 140 141 142 143'|\
+    '139 140 141 142 143 144'|'139 140 141 142 143 144 145') ;;
+    *) echo "Unexpected import bundle history: $import_tail" >&2; exit 1 ;;
+esac
+[[ -z "$import_tail" || "$property_tail" == *138 ]]
+for version in $import_tail; do
+    expect_sql t migrator < "$workdir/verify-v$version.sql"
+done
+import_bundle_items=8
+expect_import_bundle() {
+    local broken=${1:-} rows
+    rows=$(migrator < "$workdir/check-import-bundle.sql")
+    if [[ $(wc -l <<<"$rows") != "$import_bundle_items" ||
+          $(grep -c '|[tf]$' <<<"$rows") != "$import_bundle_items" ||
+          $(grep '|f$' <<<"$rows" || true) != "${broken:+$broken|f}" ]]; then
+        echo "Import bundle check differs" >&2
+        echo "$rows" >&2
+        return 1
+    fi
+}
+broken_import_grant() {
+    local version=$1 item=$2 change=$3
+    migrator -c "$change"
+    expect_sql f migrator < "$workdir/verify-v$version.sql"
+    expect_import_bundle "$item"
+    migrator < "$workdir/apply-v$version.sql"
+    expect_sql t migrator < "$workdir/verify-v$version.sql"
+    expect_import_bundle
+}
+if [[ "$import_tail" == *145 ]]; then
+    v143_sql="$workdir/../../src/main/resources/db/migration/V143__index_import_links_and_contracts.sql"
+    expect_import_bundle
+    broken_import_grant 139 '' \
+        "GRANT UPDATE (status) ON public.bulk_job TO sairo_operator_runtime"
+    broken_import_grant 141 '회원 서버가 새 표를 읽고 씀' \
+        "REVOKE INSERT ON public.export_audit_event FROM sairo_member_runtime"
+    broken_import_grant 142 '운영자 서버가 새 표를 읽고 지우되 만들지 않음' \
+        "GRANT INSERT ON public.import_session TO sairo_operator_runtime"
+    broken_import_grant 144 '새 표에 PUBLIC 권한 없음' \
+        "GRANT REFERENCES ON public.export_schedule TO PUBLIC"
+    sql boundary_admin isolated-admin -c "UPDATE pg_catalog.pg_index SET indisvalid = false
+        WHERE indexrelid IN ('public.ix_import_record_link_batch'::regclass,
+                             'public.uq_export_job_retry'::regclass)"
+    expect_sql f migrator < "$workdir/verify-v143.sql"
+    expect_sql f migrator < "$workdir/verify-v145.sql"
+    expect_import_bundle '색인 23개 유효'
+    if { echo 'BEGIN;'; cat "$v143_sql"; echo 'COMMIT;'; } | migrator; then
+        echo "V143 migration accepted an invalid index" >&2
+        exit 1
+    fi
+    migrator < "$workdir/build-v143.sql"
+    expect_sql t migrator < "$workdir/verify-v143.sql"
+    expect_import_bundle '색인 23개 유효'
+    migrator < "$workdir/build-v145.sql"
+    expect_sql t migrator < "$workdir/verify-v145.sql"
+    expect_import_bundle
+    echo "SQL_PASS V139-V145 objects and the post-deploy read check detect each broken state"
+fi
+
 v128_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '128'")
 if [[ "$v128_installed" == 1 ]]; then
@@ -1436,6 +1500,70 @@ property_columns_absent="SELECT NOT EXISTS (
     AND to_regclass('public.ix_customer_consultation_revision_consultation') IS NULL
     AND to_regprocedure('public.sairo_set_demand_condition_office()') IS NULL
     AND to_regprocedure('public.sairo_demand_condition_deleted_changed()') IS NULL"
+import_actor="FROM public.office_membership WHERE role = 'OWNER' AND status = 'APPROVED'
+    ORDER BY id LIMIT 1"
+import_probe() {
+    case "$1" in
+        139) echo "INSERT INTO public.bulk_job (office_id, kind, created_by_membership_id,
+                 run_by_membership_id, run_by_role, total_count, created_at, updated_at)
+             SELECT office_id, 'PROPERTY_ACTIVATE', id, id, 'OWNER', 1, now(), now() $import_actor;" ;;
+        140) echo "INSERT INTO public.import_batch (office_id, uploaded_by_membership_id, source_system,
+                 target_type, file_object_key, file_name, row_count, status, run_heartbeat_at)
+             SELECT office_id, id, 'boundary', 'CUSTOMER', 'boundary/probe', 'probe.csv', 1,
+                 'EXECUTING', now() $import_actor;" ;;
+        141) echo "INSERT INTO public.export_job (office_id, created_by_membership_id, scope, table_codes,
+                 status, created_at, file_expires_at)
+             SELECT office_id, id, 'TABLES', '[\"PROPERTY\"]'::jsonb, 'CANCELLED', now(),
+                 now() + interval '24 hours' $import_actor;" ;;
+        142) echo "INSERT INTO public.import_session (office_id, created_by_membership_id, created_at,
+                 updated_at)
+             SELECT office_id, id, now(), now() $import_actor;" ;;
+        144) echo "INSERT INTO public.export_schedule (office_id, enabled, frequency, table_codes,
+                 scheduled_by_membership_id, stopped_reason, version, created_at, updated_at)
+             SELECT office_id, false, 'MONTHLY', '[\"PROPERTY\"]'::jsonb, id, 'OWNER_STOPPED', 0, now(),
+                 now() $import_actor;" ;;
+        145) echo "INSERT INTO public.import_upload (kind, subject_id, user_id, file_name, file_size,
+                 file_sha256, part_bytes, part_count, created_at, updated_at)
+             VALUES ('CONTRACT_DOCUMENT', 1, 1, 'probe.pdf', 1, repeat('a', 64), 1, 1, now(), now());" ;;
+    esac
+}
+declare -A import_guard=(
+    [139]='V139 bulk job history exists'
+    [140]='V140 running import exists'
+    [141]='V141 export history exists'
+    [142]='V142 import session, contract or correction data exists'
+    [144]='V144 export schedule data exists'
+    [145]='V145 document upload exists'
+)
+import_absent="SELECT NOT EXISTS (
+    SELECT FROM information_schema.columns WHERE table_schema = 'public' AND (
+        (table_name = 'import_batch' AND (column_name LIKE 'run\\_%'
+            OR column_name IN ('session_id', 'assignee_membership_id', 'corrected_version',
+                'correction_base_version')))
+        OR (table_name = 'export_job' AND column_name IN ('period_from', 'period_to', 'retry_of_id',
+            'recheck_permission', 'run_token', 'worked_at', 'completed_at', 'scheduled_for'))
+        OR (table_name = 'contract' AND column_name = 'imported')
+        OR (table_name = 'import_record_link' AND column_name = 'saved_values')))
+    AND NOT EXISTS (SELECT FROM unnest(ARRAY['bulk_job', 'bulk_job_item', 'export_audit_event',
+        'import_session', 'import_upload', 'import_upload_part', 'export_schedule',
+        'ix_import_record_link_batch', 'ix_import_batch_executing', 'ix_import_batch_session',
+        'ix_contract_previous', 'ix_contract_duplicate_of', 'ix_contract_followup_task_contract',
+        'ix_contract_fee_contract', 'uq_export_job_retry', 'uq_export_job_schedule']) AS name
+        WHERE to_regclass('public.' || name) IS NOT NULL)
+    AND NOT EXISTS (SELECT FROM pg_constraint
+        WHERE conname IN ('export_job_status_check', 'notification_notification_type_check')
+          AND pg_get_constraintdef(oid) ~ 'CANCELLED|EXPORT_SCHEDULE')"
+for version in $(tr ' ' '\n' <<<"$import_tail" | sort -rn); do
+    if [[ "$version" != 143 ]]; then
+        expect_tail_refusal "$version" "${import_guard[$version]}" < <(import_probe "$version")
+    fi
+    migrator < "$workdir/rollback-v$version.sql"
+    expect_sql f migrator < "$workdir/verify-v$version.sql"
+done
+if [[ -n "$import_tail" ]]; then
+    expect_sql t migrator -c "$import_absent"
+    expect_property_bundle_ok
+fi
 if [[ "$property_tail" == *137* ]]; then
     expect_tail_refusal 137 'V137 ended condition or area source data exists' <<'SQL'
 INSERT INTO public.customer (office_id, name, managing_membership_id, data_source,
@@ -1687,6 +1815,37 @@ done
 if [[ "$property_tail" == *138 ]]; then
     expect_property_bundle_ok
 fi
+for version in $import_tail; do
+    import_sql=$(property_source "$version")
+    if { echo 'BEGIN;'; cat "$import_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
+        echo "V$version unexpected success with injected migration error" >&2
+        exit 1
+    fi
+    expect_sql f migrator < "$workdir/verify-v$version.sql"
+    {
+        echo 'BEGIN;'
+        echo "SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on';"
+        cat "$import_sql"
+        echo 'COMMIT;'
+    } | migrator
+    case "$version" in
+        140) ;;
+        143|145)
+            expect_sql f migrator < "$workdir/verify-v$version.sql"
+            migrator < "$workdir/build-v$version.sql"
+            migrator < "$workdir/build-v$version.sql"
+            ;;
+        *)
+            expect_sql f migrator < "$workdir/verify-v$version.sql"
+            migrator < "$workdir/apply-v$version.sql"
+            ;;
+    esac
+    expect_sql t migrator < "$workdir/verify-v$version.sql"
+    echo "ROLLBACK_PASS V$version guarded isolated reversal and deferred reapplication"
+done
+if [[ "$import_tail" == *145 ]]; then
+    expect_import_bundle
+fi
 
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
@@ -1773,7 +1932,7 @@ fi
 if [[ "$v132_installed" == 1 ]]; then
     expect_sql t restore_sql < "$workdir/verify-v132.sql"
 fi
-for version in $property_tail; do
+for version in $property_tail $import_tail; do
     expect_sql t restore_sql < "$workdir/verify-v$version.sql"
 done
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"

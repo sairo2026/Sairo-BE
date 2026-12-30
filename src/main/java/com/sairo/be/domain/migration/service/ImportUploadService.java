@@ -21,9 +21,12 @@ import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.IdempotentRequests;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -33,18 +36,18 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.web.multipart.MultipartFile;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 @Profile("!migrate")
 @Service
 public class ImportUploadService {
 
   private static final int FILE_NAME_MAX = 255;
+  private static final String GOOGLE_SHEET_OPERATION = "POST /api/import-batches/google-sheets";
   private static final Pattern RECEIPT_KEY =
       Pattern.compile(
           "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
           Pattern.CASE_INSENSITIVE);
-  private static final List<ImportTargetType> UPLOADABLE_TARGET_TYPES =
-      List.of(ImportTargetType.CUSTOMER, ImportTargetType.PROPERTY);
 
   private final ImportBatchRepository batchRepository;
   private final ImportBatchJdbcRepository jdbcRepository;
@@ -53,6 +56,10 @@ public class ImportUploadService {
   private final IdempotentRequests idempotentRequests;
 
   private final OfficeConsentRestriction consentRestriction;
+  private final ImportSessionService sessionService;
+  private final ImportNewFields newFields;
+  private final ImportSessionPolicy sessionPolicy;
+  private final ImportWriteGate writeGate;
 
   public ImportUploadService(
       ImportBatchRepository batchRepository,
@@ -60,7 +67,15 @@ public class ImportUploadService {
       ImportGuard guard,
       ObjectStorage objectStorage,
       IdempotentRequests idempotentRequests,
-      OfficeConsentRestriction consentRestriction) {
+      OfficeConsentRestriction consentRestriction,
+      ImportSessionService sessionService,
+      ImportNewFields newFields,
+      ImportSessionPolicy sessionPolicy,
+      ImportWriteGate writeGate) {
+    this.writeGate = writeGate;
+    this.sessionPolicy = sessionPolicy;
+    this.newFields = newFields;
+    this.sessionService = sessionService;
     this.consentRestriction = consentRestriction;
     this.batchRepository = batchRepository;
     this.jdbcRepository = jdbcRepository;
@@ -71,14 +86,18 @@ public class ImportUploadService {
 
   @Transactional
   public ImportBatchStatusResponse upload(
-      StaffPrincipal principal, MultipartFile file, String targetTypeInput, String idempotencyKey) {
-    guard.requirePermission(principal, null);
-    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
-    ImportTargetType targetType = parseTargetType(targetTypeInput);
-    if (idempotencyKey != null && !RECEIPT_KEY.matcher(idempotencyKey).matches()) {
-      throw ImportRequestParser.invalid(
-          IdempotentRequests.HEADER, FieldErrorCode.INVALID_FORMAT, "UUID v4 형식이어야 합니다.");
-    }
+      StaffPrincipal principal, MultipartFile file, String targetType, String idempotencyKey) {
+    return upload(principal, file, targetType, null, idempotencyKey);
+  }
+
+  @Transactional
+  public ImportBatchStatusResponse upload(
+      StaffPrincipal principal,
+      MultipartFile file,
+      String targetTypeInput,
+      Long sessionId,
+      String idempotencyKey) {
+    ImportTargetType targetType = requireAllowed(principal, targetTypeInput, idempotencyKey);
     if (file == null || file.isEmpty()) {
       throw ImportRequestParser.invalid("file", FieldErrorCode.REQUIRED, "파일이 필요합니다.");
     }
@@ -90,34 +109,154 @@ public class ImportUploadService {
       throw new BusinessException(ErrorCode.FILE_TOO_LARGE);
     }
     String fileName = fileName(file);
-    if (idempotencyKey == null) {
-      return createBatch(principal, targetType, content, fileName);
+    if (sessionId != null) {
+      sessionPolicy.requireEnabled();
     }
-    JsonNode fingerprint =
+    if (idempotencyKey == null) {
+      return addBatch(principal, targetType, content, fileName, sessionId);
+    }
+    ObjectNode fingerprint =
         JsonNodeFactory.instance
             .objectNode()
             .put("targetType", targetType.name())
             .put("fileName", fileName)
             .put("fileSha256", HmacSupport.sha256Hex(content));
-    long batchId =
+    if (sessionId != null) {
+      fingerprint.put("sessionId", sessionId);
+    }
+    return createOnce(
+        principal,
+        "POST /api/import-batches",
+        idempotencyKey,
+        fingerprint,
+        () -> addBatch(principal, targetType, content, fileName, sessionId).batchId());
+  }
+
+  @Transactional
+  public Optional<ImportBatchStatusResponse> beforeGoogleSheet(
+      StaffPrincipal principal,
+      String targetTypeInput,
+      Long sessionId,
+      String idempotencyKey,
+      JsonNode fingerprint) {
+    requireAllowed(principal, targetTypeInput, idempotencyKey);
+    Optional<ImportBatchStatusResponse> earlier =
+        idempotencyKey == null
+            ? Optional.empty()
+            : idempotentRequests
+                .replay(
+                    principal,
+                    GOOGLE_SHEET_OPERATION,
+                    idempotencyKey.toLowerCase(Locale.ROOT),
+                    fingerprint,
+                    Long.class)
+                .map(batchId -> status(principal, batchId));
+    if (earlier.isEmpty()) {
+      requireRoom(principal, sessionId);
+    }
+    return earlier;
+  }
+
+  @Transactional
+  public ImportBatchStatusResponse receiveGoogleSheet(
+      StaffPrincipal principal,
+      byte[] content,
+      String fileName,
+      String targetTypeInput,
+      Long sessionId,
+      String idempotencyKey,
+      JsonNode fingerprint,
+      Runnable beforeCommit) {
+    writeGate.require(principal, null);
+    ImportTargetType targetType = requireAllowed(principal, targetTypeInput, idempotencyKey);
+    if (sessionId != null) {
+      sessionPolicy.requireEnabled();
+    }
+    ImportBatchStatusResponse batch =
+        idempotencyKey == null
+            ? addBatch(principal, targetType, content, fileName, sessionId)
+            : createOnce(
+                principal,
+                GOOGLE_SHEET_OPERATION,
+                idempotencyKey,
+                fingerprint,
+                () -> addBatch(principal, targetType, content, fileName, sessionId).batchId());
+    beforeCommit.run();
+    return batch;
+  }
+
+  private ImportTargetType requireAllowed(
+      StaffPrincipal principal, String targetTypeInput, String idempotencyKey) {
+    guard.requirePermission(principal, null);
+    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
+    ImportTargetType targetType = parseTargetType(targetTypeInput);
+    newFields.requireAllowed(targetType);
+    guard.requireTypeAllowed(principal, targetType);
+    if (idempotencyKey != null && !RECEIPT_KEY.matcher(idempotencyKey).matches()) {
+      throw ImportRequestParser.invalid(
+          IdempotentRequests.HEADER, FieldErrorCode.INVALID_FORMAT, "UUID v4 형식이어야 합니다.");
+    }
+    return targetType;
+  }
+
+  private void requireRoom(StaffPrincipal principal, Long sessionId) {
+    if (sessionId != null) {
+      sessionPolicy.requireEnabled();
+      sessionService.requireRoom(principal, sessionId);
+    }
+  }
+
+  private ImportBatchStatusResponse createOnce(
+      StaffPrincipal principal,
+      String operation,
+      String idempotencyKey,
+      JsonNode fingerprint,
+      Supplier<Long> creation) {
+    return status(
+        principal,
         idempotentRequests.execute(
             principal,
-            "POST /api/import-batches",
+            operation,
             idempotencyKey.toLowerCase(Locale.ROOT),
             fingerprint,
             Long.class,
             200,
-            () -> createBatch(principal, targetType, content, fileName).batchId());
+            creation));
+  }
+
+  private ImportBatchStatusResponse status(StaffPrincipal principal, long batchId) {
     return ImportBatchMapper.toStatus(
         guard.find(principal.officeId(), batchId), jdbcRepository.findSheets(batchId));
   }
 
-  private ImportBatchStatusResponse createBatch(
-      StaffPrincipal principal, ImportTargetType targetType, byte[] content, String fileName) {
+  private ImportBatchStatusResponse addBatch(
+      StaffPrincipal principal,
+      ImportTargetType targetType,
+      byte[] content,
+      String fileName,
+      Long sessionId) {
+    if (sessionId != null) {
+      sessionService.requireRoom(principal, sessionId);
+    }
+    return createBatch(principal, targetType, content, fileName, sessionId);
+  }
+
+  public ImportBatchStatusResponse createBatch(
+      StaffPrincipal principal,
+      ImportTargetType targetType,
+      byte[] content,
+      String fileName,
+      Long sessionId) {
     ParsedFile parsed = SpreadsheetParser.parse(content, fileName, null);
     List<ImportSheetInfo> sheets =
         parsed.sheets().stream()
-            .map(sheet -> new ImportSheetInfo(sheet.name(), sheet.rowCount(), sheet.columnCount()))
+            .map(
+                sheet ->
+                    new ImportSheetInfo(
+                        sheet.name(),
+                        sheet.rowCount(),
+                        sheet.columnCount(),
+                        headerHash(sheet.headers())))
             .toList();
     String key =
         "import-batches/" + principal.officeId() + "/" + UUID.randomUUID() + extension(fileName);
@@ -131,15 +270,16 @@ public class ImportUploadService {
           }
         });
     objectStorage.put(key, content, contentType(fileName));
-    ImportBatch batch =
-        batchRepository.saveAndFlush(
-            ImportBatch.upload(
-                principal.officeId(),
-                principal.membershipId(),
-                targetType,
-                key,
-                fileName,
-                sheets.get(0).name()));
+    ImportBatch uploaded =
+        ImportBatch.upload(
+            principal.officeId(),
+            principal.membershipId(),
+            targetType,
+            key,
+            fileName,
+            sheets.get(0).name());
+    uploaded.joinSession(sessionId);
+    ImportBatch batch = batchRepository.saveAndFlush(uploaded);
     jdbcRepository.saveSheets(batch.getId(), sheets);
     return ImportBatchMapper.toStatus(batch, sheets);
   }
@@ -167,20 +307,19 @@ public class ImportUploadService {
     return ImportBatchMapper.toStatus(saved, sheets);
   }
 
-  private static ImportTargetType parseTargetType(String input) {
+  private static String headerHash(List<String> headers) {
+    return HmacSupport.sha256Hex(String.join("\u0000", headers).getBytes(StandardCharsets.UTF_8));
+  }
+
+  static ImportTargetType parseTargetType(String input) {
     if (input == null || input.isBlank()) {
       throw ImportRequestParser.invalid("targetType", FieldErrorCode.REQUIRED, "필수 입력입니다.");
     }
-    ImportTargetType targetType;
     try {
-      targetType = ImportTargetType.valueOf(input.strip());
+      return ImportTargetType.valueOf(input.strip());
     } catch (IllegalArgumentException e) {
       throw ImportRequestParser.invalid("targetType", FieldErrorCode.NOT_ALLOWED, "허용되지 않는 값입니다.");
     }
-    if (!UPLOADABLE_TARGET_TYPES.contains(targetType)) {
-      throw ImportRequestParser.invalid("targetType", FieldErrorCode.NOT_ALLOWED, "허용되지 않는 값입니다.");
-    }
-    return targetType;
   }
 
   private static byte[] read(MultipartFile file) {
@@ -196,6 +335,10 @@ public class ImportUploadService {
     if (original == null || original.isBlank()) {
       return "upload";
     }
+    return cleanFileName(original);
+  }
+
+  static String cleanFileName(String original) {
     String name = original.replace('\\', '/');
     name = name.substring(name.lastIndexOf('/') + 1).strip();
     if (name.length() > FILE_NAME_MAX) {

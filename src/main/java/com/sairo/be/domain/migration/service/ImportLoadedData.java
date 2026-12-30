@@ -159,7 +159,8 @@ public record ImportLoadedData(
     Map<String, String> mapped = columnByField();
     for (Map.Entry<String, String> entry : corrections.entrySet()) {
       if (!entry.getKey().startsWith(ImportTargetFields.COLUMN_CORRECTION_PREFIX)
-          && mapped.containsKey(entry.getKey())) {
+          && (mapped.containsKey(entry.getKey())
+              || ImportTargetFields.isConfirmable(entry.getKey()))) {
         raw.put(entry.getKey(), entry.getValue());
       }
     }
@@ -240,25 +241,21 @@ public record ImportLoadedData(
     }
     if (target != null
         && !ImportTargetFields.isIdentityChecked(target)
-        && !ImportTargetFields.CUSTOMER_PHONE.equals(target)
-        && !ImportTargetFields.CUSTOMER_SECONDARY_PHONE.equals(target)
+        && !ImportTargetFields.isPhone(target)
         && ImportSensitiveColumns.holdsStrayNumber(value)) {
       return HIDDEN_VALUE;
     }
-    if ((ImportTargetFields.CUSTOMER_NAME.equals(target)
-            || ImportTargetFields.PROPERTY_NAME.equals(target))
-        && ImportSensitiveColumns.looksSensitive(null, value)) {
+    if (ImportTargetFields.isName(target) && ImportSensitiveColumns.looksSensitive(null, value)) {
       return HIDDEN_VALUE;
     }
     if (ImportSensitiveColumns.isMergedColumn(header)
         || value.contains(ImportTargetFields.EXTRA_INFO_HEADING)) {
       return ImportSensitiveColumns.mergedTextHoldsSecret(value) ? HIDDEN_VALUE : value;
     }
-    if (target != null
-        && (ImportTargetFields.CUSTOMER_PHONE.equals(target)
-            || ImportTargetFields.CUSTOMER_SECONDARY_PHONE.equals(target))
+    if (ImportTargetFields.isPhone(target)
         && value.replaceAll("\\D", "").length() >= 9
-        && !PhoneNumbers.isContactNumber(value)) {
+        && !PhoneNumbers.isContactNumber(value)
+        && PhoneNumbers.numberBeforeExtension(value).isEmpty()) {
       return HIDDEN_VALUE;
     }
     if (target != null

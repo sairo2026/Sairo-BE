@@ -78,7 +78,8 @@ class ExportGenerationIntegrationTest extends ExportIntegrationTestBase {
         .contains("내보낼 매물", "id", "common_area_sqm", "12.34");
     assertThat(text(entries, "data/customer.csv")).contains("홍길동");
     assertThat(text(entries, "field_dictionary.csv"))
-        .contains("property", "office_id", "common_area_sqm");
+        .contains("property", "managing_membership_id", "common_area_sqm")
+        .doesNotContain("office_id", "object_key");
     assertThat(text(entries, "relations.csv")).contains("property_photo,property_id,property,id");
     JsonNode manifest = JsonMapper.builder().build().readTree(entries.get("manifest.json"));
     assertThat(manifest.get("exportId").longValue()).isEqualTo(exportId);

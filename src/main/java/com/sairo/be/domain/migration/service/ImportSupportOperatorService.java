@@ -17,7 +17,6 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
-import com.sairo.be.global.support.AfterCommit;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -37,8 +36,7 @@ public class ImportSupportOperatorService {
   private final ImportBatchRepository batchRepository;
   private final ImportMappingVersionRepository versionRepository;
   private final ImportMappingService mappingService;
-  private final ImportRunService runService;
-  private final ImportJobExecutor jobExecutor;
+  private final ImportRunDispatcher dispatcher;
   private final ImportFileReader fileReader;
   private final Clock clock;
 
@@ -48,8 +46,7 @@ public class ImportSupportOperatorService {
       ImportBatchRepository batchRepository,
       ImportMappingVersionRepository versionRepository,
       ImportMappingService mappingService,
-      ImportRunService runService,
-      ImportJobExecutor jobExecutor,
+      ImportRunDispatcher dispatcher,
       ImportFileReader fileReader,
       Clock clock) {
     this.fileReader = fileReader;
@@ -58,8 +55,7 @@ public class ImportSupportOperatorService {
     this.batchRepository = batchRepository;
     this.versionRepository = versionRepository;
     this.mappingService = mappingService;
-    this.runService = runService;
-    this.jobExecutor = jobExecutor;
+    this.dispatcher = dispatcher;
     this.clock = clock;
   }
 
@@ -172,15 +168,13 @@ public class ImportSupportOperatorService {
             .findOwnerPrincipal(request.getApprovedByMembershipId(), request.getOfficeId())
             .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TRANSITION));
     fileReader.requireNoSensitiveMapping(fileReader.mappingOf(batch, latestVersionId));
-    batch.startExecution();
+    batch.startExecution(
+        owner.membershipId(), null, request.getApprovedMappingVersionId(), clock.instant());
     ImportBatch saved = batchRepository.saveAndFlush(batch);
     long batchId = saved.getId();
     Long mappingVersionId = request.getApprovedMappingVersionId();
     java.time.Instant generation = batchRepository.findUpdatedAtById(batchId);
-    AfterCommit.run(
-        () ->
-            jobExecutor.submit(
-                () -> runService.run(batchId, owner, false, mappingVersionId, generation)));
+    dispatcher.dispatch(batchId, owner, false, mappingVersionId, generation, null);
     return ImportBatchMapper.toExecute(saved);
   }
 

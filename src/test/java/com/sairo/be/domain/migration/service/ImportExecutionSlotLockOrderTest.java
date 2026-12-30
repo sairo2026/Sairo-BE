@@ -27,7 +27,7 @@ class ImportExecutionSlotLockOrderTest {
   private static final long BATCH_ID = 11L;
 
   private ImportGuard guard;
-  private ImportQuotaService quotaService;
+  private ImportTechnicalProtection technicalProtection;
   private AdvisoryLock advisoryLock;
   private ImportRowResultRepository rowResultRepository;
   private ImportBatch batch;
@@ -37,7 +37,7 @@ class ImportExecutionSlotLockOrderTest {
   @BeforeEach
   void setUp() {
     guard = mock(ImportGuard.class);
-    quotaService = mock(ImportQuotaService.class);
+    technicalProtection = mock(ImportTechnicalProtection.class);
     advisoryLock = mock(AdvisoryLock.class);
     rowResultRepository = mock(ImportRowResultRepository.class);
     batch = mock(ImportBatch.class);
@@ -46,16 +46,17 @@ class ImportExecutionSlotLockOrderTest {
             guard,
             mock(ImportBatchRepository.class),
             rowResultRepository,
-            quotaService,
-            mock(ImportJobExecutor.class),
-            mock(ImportRunService.class),
+            technicalProtection,
+            mock(ImportRunDispatcher.class),
+            mock(ImportRunTransactions.class),
+            java.time.Clock.systemUTC(),
             advisoryLock,
             mock(OfficeConsentRestriction.class),
             mock(ImportFileReader.class));
     principal = new StaffPrincipal(1L, 2L, OFFICE_ID, "대표", null);
     when(guard.lock(OFFICE_ID, BATCH_ID)).thenReturn(batch);
     doThrow(new BusinessException(ErrorCode.RATE_LIMITED))
-        .when(quotaService)
+        .when(technicalProtection)
         .requireExecutionSlot(OFFICE_ID);
   }
 
@@ -66,11 +67,10 @@ class ImportExecutionSlotLockOrderTest {
     assertThatThrownBy(() -> service.execute(principal, BATCH_ID, null))
         .isInstanceOf(BusinessException.class);
 
-    InOrder order = inOrder(advisoryLock, guard, quotaService);
+    InOrder order = inOrder(advisoryLock, guard, technicalProtection);
     order.verify(advisoryLock).lockForTransaction("import-quota:" + OFFICE_ID);
     order.verify(guard).lock(OFFICE_ID, BATCH_ID);
-    order.verify(quotaService).requireAvailable(OFFICE_ID);
-    order.verify(quotaService).requireExecutionSlot(OFFICE_ID);
+    order.verify(technicalProtection).requireExecutionSlot(OFFICE_ID);
   }
 
   @Test
@@ -82,9 +82,9 @@ class ImportExecutionSlotLockOrderTest {
     assertThatThrownBy(() -> service.retryFailed(principal, BATCH_ID, null))
         .isInstanceOf(BusinessException.class);
 
-    InOrder order = inOrder(advisoryLock, guard, quotaService);
+    InOrder order = inOrder(advisoryLock, guard, technicalProtection);
     order.verify(advisoryLock).lockForTransaction("import-quota:" + OFFICE_ID);
     order.verify(guard).lock(OFFICE_ID, BATCH_ID);
-    order.verify(quotaService).requireExecutionSlot(OFFICE_ID);
+    order.verify(technicalProtection).requireExecutionSlot(OFFICE_ID);
   }
 }

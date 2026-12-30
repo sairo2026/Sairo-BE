@@ -75,9 +75,10 @@ public class ImportPropertyActivationService {
     this.transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
   }
 
-  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+  @Transactional(isolation = Isolation.REPEATABLE_READ)
   public Page list(StaffPrincipal principal, long batchId, PageQuery page) {
     long office = principal.officeId();
+    guard.requirePermission(principal, batchId);
     ImportBatch batch = guard.find(office, batchId);
     if (batch.getTargetType() == ImportTargetType.PROPERTY && batch.getStatus().isEditable()) {
       return new Page(
@@ -111,9 +112,7 @@ public class ImportPropertyActivationService {
                   requireFinished(guard.lock(office, batchId));
                   guard.requireNotManagedBySupport(batchId);
                   officeLock.lockShared(office);
-                  if (!principal.membershipId().equals(properties.approvedOwner(office))) {
-                    throw new BusinessException(ErrorCode.FORBIDDEN);
-                  }
+                  guard.requirePermission(principal, batchId);
                   if (writeRestriction.businessDataWriteBlocked(office)) {
                     throw new BusinessException(ErrorCode.OFFICE_WRITE_RESTRICTED);
                   }

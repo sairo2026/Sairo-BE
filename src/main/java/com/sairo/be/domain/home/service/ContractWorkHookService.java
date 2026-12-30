@@ -62,7 +62,19 @@ public class ContractWorkHookService implements ContractWorkHooks {
                 && !source.leaseEndDate().isAfter(today.plusDays(MATURITY_WINDOW_DAYS))
             ? source.leaseEndDate()
             : null;
-    sync(source, TaskSourceType.CONTRACT_BALANCE, BALANCE_PREFIX, balance, now);
+    boolean settledBeforeImport =
+        source.imported()
+            && balance != null
+            && balance.isBefore(today)
+            && taskRepository
+                .lockBySource(TaskSourceType.CONTRACT_BALANCE.name(), contractId)
+                .isEmpty();
+    sync(
+        source,
+        TaskSourceType.CONTRACT_BALANCE,
+        BALANCE_PREFIX,
+        settledBeforeImport ? null : balance,
+        now);
     sync(source, TaskSourceType.CONTRACT_MATURITY, MATURITY_PREFIX, maturity, now);
   }
 

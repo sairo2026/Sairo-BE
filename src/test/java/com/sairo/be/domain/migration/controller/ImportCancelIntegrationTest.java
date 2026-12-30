@@ -5,7 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.sairo.be.domain.migration.service.ImportQuotaService;
+import com.sairo.be.domain.migration.service.ImportMonthlyPolicy;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
@@ -423,7 +423,7 @@ class ImportCancelIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 취소한_묶음도_이번_달_실행_횟수에_센다() throws Exception {
+  void 취소한_묶음이_있어도_월_횟수_제한이_없다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
     long batchId = readyCustomerBatch(cookie, "C-1,홍길동,,,");
@@ -432,7 +432,8 @@ class ImportCancelIntegrationTest extends ImportIntegrationTestBase {
 
     mockMvc
         .perform(authedGet("/api/import-batches", cookie))
-        .andExpect(jsonPath("$.remainingThisMonth").value(ImportQuotaService.MONTHLY_LIMIT - 1))
+        .andExpect(jsonPath("$.remainingThisMonth").value(ImportMonthlyPolicy.LEGACY_REMAINING))
+        .andExpect(jsonPath("$.monthlyLimitUnlimited").value(true))
         .andExpect(jsonPath("$.items[0].status").value("CANCELLED"));
   }
 

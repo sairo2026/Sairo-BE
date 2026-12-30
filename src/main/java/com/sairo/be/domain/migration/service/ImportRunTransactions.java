@@ -1,7 +1,6 @@
 package com.sairo.be.domain.migration.service;
 
-import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
-
+import com.sairo.be.domain.contract.service.ContractImportService;
 import com.sairo.be.domain.customer.service.CustomerImportService;
 import com.sairo.be.domain.migration.entity.ImportBatch;
 import com.sairo.be.domain.migration.entity.ImportRecordLink;
@@ -9,25 +8,29 @@ import com.sairo.be.domain.migration.entity.ImportRowOutcome;
 import com.sairo.be.domain.migration.entity.ImportRowResult;
 import com.sairo.be.domain.migration.entity.ImportSkipReason;
 import com.sairo.be.domain.migration.entity.ImportTargetType;
+import com.sairo.be.domain.migration.repository.ImportBatchJdbcRepository;
 import com.sairo.be.domain.migration.repository.ImportBatchRepository;
+import com.sairo.be.domain.migration.repository.ImportLinkJdbcRepository;
 import com.sairo.be.domain.migration.repository.ImportRecordLinkRepository;
 import com.sairo.be.domain.migration.repository.ImportRowResultRepository;
 import com.sairo.be.domain.property.service.PropertyImportService;
+import com.sairo.be.domain.property.service.PropertyImportService.ImportedOffer;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
-import com.sairo.be.global.port.OfficeConsentRestriction;
-import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
+import java.util.Map;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.node.ObjectNode;
 
 @Profile("!migrate")
 @Component
@@ -38,16 +41,27 @@ public class ImportRunTransactions {
     LINKED
   }
 
+  static final String INTERRUPTED = "실행 중 오류가 발생해 일부 줄을 처리하지 못했습니다.";
+  static final String PERMISSION_REVOKED = "가져오기 권한이 없어 멈췄습니다. 저장한 줄은 그대로 있습니다.";
+  static final String WRITE_RESTRICTED = "사무소가 읽기만 가능한 상태라 멈췄습니다. 저장한 줄은 그대로 있습니다.";
+  static final String CONSENT_REQUIRED = "필수 동의가 없어 멈췄습니다. 저장한 줄은 그대로 있습니다.";
+  static final String STOPPED = "실행을 멈췄습니다. 저장한 줄은 그대로 있습니다.";
+
   private final ImportPermissions permissions;
   private final ImportBatchRepository batchRepository;
   private final ImportRecordLinkRepository linkRepository;
   private final ImportRowResultRepository rowResultRepository;
   private final CustomerImportService customerImportService;
   private final PropertyImportService propertyImportService;
+  private final ContractImportService contractImportService;
   private final ImportRecordBodyBuilder bodyBuilder;
   private final Clock clock;
-  private final OfficeConsentRestriction consentRestriction;
-  private final OfficeWriteRestriction writeRestriction;
+  private final ImportWriteGate gate;
+  private final ImportBatchJdbcRepository batches;
+  private final ImportLinkJdbcRepository links;
+  private final PropertyManagerLinker managers;
+  private final OfficeMembershipLock officeLock;
+  private final ContractImportLinker contractLinker;
 
   public ImportRunTransactions(
       ImportPermissions permissions,
@@ -56,20 +70,30 @@ public class ImportRunTransactions {
       ImportRowResultRepository rowResultRepository,
       CustomerImportService customerImportService,
       PropertyImportService propertyImportService,
+      ContractImportService contractImportService,
       ImportRecordBodyBuilder bodyBuilder,
       Clock clock,
-      OfficeConsentRestriction consentRestriction,
-      OfficeWriteRestriction writeRestriction) {
+      ImportWriteGate gate,
+      ImportBatchJdbcRepository batches,
+      ImportLinkJdbcRepository links,
+      PropertyManagerLinker managers,
+      OfficeMembershipLock officeLock,
+      ContractImportLinker contractLinker) {
     this.permissions = permissions;
     this.batchRepository = batchRepository;
     this.linkRepository = linkRepository;
     this.rowResultRepository = rowResultRepository;
     this.customerImportService = customerImportService;
     this.propertyImportService = propertyImportService;
+    this.contractImportService = contractImportService;
     this.bodyBuilder = bodyBuilder;
     this.clock = clock;
-    this.consentRestriction = consentRestriction;
-    this.writeRestriction = writeRestriction;
+    this.gate = gate;
+    this.batches = batches;
+    this.links = links;
+    this.managers = managers;
+    this.officeLock = officeLock;
+    this.contractLinker = contractLinker;
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -83,11 +107,8 @@ public class ImportRunTransactions {
       Long managingMembershipId,
       Instant generation) {
     requireOwnedExecution(batch.getId(), generation);
-    permissions.require(principal, batch.getId());
-    if (writeRestriction.businessDataWriteBlocked(batch.getOfficeId())) {
-      throw new BusinessException(ErrorCode.OFFICE_WRITE_RESTRICTED);
-    }
-    consentRestriction.requireWriteAllowed(batch.getOfficeId(), CUSTOMER_DATA_SAVE);
+    officeLock.lockShared(batch.getOfficeId());
+    requireWritable(principal, batch);
     ImportTargetType type = batch.getTargetType();
     String sourceId = normalized.sourceId();
     Optional<ImportRecordLink> existing =
@@ -104,10 +125,31 @@ public class ImportRunTransactions {
           resultRecorded);
       return RowDisposition.LINKED;
     }
+    managers.requireUnchanged(batch.getOfficeId(), normalized);
+    if (type == ImportTargetType.CONTRACT) {
+      Optional<Long> same = contractLinker.lockSameContract(batch.getOfficeId(), normalized);
+      if (same.isPresent()) {
+        saveResult(
+            batch,
+            rowNumber,
+            ImportRowOutcome.SKIPPED,
+            null,
+            ImportSkipReason.DUPLICATE_EXISTING,
+            same.get(),
+            resultRecorded);
+        return RowDisposition.LINKED;
+      }
+    }
     long targetId = create(principal, type, normalized, managingMembershipId);
-    linkRepository.save(
-        ImportRecordLink.of(
-            batch.getId(), batch.getOfficeId(), sourceSystem, type, sourceId, targetId));
+    ImportRecordLink link =
+        linkRepository.saveAndFlush(
+            ImportRecordLink.of(
+                batch.getId(), batch.getOfficeId(), sourceSystem, type, sourceId, targetId));
+    if (type == ImportTargetType.PROPERTY) {
+      recordSavedProperty(link.getId(), targetId, normalized.values());
+    } else if (type == ImportTargetType.CUSTOMER) {
+      recordSavedCustomer(link.getId(), targetId, normalized.values());
+    }
     saveResult(batch, rowNumber, ImportRowOutcome.SUCCEEDED, null, null, null, resultRecorded);
     return RowDisposition.CREATED;
   }
@@ -122,7 +164,7 @@ public class ImportRunTransactions {
       boolean resultRecorded,
       Instant generation) {
     requireOwnedExecution(batch.getId(), generation);
-    permissions.require(principal, batch.getId());
+    requireWritable(principal, batch);
     saveResult(
         batch, rowNumber, ImportRowOutcome.SKIPPED, null, reason, matchedEntityId, resultRecorded);
   }
@@ -136,7 +178,7 @@ public class ImportRunTransactions {
       boolean resultRecorded,
       Instant generation) {
     requireOwnedExecution(batch.getId(), generation);
-    permissions.require(principal, batch.getId());
+    requireWritable(principal, batch);
     saveResult(batch, rowNumber, ImportRowOutcome.FAILED, reason, null, null, resultRecorded);
   }
 
@@ -157,44 +199,95 @@ public class ImportRunTransactions {
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
-  public void markFailed(long batchId, Instant generation) {
+  public void markFailed(long batchId, Instant generation, String reason) {
     ImportBatch batch = lock(batchId);
     if (!ownsExecution(batch, generation)) {
       return;
     }
-    Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
-    batch.failExecution(
-        (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SUCCEEDED),
-        (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.FAILED),
-        (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SKIPPED),
-        now,
-        linkRepository.existsByBatchId(batchId));
-    batchRepository.saveAndFlush(batch);
+    fail(batch, reason);
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
-  public boolean markFailedIfStale(long batchId, java.time.Duration staleAfter) {
+  public boolean markFailedIfStale(
+      long batchId,
+      java.time.Duration staleAfter,
+      java.time.Duration resumeDeadline,
+      int maxAttempts) {
     ImportBatch batch = lock(batchId);
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     Instant since = now.minus(staleAfter);
     if (batch.getStatus() != com.sairo.be.domain.migration.entity.ImportBatchStatus.EXECUTING
         || !batch.getUpdatedAt().isBefore(since)
-        || rowResultRepository.existsUpdatedSince(batchId, since)) {
+        || (batch.getRunHeartbeatAt() != null && !batch.getRunHeartbeatAt().isBefore(since))
+        || rowResultRepository.existsUpdatedSince(batchId, since)
+        || batches.isResumable(batchId, resumeDeadline, maxAttempts)) {
       return false;
     }
+    fail(batch, INTERRUPTED);
+    return true;
+  }
+
+  public record Resume(
+      long officeId,
+      Long membershipId,
+      Long managingMembershipId,
+      Long mappingVersionId,
+      Instant generation) {}
+
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public Optional<Resume> takeOver(long batchId, java.time.Duration staleAfter, int maxAttempts) {
+    ImportBatch batch = lock(batchId);
+    Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+    Instant since = now.minus(staleAfter);
+    if (batch.getStatus() != com.sairo.be.domain.migration.entity.ImportBatchStatus.EXECUTING
+        || batch.getRunMembershipId() == null
+        || batch.getRunHeartbeatAt() == null
+        || !batches.ownsRunInfo(batchId)
+        || !batch.getRunHeartbeatAt().isBefore(since)
+        || !batch.getUpdatedAt().isBefore(since)
+        || rowResultRepository.existsUpdatedSince(batchId, since)) {
+      return Optional.empty();
+    }
+    if (batch.getRunAttempts() != null && batch.getRunAttempts() >= maxAttempts) {
+      fail(batch, INTERRUPTED);
+      return Optional.empty();
+    }
+    batch.resumeExecution(now);
+    batchRepository.saveAndFlush(batch);
+    Instant generation = batchRepository.findUpdatedAtById(batchId);
+    batches.markGeneration(batchId, generation);
+    return Optional.of(
+        new Resume(
+            batch.getOfficeId(),
+            batch.getRunMembershipId(),
+            batch.getRunManagingMembershipId(),
+            batch.getRunMappingVersionId(),
+            generation));
+  }
+
+  @Transactional(propagation = Propagation.MANDATORY)
+  public void fail(ImportBatch batch, String reason) {
+    long batchId = batch.getId();
     batch.failExecution(
         (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SUCCEEDED),
         (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.FAILED),
         (int) rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SKIPPED),
-        now,
-        linkRepository.existsByBatchId(batchId));
+        clock.instant().truncatedTo(ChronoUnit.MICROS),
+        linkRepository.existsByBatchId(batchId),
+        reason);
     batchRepository.saveAndFlush(batch);
-    return true;
   }
 
   public static class StaleExecutionException extends RuntimeException {
     public StaleExecutionException() {
       super("IMPORT_EXECUTION_NOT_OWNED");
+    }
+  }
+
+  private void requireWritable(StaffPrincipal principal, ImportBatch batch) {
+    gate.require(principal, batch.getId());
+    if (batch.getTargetType() == ImportTargetType.CONTRACT) {
+      permissions.requireAgentOrOwner(principal);
     }
   }
 
@@ -226,14 +319,54 @@ public class ImportRunTransactions {
         LocalDate retention =
             TimeRules.displayDate(clock.instant())
                 .plusYears(ImportRecordBodyBuilder.RETENTION_YEARS);
+        ObjectNode body = bodyBuilder.customer(principal, normalized.values(), retention);
+        if (managingMembershipId != null) {
+          body.put("managingMembershipId", managingMembershipId);
+        }
         yield customerImportService.create(
-            principal, bodyBuilder.customer(principal, normalized.values(), retention));
+            principal, body, CustomerDemandReader.bodies(normalized.values()));
       }
       case PROPERTY ->
           propertyImportService.create(
-              principal, bodyBuilder.property(normalized.values(), managingMembershipId));
-      case CONTRACT -> throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+              principal,
+              bodyBuilder.property(normalized.values(), managingMembershipId),
+              normalized.managerMembershipId(),
+              offer(normalized.values()));
+      case CONTRACT ->
+          contractImportService.create(
+              principal,
+              normalized.contract().propertyId(),
+              bodyBuilder.contract(
+                  principal, normalized.values(), normalized.contract(), managingMembershipId),
+              normalized.contract().endedOn());
     };
+  }
+
+  private void recordSavedCustomer(long linkId, long customerId, Map<String, Object> values) {
+    Object roles = values.get(ImportTargetFields.CUSTOMER_ROLE);
+    if (roles != null || values.get(ImportTargetFields.CUSTOMER_DEMAND_DEAL_TYPE) != null) {
+      links.recordSavedCustomer(linkId, customerId, (String) roles);
+    }
+  }
+
+  private void recordSavedProperty(long linkId, long propertyId, Map<String, Object> values) {
+    Object manager = values.get(ImportTargetFields.PROPERTY_MANAGER_NAME);
+    if (manager != null || values.get(ImportTargetFields.PROPERTY_DEAL_TYPE) != null) {
+      links.recordSavedProperty(
+          linkId,
+          propertyId,
+          manager == null ? null : PropertyManagerLinker.compact(manager.toString()));
+    }
+  }
+
+  private static ImportedOffer offer(Map<String, Object> values) {
+    return values.get(ImportTargetFields.PROPERTY_DEAL_TYPE) instanceof String dealType
+        ? new ImportedOffer(
+            dealType,
+            (Long) values.get(ImportTargetFields.PROPERTY_SALE_PRICE),
+            (Long) values.get(ImportTargetFields.PROPERTY_DEPOSIT),
+            (Long) values.get(ImportTargetFields.PROPERTY_MONTHLY_RENT))
+        : null;
   }
 
   private void saveResult(
