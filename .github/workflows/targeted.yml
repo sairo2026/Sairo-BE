@@ -49,7 +49,6 @@ jobs:
             com.sairo.be.domain.auth.*
             com.sairo.be.domain.billing.*
             com.sairo.be.domain.legal.service.OfficeDataPurger*
-            com.sairo.be.domain.legal.service.StoredFileRetentionIntegrationTest
             com.sairo.be.domain.migration.controller.ImportSupport*
             com.sairo.be.domain.migration.service.ImportSupport*
             com.sairo.be.domain.office.controller.InternalTestOfficeApplicationIntegrationTest
