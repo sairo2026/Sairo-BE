@@ -25,6 +25,7 @@ import com.sairo.be.domain.billing.repository.HeldChargeOrders;
 import com.sairo.be.domain.billing.repository.PriceChangeNoticeRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionCancellationRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
+import com.sairo.be.domain.billing.repository.UnapprovedOfficeCharges.StoppedSubscriptions;
 import com.sairo.be.domain.legal.service.TermsCatalogService;
 import com.sairo.be.global.config.BillingProperties;
 import com.sairo.be.global.error.BusinessException;
@@ -42,7 +43,9 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Consumer;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -125,6 +128,12 @@ class BlockedChargingTest {
         chargeService,
         transactionTemplate,
         advisoryLock);
+  }
+
+  @BeforeEach
+  void noOfficeIsStopped() {
+    when(invoiceIssuer.stoppedByUnapprovedOffice(any()))
+        .thenReturn(new StoppedSubscriptions(Set.of(), Set.of()));
   }
 
   @Test

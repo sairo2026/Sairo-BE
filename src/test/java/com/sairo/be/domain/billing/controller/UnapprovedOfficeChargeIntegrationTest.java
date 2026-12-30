@@ -194,6 +194,7 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
     assertThat(invoiceStatus(ready)).isEqualTo("UNBILLED");
     assertThat(lastAttempt(ready)).isEqualTo("FAILED NOT_SENT_BY_FINAL_CHECK");
     assertThat(heldOrders.onSubscription(ready.subscriptionId())).isFalse();
+    alerts.scan(Instant.now());
     assertThat(revocationSummary(ready)).doesNotContain("진행 중 결제 있음");
     jobs.runAll(Instant.now().plus(Duration.ofMinutes(20)));
     alerts.scan(Instant.now().plus(Duration.ofMinutes(20)));
@@ -217,7 +218,10 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
 
     approveAgain(ready, Instant.now());
     paymentGateway.respondWith(PaymentStatus.FAILED);
-    payments.retryPayment(ready.owner().principal());
+    assertThatThrownBy(() -> payments.retryPayment(ready.owner().principal()))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_FAILED));
 
     assertThat(attempts(ready)).isEqualTo(2);
     assertThat(paymentGateway.charges()).hasSize(1);

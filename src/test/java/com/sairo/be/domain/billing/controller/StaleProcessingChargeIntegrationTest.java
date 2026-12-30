@@ -231,6 +231,7 @@ class StaleProcessingChargeIntegrationTest extends PaymentTestBase {
     assertThat(incidents(first, "DETECTED")).isEqualTo(1);
     assertThat(incidents(settled, "DETECTED")).isZero();
     assertThat(mails)
+        .filteredOn(m -> m.subject().contains("CHARGE_PROCESSING_STALE"))
         .singleElement()
         .satisfies(
             m ->

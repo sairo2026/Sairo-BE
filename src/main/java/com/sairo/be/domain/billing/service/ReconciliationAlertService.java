@@ -245,6 +245,10 @@ public class ReconciliationAlertService {
             sending ? NOT_HELD_YET : STILL_SENDING,
             sending ? STILL_SENDING : NOT_HELD_YET);
       }
+      if (alert.type() == Type.OFFICE_REVOKED_HANDLING_REQUIRED
+          && !alert.detail().contains(UnapprovedOfficeCharges.PAYMENT_IN_FLIGHT)) {
+        replaceCause(open.get(), UnapprovedOfficeCharges.PAYMENT_IN_FLIGHT, "");
+      }
       return Optional.of(new OpenedIncident(open.get(), false));
     }
     return jdbcClient

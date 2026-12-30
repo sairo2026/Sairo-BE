@@ -16,6 +16,8 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 @RequiredArgsConstructor
 public class UnapprovedOfficeCharges {
 
+  public static final String PAYMENT_IN_FLIGHT = ". 진행 중 결제 있음. 취소 뒤 승인됐는지 보고 환불을 판단해야 함";
+
   private static final String STOPPED =
       """
       SELECT s.id AS subscription_id, s.status, due.at AS due_at,
@@ -120,7 +122,7 @@ public class UnapprovedOfficeCharges {
           + officeId
           + " 구독 상태 "
           + subscriptionStatus
-          + (paymentInFlight ? ". 진행 중 결제 있음. 취소 뒤 승인됐는지 보고 환불을 판단해야 함" : "");
+          + (paymentInFlight ? PAYMENT_IN_FLIGHT : "");
     }
   }
 
