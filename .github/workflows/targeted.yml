@@ -53,11 +53,15 @@ jobs:
             com.sairo.be.architecture.*
             com.sairo.be.domain.contract.*
             com.sairo.be.domain.home.*
+            com.sairo.be.domain.task.*
             com.sairo.be.domain.settlement.*
             com.sairo.be.domain.legal.*
             com.sairo.be.domain.office.*
             com.sairo.be.demo.*
             com.sairo.be.schema.*
+            *WithdrawalHandoverIntegrationTest
+            *WithdrawalIntegrationTest
+            *WithdrawalLockOrderTest
             *ContractFollowupSettingsTest
             *IdempotentRegistrationIntegrationTest
             *BillingJobIntegrationTest
