@@ -29,9 +29,9 @@ class ErrorCodeTest {
 
   @Test
   void 문서가_정한_오류_코드를_모두_정의한다() {
-    assertThat(ErrorCode.values()).hasSize(177);
+    assertThat(ErrorCode.values()).hasSize(178);
     assertThat(Arrays.stream(ErrorCode.values()).filter(c -> c != ErrorCode.INTERNAL_ERROR))
-        .hasSize(176);
+        .hasSize(177);
   }
 
   @Test
@@ -85,7 +85,11 @@ class ErrorCodeTest {
     assertThat(countOf(HttpStatus.TOO_MANY_REQUESTS)).isEqualTo(5);
     assertThat(countOf(HttpStatus.CONTENT_TOO_LARGE)).isEqualTo(2);
     assertThat(countOf(HttpStatus.GONE)).isEqualTo(1);
-    assertThat(countOf(HttpStatus.SERVICE_UNAVAILABLE)).isEqualTo(6);
+    assertThat(countOf(HttpStatus.SERVICE_UNAVAILABLE)).isEqualTo(7);
+    assertThat(ErrorCode.SUBPROCESSING_STATUS_UNAVAILABLE.getStatus())
+        .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+    assertThat(ErrorCode.GOOGLE_SHEET_UNAVAILABLE.getStatus())
+        .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
   }
 
   private long countOf(HttpStatus status) {

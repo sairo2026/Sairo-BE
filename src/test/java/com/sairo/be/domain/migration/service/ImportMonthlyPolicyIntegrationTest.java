@@ -70,14 +70,20 @@ class ImportMonthlyPolicyIntegrationTest extends ImportIntegrationTestBase {
     var december = new ImportMonthlyPolicy(batches, Clock.fixed(before, ZoneOffset.UTC), 1);
     var january = new ImportMonthlyPolicy(batches, Clock.fixed(boundary, ZoneOffset.UTC), 1);
     jdbcTemplate.update(
-        "UPDATE import_batch SET executed_at = ? WHERE id = ?", Timestamp.from(before), batch);
+        "UPDATE import_batch SET executed_at = ?, cancellable_until = ? WHERE id = ?",
+        Timestamp.from(before),
+        Timestamp.from(before.plusSeconds(86400)),
+        batch);
     assertThat(december.remaining(office)).isZero();
     assertThat(january.remaining(office)).isEqualTo(1);
     forceStatus(batch, "EXECUTING");
     assertThat(january.remaining(office)).isZero();
     forceStatus(batch, "COMPLETED");
     jdbcTemplate.update(
-        "UPDATE import_batch SET executed_at = ? WHERE id = ?", Timestamp.from(boundary), batch);
+        "UPDATE import_batch SET executed_at = ?, cancellable_until = ? WHERE id = ?",
+        Timestamp.from(boundary),
+        Timestamp.from(boundary.plusSeconds(86400)),
+        batch);
     assertThat(december.remaining(office)).isEqualTo(1);
     assertThat(january.remaining(office)).isZero();
     assertThatThrownBy(() -> new ImportMonthlyPolicy(batches, Clock.systemUTC(), -1))
