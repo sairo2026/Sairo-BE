@@ -121,6 +121,38 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
           + " AND resolved_at IS NULL";
   private static final String UNRESOLVED_ENTRIES =
       "SELECT count(*) FROM (" + UNRESOLVED_ENTRY_IDS + ") unresolved";
+  private static final String FIRST_PAYMENT_DATES =
+      """
+      WITH first_payment AS (
+          SELECT DISTINCT ON (i.subscription_id)
+                 i.id, i.office_id, i.billing_period_start, i.paid_at
+            FROM billing_invoice i
+           WHERE i.invoice_kind = 'SUBSCRIPTION' AND i.paid_at IS NOT NULL
+           ORDER BY i.subscription_id, i.paid_at, i.id
+      ), compared AS (
+          SELECT billing_internal_test_office(p.office_id) AS internal_test,
+                 (p.billing_period_start AT TIME ZONE 'Asia/Seoul')::date
+                     <> (p.paid_at AT TIME ZONE 'Asia/Seoul')::date AS date_differs,
+                 COALESCE((b.free_period_ends_at AT TIME ZONE 'Asia/Seoul')::date
+                     <> ((p.paid_at AT TIME ZONE 'Asia/Seoul')
+                         + make_interval(months => 1 + b.free_months))::date, false)
+                     AS free_end_differs,
+                 EXISTS (
+                     SELECT FROM billing_charge_attempt a
+                      WHERE a.invoice_id = p.id AND a.result = 'SUCCESS'
+                        AND a.resolved_at > a.attempted_at + interval '1 minute') AS confirmed_later
+            FROM first_payment p
+            LEFT JOIN billing_launch_paid_promotion_benefit b ON b.first_invoice_id = p.id
+      )
+      SELECT g.internal_test,
+             count(*) FILTER (WHERE c.date_differs) AS date_differs,
+             count(*) FILTER (WHERE c.date_differs AND c.free_end_differs) AS free_end_differs,
+             count(*) FILTER (WHERE c.date_differs AND c.confirmed_later) AS approval_time_to_check
+        FROM (VALUES (false), (true)) g(internal_test)
+        LEFT JOIN compared c ON c.internal_test = g.internal_test
+       GROUP BY g.internal_test
+       ORDER BY g.internal_test
+      """;
   private static final Instant CUTOFF = Instant.parse("2027-01-01T00:00:00+09:00");
   private static final Instant JOINED_AT = Instant.parse("2026-12-30T10:00:00+09:00");
 
@@ -903,6 +935,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     }
 
     assertPromotionPaidOnceCountedFromTheInvoice(office);
+    assertFirstPaymentDates("false:1:1:1", "true:0:0:0");
     assertNothingMoreIsCharged(office);
   }
 
@@ -937,7 +970,10 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
                 Timestamp.from(CUTOFF.plusSeconds(1))))
         .isEqualTo(1);
     assertPromotionPaidOnceCountedFromTheInvoice(office);
+    assertFirstPaymentDates("false:1:1:0", "true:0:0:0");
     assertNothingMoreIsCharged(office);
+    classify(office, "CLASSIFY");
+    assertFirstPaymentDates("false:0:0:0", "true:1:1:0");
   }
 
   @ParameterizedTest
@@ -1031,7 +1067,23 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
           .isEqualTo(current.nextChargeAmount());
       assertPromotionPaidOnceCountedFromTheInvoice(office);
     }
+    assertFirstPaymentDates("false:0:0:0", "true:0:0:0");
     assertNothingMoreIsCharged(office);
+  }
+
+  private void assertFirstPaymentDates(String... expected) {
+    assertThat(
+            jdbcTemplate.query(
+                FIRST_PAYMENT_DATES,
+                (row, n) ->
+                    row.getBoolean("internal_test")
+                        + ":"
+                        + row.getLong("date_differs")
+                        + ":"
+                        + row.getLong("free_end_differs")
+                        + ":"
+                        + row.getLong("approval_time_to_check")))
+        .containsExactly(expected);
   }
 
   private void contractWaitingPastMidnight(
