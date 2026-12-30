@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -227,13 +228,14 @@ class GoogleSheetImportServiceTest {
   }
 
   private void save(Runnable whileSaving) {
-    when(uploads.receiveGoogleSheet(any(), any(), any(), any(), any(), any(), any(), any()))
-        .thenAnswer(
+    doAnswer(
             call -> {
               whileSaving.run();
               call.<Runnable>getArgument(7).run();
               return created;
-            });
+            })
+        .when(uploads)
+        .receiveGoogleSheet(any(), any(), any(), any(), any(), any(), any(), any());
   }
 
   private static void pause(long millis) {
