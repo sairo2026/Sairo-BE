@@ -43,13 +43,18 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Pattern;
 import org.springframework.context.annotation.Profile;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 
 /** A customer link plus an email OTP grants read-only access to that office's requests. */
@@ -147,6 +152,7 @@ public class CustomerVisitPortalService {
   private final GuestConsentGate guestConsentGate;
   private final GuestConsentSettings guestConsentSettings;
   private final GuestConsentLedger guestConsentLedger;
+  private final TransactionTemplate issuing;
 
   public CustomerVisitPortalService(
       PublicLinkResolver resolver,
@@ -174,7 +180,8 @@ public class CustomerVisitPortalService {
       OfficeSubprocessingGate subprocessingGate,
       GuestConsentGate guestConsentGate,
       GuestConsentSettings guestConsentSettings,
-      GuestConsentLedger guestConsentLedger) {
+      GuestConsentLedger guestConsentLedger,
+      PlatformTransactionManager transactions) {
     this.resolver = resolver;
     this.coordinations = coordinations;
     this.links = links;
@@ -201,10 +208,68 @@ public class CustomerVisitPortalService {
     this.guestConsentGate = guestConsentGate;
     this.guestConsentSettings = guestConsentSettings;
     this.guestConsentLedger = guestConsentLedger;
+    this.issuing = new TransactionTemplate(transactions);
+    this.issuing.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
   }
 
-  @Transactional(isolation = Isolation.READ_COMMITTED)
   public SendResult sendCode(String linkToken, String clientIp) {
+    IssuedCode issued = issuing.execute(status -> issueCode(linkToken, clientIp));
+    Scope scope = issued.scope();
+    var feedback = issued.feedback();
+    String messageId;
+    try {
+      var message =
+          new MailSender.MailMessage(
+              scope.email(),
+              VISIT_CODE_SUBJECT,
+              visitCodeBody(officeName(scope.officeId()), issued.code()),
+              null,
+              feedback.orElse(null));
+      subprocessingGate.requireCustomerEmail(scope.officeId());
+      guestConsentGate.requireCustomerEmail(scope.officeId(), scope.customerId());
+      if (feedback.isPresent()) {
+        emailFeedback.requireNotRefused(
+            feedback.get(), scope.officeId(), scope.customerId(), scope.email());
+        messageId = mail.sendTracked(message);
+      } else {
+        mail.send(message);
+        messageId = null;
+      }
+    } catch (RuntimeException e) {
+      boolean unknown = e instanceof MailDeliveryException delivery && delivery.outcomeUnknown();
+      feedback.ifPresent(
+          id ->
+              emailFeedback.completeSafely(
+                  id,
+                  null,
+                  unknown
+                      ? GuestEmailFeedbackStore.Outcome.UNKNOWN
+                      : GuestEmailFeedbackStore.Outcome.FAILED));
+      if (!unknown) {
+        redis.delete(issued.key());
+      }
+      throw e;
+    }
+    feedback.ifPresent(
+        id ->
+            emailFeedback.completeSafely(
+                id,
+                messageId,
+                messageId == null
+                    ? GuestEmailFeedbackStore.Outcome.UNKNOWN
+                    : GuestEmailFeedbackStore.Outcome.ACCEPTED));
+    var linkHit = issued.linkHit();
+    int at = scope.email().indexOf('@');
+    String masked = scope.email().substring(0, 1) + "***" + scope.email().substring(at);
+    int remaining = linkHit == null ? 0 : Math.max(0, SEND_LINK.limit() - linkHit.count());
+    int resendIn = (int) SEND_INTERVAL.window().toSeconds();
+    if (linkHit != null && remaining == 0) {
+      resendIn = (int) Math.max(resendIn, linkHit.retryAfterSeconds());
+    }
+    return new SendResult(true, masked, (int) CODE_TTL.toSeconds(), resendIn, remaining);
+  }
+
+  private IssuedCode issueCode(String linkToken, String clientIp) {
     launchAccess.require(Feature.CUSTOMER_EMAIL_VERIFICATION);
     Scope scope = scope(linkToken, clientIp, true);
     if (scope.email() == null) throw new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND);
@@ -235,54 +300,7 @@ public class CustomerVisitPortalService {
     String indexKey = otpIndexKey(scope.officeId(), scope.customerId());
     redis.opsForSet().add(indexKey, key);
     redis.expire(indexKey, CODE_TTL);
-    String messageId;
-    try {
-      subprocessingGate.requireCustomerEmail(scope.officeId());
-      guestConsentGate.requireCustomerEmail(scope.officeId(), scope.customerId());
-      var message =
-          new MailSender.MailMessage(
-              scope.email(),
-              VISIT_CODE_SUBJECT,
-              visitCodeBody(officeName(scope.officeId()), code),
-              null,
-              feedback.orElse(null));
-      if (feedback.isPresent()) {
-        messageId = mail.sendTracked(message);
-      } else {
-        mail.send(message);
-        messageId = null;
-      }
-    } catch (RuntimeException e) {
-      boolean unknown = e instanceof MailDeliveryException delivery && delivery.outcomeUnknown();
-      feedback.ifPresent(
-          id ->
-              emailFeedback.completeSafely(
-                  id,
-                  null,
-                  unknown
-                      ? GuestEmailFeedbackStore.Outcome.UNKNOWN
-                      : GuestEmailFeedbackStore.Outcome.FAILED));
-      if (!unknown) {
-        redis.delete(key);
-      }
-      throw e;
-    }
-    feedback.ifPresent(
-        id ->
-            emailFeedback.completeSafely(
-                id,
-                messageId,
-                messageId == null
-                    ? GuestEmailFeedbackStore.Outcome.UNKNOWN
-                    : GuestEmailFeedbackStore.Outcome.ACCEPTED));
-    int at = scope.email().indexOf('@');
-    String masked = scope.email().substring(0, 1) + "***" + scope.email().substring(at);
-    int remaining = linkHit == null ? 0 : Math.max(0, SEND_LINK.limit() - linkHit.count());
-    int resendIn = (int) SEND_INTERVAL.window().toSeconds();
-    if (linkHit != null && remaining == 0) {
-      resendIn = (int) Math.max(resendIn, linkHit.retryAfterSeconds());
-    }
-    return new SendResult(true, masked, (int) CODE_TTL.toSeconds(), resendIn, remaining);
+    return new IssuedCode(scope, feedback, code, key, linkHit);
   }
 
   public void discardPendingCode(String linkToken) {
@@ -917,6 +935,13 @@ public class CustomerVisitPortalService {
     return new Scope(
         coordination.getOfficeId(), coordination.getCustomerId(), canonicalEmail, link.getId());
   }
+
+  private record IssuedCode(
+      Scope scope,
+      Optional<UUID> feedback,
+      String code,
+      String key,
+      RequestRateLimiter.Result linkHit) {}
 
   private Scope scope(String linkToken, String clientIp, boolean requireUnexpired) {
     VisitCustomerLinkRepository.LinkHead link = resolver.resolve(linkToken, clientIp);

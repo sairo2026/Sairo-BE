@@ -12,6 +12,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
@@ -51,6 +52,68 @@ public class GuestEmailFeedbackStore {
 
   private static final Duration RETENTION = Duration.ofDays(90);
   private static final Duration UNCONFIRMED_RETRY_INTERVAL = Duration.ofMinutes(5);
+  private static final int GROUP_ATTEMPTS = 4;
+
+  private static final String JUDGE =
+      """
+      WITH RECURSIVE same_person(id) AS (
+        SELECT CAST(:customer AS bigint)
+        UNION
+        SELECT linked.id FROM same_person p CROSS JOIN LATERAL (
+          SELECT m.merged_customer_id AS id FROM customer_merge_log m
+          WHERE m.office_id = :office AND m.merged_office_id = :office
+            AND m.primary_customer_id = p.id
+          UNION ALL
+          SELECT m.primary_customer_id FROM customer_merge_log m
+          WHERE m.office_id = :office AND m.merged_office_id = :office
+            AND m.merged_customer_id = p.id
+        ) linked
+      ), member AS (
+        SELECT ARRAY(SELECT id FROM same_person ORDER BY id) AS people
+      ), address AS (
+        SELECT a.person, a.hash
+        FROM unnest(CAST(:people AS bigint[]), CAST(:hashes AS bpchar[])) AS a(person, hash)
+      ), judgement AS (
+        SELECT m.people, m.people = CAST(:people AS bigint[]) AS same_group,
+               EXISTS (
+                 SELECT 1 FROM same_person p
+                 JOIN guest_email_suppression s ON s.office_id = :office AND s.customer_id = p.id
+                 LEFT JOIN address a ON a.person = p.id
+                 WHERE s.recipient_hash = a.hash
+                    OR (s.cause = :complaint AND cardinality(m.people) > 1)
+               ) AS refused
+        FROM member m
+      )
+      """;
+
+  private static final String CHECK =
+      "SELECT j.people, j.same_group, j.refused, false AS reserved FROM judgement j";
+
+  private static final String RESERVE =
+      """
+      , reservation AS (
+        INSERT INTO guest_email_delivery_feedback
+            (id, office_id, customer_id, link_id, recipient_hash, created_at, updated_at)
+        SELECT :id, c.office_id, c.id, l.id, :recipient, :now, :now
+        FROM judgement j CROSS JOIN customer c JOIN office o ON o.id = c.office_id
+        JOIN visit_coordination vc ON vc.office_id = c.office_id AND vc.customer_id = c.id
+        JOIN visit_customer_link l ON l.coordination_id = vc.id AND l.id = :link
+        WHERE j.same_group AND NOT j.refused
+          AND c.id = :customer AND c.office_id = :office AND c.deleted_at IS NULL
+          AND o.closed_at IS NULL AND c.retention_until >= :today
+          AND lower(btrim(c.email)) = :currentEmail
+          AND l.revoked_at IS NULL AND l.expires_at > :now
+          AND NOT EXISTS (
+              SELECT 1 FROM guest_email_delivery_feedback d
+              WHERE d.office_id = c.office_id AND d.customer_id = c.id
+                AND d.recipient_hash = :recipient AND d.created_at > :retryCutoff
+                AND d.outcome IN (:requested, :unknown)
+            )
+        RETURNING id
+      )
+      SELECT j.people, j.same_group, j.refused, EXISTS (SELECT 1 FROM reservation) AS reserved
+      FROM judgement j
+      """;
 
   private final JdbcClient jdbc;
   private final SecurityProperties security;
@@ -85,79 +148,67 @@ public class GuestEmailFeedbackStore {
     }
     UUID id = UUID.randomUUID();
     Instant now = clock.instant();
-    List<Long> samePerson = mergedGroup(office, customer);
-    int inserted =
-        jdbc.sql(
-                """
-                INSERT INTO guest_email_delivery_feedback
-                    (id, office_id, customer_id, link_id, recipient_hash, created_at, updated_at)
-                SELECT :id, c.office_id, c.id, :link, :recipient, :now, :now
-                FROM customer c JOIN office o ON o.id = c.office_id
-                JOIN visit_coordination vc ON vc.office_id = c.office_id AND vc.customer_id = c.id
-                JOIN visit_customer_link l ON l.coordination_id = vc.id AND l.id = :link
-                WHERE c.id = :customer AND c.office_id = :office AND c.deleted_at IS NULL
-                  AND o.closed_at IS NULL AND c.retention_until >= :today
-                  AND lower(btrim(c.email)) = :currentEmail
-                  AND l.revoked_at IS NULL AND l.expires_at > :now
-                  AND NOT EXISTS (
-                      SELECT 1 FROM guest_email_suppression s
-                      WHERE s.office_id = c.office_id AND s.customer_id IN (:samePerson)
-                        AND ((:merged AND s.cause = :complaint)
-                             OR (s.customer_id, s.recipient_hash) IN (:sameAddress))
-                    )
-                  AND NOT EXISTS (
-                      SELECT 1 FROM guest_email_delivery_feedback d
-                      WHERE d.office_id = c.office_id AND d.customer_id = c.id
-                        AND d.recipient_hash = :recipient AND d.created_at > :retryCutoff
-                        AND d.outcome IN (:requested, :unknown)
-                    )
-                    """)
-            .param("id", id)
-            .param("office", office)
-            .param("customer", customer)
-            .param("link", link)
-            .param("recipient", recipientHash(office, customer, recipient))
-            .param("samePerson", samePerson)
-            .param("merged", samePerson.size() > 1)
-            .param("complaint", Outcome.COMPLAINT.rank)
-            .param(
-                "sameAddress",
-                samePerson.stream()
-                    .map(person -> new Object[] {person, recipientHash(office, person, recipient)})
-                    .toList())
-            .param("currentEmail", recipient.strip().toLowerCase(Locale.ROOT))
-            .param("today", TimeRules.displayDate(now))
-            .param("now", Timestamp.from(now))
-            .param("retryCutoff", Timestamp.from(now.minus(UNCONFIRMED_RETRY_INTERVAL)))
-            .param("requested", Outcome.REQUESTED.rank)
-            .param("unknown", Outcome.UNKNOWN.rank)
-            .update();
-    if (inserted != 1) {
+    Judgement judgement =
+        judge(
+            office,
+            customer,
+            recipient,
+            RESERVE,
+            Map.of(
+                "id", id,
+                "link", link,
+                "recipient", recipientHash(office, customer, recipient),
+                "currentEmail", recipient.strip().toLowerCase(Locale.ROOT),
+                "today", TimeRules.displayDate(now),
+                "now", Timestamp.from(now),
+                "retryCutoff", Timestamp.from(now.minus(UNCONFIRMED_RETRY_INTERVAL)),
+                "requested", Outcome.REQUESTED.rank,
+                "unknown", Outcome.UNKNOWN.rank));
+    if (!judgement.reserved()) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
     }
     return Optional.of(id);
   }
 
-  private List<Long> mergedGroup(Long office, Long customer) {
-    return jdbc.sql(
-            """
-            WITH RECURSIVE same_person(id) AS (
-              SELECT CAST(:customer AS bigint)
-              UNION
-              SELECT linked.id FROM same_person p CROSS JOIN LATERAL (
-                SELECT m.merged_customer_id AS id FROM customer_merge_log m
-                WHERE m.office_id = :office AND m.primary_customer_id = p.id
-                UNION ALL
-                SELECT m.primary_customer_id FROM customer_merge_log m
-                WHERE m.office_id = :office AND m.merged_customer_id = p.id
-              ) linked
-            )
-            SELECT id FROM same_person
-            """)
-        .param("office", office)
-        .param("customer", customer)
-        .query(Long.class)
-        .list();
+  @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true)
+  public void requireNotRefused(UUID id, Long office, Long customer, String recipient) {
+    if (judge(office, customer, recipient, CHECK, Map.of()).refused()) {
+      log.info("고객 이메일 발송 중단 사유=REFUSED_AFTER_RESERVATION 발송기록={}", id);
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
+  }
+
+  private Judgement judge(
+      Long office, Long customer, String recipient, String conclusion, Map<String, ?> params) {
+    List<Long> people = List.of(customer);
+    for (int attempt = 0; attempt < GROUP_ATTEMPTS; attempt++) {
+      Judgement judgement =
+          jdbc.sql(JUDGE + conclusion)
+              .params(params)
+              .param("office", office)
+              .param("customer", customer)
+              .param("complaint", Outcome.COMPLAINT.rank)
+              .param("people", people.toArray(Long[]::new))
+              .param(
+                  "hashes",
+                  people.stream()
+                      .map(person -> recipientHash(office, person, recipient))
+                      .toArray(String[]::new))
+              .query(
+                  (rs, row) ->
+                      new Judgement(
+                          List.of((Long[]) rs.getArray("people").getArray()),
+                          rs.getBoolean("same_group"),
+                          rs.getBoolean("refused"),
+                          rs.getBoolean("reserved")))
+              .single();
+      if (judgement.sameGroup()) {
+        return judgement;
+      }
+      people = judgement.people();
+    }
+    log.warn("고객 이메일 발송 중단 사유=MERGE_GROUP_UNSETTLED");
+    throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
   }
 
   void completeSafely(UUID id, String messageId, Outcome outcome) {
@@ -290,6 +341,9 @@ public class GuestEmailFeedbackStore {
             + "|"
             + email.strip().toLowerCase(Locale.ROOT));
   }
+
+  private record Judgement(
+      List<Long> people, boolean sameGroup, boolean refused, boolean reserved) {}
 
   private record Target(UUID id, long office, long customer, String recipientHash) {}
 }
