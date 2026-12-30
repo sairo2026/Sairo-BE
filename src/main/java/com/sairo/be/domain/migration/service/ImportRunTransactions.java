@@ -24,6 +24,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
@@ -35,6 +36,42 @@ import tools.jackson.databind.node.ObjectNode;
 @Profile("!migrate")
 @Component
 public class ImportRunTransactions {
+
+  static final int CUSTOMER_GROUP_SIZE = 8;
+
+  record CustomerRow(int number, NormalizedRow normalized) {}
+
+  // 신규 고객만 작은 단위로 처리한다. 배치와 소속 잠금이 끝날 때까지 세대 교체와 권한 회수가 직렬화된다.
+  // 개별 고객의 입력 검증, 동의 검사와 생성 이력은 일반 반입 서비스에서 그대로 수행한다.
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public boolean writeNewCustomers(
+      StaffPrincipal principal,
+      ImportBatch batch,
+      String sourceSystem,
+      List<CustomerRow> rows,
+      Instant generation) {
+    if (batch.getTargetType() != ImportTargetType.CUSTOMER
+        || !batch.getOfficeId().equals(principal.officeId())
+        || rows.size() != CUSTOMER_GROUP_SIZE) {
+      throw new BusinessException(ErrorCode.INVALID_REQUEST);
+    }
+    requireOwnedExecution(batch.getId(), generation);
+    officeLock.lockShared(batch.getOfficeId());
+    requireWritable(principal, batch);
+    List<String> ids = rows.stream().map(r -> r.normalized().sourceId()).toList();
+    if (!linkRepository
+        .findByOfficeIdAndSourceSystemAndSourceTypeAndSourceIdIn(
+            batch.getOfficeId(), sourceSystem, ImportTargetType.CUSTOMER, ids)
+        .isEmpty()) {
+      return false;
+    }
+    for (CustomerRow row : rows) {
+      managers.requireUnchanged(batch.getOfficeId(), row.normalized());
+      createAndRecord(principal, batch, sourceSystem, row.normalized(), row.number(), false, null);
+    }
+    requireWritable(principal, batch);
+    return true;
+  }
 
   public enum RowDisposition {
     CREATED,
@@ -140,6 +177,26 @@ public class ImportRunTransactions {
         return RowDisposition.LINKED;
       }
     }
+    return createAndRecord(
+        principal,
+        batch,
+        sourceSystem,
+        normalized,
+        rowNumber,
+        resultRecorded,
+        managingMembershipId);
+  }
+
+  private RowDisposition createAndRecord(
+      StaffPrincipal principal,
+      ImportBatch batch,
+      String sourceSystem,
+      NormalizedRow normalized,
+      int rowNumber,
+      boolean resultRecorded,
+      Long managingMembershipId) {
+    ImportTargetType type = batch.getTargetType();
+    String sourceId = normalized.sourceId();
     long targetId = create(principal, type, normalized, managingMembershipId);
     ImportRecordLink link =
         linkRepository.saveAndFlush(

@@ -25,7 +25,16 @@ public class ContractReadRepository {
       String partyName,
       boolean includeExcluded,
       Integer leaseEndWithinDays,
-      LocalDate today) {}
+      LocalDate today) {
+
+    boolean withoutConditions() {
+      return !includeExcluded
+          && contractStatus == null
+          && propertyAddress == null
+          && partyName == null
+          && leaseEndWithinDays == null;
+    }
+  }
 
   public record ListRow(
       ContractRow contract,
@@ -58,6 +67,17 @@ public class ContractReadRepository {
       " JOIN office_membership m ON m.id = c.managing_membership_id JOIN app_user u ON u.id ="
           + " m.user_id JOIN property p ON p.id = c.property_id";
 
+  // A single-office ordered range permits either the narrow partial index or the older
+  // list index. The total does not need the page's timestamps or row identifiers.
+  public static final String LISTED_COUNT_SQL =
+      """
+      SELECT count(*) FROM (
+        SELECT c.office_id FROM contract c
+        WHERE c.office_id BETWEEN :office AND :office AND c.duplicate_excluded_at IS NULL
+        ORDER BY c.office_id OFFSET 0
+      ) listed
+      """;
+
   private final JdbcClient jdbcClient;
 
   public ContractReadRepository(JdbcClient jdbcClient) {
@@ -65,6 +85,13 @@ public class ContractReadRepository {
   }
 
   public long count(ListFilter filter) {
+    if (filter.withoutConditions()) {
+      return jdbcClient
+          .sql(LISTED_COUNT_SQL)
+          .param("office", filter.officeId())
+          .query(Long.class)
+          .single();
+    }
     Map<String, Object> params = new HashMap<>();
     String from =
         filter.propertyAddress() == null

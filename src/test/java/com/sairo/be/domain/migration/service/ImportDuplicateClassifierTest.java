@@ -34,6 +34,22 @@ class ImportDuplicateClassifierTest {
   }
 
   @Test
+  void 묶음_판정은_원본과_연락처_중복을_거르고_커밋_전에는_생성으로_기록하지_않는다() {
+    var first = customer("A", "합성", "010-0000-0001");
+    var second = customer("B", "합성", "010-0000-0002");
+    var sameContact = customer("C", "합성", "01000000001");
+    var sameSource = customer("A", "다름", "010-0000-0003");
+    var session = classifier.open(1L, ImportTargetType.CUSTOMER, "source", List.of(first, second));
+    assertThat(session.allNewCustomers(List.of(first, second))).isTrue();
+    assertThat(session.allNewCustomers(List.of(first, sameContact))).isFalse();
+    assertThat(session.allNewCustomers(List.of(first, sameSource))).isFalse();
+    assertThat(session.judge(first).skipped()).isFalse();
+    session.markCreated(first);
+    assertThat(session.allNewCustomers(List.of(second, sameSource))).isFalse();
+    assertThat(session.allNewCustomers(List.of(second, sameContact))).isFalse();
+  }
+
+  @Test
   void 기존_고객은_이름_2000개씩_원본_ID는_500개씩_조회한다() {
     List<NormalizedRow> rows = new ArrayList<>();
     for (int i = 0; i < 2200; i++) {

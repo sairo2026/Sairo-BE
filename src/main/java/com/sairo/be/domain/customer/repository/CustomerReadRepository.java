@@ -552,6 +552,17 @@ public class CustomerReadRepository {
   public List<ListRow> findSeekRows(
       long officeId, ListFilter filter, LocalDate today, int limit, Seek seek) {
     if (filter.keyword() != null) {
+      if (prefixFirstEligible(filter, limit, 0)
+          && seek.sort().column().equals("c.updated_at")
+          && seek.sort().descending()) {
+        Map<String, Object> seekParams = new HashMap<>();
+        seekParams.put("officeId", officeId);
+        seekParams.put("offset", 0L);
+        seekParams.put("limit", limit);
+        seek.bind(seekParams);
+        List<ListRow> prefix = prefixPage(filter, seekParams, limit, 0, seek);
+        if (prefix != null) return prefix;
+      }
       return keywordPage(
               officeId,
               filter,
@@ -882,18 +893,28 @@ public class CustomerReadRepository {
 
   private List<ListRow> prefixPage(
       ListFilter filter, Map<String, Object> params, int limit, long offset) {
+    return prefixPage(filter, params, limit, offset, null);
+  }
+
+  private List<ListRow> prefixPage(
+      ListFilter filter, Map<String, Object> params, int limit, long offset, Seek seek) {
     long need = offset + limit;
     if (prefixBudget > PREFIX_FIRST_STAGE && need <= PREFIX_FIRST_STAGE) {
-      List<ListRow> first = prefixPage(filter, params, limit, offset, PREFIX_FIRST_STAGE);
+      List<ListRow> first = prefixPage(filter, params, limit, offset, PREFIX_FIRST_STAGE, seek);
       if (first != null) {
         return first;
       }
     }
-    return prefixPage(filter, params, limit, offset, prefixBudget);
+    return prefixPage(filter, params, limit, offset, prefixBudget, seek);
   }
 
   private List<ListRow> prefixPage(
-      ListFilter filter, Map<String, Object> params, int limit, long offset, long budget) {
+      ListFilter filter,
+      Map<String, Object> params,
+      int limit,
+      long offset,
+      long budget,
+      Seek seek) {
     long need = offset + limit;
     boolean other = otherRole(filter);
     if (budget <= 0
@@ -903,6 +924,10 @@ public class CustomerReadRepository {
         || need > budget) {
       return null;
     }
+    // 커서 조건은 예산을 적용하기 전 후보에만 건다. 연결된 고객까지 같은 경계로 자르면
+    // 병합된 사람의 이름이나 번호로 찾은 대표 고객이 사라질 수 있다.
+    String boundary = seek == null ? "" : seek.predicate("c.id");
+    String direction = seek != null && seek.reverse() ? " ASC" : " DESC";
     String with = other ? OTHER_ROLE_CLOSURE + ", " : "WITH RECURSIVE ";
     String rootRole = other ? OTHER_MERGED_ROOT_EXCLUSION : "";
     String memberOffice = other ? " AND l.office_id = :officeId" : "";
@@ -919,7 +944,11 @@ public class CustomerReadRepository {
                 + " c.secondary_phone FROM customer c WHERE c.office_id = :officeId AND"
                 + " c.deleted_at IS NULL"
                 + (other ? " AND NOT c.has_role_relation" : "")
-                + " ORDER BY c.updated_at DESC, c.id DESC"
+                + boundary
+                + " ORDER BY c.updated_at"
+                + direction
+                + ", c.id"
+                + direction
                 + " LIMIT :prefixBudget), prefix AS MATERIALIZED (SELECT c.* FROM ordered_prefix c"
                 + " WHERE NOT EXISTS (SELECT 1 FROM customer_merge_log l"
                 + " WHERE l.merged_customer_id = c.id)"
@@ -943,9 +972,16 @@ public class CustomerReadRepository {
                 + " SELECT c.id, c.office_id, c.name, c.is_corporation, c.phone, c.deleted_at,"
                 + " c.created_at, c.updated_at, c.version, proof.enough FROM proof"
                 + " LEFT JOIN LATERAL (SELECT m.id FROM matched m WHERE proof.enough"
-                + " ORDER BY m.updated_at DESC, m.id DESC LIMIT :limit OFFSET :offset) page ON true"
+                + " ORDER BY m.updated_at"
+                + direction
+                + ", m.id"
+                + direction
+                + " LIMIT :limit OFFSET :offset) page ON true"
                 + " LEFT JOIN customer c ON c.id = page.id AND c.office_id = :officeId"
-                + " ORDER BY c.updated_at DESC, c.id DESC")
+                + " ORDER BY c.updated_at"
+                + direction
+                + ", c.id"
+                + direction)
         .params(prefixParams)
         .query(
             rs -> {

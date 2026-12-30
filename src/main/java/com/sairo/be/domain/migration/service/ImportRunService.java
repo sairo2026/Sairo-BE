@@ -3,6 +3,7 @@ package com.sairo.be.domain.migration.service;
 import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
 
 import com.sairo.be.domain.migration.entity.ImportBatch;
+import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.domain.migration.repository.ImportBatchRepository;
 import com.sairo.be.domain.migration.repository.ImportRowCorrectionJdbcRepository;
 import com.sairo.be.domain.migration.repository.ImportRowResultRepository;
@@ -21,6 +22,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
 @Slf4j
@@ -128,7 +130,28 @@ public class ImportRunService {
               batch.getOfficeId(), batch.getTargetType(), sourceSystem, normalizedRows);
       ImportDuplicateClassifier.Session session =
           classifier.open(batch.getOfficeId(), batch.getTargetType(), sourceSystem, normalizedRows);
+      boolean freshCustomers =
+          batch.getTargetType() == ImportTargetType.CUSTOMER
+              && !retryOnly
+              && recorded.isEmpty()
+              && managingMembershipId == null;
+      int nextGroup = 0;
       for (int index = 0; index < rows.size(); index++) {
+        int end = index + ImportRunTransactions.CUSTOMER_GROUP_SIZE;
+        if (freshCustomers && index >= nextGroup && end <= rows.size()) {
+          nextGroup = end;
+          if (tryCustomers(
+              principal,
+              batch,
+              sourceSystem,
+              rows.subList(index, end),
+              normalizedRows.subList(index, end),
+              session,
+              generation)) {
+            index = end - 1;
+            continue;
+          }
+        }
         ParsedRow row = rows.get(index);
         if (skip.contains(row.rowNumber())) {
           continue;
@@ -155,6 +178,40 @@ public class ImportRunService {
           LogMasking.sqlState(e));
       transactions.markFailed(batchId, generation, stopReason(e));
     }
+  }
+
+  private boolean tryCustomers(
+      StaffPrincipal principal,
+      ImportBatch batch,
+      String sourceSystem,
+      List<ParsedRow> rows,
+      List<NormalizedRow> normalized,
+      ImportDuplicateClassifier.Session session,
+      Instant generation) {
+    if (!session.allNewCustomers(normalized)) return false;
+    List<ImportRunTransactions.CustomerRow> group = new ArrayList<>(rows.size());
+    for (int i = 0; i < rows.size(); i++) {
+      group.add(new ImportRunTransactions.CustomerRow(rows.get(i).rowNumber(), normalized.get(i)));
+    }
+    try {
+      if (!transactions.writeNewCustomers(principal, batch, sourceSystem, group, generation))
+        return false;
+    } catch (BusinessException e) {
+      if (stopsRun(e)) throw e;
+      return false;
+    } catch (ImportRowRejectedException | DataIntegrityViolationException e) {
+      // 묶음이 롤백된 뒤 줄별로 다시 판정한다. 커밋 여부를 모르는 장애는 재시도하지 않는다.
+      return false;
+    }
+    // 트랜잭션이 커밋되기 전에는 중복 판정에 반영하지 않는다.
+    normalized.forEach(session::markCreated);
+    return true;
+  }
+
+  private static boolean stopsRun(BusinessException e) {
+    return e.getErrorCode() == ErrorCode.SUBPROCESSING_CONSENT_REQUIRED
+        || e.getErrorCode() == ErrorCode.FORBIDDEN
+        || e.getErrorCode() == ErrorCode.OFFICE_WRITE_RESTRICTED;
   }
 
   private void processRow(
@@ -209,9 +266,7 @@ public class ImportRunService {
       transactions.recordFailure(
           principal, batch, row.rowNumber(), truncate(e.getMessage()), resultRecorded, generation);
     } catch (BusinessException e) {
-      if (e.getErrorCode() == ErrorCode.SUBPROCESSING_CONSENT_REQUIRED
-          || e.getErrorCode() == ErrorCode.FORBIDDEN
-          || e.getErrorCode() == ErrorCode.OFFICE_WRITE_RESTRICTED) {
+      if (stopsRun(e)) {
         throw e;
       }
       transactions.recordFailure(
