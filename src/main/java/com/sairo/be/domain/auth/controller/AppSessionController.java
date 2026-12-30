@@ -67,6 +67,8 @@ public class AppSessionController {
     }
     return new AppSessionResponse(
         exchange.signupCompleted(),
-        AuthMapper.toAccessCondition(accessContextService.judge(exchange.principal().userId())));
+        AuthMapper.toAccessCondition(
+            exchange.principal().userId(),
+            accessContextService.judge(exchange.principal().userId())));
   }
 }

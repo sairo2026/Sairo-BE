@@ -201,7 +201,7 @@ public class AuthController {
     }
     AccessConditionResponse judgement =
         com.sairo.be.domain.auth.mapper.AuthMapper.toAccessCondition(
-            accessContextService.judge(outcome.principal().userId()));
+            outcome.principal().userId(), accessContextService.judge(outcome.principal().userId()));
     return KakaoLandingPath.of(judgement.accessCondition(), judgement.role());
   }
 

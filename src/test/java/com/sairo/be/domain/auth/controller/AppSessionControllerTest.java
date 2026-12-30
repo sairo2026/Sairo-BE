@@ -7,10 +7,12 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.sairo.be.domain.auth.dto.request.AppSessionRequest;
+import com.sairo.be.domain.auth.dto.response.AppSessionResponse;
 import com.sairo.be.domain.auth.entity.AccessCondition;
 import com.sairo.be.domain.auth.service.AccessContextService;
 import com.sairo.be.domain.auth.service.AccessJudgement;
@@ -84,8 +86,12 @@ class AppSessionControllerTest {
             new AccessJudgement(
                 AccessCondition.ACTIVE, 4L, "OWNER", null, null, null, null, null, null, null));
 
-    controller.exchange(new AppSessionRequest("c".repeat(43), "v".repeat(43)), request, response);
+    AppSessionResponse result =
+        controller.exchange(
+            new AppSessionRequest("c".repeat(43), "v".repeat(43)), request, response);
 
     verify(sessions, never()).end(any());
+    verify(access, times(1)).judge(any());
+    assertThat(result.access().userId()).isEqualTo(5L);
   }
 }

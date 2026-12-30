@@ -5,6 +5,8 @@ import java.time.OffsetDateTime;
 
 @Schema(description = "접근 상태 8조건 판정 결과")
 public record AuthContextResponse(
+    @Schema(description = "지금 로그인한 본인의 사용자 번호. GET /api/me의 userId와 같은 값", example = "1")
+        Long userId,
     @Schema(description = "접근 상태 판정 결과") String accessCondition,
     @Schema(description = "승인된 소속의 사무소 ID") Long officeId,
     @Schema(description = "승인된 소속의 사무소 이름", nullable = true) String officeName,

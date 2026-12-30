@@ -107,6 +107,7 @@ public class AuthSessionController {
                 .map(OfficeDirectory.OfficeSummary::name)
                 .orElse(null);
     return AuthMapper.toAuthContext(
+        principal.userId(),
         judgement,
         officeName,
         reconsentService.isReconsentRequired(principal.userId()),
@@ -132,7 +133,8 @@ public class AuthSessionController {
             request.password(),
             ClientRequestInfo.from(httpRequest),
             authenticated -> sessionManager.begin(httpRequest, httpResponse, authenticated));
-    return AuthMapper.toAccessCondition(accessContextService.judge(principal.userId()));
+    return AuthMapper.toAccessCondition(
+        principal.userId(), accessContextService.judge(principal.userId()));
   }
 
   @Operation(summary = "로그아웃", description = "현재 세션만 종료한다.")
@@ -204,7 +206,8 @@ public class AuthSessionController {
     StaffPrincipal principal =
         emailSignupService.signup(request, ClientRequestInfo.from(httpRequest));
     sessionManager.begin(httpRequest, httpResponse, principal);
-    return AuthMapper.toAccessCondition(accessContextService.judge(principal.userId()));
+    return AuthMapper.toAccessCondition(
+        principal.userId(), accessContextService.judge(principal.userId()));
   }
 
   @Operation(
@@ -221,7 +224,8 @@ public class AuthSessionController {
       HttpServletResponse httpResponse) {
     StaffPrincipal completed = kakaoSignupService.complete(principal.userId(), request);
     sessionManager.begin(httpRequest, httpResponse, completed);
-    return AuthMapper.toAccessCondition(accessContextService.judge(completed.userId()));
+    return AuthMapper.toAccessCondition(
+        completed.userId(), accessContextService.judge(completed.userId()));
   }
 
   @Operation(

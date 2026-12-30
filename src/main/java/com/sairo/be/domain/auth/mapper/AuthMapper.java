@@ -23,8 +23,9 @@ public final class AuthMapper {
 
   private AuthMapper() {}
 
-  public static AccessConditionResponse toAccessCondition(AccessJudgement judgement) {
+  public static AccessConditionResponse toAccessCondition(Long userId, AccessJudgement judgement) {
     return new AccessConditionResponse(
+        userId,
         judgement.accessCondition().name(),
         judgement.officeId(),
         judgement.role(),
@@ -39,11 +40,13 @@ public final class AuthMapper {
   }
 
   public static AuthContextResponse toAuthContext(
+      Long userId,
       AccessJudgement judgement,
       String officeName,
       boolean reconsentRequired,
       boolean legalNoticePending) {
     return new AuthContextResponse(
+        userId,
         judgement.accessCondition().name(),
         judgement.officeId(),
         officeName,

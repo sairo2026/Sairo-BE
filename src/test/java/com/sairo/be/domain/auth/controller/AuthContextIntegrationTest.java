@@ -1,20 +1,25 @@
 package com.sairo.be.domain.auth.controller;
 
+import static com.sairo.be.support.AuthFlowSupport.jsonPost;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.auth.entity.AppUser;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
 
 @IntegrationTest
@@ -121,7 +126,73 @@ class AuthContextIntegrationTest extends AuthIntegrationTestBase {
 
   @Test
   void 인증_없이_조회하면_401이다() throws Exception {
-    assertError(mockMvc.perform(get("/api/auth/context")), ErrorCode.UNAUTHENTICATED);
+    assertError(mockMvc.perform(get("/api/auth/context")), ErrorCode.UNAUTHENTICATED)
+        .andExpect(jsonPath("$.userId").doesNotExist());
+  }
+
+  @Test
+  void 사무소와_역할이_같아도_각자의_사용자_번호를_내_계정_조회와_같은_값으로_준다() throws Exception {
+    long officeId = insertOffice();
+    insertMembership(officeId, "AGENT", "APPROVED", null, null);
+    AppUser first = user;
+    Cookie firstSession = session;
+    user = saveEmailUser("second@example.com", null);
+    insertMembership(officeId, "AGENT", "APPROVED", null, null);
+    MvcResult login =
+        mockMvc
+            .perform(
+                jsonPost(
+                    "/api/auth/login",
+                    "{\"email\":\"second@example.com\",\"password\":\"" + PASSWORD + "\"}",
+                    firstSession))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.userId").value(user.getId()))
+            .andExpect(jsonPath("$.officeId").value(officeId))
+            .andReturn();
+
+    for (AppUser owner : List.of(first, user)) {
+      Cookie own =
+          owner == first
+              ? login("agent@example.com", PASSWORD)
+              : AuthFlowSupport.sessionCookie(login);
+      String context =
+          mockMvc
+              .perform(get("/api/auth/context").cookie(own))
+              .andExpect(status().isOk())
+              .andExpect(jsonPath("$.officeId").value(officeId))
+              .andExpect(jsonPath("$.role").value("AGENT"))
+              .andExpect(jsonPath("$.userId").value(owner.getId()))
+              .andReturn()
+              .getResponse()
+              .getContentAsString();
+      String me =
+          mockMvc
+              .perform(get("/api/me").cookie(own))
+              .andExpect(status().isOk())
+              .andReturn()
+              .getResponse()
+              .getContentAsString();
+      String field = "\"userId\":" + owner.getId() + ",";
+      assertThat(context).contains(field);
+      assertThat(me).contains(field);
+    }
+  }
+
+  @Test
+  void 로그인된_채로_다른_계정_로그인에_실패하면_누구의_사용자_번호도_주지_않는다() throws Exception {
+    saveEmailUser("second@example.com", null);
+
+    for (String email : List.of("second@example.com", "none@example.com")) {
+      assertError(
+              mockMvc.perform(
+                  jsonPost(
+                      "/api/auth/login",
+                      "{\"email\":\"" + email + "\",\"password\":\"wrong-password\"}",
+                      session)),
+              ErrorCode.INVALID_CREDENTIALS)
+          .andExpect(jsonPath("$.userId").doesNotExist());
+    }
+    context().andExpect(jsonPath("$.userId").value(user.getId()));
   }
 
   @Test
