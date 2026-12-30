@@ -6,10 +6,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.domain.visit.repository.VisitLockRepository;
+import com.sairo.be.domain.visit.repository.VisitRequestReadRepository;
+import com.sairo.be.domain.visit.service.VisitRequestExpiryProcessor;
 import com.sairo.be.domain.visit.service.VisitRequestExpiryService;
+import com.sairo.be.domain.visit.service.VisitRescheduleRecovery;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.VisitOutcomeTestBase;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -17,6 +22,7 @@ import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -48,6 +54,10 @@ class VisitRevocationRecoveryIntegrationTest extends VisitOutcomeTestBase {
   private record Visit(long requestId, long candidateId, long approvalId, String token) {}
 
   @Autowired private VisitRequestExpiryService expiryService;
+  @Autowired private VisitRequestReadRepository readRepository;
+  @Autowired private VisitRequestExpiryProcessor processor;
+  @Autowired private VisitLockRepository lockRepository;
+  @Autowired private VisitRescheduleRecovery rescheduleRecovery;
 
   private final List<String> observed = new ArrayList<>();
   private RequestFixture f;
@@ -258,6 +268,35 @@ class VisitRevocationRecoveryIntegrationTest extends VisitOutcomeTestBase {
             "취소=RESCHEDULE_REQUIRED/RESCHEDULE_REQUIRED(0)",
             "조건 원복=CONFIRMED/SUPERSEDED(0)",
             "새 고객 링크=CONFIRMED/VALID(2)");
+  }
+
+  private long passedReschedule() throws Exception {
+    concludeAndRevoke(Revoked.AFTER_ALL_CONFIRMED);
+    passed(first);
+    return f.coordinationId();
+  }
+
+  @Test
+  void 정한_시간이_되면_멈추고_다음_실행에서_이어서_한다() throws Exception {
+    long earlier = passedReschedule();
+    setUpVisits();
+    long later = passedReschedule();
+    VisitRequestExpiryService limited =
+        new VisitRequestExpiryService(
+            readRepository,
+            processor,
+            lockRepository,
+            rescheduleRecovery,
+            Clock.systemUTC(),
+            Duration.ZERO);
+
+    assertThat(limited.recoverPassedReschedules()).isEqualTo(1);
+    assertThat(coordinationStatus(earlier)).isEqualTo("CONFIRMED");
+    assertThat(coordinationStatus(later)).isEqualTo("RESCHEDULE_REQUIRED");
+
+    assertThat(limited.recoverPassedReschedules()).isEqualTo(1);
+    assertThat(coordinationStatus(later)).isEqualTo("CONFIRMED");
+    assertThat(limited.recoverPassedReschedules()).isZero();
   }
 
   enum Recovery {

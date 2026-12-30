@@ -1,7 +1,5 @@
 package com.sairo.be.domain.visit.service;
 
-import com.sairo.be.domain.office.service.DeputyQuotaService;
-import com.sairo.be.domain.property.service.ManagingMemberDirectory;
 import com.sairo.be.domain.visit.dto.response.ApproverSelectionResponse;
 import com.sairo.be.domain.visit.entity.ConditionStatus;
 import com.sairo.be.domain.visit.entity.ConsentGuestNoticeAck;
@@ -35,13 +33,10 @@ import com.sairo.be.domain.visit.repository.VisitRequestNoticeRepository;
 import com.sairo.be.domain.visit.repository.VisitRequestRepository;
 import com.sairo.be.domain.visit.repository.VisitRequestStatusHistoryRepository;
 import com.sairo.be.domain.visit.service.ConditionSpec.RuleItem;
-import com.sairo.be.domain.visit.service.VisitFeasibility.Context;
 import com.sairo.be.domain.visit.service.VisitRequestChecker.Slot;
 import com.sairo.be.global.config.VisitReviewProperties;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
-import com.sairo.be.global.port.ApplyGrantPort;
-import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.port.VisitWorkHooks;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
@@ -117,13 +112,10 @@ public class ApproverSelectionExecutor {
   private final TrustSummaryRepository trustRepository;
   private final VisitReviewProperties reviewPolicy;
   private final FeasibilityContextFactory contextFactory;
-  private final ApplyGrantPort applyGrants;
+  private final VisitConfirmationCheck confirmationCheck;
   private final VisitWorkHooks workHooks;
   private final VisitScheduleLocks locks;
   private final VisitLockRepository lockRepository;
-  private final ManagingMemberDirectory memberDirectory;
-  private final DeputyQuotaService deputyQuotaService;
-  private final OfficeWriteRestriction writeRestriction;
   private final GuestLinkConsentService guestConsent;
   private final Clock clock;
 
@@ -145,13 +137,10 @@ public class ApproverSelectionExecutor {
       TrustSummaryRepository trustRepository,
       VisitReviewProperties reviewPolicy,
       FeasibilityContextFactory contextFactory,
-      ApplyGrantPort applyGrants,
+      VisitConfirmationCheck confirmationCheck,
       VisitWorkHooks workHooks,
       VisitScheduleLocks locks,
       VisitLockRepository lockRepository,
-      ManagingMemberDirectory memberDirectory,
-      DeputyQuotaService deputyQuotaService,
-      OfficeWriteRestriction writeRestriction,
       GuestLinkConsentService guestConsent,
       Clock clock) {
     this.approvalRepository = approvalRepository;
@@ -171,13 +160,10 @@ public class ApproverSelectionExecutor {
     this.trustRepository = trustRepository;
     this.reviewPolicy = reviewPolicy;
     this.contextFactory = contextFactory;
-    this.applyGrants = applyGrants;
+    this.confirmationCheck = confirmationCheck;
     this.workHooks = workHooks;
     this.locks = locks;
     this.lockRepository = lockRepository;
-    this.memberDirectory = memberDirectory;
-    this.deputyQuotaService = deputyQuotaService;
-    this.writeRestriction = writeRestriction;
     this.guestConsent = guestConsent;
     this.clock = clock;
   }
@@ -436,14 +422,6 @@ public class ApproverSelectionExecutor {
             : List.of());
   }
 
-  private boolean deputyLocked(VisitRequest request, VisitCoordination coordination) {
-    return memberDirectory
-            .find(coordination.getManagerMembershipId())
-            .filter(member -> "DEPUTY".equals(member.role()))
-            .isPresent()
-        && deputyQuotaService.current(request.getApplicantOfficeId()).exceeded();
-  }
-
   private Failure revalidate(
       VisitRequest request,
       PropertyAccessApproval approval,
@@ -452,48 +430,20 @@ public class ApproverSelectionExecutor {
       Optional<VisitApproverCondition> active,
       Instant now,
       Long excludedItemId) {
-    List<String> violated = new ArrayList<>();
-    boolean usable =
-        approval.isPrimary()
-            && approval.isUsableAt(now)
-            && !writeRestriction.restricted(request.getPropertyOfficeId());
-    boolean grantLost =
-        request.getAccessGrantId() != null
-            && applyGrants
-                .findActiveGrantId(
-                    request.getApplicantOfficeId(),
-                    request.getApplicantMembershipId(),
-                    approval.getId(),
-                    request.getPropertyId())
-                .isEmpty();
-    if (active.isEmpty()) {
-      violated.add(ApproverConditionEvaluator.CONDITION_EXPIRED);
-      if (!usable || grantLost) {
-        violated.add(VisitRequestChecker.NO_PERMISSION);
-      }
-    } else {
-      Context context =
-          contextFactory.build(
-              coordination,
-              candidate,
-              approval,
-              active.get(),
-              request.getApplicantMembershipId(),
-              excludedItemId);
-      violated.addAll(
-          VisitFeasibility.violated(
-              context, request.getRequestedStartAt(), request.getRequestedEndAt(), now, false));
-      if ((!usable || grantLost) && !violated.contains(VisitRequestChecker.NO_PERMISSION)) {
-        violated.add(VisitRequestChecker.NO_PERMISSION);
-      }
-    }
-    if (deputyLocked(request, coordination)) {
-      violated.add(VisitFeasibility.DEPUTY_VISIT_LOCKED);
-    }
+    List<String> violated =
+        confirmationCheck.violated(
+            request,
+            request.getRequestedStartAt(),
+            request.getRequestedEndAt(),
+            approval,
+            coordination,
+            candidate,
+            active,
+            now,
+            excludedItemId);
     if (violated.isEmpty()) {
       return null;
     }
-    violated.sort(Comparator.comparingInt(VisitFeasibility.RULE_ORDER::indexOf));
     boolean conditionChanged =
         active.isPresent() && !active.get().getId().equals(request.getConditionId());
     boolean conditionRuleHit = violated.stream().anyMatch(CONDITION_RULES::contains);

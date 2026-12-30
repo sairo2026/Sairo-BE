@@ -4,9 +4,12 @@ import com.sairo.be.domain.visit.repository.VisitLockRepository;
 import com.sairo.be.domain.visit.repository.VisitRequestReadRepository;
 import com.sairo.be.domain.visit.repository.VisitRequestReadRepository.OverdueRow;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
@@ -23,29 +26,36 @@ public class VisitRequestExpiryService {
   private final VisitLockRepository lockRepository;
   private final VisitRescheduleRecovery rescheduleRecovery;
   private final Clock clock;
+  private final Duration recoveryLimit;
+  private final AtomicLong recoveryCursor = new AtomicLong();
 
   public VisitRequestExpiryService(
       VisitRequestReadRepository readRepository,
       VisitRequestExpiryProcessor processor,
       VisitLockRepository lockRepository,
       VisitRescheduleRecovery rescheduleRecovery,
-      Clock clock) {
+      Clock clock,
+      @Value("${sairo.visit.reschedule-recovery.time-limit:PT3M}") Duration recoveryLimit) {
     this.readRepository = readRepository;
     this.processor = processor;
     this.lockRepository = lockRepository;
     this.rescheduleRecovery = rescheduleRecovery;
     this.clock = clock;
+    this.recoveryLimit = recoveryLimit;
   }
 
   public int recoverPassedReschedules() {
+    if (!rescheduleRecovery.enabled()) {
+      return 0;
+    }
     Instant now = clock.instant();
+    long startedAt = System.nanoTime();
     int recovered = 0;
-    long after = 0;
     List<Long> ids;
     do {
-      ids = lockRepository.passedWhileRescheduling(after, now, BATCH_SIZE);
+      ids = lockRepository.passedWhileRescheduling(recoveryCursor.get(), now, BATCH_SIZE);
       for (Long id : ids) {
-        after = id;
+        recoveryCursor.set(id);
         try {
           if (rescheduleRecovery.recover(id)) {
             recovered++;
@@ -53,8 +63,13 @@ public class VisitRequestExpiryService {
         } catch (RuntimeException e) {
           log.warn("재조율 해소 확인에 실패했습니다. coordinationId={}", id, e);
         }
+        if (System.nanoTime() - startedAt >= recoveryLimit.toNanos()) {
+          log.info("재조율 해소 확인을 정한 시간만큼 하고 다음 실행에서 이어 합니다. recovered={}", recovered);
+          return recovered;
+        }
       }
     } while (ids.size() == BATCH_SIZE);
+    recoveryCursor.set(0);
     return recovered;
   }
 
