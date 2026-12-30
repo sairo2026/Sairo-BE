@@ -172,6 +172,7 @@ public class DemoResetRepository {
           "DELETE FROM property_custom_field_definition WHERE office_id IN (:offices)",
           "DELETE FROM property_category WHERE office_id IN (:offices)",
           "DELETE FROM customer WHERE office_id IN (:offices)",
+          "DELETE FROM office_customer_intake_default WHERE office_id IN (:offices)",
           "DELETE FROM recent_record WHERE office_id IN (:offices)",
           "DELETE FROM view_preference WHERE office_id IN (:offices)",
           "DELETE FROM monthly_settlement WHERE office_id IN (:offices)",
