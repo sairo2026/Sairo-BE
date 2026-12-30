@@ -197,6 +197,24 @@ public class ImportDuplicateClassifier {
       return Judgement.NEW;
     }
 
+    boolean allNewCustomers(List<NormalizedRow> rows) {
+      if (type != ImportTargetType.CUSTOMER) return false;
+      Set<String> ids = new HashSet<>();
+      Set<String> contacts = new HashSet<>();
+      for (NormalizedRow row : rows) {
+        if (row.hasError()
+            || row.sourceId() == null
+            || !ids.add(row.sourceId())
+            || judge(row).skipped()) {
+          return false;
+        }
+        for (String key : customerKeys(row)) {
+          if (!contacts.add(key)) return false;
+        }
+      }
+      return true;
+    }
+
     public void markCreated(NormalizedRow row) {
       if (row.sourceId() != null) {
         createdIds.add(row.sourceId());

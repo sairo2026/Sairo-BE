@@ -23,6 +23,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
@@ -32,6 +33,50 @@ import org.springframework.transaction.annotation.Transactional;
 @Profile("!migrate")
 @Component
 public class ImportRunTransactions {
+
+  static final int CUSTOMER_GROUP_SIZE = 8;
+
+  record CustomerRow(int number, NormalizedRow normalized) {}
+
+  // 신규 고객만 작은 단위로 처리한다. 배치와 소속 잠금이 끝날 때까지 세대 교체와 권한 회수가 직렬화된다.
+  // 개별 고객의 입력 검증, 동의 검사와 생성 이력은 일반 반입 서비스에서 그대로 수행한다.
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public boolean writeNewCustomers(
+      StaffPrincipal principal,
+      ImportBatch batch,
+      String sourceSystem,
+      List<CustomerRow> rows,
+      Instant generation) {
+    if (batch.getTargetType() != ImportTargetType.CUSTOMER
+        || !batch.getOfficeId().equals(principal.officeId())
+        || rows.size() != CUSTOMER_GROUP_SIZE) {
+      throw new BusinessException(ErrorCode.INVALID_REQUEST);
+    }
+    requireOwnedExecution(batch.getId(), generation);
+    permissions.require(principal, batch.getId());
+    checkWriteAccess(batch);
+    List<String> ids = rows.stream().map(r -> r.normalized().sourceId()).toList();
+    if (!linkRepository
+        .findByOfficeIdAndSourceSystemAndSourceTypeAndSourceIdIn(
+            batch.getOfficeId(), sourceSystem, ImportTargetType.CUSTOMER, ids)
+        .isEmpty()) {
+      return false;
+    }
+    for (CustomerRow row : rows) {
+      long target = create(principal, ImportTargetType.CUSTOMER, row.normalized(), null);
+      linkRepository.save(
+          ImportRecordLink.of(
+              batch.getId(),
+              batch.getOfficeId(),
+              sourceSystem,
+              ImportTargetType.CUSTOMER,
+              row.normalized().sourceId(),
+              target));
+      saveResult(batch, row.number(), ImportRowOutcome.SUCCEEDED, null, null, null, false);
+    }
+    checkWriteAccess(batch);
+    return true;
+  }
 
   public enum RowDisposition {
     CREATED,
@@ -84,10 +129,7 @@ public class ImportRunTransactions {
       Instant generation) {
     requireOwnedExecution(batch.getId(), generation);
     permissions.require(principal, batch.getId());
-    if (writeRestriction.businessDataWriteBlocked(batch.getOfficeId())) {
-      throw new BusinessException(ErrorCode.OFFICE_WRITE_RESTRICTED);
-    }
-    consentRestriction.requireWriteAllowed(batch.getOfficeId(), CUSTOMER_DATA_SAVE);
+    checkWriteAccess(batch);
     ImportTargetType type = batch.getTargetType();
     String sourceId = normalized.sourceId();
     Optional<ImportRecordLink> existing =
@@ -196,6 +238,13 @@ public class ImportRunTransactions {
     public StaleExecutionException() {
       super("IMPORT_EXECUTION_NOT_OWNED");
     }
+  }
+
+  private void checkWriteAccess(ImportBatch batch) {
+    if (writeRestriction.businessDataWriteBlocked(batch.getOfficeId())) {
+      throw new BusinessException(ErrorCode.OFFICE_WRITE_RESTRICTED);
+    }
+    consentRestriction.requireWriteAllowed(batch.getOfficeId(), CUSTOMER_DATA_SAVE);
   }
 
   private void requireOwnedExecution(long batchId, Instant generation) {
