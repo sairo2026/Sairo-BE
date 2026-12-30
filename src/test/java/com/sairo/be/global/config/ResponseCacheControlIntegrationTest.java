@@ -32,8 +32,7 @@ class ResponseCacheControlIntegrationTest extends AuthIntegrationTestBase {
           "/api/public/pricing");
 
   @Autowired
-  @Qualifier("requestMappingHandlerMapping")
-  private RequestMappingHandlerMapping mappings;
+  @Qualifier("requestMappingHandlerMapping") private RequestMappingHandlerMapping mappings;
 
   @Autowired private OfficeRepository offices;
   @Autowired private OfficeMembershipRepository memberships;
