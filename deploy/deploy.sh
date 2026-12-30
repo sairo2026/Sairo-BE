@@ -1317,7 +1317,8 @@ verify_switch_pair() {
   verify_split_slot "${TARGET_SERVICE}" member-ready \
     && verify_split_slot "${OPS_TARGET_SERVICE}" operator-live \
     && probe_slot "${OPS_TARGET_PORT}" /actuator/health/readiness 200 \
-    && probe_slot "${OPS_TARGET_PORT}" /api/ops/me 401
+    && probe_slot "${OPS_TARGET_PORT}" /api/ops/me 401 \
+    && payment_switch_ready
 }
 
 # Only reports healthy once the slot's own port answers both the aggregate
@@ -1396,9 +1397,11 @@ SELECT 'imports:' || (SELECT count(*) FROM public.import_batch b
        ';locks:' || (SELECT count(*) FROM public.shedlock l
          WHERE l.locked_by IN ($1) AND l.lock_until > timezone('utc', now())) ||
        ';charges:' || ((SELECT count(*) FROM public.billing_charge_attempt a
-         WHERE a.result = 'PROCESSING' AND a.attempted_at >= now() - interval '2 minutes') +
+         WHERE a.result IN ('PROCESSING','VERIFYING')) +
+       (SELECT count(*) FROM public.billing_invoice i
+         WHERE i.status IN ('PROCESSING','VERIFYING')) +
        (SELECT count(*) FROM public.refund_request f
-         WHERE f.status = 'PROCESSING' AND f.pg_requested_at >= now() - interval '2 minutes') +
+         WHERE f.status = 'PROCESSING') +
        (SELECT count(*) FROM public.system_job_run j
          WHERE j.job_name = 'import-support-payment' AND j.status = 'RUNNING'
            AND j.started_at >= now() - interval '70 minutes'));
@@ -1408,6 +1411,24 @@ SQL
 longer_wait() {
   local elapsed=$((SECONDS - $2))
   if [ "${elapsed}" -gt "$1" ]; then echo "${elapsed}"; else echo "$1"; fi
+}
+
+# A response may have been lost after approval. Its age is not evidence that
+# the old runtime has finished. Do not update the ledger or resend a payment.
+payment_switch_ready() {
+  local state
+  if ! state="$(DB_QUERY_LIMIT_SECONDS="${WAIT_QUERY_LIMIT_SECONDS}" db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}" <<'SQL'
+SELECT CASE WHEN EXISTS (SELECT FROM public.billing_charge_attempt
+                         WHERE result IN ('PROCESSING','VERIFYING'))
+              OR EXISTS (SELECT FROM public.billing_invoice
+                         WHERE status IN ('PROCESSING','VERIFYING'))
+              OR EXISTS (SELECT FROM public.refund_request WHERE status = 'PROCESSING')
+            THEN 'payment-gate:busy' ELSE 'payment-gate:idle' END;
+SQL
+  )" || [ "${state}" != "payment-gate:idle" ]; then
+    echo "[deploy] payment state is unresolved or unavailable, refusing route change" >&2
+    return 1
+  fi
 }
 
 billing_cycle_state() {
@@ -2072,6 +2093,7 @@ split_flow() {
         exit 1
       fi
       if ! verify_split_slot "${OPS_TARGET_SERVICE}" operator-ready \
+        || ! payment_switch_ready \
         || ! require_change_window $((HEALTH_WAIT_SECONDS + 2500)) "operator switch"; then
         retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" recovery || true
         exit 1

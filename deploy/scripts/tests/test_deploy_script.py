@@ -139,7 +139,15 @@ RULE
     { printf '%s\n' "${opening}"; cat; } > "${STUB_DIR}/psql-last-input"
     echo "${PGUSER:-}" >> "${STUB_DIR}/psql-users"
     echo "${PGPASSWORD:-}" >> "${STUB_DIR}/psql-passwords"
-    if grep -q "WHERE l.name = 'billing-cycle'" "${STUB_DIR}/psql-last-input"; then
+    if grep -q "payment-gate:busy" "${STUB_DIR}/psql-last-input"; then
+      answers="${STUB_DIR}/payment-gate"
+      if [ -f "${answers}" ]; then
+        head -n 1 "${answers}"
+        if [ "$(wc -l < "${answers}")" -gt 1 ]; then sed -i 1d "${answers}"; fi
+      else
+        echo "payment-gate:idle"
+      fi
+    elif grep -q "WHERE l.name = 'billing-cycle'" "${STUB_DIR}/psql-last-input"; then
       echo "BILLING CYCLE checked" >> "${STUB_DIR}/docker.log"
       [ -z "${STUB_ANSWER_SECONDS:-}" ] || /bin/sleep "${STUB_ANSWER_SECONDS}"
       answers="${STUB_DIR}/billing-cycle"
@@ -4012,6 +4020,20 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertEqual(self.stopped(), [])
                 self.assertEqual(self.upstream_port(), "8081")
 
+    def test_each_switch_refuses_unresolved_payments_and_empty_results(self):
+        for answer in ("", "payment-gate:busy", "payment-gate:idle\npayment-gate:busy"):
+            with self.subTest(answer=answer):
+                self.reset_run_state()
+                self.split_ready()
+                (self.stub / "payment-gate").write_text(answer + "\n", encoding="utf-8")
+                result = self.run_deploy()
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("payment state is unresolved", result.stderr)
+                self.assertEqual(self.upstream_port(), "8080")
+                self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text())
+                self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+                self.assertEqual(self.started(), ["api-ops-alt", "api-alt"] if "\n" in answer else ["api-ops-alt"])
+
     def test_new_operator_waits_until_the_previous_billing_cycle_ends(self):
         self.split_ready()
         (self.stub / "billing-cycle").write_text(
@@ -4101,7 +4123,8 @@ class DeployScriptTests(unittest.TestCase):
         self.assertLessEqual(total, 3600)
         identity = 5 * 6 * (15 + 5)
         probes = 2 * 10
-        self.assertLessEqual(total + identity + probes, seconds(r"SPLIT_WINDOW_SECONDS=(\d+)", script))
+        payments = 2 * seconds(r"WAIT_QUERY_LIMIT_SECONDS=(\d+)", script)
+        self.assertLessEqual(total + identity + probes + payments, seconds(r"SPLIT_WINDOW_SECONDS=(\d+)", script))
 
     def test_reverted_operator_with_running_work_is_left_running(self):
         self.split_ready()

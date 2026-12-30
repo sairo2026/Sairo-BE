@@ -25,5 +25,7 @@ jobs:
             export NGINX_BIN="$(command -v nginx)"
           fi
           python3 -B deploy/scripts/tests/test_nginx_handoff.py
+      - name: Isolated transaction and payment guard
+        run: bash deploy/scripts/tests/test_work_hold.sh
       - if: always()
         run: python3 -B deploy/scripts/tests/test_deploy_script.py
