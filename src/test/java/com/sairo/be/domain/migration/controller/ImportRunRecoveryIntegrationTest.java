@@ -130,6 +130,60 @@ class ImportRunRecoveryIntegrationTest extends ImportIntegrationTestBase {
     assertThat(resumer.resume()).isZero();
   }
 
+  @Test
+  void 묶음_실행_중에_서버가_다시_켜져도_확인한_목록과_버전_안에서만_이어_간다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long session =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(jsonPostAs("/api/import-sessions", "{}", cookie))
+                    .andExpect(status().isCreated())
+                    .andReturn())
+            .get("sessionId")
+            .longValue();
+    long first = inSession(cookie, session, "C-1,합성하나,,,", "C-2,합성둘,,,", "C-3,합성셋,,,");
+    long second = inSession(cookie, session, "D-1,합성넷,,,");
+    long changed = inSession(cookie, session, "E-1,합성다섯,,,");
+    long unlisted = inSession(cookie, session, "F-1,합성여섯,,,");
+    ImportRunTransactions target = AopTestUtils.getUltimateTargetObject(transactions);
+    doThrow(new Crash())
+        .when(target)
+        .writeRow(any(), any(), any(), any(), eq(4), anyBoolean(), any(), any());
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/import-sessions/" + session + "/execute",
+                sessionFiles(first, second, changed),
+                cookie))
+        .andExpect(status().isOk());
+    doCallRealMethod()
+        .when(target)
+        .writeRow(any(), any(), any(), any(), eq(4), anyBoolean(), any(), any());
+    assertThat(batchStatus(first)).isEqualTo("EXECUTING");
+    assertThat(batchStatus(second)).isEqualTo("MAPPING");
+    confirmMapping(cookie, changed, CUSTOMER_MAPPING);
+    passTenMinutes(first);
+
+    assertThat(resumer.resume()).isEqualTo(1);
+
+    assertThat(batchStatus(first)).isEqualTo("COMPLETED");
+    assertThat(batchStatus(second)).isEqualTo("COMPLETED");
+    assertThat(batchStatus(changed)).isEqualTo("MAPPING");
+    assertThat(batchStatus(unlisted)).isEqualTo("MAPPING");
+    assertThat(count("customer")).isEqualTo(4);
+    mockMvc
+        .perform(authedGet("/api/import-sessions/" + session, cookie))
+        .andExpect(jsonPath("$.status").value("IDLE"))
+        .andExpect(jsonPath("$.stoppedReason").value("FILE_CHANGED"))
+        .andExpect(jsonPath("$.stoppedBatchId").value(changed));
+  }
+
+  private long inSession(Cookie cookie, long session, String... rows) throws Exception {
+    long batch = readyCustomerBatch(cookie, rows);
+    jdbcTemplate.update("UPDATE import_batch SET session_id = ? WHERE id = ?", session, batch);
+    return batch;
+  }
+
   private void passHours(long batch, int hours) {
     jdbcTemplate.update(
         "UPDATE import_batch SET updated_at = updated_at - make_interval(hours => ?),"
