@@ -1,7 +1,5 @@
 package com.sairo.be.domain.migration.service;
 
-import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
-
 import com.sairo.be.domain.migration.dto.request.ImportUploadCreateRequest;
 import com.sairo.be.domain.migration.dto.response.ImportUploadResponse;
 import com.sairo.be.domain.migration.entity.ImportTargetType;
@@ -15,7 +13,6 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.port.ObjectStorage;
-import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.AfterCommit;
@@ -55,7 +52,7 @@ public class ImportLargeUploadService {
   private final ImportSessionRepository sessions;
   private final ImportSessionService sessionService;
   private final ImportUploadSplitter splitter;
-  private final OfficeConsentRestriction consentRestriction;
+  private final ImportWriteGate gate;
   private final ObjectStorage objectStorage;
   private final AdvisoryLock advisoryLock;
   private final IdempotentRequests idempotentRequests;
@@ -71,7 +68,7 @@ public class ImportLargeUploadService {
       ImportSessionRepository sessions,
       ImportSessionService sessionService,
       ImportUploadSplitter splitter,
-      OfficeConsentRestriction consentRestriction,
+      ImportWriteGate gate,
       ObjectStorage objectStorage,
       AdvisoryLock advisoryLock,
       IdempotentRequests idempotentRequests,
@@ -86,7 +83,7 @@ public class ImportLargeUploadService {
     this.sessions = sessions;
     this.sessionService = sessionService;
     this.splitter = splitter;
-    this.consentRestriction = consentRestriction;
+    this.gate = gate;
     this.objectStorage = objectStorage;
     this.advisoryLock = advisoryLock;
     this.idempotentRequests = idempotentRequests;
@@ -102,7 +99,7 @@ public class ImportLargeUploadService {
     if (!policy.enabled()) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
-    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
+    gate.requireOfficeWritable(principal.officeId());
     ImportTargetType type = ImportUploadService.parseTargetType(request.targetType());
     newFields.requireAllowed(type);
     guard.requireTypeAllowed(principal, type);
@@ -208,9 +205,10 @@ public class ImportLargeUploadService {
 
   public void part(
       StaffPrincipal principal, long uploadId, int index, InputStream input, long length) {
-    guard.requirePermission(principal, null);
+    gate.require(principal, null);
     limits.hit(PARTS, String.valueOf(principal.officeId()));
     Upload upload = own(principal, uploadId, false);
+    requireUploadType(principal, upload);
     if (!upload.uploading()) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
@@ -218,6 +216,9 @@ public class ImportLargeUploadService {
       throw ImportRequestParser.invalid("index", FieldErrorCode.OUT_OF_RANGE, "조각 번호가 범위를 벗어났습니다.");
     }
     byte[] content = read(input, length, upload.sizeOf(index));
+    // 요청 본문을 받는 동안 소속·동의·구독이 바뀔 수 있다. 외부 저장 전과 최종 등록 시 모두 확인한다.
+    gate.require(principal, null);
+    requireUploadType(principal, upload);
     String sha256 = HmacSupport.sha256Hex(content);
     if (alreadyReceived(upload, index, sha256)) {
       return;
@@ -231,7 +232,9 @@ public class ImportLargeUploadService {
           Boolean.TRUE.equals(
               transaction.execute(
                   status -> {
+                    gate.require(principal, null);
                     Upload locked = own(principal, uploadId, true);
+                    requireUploadType(principal, locked);
                     if (!locked.uploading()) {
                       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
                     }
@@ -257,10 +260,11 @@ public class ImportLargeUploadService {
   public ImportUploadResponse complete(
       StaffPrincipal principal, long uploadId, String requestedSheet) {
     guard.requirePermission(principal, null);
-    consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
+    gate.requireOfficeWritable(principal.officeId());
     String sheetName = sheetName(requestedSheet);
     lockSlots(principal);
     Upload upload = own(principal, uploadId, true);
+    requireUploadType(principal, upload);
     if ("SPLITTING".equals(upload.status()) || "COMPLETED".equals(upload.status())) {
       if (sheetName != null && !sheetName.equals(upload.selectedSheet())) {
         throw new BusinessException(ErrorCode.INVALID_TRANSITION);
@@ -319,6 +323,12 @@ public class ImportLargeUploadService {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     return received.isPresent();
+  }
+
+  private void requireUploadType(StaffPrincipal principal, Upload upload) {
+    if (!policy.enabled()) throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    newFields.requireAllowed(upload.targetType());
+    guard.requireTypeAllowed(principal, upload.targetType());
   }
 
   private Upload own(StaffPrincipal principal, long uploadId, boolean lock) {

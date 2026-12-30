@@ -5,6 +5,7 @@ import static com.sairo.be.support.SpreadsheetFixtures.row;
 import static com.sairo.be.support.SpreadsheetFixtures.sheets;
 import static com.sairo.be.support.SpreadsheetFixtures.xlsx;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.contains;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -12,15 +13,19 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.migration.repository.ImportUploadRepository;
 import com.sairo.be.domain.migration.service.ImportLargeUploadPolicy;
+import com.sairo.be.domain.migration.service.ImportLargeUploadService;
+import com.sairo.be.domain.migration.service.ImportPermissions;
 import com.sairo.be.domain.migration.service.ImportUploadScheduler;
 import com.sairo.be.domain.migration.service.ImportUploadSplitter;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
+import java.io.ByteArrayInputStream;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Arrays;
@@ -40,6 +45,48 @@ class ImportLargeUploadIntegrationTest extends ImportIntegrationTestBase {
 
   @Autowired private ImportUploadRepository uploads;
   @Autowired private ImportUploadSplitter splitter;
+  @Autowired private ImportLargeUploadService service;
+  @Autowired private ImportPermissions permissions;
+
+  @Test
+  void 본문을_받는_사이_가져오기_권한이_회수되면_조각을_등록하지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    byte[] bytes = customerCsv("R1,합성,,,");
+    long id = started(cookieOf(agent), bytes).get("uploadId").longValue();
+    var body =
+        new ByteArrayInputStream(bytes) {
+          @Override
+          public byte[] readNBytes(int len) throws java.io.IOException {
+            byte[] result = super.readNBytes(len);
+            permissions.set(owner.principal(), agent.membership().getId(), false);
+            return result;
+          }
+        };
+    assertThatThrownBy(() -> service.part(agent.principal(), id, 0, body, bytes.length))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+    assertThat(count("import_upload_part")).isZero();
+    assertThat(count("import_batch")).isZero();
+  }
+
+  @Test
+  void 접수_후_저장이_제한되면_조각을_쓰기_전에_거절한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    byte[] bytes = customerCsv("R2,합성,,,");
+    long id = started(cookieOf(owner), bytes).get("uploadId").longValue();
+    jdbcTemplate.update(
+        "INSERT INTO subscription (office_id,plan,status) VALUES (?, 'SOLO','SUSPENDED')",
+        owner.office().getId());
+    var body = new ByteArrayInputStream(bytes);
+    assertThatThrownBy(() -> service.part(owner.principal(), id, 0, body, bytes.length))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.OFFICE_WRITE_RESTRICTED));
+    assertThat(body.available()).isEqualTo(bytes.length);
+    assertThat(count("import_upload_part")).isZero();
+  }
 
   private static byte[] bigCsv(int rows) {
     String[] lines = new String[rows];
