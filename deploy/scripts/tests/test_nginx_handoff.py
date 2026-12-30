@@ -38,6 +38,22 @@ def render(app, ops, maintenance, revision):
     ).decode("utf-8")
 
 
+def validate_and_reload(work, conf, maintenance):
+    text = SOURCE.read_text(encoding="utf-8")
+    start = text.index("nginx_validate_and_reload() {")
+    validate = text[start:text.index("\n}\n",start)+3]
+    code = """
+set -eu
+NGINX_UPSTREAM_CONF="$1"
+MAINTENANCE_PORT="$2"
+test_args=(-p "$3" -c "$NGINX_UPSTREAM_CONF" -e stderr)
+nginx() { "$NGINX_BIN" "${test_args[@]}" "$@"; }
+nginx_reload() { nginx -s reload; }
+""" + validate + "nginx_validate_and_reload\n"
+    subprocess.run([shutil.which("bash"), "-s", "--", str(conf),str(maintenance),str(work)],
+                   input=code.encode(),check=True,timeout=12)
+
+
 def request(port, path, method="GET", slow=False):
     conn = http.client.HTTPConnection(HOST, port, timeout=6)
     try:
@@ -147,12 +163,13 @@ http {{
             def switch(app, ops, revision):
                 configure(app.server_port, ops.server_port, revision)
                 start = time.monotonic()
-                proc.send_signal(signal.SIGHUP)
+                validate_and_reload(work, conf, maintenance)
                 expected = f"route-aaaaaaaaaaaa-{app.server_port}-{ops.server_port}-{revision+1}"
-                until(lambda: request(maintenance, "/route")[:2] == (200, expected))
-                until(lambda: request(port, "/api/me")[:2] == (200, app.label)
-                      and request(port, "/api/ops/me")[:2] == (200, ops.label))
-                self.assertEqual(request(port, "/api/archive-grants", "POST")[:2], (200, ops.label))
+                self.assertEqual(request(maintenance, "/route")[:2], (200, expected))
+                for _ in range(10):
+                    self.assertEqual(request(port, "/api/me")[:2], (200, app.label))
+                    self.assertEqual(request(port, "/api/ops/me")[:2], (200, ops.label))
+                    self.assertEqual(request(port, "/api/archive-grants", "POST")[:2], (200, ops.label))
                 return round((time.monotonic()-start)*1000, 1)
 
             switch(old_app, old_ops, 1)

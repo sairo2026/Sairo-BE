@@ -1637,15 +1637,22 @@ nginx_routing_ready() {
 nginx_validate_and_reload() {
   nginx -t >/dev/null 2>&1 || return 1
   nginx_reload >/dev/null 2>&1 || return 1
-  local code expected
+  # During a graceful reload different workers can still answer on the
+  # old route. A single hit on the new marker is not a settled handoff.
+  local code expected stable=0
   expected="$(sed -n 's/^ *return 200 "\(route-[0-9a-z-]*\)";$/\1/p' "${NGINX_UPSTREAM_CONF}" 2>/dev/null || true)"
   for _ in 1 2 3 4 5; do
     code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 \
       "http://127.0.0.1:${MAINTENANCE_PORT}/" 2>/dev/null || true)
     if [ "${code}" = "503" ] && { [ -z "${expected}" ] \
       || [ "$(curl -s --max-time 3 "http://127.0.0.1:${MAINTENANCE_PORT}/route" 2>/dev/null || true)" = "${expected}" ]; }; then
-      NGINX_UNCERTAIN=false
-      return 0
+      stable=$((stable + 1))
+      if [ "${stable}" -ge 3 ]; then
+        NGINX_UNCERTAIN=false
+        return 0
+      fi
+    else
+      stable=0
     fi
     sleep 1
   done

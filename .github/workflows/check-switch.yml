@@ -25,4 +25,5 @@ jobs:
             export NGINX_BIN="$(command -v nginx)"
           fi
           python3 -B deploy/scripts/tests/test_nginx_handoff.py
-      - run: python3 -B deploy/scripts/tests/test_deploy_script.py
+      - if: always()
+        run: python3 -B deploy/scripts/tests/test_deploy_script.py
