@@ -119,6 +119,10 @@ public class CoOwnerService {
       }
       repository.changePermissions(membershipId, staff, consent, now);
     } else {
+      if (ifMatch != null) {
+        IfMatchVersion.parse(ifMatch);
+        throw new BusinessException(ErrorCode.VERSION_CONFLICT);
+      }
       if (repository.list(owner.officeId(), MAX_CO_OWNERS).size() >= MAX_CO_OWNERS) {
         throw MembershipRules.invalid(
             "membershipId",

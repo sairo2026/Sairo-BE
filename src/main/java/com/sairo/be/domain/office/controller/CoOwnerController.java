@@ -46,7 +46,9 @@ public class CoOwnerController {
 
   @Operation(
       summary = "공동 대표 지정 또는 권한 변경",
-      description = "주 대표만 부르고 재인증이 필요하다. 이미 공동 대표면 If-Match에 현재 version을 보낸다.")
+      description =
+          "주 대표만 부르고 재인증이 필요하다. 이미 공동 대표면 If-Match에 현재 version을 보내고, 새로 지정할 때는 보내지"
+              + " 않는다. 공동 대표가 아닌데 If-Match가 있으면 409다.")
   @PutMapping("/{membershipId}")
   @RequiresAccess(AccessPermission.OWNER)
   public CoOwnerItem grant(

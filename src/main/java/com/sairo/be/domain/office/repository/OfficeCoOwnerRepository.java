@@ -65,8 +65,10 @@ public class OfficeCoOwnerRepository {
     jdbcClient
         .sql(
             "INSERT INTO office_co_owner (office_id, membership_id, status, can_manage_staff,"
-                + " can_manage_consent, granted_by_membership_id, granted_at, updated_at) VALUES"
-                + " (:office, :membership, 'ACTIVE', :staff, :consent, :grantedBy, :now, :now)")
+                + " can_manage_consent, granted_by_membership_id, granted_at, updated_at, version)"
+                + " VALUES (:office, :membership, 'ACTIVE', :staff, :consent, :grantedBy, :now, :now,"
+                + " (SELECT COALESCE(max(version), 0) + 1 FROM office_co_owner WHERE membership_id ="
+                + " :membership))")
         .param("office", officeId)
         .param("membership", membershipId)
         .param("staff", staff)
