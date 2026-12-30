@@ -22,6 +22,8 @@ import java.time.temporal.ChronoUnit;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 @IntegrationTest
 class OpsPrivacyRecordIntegrationTest extends OpsConsoleTestBase {
@@ -555,6 +557,52 @@ class OpsPrivacyRecordIntegrationTest extends OpsConsoleTestBase {
         .andExpect(jsonPath("$.items.length()").value(2))
         .andExpect(jsonPath("$.items[0].storageKey").doesNotExist());
     assertThat(auditCount("PROVIDER_CONTRACT_COPY_REGISTERED")).isEqualTo(2);
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "properties/12/3f2504e0-4f89-41d3-9a0c-0305e82c3301.jpg",
+        " properties/12/3f2504e0-4f89-41d3-9a0c-0305e82c3301.jpg ",
+        "/properties/12/a.png",
+        "Properties/12/a.png",
+        "properties%2F12%2Fa.png",
+        "s3://private-bucket/properties/12/a.webp",
+        "https://private-bucket.example.com/properties/12/a.webp",
+        "https://storage.example.com/private-bucket/properties/12/a.webp"
+      })
+  void 매물_사진_위치는_계약서_사본으로_등록하지_못한다(String storageKey) throws Exception {
+    String path = "/api/ops/integrations/" + integration() + "/contract-copies";
+    assertFieldError(
+        post(path, contractCopy(storageKey), privacySession), "storageKey", "NOT_ALLOWED");
+    assertThat(copies()).isZero();
+    assertThat(auditCount("PROVIDER_CONTRACT_COPY_REGISTERED")).isZero();
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "contracts/properties/terms.pdf",
+        "properties-terms.pdf",
+        "s3://properties/terms.pdf",
+        "legal/2026/properties.pdf"
+      })
+  void 매물_사진_위치가_아닌_이름은_그대로_등록한다(String storageKey) throws Exception {
+    String path = "/api/ops/integrations/" + integration() + "/contract-copies";
+    post(path, contractCopy(storageKey), privacySession).andExpect(status().isCreated());
+    assertThat(copies()).isEqualTo(1);
+  }
+
+  private static String contractCopy(String storageKey) {
+    return "{\"documentKind\":\"SERVICE_CONTRACT\",\"versionLabel\":\"v1\",\"storageKey\":\""
+        + storageKey
+        + "\",\"contentSha256\":\""
+        + SHA
+        + "\"}";
+  }
+
+  private long copies() {
+    return count("SELECT count(*) FROM legal_provider_contract_copy");
   }
 
   @Test
