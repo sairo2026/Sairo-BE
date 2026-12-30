@@ -582,11 +582,37 @@ SQL
     python3 "$HEAD_DIR/.github/scripts/pressure_sampler.py" "$app_group" "$db_group" "$disk_device" "$result/pressure.csv" 2> "$result/pressure-error.txt" &
     pressure=$!
   fi
+  # Synthetic diagnostic only. Never add this sampler to release measurements.
+  progress_pid=""
+  if [[ "$DIAGNOSTICS" == "true" ]]; then
+    (
+      printf '%s\n' 'epoch_ms,result_inserts,customer_inserts,db_commits,db_rollbacks,blocks_read,blocks_hit,temp_bytes,active,lock_wait,io_wait,statement_calls' > "$result/import-db-progress.csv"
+      while true; do
+        psql -X -At -F, -v ON_ERROR_STOP=1 -d "sairo_trial_$index" -c "
+          SELECT (extract(epoch FROM clock_timestamp())*1000)::bigint,
+                 pg_stat_get_tuples_inserted('public.import_row_result'::regclass),
+                 pg_stat_get_tuples_inserted('public.customer'::regclass),
+                 xact_commit,xact_rollback,blks_read,blks_hit,temp_bytes,
+                 (SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND state='active' AND pid<>pg_backend_pid()),
+                 (SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'),
+                 (SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='IO'),
+                 (SELECT sum(calls) FROM pg_stat_statements WHERE dbid=d.datid)
+          FROM pg_stat_database d WHERE datname=current_database()" >> "$result/import-db-progress.csv" || exit 1
+        sleep 5
+      done
+    ) &
+    progress_pid=$!
+  fi
   started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   code=0
   (cd "$dir" && ./gradlew perfTest --no-daemon \
     --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.mixedActiveUsers' \
     --tests '*ScalePerformanceTest.finish') || code=$?
+  if [[ -n "$progress_pid" ]]; then
+    kill "$progress_pid" 2>/dev/null || code=1
+    wait "$progress_pid" 2>/dev/null || true
+    if [[ $(wc -l < "$result/import-db-progress.csv") -lt 2 ]]; then code=1; fi
+  fi
   kill "$sampler" 2>/dev/null || true
   wait "$sampler" 2>/dev/null || true
   if [[ -n "$pressure" ]]; then

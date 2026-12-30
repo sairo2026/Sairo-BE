@@ -137,6 +137,38 @@ class ScalePerformanceTest {
       new java.util.concurrent.ConcurrentLinkedQueue<>();
   private static final long IMPORT_STEP_LIMIT_MS = 15_000;
   private static volatile long mixedBegan;
+
+  // Never feed partial observations to the completed-trial comparison.
+  private final StringBuilder progress = new StringBuilder();
+  private final java.util.concurrent.atomic.AtomicBoolean firstWait =
+      new java.util.concurrent.atomic.AtomicBoolean();
+  private final java.util.concurrent.atomic.AtomicBoolean firstTimeout =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
+  private synchronized void recordImportProgress(String stage, String event) {
+    if (!Boolean.parseBoolean(env("PERF_PGSS", "false"))) {
+      return;
+    }
+    long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - mixedBegan);
+    long gc =
+        ManagementFactory.getGarbageCollectorMXBeans().stream()
+            .mapToLong(bean -> Math.max(0L, bean.getCollectionTime()))
+            .sum();
+    progress
+        .append(System.currentTimeMillis())
+        .append(',')
+        .append(elapsed)
+        .append(',')
+        .append(stage)
+        .append(',')
+        .append(event)
+        .append(',')
+        .append(gc)
+        .append('\n');
+    PerfReport.write(
+        "mixed-import-progress.csv", "epoch_ms,elapsed_ms,stage,event,gc_ms\n" + progress);
+  }
+
   private static Cookie deputyLarge;
   private static Cookie ownerMid;
   private static Cookie agentMid;
@@ -871,7 +903,8 @@ class ScalePerformanceTest {
                       connection.prepareStatement("SELECT pg_current_wal_insert_lsn()::text");
                   var diff =
                       connection.prepareStatement(
-                          "SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), ?::pg_lsn)::bigint")) {
+                          "SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(),"
+                              + " ?::pg_lsn)::bigint")) {
                 for (Long id : ids) {
                   String before;
                   try (var rs = lsn.executeQuery()) {
@@ -1262,6 +1295,10 @@ class ScalePerformanceTest {
           long beganEpochMillis = System.currentTimeMillis();
           long began = System.nanoTime();
           mixedBegan = began;
+          progress.setLength(0);
+          firstWait.set(false);
+          firstTimeout.set(false);
+          if (withImport) recordImportProgress("mixed", "BEGIN");
           long requestNanos;
           List<MixedSample> samples = new ArrayList<>();
           List<MixedSample> sweepSamples = Collections.synchronizedList(new ArrayList<>());
@@ -1385,7 +1422,15 @@ class ScalePerformanceTest {
                         for (int n = 0; n < totalActions; n++) {
                           if (n == actions && importResult != null) {
                             int batches = Math.ceilDiv(IMPORT_ROWS, SpreadsheetParser.MAX_ROWS);
-                            importResult.get(3L * batches, TimeUnit.MINUTES);
+                            if (firstWait.compareAndSet(false, true))
+                              recordImportProgress("first_post_import_wait", "BEGIN");
+                            try {
+                              importResult.get(3L * batches, TimeUnit.MINUTES);
+                            } catch (java.util.concurrent.TimeoutException timeout) {
+                              if (firstTimeout.compareAndSet(false, true))
+                                recordImportProgress("first_post_import_wait", "TIMEOUT");
+                              throw timeout;
+                            }
                             Thread.sleep(user * 30L);
                           }
                           MixedSample sample =
@@ -1435,8 +1480,14 @@ class ScalePerformanceTest {
                       IMPORT_ROWS, batches, importSeconds, intEnv("PERF_IMPORT_DELAY_MS", 3000)));
             }
           } finally {
-            workers.shutdownNow();
-            sampler.shutdownNow();
+            try {
+              if (withImport)
+                recordImportProgress(
+                    "mixed", importTiming == null ? "INCOMPLETE" : "IMPORT_RETURNED");
+            } finally {
+              workers.shutdownNow();
+              sampler.shutdownNow();
+            }
           }
 
           writeMixedTimeline(samples, began, beganEpochMillis, importTiming);
@@ -3242,6 +3293,20 @@ class ScalePerformanceTest {
       timedStage(name, note, body);
       return;
     }
+    recordImportProgress(name, "BEGIN");
+    boolean complete = false;
+    try {
+      measureImportStage(stages, name, note, body);
+      complete = true;
+    } finally {
+      if (!Thread.currentThread().isInterrupted())
+        recordImportProgress(name, complete ? "COMPLETE" : "ABORTED");
+    }
+  }
+
+  private void measureImportStage(
+      Map<String, long[]> stages, String name, String note, ThrowingRunnable body)
+      throws Exception {
     String label =
         IMPORT_ROWS > SpreadsheetParser.MAX_ROWS ? name : name.substring(name.indexOf('.') + 1);
     long start = System.nanoTime();
