@@ -5,7 +5,6 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.util.Optional;
 import java.util.Properties;
 import java.util.concurrent.Semaphore;
 import org.slf4j.Logger;
@@ -21,6 +20,15 @@ public final class StoredFileDeletionLease implements AutoCloseable {
   static final String OFFICE_KEY = "stored-file-deletion-office:";
   static final String FILE_KEY = "stored-file-deletion:";
 
+  static final class UnavailableException extends DataAccessResourceFailureException {
+
+    private UnavailableException(Throwable cause) {
+      super("파일 삭제 잠금 연결을 쓸 수 없습니다.", cause);
+    }
+  }
+
+  record Attempt(boolean connected, StoredFileDeletionLease lease) {}
+
   private static final Semaphore SLOT = new Semaphore(1);
 
   private final Connection connection;
@@ -31,7 +39,7 @@ public final class StoredFileDeletionLease implements AutoCloseable {
     this.client = JdbcClient.create(new SingleConnectionDataSource(connection, true));
   }
 
-  static Optional<StoredFileDeletionLease> tryOpen(JdbcConnectionDetails details, long id) {
+  static Attempt tryOpen(JdbcConnectionDetails details, long id) {
     Properties properties = new Properties();
     properties.setProperty("user", details.getUsername());
     properties.setProperty("password", details.getPassword());
@@ -39,7 +47,7 @@ public final class StoredFileDeletionLease implements AutoCloseable {
     properties.setProperty("socketTimeout", "30");
     properties.setProperty("tcpKeepAlive", "true");
     if (!SLOT.tryAcquire()) {
-      return Optional.empty();
+      return new Attempt(false, null);
     }
     StoredFileDeletionLease lease;
     try {
@@ -48,18 +56,18 @@ public final class StoredFileDeletionLease implements AutoCloseable {
               DriverManager.getConnection(details.getJdbcUrl(), properties));
     } catch (SQLException e) {
       SLOT.release();
-      throw new DataAccessResourceFailureException("파일 삭제 잠금 연결을 열지 못했습니다.", e);
+      throw new UnavailableException(e);
     }
     try {
       if (lease.tryLock("pg_try_advisory_lock", FILE_KEY + id)) {
-        return Optional.of(lease);
+        return new Attempt(true, lease);
       }
     } catch (RuntimeException e) {
       lease.close();
-      throw e;
+      throw new UnavailableException(e);
     }
     lease.close();
-    return Optional.empty();
+    return new Attempt(true, null);
   }
 
   boolean tryShareOffice(Long officeId) {

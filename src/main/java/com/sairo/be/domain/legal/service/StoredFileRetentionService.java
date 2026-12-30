@@ -7,11 +7,13 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.MailSender;
 import com.sairo.be.global.port.MailSender.MailMessage;
 import com.sairo.be.global.port.ObjectStorage;
+import com.sairo.be.global.support.LogMasking;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
@@ -29,6 +31,8 @@ public class StoredFileRetentionService {
   static final String INCIDENT_PREFIX = "[파일보관] ";
   static final String FAILURE_TITLE = INCIDENT_PREFIX + "삭제 실패";
   static final String BACKLOG_TITLE = INCIDENT_PREFIX + "삭제 적체";
+  static final String LEASE_TITLE = INCIDENT_PREFIX + "삭제 연결 확보 실패";
+  static final int LEASE_MISS_ALERT_AFTER = 3;
   static final Duration BACKLOG_GRACE = Duration.ofDays(2);
   static final int BATCH_LIMIT = 100;
 
@@ -85,10 +89,21 @@ public class StoredFileRetentionService {
     int deleted = 0;
     int failed = 0;
     int dryRun = 0;
+    int tried = 0;
+    boolean leaseUnavailable = false;
+    AtomicBoolean leaseConnected = new AtomicBoolean();
     for (Long id : ids) {
       Outcome outcome;
       try {
-        outcome = process(id, now);
+        outcome = process(id, now, leaseConnected);
+      } catch (StoredFileDeletionLease.UnavailableException e) {
+        log.warn(
+            "{}_LEASE_UNAVAILABLE waiting={} sqlState={}",
+            LOG_TOKEN,
+            ids.size() - tried,
+            LogMasking.sqlState(e));
+        leaseUnavailable = true;
+        break;
       } catch (RuntimeException e) {
         log.error(
             "{}_RECORD_FAILED retentionId={} reason={}",
@@ -97,6 +112,7 @@ public class StoredFileRetentionService {
             e.getClass().getSimpleName());
         outcome = recordFailure(id, e, now);
       }
+      tried++;
       if (outcome == Outcome.DELETED) {
         deleted++;
       } else if (outcome == Outcome.FAILED) {
@@ -105,15 +121,26 @@ public class StoredFileRetentionService {
         dryRun++;
       }
     }
-    transaction.executeWithoutResult(status -> raiseOrClearAlerts(now));
+    boolean leaseMissed = leaseUnavailable && !leaseConnected.get();
+    transaction.executeWithoutResult(
+        status -> {
+          raiseOrClearAlerts(now);
+          if (leaseMissed) {
+            raiseLeaseAlert(now);
+          } else if (leaseConnected.get()) {
+            clearLeaseAlert(now);
+          }
+        });
     log.info(
-        "{}_SWEEP inserted={} due={} deleted={} failed={} dryRun={} deleteEnabled={}",
+        "{}_SWEEP inserted={} due={} deleted={} failed={} dryRun={} leaseUnavailable={}"
+            + " deleteEnabled={}",
         LOG_TOKEN,
         inserted,
         ids.size(),
         deleted,
         failed,
         dryRun,
+        leaseUnavailable,
         deleteEnabled);
     return new SweepResult(inserted, ids.size(), deleted, failed, dryRun, deleteEnabled);
   }
@@ -139,10 +166,18 @@ public class StoredFileRetentionService {
       Item item, List<String> keys, int totalKeys, boolean dryRun, Timestamp claimToken) {}
 
   Outcome process(long id, Instant now) {
+    return process(id, now, new AtomicBoolean());
+  }
+
+  private Outcome process(long id, Instant now, AtomicBoolean leaseConnected) {
     if (!deleteEnabled) {
-      return process(id, now, null);
+      return process(id, now, (StoredFileDeletionLease) null);
     }
-    StoredFileDeletionLease lease = repository.tryDeletionLease(id).orElse(null);
+    StoredFileDeletionLease.Attempt attempt = repository.tryDeletionLease(id);
+    if (attempt.connected()) {
+      leaseConnected.set(true);
+    }
+    StoredFileDeletionLease lease = attempt.lease();
     if (lease == null) {
       return Outcome.SKIPPED;
     }
@@ -308,6 +343,22 @@ public class StoredFileRetentionService {
             + overdue
             + "건. 자동 삭제 스위치와 실패 항목을 확인한다.",
         now);
+  }
+
+  private void raiseLeaseAlert(Instant now) {
+    int misses = repository.recordLeaseMiss(now);
+    if (misses >= LEASE_MISS_ALERT_AFTER) {
+      reconcileIncident(
+          LEASE_TITLE,
+          true,
+          "파일 삭제에 쓰는 DB 연결을 " + misses + "회 연속 얻지 못해 삭제를 시작하지 못했다. DB 접속 한도와 사용 중인 접속 수를 확인한다.",
+          now);
+    }
+  }
+
+  private void clearLeaseAlert(Instant now) {
+    repository.clearLeaseMisses(now);
+    reconcileIncident(LEASE_TITLE, false, null, now);
   }
 
   private void reconcileIncident(String title, boolean active, String summary, Instant now) {
