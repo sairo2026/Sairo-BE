@@ -72,10 +72,12 @@ class VisitNoticeLockIntegrationTest extends VisitOutcomeTestBase {
     pool.shutdownNow();
   }
 
-  private Other other(RequestFixture owner, String status, String start) throws Exception {
+  private Other other(RequestFixture owner, boolean revoked, String status, String start)
+      throws Exception {
     RequestFixture base = requestFixture();
     TestData.Staff manager = staffIn(base.owner().office(), OfficeMembershipRole.AGENT);
     long propertyOffice = owner.owner().office().getId();
+    long ownerId = owner.owner().membership().getId();
     long candidate =
         insertCoordinationWithCandidate(
             base.ref(), base.customer(), owner.propertyId(), propertyOffice, "APPLYING");
@@ -84,43 +86,56 @@ class VisitNoticeLockIntegrationTest extends VisitOutcomeTestBase {
         "UPDATE visit_coordination SET manager_membership_id = ? WHERE id = ?",
         manager.membership().getId(),
         coordinationId);
-    long requestId =
-        insertRequestRow(
-            base.ref(),
-            candidate,
-            owner.propertyId(),
+    long grantId =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO visit_property_apply_grant (approval_id, property_id, owner_office_id,"
+                + " grantee_office_id, granted_by_membership_id"
+                + (revoked
+                    ? ", revoked_at, revoke_source, revoke_reason, revoked_by_membership_id)"
+                        + " SELECT a, p, o, g, m, now(), 'OFFICE', '회수', m"
+                    : ") SELECT a, p, o, g, m")
+                + " FROM (VALUES (?::bigint, ?::bigint, ?::bigint, ?::bigint, ?::bigint)) v (a, p,"
+                + " o, g, m) RETURNING id",
+            Long.class,
             owner.approvalId(),
+            owner.propertyId(),
             propertyOffice,
+            base.owner().office().getId(),
+            ownerId);
+    long requestId =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO visit_request (condition_id, approval_id, property_id,"
+                + " applicant_office_id, applicant_membership_id, coordination_id,"
+                + " candidate_property_id, requested_start_at, requested_end_at,"
+                + " expected_duration_minutes, status, property_office_id, access_grant_id,"
+                + " closed_at) VALUES (?, ?, ?, ?, ?, ?, ?, "
+                + start
+                + ", "
+                + start
+                + " + interval '30 minutes', 30, ?, ?, ?, "
+                + ("PENDING".equals(status) ? "NULL" : "now()")
+                + ") RETURNING id",
+            Long.class,
+            activeConditionId(owner.approvalId()),
+            owner.approvalId(),
+            owner.propertyId(),
+            base.ref().officeId(),
+            base.ref().membershipId(),
+            coordinationId,
+            candidate,
             status,
-            start);
+            propertyOffice,
+            grantId);
     return new Other(base, manager, coordinationId, requestId);
   }
 
   private Other withRevokedGrant() throws Exception {
-    RequestFixture owner = requestFixture();
-    Other other = other(owner, "PENDING", "now() + interval '3 days'");
-    long ownerId = owner.owner().membership().getId();
-    long grantId =
-        jdbcTemplate.queryForObject(
-            "INSERT INTO visit_property_apply_grant (approval_id, property_id, owner_office_id,"
-                + " grantee_office_id, granted_by_membership_id, revoked_at, revoke_source,"
-                + " revoked_by_membership_id, revoke_reason) VALUES (?, ?, ?, ?, ?, now(),"
-                + " 'OFFICE', ?, '회수') RETURNING id",
-            Long.class,
-            owner.approvalId(),
-            owner.propertyId(),
-            owner.owner().office().getId(),
-            other.officeId(),
-            ownerId,
-            ownerId);
-    jdbcTemplate.update(
-        "UPDATE visit_request SET access_grant_id = ? WHERE id = ?", grantId, other.requestId());
-    return other;
+    return other(requestFixture(), true, "PENDING", "now() + interval '3 days'");
   }
 
   private Other timeClosedBy(SelectionFixture s) throws Exception {
     return other(
-        s.base(), "TIME_CLOSED", "TIMESTAMPTZ '" + at(visitDay(), "10:00").toString() + "'");
+        s.base(), false, "TIME_CLOSED", "TIMESTAMPTZ '" + at(visitDay(), "10:00").toString() + "'");
   }
 
   private <R> R leavingWhile(TestData.Staff staff, Callable<R> running) throws Exception {
