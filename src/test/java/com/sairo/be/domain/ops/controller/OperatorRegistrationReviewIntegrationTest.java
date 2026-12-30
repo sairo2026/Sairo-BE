@@ -717,7 +717,10 @@ class OperatorRegistrationReviewIntegrationTest extends OpsIntegrationTestBase {
             .andReturn()
             .getResponse()
             .getContentAsString();
-    assertThat(body).contains("storage.stub.invalid").contains("ttl=300");
+    assertThat(body)
+        .contains("storage.stub.invalid")
+        .contains("ttl=300")
+        .contains("response-cache-control=private,%20no-store");
     assertThat(
             jdbcTemplate.queryForObject(
                 "SELECT detail FROM ops_audit_log WHERE action_type ="

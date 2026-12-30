@@ -3,6 +3,7 @@ package com.sairo.be.domain.contract.controller;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -507,7 +508,9 @@ class ContractRecordIntegrationTest extends ContractIntegrationTestBase {
         .perform(authedGet(url + "/" + firstId, ownerCookie))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.documentId").value(firstId))
-        .andExpect(jsonPath("$.downloadUrl").isString())
+        .andExpect(
+            jsonPath("$.downloadUrl")
+                .value(containsString("response-cache-control=private,%20no-store")))
         .andExpect(jsonPath("$.expiresAt").isString());
     assertError(
         mockMvc.perform(authedGet(url + "/999999", ownerCookie)), ErrorCode.RESOURCE_NOT_FOUND);

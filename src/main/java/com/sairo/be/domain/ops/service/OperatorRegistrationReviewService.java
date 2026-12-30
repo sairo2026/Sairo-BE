@@ -357,7 +357,7 @@ public class OperatorRegistrationReviewService {
       throw new BusinessException(ErrorCode.EVIDENCE_NOT_FOUND);
     }
     Instant now = clock.instant();
-    URI url = objectStorage.issueDownloadUrl(key, DOWNLOAD_URL_TIME_TO_LIVE);
+    URI url = objectStorage.issueNoStoreDownloadUrl(key, DOWNLOAD_URL_TIME_TO_LIVE);
     auditLogRepository.insert(
         operatorId,
         "OFFICE_EVIDENCE_DOWNLOAD_URL_ISSUED",

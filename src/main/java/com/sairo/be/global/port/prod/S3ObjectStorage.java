@@ -23,6 +23,8 @@ import software.amazon.awssdk.services.s3.presigner.model.PresignedGetObjectRequ
 @Component
 @Profile("prod")
 class S3ObjectStorage implements ObjectStorage {
+  static final String NO_STORE = "private, no-store";
+
   private final S3Client client;
   private final S3Presigner presigner;
   private final String bucket;
@@ -57,23 +59,45 @@ class S3ObjectStorage implements ObjectStorage {
 
   @Override
   public URI issueDownloadUrl(String key, Duration timeToLive) {
-    return URI.create(presign(key, timeToLive).url().toString());
+    return URI.create(presign(object(key).build(), timeToLive).url().toString());
   }
 
   @Override
   public URI issueDownloadUrlUntil(String key, Instant issuedAt, Instant notAfter) {
+    return presignUntil(object(key).build(), notAfter);
+  }
+
+  @Override
+  public URI issueNoStoreDownloadUrl(String key, Duration timeToLive) {
+    return URI.create(presign(noStore(key), timeToLive).url().toString());
+  }
+
+  @Override
+  public URI issueNoStoreDownloadUrlUntil(String key, Instant issuedAt, Instant notAfter) {
+    return presignUntil(noStore(key), notAfter);
+  }
+
+  private GetObjectRequest.Builder object(String key) {
+    return GetObjectRequest.builder().bucket(bucket).key(key);
+  }
+
+  private GetObjectRequest noStore(String key) {
+    return object(key).responseCacheControl(NO_STORE).build();
+  }
+
+  private URI presignUntil(GetObjectRequest request, Instant notAfter) {
     long seconds = Duration.between(Instant.now(), notAfter).toSeconds();
     if (seconds < 1) {
       throw new DownloadDeadlineExceededException();
     }
-    PresignedGetObjectRequest signed = presign(key, Duration.ofSeconds(seconds));
+    PresignedGetObjectRequest signed = presign(request, Duration.ofSeconds(seconds));
     if (signed.expiration().isAfter(notAfter)) {
       throw new DownloadDeadlineExceededException();
     }
     return URI.create(signed.url().toString());
   }
 
-  private PresignedGetObjectRequest presign(String key, Duration timeToLive) {
+  private PresignedGetObjectRequest presign(GetObjectRequest request, Duration timeToLive) {
     if (timeToLive.isNegative()
         || timeToLive.isZero()
         || timeToLive.compareTo(Duration.ofDays(7)) > 0) {
@@ -82,7 +106,7 @@ class S3ObjectStorage implements ObjectStorage {
     return presigner.presignGetObject(
         GetObjectPresignRequest.builder()
             .signatureDuration(timeToLive)
-            .getObjectRequest(GetObjectRequest.builder().bucket(bucket).key(key).build())
+            .getObjectRequest(request)
             .build());
   }
 

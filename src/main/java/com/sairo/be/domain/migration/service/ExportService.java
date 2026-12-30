@@ -129,7 +129,7 @@ public class ExportService {
       DownloadWindow window =
           returnPeriod.downloadWindow(principal.officeId(), now, DOWNLOAD_URL_VALIDITY);
       try {
-        url = window.issueUrl(objectStorage, job.fileObjectKey());
+        url = window.issueNoStoreUrl(objectStorage, job.fileObjectKey());
       } catch (IllegalArgumentException e) {
         throw new BusinessException(ErrorCode.EXPORT_EXPIRED);
       }

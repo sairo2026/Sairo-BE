@@ -14,6 +14,7 @@ import com.sairo.be.domain.migration.service.ExportGenerationService;
 import com.sairo.be.domain.office.entity.Office;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.prod.SignedObjectStorageConfiguration;
 import com.sairo.be.global.security.OperatorPrincipal;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.support.AuthFlowSupport;
@@ -22,12 +23,14 @@ import com.sairo.be.support.VisitOutcomeTestBase;
 import com.sairo.be.support.fixture.OfficeBuilder;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Import;
 import tools.jackson.databind.JsonNode;
 
 /**
@@ -35,6 +38,7 @@ import tools.jackson.databind.JsonNode;
  * 두 건, 운영자 계정·세션만 시험 데이터로 만든다.
  */
 @IntegrationTest
+@Import(SignedObjectStorageConfiguration.class)
 class LaunchScenarioClosureIntegrationTest extends VisitOutcomeTestBase {
 
   private static final String EMAIL = "closing-owner@example.com";
@@ -175,11 +179,20 @@ class LaunchScenarioClosureIntegrationTest extends VisitOutcomeTestBase {
             .get("exportId")
             .longValue();
     assertThat(exportGeneration.generatePending()).isGreaterThanOrEqualTo(1);
-    mockMvc
-        .perform(get("/api/return-grants/" + grantId + "/exports/" + exportId).cookie(grant))
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.status").value("COMPLETED"))
-        .andExpect(jsonPath("$.downloadUrl").isString());
+    String link =
+        json(mockMvc
+                .perform(
+                    get("/api/return-grants/" + grantId + "/exports/" + exportId).cookie(grant))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("COMPLETED"))
+                .andReturn())
+            .get("downloadUrl")
+            .asString();
+    HttpResponse<byte[]> file = SignedObjectStorageConfiguration.open(link);
+    assertThat(file.statusCode()).isEqualTo(200);
+    assertThat(file.headers().allValues("Cache-Control")).containsExactly("private, no-store");
+    assertThat(file.headers().allValues("Content-Type")).containsExactly("application/zip");
+    assertThat(SignedObjectStorageConfiguration.zipEntries(file.body())).isNotEmpty();
 
     // 5. 반환권한으로 남은 방문을 정리한다: 지난 방문 결과 사후 기록, 출입승인 철회 접수, 조율 취소.
     long item = scheduledItem(completedCoordination);

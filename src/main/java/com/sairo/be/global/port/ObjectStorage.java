@@ -21,6 +21,16 @@ public interface ObjectStorage {
     return issueDownloadUrl(key, Duration.ofSeconds(seconds));
   }
 
+  URI issueNoStoreDownloadUrl(String key, Duration timeToLive);
+
+  default URI issueNoStoreDownloadUrlUntil(String key, Instant issuedAt, Instant notAfter) {
+    long seconds = Duration.between(issuedAt, notAfter).toSeconds();
+    if (seconds < 1) {
+      throw new DownloadDeadlineExceededException();
+    }
+    return issueNoStoreDownloadUrl(key, Duration.ofSeconds(seconds));
+  }
+
   void delete(String key);
 
   default boolean exists(String key) {
