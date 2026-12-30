@@ -395,10 +395,46 @@ class AccountMergeIntegrationTest extends AuthIntegrationTestBase {
 
     assertError(mockMvc.perform(merge(session, ticket)), ErrorCode.KAKAO_ALREADY_LINKED)
         .andExpect(jsonPath("$.fieldErrors").doesNotExist())
+        .andExpect(jsonPath("$.reason").doesNotExist())
         .andExpect(jsonPath("$.mergeTicket").doesNotExist())
         .andExpect(jsonPath("$.mergeAccount").doesNotExist());
 
     assertOpen(started, "8102131");
+  }
+
+  @Test
+  void 동의하는_사이_내_계정에_카카오가_연결되고_상대_계정도_쓰기_시작했으면_본인_쪽_사유만_알린다() throws Exception {
+    AppUser started = kakaoUser("8102191");
+    AppUser kept = saveEmailUser("agent@example.com", null);
+    Cookie session = login("agent@example.com", PASSWORD);
+    String ticket = mergeTicket(session, "8102191");
+    inquiry(started);
+    jdbcTemplate.update(
+        "UPDATE app_user SET kakao_provider_key = '8102192' WHERE id = ?", kept.getId());
+
+    assertError(mockMvc.perform(merge(session, ticket)), ErrorCode.KAKAO_ALREADY_LINKED)
+        .andExpect(jsonPath("$.reason").value("OWN_KAKAO_LINKED"))
+        .andExpect(jsonPath("$.fieldErrors").doesNotExist())
+        .andExpect(jsonPath("$.mergeAccount").doesNotExist());
+
+    assertOpen(started, "8102191");
+    assertOpen(kept, "8102192");
+  }
+
+  @Test
+  void 쓰고_있는_카카오_계정은_사유를_알리지_않는다() throws Exception {
+    AppUser used = kakaoUser("8102201");
+    inquiry(used);
+    saveEmailUser("agent@example.com", null);
+    Cookie session = login("agent@example.com", PASSWORD);
+
+    assertError(mockMvc.perform(kakaoLink(session, "8102201", "")), ErrorCode.KAKAO_ALREADY_LINKED)
+        .andExpect(jsonPath("$.reason").doesNotExist())
+        .andExpect(jsonPath("$.fieldErrors").doesNotExist())
+        .andExpect(jsonPath("$.mergeTicket").doesNotExist())
+        .andExpect(jsonPath("$.mergeAccount").doesNotExist());
+
+    assertOpen(used, "8102201");
   }
 
   @Test

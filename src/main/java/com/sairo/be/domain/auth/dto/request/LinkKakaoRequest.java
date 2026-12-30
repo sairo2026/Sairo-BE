@@ -14,8 +14,7 @@ import java.util.List;
 public record LinkKakaoRequest(
     @Schema(description = "카카오 인가 코드", nullable = true) @Size(max = 2000) String code,
     @Schema(description = "인가 시작 때 받은 state", nullable = true) @Size(max = 200) String state,
-    @Schema(description = "합치기 동의가 필요하다는 409가 준 일회용 값", nullable = true) @Size(max = 2000)
-        String mergeTicket,
+    @Schema(description = "합치기 동의가 필요하다는 409가 준 일회용 값", nullable = true) @Size(max = 2000) String mergeTicket,
     @Schema(description = "409가 알려 준 사용하지 않은 계정을 닫고 합치는 데 동의하면 true", nullable = true)
         Boolean mergeUnusedAccount) {
 

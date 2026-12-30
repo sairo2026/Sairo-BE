@@ -32,6 +32,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class LoginMethodService {
 
+  private static final String REASON_OWN_KAKAO_LINKED = "OWN_KAKAO_LINKED";
   static final String EMAIL_MERGE_OFFER_ATTRIBUTE = "ACCOUNT_MERGE_EMAIL_OFFER";
 
   private final AppUserRepository appUserRepository;
@@ -88,7 +89,7 @@ public class LoginMethodService {
   public void requireKakaoLinkable(Long userId, HttpSession session) {
     stepUpState.require(session);
     if (activeUser(userId).hasKakaoLogin()) {
-      throw new BusinessException(ErrorCode.KAKAO_ALREADY_LINKED);
+      throw ownKakaoLinked();
     }
   }
 
@@ -150,7 +151,7 @@ public class LoginMethodService {
     }
     AppUser user = activeUser(userId);
     if (user.hasKakaoLogin()) {
-      throw new BusinessException(ErrorCode.KAKAO_ALREADY_LINKED);
+      throw ownKakaoLinked();
     }
     Long holder = kakaoHolder(providerKey, userId);
     if (holder != null) {
@@ -168,6 +169,7 @@ public class LoginMethodService {
   @Transactional
   public LoginMethodLinkResponse mergeKakao(Long userId, String mergeTicket, HttpSession session) {
     if (!unusedAccountMerge.isEnabled()) {
+      requireKakaoLinkable(userId, session);
       throw new BusinessException(ErrorCode.KAKAO_ALREADY_LINKED);
     }
     MergeTicket ticket = mergeTickets.verify(mergeTicket, session, userId);
@@ -176,7 +178,7 @@ public class LoginMethodService {
     mergeTickets.consume(ticket);
     AppUser user = activeUser(userId);
     if (user.hasKakaoLogin()) {
-      throw new BusinessException(ErrorCode.KAKAO_ALREADY_LINKED);
+      throw ownKakaoLinked();
     }
     if (!ticket.closingUserId().equals(kakaoHolder(ticket.providerKey(), userId))) {
       throw new BusinessException(ErrorCode.TOKEN_INVALID);
@@ -243,6 +245,11 @@ public class LoginMethodService {
         .findIdByKakaoProviderKey(providerKey)
         .filter(id -> !id.equals(userId))
         .orElse(null);
+  }
+
+  private static BusinessException ownKakaoLinked() {
+    return BusinessException.withDetails(
+        ErrorCode.KAKAO_ALREADY_LINKED, Map.of("reason", REASON_OWN_KAKAO_LINKED));
   }
 
   private AppUser activeUser(Long userId) {

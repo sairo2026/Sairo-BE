@@ -19,6 +19,7 @@ import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.AppUserBuilder;
 import jakarta.servlet.http.Cookie;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.MvcResult;
@@ -468,6 +469,7 @@ class LoginMethodIntegrationTest extends AuthIntegrationTestBase {
                     session)),
             ErrorCode.KAKAO_ALREADY_LINKED)
         .andExpect(jsonPath("$.fieldErrors").doesNotExist())
+        .andExpect(jsonPath("$.reason").doesNotExist())
         .andExpect(jsonPath("$.mergeTicket").doesNotExist());
     assertError(
         mockMvc.perform(
@@ -481,6 +483,28 @@ class LoginMethodIntegrationTest extends AuthIntegrationTestBase {
             jdbcTemplate.queryForObject(
                 "SELECT account_status FROM app_user WHERE id = ?", String.class, unused.getId()))
         .isEqualTo("ACTIVE");
+  }
+
+  @Test
+  void 내_계정에_이미_카카오가_있으면_본인_쪽_사유를_먼저_알린다() throws Exception {
+    kakaoUser("8002011");
+    AppUser user = saveEmailUser("agent@example.com", null);
+    Cookie session = login("agent@example.com", PASSWORD);
+    grantStepUp(session);
+    KakaoStart start = flow.startKakao("/api/me/login-methods/kakao/start", session);
+    jdbcTemplate.update(
+        "UPDATE app_user SET kakao_provider_key = '8002012' WHERE id = ?", user.getId());
+
+    for (String body :
+        List.of(
+            "{\"code\":\"8002011\",\"state\":\"" + start.state() + "\"}",
+            "{\"mergeTicket\":\"any\",\"mergeUnusedAccount\":true}")) {
+      assertError(
+              mockMvc.perform(jsonPost("/api/me/login-methods/kakao", body, session)),
+              ErrorCode.KAKAO_ALREADY_LINKED)
+          .andExpect(jsonPath("$.reason").value("OWN_KAKAO_LINKED"))
+          .andExpect(jsonPath("$.fieldErrors").doesNotExist());
+    }
   }
 
   @Test
