@@ -14,13 +14,15 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
+@Slf4j
 @Profile("!migrate")
 @Service
-@Transactional(readOnly = true)
 public class AccessContextService {
 
   public static final Duration GRACE_PERIOD = Duration.ofDays(8);
@@ -28,18 +30,31 @@ public class AccessContextService {
 
   private final AccessContextQueryRepository queryRepository;
   private final OfficeOverdueInvoice overdueInvoice;
+  private final TransactionTemplate readOnly;
   private final Clock clock;
 
   public AccessContextService(
       AccessContextQueryRepository queryRepository,
       OfficeOverdueInvoice overdueInvoice,
+      PlatformTransactionManager transactionManager,
       Clock clock) {
     this.queryRepository = queryRepository;
     this.overdueInvoice = overdueInvoice;
+    this.readOnly = new TransactionTemplate(transactionManager);
+    this.readOnly.setReadOnly(true);
     this.clock = clock;
   }
 
   public AccessJudgement judge(Long userId) {
+    AccessJudgement judgement = readOnly.execute(status -> judgeAccess(userId));
+    if (judgement.accessCondition() != AccessCondition.PAYMENT_OVERDUE
+        || !"OWNER".equals(judgement.role())) {
+      return judgement;
+    }
+    return judgement.withOverdueReason(overdueReason(judgement));
+  }
+
+  private AccessJudgement judgeAccess(Long userId) {
     Optional<ApprovedRow> approved = queryRepository.findApprovedMembership(userId);
     if (approved.isPresent()) {
       return judgeApproved(approved.get());
@@ -68,7 +83,7 @@ public class AccessContextService {
               row.pastDueSince() == null ? null : row.pastDueSince().plus(GRACE_PERIOD),
               null,
               null);
-      case "PAST_DUE_RESTRICTED" -> overdue(officeId, role, null, null);
+      case "PAST_DUE_RESTRICTED" -> overdue(officeId, role, null);
       case "SUSPENDED" ->
           approvedResult(
               AccessCondition.AUTH_REVOKED, officeId, role, null, null, "REVERIFICATION_SUSPENDED");
@@ -80,13 +95,12 @@ public class AccessContextService {
   private AccessJudgement judgeEnded(Long officeId, String role, SubscriptionRow row, Instant now) {
     Instant returnEnds = row.endedAt() == null ? now : row.endedAt().plus(RETURN_PERIOD);
     if (now.isBefore(returnEnds)) {
-      return overdue(officeId, role, returnEnds, OverdueReason.SUBSCRIPTION_ENDED);
+      return overdue(officeId, role, returnEnds);
     }
     return approvedResult(AccessCondition.RETURN_EXPIRED, officeId, role, null, null, null);
   }
 
-  private AccessJudgement overdue(
-      Long officeId, String role, Instant returnPeriodEndsAt, OverdueReason withoutInvoice) {
+  private AccessJudgement overdue(Long officeId, String role, Instant returnPeriodEndsAt) {
     return new AccessJudgement(
         AccessCondition.PAYMENT_OVERDUE,
         officeId,
@@ -96,20 +110,23 @@ public class AccessContextService {
         null,
         null,
         returnPeriodEndsAt,
-        overdueReason(officeId, role, withoutInvoice),
+        null,
         null,
         null);
   }
 
-  private OverdueReason overdueReason(Long officeId, String role, OverdueReason withoutInvoice) {
-    if (!"OWNER".equals(role)) {
+  private OverdueReason overdueReason(AccessJudgement judgement) {
+    try {
+      return switch (overdueInvoice.state(judgement.officeId())) {
+        case UNPAID -> OverdueReason.UNPAID;
+        case ENDED ->
+            judgement.returnPeriodEndsAt() == null ? null : OverdueReason.SUBSCRIPTION_ENDED;
+        case UNDETERMINED -> null;
+      };
+    } catch (RuntimeException e) {
+      log.warn("이용 제한의 까닭을 확인하지 못해 비워 둡니다. officeId={}", judgement.officeId(), e);
       return null;
     }
-    return switch (overdueInvoice.state(officeId)) {
-      case UNPAID -> OverdueReason.UNPAID;
-      case UNDETERMINED -> null;
-      case NONE -> withoutInvoice;
-    };
   }
 
   private AccessJudgement approvedResult(

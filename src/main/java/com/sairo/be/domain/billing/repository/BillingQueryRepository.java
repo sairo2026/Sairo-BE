@@ -1,5 +1,6 @@
 package com.sairo.be.domain.billing.repository;
 
+import com.sairo.be.domain.billing.service.FailureCategories;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Collection;
@@ -783,19 +784,41 @@ public class BillingQueryRepository {
     return sum;
   }
 
-  public boolean hasOverdueInvoice(long officeId, Instant now) {
+  public String overdueState(long officeId, Instant now) {
+    jdbcClient
+        .sql("SELECT set_config('statement_timeout', '1000', true)")
+        .query(String.class)
+        .single();
     return jdbcClient
         .sql(
             """
-            SELECT EXISTS (
-                SELECT 1 FROM billing_invoice
-                 WHERE office_id = :officeId AND invoice_kind = 'SUBSCRIPTION' AND amount > 0
-                   AND status IN ('UNBILLED', 'FAILED') AND due_at <= :now)
+            SELECT CASE
+                     WHEN s.status NOT IN ('PAST_DUE_RESTRICTED', 'ENDED')
+                          OR EXISTS (
+                              SELECT 1 FROM billing_invoice
+                               WHERE subscription_id = s.id
+                                 AND status IN ('PROCESSING', 'VERIFYING'))
+                          OR\s"""
+                + HeldChargeOrders.HELD_ON_SUBSCRIPTION
+                + """
+                       THEN 'UNDETERMINED'
+                     WHEN EXISTS (
+                              SELECT 1 FROM billing_invoice
+                               WHERE subscription_id = s.id AND amount > 0
+                                 AND status IN ('UNBILLED', 'FAILED') AND due_at <= :now)
+                       THEN 'UNPAID'
+                     WHEN s.status = 'ENDED' THEN 'ENDED'
+                     ELSE 'UNDETERMINED'
+                   END
+              FROM subscription s
+             WHERE s.office_id = :officeId
             """)
         .param("officeId", officeId)
         .param("now", Timestamp.from(now))
-        .query(Boolean.class)
-        .single();
+        .param("closed", FailureCategories.confirmedDeclineCodes())
+        .query(String.class)
+        .optional()
+        .orElse("UNDETERMINED");
   }
 
   public boolean hasInProgressPayment(long officeId) {

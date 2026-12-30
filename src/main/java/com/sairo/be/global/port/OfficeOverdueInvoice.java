@@ -6,7 +6,7 @@ public interface OfficeOverdueInvoice {
 
   enum State {
     UNPAID,
-    UNDETERMINED,
-    NONE
+    ENDED,
+    UNDETERMINED
   }
 }

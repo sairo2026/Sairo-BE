@@ -62,6 +62,9 @@ public class HeldChargeOrders {
       LocalDate entryDate,
       boolean approvalRecorded) {}
 
+  static final String HELD_ON_SUBSCRIPTION =
+      "EXISTS (" + ORDER_COLUMNS + HELD + " AND i.subscription_id = s.id)\n";
+
   public List<Order> all() {
     return held("", 0);
   }

@@ -16,6 +16,21 @@ public record AccessJudgement(
     String restrictionReason,
     String removalReason) {
 
+  AccessJudgement withOverdueReason(OverdueReason reason) {
+    return new AccessJudgement(
+        accessCondition,
+        officeId,
+        role,
+        pendingRegistrationId,
+        pendingMembershipId,
+        unresolvedRejection,
+        graceUntil,
+        returnPeriodEndsAt,
+        reason,
+        restrictionReason,
+        removalReason);
+  }
+
   public enum OverdueReason {
     UNPAID,
     SUBSCRIPTION_ENDED

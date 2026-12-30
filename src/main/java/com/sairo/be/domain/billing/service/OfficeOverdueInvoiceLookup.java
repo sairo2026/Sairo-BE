@@ -5,6 +5,7 @@ import com.sairo.be.global.port.OfficeOverdueInvoice;
 import java.time.Clock;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 @Profile("!migrate")
 @Component
@@ -19,10 +20,8 @@ public class OfficeOverdueInvoiceLookup implements OfficeOverdueInvoice {
   }
 
   @Override
+  @Transactional(readOnly = true)
   public State state(Long officeId) {
-    if (queryRepository.hasInProgressPayment(officeId)) {
-      return State.UNDETERMINED;
-    }
-    return queryRepository.hasOverdueInvoice(officeId, clock.instant()) ? State.UNPAID : State.NONE;
+    return State.valueOf(queryRepository.overdueState(officeId, clock.instant()));
   }
 }
