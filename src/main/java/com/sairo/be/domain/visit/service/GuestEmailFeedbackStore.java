@@ -5,12 +5,13 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.SecurityProperties;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.TimeRules;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
@@ -54,7 +55,7 @@ public class GuestEmailFeedbackStore {
   private static final Duration UNCONFIRMED_RETRY_INTERVAL = Duration.ofMinutes(5);
   private static final int GROUP_ATTEMPTS = 4;
 
-  private static final String JUDGE =
+  private static final String GROUP =
       """
       WITH RECURSIVE same_person(id) AS (
         SELECT CAST(:customer AS bigint)
@@ -70,7 +71,13 @@ public class GuestEmailFeedbackStore {
         ) linked
       ), member AS (
         SELECT ARRAY(SELECT id FROM same_person ORDER BY id) AS people
-      ), address AS (
+      )
+      """;
+
+  private static final String JUDGE =
+      GROUP
+          + """
+      , address AS (
         SELECT a.person, a.hash
         FROM unnest(CAST(:people AS bigint[]), CAST(:hashes AS bpchar[])) AS a(person, hash)
       ), judgement AS (
@@ -138,27 +145,35 @@ public class GuestEmailFeedbackStore {
     this.completion.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
   }
 
-  @Transactional(propagation = Propagation.REQUIRES_NEW)
-  public Optional<UUID> reserve(Long office, Long customer, Long link, String recipient) {
+  public Optional<Audience> audience(Long office, Long customer, String recipient) {
     if (!enabled) {
       if (required) {
         throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
       }
       return Optional.empty();
     }
+    return Optional.of(
+        jdbc.sql(GROUP + "SELECT people FROM member")
+            .param("office", office)
+            .param("customer", customer)
+            .query((rs, row) -> audience(office, customer, recipient, people(rs)))
+            .single());
+  }
+
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public UUID reserve(Audience audience, Long link) {
     UUID id = UUID.randomUUID();
     Instant now = clock.instant();
     Judgement judgement =
         judge(
-            office,
-            customer,
-            recipient,
+            audience,
             RESERVE,
             Map.of(
                 "id", id,
                 "link", link,
-                "recipient", recipientHash(office, customer, recipient),
-                "currentEmail", recipient.strip().toLowerCase(Locale.ROOT),
+                "recipient",
+                    recipientHash(audience.office(), audience.customer(), audience.recipient()),
+                "currentEmail", audience.recipient().strip().toLowerCase(Locale.ROOT),
                 "today", TimeRules.displayDate(now),
                 "now", Timestamp.from(now),
                 "retryCutoff", Timestamp.from(now.minus(UNCONFIRMED_RETRY_INTERVAL)),
@@ -167,37 +182,31 @@ public class GuestEmailFeedbackStore {
     if (!judgement.reserved()) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
     }
-    return Optional.of(id);
+    return id;
   }
 
-  @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true)
-  public void requireNotRefused(UUID id, Long office, Long customer, String recipient) {
-    if (judge(office, customer, recipient, CHECK, Map.of()).refused()) {
+  public void requireNotRefused(UUID id, Audience audience) {
+    if (judge(audience, CHECK, Map.of()).refused()) {
       log.info("고객 이메일 발송 중단 사유=REFUSED_AFTER_RESERVATION 발송기록={}", id);
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
     }
   }
 
-  private Judgement judge(
-      Long office, Long customer, String recipient, String conclusion, Map<String, ?> params) {
-    List<Long> people = List.of(customer);
+  private Judgement judge(Audience expected, String conclusion, Map<String, ?> params) {
+    Audience audience = expected;
     for (int attempt = 0; attempt < GROUP_ATTEMPTS; attempt++) {
       Judgement judgement =
           jdbc.sql(JUDGE + conclusion)
               .params(params)
-              .param("office", office)
-              .param("customer", customer)
+              .param("office", audience.office())
+              .param("customer", audience.customer())
               .param("complaint", Outcome.COMPLAINT.rank)
-              .param("people", people.toArray(Long[]::new))
-              .param(
-                  "hashes",
-                  people.stream()
-                      .map(person -> recipientHash(office, person, recipient))
-                      .toArray(String[]::new))
+              .param("people", audience.people())
+              .param("hashes", audience.hashes())
               .query(
                   (rs, row) ->
                       new Judgement(
-                          List.of((Long[]) rs.getArray("people").getArray()),
+                          people(rs),
                           rs.getBoolean("same_group"),
                           rs.getBoolean("refused"),
                           rs.getBoolean("reserved")))
@@ -205,10 +214,24 @@ public class GuestEmailFeedbackStore {
       if (judgement.sameGroup()) {
         return judgement;
       }
-      people = judgement.people();
+      audience =
+          audience(
+              audience.office(), audience.customer(), audience.recipient(), judgement.people());
     }
     log.warn("고객 이메일 발송 중단 사유=MERGE_GROUP_UNSETTLED");
     throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+  }
+
+  private Audience audience(Long office, Long customer, String recipient, Long[] people) {
+    String[] hashes = new String[people.length];
+    for (int i = 0; i < people.length; i++) {
+      hashes[i] = recipientHash(office, people[i], recipient);
+    }
+    return new Audience(office, customer, recipient, people, hashes);
+  }
+
+  private static Long[] people(ResultSet rs) throws SQLException {
+    return (Long[]) rs.getArray("people").getArray();
   }
 
   void completeSafely(UUID id, String messageId, Outcome outcome) {
@@ -342,8 +365,9 @@ public class GuestEmailFeedbackStore {
             + email.strip().toLowerCase(Locale.ROOT));
   }
 
-  private record Judgement(
-      List<Long> people, boolean sameGroup, boolean refused, boolean reserved) {}
+  record Audience(Long office, Long customer, String recipient, Long[] people, String[] hashes) {}
+
+  private record Judgement(Long[] people, boolean sameGroup, boolean refused, boolean reserved) {}
 
   private record Target(UUID id, long office, long customer, String recipientHash) {}
 }
