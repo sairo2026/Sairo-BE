@@ -389,7 +389,6 @@ fi
 # database with the index build. Keep all baseline indexes and check each added definition.
 if [[ "$DIAGNOSTICS" == true && "$TRIAL_ORDER" == s,t ]]; then
   [[ "$PGHOST" == 127.0.0.1 ]] || exit 1
-  psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_trial_1 TEMPLATE sairo" || exit 1
   psql -X -v ON_ERROR_STOP=1 -v isolated_perf=1 -d sairo \
     -f "$HEAD_DIR/tools/perf/require-property-fixture.sql" \
     -c "CREATE INDEX CONCURRENTLY ix_contract_active_office_count ON public.contract (office_id) WHERE duplicate_excluded_at IS NULL" \
@@ -403,8 +402,17 @@ if [[ "$DIAGNOSTICS" == true && "$TRIAL_ORDER" == s,t ]]; then
     grep -Fq "ix_property_office_name_${state}|true|true|" "$PUBLISH/indexes-contract.txt" || exit 1
   done
   grep -Fxq 'ix_contract_active_office_count|true|true|CREATE INDEX ix_contract_active_office_count ON public.contract USING btree (office_id) WHERE (duplicate_excluded_at IS NULL)' "$PUBLISH/indexes-contract.txt" || exit 1
+  # Retain the three previously measured indexes on both disposable copies.
+  psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_trial_1 TEMPLATE sairo" || exit 1
+  psql -X -v ON_ERROR_STOP=1 -v isolated_perf=1 -d sairo \
+    -f "$HEAD_DIR/tools/perf/require-property-fixture.sql" \
+    -c "CREATE INDEX CONCURRENTLY ix_visit_home_scheduled_scope ON public.visit_coordination (office_id, id) INCLUDE (customer_id, manager_membership_id) WHERE status <> 'CANCELLED'" \
+    -c "SELECT pg_relation_size('public.ix_visit_home_scheduled_scope')" > "$PUBLISH/home-index-size.txt" || exit 1
+  index_definitions sairo > "$PUBLISH/indexes-home.txt" || exit 1
+  sed '/^ix_visit_home_scheduled_scope|/d' "$PUBLISH/indexes-home.txt" | cmp - "$PUBLISH/indexes-contract.txt" || exit 1
+  grep -Fxq "ix_visit_home_scheduled_scope|true|true|CREATE INDEX ix_visit_home_scheduled_scope ON public.visit_coordination USING btree (office_id, id) INCLUDE (customer_id, manager_membership_id) WHERE ((status)::text <> 'CANCELLED'::text)" "$PUBLISH/indexes-home.txt" || exit 1
   psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_trial_2 TEMPLATE sairo" || exit 1
-  psql -X -v ON_ERROR_STOP=1 -d sairo -c "DROP INDEX public.ix_contract_active_office_count, public.ix_property_office_name_active, public.ix_property_office_name_archived" || exit 1
+  psql -X -v ON_ERROR_STOP=1 -d sairo -c "DROP INDEX public.ix_visit_home_scheduled_scope, public.ix_contract_active_office_count, public.ix_property_office_name_active, public.ix_property_office_name_archived" || exit 1
   index_definitions sairo | cmp - "$PUBLISH/indexes-base.txt" || exit 1
 else
   for i in "${!ORDER[@]}"; do
@@ -512,11 +520,15 @@ for variant in "${ORDER[@]}"; do
     psql -X -v ON_ERROR_STOP=1 -d "$trial_db" \
       -f "$HEAD_DIR/src/test/resources/perf/launch-guard.sql" > /dev/null || exit 1
     export PERF_EXPECTED_INDEXES="$PUBLISH/indexes-head.txt"
-    if [[ "$variant" == "s" ]]; then
-      export PERF_EXPECTED_INDEXES="$PUBLISH/indexes-base.txt"
-    elif [[ "$DIAGNOSTICS" == true && "$TRIAL_ORDER" == s,t ]]; then
+    if [[ "$DIAGNOSTICS" == true && "$TRIAL_ORDER" == s,t ]]; then
       cmp "$PUBLISH/indexes-base.txt" "$PUBLISH/indexes-head.txt" || exit 1
-      export PERF_EXPECTED_INDEXES="$PUBLISH/indexes-contract.txt"
+      if [[ "$variant" == "s" ]]; then
+        export PERF_EXPECTED_INDEXES="$PUBLISH/indexes-contract.txt"
+      else
+        export PERF_EXPECTED_INDEXES="$PUBLISH/indexes-home.txt"
+      fi
+    elif [[ "$variant" == "s" ]]; then
+      export PERF_EXPECTED_INDEXES="$PUBLISH/indexes-base.txt"
     fi
     [[ -s "$PERF_EXPECTED_INDEXES" ]] || exit 1
   fi
@@ -671,6 +683,15 @@ SQL
       print "반입 전·중·후 구간 표본이 부족합니다."
     }
   }' "$result/summary.md" > "$result/phase-misses.txt" || status=1
+  # The phase table does not include the legacy routes, cursor probes or all first requests.
+  # A diagnostic JVM can return zero even when one of those scenarios exceeded its limit.
+  if ! awk '
+    /^## 실패한 구간$/ { footer++; next }
+    footer && NF { lines++; if ($0 != "- 없음") bad=1 }
+    END { exit !(footer == 1 && lines == 1 && !bad) }
+  ' "$result/summary.md"; then
+    printf 'Missing or unsuccessful scenario verdict. Check the complete trial summary.\n' >> "$result/phase-misses.txt"
+  fi
   if [[ -s "$result/phase-misses.txt" ]]; then
     cat "$result/phase-misses.txt" >> "$GITHUB_STEP_SUMMARY"
     status=1
