@@ -1,11 +1,12 @@
 package com.sairo.be.domain.ops.controller;
 
+import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.stub.InMemoryObjectStorage;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.support.LockWaits;
@@ -14,6 +15,7 @@ import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
@@ -29,8 +31,14 @@ abstract class DeletionRecordLossTestBase extends OpsConsoleTestBase {
   long queueId;
   String exportKey;
 
+  @AfterEach
+  void clearPendingObjects() {
+    jdbcTemplate.update("DELETE FROM deletion_pending_object");
+  }
+
   @BeforeEach
   void prepareWithdrawnMember() {
+    clearPendingObjects();
     operator = operator("파기담당", OperatorRole.PRIVACY);
     cookie = sessionOf(operator);
     stepUp(cookie);
@@ -65,7 +73,7 @@ abstract class DeletionRecordLossTestBase extends OpsConsoleTestBase {
             })
         .when(storage)
         .delete(anyString());
-    post(QUEUE + queueId + "/execute", "", cookie).andExpect(status().is5xxServerError());
+    assertError(post(QUEUE + queueId + "/execute", "", cookie), ErrorCode.INTERNAL_ERROR);
     assertThat(personalDataLeft()).isFalse();
   }
 

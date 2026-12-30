@@ -401,7 +401,7 @@ class OpsStepUpRequiredIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void 파기를_시작한_뒤에_기록할_DB_연결이_끊기면_503으로_단정하지_않는다() throws Exception {
+  void 파기가_끝나기_전에_기록할_DB_연결이_끊기면_지우지_않고_503으로_단정하지도_않는다() throws Exception {
     Cookie cookie = sessionOf(operator("파기담당", OperatorRole.PRIVACY));
     stepUp(cookie);
     Target target = execution();
@@ -420,7 +420,7 @@ class OpsStepUpRequiredIntegrationTest extends OpsConsoleTestBase {
                     "deletion-hold-scope")),
         ErrorCode.INTERNAL_ERROR);
 
-    assertThat(member()).isNotEqualTo(before);
+    assertThat(member()).isEqualTo(before);
   }
 
   @Test
