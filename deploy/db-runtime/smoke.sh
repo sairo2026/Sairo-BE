@@ -637,6 +637,56 @@ if [[ "$v132_installed" == 1 ]]; then
     echo "SQL_PASS V132 append-only import permissions and operator isolation"
 fi
 
+property_tail=$(migrator -c "
+    SELECT coalesce(string_agg(version, ' ' ORDER BY installed_rank), '')
+    FROM public.flyway_schema_history
+    WHERE success AND version IN ('133', '134', '135', '136', '137')")
+case "$property_tail" in
+    ''|'133'|'133 134'|'133 134 135'|'133 134 135 136'|'133 134 135 136 137') ;;
+    *) echo "Unexpected property bundle history: $property_tail" >&2; exit 1 ;;
+esac
+[[ -z "$property_tail" || "$v132_installed" == 1 ]]
+v137_sql="$workdir/../../src/main/resources/db/migration/V137__end_demand_condition_and_keep_area_source.sql"
+for version in $property_tail; do
+    expect_sql t migrator < "$workdir/verify-v$version.sql"
+done
+property_bundle_items=10
+expect_property_bundle_false() {
+    local item=$1 rows
+    rows=$(migrator < "$workdir/check-property-bundle.sql")
+    [[ $(grep -c '|[tf]$' <<<"$rows") == "$property_bundle_items" ]]
+    [[ $(grep '|f$' <<<"$rows") == "$item|f" ]]
+}
+expect_property_bundle_ok() {
+    local rows
+    rows=$(migrator < "$workdir/check-property-bundle.sql")
+    if [[ $(wc -l <<<"$rows") != "$property_bundle_items" ||
+          $(grep -c '|t$' <<<"$rows") != "$property_bundle_items" ]]; then
+        echo "Property bundle check differs" >&2
+        echo "$rows" >&2
+        return 1
+    fi
+}
+if [[ "$property_tail" == *137 ]]; then
+    expect_property_bundle_ok
+    migrator -c "ALTER TABLE public.customer_demand_condition DISABLE TRIGGER customer_demand_condition_office"
+    expect_sql f migrator < "$workdir/verify-v134.sql"
+    expect_property_bundle_false '트리거 2개 켜짐'
+    migrator -c "ALTER TABLE public.customer_demand_condition ENABLE TRIGGER customer_demand_condition_office"
+    migrator -c "GRANT EXECUTE ON FUNCTION public.sairo_demand_condition_deleted_changed() TO PUBLIC"
+    expect_sql f migrator < "$workdir/verify-v137.sql"
+    expect_property_bundle_false '트리거 함수에 PUBLIC 실행 권한 없음'
+    migrator -c "REVOKE ALL ON FUNCTION public.sairo_demand_condition_deleted_changed() FROM PUBLIC"
+    sql boundary_admin isolated-admin -c "UPDATE pg_catalog.pg_index SET indisvalid = false
+        WHERE indexrelid = 'public.ix_property_photo_property_order'::regclass"
+    expect_sql f migrator < "$workdir/verify-v133.sql"
+    expect_property_bundle_false '색인 9개 유효'
+    migrator < "$workdir/build-v133.sql"
+    expect_sql t migrator < "$workdir/verify-v133.sql"
+    expect_property_bundle_ok
+    echo "SQL_PASS V133-V137 objects and the post-deploy read check detect each broken state"
+fi
+
 v128_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '128'")
 if [[ "$v128_installed" == 1 ]]; then
@@ -894,6 +944,32 @@ if [[ $role_relation_migration == 1 ]]; then
     [[ $(role_relation) == f ]]
     [[ $(migrator < "$workdir/verify-v101.sql") == t ]]
     echo "SQL_PASS V101 role relation follows member and operator runtime writes"
+    if [[ "$property_tail" == *137 ]]; then
+        probe_condition=$(sql sairo_member_runtime isolated-member -c "
+            INSERT INTO public.customer_demand_condition (customer_id, deal_type)
+            VALUES ($probe_customer, 'SALE') RETURNING id" | head -n 1)
+        expect_sql "$probe_office" migrator -c \
+            "SELECT office_id FROM public.customer_demand_condition WHERE id = $probe_condition"
+        expect_property_bundle_ok
+        migrator -c "UPDATE public.customer_demand_condition SET office_id = NULL WHERE id = $probe_condition"
+        expect_sql f migrator < "$workdir/verify-v134.sql"
+        expect_property_bundle_false '조건의 사무소가 고객과 같음'
+        migrator < "$workdir/build-v134.sql"
+        expect_sql t migrator < "$workdir/verify-v134.sql"
+        sql sairo_member_runtime isolated-member -c "
+            UPDATE public.customer_demand_condition SET deleted_at = now() WHERE id = $probe_condition"
+        [[ $(role_relation) == f ]]
+        expect_sql t migrator < "$workdir/verify-v101.sql"
+        expect_property_bundle_false '스위치가 꺼진 동안 끝내거나 삭제한 조건 없음'
+        migrator -c "UPDATE public.customer SET has_role_relation = true WHERE id = $probe_customer"
+        expect_sql f migrator < "$workdir/verify-v101.sql"
+        migrator < "$workdir/backfill-v101.sql"
+        [[ $(role_relation) == f ]]
+        expect_sql t migrator < "$workdir/verify-v101.sql"
+        migrator -c "DELETE FROM public.customer_demand_condition WHERE id = $probe_condition"
+        expect_property_bundle_ok
+        echo "SQL_PASS V134 and V137 fill the office and ignore deleted conditions in the role relation"
+    fi
     migrator < "$workdir/rollback-v101.sql"
     [[ $(migrator -c "
         SELECT count(*) FROM information_schema.columns
@@ -901,6 +977,12 @@ if [[ $role_relation_migration == 1 ]]; then
           AND column_name = 'has_role_relation'") == 0 ]]
     { echo 'BEGIN;'; cat "$workdir/../../src/main/resources/db/migration/V101__track_customer_role_relation.sql"; echo 'COMMIT;'; } | migrator
     [[ $(migrator < "$workdir/verify-v101.sql") == t ]]
+    if [[ "$property_tail" == *137 ]]; then
+        expect_sql f migrator < "$workdir/verify-v137.sql"
+        sed -n '/^CREATE OR REPLACE FUNCTION public.sairo_sync_customer_role_relation/,/^\$\$;/p' \
+            "$v137_sql" | migrator
+        expect_sql t migrator < "$workdir/verify-v137.sql"
+    fi
     echo "ROLLBACK_PASS V101 rollback removes the column and reapplying restores verified values"
 else
     echo "SQL_SKIP V101 is not present in this image"
@@ -1306,6 +1388,52 @@ expect_tail_refusal() {
     expect_sql t migrator < "$workdir/verify-v$version.sql"
     echo "ROLLBACK_GUARD_PASS V$version protected data preserved"
 }
+property_source() {
+    printf '%s\n' "$workdir"/../../src/main/resources/db/migration/V"$1"__*.sql
+}
+property_columns_absent="SELECT NOT EXISTS (
+    SELECT FROM information_schema.columns WHERE table_schema = 'public' AND (
+        (table_name = 'customer_demand_condition' AND column_name IN ('office_id', 'ended_at',
+            'end_reason', 'ended_by_membership_id', 'deleted_at', 'deleted_by_membership_id'))
+        OR (table_name = 'property' AND column_name IN ('building_name', 'area_source',
+            'area_source_date', 'area_source_basis'))))
+    AND to_regclass('public.ix_property_photo_property_order') IS NULL
+    AND to_regclass('public.ix_customer_demand_region_condition') IS NULL
+    AND to_regclass('public.ix_property_office_listed_updated') IS NULL
+    AND to_regclass('public.ix_property_office_name_active') IS NULL
+    AND to_regclass('public.ix_property_office_name_archived') IS NULL
+    AND to_regclass('public.ix_property_office_building_key') IS NULL
+    AND to_regclass('public.ix_property_offer_property_status') IS NULL
+    AND to_regprocedure('public.sairo_set_demand_condition_office()') IS NULL
+    AND to_regprocedure('public.sairo_demand_condition_deleted_changed()') IS NULL"
+if [[ "$property_tail" == *137 ]]; then
+    expect_tail_refusal 137 'V137 ended condition or area source data exists' <<'SQL'
+INSERT INTO public.customer (office_id, name, managing_membership_id, data_source,
+    data_purpose, retention_until)
+SELECT office_id, 'Synthetic condition probe', id, 'boundary', 'boundary', current_date + 30
+FROM public.office_membership WHERE role = 'OWNER' AND status = 'APPROVED' ORDER BY id LIMIT 1;
+INSERT INTO public.customer_demand_condition (customer_id, deal_type, ended_at, end_reason)
+SELECT id, 'SALE', now(), 'OTHER' FROM public.customer WHERE name = 'Synthetic condition probe';
+SQL
+fi
+if [[ "$property_tail" == *135* ]]; then
+    expect_tail_refusal 135 'V135 building name data exists' <<'SQL'
+INSERT INTO public.property (office_id, category_id, name, address, occupancy_status,
+    managing_membership_id, registration_stage, building_name)
+SELECT m.office_id, (SELECT min(id) FROM public.property_category), 'Synthetic building probe',
+       'Synthetic', 'VACANT', m.id, 'ACTIVE', 'Synthetic building'
+FROM public.office_membership m WHERE m.role = 'OWNER' AND m.status = 'APPROVED'
+ORDER BY m.id LIMIT 1;
+SQL
+fi
+for version in $(tr ' ' '\n' <<<"$property_tail" | sort -rn); do
+    migrator < "$workdir/rollback-v$version.sql"
+    expect_sql f migrator < "$workdir/verify-v$version.sql"
+done
+if [[ -n "$property_tail" ]]; then
+    expect_sql t migrator -c "$property_columns_absent"
+    expect_sql t migrator < "$workdir/verify-v101.sql"
+fi
 if [[ "$v132_installed" == 1 ]]; then
     v132_sql="$workdir/../../src/main/resources/db/migration/V132__staff_import_permissions.sql"
     expect_tail_refusal 132 'V132 permission history exists' <<'SQL'
@@ -1505,6 +1633,30 @@ fi
 if [[ "$v132_installed" == 1 ]]; then
     reapply_tail 132 "$v132_sql" "$v132_absent"
 fi
+for version in $property_tail; do
+    property_sql=$(property_source "$version")
+    if { echo 'BEGIN;'; cat "$property_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
+        echo "V$version unexpected success with injected migration error" >&2
+        exit 1
+    fi
+    expect_sql f migrator < "$workdir/verify-v$version.sql"
+    {
+        echo 'BEGIN;'
+        echo "SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on';"
+        cat "$property_sql"
+        echo 'COMMIT;'
+    } | migrator
+    if [[ "$version" != 135 ]]; then
+        expect_sql f migrator < "$workdir/verify-v$version.sql"
+        migrator < "$workdir/build-v$version.sql"
+        migrator < "$workdir/build-v$version.sql"
+    fi
+    expect_sql t migrator < "$workdir/verify-v$version.sql"
+    echo "ROLLBACK_PASS V$version isolated reversal, deferred reapplication and online build"
+done
+if [[ "$property_tail" == *137 ]]; then
+    expect_property_bundle_ok
+fi
 
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
@@ -1591,4 +1743,7 @@ fi
 if [[ "$v132_installed" == 1 ]]; then
     expect_sql t restore_sql < "$workdir/verify-v132.sql"
 fi
+for version in $property_tail; do
+    expect_sql t restore_sql < "$workdir/verify-v$version.sql"
+done
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"
