@@ -13,6 +13,7 @@ import com.sairo.be.domain.billing.repository.BillingInvoiceRepository;
 import com.sairo.be.domain.billing.repository.PriceChangeNoticeRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionCancellationRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
+import com.sairo.be.domain.billing.repository.UnapprovedOfficeCharges.StoppedSubscriptions;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.support.AdvisoryLock;
@@ -178,11 +179,12 @@ public class BillingJobService {
     } catch (RuntimeException e) {
       log.warn("최초 정상 요금 고지 대상을 조회하지 못했습니다.", e);
     }
-    runFirstCharges(now);
-    runRenewals(now);
-    runRetries(now);
-    runDelinquency(now);
-    runPrePaymentExpiry(now);
+    StoppedSubscriptions stopped = invoiceIssuer.stoppedByUnapprovedOffice(now);
+    runFirstCharges(now, stopped.withoutCancellation());
+    runRenewals(now, stopped.withoutCancellation());
+    runRetries(now, stopped.all());
+    runDelinquency(now, stopped.all());
+    runPrePaymentExpiry(now, stopped.all());
     runReconciliation();
     runRefundVerification();
     runLateApprovalRefundSweep();
@@ -349,13 +351,15 @@ public class BillingJobService {
   }
 
   public ChargeRunSummary runFirstCharges(Instant now) {
+    return runFirstCharges(now, invoiceIssuer.stoppedByUnapprovedOffice(now).withoutCancellation());
+  }
+
+  private ChargeRunSummary runFirstCharges(Instant now, Set<Long> stopped) {
     if (liveChargingGuard.isBlockedForScheduledRun("billing-first-charge")) {
       return ChargeRunSummary.NONE;
     }
     ChargeRunTally tally = new ChargeRunTally();
     Set<Long> testOffices = internalTestOffices.ids();
-    Set<Long> stopped =
-        invoiceIssuer.subscriptionsStoppedByUnapprovedOfficeWithoutCancellation(now);
     for (Subscription subscription :
         subscriptionRepository.findByStatusAndFirstBillingScheduledAtLessThanEqual(
             SubscriptionStatus.TRIAL, now)) {
@@ -380,13 +384,15 @@ public class BillingJobService {
   }
 
   public ChargeRunSummary runRenewals(Instant now) {
+    return runRenewals(now, invoiceIssuer.stoppedByUnapprovedOffice(now).withoutCancellation());
+  }
+
+  private ChargeRunSummary runRenewals(Instant now, Set<Long> stopped) {
     if (liveChargingGuard.isBlockedForScheduledRun("billing-renewal")) {
       return ChargeRunSummary.NONE;
     }
     ChargeRunTally tally = new ChargeRunTally();
     Set<Long> testOffices = internalTestOffices.ids();
-    Set<Long> stopped =
-        invoiceIssuer.subscriptionsStoppedByUnapprovedOfficeWithoutCancellation(now);
     for (Subscription subscription :
         subscriptionRepository.findByStatusAndCurrentPeriodEndLessThanEqual(
             SubscriptionStatus.ACTIVE, now)) {
@@ -426,11 +432,14 @@ public class BillingJobService {
   }
 
   public void runRetries(Instant now) {
+    runRetries(now, invoiceIssuer.stoppedByUnapprovedOffice(now).all());
+  }
+
+  private void runRetries(Instant now, Set<Long> stopped) {
     if (liveChargingGuard.isBlockedForScheduledRun("billing-retry")) {
       return;
     }
     Set<Long> testOffices = internalTestOffices.ids();
-    Set<Long> stopped = invoiceIssuer.subscriptionsStoppedByUnapprovedOffice();
     for (BillingInvoice invoice :
         invoiceRepository.findByStatusAndNextRetryAtLessThanEqual(InvoiceStatus.FAILED, now)) {
       if (!liveChargingGuard.officeAllowedForScheduledRun(invoice.getOfficeId())
@@ -454,11 +463,14 @@ public class BillingJobService {
    * 지난 구독은 그 뒤에 전이된다.
    */
   public void runDelinquency(Instant now) {
+    runDelinquency(now, invoiceIssuer.stoppedByUnapprovedOffice(now).all());
+  }
+
+  private void runDelinquency(Instant now, Set<Long> stopped) {
     if (liveChargingGuard.isBlockedForScheduledRun("billing-delinquency")) {
       return;
     }
     Set<Long> testOffices = internalTestOffices.ids();
-    Set<Long> stopped = invoiceIssuer.subscriptionsStoppedByUnapprovedOffice();
     for (Subscription subscription :
         subscriptionRepository.findByStatusIn(
             List.of(SubscriptionStatus.PAST_DUE_GRACE, SubscriptionStatus.PAST_DUE_RESTRICTED))) {
@@ -494,11 +506,14 @@ public class BillingJobService {
   }
 
   public void runPrePaymentExpiry(Instant now) {
+    runPrePaymentExpiry(now, invoiceIssuer.stoppedByUnapprovedOffice(now).all());
+  }
+
+  private void runPrePaymentExpiry(Instant now, Set<Long> stopped) {
     if (liveChargingGuard.isBlockedForScheduledRun("billing-pre-payment-end")) {
       return;
     }
     Set<Long> testOffices = internalTestOffices.ids();
-    Set<Long> stopped = invoiceIssuer.subscriptionsStoppedByUnapprovedOffice();
     for (Subscription subscription :
         subscriptionRepository.findByStatusAndPrePaymentSinceLessThanEqual(
             SubscriptionStatus.PRE_PAYMENT, now.minus(BillingPeriods.PRE_PAYMENT_LIMIT))) {
@@ -723,6 +738,7 @@ public class BillingJobService {
               transactionTemplate.execute(
                   status -> {
                     Subscription subscription = lockedSubscription(subscriptionId);
+                    invoiceIssuer.requireOfficeApprovedForCharge(subscriptionId);
                     if (subscription.getStatus() != SubscriptionStatus.TRIAL
                         || !chargeService.requiresNewPaymentMethod(subscription.getOfficeId())) {
                       return false;
@@ -855,6 +871,7 @@ public class BillingJobService {
       return transactionTemplate.execute(
           status -> {
             Subscription subscription = lockedSubscription(subscriptionId);
+            invoiceIssuer.requireOfficeApprovedForCharge(subscriptionId);
             if (subscription.getStatus() != SubscriptionStatus.ACTIVE
                 || subscription.getCurrentPeriodEnd().isAfter(now)) {
               return ChargeRun.NOT_CHARGED;

@@ -10,6 +10,7 @@ import com.sairo.be.domain.billing.repository.BillingQueryRepository.FlatRateTer
 import com.sairo.be.domain.billing.repository.BillingQueryRepository.LaunchPaidPromotionTerms;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository.LaunchRenewalNotice;
 import com.sairo.be.domain.billing.repository.PromotionRepository;
+import com.sairo.be.domain.billing.repository.UnapprovedOfficeCharges.StoppedSubscriptions;
 import com.sairo.be.domain.billing.service.PriceScheduleSelector.PriceSelection;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -17,7 +18,6 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
-import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -68,12 +68,8 @@ public class InvoiceIssuer {
     return queryRepository.renewalStoppedByLateFirstPayment(subscriptionId);
   }
 
-  public Set<Long> subscriptionsStoppedByUnapprovedOffice() {
-    return queryRepository.subscriptionsStoppedByUnapprovedOffice();
-  }
-
-  public Set<Long> subscriptionsStoppedByUnapprovedOfficeWithoutCancellation(Instant now) {
-    return queryRepository.subscriptionsStoppedByUnapprovedOfficeWithoutCancellation(now);
+  public StoppedSubscriptions stoppedByUnapprovedOffice(Instant now) {
+    return queryRepository.stoppedByUnapprovedOffice(now);
   }
 
   public boolean stoppedByUnapprovedOffice(Long subscriptionId) {

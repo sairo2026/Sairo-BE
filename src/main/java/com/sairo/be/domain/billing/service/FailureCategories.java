@@ -32,9 +32,12 @@ public final class FailureCategories {
 
   public static final String RELEASED_BY_OPERATOR = "RELEASED_BY_OPERATOR";
 
+  public static final String NOT_SENT = "NOT_SENT_BY_FINAL_CHECK";
+
   private static final Set<String> CONFIRMED_DECLINE_CODES =
       Set.of(
           RELEASED_BY_OPERATOR,
+          NOT_SENT,
           "INVALID_STOPPED_CARD",
           "INVALID_REJECT_CARD",
           "INVALID_CARD",

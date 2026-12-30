@@ -2,6 +2,7 @@ package com.sairo.be.domain.billing.service;
 
 import com.sairo.be.domain.billing.repository.ApprovalsAfterCancellation;
 import com.sairo.be.domain.billing.repository.HeldChargeOrders;
+import com.sairo.be.domain.billing.repository.IncidentCondition;
 import com.sairo.be.domain.billing.repository.LateFirstPayments;
 import com.sairo.be.domain.billing.repository.UnapprovedOfficeCharges;
 import com.sairo.be.global.port.MailDeliveryException;
@@ -16,9 +17,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
@@ -47,6 +50,15 @@ public class ReconciliationAlertService {
 
   public static final String REVOKED_OFFICE_TITLE =
       TITLE_PREFIX + Type.OFFICE_REVOKED_HANDLING_REQUIRED.name() + ":office:";
+
+  public static final String APPROVED_AFTER_CANCELLATION_TITLE =
+      TITLE_PREFIX + Type.PAYMENT_APPROVED_AFTER_CANCELLATION.name() + ":invoice:";
+
+  private static final String STILL_SENDING = "보내는 작업이 아직 끝나지 않음";
+  private static final String NOT_HELD_YET = "보류로 넘기지 못함";
+
+  private static final Set<String> KNOWN_TYPES =
+      Arrays.stream(Type.values()).map(Type::name).collect(Collectors.toUnmodifiableSet());
 
   /** 확인 중(결과 불명확) 상태가 이 시간을 넘으면 주의, 아래 시간을 넘으면 높음·긴급으로 올린다. */
   static final Duration UNDETERMINED_WARNING_AFTER = Duration.ofHours(2);
@@ -104,7 +116,12 @@ public class ReconciliationAlertService {
   }
 
   /** 경보 한 건이다. subject는 같은 문제를 가리키는 안정된 식별자라 중복 경보와 해결 판정의 기준이 된다. */
-  public record Alert(Type type, Severity severity, String subject, String detail) {
+  public record Alert(
+      Type type, Severity severity, String subject, String detail, IncidentCondition condition) {
+
+    public Alert(Type type, Severity severity, String subject, String detail) {
+      this(type, severity, subject, detail, IncidentCondition.ALWAYS);
+    }
 
     String key() {
       return type.name() + ":" + subject;
@@ -151,11 +168,14 @@ public class ReconciliationAlertService {
             alert.detail());
         continue;
       }
-      OpenedIncident incident = openIncident(alert, now);
-      if (incident.created()) {
+      Optional<OpenedIncident> incident = openIncident(alert, now);
+      if (incident.isEmpty()) {
+        continue;
+      }
+      if (incident.get().created()) {
         opened++;
       }
-      if (sendOnce(alert, incident, now)) {
+      if (sendOnce(alert, incident.get(), now)) {
         sent++;
       }
     }
@@ -203,9 +223,10 @@ public class ReconciliationAlertService {
   }
 
   /** 같은 경보의 열린 장애 건이 없을 때만 새로 연다. 열린 건이 있으면 그 건을 돌려준다. */
-  private OpenedIncident openIncident(Alert alert, Instant now) {
+  private Optional<OpenedIncident> openIncident(Alert alert, Instant now) {
     String title = title(alert);
-    java.util.Optional<Long> open =
+    IncidentCondition condition = alert.condition();
+    Optional<Long> open =
         jdbcClient
             .sql(
                 "SELECT id FROM incident_log WHERE title = :title AND status IN"
@@ -214,20 +235,59 @@ public class ReconciliationAlertService {
             .query(Long.class)
             .optional();
     if (open.isPresent()) {
-      return new OpenedIncident(open.get(), false);
+      if (!holds(condition, title)) {
+        return Optional.empty();
+      }
+      if (alert.type() == Type.CHARGE_PROCESSING_STALE) {
+        boolean sending = alert.detail().contains(STILL_SENDING);
+        replaceCause(
+            open.get(),
+            sending ? NOT_HELD_YET : STILL_SENDING,
+            sending ? STILL_SENDING : NOT_HELD_YET);
+      }
+      return Optional.of(new OpenedIncident(open.get(), false));
     }
-    Long created =
-        jdbcClient
-            .sql(
-                "INSERT INTO incident_log (title, affected_services, status, detected_at, summary)"
-                    + " VALUES (:title, :services, 'DETECTED', :now, :summary) RETURNING id")
+    return jdbcClient
+        .sql(
+            """
+            INSERT INTO incident_log (title, affected_services, status, detected_at, summary)
+            SELECT CAST(:title AS text), CAST(:services AS text), 'DETECTED',
+                   CAST(:now AS timestamptz), CAST(:summary AS text)
+             WHERE\s"""
+                + condition.sql()
+                + " RETURNING id")
+        .params(condition.params())
+        .param("title", title)
+        .param("services", AFFECTED_SERVICES)
+        .param("now", Timestamp.from(now))
+        .param("summary", alert.severity() + " " + alert.detail())
+        .query(Long.class)
+        .optional()
+        .map(id -> new OpenedIncident(id, true));
+  }
+
+  private boolean holds(IncidentCondition condition, String title) {
+    return condition == IncidentCondition.ALWAYS
+        || jdbcClient
+            .sql("SELECT " + condition.sql())
+            .params(condition.params())
             .param("title", title)
-            .param("services", AFFECTED_SERVICES)
-            .param("now", Timestamp.from(now))
-            .param("summary", alert.severity() + " " + alert.detail())
-            .query(Long.class)
+            .query(Boolean.class)
             .single();
-    return new OpenedIncident(created, true);
+  }
+
+  private void replaceCause(long incidentId, String before, String after) {
+    jdbcClient
+        .sql(
+            """
+            UPDATE incident_log
+               SET summary = replace(summary, CAST(:before AS text), CAST(:after AS text))
+             WHERE id = :id AND strpos(summary, CAST(:before AS text)) > 0
+            """)
+        .param("before", before)
+        .param("after", after)
+        .param("id", incidentId)
+        .update();
   }
 
   private record OpenedIncident(long id, boolean created) {}
@@ -258,7 +318,8 @@ public class ReconciliationAlertService {
     UnapprovedOfficeCharges unapproved = new UnapprovedOfficeCharges(jdbcClient);
     int recovered = 0;
     for (IncidentRow row : open) {
-      if (activeTitles.contains(row.title())
+      if (!KNOWN_TYPES.contains(typeOf(row.title()))
+          || activeTitles.contains(row.title())
           || heldNow.contains(row.title())
           || stoppedNow.contains(row.title())) {
         continue;
@@ -321,6 +382,11 @@ public class ReconciliationAlertService {
         + Type.LATE_FIRST_PAYMENT_RENEWAL_STOPPED.name()
         + ":subscription:"
         + subscriptionId;
+  }
+
+  private static String typeOf(String title) {
+    int end = title.indexOf(':', TITLE_PREFIX.length());
+    return end < 0 ? "" : title.substring(TITLE_PREFIX.length(), end);
   }
 
   static String title(Alert alert) {
@@ -465,7 +531,8 @@ public class ReconciliationAlertService {
               Type.OFFICE_REVOKED_HANDLING_REQUIRED,
               Severity.HIGH,
               "office:" + revoked.officeId(),
-              revoked.detail()));
+              revoked.detail(),
+              IncidentCondition.notClosedByOperatorSince(revoked.revokedAt())));
     }
   }
 
@@ -477,7 +544,10 @@ public class ReconciliationAlertService {
               Type.PAYMENT_APPROVED_AFTER_CANCELLATION,
               Severity.HIGH,
               "invoice:" + approval.invoiceId(),
-              approval.detail()));
+              approval.detail(),
+              approval.refundStatus() == null
+                  ? IncidentCondition.notClosedByOperatorSince(approval.paidAt())
+                  : IncidentCondition.ALWAYS));
     }
   }
 
@@ -617,19 +687,28 @@ public class ReconciliationAlertService {
         jdbcClient
             .sql(
                 """
-                SELECT i.id, a.attempted_at
+                SELECT i.id, a.id AS attempt_id, a.attempted_at,
+                       hashtextextended(CAST(:lock AS text) || i.id, 0) IN ("""
+                    + PaymentSendLock.SHARED_LOCKS
+                    + """
+                       ) AS sending
                   FROM billing_invoice i
-                  JOIN LATERAL (SELECT attempted_at FROM billing_charge_attempt
+                  JOIN LATERAL (SELECT id, attempted_at FROM billing_charge_attempt
                                  WHERE invoice_id = i.id
                                  ORDER BY attempt_no DESC LIMIT 1) a ON TRUE
                  WHERE i.status = 'PROCESSING' AND a.attempted_at <= :threshold
                  ORDER BY i.id
                 """)
+            .param("lock", PaymentSendLock.BILLING_INVOICE)
             .param(
                 "threshold", Timestamp.from(now.minus(BillingChargeService.STALE_PROCESSING_AFTER)))
             .query(
                 (rs, n) ->
-                    new StaleCharge(rs.getLong("id"), rs.getTimestamp("attempted_at").toInstant()))
+                    new StaleCharge(
+                        rs.getLong("id"),
+                        rs.getLong("attempt_id"),
+                        rs.getTimestamp("attempted_at").toInstant(),
+                        rs.getBoolean("sending")))
             .list();
     for (StaleCharge charge : stale) {
       alerts.add(
@@ -640,28 +719,15 @@ public class ReconciliationAlertService {
               "결제가 처리 중으로 "
                   + Duration.between(charge.attemptedAt(), now).toMinutes()
                   + "분 지남. "
-                  + (isSending(charge.invoiceId()) ? "보내는 작업이 아직 끝나지 않음" : "보류로 넘기지 못함")
-                  + ". 결제대행사에서 확인하기 전에 다시 결제하거나 닫지 말아야 함"));
+                  + (charge.sending() ? STILL_SENDING : NOT_HELD_YET)
+                  + ". 결제대행사에서 확인하기 전에 다시 결제하거나 닫지 말아야 함",
+              IncidentCondition.stillProcessing(
+                  charge.invoiceId(), charge.attemptId(), charge.sending())));
     }
   }
 
-  private boolean isSending(long invoiceId) {
-    return jdbcClient
-        .sql(
-            """
-            SELECT EXISTS (
-                SELECT 1 FROM pg_locks
-                 WHERE locktype = 'advisory' AND granted AND objsubid = 1
-                   AND mode = 'ShareLock'
-                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-                   AND ((classid::bigint << 32) | objid::bigint) = hashtextextended(:key, 0))
-            """)
-        .param("key", PaymentSendLock.billingInvoice(invoiceId))
-        .query(Boolean.class)
-        .single();
-  }
-
-  private record StaleCharge(long invoiceId, Instant attemptedAt) {}
+  private record StaleCharge(
+      long invoiceId, long attemptId, Instant attemptedAt, boolean sending) {}
 
   private void undeterminedRefunds(Instant now, List<Alert> alerts) {
     List<Map<String, Object>> rows =
@@ -711,17 +777,17 @@ public class ReconciliationAlertService {
     }
   }
 
-  private static java.util.Optional<Alert> undetermined(
+  private static Optional<Alert> undetermined(
       Type type, String subject, Instant since, Instant now) {
     Duration age = Duration.between(since, now);
     if (age.compareTo(UNDETERMINED_WARNING_AFTER) < 0) {
-      return java.util.Optional.empty();
+      return Optional.empty();
     }
     Severity severity =
         age.compareTo(UNDETERMINED_CRITICAL_AFTER) >= 0
             ? Severity.CRITICAL
             : age.compareTo(UNDETERMINED_HIGH_AFTER) >= 0 ? Severity.HIGH : Severity.WARNING;
-    return java.util.Optional.of(
+    return Optional.of(
         new Alert(type, severity, subject, "PG 결과를 확정하지 못한 채 " + age.toHours() + "시간 지남"));
   }
 

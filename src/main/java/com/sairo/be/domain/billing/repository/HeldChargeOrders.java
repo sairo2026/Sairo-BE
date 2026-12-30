@@ -47,6 +47,9 @@ public class HeldChargeOrders {
                   AND COALESCE(a.failure_reason, '') NOT IN (:closed)))
       """;
 
+  static final String HELD_SUBSCRIPTIONS =
+      "SELECT held.subscription_id FROM (" + ORDER_COLUMNS + HELD + ") held";
+
   private final JdbcClient jdbcClient;
 
   public record Order(

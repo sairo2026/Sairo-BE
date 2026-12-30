@@ -171,6 +171,9 @@ public class DirectPaymentService {
 
   private BillingInvoice prepareInvoice(
       Subscription subscription, boolean firstPayment, FirstPaymentRequest request) {
+    if (queryRepository.chargeRefusedByUnapprovedOffice(subscription.getId())) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
     context.requirePaidRouteAvailable(subscription);
     if (!invoiceRepository
         .findBySubscriptionIdAndStatusIn(subscription.getId(), IN_PROGRESS)

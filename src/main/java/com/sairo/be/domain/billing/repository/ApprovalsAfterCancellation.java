@@ -1,5 +1,6 @@
 package com.sairo.be.domain.billing.repository;
 
+import com.sairo.be.domain.billing.service.ReconciliationAlertService;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
@@ -19,7 +20,7 @@ public class ApprovalsAfterCancellation {
 
   private final JdbcClient jdbcClient;
 
-  public record Approval(long invoiceId, String refundStatus) {
+  public record Approval(long invoiceId, String refundStatus, Instant paidAt) {
 
     public String detail() {
       return refundStatus == null
@@ -45,14 +46,16 @@ public class ApprovalsAfterCancellation {
     return jdbcClient
         .sql(
             """
-            SELECT i.id AS invoice_id, r.status AS refund_status
+            SELECT i.id AS invoice_id, r.status AS refund_status, i.paid_at
               FROM billing_invoice i
-              JOIN office o ON o.id = i.office_id AND o.closed_at IS NULL
               LEFT JOIN refund_request r
                 ON r.invoice_id = i.id AND r.reason_code = 'LATE_APPROVAL'
              WHERE i.status IN ('PAID', 'PARTIALLY_REFUNDED')
-               AND (r.id IS NULL AND i.paid_at > CAST(:now AS timestamptz) - interval '7 days'
-                    OR r.status NOT IN ('COMPLETED', 'REJECTED'))
+               AND (r.status NOT IN ('COMPLETED', 'REJECTED')
+                    OR r.id IS NULL AND\s"""
+                + IncidentCondition.notClosedByOperator("CAST(:title AS text) || i.id", "i.paid_at")
+                + """
+                   )
                AND EXISTS (
                    SELECT 1 FROM billing_charge_attempt a
                     WHERE a.invoice_id = i.id AND a.result = 'SUCCESS'
@@ -65,7 +68,14 @@ public class ApprovalsAfterCancellation {
              ORDER BY i.id
             """)
         .param("now", Timestamp.from(now))
-        .query((row, n) -> new Approval(row.getLong("invoice_id"), row.getString("refund_status")))
+        .param("title", ReconciliationAlertService.APPROVED_AFTER_CANCELLATION_TITLE)
+        .param("recovery", ReconciliationAlertService.AUTO_RECOVERED)
+        .query(
+            (row, n) ->
+                new Approval(
+                    row.getLong("invoice_id"),
+                    row.getString("refund_status"),
+                    row.getTimestamp("paid_at").toInstant()))
         .list();
   }
 }

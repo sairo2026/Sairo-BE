@@ -88,6 +88,7 @@ public class BillingChargeService {
   private final PaymentSendLock paymentSendLock;
   private final HeldChargeOrders heldOrders;
   private final Clock clock;
+  private final RepeatedFailures recoveryFailures = new RepeatedFailures();
 
   public BillingChargeService(
       BillingInvoiceRepository invoiceRepository,
@@ -206,10 +207,13 @@ public class BillingChargeService {
   }
 
   private ChargeOutcome sendAndApply(PaymentSendLock.Held held, Long invoiceId, Prepared prepared) {
-    Instant attemptedAt =
-        transactionTemplate.execute(status -> requireUnsettled(invoiceId, prepared));
+    FinalCheck check = transactionTemplate.execute(status -> finalCheck(invoiceId, prepared));
+    if (check.refusal() != null) {
+      throw new BusinessException(
+          closeUnsent(invoiceId, prepared) ? check.refusal() : ErrorCode.PAYMENT_VERIFYING);
+    }
     held.requireStillHeld();
-    if (!clock.instant().isBefore(attemptedAt.plus(SEND_WITHIN))) {
+    if (!clock.instant().isBefore(check.attemptedAt().plus(SEND_WITHIN))) {
       log.warn("만든 지 오래된 결제 시도라 승인 요청을 보내지 않습니다. invoiceId={} reason=stale_attempt", invoiceId);
       throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
     }
@@ -249,7 +253,14 @@ public class BillingChargeService {
                 status -> apply(invoiceId, prepared.attemptId(), finalResult)));
   }
 
-  private Instant requireUnsettled(Long invoiceId, Prepared prepared) {
+  private record FinalCheck(Instant attemptedAt, ErrorCode refusal) {
+
+    static FinalCheck refused(ErrorCode refusal) {
+      return new FinalCheck(null, refusal);
+    }
+  }
+
+  private FinalCheck finalCheck(Long invoiceId, Prepared prepared) {
     Long subscriptionId = lockSubscriptionOf(invoiceId);
     BillingChargeAttempt attempt = attemptRepository.findById(prepared.attemptId()).orElseThrow();
     if (attempt.getResult() != AttemptResult.PROCESSING) {
@@ -258,7 +269,7 @@ public class BillingChargeService {
     }
     if (hasHeldOrder(invoiceId, subscriptionId, prepared.wholeSubscription())) {
       log.warn("보류한 결제가 있어 승인 요청을 보내지 않습니다. invoiceId={} reason=held_order", invoiceId);
-      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+      return FinalCheck.refused(ErrorCode.PAYMENT_VERIFYING);
     }
     Subscription subscription = subscriptionRepository.findById(subscriptionId).orElseThrow();
     if (subscription.getStatus() == SubscriptionStatus.SUSPENDED
@@ -267,13 +278,43 @@ public class BillingChargeService {
           "결제 시도를 만든 뒤 구독이 끝나거나 정지돼 승인 요청을 보내지 않습니다. invoiceId={} status={}",
           invoiceId,
           subscription.getStatus());
-      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+      return FinalCheck.refused(
+          prepared.scheduled() ? ErrorCode.PAYMENT_VERIFYING : ErrorCode.INVALID_TRANSITION);
     }
     if (refusedByUnapprovedOffice(subscriptionId, prepared.scheduled())) {
       log.warn("사무소 인증이 승인 상태가 아니어서 승인 요청을 보내지 않습니다. invoiceId={}", invoiceId);
-      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+      return FinalCheck.refused(ErrorCode.FEATURE_NOT_OPEN);
     }
-    return attempt.getAttemptedAt();
+    return new FinalCheck(attempt.getAttemptedAt(), null);
+  }
+
+  private boolean closeUnsent(Long invoiceId, Prepared prepared) {
+    try {
+      return Boolean.TRUE.equals(
+          transactionTemplate.execute(status -> markUnsent(invoiceId, prepared)));
+    } catch (RuntimeException e) {
+      log.error("보내지 않은 결제 시도를 끝내지 못해 처리 중으로 둡니다. invoiceId={}", invoiceId, e);
+      return false;
+    }
+  }
+
+  private boolean markUnsent(Long invoiceId, Prepared prepared) {
+    Long subscriptionId = lockSubscriptionOf(invoiceId);
+    BillingChargeAttempt attempt = attemptRepository.findById(prepared.attemptId()).orElseThrow();
+    BillingInvoice invoice = invoiceRepository.findById(invoiceId).orElseThrow();
+    if (attempt.getResult() != AttemptResult.PROCESSING
+        || invoice.getStatus() != InvoiceStatus.PROCESSING
+        || !heldOrders.openEntryIds(attempt.getPgOrderId()).isEmpty()) {
+      return false;
+    }
+    attempt.markFailed(null, FailureCategories.NOT_SENT, clock.instant());
+    Instant endedAt = endedAt(subscriptionRepository.findById(subscriptionId).orElseThrow());
+    if (endedAt != null && !endedAt.equals(prepared.endedAt())) {
+      invoice.markCancelled();
+    } else {
+      invoice.returnUnsent(prepared.statusBefore(), prepared.retryAtBefore());
+    }
+    return true;
   }
 
   private static Instant endedAt(Subscription subscription) {
@@ -330,8 +371,9 @@ public class BillingChargeService {
             transactionTemplate.execute(status -> markStaleAsVerifying(invoiceId, threshold)))) {
           recovered++;
         }
+        recoveryFailures.clear("stale:" + invoiceId);
       } catch (RuntimeException e) {
-        log.error("오래된 처리 중 결제를 보류로 넘기지 못했습니다. invoiceId={}", invoiceId, e);
+        logRecoveryFailure("오래된 처리 중 결제를 보류로 넘기지 못했습니다.", "stale:", invoiceId, e);
       }
     }
     return recovered;
@@ -342,10 +384,19 @@ public class BillingChargeService {
       if (order.entryId() == null) {
         try {
           transactionTemplate.executeWithoutResult(status -> recordMissingHoldEntry(order));
+          recoveryFailures.clear("entry:" + order.invoiceId());
         } catch (RuntimeException e) {
-          log.error("보류한 결제의 대사 기록을 채우지 못했습니다. invoiceId={}", order.invoiceId(), e);
+          logRecoveryFailure("보류한 결제의 대사 기록을 채우지 못했습니다.", "entry:", order.invoiceId(), e);
         }
       }
+    }
+  }
+
+  private void logRecoveryFailure(String message, String step, long invoiceId, RuntimeException e) {
+    if (recoveryFailures.needsTrace(step + invoiceId, e, clock.instant())) {
+      log.error("{} invoiceId={}", message, invoiceId, e);
+    } else {
+      log.error("{} invoiceId={} reason={}", message, invoiceId, RepeatedFailures.cause(e));
     }
   }
 
@@ -559,7 +610,8 @@ public class BillingChargeService {
     Instant now = clock.instant();
     Instant start = invoice.getBillingPeriodStart();
     boolean sent =
-        attemptRepository.findFirstByInvoiceIdOrderByAttemptNoDesc(invoice.getId()).isPresent();
+        attemptRepository.findByInvoiceIdOrderByAttemptNoAsc(invoice.getId()).stream()
+            .anyMatch(attempt -> !FailureCategories.NOT_SENT.equals(attempt.getFailureReason()));
     return TimeRules.displayDate(start).equals(TimeRules.displayDate(now))
         && (sent || start.isAfter(now.minus(UNSENT_INVOICE_REUSE)));
   }
@@ -592,11 +644,17 @@ public class BillingChargeService {
         firstPayment || hasEnded(subscriptionId)
             ? heldOrders.releasedOnSubscription(subscriptionId)
             : heldOrders.releasedOnInvoice(invoiceId);
+    boolean approved = false;
     for (HeldChargeOrders.Order order : released) {
-      if (recordApprovalOfReleased(order) == PaymentStatus.VERIFYING) {
+      PaymentStatus found = recordApprovalOfReleased(order);
+      if (found == PaymentStatus.VERIFYING) {
         log.error("해소한 주문을 다시 확인하지 못해 새 결제를 보내지 않습니다. invoiceId={}", order.invoiceId());
         throw new BusinessException(ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
       }
+      approved |= found == PaymentStatus.SUCCEEDED;
+    }
+    if (approved) {
+      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
     }
   }
 
@@ -614,8 +672,29 @@ public class BillingChargeService {
                 order.amount(),
                 TimeRules.displayDate(clock.instant()));
           });
+      try {
+        transactionTemplate.executeWithoutResult(
+            status -> apply(order.invoiceId(), order.attemptId(), found));
+      } catch (RuntimeException e) {
+        log.error("해지 뒤 승인된 주문의 환불을 접수하지 못해 보류로 둡니다. invoiceId={}", order.invoiceId(), e);
+      }
     }
     return found.status();
+  }
+
+  private boolean refundsAfterCancellation(
+      Long subscriptionId, BillingInvoice invoice, BillingChargeAttempt attempt, Instant now) {
+    return invoice.getPaidAt() == null
+        && (invoice.isUnpaid() || invoice.getStatus() == InvoiceStatus.CANCELLED)
+        && queryRepository.cancelledSince(subscriptionId, attempt.getAttemptedAt(), now);
+  }
+
+  private void receiveRefundOfClosedAttempt(
+      BillingInvoice invoice, BillingChargeAttempt attempt, PaymentResult result, Instant now) {
+    heldOrders.closeOpen(attempt.getPgOrderId(), "실패로 닫은 결제의 승인이 해지 뒤 확인됨", "승인 확인. 전액 환불 접수", now);
+    attempt.markSuccess(result.paymentKey(), result.receiptUrl(), now);
+    invoice.markPaid(now);
+    lateApprovalRefunds.requestIfMissing(invoice, attempt.getId(), now);
   }
 
   public void requireReleasable(HeldChargeOrders.Order order) {
@@ -780,6 +859,8 @@ public class BillingChargeService {
     PgRoute route = chargeRoute(customer.billingKeyProvenance(), invoiceId);
     BillingChargeAttempt attempt =
         attemptRepository.saveAndFlush(newOrder(invoiceId, last, route.provenance()));
+    InvoiceStatus statusBefore = invoice.getStatus();
+    Instant retryAtBefore = invoice.getNextRetryAt();
     invoice.markProcessing();
     invoiceRepository.saveAndFlush(invoice);
     return new Prepared(
@@ -794,7 +875,9 @@ public class BillingChargeService {
             attempt.getIdempotencyKey()),
         wholeSubscription,
         mode != ScheduledMode.NONE,
-        endedAt(subscription));
+        endedAt(subscription),
+        statusBefore,
+        retryAtBefore);
   }
 
   private boolean hasEnded(Long subscriptionId) {
@@ -855,8 +938,13 @@ public class BillingChargeService {
     if (!attempt.isInFlight()) {
       if (result.status() == PaymentStatus.SUCCEEDED
           && attempt.getResult() == AttemptResult.FAILED) {
-        log.error("실패로 닫은 결제의 승인이 늦게 확인돼 보류합니다. invoiceId={}", invoiceId);
-        recordApproval(invoice, attempt);
+        Instant foundAt = clock.instant();
+        if (refundsAfterCancellation(subscriptionId, invoice, attempt, foundAt)) {
+          receiveRefundOfClosedAttempt(invoice, attempt, result, foundAt);
+        } else {
+          log.error("실패로 닫은 결제의 승인이 늦게 확인돼 보류합니다. invoiceId={}", invoiceId);
+          recordApproval(invoice, attempt);
+        }
       }
       // 같은 시도를 다른 작업자가 이미 확정했다. 다시 반영하면 안내와 구독 기간이 중복된다.
       return new ChargeOutcome(invoice.getStatus(), null, invoiceId);
@@ -925,9 +1013,12 @@ public class BillingChargeService {
         if (cancelled) {
           invoice.markCancelled();
         } else if (transitions.isPastDue(subscription)) {
-          invoice.markFailed(
-              FailureCategories.nextRetryAt(invoice.getDueAt(), attempt.getAttemptNo(), category));
-          if (attempt.getAttemptNo() == 1 && !stopped) {
+          int sentNo =
+              attempt.getAttemptNo()
+                  - attemptRepository.countByInvoiceIdAndFailureReason(
+                      invoiceId, FailureCategories.NOT_SENT);
+          invoice.markFailed(FailureCategories.nextRetryAt(invoice.getDueAt(), sentNo, category));
+          if (sentNo == 1 && !stopped) {
             noticeDispatcher.paymentFailed(
                 invoice.getOfficeId(), invoice.getAmount(), FailureCategories.label(category));
           }
@@ -988,7 +1079,9 @@ public class BillingChargeService {
       ChargeCommand command,
       boolean wholeSubscription,
       boolean scheduled,
-      Instant endedAt) {}
+      Instant endedAt,
+      InvoiceStatus statusBefore,
+      Instant retryAtBefore) {}
 
   private record InFlight(
       Long attemptId, String orderId, PgProvenance provenance, Long expectedAmount) {}

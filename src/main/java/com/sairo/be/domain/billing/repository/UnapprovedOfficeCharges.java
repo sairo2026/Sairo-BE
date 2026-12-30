@@ -1,5 +1,6 @@
 package com.sairo.be.domain.billing.repository;
 
+import com.sairo.be.domain.billing.service.FailureCategories;
 import com.sairo.be.domain.billing.service.ReconciliationAlertService;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -7,6 +8,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -60,26 +62,32 @@ public class UnapprovedOfficeCharges {
   private static final String REVOKED =
       """
       SELECT s.id AS subscription_id, s.office_id, s.status AS subscription_status, r.revoked_at,
-             EXISTS (
+             orders.pending OR EXISTS (
+                 SELECT 1 FROM billing_charge_attempt a
+                   JOIN billing_invoice i ON i.id = a.invoice_id
+                  WHERE i.subscription_id = s.id AND a.resolved_at > r.revoked_at
+                    AND a.failure_reason IS DISTINCT FROM CAST(:notSent AS text)) AS sending
+        FROM subscription s
+        JOIN office_registration r ON r.resulting_office_id = s.office_id
+       CROSS JOIN LATERAL (
+             SELECT s.id IN ("""
+          + HeldChargeOrders.HELD_SUBSCRIPTIONS
+          + """
+             ) OR EXISTS (
                  SELECT 1 FROM billing_charge_attempt a
                    JOIN billing_invoice i ON i.id = a.invoice_id
                   WHERE i.subscription_id = s.id
-                    AND (a.resolved_at IS NULL OR a.resolved_at > r.revoked_at)) AS sending
-        FROM subscription s
-        JOIN office_registration r ON r.resulting_office_id = s.office_id
-       WHERE r.status = 'REVOKED' AND s.status <> 'ENDED'
+                    AND a.result IN ('PROCESSING', 'VERIFYING')) AS pending) orders
+       WHERE r.status = 'REVOKED' AND (s.status <> 'ENDED' OR orders.pending)
          AND NOT billing_internal_test_office(s.office_id)
       """;
 
-  private static final String NOT_HANDLED =
-      """
-         AND NOT EXISTS (
-             SELECT 1 FROM incident_log handled
-              WHERE handled.title = CAST(:title AS text) || s.office_id
-                AND handled.status IN ('RECOVERED', 'CLOSED')
-                AND strpos(COALESCE(handled.summary, ''), :recovery) = 0
-                AND handled.detected_at >= r.revoked_at)
-      """;
+  private static final Map<String, Object> REVOKED_PARAMS =
+      Map.of(
+          "closed",
+          FailureCategories.confirmedDeclineCodes(),
+          "notSent",
+          FailureCategories.NOT_SENT);
 
   private static final String CANCELLED =
       """
@@ -116,9 +124,17 @@ public class UnapprovedOfficeCharges {
     }
   }
 
+  public record StoppedSubscriptions(Set<Long> all, Set<Long> withoutCancellation) {}
+
   public List<RevokedOffice> revokedOffices() {
     return jdbcClient
-        .sql(REVOKED + NOT_HANDLED + " ORDER BY s.office_id")
+        .sql(
+            REVOKED
+                + " AND "
+                + IncidentCondition.notClosedByOperator(
+                    "CAST(:title AS text) || s.office_id", "r.revoked_at")
+                + " ORDER BY s.office_id")
+        .params(REVOKED_PARAMS)
         .param("title", ReconciliationAlertService.REVOKED_OFFICE_TITLE)
         .param("recovery", ReconciliationAlertService.AUTO_RECOVERED)
         .query((row, n) -> revokedOffice(row))
@@ -128,6 +144,7 @@ public class UnapprovedOfficeCharges {
   public void recordRevocation(long officeId) {
     jdbcClient
         .sql(REVOKED + " AND s.office_id = :office")
+        .params(REVOKED_PARAMS)
         .param("office", officeId)
         .query((row, n) -> revokedOffice(row))
         .optional()
@@ -147,6 +164,7 @@ public class UnapprovedOfficeCharges {
                     + """
                        ) revoked WHERE incident_log.title = CAST(:title AS text) || revoked.office_id)
                 """)
+            .params(REVOKED_PARAMS)
             .param("now", Timestamp.from(now))
             .param("recovery", ReconciliationAlertService.AUTO_RECOVERED)
             .param("id", incidentId)
@@ -173,21 +191,25 @@ public class UnapprovedOfficeCharges {
         .update();
   }
 
-  public Set<Long> subscriptionIds() {
-    return new HashSet<>(
-        jdbcClient
-            .sql("SELECT subscription_id FROM (" + STOPPED + ") stopped")
-            .query(Long.class)
-            .list());
-  }
-
-  public Set<Long> subscriptionIdsWithoutCancellation(Instant now) {
-    return new HashSet<>(
-        jdbcClient
-            .sql("SELECT subscription_id FROM (" + STOPPED + " AND NOT " + CANCELLED + ") stopped")
-            .param("now", Timestamp.from(now))
-            .query(Long.class)
-            .list());
+  public StoppedSubscriptions stopped(Instant now) {
+    Set<Long> all = new HashSet<>();
+    Set<Long> withoutCancellation = new HashSet<>();
+    jdbcClient
+        .sql(
+            "SELECT s.id, "
+                + CANCELLED
+                + " AS cancelled FROM (SELECT subscription_id AS id FROM ("
+                + STOPPED
+                + ") stopped) s")
+        .param("now", Timestamp.from(now))
+        .query(
+            row -> {
+              all.add(row.getLong("id"));
+              if (!row.getBoolean("cancelled")) {
+                withoutCancellation.add(row.getLong("id"));
+              }
+            });
+    return new StoppedSubscriptions(all, withoutCancellation);
   }
 
   public boolean refuses(long subscriptionId) {
@@ -219,8 +241,7 @@ public class UnapprovedOfficeCharges {
         row.getLong("office_id"),
         row.getString("subscription_status"),
         row.getTimestamp("revoked_at").toInstant(),
-        row.getBoolean("sending")
-            || new HeldChargeOrders(jdbcClient).onSubscription(row.getLong("subscription_id")));
+        row.getBoolean("sending"));
   }
 
   private static StoppedCharge stoppedCharge(ResultSet row) throws SQLException {

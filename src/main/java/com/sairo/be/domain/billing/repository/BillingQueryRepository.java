@@ -1,5 +1,6 @@
 package com.sairo.be.domain.billing.repository;
 
+import com.sairo.be.domain.billing.service.FailureCategories;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Collection;
@@ -7,7 +8,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -50,8 +50,8 @@ public class BillingQueryRepository {
     return new UnapprovedOfficeCharges(jdbcClient).refuses(subscriptionId);
   }
 
-  public Set<Long> subscriptionsStoppedByUnapprovedOfficeWithoutCancellation(Instant now) {
-    return new UnapprovedOfficeCharges(jdbcClient).subscriptionIdsWithoutCancellation(now);
+  public UnapprovedOfficeCharges.StoppedSubscriptions stoppedByUnapprovedOffice(Instant now) {
+    return new UnapprovedOfficeCharges(jdbcClient).stopped(now);
   }
 
   public Optional<Long> subscriptionIdOfOffice(long officeId) {
@@ -60,10 +60,6 @@ public class BillingQueryRepository {
         .param("officeId", officeId)
         .query(Long.class)
         .optional();
-  }
-
-  public Set<Long> subscriptionsStoppedByUnapprovedOffice() {
-    return new UnapprovedOfficeCharges(jdbcClient).subscriptionIds();
   }
 
   public boolean cancelledSince(long subscriptionId, Instant attemptedAt, Instant now) {
@@ -839,12 +835,15 @@ public class BillingQueryRepository {
             """
             SELECT i.id, i.status, i.next_retry_at,
                    (SELECT a.failure_category FROM billing_charge_attempt a
-                    WHERE a.invoice_id = i.id ORDER BY a.attempt_no DESC LIMIT 1) AS failure_category
+                    WHERE a.invoice_id = i.id
+                      AND a.failure_reason IS DISTINCT FROM CAST(:notSent AS text)
+                    ORDER BY a.attempt_no DESC LIMIT 1) AS failure_category
             FROM billing_invoice i
             WHERE i.office_id = :officeId
             ORDER BY i.billing_period_end DESC, i.id DESC LIMIT 1
             """)
         .param("officeId", officeId)
+        .param("notSent", FailureCategories.NOT_SENT)
         .query(
             (rs, n) ->
                 new LatestInvoiceRow(
