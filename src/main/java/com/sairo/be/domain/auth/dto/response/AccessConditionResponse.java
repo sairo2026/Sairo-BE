@@ -16,8 +16,9 @@ public record AccessConditionResponse(
     @Schema(description = "반환 기간 종료 시각") OffsetDateTime returnPeriodEndsAt,
     @Schema(
             description =
-                "PAYMENT_OVERDUE인 까닭. UNPAID는 미납으로 제한된 상태, SUBSCRIPTION_ENDED는 해지나 환불 등으로 구독이 끝난"
-                    + " 상태다. 다른 접근 상태에서는 null",
+                "PAYMENT_OVERDUE인 까닭이며 대표에게만 준다. UNPAID는 결제하지 못한 청구서가 있는 상태,"
+                    + " SUBSCRIPTION_ENDED는 낼 청구서 없이 구독이 끝난 상태다. 청구서가 없는 이용 제한, 결제 결과를 확인하는 중,"
+                    + " 직원, 다른 접근 상태에서는 null",
             allowableValues = {"UNPAID", "SUBSCRIPTION_ENDED"},
             nullable = true)
         String overdueReason,

@@ -783,6 +783,21 @@ public class BillingQueryRepository {
     return sum;
   }
 
+  public boolean hasOverdueInvoice(long officeId, Instant now) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM billing_invoice
+                 WHERE office_id = :officeId AND invoice_kind = 'SUBSCRIPTION' AND amount > 0
+                   AND status IN ('UNBILLED', 'FAILED') AND due_at <= :now)
+            """)
+        .param("officeId", officeId)
+        .param("now", Timestamp.from(now))
+        .query(Boolean.class)
+        .single();
+  }
+
   public boolean hasInProgressPayment(long officeId) {
     return hasInProgressInvoice(officeId) || new HeldChargeOrders(jdbcClient).onOffice(officeId);
   }

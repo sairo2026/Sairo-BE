@@ -9,6 +9,7 @@ import com.sairo.be.domain.auth.repository.AccessContextQueryRepository.Rejectio
 import com.sairo.be.domain.auth.repository.AccessContextQueryRepository.SubscriptionRow;
 import com.sairo.be.domain.auth.service.AccessJudgement.OverdueReason;
 import com.sairo.be.domain.auth.service.AccessJudgement.UnresolvedRejection;
+import com.sairo.be.global.port.OfficeOverdueInvoice;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -26,10 +27,15 @@ public class AccessContextService {
   public static final Duration RETURN_PERIOD = Duration.ofDays(30);
 
   private final AccessContextQueryRepository queryRepository;
+  private final OfficeOverdueInvoice overdueInvoice;
   private final Clock clock;
 
-  public AccessContextService(AccessContextQueryRepository queryRepository, Clock clock) {
+  public AccessContextService(
+      AccessContextQueryRepository queryRepository,
+      OfficeOverdueInvoice overdueInvoice,
+      Clock clock) {
     this.queryRepository = queryRepository;
+    this.overdueInvoice = overdueInvoice;
     this.clock = clock;
   }
 
@@ -62,7 +68,7 @@ public class AccessContextService {
               row.pastDueSince() == null ? null : row.pastDueSince().plus(GRACE_PERIOD),
               null,
               null);
-      case "PAST_DUE_RESTRICTED" -> overdue(officeId, role, null, OverdueReason.UNPAID);
+      case "PAST_DUE_RESTRICTED" -> overdue(officeId, role, null, null);
       case "SUSPENDED" ->
           approvedResult(
               AccessCondition.AUTH_REVOKED, officeId, role, null, null, "REVERIFICATION_SUSPENDED");
@@ -80,7 +86,7 @@ public class AccessContextService {
   }
 
   private AccessJudgement overdue(
-      Long officeId, String role, Instant returnPeriodEndsAt, OverdueReason reason) {
+      Long officeId, String role, Instant returnPeriodEndsAt, OverdueReason withoutInvoice) {
     return new AccessJudgement(
         AccessCondition.PAYMENT_OVERDUE,
         officeId,
@@ -90,9 +96,20 @@ public class AccessContextService {
         null,
         null,
         returnPeriodEndsAt,
-        reason,
+        overdueReason(officeId, role, withoutInvoice),
         null,
         null);
+  }
+
+  private OverdueReason overdueReason(Long officeId, String role, OverdueReason withoutInvoice) {
+    if (!"OWNER".equals(role)) {
+      return null;
+    }
+    return switch (overdueInvoice.state(officeId)) {
+      case UNPAID -> OverdueReason.UNPAID;
+      case UNDETERMINED -> null;
+      case NONE -> withoutInvoice;
+    };
   }
 
   private AccessJudgement approvedResult(
