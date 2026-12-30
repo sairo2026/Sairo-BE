@@ -386,7 +386,7 @@ if (( ! has_base || ! has_head )); then
   exit 1
 fi
 # Diagnostic pair only. Clone from disk after index creation, never warm the measured
-# database with the index build. Require exactly the isolated additive index difference.
+# database with the index build. Keep all baseline indexes and check each added definition.
 if [[ "$DIAGNOSTICS" == true && "$TRIAL_ORDER" == s,t ]]; then
   [[ "$PGHOST" == 127.0.0.1 ]] || exit 1
   psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_trial_1 TEMPLATE sairo" || exit 1
@@ -394,11 +394,17 @@ if [[ "$DIAGNOSTICS" == true && "$TRIAL_ORDER" == s,t ]]; then
     -f "$HEAD_DIR/tools/perf/require-property-fixture.sql" \
     -c "CREATE INDEX CONCURRENTLY ix_contract_active_office_count ON public.contract (office_id) WHERE duplicate_excluded_at IS NULL" \
     -c "SELECT pg_relation_size('public.ix_contract_active_office_count')" > "$PUBLISH/contract-index-size.txt" || exit 1
+  psql -X -v ON_ERROR_STOP=1 -v isolated_perf=1 -d sairo \
+    -f "$HEAD_DIR/tools/perf/build-property-name.sql" > "$PUBLISH/property-index-check.txt" || exit 1
   index_definitions sairo > "$PUBLISH/indexes-contract.txt" || exit 1
-  sed '/^ix_contract_active_office_count|/d' "$PUBLISH/indexes-contract.txt" | cmp - "$PUBLISH/indexes-base.txt" || exit 1
+  sed -e '/^ix_contract_active_office_count|/d' -e '/^ix_property_office_name_active|/d' \
+    -e '/^ix_property_office_name_archived|/d' "$PUBLISH/indexes-contract.txt" | cmp - "$PUBLISH/indexes-base.txt" || exit 1
+  for state in active archived; do
+    grep -Fq "ix_property_office_name_${state}|true|true|" "$PUBLISH/indexes-contract.txt" || exit 1
+  done
   grep -Fxq 'ix_contract_active_office_count|true|true|CREATE INDEX ix_contract_active_office_count ON public.contract USING btree (office_id) WHERE (duplicate_excluded_at IS NULL)' "$PUBLISH/indexes-contract.txt" || exit 1
   psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_trial_2 TEMPLATE sairo" || exit 1
-  psql -X -v ON_ERROR_STOP=1 -d sairo -c "DROP INDEX public.ix_contract_active_office_count" || exit 1
+  psql -X -v ON_ERROR_STOP=1 -d sairo -c "DROP INDEX public.ix_contract_active_office_count, public.ix_property_office_name_active, public.ix_property_office_name_archived" || exit 1
   index_definitions sairo | cmp - "$PUBLISH/indexes-base.txt" || exit 1
 else
   for i in "${!ORDER[@]}"; do
