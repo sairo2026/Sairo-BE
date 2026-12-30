@@ -27,7 +27,8 @@ class DemandMatchMigrationIntegrationTest extends CustomerIntegrationTestBase {
           "ix_property_office_listed_updated",
           "ix_property_office_name_active",
           "ix_property_office_name_archived",
-          "ix_property_office_building_key");
+          "ix_property_office_building_key",
+          "ix_customer_consultation_revision_consultation");
 
   @Autowired private PlatformTransactionManager transactions;
 
@@ -35,7 +36,8 @@ class DemandMatchMigrationIntegrationTest extends CustomerIntegrationTestBase {
     return List.of(
         indexStep("V133__index_property_photo_order.sql"),
         indexStep("V134__match_demand_with_property.sql"),
-        indexStep("V136__index_property_name_list.sql"));
+        indexStep("V136__index_property_name_list.sql"),
+        indexStep("V138__index_consultation_revision_parent.sql"));
   }
 
   private static String indexStep(String file) throws IOException {
@@ -127,6 +129,16 @@ class DemandMatchMigrationIntegrationTest extends CustomerIntegrationTestBase {
           assertThatThrownBy(() -> jdbcTemplate.execute(steps.get(2)))
               .isInstanceOf(DataAccessException.class)
               .hasMessageContaining("ix_property_office_building_key");
+        });
+    rolledBack(
+        () -> {
+          jdbcTemplate.execute("DROP INDEX public.ix_customer_consultation_revision_consultation");
+          jdbcTemplate.execute(
+              "CREATE INDEX ix_customer_consultation_revision_consultation"
+                  + " ON public.customer_consultation_revision (consultation_id DESC)");
+          assertThatThrownBy(() -> jdbcTemplate.execute(steps.get(3)))
+              .isInstanceOf(DataAccessException.class)
+              .hasMessageContaining("ix_customer_consultation_revision_consultation");
         });
   }
 }

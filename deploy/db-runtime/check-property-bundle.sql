@@ -1,13 +1,14 @@
 BEGIN TRANSACTION READ ONLY;
 SET LOCAL statement_timeout = '10s';
-SELECT '이전 5개 적용' AS item, count(*) = 5 AS ok FROM public.flyway_schema_history
-  WHERE success AND version IN ('133','134','135','136','137')
+SELECT '이전 6개 적용' AS item, count(*) = 6 AS ok FROM public.flyway_schema_history
+  WHERE success AND version IN ('133','134','135','136','137','138')
 UNION ALL SELECT '실패한 이전 없음', NOT EXISTS (SELECT FROM public.flyway_schema_history WHERE NOT success)
-UNION ALL SELECT '색인 9개 유효', count(*) = 9 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+UNION ALL SELECT '색인 10개 유효', count(*) = 10 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
   WHERE c.relnamespace = 'public'::regnamespace AND i.indisvalid AND i.indisready AND c.relname IN (
     'ix_property_office_name_active','ix_property_office_name_archived','ix_property_office_building_key',
     'ix_property_office_listed_updated','ix_property_building_name_trgm','ix_property_photo_property_order',
-    'ix_customer_demand_region_condition','ix_customer_demand_condition_office_recent','ix_property_offer_property_status')
+    'ix_customer_demand_region_condition','ix_customer_demand_condition_office_recent','ix_property_offer_property_status',
+    'ix_customer_consultation_revision_consultation')
 UNION ALL SELECT '검사 조건 2개 검증', count(*) = 2 FROM pg_constraint
   WHERE convalidated AND conname IN ('ck_customer_demand_condition_end','ck_property_area_source')
 UNION ALL SELECT '조건의 사무소가 고객과 같음', NOT EXISTS (

@@ -640,13 +640,15 @@ fi
 property_tail=$(migrator -c "
     SELECT coalesce(string_agg(version, ' ' ORDER BY installed_rank), '')
     FROM public.flyway_schema_history
-    WHERE success AND version IN ('133', '134', '135', '136', '137')")
+    WHERE success AND version IN ('133', '134', '135', '136', '137', '138')")
 case "$property_tail" in
-    ''|'133'|'133 134'|'133 134 135'|'133 134 135 136'|'133 134 135 136 137') ;;
+    ''|'133'|'133 134'|'133 134 135'|'133 134 135 136'|'133 134 135 136 137'|\
+    '133 134 135 136 137 138') ;;
     *) echo "Unexpected property bundle history: $property_tail" >&2; exit 1 ;;
 esac
 [[ -z "$property_tail" || "$v132_installed" == 1 ]]
 v137_sql="$workdir/../../src/main/resources/db/migration/V137__end_demand_condition_and_keep_area_source.sql"
+v138_sql="$workdir/../../src/main/resources/db/migration/V138__index_consultation_revision_parent.sql"
 for version in $property_tail; do
     expect_sql t migrator < "$workdir/verify-v$version.sql"
 done
@@ -667,7 +669,7 @@ expect_property_bundle_ok() {
         return 1
     fi
 }
-if [[ "$property_tail" == *137 ]]; then
+if [[ "$property_tail" == *138 ]]; then
     expect_property_bundle_ok
     migrator -c "ALTER TABLE public.customer_demand_condition DISABLE TRIGGER customer_demand_condition_office"
     expect_sql f migrator < "$workdir/verify-v134.sql"
@@ -680,11 +682,38 @@ if [[ "$property_tail" == *137 ]]; then
     sql boundary_admin isolated-admin -c "UPDATE pg_catalog.pg_index SET indisvalid = false
         WHERE indexrelid = 'public.ix_property_photo_property_order'::regclass"
     expect_sql f migrator < "$workdir/verify-v133.sql"
-    expect_property_bundle_false '색인 9개 유효'
+    expect_property_bundle_false '색인 10개 유효'
     migrator < "$workdir/build-v133.sql"
     expect_sql t migrator < "$workdir/verify-v133.sql"
     expect_property_bundle_ok
-    echo "SQL_PASS V133-V137 objects and the post-deploy read check detect each broken state"
+    migrator -c "DROP INDEX public.ix_customer_consultation_revision_consultation"
+    expect_sql f migrator < "$workdir/verify-v138.sql"
+    expect_property_bundle_false '색인 10개 유효'
+    migrator -c "BEGIN; LOCK TABLE public.customer_consultation_revision IN ROW EXCLUSIVE MODE;
+        SELECT pg_sleep(20); COMMIT" >/dev/null &
+    revision_writer=$!
+    for _ in $(seq 1 50); do
+        [[ $(migrator -c "SELECT count(*) FROM pg_locks WHERE granted AND mode = 'RowExclusiveLock'
+            AND relation = 'public.customer_consultation_revision'::regclass") == 0 ]] || break
+        sleep 0.2
+    done
+    if migrator < "$workdir/build-v138.sql"; then
+        echo "V138 online build unexpectedly finished while a writer was open" >&2
+        exit 1
+    fi
+    expect_sql t migrator -c "SELECT NOT indisvalid FROM pg_index
+        WHERE indexrelid = 'public.ix_customer_consultation_revision_consultation'::regclass"
+    expect_sql f migrator < "$workdir/verify-v138.sql"
+    expect_property_bundle_false '색인 10개 유효'
+    if { echo 'BEGIN;'; cat "$v138_sql"; echo 'COMMIT;'; } | migrator; then
+        echo "V138 migration accepted an invalid index" >&2
+        exit 1
+    fi
+    wait "$revision_writer"
+    migrator < "$workdir/build-v138.sql"
+    expect_sql t migrator < "$workdir/verify-v138.sql"
+    expect_property_bundle_ok
+    echo "SQL_PASS V133-V138 objects and the post-deploy read check detect each broken state"
 fi
 
 v128_installed=$(migrator -c "
@@ -944,7 +973,7 @@ if [[ $role_relation_migration == 1 ]]; then
     [[ $(role_relation) == f ]]
     [[ $(migrator < "$workdir/verify-v101.sql") == t ]]
     echo "SQL_PASS V101 role relation follows member and operator runtime writes"
-    if [[ "$property_tail" == *137 ]]; then
+    if [[ "$property_tail" == *138 ]]; then
         probe_condition=$(sql sairo_member_runtime isolated-member -c "
             INSERT INTO public.customer_demand_condition (customer_id, deal_type)
             VALUES ($probe_customer, 'SALE') RETURNING id" | head -n 1)
@@ -977,7 +1006,7 @@ if [[ $role_relation_migration == 1 ]]; then
           AND column_name = 'has_role_relation'") == 0 ]]
     { echo 'BEGIN;'; cat "$workdir/../../src/main/resources/db/migration/V101__track_customer_role_relation.sql"; echo 'COMMIT;'; } | migrator
     [[ $(migrator < "$workdir/verify-v101.sql") == t ]]
-    if [[ "$property_tail" == *137 ]]; then
+    if [[ "$property_tail" == *138 ]]; then
         expect_sql f migrator < "$workdir/verify-v137.sql"
         sed -n '/^CREATE OR REPLACE FUNCTION public.sairo_sync_customer_role_relation/,/^\$\$;/p' \
             "$v137_sql" | migrator
@@ -1404,9 +1433,10 @@ property_columns_absent="SELECT NOT EXISTS (
     AND to_regclass('public.ix_property_office_name_archived') IS NULL
     AND to_regclass('public.ix_property_office_building_key') IS NULL
     AND to_regclass('public.ix_property_offer_property_status') IS NULL
+    AND to_regclass('public.ix_customer_consultation_revision_consultation') IS NULL
     AND to_regprocedure('public.sairo_set_demand_condition_office()') IS NULL
     AND to_regprocedure('public.sairo_demand_condition_deleted_changed()') IS NULL"
-if [[ "$property_tail" == *137 ]]; then
+if [[ "$property_tail" == *137* ]]; then
     expect_tail_refusal 137 'V137 ended condition or area source data exists' <<'SQL'
 INSERT INTO public.customer (office_id, name, managing_membership_id, data_source,
     data_purpose, retention_until)
@@ -1654,7 +1684,7 @@ for version in $property_tail; do
     expect_sql t migrator < "$workdir/verify-v$version.sql"
     echo "ROLLBACK_PASS V$version isolated reversal, deferred reapplication and online build"
 done
-if [[ "$property_tail" == *137 ]]; then
+if [[ "$property_tail" == *138 ]]; then
     expect_property_bundle_ok
 fi
 
