@@ -1,5 +1,6 @@
 package com.sairo.be.domain.ops.controller;
 
+import static com.sairo.be.support.AuthFlowSupport.json;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -10,6 +11,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -33,6 +35,7 @@ import com.sairo.be.support.OpsConsoleTestBase;
 import com.sairo.be.support.fixture.TestData;
 import com.zaxxer.hikari.HikariDataSource;
 import jakarta.servlet.http.Cookie;
+import java.sql.Connection;
 import java.sql.DriverManager;
 import java.time.Clock;
 import java.time.Duration;
@@ -41,7 +44,9 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -63,6 +68,7 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.TransactionSystemException;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
 class DeletionSingleTransactionIntegrationTest extends OpsConsoleTestBase {
@@ -147,14 +153,31 @@ class DeletionSingleTransactionIntegrationTest extends OpsConsoleTestBase {
   }
 
   private void verifyExport(String result) throws Exception {
-    post(
-            QUEUE + queueId + "/verify",
-            "{\"storageResult\":\"SUCCESS\",\"searchIndexResult\":\"SUCCESS\",\"fileResult\":"
-                + "\"SUCCESS\",\"temporaryExportResult\":\""
-                + result
-                + "\",\"evidence\":\"대조 기록\"}",
-            steppedUp(operator("검증담당", OperatorRole.PRIVACY)))
-        .andExpect(status().isOk());
+    verifyResults("SUCCESS", result).andExpect(status().isOk());
+  }
+
+  private ResultActions verifyResults(String storageResult, String exportResult) throws Exception {
+    return post(
+        QUEUE + queueId + "/verify",
+        "{\"storageResult\":\""
+            + storageResult
+            + "\",\"searchIndexResult\":\"SUCCESS\",\"fileResult\":"
+            + "\"SUCCESS\",\"temporaryExportResult\":\""
+            + exportResult
+            + "\",\"evidence\":\"대조 기록\"}",
+        steppedUp(operator("검증담당", OperatorRole.PRIVACY)));
+  }
+
+  private JsonNode read(String path) throws Exception {
+    return json(mockMvc.perform(get(path).cookie(cookie)).andExpect(status().isOk()).andReturn());
+  }
+
+  private JsonNode detail() throws Exception {
+    return read(QUEUE + queueId);
+  }
+
+  private JsonNode previewed() throws Exception {
+    return read(QUEUE + queueId + "/preview");
   }
 
   private Map<String, Object> queue() {
@@ -370,6 +393,11 @@ class DeletionSingleTransactionIntegrationTest extends OpsConsoleTestBase {
   }
 
   private OpsDeletionQueueService server(PlatformTransactionManager transactions, Clock time) {
+    return server(transactions, time, Duration.ofSeconds(30));
+  }
+
+  private OpsDeletionQueueService server(
+      PlatformTransactionManager transactions, Clock time, Duration limit) {
     return new OpsDeletionQueueService(
         repository,
         targets,
@@ -421,7 +449,13 @@ class DeletionSingleTransactionIntegrationTest extends OpsConsoleTestBase {
     assertUntouched();
     assertThat(executedAudits()).isEqualTo(1);
 
-    verifyExport("FAILED");
+    assertError(verifyResults("SUCCESS", "SUCCESS"), ErrorCode.VERIFICATION_INCOMPLETE);
+    assertError(verifyResults("EXCLUDED", "SUCCESS"), ErrorCode.VERIFICATION_INCOMPLETE);
+    assertError(verifyResults("SUCCESS", "FAILED"), ErrorCode.VERIFICATION_INCOMPLETE);
+    assertThat(queue()).containsEntry("result", null).containsEntry("storage_result", "FAILED");
+    verifyResults("FAILED", "SUCCESS")
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.result").value("FAILED"));
     execute(cookie)
         .andExpect(status().isAccepted())
         .andExpect(jsonPath("$.storageResult").value("SUCCESS"))
@@ -450,7 +484,8 @@ class DeletionSingleTransactionIntegrationTest extends OpsConsoleTestBase {
           }
         };
 
-    assertThatThrownBy(() -> server(unreachable, clock).execute(operator.id(), queueId, session()))
+    OpsDeletionQueueService server = server(unreachable, clock, Duration.ofSeconds(1));
+    assertThatThrownBy(() -> server.execute(operator.id(), queueId, session()))
         .isInstanceOf(TransactionSystemException.class);
 
     assertPurgedAndRecorded(0);
@@ -523,7 +558,13 @@ class DeletionSingleTransactionIntegrationTest extends OpsConsoleTestBase {
     assertThat(response.temporaryExportResult()).isEqualTo("PENDING");
     assertPurgedAndRecorded(0);
     verify(storage, never()).delete(anyString());
+    String reason = "파기 건 " + held.get() + "번의 보류(";
+    for (JsonNode shown : List.of(detail(), previewed())) {
+      assertThat(shown.get("holdReasons")).hasSize(1);
+      assertThat(shown.get("holdReasons").get(0).asString()).startsWith(reason).endsWith("분쟁");
+    }
     jdbcTemplate.update("DELETE FROM deletion_queue WHERE id = ?", held.get());
+    assertThat(detail().get("holdReasons")).isEmpty();
     finishFilesByRetry();
   }
 
@@ -562,5 +603,258 @@ class DeletionSingleTransactionIntegrationTest extends OpsConsoleTestBase {
     assertLocked();
     assertPurgedAndRecorded(1);
     verify(storage, times(1)).delete(exportKey);
+  }
+
+  private record ClosedOffice(long queueId, String fileKey, long exportId) {}
+
+  private ClosedOffice closedOffice() {
+    TestData.Staff owner = staff(OfficeMembershipRole.OWNER);
+    long officeId = owner.office().getId();
+    String key = "exports/closed-" + System.nanoTime() + ".zip";
+    storage.put(key, new byte[] {1, 2, 3}, "application/zip");
+    long exportId =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO export_job (office_id, created_by_membership_id, scope, status,"
+                + " file_object_key, file_expires_at) VALUES (?, ?, 'FULL', 'COMPLETED', ?, now() +"
+                + " interval '1 day') RETURNING id",
+            Long.class,
+            officeId,
+            owner.membership().getId(),
+            key);
+    jdbcTemplate.update(
+        "UPDATE office SET closed_at = now() - interval '60 days' WHERE id = ?", officeId);
+    long id =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO deletion_queue (target_type, target_id, office_id, reason, scheduled_at)"
+                + " VALUES ('OFFICE_DATA', ?, ?, '사무소 종료', now() - interval '1 hour') RETURNING"
+                + " id",
+            Long.class,
+            officeId,
+            officeId);
+    return new ClosedOffice(id, key, exportId);
+  }
+
+  private abstract class OverlappingPurge extends Transactions implements AutoCloseable {
+
+    final ClosedOffice other = closedOffice();
+    private final Connection outside;
+    private final ExecutorService pool = Executors.newSingleThreadExecutor();
+    private final int releaseAfterAttempts;
+    private Future<ResultActions> running;
+    private int attempts;
+
+    OverlappingPurge(int releaseAfterAttempts) throws Exception {
+      super(transaction.getTransactionManager());
+      this.releaseAfterAttempts = releaseAfterAttempts;
+      outside =
+          DriverManager.getConnection(
+              connectionDetails.getJdbcUrl(),
+              connectionDetails.getUsername(),
+              connectionDetails.getPassword());
+      outside.setAutoCommit(false);
+    }
+
+    void startOther() {
+      JdbcTemplate blocker = new JdbcTemplate(new SingleConnectionDataSource(outside, true));
+      Lock file = Lock.row("export_job", other.exportId());
+      file.hold(blocker);
+      Cookie session = steppedUp(operator("다른담당", OperatorRole.PRIVACY));
+      running = pool.submit(() -> post(QUEUE + other.queueId() + "/execute", "", session));
+      LockWaits.awaitWaiter(blocker, running, file);
+    }
+
+    @Override
+    public TransactionStatus getTransaction(TransactionDefinition definition) {
+      if (running != null && ++attempts == releaseAfterAttempts) {
+        finishOther();
+      }
+      return super.getTransaction(definition);
+    }
+
+    void finishOther() {
+      try {
+        outside.rollback();
+        running
+            .get(60, TimeUnit.SECONDS)
+            .andExpect(status().isAccepted())
+            .andExpect(jsonPath("$.storageResult").value("SUCCESS"))
+            .andExpect(jsonPath("$.fileResult").value("SUCCESS"));
+      } catch (Exception e) {
+        throw new IllegalStateException(e);
+      }
+    }
+
+    boolean otherStillRunning() {
+      return !running.isDone();
+    }
+
+    @Override
+    public void close() throws Exception {
+      outside.close();
+      pool.shutdown();
+      assertThat(pool.awaitTermination(60, TimeUnit.SECONDS)).isTrue();
+    }
+  }
+
+  private OverlappingPurge overlapping(boolean committed, int releaseAfterAttempts)
+      throws Exception {
+    return new OverlappingPurge(releaseAfterAttempts) {
+      @Override
+      void commitPurge(TransactionStatus status) {
+        if (committed) {
+          delegate.commit(status);
+        } else {
+          delegate.rollback(status);
+        }
+        startOther();
+        if (!committed) {
+          throw new TransactionSystemException("파기 되돌림");
+        }
+      }
+    };
+  }
+
+  private static final int NEVER = Integer.MAX_VALUE;
+
+  @Test
+  void 다른_사무소의_긴_파기가_보류_잠금을_쥐어도_끝나기를_기다려_파일까지_지운다() throws Exception {
+    ClosedOffice own = closedOffice();
+    try (OverlappingPurge overlap = overlapping(true, 4)) {
+      var response = server(overlap, clock).execute(operator.id(), own.queueId(), session());
+
+      assertThat(response.storageResult()).isEqualTo("SUCCESS");
+      assertThat(response.fileResult()).isEqualTo("SUCCESS");
+      assertThat(storage.find(own.fileKey())).isEmpty();
+      assertThat(storage.find(overlap.other.fileKey())).isEmpty();
+    }
+  }
+
+  @Test
+  void 다른_사무소의_긴_파기가_보류_잠금을_쥐어도_되돌아간_파기의_실패를_기록한다() throws Exception {
+    try (OverlappingPurge overlap = overlapping(false, 4)) {
+      var response = server(overlap, clock).execute(operator.id(), queueId, session());
+
+      assertThat(response.storageResult()).isEqualTo("FAILED");
+      assertThat(personalDataLeft()).isTrue();
+      assertThat(storage.find(exportKey)).isPresent();
+      assertThat(queue()).containsEntry("storage_result", "FAILED");
+      assertThat(executedAudits()).isEqualTo(1);
+    }
+  }
+
+  @Test
+  void 다른_파기가_끝까지_비켜_주지_않으면_파일은_대기로_남기고_나중에_다시_실행해_지운다() throws Exception {
+    try (OverlappingPurge overlap = overlapping(true, NEVER)) {
+      var response =
+          server(overlap, clock, Duration.ofSeconds(2)).execute(operator.id(), queueId, session());
+
+      assertThat(overlap.otherStillRunning()).isTrue();
+      assertThat(response.storageResult()).isEqualTo("SUCCESS");
+      assertThat(response.temporaryExportResult()).isEqualTo("PENDING");
+      assertPurgedAndRecorded(0);
+      verify(storage, never()).delete(exportKey);
+      assertThat(detail().get("holdReasons")).isEmpty();
+    }
+    finishFilesByRetry();
+  }
+
+  @Test
+  void 다른_파기가_끝까지_비켜_주지_않아도_되돌아간_파기의_실패는_반드시_남긴다() throws Exception {
+    try (OverlappingPurge overlap = overlapping(false, NEVER)) {
+      var response =
+          server(overlap, clock, Duration.ofSeconds(2)).execute(operator.id(), queueId, session());
+
+      assertThat(overlap.otherStillRunning()).isTrue();
+      assertThat(response.storageResult()).isEqualTo("FAILED");
+      assertThat(personalDataLeft()).isTrue();
+      assertThat(queue()).containsEntry("storage_result", "FAILED");
+      assertThat(executedAudits()).isEqualTo(1);
+    }
+  }
+
+  private Transactions afterCommit(boolean responseLost, boolean committed, Callable<?> between) {
+    return new Transactions(transaction.getTransactionManager()) {
+      @Override
+      void commitPurge(TransactionStatus status) {
+        if (committed) {
+          delegate.commit(status);
+        } else {
+          delegate.rollback(status);
+        }
+        try {
+          between.call();
+        } catch (Exception e) {
+          throw new IllegalStateException(e);
+        }
+        if (responseLost) {
+          throw new TransactionSystemException("커밋 응답 유실");
+        }
+      }
+    };
+  }
+
+  @Test
+  void 되돌아간_뒤_다른_운영자가_미리보기로_건수를_고쳐도_실패를_기록한다() throws Exception {
+    Transactions transactions = afterCommit(true, false, this::previewed);
+
+    var response = server(transactions, clock).execute(operator.id(), queueId, session());
+
+    assertThat(response.storageResult()).isEqualTo("FAILED");
+    assertUntouched();
+    assertThat(queue()).containsEntry("target_count", 2L).containsEntry("storage_result", "FAILED");
+    assertThat(executedAudits()).isEqualTo(1);
+  }
+
+  @Test
+  void 파일을_지우기_전에_다른_운영자가_실패로_검증했으면_그_검증_결과로_답한다() throws Exception {
+    Transactions transactions =
+        afterCommit(
+            false,
+            true,
+            () -> {
+              verifyExport("FAILED");
+              return null;
+            });
+
+    var response = server(transactions, clock).execute(operator.id(), queueId, session());
+
+    assertThat(response.result()).isEqualTo("FAILED");
+    assertThat(response.temporaryExportResult()).isEqualTo("FAILED");
+    assertThat(response.retryCount()).isZero();
+    verify(storage, never()).delete(anyString());
+  }
+
+  private void answersWithOwnResultAfterRetryByAnother(boolean responseLost) throws Exception {
+    Operator other = operator("다른담당", OperatorRole.PRIVACY);
+    Transactions transactions =
+        afterCommit(
+            responseLost,
+            true,
+            () -> {
+              verifyExport("FAILED");
+              return execute(steppedUp(other)).andExpect(status().isAccepted());
+            });
+
+    var response = server(transactions, clock).execute(operator.id(), queueId, session());
+
+    assertThat(response.result()).isNull();
+    assertThat(response.storageResult()).isEqualTo("SUCCESS");
+    assertThat(response.temporaryExportResult()).isEqualTo("PENDING");
+    assertThat(response.retryCount()).isZero();
+    assertThat(queue())
+        .containsEntry("executed_by_operator_id", other.id())
+        .containsEntry("temporary_export_result", "SUCCESS")
+        .containsEntry("retry_count", 1);
+    verify(storage, times(1)).delete(exportKey);
+  }
+
+  @Test
+  void 파일을_지우기_전에_다른_운영자가_다시_실행했으면_남의_결과가_아니라_처음_실행의_결과로_답한다() throws Exception {
+    answersWithOwnResultAfterRetryByAnother(false);
+  }
+
+  @Test
+  void 커밋_응답을_잃은_사이_다른_운영자가_다시_실행했어도_처음_실행의_결과로_답한다() throws Exception {
+    answersWithOwnResultAfterRetryByAnother(true);
   }
 }

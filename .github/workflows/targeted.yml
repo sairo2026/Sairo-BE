@@ -51,26 +51,6 @@ jobs:
         env:
           TARGETED_TESTS: |
             *DeletionSingleTransaction*
-            *StoredFileRetention*
-            *domain.legal.*
-            *OpsDeletionQueue*
-            *OpsStepUp*
-            *OpsFileRetention*
-            *OpsSystemIntegrationTest
-            *OpsConsole*
-            *OperatorDecisionGuardTest
-            *OperatorRegistrationReviewIntegrationTest
-            *LaunchScenarioOpsIntegrationTest
-            *ReconciliationAlert*
-            *DeletionEffect*
-            *PrivacyRetention*
-            *LaunchScenarioClosureIntegrationTest
-            *OperatorIndependentPoolIntegrationTest
-            *Withdrawal*
-            *DatabaseRuntime*
-            *MigrateProfileContextTest
-            *OpenApiDocumentationTest
-            *ArchitectureConventionTest
         run: |
           set -euo pipefail
           args=()
