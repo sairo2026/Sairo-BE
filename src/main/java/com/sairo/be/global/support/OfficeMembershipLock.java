@@ -35,6 +35,10 @@ public class OfficeMembershipLock {
     new TreeSet<>(officeIds).forEach(this::lockShared);
   }
 
+  public boolean tryLockShared(Long officeId) {
+    return advisoryLock.tryLockSharedForTransaction(key(officeId));
+  }
+
   static String key(Long officeId) {
     return LOCK_PREFIX + officeId;
   }

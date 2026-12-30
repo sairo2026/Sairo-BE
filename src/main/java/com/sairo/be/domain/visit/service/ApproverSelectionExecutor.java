@@ -200,12 +200,14 @@ public class ApproverSelectionExecutor {
       throw new BusinessException(ErrorCode.VISIT_REQUEST_INVALID_STATE);
     }
     Long coordinationId = previewCoordination.getId();
-    Set<Long> offices = locks.offices(coordinationsToLock(coordinationId, in.approvalId()));
+    Long replacedItemId = preview.getReplacesScheduleItemId();
+    Set<Long> offices =
+        locks.offices(coordinationsToLock(coordinationId, in.approvalId(), replacedItemId));
     locks.approvals(List.of(in.approvalId()));
     boolean unchanged =
         locks.coordinations(
             offices,
-            coordinationsToLock(coordinationId, in.approvalId()),
+            coordinationsToLock(coordinationId, in.approvalId(), replacedItemId),
             coordinationId,
             ScheduleLockKeys.property(
                 previewCandidate.getPropertyOfficeId(), previewCandidate.getPropertyId()));
@@ -377,9 +379,12 @@ public class ApproverSelectionExecutor {
             closed));
   }
 
-  private Set<Long> coordinationsToLock(Long coordinationId, Long approvalId) {
+  private Set<Long> coordinationsToLock(Long coordinationId, Long approvalId, Long replacedItemId) {
     Set<Long> ids = new TreeSet<>(lockRepository.pendingOfApproval(approvalId));
     ids.add(coordinationId);
+    if (replacedItemId != null) {
+      ids.addAll(lockRepository.reopenedByItem(replacedItemId));
+    }
     return ids;
   }
 

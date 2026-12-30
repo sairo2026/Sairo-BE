@@ -118,7 +118,16 @@ public class CoordinationDisruptionService {
   public VisitCoordinationCancelResponse cancel(
       StaffPrincipal principal, Long coordinationId, long expectedVersion, JsonNode body) {
     String reason = optionalReason(body);
+    access.view(principal, coordinationId);
+    boolean unchanged =
+        locks.cancellation(
+            principal.officeId(),
+            coordinationId,
+            () -> lockRepository.reopenedByCoordination(coordinationId));
     VisitCoordination coordination = locked(principal, coordinationId, expectedVersion);
+    if (!unchanged) {
+      throw BusinessException.versionConflict(coordination.getVersion());
+    }
     if (coordination.getStatus().isFinished()) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }

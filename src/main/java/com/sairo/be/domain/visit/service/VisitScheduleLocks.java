@@ -12,6 +12,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Supplier;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
@@ -82,6 +83,21 @@ public class VisitScheduleLocks {
     entityManager.clear();
     repository.lockCoordinations(coordinationIds);
     return keys(repository.heads(coordinationIds), customerCoordinationId).equals(keys);
+  }
+
+  @Transactional(propagation = Propagation.MANDATORY)
+  public boolean cancellation(
+      Long officeId, Long coordinationId, Supplier<List<Long>> reopenedCoordinations) {
+    Set<Long> offices = offices(reopenedCoordinations.get(), officeId);
+    Set<Long> ids = new TreeSet<>(reopenedCoordinations.get());
+    ids.add(coordinationId);
+    if (!repository.heads(ids).stream().allMatch(head -> offices.contains(head.officeId()))) {
+      return false;
+    }
+    entityManager.flush();
+    entityManager.clear();
+    repository.lockCoordinations(ids);
+    return true;
   }
 
   private Set<String> keys(List<Head> heads, Long customerCoordinationId) {

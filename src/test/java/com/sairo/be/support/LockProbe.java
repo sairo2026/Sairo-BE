@@ -66,7 +66,7 @@ public final class LockProbe {
     }
   }
 
-  private boolean waitsForUs(Future<?> other) {
+  public boolean waitsForUs(Future<?> other) {
     boolean waiting = false;
     for (int i = 0; i < 100 && !waiting && !other.isDone(); i++) {
       jdbcTemplate.queryForList("SELECT pg_sleep(0.1)::text", String.class);

@@ -16,6 +16,7 @@ import com.sairo.be.domain.visit.repository.ScheduleResultRepository.HistoryInse
 import com.sairo.be.domain.visit.repository.ScheduleResultRepository.HistoryRow;
 import com.sairo.be.domain.visit.repository.ScheduleResultRepository.ItemHead;
 import com.sairo.be.domain.visit.repository.VisitCoordinationRepository;
+import com.sairo.be.domain.visit.repository.VisitLockRepository;
 import com.sairo.be.domain.visit.service.ScheduleStateService.ItemState;
 import com.sairo.be.global.config.VisitReviewProperties;
 import com.sairo.be.global.error.BusinessException;
@@ -53,6 +54,8 @@ public class ScheduleResultService {
   private final ScheduleItemRepository itemRepository;
   private final VisitCoordinationRepository coordinationRepository;
   private final ScheduleOutcomeService outcomeService;
+  private final VisitScheduleLocks locks;
+  private final VisitLockRepository lockRepository;
   private final ScheduleStateService stateService;
   private final MembershipNameRepository nameRepository;
   private final SettlementRecalculator settlementRecalculator;
@@ -65,6 +68,8 @@ public class ScheduleResultService {
       ScheduleItemRepository itemRepository,
       VisitCoordinationRepository coordinationRepository,
       ScheduleOutcomeService outcomeService,
+      VisitScheduleLocks locks,
+      VisitLockRepository lockRepository,
       ScheduleStateService stateService,
       MembershipNameRepository nameRepository,
       SettlementRecalculator settlementRecalculator,
@@ -75,6 +80,8 @@ public class ScheduleResultService {
     this.itemRepository = itemRepository;
     this.coordinationRepository = coordinationRepository;
     this.outcomeService = outcomeService;
+    this.locks = locks;
+    this.lockRepository = lockRepository;
     this.stateService = stateService;
     this.nameRepository = nameRepository;
     this.settlementRecalculator = settlementRecalculator;
@@ -104,8 +111,15 @@ public class ScheduleResultService {
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     Input input = parse(body, now);
     ItemHead preview = ownItem(principal, itemId);
+    access.view(principal, preview.coordinationId());
+    boolean unchanged =
+        !"CANCELLED".equals(input.result())
+            || locks.cancellation(
+                principal.officeId(),
+                preview.coordinationId(),
+                () -> lockRepository.reopenedByItem(itemId));
     VisitCoordination coordination = access.lock(principal, preview.coordinationId());
-    if (coordination.getVersion() != expectedVersion) {
+    if (!unchanged || coordination.getVersion() != expectedVersion) {
       throw BusinessException.versionConflict(coordination.getVersion());
     }
     ItemHead item =

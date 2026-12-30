@@ -114,6 +114,30 @@ public class VisitLockRepository {
         .list();
   }
 
+  public List<Long> reopenedByCoordination(Long coordinationId) {
+    return reopened("si.coordination_id = :id", coordinationId);
+  }
+
+  public List<Long> reopenedByItem(Long itemId) {
+    return reopened("si.id = :id", itemId);
+  }
+
+  private List<Long> reopened(String condition, Long id) {
+    return jdbcClient
+        .sql(
+            "SELECT DISTINCT r.coordination_id FROM visit_schedule_item si JOIN"
+                + " visit_candidate_property cp ON cp.id = si.candidate_property_id JOIN"
+                + " visit_request r ON r.property_id = cp.property_id AND r.status = 'TIME_CLOSED'"
+                + " AND r.requested_start_at < si.scheduled_end_at AND r.requested_end_at >"
+                + " si.scheduled_start_at WHERE "
+                + condition
+                + " AND si.result = 'SCHEDULED' AND si.confirmed_request_id IS NOT NULL ORDER BY"
+                + " r.coordination_id")
+        .param("id", id)
+        .query(Long.class)
+        .list();
+  }
+
   public List<Long> passedWhileRescheduling(long after, Instant now, int limit) {
     return jdbcClient
         .sql(

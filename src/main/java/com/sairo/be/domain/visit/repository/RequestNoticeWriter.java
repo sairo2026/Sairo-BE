@@ -1,6 +1,9 @@
 package com.sairo.be.domain.visit.repository;
 
 import com.sairo.be.domain.visit.entity.RequestNoticeType;
+import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import java.sql.Timestamp;
 import java.time.Instant;
 import org.springframework.context.annotation.Profile;
@@ -25,12 +28,15 @@ public class RequestNoticeWriter {
           + " FROM working)) ";
 
   private final JdbcClient jdbcClient;
+  private final OfficeMembershipLock officeLock;
 
-  public RequestNoticeWriter(JdbcClient jdbcClient) {
+  public RequestNoticeWriter(JdbcClient jdbcClient, OfficeMembershipLock officeLock) {
     this.jdbcClient = jdbcClient;
+    this.officeLock = officeLock;
   }
 
   public void record(Long requestId, RequestNoticeType type, Instant at) {
+    holdRecipients(requestId);
     jdbcClient
         .sql(
             RECIPIENTS
@@ -44,6 +50,7 @@ public class RequestNoticeWriter {
   }
 
   public void recordConditionChange(Long requestId) {
+    holdRecipients(requestId);
     jdbcClient
         .sql(
             RECIPIENTS
@@ -54,5 +61,17 @@ public class RequestNoticeWriter {
                 + " n.notice_type = 'CONDITION_CHANGE_IMPACT' AND n.read_at IS NULL)")
         .param("request", requestId)
         .update();
+  }
+
+  private void holdRecipients(Long requestId) {
+    jdbcClient
+        .sql(
+            "SELECT c.office_id FROM visit_request r JOIN visit_coordination c ON c.id ="
+                + " r.coordination_id WHERE r.id = :request FOR NO KEY UPDATE OF c SKIP LOCKED")
+        .param("request", requestId)
+        .query(Long.class)
+        .optional()
+        .filter(officeLock::tryLockShared)
+        .orElseThrow(() -> new BusinessException(ErrorCode.VERSION_CONFLICT));
   }
 }

@@ -41,6 +41,14 @@ public class AdvisoryLock {
         .listOfRows();
   }
 
+  public boolean tryLockSharedForTransaction(String key) {
+    return jdbcClient
+        .sql("SELECT pg_try_advisory_xact_lock_shared(hashtextextended(:key, 0))")
+        .param("key", key)
+        .query(Boolean.class)
+        .single();
+  }
+
   public void lockAllForTransaction(Collection<String> keys) {
     List<Long> hashes = new ArrayList<>();
     for (String key : keys) {
