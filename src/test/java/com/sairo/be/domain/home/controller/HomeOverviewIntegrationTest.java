@@ -471,6 +471,26 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
+  void 시각이_있는_업무가_많아도_연락과_중요_업무에서_종일_업무가_먼저_남는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long customer = insertCustomer(owner.office().getId(), owner.membership().getId(), "연락할 고객");
+    for (int i = 0; i < 21; i++) {
+      recontact(owner, customer, "시각 업무", today);
+    }
+    jdbcTemplate.update("UPDATE task SET due_time = '09:00', importance = 1");
+    recontact(owner, customer, "종일 업무", today);
+    jdbcTemplate.update("UPDATE task SET importance = 1");
+
+    JsonNode body = overview(cookieOf(owner), "");
+
+    assertThat(body.at("/recontact/items")).hasSize(20);
+    assertThat(body.at("/recontact/items/0/title").asString()).isEqualTo("종일 업무");
+    assertThat(body.at("/recontact/hasMore").booleanValue()).isTrue();
+    assertThat(body.get("priority")).hasSize(10);
+    assertThat(body.at("/priority/0/title").asString()).isEqualTo("종일 업무");
+  }
+
+  @Test
   void 중요한_업무는_지난_업무보다_먼저_나오고_한_번만_보인다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     task(owner, "오래된 업무", today.minusDays(9));

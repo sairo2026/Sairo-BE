@@ -312,7 +312,7 @@ public class HomeOverviewRepository {
         + condition
         + " AND t.due_date <= :today"
         + scope
-        + " ORDER BY t.due_date, t.due_time, t.id LIMIT "
+        + " ORDER BY t.due_date, t.due_time NULLS FIRST, t.id LIMIT "
         + limit
         + ")";
   }
