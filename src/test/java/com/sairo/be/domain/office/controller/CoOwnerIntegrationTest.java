@@ -15,6 +15,7 @@ import com.sairo.be.support.PropertyIntegrationTestBase;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.time.Instant;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -145,6 +146,74 @@ class CoOwnerIntegrationTest extends PropertyIntegrationTestBase {
         .andExpect(jsonPath("$.version").value(2));
     assertError(mockMvc.perform(authedGet(CONSENT_EVENTS, partnerCookie)), ErrorCode.FORBIDDEN);
     mockMvc.perform(authedGet(WORK_STATUS, partnerCookie)).andExpect(status().isOk());
+  }
+
+  private void release(String path) throws Exception {
+    switch (path) {
+      case "SUSPENDED_THEN_ENDED" -> {
+        mockMvc
+            .perform(jsonPostAs(target(partner) + "/suspend", "{}", ownerCookie))
+            .andExpect(status().isOk());
+        mockMvc.perform(deleteAs(target(partner), ownerCookie)).andExpect(status().isNoContent());
+      }
+      case "MEMBERSHIP_SUSPENDED" -> {
+        suspendMember(partner, ownerCookie).andExpect(status().isOk());
+        mockMvc
+            .perform(
+                jsonPostAs(
+                    "/api/memberships/" + partner.membership().getId() + "/reinstate",
+                    "{}",
+                    ownerCookie))
+            .andExpect(status().isOk());
+      }
+      default ->
+          mockMvc.perform(deleteAs(target(partner), ownerCookie)).andExpect(status().isNoContent());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"ENDED", "SUSPENDED_THEN_ENDED", "MEMBERSHIP_SUSPENDED"})
+  void 해제되기_전에_열어_둔_화면의_저장은_권한을_되살리지_않는다(String path) throws Exception {
+    grantStaff();
+    release(path);
+
+    for (String stale : List.of("1", "2", "3")) {
+      assertError(grant(partner, "\"STAFF\",\"CONSENT\"", stale), ErrorCode.VERSION_CONFLICT);
+    }
+
+    assertThat(storedStatus()).isEqualTo("ENDED");
+    assertError(mockMvc.perform(authedGet(WORK_STATUS, cookieOf(partner))), ErrorCode.FORBIDDEN);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"ENDED", "SUSPENDED_THEN_ENDED", "MEMBERSHIP_SUSPENDED"})
+  void 해제한_뒤_다시_지정해도_예전_버전은_맞지_않는다(String path) throws Exception {
+    grantStaff();
+    release(path);
+    grantStaff();
+
+    for (String stale : List.of("1", "2")) {
+      assertError(grant(partner, "\"STAFF\",\"CONSENT\"", stale), ErrorCode.VERSION_CONFLICT);
+    }
+    assertError(grant(partner, "\"CONSENT\"", null), ErrorCode.INVALID_REQUEST);
+
+    assertError(mockMvc.perform(authedGet(CONSENT_EVENTS, cookieOf(partner))), ErrorCode.FORBIDDEN);
+    String current =
+        jdbcTemplate.queryForObject(
+            "SELECT version::text FROM office_co_owner WHERE membership_id = ? AND status ="
+                + " 'ACTIVE'",
+            String.class,
+            partner.membership().getId());
+    grant(partner, "\"STAFF\",\"CONSENT\"", current).andExpect(status().isOk());
+  }
+
+  @Test
+  void 공동_대표인_적이_없는_구성원에게_버전을_보내면_지정하지_않는다() throws Exception {
+    assertError(grant(partner, "\"STAFF\"", "1"), ErrorCode.VERSION_CONFLICT);
+    assertError(grant(partner, "\"STAFF\"", "old"), ErrorCode.INVALID_REQUEST);
+
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM office_co_owner", Long.class))
+        .isZero();
   }
 
   @Test
