@@ -14,7 +14,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 @IntegrationTest
 class MemberPersonalRecordPurgeIntegrationTest extends CustomerIntegrationTestBase {
 
-  private static final List<String> TABLES = List.of("recent_record", "view_preference");
+  private static final List<String> TABLES =
+      List.of("recent_record", "view_preference", "office_record_scope_member");
 
   @Autowired private DeletionTargetService deletionTargets;
 
@@ -29,6 +30,11 @@ class MemberPersonalRecordPurgeIntegrationTest extends CustomerIntegrationTestBa
             + " VALUES (?, ?, 'calendar', '{}', now())",
         staff.office().getId(),
         staff.membership().getId());
+    jdbcTemplate.update(
+        "INSERT INTO office_record_scope_member (membership_id, office_id, staff_scope) VALUES"
+            + " (?, ?, 'ALL')",
+        staff.membership().getId(),
+        staff.office().getId());
   }
 
   private long rows(String table, TestData.Staff staff) {

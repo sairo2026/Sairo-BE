@@ -406,6 +406,21 @@ class DemoEnvironmentIntegrationTest {
             + " current_date + 7, min(id), now() FROM office_membership WHERE office_id = ? GROUP"
             + " BY office_id",
         gaonBefore);
+    jdbcTemplate.update(
+        "INSERT INTO office_record_scope (office_id, staff_scope, changed_by_membership_id,"
+            + " changed_at) VALUES (?, 'ASSIGNED_AND_SHARED', ?, now())",
+        gaonBefore,
+        member);
+    jdbcTemplate.update(
+        "INSERT INTO office_record_scope_member (membership_id, office_id, staff_scope) VALUES"
+            + " (?, ?, 'ALL')",
+        member,
+        gaonBefore);
+    jdbcTemplate.update(
+        "INSERT INTO office_record_scope_history (office_id, changed_by_membership_id, changed_at,"
+            + " version, before_value, after_value) VALUES (?, ?, now(), 1, '{}', '{}')",
+        gaonBefore,
+        member);
 
     assertThat(seedService.run(true)).isEqualTo(DemoSeedService.Outcome.RESET_AND_SEEDED);
     for (String table :
@@ -413,7 +428,10 @@ class DemoEnvironmentIntegrationTest {
             "recent_record",
             "view_preference",
             "office_customer_intake_default",
-            "work_delegation")) {
+            "work_delegation",
+            "office_record_scope",
+            "office_record_scope_member",
+            "office_record_scope_history")) {
       assertThat(
               jdbcTemplate.queryForObject(
                   "SELECT count(*) FROM " + table + " WHERE office_id = ?", Long.class, gaonBefore))
