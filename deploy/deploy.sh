@@ -1250,7 +1250,11 @@ deploy_tag() {
     docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" up -d "${service}"
 }
 
+SPLIT_RELEASE_DIGEST=""
+VERIFIED_RUNTIME_DIGEST=""
+
 report_runtime() {
+  VERIFIED_RUNTIME_DIGEST=""
   local container_id image_id expected_id actual_image expected_image image_digest java_release
   expected_image="${ECR_REPOSITORY_URI}:${IMAGE_TAG}"
   container_id="$(
@@ -1290,7 +1294,30 @@ report_runtime() {
     echo "[deploy] runtime identity UNVERIFIED: digest or patched JVM metadata is missing"
     return
   fi
+  VERIFIED_RUNTIME_DIGEST="${image_digest##*@}"
   echo "[deploy] runtime identity VERIFIED for requested image and patched JVM"
+}
+
+# Both live routes must serve the same immutable build. A health probe alone
+# cannot distinguish a stale container or a tag resolved to different images.
+verify_split_slot() {
+  local service="$1" phase="$2"
+  report_runtime "${service}" || return 1
+  if [[ ! "${VERIFIED_RUNTIME_DIGEST}" =~ ^sha256:[a-f0-9]{64}$ ]] \
+    || { [ -n "${SPLIT_RELEASE_DIGEST}" ] && [ "${VERIFIED_RUNTIME_DIGEST}" != "${SPLIT_RELEASE_DIGEST}" ]; }; then
+    echo "[deploy] refusing ${phase}: ${service} runtime identity missing or inconsistent" >&2
+    return 1
+  fi
+  SPLIT_RELEASE_DIGEST="${VERIFIED_RUNTIME_DIGEST}"
+  echo "[deploy] verified ${phase} ${service} ${IMAGE_TAG} ${SPLIT_RELEASE_DIGEST}"
+}
+
+verify_switch_pair() {
+  [ "${OPS_SWITCHED}" = "true" ] || return 0
+  verify_split_slot "${TARGET_SERVICE}" member-ready \
+    && verify_split_slot "${OPS_TARGET_SERVICE}" operator-live \
+    && probe_slot "${OPS_TARGET_PORT}" /actuator/health/readiness 200 \
+    && probe_slot "${OPS_TARGET_PORT}" /api/ops/me 401
 }
 
 # Only reports healthy once the slot's own port answers both the aggregate
@@ -2013,7 +2040,7 @@ split_flow() {
       OPS_TARGET_PORT="${OPS_ACTIVE_PORT}"
       OPS_TARGET_SERVICE="${OPS_ACTIVE_SERVICE}"
     fi
-    if ! require_change_window $((2 * HEALTH_WAIT_SECONDS + 300)) "operator start"; then
+    if ! require_change_window $((2 * HEALTH_WAIT_SECONDS + 2700)) "operator start"; then
       exit 1
     fi
     if split_overlap_requested; then
@@ -2032,7 +2059,8 @@ split_flow() {
         retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" recovery || true
         exit 1
       fi
-      if ! require_change_window $((HEALTH_WAIT_SECONDS + 240)) "operator switch"; then
+      if ! verify_split_slot "${OPS_TARGET_SERVICE}" operator-ready \
+        || ! require_change_window $((HEALTH_WAIT_SECONDS + 2500)) "operator switch"; then
         retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" recovery || true
         exit 1
       fi
@@ -2104,7 +2132,7 @@ split_flow() {
 
   deploy_tag "${IMAGE_TAG}" "${TARGET_SERVICE}"
   echo "[deploy] waiting up to ${HEALTH_WAIT_SECONDS}s for health check"
-  if member_slot_ready "${TARGET_PORT}" && { [ "${USE_BLUE_GREEN}" != "true" ] || require_change_window 300 "member switch"; }; then
+  if member_slot_ready "${TARGET_PORT}" && verify_switch_pair && { [ "${USE_BLUE_GREEN}" != "true" ] || require_change_window 2100 "member switch"; }; then
     echo "[deploy] ${TARGET_SERVICE} is ready, applying the ${routing} routing on port ${TARGET_PORT}"
     if ! nginx_apply "${TARGET_PORT}" "" "" "${routing}"; then
       if [ "${USE_BLUE_GREEN}" = "true" ]; then
@@ -2138,9 +2166,19 @@ split_flow() {
       retire_service "${OPS_ALT_PORT}" "${OPS_ALT_SERVICE}" || unfinished=true
       rm -f "${OPS_ENV_FILE}" "${LEGACY_ENV_FILE}"
     fi
-    report_runtime "${TARGET_SERVICE}"
-    if [ "${SPLIT_FLOW}" = "split" ]; then
-      report_runtime "${OPS_TARGET_SERVICE}"
+    if [ "${operator_replaced}" = "true" ]; then
+      verify_split_slot "${TARGET_SERVICE}" member-final || unfinished=true
+      verify_split_slot "${OPS_TARGET_SERVICE}" operator-final || unfinished=true
+      if [ "${unfinished}" = "true" ]; then
+        echo "[deploy] ACTION REQUIRED: retirement or runtime verification incomplete, this deployment is not finished" >&2
+        exit 3
+      fi
+      echo "[deploy] split complete ${IMAGE_TAG} ${SPLIT_RELEASE_DIGEST}"
+    else
+      report_runtime "${TARGET_SERVICE}"
+      if [ "${SPLIT_FLOW}" = "split" ]; then
+        report_runtime "${OPS_TARGET_SERVICE}"
+      fi
     fi
     if require_change_window 60 "removing old images"; then
       prune_old_images "${IMAGE_TAG}" "${PREVIOUS_TAG}" "${ROLLBACK_TAG}"
@@ -2160,7 +2198,7 @@ split_flow() {
       echo "[deploy] ACTION REQUIRED: ${ACTIVE_SERVICE} serves ${PREVIOUS_TAG} without the purchase consent rule after migrations; redeploy a labelled image before the next renewal" >&2
     fi
     compose_run logs --tail 80 "${TARGET_SERVICE}" >&2 || true
-    stop_service "${TARGET_SERVICE}" || true
+    retire_service "${TARGET_PORT}" "${TARGET_SERVICE}" recovery || true
     if [ "${FIRST_SPLIT}" = "true" ]; then
       abandon_first_split
     fi
@@ -2224,14 +2262,21 @@ if [ "${SPLIT_FLOW}" = "split" ]; then
   fi
 fi
 
-if ! require_change_window $((3 * HEALTH_WAIT_SECONDS + MIGRATION_LIMIT_SECONDS + 1800)) "live route check"; then
+# Five runtime identity checks (6 docker calls, each 15s + 5s), plus
+# two fresh readiness/role probes. Reserve the split handoff budget before DB changes.
+SPLIT_WINDOW_SECONDS=4500
+route_budget=$((3 * HEALTH_WAIT_SECONDS + MIGRATION_LIMIT_SECONDS + 1800))
+if split_overlap_requested && [ "${route_budget}" -lt "${SPLIT_WINDOW_SECONDS}" ]; then
+  route_budget="${SPLIT_WINDOW_SECONDS}"
+fi
+if ! require_change_window "${route_budget}" "live route check"; then
   exit 1
 fi
 if ! split_preflight; then
   echo "[deploy] refusing ${IMAGE_TAG} before migration, current api containers untouched" >&2
   exit 1
 fi
-if ! require_change_window $((3 * HEALTH_WAIT_SECONDS + MIGRATION_LIMIT_SECONDS + 1200)) "migration"; then
+if ! require_change_window "${route_budget}" "migration"; then
   exit 1
 fi
 
