@@ -62,7 +62,7 @@ class ChargeJobRoutingFailureTest {
 
   @BeforeEach
   void noOfficeIsStopped() {
-    when(invoiceIssuer.stoppedByUnapprovedOffice(any()))
+    when(invoiceIssuer.stoppedByUnapprovedOffice(any(Instant.class)))
         .thenReturn(new StoppedSubscriptions(Set.of(), Set.of()));
   }
 
