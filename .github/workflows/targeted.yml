@@ -59,6 +59,8 @@ jobs:
             *V13UpgradeTest
             *LateMigrationNumberTest
             *OfficeWriteRestriction*
+            *RestrictedOfficeQueryIntegrationTest
+            *OfficeSubprocessingRestrictionIntegrationTest
             *OperatorIndependentPoolIntegrationTest
             *TermsNoticeGuardCoverageTest
             *FieldSearch*
