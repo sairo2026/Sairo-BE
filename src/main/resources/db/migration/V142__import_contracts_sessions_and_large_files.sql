@@ -17,6 +17,7 @@ CREATE TABLE public.import_session (
     run_requested_at timestamptz,
     run_batch_ids bigint[],
     run_batch_versions bigint[],
+    run_generation bigint NOT NULL DEFAULT 0 CHECK (run_generation >= 0),
     run_position integer NOT NULL DEFAULT 0 CHECK (run_position >= 0),
     stopped_reason varchar(30),
     stopped_batch_id bigint,

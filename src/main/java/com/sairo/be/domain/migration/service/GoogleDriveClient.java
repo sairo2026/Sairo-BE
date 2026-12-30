@@ -229,8 +229,18 @@ public class GoogleDriveClient {
     }
   }
 
+  /** HTTP 응답이 도착한 할당량 거절은 재시도 가능해도 사용 권한은 반납한다. */
+  static final class QuotaRejected extends BusinessException {
+    QuotaRejected() {
+      super(ErrorCode.GOOGLE_SHEET_UNAVAILABLE);
+    }
+  }
+
   private static BusinessException unavailable(String stage, int status, String reason) {
     log.warn("구글 시트를 읽지 못했습니다. stage={} status={} reason={}", stage, status, reason);
+    if (status == 429 || status == 403 && BUSY.contains(reason)) {
+      return new QuotaRejected();
+    }
     return new BusinessException(ErrorCode.GOOGLE_SHEET_UNAVAILABLE);
   }
 

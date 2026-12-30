@@ -97,6 +97,7 @@ public class GoogleSheetImportService {
     ImportBatchStatusResponse batch;
     try {
       Sheet sheet = drive.read(fileId, token, deadline - SAVE_RESERVE.toNanos());
+      hold.requireHeld();
       batch =
           uploads.receiveGoogleSheet(
               principal,
@@ -108,13 +109,16 @@ public class GoogleSheetImportService {
               fingerprint,
               hold::requireHeld);
     } catch (RuntimeException e) {
-      if (!(e instanceof BusinessException known)
-          || known.getErrorCode() != ErrorCode.GOOGLE_SHEET_UNAVAILABLE) {
+      boolean keepForRetry =
+          e instanceof BusinessException known
+              && known.getErrorCode() == ErrorCode.GOOGLE_SHEET_UNAVAILABLE
+              && !(known instanceof GoogleDriveClient.QuotaRejected);
+      if (!keepForRetry && hold.renewForRevocation()) {
         drive.revoke(token);
       }
       throw e;
     }
-    return new GoogleSheetImportResponse(batch, drive.revoke(token));
+    return new GoogleSheetImportResponse(batch, hold.renewForRevocation() && drive.revoke(token));
   }
 
   static String fileName(String sheetName) {

@@ -95,6 +95,8 @@ jobs:
             *Redis*
             *RateLimit*
             *Session*
+            *GoogleSheet*
+            *GoogleDriveClientTest
             *.domain.auth.*
             com.sairo.be.architecture.*
             com.sairo.be.SairoBeApplicationTests

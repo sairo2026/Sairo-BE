@@ -105,6 +105,27 @@ class GoogleSheetImportServiceTest {
     }
   }
 
+  @Test
+  void 내려받는_동안_실행권을_잃으면_저장_진입과_후속_권한_철회를_모두_차단한다() {
+    google.beforeExport(() -> lanes.replaceAll((key, owner) -> "later-owner"));
+    assertRefused(service(40_000), 1, ErrorCode.GOOGLE_SHEET_UNAVAILABLE);
+    verify(uploads, times(1)).beforeGoogleSheet(any(), any(), any(), any(), any());
+    org.mockito.Mockito.verifyNoMoreInteractions(uploads);
+    assertThat(google.revoked()).isZero();
+    assertThat(lanes).containsValue("later-owner");
+  }
+
+  @Test
+  void 저장_실패_전에_소유자가_바뀌면_후속_토큰을_철회하지_않는다() {
+    save(
+        () -> {
+          lanes.replaceAll((key, owner) -> "later-owner");
+          throw new BusinessException(ErrorCode.FORBIDDEN);
+        });
+    assertRefused(service(40_000), 1, ErrorCode.FORBIDDEN);
+    assertThat(google.revoked()).isZero();
+  }
+
   @AfterEach
   void close() {
     release.countDown();

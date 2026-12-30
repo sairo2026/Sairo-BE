@@ -6,6 +6,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.migration.repository.ImportSessionRepository;
 import com.sairo.be.domain.migration.service.ImportSessionRunner;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
@@ -14,6 +15,7 @@ import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CyclicBarrier;
@@ -34,6 +36,33 @@ class ImportSessionTargetIntegrationTest extends ImportIntegrationTestBase {
   private static final String SESSIONS = "/api/import-sessions";
 
   @Autowired private ImportSessionRunner runner;
+  @Autowired private ImportSessionRepository sessions;
+
+  @Test
+  void 이전_실패는_재시작하거나_다음으로_넘어간_실행을_멈추지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var cookie = cookieOf(owner);
+    long id = session(cookie);
+    long batch = ready(cookie, id, "C-1,가상고객,,,");
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    Instant now = Instant.now();
+    var targets = List.of(new ImportSessionRepository.Target(batch, 1L, true));
+    sessions.start(id, ImportSessionRepository.EXECUTE, member, null, targets, now);
+    var first = sessions.find(office, id, false).orElseThrow();
+    sessions.stop(id, null, null, now);
+    sessions.start(id, ImportSessionRepository.EXECUTE, member, null, targets, now);
+    var second = sessions.find(office, id, false).orElseThrow();
+    assertThat(second.runGeneration()).isGreaterThan(first.runGeneration());
+    sessions.stop(id, "FILE_CHANGED", batch, now, first);
+    assertThat(sessions.find(office, id, false).orElseThrow().running()).isTrue();
+    sessions.advance(id);
+    sessions.stop(id, "FILE_CHANGED", batch, now, second);
+    var advanced = sessions.find(office, id, false).orElseThrow();
+    assertThat(advanced.running()).isTrue();
+    sessions.stop(id, "FILE_CHANGED", batch, now, advanced);
+    assertThat(sessions.find(office, id, false).orElseThrow().running()).isFalse();
+  }
 
   private long session(Cookie cookie) throws Exception {
     return AuthFlowSupport.json(

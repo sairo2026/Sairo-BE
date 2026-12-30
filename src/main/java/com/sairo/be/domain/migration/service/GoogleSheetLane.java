@@ -108,6 +108,10 @@ public class GoogleSheetLane implements DisposableBean {
       }
     }
 
+    boolean renewForRevocation() {
+      return renew();
+    }
+
     private boolean renew() {
       try {
         Long renewed = redis.execute(RENEW, List.of(key), owner, String.valueOf(lease.toMillis()));

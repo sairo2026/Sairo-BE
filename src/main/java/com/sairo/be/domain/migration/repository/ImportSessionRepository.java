@@ -30,6 +30,8 @@ public class ImportSessionRepository {
       Long runMembershipId,
       Long runManagingMembershipId,
       Instant runRequestedAt,
+      long runGeneration,
+      int runPosition,
       String stoppedReason,
       Long stoppedBatchId,
       Instant createdAt,
@@ -62,8 +64,8 @@ public class ImportSessionRepository {
 
   private static final String COLUMNS =
       "id, office_id, created_by_membership_id, name, status, run_mode, run_membership_id,"
-          + " run_managing_membership_id, run_requested_at, stopped_reason, stopped_batch_id,"
-          + " created_at, updated_at";
+          + " run_managing_membership_id, run_requested_at, run_generation, run_position,"
+          + " stopped_reason, stopped_batch_id, created_at, updated_at";
   private static final String READY = "b.status IN ('MAPPING', 'PREVIEW')";
   private static final String RETRYABLE =
       "b.status IN ('COMPLETED', 'FAILED')"
@@ -214,6 +216,7 @@ public class ImportSessionRepository {
             UPDATE import_session
                SET status = 'RUNNING', run_mode = :mode, run_membership_id = :member,
                    run_managing_membership_id = :managing, run_requested_at = :now,
+                   run_generation = run_generation + 1,
                    run_batch_ids = :batches, run_batch_versions = :versions, run_position = 0,
                    stopped_reason = NULL, stopped_batch_id = NULL, updated_at = :now
              WHERE id = :id
@@ -229,13 +232,22 @@ public class ImportSessionRepository {
   }
 
   public void stop(long id, String reason, Long batchId, Instant now) {
+    stop(id, reason, batchId, now, null);
+  }
+
+  /** 시작 트랜잭션을 되돌린 뒤에는 같은 실행의 같은 파일에서 멈춘 경우만 정지한다. */
+  public void stop(long id, String reason, Long batchId, Instant now, Session expected) {
     jdbc.sql(
             """
             UPDATE import_session
                SET status = 'IDLE', stopped_reason = :reason, stopped_batch_id = :batch,
                    updated_at = :now
              WHERE id = :id AND status = 'RUNNING'
+               AND (CAST(:generation AS bigint) IS NULL
+                    OR (run_generation = :generation AND run_position = :position))
             """)
+        .param("generation", expected == null ? null : expected.runGeneration())
+        .param("position", expected == null ? null : expected.runPosition())
         .param("reason", reason)
         .param("batch", batchId)
         .param("now", Timestamp.from(now))
@@ -341,6 +353,8 @@ public class ImportSessionRepository {
         rs.getObject("run_membership_id", Long.class),
         rs.getObject("run_managing_membership_id", Long.class),
         instant(rs, "run_requested_at"),
+        rs.getLong("run_generation"),
+        rs.getInt("run_position"),
         rs.getString("stopped_reason"),
         rs.getObject("stopped_batch_id", Long.class),
         instant(rs, "created_at"),

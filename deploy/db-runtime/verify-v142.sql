@@ -15,6 +15,7 @@ AND NOT EXISTS (
         ('import_session', 'run_requested_at', 'timestamp with time zone', false),
         ('import_session', 'run_batch_ids', 'bigint[]', false),
         ('import_session', 'run_batch_versions', 'bigint[]', false),
+        ('import_session', 'run_generation', 'bigint', true),
         ('import_session', 'run_position', 'integer', true),
         ('import_session', 'stopped_reason', 'character varying(30)', false),
         ('import_upload', 'selected_sheet_name', 'character varying(255)', false),

@@ -37,8 +37,11 @@ public class ImportSessionRunner implements DisposableBean {
     private final long batchId;
     private final ErrorCode code;
 
-    private CannotStart(long batchId, ErrorCode code) {
+    private final Session session;
+
+    private CannotStart(Session session, long batchId, ErrorCode code) {
       super(null, null, false, false);
+      this.session = session;
       this.batchId = batchId;
       this.code = code;
     }
@@ -116,7 +119,12 @@ public class ImportSessionRunner implements DisposableBean {
       if (blocked.code != ErrorCode.RATE_LIMITED) {
         transaction.executeWithoutResult(
             status ->
-                sessions.stop(sessionId, reason(blocked.code), blocked.batchId, clock.instant()));
+                sessions.stop(
+                    sessionId,
+                    reason(blocked.code),
+                    blocked.batchId,
+                    clock.instant(),
+                    blocked.session));
       }
     }
   }
@@ -153,7 +161,7 @@ public class ImportSessionRunner implements DisposableBean {
         executionService.execute(principal.get(), batchId, version, managing);
       }
     } catch (BusinessException exception) {
-      throw new CannotStart(batchId, exception.getErrorCode());
+      throw new CannotStart(session, batchId, exception.getErrorCode());
     }
   }
 
