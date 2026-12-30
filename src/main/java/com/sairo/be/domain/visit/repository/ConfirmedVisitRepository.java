@@ -38,16 +38,4 @@ public class ConfirmedVisitRepository {
                     rs.getLong("applicant_membership_id")))
         .list();
   }
-
-  public void recordConditionChangeNotice(Long requestId, Long recipientMembershipId) {
-    jdbcClient
-        .sql(
-            "INSERT INTO visit_request_notice (request_id, recipient_membership_id, notice_type)"
-                + " SELECT :request, :recipient, 'CONDITION_CHANGE_IMPACT' WHERE NOT EXISTS"
-                + " (SELECT 1 FROM visit_request_notice WHERE request_id = :request AND"
-                + " notice_type = 'CONDITION_CHANGE_IMPACT' AND read_at IS NULL)")
-        .param("request", requestId)
-        .param("recipient", recipientMembershipId)
-        .update();
-  }
 }

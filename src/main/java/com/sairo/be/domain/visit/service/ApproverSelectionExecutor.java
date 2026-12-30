@@ -17,11 +17,11 @@ import com.sairo.be.domain.visit.entity.VisitApproverCondition;
 import com.sairo.be.domain.visit.entity.VisitCandidateProperty;
 import com.sairo.be.domain.visit.entity.VisitCoordination;
 import com.sairo.be.domain.visit.entity.VisitRequest;
-import com.sairo.be.domain.visit.entity.VisitRequestNotice;
 import com.sairo.be.domain.visit.repository.ApproverSelectionRepository;
 import com.sairo.be.domain.visit.repository.ApproverSelectionRepository.Outcome;
 import com.sairo.be.domain.visit.repository.ApproverSelectionRepository.PendingRow;
 import com.sairo.be.domain.visit.repository.PropertyAccessApprovalRepository;
+import com.sairo.be.domain.visit.repository.RequestNoticeWriter;
 import com.sairo.be.domain.visit.repository.ScheduleItemRepository;
 import com.sairo.be.domain.visit.repository.ScheduleItemRepository.ApprovalInUse;
 import com.sairo.be.domain.visit.repository.ScheduleResultRepository;
@@ -31,7 +31,6 @@ import com.sairo.be.domain.visit.repository.VisitApproverConditionRepository;
 import com.sairo.be.domain.visit.repository.VisitCandidatePropertyRepository;
 import com.sairo.be.domain.visit.repository.VisitCoordinationRepository;
 import com.sairo.be.domain.visit.repository.VisitLockRepository;
-import com.sairo.be.domain.visit.repository.VisitRequestNoticeRepository;
 import com.sairo.be.domain.visit.repository.VisitRequestRepository;
 import com.sairo.be.domain.visit.repository.VisitRequestStatusHistoryRepository;
 import com.sairo.be.domain.visit.service.ConditionSpec.RuleItem;
@@ -106,7 +105,7 @@ public class ApproverSelectionExecutor {
   private final VisitCandidatePropertyRepository candidateRepository;
   private final VisitRequestRepository requestRepository;
   private final VisitRequestStatusHistoryRepository historyRepository;
-  private final VisitRequestNoticeRepository noticeRepository;
+  private final RequestNoticeWriter noticeWriter;
   private final VisitRequestStatusService requestStatusService;
   private final CoordinationStatusService coordinationStatusService;
   private final ApproverSelectionRepository selectionRepository;
@@ -134,7 +133,7 @@ public class ApproverSelectionExecutor {
       VisitCandidatePropertyRepository candidateRepository,
       VisitRequestRepository requestRepository,
       VisitRequestStatusHistoryRepository historyRepository,
-      VisitRequestNoticeRepository noticeRepository,
+      RequestNoticeWriter noticeWriter,
       VisitRequestStatusService requestStatusService,
       CoordinationStatusService coordinationStatusService,
       ApproverSelectionRepository selectionRepository,
@@ -160,7 +159,7 @@ public class ApproverSelectionExecutor {
     this.candidateRepository = candidateRepository;
     this.requestRepository = requestRepository;
     this.historyRepository = historyRepository;
-    this.noticeRepository = noticeRepository;
+    this.noticeWriter = noticeWriter;
     this.requestStatusService = requestStatusService;
     this.coordinationStatusService = coordinationStatusService;
     this.selectionRepository = selectionRepository;
@@ -596,7 +595,6 @@ public class ApproverSelectionExecutor {
   }
 
   private void notice(VisitRequest request, RequestNoticeType type, Instant now) {
-    noticeRepository.save(
-        VisitRequestNotice.of(request.getId(), request.getApplicantMembershipId(), type, now));
+    noticeWriter.record(request.getId(), type, now);
   }
 }

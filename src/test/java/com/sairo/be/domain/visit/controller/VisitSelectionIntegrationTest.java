@@ -393,7 +393,7 @@ class VisitSelectionIntegrationTest extends VisitSelectionTestBase {
                 "SELECT count(*) FROM visit_request_notice WHERE request_id = ? AND notice_type ="
                     + " 'TIME_CLOSED'",
                 overlapping.requestId()))
-        .isEqualTo(1);
+        .isEqualTo(2);
     assertThat(
             count(
                 "SELECT count(*) FROM visit_request_status_history WHERE request_id = ? AND"

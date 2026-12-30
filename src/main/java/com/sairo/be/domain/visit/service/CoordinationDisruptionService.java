@@ -18,8 +18,8 @@ import com.sairo.be.domain.visit.entity.VisitCandidateProperty;
 import com.sairo.be.domain.visit.entity.VisitCoordination;
 import com.sairo.be.domain.visit.entity.VisitRequest;
 import com.sairo.be.domain.visit.mapper.VisitCoordinationMapper;
-import com.sairo.be.domain.visit.repository.ConfirmedVisitRepository;
 import com.sairo.be.domain.visit.repository.PropertyAccessApprovalRepository;
+import com.sairo.be.domain.visit.repository.RequestNoticeWriter;
 import com.sairo.be.domain.visit.repository.ScheduleItemRepository;
 import com.sairo.be.domain.visit.repository.ScheduleItemRepository.ItemRow;
 import com.sairo.be.domain.visit.repository.ScheduleResultRepository;
@@ -69,7 +69,7 @@ public class CoordinationDisruptionService {
   private final ScheduleResultRepository resultRepository;
   private final PropertyAccessApprovalRepository approvalRepository;
   private final VisitRequestRepository requestRepository;
-  private final ConfirmedVisitRepository confirmedVisits;
+  private final RequestNoticeWriter noticeWriter;
   private final CoordinationStatusService statusService;
   private final ScheduleOutcomeService outcomeService;
   private final ScheduleStateService stateService;
@@ -87,7 +87,7 @@ public class CoordinationDisruptionService {
       ScheduleResultRepository resultRepository,
       PropertyAccessApprovalRepository approvalRepository,
       VisitRequestRepository requestRepository,
-      ConfirmedVisitRepository confirmedVisits,
+      RequestNoticeWriter noticeWriter,
       CoordinationStatusService statusService,
       ScheduleOutcomeService outcomeService,
       ScheduleStateService stateService,
@@ -103,7 +103,7 @@ public class CoordinationDisruptionService {
     this.resultRepository = resultRepository;
     this.approvalRepository = approvalRepository;
     this.requestRepository = requestRepository;
-    this.confirmedVisits = confirmedVisits;
+    this.noticeWriter = noticeWriter;
     this.statusService = statusService;
     this.outcomeService = outcomeService;
     this.stateService = stateService;
@@ -334,12 +334,7 @@ public class CoordinationDisruptionService {
       if (!itemIds.contains(row.id()) || row.confirmedRequestId() == null) {
         continue;
       }
-      requestRepository
-          .findById(row.confirmedRequestId())
-          .ifPresent(
-              request ->
-                  confirmedVisits.recordConditionChangeNotice(
-                      request.getId(), request.getApplicantMembershipId()));
+      noticeWriter.recordConditionChange(row.confirmedRequestId());
     }
   }
 
