@@ -50,7 +50,7 @@ jobs:
       - name: Run formatting checks and selected tests
         env:
           TARGETED_TESTS: |
-            *MergedCustomerVisitOverlapQueryTest
+            *ConfirmedVisitRevokedApprovalQueryTest
         run: |
           set -euo pipefail
           args=()
