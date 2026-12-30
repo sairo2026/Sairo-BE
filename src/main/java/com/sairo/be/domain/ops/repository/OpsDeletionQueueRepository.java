@@ -65,6 +65,15 @@ public class OpsDeletionQueueRepository {
           + " backup_expires_at, retry_count, verified_by_operator_id, verified_at,"
           + " verification_evidence, created_at FROM deletion_queue";
 
+  public static final String PURGED = "DELETION_QUEUE_PURGED";
+
+  public record Purge(long operatorId, Instant purgedAt, String detail) {}
+
+  private static final String UNRECORDED =
+      " FROM ops_audit_log l JOIN deletion_queue q ON q.id = l.target_id WHERE l.target_type ="
+          + " 'DELETION_QUEUE' AND l.action_type = :action AND (q.executed_at IS NULL OR"
+          + " q.executed_at < l.created_at)";
+
   private final JdbcClient jdbcClient;
 
   public OpsDeletionQueueRepository(JdbcClient jdbcClient) {
@@ -114,6 +123,63 @@ public class OpsDeletionQueueRepository {
         .param("id", queueId)
         .query(OpsDeletionQueueRepository::map)
         .optional();
+  }
+
+  public Optional<Row> lockIfFree(long queueId) {
+    return jdbcClient
+        .sql(COLUMNS + " WHERE id = :id FOR UPDATE SKIP LOCKED")
+        .param("id", queueId)
+        .query(OpsDeletionQueueRepository::map)
+        .optional();
+  }
+
+  public String currentTransaction() {
+    return jdbcClient.sql("SELECT CAST(pg_current_xact_id() AS text)").query(String.class).single();
+  }
+
+  public boolean inProgress(String transaction) {
+    return "in progress"
+        .equals(
+            jdbcClient
+                .sql("SELECT pg_xact_status(CAST(CAST(:id AS text) AS xid8))")
+                .param("id", transaction)
+                .query(String.class)
+                .single());
+  }
+
+  public Optional<Purge> unrecordedPurge(long queueId) {
+    return jdbcClient
+        .sql(
+            "SELECT l.operator_account_id, l.created_at, l.detail"
+                + UNRECORDED
+                + " AND q.id = :id ORDER BY l.created_at DESC, l.id DESC LIMIT 1")
+        .param("action", PURGED)
+        .param("id", queueId)
+        .query(
+            (rs, n) ->
+                new Purge(
+                    rs.getLong("operator_account_id"),
+                    instant(rs, "created_at"),
+                    rs.getString("detail")))
+        .optional();
+  }
+
+  public List<Long> unrecordedPurgeIds(int limit) {
+    return jdbcClient
+        .sql("SELECT DISTINCT q.id" + UNRECORDED + " ORDER BY q.id LIMIT :limit")
+        .param("action", PURGED)
+        .param("limit", limit)
+        .query(Long.class)
+        .list();
+  }
+
+  public long countUnrecordedPurges(Instant purgedBefore) {
+    return jdbcClient
+        .sql("SELECT count(DISTINCT q.id)" + UNRECORDED + " AND l.created_at < :before")
+        .param("action", PURGED)
+        .param("before", Timestamp.from(purgedBefore))
+        .query(Long.class)
+        .single();
   }
 
   public void updateCounts(long queueId, long targetCount, long excludedCount) {

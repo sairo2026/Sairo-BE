@@ -78,6 +78,8 @@ public class StoredFileRetentionRepository {
       String holdReason,
       long holdVersion) {}
 
+  static final String LEASE_JOB = "stored-file-deletion-lease";
+
   private final JdbcClient jdbc;
   private final JdbcConnectionDetails connectionDetails;
 
@@ -368,6 +370,34 @@ public class StoredFileRetentionRepository {
         .param("count", objectCount)
         .param("error", errorCode, java.sql.Types.VARCHAR)
         .param("operator", operatorId, java.sql.Types.BIGINT)
+        .param("now", Timestamp.from(now))
+        .update();
+  }
+
+  int recordLeaseMiss(Instant now) {
+    return jdbc.sql(
+            """
+            INSERT INTO system_job_run
+              (job_name, idempotency_key, status, started_at, finished_at, error_code)
+            VALUES (:job, :job, 'FAILED', :now, :now, 'CONNECTION_UNAVAILABLE')
+            ON CONFLICT (idempotency_key) DO UPDATE SET
+              attempt_count = CASE WHEN system_job_run.status = 'FAILED'
+                THEN system_job_run.attempt_count + 1 ELSE 1 END,
+              status = 'FAILED', started_at = :now, finished_at = :now,
+              error_code = 'CONNECTION_UNAVAILABLE'
+            RETURNING attempt_count
+            """)
+        .param("job", LEASE_JOB)
+        .param("now", Timestamp.from(now))
+        .query(Integer.class)
+        .single();
+  }
+
+  void clearLeaseMisses(Instant now) {
+    jdbc.sql(
+            "UPDATE system_job_run SET status = 'SUCCESS', finished_at = :now, error_code = NULL"
+                + " WHERE idempotency_key = :job AND status = 'FAILED'")
+        .param("job", LEASE_JOB)
         .param("now", Timestamp.from(now))
         .update();
   }

@@ -22,6 +22,7 @@ import com.sairo.be.domain.ops.repository.OperatorAccountRepository;
 import com.sairo.be.domain.ops.repository.OpsAuditLogRepository;
 import com.sairo.be.domain.ops.repository.OpsDeletionQueueRepository;
 import com.sairo.be.domain.ops.repository.OpsDeletionQueueRepository.Filter;
+import com.sairo.be.domain.ops.repository.OpsDeletionQueueRepository.Purge;
 import com.sairo.be.domain.ops.repository.OpsDeletionQueueRepository.Row;
 import com.sairo.be.domain.ops.repository.OpsDeletionQueueRepository.StorageResults;
 import com.sairo.be.global.error.BusinessException;
@@ -61,6 +62,7 @@ public class OpsDeletionQueueService {
   private static final String SUCCESS = "SUCCESS";
   private static final String EXCLUDED = "EXCLUDED";
   private static final String FAILED = "FAILED";
+  private static final String PURGED_COUNT = "파기 대상 수 ";
 
   private final OpsDeletionQueueRepository repository;
   private final DeletionTargetService targets;
@@ -72,7 +74,7 @@ public class OpsDeletionQueueService {
   private final TransactionTemplate transaction;
   private final Clock clock;
 
-  private record Execution(Row row, Plan plan, Instant now, boolean retry) {}
+  private record Execution(Row row, Plan plan, Instant now, boolean retry, String transaction) {}
 
   public OpsDeletionQueueService(
       OpsDeletionQueueRepository repository,
@@ -122,7 +124,7 @@ public class OpsDeletionQueueService {
     Plan plan = targets.plan(row.targetType(), row.targetId(), clock.instant());
     long targetCount = row.result() == null ? plan.targetCount() : row.targetCount();
     long excludedCount = EXCLUDED.equals(row.result()) ? row.excludedCount() : 0;
-    if (pending(row)) {
+    if (pending(row) && !purgedWithoutRecord(queueId)) {
       repository.updateCounts(queueId, targetCount, excludedCount);
     }
     auditLog.insert(operatorId, "DELETION_QUEUE_PREVIEWED", TARGET, queueId, null, now());
@@ -256,7 +258,7 @@ public class OpsDeletionQueueService {
           execution -> {
             Outcome outcome;
             try {
-              outcome = purge(execution);
+              outcome = purge(operatorId, execution);
             } catch (NotStartedException e) {
               notStarted.set(true);
               throw e;
@@ -285,7 +287,8 @@ public class OpsDeletionQueueService {
     if (row.cancelledAt() != null
         || (row.result() != null && !retry)
         || (row.executedAt() != null && !retry)
-        || now.isBefore(row.scheduledAt())) {
+        || now.isBefore(row.scheduledAt())
+        || purgedWithoutRecord(queueId)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     if (holds.hasActiveHold(row.targetType(), row.targetId(), officeScope(row), 0L, now)) {
@@ -297,12 +300,85 @@ public class OpsDeletionQueueService {
     }
     repository.updateCounts(queueId, plan.targetCount(), 0);
     confirmAuthority.run();
-    return new Execution(row, plan, now, retry);
+    return new Execution(row, plan, now, retry, repository.currentTransaction());
   }
 
-  private Outcome purge(Execution execution) {
+  private Outcome purge(long operatorId, Execution execution) {
     Row row = execution.row();
-    return targets.execute(row.targetType(), row.targetId(), execution.plan());
+    Outcome outcome =
+        targets.execute(
+            row.targetType(),
+            row.targetId(),
+            execution.plan(),
+            () -> recordPurge(operatorId, execution));
+    return FAILED.equals(outcome.storageResult()) && purgedWithoutRecord(row.id())
+        ? targets.deleteFiles(row.targetType(), row.targetId())
+        : outcome;
+  }
+
+  private void recordPurge(long operatorId, Execution execution) {
+    if (!repository.inProgress(execution.transaction())) {
+      throw new IllegalStateException("파기 결과를 기록할 연결이 끊겼습니다.");
+    }
+    auditLog.insert(
+        operatorId,
+        OpsDeletionQueueRepository.PURGED,
+        TARGET,
+        execution.row().id(),
+        PURGED_COUNT + execution.plan().targetCount(),
+        execution.now());
+  }
+
+  private boolean purgedWithoutRecord(long queueId) {
+    return repository.unrecordedPurge(queueId).isPresent();
+  }
+
+  public boolean completeRecord(long queueId) {
+    Row row = repository.lockIfFree(queueId).orElse(null);
+    if (row == null || row.cancelledAt() != null) {
+      return false;
+    }
+    Purge purge = repository.unrecordedPurge(queueId).orElse(null);
+    boolean retry = row.executedAt() != null && FAILED.equals(row.result());
+    if (purge == null || (!pending(row) && !retry)) {
+      return false;
+    }
+    repository.updateCounts(
+        queueId, Long.parseLong(purge.detail().substring(PURGED_COUNT.length())), 0);
+    StorageResults results = results(targets.purgedOutcome(row.targetType(), row.targetId()));
+    repository.executed(
+        queueId,
+        purge.operatorId(),
+        purge.purgedAt(),
+        results,
+        retry ? row.retryCount() + 1 : row.retryCount());
+    auditLog.insert(
+        purge.operatorId(),
+        "DELETION_QUEUE_EXECUTED",
+        TARGET,
+        queueId,
+        describe(results) + ", 정기 작업이 빠진 기록을 채움, 파기 시각 " + toDisplayOffset(purge.purgedAt()),
+        now());
+    return true;
+  }
+
+  private static StorageResults results(Outcome outcome) {
+    return new StorageResults(
+        outcome.storageResult(),
+        outcome.searchIndexResult(),
+        outcome.fileResult(),
+        outcome.temporaryExportResult());
+  }
+
+  private static String describe(StorageResults results) {
+    return "저장소 "
+        + results.storage()
+        + ", 색인 "
+        + results.searchIndex()
+        + ", 파일 "
+        + results.file()
+        + ", 임시 내보내기 "
+        + results.temporaryExport();
   }
 
   private DeletionQueueExecuteResponse recordExecution(
@@ -310,28 +386,10 @@ public class OpsDeletionQueueService {
     Row row = execution.row();
     long queueId = row.id();
     Instant now = execution.now();
-    StorageResults results =
-        new StorageResults(
-            outcome.storageResult(),
-            outcome.searchIndexResult(),
-            outcome.fileResult(),
-            outcome.temporaryExportResult());
+    StorageResults results = results(outcome);
     int retryCount = execution.retry() ? row.retryCount() + 1 : row.retryCount();
     repository.executed(queueId, operatorId, now, results, retryCount);
-    auditLog.insert(
-        operatorId,
-        "DELETION_QUEUE_EXECUTED",
-        TARGET,
-        queueId,
-        "저장소 "
-            + results.storage()
-            + ", 색인 "
-            + results.searchIndex()
-            + ", 파일 "
-            + results.file()
-            + ", 임시 내보내기 "
-            + results.temporaryExport(),
-        now);
+    auditLog.insert(operatorId, "DELETION_QUEUE_EXECUTED", TARGET, queueId, describe(results), now);
     return new DeletionQueueExecuteResponse(
         queueId,
         null,
@@ -412,7 +470,11 @@ public class OpsDeletionQueueService {
   private Row lockAuthorized(long operatorId, long queueId, HttpSession session) {
     decisions.begin(operatorId, session, OperatorRole.PRIVACY);
     holds.lock();
-    return repository.lock(queueId).orElseThrow(OpsDeletionQueueService::notFound);
+    Row row = repository.lock(queueId).orElseThrow(OpsDeletionQueueService::notFound);
+    if (purgedWithoutRecord(queueId)) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    return row;
   }
 
   private static boolean pending(Row row) {

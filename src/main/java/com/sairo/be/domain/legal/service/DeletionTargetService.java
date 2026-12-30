@@ -169,23 +169,43 @@ public class DeletionTargetService {
 
   /** 계획한 대상을 지운다. 회원이 탈퇴 상태가 아니면 운영 저장소는 건드리지 않고 실패로 남긴다. */
   public Outcome execute(String targetType, long targetId, Plan plan) {
+    return execute(targetType, targetId, plan, () -> {});
+  }
+
+  public Outcome execute(String targetType, long targetId, Plan plan, Runnable record) {
     Outcome database;
     if (officeDataPurger.supports(targetType)) {
-      database = isolated(targetType, () -> officeDataPurger.execute(targetId, clock.instant()));
+      database =
+          isolated(targetType, () -> officeDataPurger.execute(targetId, clock.instant()), record);
     } else if (retentionTargets.supports(targetType)) {
       database =
           isolated(
-              targetType, () -> retentionTargets.execute(targetType, targetId, clock.instant()));
+              targetType,
+              () -> retentionTargets.execute(targetType, targetId, clock.instant()),
+              record);
     } else {
-      database = isolated(targetType, () -> stageMemberPurge(targetId, plan));
+      database = isolated(targetType, () -> stageMemberPurge(targetId, plan), record);
     }
-    if (RESULT_SUCCESS.equals(database.storageResult())
-        && !cleanup.deletePending(targetType, targetId)) {
-      return DeletionQueueService.MEMBER_TARGET.equals(targetType)
-          ? new Outcome(RESULT_SUCCESS, RESULT_SUCCESS, RESULT_SUCCESS, RESULT_FAILED)
-          : new Outcome(RESULT_SUCCESS, RESULT_SUCCESS, RESULT_FAILED, RESULT_SUCCESS);
+    return RESULT_SUCCESS.equals(database.storageResult())
+        ? deleteFiles(targetType, targetId)
+        : database;
+  }
+
+  public Outcome deleteFiles(String targetType, long targetId) {
+    return purged(targetType, cleanup.deletePending(targetType, targetId));
+  }
+
+  public Outcome purgedOutcome(String targetType, long targetId) {
+    return purged(targetType, !hasPendingFiles(targetType, targetId));
+  }
+
+  private static Outcome purged(String targetType, boolean filesDeleted) {
+    if (filesDeleted) {
+      return new Outcome(RESULT_SUCCESS, RESULT_SUCCESS, RESULT_SUCCESS, RESULT_SUCCESS);
     }
-    return database;
+    return DeletionQueueService.MEMBER_TARGET.equals(targetType)
+        ? new Outcome(RESULT_SUCCESS, RESULT_SUCCESS, RESULT_SUCCESS, RESULT_FAILED)
+        : new Outcome(RESULT_SUCCESS, RESULT_SUCCESS, RESULT_FAILED, RESULT_SUCCESS);
   }
 
   private long stageMemberPurge(long targetId, Plan plan) {
@@ -240,15 +260,16 @@ public class DeletionTargetService {
   }
 
   /** 별도 트랜잭션에서 실행하고 실패하면 아무것도 지우지 않고 저장소 결과를 실패로 돌려준다. */
-  private Outcome isolated(String targetType, LongSupplier work) {
+  private Outcome isolated(String targetType, LongSupplier work, Runnable record) {
     TransactionTemplate template = new TransactionTemplate(transactionManager);
     template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     AtomicBoolean started = new AtomicBoolean();
     try {
-      template.execute(
+      template.executeWithoutResult(
           status -> {
             started.set(true);
-            return work.getAsLong();
+            work.getAsLong();
+            record.run();
           });
       return new Outcome(RESULT_SUCCESS, RESULT_SUCCESS, RESULT_SUCCESS, RESULT_SUCCESS);
     } catch (RuntimeException e) {

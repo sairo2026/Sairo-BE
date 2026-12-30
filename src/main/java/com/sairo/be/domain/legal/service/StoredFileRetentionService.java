@@ -1,12 +1,13 @@
 package com.sairo.be.domain.legal.service;
 
+import com.sairo.be.domain.legal.service.IncidentAlerts.Channel;
 import com.sairo.be.domain.legal.service.StoredFileRetentionRepository.DeletionTrace;
 import com.sairo.be.domain.legal.service.StoredFileRetentionRepository.Item;
 import com.sairo.be.domain.legal.service.StoredFileRetentionRepository.Row;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.MailSender;
-import com.sairo.be.global.port.MailSender.MailMessage;
 import com.sairo.be.global.port.ObjectStorage;
+import com.sairo.be.global.support.LogMasking;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
@@ -29,6 +30,8 @@ public class StoredFileRetentionService {
   static final String INCIDENT_PREFIX = "[파일보관] ";
   static final String FAILURE_TITLE = INCIDENT_PREFIX + "삭제 실패";
   static final String BACKLOG_TITLE = INCIDENT_PREFIX + "삭제 적체";
+  static final String LEASE_TITLE = INCIDENT_PREFIX + "삭제 연결 확보 실패";
+  static final int LEASE_MISS_ALERT_AFTER = 3;
   static final Duration BACKLOG_GRACE = Duration.ofDays(2);
   static final int BATCH_LIMIT = 100;
 
@@ -40,16 +43,20 @@ public class StoredFileRetentionService {
   }
 
   public record SweepResult(
-      int inserted, int due, int deleted, int failed, int dryRun, boolean deleteEnabled) {}
+      int inserted,
+      int due,
+      int deleted,
+      int failed,
+      int dryRun,
+      boolean leaseUnavailable,
+      boolean deleteEnabled) {}
 
   private final StoredFileRetentionRepository repository;
   private final ObjectStorage objectStorage;
   private final TransactionTemplate transaction;
-  private final JdbcClient jdbc;
-  private final MailSender mailSender;
+  private final IncidentAlerts alerts;
   private final Clock clock;
   private final boolean deleteEnabled;
-  private final String alertEmail;
 
   public StoredFileRetentionService(
       StoredFileRetentionRepository repository,
@@ -63,11 +70,14 @@ public class StoredFileRetentionService {
     this.repository = repository;
     this.objectStorage = objectStorage;
     this.transaction = transaction;
-    this.jdbc = jdbc;
-    this.mailSender = mailSender;
+    this.alerts =
+        new IncidentAlerts(
+            jdbc,
+            mailSender,
+            alertEmail,
+            new Channel(LOG_TOKEN, "업로드 파일 보관·삭제", "[사이로 파일보관] ", "FILE_RETENTION_ALERT"));
     this.clock = clock;
     this.deleteEnabled = deleteEnabled;
-    this.alertEmail = alertEmail == null ? "" : alertEmail.strip();
   }
 
   public boolean deleteEnabled() {
@@ -85,10 +95,20 @@ public class StoredFileRetentionService {
     int deleted = 0;
     int failed = 0;
     int dryRun = 0;
+    int tried = 0;
+    boolean leaseUnavailable = false;
     for (Long id : ids) {
       Outcome outcome;
       try {
         outcome = process(id, now);
+      } catch (StoredFileDeletionLease.UnavailableException e) {
+        log.warn(
+            "{}_LEASE_UNAVAILABLE waiting={} sqlState={}",
+            LOG_TOKEN,
+            ids.size() - tried,
+            LogMasking.sqlState(e));
+        leaseUnavailable = true;
+        break;
       } catch (RuntimeException e) {
         log.error(
             "{}_RECORD_FAILED retentionId={} reason={}",
@@ -97,6 +117,7 @@ public class StoredFileRetentionService {
             e.getClass().getSimpleName());
         outcome = recordFailure(id, e, now);
       }
+      tried++;
       if (outcome == Outcome.DELETED) {
         deleted++;
       } else if (outcome == Outcome.FAILED) {
@@ -105,17 +126,25 @@ public class StoredFileRetentionService {
         dryRun++;
       }
     }
-    transaction.executeWithoutResult(status -> raiseOrClearAlerts(now));
+    boolean leaseMissed = leaseUnavailable && tried == 0;
+    transaction.executeWithoutResult(
+        status -> {
+          raiseOrClearAlerts(now);
+          raiseOrClearLeaseAlert(leaseMissed, now);
+        });
     log.info(
-        "{}_SWEEP inserted={} due={} deleted={} failed={} dryRun={} deleteEnabled={}",
+        "{}_SWEEP inserted={} due={} deleted={} failed={} dryRun={} leaseUnavailable={}"
+            + " deleteEnabled={}",
         LOG_TOKEN,
         inserted,
         ids.size(),
         deleted,
         failed,
         dryRun,
+        leaseUnavailable,
         deleteEnabled);
-    return new SweepResult(inserted, ids.size(), deleted, failed, dryRun, deleteEnabled);
+    return new SweepResult(
+        inserted, ids.size(), deleted, failed, dryRun, leaseUnavailable, deleteEnabled);
   }
 
   private Outcome recordFailure(long id, RuntimeException e, Instant now) {
@@ -294,12 +323,12 @@ public class StoredFileRetentionService {
   void raiseOrClearAlerts(Instant now) {
     long failing = repository.countFailing(now);
     long overdue = repository.countOverdue(now, BACKLOG_GRACE);
-    reconcileIncident(
+    alerts.reconcile(
         FAILURE_TITLE,
         failing > 0,
         "삭제에 실패한 파일 보관 대상 " + failing + "건. 운영 콘솔 파일 보관 목록에서 실패 항목을 확인한다.",
         now);
-    reconcileIncident(
+    alerts.reconcile(
         BACKLOG_TITLE,
         overdue > 0 && deleteEnabled,
         "삭제 기한이 "
@@ -310,46 +339,18 @@ public class StoredFileRetentionService {
         now);
   }
 
-  private void reconcileIncident(String title, boolean active, String summary, Instant now) {
-    boolean open =
-        jdbc.sql(
-                "SELECT EXISTS (SELECT 1 FROM incident_log WHERE title = :title AND status IN"
-                    + " ('DETECTED','CONFIRMED','RESPONDING'))")
-            .param("title", title)
-            .query(Boolean.class)
-            .single();
-    if (active && !open) {
-      jdbc.sql(
-              "INSERT INTO incident_log (title, affected_services, status, detected_at, summary)"
-                  + " VALUES (:title, '업로드 파일 보관·삭제', 'DETECTED', :now, :summary)")
-          .param("title", title)
-          .param("now", Timestamp.from(now))
-          .param("summary", summary)
-          .update();
-      log.error("{}_ALERT title={} summary={}", LOG_TOKEN, title, summary);
-      sendMail(title, summary);
-    } else if (!active && open) {
-      jdbc.sql(
-              "UPDATE incident_log SET status = 'RECOVERED', recovered_at = :now, summary ="
-                  + " coalesce(summary, '') || ' | 자동 해제: 조건이 사라짐' WHERE title = :title"
-                  + " AND status IN ('DETECTED','CONFIRMED','RESPONDING')")
-          .param("title", title)
-          .param("now", Timestamp.from(now))
-          .update();
-      log.info("{}_ALERT_RESOLVED title={}", LOG_TOKEN, title);
+  private void raiseOrClearLeaseAlert(boolean missed, Instant now) {
+    int misses = missed ? repository.recordLeaseMiss(now) : 0;
+    if (!missed) {
+      repository.clearLeaseMisses(now);
     }
-  }
-
-  private void sendMail(String title, String summary) {
-    if (alertEmail.isEmpty()) {
+    if (missed && misses < LEASE_MISS_ALERT_AFTER) {
       return;
     }
-    try {
-      mailSender.send(
-          new MailMessage(alertEmail, "[사이로 파일보관] " + title, summary)
-              .withEventCode("FILE_RETENTION_ALERT"));
-    } catch (RuntimeException e) {
-      log.warn("{}_ALERT_MAIL_FAILED reason={}", LOG_TOKEN, e.getClass().getSimpleName());
-    }
+    alerts.reconcile(
+        LEASE_TITLE,
+        missed,
+        "파일 삭제에 쓰는 DB 연결을 " + misses + "회 연속 얻지 못해 삭제를 시작하지 못했다. DB 접속 한도와 사용 중인 접속 수를 확인한다.",
+        now);
   }
 }

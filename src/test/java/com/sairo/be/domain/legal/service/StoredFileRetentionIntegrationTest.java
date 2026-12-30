@@ -47,10 +47,12 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.jdbc.autoconfigure.JdbcConnectionDetails;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
@@ -71,6 +73,7 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
   @Autowired private ImportFileReader fileReader;
   @Autowired private DeletionHoldService deletionHolds;
   @Autowired private OperatorRegistrationReviewService reviewService;
+  @Autowired private JdbcConnectionDetails connectionDetails;
   @MockitoSpyBean private InMemoryObjectStorage storage;
   @MockitoSpyBean private OpsAuditLogRepository auditLog;
 
@@ -850,6 +853,98 @@ class StoredFileRetentionIntegrationTest extends ImportIntegrationTestBase {
     assertThat(objectStorage.find("reg/slot-second.pdf")).isPresent();
     assertThat(service(true).process(secondId, clock.instant()))
         .isEqualTo(StoredFileRetentionService.Outcome.DELETED);
+  }
+
+  private static final String FULL_ROLE = "stored_file_lease_full";
+  private static final String LEASE_ALERT = "[파일보관] 삭제 연결 확보 실패";
+
+  private void whileConnectionsAreFull(Consumer<StoredFileRetentionService> work) {
+    jdbcTemplate.execute("CREATE ROLE " + FULL_ROLE + " LOGIN PASSWORD 'full' CONNECTION LIMIT 0");
+    try {
+      JdbcConnectionDetails full =
+          new JdbcConnectionDetails() {
+            @Override
+            public String getUsername() {
+              return FULL_ROLE;
+            }
+
+            @Override
+            public String getPassword() {
+              return "full";
+            }
+
+            @Override
+            public String getJdbcUrl() {
+              return connectionDetails.getJdbcUrl();
+            }
+          };
+      work.accept(
+          new StoredFileRetentionService(
+              new StoredFileRetentionRepository(jdbc, full),
+              storage,
+              transaction,
+              jdbc,
+              mailSender,
+              clock,
+              true,
+              ""));
+    } finally {
+      jdbcTemplate.execute("DROP ROLE " + FULL_ROLE);
+    }
+  }
+
+  private long leaseAlerts(String status) {
+    return jdbcTemplate.queryForObject(
+        "SELECT count(*) FROM incident_log WHERE title = ? AND status = ?",
+        Long.class,
+        LEASE_ALERT,
+        status);
+  }
+
+  @Test
+  void 접속_한도가_차서_삭제_연결을_얻지_못하면_시도로_세지_않고_다음_회차에_지운다() {
+    registration(applicant(), 40, "reg/full-a.pdf");
+    registration(applicant(), 40, "reg/full-b.pdf");
+
+    whileConnectionsAreFull(full -> assertThat(full.sweep().failed()).isZero());
+
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT attempt_count FROM stored_file_retention WHERE last_attempt_at IS NULL AND"
+                    + " claimed_at IS NULL AND last_error_code IS NULL",
+                Integer.class))
+        .containsExactly(0, 0);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM stored_file_retention_event WHERE event_type = 'FAILED'",
+                Long.class))
+        .isZero();
+    verify(storage, never()).delete(anyString());
+
+    assertThat(service(true).sweep().deleted()).isEqualTo(2);
+  }
+
+  @Test
+  void 삭제_연결을_세_회차_내리_얻지_못하면_장애로_알리고_얻으면_닫는다() {
+    registration(applicant(), 40, "reg/full-alert.pdf");
+
+    whileConnectionsAreFull(
+        full -> {
+          full.sweep();
+          full.sweep();
+          assertThat(leaseAlerts("DETECTED")).isZero();
+          full.sweep();
+          full.sweep();
+          assertThat(leaseAlerts("DETECTED")).isEqualTo(1);
+        });
+
+    assertThat(service(true).sweep().deleted()).isEqualTo(1);
+    assertThat(leaseAlerts("DETECTED")).isZero();
+    assertThat(leaseAlerts("RECOVERED")).isEqualTo(1);
+
+    registration(applicant(), 40, "reg/full-again.pdf");
+    whileConnectionsAreFull(StoredFileRetentionService::sweep);
+    assertThat(leaseAlerts("DETECTED")).isZero();
   }
 
   @Test

@@ -21,6 +21,13 @@ public final class StoredFileDeletionLease implements AutoCloseable {
   static final String OFFICE_KEY = "stored-file-deletion-office:";
   static final String FILE_KEY = "stored-file-deletion:";
 
+  static final class UnavailableException extends DataAccessResourceFailureException {
+
+    private UnavailableException(Throwable cause) {
+      super("파일 삭제 잠금 연결을 쓸 수 없습니다.", cause);
+    }
+  }
+
   private static final Semaphore SLOT = new Semaphore(1);
 
   private final Connection connection;
@@ -48,7 +55,7 @@ public final class StoredFileDeletionLease implements AutoCloseable {
               DriverManager.getConnection(details.getJdbcUrl(), properties));
     } catch (SQLException e) {
       SLOT.release();
-      throw new DataAccessResourceFailureException("파일 삭제 잠금 연결을 열지 못했습니다.", e);
+      throw new UnavailableException(e);
     }
     try {
       if (lease.tryLock("pg_try_advisory_lock", FILE_KEY + id)) {
@@ -56,7 +63,7 @@ public final class StoredFileDeletionLease implements AutoCloseable {
       }
     } catch (RuntimeException e) {
       lease.close();
-      throw e;
+      throw new UnavailableException(e);
     }
     lease.close();
     return Optional.empty();
