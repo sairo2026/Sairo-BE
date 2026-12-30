@@ -88,6 +88,8 @@ jobs:
             *StoredFileRetentionIntegrationTest
             *OpsDeletionQueueIntegrationTest
             *OfficeCloseIntegrationTest
+            *RequestRateLimiter*
+            *IndependentTransactions*
         run: |
           set -euo pipefail
           args=()
