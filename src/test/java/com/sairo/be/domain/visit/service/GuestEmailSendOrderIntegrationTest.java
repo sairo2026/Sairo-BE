@@ -216,6 +216,70 @@ class GuestEmailSendOrderIntegrationTest extends VisitIntegrationTestBase {
     assertThat(order).containsExactly("발송", "철회");
   }
 
+  private Object timed(
+      List<String> marks, String name, org.mockito.invocation.InvocationOnMock call)
+      throws Throwable {
+    long started = System.nanoTime();
+    try {
+      return call.callRealMethod();
+    } finally {
+      long ended = System.nanoTime();
+      marks.add(name + "@" + started + "@" + ended);
+    }
+  }
+
+  private void measure(Subject subject, int people) throws Exception {
+    jdbcTemplate.update("DELETE FROM rate_limit_counter");
+    jdbcTemplate.update("DELETE FROM guest_email_delivery_feedback");
+    var marks = new CopyOnWriteArrayList<String>();
+    doAnswer(call -> timed(marks, "group", call)).when(store).audience(any(), any(), any());
+    doAnswer(call -> timed(marks, "reserve", call)).when(store).reserve(any(), any());
+    doAnswer(call -> timed(marks, "recheck", call)).when(store).requireNotRefused(any(), any());
+    doAnswer(call -> timed(marks, "send", call)).when(stubMail).send(any());
+    assertThat(request(subject)).isEqualTo(200);
+    long finished = System.nanoTime();
+    long lockedFrom = 0;
+    var line = new StringBuilder();
+    for (String mark : marks) {
+      String[] parts = mark.split("@");
+      long from = Long.parseLong(parts[1]);
+      long to = Long.parseLong(parts[2]);
+      if ("group".equals(parts[0])) {
+        lockedFrom = to;
+      }
+      line.append(' ').append(parts[0]).append('=').append((to - from) / 1000).append("us");
+    }
+    System.out.println(
+        "MEASURE people=" + people + line + " heldAtMost=" + (finished - lockedFrom) / 1000 + "us");
+  }
+
+  @Test
+  void 큰_병합_그룹에서_잠금을_잡는_시간을_잰다() throws Exception {
+    Subject subject = subject(newStaff(OfficeMembershipRole.OWNER), ADDRESS);
+    long office = subject.staff().office().getId();
+    long member = subject.staff().membership().getId();
+    int people = 1;
+    for (int target : new int[] {1, 10, 1000, 22000}) {
+      jdbcTemplate.update(
+          "WITH added AS (INSERT INTO customer (office_id, name, managing_membership_id,"
+              + " data_source, data_purpose, retention_until) SELECT ?, '합친 고객', ?, 'test',"
+              + " 'test', current_date + 30 FROM generate_series(1, ?) RETURNING id) INSERT INTO"
+              + " customer_merge_log (primary_customer_id, merged_customer_id,"
+              + " executed_by_membership_id) SELECT ?, id, ? FROM added",
+          office,
+          member,
+          target - people,
+          subject.customer(),
+          member);
+      people = target;
+      jdbcTemplate.execute("ANALYZE customer");
+      jdbcTemplate.execute("ANALYZE customer_merge_log");
+      for (int round = 0; round < 6; round++) {
+        measure(subject, people);
+      }
+    }
+  }
+
   @Test
   void 철회가_먼저_끝나면_기다리던_요청은_보내지_않는다() throws Exception {
     Subject subject = subject(newStaff(OfficeMembershipRole.OWNER), ADDRESS);

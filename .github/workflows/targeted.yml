@@ -50,14 +50,7 @@ jobs:
       - name: Run formatting checks and selected tests
         env:
           TARGETED_TESTS: |
-            com.sairo.be.architecture.*
-            com.sairo.be.domain.visit.service.*
-            com.sairo.be.domain.visit.controller.CustomerVisitPortal*
-            com.sairo.be.domain.visit.controller.GuestConsent*
-            com.sairo.be.domain.visit.controller.CustomerEmailConsentGate*
-            com.sairo.be.domain.customer.controller.CustomerMerge*
-            com.sairo.be.domain.legal.service.OfficeDataPurger*
-            com.sairo.be.schema.DatabaseRuntimePolicyTest
+            com.sairo.be.domain.visit.service.GuestEmailSendOrder*
         run: |
           set -euo pipefail
           args=()
@@ -66,6 +59,10 @@ jobs:
           done <<<"$TARGETED_TESTS"
           [[ "${#args[@]}" -gt 0 ]]
           bash deploy/scripts/run-ci-gradle.sh spotlessCheck test "${args[@]}" --no-daemon --continue -PtestMaxHeapSize=2g
+
+      - name: Print measurements
+        if: always()
+        run: grep -ho "MEASURE .*" build/test-results/test/TEST-*.xml || true
 
       - name: Show failures
         if: always()
