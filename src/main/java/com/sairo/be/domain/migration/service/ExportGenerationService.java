@@ -32,6 +32,7 @@ import java.util.zip.ZipOutputStream;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVPrinter;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -98,6 +99,7 @@ public class ExportGenerationService {
   private final TransactionTemplate writes;
   private final TransactionTemplate snapshot;
   private final Clock clock;
+  private final boolean includeStandardBooks;
 
   public ExportGenerationService(
       ExportJobJdbcRepository jobRepository,
@@ -106,7 +108,9 @@ public class ExportGenerationService {
       OfficeWriteRestriction writeRestriction,
       ExportScheduleNotices notices,
       PlatformTransactionManager transactionManager,
-      Clock clock) {
+      Clock clock,
+      @Value("${sairo.export.standard-workbooks-enabled:false}") boolean includeStandardBooks) {
+    this.includeStandardBooks = includeStandardBooks;
     this.jobRepository = jobRepository;
     this.jdbcClient = jdbcClient;
     this.objectStorage = objectStorage;
@@ -457,6 +461,17 @@ public class ExportGenerationService {
     manifest.put("scope", job.scope());
     manifest.put("generatedAt", clock.instant().toString());
     manifest.put("encoding", "UTF-8 (BOM)");
+    if (includeStandardBooks) {
+      var stats = writeStandardBooks(zip, job, rowCounts, progress);
+      var report = manifest.putObject("standardWorkbooks");
+      report.put("scope", "고객 7열·매물 16열만 반입합니다. 각 유형에 해당하는 시트를 선택하고 같은 사무소의 자료에는 같은 출처 이름을 사용하세요.");
+      report.put(
+          "limitations",
+          "반환 CSV와 첨부는 별도입니다. 관계·거래 금액·상태·담당자·첨부는 XLSX에 포함되지 않습니다. 원본 번호는 이 사무소에서 사용한 번호입니다.");
+      report.put("formats", "번호와 연락처는 텍스트, 면적은 ㎡, 관리비는 원, 날짜는 연-월-일, 참과 거짓은 예와 아니오입니다.");
+      var details = report.putObject("counts");
+      stats.forEach(details::put);
+    }
     ArrayNode tableNodes = manifest.putArray("tables");
     tables.forEach(table -> tableNodes.add(table.name()));
     ObjectNode files = manifest.putObject("rowCounts");
@@ -499,12 +514,7 @@ public class ExportGenerationService {
     return "attachments/" + attachment.directory() + "/" + attachment.id() + extension;
   }
 
-  private long writeCsvQuery(ZipOutputStream zip, String sql, Row job, Progress progress)
-      throws IOException {
-    OutputStreamWriter writer = new OutputStreamWriter(zip, StandardCharsets.UTF_8);
-    zip.write(BOM);
-    CSVFormat format = CSVFormat.DEFAULT.builder().setRecordSeparator("\r\n").get();
-    CSVPrinter printer = new CSVPrinter(writer, format);
+  private JdbcClient.StatementSpec exportQuery(String sql, Row job) {
     var statement = jdbcClient.sql(sql).withFetchSize(FETCH_SIZE);
     if (job != null) {
       statement = statement.param("officeId", job.officeId());
@@ -517,6 +527,51 @@ public class ExportGenerationService {
             statement.param("until", Timestamp.from(TimeRules.endOfDisplayDayExclusive(job.to())));
       }
     }
+    return statement;
+  }
+
+  private Map<String, Long> writeStandardBooks(
+      ZipOutputStream zip, Row job, Map<String, Long> counts, Progress progress)
+      throws IOException {
+    // FULL을 만들 때 사용한 동일한 반복 읽기 스냅샷·사무소·기간을 적용한다.
+    try (var books = new StandardReimportBooks(zip, counts)) {
+      for (var kind : StandardReimportBooks.Kind.values()) {
+        var source = ExportTables.sourceOf(kind.table);
+        if (!source.columns().containsAll(kind.columns)) {
+          throw new IllegalStateException("표준 양식 열이 내보내기 범위를 벗어났습니다.");
+        }
+        String sql = source.sql(job.from() != null, job.to() != null);
+        Long read =
+            exportQuery(sql, job)
+                .query(
+                    (ResultSetExtractor<Long>)
+                        result -> {
+                          long seen = 0;
+                          while (result.next()) {
+                            if (seen++ % FETCH_SIZE == 0) progress.tick();
+                            try {
+                              books.accept(kind, result);
+                            } catch (IOException e) {
+                              throw new java.io.UncheckedIOException(e);
+                            }
+                          }
+                          return seen;
+                        });
+        if (read == null || !read.equals(counts.get("data/" + source.fileName()))) {
+          throw new IllegalStateException("반환 행 수와 표준 양식 조회 행 수가 일치하지 않습니다.");
+        }
+      }
+      return books.finish();
+    }
+  }
+
+  private long writeCsvQuery(ZipOutputStream zip, String sql, Row job, Progress progress)
+      throws IOException {
+    OutputStreamWriter writer = new OutputStreamWriter(zip, StandardCharsets.UTF_8);
+    zip.write(BOM);
+    CSVFormat format = CSVFormat.DEFAULT.builder().setRecordSeparator("\r\n").get();
+    CSVPrinter printer = new CSVPrinter(writer, format);
+    var statement = exportQuery(sql, job);
     try {
       Long count =
           statement.query(
