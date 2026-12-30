@@ -150,7 +150,11 @@ RULE
         echo "billing-cycle:idle"
       fi
     elif grep -q "FROM public.import_batch b" "${STUB_DIR}/psql-last-input"; then
-      echo "checked" >> "${STUB_DIR}/work-checks"
+      if grep -q 'host-stub-api-ops-alt' "${STUB_DIR}/psql-last-input"; then
+        echo "checked ops" >> "${STUB_DIR}/work-checks"
+      else
+        echo "checked app" >> "${STUB_DIR}/work-checks"
+      fi
       [ -z "${STUB_ANSWER_SECONDS:-}" ] || /bin/sleep "${STUB_ANSWER_SECONDS}"
       answers="${STUB_DIR}/running-imports"
       if [ -s "${answers}" ]; then
@@ -4045,7 +4049,11 @@ class DeployScriptTests(unittest.TestCase):
 
             self.assertEqual(result.returncode, 1)
             self.assertIn("ACTION REQUIRED: api-ops-alt is left running", result.stderr)
-            self.assertEqual((self.stub / "work-checks").read_text(encoding="utf-8").count("checked"), 3)
+            self.assertIn("ACTION REQUIRED: api-alt is left running", result.stderr)
+            checks = (self.stub / "work-checks").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(checks.count("checked ops"), 3)
+            self.assertEqual(checks.count("checked app"), 3)
+            self.assertEqual(self.stopped(), [])
 
     def test_new_operator_never_starts_beside_an_unfinished_billing_cycle(self):
         for answer in ("billing-cycle:running:300", "billing-cycle:overrun", "failed"):
@@ -4103,6 +4111,21 @@ class DeployScriptTests(unittest.TestCase):
 
         result = self.run_deploy(extra_env={"WORK_DRAIN_SECONDS": "10"})
 
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.stopped(), [])
+        self.assertIn("ACTION REQUIRED: api-alt is left running", result.stderr)
+        self.assertIn("ACTION REQUIRED: api-ops-alt is left running", result.stderr)
+        self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+        self.assertEqual(self.upstream_port(), "8080")
+        self.assertIn("server 127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+
+    def test_idle_member_can_stop_when_only_the_reverted_operator_is_busy(self):
+        self.split_ready()
+        self.set_healthy(OLD_TAG)
+        (self.stub / "healthy-ops-tags").write_text(NEW_TAG + "\n", encoding="utf-8")
+        (self.stub / "running-imports").write_text(
+            "imports:0;locks:0;charges:0\nimports:0;locks:1;charges:0\n", encoding="utf-8")
+        result = self.run_deploy(extra_env={"WORK_DRAIN_SECONDS": "10"})
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.stopped(), [["api-alt"]])
         self.assertIn("ACTION REQUIRED: api-ops-alt is left running", result.stderr)
@@ -4361,7 +4384,7 @@ class DeployScriptTests(unittest.TestCase):
 
     def test_window_that_runs_out_mid_deploy_keeps_the_previous_instances(self):
         opened = kst_epoch(2026, 12, 30, 5, 40, 0)
-        late = kst_epoch(2026, 12, 30, 6, 59, 0)
+        late = kst_epoch(2026, 12, 30, 6, 55, 30)
         steps = (
             ("live route check", 1, [], []),
             ("migration", 2, [], []),
@@ -4393,6 +4416,25 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
                 self.assertEqual(self.upstream_port(), "8080")
                 self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+
+    def test_late_recovery_never_stops_running_slots_without_time(self):
+        for late in (kst_epoch(2026, 12, 30, 6, 59, 0), kst_epoch(2026, 12, 30, 7, 0, 0)):
+            with self.subTest(late=late):
+                self.reset_run_state()
+                self.split_ready()
+                opened = kst_epoch(2026, 12, 30, 5, 10, 0)
+                (self.stub / "clock-schedule").write_text(f"{opened}\n" * 8 + f"{late}\n")
+                result = self.run_deploy()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("refusing member switch", result.stderr)
+                self.assertIn("refusing stopping api-alt", result.stderr)
+                self.assertEqual(self.stopped(), [])
+                self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+                self.assertEqual(self.upstream_port(), "8080")
+                if late == kst_epoch(2026, 12, 30, 7, 0, 0):
+                    self.assertIn("refusing operator route recovery", result.stderr)
+                else:
+                    self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text())
 
     def test_turning_split_off_returns_every_route_to_the_legacy_runtime(self):
         self.prepare_split_nginx(port="8080")

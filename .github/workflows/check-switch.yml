@@ -14,4 +14,15 @@ jobs:
           persist-credentials: false
       - run: shellcheck deploy/deploy.sh
       - run: python3 -B deploy/scripts/tests/test_change_window.py
+      - name: Isolated nginx reload and rollback
+        run: |
+          set -euo pipefail
+          if ! command -v nginx >/dev/null; then
+            sudo apt-get update -qq
+            (cd "$RUNNER_TEMP" && apt-get download nginx && dpkg-deb -x nginx_*.deb ./local-nginx)
+            export NGINX_BIN="$RUNNER_TEMP/local-nginx/usr/sbin/nginx"
+          else
+            export NGINX_BIN="$(command -v nginx)"
+          fi
+          python3 -B deploy/scripts/tests/test_nginx_handoff.py
       - run: python3 -B deploy/scripts/tests/test_deploy_script.py

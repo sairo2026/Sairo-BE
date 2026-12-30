@@ -1505,7 +1505,7 @@ drain_work_and_stop() {
       return 1
     fi
     if [ "${answer}" = "${IDLE_WORK}" ]; then
-      if [ "${purpose}" != "recovery" ] && ! require_change_window 240 "stopping ${service}"; then
+      if ! require_change_window 240 "stopping ${service} (${purpose})"; then
         return 1
       fi
       outcome=0
@@ -1957,6 +1957,11 @@ revert_operator_slot() {
     OPS_SWITCHED=false
     echo "[deploy] ACTION REQUIRED: ${OPS_ACTIVE_SERVICE} does not answer, the operator paths stay on ${OPS_TARGET_SERVICE}" >&2
     return 0
+  fi
+  if ! require_change_window 60 "operator route recovery"; then
+    OPS_SWITCHED=false
+    echo "[deploy] ACTION REQUIRED: operator route recovery window unavailable, both slots left running" >&2
+    return 1
   fi
   OPS_ROUTE_PORT="${OPS_ACTIVE_PORT}"
   if nginx_apply "${ACTIVE_PORT}" "" "" split; then
