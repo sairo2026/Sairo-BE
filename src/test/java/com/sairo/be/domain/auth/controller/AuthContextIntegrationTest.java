@@ -228,7 +228,7 @@ class AuthContextIntegrationTest extends AuthIntegrationTestBase {
         officeId, "PAST_DUE_RESTRICTED", Instant.now().minus(9, ChronoUnit.DAYS), null);
     context()
         .andExpect(jsonPath("$.accessCondition").value("PAYMENT_OVERDUE"))
-        .andExpect(jsonPath("$.overdueReason").value("UNPAID"))
+        .andExpect(jsonPath("$.overdueReason").doesNotExist())
         .andExpect(jsonPath("$.returnPeriodEndsAt").doesNotExist());
 
     jdbcTemplate.update("DELETE FROM subscription");
