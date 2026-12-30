@@ -47,6 +47,28 @@ class ContractListCountQueryPlanIntegrationTest extends ContractIntegrationTestB
     assertThat(readRepository.count(filter("DRAFT", false))).isZero();
   }
 
+  @Test
+  void 정리되지_않은_변경이_있어도_계약_건수는_표를_직접_센_값과_같다() throws Exception {
+    seed(officeId, ownerMembership, property);
+    jdbcTemplate.execute("VACUUM (ANALYZE) contract");
+    seed(officeId, ownerMembership, property);
+    jdbcTemplate.update(
+        "DELETE FROM contract WHERE id IN (SELECT id FROM contract WHERE office_id = ?"
+            + " AND duplicate_excluded_at IS NULL ORDER BY id LIMIT 7)",
+        officeId);
+
+    Long direct =
+        jdbcTemplate.queryForObject(
+            "SELECT count(*) FILTER (WHERE duplicate_excluded_at IS NULL) FROM contract"
+                + " WHERE office_id = ?",
+            Long.class,
+            officeId);
+
+    assertThat(direct).isLessThan(2L * ROWS - EXCLUDED);
+    assertThat(readRepository.count(filter(null, false))).isEqualTo(direct);
+    assertThat(readRepository.count(filter("SIGNED", false))).isEqualTo(direct);
+  }
+
   private ListFilter filter(String status, boolean includeExcluded) {
     return new ListFilter(officeId, status, null, null, includeExcluded, null, today());
   }

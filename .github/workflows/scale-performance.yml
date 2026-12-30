@@ -92,18 +92,18 @@ on:
         required: false
         default: "0"
       cpu_cap_percent:
-        description: "앱·PostgreSQL·Redis의 합산 CPU 상한(200은 2코어, 0은 제한 없음)"
+        description: "앱·Redis 묶음과 PostgreSQL 각각의 CPU 상한(200은 2코어, 0은 제한 없음)"
         required: false
         default: "0"
       production_db_settings:
-        description: "PostgreSQL 설정: 기본값, 기존 비교값, 12/17 운영 실측값"
+        description: "PostgreSQL 설정: 기본값, 기존 비교값, 12/30 운영 실측값(설정, 왕복 지연, 디스크, 메모리)"
         type: choice
         required: false
         default: "false"
         options:
           - "false"
           - "true"
-          - "rds-20261217"
+          - "rds-20261230"
 
 permissions:
   contents: read
@@ -241,7 +241,7 @@ jobs:
   overlap:
     if: ${{ inputs.overlap_compare || inputs.mode == 'distinct-same-read-26' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 300
 
     services:
       redis:
@@ -275,7 +275,7 @@ jobs:
       PERF_MIXED_PREVIEW_OFFICES: ${{ inputs.preview_offices || '0' }}
       CPU_CAP_PERCENT: ${{ inputs.cpu_cap_percent || '0' }}
       PRODUCTION_DB_SETTINGS: ${{ inputs.production_db_settings }}
-      DB_LATENCY_US: ${{ inputs.production_db_settings == 'rds-20261217' && '500' || '0' }}
+      DB_LATENCY_US: ${{ inputs.production_db_settings == 'rds-20261230' && '1000' || '0' }}
       SAIRO_COUNT_EXACT_CACHE_MS: '0'
       SPRING_FLYWAY_IGNOREMIGRATIONPATTERNS: '*:missing'
       IMPORT_ROWS: ${{ inputs.import_rows }}
@@ -312,13 +312,37 @@ jobs:
             true)
               settings=(-c shared_buffers=256MB -c effective_cache_size=512MB -c max_connections=100)
               ;;
-            rds-20261217)
+            rds-20261230)
               image=postgres:17.10
-              settings=(-c shared_buffers=184648kB -c effective_cache_size=369296kB -c max_connections=79
-                        -c jit=off -c work_mem=4096kB -c max_parallel_workers_per_gather=2)
+              sudo sh -c 'echo 1 > /proc/sys/vm/compact_memory; echo 1060 > /proc/sys/vm/nr_hugepages'
+              [[ "$(cat /proc/sys/vm/nr_hugepages)" == 1060 ]]
+              sudo modprobe dm-delay || {
+                sudo apt-get update -qq
+                sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
+                sudo modprobe dm-delay
+              }
+              df -h / /mnt
+              sudo truncate -s 50G /var/lib/perf-db.img
+              loop="$(sudo losetup --direct-io=on --find --show /var/lib/perf-db.img)"
+              echo "0 $(sudo blockdev --getsz "$loop") delay $loop 0 0" | sudo dmsetup create perfdb
+              sudo mkfs.ext4 -q -m 0 /dev/mapper/perfdb
+              sudo mkdir -p /srv/perf-db
+              sudo mount /dev/mapper/perfdb /srv/perf-db
+              sudo mkdir /srv/perf-db/data
+              network+=(-v /srv/perf-db/data:/var/lib/postgresql/data)
+              settings=(-c shared_buffers=242255 -c effective_cache_size=726767 -c max_connections=200
+                        -c work_mem=4096kB -c hash_mem_multiplier=2 -c maintenance_work_mem=127084kB
+                        -c random_page_cost=1.1 -c seq_page_cost=1 -c effective_io_concurrency=1 -c jit=off
+                        -c max_worker_processes=8 -c max_parallel_workers=8 -c max_parallel_workers_per_gather=2
+                        -c min_parallel_table_scan_size=1024 -c min_parallel_index_scan_size=64
+                        -c parallel_setup_cost=1000 -c parallel_tuple_cost=0.1 -c default_statistics_target=100
+                        -c wal_buffers=7570 -c max_wal_size=4096MB -c min_wal_size=192MB
+                        -c checkpoint_timeout=300s -c checkpoint_completion_target=0.9 -c synchronous_commit=on
+                        -c autovacuum_naptime=15s -c autovacuum_vacuum_cost_limit=200 -c huge_pages=on
+                        -c track_io_timing=on -c plan_cache_mode=auto)
               ;;
           esac
-          docker run -d --name pgcontainer --shm-size=256m "${network[@]}" \
+          docker run -d --name pgcontainer --shm-size=2g "${network[@]}" \
             -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=sairo \
             "$image" \
             -c shared_preload_libraries=pg_stat_statements,auto_explain \
@@ -340,6 +364,7 @@ jobs:
       - name: Add database round trip latency
         if: ${{ env.DB_LATENCY_US != '0' }}
         run: |
+          set -o pipefail
           [[ "$DB_LATENCY_US" =~ ^[1-9][0-9]{0,4}$ && "$PG_HOST_NETWORK" != "true" ]]
           sudo modprobe sch_netem || {
             sudo apt-get update -qq
@@ -351,6 +376,12 @@ jobs:
           sudo tc qdisc add dev docker0 root netem delay "${DB_LATENCY_US}us" limit 100000
           printf '지연 추가 전 %s\n지연 추가 후 %s\n' "$before" "$(ping -c 20 -i 0.2 -q "$address" | tail -1)" \
             | tee "$RUNNER_TEMP/db-latency.txt"
+          for query in $(seq 1 26); do echo 'SELECT 1;'; done > "$RUNNER_TEMP/round-trip.sql"
+          PGSSLMODE=require psql -X -h 127.0.0.1 -U postgres -d postgres -c '\timing on' -f "$RUNNER_TEMP/round-trip.sql" \
+            | awk '/^Time:/ { print $2 }' | sort -n \
+            | awk '{ v[NR] = $1 } END {
+                printf "SELECT 1 왕복 %d번 최소 %.3f 중앙 %.3f 최대 %.3fms (운영 0.998, 1.025, 1.193ms)\n", NR, v[1], v[13], v[NR]
+                exit !(NR == 26 && v[1] >= 0.998 && v[13] >= 1.025) }' | tee -a "$RUNNER_TEMP/db-latency.txt"
 
       - name: Measure trials
         run: bash .github/scripts/overlap_trials.sh
