@@ -7,6 +7,7 @@ import static org.mockito.Mockito.when;
 
 import com.sairo.be.domain.auth.entity.PasswordResetToken;
 import com.sairo.be.domain.auth.repository.AppUserRepository;
+import com.sairo.be.domain.auth.repository.BlockedResetMailRepository;
 import com.sairo.be.domain.auth.repository.PasswordResetTokenRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.security.SessionTerminator;
@@ -44,6 +45,7 @@ class PasswordResetServiceTest {
             mock(AuthMailComposer.class),
             mock(RequestRateLimiter.class),
             mock(PasswordAttemptGuard.class),
+            mock(BlockedResetMailRepository.class),
             Clock.fixed(now, ZoneOffset.UTC));
 
     assertThatThrownBy(() -> service.reset("test-link", "TestPass#123", "127.0.0.1"))

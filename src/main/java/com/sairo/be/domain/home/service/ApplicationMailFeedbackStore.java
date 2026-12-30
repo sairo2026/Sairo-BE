@@ -49,7 +49,7 @@ public class ApplicationMailFeedbackStore implements ApplicationMailFeedbackJour
             .query(Boolean.class)
             .single();
     if (suppressed) {
-      throw new MailDeliveryException(true, false, true, "APPLICATION_MAIL_SUPPRESSED");
+      throw new MailDeliveryException(true, false, true, MailDeliveryException.SUPPRESSED);
     }
     UUID id = UUID.randomUUID();
     String event =
