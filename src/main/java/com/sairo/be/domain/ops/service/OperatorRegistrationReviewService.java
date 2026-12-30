@@ -41,6 +41,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.port.ObjectStorage;
+import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import com.sairo.be.global.support.StatusFilter;
@@ -86,6 +87,7 @@ public class OperatorRegistrationReviewService {
   private final BillingNoticeDispatcher noticeDispatcher;
   private final DeletionHoldService holds;
   private final BillingQueryRepository billingQueries;
+  private final AdvisoryLock advisoryLock;
   private final Clock clock;
 
   public OperatorRegistrationReviewService(
@@ -104,6 +106,7 @@ public class OperatorRegistrationReviewService {
       BillingNoticeDispatcher noticeDispatcher,
       DeletionHoldService holds,
       BillingQueryRepository billingQueries,
+      AdvisoryLock advisoryLock,
       Clock clock) {
     this.registrationRepository = registrationRepository;
     this.recordRepository = recordRepository;
@@ -120,6 +123,7 @@ public class OperatorRegistrationReviewService {
     this.noticeDispatcher = noticeDispatcher;
     this.holds = holds;
     this.billingQueries = billingQueries;
+    this.advisoryLock = advisoryLock;
     this.clock = clock;
   }
 
@@ -379,6 +383,9 @@ public class OperatorRegistrationReviewService {
   @Transactional
   public OpsOfficeRevokeResponse revokeOffice(
       long operatorId, Long officeId, OpsOfficeRevokeRequest request) {
+    billingQueries
+        .subscriptionIdOfOffice(officeId)
+        .ifPresent(id -> advisoryLock.lockForTransaction("billing:subscription:" + id));
     OfficeRegistration registration =
         registrationRepository
             .findByResultingOfficeIdForUpdate(officeId)

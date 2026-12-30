@@ -46,6 +46,22 @@ public class BillingQueryRepository {
     new UnapprovedOfficeCharges(jdbcClient).recordRevocation(officeId);
   }
 
+  public boolean chargeRefusedByUnapprovedOffice(long subscriptionId) {
+    return new UnapprovedOfficeCharges(jdbcClient).refuses(subscriptionId);
+  }
+
+  public Set<Long> subscriptionsStoppedByUnapprovedOfficeWithoutCancellation(Instant now) {
+    return new UnapprovedOfficeCharges(jdbcClient).subscriptionIdsWithoutCancellation(now);
+  }
+
+  public Optional<Long> subscriptionIdOfOffice(long officeId) {
+    return jdbcClient
+        .sql("SELECT id FROM subscription WHERE office_id = :officeId")
+        .param("officeId", officeId)
+        .query(Long.class)
+        .optional();
+  }
+
   public Set<Long> subscriptionsStoppedByUnapprovedOffice() {
     return new UnapprovedOfficeCharges(jdbcClient).subscriptionIds();
   }

@@ -41,6 +41,8 @@ public class ReconciliationAlertService {
   static final String TITLE_PREFIX = "[대사경보] ";
   static final String LOG_TOKEN = "RECON_ALERT";
   public static final String AFFECTED_SERVICES = "결제·환불 거래 대사";
+  public static final String AUTO_RECOVERED = " | 자동 해제: 조건이 사라짐";
+
   public static final String REVOKED_OFFICE_TITLE =
       TITLE_PREFIX + Type.OFFICE_REVOKED_HANDLING_REQUIRED.name() + ":office:";
 
@@ -249,6 +251,7 @@ public class ReconciliationAlertService {
             .all().stream()
                 .map(late -> stoppedRenewalTitle(late.subscriptionId()))
                 .collect(Collectors.toSet());
+    UnapprovedOfficeCharges unapproved = new UnapprovedOfficeCharges(jdbcClient);
     int recovered = 0;
     for (IncidentRow row : open) {
       if (activeTitles.contains(row.title())
@@ -256,18 +259,9 @@ public class ReconciliationAlertService {
           || stoppedNow.contains(row.title())) {
         continue;
       }
-      int closed =
-          jdbcClient
-              .sql(
-                  "UPDATE incident_log SET status = 'RECOVERED', recovered_at = :now,"
-                      + " summary = coalesce(summary, '') || ' | 자동 해제: 조건이 사라짐'"
-                      + " WHERE id = :id AND status IN ('DETECTED','CONFIRMED','RESPONDING')")
-              .param("now", Timestamp.from(now))
-              .param("id", row.id())
-              .update();
-      recovered += closed;
-      log.info("{}_RESOLVED title={}", LOG_TOKEN, row.title());
-      if (closed > 0) {
+      if (unapproved.recover(row.id(), now)) {
+        recovered++;
+        log.info("{}_RESOLVED title={}", LOG_TOKEN, row.title());
         sendRecoveryMail(row);
       }
     }

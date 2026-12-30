@@ -72,6 +72,14 @@ public class InvoiceIssuer {
     return queryRepository.subscriptionsStoppedByUnapprovedOffice();
   }
 
+  public Set<Long> subscriptionsStoppedByUnapprovedOfficeWithoutCancellation(Instant now) {
+    return queryRepository.subscriptionsStoppedByUnapprovedOfficeWithoutCancellation(now);
+  }
+
+  public boolean stoppedByUnapprovedOffice(Long subscriptionId) {
+    return queryRepository.chargeStoppedByUnapprovedOffice(subscriptionId);
+  }
+
   public void requireOfficeApprovedForCharge(Long subscriptionId) {
     if (queryRepository.chargeStoppedByUnapprovedOffice(subscriptionId)) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);

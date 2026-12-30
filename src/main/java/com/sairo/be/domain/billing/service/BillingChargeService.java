@@ -37,6 +37,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
@@ -259,11 +260,29 @@ public class BillingChargeService {
       log.warn("보류한 결제가 있어 승인 요청을 보내지 않습니다. invoiceId={} reason=held_order", invoiceId);
       throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
     }
-    if (prepared.scheduled() && queryRepository.chargeStoppedByUnapprovedOffice(subscriptionId)) {
+    Subscription subscription = subscriptionRepository.findById(subscriptionId).orElseThrow();
+    if (subscription.getStatus() == SubscriptionStatus.SUSPENDED
+        || !Objects.equals(endedAt(subscription), prepared.endedAt())) {
+      log.warn(
+          "결제 시도를 만든 뒤 구독이 끝나거나 정지돼 승인 요청을 보내지 않습니다. invoiceId={} status={}",
+          invoiceId,
+          subscription.getStatus());
+      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+    }
+    if (refusedByUnapprovedOffice(subscriptionId, prepared.scheduled())) {
       log.warn("사무소 인증이 승인 상태가 아니어서 승인 요청을 보내지 않습니다. invoiceId={}", invoiceId);
       throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
     }
     return attempt.getAttemptedAt();
+  }
+
+  private static Instant endedAt(Subscription subscription) {
+    return subscription.getStatus() == SubscriptionStatus.ENDED ? subscription.getEndedAt() : null;
+  }
+
+  private boolean refusedByUnapprovedOffice(Long subscriptionId, boolean scheduled) {
+    return queryRepository.chargeRefusedByUnapprovedOffice(subscriptionId)
+        || (scheduled && queryRepository.chargeStoppedByUnapprovedOffice(subscriptionId));
   }
 
   private boolean hasHeldOrder(Long invoiceId, Long subscriptionId, boolean wholeSubscription) {
@@ -693,9 +712,13 @@ public class BillingChargeService {
       liveChargingGuard.requireScheduledChargeAllowed(
           invoice.getOfficeId(), mode == ScheduledMode.FIRST);
       internalTestOffices.requireAutomaticBillingAllowed(invoice.getOfficeId());
-      if (queryRepository.chargeStoppedByUnapprovedOffice(subscriptionId)) {
-        throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
-      }
+    }
+    if (refusedByUnapprovedOffice(subscriptionId, mode != ScheduledMode.NONE)) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
+    Subscription subscription = subscriptionRepository.findById(subscriptionId).orElseThrow();
+    if (subscription.getStatus() == SubscriptionStatus.SUSPENDED) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     advisoryLock.lockForTransaction(BillingKeyService.lockKey(invoice.getOfficeId()));
     boolean wholeSubscription =
@@ -765,7 +788,8 @@ public class BillingChargeService {
             ORDER_NAME,
             attempt.getIdempotencyKey()),
         wholeSubscription,
-        mode != ScheduledMode.NONE);
+        mode != ScheduledMode.NONE,
+        endedAt(subscription));
   }
 
   private boolean hasEnded(Long subscriptionId) {
@@ -876,11 +900,14 @@ public class BillingChargeService {
         }
       }
       case FAILED -> {
+        boolean stopped = queryRepository.chargeStoppedByUnapprovedOffice(subscriptionId);
         category = FailureCategories.from(result.failureCode());
         attempt.markFailed(category, result.failureCode(), now);
         invoice.markFailed(null);
         boolean wasTrial = subscription.getStatus() == SubscriptionStatus.TRIAL;
-        transitions.onFailed(subscription, invoice, now);
+        if (!stopped) {
+          transitions.onFailed(subscription, invoice, now);
+        }
         if (wasTrial && subscription.getStatus() == SubscriptionStatus.ENDED) {
           noticeDispatcher.trialEndedPaymentFailed(
               invoice.getOfficeId(),
@@ -890,7 +917,7 @@ public class BillingChargeService {
         if (transitions.isPastDue(subscription)) {
           invoice.markFailed(
               FailureCategories.nextRetryAt(invoice.getDueAt(), attempt.getAttemptNo(), category));
-          if (attempt.getAttemptNo() == 1) {
+          if (attempt.getAttemptNo() == 1 && !stopped) {
             noticeDispatcher.paymentFailed(
                 invoice.getOfficeId(), invoice.getAmount(), FailureCategories.label(category));
           }
@@ -950,7 +977,8 @@ public class BillingChargeService {
       PgRoute route,
       ChargeCommand command,
       boolean wholeSubscription,
-      boolean scheduled) {}
+      boolean scheduled,
+      Instant endedAt) {}
 
   private record InFlight(
       Long attemptId, String orderId, PgProvenance provenance, Long expectedAmount) {}

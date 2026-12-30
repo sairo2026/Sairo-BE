@@ -20,12 +20,21 @@ public class UnapprovedOfficeCharges {
              r.status = 'APPROVED' AS approved_again
         FROM subscription s
         JOIN office_registration r ON r.resulting_office_id = s.office_id
+        LEFT JOIN LATERAL (
+             SELECT COALESCE(i.next_retry_at,
+                             (SELECT max(a.attempted_at) FROM billing_charge_attempt a
+                               WHERE a.invoice_id = i.id)) AS at
+               FROM billing_invoice i
+              WHERE i.subscription_id = s.id
+                AND s.status IN ('PAST_DUE_GRACE', 'PAST_DUE_RESTRICTED')
+                AND i.status IN ('FAILED', 'PROCESSING', 'VERIFYING')
+              ORDER BY i.id DESC LIMIT 1) retry ON TRUE
        CROSS JOIN LATERAL (
              SELECT CASE s.status
                       WHEN 'TRIAL' THEN s.first_billing_scheduled_at
                       WHEN 'ACTIVE' THEN s.current_period_end
                       WHEN 'PRE_PAYMENT' THEN s.pre_payment_since
-                      ELSE s.past_due_since
+                      ELSE COALESCE(retry.at, s.past_due_since)
                     END AS at) due
        WHERE s.status IN ('TRIAL', 'ACTIVE', 'PRE_PAYMENT', 'PAST_DUE_GRACE', 'PAST_DUE_RESTRICTED')
          AND NOT billing_internal_test_office(s.office_id)
@@ -39,18 +48,44 @@ public class UnapprovedOfficeCharges {
                             AND approved.id > revoked.id AND approved.created_at <= due.at)))
       """;
 
+  private static final String REFUSED =
+      """
+      SELECT 1
+        FROM subscription s
+        JOIN office_registration r ON r.resulting_office_id = s.office_id
+       WHERE r.status <> 'APPROVED' AND NOT billing_internal_test_office(s.office_id)
+         AND s.id = :subscription
+      """;
+
   private static final String REVOKED =
       """
-      SELECT s.office_id, s.status AS subscription_status, r.revoked_at
+      SELECT s.id AS subscription_id, s.office_id, s.status AS subscription_status, r.revoked_at,
+             EXISTS (
+                 SELECT 1 FROM billing_charge_attempt a
+                   JOIN billing_invoice i ON i.id = a.invoice_id
+                  WHERE i.subscription_id = s.id
+                    AND (a.resolved_at IS NULL OR a.resolved_at > r.revoked_at)) AS sending
         FROM subscription s
         JOIN office_registration r ON r.resulting_office_id = s.office_id
        WHERE r.status = 'REVOKED' AND s.status <> 'ENDED'
          AND NOT billing_internal_test_office(s.office_id)
+      """;
+
+  private static final String NOT_HANDLED =
+      """
          AND NOT EXISTS (
              SELECT 1 FROM incident_log handled
               WHERE handled.title = CAST(:title AS text) || s.office_id
                 AND handled.status IN ('RECOVERED', 'CLOSED')
+                AND strpos(COALESCE(handled.summary, ''), :recovery) = 0
                 AND handled.detected_at >= r.revoked_at)
+      """;
+
+  private static final String CANCELLED =
+      """
+      COALESCE((SELECT c.effective_at <= :now FROM subscription_cancellation c
+                 WHERE c.subscription_id = s.id AND c.revoked_at IS NULL
+                 ORDER BY c.id DESC LIMIT 1), FALSE)
       """;
 
   private final JdbcClient jdbcClient;
@@ -69,20 +104,23 @@ public class UnapprovedOfficeCharges {
     }
   }
 
-  public record RevokedOffice(long officeId, String subscriptionStatus, Instant revokedAt) {
+  public record RevokedOffice(
+      long officeId, String subscriptionStatus, Instant revokedAt, boolean paymentInFlight) {
 
     public String detail() {
       return "사무소 인증을 취소해 직접 처리가 필요함. 남은 기간 환불 안내가 대표에게 나감. 환불 접수와 구독 처리를 확인해야 함. 사무소 "
           + officeId
           + " 구독 상태 "
-          + subscriptionStatus;
+          + subscriptionStatus
+          + (paymentInFlight ? ". 진행 중 결제 있음. 취소 뒤 승인됐는지 보고 환불을 판단해야 함" : "");
     }
   }
 
   public List<RevokedOffice> revokedOffices() {
     return jdbcClient
-        .sql(REVOKED + " ORDER BY s.office_id")
+        .sql(REVOKED + NOT_HANDLED + " ORDER BY s.office_id")
         .param("title", ReconciliationAlertService.REVOKED_OFFICE_TITLE)
+        .param("recovery", ReconciliationAlertService.AUTO_RECOVERED)
         .query((row, n) -> revokedOffice(row))
         .list();
   }
@@ -90,11 +128,31 @@ public class UnapprovedOfficeCharges {
   public void recordRevocation(long officeId) {
     jdbcClient
         .sql(REVOKED + " AND s.office_id = :office")
-        .param("title", ReconciliationAlertService.REVOKED_OFFICE_TITLE)
         .param("office", officeId)
         .query((row, n) -> revokedOffice(row))
         .optional()
         .ifPresent(this::insertIncident);
+  }
+
+  public boolean recover(long incidentId, Instant now) {
+    return jdbcClient
+            .sql(
+                """
+                UPDATE incident_log SET status = 'RECOVERED', recovered_at = :now,
+                       summary = COALESCE(summary, '') || CAST(:recovery AS text)
+                 WHERE id = :id AND status IN ('DETECTED', 'CONFIRMED', 'RESPONDING')
+                   AND NOT EXISTS (
+                       SELECT 1 FROM ("""
+                    + REVOKED
+                    + """
+                       ) revoked WHERE incident_log.title = CAST(:title AS text) || revoked.office_id)
+                """)
+            .param("now", Timestamp.from(now))
+            .param("recovery", ReconciliationAlertService.AUTO_RECOVERED)
+            .param("id", incidentId)
+            .param("title", ReconciliationAlertService.REVOKED_OFFICE_TITLE)
+            .update()
+        > 0;
   }
 
   private void insertIncident(RevokedOffice revoked) {
@@ -123,6 +181,23 @@ public class UnapprovedOfficeCharges {
             .list());
   }
 
+  public Set<Long> subscriptionIdsWithoutCancellation(Instant now) {
+    return new HashSet<>(
+        jdbcClient
+            .sql("SELECT subscription_id FROM (" + STOPPED + " AND NOT " + CANCELLED + ") stopped")
+            .param("now", Timestamp.from(now))
+            .query(Long.class)
+            .list());
+  }
+
+  public boolean refuses(long subscriptionId) {
+    return jdbcClient
+        .sql("SELECT EXISTS (" + REFUSED + ")")
+        .param("subscription", subscriptionId)
+        .query(Boolean.class)
+        .single();
+  }
+
   public boolean stops(long subscriptionId) {
     return jdbcClient
         .sql("SELECT EXISTS (" + STOPPED + " AND s.id = :subscription)")
@@ -139,11 +214,13 @@ public class UnapprovedOfficeCharges {
         .list();
   }
 
-  private static RevokedOffice revokedOffice(ResultSet row) throws SQLException {
+  private RevokedOffice revokedOffice(ResultSet row) throws SQLException {
     return new RevokedOffice(
         row.getLong("office_id"),
         row.getString("subscription_status"),
-        row.getTimestamp("revoked_at").toInstant());
+        row.getTimestamp("revoked_at").toInstant(),
+        row.getBoolean("sending")
+            || new HeldChargeOrders(jdbcClient).onSubscription(row.getLong("subscription_id")));
   }
 
   private static StoppedCharge stoppedCharge(ResultSet row) throws SQLException {
