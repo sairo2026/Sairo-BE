@@ -17,7 +17,9 @@ import com.sairo.be.domain.visit.service.ApproverConditionService.BulkItemOutcom
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.support.LockConflicts;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -25,12 +27,17 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionException;
 import tools.jackson.databind.JsonNode;
 
 /** 승인자 계정의 여러 출입승인 조건 일괄 미리보기와 적용이다(RESPOND-10). */
 @Profile("!migrate")
+@Slf4j
 @Service
 public class ApproverConditionBulkService {
 
@@ -44,6 +51,8 @@ public class ApproverConditionBulkService {
           "acknowledgedNoticeVersion",
           GuestLinkConsentInput.FIELD);
 
+  private static final String TEMPORARY_CONFLICT = "TEMPORARY_CONFLICT";
+
   private final ApproverConditionService conditionService;
   private final ApproverAccountService accountService;
   private final ApproverProfileRepository profileRepository;
@@ -52,6 +61,7 @@ public class ApproverConditionBulkService {
   private final ApproverLinkNoticeProvider noticeProvider;
   private final GuestLinkConsentService guestConsent;
   private final Clock clock;
+  private final Duration timeLimit;
 
   public ApproverConditionBulkService(
       ApproverConditionService conditionService,
@@ -61,7 +71,8 @@ public class ApproverConditionBulkService {
       PropertyReferenceService propertyReferences,
       ApproverLinkNoticeProvider noticeProvider,
       GuestLinkConsentService guestConsent,
-      Clock clock) {
+      Clock clock,
+      @Value("${sairo.visit.bulk-condition.time-limit:PT20S}") Duration timeLimit) {
     this.conditionService = conditionService;
     this.accountService = accountService;
     this.profileRepository = profileRepository;
@@ -70,6 +81,7 @@ public class ApproverConditionBulkService {
     this.noticeProvider = noticeProvider;
     this.guestConsent = guestConsent;
     this.clock = clock;
+    this.timeLimit = timeLimit;
   }
 
   public ApproverConditionBulkPreviewResponse preview(Long profileId, JsonNode body) {
@@ -133,26 +145,30 @@ public class ApproverConditionBulkService {
     GuestLinkConsentService.Verified consent = guestConsent.verify(Purpose.APPROVER, claim);
     accountService.activeProfile(profileId);
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+    long startedAt = System.nanoTime();
     Long batchId = profileRepository.insertBatch(profileId, approvalIds.size(), now);
     int applied = 0;
     int needsAck = 0;
     int failed = 0;
     List<BulkApplyItem> items = new ArrayList<>();
     for (Long approvalId : approvalIds) {
-      BulkItemOutcome outcome;
-      try {
-        outcome =
-            conditionService.applyBulkItem(
-                profileId, approvalId, parsed, acknowledged.contains(approvalId), notice, consent);
-      } catch (BusinessException e) {
-        outcome = new BulkItemOutcome("FAILED", null, null, "INVALID_CONDITION", 0);
-      }
+      BulkItemOutcome outcome =
+          System.nanoTime() - startedAt >= timeLimit.toNanos()
+              ? failed(TEMPORARY_CONFLICT)
+              : applyItem(
+                  profileId,
+                  approvalId,
+                  parsed,
+                  acknowledged.contains(approvalId),
+                  notice,
+                  consent);
       switch (outcome.result()) {
         case "APPLIED" -> applied++;
         case "NEEDS_IMPACT_ACK" -> needsAck++;
         default -> failed++;
       }
-      if (approvalRepository.existsById(approvalId)) {
+      if (!TEMPORARY_CONFLICT.equals(outcome.failureCode())
+          && approvalRepository.existsById(approvalId)) {
         profileRepository.insertBatchItem(
             batchId,
             approvalId,
@@ -175,6 +191,34 @@ public class ApproverConditionBulkService {
         profileId, null, batchId, "BULK_APPLIED", null, accountService.ipHmac(clientIp), now);
     return new ApproverConditionBulkApplyResponse(
         batchId, approvalIds.size(), applied, needsAck, failed, items);
+  }
+
+  private BulkItemOutcome applyItem(
+      Long profileId,
+      Long approvalId,
+      Parsed parsed,
+      boolean impactAcknowledged,
+      ApproverLinkNoticeProvider.Notice notice,
+      GuestLinkConsentService.Verified consent) {
+    try {
+      return conditionService.applyBulkItem(
+          profileId, approvalId, parsed, impactAcknowledged, notice, consent);
+    } catch (BusinessException e) {
+      return failed(
+          e.getErrorCode() == ErrorCode.VERSION_CONFLICT
+              ? TEMPORARY_CONFLICT
+              : "INVALID_CONDITION");
+    } catch (DataAccessException | TransactionException e) {
+      if (!LockConflicts.isLockConflict(e)) {
+        throw e;
+      }
+      log.warn("일괄 조건 저장의 한 항목이 다른 처리와 겹쳤습니다. approvalId={}", approvalId);
+      return failed(TEMPORARY_CONFLICT);
+    }
+  }
+
+  private static BulkItemOutcome failed(String code) {
+    return new BulkItemOutcome("FAILED", null, null, code, 0);
   }
 
   private static Parsed condition(JsonNode body) {
