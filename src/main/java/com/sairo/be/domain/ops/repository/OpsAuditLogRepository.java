@@ -43,6 +43,22 @@ public class OpsAuditLogRepository implements InternalTestOfficeAudit {
         .update();
   }
 
+  public boolean recorded(
+      long operatorId, String actionType, String targetType, long targetId, Instant at) {
+    return jdbcClient
+        .sql(
+            "SELECT EXISTS (SELECT FROM ops_audit_log WHERE operator_account_id = :operator"
+                + " AND action_type = :action AND target_type = :targetType"
+                + " AND target_id = :targetId AND created_at = :at)")
+        .param("operator", operatorId)
+        .param("action", actionType)
+        .param("targetType", targetType)
+        .param("targetId", targetId)
+        .param("at", Timestamp.from(at))
+        .query(Boolean.class)
+        .single();
+  }
+
   public boolean hasOriginalView(long operator, long refundId, String detail, Instant since) {
     return jdbcClient
         .sql(

@@ -42,11 +42,14 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -64,7 +67,8 @@ public class OpsDeletionQueueService {
   private static final String FAILED = "FAILED";
   private static final StorageResults NOTHING_PURGED =
       new StorageResults(FAILED, SUCCESS, SUCCESS, SUCCESS);
-  private static final Duration SETTLE_LOCK_WAIT = Duration.ofSeconds(30);
+  private static final String LOCK_TIMEOUT = "55P03";
+  private static final Duration RETRY_PAUSE = Duration.ofMillis(200);
 
   private final OpsDeletionQueueRepository repository;
   private final DeletionTargetService targets;
@@ -75,6 +79,8 @@ public class OpsDeletionQueueService {
   private final DeletionHoldService holds;
   private final TransactionTemplate transaction;
   private final Clock clock;
+  private final Duration followUpLockWait;
+  private final Duration followUpLimit;
 
   private record Execution(Row row, Plan plan, long operatorId, Instant now, int retryCount) {
 
@@ -82,6 +88,15 @@ public class OpsDeletionQueueService {
       return now.equals(current.executedAt())
           && Objects.equals(current.executedByOperatorId(), operatorId)
           && current.retryCount() == retryCount;
+    }
+
+    boolean untouched(Row current) {
+      return Objects.equals(row.executedAt(), current.executedAt())
+          && Objects.equals(row.executedByOperatorId(), current.executedByOperatorId())
+          && Objects.equals(row.result(), current.result())
+          && Objects.equals(row.cancelledAt(), current.cancelledAt())
+          && Objects.equals(row.holdRequestVersion(), current.holdRequestVersion())
+          && row.retryCount() == current.retryCount();
     }
   }
 
@@ -94,7 +109,9 @@ public class OpsDeletionQueueService {
       OperatorDecisionGuard decisions,
       DeletionHoldService holds,
       TransactionTemplate transaction,
-      Clock clock) {
+      Clock clock,
+      @Value("${sairo.ops.deletion.follow-up-lock-wait:30s}") Duration followUpLockWait,
+      @Value("${sairo.ops.deletion.follow-up-limit:10m}") Duration followUpLimit) {
     this.repository = repository;
     this.targets = targets;
     this.accounts = accounts;
@@ -104,6 +121,8 @@ public class OpsDeletionQueueService {
     this.holds = holds;
     this.transaction = transaction;
     this.clock = clock;
+    this.followUpLockWait = followUpLockWait;
+    this.followUpLimit = followUpLimit;
   }
 
   @Transactional(readOnly = true)
@@ -117,26 +136,53 @@ public class OpsDeletionQueueService {
             OpsQueryParams.positiveId("officeId", officeId));
     List<DeletionQueueItem> items =
         repository.list(filter, page.size(), (long) page.page() * page.size()).stream()
-            .map(OpsDeletionQueueService::item)
+            .map(row -> item(row, null))
             .toList();
     return PageResponse.of(items, page.page(), page.size(), repository.count(filter));
   }
 
   @Transactional(readOnly = true)
   public DeletionQueueItem get(long queueId) {
-    return item(repository.find(queueId).orElseThrow(OpsDeletionQueueService::notFound));
+    Row row = repository.find(queueId).orElseThrow(OpsDeletionQueueService::notFound);
+    boolean unfinished =
+        row.executedAt() != null
+            && row.cancelledAt() == null
+            && (row.result() == null || FAILED.equals(row.result()));
+    if (!unfinished) {
+      return item(row, List.of());
+    }
+    Instant now = now();
+    return item(
+        row, holdReasons(row, targets.plan(row.targetType(), row.targetId(), now), now).toList());
+  }
+
+  private Stream<String> holdReasons(Row row, Plan plan, Instant now) {
+    return Stream.concat(
+        plan.holdReasons().stream(),
+        holds
+            .activeHolds(row.targetType(), row.targetId(), officeScope(row), row.id(), now)
+            .stream()
+            .map(
+                hold ->
+                    "파기 건 "
+                        + hold.queueId()
+                        + "번의 보류("
+                        + toDisplayOffset(hold.expiresAt()).toLocalDate()
+                        + "까지): "
+                        + hold.reason()));
   }
 
   @Transactional
   public DeletionQueuePreviewResponse preview(long operatorId, long queueId) {
     Row row = repository.lock(queueId).orElseThrow(OpsDeletionQueueService::notFound);
-    Plan plan = targets.plan(row.targetType(), row.targetId(), clock.instant());
+    Instant now = now();
+    Plan plan = targets.plan(row.targetType(), row.targetId(), now);
     long targetCount = row.result() == null ? plan.targetCount() : row.targetCount();
     long excludedCount = EXCLUDED.equals(row.result()) ? row.excludedCount() : 0;
     if (pending(row)) {
       repository.updateCounts(queueId, targetCount, excludedCount);
     }
-    auditLog.insert(operatorId, "DELETION_QUEUE_PREVIEWED", TARGET, queueId, null, now());
+    auditLog.insert(operatorId, "DELETION_QUEUE_PREVIEWED", TARGET, queueId, null, now);
     return new DeletionQueuePreviewResponse(
         targetCount,
         excludedCount,
@@ -149,7 +195,7 @@ public class OpsDeletionQueueService {
         plan.fileTargets().stream().map(ObjectRef::new).toList(),
         plan.temporaryExportTargets().stream().map(ObjectRef::new).toList(),
         Stream.concat(
-                plan.holdReasons().stream(),
+                holdReasons(row, plan, now),
                 row.exclusionReason() == null ? Stream.empty() : Stream.of(row.exclusionReason()))
             .toList());
   }
@@ -259,6 +305,7 @@ public class OpsDeletionQueueService {
 
   public DeletionQueueExecuteResponse execute(long operatorId, long queueId, HttpSession session) {
     AtomicReference<Execution> started = new AtomicReference<>();
+    AtomicReference<Row> attempted = new AtomicReference<>();
     Row purged;
     try {
       purged =
@@ -268,13 +315,14 @@ public class OpsDeletionQueueService {
               () -> lockExecutable(operatorId, queueId, session),
               execution -> {
                 started.set(execution);
-                return purge(execution);
+                attempted.set(purge(execution));
+                return attempted.get();
               });
     } catch (RuntimeException e) {
       if (started.get() == null) {
         throw e;
       }
-      purged = settle(started.get(), e);
+      purged = settle(started.get(), attempted.get(), e);
     }
     return response(filesPending(purged) ? deleteFiles(started.get(), purged) : purged);
   }
@@ -327,7 +375,7 @@ public class OpsDeletionQueueService {
     return repository.find(queueId).orElseThrow(OpsDeletionQueueService::notFound);
   }
 
-  private Row settle(Execution execution, RuntimeException failure) {
+  private Row settle(Execution execution, Row attempted, RuntimeException failure) {
     long queueId = execution.row().id();
     log.warn(
         "DELETION_QUEUE_PURGE_FAILED traceId={} queueId={} error={} sqlState={}",
@@ -337,12 +385,7 @@ public class OpsDeletionQueueService {
         LogMasking.sqlState(failure));
     Row current;
     try {
-      current =
-          transaction.execute(
-              status -> {
-                Row row = lockAfterPurge(queueId);
-                return row.equals(execution.row()) ? record(execution, NOTHING_PURGED) : row;
-              });
+      current = recordOutcome(execution, attempted);
     } catch (RuntimeException e) {
       log.error(
           "DELETION_QUEUE_RESULT_UNKNOWN traceId={} queueId={} sqlState={}",
@@ -352,21 +395,54 @@ public class OpsDeletionQueueService {
       failure.addSuppressed(e);
       throw failure;
     }
-    if (!execution.recordedIn(current)) {
+    if (current == null) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     return current;
   }
 
+  private Row recordOutcome(Execution execution, Row attempted) {
+    long queueId = execution.row().id();
+    try {
+      return afterPurge(queueId, () -> outcome(execution, attempted, lockWithHolds(queueId)));
+    } catch (RuntimeException e) {
+      if (!lockTimedOut(e)) {
+        throw e;
+      }
+      return afterPurge(queueId, () -> outcome(execution, attempted, lockRow(queueId)));
+    }
+  }
+
+  private Row outcome(Execution execution, Row attempted, Row current) {
+    if (execution.untouched(current)) {
+      return record(execution, NOTHING_PURGED);
+    }
+    if (execution.recordedIn(current)) {
+      return current;
+    }
+    return attempted != null
+            && auditLog.recorded(
+                execution.operatorId(),
+                "DELETION_QUEUE_EXECUTED",
+                TARGET,
+                current.id(),
+                execution.now())
+        ? attempted
+        : null;
+  }
+
   private Row deleteFiles(Execution execution, Row purged) {
     long queueId = purged.id();
     try {
-      return transaction.execute(
-          status -> {
-            Row row = lockAfterPurge(queueId);
+      return afterPurge(
+          queueId,
+          () -> {
+            Row row = lockWithHolds(queueId);
             Instant now = now();
-            if (!execution.recordedIn(row)
-                || row.result() != null
+            if (!execution.recordedIn(row)) {
+              return purged;
+            }
+            if (row.result() != null
                 || held(row, targets.plan(row.targetType(), row.targetId(), now), now)) {
               return row;
             }
@@ -392,9 +468,49 @@ public class OpsDeletionQueueService {
     }
   }
 
-  private Row lockAfterPurge(long queueId) {
-    repository.limitLockWait(SETTLE_LOCK_WAIT);
+  private Row afterPurge(long queueId, Supplier<Row> work) {
+    long started = System.nanoTime();
+    while (true) {
+      try {
+        return transaction.execute(
+            status -> {
+              repository.limitLockWait(followUpLockWait);
+              return work.get();
+            });
+      } catch (RuntimeException e) {
+        boolean retryable = lockTimedOut(e) || e instanceof CannotCreateTransactionException;
+        if (!retryable || System.nanoTime() - started >= followUpLimit.toNanos()) {
+          throw e;
+        }
+        log.warn(
+            "DELETION_QUEUE_FOLLOW_UP_RETRIED traceId={} queueId={} sqlState={}",
+            TraceIds.currentOrNew(),
+            queueId,
+            LogMasking.sqlState(e));
+        pause(e);
+      }
+    }
+  }
+
+  private static void pause(RuntimeException failure) {
+    try {
+      Thread.sleep(RETRY_PAUSE);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw failure;
+    }
+  }
+
+  private static boolean lockTimedOut(RuntimeException failure) {
+    return LOCK_TIMEOUT.equals(LogMasking.sqlState(failure));
+  }
+
+  private Row lockWithHolds(long queueId) {
     holds.lock();
+    return lockRow(queueId);
+  }
+
+  private Row lockRow(long queueId) {
     return repository.lock(queueId).orElseThrow(OpsDeletionQueueService::notFound);
   }
 
@@ -425,14 +541,14 @@ public class OpsDeletionQueueService {
   private static DeletionQueueExecuteResponse response(Row row) {
     return new DeletionQueueExecuteResponse(
         row.id(),
-        null,
+        row.result(),
         toDisplayOffset(row.executedAt()),
         row.storageResult(),
         row.searchIndexResult(),
         row.fileResult(),
         row.temporaryExportResult(),
         row.retryCount(),
-        null);
+        toDisplayOffset(row.verifiedAt()));
   }
 
   @Transactional
@@ -459,6 +575,12 @@ public class OpsDeletionQueueService {
             body.searchIndexResult(),
             body.fileResult(),
             body.temporaryExportResult());
+    if (hidesFailure(row.storageResult(), results.storage())
+        || hidesFailure(row.searchIndexResult(), results.searchIndex())
+        || hidesFailure(row.fileResult(), results.file())
+        || hidesFailure(row.temporaryExportResult(), results.temporaryExport())) {
+      throw new BusinessException(ErrorCode.VERIFICATION_INCOMPLETE);
+    }
     boolean success =
         Stream.of(
                 results.storage(), results.searchIndex(), results.file(), results.temporaryExport())
@@ -484,6 +606,10 @@ public class OpsDeletionQueueService {
         toDisplayOffset(backup),
         operatorId,
         success ? toDisplayOffset(now) : null);
+  }
+
+  private static boolean hidesFailure(String executed, String verified) {
+    return FAILED.equals(executed) && !FAILED.equals(verified);
   }
 
   @Transactional
@@ -516,7 +642,7 @@ public class OpsDeletionQueueService {
     }
   }
 
-  private static DeletionQueueItem item(Row row) {
+  private static DeletionQueueItem item(Row row, List<String> holdReasons) {
     return new DeletionQueueItem(
         row.id(),
         row.targetType(),
@@ -555,7 +681,8 @@ public class OpsDeletionQueueService {
         toDisplayOffset(row.cancelledAt()),
         row.cancelledByOperatorId(),
         row.cancelReason(),
-        toDisplayOffset(row.createdAt()));
+        toDisplayOffset(row.createdAt()),
+        holdReasons);
   }
 
   private static BusinessException notFound() {
