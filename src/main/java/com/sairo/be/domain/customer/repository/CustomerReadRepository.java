@@ -4,6 +4,7 @@ import com.sairo.be.global.security.scope.RecordScopeSql;
 import com.sairo.be.global.support.BoundedCount;
 import com.sairo.be.global.support.KeywordPageProbe;
 import com.sairo.be.global.support.ListSort;
+import com.sairo.be.global.support.RecentRecords;
 import com.sairo.be.global.support.Seek;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
@@ -1939,7 +1940,12 @@ public class CustomerReadRepository {
         .sql("DELETE FROM entity_lifecycle_event WHERE customer_id = :id")
         .param("id", customerId)
         .update();
-    jdbcClient.sql("DELETE FROM customer WHERE id = :id").param("id", customerId).update();
+    jdbcClient
+        .sql("DELETE FROM customer WHERE id = :id RETURNING office_id")
+        .param("id", customerId)
+        .query(Long.class)
+        .optional()
+        .ifPresent(office -> RecentRecords.forget(jdbcClient, "CUSTOMER", office, customerId));
   }
 
   public List<DuplicateRow> findDuplicates(long officeId, String name, String phone) {

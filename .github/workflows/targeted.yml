@@ -72,6 +72,21 @@ jobs:
             com.sairo.be.schema.LargeTableMigrationTest
             com.sairo.be.schema.V13UpgradeTest
             com.sairo.be.support.ExistingAnswers*
+            com.sairo.be.domain.visit.controller.DeputyAssignment*
+            com.sairo.be.domain.visit.controller.ScheduleConflict*
+            com.sairo.be.domain.visit.controller.VisitCoordination*
+            com.sairo.be.domain.visit.controller.VisitReview*
+            com.sairo.be.domain.visit.service.GuestEmailFeedback*
+            com.sairo.be.global.config.OpenApiDocumentationTest
+            com.sairo.be.global.error.ErrorCodeTest
+            com.sairo.be.global.security.access.*
+            com.sairo.be.global.support.Idempotent*
+            com.sairo.be.domain.legal.service.MemberPersonalRecordPurge*
+            com.sairo.be.domain.legal.service.LegalRetentionBatch*
+            com.sairo.be.domain.ops.controller.OpsDeletionQueue*
+            com.sairo.be.domain.auth.controller.Withdrawal*
+            com.sairo.be.domain.contract.controller.ContractRegistration*
+            com.sairo.be.domain.property.controller.Property*
         run: |
           set -euo pipefail
           args=()

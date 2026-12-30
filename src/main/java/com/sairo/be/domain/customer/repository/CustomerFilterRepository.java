@@ -101,16 +101,18 @@ public class CustomerFilterRepository {
   public Optional<Position> scanEnd(Filter filter, ListSort sort, Position after, int budget) {
     Map<String, Object> params = params(filter, after);
     params.put("skip", budget - 1);
-    return jdbcClient
-        .sql(
-            "SELECT "
-                + sort.column()
-                + ", c.id"
-                + scan(filter, sort, after)
-                + " OFFSET :skip LIMIT 1")
-        .params(params)
-        .query((rs, rowNum) -> new Position(rs.getTimestamp(1).toInstant(), rs.getLong(2)))
-        .optional();
+    List<Position> ends =
+        jdbcClient
+            .sql(
+                "SELECT "
+                    + sort.column()
+                    + ", c.id"
+                    + scan(filter, sort, after)
+                    + " OFFSET :skip LIMIT 2")
+            .params(params)
+            .query((rs, rowNum) -> new Position(rs.getTimestamp(1).toInstant(), rs.getLong(2)))
+            .list();
+    return ends.size() > 1 ? Optional.of(ends.getFirst()) : Optional.empty();
   }
 
   public boolean anyCustomer(long officeId, boolean archived) {

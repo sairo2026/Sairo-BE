@@ -176,6 +176,33 @@ class CustomerFilterIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
+  void 후보가_훑는_수와_정확히_같으면_다음_쪽이_없다고_한다() {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    for (int i = 0; i < 4; i++) {
+      long id = insertCustomer(office, member, "고객 " + i);
+      if (i == 1) {
+        demand(id, "SALE", 1L, 2L, "강남");
+      }
+    }
+    var service = new CustomerFilterService(filterRepository, readRepository, displayNames, 4);
+    var principal = new StaffPrincipal(owner.user().getId(), member, office, "대표", StaffRole.OWNER);
+    var transaction = new TransactionTemplate(transactionManager);
+    for (String dealType : List.of("SALE", "JEONSE")) {
+      var criteria =
+          new CustomerFilterService.Criteria(
+              null, null, dealType, null, null, null, null, null, false);
+      var page = transaction.execute(tx -> service.filter(principal, criteria, null, null, 25));
+      assertThat(page.items()).hasSize("SALE".equals(dealType) ? 1 : 0);
+      assertThat(page.hasNext()).as(dealType).isFalse();
+      assertThat(page.partial()).as(dealType).isFalse();
+      assertThat(page.nextCursor()).as(dealType).isNull();
+      assertThat(page.emptyReason()).isEqualTo("SALE".equals(dealType) ? null : "NO_MATCH");
+    }
+  }
+
+  @Test
   void 정렬마다_훑는_수를_넘어도_순서대로_이어지고_다른_정렬의_cursor는_거절한다() {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     long office = owner.office().getId();

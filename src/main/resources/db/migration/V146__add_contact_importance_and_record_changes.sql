@@ -86,7 +86,7 @@ BEGIN
         ALTER TABLE customer_consultation_revision
             VALIDATE CONSTRAINT customer_consultation_revision_previous_contact_method_check;
         IF to_regclass('public.ix_task_office_importance_todo') IS NULL THEN
-            CREATE INDEX ix_task_office_importance_todo ON task (office_id, importance, due_date, due_time, id)
+            CREATE INDEX ix_task_office_importance_todo ON task (office_id, importance, due_date, due_time NULLS FIRST, id)
                 WHERE status = 'TODO';
         ELSIF NOT EXISTS (
             SELECT 1 FROM pg_index
@@ -97,7 +97,7 @@ BEGIN
             RAISE EXCEPTION 'ix_task_office_importance_todo index is not valid';
         END IF;
         IF to_regclass('public.ix_task_office_recontact_todo') IS NULL THEN
-            CREATE INDEX ix_task_office_recontact_todo ON task (office_id, due_date, due_time, id)
+            CREATE INDEX ix_task_office_recontact_todo ON task (office_id, due_date, due_time NULLS FIRST, id)
                 WHERE task_kind = 'RECONTACT' AND status = 'TODO';
         ELSIF NOT EXISTS (
             SELECT 1 FROM pg_index
