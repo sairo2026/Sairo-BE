@@ -1,5 +1,4 @@
 \set ON_ERROR_STOP on
--- V137이 배포에서 미룬 일을 한다. 이미 끝난 일은 건너뛰고 무효 색인은 지운 뒤 다시 만든다.
 SET lock_timeout = '3s';
 SET statement_timeout = '10min';
 SELECT pg_advisory_lock(hashtextextended('sairo.property_bundle.v137', 0));
@@ -8,13 +7,34 @@ ALTER TABLE public.customer_demand_condition
     VALIDATE CONSTRAINT ck_customer_demand_condition_end;
 ALTER TABLE public.property VALIDATE CONSTRAINT ck_property_area_source;
 
-SELECT 'DROP INDEX CONCURRENTLY public.' || c.relname
-FROM pg_index i
-JOIN pg_class c ON c.oid = i.indexrelid
-WHERE c.relname IN ('ix_property_building_name_trgm',
-                    'ix_property_offer_property_status')
-  AND c.relnamespace = 'public'::regnamespace
-  AND NOT i.indisvalid
+DO $$
+DECLARE
+    misplaced text;
+BEGIN
+    SELECT string_agg(expected.name, ', ') INTO misplaced
+    FROM (VALUES
+            ('ix_property_building_name_trgm', 'public.property'),
+            ('ix_property_offer_property_status', 'public.property_offer')
+         ) expected(name, relation)
+    WHERE to_regclass('public.' || expected.name) IS NOT NULL
+      AND NOT EXISTS (
+          SELECT FROM pg_index i
+          WHERE i.indexrelid = to_regclass('public.' || expected.name)
+            AND i.indrelid = to_regclass(expected.relation));
+    IF misplaced IS NOT NULL THEN
+        RAISE EXCEPTION 'V137 index name belongs to another table: %', misplaced;
+    END IF;
+END;
+$$;
+
+SELECT 'DROP INDEX CONCURRENTLY public.' || expected.name
+FROM (VALUES
+             ('ix_property_building_name_trgm', 'public.property'),
+             ('ix_property_offer_property_status', 'public.property_offer')
+     ) expected(name, relation)
+JOIN pg_index i ON i.indexrelid = to_regclass('public.' || expected.name)
+               AND i.indrelid = to_regclass(expected.relation)
+WHERE NOT i.indisvalid
 \gexec
 
 CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_property_building_name_trgm

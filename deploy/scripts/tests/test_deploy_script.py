@@ -95,15 +95,23 @@ case "$*" in
   "pull -q "*) exit 0 ;;
   "create --network none "*) echo "sairo-runtime-grant-fixture" ;;
   "cp sairo-runtime-grant-fixture:"*)
-    if [ ! -f "${STUB_DIR}/reviewed-grant-bundle" ]; then exit 1; fi
     cat > "$3/split-apply.sh" <<'RULE'
 #!/usr/bin/env bash
 set -eu
-[ "$1" = "apply" ]
 [ -n "${SAIRO_DB_MIGRATOR_USER}" ]
 [ -n "${SAIRO_DB_MIGRATOR_PASSWORD}" ]
 test -f "${STUB_DIR}/migrated"
-touch "${STUB_DIR}/reviewed-grants-applied"
+echo "SPLIT $1" >> "${STUB_DIR}/docker.log"
+case "$1" in
+  verify)
+    if [ -f "${STUB_DIR}/split-verify-fails" ]; then
+      [ -f "${STUB_DIR}/reviewed-grants-applied" ]
+    fi ;;
+  apply)
+    [ -f "${STUB_DIR}/reviewed-grant-bundle" ]
+    touch "${STUB_DIR}/reviewed-grants-applied" ;;
+  *) exit 1 ;;
+esac
 RULE
     ;;
   *"ps --all --status "*)
@@ -3717,6 +3725,47 @@ class DeployScriptTests(unittest.TestCase):
         log = self.docker_log()
         self.assertLess(log.index("run --rm migrate"), log.index("cp sairo-runtime-grant-fixture:"))
         self.assertLess(log.index("cp sairo-runtime-grant-fixture:"), log.index("up -d api"))
+
+    def test_covered_schema_is_verified_before_split_containers_start(self):
+        self.prepare_managed_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.enable_split()
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self.docker_log()
+        self.assertLess(log.index("run --rm migrate"), log.index("SPLIT verify"))
+        self.assertLess(log.index("SPLIT verify"), log.index("up -d api"))
+        self.assertNotIn("SPLIT apply", log)
+
+    def test_covered_schema_that_fails_verification_is_repaired_before_split_containers_start(self):
+        self.prepare_managed_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.enable_split()
+        (self.stub / "split-verify-fails").touch()
+        (self.stub / "reviewed-grant-bundle").touch()
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self.docker_log()
+        self.assertLess(log.index("SPLIT verify"), log.index("SPLIT apply"))
+        self.assertLess(log.index("SPLIT apply"), log.index("up -d api"))
+
+    def test_covered_schema_that_cannot_be_repaired_leaves_containers_untouched(self):
+        self.prepare_managed_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.enable_split()
+        (self.stub / "split-verify-fails").touch()
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("SPLIT apply", self.docker_log())
+        self.assertIn("split-apply.sh apply", result.stderr)
+        self.assertNotIn("up -d", self.docker_log())
+        self.assertFalse(self.route_conf().exists())
 
     def test_split_refuses_an_image_without_the_split_label(self):
         self.prepare_managed_nginx(port="8080")

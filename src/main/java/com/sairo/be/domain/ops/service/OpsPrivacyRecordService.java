@@ -65,7 +65,9 @@ public class OpsPrivacyRecordService {
   static final Set<String> DECISIONS =
       Set.of("PENDING", "PROVIDED", "PARTIALLY_PROVIDED", "REFUSED", "FORWARDED_TO_OFFICE");
   private static final Pattern PROPERTY_PHOTO_LOCATION =
-      Pattern.compile("(?i)^/*properties(?:/|%2f)|(?:/|%2f)properties(?:/|%2f)[0-9]");
+      Pattern.compile(
+          "(?i)(?:^|/|%2f)properties(?:/|%2f)+[1-9][0-9]*(?:/|%2f)+"
+              + "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\\.(?:jpg|png|webp)(?![a-z0-9])");
   private static final Set<String> PROVIDING = Set.of("PROVIDED", "PARTIALLY_PROVIDED");
   private static final OperatorRole[] PROVIDERS = {OperatorRole.SECURITY_ADMIN};
   private static final OperatorRole[] CLOSERS = {OperatorRole.PRIVACY, OperatorRole.SECURITY_ADMIN};

@@ -564,12 +564,13 @@ class OpsPrivacyRecordIntegrationTest extends OpsConsoleTestBase {
       strings = {
         "properties/12/3f2504e0-4f89-41d3-9a0c-0305e82c3301.jpg",
         " properties/12/3f2504e0-4f89-41d3-9a0c-0305e82c3301.jpg ",
-        "/properties/12/a.png",
-        "Properties/12/a.png",
-        "properties%2F12%2Fa.png",
-        "s3://private-bucket/properties/12/a.webp",
-        "https://private-bucket.example.com/properties/12/a.webp",
-        "https://storage.example.com/private-bucket/properties/12/a.webp"
+        "/properties/12/3f2504e0-4f89-41d3-9a0c-0305e82c3301.png",
+        "Properties/12/3F2504E0-4F89-41D3-9A0C-0305E82C3301.PNG",
+        "properties%2F12%2F3f2504e0-4f89-41d3-9a0c-0305e82c3301.png",
+        "s3://bucket/properties/12/3f2504e0-4f89-41d3-9a0c-0305e82c3301.webp",
+        "https://files.example.com/properties/12/3f2504e0-4f89-41d3-9a0c-0305e82c3301.webp",
+        "https://files.example.com/properties/12/3f2504e0-4f89-41d3-9a0c-0305e82c3301.webp?versionId=1",
+        "https://s3.example.com/bucket/properties/12/3f2504e0-4f89-41d3-9a0c-0305e82c3301.webp"
       })
   void 매물_사진_위치는_계약서_사본으로_등록하지_못한다(String storageKey) throws Exception {
     String path = "/api/ops/integrations/" + integration() + "/contract-copies";
@@ -583,6 +584,9 @@ class OpsPrivacyRecordIntegrationTest extends OpsConsoleTestBase {
   @ValueSource(
       strings = {
         "contracts/properties/terms.pdf",
+        "contracts/properties/2026.pdf",
+        "properties/2026/terms.pdf",
+        "properties/12/3f2504e0-4f89-41d3-9a0c-0305e82c3301.pdf",
         "properties-terms.pdf",
         "s3://properties/terms.pdf",
         "legal/2026/properties.pdf"

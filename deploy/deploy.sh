@@ -1138,8 +1138,8 @@ db_split_coverage() {
   fi
 }
 
-apply_reviewed_split_grants() (
-  local bundle_dir image_container=""
+run_reviewed_split() (
+  local step="$1" bundle_dir image_container=""
   bundle_dir="$(mktemp -d)" || exit 1
   trap 'if [ -n "${image_container}" ]; then docker rm "${image_container}" >/dev/null 2>&1 || true; fi
         rm -rf -- "${bundle_dir}"' EXIT
@@ -1148,7 +1148,7 @@ apply_reviewed_split_grants() (
   PGHOST="${DB_HOST}" PGPORT="${DB_PORT}" PGDATABASE="${DB_NAME}" PGSSLMODE=require \
     SAIRO_DB_MIGRATOR_USER="${DB_MIGRATOR_USERNAME}" \
     SAIRO_DB_MIGRATOR_PASSWORD="${SPLIT_MIGRATOR_PASSWORD}" \
-    timeout -k 10s 600s bash "${bundle_dir}/split-apply.sh" apply
+    timeout -k 10s 600s bash "${bundle_dir}/split-apply.sh" "${step}"
 )
 
 db_split_can_resume_v115() {
@@ -2251,11 +2251,11 @@ if ! run_migration "${IMAGE_TAG}"; then
   exit 1
 fi
 if [ "${SPLIT_FLOW}" = "split" ]; then
-  if ! db_split_coverage quiet; then
+  if ! db_split_coverage quiet || ! run_reviewed_split verify; then
     if ! require_change_window $((3 * HEALTH_WAIT_SECONDS + 900)) "runtime grants"; then
       exit 1
     fi
-    if ! apply_reviewed_split_grants || ! db_split_coverage; then
+    if ! run_reviewed_split apply || ! db_split_coverage; then
       echo "[deploy] migration applied, split-apply.sh apply did not establish coverage; current containers are untouched" >&2
       exit 1
     fi

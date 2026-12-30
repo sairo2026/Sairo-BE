@@ -1,37 +1,66 @@
 \set ON_ERROR_STOP on
--- V134이 배포에서 미룬 일을 한다. 이미 끝난 일은 건너뛰고 무효 색인은 지운 뒤 다시 만든다.
 SET lock_timeout = '3s';
 SET statement_timeout = '10min';
+SET plan_cache_mode = force_custom_plan;
 SELECT pg_advisory_lock(hashtextextended('sairo.property_bundle.v134', 0));
 
--- 새 쓰기는 트리거가 office_id를 채운다. 이미 있던 행만 나눠 채운다.
 DO $$
 DECLARE
-    filled bigint;
+    cursor_id bigint;
+    through_id bigint;
 BEGIN
     LOOP
+        SELECT max(id) INTO through_id
+        FROM (
+            SELECT id FROM public.customer_demand_condition
+            WHERE (cursor_id IS NULL OR id > cursor_id) AND office_id IS NULL
+            ORDER BY id LIMIT 1000
+        ) page;
+        EXIT WHEN through_id IS NULL;
+
         UPDATE public.customer_demand_condition d
         SET office_id = c.office_id
         FROM public.customer c
         WHERE c.id = d.customer_id
-          AND d.id IN (
-              SELECT id FROM public.customer_demand_condition
-              WHERE office_id IS NULL ORDER BY id LIMIT 1000);
-        GET DIAGNOSTICS filled = ROW_COUNT;
+          AND (cursor_id IS NULL OR d.id > cursor_id) AND d.id <= through_id
+          AND d.office_id IS NULL;
+
+        cursor_id := through_id;
         COMMIT;
-        EXIT WHEN filled = 0;
     END LOOP;
 END;
 $$;
 
-SELECT 'DROP INDEX CONCURRENTLY public.' || c.relname
-FROM pg_index i
-JOIN pg_class c ON c.oid = i.indexrelid
-WHERE c.relname IN ('ix_customer_demand_condition_office_recent',
-                    'ix_customer_demand_region_condition',
-                    'ix_property_office_listed_updated')
-  AND c.relnamespace = 'public'::regnamespace
-  AND NOT i.indisvalid
+DO $$
+DECLARE
+    misplaced text;
+BEGIN
+    SELECT string_agg(expected.name, ', ') INTO misplaced
+    FROM (VALUES
+            ('ix_customer_demand_condition_office_recent', 'public.customer_demand_condition'),
+            ('ix_customer_demand_region_condition', 'public.customer_demand_region'),
+            ('ix_property_office_listed_updated', 'public.property')
+         ) expected(name, relation)
+    WHERE to_regclass('public.' || expected.name) IS NOT NULL
+      AND NOT EXISTS (
+          SELECT FROM pg_index i
+          WHERE i.indexrelid = to_regclass('public.' || expected.name)
+            AND i.indrelid = to_regclass(expected.relation));
+    IF misplaced IS NOT NULL THEN
+        RAISE EXCEPTION 'V134 index name belongs to another table: %', misplaced;
+    END IF;
+END;
+$$;
+
+SELECT 'DROP INDEX CONCURRENTLY public.' || expected.name
+FROM (VALUES
+             ('ix_customer_demand_condition_office_recent', 'public.customer_demand_condition'),
+             ('ix_customer_demand_region_condition', 'public.customer_demand_region'),
+             ('ix_property_office_listed_updated', 'public.property')
+     ) expected(name, relation)
+JOIN pg_index i ON i.indexrelid = to_regclass('public.' || expected.name)
+               AND i.indrelid = to_regclass(expected.relation)
+WHERE NOT i.indisvalid
 \gexec
 
 CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_customer_demand_condition_office_recent

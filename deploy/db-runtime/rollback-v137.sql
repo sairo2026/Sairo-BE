@@ -1,4 +1,3 @@
--- Isolated reversal drill only. Flyway history and the coverage marker are left intact.
 BEGIN;
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '30s';
@@ -13,8 +12,10 @@ LOCK TABLE public.customer_demand_condition, public.property IN ACCESS EXCLUSIVE
 DO $$
 BEGIN
     IF EXISTS (SELECT FROM public.customer_demand_condition
-               WHERE ended_at IS NOT NULL OR deleted_at IS NOT NULL)
-        OR EXISTS (SELECT FROM public.property WHERE area_source IS NOT NULL) THEN
+               WHERE num_nonnulls(ended_at, end_reason, ended_by_membership_id,
+                                  deleted_at, deleted_by_membership_id) > 0)
+        OR EXISTS (SELECT FROM public.property
+                   WHERE num_nonnulls(area_source, area_source_date, area_source_basis) > 0) THEN
         RAISE EXCEPTION 'V137 ended condition or area source data exists, preserve the schema';
     END IF;
 END $$;

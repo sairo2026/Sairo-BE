@@ -20,7 +20,8 @@ UNION ALL SELECT '트리거 2개 켜짐', count(*) = 2 FROM pg_trigger
 UNION ALL SELECT '트리거 함수에 PUBLIC 실행 권한 없음', count(*) = 2 AND NOT bool_or(has_function_privilege('public', p.oid, 'EXECUTE'))
   FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
     AND p.proname IN ('sairo_set_demand_condition_office','sairo_demand_condition_deleted_changed')
-UNION ALL SELECT '두 역할이 새 열을 씀', bool_and(has_column_privilege(r.role, t.tab, t.col, 'SELECT') AND has_column_privilege(r.role, t.tab, t.col, 'UPDATE'))
+UNION ALL SELECT '두 역할이 새 열을 씀', bool_and(has_column_privilege(r.role, t.tab, t.col, 'SELECT')
+    AND has_column_privilege(r.role, t.tab, t.col, 'INSERT') AND has_column_privilege(r.role, t.tab, t.col, 'UPDATE'))
   FROM (VALUES ('sairo_member_runtime'),('sairo_operator_runtime')) r(role)
   CROSS JOIN (VALUES ('public.customer_demand_condition','office_id'),('public.customer_demand_condition','ended_at'),
     ('public.customer_demand_condition','deleted_at'),('public.property','building_name'),('public.property','area_source')) t(tab, col)

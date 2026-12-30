@@ -12,8 +12,10 @@ SELECT EXISTS (
           AND NOT a.attisdropped AND NOT a.attnotnull
           AND format_type(a.atttypid, a.atttypmod) = expected.type
           AND has_column_privilege('sairo_member_runtime', a.attrelid, a.attnum, 'SELECT')
+          AND has_column_privilege('sairo_member_runtime', a.attrelid, a.attnum, 'INSERT')
           AND has_column_privilege('sairo_member_runtime', a.attrelid, a.attnum, 'UPDATE')
           AND has_column_privilege('sairo_operator_runtime', a.attrelid, a.attnum, 'SELECT')
+          AND has_column_privilege('sairo_operator_runtime', a.attrelid, a.attnum, 'INSERT')
           AND has_column_privilege('sairo_operator_runtime', a.attrelid, a.attnum, 'UPDATE')
           AND NOT has_column_privilege('public', a.attrelid, a.attnum, 'SELECT,INSERT,UPDATE')
     )

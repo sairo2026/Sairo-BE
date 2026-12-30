@@ -28,7 +28,6 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
-/** 사무소 파기가 실행계획을 새로 세워도 지우는 범위가 그대로이고 다른 사무소를 막지 않는지 확인한다. */
 @IntegrationTest
 class OfficeDataPurgerScopeIntegrationTest extends VisitOutcomeTestBase {
 

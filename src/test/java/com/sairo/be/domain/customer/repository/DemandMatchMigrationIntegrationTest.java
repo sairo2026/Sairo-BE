@@ -8,7 +8,10 @@ import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ClassPathResource;
@@ -46,6 +49,19 @@ class DemandMatchMigrationIntegrationTest extends CustomerIntegrationTestBase {
     return sql.substring(sql.indexOf("DO $$"));
   }
 
+  private static String verification(int version) throws IOException {
+    return Files.readString(Path.of("deploy", "db-runtime", "verify-v" + version + ".sql"));
+  }
+
+  private String constraint(String relation, String name) {
+    return jdbcTemplate.queryForObject(
+        "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = to_regclass(?)"
+            + " AND conname = ?",
+        String.class,
+        relation,
+        name);
+  }
+
   private void rolledBack(Runnable work) {
     new TransactionTemplate(transactions)
         .executeWithoutResult(
@@ -80,6 +96,53 @@ class DemandMatchMigrationIntegrationTest extends CustomerIntegrationTestBase {
               "ALTER TABLE public.property VALIDATE CONSTRAINT ck_property_area_source");
           assertThat(jdbcTemplate.queryForObject(states, String.class)).isEqualTo("true,true");
         });
+  }
+
+  @Test
+  void 배포_검증이_비교하는_트리거와_제약_정의가_실제_정의와_같다() throws Exception {
+    for (var target :
+        Map.of(
+                "customer_demand_condition_office",
+                134,
+                "customer_demand_condition_deleted_role_relation",
+                137)
+            .entrySet()) {
+      String definition =
+          jdbcTemplate.queryForObject(
+              "SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname = ?",
+              String.class,
+              target.getKey());
+      assertThat(verification(target.getValue()).replaceAll("'\\s*\\|\\|\\s*'", ""))
+          .contains(
+              "'" + definition.replace("EXECUTE FUNCTION public.", "EXECUTE FUNCTION ") + "'");
+    }
+    String verification = verification(137);
+    for (var target :
+        Map.of(
+                "ck_customer_demand_condition_end",
+                "public.customer_demand_condition",
+                "ck_property_area_source",
+                "public.property")
+            .entrySet()) {
+      String name = target.getKey();
+      String relation = target.getValue();
+      rolledBack(
+          () -> {
+            jdbcTemplate.execute("ALTER TABLE " + relation + " VALIDATE CONSTRAINT " + name);
+            String definition = constraint(relation, name);
+            assertThat(verification).contains("$d$" + definition + "$d$");
+            jdbcTemplate.execute(
+                "ALTER TABLE "
+                    + relation
+                    + " DROP CONSTRAINT "
+                    + name
+                    + ", ADD CONSTRAINT "
+                    + name
+                    + " "
+                    + definition);
+            assertThat(verification).contains("$d$" + constraint(relation, name) + "$d$");
+          });
+    }
   }
 
   @Test

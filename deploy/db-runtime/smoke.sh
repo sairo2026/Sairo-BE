@@ -647,6 +647,7 @@ case "$property_tail" in
     *) echo "Unexpected property bundle history: $property_tail" >&2; exit 1 ;;
 esac
 [[ -z "$property_tail" || "$v132_installed" == 1 ]]
+v134_sql="$workdir/../../src/main/resources/db/migration/V134__match_demand_with_property.sql"
 v137_sql="$workdir/../../src/main/resources/db/migration/V137__end_demand_condition_and_keep_area_source.sql"
 v138_sql="$workdir/../../src/main/resources/db/migration/V138__index_consultation_revision_parent.sql"
 for version in $property_tail; do
@@ -712,6 +713,82 @@ if [[ "$property_tail" == *138 ]]; then
     wait "$revision_writer"
     migrator < "$workdir/build-v138.sql"
     expect_sql t migrator < "$workdir/verify-v138.sql"
+    expect_property_bundle_ok
+
+    migrator <<'SQL'
+DROP TRIGGER customer_demand_condition_office ON public.customer_demand_condition;
+CREATE TRIGGER customer_demand_condition_office
+BEFORE INSERT ON public.customer_demand_condition
+FOR EACH ROW EXECUTE FUNCTION public.sairo_set_demand_condition_office();
+SQL
+    expect_sql f migrator < "$workdir/verify-v134.sql"
+    migrator -c "DROP TRIGGER customer_demand_condition_office ON public.customer_demand_condition"
+    sed -n '/^CREATE TRIGGER customer_demand_condition_office$/,/;$/p' "$v134_sql" | migrator
+    expect_sql t migrator < "$workdir/verify-v134.sql"
+    migrator <<'SQL'
+CREATE OR REPLACE FUNCTION public.sairo_set_demand_condition_office() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$ BEGIN RETURN NEW; END; $$;
+SQL
+    expect_sql f migrator < "$workdir/verify-v134.sql"
+    sed -n '/^CREATE FUNCTION public.sairo_set_demand_condition_office/,/^\$\$;/p' "$v134_sql" |
+        sed 's/^CREATE FUNCTION/CREATE OR REPLACE FUNCTION/' | migrator
+    expect_sql t migrator < "$workdir/verify-v134.sql"
+    migrator <<'SQL'
+DROP TRIGGER customer_demand_condition_deleted_role_relation ON public.customer_demand_condition;
+CREATE TRIGGER customer_demand_condition_deleted_role_relation
+AFTER UPDATE OF ended_at ON public.customer_demand_condition
+FOR EACH ROW WHEN (OLD.ended_at IS DISTINCT FROM NEW.ended_at)
+EXECUTE FUNCTION public.sairo_demand_condition_deleted_changed();
+SQL
+    expect_sql f migrator < "$workdir/verify-v137.sql"
+    migrator -c "DROP TRIGGER customer_demand_condition_deleted_role_relation
+        ON public.customer_demand_condition"
+    sed -n '/^CREATE TRIGGER customer_demand_condition_deleted_role_relation$/,/;$/p' "$v137_sql" |
+        migrator
+    expect_sql t migrator < "$workdir/verify-v137.sql"
+    for target in 'customer_demand_condition ck_customer_demand_condition_end' \
+        'property ck_property_area_source'; do
+        read -r relation constraint <<<"$target"
+        definition=$(migrator -c "SELECT pg_get_constraintdef(oid) FROM pg_constraint
+            WHERE conrelid = 'public.$relation'::regclass AND conname = '$constraint'")
+        migrator -c "ALTER TABLE public.$relation DROP CONSTRAINT $constraint,
+            ADD CONSTRAINT $constraint CHECK (true)"
+        expect_sql f migrator < "$workdir/verify-v137.sql"
+        migrator -c "ALTER TABLE public.$relation DROP CONSTRAINT $constraint,
+            ADD CONSTRAINT $constraint $definition"
+        expect_sql t migrator < "$workdir/verify-v137.sql"
+    done
+    migrator -c "REVOKE INSERT ON public.property FROM sairo_member_runtime"
+    expect_sql f migrator < "$workdir/verify-v135.sql"
+    expect_sql f migrator < "$workdir/verify-v137.sql"
+    expect_property_bundle_false '두 역할이 새 열을 씀'
+    migrator -c "GRANT INSERT ON public.property TO sairo_member_runtime"
+    migrator -c "REVOKE INSERT ON public.customer_demand_condition FROM sairo_operator_runtime"
+    expect_sql f migrator < "$workdir/verify-v134.sql"
+    expect_sql f migrator < "$workdir/verify-v137.sql"
+    expect_property_bundle_false '두 역할이 새 열을 씀'
+    migrator -c "GRANT INSERT ON public.customer_demand_condition TO sairo_operator_runtime"
+    expect_property_bundle_ok
+    for target in '133 ix_property_photo_property_order' '134 ix_customer_demand_region_condition' \
+        '136 ix_property_office_building_key' '137 ix_property_offer_property_status' \
+        '138 ix_customer_consultation_revision_consultation'; do
+        read -r version index <<<"$target"
+        migrator -c "DROP INDEX public.$index"
+        migrator -c "CREATE INDEX $index ON public.office USING btree (id)"
+        sql boundary_admin isolated-admin -c "UPDATE pg_catalog.pg_index SET indisvalid = false
+            WHERE indexrelid = 'public.$index'::regclass"
+        if result=$(migrator < "$workdir/build-v$version.sql" 2>&1); then
+            echo "V$version build accepted an index on another table" >&2
+            exit 1
+        fi
+        [[ "$result" == *"V$version index name belongs to another table: $index"* ]]
+        expect_sql t migrator -c "SELECT indrelid = 'public.office'::regclass FROM pg_index
+            WHERE indexrelid = 'public.$index'::regclass"
+        expect_sql f migrator < "$workdir/verify-v$version.sql"
+        migrator -c "DROP INDEX public.$index"
+        migrator < "$workdir/build-v$version.sql"
+        expect_sql t migrator < "$workdir/verify-v$version.sql"
+    done
     expect_property_bundle_ok
     echo "SQL_PASS V133-V138 objects and the post-deploy read check detect each broken state"
 fi
@@ -980,11 +1057,44 @@ if [[ $role_relation_migration == 1 ]]; then
         expect_sql "$probe_office" migrator -c \
             "SELECT office_id FROM public.customer_demand_condition WHERE id = $probe_condition"
         expect_property_bundle_ok
-        migrator -c "UPDATE public.customer_demand_condition SET office_id = NULL WHERE id = $probe_condition"
+        migrator -c "INSERT INTO public.customer_demand_condition (customer_id, deal_type)
+            SELECT $probe_customer, 'SALE' FROM generate_series(1, 2500)"
+        migrator -c "UPDATE public.customer_demand_condition SET office_id = NULL
+            WHERE customer_id = $probe_customer"
+        expect_sql 2501 migrator -c \
+            "SELECT count(*) FROM public.customer_demand_condition WHERE office_id IS NULL"
         expect_sql f migrator < "$workdir/verify-v134.sql"
         expect_property_bundle_false '조건의 사무소가 고객과 같음'
+        blocked_condition=$(migrator -c "SELECT id FROM public.customer_demand_condition
+            WHERE office_id IS NULL ORDER BY id OFFSET 1500 LIMIT 1")
+        migrator -c "BEGIN; SELECT id FROM public.customer_demand_condition
+            WHERE id = $blocked_condition FOR UPDATE; SELECT pg_sleep(20); COMMIT" >/dev/null &
+        condition_holder=$!
+        for _ in $(seq 1 50); do
+            [[ $(migrator -c "SELECT count(*) FROM pg_locks WHERE granted AND mode = 'RowShareLock'
+                AND relation = 'public.customer_demand_condition'::regclass") == 0 ]] || break
+            sleep 0.2
+        done
+        if migrator < "$workdir/build-v134.sql"; then
+            echo "V134 online fill unexpectedly finished while a row was locked" >&2
+            exit 1
+        fi
+        expect_sql 1501 migrator -c \
+            "SELECT count(*) FROM public.customer_demand_condition WHERE office_id IS NULL"
+        filled_through=$(migrator -c "SELECT min(id) - 1 FROM public.customer_demand_condition
+            WHERE office_id IS NULL")
+        filled_rows="SELECT count(*), md5(string_agg(id || ':' || xmin::text, ',' ORDER BY id))
+            FROM public.customer_demand_condition
+            WHERE customer_id = $probe_customer AND id <= $filled_through"
+        filled_before=$(migrator -c "$filled_rows")
+        [[ "$filled_before" == '1000|'* ]]
+        wait "$condition_holder"
         migrator < "$workdir/build-v134.sql"
         expect_sql t migrator < "$workdir/verify-v134.sql"
+        expect_sql "$filled_before" migrator -c "$filled_rows"
+        migrator -c "DELETE FROM public.customer_demand_condition
+            WHERE customer_id = $probe_customer AND id <> $probe_condition"
+        expect_property_bundle_ok
         sql sairo_member_runtime isolated-member -c "
             UPDATE public.customer_demand_condition SET deleted_at = now() WHERE id = $probe_condition"
         [[ $(role_relation) == f ]]
@@ -997,7 +1107,7 @@ if [[ $role_relation_migration == 1 ]]; then
         expect_sql t migrator < "$workdir/verify-v101.sql"
         migrator -c "DELETE FROM public.customer_demand_condition WHERE id = $probe_condition"
         expect_property_bundle_ok
-        echo "SQL_PASS V134 and V137 fill the office and ignore deleted conditions in the role relation"
+        echo "SQL_PASS V134 and V137 resume the office fill and ignore deleted conditions in the role relation"
     fi
     migrator < "$workdir/rollback-v101.sql"
     [[ $(migrator -c "
@@ -1006,7 +1116,7 @@ if [[ $role_relation_migration == 1 ]]; then
           AND column_name = 'has_role_relation'") == 0 ]]
     { echo 'BEGIN;'; cat "$workdir/../../src/main/resources/db/migration/V101__track_customer_role_relation.sql"; echo 'COMMIT;'; } | migrator
     [[ $(migrator < "$workdir/verify-v101.sql") == t ]]
-    if [[ "$property_tail" == *138 ]]; then
+    if [[ "$property_tail" == *137* ]]; then
         expect_sql f migrator < "$workdir/verify-v137.sql"
         sed -n '/^CREATE OR REPLACE FUNCTION public.sairo_sync_customer_role_relation/,/^\$\$;/p' \
             "$v137_sql" | migrator
@@ -1444,6 +1554,14 @@ SELECT office_id, 'Synthetic condition probe', id, 'boundary', 'boundary', curre
 FROM public.office_membership WHERE role = 'OWNER' AND status = 'APPROVED' ORDER BY id LIMIT 1;
 INSERT INTO public.customer_demand_condition (customer_id, deal_type, ended_at, end_reason)
 SELECT id, 'SALE', now(), 'OTHER' FROM public.customer WHERE name = 'Synthetic condition probe';
+SQL
+    expect_tail_refusal 137 'V137 ended condition or area source data exists' <<'SQL'
+INSERT INTO public.property (office_id, category_id, name, address, occupancy_status,
+    managing_membership_id, registration_stage, area_source_basis)
+SELECT m.office_id, (SELECT min(id) FROM public.property_category), 'Synthetic area probe',
+       'Synthetic', 'VACANT', m.id, 'ACTIVE', 'Synthetic basis'
+FROM public.office_membership m WHERE m.role = 'OWNER' AND m.status = 'APPROVED'
+ORDER BY m.id LIMIT 1;
 SQL
 fi
 if [[ "$property_tail" == *135* ]]; then

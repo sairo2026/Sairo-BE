@@ -75,6 +75,7 @@ jobs:
             *DatabaseRuntimePolicyTest
             *SairoBeApplicationTests
             *LaunchScenarioPropertyCustomerIntegrationTest
+            *ExportColumnsIntegrationTest
             *ExportGenerationIntegrationTest
             *ExportIntegrationTest
             *ImportExecuteIntegrationTest

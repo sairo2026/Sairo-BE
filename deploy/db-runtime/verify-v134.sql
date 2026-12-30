@@ -12,8 +12,10 @@ SELECT EXISTS (
           AND NOT a.attisdropped AND NOT a.attnotnull
           AND format_type(a.atttypid, a.atttypmod) = expected.type
           AND has_column_privilege('sairo_member_runtime', a.attrelid, a.attnum, 'SELECT')
+          AND has_column_privilege('sairo_member_runtime', a.attrelid, a.attnum, 'INSERT')
           AND has_column_privilege('sairo_member_runtime', a.attrelid, a.attnum, 'UPDATE')
           AND has_column_privilege('sairo_operator_runtime', a.attrelid, a.attnum, 'SELECT')
+          AND has_column_privilege('sairo_operator_runtime', a.attrelid, a.attnum, 'INSERT')
           AND has_column_privilege('sairo_operator_runtime', a.attrelid, a.attnum, 'UPDATE')
           AND NOT has_column_privilege('public', a.attrelid, a.attnum, 'SELECT,INSERT,UPDATE')
     )
@@ -22,8 +24,15 @@ SELECT EXISTS (
     JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
     WHERE t.tgrelid = 'public.customer_demand_condition'::regclass
       AND t.tgname = 'customer_demand_condition_office' AND t.tgenabled IN ('O', 'A')
+      AND replace(pg_get_triggerdef(t.oid), 'EXECUTE FUNCTION public.', 'EXECUTE FUNCTION ')
+          = 'CREATE TRIGGER customer_demand_condition_office BEFORE INSERT OR UPDATE OF customer_id'
+            || ' ON public.customer_demand_condition FOR EACH ROW'
+            || ' EXECUTE FUNCTION sairo_set_demand_condition_office()'
       AND t.tgfoid = to_regprocedure('public.sairo_set_demand_condition_office()')
       AND NOT p.prosecdef
+      AND btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))
+          = 'BEGIN SELECT c.office_id INTO NEW.office_id FROM public.customer c'
+            || ' WHERE c.id = NEW.customer_id; RETURN NEW; END;'
       AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp']
       AND NOT has_function_privilege('public', p.oid, 'EXECUTE')
       AND NOT has_function_privilege('sairo_member_runtime', p.oid, 'EXECUTE')

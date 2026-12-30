@@ -473,7 +473,6 @@ SQL
     if (( max_version >= 132 )); then
       migrator < "$workdir/apply-v132.sql"
     fi
-    # V133-V138 add no table. Existing table grants cover the new columns.
     for version in 133 134 136 137 138; do
       if (( max_version >= version )); then
         migrator < "$workdir/build-v$version.sql"

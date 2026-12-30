@@ -1,15 +1,34 @@
 \set ON_ERROR_STOP on
--- V138이 배포에서 미룬 일을 한다. 이미 끝난 일은 건너뛰고 무효 색인은 지운 뒤 다시 만든다.
 SET lock_timeout = '3s';
 SET statement_timeout = '10min';
 SELECT pg_advisory_lock(hashtextextended('sairo.property_bundle.v138', 0));
 
-SELECT 'DROP INDEX CONCURRENTLY public.' || c.relname
-FROM pg_index i
-JOIN pg_class c ON c.oid = i.indexrelid
-WHERE c.relname IN ('ix_customer_consultation_revision_consultation')
-  AND c.relnamespace = 'public'::regnamespace
-  AND NOT i.indisvalid
+DO $$
+DECLARE
+    misplaced text;
+BEGIN
+    SELECT string_agg(expected.name, ', ') INTO misplaced
+    FROM (VALUES
+            ('ix_customer_consultation_revision_consultation', 'public.customer_consultation_revision')
+         ) expected(name, relation)
+    WHERE to_regclass('public.' || expected.name) IS NOT NULL
+      AND NOT EXISTS (
+          SELECT FROM pg_index i
+          WHERE i.indexrelid = to_regclass('public.' || expected.name)
+            AND i.indrelid = to_regclass(expected.relation));
+    IF misplaced IS NOT NULL THEN
+        RAISE EXCEPTION 'V138 index name belongs to another table: %', misplaced;
+    END IF;
+END;
+$$;
+
+SELECT 'DROP INDEX CONCURRENTLY public.' || expected.name
+FROM (VALUES
+             ('ix_customer_consultation_revision_consultation', 'public.customer_consultation_revision')
+     ) expected(name, relation)
+JOIN pg_index i ON i.indexrelid = to_regclass('public.' || expected.name)
+               AND i.indrelid = to_regclass(expected.relation)
+WHERE NOT i.indisvalid
 \gexec
 
 CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_customer_consultation_revision_consultation

@@ -1,0 +1,132 @@
+package com.sairo.be.domain.migration.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.support.ExportIntegrationTestBase;
+import com.sairo.be.support.IntegrationTest;
+import java.sql.ResultSetMetaData;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.ResultSetExtractor;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.support.TransactionTemplate;
+
+@IntegrationTest
+class ExportColumnsIntegrationTest extends ExportIntegrationTestBase {
+
+  private static final Set<String> SELECTED_COLUMNS = Set.of("property_photo", "contract_document");
+
+  @Autowired private JdbcClient jdbcClient;
+  @Autowired private TransactionTemplate transactionTemplate;
+
+  private static List<ExportTables.Source> wholeTableSources() {
+    return Stream.concat(
+            Arrays.stream(ExportTables.values()).flatMap(table -> table.sources().stream()),
+            ExportGenerationService.ARCHIVE_SOURCES.stream())
+        .filter(source -> !SELECTED_COLUMNS.contains(table(source)))
+        .toList();
+  }
+
+  private static String table(ExportTables.Source source) {
+    return source.fileName().replace(".csv", "");
+  }
+
+  private static String starQuery(ExportTables.Source source) {
+    return "SELECT t.* " + source.sql().substring(source.sql().indexOf("FROM " + table(source)));
+  }
+
+  private List<List<Object>> read(String sql, long officeId) {
+    return jdbcClient
+        .sql(sql)
+        .param("officeId", officeId)
+        .query(
+            (ResultSetExtractor<List<List<Object>>>)
+                rs -> {
+                  ResultSetMetaData meta = rs.getMetaData();
+                  List<List<Object>> rows = new ArrayList<>();
+                  List<Object> header = new ArrayList<>();
+                  for (int i = 1; i <= meta.getColumnCount(); i++) {
+                    header.add(meta.getColumnLabel(i));
+                  }
+                  rows.add(header);
+                  while (rs.next()) {
+                    List<Object> values = new ArrayList<>();
+                    for (int i = 1; i <= meta.getColumnCount(); i++) {
+                      values.add(ExportGenerationService.cell(rs.getObject(i)));
+                    }
+                    rows.add(values);
+                  }
+                  return rows;
+                });
+  }
+
+  @Test
+  void 내보내기는_열_이름을_직접_적고_표의_모든_열을_같은_순서로_담는다() {
+    List<ExportTables.Source> sources = wholeTableSources();
+    assertThat(sources).hasSize(21);
+    for (ExportTables.Source source : sources) {
+      assertThat(source.sql()).doesNotContain("*");
+      List<String> columns =
+          jdbcTemplate.queryForList(
+              "SELECT attname FROM pg_attribute WHERE attrelid = to_regclass(?) AND attnum > 0"
+                  + " AND NOT attisdropped ORDER BY attnum",
+              String.class,
+              "public." + table(source));
+      assertThat(read(source.sql(), 0).getFirst()).as(source.fileName()).isEqualTo(columns);
+    }
+  }
+
+  @Test
+  void 내보내는_값은_모든_열을_별표로_읽은_결과와_같다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long officeId = owner.office().getId();
+    long propertyId = createProperty(cookieOf(owner), "비교 매물", categoryIdOf("APARTMENT"));
+    long customerId = insertCustomer(officeId, owner.membership().getId(), "비교 고객");
+    jdbcTemplate.update(
+        "UPDATE property SET building_name = '비교 건물', area_source = 'OFFICIAL',"
+            + " area_source_date = DATE '2026-12-01', area_source_basis = '1|2|3|4|5' WHERE id = ?",
+        propertyId);
+    jdbcTemplate.update(
+        "INSERT INTO customer_demand_condition (customer_id, deal_type, ended_at, end_reason)"
+            + " VALUES (?, 'SALE', now(), 'OTHER')",
+        customerId);
+    Map<String, Integer> expectedRows =
+        Map.of("property", 1, "customer", 1, "customer_demand_condition", 1);
+    for (ExportTables.Source source : wholeTableSources()) {
+      List<List<Object>> rows = read(source.sql(), officeId);
+      assertThat(rows).as(source.fileName()).isEqualTo(read(starQuery(source), officeId));
+      Integer expected = expectedRows.get(table(source));
+      if (expected != null) {
+        assertThat(rows).as(source.fileName()).hasSize(expected + 1);
+      }
+    }
+  }
+
+  private void readAcrossAddedColumn(String sql) {
+    transactionTemplate.executeWithoutResult(
+        status -> {
+          status.setRollbackOnly();
+          for (int i = 0; i < 10; i++) {
+            read(sql, 0);
+          }
+          jdbcTemplate.execute("ALTER TABLE public.property ADD COLUMN export_probe bigint");
+          read(sql, 0);
+        });
+  }
+
+  @Test
+  void 같은_접속에서_열이_늘어도_이름을_적은_조회는_이어지고_별표_조회는_실패한다() {
+    ExportTables.Source source = ExportTables.PROPERTY.sources().getFirst();
+    readAcrossAddedColumn(source.sql());
+    assertThatThrownBy(() -> readAcrossAddedColumn(starQuery(source)))
+        .hasStackTraceContaining("cached plan must not change result type");
+  }
+}
