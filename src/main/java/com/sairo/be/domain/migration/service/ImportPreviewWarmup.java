@@ -10,6 +10,12 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.IntFunction;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -23,6 +29,8 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Profile("!migrate")
 @Component
@@ -32,6 +40,8 @@ public class ImportPreviewWarmup implements ApplicationRunner {
 
   private static final Logger log = LoggerFactory.getLogger(ImportPreviewWarmup.class);
   static final int ROWS = 2_000;
+  static final Duration STOP_GRACE = Duration.ofSeconds(1);
+  private static final int OUT_OF_TIME = -1;
   private static final long ABSENT_ID = -1L;
   private static final String SHEET_NAME = "Sheet1";
   private static final String SOURCE_SYSTEM = "WARMUP";
@@ -45,18 +55,22 @@ public class ImportPreviewWarmup implements ApplicationRunner {
   private final ApplicationContext context;
   private final ImportRowNormalizer normalizer;
   private final ImportDuplicateClassifier classifier;
+  private final PlatformTransactionManager transactionManager;
   private final String runtimeMode;
   private final Duration budget;
+  private volatile Result lastResult;
 
   public ImportPreviewWarmup(
       ApplicationContext context,
       ImportRowNormalizer normalizer,
       ImportDuplicateClassifier classifier,
+      PlatformTransactionManager transactionManager,
       @Value("${sairo.db.runtime-mode:LEGACY}") String runtimeMode,
       @Value("${sairo.warmup.import-budget:PT6S}") Duration budget) {
     this.context = context;
     this.normalizer = normalizer;
     this.classifier = classifier;
+    this.transactionManager = transactionManager;
     this.runtimeMode = runtimeMode;
     this.budget = budget;
   }
@@ -70,30 +84,54 @@ public class ImportPreviewWarmup implements ApplicationRunner {
       return;
     }
     long started = System.nanoTime();
+    long deadline = started + budget.toNanos();
+    ExecutorService worker =
+        Executors.newSingleThreadExecutor(
+            Thread.ofPlatform().daemon().name("import-preview-warmup").factory());
+    Future<Result> warming = worker.submit(() -> warm(deadline, Integer.MAX_VALUE));
     try {
-      Result result = warm();
+      Result result = warming.get(budget.plus(STOP_GRACE).toNanos(), TimeUnit.NANOSECONDS);
+      lastResult = result;
       log.info(
           "가져오기 미리보기 예열 완료: {}바퀴, {}ms",
           result.rounds(),
           Duration.ofNanos(System.nanoTime() - started).toMillis());
-    } catch (RuntimeException e) {
-      log.warn("가져오기 미리보기 예열을 마치지 못했습니다. 원인={}", e.getClass().getSimpleName());
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      log.warn("가져오기 미리보기 예열이 중단됐습니다.");
+    } catch (TimeoutException e) {
+      log.warn("가져오기 미리보기 예열이 정한 시간을 넘겨 기다리지 않고 기동을 이어 갑니다.");
+    } catch (ExecutionException e) {
+      log.warn("가져오기 미리보기 예열을 마치지 못했습니다. 원인={}", e.getCause().getClass().getSimpleName());
+    } finally {
+      worker.shutdownNow();
     }
   }
 
-  Result warm() {
+  Result lastResult() {
+    return lastResult;
+  }
+
+  Result warm(long deadline, int maxRounds) {
     List<WarmupSheet> sheets = List.of(plainCustomers(), detailedCustomers(), properties());
-    long deadline = System.nanoTime() + budget.toNanos();
     int rounds = 0;
     int newRows = 0;
-    do {
-      newRows += preview(sheets.get(rounds % sheets.size()));
+    while (rounds < maxRounds && remaining(deadline) > 0) {
+      int fresh = preview(sheets.get(rounds % sheets.size()), deadline);
+      if (fresh == OUT_OF_TIME) {
+        break;
+      }
+      newRows += fresh;
       rounds++;
-    } while (rounds < sheets.size() || System.nanoTime() < deadline);
+    }
     return new Result(rounds, newRows);
   }
 
-  private int preview(WarmupSheet source) {
+  private static long remaining(long deadline) {
+    return Thread.currentThread().isInterrupted() ? 0 : deadline - System.nanoTime();
+  }
+
+  private int preview(WarmupSheet source, long deadline) {
     ParsedSheet sheet =
         SpreadsheetParser.parse(source.csv(), "warmup.csv", SHEET_NAME)
             .find(SHEET_NAME)
@@ -101,6 +139,9 @@ public class ImportPreviewWarmup implements ApplicationRunner {
     var headers = new ImportSensitiveColumns.PreviewHeaders();
     List<NormalizedRow> rows = new ArrayList<>(sheet.rows().size());
     for (ParsedRow row : sheet.rows()) {
+      if (remaining(deadline) <= 0) {
+        return OUT_OF_TIME;
+      }
       Map<String, String> raw = new LinkedHashMap<>();
       int cell = 0;
       for (String field : source.columnByField().keySet()) {
@@ -115,8 +156,11 @@ public class ImportPreviewWarmup implements ApplicationRunner {
               extras(source, row, cell),
               headers));
     }
-    ImportDuplicateClassifier.Session session =
-        classifier.open(ABSENT_ID, source.type(), SOURCE_SYSTEM, rows);
+    long left = remaining(deadline);
+    if (left <= 0) {
+      return OUT_OF_TIME;
+    }
+    ImportDuplicateClassifier.Session session = open(source.type(), rows, left);
     int newRows = 0;
     for (NormalizedRow row : rows) {
       if (!row.hasError() && !session.judge(row).skipped()) {
@@ -125,6 +169,14 @@ public class ImportPreviewWarmup implements ApplicationRunner {
       }
     }
     return newRows;
+  }
+
+  private ImportDuplicateClassifier.Session open(
+      ImportTargetType type, List<NormalizedRow> rows, long left) {
+    TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+    transaction.setReadOnly(true);
+    transaction.setTimeout((int) TimeUnit.NANOSECONDS.toSeconds(left) + 1);
+    return transaction.execute(status -> classifier.open(ABSENT_ID, type, SOURCE_SYSTEM, rows));
   }
 
   private static List<ImportExtraValue> extras(WarmupSheet source, ParsedRow row, int cell) {

@@ -220,7 +220,7 @@ public class StartupWarmupRunner implements ApplicationRunner {
       for (; round < rounds && System.nanoTime() < deadline; round++) {
         List<Future<?>> pending = new ArrayList<>();
         int current = round;
-        pending.add(workers.submit(() -> resultReads.round(current)));
+        pending.add(workers.submit(() -> resultReads.round(current, secondsBefore(deadline))));
         for (int index = 0; index < CALLS.size(); index++) {
           int slot = index;
           pending.add(
@@ -299,6 +299,10 @@ public class StartupWarmupRunner implements ApplicationRunner {
   private static Duration timeoutBefore(long deadline) {
     long left = Math.max(TimeUnit.MILLISECONDS.toNanos(1), deadline - System.nanoTime());
     return left < REQUEST_TIMEOUT.toNanos() ? Duration.ofNanos(left) : REQUEST_TIMEOUT;
+  }
+
+  private static int secondsBefore(long deadline) {
+    return (int) timeoutBefore(deadline).plusSeconds(1).toSeconds();
   }
 
   private String dated(String text) {

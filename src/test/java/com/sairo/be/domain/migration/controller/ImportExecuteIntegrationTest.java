@@ -433,17 +433,30 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
   void 실제로_반영되지_않은_묶음과_유료_지원_묶음은_한도에_세지_않는다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
-    for (int i = 0; i < ImportQuotaService.MONTHLY_LIMIT - 1; i++) {
+    long before = remaining(cookie);
+    long failed = readyCustomerBatch(cookie, "C-9,,,,");
+    executeBatch(cookie, failed);
+    assertThat(batchStatus(failed)).isEqualTo("FAILED");
+    assertThat(remaining(cookie)).isEqualTo(before);
+    for (int i = 0; i < ImportQuotaService.MONTHLY_LIMIT; i++) {
       long id = insertExecutedBatch(owner, "q" + i);
       jdbcTemplate.update("DELETE FROM import_record_link WHERE batch_id = ?", id);
+      jdbcTemplate.update(
+          "UPDATE import_batch SET status = 'FAILED', succeeded_count = 0, failed_count = 1,"
+              + " cancellable_until = NULL WHERE id = ?",
+          id);
     }
+    assertThat(remaining(cookie)).isEqualTo(before);
     long supported = insertExecutedBatch(owner, "s1");
+    assertThat(remaining(cookie)).isEqualTo(before - 1);
     insertSupportRequest(owner.office().getId(), supported, "REQUESTED");
+    assertThat(remaining(cookie)).isEqualTo(before);
     long batchId = readyCustomerBatch(cookie, "C-1,홍길동,,,");
 
     executeBatch(cookie, batchId);
 
     assertThat(batchStatus(batchId)).isEqualTo("COMPLETED");
+    assertThat(remaining(cookie)).isEqualTo(before - 1);
   }
 
   @Test

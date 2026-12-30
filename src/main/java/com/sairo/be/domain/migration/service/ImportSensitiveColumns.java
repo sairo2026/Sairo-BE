@@ -220,7 +220,6 @@ public final class ImportSensitiveColumns {
             || holdsBankAccount(text));
   }
 
-  // 표지 패턴이 찾는 낱말마다 반드시 이어지는 두 글자다. 하나도 없으면 은행 계좌 표지만 남는다.
   static boolean holdsSecretLabel(String text) {
     for (int i = 1; i < text.length(); i++) {
       char next = lower(text.charAt(i));

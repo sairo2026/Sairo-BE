@@ -21,7 +21,7 @@ class ResultReadWarmupTest {
     ResultReadWarmup warmup = new ResultReadWarmup(jdbcClient, objectMapper);
 
     List<ResultReadWarmup.Item> items =
-        warmup.read(ResultReadWarmup.freshSql(1), 1, ResultReadWarmup.ROWS);
+        warmup.read(ResultReadWarmup.freshSql(1), 1, ResultReadWarmup.ROWS, 5);
 
     assertThat(items).hasSize(ResultReadWarmup.ROWS);
     assertThat(items).extracting(ResultReadWarmup.Item::optionalId).contains((Long) null, 1L);
@@ -29,7 +29,7 @@ class ResultReadWarmupTest {
     assertThat(items).extracting(ResultReadWarmup.Item::changedAt).containsNull();
     assertThat(items).extracting(ResultReadWarmup.Item::token).doesNotContainNull();
     for (int repeat = 0; repeat < 8; repeat++) {
-      assertThat(warmup.read(ResultReadWarmup.REPEATED_SQL, 1, ResultReadWarmup.ROWS))
+      assertThat(warmup.read(ResultReadWarmup.REPEATED_SQL, 1, ResultReadWarmup.ROWS, 5))
           .containsExactlyElementsOf(items);
     }
   }
@@ -40,7 +40,7 @@ class ResultReadWarmupTest {
 
     for (int round = 0; round < 6; round++) {
       int current = round;
-      assertThatCode(() -> warmup.round(current)).doesNotThrowAnyException();
+      assertThatCode(() -> warmup.round(current, 5)).doesNotThrowAnyException();
     }
   }
 

@@ -74,15 +74,15 @@ public class ResultReadWarmup {
     this.objectMapper = objectMapper;
   }
 
-  void round(int round) {
+  void round(int round, int timeoutSeconds) {
     long from = 1L + (long) round * ROWS;
     int rows = round % 3 == 0 ? ROWS : round % 3 == 1 ? 25 : 1;
-    write(read(freshSql(from), from, rows), round);
-    write(read(REPEATED_SQL, from, rows), round);
+    write(read(freshSql(from), from, rows, timeoutSeconds), round);
+    write(read(REPEATED_SQL, from, rows, timeoutSeconds), round);
   }
 
-  List<Item> read(String sql, long from, int rows) {
-    var query = jdbcClient.sql(sql).param("rows", rows);
+  List<Item> read(String sql, long from, int rows, int timeoutSeconds) {
+    var query = jdbcClient.sql(sql).withQueryTimeout(timeoutSeconds).param("rows", rows);
     if (sql.equals(REPEATED_SQL)) {
       query = query.param("from", from);
     }
