@@ -275,7 +275,7 @@ public class HomeOverviewRepository {
         + " 'TODO' AND t.due_date "
         + due
         + scope
-        + " ORDER BY t.due_date, t.due_time, t.id LIMIT :limit)";
+        + " ORDER BY t.due_date, t.due_time NULLS FIRST, t.id LIMIT :limit)";
   }
 
   private static String customerOf(String customerName) {
@@ -349,7 +349,9 @@ public class HomeOverviewRepository {
         deputy
             ? ""
             : " LEFT JOIN customer cu ON x.target_type = 'CUSTOMER' AND cu.id = x.target_id AND"
-                + " cu.office_id = x.office_id AND cu.deleted_at IS NULL LEFT JOIN property pr ON"
+                + " cu.office_id = x.office_id AND cu.deleted_at IS NULL AND NOT EXISTS (SELECT 1"
+                + " FROM customer_merge_log l WHERE l.merged_customer_id = cu.id) LEFT JOIN"
+                + " property pr ON"
                 + " x.target_type = 'PROPERTY' AND pr.id = x.target_id AND pr.office_id ="
                 + " x.office_id AND pr.deleted_at IS NULL LEFT JOIN contract co ON x.target_type ="
                 + " 'CONTRACT' AND co.id = x.target_id AND co.office_id = x.office_id LEFT JOIN"

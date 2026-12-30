@@ -380,7 +380,46 @@ class DemoEnvironmentIntegrationTest {
     assertThat(seedService.run(false)).isEqualTo(DemoSeedService.Outcome.SKIPPED);
     assertThat(snapshot()).isEqualTo(seeded);
 
+    long member =
+        jdbcTemplate.queryForObject(
+            "SELECT min(id) FROM office_membership WHERE office_id = ?", Long.class, gaonBefore);
+    jdbcTemplate.update(
+        "INSERT INTO recent_record (membership_id, office_id, target_type, target_id, viewed_at)"
+            + " SELECT ?, ?, 'CUSTOMER', max(id), now() FROM customer WHERE office_id = ?",
+        member,
+        gaonBefore,
+        gaonBefore);
+    jdbcTemplate.update(
+        "INSERT INTO view_preference (office_id, membership_id, view_key, value, updated_at)"
+            + " VALUES (?, ?, 'calendar', '{}', now())",
+        gaonBefore,
+        member);
+    jdbcTemplate.update(
+        "INSERT INTO office_customer_intake_default (office_id, data_source, processing_basis,"
+            + " data_purpose, retention_months, updated_by_membership_id, updated_at) VALUES (?,"
+            + " '전화', 'CONSENT', '상담', 12, ?, now())",
+        gaonBefore,
+        member);
+    jdbcTemplate.update(
+        "INSERT INTO work_delegation (office_id, from_membership_id, to_membership_id, return_on,"
+            + " created_by_membership_id, created_at) SELECT office_id, min(id), max(id),"
+            + " current_date + 7, min(id), now() FROM office_membership WHERE office_id = ? GROUP"
+            + " BY office_id",
+        gaonBefore);
+
     assertThat(seedService.run(true)).isEqualTo(DemoSeedService.Outcome.RESET_AND_SEEDED);
+    for (String table :
+        List.of(
+            "recent_record",
+            "view_preference",
+            "office_customer_intake_default",
+            "work_delegation")) {
+      assertThat(
+              jdbcTemplate.queryForObject(
+                  "SELECT count(*) FROM " + table + " WHERE office_id = ?", Long.class, gaonBefore))
+          .as(table)
+          .isZero();
+    }
     assertThat(snapshot()).isEqualTo(seeded);
     assertThat(officeId(GAON_LICENSE)).isEqualTo(gaonBefore);
     assertThat(

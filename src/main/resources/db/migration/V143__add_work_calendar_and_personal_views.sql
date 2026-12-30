@@ -134,6 +134,17 @@ BEGIN
         ) THEN
             RAISE EXCEPTION 'ix_customer_office_manager_updated index is not valid';
         END IF;
+        IF to_regclass('public.ix_customer_office_manager_archived') IS NULL THEN
+            CREATE INDEX ix_customer_office_manager_archived ON customer (office_id, managing_membership_id, updated_at DESC, id DESC)
+                WHERE deleted_at IS NOT NULL;
+        ELSIF NOT EXISTS (
+            SELECT 1 FROM pg_index
+            WHERE indexrelid = 'public.ix_customer_office_manager_archived'::regclass
+              AND indrelid = 'public.customer'::regclass
+              AND indisvalid
+        ) THEN
+            RAISE EXCEPTION 'ix_customer_office_manager_archived index is not valid';
+        END IF;
     END IF;
 END;
 $$;

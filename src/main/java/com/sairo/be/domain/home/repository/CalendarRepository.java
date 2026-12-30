@@ -313,7 +313,11 @@ public class CalendarRepository {
               "s.contract_id",
               "s.id",
               "s.scheduled_date",
-              "c.contract_status",
+              "CASE WHEN "
+                  + PAID
+                  + " = 0 THEN 'UNPAID' WHEN "
+                  + PAID
+                  + " < s.scheduled_amount THEN 'PARTIAL' ELSE 'PAID' END",
               " AND (s.installment_type <> 'BALANCE' OR s.scheduled_date IS DISTINCT FROM"
                   + " c.balance_due_date)",
               PAID + " >= s.scheduled_amount",
