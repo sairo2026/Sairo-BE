@@ -31,6 +31,8 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
@@ -160,6 +162,28 @@ class GoogleSheetImportServiceTest {
     assertRefused(service(17_000), 1, ErrorCode.GOOGLE_SHEET_UNAVAILABLE);
 
     assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(12));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void 저장이_전체_시간을_넘겨_끝나도_철회를_한_번_보낸다(boolean saved) {
+    when(uploads.receiveGoogleSheet(any(), any(), any(), any(), any(), any(), any()))
+        .thenAnswer(
+            call -> {
+              Thread.sleep(17_500);
+              if (!saved) {
+                throw new BusinessException(ErrorCode.FORBIDDEN);
+              }
+              return created;
+            });
+
+    if (saved) {
+      assertThat(receive(service(17_000), 1).accessRevoked()).isTrue();
+    } else {
+      assertRefused(service(17_000), 1, ErrorCode.FORBIDDEN);
+    }
+
+    assertThat(google.revoked()).isEqualTo(1);
   }
 
   @Test

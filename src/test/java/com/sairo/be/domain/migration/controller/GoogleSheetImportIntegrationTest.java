@@ -317,9 +317,11 @@ class GoogleSheetImportIntegrationTest extends ImportIntegrationTestBase {
           remaining.set(redisTemplate.getExpire(lane));
           redisTemplate.opsForValue().set(lane, "later-owner", Duration.ofMinutes(1));
         });
-    received(cookie, body(""), null);
+    assertError(send(cookie, body(""), null), ErrorCode.GOOGLE_SHEET_UNAVAILABLE);
 
-    assertThat(remaining.get()).isBetween(1L, 60L);
+    assertThat(count("import_batch")).isZero();
+    assertThat(GOOGLE.revoked()).isZero();
+    assertThat(remaining.get()).isBetween(1L, 30L);
     assertThat(redisTemplate.opsForValue().get(lane)).isEqualTo("later-owner");
     redisTemplate.delete(lane);
     GOOGLE.beforeExport(() -> {});

@@ -18,6 +18,26 @@ class LogMaskingTest {
         .isEqualTo("truncated {\"linkToken\":\"***");
   }
 
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      quoteCharacter = '`',
+      value = {
+        "GET /a Authorization: Bearer syn-secret.a/b+c== 200|GET /a Authorization: Bearer *** 200",
+        "authorization=[bearer syn-secret], Accept=x|authorization=[bearer ***], Accept=x",
+        "{Authorization=Bearer syn-secret}|{Authorization=Bearer ***}",
+        "{\"Authorization\":\"Bearer syn-secret\"}|{\"Authorization\":\"Bearer ***\"}",
+        "header Bearer syn-secret-0123456789abcdef end|header Bearer *** end",
+        "{\"accessToken\":\"syn-secret\",\"a\":1}|{\"accessToken\":\"***\",\"a\":1}",
+        "{\"refreshToken\" : \"syn\\\"secret\"}|{\"refreshToken\" : \"***\"}",
+        "{\"idToken\":\"syn-secret|{\"idToken\":\"***",
+        "{\"access_token\":\"syn-secret\"}|{\"access_token\":\"***\"}",
+        "Bearer 인증을 씁니다|Bearer 인증을 씁니다"
+      })
+  void 인증_머리말과_JSON의_토큰을_가린다(String raw, String expected) {
+    assertThat(LogMasking.maskSensitive(raw)).isEqualTo(expected);
+  }
+
   @Test
   void 이메일은_첫_글자와_도메인만_남긴다() {
     assertThat(LogMasking.email("agent@example.com")).isEqualTo("a***@example.com");

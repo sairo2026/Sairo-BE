@@ -143,6 +143,23 @@ class GoogleDriveClientTest {
     assertCode(ErrorCode.INVALID_REQUEST);
   }
 
+  @ParameterizedTest
+  @CsvSource({
+    "401,GOOGLE_SHEET_AUTH_EXPIRED",
+    "403,GOOGLE_SHEET_ACCESS_DENIED",
+    "404,GOOGLE_SHEET_ACCESS_DENIED",
+    "429,GOOGLE_SHEET_UNAVAILABLE",
+    "503,GOOGLE_SHEET_UNAVAILABLE"
+  })
+  void 오류_본문이_커도_상태로_나눈다(int status, ErrorCode expected) {
+    Answer large = new Answer(status, new byte[1024 * 1024], null);
+    google.metadata(large);
+    assertCode(expected);
+    google.metadata("고객 명단", FakeGoogle.SHEET, false);
+    google.export(large);
+    assertCode(expected);
+  }
+
   @Test
   void 연결이_끊기면_다시_시도할_수_있는_오류로_끝낸다() {
     google.beforeExport(
