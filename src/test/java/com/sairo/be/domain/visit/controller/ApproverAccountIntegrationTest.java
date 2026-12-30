@@ -11,13 +11,19 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.support.ApproverPhoneCipher;
 import com.sairo.be.support.ApproverAccountTestBase;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.LockProbe;
 import jakarta.servlet.http.Cookie;
 import java.util.stream.Collectors;
 import java.util.stream.LongStream;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.PlatformTransactionManager;
 
 @IntegrationTest
 class ApproverAccountIntegrationTest extends ApproverAccountTestBase {
+
+  @Autowired private PlatformTransactionManager transactionManager;
 
   @Test
   void 링크_화면에서_계정을_만들면_링크_출입승인을_연결하고_같은_번호의_다른_출입승인을_제안한다() throws Exception {
@@ -360,6 +366,45 @@ class ApproverAccountIntegrationTest extends ApproverAccountTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.appliedCount").value(1));
     assertThat(coordinationStatus(f.coordinationId())).isEqualTo("RESCHEDULE_REQUIRED");
+  }
+
+  @Test
+  void 승인자가_조건을_저장하려고_기다리는_사이_승인이_철회되면_저장하지_않는다() throws Exception {
+    SelectionFixture s = confirmed();
+    RequestFixture f = s.base();
+    Cookie cookie = claim(s.token());
+    long version = coordinationVersion(f.coordinationId());
+    long before = conditionCount(f.approvalId());
+
+    ResultActions saved =
+        new LockProbe(jdbcTemplate, transactionManager)
+            .waiting(
+                () ->
+                    postVersioned(
+                            coordinationUrl(f.coordinationId()) + "/access-revocations",
+                            "{\"approvalId\":"
+                                + f.approvalId()
+                                + ",\"revokedAt\":\""
+                                + minutesAgo(1)
+                                + "\",\"revocationReason\":\"점유자 요청\"}",
+                            f.cookie(),
+                            version)
+                        .andExpect(status().isOk()),
+                () ->
+                    mockMvc.perform(
+                        jsonPutAs(
+                            portalApproval(f.approvalId()) + "/conditions",
+                            conditionJson(false),
+                            cookie,
+                            null)),
+                () -> {});
+
+    assertError(saved, ErrorCode.INVALID_TRANSITION);
+    assertThat(conditionCount(f.approvalId())).isEqualTo(before);
+  }
+
+  private long conditionCount(long approvalId) {
+    return count("SELECT count(*) FROM visit_approver_condition WHERE approval_id = ?", approvalId);
   }
 
   private String bulkCondition() {

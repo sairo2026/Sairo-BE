@@ -378,20 +378,17 @@ class GlobalExceptionHandlerTest {
   }
 
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.CsvSource({
-    "40P01,409,VERSION_CONFLICT",
-    "55P03,409,VERSION_CONFLICT",
-    "40001,500,INTERNAL_ERROR"
-  })
-  void 교착과_잠금_대기_초과는_충돌로_응답한다(String sqlState, int status, String code) {
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"40P01", "55P03", "40001"})
+  void 방문_밖의_요청에서_생긴_교착과_잠금_대기_초과는_서버_오류로_응답한다(String sqlState) {
     var exception =
         new org.springframework.dao.CannotAcquireLockException(
             "lock", new java.sql.SQLException("lock", sqlState));
 
     var response = new GlobalExceptionHandler().handleDataAccess(exception);
 
-    org.assertj.core.api.Assertions.assertThat(response.getStatusCode().value()).isEqualTo(status);
-    org.assertj.core.api.Assertions.assertThat(response.getBody().code()).isEqualTo(code);
+    org.assertj.core.api.Assertions.assertThat(response.getStatusCode().value()).isEqualTo(500);
+    org.assertj.core.api.Assertions.assertThat(response.getBody().code())
+        .isEqualTo("INTERNAL_ERROR");
   }
 
   @Test

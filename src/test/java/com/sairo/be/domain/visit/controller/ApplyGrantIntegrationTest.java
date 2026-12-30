@@ -8,7 +8,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.domain.visit.service.ScheduleLockKeys;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.LockProbe;
@@ -31,6 +33,7 @@ import tools.jackson.databind.JsonNode;
 class ApplyGrantIntegrationTest extends VisitOutcomeTestBase {
 
   @Autowired private PlatformTransactionManager transactionManager;
+  @Autowired private AdvisoryLock advisoryLock;
 
   @BeforeEach
   void resetRateLimits() {
@@ -747,6 +750,36 @@ class ApplyGrantIntegrationTest extends VisitOutcomeTestBase {
         .andExpect(status().isOk());
 
     assertThat(requestStatus(c.requestId())).isEqualTo("EXPIRED");
+  }
+
+  @Test
+  void 철회가_다른_사무소_담당자를_기다리는_동안에도_승인과_허용을_근거로_적을_수_있다() throws Exception {
+    CrossRequest c = crossRequest();
+    RequestFixture owner = c.granted().owner();
+    Grantee grantee = c.granted().grantee();
+    long version = coordinationVersion(owner.coordinationId());
+    LockProbe probe = new LockProbe(jdbcTemplate, transactionManager);
+
+    probe
+        .waiting(
+            () ->
+                advisoryLock.lockForTransaction(
+                    ScheduleLockKeys.manager(grantee.officeId(), grantee.membershipId())),
+            () ->
+                postVersioned(
+                    coordinationUrl(owner.coordinationId()) + "/access-revocations",
+                    "{\"approvalId\":"
+                        + owner.approvalId()
+                        + ",\"revokedAt\":\""
+                        + minutesAgo(1)
+                        + "\",\"revocationReason\":\"점유자 요청\"}",
+                    owner.cookie(),
+                    version),
+            () -> {
+              probe.requireReferable("property_access_approval", owner.approvalId());
+              probe.requireReferable("visit_property_apply_grant", c.granted().grantId());
+            })
+        .andExpect(status().isOk());
   }
 
   @Test

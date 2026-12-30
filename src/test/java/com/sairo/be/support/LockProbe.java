@@ -43,8 +43,31 @@ public final class LockProbe {
     }
   }
 
+  public <R> R holding(Step hold, Callable<R> other) throws Exception {
+    var pool = Executors.newSingleThreadExecutor();
+    try {
+      return new TransactionTemplate(transactionManager)
+          .execute(
+              tx -> {
+                quietly(hold);
+                try {
+                  return pool.submit(other).get(60, TimeUnit.SECONDS);
+                } catch (Exception failed) {
+                  throw new IllegalStateException(failed);
+                }
+              });
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
   public void lockRow(String table, long id) {
     lock(table, id, "");
+  }
+
+  public void requireReferable(String table, long id) {
+    jdbcTemplate.queryForObject(
+        "SELECT id FROM " + table + " WHERE id = ? FOR KEY SHARE NOWAIT", Long.class, id);
   }
 
   public void requireFree(String table, long id) {
