@@ -136,20 +136,11 @@ class OfficePurgePlanMeasureTest extends VisitOutcomeTestBase {
   @ParameterizedTest
   @Order(1)
   @CsvSource({
-    "analyzed,new,'',8000,false",
-    "analyzed,warm,'',8000,false",
-    "tiny,new,'',8000,false",
-    "tiny,warm,'',8000,false",
+    "analyzed,warm,DISCARD PLANS,8000,false",
     "tiny,warm,DISCARD PLANS,8000,false",
-    "tiny,warm,SET LOCAL plan_cache_mode = force_custom_plan,8000,false",
-    "none,new,'',8000,false",
-    "none,warm,'',8000,false",
-    "tiny,warm,'',16000,false",
-    "tiny,warm,DISCARD PLANS,16000,false",
-    "analyzed,new,'',1000,true",
-    "tiny,new,'',1000,true",
-    "tiny,warm,'',1000,true",
-    "tiny,warm,DISCARD PLANS,1000,true"
+    "none,warm,DISCARD PLANS,8000,false",
+    "analyzed,warm,DISCARD PLANS,16000,false",
+    "none,warm,DISCARD PLANS,16000,false"
   })
   void measure(String stats, String session, String before, int customers, boolean explain)
       throws Exception {
@@ -281,7 +272,7 @@ class OfficePurgePlanMeasureTest extends VisitOutcomeTestBase {
                 .queryForList(
                     """
                     SELECT c.conrelid::regclass || ' (' || string_agg(a.attname, ',' ORDER BY k.ord)
-                             || ') -> ' || c.confrelid::regclass || ' on delete ' || c.confdeltype
+                             || ') -> ' || c.confrelid::regclass || ' on delete ' || c.confdeltype::text
                              || ' purged=' || (c.conrelid::regclass::text IN (%1$s)) AS item
                     FROM pg_constraint c
                     CROSS JOIN LATERAL unnest(c.conkey) WITH ORDINALITY k(attnum, ord)
