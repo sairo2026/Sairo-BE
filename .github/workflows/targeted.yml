@@ -57,6 +57,7 @@ jobs:
             *CustomerImport*
             *CustomerInput*
             *PropertyImport*
+            com.sairo.be.domain.contract.*
             com.sairo.be.architecture.*
         run: |
           set -euo pipefail
