@@ -12,18 +12,24 @@ import com.sairo.be.domain.billing.service.CancellationService;
 import com.sairo.be.domain.billing.service.DirectPaymentService;
 import com.sairo.be.domain.billing.service.ReconciliationAlertService;
 import com.sairo.be.domain.ops.dto.request.OpsBillingRequests.ReconciliationResolveRequest;
+import com.sairo.be.domain.ops.dto.response.OpsBillingResponses.ReconciliationItem;
 import com.sairo.be.domain.ops.service.OpsBillingService;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
 import com.sairo.be.global.security.StepUpState;
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.support.IntegrationTest;
+import java.sql.Date;
+import java.sql.ResultSet;
+import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -284,7 +290,91 @@ class CancelledWhilePayingIntegrationTest extends PaymentTestBase {
     assertThat(heldOrders.all())
         .singleElement()
         .satisfies(order -> assertThat(order.orderId()).isEqualTo(firstOrder()))
-        .matches(HeldChargeOrders.Order::approvalRecorded);
+        .matches(HeldChargeOrders.Order::approvalRecorded)
+        .matches(HeldChargeOrders.Order::anotherSucceeded);
+    assertThat(holdSummary()).contains(HeldChargeOrders.REFUND_NOT_RECEIVED);
+    jdbcTemplate.update("UPDATE incident_log SET status = 'CLOSED', closed_at = now()");
+    alerts.scan(Instant.now());
+    assertThat(holdSummary()).contains(HeldChargeOrders.REFUND_NOT_RECEIVED);
+    assertThat(reconciliationReasons()).contains(HeldChargeOrders.REFUND_NOT_RECEIVED);
+  }
+
+  @Test
+  void 성공한_결제가_하나뿐인_보류에는_두_건이라는_이유를_붙이지_않는다() {
+    Ready ready = pastDue();
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    payments.retryPayment(ready.owner().principal());
+    release();
+
+    paymentGateway.resolve(firstOrder(), PaymentStatus.SUCCEEDED);
+    jobs.runReconciliation();
+    alerts.scan(Instant.now());
+
+    assertThat(heldOrders.all())
+        .singleElement()
+        .matches(HeldChargeOrders.Order::approvalRecorded)
+        .matches(order -> !order.anotherSucceeded());
+    assertThat(holdSummary()).doesNotContain(HeldChargeOrders.REFUND_NOT_RECEIVED);
+    assertThat(reconciliationReasons()).doesNotContain(HeldChargeOrders.REFUND_NOT_RECEIVED);
+  }
+
+  @Test
+  void 교체_직전_확인_SQL은_끝난_구독에_남은_결과를_모르는_청구서만_센다() {
+    Ready ready = prePayment();
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    payments.firstPayment(ready.owner().principal(), null);
+    assertThat(endedWithUnknownPayment()).isZero();
+
+    cancel(ready);
+    assertThat(endedWithUnknownPayment()).isEqualTo(1);
+    jdbcTemplate.update("UPDATE billing_invoice SET status = 'PROCESSING'");
+    assertThat(endedWithUnknownPayment()).isEqualTo(1);
+    jdbcTemplate.update("UPDATE billing_invoice SET status = 'VERIFYING'");
+
+    approveLate(ready);
+    assertThat(endedWithUnknownPayment()).isZero();
+  }
+
+  private long endedWithUnknownPayment() {
+    return jdbcTemplate.execute(
+        (Statement statement) -> {
+          statement.execute(
+              """
+              BEGIN TRANSACTION READ ONLY;
+              SELECT count(DISTINCT i.id) AS ended_with_unknown_payment
+                FROM billing_invoice i
+                JOIN subscription s ON s.id = i.subscription_id
+               WHERE s.status = 'ENDED'
+                 AND i.status IN ('PROCESSING', 'VERIFYING');
+              ROLLBACK;
+              """);
+          assertThat(statement.getMoreResults()).isTrue();
+          try (ResultSet rows = statement.getResultSet()) {
+            assertThat(rows.next()).isTrue();
+            return rows.getLong("ended_with_unknown_payment");
+          }
+        });
+  }
+
+  private String holdSummary() {
+    return jdbcTemplate.queryForObject(
+        "SELECT summary FROM incident_log WHERE title LIKE '%CHARGE_ORDER_ON_HOLD%'"
+            + " AND status = 'DETECTED'",
+        String.class);
+  }
+
+  private List<String> reconciliationReasons() {
+    return jdbcTemplate
+        .queryForList("SELECT DISTINCT business_date FROM billing_reconciliation_entry", Date.class)
+        .stream()
+        .flatMap(
+            date ->
+                opsBilling
+                    .reconciliation(date.toString(), null, null, true, new PageQuery(0, 25))
+                    .items()
+                    .stream())
+        .map(ReconciliationItem::differenceReason)
+        .toList();
   }
 
   @Test

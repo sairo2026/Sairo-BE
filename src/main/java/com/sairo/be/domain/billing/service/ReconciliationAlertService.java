@@ -620,6 +620,7 @@ public class ReconciliationAlertService {
         + " 결제액 "
         + order.amount()
         + "원"
+        + (order.anotherSucceeded() ? " " + HeldChargeOrders.REFUND_NOT_RECEIVED : "")
         + (BillingChargeService.isFromCurrentSource(paymentGatewayRouter, order)
             ? ""
             : " (보낸 상점·자격 증명이 지금과 달라 보낸 상점에서 확인해야 하며 해소할 수 없음)");

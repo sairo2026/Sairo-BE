@@ -24,16 +24,23 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class HeldChargeOrders {
 
+  public static final String REFUND_NOT_RECEIVED =
+      "같은 청구서에 성공한 결제가 두 건이라 환불을 자동으로 접수하지 않음. 이 청구서의 환불을 실행하면 이 주문이 아니라 성공으로 기록된 다른 주문이 취소됨.";
+
   private static final String ORDER_COLUMNS =
       """
       SELECT a.id AS attempt_id, i.id AS invoice_id, i.subscription_id, i.office_id, i.amount,
              a.pg_order_id, a.attempted_at, a.pg_environment, a.pg_merchant_id,
              a.pg_credential_ref, open_entry.id AS entry_id, open_entry.business_date,
-             COALESCE(open_entry.status = 'PG_ONLY', FALSE) AS approval_recorded
+             COALESCE(open_entry.status = 'PG_ONLY', FALSE) AS approval_recorded,
+             """
+          + anotherPaymentSucceeded("open_entry")
+          + """
+             AS another_succeeded
         FROM billing_charge_attempt a
         JOIN billing_invoice i ON i.id = a.invoice_id
         LEFT JOIN LATERAL (
-             SELECT e.id, e.business_date, e.status FROM billing_reconciliation_entry e
+             SELECT e.* FROM billing_reconciliation_entry e
               WHERE e.pg_order_id = a.pg_order_id AND e.refund_request_id IS NULL
                 AND e.status IN ('PG_ONLY', 'VERIFYING') AND e.resolved_at IS NULL
               ORDER BY (e.status = 'PG_ONLY') DESC, e.id DESC LIMIT 1) open_entry ON TRUE
@@ -63,7 +70,19 @@ public class HeldChargeOrders {
       PgProvenance provenance,
       Long entryId,
       LocalDate entryDate,
-      boolean approvalRecorded) {}
+      boolean approvalRecorded,
+      boolean anotherSucceeded) {}
+
+  public static String anotherPaymentSucceeded(String entry) {
+    return """
+        (%1$s.status = 'PG_ONLY' AND %1$s.resolved_at IS NULL
+          AND %1$s.refund_request_id IS NULL AND %1$s.pg_amount IS DISTINCT FROM 0
+          AND EXISTS (SELECT 1 FROM billing_charge_attempt paid
+                       WHERE paid.invoice_id = %1$s.invoice_id AND paid.result = 'SUCCESS'
+                         AND paid.pg_order_id <> %1$s.pg_order_id))
+        """
+        .formatted(entry);
+  }
 
   public List<Order> all() {
     return held("", 0);
@@ -229,10 +248,23 @@ public class HeldChargeOrders {
     recordIncident(
         invoiceId,
         ("PG_ONLY".equals(status) ? "승인이 확인됐지만 성공으로 처리하지 않은 결제가 있음." : "결과를 모르는 결제가 있음.")
+            + (anotherSucceeded(orderId) ? " " + REFUND_NOT_RECEIVED : "")
             + " 새 결제를 보류함. 주문 "
             + orderId
             + " 이동 /ops/billing/reconciliation?businessDate="
             + date);
+  }
+
+  private boolean anotherSucceeded(String orderId) {
+    return jdbcClient
+        .sql(
+            "SELECT EXISTS (SELECT 1 FROM billing_reconciliation_entry e WHERE e.pg_order_id ="
+                + " :order AND "
+                + anotherPaymentSucceeded("e")
+                + ")")
+        .param("order", orderId)
+        .query(Boolean.class)
+        .single();
   }
 
   private void recordIncident(long invoiceId, String line) {
@@ -316,6 +348,7 @@ public class HeldChargeOrders {
             row.getString("pg_credential_ref")),
         row.getObject("entry_id", Long.class),
         row.getObject("business_date", LocalDate.class),
-        row.getBoolean("approval_recorded"));
+        row.getBoolean("approval_recorded"),
+        row.getBoolean("another_succeeded"));
   }
 }
