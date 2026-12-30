@@ -33,6 +33,19 @@ class ChangeWindowTests(unittest.TestCase):
             with self.subTest(now=now, need=need):
                 self.assertEqual(change_window.refusal(now, need) is None, allowed)
 
+    def test_retry_after_the_final_date_and_dates_that_disagree(self):
+        self.assertIsNone(change_window.refusal(at(2027, 1, 3, 4, 45), 135 * 60))
+        for instant, duration in [
+            (at(2027, 1, 3, 4, 45, 1), 135 * 60),
+            (at(2027, 1, 3, 7), 1),
+            (at(2027, 1, 4, 0), 1),
+            (at(2026, 12, 31, 0), 0),
+            (at(2026, 12, 31, 0), -1),
+        ]:
+            self.assertIsNotNone(change_window.refusal(instant, duration))
+        with self.assertRaises(ValueError):
+            change_window.trusted_clocks(at(2026, 12, 31, 23, 59, 59), at(2027, 1, 1, 0))
+
     def test_naive_time_and_clock_skew_are_rejected(self):
         with self.assertRaises(ValueError):
             change_window.refusal(dt.datetime(2026, 12, 30, 1), 0)

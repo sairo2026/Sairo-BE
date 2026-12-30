@@ -33,6 +33,8 @@ jobs:
 
       - name: Test the production change window
         run: python3 -B deploy/scripts/tests/test_change_window.py -v
+      - name: Verify build receipts and permissions
+        run: python3 -B deploy/scripts/tests/test_image_receipt.py
 
       - name: Lint deploy script
         run: shellcheck deploy/deploy.sh

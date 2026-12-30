@@ -8,22 +8,15 @@ on:
 permissions:
   contents: read
   actions: read
-  id-token: write
 
 concurrency:
   group: sairo-be-production
   cancel-in-progress: false
 
-env:
-  AWS_REGION: ap-northeast-2
-  ECR_REPOSITORY: sairo-be
-  SSM_DOCUMENT: sairo-be-deploy
-  EC2_INSTANCE_ID: i-0306e7dd93fa22383
-
 jobs:
-  build-and-deploy:
+  prepare-image:
     runs-on: ubuntu-24.04
-    timeout-minutes: 210
+    timeout-minutes: 60
 
     steps:
       - name: Checkout
@@ -32,8 +25,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Require the production change window
-        run: python3 deploy/scripts/change_window.py --need-minutes 60 --step "require the production change window"
+      - name: Check the approved branch, attempt and split rollout
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ ! -L deploy/db-runtime/staged-rollout && "$(cat deploy/db-runtime/staged-rollout)" == manual-split-apply ]]
+          python3 deploy/scripts/change_window.py --need-minutes 135 --step "start the isolated build"
 
       - name: Require reviewed rollback image before deployment
         run: |
@@ -70,15 +68,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 deploy/scripts/verified_tree.py
 
-      - name: Run tests and package application
+      - name: Require successful CI on the merged tree before packaging
         env:
           VERIFIED: ${{ steps.tree.outputs.verified }}
         run: |
-          tasks=(test bootJar)
-          if [[ "$VERIFIED" == "true" ]]; then
-            tasks=(bootJar)
-          fi
-          bash deploy/scripts/run-ci-gradle.sh "${tasks[@]}" --no-daemon -PtestMaxHeapSize=2g
+          set -euo pipefail
+          [[ "$VERIFIED" == true ]]
+          bash deploy/scripts/run-ci-gradle.sh bootJar --no-daemon -PtestMaxHeapSize=2g
 
       - name: Pin the reviewed rollback source for split deployment
         id: rollback
@@ -99,7 +95,7 @@ jobs:
           path: runtime-app
           persist-credentials: false
 
-      - name: Verify and build the rollback image before assuming the deployment role
+      - name: Verify and build the rollback image for an isolated rehearsal
         if: steps.rollback.outputs.sha != ''
         env:
           ROLLBACK_SHA: ${{ steps.rollback.outputs.sha }}
@@ -115,189 +111,29 @@ jobs:
             --label "org.opencontainers.image.revision=$ROLLBACK_SHA" \
             -t "sairo-be:$ROLLBACK_SHA" .
 
-      - name: Recheck the window before the deployment role
-        run: python3 deploy/scripts/change_window.py --need-minutes 20 --step "recheck the window before the deployment role"
+      - name: Build and rehearse on an isolated database
+        run: |
+          set -euo pipefail
+          mkdir -p build/image-context/app/build/libs
+          cp build/libs/*.jar build/image-context/app/build/libs/
+          docker build --pull --provenance=false --build-context build=./build/image-context \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" -t sairo-be:ci .
+          SAIRO_DB_SMOKE_RUNTIME_IMAGE="sairo-be:$(cat deploy/db-runtime/compat-runtime-sha)" bash deploy/db-runtime/smoke.sh
 
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
+      - name: Bind the untagged image to this build and its exact source
+        run: |
+          set -euo pipefail
+          python3 deploy/scripts/change_window.py --need-minutes 90 --step "prepare image for gate owner"
+          git diff --exit-code --quiet HEAD
+          mkdir -p build/prepared
+          config="$(docker image inspect --format '{{.Id}}' sairo-be:ci)"
+          [[ "$config" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker image save --output build/prepared/image.tar "$config"
+          python3 deploy/scripts/image_receipt.py "$config" build/prepared
+      - name: Record build output only. Publication requires a separate lock verification.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          role-to-assume: arn:aws:iam::632154834220:role/sairo-be-github-actions-deploy-role
-          aws-region: ${{ env.AWS_REGION }}
-          role-session-name: gha-${{ github.run_id }}
-          allowed-account-ids: "632154834220"
-          role-duration-seconds: 1800
-
-      - name: Login to Amazon ECR
-        id: ecr-login
-        uses: aws-actions/amazon-ecr-login@d539f0932e70871a027e9d5a9d8fc38589180a64 # v2.1.6
-
-      - name: Publish and verify the immutable rollback image before the candidate
-        if: steps.rollback.outputs.sha != ''
-        env:
-          ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
-          ROLLBACK_SHA: ${{ steps.rollback.outputs.sha }}
-        run: |
-          set -euo pipefail
-          image="$ECR_REGISTRY/$ECR_REPOSITORY:$ROLLBACK_SHA"
-          lookup() {
-            aws ecr batch-get-image --repository-name "$ECR_REPOSITORY" --output json \
-              --image-ids "imageTag=$ROLLBACK_SHA"
-          }
-          result="$(lookup)"
-          if jq -e '.images | length == 0' <<< "$result" >/dev/null; then
-            jq -e '.failures[0].failureCode == "ImageNotFound"' <<< "$result" >/dev/null
-            docker tag "sairo-be:$ROLLBACK_SHA" "$image"
-            docker push "$image"
-            result="$(lookup)"
-            config="$(docker image inspect -f '{{.Id}}' "sairo-be:$ROLLBACK_SHA")"
-            python3 deploy/scripts/verify_rollback.py "$ROLLBACK_SHA" "$config" <<< "$result" >> "$GITHUB_STEP_SUMMARY"
-          else
-            python3 deploy/scripts/verify_rollback.py "$ROLLBACK_SHA" <<< "$result" >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      - name: Recheck the window before publishing
-        run: python3 deploy/scripts/change_window.py --need-minutes 15 --step "recheck the window before publishing"
-
-      - name: Build and push image
-        env:
-          ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
-          IMAGE_TAG: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-
-          image_digest="$(
-            aws ecr batch-get-image \
-              --repository-name "${ECR_REPOSITORY}" \
-              --image-ids "imageTag=${IMAGE_TAG}" \
-              --query "images[0].imageId.imageDigest" \
-              --output text
-          )"
-
-          if [[ "${image_digest}" == sha256:* ]]; then
-            echo "Image already exists: ${image_digest}"
-            echo "Skipping duplicate build and push."
-          else
-            image="${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
-
-            mkdir -p build/image-context/app/build/libs
-            cp build/libs/*.jar build/image-context/app/build/libs/
-            docker build \
-              --pull \
-              --build-context build=./build/image-context \
-              --label "org.opencontainers.image.revision=${IMAGE_TAG}" \
-              -t "${image}" \
-              .
-
-            docker push "${image}"
-          fi
-
-      - name: Check staged schema rollout
-        id: rollout-mode
-        run: |
-          if [[ -f deploy/db-runtime/staged-rollout ]]; then
-            echo "staged=true" >> "${GITHUB_OUTPUT}"
-            echo "Image prepared. SSM application is held for the manual split-apply rollout." >> "${GITHUB_STEP_SUMMARY}"
-          else
-            echo "staged=false" >> "${GITHUB_OUTPUT}"
-          fi
-
-      - name: Recheck the window before replacing servers
-        if: steps.rollout-mode.outputs.staged == 'false'
-        run: python3 deploy/scripts/change_window.py --need-minutes 65 --step "recheck the window before replacing servers"
-
-      - name: Deploy via SSM
-        if: steps.rollout-mode.outputs.staged == 'false'
-        env:
-          DEPLOY_ROLE_ARN: arn:aws:iam::632154834220:role/sairo-be-github-actions-deploy-role
-          IMAGE_TAG: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-
-          deploy_script_gzip_base64="$(gzip -9c deploy/deploy.sh | base64 -w0)"
-          compose_gzip_base64="$(gzip -9c deploy/docker-compose.prod.yml | base64 -w0)"
-
-          command_id="$(
-            aws ssm send-command \
-              --document-name "${SSM_DOCUMENT}" \
-              --instance-ids "${EC2_INSTANCE_ID}" \
-              --parameters \
-                "imageTag=${IMAGE_TAG},deployScriptGzipBase64=${deploy_script_gzip_base64},composeGzipBase64=${compose_gzip_base64}" \
-              --comment "GitHub Actions run ${GITHUB_RUN_ID}" \
-              --query "Command.CommandId" \
-              --output text
-          )"
-
-          echo "SSM command ID: ${command_id}"
-
-          identity_file="$(mktemp)"
-          chmod 600 "${identity_file}"
-          trap 'rm -f "${identity_file}"' EXIT
-          identity_at=-1000
-          unanswered=0
-          fresh_aws() {
-            env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
-              AWS_ROLE_ARN="${DEPLOY_ROLE_ARN}" AWS_ROLE_SESSION_NAME="gha-${GITHUB_RUN_ID}" \
-              AWS_WEB_IDENTITY_TOKEN_FILE="${identity_file}" aws "$@"
-          }
-          refresh_identity() {
-            if [ $((SECONDS - identity_at)) -ge 240 ]; then
-              curl -fsS --max-time 20 -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
-                "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" | jq -r .value > "${identity_file}" || return 1
-              identity_at="${SECONDS}"
-            fi
-          }
-
-          for attempt in $(seq 1 1100); do
-            refresh_identity || true
-            status="$(
-              fresh_aws ssm get-command-invocation \
-                --command-id "${command_id}" \
-                --instance-id "${EC2_INSTANCE_ID}" \
-                --query "Status" \
-                --output text 2>/dev/null || echo "Unknown"
-            )"
-            if [ "${status}" = "Unknown" ]; then
-              unanswered=$((unanswered + 1))
-            else
-              unanswered=0
-            fi
-            if [ "${unanswered}" -ge 60 ]; then
-              echo "::error::The result of SSM command ${command_id} is unknown and it may still be running. Check it before any new deployment."
-              exit 1
-            fi
-
-            echo "Attempt ${attempt}/1100: ${status}"
-
-            case "${status}" in
-              Success)
-                echo "---- deployment output ----"
-                fresh_aws ssm get-command-invocation \
-                  --command-id "${command_id}" \
-                  --instance-id "${EC2_INSTANCE_ID}" \
-                  --query "StandardOutputContent" \
-                  --output text
-                exit 0
-                ;;
-              Failed|Cancelled|TimedOut)
-                echo "---- stdout ----"
-                fresh_aws ssm get-command-invocation \
-                  --command-id "${command_id}" \
-                  --instance-id "${EC2_INSTANCE_ID}" \
-                  --query "StandardOutputContent" \
-                  --output text || true
-
-                echo "---- stderr ----"
-                fresh_aws ssm get-command-invocation \
-                  --command-id "${command_id}" \
-                  --instance-id "${EC2_INSTANCE_ID}" \
-                  --query "StandardErrorContent" \
-                  --output text || true
-                exit 1
-                ;;
-            esac
-
-            sleep 10
-          done
-
-          echo "::error::Stopped waiting for SSM command ${command_id}, it may still be running."
-          exit 1
+          name: prepared-${{ github.sha }}-${{ github.run_id }}
+          path: build/prepared/
+          if-no-files-found: error
+          retention-days: 1

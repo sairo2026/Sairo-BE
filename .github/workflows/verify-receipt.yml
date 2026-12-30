@@ -1,0 +1,40 @@
+name: Isolated image receipt tests
+on:
+  push:
+    branches: ["work-1231/prepare-image"]
+permissions:
+  contents: read
+jobs:
+  archive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test dates, gating and mismatched receipts
+        run: |
+          python3 -B deploy/scripts/tests/test_change_window.py
+          python3 -B deploy/scripts/tests/test_image_receipt.py
+          python3 -B deploy/scripts/tests/test_verify_rollback.py
+      - name: Check the archive of a synthetic image without publishing it
+        run: |
+          set -euo pipefail
+          folder="$(mktemp -d)"
+          mkdir "$folder/build"
+          cd "$folder/build"
+          printf '%s\n' "FROM scratch" "COPY fixture /fixture" > Dockerfile
+          echo isolated > fixture
+          docker build --provenance=false --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label agency.sairo.db-runtime-split=v1 -t test-receipt:local .
+          export CONFIG="$(docker image inspect --format '{{.Id}}' test-receipt:local)"
+          docker image save --output image.tar "$CONFIG"
+          PYTHONPATH="$GITHUB_WORKSPACE/deploy/scripts" python3 -B - <<'PY'
+          import os
+          from pathlib import Path
+          from image_receipt import receipt
+          report = receipt(Path.cwd(), os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_SHA"],
+                           "b" * 40, "c" * 40, os.environ["CONFIG"])
+          assert report["archive"] and report["config"] == os.environ["CONFIG"]
+          print("ARCHIVE_PASS")
+          PY

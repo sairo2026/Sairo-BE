@@ -24,15 +24,23 @@ def remote_time(url=CLOCK_URL, opener=urllib.request.urlopen):
 
 
 def trusted_clocks(remote, local):
+    if any(t.tzinfo is None or t.utcoffset() is None for t in (remote, local)):
+        raise ValueError("ambiguous time zone")
+    if remote.astimezone(KST).date() != local.astimezone(KST).date():
+        raise ValueError("clocks span different release dates")
     if abs((remote - local).total_seconds()) > MAX_SKEW_SECONDS:
         raise ValueError("clocks disagree")
     return remote, local
 
 
 def refusal(now, need_seconds):
-    if now.tzinfo is None:
+    if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("time zone is required")
     local = now.astimezone(KST)
+    if type(need_seconds) is not int or need_seconds <= 0:
+        return "a positive time budget is required"
+    if local >= dt.datetime(2027, 1, 3, 7, tzinfo=KST):
+        return "this release has expired"
     if local.hour >= 7:
         return "production changes are allowed only from 00:00 to 07:00 KST"
     end = local.replace(hour=7, minute=0, second=0, microsecond=0)
