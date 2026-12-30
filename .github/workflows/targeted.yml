@@ -53,6 +53,8 @@ jobs:
             com.sairo.be.architecture.*
             com.sairo.be.domain.visit.service.*
             com.sairo.be.domain.visit.controller.CustomerVisitPortal*
+            com.sairo.be.domain.visit.controller.GuestConsent*
+            com.sairo.be.domain.visit.controller.CustomerEmailConsentGate*
             com.sairo.be.domain.customer.controller.CustomerMerge*
             com.sairo.be.domain.legal.service.OfficeDataPurger*
             com.sairo.be.schema.DatabaseRuntimePolicyTest
