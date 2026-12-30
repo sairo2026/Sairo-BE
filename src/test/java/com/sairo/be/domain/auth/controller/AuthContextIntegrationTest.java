@@ -12,6 +12,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.IssuedSession;
 import jakarta.servlet.http.Cookie;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -21,6 +22,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
+import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
 class AuthContextIntegrationTest extends AuthIntegrationTestBase {
@@ -146,35 +148,30 @@ class AuthContextIntegrationTest extends AuthIntegrationTestBase {
                     "{\"email\":\"second@example.com\",\"password\":\"" + PASSWORD + "\"}",
                     firstSession))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.userId").value(user.getId()))
             .andExpect(jsonPath("$.officeId").value(officeId))
             .andReturn();
+    IssuedSession.assertOwnedBy(mockMvc, login, AuthFlowSupport.json(login), 200, user.getId());
 
     for (AppUser owner : List.of(first, user)) {
       Cookie own =
           owner == first
               ? login("agent@example.com", PASSWORD)
               : AuthFlowSupport.sessionCookie(login);
-      String context =
-          mockMvc
-              .perform(get("/api/auth/context").cookie(own))
-              .andExpect(status().isOk())
-              .andExpect(jsonPath("$.officeId").value(officeId))
-              .andExpect(jsonPath("$.role").value("AGENT"))
-              .andExpect(jsonPath("$.userId").value(owner.getId()))
-              .andReturn()
-              .getResponse()
-              .getContentAsString();
-      String me =
-          mockMvc
-              .perform(get("/api/me").cookie(own))
-              .andExpect(status().isOk())
-              .andReturn()
-              .getResponse()
-              .getContentAsString();
-      String field = "\"userId\":" + owner.getId() + ",";
-      assertThat(context).contains(field);
-      assertThat(me).contains(field);
+      JsonNode context =
+          AuthFlowSupport.json(
+              mockMvc
+                  .perform(get("/api/auth/context").cookie(own))
+                  .andExpect(status().isOk())
+                  .andExpect(jsonPath("$.officeId").value(officeId))
+                  .andExpect(jsonPath("$.role").value("AGENT"))
+                  .andReturn());
+      JsonNode me =
+          AuthFlowSupport.json(
+              mockMvc.perform(get("/api/me").cookie(own)).andExpect(status().isOk()).andReturn());
+      for (JsonNode body : List.of(context, me)) {
+        assertThat(body.get("userId").isIntegralNumber()).isTrue();
+        assertThat(body.get("userId").longValue()).isEqualTo(owner.getId());
+      }
     }
   }
 

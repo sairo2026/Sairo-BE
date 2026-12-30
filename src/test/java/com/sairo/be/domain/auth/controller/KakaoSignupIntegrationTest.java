@@ -13,6 +13,7 @@ import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.AuthFlowSupport.KakaoStart;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.IssuedSession;
 import com.sairo.be.support.fixture.TermsFixtures;
 import jakarta.servlet.http.Cookie;
 import java.util.List;
@@ -69,8 +70,12 @@ class KakaoSignupIntegrationTest extends AuthIntegrationTestBase {
             .andExpect(status().isCreated())
             .andExpect(jsonPath("$.accessCondition").value("PRE_VERIFICATION"))
             .andReturn();
-    assertThat(AuthFlowSupport.json(result).get("userId").asLong())
-        .isEqualTo(jdbcTemplate.queryForObject("SELECT id FROM app_user", Long.class));
+    IssuedSession.assertOwnedBy(
+        mockMvc,
+        result,
+        AuthFlowSupport.json(result),
+        201,
+        jdbcTemplate.queryForObject("SELECT id FROM app_user", Long.class));
 
     Map<String, Object> user =
         jdbcTemplate.queryForMap(

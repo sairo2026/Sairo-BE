@@ -14,6 +14,7 @@ import com.sairo.be.global.security.SessionTerminator;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.IssuedSession;
 import com.sairo.be.support.PropertyIntegrationTestBase;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
@@ -166,7 +167,12 @@ class KakaoAppLoginIntegrationTest extends PropertyIntegrationTestBase {
     assertThat(AuthFlowSupport.json(exchanged).get("access").get("officeId").longValue())
         .isEqualTo(staff.office().getId());
     assertThat(AuthFlowSupport.json(exchanged).has("signupCompleted")).isTrue();
-    mockMvc.perform(authedGet("/api/auth/context", appCookie)).andExpect(status().isOk());
+    IssuedSession.assertOwnedBy(
+        mockMvc,
+        exchanged,
+        AuthFlowSupport.json(exchanged).get("access"),
+        200,
+        staff.user().getId());
     assertThat(codeKeys()).isEmpty();
   }
 
