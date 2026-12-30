@@ -50,20 +50,7 @@ jobs:
       - name: Run formatting checks and selected tests
         env:
           TARGETED_TESTS: |
-            com.sairo.be.architecture.*
-            com.sairo.be.domain.customer.*
-            com.sairo.be.domain.home.*
-            com.sairo.be.domain.task.*
-            com.sairo.be.global.config.OpenApiDocumentationTest
-            com.sairo.be.global.error.ErrorCodeTest
-            com.sairo.be.global.security.access.*
-            com.sairo.be.support.ExistingAnswers*
-            com.sairo.be.domain.legal.service.OfficeDataPurger*
-            com.sairo.be.domain.legal.seed.TermsNoticeGuardCoverageTest
-            com.sairo.be.demo.DemoEnvironment*
-            com.sairo.be.schema.DatabaseRuntimePolicyTest
-            com.sairo.be.schema.V13UpgradeTest
-            com.sairo.be.schema.LargeTableMigrationTest
+            com.sairo.be.domain.customer.repository.CustomerFilterIndexMeasureTest
         run: |
           set -euo pipefail
           args=()
@@ -91,3 +78,7 @@ jobs:
                           print("\n".join((n.text or "").splitlines()[:25]))
           print("executed", total, "failed", bad)
           PY
+
+      - name: Print measurements
+        if: always()
+        run: grep -ho "MEASURE .*" build/test-results/test/TEST-*.xml || true
