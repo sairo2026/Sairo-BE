@@ -11,6 +11,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.IssuedSession;
 import jakarta.servlet.http.Cookie;
 import java.util.List;
 import java.util.Map;
@@ -40,7 +41,7 @@ class EmailLoginIntegrationTest extends AuthIntegrationTestBase {
 
   @Test
   void 로그인에_성공하면_세션을_발급하고_접근_상태_판정을_돌려준다() throws Exception {
-    saveEmailUser(EMAIL, "010-1234-5678");
+    long userId = saveEmailUser(EMAIL, "010-1234-5678").getId();
 
     MvcResult result =
         mockMvc
@@ -49,6 +50,7 @@ class EmailLoginIntegrationTest extends AuthIntegrationTestBase {
             .andExpect(jsonPath("$.accessCondition").value("PRE_VERIFICATION"))
             .andExpect(jsonPath("$.officeId").doesNotExist())
             .andReturn();
+    IssuedSession.assertOwnedBy(mockMvc, result, AuthFlowSupport.json(result), 200, userId);
 
     Cookie session = AuthFlowSupport.sessionCookie(result);
     assertThat(session).isNotNull();
