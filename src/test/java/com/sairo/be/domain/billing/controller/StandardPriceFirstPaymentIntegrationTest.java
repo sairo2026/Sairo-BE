@@ -880,7 +880,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
 
   @ParameterizedTest
   @ValueSource(longs = {30, 300})
-  void aPromotionPaymentConfirmedAfterMidnightIsAppliedOnceWithItsBenefit(
+  void aPromotionPaymentConfirmedAfterMidnightIsPaidOnceAndCurrentlyCountsFromTheInvoiceTime(
       long confirmedSecondsAfterMidnight) {
     Office office = promotionConsentedBeforeMidnight();
     StaffPrincipal principal = office.principal();
@@ -902,12 +902,13 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
       runScheduledJobs();
     }
 
-    assertPromotionPaidOnceBeforeMidnight(office);
+    assertPromotionPaidOnceCountedFromTheInvoice(office);
     assertNothingMoreIsCharged(office);
   }
 
   @Test
-  void aPromotionPaymentAnsweredAfterMidnightIsAppliedOnceWithItsBenefit() throws Exception {
+  void aPromotionPaymentAnsweredAfterMidnightIsPaidOnceAndCurrentlyCountsFromTheInvoiceTime()
+      throws Exception {
     Office office = promotionConsentedBeforeMidnight();
     StaffPrincipal principal = office.principal();
     clock.pin(CUTOFF.minusSeconds(1));
@@ -935,7 +936,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
                 Timestamp.from(CUTOFF.minusSeconds(1)),
                 Timestamp.from(CUTOFF.plusSeconds(1))))
         .isEqualTo(1);
-    assertPromotionPaidOnceBeforeMidnight(office);
+    assertPromotionPaidOnceCountedFromTheInvoice(office);
     assertNothingMoreIsCharged(office);
   }
 
@@ -1028,7 +1029,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
           .isEqualTo(current.nextChargeAt());
       assertThat(subscriptionCurrent.current(principal).nextChargeAmount())
           .isEqualTo(current.nextChargeAmount());
-      assertPromotionPaidOnceBeforeMidnight(office);
+      assertPromotionPaidOnceCountedFromTheInvoice(office);
     }
     assertNothingMoreIsCharged(office);
   }
@@ -1075,7 +1076,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_benefit")).isZero();
   }
 
-  private void assertPromotionPaidOnceBeforeMidnight(Office office) {
+  private void assertPromotionPaidOnceCountedFromTheInvoice(Office office) {
     assertThat(paymentGateway.charges()).singleElement().returns(19_500L, c -> c.amount());
     assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
     Instant paidFrom =
@@ -1117,7 +1118,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
       runScheduledJobs();
       assertBusiness(() -> payPromotion(principal), ErrorCode.INVALID_TRANSITION);
       assertBusiness(() -> directPayment.retryPayment(principal), ErrorCode.INVALID_TRANSITION);
-      assertPromotionPaidOnceBeforeMidnight(office);
+      assertPromotionPaidOnceCountedFromTheInvoice(office);
     }
   }
 
