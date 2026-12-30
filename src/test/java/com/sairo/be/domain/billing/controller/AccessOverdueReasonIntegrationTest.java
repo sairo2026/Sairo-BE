@@ -38,9 +38,10 @@ class AccessOverdueReasonIntegrationTest extends PaymentTestBase {
   @Test
   void 결제가_거절돼_제한되면_대표에게만_미납이라고_하고_다시_결제한_결과를_모르면_말하지_않는다() throws Exception {
     Ready ready = renewalDue(true);
-    TestData.Staff agent = memberIn(ready.owner(), OfficeMembershipRole.AGENT);
     paymentGateway.respondWith(PaymentStatus.FAILED);
     jobs.runRenewals(Instant.now());
+    assertThat(invoiceStatus(ready)).isEqualTo("FAILED");
+    TestData.Staff agent = memberIn(ready.owner(), OfficeMembershipRole.AGENT);
     jobs.runDelinquency(Instant.now());
 
     assertThat(subscriptionStatus(ready)).isEqualTo("PAST_DUE_RESTRICTED");
