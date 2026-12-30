@@ -12,11 +12,9 @@ public final class SubprocessingConsentResponses {
   public record Current(
       String noticeVersion,
       String noticeBody,
-      String noticeSha256,
       OffsetDateTime noticeEffectiveAt,
       String providerListVersion,
       String providerListBody,
-      String providerListSha256,
       OffsetDateTime providerListEffectiveAt) {}
 
   @Schema(description = "체크 항목 문구와 승인 상태. INTERNAL_CONFIRMED는 내부 확정이며 외부 법률 검토 완료가 아니다")
@@ -69,9 +67,76 @@ public final class SubprocessingConsentResponses {
       String noticeVersion,
       String providerListVersion,
       String copyVersion,
-      Long recordedByMembershipId,
       String recordedByName,
       OffsetDateTime recordedAt) {}
 
   public record Events(List<EventItem> items) {}
+
+  @Schema(description = "가져오기 화면의 사무소 단위 권한 안내. 저장 시에는 서버가 다시 검사한다.")
+  public record ConsentAccess(
+      boolean enabled, boolean open, boolean restricted, boolean canManage) {
+    public static ConsentAccess of(Status status) {
+      return new ConsentAccess(
+          status.enabled(), status.open(), status.restricted(), status.canManage());
+    }
+  }
+
+  @Schema(description = "동의 화면용. 실제 적용 문서와 목적별 상태를 제공한다.")
+  public record ConsentDisplay(
+      boolean enabled,
+      boolean open,
+      boolean customerEmailGateEnforced,
+      boolean restricted,
+      List<String> allowedTasks,
+      boolean canManage,
+      @Schema(nullable = true) Current current,
+      Copy copy,
+      List<PurposeState> purposes) {
+    public static ConsentDisplay of(Status status) {
+      return new ConsentDisplay(
+          status.enabled(),
+          status.open(),
+          status.customerEmailGateEnforced(),
+          status.restricted(),
+          status.allowedTasks(),
+          status.canManage(),
+          status.current(),
+          status.copy(),
+          status.purposes());
+    }
+  }
+
+  public record ConsentDisplayChange(boolean changed, ConsentDisplay status) {
+    public static ConsentDisplayChange of(Change change) {
+      return new ConsentDisplayChange(change.changed(), ConsentDisplay.of(change.status()));
+    }
+  }
+
+  public record ConsentHistoryItem(
+      String requirementType,
+      String eventType,
+      String noticeVersion,
+      String providerListVersion,
+      String copyVersion,
+      @Schema(nullable = true) String recordedByName,
+      OffsetDateTime recordedAt) {}
+
+  @Schema(description = "대표 전용 표시 이력. 내부 원장 번호·소속 번호는 포함하지 않는다.")
+  public record ConsentHistory(List<ConsentHistoryItem> items) {
+    public static ConsentHistory of(Events events) {
+      return new ConsentHistory(
+          events.items().stream()
+              .map(
+                  e ->
+                      new ConsentHistoryItem(
+                          e.requirementType(),
+                          e.eventType(),
+                          e.noticeVersion(),
+                          e.providerListVersion(),
+                          e.copyVersion(),
+                          e.recordedByName(),
+                          e.recordedAt()))
+              .toList());
+    }
+  }
 }

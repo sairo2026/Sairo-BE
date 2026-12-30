@@ -107,6 +107,8 @@ class OfficeSubprocessingConsentIntegrationTest extends PropertyIntegrationTestB
         .andExpect(jsonPath("$.status.open").value(true))
         .andExpect(jsonPath("$.status.canManage").value(true))
         .andExpect(jsonPath("$.status.current.noticeVersion").value("2.0"))
+        .andExpect(jsonPath("$.status.current.noticeSha256").doesNotHaveJsonPath())
+        .andExpect(jsonPath("$.status.current.providerListSha256").doesNotHaveJsonPath())
         .andExpect(jsonPath("$.status.current.providerListBody").value("SUBPROCESSORS 2.0 본문"))
         .andExpect(jsonPath("$.status.copy.status").value("INTERNAL_CONFIRMED"))
         .andExpect(jsonPath("$.status.purposes[0].purposeCode").value("SERVICE_INFRA"))
@@ -130,6 +132,70 @@ class OfficeSubprocessingConsentIntegrationTest extends PropertyIntegrationTestB
     assertThat(row.get("recorded_by_user_id")).isEqualTo(owner.user().getId());
     assertThat(row.get("recorded_by_membership_id")).isEqualTo(owner.membership().getId());
     assertThat(row.get("recorded_role")).isEqualTo("OWNER");
+  }
+
+  @Test
+  void 표시와_가져오기는_별도_허용목록을_사용하고_구버전_이력의_필수값은_보전한다() throws Exception {
+    publishCurrent();
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    mockMvc
+        .perform(jsonPostAs(URL + "?view=display", consentBody(BOTH), cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.changed").value(true))
+        .andExpect(jsonPath("$.status.postGracePolicy").doesNotHaveJsonPath())
+        .andExpect(jsonPath("$.status.current.noticeSha256").doesNotHaveJsonPath())
+        .andExpect(jsonPath("$.status.current.providerListSha256").doesNotHaveJsonPath());
+    mockMvc
+        .perform(authedGet(URL + "?view=display", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.current.providerListBody").value("SUBPROCESSORS 2.0 본문"))
+        .andExpect(jsonPath("$.current.noticeVersion").value("2.0"))
+        .andExpect(jsonPath("$.purposes[0].purposeCode").value("SERVICE_INFRA"))
+        .andExpect(jsonPath("$.postGracePolicy").doesNotHaveJsonPath());
+    mockMvc
+        .perform(authedGet(URL + "/events", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].id").isNumber())
+        .andExpect(jsonPath("$.items[0].purposeCode").isString())
+        .andExpect(jsonPath("$.items[0].recordedByMembershipId").doesNotHaveJsonPath());
+    mockMvc
+        .perform(authedGet(URL + "/events?view=display", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(2))
+        .andExpect(jsonPath("$.items[0].requirementType").isString())
+        .andExpect(jsonPath("$.items[0].recordedAt").isString())
+        .andExpect(jsonPath("$.items[0].id").doesNotHaveJsonPath())
+        .andExpect(jsonPath("$.items[0].purposeCode").doesNotHaveJsonPath())
+        .andExpect(jsonPath("$.items[0].recordedByMembershipId").doesNotHaveJsonPath());
+    var employee = cookieOf(staffIn(owner.office(), OfficeMembershipRole.AGENT));
+    mockMvc
+        .perform(authedGet(URL + "?view=access", employee))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.length()").value(4))
+        .andExpect(jsonPath("$.enabled").value(true))
+        .andExpect(jsonPath("$.canManage").value(false))
+        .andExpect(jsonPath("$.restricted").value(false))
+        .andExpect(jsonPath("$.open").value(true));
+    assertError(
+        mockMvc.perform(authedGet(URL + "/events?view=display", employee)), ErrorCode.FORBIDDEN);
+    mockMvc
+        .perform(authedGet(URL + "?view=display", employee))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.purposes[0].recordedByName").doesNotExist());
+    assertThat(events(owner.office().getId())).isEqualTo(2);
+    mockMvc
+        .perform(
+            jsonPostAs(
+                URL + "/withdrawals?view=display",
+                "{\"purposeCodes\":[\"CUSTOMER_EMAIL_VERIFICATION\"]}",
+                cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.changed").value(true))
+        .andExpect(jsonPath("$.status.postGracePolicy").doesNotHaveJsonPath())
+        .andExpect(jsonPath("$.status.purposes[0].state").value("CONSENTED"))
+        .andExpect(jsonPath("$.status.purposes[1].state").value("WITHDRAWN"));
+    assertThat(events(owner.office().getId())).isEqualTo(3);
   }
 
   @Test
