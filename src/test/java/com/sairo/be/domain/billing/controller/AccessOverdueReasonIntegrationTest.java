@@ -135,7 +135,8 @@ class AccessOverdueReasonIntegrationTest extends PaymentTestBase {
     doAnswer(
             call -> {
               if (paid.compareAndSet(false, true)) {
-                payments.retryPayment(ready.owner().principal());
+                CompletableFuture.runAsync(() -> payments.retryPayment(ready.owner().principal()))
+                    .join();
               }
               return call.callRealMethod();
             })
