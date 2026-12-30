@@ -23,7 +23,10 @@ public class NotificationRepository {
       Instant createdAt) {}
 
   private static final String SCOPE =
-      " WHERE n.recipient_user_id = :user AND (n.office_id IS NULL OR n.office_id = :office)";
+      " WHERE n.recipient_user_id = :user AND (n.office_id IS NULL OR n.office_id = :office)"
+          + " AND (n.target_type IS DISTINCT FROM 'CONTRACT' OR EXISTS (SELECT 1 FROM"
+          + " office_membership m WHERE m.user_id = :user AND m.office_id = :office AND m.status ="
+          + " 'APPROVED' AND m.role IN ('OWNER','AGENT')))";
 
   private final JdbcClient jdbcClient;
 
