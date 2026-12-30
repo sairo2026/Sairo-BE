@@ -27,7 +27,7 @@ class AccessOverdueReasonIntegrationTest extends PaymentTestBase {
     jobs.runRenewals(Instant.now());
     jobs.runDelinquency(Instant.now());
 
-    assertThat(status(ready)).isEqualTo("PAST_DUE_RESTRICTED");
+    assertThat(subscriptionStatus(ready)).isEqualTo("PAST_DUE_RESTRICTED");
     assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM billing_invoice", Long.class))
         .isZero();
     context(ready.owner())
@@ -43,7 +43,7 @@ class AccessOverdueReasonIntegrationTest extends PaymentTestBase {
     jobs.runRenewals(Instant.now());
     jobs.runDelinquency(Instant.now());
 
-    assertThat(status(ready)).isEqualTo("PAST_DUE_RESTRICTED");
+    assertThat(subscriptionStatus(ready)).isEqualTo("PAST_DUE_RESTRICTED");
     context(ready.owner())
         .andExpect(jsonPath("$.accessCondition").value("PAYMENT_OVERDUE"))
         .andExpect(jsonPath("$.overdueReason").value("UNPAID"));
@@ -67,7 +67,7 @@ class AccessOverdueReasonIntegrationTest extends PaymentTestBase {
 
     jobs.runFirstCharges(Instant.now());
 
-    assertThat(status(ready)).isEqualTo("ENDED");
+    assertThat(subscriptionStatus(ready)).isEqualTo("ENDED");
     assertThat(invoiceStatus(ready)).isEqualTo("FAILED");
     context(ready.owner())
         .andExpect(jsonPath("$.accessCondition").value("PAYMENT_OVERDUE"))
@@ -82,7 +82,7 @@ class AccessOverdueReasonIntegrationTest extends PaymentTestBase {
 
     jobs.runFirstCharges(Instant.now());
 
-    assertThat(status(ready)).isEqualTo("ENDED");
+    assertThat(subscriptionStatus(ready)).isEqualTo("ENDED");
     context(ready.owner())
         .andExpect(jsonPath("$.accessCondition").value("PAYMENT_OVERDUE"))
         .andExpect(jsonPath("$.overdueReason").doesNotExist())
@@ -108,7 +108,7 @@ class AccessOverdueReasonIntegrationTest extends PaymentTestBase {
         seed -> seed.status("TRIAL").trial(event, daysFromNow(-61), daysFromNow(-1)), true, true);
   }
 
-  private String status(Ready ready) {
+  private String subscriptionStatus(Ready ready) {
     return jdbcTemplate.queryForObject(
         "SELECT status FROM subscription WHERE id = ?", String.class, ready.subscriptionId());
   }
