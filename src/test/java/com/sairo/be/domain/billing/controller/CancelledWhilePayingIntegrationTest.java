@@ -4,12 +4,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.doAnswer;
 
+import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.HeldChargeOrders;
 import com.sairo.be.domain.billing.service.BillingChargeService;
 import com.sairo.be.domain.billing.service.BillingJobService;
 import com.sairo.be.domain.billing.service.CancellationService;
 import com.sairo.be.domain.billing.service.DirectPaymentService;
 import com.sairo.be.domain.billing.service.ReconciliationAlertService;
+import com.sairo.be.domain.ops.dto.request.OpsBillingRequests.ReconciliationResolveRequest;
+import com.sairo.be.domain.ops.service.OpsBillingService;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
 import com.sairo.be.global.security.StepUpState;
@@ -18,6 +21,9 @@ import com.sairo.be.support.IntegrationTest;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -30,6 +36,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 @IntegrationTest
 class CancelledWhilePayingIntegrationTest extends PaymentTestBase {
 
+  private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
+
+  @Autowired private OpsBillingService opsBilling;
+  @Autowired private BillingQueryRepository queries;
   @Autowired private DirectPaymentService payments;
   @Autowired private CancellationService cancellations;
   @Autowired private StepUpState stepUp;
@@ -170,13 +180,7 @@ class CancelledWhilePayingIntegrationTest extends PaymentTestBase {
     Ready ready = pastDue();
     cancel(ready);
     assertThat(status(ready)).isEqualTo("ENDED");
-    fixtures.consent(
-        ready.subscriptionId(),
-        ready.owner().user().getId(),
-        officeId(ready),
-        39_900,
-        3_627,
-        39_900);
+    consentAgain(ready);
 
     payments.retryPayment(ready.owner().principal());
 
@@ -189,6 +193,246 @@ class CancelledWhilePayingIntegrationTest extends PaymentTestBase {
                     + " '%PAYMENT_APPROVED_AFTER_CANCELLATION%'",
                 Long.class))
         .isZero();
+  }
+
+  @Test
+  void 실패로_해소한_주문이_해지_뒤에_승인되면_원래_시도의_전액_환불을_한_번만_접수한다() {
+    Ready ready = releasedAfterCancellation();
+    paymentGateway.resolve(firstOrder(), PaymentStatus.SUCCEEDED);
+
+    CompletableFuture<Void> other = CompletableFuture.runAsync(() -> jobs.runReconciliation());
+    jobs.runReconciliation();
+    other.join();
+    jobs.runReconciliation();
+
+    assertEndedWithFullRefundReceived(ready);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM refund_request r JOIN billing_charge_attempt a"
+                    + " ON a.id = r.reason_event_id AND a.invoice_id = r.invoice_id"
+                    + " WHERE a.result = 'SUCCESS'",
+                Long.class))
+        .isEqualTo(1);
+    assertThat(heldOrders.all()).isEmpty();
+    alerts.scan(Instant.now());
+    assertThat(openIncidents(ready)).isEqualTo(1);
+  }
+
+  @Test
+  void 환불_접수를_저장하지_못하면_승인을_보류로_남기고_다음_점검에서_한_번만_접수한다() {
+    Ready ready = releasedAfterCancellation();
+    paymentGateway.resolve(firstOrder(), PaymentStatus.SUCCEEDED);
+    jdbcTemplate.execute(
+        "ALTER TABLE refund_request ADD CONSTRAINT refuse_late_refund"
+            + " CHECK (reason_code <> 'LATE_APPROVAL') NOT VALID");
+    try {
+      jobs.runReconciliation();
+    } finally {
+      jdbcTemplate.execute("ALTER TABLE refund_request DROP CONSTRAINT refuse_late_refund");
+    }
+    assertThat(invoice(ready)).containsEntry("status", "CANCELLED");
+    assertThat(status(ready)).isEqualTo("ENDED");
+    assertThat(count("refund_request")).isZero();
+    assertThat(heldOrders.all()).singleElement().matches(HeldChargeOrders.Order::approvalRecorded);
+
+    jobs.runReconciliation();
+    jobs.runReconciliation();
+
+    assertEndedWithFullRefundReceived(ready);
+    assertThat(heldOrders.all()).isEmpty();
+  }
+
+  @Test
+  void 해지하고_해소한_뒤_실제로_다시_결제한_구독은_옛_주문이_승인돼도_옛_결제만_환불을_접수한다() {
+    Ready ready = releasedAfterCancellation();
+    consentAgain(ready);
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    payments.retryPayment(ready.owner().principal());
+    assertThat(status(ready)).isEqualTo("ACTIVE");
+    Map<String, Object> period = period(ready);
+
+    paymentGateway.resolve(firstOrder(), PaymentStatus.SUCCEEDED);
+    jobs.runReconciliation();
+    jobs.runReconciliation();
+
+    assertThat(status(ready)).isEqualTo("ACTIVE");
+    assertThat(period(ready)).isEqualTo(period);
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT a.pg_order_id FROM refund_request r JOIN billing_charge_attempt a"
+                    + " ON a.id = r.reason_event_id WHERE r.status = 'RECEIVED'",
+                String.class))
+        .containsExactly(firstOrder());
+    assertThat(paymentGateway.cancels()).isEmpty();
+  }
+
+  @Test
+  void 같은_청구서의_다른_결제가_이미_성공했으면_옛_주문의_승인은_보류로만_남긴다() {
+    Ready ready = pastDue();
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    payments.retryPayment(ready.owner().principal());
+    release();
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    payments.retryPayment(ready.owner().principal());
+    assertThat(status(ready)).isEqualTo("ACTIVE");
+    cancellation(ready, Instant.now().minusSeconds(1), Instant.now().minusSeconds(1));
+
+    paymentGateway.resolve(firstOrder(), PaymentStatus.SUCCEEDED);
+    jobs.runReconciliation();
+
+    assertThat(count("refund_request")).isZero();
+    assertThat(heldOrders.all())
+        .singleElement()
+        .satisfies(order -> assertThat(order.orderId()).isEqualTo(firstOrder()))
+        .matches(HeldChargeOrders.Order::approvalRecorded);
+  }
+
+  @Test
+  void 해지_예약을_철회했으면_늦게_확인된_갱신_승인을_그대로_반영한다() {
+    Ready ready =
+        ready(seed -> seed.status("ACTIVE").period(daysFromNow(-31), daysFromNow(-1)), true, true);
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    jobs.runRenewals(Instant.now());
+    cancellation(ready, Instant.now(), daysFromNow(1));
+    cancellations.withdraw(ready.owner().principal());
+
+    approveLate(ready);
+
+    assertThat(status(ready)).isEqualTo("ACTIVE");
+    assertThat(count("refund_request")).isZero();
+  }
+
+  @Test
+  void 해지_효력이_시도보다_뒤일_때만_해지_뒤_승인으로_본다() {
+    Ready ready = pastDue();
+    Instant midnight =
+        LocalDate.now(SEOUL).atStartOfDay(SEOUL).toInstant().truncatedTo(ChronoUnit.MICROS);
+    cancellation(ready, midnight.minusSeconds(60), midnight);
+    Instant later = midnight.plusSeconds(1);
+
+    assertThat(cancelledSince(ready, midnight.minusNanos(1_000), later)).isTrue();
+    assertThat(cancelledSince(ready, midnight, later)).isFalse();
+    assertThat(cancelledSince(ready, midnight.plusNanos(1_000), later)).isFalse();
+    assertThat(cancelledSince(ready, midnight.minusSeconds(5), midnight)).isTrue();
+    assertThat(cancelledSince(ready, midnight.minusSeconds(5), midnight.minusNanos(1_000)))
+        .isFalse();
+    jdbcTemplate.update(
+        "UPDATE subscription_cancellation SET revoked_at = ?",
+        Timestamp.from(midnight.minusSeconds(1)));
+    assertThat(cancelledSince(ready, midnight.minusSeconds(5), later)).isFalse();
+  }
+
+  @Test
+  void 접수한_환불의_경보는_사무소를_닫아도_처리될_때까지_남는다() {
+    Ready ready = prePayment();
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    payments.firstPayment(ready.owner().principal(), null);
+    cancel(ready);
+    approveLate(ready);
+    alerts.scan(Instant.now());
+
+    jdbcTemplate.update("UPDATE office SET closed_at = now() WHERE id = ?", officeId(ready));
+    alerts.scan(Instant.now().plus(Duration.ofDays(30)));
+
+    assertThat(openIncidents(ready)).isEqualTo(1);
+  }
+
+  @Test
+  void 옛_서버가_되살린_구독은_자동으로_바꾸지_않고_사람이_닫을_때까지_경보로_남긴다() {
+    Ready ready = pastDue();
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    payments.retryPayment(ready.owner().principal());
+    cancel(ready);
+    Instant paidAt = Instant.now();
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET result = 'SUCCESS', resolved_at = ?",
+        Timestamp.from(paidAt));
+    jdbcTemplate.update(
+        "UPDATE billing_invoice SET status = 'PAID', paid_at = ?", Timestamp.from(paidAt));
+    jdbcTemplate.update(
+        "UPDATE subscription SET status = 'ACTIVE', ended_at = NULL, current_period_start = ?,"
+            + " current_period_end = ? WHERE id = ?",
+        Timestamp.from(paidAt),
+        Timestamp.from(daysFromNow(30)),
+        ready.subscriptionId());
+
+    alerts.scan(Instant.now());
+    alerts.scan(Instant.now().plus(Duration.ofDays(30)));
+    assertThat(openIncidents(ready)).isEqualTo(1);
+
+    jdbcTemplate.update(
+        "UPDATE incident_log SET status = 'RECOVERED', recovered_at = now(),"
+            + " summary = summary || ' | 자동 해제: 조건이 사라짐' WHERE status = 'DETECTED'");
+    alerts.scan(Instant.now());
+    assertThat(openIncidents(ready)).isEqualTo(1);
+
+    jdbcTemplate.update(
+        "UPDATE incident_log SET status = 'CLOSED', closed_at = now() WHERE status = 'DETECTED'");
+    alerts.scan(Instant.now());
+    assertThat(openIncidents(ready)).isZero();
+    jobs.runReconciliation();
+    jobs.runLateApprovalRefundSweep();
+    assertThat(status(ready)).isEqualTo("ACTIVE");
+    assertThat(count("refund_request")).isZero();
+  }
+
+  private Ready releasedAfterCancellation() {
+    Ready ready = pastDue();
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    payments.retryPayment(ready.owner().principal());
+    cancel(ready);
+    release();
+    assertThat(invoice(ready)).containsEntry("status", "CANCELLED");
+    return ready;
+  }
+
+  private void release() {
+    paymentGateway.forgetOrder(firstOrder());
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = attempted_at - interval '2 hours'");
+    HeldChargeOrders.Order order = heldOrders.all().getFirst();
+    long operator = fixtures.approverOperator();
+    jdbcTemplate.update(
+        "INSERT INTO operator_role_assignment (operator_account_id, role) VALUES (?, 'BILLING')",
+        operator);
+    opsBilling.resolve(
+        operator,
+        order.entryId(),
+        new ReconciliationResolveRequest("승인 여부를 알 수 없었음", "결제대행사 거래 조회 확인", null));
+  }
+
+  private String firstOrder() {
+    return paymentGateway.charges().getFirst().orderId();
+  }
+
+  private void consentAgain(Ready ready) {
+    fixtures.consent(
+        ready.subscriptionId(),
+        ready.owner().user().getId(),
+        officeId(ready),
+        39_900,
+        3_627,
+        39_900);
+  }
+
+  private void cancellation(Ready ready, Instant requested, Instant effective) {
+    jdbcTemplate.update(
+        "INSERT INTO subscription_cancellation (subscription_id, requested_at, effective_at,"
+            + " cancelled_by_membership_id) VALUES (?, ?, ?, ?)",
+        ready.subscriptionId(),
+        Timestamp.from(requested),
+        Timestamp.from(effective),
+        ready.owner().membership().getId());
+  }
+
+  private boolean cancelledSince(Ready ready, Instant attemptedAt, Instant now) {
+    return queries.cancelledSince(ready.subscriptionId(), attemptedAt, now);
+  }
+
+  private Map<String, Object> period(Ready ready) {
+    return jdbcTemplate.queryForMap(
+        "SELECT current_period_start, current_period_end FROM subscription WHERE id = ?",
+        ready.subscriptionId());
   }
 
   private Ready prePayment() {

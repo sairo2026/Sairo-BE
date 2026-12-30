@@ -61,6 +61,7 @@ import com.sairo.be.domain.billing.service.WithdrawalOriginalService.Registratio
 import com.sairo.be.domain.legal.service.TermsCatalogService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.service.OfficeClosureMembershipService;
+import com.sairo.be.domain.ops.service.OpsLaunchPaidPromotionPolicyService;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
@@ -184,6 +185,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   @Autowired private StepUpState stepUpState;
   @Autowired private LaunchPaidPromotionService promotions;
   @Autowired private LaunchPaidPromotionPolicyService policies;
+  @Autowired private OpsLaunchPaidPromotionPolicyService promotionPolicies;
   @Autowired private LaunchPromotionPolicyService generalPolicies;
   @Autowired private DirectPaymentService directPayment;
   @Autowired private SubscriptionCurrentService subscriptionCurrent;
@@ -2367,6 +2369,29 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
                 office.officeId()))
         .isEqualTo("FULLY_REFUNDED");
     assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
+
+    var issuance =
+        promotionPolicies.issuance(
+            operator("Late approval issuance", OperatorRole.BILLING).id(),
+            count("SELECT id FROM billing_launch_paid_promotion_policy_revision"));
+    assertThat(issuance.claimed()).isEqualTo(1);
+    assertThat(issuance.firstPaid()).isZero();
+    assertThat(issuance.awaitingFirstPayment()).isZero();
+    UUID contractId = promotions.status(office.principal(), null).contract().contractId();
+    assertThatThrownBy(
+            () ->
+                promotions.withdraw(
+                    office.principal(), new WithdrawRequest(contractId, true), null))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            e -> {
+              assertThat(e.getErrorCode()).isEqualTo(ErrorCode.INVALID_TRANSITION);
+              assertThat(e.getDetails())
+                  .containsEntry("reason", "FIRST_PAYMENT_APPROVED_AFTER_END");
+            });
+    assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_withdrawal")).isZero();
+    assertThat(count("SELECT count(*) FROM billing_invoice WHERE paid_at IS NOT NULL"))
+        .isEqualTo(1);
   }
 
   private Owner paidOffice() throws Exception {
