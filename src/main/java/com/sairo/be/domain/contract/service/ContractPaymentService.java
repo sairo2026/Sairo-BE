@@ -17,9 +17,7 @@ import com.sairo.be.domain.customer.service.CustomerInput;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
-import com.sairo.be.global.port.ContractWorkHooks.Reopen;
 import com.sairo.be.global.security.StaffPrincipal;
-import com.sairo.be.global.support.ContractDues;
 import com.sairo.be.global.support.ContractDues.Due;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.TimeRules;
@@ -65,7 +63,6 @@ public class ContractPaymentService {
   private final ContractSupport support;
   private final ContractScheduleRepository installments;
   private final ContractHistoryRepository histories;
-  private final ContractDues dues;
   private final IdempotentRequests idempotentRequests;
 
   public ContractPaymentService(
@@ -74,7 +71,6 @@ public class ContractPaymentService {
       ContractSupport support,
       ContractScheduleRepository installments,
       ContractHistoryRepository histories,
-      ContractDues dues,
       IdempotentRequests idempotentRequests) {
     this.idempotentRequests = idempotentRequests;
     this.contracts = contracts;
@@ -82,7 +78,6 @@ public class ContractPaymentService {
     this.support = support;
     this.installments = installments;
     this.histories = histories;
-    this.dues = dues;
   }
 
   @Transactional
@@ -121,6 +116,7 @@ public class ContractPaymentService {
     if (payments.scheduleExists(contractId, type.name(), (int) sequenceNo)) {
       throw new BusinessException(ErrorCode.CONTRACT_ACTION_NOT_ALLOWED);
     }
+    Due before = support.schedule(contractId, now);
     Long scheduleId =
         payments.insertSchedule(
             contractId, type.name(), (int) sequenceNo, scheduledDate, amount, now);
@@ -138,7 +134,7 @@ public class ContractPaymentService {
       if (type == InstallmentType.BALANCE) {
         applySettlement(principal, contractId, false, true, now);
       }
-      support.paymentChanged(contractId, reopenOf(type));
+      support.paymentChanged(contractId, before);
     }
     ContractRow updated = reload(principal, contractId);
     return new ContractPaymentScheduleResponse(
@@ -173,6 +169,7 @@ public class ContractPaymentService {
   private ContractPaymentScheduleResponse.PaymentResult payOnce(
       StaffPrincipal principal, Long scheduleId, JsonNode body) {
     Instant now = support.now();
+    support.lockOffice(principal.officeId());
     Long contractId =
         payments
             .lockScheduleContract(principal.officeId(), scheduleId)
@@ -206,20 +203,18 @@ public class ContractPaymentService {
       throw CustomerInput.invalid(
           "correctionReason", FieldErrorCode.NOT_ALLOWED, "정정 거래에만 사유를 받습니다.");
     }
-    PaymentState before = support.extendedFollowups() ? state(contractId, scheduleId, now) : null;
+    Due before = support.schedule(contractId, now);
     Long id =
         payments.insertPayment(
             scheduleId, amount, actualDate, supersedes, principal.membershipId(), reason, now);
     contracts.bumpVersion(contractId, now);
     if (before != null) {
-      if (before.type() == InstallmentType.BALANCE) {
+      if (InstallmentType.BALANCE
+          .name()
+          .equals(schedule(contractId, scheduleId).installmentType())) {
         applySettlement(principal, contractId, true, supersedes != null, now);
       }
-      support.paymentChanged(
-          contractId,
-          state(contractId, scheduleId, now).reopens(before)
-              ? reopenOf(before.type())
-              : Reopen.NONE);
+      support.paymentChanged(contractId, before);
     }
     ContractRow row = reload(principal, contractId);
     return new ContractPaymentScheduleResponse.PaymentResult(
@@ -230,40 +225,6 @@ public class ContractPaymentService {
         TimeRules.toDisplayOffset(now),
         row.officeId(),
         row.version());
-  }
-
-  private record PaymentState(InstallmentType type, boolean paid, Integer nextUnpaid) {
-
-    boolean reopens(PaymentState before) {
-      return (before.paid && !paid)
-          || (nextUnpaid != null && !nextUnpaid.equals(before.nextUnpaid));
-    }
-  }
-
-  private PaymentState state(Long contractId, Long scheduleId, Instant now) {
-    ScheduleRow schedule = schedule(contractId, scheduleId);
-    InstallmentType type = InstallmentType.valueOf(schedule.installmentType());
-    boolean paid =
-        installments.installments(contractId).stream()
-            .filter(i -> i.installmentType().equals(schedule.installmentType()))
-            .anyMatch(i -> i.sequenceNo() == schedule.sequenceNo() && i.paid());
-    Due due = dues.find(contractId, ContractSupport.today(now));
-    return new PaymentState(
-        type,
-        paid,
-        switch (type) {
-          case DEPOSIT -> null;
-          case INTERIM -> due.interimSequence();
-          case BALANCE -> due.balanceSequence();
-        });
-  }
-
-  private static Reopen reopenOf(InstallmentType type) {
-    return switch (type) {
-      case DEPOSIT -> Reopen.NONE;
-      case INTERIM -> Reopen.INTERIM;
-      case BALANCE -> Reopen.BALANCE;
-    };
   }
 
   private ScheduleRow schedule(Long contractId, Long scheduleId) {

@@ -174,6 +174,7 @@ public class ContractScheduleNoticeService {
   }
 
   private void notify(Due candidate, LocalDate today) {
+    support.lockOffice(candidate.target().officeId());
     NoticeTarget target = lockCurrent(candidate.target(), today);
     if (current(List.of(target), today).stream()
         .noneMatch(due -> due.stage() == candidate.stage())) {

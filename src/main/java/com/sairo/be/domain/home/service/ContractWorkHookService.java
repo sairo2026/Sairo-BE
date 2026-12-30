@@ -10,7 +10,10 @@ import com.sairo.be.domain.home.repository.TaskRepository.TaskValues;
 import com.sairo.be.global.config.ContractFollowupSettings;
 import com.sairo.be.global.port.ContractWorkHooks;
 import com.sairo.be.global.support.ContractDues;
+import com.sairo.be.global.support.ContractDues.Action;
 import com.sairo.be.global.support.ContractDues.Due;
+import com.sairo.be.global.support.ContractDues.State;
+import com.sairo.be.global.support.ContractDues.Step;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Instant;
@@ -58,18 +61,18 @@ public class ContractWorkHookService implements ContractWorkHooks {
   @Override
   @Transactional
   public void contractChanged(Long contractId) {
-    synchronize(contractId, false, Reopen.NONE);
+    synchronize(contractId, null);
   }
 
   @Override
   @Transactional
-  public void contractPaymentChanged(Long contractId, Reopen reopen) {
+  public void contractPaymentChanged(Long contractId, Due before) {
     if (settings.extended()) {
-      synchronize(contractId, true, reopen);
+      synchronize(contractId, before);
     }
   }
 
-  private void synchronize(Long contractId, boolean paymentChanged, Reopen reopen) {
+  private void synchronize(Long contractId, Due before) {
     Optional<ContractSource> found = sourceRepository.find(contractId);
     if (found.isEmpty()) {
       return;
@@ -78,8 +81,6 @@ public class ContractWorkHookService implements ContractWorkHooks {
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     LocalDate today = TimeRules.displayDate(now);
     boolean active = "SIGNED".equals(source.contractStatus()) && !source.excluded();
-    Due schedule = settings.extended() ? dues.find(contractId, today) : null;
-    LocalDate balance = active ? source.balanceDueDate() : null;
     LocalDate maturity =
         active
                 && !"SALE".equals(source.dealType())
@@ -87,72 +88,77 @@ public class ContractWorkHookService implements ContractWorkHooks {
                 && !source.leaseEndDate().isAfter(today.plusDays(MATURITY_WINDOW_DAYS))
             ? source.leaseEndDate()
             : null;
-    if (active && schedule != null && !schedule.balanceOpen()) {
-      finish(source, TaskSourceType.CONTRACT_BALANCE, now);
+    if (settings.extended()) {
+      follow(source, dues.find(contractId, today), before, now);
     } else {
-      LocalDate due = active && schedule != null ? schedule.balanceDate() : balance;
-      TaskSourceType type = TaskSourceType.CONTRACT_BALANCE;
-      boolean open = reopen == Reopen.BALANCE || (paymentChanged && movedLater(source, type, due));
-      sync(source, type, BALANCE_PREFIX, due, now, open, schedule == null || creatable(due));
+      LocalDate balance = active ? source.balanceDueDate() : null;
+      sync(source, TaskSourceType.CONTRACT_BALANCE, BALANCE_PREFIX, balance, now);
     }
-    sync(source, TaskSourceType.CONTRACT_MATURITY, MATURITY_PREFIX, maturity, now, false, true);
-    if (schedule != null) {
-      syncSchedule(source, schedule, active, now, reopen == Reopen.INTERIM);
-    }
+    sync(source, TaskSourceType.CONTRACT_MATURITY, MATURITY_PREFIX, maturity, now);
   }
 
-  private void syncSchedule(
-      ContractSource source, Due schedule, boolean active, Instant now, boolean reopen) {
-    TaskSourceType interim = TaskSourceType.CONTRACT_INTERIM;
-    if (active && schedule.interimSettled()) {
-      finish(source, interim, now);
-    } else {
-      LocalDate due = active ? schedule.interimDate() : null;
-      boolean open = reopen || movedLater(source, interim, due);
-      String prefix = interimPrefix(schedule.interimSequence());
-      sync(source, interim, prefix, due, now, open, creatable(due));
-    }
-    sync(
+  private void follow(ContractSource source, Due due, Due before, Instant now) {
+    follow(
+        source,
+        TaskSourceType.CONTRACT_BALANCE,
+        BALANCE_PREFIX,
+        due.balance(),
+        before == null ? null : before.balance(),
+        now);
+    follow(
+        source,
+        TaskSourceType.CONTRACT_INTERIM,
+        interimPrefix(due.interim().sequence()),
+        due.interim(),
+        before == null ? null : before.interim(),
+        now);
+    follow(
         source,
         TaskSourceType.CONTRACT_MOVE_IN,
         MOVE_IN_PREFIX,
-        active ? schedule.moveInDate() : null,
-        now,
-        false,
-        schedule.moveInExpected());
+        due.moveIn(),
+        before == null ? null : before.moveIn(),
+        now);
   }
 
-  private boolean creatable(LocalDate due) {
-    return due != null && !due.isBefore(settings.from());
-  }
-
-  private boolean movedLater(ContractSource source, TaskSourceType type, LocalDate due) {
-    return due != null
-        && taskRepository
-            .lockBySource(source.officeId(), type.name(), source.contractId())
-            .filter(row -> due.isAfter(row.dueDate()))
-            .isPresent();
+  private void follow(
+      ContractSource source,
+      TaskSourceType type,
+      String prefix,
+      Step step,
+      Step before,
+      Instant now) {
+    Optional<TaskRow> existing =
+        taskRepository.lockBySource(source.officeId(), type.name(), source.contractId());
+    String title = title(prefix, source.propertyName());
+    Action action =
+        step.next(
+            existing.map(TaskRow::status).orElse(null),
+            existing.map(TaskRow::dueDate).orElse(null),
+            step.reopenedSince(before),
+            settings.from());
+    switch (action) {
+      case CREATE -> insert(source, type, title, step.date(), now);
+      case OPEN -> update(source, existing.get(), title, step.date(), TaskStatus.TODO.name(), now);
+      case FINISH ->
+          taskRepository.update(existing.get().id(), completed(existing.get(), now), now);
+      case CANCEL -> taskRepository.update(existing.get().id(), cancelled(existing.get()), now);
+      case KEEP -> {
+        if (step.state() == State.OPEN || step.state() == State.SKIPPED) {
+          existing
+              .filter(row -> step.date().equals(row.dueDate()))
+              .ifPresent(row -> update(source, row, title, step.date(), row.status(), now));
+        }
+      }
+    }
   }
 
   static String interimPrefix(Integer sequence) {
     return sequence == null ? "중도금 예정 · " : "중도금 " + sequence + "차 예정 · ";
   }
 
-  private void finish(ContractSource source, TaskSourceType type, Instant now) {
-    taskRepository
-        .lockBySource(source.officeId(), type.name(), source.contractId())
-        .filter(row -> TaskStatus.TODO.name().equals(row.status()))
-        .ifPresent(row -> taskRepository.update(row.id(), completed(row, now), now));
-  }
-
   private void sync(
-      ContractSource source,
-      TaskSourceType type,
-      String prefix,
-      LocalDate due,
-      Instant now,
-      boolean reopen,
-      boolean creatable) {
+      ContractSource source, TaskSourceType type, String prefix, LocalDate due, Instant now) {
     Optional<TaskRow> existing =
         taskRepository.lockBySource(source.officeId(), type.name(), source.contractId());
     if (due == null) {
@@ -162,32 +168,37 @@ public class ContractWorkHookService implements ContractWorkHooks {
       return;
     }
     String title = title(prefix, source.propertyName());
-    if (existing.isEmpty() && !creatable) {
-      return;
-    }
     if (existing.isEmpty()) {
-      taskRepository.insert(
-          source.officeId(),
-          new TaskValues(
-              title,
-              source.managerMembershipId(),
-              due,
-              null,
-              null,
-              source.propertyId(),
-              null,
-              TaskStatus.TODO.name(),
-              null),
-          type.name(),
-          source.contractId(),
-          now);
+      insert(source, type, title, due, now);
       return;
     }
     TaskRow row = existing.get();
     String status =
-        reopen || TaskStatus.CANCELLED.name().equals(row.status())
-            ? TaskStatus.TODO.name()
-            : row.status();
+        TaskStatus.CANCELLED.name().equals(row.status()) ? TaskStatus.TODO.name() : row.status();
+    update(source, row, title, due, status, now);
+  }
+
+  private void insert(
+      ContractSource source, TaskSourceType type, String title, LocalDate due, Instant now) {
+    taskRepository.insert(
+        source.officeId(),
+        new TaskValues(
+            title,
+            source.managerMembershipId(),
+            due,
+            null,
+            null,
+            source.propertyId(),
+            null,
+            TaskStatus.TODO.name(),
+            null),
+        type.name(),
+        source.contractId(),
+        now);
+  }
+
+  private void update(
+      ContractSource source, TaskRow row, String title, LocalDate due, String status, Instant now) {
     TaskValues next =
         new TaskValues(
             title,

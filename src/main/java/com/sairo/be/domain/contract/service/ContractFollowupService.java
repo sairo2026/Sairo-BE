@@ -183,6 +183,9 @@ public class ContractFollowupService {
     return Boolean.TRUE.equals(
         transactionTemplate.execute(
             status -> {
+              if (support.extendedFollowups()) {
+                schedules.officeOf(contractId).ifPresent(support::lockOffice);
+              }
               Optional<ContractRow> locked = contracts.lockById(contractId);
               if (locked.isEmpty() || locked.get().contractStatus() != ContractStatus.SIGNED) {
                 return false;

@@ -14,6 +14,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.ContractDues;
 import com.sairo.be.global.support.ContractDues.Due;
+import com.sairo.be.global.support.ContractDues.State;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.temporal.ChronoUnit;
@@ -90,7 +91,8 @@ public class ContractFollowupPlanService {
                 interim.sequenceNo(),
                 interim.scheduledDate(),
                 interim.paid(),
-                Objects.equals(interim.sequenceNo(), due.interimSequence())
+                due.interim().state() != State.DONE
+                        && Objects.equals(interim.sequenceNo(), due.interim().sequence())
                     ? tasks.get("CONTRACT_INTERIM")
                     : null,
                 today));

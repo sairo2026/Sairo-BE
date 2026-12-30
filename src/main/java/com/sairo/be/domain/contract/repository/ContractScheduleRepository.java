@@ -2,6 +2,11 @@ package com.sairo.be.domain.contract.repository;
 
 import com.sairo.be.global.config.ContractFollowupSettings;
 import com.sairo.be.global.support.ContractDues;
+import com.sairo.be.global.support.ContractDues.Action;
+import com.sairo.be.global.support.ContractDues.Due;
+import com.sairo.be.global.support.ContractDues.Step;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -38,9 +43,6 @@ public class ContractScheduleRepository {
       int sequenceNo,
       LocalDate dueDate,
       Instant scheduleCreatedAt) {}
-
-  private static final String ACTIVE =
-      " c.contract_status = 'SIGNED' AND c.duplicate_excluded_at IS NULL";
 
   private final JdbcClient jdbcClient;
   private final ContractFollowupSettings settings;
@@ -94,33 +96,57 @@ public class ContractScheduleRepository {
         .optional();
   }
 
+  public Optional<Long> officeOf(Long contractId) {
+    return jdbcClient
+        .sql("SELECT office_id FROM contract WHERE id = :contract")
+        .param("contract", contractId)
+        .query(Long.class)
+        .optional();
+  }
+
   public List<Long> workTargets(long after, long last, LocalDate today, boolean dueOnly) {
     return jdbcClient
         .sql(
-            "SELECT c.id FROM contract c"
+            "SELECT c.id, b.status AS balance_task, b.due_date AS balance_task_date, i.status AS"
+                + " interim_task, i.due_date AS interim_task_date, m.status AS move_in_task,"
+                + " m.due_date AS move_in_task_date, "
+                + ContractDues.COLUMNS
+                + " FROM contract c"
                 + ContractDues.LATERAL
                 + task("b", "CONTRACT_BALANCE")
                 + task("i", "CONTRACT_INTERIM")
                 + task("m", "CONTRACT_MOVE_IN")
                 + " WHERE c.id > :after AND c.id <= :last AND"
-                + ACTIVE
-                + " AND ((b.id IS NULL AND due.balance_open AND due.balance_date >= :from)"
-                + " OR (b.status = 'TODO' AND (NOT due.balance_open OR b.due_date <>"
-                + " due.balance_date))"
-                + " OR (i.id IS NULL AND pay.interim_date >= :from)"
-                + " OR (i.status = 'TODO' AND (due.interim_settled OR i.due_date <>"
-                + " pay.interim_date))"
-                + " OR (m.id IS NULL AND due.move_in_date IS NOT NULL AND due.move_in_expected)"
-                + " OR (m.status = 'TODO' AND m.due_date <> due.move_in_date))"
-                + " AND (NOT CAST(:dueOnly AS boolean) OR LEAST(due.balance_date,"
-                + " pay.interim_date, due.move_in_date) <= CAST(:today AS date)) ORDER BY c.id")
+                + ContractDues.ACTIVE
+                + " ORDER BY c.id")
         .param("after", after)
         .param("last", last)
         .param("from", settings.from())
         .param("today", today)
-        .param("dueOnly", dueOnly)
-        .query(Long.class)
-        .list();
+        .query(
+            (rs, i) -> {
+              Due due = ContractDues.due(rs);
+              boolean target =
+                  differs(rs, "balance", due.balance(), today, dueOnly)
+                      || differs(rs, "interim", due.interim(), today, dueOnly)
+                      || differs(rs, "move_in", due.moveIn(), today, dueOnly);
+              return Optional.of(rs.getLong("id")).filter(id -> target);
+            })
+        .list()
+        .stream()
+        .flatMap(Optional::stream)
+        .toList();
+  }
+
+  private boolean differs(ResultSet rs, String kind, Step step, LocalDate today, boolean dueOnly)
+      throws SQLException {
+    Action action =
+        step.next(
+            rs.getString(kind + "_task"),
+            rs.getObject(kind + "_task_date", LocalDate.class),
+            false,
+            settings.from());
+    return action != Action.KEEP && !(dueOnly && step.date() != null && step.date().isAfter(today));
   }
 
   private static String task(String alias, String sourceType) {
@@ -155,21 +181,19 @@ public class ContractScheduleRepository {
                 + " d.schedule_created_at FROM contract c JOIN property p ON p.id ="
                 + " c.property_id"
                 + ContractDues.LATERAL
-                + " CROSS JOIN LATERAL (SELECT 'INTERIM' AS kind, s.sequence_no, s.scheduled_date"
-                + " AS due_date, s.created_at AS schedule_created_at FROM"
-                + " contract_payment_schedule s WHERE s.contract_id = c.id AND s.installment_type"
-                + " = 'INTERIM' AND s.scheduled_amount > "
-                + ContractDues.PAID
-                + " UNION ALL SELECT 'BALANCE', 0, due.balance_date, pay.balance_created_at WHERE"
-                + " due.balance_open UNION ALL SELECT 'MOVE_IN', 0, due.move_in_date,"
-                + " CAST(NULL AS timestamptz)) d LEFT JOIN contract_notice_timing n ON"
-                + " CAST(:timings AS boolean) AND n.office_id = c.office_id AND n.notice_kind ="
-                + " d.kind WHERE c.id > :after AND c.id <= :last AND"
-                + ACTIVE
-                + " AND d.due_date >= CAST(:today AS date) AND d.due_date >= CAST(:from AS date)"
+                + " CROSS JOIN LATERAL (VALUES ('INTERIM', step.interim_state,"
+                + " step.interim_sequence, step.interim_date, pay.interim_created_at),"
+                + " ('BALANCE', step.balance_state, 0, step.balance_date,"
+                + " pay.balance_created_at), ('MOVE_IN', step.move_in_state, 0,"
+                + " step.move_in_date, CAST(NULL AS timestamptz))) AS d (kind, state,"
+                + " sequence_no, due_date, schedule_created_at) LEFT JOIN contract_notice_timing n"
+                + " ON CAST(:timings AS boolean) AND n.office_id = c.office_id AND n.notice_kind"
+                + " = d.kind WHERE c.id > :after AND c.id <= :last AND"
+                + ContractDues.ACTIVE
+                + " AND d.state = 'OPEN' AND d.due_date >= CAST(:today AS date)"
                 + " AND d.due_date <= CAST(:today AS date) + CASE WHEN n.lead_days IS NULL THEN"
                 + " CAST(:lead AS integer) ELSE (SELECT max(l.days) FROM unnest(n.lead_days) AS"
-                + " l(days)) END ORDER BY c.id, d.kind, d.sequence_no")
+                + " l(days)) END ORDER BY c.id, d.kind")
         .param("after", after)
         .param("last", last)
         .param("from", settings.from())

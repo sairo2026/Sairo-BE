@@ -109,10 +109,10 @@ public class ContractNoticeTimingService {
       TimingRow stored,
       List<Integer> storedDays) {
     boolean moved = !effective(kind, before).equals(effective(kind, after));
-    if (!moved && Objects.equals(descending(before), descending(after))) {
+    if (!moved && (stored == null || Objects.equals(descending(before), descending(after)))) {
       return;
     }
-    Instant changedAt = moved || stored == null ? support.now() : stored.changedAt();
+    Instant changedAt = moved ? support.now() : stored.changedAt();
     repository.save(principal.officeId(), kind, storedDays, changedAt, principal.membershipId());
   }
 
