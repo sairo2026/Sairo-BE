@@ -59,6 +59,8 @@ jobs:
             com.sairo.be.domain.legal.service.OfficeDataPurger*
             com.sairo.be.demo.*
             com.sairo.be.domain.customer.controller.CustomerMerge*
+            com.sairo.be.domain.property.*Lifecycle*
+            com.sairo.be.global.error.*
         run: |
           set -euo pipefail
           args=()
