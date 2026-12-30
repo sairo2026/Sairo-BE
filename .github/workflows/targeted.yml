@@ -50,7 +50,8 @@ jobs:
       - name: Run formatting checks and selected tests
         env:
           TARGETED_TESTS: |
-            *OfficePurgePlanMeasureTest
+            *OfficePurgePlanMeasureTest.children*
+            *OfficePurgePlanMeasureTest.report
         run: |
           set -euo pipefail
           args=()

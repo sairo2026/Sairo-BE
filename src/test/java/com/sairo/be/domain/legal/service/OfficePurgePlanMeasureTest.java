@@ -259,6 +259,119 @@ class OfficePurgePlanMeasureTest extends VisitOutcomeTestBase {
         + String.join("\n  ", triggers);
   }
 
+  private static final List<String> CHILD_INDEXES =
+      List.of(
+          "customer_demand_region (demand_condition_id)",
+          "customer_consultation_revision (consultation_id)",
+          "property_photo (property_id)",
+          "property_access_approval (property_id)",
+          "customer_property_interest (property_id)",
+          "task (related_property_id)");
+
+  private void seedChildren(SelectionFixture fixture, int customers, int properties) {
+    long office = fixture.base().owner().office().getId();
+    long member = fixture.base().owner().membership().getId();
+    seedFresh(postgres, fixture, customers);
+    jdbcTemplate.update(
+        "INSERT INTO customer_demand_region (demand_condition_id, region_name)"
+            + " SELECT d.id, '지역 ' || n FROM customer_demand_condition d"
+            + " JOIN customer c ON c.id = d.customer_id, generate_series(1, 2) n"
+            + " WHERE c.office_id = ?",
+        office);
+    jdbcTemplate.update(
+        "INSERT INTO customer_consultation (customer_id, occurred_at, author_membership_id,"
+            + " content, consultation_type) SELECT id, now(), ?, '문의', 'FOLLOWUP' FROM customer"
+            + " WHERE office_id = ?",
+        member,
+        office);
+    jdbcTemplate.update(
+        "INSERT INTO customer_consultation_revision (consultation_id, previous_occurred_at,"
+            + " previous_content, previous_consultation_type, correction_reason,"
+            + " corrected_by_membership_id) SELECT v.id, now(), '문의', 'FOLLOWUP', '정정', ?"
+            + " FROM customer_consultation v JOIN customer c ON c.id = v.customer_id"
+            + " WHERE c.office_id = ?",
+        member,
+        office);
+    jdbcTemplate.update(
+        "INSERT INTO property (office_id, category_id, name, address, occupancy_status,"
+            + " managing_membership_id, registration_stage) SELECT ?, (SELECT id FROM"
+            + " property_category WHERE code = 'APARTMENT' AND office_id IS NULL), '매물 ' || n,"
+            + " '서울시 가상구 가상로 ' || n, 'VACANT', ?, 'ACTIVE' FROM generate_series(1, ?) n",
+        office,
+        member,
+        properties);
+    jdbcTemplate.update(
+        "INSERT INTO property_photo (property_id, object_key, sort_order) SELECT p.id,"
+            + " 'photos/' || p.id || '/' || n, n FROM property p, generate_series(1, 3) n"
+            + " WHERE p.office_id = ?",
+        office);
+    jdbcTemplate.update(
+        "INSERT INTO property_access_approval (property_id, approver_type, approver_name,"
+            + " approver_phone_encrypted, valid_from, valid_until, source, retention_until)"
+            + " SELECT id, 'OWNER', '승인자', '010-1111-2222', now(), now() + interval '30 days',"
+            + " 'DIRECT', current_date + 365 FROM property WHERE office_id = ?"
+            + " AND name LIKE '매물 %'",
+        office);
+    jdbcTemplate.update(
+        "INSERT INTO task (office_id, title, assignee_membership_id, due_date,"
+            + " related_property_id) SELECT ?, '전화', ?, current_date, id FROM property"
+            + " WHERE office_id = ?",
+        office,
+        member,
+        office);
+    jdbcTemplate.update(
+        "INSERT INTO customer_property_interest (office_id, customer_id, property_id, start_date)"
+            + " SELECT ?, (SELECT min(id) FROM customer WHERE office_id = ?), id, current_date"
+            + " FROM property WHERE office_id = ?",
+        office,
+        office,
+        office);
+  }
+
+  @ParameterizedTest
+  @Order(1)
+  @CsvSource({"false", "true"})
+  void children(boolean indexed) throws Exception {
+    var target = confirmed();
+    var neighbour = confirmed();
+    var source = connection();
+    try {
+      seedChildren(neighbour, 20_000, 10_000);
+      seedChildren(target, 8_000, 3_000);
+      if (indexed) {
+        for (int i = 0; i < CHILD_INDEXES.size(); i++) {
+          jdbcTemplate.execute("CREATE INDEX measure_child_" + i + " ON " + CHILD_INDEXES.get(i));
+        }
+      }
+      jdbcTemplate.execute("ANALYZE");
+      var jdbc = new JdbcTemplate(source);
+      Integer pid = jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class);
+      jdbc.execute("LOAD 'auto_explain'");
+      jdbc.execute("SET auto_explain.log_min_duration = 20");
+      jdbc.execute("SET auto_explain.log_analyze = on");
+      jdbc.execute("SET auto_explain.log_triggers = on");
+      var scans = scans();
+      long start = System.nanoTime();
+      purge(source, target.base().owner().office().getId(), "DISCARD PLANS", null);
+      long millis = (System.nanoTime() - start) / 1_000_000;
+      jdbc.queryForList("SELECT pg_stat_force_next_flush()");
+      jdbc.execute("SELECT 1");
+      RESULTS.add(
+          "\n=== children, indexed="
+              + indexed
+              + "\ntook "
+              + millis
+              + "ms\nseq "
+              + grown(scans, scans()));
+      RESULTS.add(plans(String.valueOf(pid)));
+    } finally {
+      for (int i = 0; i < CHILD_INDEXES.size(); i++) {
+        jdbcTemplate.execute("DROP INDEX IF EXISTS measure_child_" + i);
+      }
+      source.destroy();
+    }
+  }
+
   @Test
   @Order(2)
   void unindexedForeignKeys() {
