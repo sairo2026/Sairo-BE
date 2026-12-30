@@ -71,7 +71,7 @@ public class ApproverConditionService {
   private final ConfirmedVisitRepository confirmedVisits;
   private final VisitCoordinationRepository coordinationRepository;
   private final CoordinationStatusService statusService;
-  private final ScheduleOutcomeService outcomeService;
+  private final VisitRescheduleRecovery rescheduleRecovery;
   private final VisitScheduleLocks locks;
   private final VisitLockRepository lockRepository;
   private final ConsentGuestNoticeAckRepository ackRepository;
@@ -96,7 +96,7 @@ public class ApproverConditionService {
       ConfirmedVisitRepository confirmedVisits,
       VisitCoordinationRepository coordinationRepository,
       CoordinationStatusService statusService,
-      ScheduleOutcomeService outcomeService,
+      VisitRescheduleRecovery rescheduleRecovery,
       VisitScheduleLocks locks,
       VisitLockRepository lockRepository,
       ConsentGuestNoticeAckRepository ackRepository,
@@ -120,7 +120,7 @@ public class ApproverConditionService {
     this.confirmedVisits = confirmedVisits;
     this.coordinationRepository = coordinationRepository;
     this.statusService = statusService;
-    this.outcomeService = outcomeService;
+    this.rescheduleRecovery = rescheduleRecovery;
     this.locks = locks;
     this.lockRepository = lockRepository;
     this.ackRepository = ackRepository;
@@ -546,7 +546,7 @@ public class ApproverConditionService {
       VisitCoordination coordination =
           coordinationRepository.findById(coordinationId).orElseThrow();
       if (coordination.isRescheduledByVisitCheck()) {
-        outcomeService.settle(coordination, source, actorMembershipId, IMPACT_REASON);
+        rescheduleRecovery.recover(coordination, source, actorMembershipId);
       } else if (broken.contains(coordinationId)
           && coordination.getStatus() == CoordinationStatus.CONFIRMED) {
         statusService.raiseReschedule(
