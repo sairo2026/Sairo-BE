@@ -59,6 +59,13 @@ jobs:
             com.sairo.be.global.security.access.*
             com.sairo.be.support.ExistingAnswers*
             com.sairo.be.domain.legal.service.OfficeDataPurger*
+            com.sairo.be.domain.legal.service.MemberPersonalRecordPurge*
+            com.sairo.be.domain.legal.service.LegalRetentionBatch*
+            com.sairo.be.domain.ops.controller.OpsDeletionQueue*
+            com.sairo.be.domain.auth.controller.Withdrawal*
+            com.sairo.be.domain.contract.controller.ContractRegistration*
+            com.sairo.be.domain.property.controller.PropertyLifecycle*
+            com.sairo.be.domain.migration.controller.ImportCancel*
             com.sairo.be.domain.legal.seed.TermsNoticeGuardCoverageTest
             com.sairo.be.demo.DemoEnvironment*
             com.sairo.be.schema.DatabaseRuntimePolicyTest
