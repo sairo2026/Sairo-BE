@@ -50,10 +50,14 @@ jobs:
       - name: Run formatting checks and selected tests
         env:
           TARGETED_TESTS: |
-            *ContractScheduleConsistencyIntegrationTest
-            *ContractExpiryNoticeIntegrationTest
-            *ContractNoticeTimingIntegrationTest
-            *ContractScheduleFollowupIntegrationTest
+            com.sairo.be.domain.visit.controller.VisitLockOrderIntegrationTest
+            com.sairo.be.domain.visit.controller.VisitWaitClockIntegrationTest
+            com.sairo.be.domain.visit.controller.VisitRevocationRecoveryIntegrationTest
+            com.sairo.be.domain.visit.controller.VisitRecoveryDisabledIntegrationTest
+            com.sairo.be.domain.visit.controller.ApproverAccountIntegrationTest
+            com.sairo.be.domain.visit.controller.ApplyGrantIntegrationTest
+            com.sairo.be.domain.billing.controller.PaymentLockConflictIntegrationTest
+            com.sairo.be.global.error.GlobalExceptionHandlerTest
         run: |
           set -euo pipefail
           args=()
