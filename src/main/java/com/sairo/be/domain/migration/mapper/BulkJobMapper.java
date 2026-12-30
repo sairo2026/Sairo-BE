@@ -27,6 +27,7 @@ public final class BulkJobMapper {
         job.status().retryable() && job.hasRetryableItems(),
         job.managingMembershipId(),
         job.categoryId(),
+        job.onlyUnassigned(),
         job.sourceBatchId(),
         job.createdByMembershipId(),
         TimeRules.toDisplayOffset(job.createdAt()),

@@ -98,7 +98,9 @@ class ImportSessionIntegrationTest extends ImportIntegrationTestBase {
     assertThat(view(cookie, id).get("summary").get("ready").asInt()).isEqualTo(3);
 
     mockMvc
-        .perform(jsonPostAs(SESSIONS + "/" + id + "/execute", "{}", cookie))
+        .perform(
+            jsonPostAs(
+                SESSIONS + "/" + id + "/execute", sessionFiles(first, second, properties), cookie))
         .andExpect(status().isOk());
 
     JsonNode done = view(cookie, id);
@@ -126,12 +128,13 @@ class ImportSessionIntegrationTest extends ImportIntegrationTestBase {
                 null))
         .andExpect(status().isOk());
     mockMvc
-        .perform(jsonPostAs(SESSIONS + "/" + id + "/retry-failed", "", cookie))
+        .perform(jsonPostAs(SESSIONS + "/" + id + "/retry-failed", sessionFiles(second), cookie))
         .andExpect(status().isOk());
     assertThat(count("customer")).isEqualTo(3);
     assertThat(view(cookie, id).get("summary").get("failedRows").asInt()).isZero();
     assertError(
-        mockMvc.perform(jsonPostAs(SESSIONS + "/" + id + "/retry-failed", "", cookie)),
+        mockMvc.perform(
+            jsonPostAs(SESSIONS + "/" + id + "/retry-failed", sessionFiles(second), cookie)),
         ErrorCode.INVALID_TRANSITION);
     assertError(
         mockMvc.perform(deleteAs(SESSIONS + "/" + id + "/files/" + first, cookie)),
@@ -150,11 +153,11 @@ class ImportSessionIntegrationTest extends ImportIntegrationTestBase {
     long batchId = add(cookie, id, customerCsv("C-1,,,,"), "CUSTOMER");
     confirmMapping(cookie, batchId, CUSTOMER_MAPPING);
     mockMvc
-        .perform(jsonPostAs(SESSIONS + "/" + id + "/execute", "", cookie))
+        .perform(jsonPostAs(SESSIONS + "/" + id + "/execute", sessionFiles(batchId), cookie))
         .andExpect(status().isOk());
     assertThat(batchStatus(batchId)).isEqualTo("FAILED");
     mockMvc
-        .perform(jsonPostAs(SESSIONS + "/" + id + "/retry-failed", "", cookie))
+        .perform(jsonPostAs(SESSIONS + "/" + id + "/retry-failed", sessionFiles(batchId), cookie))
         .andExpect(status().isOk());
     assertThat(view(cookie, id).get("status").asString()).isEqualTo("IDLE");
     assertThat(batchStatus(batchId)).isEqualTo("FAILED");
@@ -175,13 +178,13 @@ class ImportSessionIntegrationTest extends ImportIntegrationTestBase {
     confirmMapping(member, first, CUSTOMER_MAPPING);
 
     mockMvc
-        .perform(jsonPostAs(SESSIONS + "/" + id + "/execute", "", member))
+        .perform(jsonPostAs(SESSIONS + "/" + id + "/execute", sessionFiles(first), member))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.status").value("RUNNING"));
     assertThat(view(member, id).get("status").asString()).isEqualTo("RUNNING");
     assertThat(batchStatus(first)).isEqualTo("MAPPING");
     assertError(
-        mockMvc.perform(jsonPostAs(SESSIONS + "/" + id + "/execute", "", member)),
+        mockMvc.perform(jsonPostAs(SESSIONS + "/" + id + "/execute", sessionFiles(first), member)),
         ErrorCode.INVALID_TRANSITION);
 
     forceStatus(busyA, "COMPLETED");
@@ -193,7 +196,7 @@ class ImportSessionIntegrationTest extends ImportIntegrationTestBase {
     confirmMapping(member, second, CUSTOMER_MAPPING);
     forceStatus(busyA, "EXECUTING");
     mockMvc
-        .perform(jsonPostAs(SESSIONS + "/" + id + "/execute", "", member))
+        .perform(jsonPostAs(SESSIONS + "/" + id + "/execute", sessionFiles(second), member))
         .andExpect(status().isOk());
     mockMvc
         .perform(
@@ -242,13 +245,17 @@ class ImportSessionIntegrationTest extends ImportIntegrationTestBase {
           mockMvc.perform(addRequest(other, bossSession, customerCsv("C-1,가람,,,"), "CUSTOMER")),
           ErrorCode.RESOURCE_NOT_FOUND);
       assertError(
-          mockMvc.perform(jsonPostAs(SESSIONS + "/" + bossSession + "/execute", "", other)),
+          mockMvc.perform(
+              jsonPostAs(
+                  SESSIONS + "/" + bossSession + "/execute",
+                  "{\"files\":[{\"batchId\":1,\"version\":1}]}",
+                  other)),
           ErrorCode.RESOURCE_NOT_FOUND);
     }
     assertThat(count("import_batch")).isZero();
     assertError(
         mockMvc.perform(jsonPostAs(SESSIONS + "/" + bossSession + "/execute", "", boss)),
-        ErrorCode.INVALID_TRANSITION);
+        ErrorCode.INVALID_REQUEST);
   }
 
   @Test
@@ -324,7 +331,7 @@ class ImportSessionIntegrationTest extends ImportIntegrationTestBase {
     long waiting = add(cookie, id, customerCsv("C-1,다온,,,"), "CUSTOMER");
     confirmMapping(cookie, waiting, CUSTOMER_MAPPING);
     mockMvc
-        .perform(jsonPostAs(SESSIONS + "/" + id + "/execute", "", cookie))
+        .perform(jsonPostAs(SESSIONS + "/" + id + "/execute", sessionFiles(waiting), cookie))
         .andExpect(status().isOk());
     jdbcTemplate.update(
         "INSERT INTO subscription (office_id, plan, status) VALUES (?, 'SOLO', 'SUSPENDED')",

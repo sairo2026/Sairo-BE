@@ -15,12 +15,16 @@ CREATE TABLE public.import_session (
     run_membership_id bigint,
     run_managing_membership_id bigint,
     run_requested_at timestamptz,
+    run_batch_ids bigint[],
+    run_batch_versions bigint[],
+    run_position integer NOT NULL DEFAULT 0 CHECK (run_position >= 0),
     stopped_reason varchar(30),
     stopped_batch_id bigint,
     created_at timestamptz NOT NULL,
     updated_at timestamptz NOT NULL,
     CHECK (status = 'IDLE' OR (run_mode IS NOT NULL AND run_membership_id IS NOT NULL
-        AND run_requested_at IS NOT NULL)),
+        AND run_requested_at IS NOT NULL AND run_batch_ids IS NOT NULL AND run_batch_versions IS NOT NULL
+        AND cardinality(run_batch_ids) = cardinality(run_batch_versions))),
     FOREIGN KEY (created_by_membership_id, office_id) REFERENCES public.office_membership (id, office_id),
     FOREIGN KEY (run_membership_id, office_id) REFERENCES public.office_membership (id, office_id),
     FOREIGN KEY (run_managing_membership_id, office_id) REFERENCES public.office_membership (id, office_id)
@@ -31,7 +35,9 @@ CREATE INDEX ix_import_session_running ON public.import_session (office_id, id) 
 
 ALTER TABLE public.import_batch
     ADD COLUMN session_id bigint REFERENCES public.import_session(id),
-    ADD COLUMN assignee_membership_id bigint;
+    ADD COLUMN assignee_membership_id bigint,
+    ADD COLUMN corrected_version bigint,
+    ADD COLUMN correction_base_version bigint;
 
 CREATE TABLE public.import_upload (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

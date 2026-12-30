@@ -33,7 +33,7 @@ class ImportSessionBurstIntegrationTest extends ImportIntegrationTestBase {
   private static final int REQUESTS = 10;
   private static final String SESSIONS = "/api/import-sessions";
 
-  private record Ready(Cookie cookie, long sessionId) {}
+  private record Ready(Cookie cookie, long sessionId, String files) {}
 
   private Ready ready(int index) throws Exception {
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
@@ -66,7 +66,7 @@ class ImportSessionBurstIntegrationTest extends ImportIntegrationTestBase {
             .get("batchId")
             .longValue();
     confirmMapping(cookie, batchId, CUSTOMER_MAPPING);
-    return new Ready(cookie, sessionId);
+    return new Ready(cookie, sessionId, sessionFiles(batchId));
   }
 
   @Test
@@ -88,7 +88,7 @@ class ImportSessionBurstIntegrationTest extends ImportIntegrationTestBase {
                       .perform(
                           jsonPostAs(
                               SESSIONS + "/" + session.sessionId() + "/execute",
-                              "",
+                              session.files(),
                               session.cookie()))
                       .andReturn()
                       .getResponse()

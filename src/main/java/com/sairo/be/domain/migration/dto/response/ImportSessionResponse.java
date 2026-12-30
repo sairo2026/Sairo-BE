@@ -16,7 +16,15 @@ public record ImportSessionResponse(
         String runMode,
     @Schema(
             nullable = true,
-            allowableValues = {"PERMISSION_REVOKED", "FILE_DELETED", "CANNOT_START", "STOPPED"})
+            allowableValues = {
+              "PERMISSION_REVOKED",
+              "FILE_DELETED",
+              "FILE_CHANGED",
+              "CANNOT_START",
+              "STOPPED",
+              "OFFICE_WRITE_RESTRICTED",
+              "SUBPROCESSING_CONSENT_REQUIRED"
+            })
         String stoppedReason,
     @Schema(nullable = true) Long stoppedBatchId,
     @Schema(description = "지금 조회한 사람이 이 묶음에 파일을 더 올릴 수 있으면 true") boolean canAddFiles,

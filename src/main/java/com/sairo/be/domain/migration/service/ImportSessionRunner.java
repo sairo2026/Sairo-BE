@@ -28,6 +28,7 @@ public class ImportSessionRunner implements DisposableBean {
 
   static final String PERMISSION_REVOKED = "PERMISSION_REVOKED";
   static final String FILE_DELETED = "FILE_DELETED";
+  static final String FILE_CHANGED = "FILE_CHANGED";
   static final String CANNOT_START = "CANNOT_START";
   static final String STOPPED = "STOPPED";
   private static final int OFFICE_LIMIT = 10;
@@ -126,12 +127,13 @@ public class ImportSessionRunner implements DisposableBean {
       return;
     }
     Session session = found.get();
-    Optional<Next> next = sessions.next(sessionId, session.runMode(), session.runRequestedAt());
+    Optional<Next> next = sessions.next(sessionId);
     if (next.isEmpty()) {
       sessions.stop(sessionId, null, null, clock.instant());
       return;
     }
     long batchId = next.get().batchId();
+    long version = next.get().version();
     Optional<StaffPrincipal> principal =
         members.findMemberPrincipal(session.runMembershipId(), session.officeId());
     if (principal.isEmpty()) {
@@ -143,11 +145,12 @@ public class ImportSessionRunner implements DisposableBean {
             ? null
             : session.runManagingMembershipId();
     try {
+      sessions.advance(sessionId);
       gate.require(principal.get(), batchId);
       if (ImportSessionRepository.RETRY.equals(session.runMode())) {
-        executionService.retryFailed(principal.get(), batchId, null, managing);
+        executionService.retryConfirmed(principal.get(), batchId, version, managing);
       } else {
-        executionService.execute(principal.get(), batchId, null, managing);
+        executionService.execute(principal.get(), batchId, version, managing);
       }
     } catch (BusinessException exception) {
       throw new CannotStart(batchId, exception.getErrorCode());
@@ -159,6 +162,7 @@ public class ImportSessionRunner implements DisposableBean {
       case FORBIDDEN, RESOURCE_NOT_FOUND -> PERMISSION_REVOKED;
       case OFFICE_WRITE_RESTRICTED, SUBPROCESSING_CONSENT_REQUIRED -> code.name();
       case IMPORT_FILE_DELETED -> FILE_DELETED;
+      case VERSION_CONFLICT, INVALID_TRANSITION -> FILE_CHANGED;
       default -> CANNOT_START;
     };
   }

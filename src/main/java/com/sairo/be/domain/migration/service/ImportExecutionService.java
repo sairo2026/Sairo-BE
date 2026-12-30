@@ -18,6 +18,7 @@ import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.AdvisoryLock;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.function.Consumer;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -109,6 +110,25 @@ public class ImportExecutionService {
   @Transactional
   public ImportExecuteResponse retryFailed(
       StaffPrincipal principal, Long batchId, Long expectedVersion, Long managingMembershipId) {
+    return retry(
+        principal,
+        batchId,
+        managingMembershipId,
+        batch -> guard.requireVersionIfPresent(batch, expectedVersion));
+  }
+
+  @Transactional
+  public ImportExecuteResponse retryConfirmed(
+      StaffPrincipal principal, Long batchId, long version, Long managingMembershipId) {
+    return retry(
+        principal, batchId, managingMembershipId, batch -> guard.requireVersion(batch, version));
+  }
+
+  private ImportExecuteResponse retry(
+      StaffPrincipal principal,
+      Long batchId,
+      Long managingMembershipId,
+      Consumer<ImportBatch> versionCheck) {
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     advisoryLock.lockForTransaction("import-quota:" + principal.officeId());
     ImportBatch batch = guard.lock(principal.officeId(), batchId);
@@ -119,7 +139,7 @@ public class ImportExecutionService {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     guard.requireFileAvailable(batch);
-    guard.requireVersionIfPresent(batch, expectedVersion);
+    versionCheck.accept(batch);
     long finished =
         rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SUCCEEDED)
             + rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SKIPPED);

@@ -107,6 +107,12 @@ public class ImportBatch {
   @Column(name = "session_id")
   private Long sessionId;
 
+  @Column(name = "corrected_version", insertable = false, updatable = false)
+  private Long correctedVersion;
+
+  @Column(name = "correction_base_version", insertable = false, updatable = false)
+  private Long correctionBaseVersion;
+
   @Column(name = "created_at", nullable = false, updatable = false)
   private Instant createdAt;
 
@@ -215,6 +221,12 @@ public class ImportBatch {
     this.runManagingMembershipId = null;
     this.runMappingVersionId = null;
     this.runAttempts = null;
+  }
+
+  public boolean onlyCorrectedSince(long seenVersion) {
+    return version.equals(correctedVersion)
+        && correctionBaseVersion <= seenVersion
+        && seenVersion < version;
   }
 
   public boolean isCancelWindowOpen(Instant now) {
