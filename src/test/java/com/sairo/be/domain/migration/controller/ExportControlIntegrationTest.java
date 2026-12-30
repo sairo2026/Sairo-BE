@@ -38,6 +38,9 @@ class ExportControlIntegrationTest extends ExportIntegrationTestBase {
           Map.entry("customer_consultation", Set.of("version")),
           Map.entry("customer_property_interest", Set.of("office_id")),
           Map.entry(
+              "customer_demand_condition",
+              Set.of("office_id", "deleted_at", "deleted_by_membership_id")),
+          Map.entry(
               "contract",
               Set.of("office_id", "version", "duplicate_excluded_by_membership_id", "imported")),
           Map.entry("contract_document", Set.of("object_key")),

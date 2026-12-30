@@ -53,6 +53,8 @@ class GoogleSheetImportServiceTest {
   private final ValueOperations<String, String> values = mock();
   private final AtomicInteger renewals = new AtomicInteger();
   private volatile boolean redisDown;
+  private volatile boolean failRelease;
+  private final AtomicInteger releaseFailures = new AtomicInteger();
   private final GoogleSheetLane lane =
       new GoogleSheetLane(redis, Duration.ofSeconds(1), Duration.ofMillis(100));
 
@@ -85,6 +87,10 @@ class GoogleSheetImportServiceTest {
               }
               expire(key);
               if (call.getArguments().length == 3) {
+                if (failRelease) {
+                  releaseFailures.incrementAndGet();
+                  throw new RedisConnectionFailureException("release unavailable");
+                }
                 return lanes.remove(key, owner) ? 1L : 0L;
               }
               if (!owner.equals(lanes.get(key))) {
@@ -350,10 +356,10 @@ class GoogleSheetImportServiceTest {
 
   @Test
   void 실행권_반납이_실패해도_이미_만든_건을_돌려준다() {
-    when(redis.execute(any(RedisScript.class), anyList(), any(Object[].class)))
-        .thenThrow(new RedisConnectionFailureException("down"));
-
+    failRelease = true;
     assertThat(receive(service(40_000), 1).batch()).isSameAs(created);
+    assertThat(renewals.get()).isPositive();
+    assertThat(releaseFailures.get()).isOne();
   }
 
   @Test

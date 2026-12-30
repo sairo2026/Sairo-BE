@@ -183,7 +183,14 @@ class V13UpgradeTest {
                       + " t ON t.table_schema = c.table_schema AND t.table_name = c.table_name AND"
                       + " t.table_type = 'BASE TABLE' WHERE c.table_schema = 'public' AND"
                       + " c.table_name <> 'flyway_schema_history'"))
-          .isEqualTo(2503);
+          .isEqualTo(2387 + 32 + 6 + 13 + 52 + 11 + 3);
+      assertThat(
+              count(
+                  conn,
+                  "SELECT count(*) FROM information_schema.columns WHERE table_schema='public'"
+                      + " AND table_name='import_batch' AND column_name='run_generation'"
+                      + " AND data_type='timestamp with time zone'"))
+          .isOne();
       assertThat(count(conn, constraintCountSql("p"))).isEqualTo(214);
       assertThat(count(conn, constraintCountSql("f"))).isEqualTo(523);
       assertThat(
