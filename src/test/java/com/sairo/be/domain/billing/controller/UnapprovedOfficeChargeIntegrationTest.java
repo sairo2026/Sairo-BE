@@ -549,8 +549,8 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
         "UPDATE billing_charge_attempt SET attempted_at = ? WHERE invoice_id = ?",
         Timestamp.from(Instant.now().minus(Duration.ofHours(2))),
         invoiceOf(ready));
-    charges.recoverStaleProcessing(Instant.now());
-    assertThat(invoiceStatus(ready)).isEqualTo("VERIFYING");
+    int recovered = charges.recoverStaleProcessing(Instant.now());
+    assertThat(invoiceStatus(ready)).as(state(recovered)).isEqualTo("VERIFYING");
     assertThat(heldOrders.onSubscription(ready.subscriptionId())).isTrue();
 
     release(ready);
@@ -562,6 +562,31 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
     jobs.runAll(Instant.now());
     assertThat(paymentGateway.charges()).isEmpty();
     assertThat(status(ready)).isEqualTo(status);
+  }
+
+  private String state(int recovered) {
+    return "recovered="
+        + recovered
+        + " attempts="
+        + jdbcTemplate.queryForList(
+            "SELECT id, invoice_id, attempt_no, result, failure_reason, attempted_at, resolved_at"
+                + " FROM billing_charge_attempt")
+        + " invoices="
+        + jdbcTemplate.queryForList(
+            "SELECT id, office_id, subscription_id, status, due_at FROM billing_invoice")
+        + " subscription="
+        + jdbcTemplate.queryForList(
+            "SELECT id, office_id, status, first_billing_scheduled_at FROM subscription")
+        + " registration="
+        + jdbcTemplate.queryForList("SELECT id, status, revoked_at FROM office_registration")
+        + " jobs="
+        + jdbcTemplate.queryForList("SELECT job_name, status FROM system_job_run")
+        + " locks="
+        + jdbcTemplate.queryForList(
+            "SELECT pid, mode, granted, classid, objid, objsubid FROM pg_locks"
+                + " WHERE locktype = 'advisory'")
+        + " now="
+        + Instant.now();
   }
 
   private void release(Ready ready) {
