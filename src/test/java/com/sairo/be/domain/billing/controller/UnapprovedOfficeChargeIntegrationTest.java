@@ -2,32 +2,41 @@ package com.sairo.be.domain.billing.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doAnswer;
 
+import com.sairo.be.domain.billing.repository.HeldChargeOrders;
 import com.sairo.be.domain.billing.service.BillingChargeService;
 import com.sairo.be.domain.billing.service.BillingJobService;
 import com.sairo.be.domain.billing.service.LiveChargingGuard;
 import com.sairo.be.domain.billing.service.ReconciliationAlertService;
+import com.sairo.be.domain.billing.service.SystemJobRunService;
 import com.sairo.be.domain.ops.dto.request.OpsOfficeRevokeRequest;
 import com.sairo.be.domain.ops.service.OperatorRegistrationReviewService;
 import com.sairo.be.global.config.BillingProperties;
 import com.sairo.be.global.error.BusinessException;
-import com.sairo.be.global.support.TokenGenerator;
+import com.sairo.be.global.port.MailSender.MailMessage;
+import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
+import com.sairo.be.global.port.PaymentGatewayRouter;
+import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.support.IntegrationTest;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
 class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
@@ -40,7 +49,12 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
   @Autowired private BillingChargeService charges;
   @Autowired private OperatorRegistrationReviewService registrations;
   @Autowired private ReconciliationAlertService alerts;
-  @MockitoSpyBean private TokenGenerator tokens;
+  @Autowired private HeldChargeOrders heldOrders;
+  @Autowired private JdbcClient jdbcClient;
+  @Autowired private SystemJobRunService jobRuns;
+  @Autowired private PaymentGatewayRouter gatewayRouter;
+  @Autowired private TransactionTemplate transactionTemplate;
+  @MockitoSpyBean private AdvisoryLock locks;
 
   private List<Object> originalGuard;
 
@@ -163,24 +177,204 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
   @Test
   void 결제_시도를_만든_뒤_보내기_직전에_인증이_취소되면_보내지_않는다() {
     Ready ready = renewalDue(-1);
-    AtomicBoolean revoked = new AtomicBoolean();
-    doAnswer(
-            call -> {
-              if (revoked.compareAndSet(false, true)) {
-                CompletableFuture.runAsync(() -> revoke(ready)).join();
-              }
-              return call.callRealMethod();
-            })
-        .when(tokens)
-        .randomToken(anyInt());
+    beforeFinalCheck(ready, () -> revoke(ready));
 
     jobs.runRenewals(Instant.now());
 
+    assertNothingSentTo(ready, "ACTIVE");
+  }
+
+  @Test
+  void 결제_시도를_만든_뒤_구독이_끝나거나_정지되면_인증과_상관없이_보내지_않는다() {
+    Ready ended = retryDue(-2);
+    beforeFinalCheck(ended, () -> stopSubscription(ended, "ENDED"));
+    jobs.runRetries(Instant.now());
+    assertNothingSentTo(ended, "ENDED");
+
+    Ready endedAndRevoked = retryDue(-2);
+    beforeFinalCheck(
+        endedAndRevoked,
+        () -> {
+          stopSubscription(endedAndRevoked, "ENDED");
+          revoke(endedAndRevoked);
+        });
+    jobs.runRetries(Instant.now());
+    assertNothingSentTo(endedAndRevoked, "ENDED");
+
+    Ready suspended = retryDue(-2);
+    beforeFinalCheck(suspended, () -> stopSubscription(suspended, "SUSPENDED"));
+    jobs.runRetries(Instant.now());
+    assertNothingSentTo(suspended, "SUSPENDED");
+  }
+
+  @Test
+  void 최종_확인을_지나_나간_결제는_철회를_막지_않고_경보에_진행_중이라고_남는다() {
+    Ready idle = renewalDue(20);
+    revoke(idle);
+    assertThat(revocationSummary(idle)).doesNotContain("진행 중 결제 있음");
+
+    Ready ready = renewalDue(-1);
+    paymentGateway.delayCharges(6_000);
+    CompletableFuture<Void> running =
+        CompletableFuture.runAsync(() -> jobs.runRenewals(Instant.now()));
+    await(() -> !paymentGateway.charges().isEmpty() || running.isDone());
+
+    revoke(ready);
+
+    assertThat(running).isNotDone();
+    assertThat(revocationSummary(ready)).contains("진행 중 결제 있음");
+    running.join();
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(invoiceStatus(ready)).isEqualTo("PAID");
+    List<MailMessage> mails = new ArrayList<>();
+    alertsMailing(mails::add).scan(Instant.now());
+    assertThat(revocationMails(mails, ready))
+        .singleElement()
+        .satisfies(mail -> assertThat(mail.body()).contains("진행 중 결제 있음"));
+  }
+
+  @Test
+  void 결과를_모르는_결제가_있는_사무소를_철회하면_경보에_진행_중이라고_남는다() {
+    Ready ready = renewalDue(-1);
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    jobs.runRenewals(Instant.now());
+    assertThat(invoiceStatus(ready)).isEqualTo("VERIFYING");
+
+    revoke(ready);
+
+    assertThat(revocationSummary(ready)).contains("진행 중 결제 있음");
+  }
+
+  @Test
+  void 옛_서버가_직접_처리_경보를_닫아도_다음_점검이_다시_열고_메일도_다시_보낸다() {
+    Ready ready = renewalDue(20);
+    revoke(ready);
+    List<MailMessage> mails = new ArrayList<>();
+    ReconciliationAlertService mailing = alertsMailing(mails::add);
+    mailing.scan(Instant.now());
+    mailing.scan(Instant.now());
+    assertThat(revocationMails(mails, ready)).hasSize(1);
+
+    jdbcTemplate.update(
+        "UPDATE incident_log SET status = 'RECOVERED', recovered_at = now(),"
+            + " summary = coalesce(summary, '') || ' | 자동 해제: 조건이 사라짐' WHERE title LIKE ?",
+        revocationTitle(ready));
+    mailing.scan(Instant.now());
+    mailing.scan(Instant.now());
+
+    assertThat(revocationIncidents(ready, "DETECTED")).isEqualTo(1);
+    assertThat(revocationMails(mails, ready)).hasSize(2);
+
+    jdbcTemplate.update(
+        "UPDATE incident_log SET status = 'RECOVERED', recovered_at = now()"
+            + " WHERE status = 'DETECTED' AND title LIKE ?",
+        revocationTitle(ready));
+    mailing.scan(Instant.now());
+
+    assertThat(revocationIncidents(ready, "DETECTED")).isZero();
+    assertThat(revocationMails(mails, ready)).hasSize(2);
+  }
+
+  @Test
+  void 경보_점검_중에_인증을_취소해도_새_직접_처리_경보를_닫지_않는다() {
+    Ready first = renewalDue(20);
+    Ready second = renewalDue(20);
+    revoke(first);
+    AtomicBoolean revoked = new AtomicBoolean();
+    List<MailMessage> mails = new ArrayList<>();
+    ReconciliationAlertService mailing =
+        alertsMailing(
+            mail -> {
+              mails.add(mail);
+              if (revoked.compareAndSet(false, true)) {
+                CompletableFuture.runAsync(() -> revoke(second)).join();
+              }
+            });
+
+    mailing.scan(Instant.now());
+
     assertThat(revoked).isTrue();
-    assertThat(attempts(ready)).isEqualTo(1);
+    assertThat(revocationIncidents(second, "DETECTED")).isEqualTo(1);
+    assertThat(revocationIncidents(second, "RECOVERED")).isZero();
+    mailing.scan(Instant.now());
+    assertThat(revocationMails(mails, second)).hasSize(1);
+  }
+
+  @Test
+  void 인증이_취소된_동안_보류를_해소하면_절차만_끝내고_미납_전환과_실패_안내를_하지_않는다() {
+    live(true);
+    long event =
+        fixtures.trialEvent(
+            "GENERAL", "DURATION", daysFromNow(-90), daysFromNow(30), null, "ACTIVE");
+    Ready renewal = renewalDue(-1);
+    Ready trial = trialDue(event);
+    beforeFinalCheck(renewal, () -> revoke(renewal));
+    jobs.runRenewals(Instant.now());
+    beforeFinalCheck(trial, () -> revoke(trial));
+    jobs.runFirstCharges(Instant.now());
     assertThat(paymentGateway.charges()).isEmpty();
-    assertThat(status(ready)).isEqualTo("ACTIVE");
-    assertThat(paymentNotices(ready)).isZero();
+
+    for (Ready ready : List.of(renewal, trial)) {
+      jdbcTemplate.update(
+          "UPDATE billing_charge_attempt SET attempted_at = ? WHERE invoice_id = ?",
+          Timestamp.from(Instant.now().minus(Duration.ofHours(2))),
+          invoiceOf(ready));
+      charges.recoverStaleProcessing(Instant.now());
+      release(ready);
+      assertThat(heldOrders.onSubscription(ready.subscriptionId())).isFalse();
+      assertThat(invoiceStatus(ready)).isEqualTo("FAILED");
+      assertThat(paymentNotices(ready)).isZero();
+    }
+    assertThat(status(renewal)).isEqualTo("ACTIVE");
+    assertThat(status(trial)).isEqualTo("TRIAL");
+    jobs.runAll(Instant.now());
+    assertThat(paymentGateway.charges()).isEmpty();
+    assertThat(status(renewal)).isEqualTo("ACTIVE");
+    assertThat(status(trial)).isEqualTo("TRIAL");
+  }
+
+  @Test
+  void 인증_취소는_미납_처리와_같은_구독_잠금을_먼저_기다린다() {
+    Ready ready = renewalDue(20);
+    String lock = "billing:subscription:" + ready.subscriptionId();
+    CompletableFuture<Void> revoking =
+        transactionTemplate.execute(
+            tx -> {
+              locks.lockForTransaction(lock);
+              CompletableFuture<Void> started = CompletableFuture.runAsync(() -> revoke(ready));
+              await(() -> started.isDone() || waiters(lock) > 0);
+              assertThat(started).isNotDone();
+              jdbcTemplate.queryForList(
+                  "SELECT id FROM office_registration WHERE resulting_office_id = ?"
+                      + " FOR UPDATE NOWAIT",
+                  officeId(ready));
+              return started;
+            });
+
+    revoking.join();
+
+    assertThat(revocationIncidents(ready, "DETECTED")).isEqualTo(1);
+  }
+
+  @Test
+  void 다음_재시도_예정일_전에_다시_승인되면_예정대로_재시도하고_지난_예정일은_청구하지_않는다() {
+    Ready beforeRetry = retryDue(-5);
+    Ready afterRetry = retryDue(-5);
+    revoke(beforeRetry);
+    revokedAt(beforeRetry, daysFromNow(-4));
+    approveAgain(beforeRetry, daysFromNow(-2));
+    revoke(afterRetry);
+    revokedAt(afterRetry, daysFromNow(-4));
+    approveAgain(afterRetry, Instant.now());
+
+    jobs.runRetries(Instant.now());
+
+    assertThat(attempts(beforeRetry)).isEqualTo(1);
+    assertThat(status(beforeRetry)).isEqualTo("ACTIVE");
+    assertUntouched(afterRetry, "PAST_DUE_GRACE");
+    alerts.scan(Instant.now());
+    assertThat(openIncidents(beforeRetry)).isZero();
+    assertThat(openIncidents(afterRetry)).isEqualTo(1);
   }
 
   @Test
@@ -325,6 +519,93 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
     alerts.scan(Instant.now());
     assertThat(revocationIncidents(ended, "DETECTED")).isZero();
     assertThat(revocationIncidents(internal, "DETECTED")).isZero();
+  }
+
+  private void beforeFinalCheck(Ready ready, Runnable action) {
+    AtomicBoolean done = new AtomicBoolean();
+    doAnswer(
+            call -> {
+              if (attempts(ready) == 1 && done.compareAndSet(false, true)) {
+                CompletableFuture.runAsync(action).join();
+              }
+              return call.callRealMethod();
+            })
+        .when(locks)
+        .lockForTransaction("billing:subscription:" + ready.subscriptionId());
+  }
+
+  private void assertNothingSentTo(Ready ready, String status) {
+    assertThat(attempts(ready)).isEqualTo(1);
+    assertThat(
+            paymentGateway.charges().stream()
+                .filter(sent -> sent.orderId().startsWith("SAIRO-" + invoiceOf(ready) + "-")))
+        .isEmpty();
+    assertThat(status(ready)).isEqualTo(status);
+    assertThat(paymentNotices(ready)).isZero();
+  }
+
+  private void stopSubscription(Ready ready, String status) {
+    jdbcTemplate.update(
+        "UPDATE subscription SET status = ?, ended_at = ?, suspended_at = ? WHERE id = ?",
+        status,
+        "ENDED".equals(status) ? Timestamp.from(Instant.now()) : null,
+        "SUSPENDED".equals(status) ? Timestamp.from(Instant.now()) : null,
+        ready.subscriptionId());
+  }
+
+  private void release(Ready ready) {
+    HeldChargeOrders.Order order =
+        heldOrders.all().stream()
+            .filter(held -> held.subscriptionId() == ready.subscriptionId())
+            .findFirst()
+            .orElseThrow();
+    charges.requireReleasable(order);
+    transactionTemplate.executeWithoutResult(
+        tx -> charges.release(order, heldOrders.openEntryIds(order.orderId())));
+  }
+
+  private static void await(BooleanSupplier condition) {
+    long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+    while (!condition.getAsBoolean()) {
+      assertThat(System.nanoTime()).isLessThan(deadline);
+      try {
+        Thread.sleep(20);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new IllegalStateException(e);
+      }
+    }
+  }
+
+  private long waiters(String lock) {
+    return number(
+        "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+            + " AND ((classid::bigint << 32) | objid::bigint) = hashtextextended(?, 0)",
+        lock);
+  }
+
+  private ReconciliationAlertService alertsMailing(Consumer<MailMessage> receiver) {
+    return new ReconciliationAlertService(
+        jdbcClient, jobRuns, gatewayRouter, receiver::accept, "ops@example.invalid");
+  }
+
+  private static List<MailMessage> revocationMails(List<MailMessage> mails, Ready ready) {
+    return mails.stream()
+        .filter(mail -> mail.subject().contains("OFFICE_REVOKED_HANDLING_REQUIRED"))
+        .filter(mail -> mail.body().contains("대상: office:" + officeId(ready) + "\n"))
+        .toList();
+  }
+
+  private String revocationSummary(Ready ready) {
+    return jdbcTemplate.queryForObject(
+        "SELECT summary FROM incident_log WHERE title LIKE ?",
+        String.class,
+        revocationTitle(ready));
+  }
+
+  private String invoiceStatus(Ready ready) {
+    return jdbcTemplate.queryForObject(
+        "SELECT status FROM billing_invoice WHERE id = ?", String.class, invoiceOf(ready));
   }
 
   private void classifyAsInternalTest(Ready ready) {
