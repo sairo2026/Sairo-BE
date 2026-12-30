@@ -47,11 +47,11 @@ on:
         type: boolean
         default: false
       base_sha:
-        description: "겹침 대조의 기준 애플리케이션 소스 전체 SHA"
+        description: "겹침 대조의 기준 애플리케이션 소스 전체 SHA. 비우면 실행 시점의 main(운영 커밋)"
         required: false
-        default: "c2ac222087d96cafe42eb5bce74a5265684aad46"
+        default: ""
       trial_order:
-        description: "겹침 대조 시도 순서. a는 기준 소스, b는 이 브랜치 소스, s와 t는 각각 기준·이 브랜치에 같은 V128 추가 색인을 적용, p는 이 브랜치 소스와 별도 합성 DB의 매물 이름순·계약 건수 색인, c와 d는 각각 단계별 SQL 기록과 EXPLAIN을 켠 이전 방식 계측, w와 x는 각각 기준·이 브랜치 소스에서 반입을 30초 뒤에 시작, n은 이 브랜치 소스에서 고객 키워드 앞부분 확인을 끈 시도"
+        description: "겹침 대조 시도 순서. a는 기준 소스, b는 이 브랜치 소스, s와 t는 각각 기준·이 브랜치를 운영 실행 조건(힙 640MB, 연결 풀 10개, 비동기 가져오기, DB TLS, 동의 보호)과 마이그레이션 색인으로 실행, p는 이 브랜치 소스와 별도 합성 DB의 매물 이름순·계약 건수 색인, c와 d는 각각 단계별 SQL 기록과 EXPLAIN을 켠 이전 방식 계측, w와 x는 각각 기준·이 브랜치 소스에서 반입을 30초 뒤에 시작, n은 이 브랜치 소스에서 고객 키워드 앞부분 확인을 끈 시도"
         required: false
         default: "a,b,b,a"
       diagnostics:
@@ -275,6 +275,7 @@ jobs:
       PERF_MIXED_PREVIEW_OFFICES: ${{ inputs.preview_offices || '0' }}
       CPU_CAP_PERCENT: ${{ inputs.cpu_cap_percent || '0' }}
       PRODUCTION_DB_SETTINGS: ${{ inputs.production_db_settings }}
+      DB_LATENCY_US: ${{ inputs.production_db_settings == 'rds-20261217' && '500' || '0' }}
       SAIRO_COUNT_EXACT_CACHE_MS: '0'
       SPRING_FLYWAY_IGNOREMIGRATIONPATTERNS: '*:missing'
       IMPORT_ROWS: ${{ inputs.import_rows }}
@@ -323,10 +324,33 @@ jobs:
             -c shared_preload_libraries=pg_stat_statements,auto_explain \
             -c pg_stat_statements.track=all "${settings[@]}"
           for attempt in $(seq 1 30); do
-            if docker exec pgcontainer pg_isready -h 127.0.0.1 -U postgres -d sairo; then exit 0; fi
+            if docker exec pgcontainer pg_isready -h 127.0.0.1 -U postgres -d sairo; then break; fi
+            [[ "$attempt" != 30 ]] || exit 1
             sleep 2
           done
-          exit 1
+          openssl req -new -x509 -days 2 -nodes -subj /CN=perf \
+            -keyout "$RUNNER_TEMP/server.key" -out "$RUNNER_TEMP/server.crt"
+          for file in server.key server.crt; do
+            docker cp "$RUNNER_TEMP/$file" "pgcontainer:/var/lib/postgresql/data/$file"
+          done
+          docker exec -u root pgcontainer sh -c \
+            'cd /var/lib/postgresql/data && chown postgres:postgres server.key server.crt && chmod 600 server.key'
+          docker exec pgcontainer psql -U postgres -v ON_ERROR_STOP=1 -c 'ALTER SYSTEM SET ssl = on' -c 'SELECT pg_reload_conf()'
+
+      - name: Add database round trip latency
+        if: ${{ env.DB_LATENCY_US != '0' }}
+        run: |
+          [[ "$DB_LATENCY_US" =~ ^[1-9][0-9]{0,4}$ && "$PG_HOST_NETWORK" != "true" ]]
+          sudo modprobe sch_netem || {
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
+            sudo modprobe sch_netem
+          }
+          address="$(docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' pgcontainer)"
+          before="$(ping -c 20 -i 0.2 -q "$address" | tail -1)"
+          sudo tc qdisc add dev docker0 root netem delay "${DB_LATENCY_US}us" limit 100000
+          printf '지연 추가 전 %s\n지연 추가 후 %s\n' "$before" "$(ping -c 20 -i 0.2 -q "$address" | tail -1)" \
+            | tee "$RUNNER_TEMP/db-latency.txt"
 
       - name: Measure trials
         run: bash .github/scripts/overlap_trials.sh

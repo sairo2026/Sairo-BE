@@ -5,15 +5,23 @@ HEAD_DIR="$GITHUB_WORKSPACE"
 BASE_DIR="$RUNNER_TEMP/base-source"
 PUBLISH="$GITHUB_WORKSPACE/publish"
 mkdir -p "$PUBLISH"
+if [[ -z "${BASE_SHA:-}" ]]; then
+  git fetch --no-tags --depth=1 origin main || exit 1
+  BASE_SHA="$(git rev-parse FETCH_HEAD)"
+fi
+[[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "기준 커밋은 전체 SHA여야 한다: $BASE_SHA" >&2; exit 1; }
+export BASE_SHA
 export PGHOST=127.0.0.1 PGPORT=5432 PGUSER=postgres PGPASSWORD=""
 
 {
+  printf '기준 커밋 %s\n' "$BASE_SHA"
   printf 'CPU %s\n' "$(nproc)"
   lscpu | grep -E '^(Model name|CPU MHz|CPU max MHz|L3 cache|Hypervisor vendor):' || true
   free -m
   psql -X -At -d postgres -c 'select version()'
 } > "$PUBLISH/environment.txt"
 
+cat "$RUNNER_TEMP/db-latency.txt" >> "$PUBLISH/environment.txt" 2>/dev/null || true
 db_settings="$(psql -X -At -F '|' -v ON_ERROR_STOP=1 -d postgres -c "SELECT name, setting FROM pg_settings WHERE name IN ('effective_cache_size', 'shared_buffers', 'max_connections', 'jit', 'work_mem', 'max_parallel_workers_per_gather', 'server_version_num') ORDER BY name")" || exit 1
 printf '%s\n' "$db_settings" >> "$PUBLISH/environment.txt"
 case "${PRODUCTION_DB_SETTINGS:-false}" in
@@ -30,6 +38,14 @@ case "${PRODUCTION_DB_SETTINGS:-false}" in
     fi
     ;;
 esac
+
+if [[ "${ENFORCE_OVERLAP_SLO:-false}" == "true" ]]; then
+  if [[ "${PRODUCTION_DB_SETTINGS:-false}" != rds-20261217 || "${CPU_CAP_PERCENT:-0}" != 200 \
+    || "${DB_LATENCY_US:-0}" == 0 || "$DIAGNOSTICS" == "true" || ! "$TRIAL_ORDER" =~ ^[st](,[st])*$ ]]; then
+    echo "정식 판정은 운영 DB 설정, CPU 200%, DB 왕복 지연, 진단 계측 없음, s와 t 시도만 받는다." >&2
+    exit 1
+  fi
+fi
 
 psql -X -v ON_ERROR_STOP=1 -d sairo -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements'
 
@@ -399,6 +415,11 @@ SQL
     fi
   fi
   export SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:5432/sairo_trial_${index}?options=-c%20statement_timeout=20000"
+  unset PERF_MAX_HEAP PERF_PRODUCTION_RUNTIME
+  if [[ "$variant" =~ ^[st]$ ]]; then
+    SPRING_DATASOURCE_URL+="&sslmode=require"
+    export PERF_MAX_HEAP=640m PERF_PRODUCTION_RUNTIME=true
+  fi
   if [[ "$variant" == "i" ]]; then
     # This index exists only on the isolated synthetic trial database.
     psql -X -v ON_ERROR_STOP=1 -d "sairo_trial_${index}" <<'SQL' > "${result}/candidate-index.txt" || exit 1
@@ -418,10 +439,10 @@ SQL
   fi
   printf -v SPRING_APPLICATION_JSON '{"sairo":{"launch":{"customer-intake":true}%s},"spring":{"data":{"redis":{"database":%d}}}}' "$prefix_budget" "$index"
   export PERF_PGSS=false
-  unset PERF_JVM_ARGS
+  export PERF_JVM_ARGS="-XX:+ExitOnOutOfMemoryError"
   if [[ "$DIAGNOSTICS" == "true" ]]; then
     export PERF_PGSS=true
-    export PERF_JVM_ARGS="-XX:StartFlightRecording=filename=$result/profile.jfr,settings=profile,dumponexit=true -Xlog:gc:file=$result/gc.log:time,uptime"
+    export PERF_JVM_ARGS+=" -XX:StartFlightRecording=filename=$result/profile.jfr,settings=profile,dumponexit=true -Xlog:gc:file=$result/gc.log:time,uptime"
     psql -X -d "sairo_trial_${index}" -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements' > /dev/null
   fi
   if [[ -n "$tweak" ]]; then
@@ -520,7 +541,7 @@ for side in a b; do
   export PERF_RESULT_DIR="$RUNNER_TEMP/fingerprint-$side"
   mkdir -p "$PERF_RESULT_DIR"
   export PERF_FINGERPRINT_FILE="$PUBLISH/legacy-fingerprint-$side.txt"
-  unset PERF_JVM_ARGS
+  unset PERF_JVM_ARGS PERF_MAX_HEAP PERF_PRODUCTION_RUNTIME
   (cd "$dir" && ./gradlew perfTest --no-daemon \
     --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.legacyKeywordFingerprint') || fingerprint_status=1
   unset PERF_FINGERPRINT_FILE
