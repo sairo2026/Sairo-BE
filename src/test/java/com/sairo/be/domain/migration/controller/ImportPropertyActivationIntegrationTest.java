@@ -151,6 +151,59 @@ class ImportPropertyActivationIntegrationTest extends ImportIntegrationTestBase 
   }
 
   @Test
+  void 직원의_3000건은_마지막_페이지와_방문_후보까지_일치하고_재실행은_기존_담당자를_보존한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var cookie = cookieOf(agent);
+    String[] rows =
+        IntStream.rangeClosed(1, 3000)
+            .mapToObj(i -> "REC-" + i + ",대량합성매물" + i + ",합성시험로 " + i + ",,,,,")
+            .toArray(String[]::new);
+    long batch = readyPropertyBatch(cookie, rows);
+    executeBatch(cookie, batch);
+    var first = detail(cookie, batch).get("counts");
+    assertThat(first.get("succeeded").asInt()).isEqualTo(3000);
+    assertThat(first.get("failed").asInt()).isZero();
+    mockMvc
+        .perform(authedGet(activationUrl(batch) + "?page=119", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.activeCount").value(3000))
+        .andExpect(jsonPath("$.draftCount").value(0))
+        .andExpect(jsonPath("$.items.length()").value(25))
+        .andExpect(jsonPath("$.hasNext").value(false));
+    var representative = cookieOf(owner);
+    mockMvc
+        .perform(
+            authedGet(
+                "/api/properties?searchScope=VISIT&registrationStage=ACTIVE&keyword=대량합성매물&page=1",
+                representative))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(3000));
+    long repeated = readyPropertyBatch(representative, rows);
+    executeBatch(representative, repeated);
+    var second = detail(representative, repeated).get("counts");
+    assertThat(second.get("succeeded").asInt()).isZero();
+    assertThat(second.get("skippedDuplicate").asInt()).isEqualTo(3000);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                """
+                SELECT count(*) FROM property WHERE office_id = ? AND registration_stage='ACTIVE'
+                AND managing_membership_id=? AND exclusive_area_sqm IS NULL AND common_area_sqm IS NULL
+                AND supply_area_sqm IS NULL AND land_area_sqm IS NULL AND gross_floor_area_sqm IS NULL
+                """,
+                Long.class,
+                owner.office().getId(),
+                agent.membership().getId()))
+        .isEqualTo(3000L);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM property WHERE office_id = ?",
+                Long.class,
+                owner.office().getId()))
+        .isEqualTo(3000L);
+  }
+
+  @Test
   void 목록은_같은_사무소와_배치만_보이고_미리보기와_부분_처리와_재시도를_구분한다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
