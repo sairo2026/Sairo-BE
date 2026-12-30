@@ -339,7 +339,12 @@ jobs:
                         -c wal_buffers=7570 -c max_wal_size=4096MB -c min_wal_size=192MB
                         -c checkpoint_timeout=300s -c checkpoint_completion_target=0.9 -c synchronous_commit=on
                         -c autovacuum_naptime=15s -c autovacuum_vacuum_cost_limit=200 -c huge_pages=on
-                        -c track_io_timing=on -c plan_cache_mode=auto)
+                        -c track_io_timing=on -c plan_cache_mode=auto
+                        -c autovacuum_vacuum_cost_delay=2ms -c autovacuum_max_workers=3
+                        -c autovacuum_vacuum_scale_factor=0.1 -c autovacuum_analyze_scale_factor=0.05
+                        -c autovacuum_vacuum_insert_scale_factor=0.2 -c bgwriter_delay=200ms
+                        -c bgwriter_lru_maxpages=100 -c wal_compression=zstd -c full_page_writes=on
+                        -c io_combine_limit=16 -c temp_buffers=1024 -c commit_delay=0)
               ;;
           esac
           docker run -d --name pgcontainer --shm-size=2g "${network[@]}" \

@@ -24,13 +24,17 @@ export PGHOST=127.0.0.1 PGPORT=5432 PGUSER=postgres PGPASSWORD=""
 cat "$RUNNER_TEMP/db-latency.txt" >> "$PUBLISH/environment.txt" 2>/dev/null || true
 db_settings="$(psql -X -At -F '|' -v ON_ERROR_STOP=1 -d postgres <<'SQL'
 SELECT name, setting FROM pg_settings WHERE name IN (
-  'autovacuum_naptime', 'autovacuum_vacuum_cost_limit', 'checkpoint_completion_target', 'checkpoint_timeout',
-  'default_statistics_target', 'effective_cache_size', 'effective_io_concurrency', 'hash_mem_multiplier',
-  'huge_pages', 'huge_pages_status', 'jit', 'maintenance_work_mem', 'max_connections',
+  'autovacuum_analyze_scale_factor', 'autovacuum_max_workers', 'autovacuum_naptime',
+  'autovacuum_vacuum_cost_delay', 'autovacuum_vacuum_cost_limit', 'autovacuum_vacuum_insert_scale_factor',
+  'autovacuum_vacuum_scale_factor', 'bgwriter_delay', 'bgwriter_lru_maxpages',
+  'checkpoint_completion_target', 'checkpoint_timeout', 'commit_delay', 'default_statistics_target',
+  'effective_cache_size', 'effective_io_concurrency', 'full_page_writes', 'hash_mem_multiplier',
+  'huge_pages', 'huge_pages_status', 'io_combine_limit', 'jit', 'maintenance_work_mem', 'max_connections',
   'max_parallel_workers', 'max_parallel_workers_per_gather', 'max_wal_size', 'max_worker_processes',
   'min_parallel_index_scan_size', 'min_parallel_table_scan_size', 'min_wal_size', 'parallel_setup_cost',
   'parallel_tuple_cost', 'plan_cache_mode', 'random_page_cost', 'seq_page_cost', 'server_version_num',
-  'shared_buffers', 'synchronous_commit', 'track_io_timing', 'wal_buffers', 'work_mem'
+  'shared_buffers', 'synchronous_commit', 'temp_buffers', 'track_io_timing', 'wal_buffers',
+  'wal_compression', 'work_mem'
 ) ORDER BY name COLLATE "C";
 SQL
 )" || exit 1
@@ -42,16 +46,26 @@ case "${PRODUCTION_DB_SETTINGS:-false}" in
       grep -qxF 'shared_buffers|32768' <<<"$db_settings" || exit 1
     ;;
   rds-20261230)
-    expected='autovacuum_naptime|15
+    expected='autovacuum_analyze_scale_factor|0.05
+autovacuum_max_workers|3
+autovacuum_naptime|15
+autovacuum_vacuum_cost_delay|2
 autovacuum_vacuum_cost_limit|200
+autovacuum_vacuum_insert_scale_factor|0.2
+autovacuum_vacuum_scale_factor|0.1
+bgwriter_delay|200
+bgwriter_lru_maxpages|100
 checkpoint_completion_target|0.9
 checkpoint_timeout|300
+commit_delay|0
 default_statistics_target|100
 effective_cache_size|726767
 effective_io_concurrency|1
+full_page_writes|on
 hash_mem_multiplier|2
 huge_pages|on
 huge_pages_status|on
+io_combine_limit|16
 jit|off
 maintenance_work_mem|127084
 max_connections|200
@@ -70,8 +84,10 @@ seq_page_cost|1
 server_version_num|170010
 shared_buffers|242255
 synchronous_commit|on
+temp_buffers|1024
 track_io_timing|on
 wal_buffers|7570
+wal_compression|zstd
 work_mem|4096'
     if [[ "$db_settings" != "$expected" ]]; then
       diff <(printf '%s\n' "$expected") <(printf '%s\n' "$db_settings") >&2
@@ -351,9 +367,9 @@ disk_sectors=""
 disk_device=""
 set_disk() {
   [[ -n "$disk_sectors" ]] || return 0
-  local delay="$1" limits="$2"
+  local read_delay="$1" write_delay="$2" limits="$3"
   sudo dmsetup suspend perfdb || return 1
-  echo "0 $disk_sectors delay $disk_loop 0 $delay $disk_loop 0 $delay $disk_loop 0 0" | sudo dmsetup reload perfdb || return 1
+  echo "0 $disk_sectors delay $disk_loop 0 $read_delay $disk_loop 0 $write_delay $disk_loop 0 0" | sudo dmsetup reload perfdb || return 1
   sudo dmsetup resume perfdb || return 1
   echo "$disk_device $limits" | sudo tee "$db_group/io.max" > /dev/null
 }
@@ -412,14 +428,14 @@ if (( cpu_cap > 0 )); then
     echo 0 | sudo tee "$db_group/memory.swap.max" > /dev/null || exit 1
     psql -X -v ON_ERROR_STOP=1 -d postgres -c CHECKPOINT > /dev/null || exit 1
     sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches' || exit 1
-    set_disk 1 "rbps=78750000 wbps=78750000 riops=3000 wiops=3000" || exit 1
+    set_disk 1 2 "rbps=78750000 wbps=78750000 riops=3000 wiops=3000" || exit 1
     grep -qxF "$disk_device rbps=78750000 wbps=78750000 riops=3000 wiops=3000" "$db_group/io.max" || exit 1
     sudo python3 -I "$HEAD_DIR/.github/scripts/disk_probe.py" /dev/mapper/perfdb "$db_group" \
       >> "$PUBLISH/environment.txt" || { echo "디스크 제한이 적용되지 않았다" >&2; tail -3 "$PUBLISH/environment.txt" >&2; exit 1; }
     {
       printf 'PostgreSQL 메모리 %s바이트 + 큰 페이지 %s바이트 = 운영 인스턴스 메모리 %s바이트\n' \
         "$(cat "$db_group/memory.max")" "$((1060 * 2097152))" "$((242255 * 32768))"
-      printf 'PostgreSQL 디스크 지연 읽기·쓰기 1ms, %s\n' "$(cat "$db_group/io.max")"
+      printf 'PostgreSQL 디스크 지연 읽기 1ms, 쓰기 2ms, %s\n' "$(cat "$db_group/io.max")"
       free -m
       df -h /srv/perf-db /
     } >> "$PUBLISH/environment.txt"
@@ -611,7 +627,7 @@ SQL
   fi
 done
 
-set_disk 0 "rbps=max wbps=max riops=max wiops=max" || status=1
+set_disk 0 0 "rbps=max wbps=max riops=max wiops=max" || status=1
 
 fingerprint_mismatches() {
   awk -F'|' 'NR == FNR { key[FNR] = $1 "|" $2 "|" $3; row[FNR] = $1 "|" $2 "|" $3 "|" $4 "|" $5 "|" $6; ok[FNR] = ($4 == "200"); next }
