@@ -50,6 +50,9 @@ jobs:
       - name: Run formatting checks and selected tests
         env:
           TARGETED_TESTS: |
+            *ExportColumnsIntegrationTest
+            *ExportGenerationIntegrationTest
+            *ExportIntegrationTest
             *domain.auth.*
             *ResponseCacheControlIntegrationTest
             *OpenApiDocumentationTest
