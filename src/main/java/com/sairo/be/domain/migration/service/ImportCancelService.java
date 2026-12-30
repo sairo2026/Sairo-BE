@@ -14,6 +14,7 @@ import com.sairo.be.domain.property.service.PropertyImportService;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.ImportedRecordState;
 import jakarta.persistence.EntityManager;
 import java.time.Clock;
@@ -59,6 +60,9 @@ public class ImportCancelService {
   public ImportCancelResponse cancel(StaffPrincipal principal, Long batchId, Long expectedVersion) {
     ImportBatch batch = guard.lock(principal.officeId(), batchId);
     guard.requirePermission(principal, batchId);
+    if (principal.role() != StaffRole.OWNER) {
+      guard.requireNotManagedBySupport(batchId);
+    }
     guard.requireVersionIfPresent(batch, expectedVersion);
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     boolean finished =

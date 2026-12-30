@@ -11,6 +11,10 @@ public interface ObjectStorage {
 
   Optional<byte[]> find(String key);
 
+  default Optional<byte[]> findUpTo(String key, long maxBytes) {
+    return find(key).filter(content -> content.length <= maxBytes);
+  }
+
   URI issueDownloadUrl(String key, Duration timeToLive);
 
   default URI issueDownloadUrlUntil(String key, Instant issuedAt, Instant notAfter) {

@@ -125,17 +125,19 @@ public class ImportPermissions {
   }
 
   private boolean granted(long officeId, Member target) {
+    boolean agent = "AGENT".equals(target.role());
     return jdbc.sql(
             """
-            SELECT allowed AND membership_version = :version
+            SELECT allowed AND (:agent OR membership_version = :version)
               FROM import_permission_event WHERE office_id = :office AND membership_id = :member
              ORDER BY id DESC LIMIT 1
             """)
         .param("office", officeId)
         .param("member", target.id())
         .param("version", target.version())
+        .param("agent", agent)
         .query(Boolean.class)
         .optional()
-        .orElse(false);
+        .orElse(agent);
   }
 }

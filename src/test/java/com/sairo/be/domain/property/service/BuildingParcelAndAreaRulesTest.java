@@ -35,7 +35,37 @@ class BuildingParcelAndAreaRulesTest {
         null,
         "공동주택",
         otherPurpose,
-        area == null ? null : new BigDecimal(area));
+        area == null ? null : new BigDecimal(area),
+        null);
+  }
+
+  private static AreaRow dated(String kindCode, String sourceDate) {
+    AreaRow row = row("가상아파트", "101동", "1001호", "10층", kindCode, "0", "84.97", null);
+    return new AreaRow(
+        row.ledgerKey(),
+        row.buildingName(),
+        row.dongName(),
+        row.unitName(),
+        row.floorName(),
+        row.exposPubuseCode(),
+        row.exposPubuseName(),
+        row.mainAttachCode(),
+        row.mainAttachName(),
+        row.mainPurpose(),
+        row.otherPurpose(),
+        row.area(),
+        sourceDate);
+  }
+
+  private static String unitDate(AreaRow... rows) {
+    return BuildingAreaRules.unitAreas(List.of(rows), "101동", "1001호", null).get(0).sourceDate();
+  }
+
+  @Test
+  void 호_면적의_기준일은_가장_이른_생성일자이고_하나라도_모르면_비운다() {
+    assertThat(unitDate(dated("1", "20261105"), dated("2", "20260901"))).isEqualTo("2026-09-01");
+    assertThat(unitDate(dated("1", "20261105"), dated("2", null))).isNull();
+    assertThat(unitDate(dated("1", "20261399"))).isNull();
   }
 
   @Test
@@ -86,7 +116,8 @@ class BuildingParcelAndAreaRulesTest {
                     "가상로 1",
                     "가상동 1",
                     BigDecimal.ZERO,
-                    new BigDecimal("12345.67"))));
+                    new BigDecimal("12345.67"),
+                    null)));
 
     var ledger = ledgers.get(0);
     assertThat(ledger.landArea().sqm()).isNull();
@@ -197,15 +228,15 @@ class BuildingParcelAndAreaRulesTest {
 
   @Test
   void 사용승인일은_날짜로_읽을_수_있을_때만_돌려주고_아니면_null이다() {
-    assertThat(BuildingAreaRules.approvalDate("20090320")).isEqualTo("2009-03-20");
-    assertThat(BuildingAreaRules.approvalDate("19991231")).isEqualTo("1999-12-31");
-    assertThat(BuildingAreaRules.approvalDate("20240229")).isEqualTo("2024-02-29");
-    assertThat(BuildingAreaRules.approvalDate("20230229")).isNull();
-    assertThat(BuildingAreaRules.approvalDate("00000000")).isNull();
-    assertThat(BuildingAreaRules.approvalDate("20091340")).isNull();
-    assertThat(BuildingAreaRules.approvalDate("2009032")).isNull();
-    assertThat(BuildingAreaRules.approvalDate("abcdefgh")).isNull();
-    assertThat(BuildingAreaRules.approvalDate(null)).isNull();
+    assertThat(BuildingAreaRules.isoDate("20090320")).isEqualTo("2009-03-20");
+    assertThat(BuildingAreaRules.isoDate("19991231")).isEqualTo("1999-12-31");
+    assertThat(BuildingAreaRules.isoDate("20240229")).isEqualTo("2024-02-29");
+    assertThat(BuildingAreaRules.isoDate("20230229")).isNull();
+    assertThat(BuildingAreaRules.isoDate("00000000")).isNull();
+    assertThat(BuildingAreaRules.isoDate("20091340")).isNull();
+    assertThat(BuildingAreaRules.isoDate("2009032")).isNull();
+    assertThat(BuildingAreaRules.isoDate("abcdefgh")).isNull();
+    assertThat(BuildingAreaRules.isoDate(null)).isNull();
   }
 
   @Test
@@ -353,7 +384,8 @@ class BuildingParcelAndAreaRulesTest {
                   null,
                   null,
                   null,
-                  new BigDecimal("30")),
+                  new BigDecimal("30"),
+                  null),
               new AreaRow(
                   second,
                   null,
@@ -366,7 +398,8 @@ class BuildingParcelAndAreaRulesTest {
                   null,
                   null,
                   null,
-                  new BigDecimal("40")));
+                  new BigDecimal("40"),
+                  null));
       var area = BuildingAreaRules.unitAreas(rows, null, "101호", null).getFirst();
       assertThat(area.exclusiveArea().sqm()).isNull();
       assertThat(area.exclusiveArea().reasonCode()).isEqualTo(AreaReason.AMBIGUOUS);

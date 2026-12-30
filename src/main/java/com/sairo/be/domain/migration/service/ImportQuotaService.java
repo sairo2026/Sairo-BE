@@ -14,7 +14,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class ImportQuotaService {
 
-  public static final int MONTHLY_LIMIT = 20;
+  public static final int MONTHLY_LIMIT = 1000;
   public static final int MAX_EXECUTING_PER_OFFICE = 2;
 
   private final ImportBatchJdbcRepository jdbcRepository;

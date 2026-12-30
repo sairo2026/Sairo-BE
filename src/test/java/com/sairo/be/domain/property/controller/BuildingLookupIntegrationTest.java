@@ -80,7 +80,8 @@ class BuildingLookupIntegrationTest extends PropertyIntegrationTestBase {
                             "경기도 가상군 가상로 912",
                             "경기도 가상군 가상면 66",
                             BigDecimal.ZERO,
-                            new BigDecimal("12345.67"))),
+                            new BigDecimal("12345.67"),
+                            "20261105")),
                     true)));
     var rows =
         List.of(
@@ -96,7 +97,8 @@ class BuildingLookupIntegrationTest extends PropertyIntegrationTestBase {
                 "주건축물",
                 "공동주택",
                 null,
-                new BigDecimal("84.97")),
+                new BigDecimal("84.97"),
+                "20261105"),
             new AreaRow(
                 "ledger-1",
                 "가상아파트",
@@ -109,7 +111,8 @@ class BuildingLookupIntegrationTest extends PropertyIntegrationTestBase {
                 "주건축물",
                 "공동주택",
                 null,
-                new BigDecimal("59.99")),
+                new BigDecimal("59.99"),
+                "20261105"),
             new AreaRow(
                 "ledger-1",
                 "가상아파트",
@@ -122,7 +125,8 @@ class BuildingLookupIntegrationTest extends PropertyIntegrationTestBase {
                 "주건축물",
                 "공동주택",
                 "계단",
-                new BigDecimal("12")));
+                new BigDecimal("12"),
+                "20261105"));
     when(registerClient.areas(any(), any(), any(), any()))
         .thenReturn(BuildingUpstream.ok(new Page<>(rows, true)));
   }
@@ -147,6 +151,7 @@ class BuildingLookupIntegrationTest extends PropertyIntegrationTestBase {
         .andExpect(jsonPath("$.source").value("OFFICIAL"))
         .andExpect(jsonPath("$.complete").value(true))
         .andExpect(jsonPath("$.items[0].dongName").value("101동"))
+        .andExpect(jsonPath("$.items[0].sourceDate").value("2026-11-05"))
         .andExpect(jsonPath("$.items[0].landArea.sqm").doesNotExist())
         .andExpect(jsonPath("$.items[0].landArea.reasonCode").value("NOT_RECORDED"))
         .andExpect(jsonPath("$.items[0].grossFloorArea.sqm").value(12345.67))
@@ -178,6 +183,7 @@ class BuildingLookupIntegrationTest extends PropertyIntegrationTestBase {
             .andExpect(jsonPath("$.items[0].supplyArea.sqm").doesNotExist())
             .andExpect(jsonPath("$.items[0].supplyArea.reasonCode").value("NOT_PROVIDED"))
             .andExpect(jsonPath("$.items[0].rows.length()").value(2))
+            .andExpect(jsonPath("$.items[0].sourceDate").value("2026-11-05"))
             .andReturn()
             .getResponse()
             .getContentAsString();
