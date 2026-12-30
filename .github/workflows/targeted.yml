@@ -82,6 +82,12 @@ jobs:
             *CountJobConditionKeyTest
             *MigrateProfileContextTest
             *ImportPropertyActivationIntegrationTest
+            *OfficeDataPurger*IntegrationTest
+            *RetentionGroupPurgerIntegrationTest
+            *LegalRetentionBatchIntegrationTest
+            *StoredFileRetentionIntegrationTest
+            *OpsDeletionQueueIntegrationTest
+            *OfficeCloseIntegrationTest
         run: |
           set -euo pipefail
           args=()
