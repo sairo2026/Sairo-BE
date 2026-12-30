@@ -261,12 +261,9 @@ class OfficePurgePlanMeasureTest extends VisitOutcomeTestBase {
 
   private static final List<String> CHILD_INDEXES =
       List.of(
-          "customer_demand_region (demand_condition_id)",
-          "customer_consultation_revision (consultation_id)",
-          "property_photo (property_id)",
-          "property_access_approval (property_id)",
-          "customer_property_interest (property_id)",
-          "task (related_property_id)");
+          "ix_customer_demand_region_condition",
+          "ix_property_photo_property_order",
+          "ix_customer_consultation_revision_consultation");
 
   private void seedChildren(SelectionFixture fixture, int customers, int properties) {
     long office = fixture.base().owner().office().getId();
@@ -330,17 +327,21 @@ class OfficePurgePlanMeasureTest extends VisitOutcomeTestBase {
 
   @ParameterizedTest
   @Order(1)
-  @CsvSource({"false", "true"})
-  void children(boolean indexed) throws Exception {
+  @CsvSource({"true,1", "false,1", "true,2", "false,2"})
+  void children(boolean indexed, int round) throws Exception {
     var target = confirmed();
     var neighbour = confirmed();
+    List<String> dropped = new ArrayList<>();
     var source = connection();
     try {
       seedChildren(neighbour, 20_000, 10_000);
       seedChildren(target, 8_000, 3_000);
-      if (indexed) {
-        for (int i = 0; i < CHILD_INDEXES.size(); i++) {
-          jdbcTemplate.execute("CREATE INDEX measure_child_" + i + " ON " + CHILD_INDEXES.get(i));
+      for (String name : CHILD_INDEXES) {
+        if (!indexed) {
+          dropped.add(
+              jdbcTemplate.queryForObject(
+                  "SELECT pg_get_indexdef(to_regclass('public.' || ?))", String.class, name));
+          jdbcTemplate.execute("DROP INDEX public." + name);
         }
       }
       jdbcTemplate.execute("ANALYZE");
@@ -352,22 +353,22 @@ class OfficePurgePlanMeasureTest extends VisitOutcomeTestBase {
       jdbc.execute("SET auto_explain.log_triggers = on");
       var scans = scans();
       long start = System.nanoTime();
-      purge(source, target.base().owner().office().getId(), "DISCARD PLANS", null);
+      purge(source, target.base().owner().office().getId(), "", null);
       long millis = (System.nanoTime() - start) / 1_000_000;
       jdbc.queryForList("SELECT pg_stat_force_next_flush()");
       jdbc.execute("SELECT 1");
       RESULTS.add(
           "\n=== children, indexed="
               + indexed
+              + " round="
+              + round
               + "\ntook "
               + millis
               + "ms\nseq "
               + grown(scans, scans()));
       RESULTS.add(plans(String.valueOf(pid)));
     } finally {
-      for (int i = 0; i < CHILD_INDEXES.size(); i++) {
-        jdbcTemplate.execute("DROP INDEX IF EXISTS measure_child_" + i);
-      }
+      dropped.forEach(jdbcTemplate::execute);
       source.destroy();
     }
   }
