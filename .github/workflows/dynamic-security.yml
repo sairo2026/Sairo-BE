@@ -60,7 +60,7 @@ jobs:
           cache: gradle
 
       - name: Build application jar
-        run: ./gradlew bootJar --no-daemon
+        run: bash deploy/scripts/run-ci-gradle.sh bootJar --no-daemon
 
       - name: Prepare synthetic secrets
         run: |
