@@ -52,6 +52,7 @@ jobs:
           TARGETED_TESTS: |
             *domain.property.*
             *OfficeDataPurger*
+            *OpsPrivacyRecordIntegrationTest
             *S3ObjectStorageTest
             *ListSortTest
             *DemandMatch*
@@ -90,6 +91,11 @@ jobs:
             *OfficeCloseIntegrationTest
             *RequestRateLimiter*
             *IndependentTransactions*
+            *DatabaseCleanerRedisIntegrationTest
+            *Redis*
+            *RateLimit*
+            *Session*
+            *.domain.auth.*
         run: |
           set -euo pipefail
           args=()
