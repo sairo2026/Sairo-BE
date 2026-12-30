@@ -1,13 +1,11 @@
 package com.sairo.be.domain.migration.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.support.ExportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import java.sql.ResultSetMetaData;
-import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -16,7 +14,6 @@ import java.util.Set;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -107,38 +104,33 @@ class ExportColumnsIntegrationTest extends ExportIntegrationTestBase {
     }
   }
 
-  private void readAcrossAddedColumn(String sql, String alterSql) {
-    transactionTemplate.executeWithoutResult(
+  private String readAcrossAddedColumn(String sql, String alterSql) {
+    return transactionTemplate.execute(
         status -> {
           status.setRollbackOnly();
-          // 드라이버가 같은 SQL을 다시 준비할 수 있어 서버의 같은 실행 계획을 명시적으로 유지한다.
+          // 드라이버의 재준비를 피하고, 0A000이 연결 풀의 롤백 오류로 바뀌기 전에 서버에서 수집한다.
           jdbcTemplate.execute(
-              (ConnectionCallback<Void>)
-                  connection -> {
-                    try (var stmt = connection.createStatement()) {
-                      stmt.execute(
-                          "PREPARE export_compat_probe (bigint) AS "
-                              + sql.replace(":officeId", "$1"));
-                      var before = connection.setSavepoint();
-                      try {
-                        for (int i = 0; i < 10; i++) {
-                          try (var rs = stmt.executeQuery("EXECUTE export_compat_probe(0)")) {
-                            assertThat(rs.getMetaData().getColumnCount()).isPositive();
-                          }
-                        }
-                        stmt.execute(alterSql);
-                        try (var rs = stmt.executeQuery("EXECUTE export_compat_probe(0)")) {
-                          assertThat(rs.getMetaData().getColumnCount()).isPositive();
-                        }
-                      } catch (SQLException failure) {
-                        connection.rollback(before);
-                        throw failure;
-                      } finally {
-                        stmt.execute("DEALLOCATE export_compat_probe");
-                      }
-                    }
-                    return null;
-                  });
+              "PREPARE export_compat_probe (bigint) AS " + sql.replace(":officeId", "$1"));
+          try {
+            for (int i = 0; i < 10; i++) {
+              jdbcTemplate.queryForList("EXECUTE export_compat_probe(0)");
+            }
+            jdbcTemplate.execute(alterSql);
+            jdbcTemplate.execute(
+                """
+                DO $probe$
+                BEGIN
+                  PERFORM set_config('sairo.export_plan_probe', 'OK', true);
+                  EXECUTE 'EXECUTE export_compat_probe(0)';
+                EXCEPTION WHEN SQLSTATE '0A000' THEN
+                  PERFORM set_config('sairo.export_plan_probe', SQLSTATE || ':' || SQLERRM, true);
+                END $probe$
+                """);
+            return jdbcTemplate.queryForObject(
+                "SELECT current_setting('sairo.export_plan_probe')", String.class);
+          } finally {
+            jdbcTemplate.execute("DEALLOCATE export_compat_probe");
+          }
         });
   }
 
@@ -158,9 +150,9 @@ class ExportColumnsIntegrationTest extends ExportIntegrationTestBase {
               .filter(item -> entry.getKey().equals(table(item)))
               .findFirst()
               .orElseThrow();
-      readAcrossAddedColumn(source.sql(), entry.getValue());
-      assertThatThrownBy(() -> readAcrossAddedColumn(starQuery(source), entry.getValue()))
-          .hasStackTraceContaining("cached plan must not change result type");
+      assertThat(readAcrossAddedColumn(source.sql(), entry.getValue())).isEqualTo("OK");
+      assertThat(readAcrossAddedColumn(starQuery(source), entry.getValue()))
+          .isEqualTo("0A000:cached plan must not change result type");
     }
   }
 }
