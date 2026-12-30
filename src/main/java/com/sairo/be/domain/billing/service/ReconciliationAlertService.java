@@ -8,6 +8,7 @@ import com.sairo.be.global.port.MailDeliveryException;
 import com.sairo.be.global.port.MailSender;
 import com.sairo.be.global.port.MailSender.MailMessage;
 import com.sairo.be.global.port.PaymentGatewayRouter;
+import com.sairo.be.global.support.PaymentSendLock;
 import com.sairo.be.global.support.SecurityEventLog;
 import com.sairo.be.global.support.TimeRules;
 import java.sql.Timestamp;
@@ -88,6 +89,7 @@ public class ReconciliationAlertService {
     REFUND_OVER_LIMIT,
     LEGAL_WITHDRAWAL_PENDING,
     CHARGE_ORDER_ON_HOLD,
+    CHARGE_PROCESSING_STALE,
     UNDETERMINED_REFUND,
     UNDETERMINED_ENTRY,
     LAUNCH_PAID_BENEFIT_UNRECORDED,
@@ -334,6 +336,7 @@ public class ReconciliationAlertService {
     legalWithdrawalPending(now, alerts);
     List<HeldChargeOrders.Order> held = heldOrders.all();
     chargeOrdersOnHold(held, alerts);
+    staleProcessingCharges(now, alerts);
     undeterminedRefunds(now, alerts);
     undeterminedEntries(now, held, alerts);
     launchPaidBenefitUnrecorded(alerts);
@@ -608,6 +611,57 @@ public class ReconciliationAlertService {
 
   private record PendingLegalWithdrawal(
       long id, boolean pgStarted, boolean assigned, LocalDate dueDate, String decision) {}
+
+  private void staleProcessingCharges(Instant now, List<Alert> alerts) {
+    List<StaleCharge> stale =
+        jdbcClient
+            .sql(
+                """
+                SELECT i.id, a.attempted_at
+                  FROM billing_invoice i
+                  JOIN LATERAL (SELECT attempted_at FROM billing_charge_attempt
+                                 WHERE invoice_id = i.id
+                                 ORDER BY attempt_no DESC LIMIT 1) a ON TRUE
+                 WHERE i.status = 'PROCESSING' AND a.attempted_at <= :threshold
+                 ORDER BY i.id
+                """)
+            .param(
+                "threshold", Timestamp.from(now.minus(BillingChargeService.STALE_PROCESSING_AFTER)))
+            .query(
+                (rs, n) ->
+                    new StaleCharge(rs.getLong("id"), rs.getTimestamp("attempted_at").toInstant()))
+            .list();
+    for (StaleCharge charge : stale) {
+      alerts.add(
+          new Alert(
+              Type.CHARGE_PROCESSING_STALE,
+              Severity.HIGH,
+              "invoice:" + charge.invoiceId(),
+              "결제가 처리 중으로 "
+                  + Duration.between(charge.attemptedAt(), now).toMinutes()
+                  + "분 지남. "
+                  + (isSending(charge.invoiceId()) ? "보내는 작업이 아직 끝나지 않음" : "보류로 넘기지 못함")
+                  + ". 결제대행사에서 확인하기 전에 다시 결제하거나 닫지 말아야 함"));
+    }
+  }
+
+  private boolean isSending(long invoiceId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM pg_locks
+                 WHERE locktype = 'advisory' AND granted AND objsubid = 1
+                   AND mode = 'ShareLock'
+                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                   AND ((classid::bigint << 32) | objid::bigint) = hashtextextended(:key, 0))
+            """)
+        .param("key", PaymentSendLock.billingInvoice(invoiceId))
+        .query(Boolean.class)
+        .single();
+  }
+
+  private record StaleCharge(long invoiceId, Instant attemptedAt) {}
 
   private void undeterminedRefunds(Instant now, List<Alert> alerts) {
     List<Map<String, Object>> rows =
