@@ -8,7 +8,6 @@ public interface ApplyGrantPort {
   Optional<Long> findActiveGrantId(
       Long granteeOfficeId, Long granteeMembershipId, Long approvalId, Long propertyId);
 
-  /** 매물 행을 잠그기 전에 불러 보관에 필요한 구성원·승인·신청 허용·조율을 방문 잠금 순서로 잠그고 잠근 허용을 돌려준다. */
   Set<Long> lockForArchive(Long ownerOfficeId, Long propertyId);
 
   /**

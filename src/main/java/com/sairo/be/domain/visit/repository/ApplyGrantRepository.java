@@ -155,7 +155,7 @@ public class ApplyGrantRepository {
     return jdbcClient
         .sql(
             "SELECT id FROM visit_property_apply_grant WHERE id = :id AND approval_id = :approval"
-                + " FOR UPDATE")
+                + " FOR NO KEY UPDATE")
         .param("id", grantId)
         .param("approval", approvalId)
         .query(Long.class)
@@ -287,7 +287,7 @@ public class ApplyGrantRepository {
     return jdbcClient
         .sql(
             "SELECT id FROM visit_property_apply_grant WHERE approval_id = :approval AND"
-                + " revoked_at IS NULL ORDER BY id FOR UPDATE")
+                + " revoked_at IS NULL ORDER BY id FOR NO KEY UPDATE")
         .param("approval", approvalId)
         .query(Long.class)
         .list();
@@ -298,7 +298,7 @@ public class ApplyGrantRepository {
         .sql(
             "SELECT id FROM visit_property_apply_grant WHERE property_id = :property AND"
                 + " revoked_at IS NULL AND (expires_at IS NULL OR expires_at > :now) ORDER BY id"
-                + " FOR UPDATE")
+                + " FOR NO KEY UPDATE")
         .param("property", propertyId)
         .param("now", Timestamp.from(now))
         .query(Long.class)

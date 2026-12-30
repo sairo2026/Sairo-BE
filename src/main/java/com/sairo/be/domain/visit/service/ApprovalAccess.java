@@ -8,7 +8,9 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.AdvisoryLock;
+import jakarta.persistence.EntityManager;
 import java.util.List;
+import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -24,16 +26,19 @@ public class ApprovalAccess {
   private final PropertyAccessApprovalRepository approvalRepository;
   private final AdvisoryLock advisoryLock;
   private final DeputyAssignmentGate assignmentGate;
+  private final EntityManager entityManager;
 
   public ApprovalAccess(
       PropertyReferenceService propertyReferences,
       PropertyAccessApprovalRepository approvalRepository,
       AdvisoryLock advisoryLock,
-      DeputyAssignmentGate assignmentGate) {
+      DeputyAssignmentGate assignmentGate,
+      EntityManager entityManager) {
     this.propertyReferences = propertyReferences;
     this.approvalRepository = approvalRepository;
     this.advisoryLock = advisoryLock;
     this.assignmentGate = assignmentGate;
+    this.entityManager = entityManager;
   }
 
   public void requireOwnProperty(StaffPrincipal principal, Long propertyId) {
@@ -59,9 +64,18 @@ public class ApprovalAccess {
   public PropertyAccessApproval lock(StaffPrincipal principal, Long propertyId, Long approvalId) {
     requireOwnProperty(principal, propertyId);
     advisoryLock.lockForTransaction(lockKey(approvalId));
-    return approvalRepository
-        .findForUpdate(approvalId, propertyId)
+    return latest(approvalRepository.findForUpdate(approvalId, propertyId))
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+  }
+
+  public Optional<PropertyAccessApproval> lockLatest(Long approvalId) {
+    advisoryLock.lockForTransaction(lockKey(approvalId));
+    return latest(approvalRepository.findForUpdateById(approvalId));
+  }
+
+  private Optional<PropertyAccessApproval> latest(Optional<PropertyAccessApproval> locked) {
+    locked.ifPresent(entityManager::refresh);
+    return locked;
   }
 
   public void requireAgentOrOwner(StaffPrincipal principal) {
