@@ -2,7 +2,10 @@ package com.sairo.be.domain.ops.controller;
 
 import static com.sairo.be.support.AuthFlowSupport.json;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
@@ -10,6 +13,8 @@ import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.legal.service.DeletionTargetService;
+import com.sairo.be.domain.legal.service.DeletionTargetService.Outcome;
 import com.sairo.be.domain.ops.service.OpsDeletionRecordService;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.support.IntegrationTest;
@@ -18,6 +23,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 
@@ -31,6 +37,7 @@ class DeletionRecordCompletionIntegrationTest extends DeletionRecordLossTestBase
 
   @Autowired private OpsDeletionRecordService records;
   @Autowired private TransactionTemplate transaction;
+  @MockitoSpyBean private DeletionTargetService targets;
 
   private Map<String, Object> queue() {
     return jdbcTemplate.queryForMap("SELECT * FROM deletion_queue WHERE id = ?", queueId);
@@ -123,6 +130,24 @@ class DeletionRecordCompletionIntegrationTest extends DeletionRecordLossTestBase
 
     assertThat(queue()).containsEntry("result", null).containsEntry("retry_count", 1);
     assertThat(executedAudits()).isEqualTo(2);
+  }
+
+  @Test
+  void 파기는_커밋됐는데_응답을_받지_못했으면_실패로_적지_않는다() throws Exception {
+    doAnswer(
+            call -> {
+              call.callRealMethod();
+              return new Outcome("FAILED", "SUCCESS", "SUCCESS", "SUCCESS");
+            })
+        .when(targets)
+        .execute(anyString(), anyLong(), any(), any());
+
+    post(QUEUE + queueId + "/execute", "", cookie).andExpect(status().isAccepted());
+
+    assertThat(queue())
+        .containsEntry("storage_result", "SUCCESS")
+        .containsEntry("temporary_export_result", "SUCCESS");
+    assertThat(records.completeMissing()).isZero();
   }
 
   @Test
