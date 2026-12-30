@@ -19,7 +19,7 @@ def main(device, group):
         waits.append((time.perf_counter() - started) * 1000)
     waits.sort()
     block = mmap.mmap(-1, 1 << 20)
-    total = 320
+    total = 960
     started = time.perf_counter()
     for k in range(total):
         os.preadv(fd, [block], k << 20)
