@@ -109,7 +109,11 @@ public class ImportLargeUploadService {
           "size", FieldErrorCode.OUT_OF_RANGE, "파일 크기는 1바이트 이상이어야 합니다.");
     }
     long size = request.size();
-    if (size > ImportLargeUploadPolicy.MAX_BYTES) {
+    long maxBytes =
+        fileName.toLowerCase(Locale.ROOT).endsWith(".xls")
+            ? com.sairo.be.domain.migration.service.parser.SpreadsheetParser.MAX_BYTES
+            : ImportLargeUploadPolicy.MAX_BYTES;
+    if (size > maxBytes) {
       throw new BusinessException(ErrorCode.FILE_TOO_LARGE);
     }
     String sha256 = request.sha256();
@@ -356,15 +360,13 @@ public class ImportLargeUploadService {
     return content;
   }
 
-  private static String fileName(String input) {
+  private String fileName(String input) {
     if (input == null || input.isBlank()) {
       throw ImportRequestParser.invalid("fileName", FieldErrorCode.REQUIRED, "필수 입력입니다.");
     }
     String name = ImportUploadService.cleanFileName(input);
     int dot = name.lastIndexOf('.');
-    if (dot < 0
-        || !ImportLargeUploadPolicy.EXTENSIONS.contains(
-            name.substring(dot + 1).toLowerCase(Locale.ROOT))) {
+    if (dot < 0 || !policy.supports(name.substring(dot + 1).toLowerCase(Locale.ROOT))) {
       throw new BusinessException(ErrorCode.UNSUPPORTED_FILE_TYPE);
     }
     return name;

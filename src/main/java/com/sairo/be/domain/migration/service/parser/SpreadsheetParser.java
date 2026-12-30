@@ -69,6 +69,11 @@ public final class SpreadsheetParser {
       }
       if (startsWith(head, OLE)) {
         rejectEncrypted(file);
+        if (!"xls".equals(extensionOf(fileName))) {
+          throw new BusinessException(ErrorCode.UNSUPPORTED_FILE_TYPE);
+        }
+        XlsEventSheetReader.read(file, relay);
+        return;
       }
       switch (detect(head, fileName)) {
         case CSV -> CsvSheetReader.read(file, relay);
@@ -192,7 +197,6 @@ public final class SpreadsheetParser {
     } catch (IOException | RuntimeException e) {
       throw rejected(e);
     }
-    throw new BusinessException(ErrorCode.UNSUPPORTED_FILE_TYPE);
   }
 
   private static void rejectEncrypted(POIFSFileSystem fileSystem) throws IOException {

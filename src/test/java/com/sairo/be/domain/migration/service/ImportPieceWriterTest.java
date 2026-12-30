@@ -25,6 +25,57 @@ class ImportPieceWriterTest {
 
   @TempDir private Path directory;
 
+  @Test
+  void xls_시트별_문자와_날짜와_불리언과_수식_캐시는_일반_경로와_일치한다() throws IOException {
+    byte[] bytes;
+    try (var book = new org.apache.poi.hssf.usermodel.HSSFWorkbook();
+        var output = new java.io.ByteArrayOutputStream()) {
+      book.createSheet("비어 있음");
+      var sheet = book.createSheet("고객");
+      var header = sheet.createRow(0);
+      for (int i = 0; i < 8; i++) header.createCell(i).setCellValue("항목" + i);
+      var row = sheet.createRow(3);
+      row.createCell(0).setCellValue("0010");
+      row.createCell(1).setCellValue("가상 고객");
+      row.createCell(2).setCellValue(true);
+      var style = book.createCellStyle();
+      style.setDataFormat(book.createDataFormat().getFormat("yyyy-mm-dd"));
+      row.createCell(3).setCellValue(45512);
+      row.getCell(3).setCellStyle(style);
+      row.createCell(5).setCellValue(123.45);
+      row.createCell(6).setCellFormula("1+2");
+      row.createCell(7).setCellFormula("A4&B4");
+      book.getCreationHelper().createFormulaEvaluator().evaluateAll();
+      book.write(output);
+      bytes = output.toByteArray();
+    }
+    var pieces = split("파일.XLS", bytes);
+    assertThat(pieces).hasSize(1);
+    assertThat(pieces.getFirst().firstRow()).isEqualTo(4);
+    assertThat(cells(read(pieces.getFirst().bytes(), "조각.csv", "Sheet1")))
+        .isEqualTo(cells(read(bytes, "파일.xls", "고객")));
+  }
+
+  @Test
+  void xls_사백만_바이트가_넘어도_한_파일에서_원본_행을_지킨다() throws IOException {
+    byte[] bytes;
+    try (var book = new org.apache.poi.hssf.usermodel.HSSFWorkbook();
+        var output = new java.io.ByteArrayOutputStream()) {
+      var sheet = book.createSheet("고객");
+      sheet.createRow(0).createCell(0).setCellValue("번호");
+      for (int i = 1; i <= 10001; i++)
+        sheet.createRow(i).createCell(0).setCellValue("0".repeat(415) + i);
+      book.write(output);
+      bytes = output.toByteArray();
+    }
+    assertThat(bytes.length).isGreaterThan(4000000);
+    var pieces = split("자료.xls", bytes);
+    assertThat(pieces).hasSizeGreaterThan(1);
+    assertThat(pieces.stream().mapToInt(Piece::rowCount).sum()).isEqualTo(10001);
+    assertThat(pieces.getFirst().firstRow()).isEqualTo(2);
+    assertThat(pieces.getLast().lastRow()).isEqualTo(10002);
+  }
+
   private List<Piece> split(String fileName, byte[] content) throws IOException {
     Path file = Files.write(directory.resolve("source"), content);
     List<Piece> pieces = new ArrayList<>();

@@ -50,7 +50,15 @@ public record ImportBatchListResponse(
         googleSheets);
   }
 
-  public record LargeUpload(int partBytes, long maxBytes, int maxRows, List<String> extensions) {}
+  public record LargeUpload(
+      int partBytes,
+      long maxBytes,
+      int maxRows,
+      List<String> extensions,
+      @com.fasterxml.jackson.annotation.JsonInclude(
+              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+          @Schema(nullable = true, description = "xls 조각 올리기 지원 시 적용하는 기존 파일 최대 바이트")
+          Long xlsMaxBytes) {}
 
   public record GoogleSheets(String clientId, String pickerApiKey, String appId, String scope) {}
 
