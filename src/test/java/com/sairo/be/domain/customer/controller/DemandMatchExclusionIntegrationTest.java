@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.legal.service.DeletionTargetService;
 import com.sairo.be.domain.legal.service.OfficeDataPurger;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
@@ -26,12 +27,16 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
 class DemandMatchExclusionIntegrationTest extends CustomerIntegrationTestBase {
 
   @Autowired private OfficeDataPurger purger;
+  @Autowired private DeletionTargetService targetService;
+  @Autowired private PlatformTransactionManager transactions;
 
   private TestData.Staff owner;
   private Cookie cookie;
@@ -517,5 +522,82 @@ class DemandMatchExclusionIntegrationTest extends CustomerIntegrationTestBase {
         assertError(result, ErrorCode.SERVICE_UNAVAILABLE);
       }
     }
+  }
+
+  private void excludeAndRestore(long condition, long active, long restored) throws Exception {
+    exclude(condition, active, "{}", cookie).andExpect(status().isOk());
+    exclude(condition, restored, "{}", cookie).andExpect(status().isOk());
+    restore(condition, restored, cookie).andExpect(status().isOk());
+  }
+
+  @Test
+  void 사무소_파기는_계약이_가리켜_남는_매물과_고객이_있어도_제외_기록과_이력을_모두_지운다() throws Exception {
+    long office = owner.office().getId();
+    long kept = listedProperty(owner, "계약 매물");
+    long gone = listedProperty(owner, "지울 매물");
+    long customer = customer(owner, "계약 고객");
+    excludeAndRestore(condition(customer), kept, gone);
+    excludeAndRestore(condition(customer(owner, "지울 고객")), gone, kept);
+    Long contract =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO contract (office_id, property_id, deal_type, managing_membership_id)"
+                + " VALUES (?, ?, 'SALE', ?) RETURNING id",
+            Long.class,
+            office,
+            kept,
+            owner.membership().getId());
+    jdbcTemplate.update(
+        "INSERT INTO contract_party (contract_id, side, sequence_no, name, customer_id) VALUES (?,"
+            + " 'BUYER_TENANT', 1, '당사자', ?)",
+        contract,
+        customer);
+    assertThat(rows("SELECT count(*) FROM demand_match_exclusion")).isEqualTo(4);
+    jdbcTemplate.update(
+        "UPDATE office SET closed_at = now() - interval '60 days' WHERE id = ?", office);
+
+    var outcome =
+        targetService.execute(
+            "OFFICE_DATA", office, targetService.plan("OFFICE_DATA", office, Instant.now()));
+
+    assertThat(outcome.storageResult()).isEqualTo(DeletionTargetService.RESULT_SUCCESS);
+    assertThat(rows("SELECT count(*) FROM demand_match_exclusion")).isZero();
+    assertThat(rows("SELECT count(*) FROM customer_demand_condition")).isZero();
+    assertThat(rows("SELECT count(*) FROM property WHERE office_id = ?", office)).isEqualTo(1);
+    assertThat(rows("SELECT count(*) FROM customer WHERE office_id = ?", office)).isEqualTo(1);
+    assertThat(rows("SELECT count(*) FROM office_membership WHERE office_id = ?", office))
+        .isEqualTo(1);
+  }
+
+  @Test
+  void 제외_표에_권한이_전혀_없는_계정으로_파기해도_연쇄_삭제로_지워진다() throws Exception {
+    long office = owner.office().getId();
+    long property = listedProperty(owner, "매물");
+    long other = listedProperty(owner, "다른 매물");
+    excludeAndRestore(condition(customer(owner, "고객")), property, other);
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              jdbcTemplate.execute("CREATE ROLE purge_probe NOLOGIN");
+              jdbcTemplate.execute("GRANT USAGE ON SCHEMA public TO purge_probe");
+              jdbcTemplate.execute(
+                  "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO"
+                      + " purge_probe");
+              jdbcTemplate.execute("GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO purge_probe");
+              jdbcTemplate.execute("REVOKE ALL ON demand_match_exclusion FROM purge_probe");
+              assertThat(
+                      jdbcTemplate.queryForObject(
+                          "SELECT has_table_privilege('purge_probe', 'demand_match_exclusion',"
+                              + " 'SELECT,INSERT,UPDATE,DELETE')",
+                          Boolean.class))
+                  .isFalse();
+              jdbcTemplate.execute("SET LOCAL ROLE purge_probe");
+              purger.execute(office, Instant.now());
+              jdbcTemplate.execute("RESET ROLE");
+              assertThat(rows("SELECT count(*) FROM demand_match_exclusion")).isZero();
+              assertThat(rows("SELECT count(*) FROM property WHERE office_id = ?", office))
+                  .isZero();
+            });
+    assertThat(rows("SELECT count(*) FROM demand_match_exclusion")).isEqualTo(2);
   }
 }
