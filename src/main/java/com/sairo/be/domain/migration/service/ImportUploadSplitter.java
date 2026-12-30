@@ -11,6 +11,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.AfterCommit;
 import com.sairo.be.global.support.LogMasking;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -153,10 +154,24 @@ public class ImportUploadSplitter implements DisposableBean {
     deleteParts(uploadId, () -> false);
   }
 
+  void clearParts(long uploadId) {
+    AfterCommit.run(
+        () -> {
+          try {
+            deleteParts(uploadId);
+          } catch (RuntimeException exception) {
+            log.warn(
+                "나눠 올린 조각을 지우지 못해 정리 작업에 맡깁니다. uploadId={} failureType={}",
+                uploadId,
+                exception.getClass().getSimpleName());
+          }
+        });
+  }
+
   boolean deleteParts(long uploadId, BooleanSupplier expired) {
     List<Integer> deleted = new ArrayList<>();
     try {
-      for (Part part : uploads.parts(uploadId)) {
+      for (Part part : uploads.leftoverParts(uploadId)) {
         if (expired.getAsBoolean()) {
           return false;
         }

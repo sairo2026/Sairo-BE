@@ -66,6 +66,28 @@ public class PropertyPhotoDeletionRepository {
         .single();
   }
 
+  @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true)
+  public boolean isUsedAnywhere(String objectKey) {
+    CleanupTimeLimit.apply(jdbc);
+    return jdbc.sql(
+            """
+            SELECT EXISTS (SELECT FROM property_photo WHERE object_key = :key)
+                OR EXISTS (SELECT FROM legal_provider_contract_copy
+                            WHERE strpos(lower(storage_key), :name) > 0)
+                OR EXISTS (SELECT FROM contract_document WHERE object_key = :key)
+                OR EXISTS (SELECT FROM office_registration_evidence WHERE object_key = :key)
+                OR EXISTS (SELECT FROM support_inquiry_attachment WHERE object_key = :key)
+                OR EXISTS (SELECT FROM import_batch WHERE file_object_key = :key)
+                OR EXISTS (SELECT FROM import_upload_part WHERE object_key = :key)
+                OR EXISTS (SELECT FROM export_job WHERE file_object_key = :key)
+                OR EXISTS (SELECT FROM ops_raw_access_grant WHERE file_object_key = :key)
+            """)
+        .param("key", objectKey)
+        .param("name", objectKey.substring(objectKey.lastIndexOf('/') + 1))
+        .query(Boolean.class)
+        .single();
+  }
+
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public void postpone(PendingPhoto pending, Duration delay) {
     CleanupTimeLimit.apply(jdbc);

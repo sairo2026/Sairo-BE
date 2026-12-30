@@ -29,6 +29,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
@@ -131,6 +133,46 @@ class PropertyPhotoDeletionIntegrationTest extends PropertyIntegrationTestBase {
     runBatch();
 
     assertThat(storage.find(key)).isPresent();
+    assertThat(pending()).isZero();
+  }
+
+  private void contractCopy(String storageKey) {
+    long integration =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO integration_config (environment, provider, function_code,"
+                + " secret_reference_id, masked_connection, retention_policy, contract_status,"
+                + " consent_status) VALUES ('TEST', 'mail-provider', 'MAIL', 'secret-ref', 'm***',"
+                + " '30일', 'PENDING', 'NOT_REQUIRED') RETURNING id",
+            Long.class);
+    long operator =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO operator_account (kakao_provider_key, name, status, mfa_enabled,"
+                + " totp_secret_encrypted) VALUES ('photo-op', '운영자', 'ACTIVE', true, 'x')"
+                + " RETURNING id",
+            Long.class);
+    jdbcTemplate.update(
+        "INSERT INTO legal_provider_contract_copy (integration_id, document_kind, version_label,"
+            + " storage_key, content_sha256, uploaded_by_operator_id)"
+            + " VALUES (?, 'SERVICE_CONTRACT', 'v1', ?, ?, ?)",
+        integration,
+        storageKey,
+        "a".repeat(64),
+        operator);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"%s", "s3://private-bucket/%s", "/%S"})
+  void 다시_시도할_때_계약서_사본이_쓰는_파일은_지우지_않는다(String form) {
+    storage.put(key(1, 1), FILE, "image/png");
+    storage.put(key(1, 2), FILE, "image/png");
+    enqueue(1, key(1, 1));
+    enqueue(2, key(1, 2));
+    contractCopy(form.formatted(key(1, 1)));
+
+    runBatch();
+
+    assertThat(storage.find(key(1, 1))).isPresent();
+    assertThat(storage.find(key(1, 2))).isEmpty();
     assertThat(pending()).isZero();
   }
 

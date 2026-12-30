@@ -27,6 +27,7 @@ import java.util.List;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 
 @Profile("!migrate")
@@ -42,6 +43,7 @@ public class PropertyLifecycleService {
   private final PropertyViewAssembler assembler;
   private final ManagingMemberDirectory managingMemberDirectory;
   private final PropertyPhotoFiles photoFiles;
+  private final TransactionTemplate transaction;
   private final ApplyGrantPort applyGrants;
   private final Clock clock;
 
@@ -56,6 +58,7 @@ public class PropertyLifecycleService {
       ManagingMemberDirectory managingMemberDirectory,
       PropertyPhotoDeletionRepository photoDeletions,
       ObjectStorage objectStorage,
+      TransactionTemplate transaction,
       ApplyGrantPort applyGrants,
       Clock clock) {
     this.propertyRepository = propertyRepository;
@@ -67,12 +70,18 @@ public class PropertyLifecycleService {
     this.assembler = assembler;
     this.managingMemberDirectory = managingMemberDirectory;
     this.photoFiles = new PropertyPhotoFiles(photoDeletions, objectStorage);
+    this.transaction = transaction;
     this.applyGrants = applyGrants;
     this.clock = clock;
   }
 
-  @Transactional
   public void delete(StaffPrincipal principal, Long propertyId, Long expectedVersion) {
+    photoFiles.deleteEnqueued(
+        transaction.execute(status -> deleteOrArchive(principal, propertyId, expectedVersion)));
+  }
+
+  private List<PendingPhoto> deleteOrArchive(
+      StaffPrincipal principal, Long propertyId, Long expectedVersion) {
     Property property = guard.lockProperty(principal.officeId(), propertyId);
     if (expectedVersion != null) {
       guard.requireVersion(property, expectedVersion);
@@ -91,8 +100,8 @@ public class PropertyLifecycleService {
               .map(photo -> new PendingPhoto(photo.getId(), photo.getObjectKey()))
               .toList();
       archiveRepository.deleteDraftRows(propertyId);
-      photoFiles.deleteAfterCommit(photos);
-      return;
+      photoFiles.enqueue(photos);
+      return photos;
     }
     Instant now = clock.instant();
     property.archive(now);
@@ -101,6 +110,7 @@ public class PropertyLifecycleService {
         EntityLifecycleEvent.propertyArchived(
             principal.officeId(), propertyId, now, principal.membershipId()));
     propertyRepository.saveAndFlush(property);
+    return List.of();
   }
 
   @Transactional

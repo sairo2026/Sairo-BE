@@ -172,12 +172,9 @@ public class PropertyPhotoService {
                 ? currentPhoto(property, id)
                 : toResponse(pending.photo, property);
           });
-    } catch (RuntimeException | Error failure) {
+    } finally {
       // PUT 응답 유실과 트랜잭션 시작 실패에도 같은 키를 정리한다.
-      if (!pending.tracked) {
-        files.discard(key);
-      }
-      throw failure;
+      pending.release();
     }
   }
 
@@ -231,7 +228,8 @@ public class PropertyPhotoService {
   // 같은 요청을 두 서버가 처리해도 사진 행을 등록한 서버의 객체만 남긴다.
   private final class PendingUpload implements TransactionSynchronization {
     private final String key;
-    private boolean tracked;
+    private Integer completion = STATUS_ROLLED_BACK;
+    private boolean released;
     private PropertyPhoto photo;
 
     private PendingUpload(String key) {
@@ -240,11 +238,25 @@ public class PropertyPhotoService {
 
     private void trackCompletion() {
       TransactionSynchronizationManager.registerSynchronization(this);
-      tracked = true;
+      completion = null;
+    }
+
+    private void release() {
+      released = true;
+      if (completion != null) {
+        settle(completion);
+      }
     }
 
     @Override
     public void afterCompletion(int status) {
+      completion = status;
+      if (released) {
+        settle(status);
+      }
+    }
+
+    private void settle(int status) {
       if (status == STATUS_ROLLED_BACK || (status == STATUS_COMMITTED && photo == null)) {
         files.discard(key);
       } else if (status == STATUS_UNKNOWN) {
@@ -305,8 +317,13 @@ public class PropertyPhotoService {
     return toResponse(saved, propertyRepository.saveAndFlush(property));
   }
 
-  @Transactional
   public void delete(StaffPrincipal principal, Long propertyId, Long photoId) {
+    List<PendingPhoto> deleted =
+        List.of(writes.execute(status -> remove(principal, propertyId, photoId)));
+    files.deleteEnqueued(deleted);
+  }
+
+  private PendingPhoto remove(StaffPrincipal principal, Long propertyId, Long photoId) {
     Property property = guard.lockProperty(principal.officeId(), propertyId);
     guard.requireNotArchived(property);
     PropertyPhoto photo =
@@ -316,7 +333,9 @@ public class PropertyPhotoService {
     photoRepository.delete(photo);
     property.touch();
     propertyRepository.saveAndFlush(property);
-    files.deleteAfterCommit(List.of(new PendingPhoto(photoId, photo.getObjectKey())));
+    PendingPhoto pending = new PendingPhoto(photoId, photo.getObjectKey());
+    files.enqueue(List.of(pending));
+    return pending;
   }
 
   private PropertyPhotoResponse toResponse(PropertyPhoto photo, Property property) {

@@ -241,15 +241,17 @@ public class ImportLargeUploadService {
     return view(own(principal, uploadId, false));
   }
 
-  @Transactional
   public void cancel(StaffPrincipal principal, long uploadId) {
-    guard.requirePermission(principal, null);
-    Upload upload = own(principal, uploadId, true);
-    if ("COMPLETED".equals(upload.status())) {
-      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
-    }
-    uploads.cancel(uploadId, clock.instant());
-    AfterCommit.run(() -> splitter.deleteParts(uploadId));
+    transaction.executeWithoutResult(
+        status -> {
+          guard.requirePermission(principal, null);
+          Upload upload = own(principal, uploadId, true);
+          if ("COMPLETED".equals(upload.status())) {
+            throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+          }
+          uploads.cancel(uploadId, clock.instant());
+        });
+    splitter.clearParts(uploadId);
   }
 
   private boolean alreadyReceived(Upload upload, int index, String sha256) {

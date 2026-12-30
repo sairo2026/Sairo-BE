@@ -211,6 +211,7 @@ class PropertyPhotoStorageIntegrationTest extends PropertyIntegrationTestBase {
 
               @Override
               public void delete(String stored) {
+                assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
                 throw new IllegalStateException("DELETE failed");
               }
             });

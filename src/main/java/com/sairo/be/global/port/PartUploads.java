@@ -80,4 +80,6 @@ public interface PartUploads {
   MultipartFile read(Target target, long uploadId);
 
   void finish(Target target, long uploadId);
+
+  void clearParts(long uploadId);
 }

@@ -173,6 +173,12 @@ public class ImportUploadRepository {
         .list();
   }
 
+  @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true)
+  public List<Part> leftoverParts(long uploadId) {
+    CleanupTimeLimit.apply(jdbc);
+    return parts(uploadId);
+  }
+
   public void insertPart(long uploadId, Part part, Instant now) {
     jdbc.sql(
             """

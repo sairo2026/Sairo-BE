@@ -1,6 +1,7 @@
 package com.sairo.be.domain.migration.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.sairo.be.domain.migration.repository.ImportUploadRepository;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
@@ -9,11 +10,13 @@ import com.sairo.be.support.PropertyIntegrationTestBase;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessException;
 
 @IntegrationTest
 class ImportUploadCleanupIntegrationTest extends PropertyIntegrationTestBase {
@@ -68,6 +71,25 @@ class ImportUploadCleanupIntegrationTest extends PropertyIntegrationTestBase {
             jdbcTemplate.queryForObject(
                 "SELECT status FROM import_upload WHERE id = ?", String.class, busy))
         .isEqualTo("CANCELLED");
+  }
+
+  @Test
+  void 조각_목록을_읽지_못하고_기다리면_정한_시간_뒤에_포기한다() throws Exception {
+    long id = upload("CANCELLED", "1 hour");
+    try (var worker = Executors.newSingleThreadExecutor();
+        var holder = jdbcTemplate.getDataSource().getConnection()) {
+      holder.setAutoCommit(false);
+      try (var statement = holder.createStatement()) {
+        statement.execute("LOCK TABLE import_upload_part IN ACCESS EXCLUSIVE MODE");
+        var blocked = worker.submit(() -> splitter.deleteParts(id));
+        assertThatThrownBy(() -> blocked.get(20, TimeUnit.SECONDS))
+            .isInstanceOf(ExecutionException.class)
+            .hasCauseInstanceOf(DataAccessException.class);
+      } finally {
+        holder.rollback();
+        holder.setAutoCommit(true);
+      }
+    }
   }
 
   @Test

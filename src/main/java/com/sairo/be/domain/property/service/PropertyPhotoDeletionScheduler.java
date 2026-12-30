@@ -15,7 +15,9 @@ import org.springframework.stereotype.Component;
 @Slf4j
 @Profile("!migrate")
 @Component
-@ConditionalOnProperty(name = "sairo.batch.enabled", havingValue = "true")
+@ConditionalOnProperty(
+    name = {"sairo.batch.enabled", "sairo.property-photo-deletion-retry-enabled"},
+    havingValue = "true")
 public class PropertyPhotoDeletionScheduler {
 
   private static final int MAX_PER_RUN = 200;
@@ -52,7 +54,7 @@ public class PropertyPhotoDeletionScheduler {
         break;
       }
       try {
-        files.delete(photo);
+        files.retry(photo);
       } catch (RuntimeException exception) {
         failures++;
         failureType = exception.getClass().getSimpleName();

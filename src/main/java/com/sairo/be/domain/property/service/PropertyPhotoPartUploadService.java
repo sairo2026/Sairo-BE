@@ -114,20 +114,25 @@ public class PropertyPhotoPartUploadService {
       Integer sortOrder) {
     JsonNode identity =
         mapper.createObjectNode().put("propertyId", target.subjectId()).put("uploadId", uploadId);
-    return photos.finishUpload(
-        principal,
-        target.subjectId(),
-        original,
-        description,
-        sortOrder,
-        save ->
-            idempotency.execute(
-                principal,
-                OPERATION,
-                String.valueOf(uploadId),
-                identity,
-                Long.class,
-                () -> register(target, uploadId, save)));
+    PropertyPhotoResponse response =
+        photos.finishUpload(
+            principal,
+            target.subjectId(),
+            original,
+            description,
+            sortOrder,
+            save ->
+                idempotency.execute(
+                    principal,
+                    OPERATION,
+                    String.valueOf(uploadId),
+                    identity,
+                    Long.class,
+                    () -> register(target, uploadId, save)));
+    if (original != null) {
+      uploads.clearParts(uploadId);
+    }
+    return response;
   }
 
   private long register(PartUploads.Target target, long uploadId, Supplier<Long> save) {

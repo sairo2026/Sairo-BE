@@ -9,6 +9,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.migration.repository.ImportUploadRepository;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.domain.property.repository.PropertyPhotoDeletionRepository;
+import com.sairo.be.domain.property.service.PropertyPhotoDeletionScheduler;
 import com.sairo.be.global.security.StepUpState;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.support.AuthFlowSupport;
@@ -63,6 +65,7 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
   @Autowired private ImportUploadRepository uploads;
   @Autowired private ImportUploadSplitter splitter;
   @Autowired private BulkJobPurger purger;
+  @Autowired private PropertyPhotoDeletionRepository photos;
   @Autowired private ExportGenerationService exports;
   @Autowired private ExportScheduleRunner scheduleRunner;
 
@@ -348,6 +351,21 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     assertThat(count("import_upload_part")).isZero();
     assertThat(jdbcTemplate.queryForList("SELECT status FROM export_job ORDER BY id", String.class))
         .containsOnly("COMPLETED");
+  }
+
+  @Test
+  void 사진_삭제_재시도는_운영_서버_권한으로_다른_표를_확인하고_지운다() throws Exception {
+    String key = "properties/1/00000000-0000-0000-0000-000000000001.jpg";
+    objectStorage.put(key, new byte[] {1}, "image/jpeg");
+    jdbcTemplate.update(
+        "INSERT INTO deletion_pending_object (target_type, target_id, object_key)"
+            + " VALUES ('PROPERTY_PHOTO', 1, ?)",
+        key);
+
+    as(OPERATOR, () -> new PropertyPhotoDeletionScheduler(photos, objectStorage).deletePending());
+
+    assertThat(objectStorage.find(key)).isEmpty();
+    assertThat(count("deletion_pending_object WHERE target_type = 'PROPERTY_PHOTO'")).isZero();
   }
 
   @Test

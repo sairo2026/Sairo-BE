@@ -126,6 +126,7 @@ public class EvidenceSubmissionService {
   private void finish(PartUploads.Target target, long uploadId) {
     try {
       partUploads.finish(target, uploadId);
+      partUploads.clearParts(uploadId);
     } catch (RuntimeException e) {
       log.warn(
           "제출한 증빙의 조각을 정리하지 못했습니다. uploadId={} failureType={}",

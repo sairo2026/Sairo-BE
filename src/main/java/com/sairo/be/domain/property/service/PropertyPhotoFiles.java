@@ -6,6 +6,7 @@ import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.support.AfterCommit;
 import java.time.Duration;
 import java.util.List;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import lombok.extern.slf4j.Slf4j;
 
@@ -26,8 +27,11 @@ final class PropertyPhotoFiles {
     this.storage = storage;
   }
 
-  void deleteAfterCommit(List<PendingPhoto> photos) {
+  void enqueue(List<PendingPhoto> photos) {
     photos.forEach(deletions::enqueue);
+  }
+
+  void deleteEnqueued(List<PendingPhoto> photos) {
     AfterCommit.run(() -> deleteNow(photos));
   }
 
@@ -45,13 +49,17 @@ final class PropertyPhotoFiles {
     }
   }
 
-  void delete(PendingPhoto photo) {
+  void retry(PendingPhoto photo) {
+    delete(photo, deletions::isUsedAnywhere);
+  }
+
+  private void delete(PendingPhoto photo, Predicate<String> used) {
     if (!OWN_KEY.matcher(photo.objectKey()).matches()) {
       log.error("서버가 만든 사진 이름이 아니어서 지우지 않고 삭제 대기에 남깁니다. photoId={}", photo.photoId());
       deletions.postpone(photo, RETRY_DELAY);
       return;
     }
-    if (!deletions.isUsed(photo.objectKey())) {
+    if (!used.test(photo.objectKey())) {
       storage.delete(photo.objectKey(), DELETE_TIMEOUT);
     }
     deletions.complete(photo);
@@ -64,7 +72,7 @@ final class PropertyPhotoFiles {
         if (System.nanoTime() - started > DELETE_TIMEOUT.toNanos()) {
           return;
         }
-        delete(photo);
+        delete(photo, deletions::isUsed);
       }
     } catch (RuntimeException failure) {
       log.warn("매물 사진 파일을 지우지 못해 다시 시도합니다. reason={}", failure.getClass().getSimpleName());
