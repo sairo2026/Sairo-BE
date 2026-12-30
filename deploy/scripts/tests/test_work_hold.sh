@@ -22,12 +22,14 @@ GRANT USAGE ON SCHEMA public TO boundary_hold_owner;
 CREATE TABLE public.shedlock (name varchar(64) PRIMARY KEY, lock_until timestamp NOT NULL, locked_at timestamp NOT NULL, locked_by varchar(255) NOT NULL);
 CREATE TABLE public.import_batch (id bigint, status text, updated_at timestamptz);
 CREATE TABLE public.import_row_result (batch_id bigint, updated_at timestamptz);
+CREATE TABLE public.billing_invoice (status text);
 CREATE TABLE public.billing_charge_attempt (result text, attempted_at timestamptz);
 CREATE TABLE public.refund_request (status text, pg_requested_at timestamptz);
 CREATE TABLE public.system_job_run (job_name text, status text, started_at timestamptz);
 ALTER TABLE public.shedlock OWNER TO boundary_hold_owner;
 ALTER TABLE public.import_batch OWNER TO boundary_hold_owner;
 ALTER TABLE public.import_row_result OWNER TO boundary_hold_owner;
+ALTER TABLE public.billing_invoice OWNER TO boundary_hold_owner;
 ALTER TABLE public.billing_charge_attempt OWNER TO boundary_hold_owner;
 ALTER TABLE public.refund_request OWNER TO boundary_hold_owner;
 ALTER TABLE public.system_job_run OWNER TO boundary_hold_owner;
@@ -37,7 +39,7 @@ SQL
 start_job="SET lock_timeout = '2s'; INSERT INTO public.shedlock (name, lock_until, locked_at, locked_by)
     VALUES ('hold-probe', timezone('utc', now()) + interval '1 minute', timezone('utc', now()), 'hold-host')"
 
-for name in work_query running_work stop_without_new_jobs billing_cycle_state; do
+for name in work_query running_work stop_without_new_jobs billing_cycle_state payment_switch_ready; do
     definition=$(sed -n "/^${name}() {\$/,/^}\$/p" "$deploy_script" | tr -d '\r')
     [[ -n $definition ]]
     eval "$definition"
@@ -84,6 +86,22 @@ outcome=0
 stop_without_new_jobs paying-service "'hold-host'" || outcome=$?
 [[ $outcome == 1 && $stops == 1 ]]
 as_role boundary_migrator isolated-migrator -c "DELETE FROM public.system_job_run"
+payment_switch_ready
+for state in PROCESSING VERIFYING; do
+    as_role boundary_migrator isolated-migrator -c "INSERT INTO public.billing_invoice VALUES ('$state')"
+    if payment_switch_ready; then exit 1; fi
+    [[ $(running_work "'hold-host'") == "imports:0;locks:0;charges:1" ]]
+    as_role boundary_migrator isolated-migrator -c "DELETE FROM public.billing_invoice"
+    as_role boundary_migrator isolated-migrator -c "INSERT INTO public.billing_charge_attempt VALUES ('$state',now()-interval '1 day')"
+    if payment_switch_ready; then exit 1; fi
+    [[ $(running_work "'hold-host'") == "imports:0;locks:0;charges:1" ]]
+    as_role boundary_migrator isolated-migrator -c "DELETE FROM public.billing_charge_attempt"
+done
+as_role boundary_migrator isolated-migrator -c "INSERT INTO public.refund_request VALUES ('PROCESSING',now()-interval '3 hours')"
+if payment_switch_ready; then exit 1; fi
+[[ $(running_work "'hold-host'") == "imports:0;locks:0;charges:1" ]]
+as_role boundary_migrator isolated-migrator -c "DELETE FROM public.refund_request"
+payment_switch_ready
 [[ $(billing_cycle_state) == "billing-cycle:idle" ]]
 for sample in "10 minutes|20 minutes|billing-cycle:running:1200" "31 minutes|-1 minutes|billing-cycle:overrun" \
     "10 minutes|-9 minutes|billing-cycle:idle" "180 minutes|-150 minutes|billing-cycle:idle"; do
