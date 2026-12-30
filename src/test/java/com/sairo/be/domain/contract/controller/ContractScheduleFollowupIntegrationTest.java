@@ -505,7 +505,7 @@ class ContractScheduleFollowupIntegrationTest extends ContractIntegrationTestBas
   }
 
   @Test
-  void 받은_일정_알림은_역할이_바뀐_뒤에도_알림함에_보인다() throws Exception {
+  void 계약을_볼_수_없는_역할이_되면_받은_일정_알림도_보이지_않는다() throws Exception {
     TestData.Staff agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
     long membership = agent.membership().getId();
     long id = dueContract();
@@ -525,7 +525,7 @@ class ContractScheduleFollowupIntegrationTest extends ContractIntegrationTestBas
                 longValue("SELECT version FROM office_membership WHERE id = ?", membership)))
         .andExpect(status().isOk());
 
-    assertThat(scheduleNoticeIds(agent)).isEqualTo(before);
+    assertThat(scheduleNoticeIds(agent)).isEmpty();
   }
 
   private List<Long> scheduleNoticeIds(TestData.Staff staff) throws Exception {

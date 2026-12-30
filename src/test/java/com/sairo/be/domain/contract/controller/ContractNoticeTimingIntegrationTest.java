@@ -166,6 +166,26 @@ class ContractNoticeTimingIntegrationTest extends ContractIntegrationTestBase {
   }
 
   @Test
+  void 기본값을_그대로_저장하면_바꾼_것으로_보지_않아_아직_보내지_않은_단계를_보낸다() throws Exception {
+    long ending = endingIn(20);
+    long moving = contract(today().plusDays(5), today().plusYears(2));
+    interim(moving, today().plusDays(3));
+    changed("LEASE_EXPIRY", "[90,30,7]");
+    changed("INTERIM", "[1,7]");
+    changed("BALANCE", "[7,1]");
+    changed("MOVE_IN", "[7,1]");
+
+    expiryNotices.publishDue();
+    scheduleNotices.publishDue();
+
+    assertThat(expiry(ending)).isEqualTo(1);
+    assertThat(scheduled(moving, "")).isEqualTo(3);
+    assertThat(
+            longValue("SELECT count(*) FROM contract_notice_timing WHERE office_id = ?", officeId))
+        .isZero();
+  }
+
+  @Test
   void 바꾼_뒤에_정정한_계약은_새_날짜의_현재_단계를_한_번_받는다() throws Exception {
     long id = endingIn(40);
     changed("LEASE_EXPIRY", "[60]");
