@@ -318,9 +318,8 @@ public class PropertyPhotoService {
   }
 
   public void delete(StaffPrincipal principal, Long propertyId, Long photoId) {
-    List<PendingPhoto> deleted =
-        List.of(writes.execute(status -> remove(principal, propertyId, photoId)));
-    files.deleteEnqueued(deleted);
+    PendingPhoto deleted = writes.execute(status -> remove(principal, propertyId, photoId));
+    files.deleteEnqueued(List.of(deleted));
   }
 
   private PendingPhoto remove(StaffPrincipal principal, Long propertyId, Long photoId) {
