@@ -148,9 +148,17 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           import xml.etree.ElementTree as et
-          total = bad = 0
+          total = bad = skipped = 0
           for p in sorted(Path("build/test-results/test").glob("TEST-*.xml")):
-              for c in et.parse(p).getroot().findall("testcase"):
+              suite = et.parse(p).getroot()
+              cases = suite.findall("testcase")
+              if int(suite.get("tests", "-1")) != len(cases):
+                  raise SystemExit("Incomplete per-method results.")
+              for c in cases:
+                  if c.find("skipped") is not None:
+                      skipped += 1
+                      print("SKIPPED", c.get("classname"), c.get("name"))
+                      continue
                   total += 1
                   for tag in ("failure", "error"):
                       n = c.find(tag)
@@ -158,5 +166,7 @@ jobs:
                           bad += 1
                           print("FAILED", c.get("classname"), c.get("name"))
                           print("\n".join((n.text or "").splitlines()[:25]))
-          print("executed", total, "failed", bad)
+          print("executed", total, "failed", bad, "skipped", skipped)
+          if not total or bad:
+              raise SystemExit(1)
           PY

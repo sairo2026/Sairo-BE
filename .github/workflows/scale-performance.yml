@@ -337,4 +337,4 @@ jobs:
         with:
           name: csv-overlap-results
           path: publish
-          if-no-files-found: warn
+          if-no-files-found: error

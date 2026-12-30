@@ -82,6 +82,7 @@ jobs:
       - name: Summarize Gradle test results
         if: always()
         run: |
+          set -o pipefail
           python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
           from pathlib import Path
           import xml.etree.ElementTree as et
@@ -89,11 +90,13 @@ jobs:
           reports = sorted(Path("build/test-results/test").glob("TEST-*.xml"))
           if not reports:
               print("Gradle test reports were not produced.")
-              raise SystemExit(0)
+              raise SystemExit(1)
 
           suites = [et.parse(report).getroot() for report in reports]
           counts = {key: sum(int(suite.get(key, "0")) for suite in suites)
                     for key in ("tests", "failures", "errors", "skipped")}
+          if counts["tests"] <= counts["skipped"]:
+              raise SystemExit("No Gradle tests executed.")
           print(f"Gradle test reports: {len(suites)} suites, " +
                 ", ".join(f"{key}={count}" for key, count in counts.items()))
           for suite in suites:
@@ -112,6 +115,13 @@ jobs:
                           if case.find(tag) is not None:
                               result = tag
                       writer.writerow([case.get("classname"), case.get("name"), result, case.get("time")])
+          if counts["tests"] != sum(len(suite.findall("testcase")) for suite in suites):
+              raise SystemExit("Incomplete per-method results.")
+          if counts["failures"] or counts["errors"] or any(
+              case.find("failure") is not None or case.find("error") is not None
+              for suite in suites for case in suite.findall("testcase")
+          ):
+              raise SystemExit("Failed Gradle tests.")
           PY
 
       - name: Upload per-method test results
@@ -120,7 +130,7 @@ jobs:
         with:
           name: test-cases
           path: build/test-cases/test-cases.csv
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 30
 
       - name: Build runtime image
