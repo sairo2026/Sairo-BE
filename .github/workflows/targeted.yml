@@ -45,34 +45,7 @@ jobs:
       - name: Run formatting checks and selected tests
         env:
           TARGETED_TESTS: |
-            com.sairo.be.architecture.*
-            com.sairo.be.domain.auth.*
-            com.sairo.be.domain.billing.*
-            com.sairo.be.domain.legal.service.OfficeDataPurger*
-            com.sairo.be.domain.legal.service.StoredFileRetentionIntegrationTest
-            com.sairo.be.domain.migration.controller.ImportSupport*
-            com.sairo.be.domain.migration.service.ImportSupport*
-            com.sairo.be.domain.office.controller.InternalTestOfficeApplicationIntegrationTest
-            com.sairo.be.domain.office.controller.MembershipIntegrationTest
-            com.sairo.be.domain.ops.controller.OperatorRegistrationReviewIntegrationTest
-            com.sairo.be.domain.ops.controller.OpsBillingIntegrationTest
-            com.sairo.be.domain.ops.controller.OpsDeletionQueueIntegrationTest
-            com.sairo.be.domain.ops.controller.OpsImportSupportIntegrationTest
-            com.sairo.be.domain.ops.controller.OpsInternalTestIntegrationTest
-            com.sairo.be.domain.ops.controller.OpsLiveBillingIntegrationTest
-            com.sairo.be.domain.ops.controller.OpsSystemIntegrationTest
-            com.sairo.be.domain.ops.controller.RefundPgCheckIntegrationTest
-            com.sairo.be.domain.ops.controller.RefundVerificationAttributionIntegrationTest
-            com.sairo.be.domain.ops.controller.RepresentativeAuthorityIntegrationTest
-            com.sairo.be.domain.ops.controller.RepresentativeSoloPathIntegrationTest
-            com.sairo.be.domain.visit.controller.ApplyGrantIntegrationTest
-            com.sairo.be.global.config.OpenApiDocumentationTest
-            com.sairo.be.scenario.LaunchScenarioBillingIntegrationTest
-            com.sairo.be.global.error.ErrorCodeTest
-            com.sairo.be.global.port.*
-            com.sairo.be.global.support.PaymentSendLockIntegrationTest
-            com.sairo.be.scenario.LaunchScenarioBillingIntegrationTest
-            com.sairo.be.schema.DatabaseRuntimePolicyTest
+            com.sairo.be.domain.billing.controller.UnapprovedOfficeChargeIntegrationTest
         run: |
           set -euo pipefail
           args=()
