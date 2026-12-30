@@ -302,9 +302,13 @@ public class BillingChargeService {
     int recovered = 0;
     for (BillingInvoice invoice : invoiceRepository.findByStatus(InvoiceStatus.PROCESSING)) {
       Long invoiceId = invoice.getId();
-      if (Boolean.TRUE.equals(
-          transactionTemplate.execute(status -> markStaleAsVerifying(invoiceId, threshold)))) {
-        recovered++;
+      try {
+        if (Boolean.TRUE.equals(
+            transactionTemplate.execute(status -> markStaleAsVerifying(invoiceId, threshold)))) {
+          recovered++;
+        }
+      } catch (RuntimeException e) {
+        log.error("오래된 처리 중 결제를 보류로 넘기지 못했습니다. invoiceId={}", invoiceId, e);
       }
     }
     return recovered;
@@ -313,19 +317,20 @@ public class BillingChargeService {
   private void recordMissingHoldEntries() {
     for (HeldChargeOrders.Order order : heldOrders.all()) {
       if (order.entryId() == null) {
-        transactionTemplate.executeWithoutResult(
-            status -> {
-              advisoryLock.lockForTransaction("billing:subscription:" + order.subscriptionId());
-              if (heldOrders.byOrder(order.orderId()).isPresent()) {
-                heldOrders.open(
-                    order.orderId(),
-                    order.invoiceId(),
-                    order.officeId(),
-                    order.amount(),
-                    clock.instant());
-              }
-            });
+        try {
+          transactionTemplate.executeWithoutResult(status -> recordMissingHoldEntry(order));
+        } catch (RuntimeException e) {
+          log.error("보류한 결제의 대사 기록을 채우지 못했습니다. invoiceId={}", order.invoiceId(), e);
+        }
       }
+    }
+  }
+
+  private void recordMissingHoldEntry(HeldChargeOrders.Order order) {
+    advisoryLock.lockForTransaction("billing:subscription:" + order.subscriptionId());
+    if (heldOrders.byOrder(order.orderId()).isPresent()) {
+      heldOrders.open(
+          order.orderId(), order.invoiceId(), order.officeId(), order.amount(), clock.instant());
     }
   }
 
