@@ -180,7 +180,6 @@ public class OfficeSubprocessingConsentService {
                         event.noticeVersion(),
                         event.providerListVersion(),
                         event.copyVersion(),
-                        event.recordedByMembershipId(),
                         nameOf(event.recordedByMembershipId()),
                         TimeRules.toDisplayOffset(event.recordedAt())))
             .toList();
@@ -279,11 +278,9 @@ public class OfficeSubprocessingConsentService {
     return new Current(
         requirement.notice().version(),
         requirement.notice().body(),
-        requirement.notice().sha256(),
         TimeRules.toDisplayOffset(requirement.notice().effectiveAt()),
         requirement.providerList().version(),
         requirement.providerList().body(),
-        requirement.providerList().sha256(),
         TimeRules.toDisplayOffset(requirement.providerList().effectiveAt()));
   }
 
