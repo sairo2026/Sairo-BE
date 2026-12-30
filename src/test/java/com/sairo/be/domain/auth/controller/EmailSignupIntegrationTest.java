@@ -14,6 +14,7 @@ import com.sairo.be.global.security.TicketType;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.IssuedSession;
 import jakarta.servlet.http.Cookie;
 import java.time.Duration;
 import java.util.List;
@@ -80,8 +81,12 @@ class EmailSignupIntegrationTest extends AuthIntegrationTestBase {
             .andExpect(jsonPath("$.pendingRegistrationId").doesNotExist())
             .andExpect(jsonPath("$.removalReason").doesNotExist())
             .andReturn();
-    assertThat(AuthFlowSupport.json(result).get("userId").asLong())
-        .isEqualTo(jdbcTemplate.queryForObject("SELECT id FROM app_user", Long.class));
+    IssuedSession.assertOwnedBy(
+        mockMvc,
+        result,
+        AuthFlowSupport.json(result),
+        201,
+        jdbcTemplate.queryForObject("SELECT id FROM app_user", Long.class));
 
     Cookie session = AuthFlowSupport.sessionCookie(result);
     assertThat(session).isNotNull();
