@@ -18,11 +18,15 @@ import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.VisitIntegrationTestBase;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -534,6 +538,93 @@ class GuestEmailFeedbackStoreIntegrationTest extends VisitIntegrationTestBase {
 
     assertThat(held).containsExactly(false);
     assertThat(stubMail.sent()).anyMatch(message -> ADDRESS.equals(message.to()));
+  }
+
+  private List<Map<String, Object>> script(String name, String... replacements) throws Exception {
+    String sql;
+    try (var file = getClass().getResourceAsStream("/check/" + name + ".sql")) {
+      sql = new String(file.readAllBytes(), StandardCharsets.UTF_8);
+    }
+    for (int i = 0; i < replacements.length; i += 2) {
+      assertThat(sql).contains(replacements[i]);
+      sql = sql.replace(replacements[i], replacements[i + 1]);
+    }
+    List<Map<String, Object>> rows = new ArrayList<>();
+    try (Connection connection = jdbcTemplate.getDataSource().getConnection();
+        var statement = connection.createStatement()) {
+      boolean result = statement.execute(sql);
+      while (result || statement.getUpdateCount() != -1) {
+        if (result) {
+          var answer = statement.getResultSet();
+          var columns = answer.getMetaData();
+          while (answer.next()) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            for (int i = 1; i <= columns.getColumnCount(); i++) {
+              if (!"checked_at".equals(columns.getColumnLabel(i))) {
+                row.put(columns.getColumnLabel(i), String.valueOf(answer.getObject(i)));
+              }
+            }
+            rows.add(row);
+          }
+        }
+        result = statement.getMoreResults();
+      }
+    }
+    return rows;
+  }
+
+  @Test
+  void 배포_확인_조회는_건수를_정확히_센다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Subject active = subject(owner, ADDRESS);
+    feedback(active, ADDRESS, Outcome.COMPLAINT);
+    Subject unblocked = subject(owner, ADDRESS);
+    feedback(unblocked, ADDRESS, Outcome.COMPLAINT);
+    jdbcTemplate.update(
+        "DELETE FROM guest_email_suppression WHERE customer_id = ?", unblocked.customer());
+    Subject kept = subject(owner, ADDRESS);
+    Subject lost = subject(owner, ADDRESS);
+    for (Subject subject : List.of(kept, lost)) {
+      UUID send =
+          store
+              .reserve(subject.office(), subject.customer(), subject.link(), ADDRESS)
+              .orElseThrow();
+      store.completeSafely(send, "check-" + subject.customer(), Outcome.ACCEPTED);
+      mockMvc
+          .perform(deleteAs("/api/customers/" + subject.customer(), subject.cookie()))
+          .andExpect(status().isNoContent());
+    }
+    store.record(null, "check-" + kept.customer(), ADDRESS, Outcome.COMPLAINT);
+    Subject foreign = subject();
+    mergeAcrossOffices(active, foreign, owner);
+    jdbcTemplate.update("UPDATE customer SET phone = '1012345678' WHERE id = ?", active.customer());
+
+    assertThat(script("before").stream().map(Object::toString))
+        .containsExactly(
+            "{source=feedback, code=3, total=1, archived_customer=1, merged_customer=0,"
+                + " closed_office=0}",
+            "{source=feedback, code=7, total=3, archived_customer=1, merged_customer=0,"
+                + " closed_office=0}",
+            "{source=suppression, code=7, total=2, archived_customer=1, merged_customer=0,"
+                + " closed_office=0}");
+    assertThat(
+            script(
+                    "overlap",
+                    "timestamptz '2026-01-01 00:00:00+09'",
+                    "now() - interval '1 hour'",
+                    "timestamptz '2026-01-01 00:20:00+09'",
+                    "now() + interval '1 minute'")
+                .stream()
+                .map(Object::toString))
+        .containsExactly(
+            "{refusals_kept=2, refusals_kept_archived=1, refused_without_block=1,"
+                + " possible_losses=1, cross_office_merges=1}");
+    assertThat(script("overlap").stream().map(Object::toString))
+        .containsExactly(
+            "{refusals_kept=0, refusals_kept_archived=0, refused_without_block=1,"
+                + " possible_losses=0, cross_office_merges=1}");
+    assertThat(script("phones")).isNotEmpty();
+    System.out.println("PHONES " + script("phones"));
   }
 
   private Long sends(UUID id) {

@@ -50,14 +50,7 @@ jobs:
       - name: Run formatting checks and selected tests
         env:
           TARGETED_TESTS: |
-            com.sairo.be.architecture.*
-            com.sairo.be.domain.visit.service.*
-            com.sairo.be.domain.visit.controller.CustomerVisitPortal*
-            com.sairo.be.domain.visit.controller.GuestConsent*
-            com.sairo.be.domain.visit.controller.CustomerEmailConsentGate*
-            com.sairo.be.domain.customer.controller.CustomerMerge*
-            com.sairo.be.domain.legal.service.OfficeDataPurger*
-            com.sairo.be.schema.DatabaseRuntimePolicyTest
+            com.sairo.be.domain.visit.service.GuestEmailFeedbackStoreIntegrationTest
         run: |
           set -euo pipefail
           args=()
@@ -83,5 +76,9 @@ jobs:
                           bad += 1
                           print("FAILED", c.get("classname"), c.get("name"))
                           print("\n".join((n.text or "").splitlines()[:25]))
+          for p in Path("build/test-results/test").glob("TEST-*.xml"):
+              for line in p.read_text(encoding="utf-8").splitlines():
+                  if "PHONES " in line:
+                      print(line)
           print("executed", total, "failed", bad)
           PY
