@@ -170,6 +170,20 @@ public class HeldChargeOrders {
     insertUnlessOpen("PG_ONLY", orderId, invoiceId, officeId, null, approvedAmount, date);
   }
 
+  public boolean hasOpenApproval(String orderId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM billing_reconciliation_entry
+                 WHERE pg_order_id = :order AND refund_request_id IS NULL
+                   AND status = 'PG_ONLY' AND resolved_at IS NULL)
+            """)
+        .param("order", orderId)
+        .query(Boolean.class)
+        .single();
+  }
+
   private boolean isSettledAsPaid(String orderId) {
     return jdbcClient
         .sql(

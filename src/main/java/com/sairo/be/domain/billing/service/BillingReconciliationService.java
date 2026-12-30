@@ -14,6 +14,8 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -147,7 +149,7 @@ public class BillingReconciliationService {
   private void recordEntries(LocalDate businessDate, List<Entry> entries) {
     lockSubscriptions(
         entries.stream()
-            .filter(BillingReconciliationService::isApprovalOfFailedCharge)
+            .filter(entry -> isApprovalOfFailedCharge(entry) || closesFailedCharge(entry))
             .map(Entry::invoiceId)
             .distinct()
             .toList());
@@ -155,7 +157,7 @@ public class BillingReconciliationService {
       if (isApprovalOfFailedCharge(entry)) {
         heldOrders.approvalFound(
             entry.orderId(), entry.invoiceId(), entry.officeId(), entry.pgAmount(), businessDate);
-      } else {
+      } else if (!closesFailedCharge(entry) || !heldOrders.hasOpenApproval(entry.orderId())) {
         insert(businessDate, entry);
       }
     }
@@ -179,6 +181,24 @@ public class BillingReconciliationService {
     return "PG_ONLY".equals(entry.status())
         && entry.invoiceId() != null
         && entry.refundId() == null;
+  }
+
+  private static boolean closesFailedCharge(Entry entry) {
+    return "MATCHED".equals(entry.status())
+        && entry.invoiceId() != null
+        && entry.refundId() == null
+        && entry.internalAmount() == null;
+  }
+
+  private static List<Entry> withoutClosingApproved(List<Entry> entries) {
+    Set<String> approved =
+        entries.stream()
+            .filter(BillingReconciliationService::isApprovalOfFailedCharge)
+            .map(Entry::orderId)
+            .collect(Collectors.toSet());
+    return entries.stream()
+        .filter(entry -> !closesFailedCharge(entry) || !approved.contains(entry.orderId()))
+        .toList();
   }
 
   private boolean cancelledAndReleased(Entry entry) {
@@ -219,7 +239,7 @@ public class BillingReconciliationService {
               : lookup(refund.orderId(), refund.provenance());
       entries.add(refundEntry(refund, snapshot));
     }
-    return distinct(entries);
+    return withoutClosingApproved(distinct(entries));
   }
 
   /** 한 대사 안에서 같은 주문·환불·상태·금액의 항목은 한 번만 남긴다. 31일 재조회와 확인 중 재조회가 같은 차이를 함께 찾을 수 있다. */

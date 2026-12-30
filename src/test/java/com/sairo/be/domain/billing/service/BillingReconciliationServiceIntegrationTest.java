@@ -21,6 +21,8 @@ import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 
 /**
@@ -493,6 +495,34 @@ class BillingReconciliationServiceIntegrationTest extends AuthIntegrationTestBas
     assertThat(entries(BUSINESS_DATE))
         .extracting(row -> row.get("pg_order_id") + ":" + row.get("status"))
         .containsExactly("ORDER-V8:MATCHED");
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void PG에_승인이_남아_있는_실패한_주문은_확인_중_재조회가_실패해도_일치로_닫지_않는다(boolean foundEarlier) {
+    long failed = invoice(33_000);
+    attempt(failed, "FAILED", "ORDER-V7", DAY_START.minus(Duration.ofDays(3)));
+    String insert =
+        "INSERT INTO billing_reconciliation_entry (business_date, source_type, pg_order_id,"
+            + " invoice_id, office_id, internal_amount, pg_amount, status) VALUES"
+            + " (DATE '2027-01-03', 'PG_QUERY', 'ORDER-V7', ?, ?, NULL, ?, ?)";
+    jdbcTemplate.update(insert, failed, owner.office().getId(), null, "VERIFYING");
+    if (foundEarlier) {
+      jdbcTemplate.update(insert, failed, owner.office().getId(), 33_000L, "PG_ONLY");
+    } else {
+      gateway.recordListedTransaction(
+          "ORDER-V7", "DONE", 33_000, DAY_START.plus(Duration.ofHours(1)));
+    }
+
+    assertThat(reconciliationService.run(BUSINESS_DATE)).isTrue();
+
+    assertThat(count("SELECT count(*) FROM billing_reconciliation_entry WHERE status = 'MATCHED'"))
+        .isZero();
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_reconciliation_entry WHERE pg_order_id = 'ORDER-V7'"
+                    + " AND status = 'PG_ONLY' AND resolved_at IS NULL"))
+        .isEqualTo(1);
   }
 
   @Test

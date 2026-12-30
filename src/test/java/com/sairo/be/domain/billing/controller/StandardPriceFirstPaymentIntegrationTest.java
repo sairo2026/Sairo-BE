@@ -1516,6 +1516,28 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertThat(stoppedMails(mails).getFirst()).contains("발생 후 복구", "자동 갱신을 멈췄던 건입니다");
   }
 
+  @Test
+  void anOlderRunRecordThatMayHaveSkippedTheMailDoesNotCountAsAnnounced() {
+    Office office = readyToPay();
+    approvedAfter(office, Duration.ofDays(34));
+    long incident = onlyStoppedIncident(office, "DETECTED");
+    jdbcTemplate.update(
+        "INSERT INTO system_job_run (job_name, idempotency_key, status) VALUES"
+            + " ('billing-reconciliation-alert', ?, 'SUCCESS')",
+        "recon-alert:LATE_FIRST_PAYMENT_RENEWAL_STOPPED:subscription:"
+            + office.subscriptionId()
+            + ":HIGH:"
+            + incident
+            + ":1");
+    end(office);
+    List<MailMessage> mails = new ArrayList<>();
+
+    alertsMailing(mails::add).scan(clock.instant());
+
+    assertThat(stoppedMails(mails)).hasSize(1);
+    assertThat(stoppedMails(mails).getFirst()).contains("발생 후 복구", "자동 갱신을 멈췄던 건입니다");
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void aStoppedRenewalKeepsItsReasonEvenWhenTheSummaryWasEdited(boolean cleared) {
@@ -1554,7 +1576,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     JdbcClient unreadable = mock(JdbcClient.class, delegatesTo(jdbcClient));
     doThrow(new QueryTimeoutException("history"))
         .when(unreadable)
-        .sql(contains("starts_with(idempotency_key"));
+        .sql(contains("idempotency_key = :delivered"));
     List<MailMessage> mails = new ArrayList<>();
 
     new ReconciliationAlertService(
