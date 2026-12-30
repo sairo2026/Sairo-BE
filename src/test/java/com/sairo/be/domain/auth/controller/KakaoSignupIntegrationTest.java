@@ -69,6 +69,8 @@ class KakaoSignupIntegrationTest extends AuthIntegrationTestBase {
             .andExpect(status().isCreated())
             .andExpect(jsonPath("$.accessCondition").value("PRE_VERIFICATION"))
             .andReturn();
+    assertThat(AuthFlowSupport.json(result).get("userId").asLong())
+        .isEqualTo(jdbcTemplate.queryForObject("SELECT id FROM app_user", Long.class));
 
     Map<String, Object> user =
         jdbcTemplate.queryForMap(

@@ -80,6 +80,8 @@ class EmailSignupIntegrationTest extends AuthIntegrationTestBase {
             .andExpect(jsonPath("$.pendingRegistrationId").doesNotExist())
             .andExpect(jsonPath("$.removalReason").doesNotExist())
             .andReturn();
+    assertThat(AuthFlowSupport.json(result).get("userId").asLong())
+        .isEqualTo(jdbcTemplate.queryForObject("SELECT id FROM app_user", Long.class));
 
     Cookie session = AuthFlowSupport.sessionCookie(result);
     assertThat(session).isNotNull();
