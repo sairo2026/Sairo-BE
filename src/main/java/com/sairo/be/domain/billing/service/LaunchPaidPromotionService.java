@@ -438,6 +438,7 @@ public class LaunchPaidPromotionService {
       }
       return status(owner, null);
     }
+    context.requireOfficeNotRevoked(officeId);
     VerifiedEmailRequirement.require(jdbc, owner.userId());
     Instant now = now();
     Snapshot snapshot = policies.snapshot(now);
@@ -671,6 +672,7 @@ public class LaunchPaidPromotionService {
     locks.lockForTransaction("billing:subscription:" + subscription.getId());
     context.lockOpeningForTransaction(officeId);
     locks.lockForTransaction(BillingKeyService.lockKey(officeId));
+    context.requireOfficeNotRevoked(officeId);
     boolean reconsent = paidStatus(subscription) && contract.benefitRecorded();
     Instant now = now();
     boolean renewalConsentWindow = reconsent && renewalConsentWindow(contract, now);

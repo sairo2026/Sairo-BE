@@ -1,5 +1,6 @@
 package com.sairo.be.domain.billing.service;
 
+import com.sairo.be.domain.billing.entity.BillingCustomer;
 import com.sairo.be.domain.billing.entity.Subscription;
 import com.sairo.be.domain.billing.entity.SubscriptionPlan;
 import com.sairo.be.domain.billing.entity.SubscriptionStatus;
@@ -28,6 +29,7 @@ public class BillingContextService {
   private final Set<Long> launchPaidPromotionTestOfficeIds;
   private final boolean legacyPurchaseEnabled;
   private final LiveBillingOpenings openings;
+  private final boolean revokedOfficeSettlementEnabled;
 
   public BillingContextService(
       SubscriptionRepository subscriptionRepository,
@@ -80,6 +82,27 @@ public class BillingContextService {
         null);
   }
 
+  public BillingContextService(
+      SubscriptionRepository subscriptionRepository,
+      BillingQueryRepository queryRepository,
+      Clock clock,
+      boolean generalFirstPaidEnabled,
+      boolean launchPaidPromotionEnabled,
+      List<Long> launchPaidPromotionTestOfficeIds,
+      boolean legacyPurchaseEnabled,
+      LiveBillingOpenings openings) {
+    this(
+        subscriptionRepository,
+        queryRepository,
+        clock,
+        generalFirstPaidEnabled,
+        launchPaidPromotionEnabled,
+        launchPaidPromotionTestOfficeIds,
+        legacyPurchaseEnabled,
+        openings,
+        false);
+  }
+
   @Autowired
   public BillingContextService(
       SubscriptionRepository subscriptionRepository,
@@ -92,8 +115,11 @@ public class BillingContextService {
       @Value("${sairo.billing.launch-paid-promotion-test-office-ids:}")
           List<Long> launchPaidPromotionTestOfficeIds,
       @Value("${sairo.billing.legacy-purchase-enabled:true}") boolean legacyPurchaseEnabled,
-      LiveBillingOpenings openings) {
+      LiveBillingOpenings openings,
+      @Value("${sairo.billing.revoked-office-settlement-enabled:false}")
+          boolean revokedOfficeSettlementEnabled) {
     this.openings = openings;
+    this.revokedOfficeSettlementEnabled = revokedOfficeSettlementEnabled;
     this.subscriptionRepository = subscriptionRepository;
     this.queryRepository = queryRepository;
     this.clock = clock;
@@ -186,6 +212,18 @@ public class BillingContextService {
       return;
     }
     requireLegacyPurchaseAvailable(subscription);
+  }
+
+  void requireOfficeNotRevoked(Long officeId) {
+    if (revokedOfficeSettlementEnabled && queryRepository.purchaseStoppedByRevocation(officeId)) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
+  }
+
+  boolean cardUsable(BillingCustomer customer) {
+    return customer.hasBillingKey()
+        && !(revokedOfficeSettlementEnabled
+            && queryRepository.cardPredatesResumption(customer.getOfficeId()));
   }
 
   boolean generalFirstPaidOpenFor(Long officeId) {

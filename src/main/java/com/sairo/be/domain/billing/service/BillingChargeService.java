@@ -708,6 +708,7 @@ public class BillingChargeService {
     advisoryLock.lockSharedForTransaction(InternalTestOffices.LOCK_PREFIX + invoice.getOfficeId());
     if (mode == ScheduledMode.NONE) {
       liveChargingGuard.requireOfficeAllowed(invoice.getOfficeId());
+      context.requireOfficeNotRevoked(invoice.getOfficeId());
     } else {
       liveChargingGuard.requireScheduledChargeAllowed(
           invoice.getOfficeId(), mode == ScheduledMode.FIRST);
@@ -770,7 +771,7 @@ public class BillingChargeService {
     BillingCustomer customer =
         customerRepository
             .findByOfficeId(invoice.getOfficeId())
-            .filter(BillingCustomer::hasBillingKey)
+            .filter(context::cardUsable)
             .orElseThrow(() -> new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED));
     PgRoute route = chargeRoute(customer.billingKeyProvenance(), invoiceId);
     BillingChargeAttempt attempt =

@@ -645,6 +645,7 @@ LAUNCH_ENV_LINES=$(jq -er --arg routing "${TOSS_LIVE_ROUTING_ENABLED}" --arg cha
   "SAIRO_BILLING_LIVE_BILLING_TEST_OFFICE_IDS=\(test_office_ids("liveBillingTestOfficeIds"))",
   "SAIRO_BILLING_REFUND_SUBSCRIPTION_END_ENABLED=\(allowed("refundSubscriptionEndEnabled"))",
   "SAIRO_BILLING_HELD_ORDER_RELEASE_ENABLED=\(allowed("heldOrderReleaseEnabled"))",
+  "SAIRO_BILLING_REVOKED_OFFICE_SETTLEMENT_ENABLED=\(allowed("revokedOfficeSettlementEnabled"))",
   "SAIRO_BILLING_INTERNAL_TEST_OFFICE_CLASSIFIABLE_IDS=\(test_office_ids("internalTestOfficeClassifiableIds"))",
   "SAIRO_BILLING_LAUNCH_CONVERSION_NOTICE_ENABLED=\(allowed("launchConversionNoticeEnabled"))",
   "SAIRO_BILLING_LAUNCH_PAID_PROMOTION_STATEMENT_VERSION=\(statement_version("launchPaidPromotionStatementVersion"))",

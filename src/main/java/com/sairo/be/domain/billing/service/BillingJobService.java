@@ -186,7 +186,7 @@ public class BillingJobService {
     runReconciliation();
     runRefundVerification();
     runLateApprovalRefundSweep();
-    authSuspensionService.expireSuspensions(now);
+    authSuspensionService.settleRevokedOffices();
     runDailyReconciliation(now);
   }
 

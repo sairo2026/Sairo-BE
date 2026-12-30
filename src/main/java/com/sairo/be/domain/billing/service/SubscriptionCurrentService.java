@@ -242,7 +242,7 @@ public class SubscriptionCurrentService {
             hasPrice
                 && hasValidConsent(subscription, consentAmount)
                 && !needsConsentForThisCard(subscription, contract),
-            hasBillingKey,
+            customer.filter(context::cardUsable).isPresent(),
             legacyPurchaseAvailable,
             blockedReason == null,
             blockedReason == null ? null : blockedReason.name()),

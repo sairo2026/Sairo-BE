@@ -3,6 +3,9 @@ package com.sairo.be.domain.billing.service;
 import com.sairo.be.domain.billing.repository.ApprovalsAfterCancellation;
 import com.sairo.be.domain.billing.repository.HeldChargeOrders;
 import com.sairo.be.domain.billing.repository.LateFirstPayments;
+import com.sairo.be.domain.billing.repository.RevokedOfficeSettlements;
+import com.sairo.be.domain.billing.repository.RevokedOfficeSettlements.RevokedOffice;
+import com.sairo.be.domain.billing.repository.RevokedOfficeSettlements.State;
 import com.sairo.be.domain.billing.repository.UnapprovedOfficeCharges;
 import com.sairo.be.global.port.MailDeliveryException;
 import com.sairo.be.global.port.MailSender;
@@ -21,6 +24,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -95,6 +99,7 @@ public class ReconciliationAlertService {
     OFFICE_NOT_APPROVED_CHARGE_STOPPED,
     OFFICE_REVOKED_HANDLING_REQUIRED,
     PAYMENT_APPROVED_AFTER_CANCELLATION,
+    OFFICE_REVOKED_DECISION_NEEDED,
     JOB_FAILED,
     JOB_REPEATED_FAILURE,
     JOB_MISSING,
@@ -118,13 +123,27 @@ public class ReconciliationAlertService {
   private final HeldChargeOrders heldOrders;
   private final MailSender mailSender;
   private final String alertEmail;
+  private final boolean revokedOfficeSettlementEnabled;
 
   public ReconciliationAlertService(
       JdbcClient jdbcClient,
       SystemJobRunService jobRunService,
       PaymentGatewayRouter paymentGatewayRouter,
       MailSender mailSender,
-      @Value("${sairo.ops.alert-email:}") String alertEmail) {
+      String alertEmail) {
+    this(jdbcClient, jobRunService, paymentGatewayRouter, mailSender, alertEmail, false);
+  }
+
+  @Autowired
+  public ReconciliationAlertService(
+      JdbcClient jdbcClient,
+      SystemJobRunService jobRunService,
+      PaymentGatewayRouter paymentGatewayRouter,
+      MailSender mailSender,
+      @Value("${sairo.ops.alert-email:}") String alertEmail,
+      @Value("${sairo.billing.revoked-office-settlement-enabled:false}")
+          boolean revokedOfficeSettlementEnabled) {
+    this.revokedOfficeSettlementEnabled = revokedOfficeSettlementEnabled;
     this.jdbcClient = jdbcClient;
     this.jobRunService = jobRunService;
     this.paymentGatewayRouter = paymentGatewayRouter;
@@ -341,6 +360,7 @@ public class ReconciliationAlertService {
     chargesStoppedByUnapprovedOffice(now, alerts);
     revokedOffices(alerts);
     approvalsAfterCancellation(now, alerts);
+    revokedOfficeDecisions(now, alerts);
     jobAlerts(now, alerts);
     return alerts;
   }
@@ -475,6 +495,24 @@ public class ReconciliationAlertService {
               Severity.HIGH,
               "invoice:" + approval.invoiceId(),
               approval.detail()));
+    }
+  }
+
+  private void revokedOfficeDecisions(Instant now, List<Alert> alerts) {
+    for (RevokedOffice revoked : new RevokedOfficeSettlements(jdbcClient).all()) {
+      if (!revokedOfficeSettlementEnabled && revoked.state() != State.SUSPENDED) {
+        continue;
+      }
+      revoked
+          .decisionNeeded(now, AuthSuspensionService.REAUTH_WINDOW)
+          .ifPresent(
+              detail ->
+                  alerts.add(
+                      new Alert(
+                          Type.OFFICE_REVOKED_DECISION_NEEDED,
+                          Severity.HIGH,
+                          "office:" + revoked.officeId(),
+                          detail + ". 사무소 " + revoked.officeId())));
     }
   }
 
