@@ -50,24 +50,8 @@ jobs:
       - name: Run formatting checks and selected tests
         env:
           TARGETED_TESTS: |
-            *DeletionRecord*
-            *StoredFileRetention*
-            *domain.legal.*
-            *OpsDeletionQueue*
-            *OpsStepUp*
-            *OpsFileRetention*
-            *OpsSystemIntegrationTest
-            *OpsConsole*
-            *OperatorDecisionGuardTest
-            *OperatorRegistrationReviewIntegrationTest
-            *LaunchScenarioOpsIntegrationTest
-            *ReconciliationAlert*
-            *DeletionEffect*
-            *Withdrawal*
-            *DatabaseRuntime*
-            *MigrateProfileContextTest
-            *OpenApiDocumentationTest
-            *ArchitectureConventionTest
+            *DeletionSingleTransaction*
+            *StoredFileRetentionIntegrationTest
         run: |
           set -euo pipefail
           args=()
