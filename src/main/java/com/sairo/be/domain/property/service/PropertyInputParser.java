@@ -55,6 +55,10 @@ public final class PropertyInputParser {
 
   private PropertyInputParser() {}
 
+  public static boolean accepts(String field) {
+    return COMMON_KEYS.contains(field);
+  }
+
   public static Parsed parseCreate(JsonNode body) {
     requireObject(body);
     rejectUnknown(body, Set.of("categoryId"));

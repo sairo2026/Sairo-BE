@@ -73,7 +73,10 @@ public class OfficeDataPurger {
               "primary_customer_id IN " + CUST + " OR merged_customer_id IN " + CUST,
               null),
           new Step("customer_property_interest", "office_id = :o", null),
+          new Step("bulk_job", "office_id = :o", null),
+          new Step("export_audit_event", "office_id = :o", null),
           new Step("export_job", "office_id = :o", "file_object_key"),
+          new Step("export_schedule", "office_id = :o", null),
           new Step("import_mapping_item", "mapping_version_id IN " + MAPV, null),
           new Step("import_record_link", "office_id = :o", null),
           new Step("import_row_result", "office_id = :o", null),
@@ -123,6 +126,12 @@ public class OfficeDataPurger {
           new Step("customer_demand_condition", "customer_id IN " + CUST, null),
           new Step("import_mapping_version", "office_id = :o", null),
           new Step("import_batch", "office_id = :o", "file_object_key"),
+          new Step(
+              "import_upload_part",
+              "upload_id IN (SELECT id FROM import_upload WHERE office_id = :o)",
+              "object_key"),
+          new Step("import_upload", "office_id = :o", null),
+          new Step("import_session", "office_id = :o", null),
           new Step("notification", "office_id = :o", null),
           new Step("property", "office_id = :o", null),
           new Step("customer", "office_id = :o", null));

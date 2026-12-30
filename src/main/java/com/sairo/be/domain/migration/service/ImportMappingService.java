@@ -49,6 +49,7 @@ public class ImportMappingService {
   private final ImportFileReader fileReader;
   private final HeaderMappingSuggester suggester;
   private final TransactionTemplate transactionTemplate;
+  private final ImportNewFields newFields;
 
   public ImportMappingService(
       ImportGuard guard,
@@ -57,7 +58,9 @@ public class ImportMappingService {
       ImportMappingItemRepository itemRepository,
       ImportFileReader fileReader,
       HeaderMappingSuggester suggester,
-      TransactionTemplate transactionTemplate) {
+      TransactionTemplate transactionTemplate,
+      ImportNewFields newFields) {
+    this.newFields = newFields;
     this.guard = guard;
     this.batchRepository = batchRepository;
     this.versionRepository = versionRepository;
@@ -72,7 +75,7 @@ public class ImportMappingService {
     ParsedSheet sheet = fileReader.readSelectedSheet(batch);
     List<Suggestion> suggestions =
         ImportSuggestionRefiner.refine(
-            suggester.suggest(batch.getTargetType(), sheet.headers()), sheet);
+            suggester.suggest(newFields.fields(batch.getTargetType()), sheet.headers()), sheet);
     Map<String, String> mapped = new HashMap<>();
     suggestions.forEach(item -> mapped.put(item.sourceColumn(), item.targetField()));
     if (batch.getStatus() == ImportBatchStatus.MAPPING
@@ -137,7 +140,7 @@ public class ImportMappingService {
                         item.reason(),
                         item.needsConfirmation()))
             .toList(),
-        ImportTargetFields.forType(batch.getTargetType()).stream()
+        newFields.fields(batch.getTargetType()).stream()
             .map(
                 field ->
                     new ImportMappingSuggestionResponse.AvailableTargetField(
@@ -149,7 +152,8 @@ public class ImportMappingService {
             List.of(
                 ImportTargetFields.CUSTOMER_MEMO,
                 ImportTargetFields.PROPERTY_MEMO,
-                ImportTargetFields.PROPERTY_DESCRIPTION),
+                ImportTargetFields.PROPERTY_DESCRIPTION,
+                ImportTargetFields.CONTRACT_MEMO),
             InputRules.BODY_MEMO_MAX));
   }
 
@@ -221,7 +225,7 @@ public class ImportMappingService {
       java.util.function.IntFunction<ImportMappingVersion> versionFactory) {
     validate(batch, request, sheet);
     Map<String, Double> suggested =
-        suggester.suggest(batch.getTargetType(), sheet.headers()).stream()
+        suggester.suggest(newFields.fields(batch.getTargetType()), sheet.headers()).stream()
             .collect(
                 Collectors.toMap(
                     item -> item.sourceColumn() + '\n' + item.targetField(),
@@ -263,7 +267,7 @@ public class ImportMappingService {
     List<FieldErrorItem> errors = new ArrayList<>();
     Set<String> headers = new HashSet<>(sheet.headers());
     Set<String> allowed =
-        ImportTargetFields.forType(batch.getTargetType()).stream()
+        newFields.fields(batch.getTargetType()).stream()
             .map(ImportTargetField::field)
             .collect(Collectors.toSet());
     boolean preserves = ImportTargetFields.extraInfoField(batch.getTargetType()) != null;

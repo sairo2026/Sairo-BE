@@ -44,13 +44,22 @@ public class MonthlySettlementRepository {
     return result.toString();
   }
 
+  public Optional<StoredSettlement> find(Long officeId, YearMonth month) {
+    return read(officeId, month, "");
+  }
+
   public Optional<StoredSettlement> lock(Long officeId, YearMonth month) {
+    return read(officeId, month, " FOR UPDATE");
+  }
+
+  private Optional<StoredSettlement> read(Long officeId, YearMonth month, String locking) {
     return jdbcClient
         .sql(
             "SELECT "
                 + COLUMNS
                 + ", generated_at FROM monthly_settlement WHERE office_id = :office AND"
-                + " year_month = :month FOR UPDATE")
+                + " year_month = :month"
+                + locking)
         .param("office", officeId)
         .param("month", Date.valueOf(month.atDay(1)))
         .query(

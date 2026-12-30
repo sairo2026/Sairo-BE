@@ -1,0 +1,68 @@
+package com.sairo.be.global.port;
+
+import io.swagger.v3.oas.annotations.media.Schema;
+import java.io.InputStream;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Set;
+import org.springframework.web.multipart.MultipartFile;
+
+public interface PartUploads {
+
+  enum Kind {
+    CONTRACT_DOCUMENT(20, "contracts/", Set.of("pdf", "jpg", "jpeg", "png")),
+    REGISTRATION_EVIDENCE(
+        10, "office-registration/", Set.of("pdf", "jpg", "jpeg", "png", "gif", "webp"));
+
+    private final int maxMegabytes;
+    private final String keyPrefix;
+    private final Set<String> extensions;
+
+    Kind(int maxMegabytes, String keyPrefix, Set<String> extensions) {
+      this.maxMegabytes = maxMegabytes;
+      this.keyPrefix = keyPrefix;
+      this.extensions = extensions;
+    }
+
+    public int maxMegabytes() {
+      return maxMegabytes;
+    }
+
+    public String keyPrefix() {
+      return keyPrefix;
+    }
+
+    public Set<String> extensions() {
+      return extensions;
+    }
+  }
+
+  record Target(Kind kind, long subjectId, long userId, Long officeId, Long membershipId) {}
+
+  @Schema(name = "PartUploadStart")
+  record Start(
+      String fileName, Long size, @Schema(description = "파일 전체의 소문자 64자리 SHA-256") String sha256) {}
+
+  @Schema(name = "PartUploadProgress")
+  record Progress(
+      long uploadId,
+      @Schema(allowableValues = {"UPLOADING", "COMPLETED", "CANCELLED"}) String status,
+      long size,
+      int partBytes,
+      int partCount,
+      List<Integer> receivedParts,
+      @Schema(nullable = true, description = "이때까지 이어서 보내지 않으면 받은 조각을 지운다")
+          OffsetDateTime expiresAt) {}
+
+  Progress start(Target target, Start request);
+
+  Progress progress(Target target, long uploadId);
+
+  void receive(Target target, long uploadId, int index, InputStream body, long length);
+
+  void cancel(Target target, long uploadId);
+
+  MultipartFile read(Target target, long uploadId);
+
+  void finish(Target target, long uploadId);
+}

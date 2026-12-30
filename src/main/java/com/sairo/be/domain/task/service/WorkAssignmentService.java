@@ -109,6 +109,35 @@ public class WorkAssignmentService {
         () -> doClaim(principal, taskId, expectedVersion));
   }
 
+  @Transactional
+  public boolean assignInBulk(
+      StaffPrincipal principal,
+      String type,
+      long id,
+      long version,
+      long to,
+      boolean onlyUnassigned) {
+    if (!eligible(principal.officeId(), to, type)) {
+      throw new BusinessException(ErrorCode.INVALID_REQUEST);
+    }
+    Target target = lockUsable(principal, new Ref(type, id, version));
+    if (target.assignee() != null && (onlyUnassigned || target.assignee() == to)) {
+      return false;
+    }
+    Instant now = clock.instant();
+    repository.setAssignee(principal.officeId(), type, id, to, now);
+    events.recordAssignment(
+        principal.officeId(),
+        type,
+        id,
+        "ASSIGN",
+        target.assignee(),
+        to,
+        principal.membershipId(),
+        now);
+    return true;
+  }
+
   private ChangeResult doReassign(StaffPrincipal principal, Long to, List<Ref> items) {
     Member recipient =
         repository

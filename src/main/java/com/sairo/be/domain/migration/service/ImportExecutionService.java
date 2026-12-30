@@ -14,9 +14,11 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.AdvisoryLock;
-import com.sairo.be.global.support.AfterCommit;
+import java.time.Clock;
 import java.time.Instant;
+import java.util.function.Consumer;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -28,9 +30,10 @@ public class ImportExecutionService {
   private final ImportGuard guard;
   private final ImportBatchRepository batchRepository;
   private final ImportRowResultRepository rowResultRepository;
-  private final ImportQuotaService quotaService;
-  private final ImportJobExecutor jobExecutor;
-  private final ImportRunService runService;
+  private final ImportTechnicalProtection technicalProtection;
+  private final ImportRunDispatcher dispatcher;
+  private final ImportRunTransactions transactions;
+  private final Clock clock;
   private final AdvisoryLock advisoryLock;
 
   private final OfficeConsentRestriction consentRestriction;
@@ -40,9 +43,10 @@ public class ImportExecutionService {
       ImportGuard guard,
       ImportBatchRepository batchRepository,
       ImportRowResultRepository rowResultRepository,
-      ImportQuotaService quotaService,
-      ImportJobExecutor jobExecutor,
-      ImportRunService runService,
+      ImportTechnicalProtection technicalProtection,
+      ImportRunDispatcher dispatcher,
+      ImportRunTransactions transactions,
+      Clock clock,
       AdvisoryLock advisoryLock,
       OfficeConsentRestriction consentRestriction,
       ImportFileReader fileReader) {
@@ -51,9 +55,10 @@ public class ImportExecutionService {
     this.guard = guard;
     this.batchRepository = batchRepository;
     this.rowResultRepository = rowResultRepository;
-    this.quotaService = quotaService;
-    this.jobExecutor = jobExecutor;
-    this.runService = runService;
+    this.technicalProtection = technicalProtection;
+    this.dispatcher = dispatcher;
+    this.transactions = transactions;
+    this.clock = clock;
     this.advisoryLock = advisoryLock;
   }
 
@@ -77,22 +82,22 @@ public class ImportExecutionService {
     }
     guard.requireFileAvailable(batch);
     guard.requireVersionIfPresent(batch, expectedVersion);
-    quotaService.requireAvailable(principal.officeId());
-    quotaService.requireExecutionSlot(principal.officeId());
+    guard.requireTypeAllowed(principal, batch.getTargetType());
+    technicalProtection.requireExecutionSlot(principal.officeId());
     fileReader.requireNoSensitiveMapping(fileReader.latestMapping(batch));
     if (managingMembershipId != null
-        && (managingMembershipId <= 0 || batch.getTargetType() != ImportTargetType.PROPERTY)) {
+        && (managingMembershipId <= 0 || batch.getTargetType() == ImportTargetType.CUSTOMER)) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
-    batch.startExecution();
+    if (managingMembershipId != null) {
+      batch.assignTo(managingMembershipId);
+    } else {
+      batch.assignTo(principal.role() == StaffRole.DEPUTY ? null : principal.membershipId());
+    }
+    batch.startExecution(principal.membershipId(), managingMembershipId, null, clock.instant());
     ImportBatch saved = batchRepository.saveAndFlush(batch);
     Instant generation = batchRepository.findUpdatedAtById(batchId);
-    AfterCommit.run(
-        () ->
-            jobExecutor.submit(
-                () ->
-                    runService.run(
-                        batchId, principal, false, null, generation, managingMembershipId)));
+    dispatcher.dispatch(batchId, principal, false, null, generation, managingMembershipId);
     return ImportBatchMapper.toExecute(saved);
   }
 
@@ -105,6 +110,25 @@ public class ImportExecutionService {
   @Transactional
   public ImportExecuteResponse retryFailed(
       StaffPrincipal principal, Long batchId, Long expectedVersion, Long managingMembershipId) {
+    return retry(
+        principal,
+        batchId,
+        managingMembershipId,
+        batch -> guard.requireVersionIfPresent(batch, expectedVersion));
+  }
+
+  @Transactional
+  public ImportExecuteResponse retryConfirmed(
+      StaffPrincipal principal, Long batchId, long version, Long managingMembershipId) {
+    return retry(
+        principal, batchId, managingMembershipId, batch -> guard.requireVersion(batch, version));
+  }
+
+  private ImportExecuteResponse retry(
+      StaffPrincipal principal,
+      Long batchId,
+      Long managingMembershipId,
+      Consumer<ImportBatch> versionCheck) {
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     advisoryLock.lockForTransaction("import-quota:" + principal.officeId());
     ImportBatch batch = guard.lock(principal.officeId(), batchId);
@@ -115,7 +139,7 @@ public class ImportExecutionService {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     guard.requireFileAvailable(batch);
-    guard.requireVersionIfPresent(batch, expectedVersion);
+    versionCheck.accept(batch);
     long finished =
         rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SUCCEEDED)
             + rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SKIPPED);
@@ -123,20 +147,36 @@ public class ImportExecutionService {
     if (total - finished <= 0) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    quotaService.requireExecutionSlot(principal.officeId());
+    guard.requireTypeAllowed(principal, batch.getTargetType());
+    technicalProtection.requireExecutionSlot(principal.officeId());
     if (managingMembershipId != null
-        && (managingMembershipId <= 0 || batch.getTargetType() != ImportTargetType.PROPERTY)) {
+        && (managingMembershipId <= 0 || batch.getTargetType() == ImportTargetType.CUSTOMER)) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
-    batch.startExecution();
+    Long assignee = managingMembershipId;
+    if (assignee != null) {
+      batch.assignTo(assignee);
+    } else if (batch.getAssigneeMembershipId() != null
+        && batchRepository.canBeAssigned(principal.officeId(), batch.getAssigneeMembershipId())) {
+      assignee = batch.getAssigneeMembershipId();
+    }
+    batch.startExecution(principal.membershipId(), assignee, null, clock.instant());
     ImportBatch saved = batchRepository.saveAndFlush(batch);
     Instant generation = batchRepository.findUpdatedAtById(batchId);
-    AfterCommit.run(
-        () ->
-            jobExecutor.submit(
-                () ->
-                    runService.run(
-                        batchId, principal, true, null, generation, managingMembershipId)));
+    dispatcher.dispatch(batchId, principal, true, null, generation, assignee);
     return ImportBatchMapper.toExecute(saved);
+  }
+
+  @Transactional
+  public ImportExecuteResponse stop(StaffPrincipal principal, Long batchId, Long expectedVersion) {
+    ImportBatch batch = guard.lock(principal.officeId(), batchId);
+    guard.requirePermission(principal, batchId);
+    guard.requireNotManagedBySupport(batchId);
+    if (batch.getStatus() != ImportBatchStatus.EXECUTING) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    guard.requireVersionIfPresent(batch, expectedVersion);
+    transactions.fail(batch, ImportRunTransactions.STOPPED);
+    return ImportBatchMapper.toExecute(batch);
   }
 }

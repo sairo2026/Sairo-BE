@@ -3,13 +3,20 @@ package com.sairo.be.domain.migration.service;
 import com.sairo.be.domain.migration.repository.ExportJobJdbcRepository;
 import com.sairo.be.domain.migration.repository.ExportJobJdbcRepository.Row;
 import com.sairo.be.global.port.ObjectStorage;
+import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.support.LogMasking;
-import java.io.ByteArrayOutputStream;
+import com.sairo.be.global.support.TimeRules;
+import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.ResultSetMetaData;
+import java.sql.Timestamp;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -19,6 +26,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import lombok.extern.slf4j.Slf4j;
@@ -28,6 +36,8 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -40,74 +50,216 @@ import tools.jackson.databind.node.ObjectNode;
 public class ExportGenerationService {
 
   public static final String FAILURE_REASON = "내보내기 파일을 만들지 못했습니다.";
+  public static final String REVOKED_REASON = "권한이 바뀌어 내보내기를 멈췄습니다.";
   private static final ObjectMapper MAPPER = JsonMapper.builder().build();
   private static final byte[] BOM = {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF};
   private static final int SWEEP_LIMIT = 50;
+  private static final int FETCH_SIZE = 500;
+  private static final int MAX_ATTEMPTS = 3;
+  private static final Duration STALE = Duration.ofMinutes(5);
+  private static final Duration BEAT = Duration.ofSeconds(5);
+  private static final String TEMP_PREFIX = "sairo-export-";
+
+  private static final class Abandoned extends RuntimeException {
+    private Abandoned() {
+      super(null, null, false, false);
+    }
+  }
+
+  private final class Progress {
+    private final long jobId;
+    private final int token;
+    private Instant last = clock.instant();
+
+    private Progress(long jobId, int token) {
+      this.jobId = jobId;
+      this.token = token;
+    }
+
+    private void tick() {
+      Instant now = clock.instant();
+      if (Duration.between(last, now).compareTo(BEAT) < 0) {
+        return;
+      }
+      last = now;
+      if (!Boolean.TRUE.equals(writes.execute(status -> jobRepository.touch(jobId, token, now)))) {
+        throw new Abandoned();
+      }
+    }
+  }
 
   private record Attachment(String directory, long id, String objectKey) {}
 
   private final ExportJobJdbcRepository jobRepository;
   private final JdbcClient jdbcClient;
   private final ObjectStorage objectStorage;
-  private final TransactionTemplate transactionTemplate;
+  private final OfficeWriteRestriction writeRestriction;
+  private final ExportScheduleNotices notices;
+  private final TransactionTemplate writes;
+  private final TransactionTemplate snapshot;
   private final Clock clock;
 
   public ExportGenerationService(
       ExportJobJdbcRepository jobRepository,
       JdbcClient jdbcClient,
       ObjectStorage objectStorage,
-      TransactionTemplate transactionTemplate,
+      OfficeWriteRestriction writeRestriction,
+      ExportScheduleNotices notices,
+      PlatformTransactionManager transactionManager,
       Clock clock) {
     this.jobRepository = jobRepository;
     this.jdbcClient = jdbcClient;
     this.objectStorage = objectStorage;
-    this.transactionTemplate = transactionTemplate;
+    this.writeRestriction = writeRestriction;
+    this.notices = notices;
+    this.writes = new TransactionTemplate(transactionManager);
+    this.writes.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    this.snapshot = new TransactionTemplate(transactionManager);
+    this.snapshot.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    this.snapshot.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+    this.snapshot.setReadOnly(true);
     this.clock = clock;
   }
 
   public void generate(long jobId) {
+    Instant started = now();
+    Optional<Integer> claimed =
+        writes.execute(status -> jobRepository.claim(jobId, started, started.minus(STALE)));
+    if (claimed == null || claimed.isEmpty()) {
+      return;
+    }
+    int token = claimed.get();
+    Row job = jobRepository.findById(jobId).orElseThrow();
+    if (token > MAX_ATTEMPTS) {
+      finishFailed(job, token, FAILURE_REASON, "FAILED");
+      return;
+    }
     try {
-      transactionTemplate.executeWithoutResult(status -> generateLocked(jobId));
+      generateClaimed(job, token);
+    } catch (Abandoned abandoned) {
+      log.info("취소되었거나 다른 작업이 이어받은 내보내기를 멈춥니다. exportId={}", jobId);
     } catch (RuntimeException e) {
       log.warn(
           "내보내기 파일 생성에 실패했습니다. exportId={} failureType={} sqlState={}",
           jobId,
           e.getClass().getSimpleName(),
           LogMasking.sqlState(e));
-      transactionTemplate.executeWithoutResult(
-          status -> jobRepository.failPending(jobId, FAILURE_REASON, now()));
+      finishFailed(job, token, FAILURE_REASON, "FAILED");
     }
   }
 
   public int generatePending() {
-    List<Long> ids = jobRepository.findPendingIds(SWEEP_LIMIT);
-    ids.forEach(this::generate);
-    return ids.size();
+    for (int count = 0; count < SWEEP_LIMIT; count++) {
+      List<Long> next = jobRepository.findPendingIds(now().minus(STALE), 1);
+      if (next.isEmpty()) {
+        return count;
+      }
+      generate(next.getFirst());
+    }
+    return SWEEP_LIMIT;
   }
 
   public int purgeExpired() {
     List<Row> expired = jobRepository.findExpiredWithFile(clock.instant(), SWEEP_LIMIT);
     for (Row row : expired) {
       objectStorage.delete(row.fileObjectKey());
-      jobRepository.clearFile(row.id(), now());
+      writes.executeWithoutResult(
+          status -> {
+            jobRepository.clearFile(row.id(), now());
+            jobRepository.recordEvent(row.officeId(), row.id(), null, "FILE_DELETED", now());
+          });
     }
     return expired.size();
   }
 
-  private void generateLocked(long jobId) {
-    Optional<Row> locked = jobRepository.lockPending(jobId);
-    if (locked.isEmpty()) {
+  private void generateClaimed(Row job, int token) {
+    if (!stillAllowed(job)) {
+      finishFailed(job, token, REVOKED_REASON, "PERMISSION_REVOKED");
       return;
     }
-    Row job = locked.get();
-    byte[] archive = build(job);
-    String key = "exports/" + job.officeId() + "/" + job.id() + "-" + UUID.randomUUID() + ".zip";
-    objectStorage.put(key, archive, "application/zip");
+    Path file = null;
     try {
-      jobRepository.complete(job.id(), key, now());
-    } catch (RuntimeException e) {
-      objectStorage.delete(key);
-      throw e;
+      file = Files.createTempFile(TEMP_PREFIX, ".zip");
+      Path target = file;
+      Progress progress = new Progress(job.id(), token);
+      snapshot.executeWithoutResult(status -> write(job, target, progress));
+      if (!stillAllowed(job)) {
+        finishFailed(job, token, REVOKED_REASON, "PERMISSION_REVOKED");
+        return;
+      }
+      store(job, token, target);
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    } finally {
+      deleteQuietly(file);
+    }
+  }
+
+  private void store(Row job, int token, Path file) {
+    String key = "exports/" + job.officeId() + "/" + job.id() + "-" + UUID.randomUUID() + ".zip";
+    objectStorage.putFile(key, file, "application/zip");
+    boolean completed = false;
+    try {
+      completed =
+          Boolean.TRUE.equals(
+              writes.execute(
+                  status -> {
+                    if (!jobRepository.complete(job.id(), token, key, now())) {
+                      return false;
+                    }
+                    jobRepository.recordEvent(job.officeId(), job.id(), null, "COMPLETED", now());
+                    if (job.scheduled()) {
+                      notices.ready(job);
+                    }
+                    return true;
+                  }));
+    } finally {
+      if (!completed) {
+        objectStorage.delete(key);
+      }
+    }
+  }
+
+  private void finishFailed(Row job, int token, String reason, String action) {
+    writes.executeWithoutResult(
+        status -> {
+          if (jobRepository.failPending(job.id(), token, reason, now())) {
+            jobRepository.recordEvent(job.officeId(), job.id(), null, action, now());
+            if (job.scheduled()) {
+              notices.failed(job);
+            }
+          }
+        });
+  }
+
+  private boolean stillAllowed(Row job) {
+    if (!job.recheckPermission()) {
+      return true;
+    }
+    Optional<String> role = jobRepository.activeRole(job.officeId(), job.createdByMembershipId());
+    if (role.isEmpty()) {
+      return false;
+    }
+    if (job.scheduled()) {
+      return role.get().equals("OWNER")
+          && !writeRestriction.businessDataWriteBlocked(job.officeId());
+    }
+    if (role.get().equals("OWNER")) {
+      return true;
+    }
+    return role.get().equals("AGENT")
+        && job.scope().equals("TABLES")
+        && jobRepository.findAllowedTables(job.officeId()).containsAll(job.tableCodes());
+  }
+
+  private static void deleteQuietly(Path file) {
+    if (file == null) {
+      return;
+    }
+    try {
+      Files.deleteIfExists(file);
+    } catch (IOException e) {
+      log.warn("내보내기 임시 파일을 지우지 못했습니다. failureType={}", e.getClass().getSimpleName());
     }
   }
 
@@ -119,62 +271,28 @@ public class ExportGenerationService {
 
   static final List<ExportTables.Source> ARCHIVE_SOURCES =
       List.of(
-          new ExportTables.Source(
-              "contract.csv",
-              "SELECT "
-                  + ExportTables.Columns.CONTRACT
-                  + " FROM contract t WHERE t.office_id = :officeId ORDER BY t.id"),
-          new ExportTables.Source(
-              "contract_document.csv",
-              "SELECT t.id, t.contract_id, t.contract_revision_id, t.document_type, t.version_no,"
-                  + " t.supersedes_document_id, t.written_date, t.delivered_date,"
-                  + " t.date_pending_reason, t.retention_end_date, t.retention_years,"
-                  + " t.pii_masking_confirmed, t.uploaded_by_membership_id, t.uploaded_at FROM"
-                  + " contract_document t JOIN contract c ON c.id = t.contract_id WHERE"
-                  + " c.office_id = :officeId"
-                  + RETAINED_DOCUMENT_CONDITION
-                  + " ORDER BY t.id"),
-          new ExportTables.Source(
-              "contract_fee.csv",
-              "SELECT "
-                  + ExportTables.Columns.CONTRACT_FEE
-                  + " FROM contract_fee t JOIN contract c ON c.id = t.contract_id"
-                  + " WHERE c.office_id = :officeId ORDER BY t.id"),
-          new ExportTables.Source(
-              "contract_fee_transaction.csv",
-              "SELECT "
-                  + ExportTables.Columns.CONTRACT_FEE_TRANSACTION
-                  + " FROM contract_fee_transaction t JOIN contract_fee f ON f.id = t.fee_id"
-                  + " JOIN contract c ON c.id = f.contract_id WHERE c.office_id = :officeId"
-                  + " ORDER BY t.id"),
-          new ExportTables.Source(
-              "contract_payment_schedule.csv",
-              "SELECT "
-                  + ExportTables.Columns.CONTRACT_PAYMENT_SCHEDULE
-                  + " FROM contract_payment_schedule t JOIN contract c ON c.id ="
-                  + " t.contract_id WHERE c.office_id = :officeId ORDER BY t.id"),
-          new ExportTables.Source(
-              "contract_payment_transaction.csv",
-              "SELECT "
-                  + ExportTables.Columns.CONTRACT_PAYMENT_TRANSACTION
-                  + " FROM contract_payment_transaction t JOIN contract_payment_schedule s ON"
-                  + " s.id = t.schedule_id JOIN contract c ON c.id = s.contract_id WHERE"
-                  + " c.office_id = :officeId ORDER BY t.id"));
+          ExportTables.sourceOf("contract"),
+          ExportTables.sourceOf("contract_document").where(RETAINED_DOCUMENT_CONDITION),
+          ExportTables.sourceOf("contract_fee"),
+          ExportTables.sourceOf("contract_fee_transaction"),
+          ExportTables.sourceOf("contract_payment_schedule"),
+          ExportTables.sourceOf("contract_payment_transaction"));
 
-  private byte[] buildArchive(Row job) {
-    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+  private void writeArchive(Row job, Path file, Progress progress) {
     Map<String, Long> rowCounts = new LinkedHashMap<>();
-    try (ZipOutputStream zip = new ZipOutputStream(bytes, StandardCharsets.UTF_8)) {
+    try (ZipOutputStream zip = open(file)) {
       for (ExportTables.Source source : ARCHIVE_SOURCES) {
         zip.putNextEntry(new ZipEntry("data/" + source.fileName()));
         rowCounts.put(
-            "data/" + source.fileName(), writeCsvQuery(zip, source.sql(), job.officeId()));
+            "data/" + source.fileName(),
+            writeCsvQuery(zip, source.sql(false, false), job, progress));
         zip.closeEntry();
       }
       ArrayNode attachmentsNode = MAPPER.createArrayNode();
       long included = 0;
       long missing = 0;
       for (Attachment attachment : retainedDocumentAttachments(job.officeId())) {
+        progress.tick();
         Optional<byte[]> content = objectStorage.find(attachment.objectKey());
         ObjectNode node = attachmentsNode.addObject();
         String path = attachmentPath(attachment);
@@ -206,7 +324,6 @@ public class ExportGenerationService {
     } catch (IOException e) {
       throw new IllegalStateException("내보내기 압축 파일을 만들 수 없습니다.", e);
     }
-    return bytes.toByteArray();
   }
 
   private List<Attachment> retainedDocumentAttachments(long officeId) {
@@ -225,45 +342,59 @@ public class ExportGenerationService {
     return result;
   }
 
-  private byte[] build(Row job) {
+  private static ZipOutputStream open(Path file) throws IOException {
+    return new ZipOutputStream(
+        new BufferedOutputStream(Files.newOutputStream(file)), StandardCharsets.UTF_8);
+  }
+
+  private void write(Row job, Path file, Progress progress) {
     if (job.scope().equals("ARCHIVE")) {
-      return buildArchive(job);
+      writeArchive(job, file, progress);
+      return;
     }
     boolean full = job.scope().equals("FULL");
     List<ExportTables> tables =
         full
             ? List.of(ExportTables.values())
             : job.tableCodes().stream().map(ExportTables::valueOf).toList();
-    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
     Map<String, Long> rowCounts = new LinkedHashMap<>();
-    List<String> usedTables = new ArrayList<>();
-    try (ZipOutputStream zip = new ZipOutputStream(bytes, StandardCharsets.UTF_8)) {
+    List<ExportTables.Source> used = new ArrayList<>();
+    try (ZipOutputStream zip = open(file)) {
       for (ExportTables table : tables) {
         for (ExportTables.Source source : table.sources()) {
           zip.putNextEntry(new ZipEntry("data/" + source.fileName()));
           rowCounts.put(
-              "data/" + source.fileName(), writeCsvQuery(zip, source.sql(), job.officeId()));
+              "data/" + source.fileName(),
+              writeCsvQuery(zip, source.sql(job.from() != null, job.to() != null), job, progress));
           zip.closeEntry();
-          usedTables.add(source.fileName().replace(".csv", ""));
+          used.add(source);
         }
       }
       if (full) {
-        writeFullExtras(zip, job, tables, usedTables, rowCounts);
+        writeFullExtras(zip, job, tables, used, rowCounts, progress);
       }
     } catch (IOException e) {
       throw new IllegalStateException("내보내기 압축 파일을 만들 수 없습니다.", e);
     }
-    return bytes.toByteArray();
   }
 
   private void writeFullExtras(
       ZipOutputStream zip,
       Row job,
       List<ExportTables> tables,
-      List<String> usedTables,
-      Map<String, Long> rowCounts)
+      List<ExportTables.Source> used,
+      Map<String, Long> rowCounts,
+      Progress progress)
       throws IOException {
-    String inList = "'" + String.join("','", usedTables) + "'";
+    String tableNames =
+        used.stream().map(source -> "'" + source.table() + "'").collect(Collectors.joining(","));
+    String columnNames =
+        used.stream()
+            .flatMap(
+                source ->
+                    source.columns().stream()
+                        .map(column -> "('" + source.table() + "','" + column + "')"))
+            .collect(Collectors.joining(","));
     zip.putNextEntry(new ZipEntry("field_dictionary.csv"));
     rowCounts.put(
         "field_dictionary.csv",
@@ -274,10 +405,11 @@ public class ExportGenerationService {
                 + " col_description(a.attrelid, a.attnum) AS description"
                 + " FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid"
                 + " WHERE c.relnamespace = current_schema()::regnamespace AND a.attnum > 0"
-                + " AND NOT a.attisdropped AND c.relname IN ("
-                + inList
+                + " AND NOT a.attisdropped AND (c.relname, a.attname) IN ("
+                + columnNames
                 + ") ORDER BY c.relname, a.attnum",
-            null));
+            null,
+            progress));
     zip.closeEntry();
     zip.putNextEntry(new ZipEntry("relations.csv"));
     rowCounts.put(
@@ -292,15 +424,19 @@ public class ExportGenerationService {
                 + " JOIN pg_attribute att ON att.attrelid = con.conrelid AND att.attnum = k.a"
                 + " JOIN pg_attribute ratt ON ratt.attrelid = con.confrelid AND ratt.attnum = k.ra"
                 + " WHERE con.contype = 'f' AND cl.relnamespace = current_schema()::regnamespace"
-                + " AND cl.relname IN ("
-                + inList
+                + " AND (cl.relname, att.attname) IN ("
+                + columnNames
+                + ") AND rcl.relname IN ("
+                + tableNames
                 + ") ORDER BY cl.relname, att.attname",
-            null));
+            null,
+            progress));
     zip.closeEntry();
     ArrayNode attachmentsNode = MAPPER.createArrayNode();
     long included = 0;
     long missing = 0;
     for (Attachment attachment : attachments(job.officeId())) {
+      progress.tick();
       Optional<byte[]> content = objectStorage.find(attachment.objectKey());
       ObjectNode node = attachmentsNode.addObject();
       String path = attachmentPath(attachment);
@@ -363,14 +499,23 @@ public class ExportGenerationService {
     return "attachments/" + attachment.directory() + "/" + attachment.id() + extension;
   }
 
-  private long writeCsvQuery(ZipOutputStream zip, String sql, Long officeId) throws IOException {
+  private long writeCsvQuery(ZipOutputStream zip, String sql, Row job, Progress progress)
+      throws IOException {
     OutputStreamWriter writer = new OutputStreamWriter(zip, StandardCharsets.UTF_8);
     zip.write(BOM);
     CSVFormat format = CSVFormat.DEFAULT.builder().setRecordSeparator("\r\n").get();
     CSVPrinter printer = new CSVPrinter(writer, format);
-    var statement = jdbcClient.sql(sql);
-    if (officeId != null) {
-      statement = statement.param("officeId", officeId);
+    var statement = jdbcClient.sql(sql).withFetchSize(FETCH_SIZE);
+    if (job != null) {
+      statement = statement.param("officeId", job.officeId());
+      if (job.from() != null) {
+        statement =
+            statement.param("from", Timestamp.from(TimeRules.startOfDisplayDay(job.from())));
+      }
+      if (job.to() != null) {
+        statement =
+            statement.param("until", Timestamp.from(TimeRules.endOfDisplayDayExclusive(job.to())));
+      }
     }
     try {
       Long count =
@@ -393,6 +538,9 @@ public class ExportGenerationService {
                         }
                         printer.printRecord(values);
                         rows++;
+                        if (rows % FETCH_SIZE == 0) {
+                          progress.tick();
+                        }
                       }
                     } catch (IOException e) {
                       throw new IllegalStateException(e);

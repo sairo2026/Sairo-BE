@@ -37,7 +37,12 @@ public record ImportPreviewResponse(
       double confidence) {}
 
   public record Warning(
-      String code, @Schema(nullable = true) String field, String message, String severity) {}
+      String code,
+      @Schema(nullable = true) String field,
+      String message,
+      String severity,
+      @Schema(nullable = true, description = "앞자리 0을 되살린 번호처럼 확실할 때만 주는 제안값. 저장하지 않는다.")
+          String suggestedValue) {}
 
   public record DuplicateWarning(
       int sourceRowNumber,

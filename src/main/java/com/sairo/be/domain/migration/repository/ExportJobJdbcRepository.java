@@ -4,6 +4,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashSet;
@@ -33,12 +34,21 @@ public class ExportJobJdbcRepository {
       Instant fileExpiresAt,
       String failureReason,
       Instant createdAt,
-      Long archiveGrantId) {}
+      Long archiveGrantId,
+      LocalDate from,
+      LocalDate to,
+      boolean recheckPermission,
+      int runToken,
+      boolean scheduled) {}
+
+  public record Event(String action, Long actorMembershipId, Instant occurredAt) {}
 
   private static final ObjectMapper MAPPER = JsonMapper.builder().build();
   private static final String COLUMNS =
       "id, office_id, created_by_membership_id, scope, table_codes::text, status,"
-          + " file_object_key, file_expires_at, failure_reason, created_at, archive_grant_id";
+          + " file_object_key, file_expires_at, failure_reason, created_at, archive_grant_id,"
+          + " period_from, period_to, coalesce(recheck_permission, false), run_token,"
+          + " scheduled_for IS NOT NULL";
 
   private static final RowMapper<Row> ROW_MAPPER = ExportJobJdbcRepository::mapRow;
 
@@ -48,33 +58,49 @@ public class ExportJobJdbcRepository {
     this.jdbcClient = jdbcClient;
   }
 
-  public long insert(
+  public Optional<Long> insert(
       long officeId,
       long membershipId,
       String scope,
       List<String> tableCodes,
+      LocalDate from,
+      LocalDate to,
+      Long retryOfId,
       Instant createdAt,
       Instant fileExpiresAt) {
     String json =
         tableCodes == null || tableCodes.isEmpty()
             ? null
             : MAPPER.valueToTree(tableCodes).toString();
-    Long id =
-        jdbcClient
-            .sql(
-                "INSERT INTO export_job (office_id, created_by_membership_id, scope, table_codes,"
-                    + " status, file_expires_at, created_at, updated_at) VALUES (:officeId,"
-                    + " :membershipId, :scope, CAST(:tables AS jsonb), 'PENDING', :expires,"
-                    + " :createdAt, :createdAt) RETURNING id")
-            .param("officeId", officeId)
-            .param("membershipId", membershipId)
-            .param("scope", scope)
-            .param("tables", json)
-            .param("expires", Timestamp.from(fileExpiresAt))
-            .param("createdAt", Timestamp.from(createdAt))
-            .query(Long.class)
-            .single();
-    return id;
+    return jdbcClient
+        .sql(
+            "INSERT INTO export_job (office_id, created_by_membership_id, scope, table_codes,"
+                + " status, file_expires_at, period_from, period_to, retry_of_id,"
+                + " recheck_permission, created_at, updated_at) VALUES (:officeId,"
+                + " :membershipId, :scope, CAST(:tables AS jsonb), 'PENDING', :expires,"
+                + " CAST(:from AS date), CAST(:to AS date), :retryOf, true, :createdAt,"
+                + " :createdAt)"
+                + " ON CONFLICT (retry_of_id) WHERE retry_of_id IS NOT NULL DO NOTHING"
+                + " RETURNING id")
+        .param("officeId", officeId)
+        .param("membershipId", membershipId)
+        .param("scope", scope)
+        .param("tables", json)
+        .param("expires", Timestamp.from(fileExpiresAt))
+        .param("from", from)
+        .param("to", to)
+        .param("retryOf", retryOfId)
+        .param("createdAt", Timestamp.from(createdAt))
+        .query(Long.class)
+        .optional();
+  }
+
+  public Optional<Row> findRetry(long originalId) {
+    return jdbcClient
+        .sql("SELECT " + COLUMNS + " FROM export_job WHERE retry_of_id = :id")
+        .param("id", originalId)
+        .query(ROW_MAPPER)
+        .optional();
   }
 
   public Optional<Row> findById(long id) {
@@ -98,23 +124,129 @@ public class ExportJobJdbcRepository {
         .optional();
   }
 
-  public Optional<Row> lockPending(long id) {
+  public Optional<Integer> claim(long id, Instant now, Instant staleBefore) {
     return jdbcClient
         .sql(
-            "SELECT "
-                + COLUMNS
-                + " FROM export_job WHERE id = :id AND status = 'PENDING' FOR UPDATE SKIP LOCKED")
+            "UPDATE export_job SET run_token = run_token + 1, worked_at = :now"
+                + " WHERE id = :id AND status = 'PENDING'"
+                + " AND (worked_at IS NULL OR worked_at < :stale) RETURNING run_token")
         .param("id", id)
-        .query(ROW_MAPPER)
+        .param("now", Timestamp.from(now))
+        .param("stale", Timestamp.from(staleBefore))
+        .query(Integer.class)
         .optional();
   }
 
-  public List<Long> findPendingIds(int limit) {
+  public boolean touch(long id, int token, Instant now) {
     return jdbcClient
-        .sql("SELECT id FROM export_job WHERE status = 'PENDING' ORDER BY id LIMIT :limit")
+            .sql(
+                "UPDATE export_job SET worked_at = :now WHERE id = :id AND status = 'PENDING'"
+                    + " AND run_token = :token")
+            .param("now", Timestamp.from(now))
+            .param("id", id)
+            .param("token", token)
+            .update()
+        == 1;
+  }
+
+  public List<Long> findPendingIds(Instant staleBefore, int limit) {
+    return jdbcClient
+        .sql(
+            "SELECT id FROM export_job WHERE status = 'PENDING'"
+                + " AND (worked_at IS NULL OR worked_at < :stale)"
+                + " ORDER BY scheduled_for IS NOT NULL, id LIMIT :limit")
+        .param("stale", Timestamp.from(staleBefore))
         .param("limit", limit)
         .query(Long.class)
         .list();
+  }
+
+  public boolean cancelPending(long id, Instant now) {
+    return jdbcClient
+            .sql(
+                "UPDATE export_job SET status = 'CANCELLED', updated_at = :now"
+                    + " WHERE id = :id AND status = 'PENDING'")
+            .param("now", Timestamp.from(now))
+            .param("id", id)
+            .update()
+        == 1;
+  }
+
+  public Optional<String> activeRole(long officeId, long membershipId) {
+    return jdbcClient
+        .sql(
+            "SELECT m.role FROM office_membership m JOIN app_user u ON u.id = m.user_id"
+                + " WHERE m.id = :member AND m.office_id = :office AND m.status = 'APPROVED'"
+                + " AND u.account_status = 'ACTIVE'")
+        .param("member", membershipId)
+        .param("office", officeId)
+        .query(String.class)
+        .optional();
+  }
+
+  public void recordEvent(long officeId, long exportId, Long actor, String action, Instant now) {
+    jdbcClient
+        .sql(
+            "INSERT INTO export_audit_event (office_id, export_job_id, actor_membership_id,"
+                + " action, occurred_at) VALUES (:office, :export, :actor, :action, :now)")
+        .param("office", officeId)
+        .param("export", exportId)
+        .param("actor", actor)
+        .param("action", action)
+        .param("now", Timestamp.from(now))
+        .update();
+  }
+
+  public boolean hasEventSince(long exportId, long actor, String action, Instant since) {
+    return jdbcClient
+        .sql(
+            "SELECT EXISTS (SELECT FROM export_audit_event WHERE export_job_id = :export"
+                + " AND actor_membership_id = :actor AND action = :action"
+                + " AND occurred_at > :since)")
+        .param("export", exportId)
+        .param("actor", actor)
+        .param("action", action)
+        .param("since", Timestamp.from(since))
+        .query(Boolean.class)
+        .single();
+  }
+
+  public List<Event> events(long exportId, int limit) {
+    return jdbcClient
+        .sql(
+            "SELECT action, actor_membership_id, occurred_at FROM export_audit_event"
+                + " WHERE export_job_id = :export ORDER BY id LIMIT :limit")
+        .param("export", exportId)
+        .param("limit", limit)
+        .query(
+            (rs, n) ->
+                new Event(rs.getString(1), (Long) rs.getObject(2), rs.getTimestamp(3).toInstant()))
+        .list();
+  }
+
+  public Optional<Instant> lastCompleted(long officeId, Long creator) {
+    return jdbcClient
+        .sql(
+            "SELECT coalesce(completed_at, created_at) FROM export_job"
+                + " WHERE office_id = :office AND scope <> 'ARCHIVE' AND status = 'COMPLETED'"
+                + (creator == null ? "" : " AND created_by_membership_id = :creator")
+                + " ORDER BY created_at DESC, id DESC LIMIT 1")
+        .param("office", officeId)
+        .param("creator", creator)
+        .query((rs, n) -> rs.getTimestamp(1).toInstant())
+        .optional();
+  }
+
+  public int countPending(long officeId, Long creator) {
+    return jdbcClient
+        .sql(
+            "SELECT count(*) FROM export_job WHERE office_id = :office AND scope <> 'ARCHIVE'"
+                + " AND status = 'PENDING'"
+                + (creator == null ? "" : " AND created_by_membership_id = :creator"))
+        .param("office", officeId)
+        .param("creator", creator)
+        .query(Integer.class)
+        .single();
   }
 
   public List<Row> findExpiredWithFile(Instant now, int limit) {
@@ -122,7 +254,10 @@ public class ExportJobJdbcRepository {
         .sql(
             "SELECT "
                 + COLUMNS
-                + " FROM export_job WHERE file_object_key IS NOT NULL AND file_expires_at <= :now"
+                + " FROM export_job j WHERE file_object_key IS NOT NULL AND (file_expires_at <="
+                + " :now OR (scheduled_for IS NOT NULL AND "
+                + ExportScheduleRepository.ENDED_OFFICE.formatted("j")
+                + "))"
                 + " ORDER BY id LIMIT :limit")
         .param("now", Timestamp.from(now))
         .param("limit", limit)
@@ -130,26 +265,32 @@ public class ExportJobJdbcRepository {
         .list();
   }
 
-  public void complete(long id, String fileObjectKey, Instant now) {
-    jdbcClient
-        .sql(
-            "UPDATE export_job SET status = 'COMPLETED', file_object_key = :key, updated_at ="
-                + " :now WHERE id = :id AND status = 'PENDING'")
-        .param("key", fileObjectKey)
-        .param("now", Timestamp.from(now))
-        .param("id", id)
-        .update();
+  public boolean complete(long id, int token, String fileObjectKey, Instant now) {
+    return jdbcClient
+            .sql(
+                "UPDATE export_job SET status = 'COMPLETED', file_object_key = :key,"
+                    + " completed_at = :now, updated_at = :now"
+                    + " WHERE id = :id AND status = 'PENDING' AND run_token = :token")
+            .param("key", fileObjectKey)
+            .param("now", Timestamp.from(now))
+            .param("id", id)
+            .param("token", token)
+            .update()
+        == 1;
   }
 
-  public void failPending(long id, String reason, Instant now) {
-    jdbcClient
-        .sql(
-            "UPDATE export_job SET status = 'FAILED', failure_reason = :reason, updated_at = :now"
-                + " WHERE id = :id AND status = 'PENDING'")
-        .param("reason", reason)
-        .param("now", Timestamp.from(now))
-        .param("id", id)
-        .update();
+  public boolean failPending(long id, int token, String reason, Instant now) {
+    return jdbcClient
+            .sql(
+                "UPDATE export_job SET status = 'FAILED', failure_reason = :reason,"
+                    + " updated_at = :now"
+                    + " WHERE id = :id AND status = 'PENDING' AND run_token = :token")
+            .param("reason", reason)
+            .param("now", Timestamp.from(now))
+            .param("id", id)
+            .param("token", token)
+            .update()
+        == 1;
   }
 
   public void clearFile(long id, Instant now) {
@@ -172,9 +313,9 @@ public class ExportJobJdbcRepository {
             "SELECT "
                 + COLUMNS
                 + " FROM export_job WHERE office_id = :officeId AND scope <> 'ARCHIVE' AND"
-                + " file_expires_at > :now AND status IN (:statuses) AND (CAST(:creator AS BIGINT) IS NULL OR"
-                + " created_by_membership_id = :creator) ORDER BY created_at DESC, id DESC"
-                + " OFFSET :offset LIMIT :limit")
+                + " file_expires_at > :now AND status IN (:statuses) AND (CAST(:creator AS BIGINT)"
+                + " IS NULL OR created_by_membership_id = :creator) ORDER BY created_at DESC, id"
+                + " DESC OFFSET :offset LIMIT :limit")
         .param("officeId", officeId)
         .param("now", Timestamp.from(now))
         .param("statuses", statuses)
@@ -190,9 +331,9 @@ public class ExportJobJdbcRepository {
     Long total =
         jdbcClient
             .sql(
-                "SELECT count(*) FROM export_job WHERE office_id = :officeId AND scope <>"
-                    + " 'ARCHIVE' AND file_expires_at > :now AND status IN (:statuses) AND (CAST(:creator AS BIGINT) IS NULL OR"
-                    + " created_by_membership_id = :creator)")
+                "SELECT count(*) FROM export_job WHERE office_id = :officeId AND scope <> 'ARCHIVE'"
+                    + " AND file_expires_at > :now AND status IN (:statuses) AND (CAST(:creator AS"
+                    + " BIGINT) IS NULL OR created_by_membership_id = :creator)")
             .param("officeId", officeId)
             .param("now", Timestamp.from(now))
             .param("statuses", statuses)
@@ -245,6 +386,11 @@ public class ExportJobJdbcRepository {
         rs.getTimestamp(8).toInstant(),
         rs.getString(9),
         rs.getTimestamp(10).toInstant(),
-        (Long) rs.getObject(11));
+        (Long) rs.getObject(11),
+        rs.getObject(12, LocalDate.class),
+        rs.getObject(13, LocalDate.class),
+        rs.getBoolean(14),
+        rs.getInt(15),
+        rs.getBoolean(16));
   }
 }

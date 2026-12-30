@@ -68,6 +68,7 @@ public class ImportPreviewService {
   private final ImportBatchJdbcRepository jdbcRepository;
   private final CustomerImportService customerImportService;
   private final PropertyImportService propertyImportService;
+  private final ContractImportLinker contractLinker;
 
   public ImportPreviewService(
       ImportGuard guard,
@@ -77,6 +78,7 @@ public class ImportPreviewService {
       ImportBatchJdbcRepository jdbcRepository,
       CustomerImportService customerImportService,
       PropertyImportService propertyImportService,
+      ContractImportLinker contractLinker,
       @Value("${sairo.migration.preview-slots:2}") int previewSlots,
       @Value("${sairo.migration.preview-snapshots:4}") int previewSnapshots) {
     if (previewSlots < 1 || previewSnapshots < previewSlots) {
@@ -91,6 +93,7 @@ public class ImportPreviewService {
     this.jdbcRepository = jdbcRepository;
     this.customerImportService = customerImportService;
     this.propertyImportService = propertyImportService;
+    this.contractLinker = contractLinker;
   }
 
   private record SnapshotKey(
@@ -307,6 +310,7 @@ public class ImportPreviewService {
               hasExtras ? data.extras(row) : List.of(),
               headers));
     }
+    normalizedRows = contractLinker.link(officeId, type, sourceSystem, normalizedRows);
     boolean scanOffice =
         type == ImportTargetType.CUSTOMER
             && normalizedRows.size() >= LOOKUP_CHUNK
@@ -424,7 +428,15 @@ public class ImportPreviewService {
             .toList(),
         item.matches(),
         item.warnings().stream()
-            .map(w -> new Warning(w.code(), w.field(), w.message(), w.severity().name()))
+            .map(
+                w ->
+                    new Warning(
+                        w.code(),
+                        w.field(),
+                        w.message(),
+                        w.severity().name(),
+                        ImportRowResultService.suggestion(
+                            w.field(), w.field() == null ? null : values.get(w.field()))))
             .toList(),
         item.judgement().skipped() ? item.judgement().reason().name() : "NEW",
         item.judgement().matchedEntityId());
@@ -447,6 +459,42 @@ public class ImportPreviewService {
       attachCustomerRelations(officeId, columnByField, computed, scanOffice);
     } else if (type == ImportTargetType.PROPERTY) {
       attachPropertyRelations(officeId, columnByField, computed);
+    } else {
+      attachContractRelations(columnByField, computed);
+    }
+  }
+
+  private static void attachContractRelations(
+      Map<String, String> columnByField, List<Computed> computed) {
+    for (Computed item : computed) {
+      ContractImportLink link = item.normalized().contract();
+      if (link == null) {
+        continue;
+      }
+      attachLink(
+          item,
+          columnByField.getOrDefault(
+              ImportTargetFields.CONTRACT_PROPERTY_SOURCE_ID,
+              columnByField.get(ImportTargetFields.CONTRACT_PROPERTY_ADDRESS)),
+          ImportTargetType.PROPERTY,
+          link.propertyId());
+      attachLink(
+          item,
+          columnByField.get(ImportTargetFields.CONTRACT_SELLER_NAME),
+          ImportTargetType.CUSTOMER,
+          link.sellerCustomerId());
+      attachLink(
+          item,
+          columnByField.get(ImportTargetFields.CONTRACT_BUYER_NAME),
+          ImportTargetType.CUSTOMER,
+          link.buyerCustomerId());
+    }
+  }
+
+  private static void attachLink(
+      Computed item, String column, ImportTargetType type, Long targetId) {
+    if (targetId != null) {
+      item.matches().add(new RelationMatch(column, type.name(), targetId, 1.0));
     }
   }
 

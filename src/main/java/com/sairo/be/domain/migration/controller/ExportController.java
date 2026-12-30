@@ -2,8 +2,10 @@ package com.sairo.be.domain.migration.controller;
 
 import com.sairo.be.domain.migration.dto.response.ExportAllowedTablesResponse;
 import com.sairo.be.domain.migration.dto.response.ExportCreateResponse;
+import com.sairo.be.domain.migration.dto.response.ExportEventsResponse;
 import com.sairo.be.domain.migration.dto.response.ExportListItem;
 import com.sairo.be.domain.migration.dto.response.ExportResultResponse;
+import com.sairo.be.domain.migration.dto.response.ExportSummaryResponse;
 import com.sairo.be.domain.migration.service.ExportService;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
@@ -41,8 +43,8 @@ public class ExportController {
   @Operation(
       summary = "데이터 내보내기 생성",
       description =
-          "scope FULL은 대표만, 최근 10분 이내 재인증이 필요하다. 직원은 대표가 허용한 표의 TABLES만 요청할 수 있다. 직원 역할은 법적 자격을 확인하지 않는다."
-              + " 생성물은 24시간 뒤 만료된다.")
+          "scope FULL은 대표만, 최근 10분 이내 재인증이 필요하다. 직원은 대표가 허용한 표의 TABLES만 요청할 수 있다. 직원 역할은 법적 자격을"
+              + " 확인하지 않는다. 생성물은 24시간 뒤 만료된다.")
   @PostMapping("/exports")
   @ResponseStatus(HttpStatus.CREATED)
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
@@ -74,12 +76,52 @@ public class ExportController {
 
   @Operation(
       summary = "내보내기 상태와 다운로드 URL 조회",
-      description = "다운로드 URL은 10분 유효하며 매 요청마다 권한을 다시 검사한다. 24시간이 지나면 410이다.")
+      description =
+          "다운로드 URL은 10분 유효하며 매 요청마다 권한을 다시 검사한다. 24시간이 지나면 410이다."
+              + " 정기 내보내기의 완성된 파일은 최근 10분 이내 재인증이 필요하다.")
   @GetMapping("/exports/{exportId}")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   public ExportResultResponse get(
+      @PathVariable Long exportId,
+      HttpSession session,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return exportService.get(principal, session, exportId);
+  }
+
+  @Operation(summary = "마지막 내보낸 날과 진행 중 건수", description = "대표는 사무소 전체, 직원은 본인 생성분이다.")
+  @GetMapping("/exports/summary")
+  @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
+  public ExportSummaryResponse summary(@AuthenticationPrincipal StaffPrincipal principal) {
+    return exportService.summary(principal);
+  }
+
+  @Operation(summary = "만드는 중인 내보내기 취소", description = "파일이 만들어지기 전만 취소한다. 끝난 건은 409다.")
+  @PostMapping("/exports/{exportId}/cancel")
+  @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
+  public ExportResultResponse cancel(
       @PathVariable Long exportId, @AuthenticationPrincipal StaffPrincipal principal) {
-    return exportService.get(principal, exportId);
+    return exportService.cancel(principal, exportId);
+  }
+
+  @Operation(
+      summary = "실패하거나 취소한 내보내기 다시 만들기",
+      description = "같은 조건의 새 내보내기를 하나만 만든다. 전체 내보내기는 최근 재인증이 필요하다.")
+  @PostMapping("/exports/{exportId}/retry")
+  @ResponseStatus(HttpStatus.CREATED)
+  @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
+  public ExportCreateResponse retry(
+      @PathVariable Long exportId,
+      HttpSession session,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return exportService.retry(principal, session, exportId);
+  }
+
+  @Operation(summary = "내보내기 기록", description = "요청, 생성, 취소, 내려받기 주소 발급, 파일 삭제를 오래된 순으로 돌려준다.")
+  @GetMapping("/exports/{exportId}/events")
+  @RequiresAccess(AccessPermission.OWNER)
+  public ExportEventsResponse events(
+      @PathVariable Long exportId, @AuthenticationPrincipal StaffPrincipal principal) {
+    return exportService.events(principal, exportId);
   }
 
   @Operation(summary = "직원 허용 표 설정", description = "보낸 목록이 허용 목록 전체를 대체한다. 빈 배열이면 허용 없음이다.")

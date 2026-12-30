@@ -38,6 +38,7 @@ public class ImportRunService {
   private final ImportDuplicateClassifier classifier;
   private final ImportRowCorrectionJdbcRepository correctionRepository;
   private final OfficeConsentRestriction consentRestriction;
+  private final ContractImportLinker contractLinker;
 
   public ImportRunService(
       ImportBatchRepository batchRepository,
@@ -47,7 +48,8 @@ public class ImportRunService {
       ImportRunTransactions transactions,
       ImportDuplicateClassifier classifier,
       ImportRowCorrectionJdbcRepository correctionRepository,
-      OfficeConsentRestriction consentRestriction) {
+      OfficeConsentRestriction consentRestriction,
+      ContractImportLinker contractLinker) {
     this.batchRepository = batchRepository;
     this.rowResultRepository = rowResultRepository;
     this.fileReader = fileReader;
@@ -56,6 +58,7 @@ public class ImportRunService {
     this.classifier = classifier;
     this.correctionRepository = correctionRepository;
     this.consentRestriction = consentRestriction;
+    this.contractLinker = contractLinker;
   }
 
   private ImportLoadedData loadData(ImportBatch batch, Long mappingVersionId) {
@@ -120,6 +123,9 @@ public class ImportRunService {
                 ImportTargetFields.autoSourceId(batch.getId(), row.rowNumber()),
                 data.extras(row, rowCorrections)));
       }
+      normalizedRows =
+          contractLinker.link(
+              batch.getOfficeId(), batch.getTargetType(), sourceSystem, normalizedRows);
       ImportDuplicateClassifier.Session session =
           classifier.open(batch.getOfficeId(), batch.getTargetType(), sourceSystem, normalizedRows);
       for (int index = 0; index < rows.size(); index++) {
@@ -147,7 +153,7 @@ public class ImportRunService {
           batchId,
           e.getClass().getSimpleName(),
           LogMasking.sqlState(e));
-      transactions.markFailed(batchId, generation);
+      transactions.markFailed(batchId, generation, stopReason(e));
     }
   }
 
@@ -199,6 +205,9 @@ public class ImportRunService {
       }
     } catch (ImportRunTransactions.StaleExecutionException e) {
       throw e;
+    } catch (ImportRowRejectedException e) {
+      transactions.recordFailure(
+          principal, batch, row.rowNumber(), truncate(e.getMessage()), resultRecorded, generation);
     } catch (BusinessException e) {
       if (e.getErrorCode() == ErrorCode.SUBPROCESSING_CONSENT_REQUIRED
           || e.getErrorCode() == ErrorCode.FORBIDDEN
@@ -222,6 +231,18 @@ public class ImportRunService {
           resultRecorded,
           generation);
     }
+  }
+
+  private static String stopReason(RuntimeException exception) {
+    if (!(exception instanceof BusinessException blocked)) {
+      return ImportRunTransactions.INTERRUPTED;
+    }
+    return switch (blocked.getErrorCode()) {
+      case FORBIDDEN -> ImportRunTransactions.PERMISSION_REVOKED;
+      case OFFICE_WRITE_RESTRICTED -> ImportRunTransactions.WRITE_RESTRICTED;
+      case SUBPROCESSING_CONSENT_REQUIRED -> ImportRunTransactions.CONSENT_REQUIRED;
+      default -> ImportRunTransactions.INTERRUPTED;
+    };
   }
 
   private static String describe(BusinessException exception) {

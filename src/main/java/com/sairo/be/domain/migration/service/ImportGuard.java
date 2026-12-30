@@ -1,6 +1,7 @@
 package com.sairo.be.domain.migration.service;
 
 import com.sairo.be.domain.migration.entity.ImportBatch;
+import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.domain.migration.repository.ImportBatchRepository;
 import com.sairo.be.domain.migration.repository.ImportSupportLinkRepository;
 import com.sairo.be.global.error.BusinessException;
@@ -30,6 +31,12 @@ public class ImportGuard {
     permissions.require(principal, batchId);
   }
 
+  public void requireTypeAllowed(StaffPrincipal principal, ImportTargetType type) {
+    if (type == ImportTargetType.CONTRACT) {
+      permissions.requireAgentOrOwner(principal);
+    }
+  }
+
   public ImportBatch find(Long officeId, Long batchId) {
     return batchRepository
         .findByIdAndOfficeId(batchId, officeId)
@@ -42,8 +49,12 @@ public class ImportGuard {
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 
+  public boolean managedBySupport(Long batchId) {
+    return supportLinkRepository.findActive(batchId).isPresent();
+  }
+
   public void requireNotManagedBySupport(Long batchId) {
-    if (supportLinkRepository.findActive(batchId).isPresent()) {
+    if (managedBySupport(batchId)) {
       throw new BusinessException(ErrorCode.IMPORT_MANAGED_BY_SUPPORT);
     }
   }
@@ -68,7 +79,7 @@ public class ImportGuard {
   }
 
   public void requireVersionIfPresent(ImportBatch batch, Long expectedVersion) {
-    if (expectedVersion != null) {
+    if (expectedVersion != null && !batch.onlyCorrectedSince(expectedVersion)) {
       requireVersion(batch, expectedVersion);
     }
   }

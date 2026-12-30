@@ -146,6 +146,14 @@ public abstract class ImportIntegrationTestBase extends CustomerIntegrationTestB
     return version == null ? -1 : version;
   }
 
+  protected String sessionFiles(long... batchIds) {
+    List<String> files = new ArrayList<>();
+    for (long batchId : batchIds) {
+      files.add("{\"batchId\":" + batchId + ",\"version\":" + batchVersion(batchId) + "}");
+    }
+    return "{\"files\":[" + String.join(",", files) + "]}";
+  }
+
   protected String batchStatus(long batchId) {
     return jdbcTemplate.queryForObject(
         "SELECT status FROM import_batch WHERE id = ?", String.class, batchId);
@@ -177,9 +185,9 @@ public abstract class ImportIntegrationTestBase extends CustomerIntegrationTestB
         jdbcTemplate.queryForObject(
             "INSERT INTO import_batch (office_id, uploaded_by_membership_id, source_system,"
                 + " target_type, file_object_key, file_name, row_count, succeeded_count,"
-                + " failed_count, status, executed_at, cancellable_until) VALUES (?, ?, '이전', 'CUSTOMER',"
-                + " 'k', 'f.csv', 1, 1, 0, 'COMPLETED', now(), now() + interval '24 hours')"
-                + " RETURNING id",
+                + " failed_count, status, executed_at, cancellable_until) VALUES (?, ?, '이전',"
+                + " 'CUSTOMER', 'k', 'f.csv', 1, 1, 0, 'COMPLETED', now(), now() + interval '24"
+                + " hours') RETURNING id",
             Long.class,
             owner.office().getId(),
             owner.membership().getId());

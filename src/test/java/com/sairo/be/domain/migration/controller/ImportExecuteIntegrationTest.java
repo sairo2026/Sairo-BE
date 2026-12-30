@@ -5,7 +5,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.sairo.be.domain.migration.service.ImportQuotaService;
+import com.sairo.be.domain.migration.service.ImportMonthlyPolicy;
+import com.sairo.be.domain.migration.service.ImportTechnicalProtection;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
@@ -305,26 +306,24 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 월_한도를_다_쓰면_429_IMPORT_QUOTA_EXCEEDED이고_반영된_묶음만_센다() throws Exception {
+  void 이번_달_실행이_1000회를_넘어도_계속_실행한다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
     long batchId = readyCustomerBatch(cookie, "C-1,홍길동,,,");
-    useUpMonthlyQuota(owner, ImportQuotaService.MONTHLY_LIMIT - 1);
+    useUpMonthlyQuota(owner, ImportMonthlyPolicy.LEGACY_REMAINING + 2);
 
     executeBatch(cookie, batchId);
     long another = readyCustomerBatch(cookie, "C-9,김철수,,,");
 
-    assertError(
-        mockMvc.perform(jsonPostAs("/api/import-batches/" + another + "/execute", "", cookie)),
-        ErrorCode.IMPORT_QUOTA_EXCEEDED);
-    assertThat(batchStatus(another)).isEqualTo("MAPPING");
-    assertThat(count("customer")).isEqualTo(1);
+    executeBatch(cookie, another);
+    assertThat(batchStatus(another)).isEqualTo("COMPLETED");
+    assertThat(count("customer")).isEqualTo(2);
   }
 
   @Test
-  void 월_한도는_남용만_막는_1000회이고_동시_실행은_2건이다() {
-    assertThat(ImportQuotaService.MONTHLY_LIMIT).isEqualTo(1000);
-    assertThat(ImportQuotaService.MAX_EXECUTING_PER_OFFICE).isEqualTo(2);
+  void 월_한도는_없고_기술_보호로_동시_실행만_2건이다() {
+    assertThat(ImportMonthlyPolicy.UNLIMITED).isTrue();
+    assertThat(ImportTechnicalProtection.MAX_EXECUTING_PER_OFFICE).isEqualTo(2);
   }
 
   @Test
@@ -430,10 +429,10 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 실제로_반영되지_않은_묶음과_유료_지원_묶음은_한도에_세지_않는다() throws Exception {
+  void 실제로_반영되지_않은_묶음과_유료_지원_묶음이_많아도_실행한다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
-    for (int i = 0; i < ImportQuotaService.MONTHLY_LIMIT - 1; i++) {
+    for (int i = 0; i < ImportMonthlyPolicy.LEGACY_REMAINING - 1; i++) {
       long id = insertExecutedBatch(owner, "q" + i);
       jdbcTemplate.update("DELETE FROM import_record_link WHERE batch_id = ?", id);
     }
@@ -447,10 +446,10 @@ class ImportExecuteIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 다른_사무소의_실행_횟수는_세지_않는다() throws Exception {
+  void 다른_사무소의_실행이_많아도_실행한다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var other = newStaff(OfficeMembershipRole.OWNER);
-    useUpMonthlyQuota(other, ImportQuotaService.MONTHLY_LIMIT);
+    useUpMonthlyQuota(other, ImportMonthlyPolicy.LEGACY_REMAINING);
     Cookie cookie = cookieOf(owner);
     long batchId = readyCustomerBatch(cookie, "C-1,홍길동,,,");
 

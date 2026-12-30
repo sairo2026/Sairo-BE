@@ -1,0 +1,101 @@
+package com.sairo.be.domain.migration.service;
+
+import com.sairo.be.domain.migration.repository.BulkJobRepository;
+import com.sairo.be.domain.migration.repository.BulkJobRepository.Item;
+import com.sairo.be.domain.migration.repository.BulkJobRepository.Job;
+import com.sairo.be.global.security.StaffPrincipal;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.function.BooleanSupplier;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.DisposableBean;
+import org.springframework.context.annotation.Profile;
+import org.springframework.stereotype.Component;
+
+@Slf4j
+@Profile("!migrate")
+@Component
+public class BulkJobRunner implements DisposableBean {
+
+  static final Duration STALE = Duration.ofMinutes(2);
+  private static final int CHUNK = 200;
+
+  private final BulkJobRepository repository;
+  private final BulkJobProcessor processor;
+  private final Clock clock;
+  private final StaffWorkQueue queue;
+
+  public BulkJobRunner(
+      BulkJobRepository repository,
+      BulkJobProcessor processor,
+      Clock clock,
+      ImportJobExecutor importExecutor) {
+    this.repository = repository;
+    this.processor = processor;
+    this.clock = clock;
+    this.queue = new StaffWorkQueue("bulk-job", importExecutor);
+  }
+
+  private final class Run implements BooleanSupplier {
+    private final long jobId;
+    private Integer token;
+
+    private Run(long jobId) {
+      this.jobId = jobId;
+    }
+
+    @Override
+    public boolean getAsBoolean() {
+      if (token == null) {
+        Instant now = clock.instant();
+        token = repository.claim(jobId, now, now.minus(STALE)).orElse(null);
+      }
+      return token != null && runChunk(jobId, token);
+    }
+  }
+
+  public void dispatch(long jobId) {
+    queue.submit(jobId, new Run(jobId));
+  }
+
+  private boolean runChunk(long jobId, int token) {
+    Optional<Job> found = repository.findById(jobId);
+    if (found.isEmpty() || found.get().runToken() != token) {
+      return false;
+    }
+    Job job = found.get();
+    Optional<StaffPrincipal> actor = repository.findActor(job);
+    if (actor.isEmpty()) {
+      processor.fail(job, token, BulkJobProcessor.PERMISSION_REVOKED);
+      return false;
+    }
+    List<Item> items = repository.pendingItems(jobId, CHUNK);
+    try {
+      for (Item item : items) {
+        if (!processor.processItem(job, actor.get(), token, item)) {
+          return false;
+        }
+      }
+    } catch (IllegalStateException | IllegalArgumentException | NullPointerException exception) {
+      log.error(
+          "일괄 작업 처리 중 오류로 멈췄습니다. jobId={} failureType={}",
+          jobId,
+          exception.getClass().getSimpleName());
+      processor.fail(job, token, BulkJobProcessor.INTERNAL_ERROR);
+      return false;
+    }
+    if (items.size() < CHUNK) {
+      processor.complete(job, token);
+      return false;
+    }
+    return true;
+  }
+
+  @Override
+  public void destroy() {
+    queue.shutdown();
+  }
+}

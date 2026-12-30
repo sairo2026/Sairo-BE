@@ -125,13 +125,27 @@ public class PropertyLifecycleService {
   @Transactional
   public PropertyUpdateResponse changeCategory(
       StaffPrincipal principal, Long propertyId, long expectedVersion, JsonNode body) {
-    Long newCategoryId = readCategoryId(body);
+    Property saved =
+        applyCategory(principal, propertyId, expectedVersion, readCategoryId(body)).property();
+    return PropertyMapper.toUpdate(assembler.assemble(saved, false));
+  }
+
+  @Transactional
+  public boolean changeCategoryInBulk(
+      StaffPrincipal principal, Long propertyId, long expectedVersion, Long categoryId) {
+    return applyCategory(principal, propertyId, expectedVersion, categoryId).changed();
+  }
+
+  private record CategoryChange(Property property, boolean changed) {}
+
+  private CategoryChange applyCategory(
+      StaffPrincipal principal, Long propertyId, long expectedVersion, Long newCategoryId) {
     Property property = guard.lockProperty(principal.officeId(), propertyId);
     guard.requireNotArchived(property);
     guard.requireVersion(property, expectedVersion);
     PropertyCategory target = guard.requireUsableCategory(principal.officeId(), newCategoryId);
     if (target.getId().equals(property.getCategoryId())) {
-      return PropertyMapper.toUpdate(assembler.assemble(property, false));
+      return new CategoryChange(property, false);
     }
     Long previousCategoryId = property.getCategoryId();
     fieldValueRepository
@@ -147,8 +161,7 @@ public class PropertyLifecycleService {
             clock.instant(),
             principal.membershipId()));
     fieldValueRepository.flush();
-    Property saved = propertyRepository.saveAndFlush(property);
-    return PropertyMapper.toUpdate(assembler.assemble(saved, false));
+    return new CategoryChange(propertyRepository.saveAndFlush(property), true);
   }
 
   private boolean managerValid(StaffPrincipal principal, Property property) {

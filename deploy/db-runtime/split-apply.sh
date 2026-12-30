@@ -2,7 +2,7 @@
 set -euo pipefail
 
 workdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-COVERED_THROUGH=138
+COVERED_THROUGH=145
 DB_CHECK_IMAGE="postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193"
 
 usage() {
@@ -57,20 +57,38 @@ SELECT count(*) FILTER (WHERE version = '129'),
        count(*) FILTER (WHERE version = '136'),
        count(*) FILTER (WHERE version = '137'),
        count(*) FILTER (WHERE version = '138'),
+       count(*) FILTER (WHERE version = '139'),
+       count(*) FILTER (WHERE version = '140'),
+       count(*) FILTER (WHERE version = '141'),
+       count(*) FILTER (WHERE version = '142'),
+       count(*) FILTER (WHERE version = '143'),
+       count(*) FILTER (WHERE version = '144'),
+       count(*) FILTER (WHERE version = '145'),
        count(*) FILTER (WHERE success IS NOT TRUE),
        coalesce(max(version::integer) FILTER (WHERE version ~ '^[0-9]+$'), 0)
 FROM public.flyway_schema_history;
 SQL
   ) || return 1
   case "$counts" in
-    '0|1|1|1|1|1|1|1|1|1|0|138'|'0|1|1|1|1|1|1|1|1|0|0|137'|\
-    '0|1|1|1|1|1|1|1|0|0|0|136'|'0|1|1|1|1|1|1|0|0|0|0|135'|\
-    '0|1|1|1|1|1|0|0|0|0|0|134'|'0|1|1|1|1|0|0|0|0|0|0|133'|\
-    '0|1|1|1|0|0|0|0|0|0|0|132'|'0|1|1|0|0|0|0|0|0|0|0|131'|\
-    '0|1|0|0|0|0|0|0|0|0|0|130') ;;
-    '0|0|0|0|0|0|0|0|0|0|0|'*)
+    '0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|0|145'|\
+    '0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|0|0|144'|\
+    '0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|0|0|0|143'|\
+    '0|1|1|1|1|1|1|1|1|1|1|1|1|1|0|0|0|0|142'|\
+    '0|1|1|1|1|1|1|1|1|1|1|1|1|0|0|0|0|0|141'|\
+    '0|1|1|1|1|1|1|1|1|1|1|1|0|0|0|0|0|0|140'|\
+    '0|1|1|1|1|1|1|1|1|1|1|0|0|0|0|0|0|0|139'|\
+    '0|1|1|1|1|1|1|1|1|1|0|0|0|0|0|0|0|0|138'|\
+    '0|1|1|1|1|1|1|1|1|0|0|0|0|0|0|0|0|0|137'|\
+    '0|1|1|1|1|1|1|1|0|0|0|0|0|0|0|0|0|0|136'|\
+    '0|1|1|1|1|1|1|0|0|0|0|0|0|0|0|0|0|0|135'|\
+    '0|1|1|1|1|1|0|0|0|0|0|0|0|0|0|0|0|0|134'|\
+    '0|1|1|1|1|0|0|0|0|0|0|0|0|0|0|0|0|0|133'|\
+    '0|1|1|1|0|0|0|0|0|0|0|0|0|0|0|0|0|0|132'|\
+    '0|1|1|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|131'|\
+    '0|1|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|130') ;;
+    '0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|'*)
       version=${counts##*|}
-      if [[ "$counts" != "0|0|0|0|0|0|0|0|0|0|0|$version" || ! "$version" =~ ^([5-9][0-9]|1[0-2][0-9])$ ]] ||
+      if [[ "$counts" != "0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|$version" || ! "$version" =~ ^([5-9][0-9]|1[0-2][0-9])$ ]] ||
          (( version < 52 || version > 128 )); then
         echo "[split] invalid or unsupported Flyway history" >&2
         return 1
@@ -98,7 +116,7 @@ verify() {
     return 1
   fi
   require_verified split || return 1
-  for version in 130 131 132 133 134 135 136 137 138; do
+  for version in 130 131 132 133 134 135 136 137 138 139 140 141 142 143 144 145; do
     if (( reviewed >= version )); then
       require_verified "v$version" || return 1
     fi
@@ -476,6 +494,12 @@ SQL
     for version in 133 134 136 137 138; do
       if (( max_version >= version )); then
         migrator < "$workdir/build-v$version.sql"
+      fi
+    done
+    # V140 adds nullable columns only. V143 and V145 leave their indexes to the online builds.
+    for script in apply-v139 apply-v141 apply-v142 build-v143 apply-v144 build-v145; do
+      if (( max_version >= ${script##*-v} )); then
+        migrator < "$workdir/$script.sql"
       fi
     done
     verify "$max_version"

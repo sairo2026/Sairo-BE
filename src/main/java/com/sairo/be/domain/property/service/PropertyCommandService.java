@@ -104,10 +104,7 @@ public class PropertyCommandService {
       Long requested = attributes.managingMembershipId();
       Long manager = requested;
       if (requested == null) {
-        manager =
-            guard.canManage(principal.officeId(), principal.membershipId())
-                ? principal.membershipId()
-                : guard.approvedOwner(principal.officeId());
+        manager = defaultManager(principal);
       }
       // An explicitly selected manager who became unavailable must never be replaced silently.
       if (requested != null && !guard.canManage(principal.officeId(), requested)) {
@@ -155,6 +152,16 @@ public class PropertyCommandService {
   @Transactional
   public PropertyUpdateResponse update(
       StaffPrincipal principal, Long propertyId, long expectedVersion, JsonNode body) {
+    return PropertyMapper.toUpdate(
+        assembler.assemble(applyPatch(principal, propertyId, expectedVersion, body, true), false));
+  }
+
+  private Property applyPatch(
+      StaffPrincipal principal,
+      Long propertyId,
+      long expectedVersion,
+      JsonNode body,
+      boolean notifyManager) {
     PropertyInputParser.Parsed parsed = PropertyInputParser.parsePatch(body);
     if (parsed.has("managingMembershipId") || parsed.activate()) {
       officeLock.lockShared(principal.officeId());
@@ -195,17 +202,44 @@ public class PropertyCommandService {
             principal.membershipId(),
             clock.instant());
       }
-      notifyManager(principal, saved, merged.managingMembershipId());
+      if (notifyManager) {
+        notifyManager(principal, saved, merged.managingMembershipId());
+      }
     }
-    return PropertyMapper.toUpdate(assembler.assemble(saved, false));
+    return saved;
   }
 
-  public record Activation(String status, Long version) {}
+  public record Activation(String status, Long version, Long assignedMembershipId) {
+
+    public Activation(String status, Long version) {
+      this(status, version, null);
+    }
+  }
 
   /** Caller has verified and locked the import batch and the office membership set. */
   @Transactional
   public Activation activateImported(
       StaffPrincipal principal, Long propertyId, JsonNode row, boolean confirm) {
+    return activate(principal, propertyId, row, confirm, true);
+  }
+
+  @Transactional
+  public Activation activateInBulk(
+      StaffPrincipal principal, Long propertyId, long version, Long emptyManagerFill) {
+    Property property = guard.lockProperty(principal.officeId(), propertyId);
+    var row = JsonNodeFactory.instance.objectNode().put("version", version);
+    if (property.getManagingMembershipId() == null && emptyManagerFill != null) {
+      row.put("managingMembershipId", emptyManagerFill);
+    }
+    return activate(principal, propertyId, row, true, false);
+  }
+
+  private Activation activate(
+      StaffPrincipal principal,
+      Long propertyId,
+      JsonNode row,
+      boolean confirm,
+      boolean notifyManager) {
     Long officeId = principal.officeId();
     Property property = guard.lockProperty(officeId, propertyId);
     guard.requireNotArchived(property);
@@ -233,7 +267,11 @@ public class PropertyCommandService {
       return new Activation("MANAGER_ALREADY_SET", version);
     }
     if (current == null) {
-      patch.put("managingMembershipId", requested == null ? principal.membershipId() : requested);
+      Long manager = requested == null ? defaultManager(principal) : requested;
+      if (manager == null) {
+        return new Activation("MANAGER_UNAVAILABLE", version);
+      }
+      patch.put("managingMembershipId", manager);
     }
     var attributes =
         PropertyInputParser.merge(
@@ -251,8 +289,17 @@ public class PropertyCommandService {
     if (!confirm) {
       return new Activation("READY", version);
     }
-    update(principal, propertyId, version, patch);
-    return new Activation("ACTIVATED", property.getVersion());
+    applyPatch(principal, propertyId, version, patch, notifyManager);
+    return new Activation(
+        "ACTIVATED",
+        property.getVersion(),
+        current == null ? attributes.managingMembershipId() : null);
+  }
+
+  private Long defaultManager(StaffPrincipal principal) {
+    return guard.canManage(principal.officeId(), principal.membershipId())
+        ? principal.membershipId()
+        : guard.approvedOwner(principal.officeId());
   }
 
   private static boolean activationComplete(PropertyAttributes attributes) {

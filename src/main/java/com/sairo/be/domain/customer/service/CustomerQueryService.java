@@ -23,6 +23,7 @@ import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageTotals;
 import com.sairo.be.global.support.SliceNavigation;
 import com.sairo.be.global.support.TimeRules;
+import com.sairo.be.global.support.VersionedId;
 import java.time.Clock;
 import java.util.List;
 import java.util.Map;
@@ -162,6 +163,13 @@ public class CustomerQueryService {
     readRepository.useCustomPlans();
     return BoundedCount.ofProbe(
         readRepository.countListBounded(principal.officeId(), filter, limit), limit);
+  }
+
+  public List<VersionedId> bulkTargets(
+      long officeId, String keyword, String role, Boolean archived, int limit) {
+    var filter = listFilter(keyword, role, archived, null);
+    readRepository.useCustomPlans();
+    return readRepository.findTargets(officeId, filter, limit);
   }
 
   public static String countJobCondition(String keyword, String role, Boolean archived) {

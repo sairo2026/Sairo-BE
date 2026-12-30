@@ -1,15 +1,21 @@
 package com.sairo.be.domain.migration.controller;
 
+import com.sairo.be.domain.migration.dto.request.GoogleSheetImportRequest;
+import com.sairo.be.domain.migration.dto.request.ImportContractEndDatesRequest;
+import com.sairo.be.domain.migration.dto.response.GoogleSheetImportResponse;
 import com.sairo.be.domain.migration.dto.response.ImportBatchDetailResponse;
 import com.sairo.be.domain.migration.dto.response.ImportBatchListResponse;
 import com.sairo.be.domain.migration.dto.response.ImportBatchStatusResponse;
 import com.sairo.be.domain.migration.dto.response.ImportCancelResponse;
+import com.sairo.be.domain.migration.dto.response.ImportContractEndDatesResponse;
 import com.sairo.be.domain.migration.dto.response.ImportExecuteResponse;
 import com.sairo.be.domain.migration.dto.response.ImportMappingConfirmResponse;
 import com.sairo.be.domain.migration.dto.response.ImportMappingSuggestionResponse;
 import com.sairo.be.domain.migration.dto.response.ImportPreservationResponse;
 import com.sairo.be.domain.migration.dto.response.ImportPreviewResponse;
+import com.sairo.be.domain.migration.dto.response.ImportReconciliationResponse;
 import com.sairo.be.domain.migration.dto.response.ImportRowResultsResponse;
+import com.sairo.be.domain.migration.service.GoogleSheetImportService;
 import com.sairo.be.domain.migration.service.ImportCancelService;
 import com.sairo.be.domain.migration.service.ImportExecutionService;
 import com.sairo.be.domain.migration.service.ImportMappingService;
@@ -17,6 +23,7 @@ import com.sairo.be.domain.migration.service.ImportPermissions;
 import com.sairo.be.domain.migration.service.ImportPreservationService;
 import com.sairo.be.domain.migration.service.ImportPreviewService;
 import com.sairo.be.domain.migration.service.ImportQueryService;
+import com.sairo.be.domain.migration.service.ImportReconciliationService;
 import com.sairo.be.domain.migration.service.ImportRowResultService;
 import com.sairo.be.domain.migration.service.ImportUploadService;
 import com.sairo.be.global.security.StaffPrincipal;
@@ -64,6 +71,8 @@ public class ImportBatchController {
   private final ImportCancelService cancelService;
   private final ImportQueryService queryService;
   private final ImportRowResultService rowResultService;
+  private final ImportReconciliationService reconciliationService;
+  private final GoogleSheetImportService googleSheetService;
 
   public ImportBatchController(
       ImportPermissions permissions,
@@ -74,7 +83,10 @@ public class ImportBatchController {
       ImportExecutionService executionService,
       ImportCancelService cancelService,
       ImportQueryService queryService,
-      ImportRowResultService rowResultService) {
+      ImportRowResultService rowResultService,
+      ImportReconciliationService reconciliationService,
+      GoogleSheetImportService googleSheetService) {
+    this.googleSheetService = googleSheetService;
     this.permissions = permissions;
     this.uploadService = uploadService;
     this.mappingService = mappingService;
@@ -84,6 +96,7 @@ public class ImportBatchController {
     this.cancelService = cancelService;
     this.queryService = queryService;
     this.rowResultService = rowResultService;
+    this.reconciliationService = reconciliationService;
   }
 
   @Operation(
@@ -97,10 +110,27 @@ public class ImportBatchController {
   public ImportBatchStatusResponse upload(
       @RequestPart(value = "file", required = false) MultipartFile file,
       @RequestParam(required = false) String targetType,
+      @RequestParam(required = false) Long sessionId,
       @RequestHeader(value = IdempotentRequests.HEADER, required = false) String idempotencyKey,
       @AuthenticationPrincipal StaffPrincipal principal) {
     permissions.require(principal, null);
-    return uploadService.upload(principal, file, targetType, idempotencyKey);
+    return uploadService.upload(principal, file, targetType, sessionId, idempotencyKey);
+  }
+
+  @Operation(
+      summary = "구글 시트에서 바로 가져오기",
+      description =
+          "직원이 구글 선택 창에서 고른 시트 하나를 XLSX로 한 번 읽어 파일 업로드와 같은 이전 건을 만든다. 토큰은 저장하지 않고 끝나면 구글에 철회를"
+              + " 요청한다. 원본 시트에는 쓰지 않는다. 기능이 꺼져 있으면 404다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
+  @PostMapping("/google-sheets")
+  @RequiresAccess(AccessPermission.STAFF)
+  public GoogleSheetImportResponse importGoogleSheet(
+      @RequestBody GoogleSheetImportRequest request,
+      @RequestHeader(value = IdempotentRequests.HEADER, required = false) String idempotencyKey,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    permissions.require(principal, null);
+    return googleSheetService.receive(principal, request, idempotencyKey);
   }
 
   @Operation(
@@ -162,6 +192,17 @@ public class ImportBatchController {
       @PathVariable Long batchId, @AuthenticationPrincipal StaffPrincipal principal) {
     permissions.require(principal, batchId);
     return preservationService.report(principal, batchId);
+  }
+
+  @Operation(
+      summary = "원본과 저장 결과 대사",
+      description = "줄 수와 저장한 기록 수를 맞춰 본다. 계약은 거래유형별 금액 합계와 고객 연결 수도 돌려준다.")
+  @GetMapping("/{batchId}/reconciliation")
+  @RequiresAccess(AccessPermission.STAFF)
+  public ImportReconciliationResponse reconciliation(
+      @PathVariable Long batchId, @AuthenticationPrincipal StaffPrincipal principal) {
+    permissions.require(principal, batchId);
+    return reconciliationService.report(principal, batchId);
   }
 
   @Operation(summary = "매핑 확정", description = "확정할 때마다 새 매핑 버전이 쌓인다. If-Match에 현재 version을 보낸다.")
@@ -236,6 +277,18 @@ public class ImportBatchController {
   }
 
   @Operation(
+      summary = "실행 중인 가져오기 멈추기",
+      description = "저장한 줄은 그대로 두고 나머지를 처리하지 않는다. 뒤에 실패한 줄 다시 처리나 취소를 할 수 있다.")
+  @PostMapping("/{batchId}/stop")
+  @RequiresAccess(AccessPermission.STAFF)
+  public ImportExecuteResponse stop(
+      @PathVariable Long batchId,
+      @RequestHeader(value = "If-Match", required = false) String ifMatch,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return executionService.stop(principal, batchId, optionalVersion(ifMatch));
+  }
+
+  @Operation(
       summary = "줄별 이전 결과",
       description =
           "성공, 실패, 제외한 줄을 줄 번호 순으로 돌려준다. outcome으로 SUCCEEDED, FAILED, SKIPPED를 고른다."
@@ -265,6 +318,21 @@ public class ImportBatchController {
       @AuthenticationPrincipal StaffPrincipal principal) {
     permissions.require(principal, batchId);
     return rowResultService.correct(principal, batchId, rowNumber, body);
+  }
+
+  @Operation(
+      summary = "만기일을 계약 종료일로 쓰기",
+      description =
+          "직원이 고른 실패한 줄에 임대는 만기일, 매매는 잔금일을 실제 종료일로 적어 둔다. 저장만 하며 이어서 실패한 줄만 다시" + " 처리를 호출해야 반영된다.")
+  @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
+  @PostMapping("/{batchId}/rows/contract-end-dates")
+  @RequiresAccess(AccessPermission.STAFF)
+  public ImportContractEndDatesResponse useTermAsEndDate(
+      @PathVariable Long batchId,
+      @RequestBody ImportContractEndDatesRequest request,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    permissions.require(principal, batchId);
+    return rowResultService.useTermAsEndDate(principal, batchId, request);
   }
 
   @Operation(

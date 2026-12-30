@@ -155,6 +155,13 @@ public enum ErrorCode {
   PRIMARY_APPROVER_EXISTS(HttpStatus.CONFLICT, "같은 기간 유효한 대표 승인자 출입승인이 이미 있음"),
   APPROVER_APPROVAL_ALREADY_LINKED(HttpStatus.CONFLICT, "출입승인이 이미 다른 승인자 프로필에 연결됨"),
   FILE_TOO_LARGE(HttpStatus.CONTENT_TOO_LARGE, "이전 파일이 20MB를 넘음"),
+  GOOGLE_SHEET_TOO_LARGE(
+      HttpStatus.CONTENT_TOO_LARGE, "구글 시트가 커서 바로 가져올 수 없습니다. XLSX로 내려받아 파일로 올려 주세요."),
+  GOOGLE_SHEET_AUTH_EXPIRED(HttpStatus.UNPROCESSABLE_CONTENT, "구글 연결이 끝났습니다. 다시 연결하거나 파일로 올려 주세요."),
+  GOOGLE_SHEET_ACCESS_DENIED(
+      HttpStatus.UNPROCESSABLE_CONTENT, "구글 시트를 열 수 없습니다. 시트와 권한을 확인하거나 파일로 올려 주세요."),
+  GOOGLE_SHEET_NOT_SUPPORTED(HttpStatus.UNPROCESSABLE_CONTENT, "구글 시트로 읽을 수 없는 파일입니다. 파일로 올려 주세요."),
+  GOOGLE_SHEET_FAILED(HttpStatus.UNPROCESSABLE_CONTENT, "지금은 구글 시트를 바로 가져올 수 없습니다. 파일로 올려 주세요."),
   CANDIDATE_NOT_ALLOWED(
       HttpStatus.UNPROCESSABLE_CONTENT, "조율 후보·기간 제약 위반(허용이 없거나 회수된 다른 사무소 매물 포함)"),
   CANDIDATE_LIMIT_EXCEEDED(
@@ -206,6 +213,8 @@ public enum ErrorCode {
       HttpStatus.SERVICE_UNAVAILABLE, "결제 시스템 점검 중이라 카드 등록을 처리할 수 없음. 잠시 뒤 다시 시도"),
   SESSION_STORE_UNAVAILABLE(
       HttpStatus.SERVICE_UNAVAILABLE, "로그인 상태를 잠시 확인할 수 없습니다. 잠시 후 다시 시도해 주세요."),
+  GOOGLE_SHEET_UNAVAILABLE(
+      HttpStatus.SERVICE_UNAVAILABLE, "구글에서 시트를 읽지 못했습니다. 잠시 후 다시 시도하거나 파일로 올려 주세요."),
   SERVICE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "서비스 연결이 일시적으로 불안정합니다. 잠시 후 다시 시도해 주세요.");
 
   private final HttpStatus status;
@@ -220,7 +229,7 @@ public enum ErrorCode {
     if (this == SMS_UNAVAILABLE) {
       return Boolean.FALSE;
     }
-    if (this == SERVICE_UNAVAILABLE) {
+    if (this == SERVICE_UNAVAILABLE || this == GOOGLE_SHEET_UNAVAILABLE) {
       return Boolean.TRUE;
     }
     if (this == IMPORT_QUOTA_EXCEEDED
