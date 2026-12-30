@@ -108,6 +108,32 @@ if [[ "${ENFORCE_OVERLAP_SLO:-false}" == "true" ]]; then
   fi
 fi
 
+disk_sectors=""
+disk_device=""
+db_group=""
+set_disk() {
+  [[ -n "$disk_sectors" ]] || return 0
+  local read_delay="$1" write_delay="$2" limits="$3"
+  sudo dmsetup suspend perfdb || return 1
+  echo "0 $disk_sectors delay $disk_loop 0 $read_delay $disk_loop 0 $write_delay $disk_loop 0 0" | sudo dmsetup reload perfdb || return 1
+  sudo dmsetup resume perfdb || return 1
+  [[ -z "$db_group" ]] || echo "$disk_device $limits" | sudo tee "$db_group/io.max" > /dev/null
+}
+probe_disk() {
+  sudo python3 -I "$HEAD_DIR/.github/scripts/disk_probe.py" /dev/mapper/perfdb /srv/perf-db "$db_group" \
+    >> "$PUBLISH/environment.txt" && return 0
+  echo "디스크 지연이나 상한이 적용되지 않았다" >&2
+  tail -3 "$PUBLISH/environment.txt" >&2
+  return 1
+}
+if [[ "${PRODUCTION_DB_SETTINGS:-false}" == rds-20261230 ]]; then
+  disk_loop="$(sudo dmsetup deps -o blkdevname perfdb | sed -n 's/.*(\(loop[0-9]*\)).*/\/dev\/\1/p')"
+  disk_sectors="$(sudo blockdev --getsz "$disk_loop")"
+  disk_device="$(sudo dmsetup info -c --noheadings -o major,minor --separator : perfdb)"
+  [[ "$disk_loop" == /dev/loop* && "$disk_sectors" =~ ^[0-9]+$ && "$disk_device" =~ ^[0-9]+:[0-9]+$ ]] || exit 1
+  set_disk 2 3 "" && probe_disk && set_disk 0 0 "" || exit 1
+fi
+
 psql -X -v ON_ERROR_STOP=1 -d sairo -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements'
 
 if [[ "$DIAGNOSTICS" == "true" ]]; then
@@ -363,20 +389,8 @@ for i in "${!ORDER[@]}"; do
   psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_trial_$((i + 1)) TEMPLATE sairo"
 done
 
-disk_sectors=""
-disk_device=""
-set_disk() {
-  [[ -n "$disk_sectors" ]] || return 0
-  local read_delay="$1" write_delay="$2" limits="$3"
-  sudo dmsetup suspend perfdb || return 1
-  echo "0 $disk_sectors delay $disk_loop 0 $read_delay $disk_loop 0 $write_delay $disk_loop 0 0" | sudo dmsetup reload perfdb || return 1
-  sudo dmsetup resume perfdb || return 1
-  echo "$disk_device $limits" | sudo tee "$db_group/io.max" > /dev/null
-}
-
 cap_root=""
 app_group=""
-db_group=""
 cpu_cap="${CPU_CAP_PERCENT:-0}"
 if [[ ! "$cpu_cap" =~ ^(0|[1-9][0-9]{0,2})$ ]]; then
   echo "잘못된 CPU 상한: $cpu_cap" >&2
@@ -419,23 +433,18 @@ if (( cpu_cap > 0 )); then
   printf 'CPU 상한 앱·Redis %s%%, PostgreSQL %s%% (각 cgroup cpu.max %s, PG PID %s, Redis PID %s)\n' \
     "$cpu_cap" "$cpu_cap" "$quota" "$postgres_pid" "$redis_pid" >> "$PUBLISH/environment.txt"
   if [[ "$PRODUCTION_DB_SETTINGS" == rds-20261230 ]]; then
-    disk_loop="$(sudo dmsetup deps -o blkdevname perfdb | sed -n 's/.*(\(loop[0-9]*\)).*/\/dev\/\1/p')"
-    disk_sectors="$(sudo blockdev --getsz "$disk_loop")"
-    disk_device="$(sudo dmsetup info -c --noheadings -o major,minor --separator : perfdb)"
-    [[ "$disk_loop" == /dev/loop* && "$disk_sectors" =~ ^[0-9]+$ && "$disk_device" =~ ^[0-9]+:[0-9]+$ ]] || exit 1
     memory_max=$((242255 * 32768 - 1060 * 2097152))
     echo "$memory_max" | sudo tee "$db_group/memory.max" > /dev/null || exit 1
     echo 0 | sudo tee "$db_group/memory.swap.max" > /dev/null || exit 1
     psql -X -v ON_ERROR_STOP=1 -d postgres -c CHECKPOINT > /dev/null || exit 1
     sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches' || exit 1
-    set_disk 1 2 "rbps=78750000 wbps=78750000 riops=3000 wiops=3000" || exit 1
+    set_disk 2 3 "rbps=78750000 wbps=78750000 riops=3000 wiops=3000" || exit 1
     grep -qxF "$disk_device rbps=78750000 wbps=78750000 riops=3000 wiops=3000" "$db_group/io.max" || exit 1
-    sudo python3 -I "$HEAD_DIR/.github/scripts/disk_probe.py" /dev/mapper/perfdb "$db_group" \
-      >> "$PUBLISH/environment.txt" || { echo "디스크 제한이 적용되지 않았다" >&2; tail -3 "$PUBLISH/environment.txt" >&2; exit 1; }
+    probe_disk || exit 1
     {
       printf 'PostgreSQL 메모리 %s바이트 + 큰 페이지 %s바이트 = 운영 인스턴스 메모리 %s바이트\n' \
         "$(cat "$db_group/memory.max")" "$((1060 * 2097152))" "$((242255 * 32768))"
-      printf 'PostgreSQL 디스크 지연 읽기 1ms, 쓰기 2ms, %s\n' "$(cat "$db_group/io.max")"
+      printf 'PostgreSQL 디스크 지연 설정 읽기 2ms, 쓰기 3ms, %s\n' "$(cat "$db_group/io.max")"
       free -m
       df -h /srv/perf-db /
     } >> "$PUBLISH/environment.txt"
