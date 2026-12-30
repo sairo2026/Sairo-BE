@@ -7,6 +7,7 @@ import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.support.ExportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import java.sql.ResultSetMetaData;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -15,6 +16,7 @@ import java.util.Set;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -109,11 +111,34 @@ class ExportColumnsIntegrationTest extends ExportIntegrationTestBase {
     transactionTemplate.executeWithoutResult(
         status -> {
           status.setRollbackOnly();
-          for (int i = 0; i < 10; i++) {
-            read(sql, 0);
-          }
-          jdbcTemplate.execute(alterSql);
-          read(sql, 0);
+          // 드라이버가 같은 SQL을 다시 준비할 수 있어 서버의 같은 실행 계획을 명시적으로 유지한다.
+          jdbcTemplate.execute(
+              (ConnectionCallback<Void>)
+                  connection -> {
+                    try (var stmt = connection.createStatement()) {
+                      stmt.execute(
+                          "PREPARE export_compat_probe (bigint) AS "
+                              + sql.replace(":officeId", "$1"));
+                      var before = connection.setSavepoint();
+                      try {
+                        for (int i = 0; i < 10; i++) {
+                          try (var rs = stmt.executeQuery("EXECUTE export_compat_probe(0)")) {
+                            assertThat(rs.getMetaData().getColumnCount()).isPositive();
+                          }
+                        }
+                        stmt.execute(alterSql);
+                        try (var rs = stmt.executeQuery("EXECUTE export_compat_probe(0)")) {
+                          assertThat(rs.getMetaData().getColumnCount()).isPositive();
+                        }
+                      } catch (SQLException failure) {
+                        connection.rollback(before);
+                        throw failure;
+                      } finally {
+                        stmt.execute("DEALLOCATE export_compat_probe");
+                      }
+                    }
+                    return null;
+                  });
         });
   }
 
