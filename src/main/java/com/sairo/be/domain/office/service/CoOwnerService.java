@@ -113,7 +113,7 @@ public class CoOwnerService {
     Instant now = clock.instant();
     Optional<Row> existing = repository.find(owner.officeId(), membershipId);
     if (existing.isPresent()) {
-      requireVersion(existing.get(), IfMatchVersion.parse(ifMatch));
+      requireVersion(existing.get().version(), IfMatchVersion.parse(ifMatch));
       if (existing.get().staff() == staff && existing.get().consent() == consent) {
         return item(existing.get());
       }
@@ -153,12 +153,15 @@ public class CoOwnerService {
   }
 
   @Transactional
-  public CoOwnerItem resume(StaffPrincipal owner, HttpSession session, Long membershipId) {
+  public CoOwnerItem resume(
+      StaffPrincipal owner, HttpSession session, Long membershipId, String ifMatch) {
     requireEnabled();
     stepUpState.require(session);
     officeLock.lockExclusive(owner.officeId());
     requirePrimaryOwner(owner);
-    if (current(owner, membershipId).status().equals("SUSPENDED")) {
+    CoOwnerItem before = current(owner, membershipId);
+    requireVersion(before.version(), IfMatchVersion.parse(ifMatch));
+    if (before.status().equals("SUSPENDED")) {
       Instant now = clock.instant();
       repository.resume(membershipId, now);
       record(owner, membershipId, "CO_OWNER_RESUMED", now);
@@ -222,9 +225,9 @@ public class CoOwnerService {
         membershipId, new Notice(owner.officeId(), null, "SECURITY_ALERT", message, "NONE", null));
   }
 
-  private static void requireVersion(Row row, long expectedVersion) {
-    if (row.version() != expectedVersion) {
-      throw BusinessException.versionConflict(row.version());
+  private static void requireVersion(long version, long expectedVersion) {
+    if (version != expectedVersion) {
+      throw BusinessException.versionConflict(version);
     }
   }
 

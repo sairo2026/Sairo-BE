@@ -68,14 +68,17 @@ public class CoOwnerController {
     return service.suspend(principal, membershipId);
   }
 
-  @Operation(summary = "공동 대표 권한 정지 해제", description = "주 대표만 부르고 재인증이 필요하다.")
+  @Operation(
+      summary = "공동 대표 권한 정지 해제",
+      description = "주 대표만 부르고 재인증이 필요하다. If-Match에 현재 version을 보낸다.")
   @PostMapping("/{membershipId}/resume")
   @RequiresAccess(AccessPermission.OWNER)
   public CoOwnerItem resume(
       @PathVariable Long membershipId,
+      @RequestHeader(value = "If-Match", required = false) String ifMatch,
       @AuthenticationPrincipal StaffPrincipal principal,
       HttpSession session) {
-    return service.resume(principal, session, membershipId);
+    return service.resume(principal, session, membershipId, ifMatch);
   }
 
   @Operation(summary = "공동 대표 해제", description = "주 대표만 부른다. 이미 공동 대표가 아니어도 204다.")
