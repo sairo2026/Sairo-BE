@@ -374,6 +374,16 @@ public class ApproverConditionService {
     if (affected > 0 && !impactAcknowledged) {
       return new BulkItemOutcome("NEEDS_IMPACT_ACK", null, null, null, affected);
     }
+    Optional<VisitApproverCondition> saved =
+        conditionRepository
+            .findFirstByApprovalIdAndStatus(approvalId, ConditionStatus.ACTIVE)
+            .filter(current -> profileId.equals(current.getEnteredByProfileId()))
+            .filter(current -> sameContent(current, parsed.spec()))
+            .filter(current -> acknowledged(approval, current, notice, consent));
+    if (saved.isPresent()) {
+      return new BulkItemOutcome(
+          "APPLIED", saved.get().getId(), saved.get().getVersionNo(), null, affected);
+    }
     Parsed acknowledged =
         new Parsed(
             parsed.spec(),
@@ -381,7 +391,7 @@ public class ApproverConditionService {
             parsed.dateRuleReplacedCount(),
             true,
             notice.noticeVersion());
-    ApproverConditionResponse saved =
+    ApproverConditionResponse registered =
         save(
             offices,
             approval,
@@ -394,7 +404,35 @@ public class ApproverConditionService {
             consent,
             now,
             null);
-    return new BulkItemOutcome("APPLIED", saved.conditionId(), saved.versionNo(), null, affected);
+    return new BulkItemOutcome(
+        "APPLIED", registered.conditionId(), registered.versionNo(), null, affected);
+  }
+
+  private boolean acknowledged(
+      PropertyAccessApproval approval,
+      VisitApproverCondition condition,
+      ApproverLinkNoticeProvider.Notice notice,
+      GuestLinkConsentService.Verified consent) {
+    return propertyReferences
+        .find(approval.getPropertyId())
+        .map(PropertyReferenceService.PropertySummary::officeId)
+        .filter(
+            officeId ->
+                acknowledged(officeId, condition, notice.noticeCode(), notice.noticeVersion())
+                    && acknowledged(
+                        officeId, condition, consent.termsCode(), consent.termsVersion()))
+        .isPresent();
+  }
+
+  private boolean acknowledged(
+      Long officeId, VisitApproverCondition condition, String termsCode, String termsVersion) {
+    return ackRepository.acknowledged(
+        officeId,
+        condition.getRegisteredAt(),
+        condition.getEnteredByProfileId(),
+        ConsentGuestNoticeAck.ACTION_CONDITION_SAVE,
+        termsCode,
+        termsVersion);
   }
 
   public boolean propertyOfficeRestricted(PropertyAccessApproval approval) {
@@ -561,11 +599,12 @@ public class ApproverConditionService {
 
   private boolean isRetry(
       String idempotencyKey, Optional<VisitApproverCondition> active, Parsed parsed) {
-    if (idempotencyKey == null || idempotencyKey.isBlank() || active.isEmpty()) {
-      return false;
-    }
-    VisitApproverCondition current = active.get();
-    ConditionSpec spec = parsed.spec();
+    return idempotencyKey != null
+        && !idempotencyKey.isBlank()
+        && active.filter(current -> sameContent(current, parsed.spec())).isPresent();
+  }
+
+  private boolean sameContent(VisitApproverCondition current, ConditionSpec spec) {
     if (current.getSource() != InputSource.DIRECT
         || !current.getAppliesFrom().equals(spec.appliesFrom().truncatedTo(ChronoUnit.MICROS))
         || !current.getAppliesUntil().equals(spec.appliesUntil().truncatedTo(ChronoUnit.MICROS))
