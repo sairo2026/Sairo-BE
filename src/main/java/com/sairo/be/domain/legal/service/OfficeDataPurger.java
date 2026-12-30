@@ -136,6 +136,7 @@ public class OfficeDataPurger {
               + " :o AND replaces_schedule_item_id IS NOT NULL");
 
   private static final String DETACH_BEFORE = "visit_request";
+  static final String FRESH_PLANS = "DISCARD PLANS";
 
   private record Reference(
       String childTable, List<String> childColumns, List<String> parentColumns) {}
@@ -230,6 +231,7 @@ public class OfficeDataPurger {
     Map<String, List<Reference>> references = new HashMap<>();
     List<String> files = new ArrayList<>();
     long deleted = 0;
+    jdbcClient.sql(FRESH_PLANS).update();
     for (Step step : STEPS) {
       if (step.table().equals(DETACH_BEFORE)) {
         for (String detach : DETACH) {
