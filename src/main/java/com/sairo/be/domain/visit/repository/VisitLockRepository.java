@@ -41,7 +41,7 @@ public class VisitLockRepository {
 
   public void lockCoordinations(Collection<Long> coordinationIds) {
     jdbcClient
-        .sql("SELECT id FROM visit_coordination WHERE id IN (:ids) ORDER BY id FOR UPDATE")
+        .sql("SELECT id FROM visit_coordination WHERE id IN (:ids) ORDER BY id FOR NO KEY UPDATE")
         .param("ids", coordinationIds)
         .query(Long.class)
         .list();
@@ -49,7 +49,7 @@ public class VisitLockRepository {
 
   public void lockApproval(Long approvalId) {
     jdbcClient
-        .sql("SELECT id FROM property_access_approval WHERE id = :id FOR UPDATE")
+        .sql("SELECT id FROM property_access_approval WHERE id = :id FOR NO KEY UPDATE")
         .param("id", approvalId)
         .query(Long.class)
         .list();

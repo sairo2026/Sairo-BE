@@ -5,7 +5,6 @@ import com.sairo.be.domain.visit.repository.ApproverProfileRepository;
 import com.sairo.be.domain.visit.repository.PropertyAccessApprovalRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
-import com.sairo.be.global.support.AdvisoryLock;
 import java.time.Clock;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
@@ -22,17 +21,17 @@ public class ApproverPortalAccess {
 
   private final ApproverProfileRepository profileRepository;
   private final PropertyAccessApprovalRepository approvalRepository;
-  private final AdvisoryLock advisoryLock;
+  private final ApprovalAccess approvalAccess;
   private final Clock clock;
 
   public ApproverPortalAccess(
       ApproverProfileRepository profileRepository,
       PropertyAccessApprovalRepository approvalRepository,
-      AdvisoryLock advisoryLock,
+      ApprovalAccess approvalAccess,
       Clock clock) {
     this.profileRepository = profileRepository;
     this.approvalRepository = approvalRepository;
-    this.advisoryLock = advisoryLock;
+    this.approvalAccess = approvalAccess;
     this.clock = clock;
   }
 
@@ -56,10 +55,9 @@ public class ApproverPortalAccess {
   /** 출입승인 잠금 키와 행 잠금을 잡은 뒤 연결과 대표 승인자 여부를 다시 확인한다. */
   public PropertyAccessApproval lockForWrite(Long profileId, Long approvalId) {
     linked(profileId, approvalId);
-    advisoryLock.lockForTransaction(ApprovalAccess.lockKey(approvalId));
     PropertyAccessApproval approval =
-        approvalRepository
-            .findForUpdateById(approvalId)
+        approvalAccess
+            .lockLatest(approvalId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     if (!profileRepository.isLinked(profileId, approvalId)) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);

@@ -42,7 +42,6 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
-import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Instant;
@@ -80,7 +79,6 @@ public class ApproverConditionService {
   private final ApproverLinkNoticeProvider noticeProvider;
   private final PublicApproverLinkResolver linkResolver;
   private final ApproverLinkAccessRecorder accessRecorder;
-  private final AdvisoryLock advisoryLock;
   private final ApproverPortalAccess portalAccess;
   private final ApproverProfileRepository profileRepository;
   private final OfficeWriteRestriction writeRestriction;
@@ -106,7 +104,6 @@ public class ApproverConditionService {
       ApproverLinkNoticeProvider noticeProvider,
       PublicApproverLinkResolver linkResolver,
       ApproverLinkAccessRecorder accessRecorder,
-      AdvisoryLock advisoryLock,
       ApproverPortalAccess portalAccess,
       ApproverProfileRepository profileRepository,
       OfficeWriteRestriction writeRestriction,
@@ -131,7 +128,6 @@ public class ApproverConditionService {
     this.noticeProvider = noticeProvider;
     this.linkResolver = linkResolver;
     this.accessRecorder = accessRecorder;
-    this.advisoryLock = advisoryLock;
     this.portalAccess = portalAccess;
     this.profileRepository = profileRepository;
     this.writeRestriction = writeRestriction;
@@ -359,8 +355,7 @@ public class ApproverConditionService {
       return new BulkItemOutcome("FAILED", null, null, "NOT_LINKED", 0);
     }
     Set<Long> offices = lockOffices(approvalId);
-    advisoryLock.lockForTransaction(ApprovalAccess.lockKey(approvalId));
-    Optional<PropertyAccessApproval> locked = approvalRepository.findForUpdateById(approvalId);
+    Optional<PropertyAccessApproval> locked = access.lockLatest(approvalId);
     if (locked.isEmpty() || !profileRepository.isLinked(profileId, approvalId)) {
       return new BulkItemOutcome("FAILED", null, null, "NOT_LINKED", 0);
     }
@@ -425,10 +420,9 @@ public class ApproverConditionService {
   }
 
   private PropertyAccessApproval lockForLinkWrite(LinkHead head) {
-    advisoryLock.lockForTransaction(ApprovalAccess.lockKey(head.getApprovalId()));
     PropertyAccessApproval approval =
-        approvalRepository
-            .findForUpdateById(head.getApprovalId())
+        access
+            .lockLatest(head.getApprovalId())
             .orElseThrow(() -> new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND));
     if (linkRepository.findById(head.getId()).filter(l -> l.getRevokedAt() == null).isEmpty()) {
       throw new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND);

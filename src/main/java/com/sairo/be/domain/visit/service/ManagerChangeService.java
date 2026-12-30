@@ -82,6 +82,7 @@ public class ManagerChangeService {
     if (principal.role() == StaffRole.DEPUTY) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
+    Set<Long> offices = locks.offices(List.of(), principal.officeId());
     ManagingMember member =
         memberDirectory
             .find(newManagerId)
@@ -91,7 +92,6 @@ public class ManagerChangeService {
       throw CustomerInput.invalid(
           "managerMembershipId", FieldErrorCode.INVALID_VALUE, "승인된 대표 또는 직원만 담당자가 될 수 있습니다.");
     }
-    Set<Long> offices = locks.offices(List.of(), principal.officeId());
     boolean unchanged =
         locks.coordinations(
             offices,

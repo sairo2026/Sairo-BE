@@ -248,8 +248,7 @@ public class CoordinationDisruptionService {
     Long approvalId = CustomerInput.requiredLong(body, "approvalId");
     OffsetDateTime revokedAt = CustomerInput.requiredDateTime(body, "revokedAt");
     String reason = CustomerInput.requiredText(body, "revocationReason", REASON_MAX, false);
-    Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
-    if (revokedAt.toInstant().isAfter(now)) {
+    if (revokedAt.toInstant().isAfter(clock.instant())) {
       throw CustomerInput.invalid("revokedAt", FieldErrorCode.OUT_OF_RANGE, "미래 시각은 입력할 수 없습니다.");
     }
     access.view(principal, coordinationId);
@@ -259,6 +258,7 @@ public class CoordinationDisruptionService {
     if (!unchanged) {
       throw BusinessException.versionConflict(coordination.getVersion());
     }
+    Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     PropertyAccessApproval approval =
         ownApproval(principal, coordinationId, approvalId)
             .filter(found -> known)

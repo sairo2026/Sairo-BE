@@ -101,10 +101,10 @@ public class ScheduleResultService {
       long expectedVersion,
       JsonNode body,
       Instant effectiveAt) {
-    Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
-    Input input = parse(body, now);
+    Input input = parse(body, clock.instant());
     ItemHead preview = ownItem(principal, itemId);
     VisitCoordination coordination = access.lock(principal, preview.coordinationId());
+    Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     if (coordination.getVersion() != expectedVersion) {
       throw BusinessException.versionConflict(coordination.getVersion());
     }

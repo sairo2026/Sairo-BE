@@ -40,6 +40,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 import org.springframework.context.annotation.Profile;
@@ -172,19 +173,19 @@ public class VisitRequestSubmitService {
   private VisitRequestResponse submitFor(
       StaffPrincipal principal,
       Long coordinationId,
-      VisitCandidateProperty candidate,
+      VisitCandidateProperty previewCandidate,
       Input input,
       Long replacedItemId) {
     PropertySummary property =
         propertyReferences
-            .find(candidate.getPropertyId())
+            .find(previewCandidate.getPropertyId())
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     if (property.archived()) {
       throw new BusinessException(ErrorCode.PROPERTY_ARCHIVED);
     }
     boolean crossOffice = !property.officeId().equals(principal.officeId());
-    Instant now = clock.instant();
-    PropertyAccessApproval approval = usableApproval(property.propertyId(), now, crossOffice);
+    PropertyAccessApproval approval =
+        usableApproval(property.propertyId(), clock.instant(), crossOffice);
     entityManager.clear();
 
     locks.offices(List.of(), principal.officeId());
@@ -192,9 +193,12 @@ public class VisitRequestSubmitService {
         List.of(
             memberQuotaLockKey(principal.membershipId()),
             ApprovalAccess.lockKey(approval.getId())));
+    Optional<PropertyAccessApproval> latest =
+        approvalRepository.findForUpdateById(approval.getId());
+    VisitCoordination coordination = access.lock(principal, coordinationId);
+    Instant now = clock.instant();
     PropertyAccessApproval lockedApproval =
-        approvalRepository
-            .findForUpdateById(approval.getId())
+        latest
             .filter(found -> found.isPrimary() && found.isUsableAt(now))
             .orElseThrow(
                 () ->
@@ -213,7 +217,11 @@ public class VisitRequestSubmitService {
                   property.propertyId())
               .orElseThrow(() -> new BusinessException(ErrorCode.APPLY_GRANT_INACTIVE));
     }
-    VisitCoordination coordination = access.lock(principal, coordinationId);
+    VisitCandidateProperty candidate =
+        candidateRepository
+            .findByIdAndCoordinationId(previewCandidate.getId(), coordinationId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.VISIT_REQUEST_INVALID_STATE));
+    requireFuture(input.start(), now);
     if (coordination.getCustomerId() == null) {
       throw new BusinessException(ErrorCode.VISIT_REQUEST_INVALID_STATE);
     }
@@ -363,9 +371,7 @@ public class VisitRequestSubmitService {
     }
     requireFiveMinuteGrid("requestedStartAt", start);
     requireFiveMinuteGrid("requestedEndAt", end);
-    if (!start.toInstant().isAfter(clock.instant())) {
-      throw CustomerInput.invalid("requestedStartAt", FieldErrorCode.OUT_OF_RANGE, "지금보다 늦어야 합니다.");
-    }
+    requireFuture(start.toInstant(), clock.instant());
     if (duration < 1 || duration > Integer.MAX_VALUE) {
       throw CustomerInput.invalid(
           "expectedDurationMinutes", FieldErrorCode.OUT_OF_RANGE, "1 이상이어야 합니다.");
@@ -384,6 +390,12 @@ public class VisitRequestSubmitService {
         duration.intValue(),
         party == null ? null : party.intValue(),
         note);
+  }
+
+  private static void requireFuture(Instant start, Instant now) {
+    if (!start.isAfter(now)) {
+      throw CustomerInput.invalid("requestedStartAt", FieldErrorCode.OUT_OF_RANGE, "지금보다 늦어야 합니다.");
+    }
   }
 
   private static void requireFiveMinuteGrid(String field, OffsetDateTime value) {

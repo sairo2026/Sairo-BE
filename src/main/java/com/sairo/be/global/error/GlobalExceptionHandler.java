@@ -1,6 +1,7 @@
 package com.sairo.be.global.error;
 
 import com.sairo.be.global.port.MailDeliveryException;
+import com.sairo.be.global.support.LockConflicts;
 import com.sairo.be.global.support.LogMasking;
 import com.sairo.be.global.support.SecurityEventLog;
 import jakarta.servlet.http.HttpServletRequest;
@@ -30,8 +31,10 @@ import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
+import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.HandlerMapping;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.exc.InvalidFormatException;
@@ -42,7 +45,7 @@ import tools.jackson.databind.exc.MismatchedInputException;
 public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
   private static final String OBJECT_NOT_IN_PREREQUISITE_STATE = "55000";
-  private static final java.util.Set<String> LOCK_CONFLICTS = java.util.Set.of("40P01", "55P03");
+  private static final String VISIT_CONTROLLERS = "com.sairo.be.domain.visit.controller";
   private static final int MAX_CAUSE_DEPTH = 32;
   private static final long OUTAGE_RETRY_AFTER_SECONDS = 5;
   private static final java.util.Set<String> NOT_PROCESSED_SQL_STATES =
@@ -111,16 +114,14 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             OBJECT_NOT_IN_PREREQUISITE_STATE);
         return respond(ErrorCode.INVALID_TRANSITION);
       }
-      if (cause instanceof SQLException sql && LOCK_CONFLICTS.contains(sql.getSQLState())) {
-        log.warn(
-            "DB 잠금이 다른 처리와 겹쳤다. traceId={} sqlState={}",
-            TraceIds.currentOrNew(),
-            sql.getSQLState());
-        return respond(ErrorCode.VERSION_CONFLICT);
-      }
       cause = cause.getCause();
     }
     String traceId = TraceIds.currentOrNew();
+    if (locksVisitSchedule() && LockConflicts.isLockConflict(exception)) {
+      log.warn(
+          "방문 잠금이 다른 처리와 겹쳤다. traceId={} sqlState={}", traceId, LogMasking.sqlState(exception));
+      return respond(ErrorCode.VERSION_CONFLICT);
+    }
     if (isDatabaseUnavailable(exception)) {
       return databaseUnavailable(traceId, exception);
     }
@@ -165,6 +166,15 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         BusinessException.withDetails(
             ErrorCode.SERVICE_UNAVAILABLE,
             Map.of("retryAfterSeconds", OUTAGE_RETRY_AFTER_SECONDS)));
+  }
+
+  private static boolean locksVisitSchedule() {
+    return org.springframework.web.context.request.RequestContextHolder.getRequestAttributes()
+            instanceof org.springframework.web.context.request.ServletRequestAttributes attributes
+        && attributes.getRequest().getAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE)
+            instanceof HandlerMethod handler
+        && (handler.hasMethodAnnotation(VisitLockConflict.class)
+            || handler.getBeanType().getPackageName().equals(VISIT_CONTROLLERS));
   }
 
   private static boolean isOneTimePath() {

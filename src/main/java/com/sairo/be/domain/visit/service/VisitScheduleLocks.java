@@ -17,7 +17,6 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
-/** 방문 잠금 순서: 구성원(offices), 승인(approvals), 신청 허용 행, 담당자·고객·매물 키와 조율 행(coordinations), 상태 집계. */
 @Profile("!migrate")
 @Component
 public class VisitScheduleLocks {
