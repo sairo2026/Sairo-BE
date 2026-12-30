@@ -2329,6 +2329,46 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         .isEqualTo(29500L);
   }
 
+  @Test
+  void aPromotionPaymentApprovedAfterTheCancellationStartsNoBenefitAndIsReceivedForAFullRefund()
+      throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    Owner office = office();
+    contractAndConsent(office, PlanCode.PRO);
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    firstPayment(office.principal());
+    MockHttpSession session = new MockHttpSession();
+    stepUpState.grant(session);
+    cancellationService.cancel(office.principal(), session);
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
+
+    paymentGateway.resolve(paymentGateway.charges().getLast().orderId(), PaymentStatus.SUCCEEDED);
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = attempted_at - interval '5 minutes'");
+    billingJob.runReconciliation();
+
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
+    assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_benefit")).isZero();
+    long refundId =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM refund_request WHERE office_id = ? AND reason_code = 'LATE_APPROVAL'"
+                + " AND status = 'RECEIVED' AND refund_amount = 29500",
+            Long.class,
+            office.officeId());
+    assertThat(paymentGateway.cancels()).isEmpty();
+    approveRefund(refundId, null, null);
+    executeRefund(refundId);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM billing_invoice WHERE office_id = ?",
+                String.class,
+                office.officeId()))
+        .isEqualTo("FULLY_REFUNDED");
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
+  }
+
   private Owner paidOffice() throws Exception {
     seedPolicy(
         databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
