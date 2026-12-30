@@ -297,9 +297,9 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
                               + table
                               + " x SET "
                               + name
-                              + " = CAST(? AS timestamptz) + (? + n.position) * interval '1 millisecond' FROM (SELECT"
-                              + " ctid AS place, row_number() OVER (ORDER BY ctid) AS position"
-                              + " FROM "
+                              + " = CAST(? AS timestamptz) + (? + n.position) * interval"
+                              + " '1 millisecond' FROM (SELECT ctid AS place, row_number()"
+                              + " OVER (ORDER BY ctid) AS position FROM "
                               + table
                               + ") n WHERE x.ctid = n.place AND x."
                               + name
