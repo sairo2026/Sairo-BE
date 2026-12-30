@@ -1,0 +1,315 @@
+package com.sairo.be.domain.ops.controller;
+
+import static com.sairo.be.support.AuthFlowSupport.json;
+import static com.sairo.be.support.AuthFlowSupport.jsonPost;
+import static com.sairo.be.support.AuthFlowSupport.withCsrf;
+import static com.sairo.be.support.ErrorResponseAssertions.assertError;
+import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.security.OperatorRole;
+import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.OpsConsoleTestBase;
+import com.sairo.be.support.fixture.AppUserBuilder;
+import jakarta.servlet.http.Cookie;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
+
+@IntegrationTest
+class OpsFileRetentionIntegrationTest extends OpsConsoleTestBase {
+
+  private static final String HOLD = "{\"reason\":\"정산 확인\",\"days\":30}";
+
+  private Operator operator;
+  private Cookie session;
+  private long targetId;
+
+  @BeforeEach
+  void setUp() {
+    operator = operator("김개인정보", OperatorRole.PRIVACY);
+    session = sessionOf(operator);
+    targetId = retentionTarget();
+  }
+
+  private long retentionTarget() {
+    jdbcTemplate.update(
+        "INSERT INTO legal_retention_rule (rule_code, data_group_label, retention_days,"
+            + " anchor_event, basis_note, status, effective_from) VALUES"
+            + " ('OFFICE_REGISTRATION_EVIDENCE', '시험', 30, 'CLOSED_AT', '시험', 'ASSUMPTION',"
+            + " DATE '2000-01-01') ON CONFLICT DO NOTHING");
+    long applicant = appUserRepository.saveAndFlush(AppUserBuilder.anAppUser().build()).getId();
+    long registration =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO office_registration (applicant_user_id, status, entity_type,"
+                + " registration_authority, real_estate_license_number,"
+                + " business_registration_number, requested_office_name,"
+                + " requested_representative_name, requested_representative_phone,"
+                + " requested_address, applicant_registration_relation, rejection_reason,"
+                + " reviewed_at) VALUES (?, 'REJECTED', 'INDIVIDUAL', '서울특별시 종로구', 'LIC-1',"
+                + " '4000000001', '시험중개', '홍대표', '02-123-4567', '서울 종로구 1',"
+                + " 'REPRESENTATIVE', '시험', now() - interval '40 days') RETURNING id",
+            Long.class,
+            applicant);
+    return jdbcTemplate.queryForObject(
+        "INSERT INTO stored_file_retention (target_type, target_id, rule_code, anchor_at, due_at)"
+            + " VALUES ('REGISTRATION_EVIDENCE', ?, 'OFFICE_REGISTRATION_EVIDENCE', now() -"
+            + " interval '40 days', now() - interval '10 days') RETURNING id",
+        Long.class,
+        registration);
+  }
+
+  private String path(String action) {
+    return "/api/ops/file-retention/" + targetId + "/" + action;
+  }
+
+  private void holdDirectly(String reason) {
+    jdbcTemplate.update(
+        "UPDATE stored_file_retention SET hold_until = now() + interval '30 days', hold_reason ="
+            + " ?, hold_operator_id = ? WHERE id = ?",
+        reason,
+        operator.id(),
+        targetId);
+  }
+
+  private String storedReason() {
+    return jdbcTemplate.queryForObject(
+        "SELECT hold_reason FROM stored_file_retention WHERE id = ?", String.class, targetId);
+  }
+
+  private List<Map<String, Object>> audits(String action) {
+    return jdbcTemplate.queryForList(
+        "SELECT operator_account_id, target_type, target_id, detail, created_at FROM"
+            + " ops_audit_log WHERE action_type = ? ORDER BY id",
+        action);
+  }
+
+  private String onlyDetail(String action) {
+    assertThat(audits(action)).hasSize(1);
+    return (String) audits(action).getFirst().get("detail");
+  }
+
+  @Test
+  void 재인증하지_않은_세션은_보류하거나_해제할_수_없고_아무것도_바뀌지_않는다() throws Exception {
+    assertError(post(path("hold"), HOLD, session), ErrorCode.STEP_UP_REQUIRED);
+    assertThat(storedReason()).isNull();
+
+    holdDirectly("분쟁");
+    assertError(post(path("release"), "{}", session), ErrorCode.STEP_UP_REQUIRED);
+    assertThat(storedReason()).isEqualTo("분쟁");
+    assertThat(auditCount("FILE_RETENTION_HELD")).isZero();
+    assertThat(auditCount("FILE_RETENTION_RELEASED")).isZero();
+    assertThat(count("SELECT count(*) FROM stored_file_retention_event")).isZero();
+  }
+
+  @Test
+  void 재인증이_만료된_세션도_막는다() throws Exception {
+    expireStepUp(session);
+    holdDirectly("분쟁");
+    assertError(post(path("hold"), HOLD, session), ErrorCode.STEP_UP_REQUIRED);
+    assertError(post(path("release"), "{}", session), ErrorCode.STEP_UP_REQUIRED);
+    assertThat(storedReason()).isEqualTo("분쟁");
+  }
+
+  @Test
+  void 기존_재인증_경로를_거친_같은_세션으로_보류와_해제가_된다() throws Exception {
+    post("/api/ops/auth/step-up", "{\"otpCode\":\"" + otp(operator) + "\"}", session)
+        .andExpect(status().isOk());
+
+    post(path("hold"), HOLD, session)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.holdReason").value("정산 확인"))
+        .andExpect(jsonPath("$.holdUntil").exists());
+    post(path("release"), "{\"reason\":\"  정산을 마침 \"}", session)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.holdReason").isEmpty())
+        .andExpect(jsonPath("$.holdUntil").isEmpty());
+
+    for (String action : List.of("FILE_RETENTION_HELD", "FILE_RETENTION_RELEASED")) {
+      assertThat(audits(action))
+          .singleElement()
+          .satisfies(
+              row -> {
+                assertThat(row)
+                    .containsEntry("operator_account_id", operator.id())
+                    .containsEntry("target_type", "FILE_RETENTION")
+                    .containsEntry("target_id", targetId);
+                assertThat(row.get("created_at")).isNotNull();
+              });
+    }
+    assertThat(onlyDetail("FILE_RETENTION_HELD")).contains("days=30").contains("사유=정산 확인");
+    assertThat(onlyDetail("FILE_RETENTION_RELEASED"))
+        .contains("사유=정산을 마침")
+        .contains("이전 보류 사유=정산 확인");
+  }
+
+  @Test
+  void 사유_없이_부르던_해제도_그대로_되고_사유_없음으로_남긴다() throws Exception {
+    stepUp(session);
+    holdDirectly("분쟁");
+    mockMvc
+        .perform(withCsrf(MockMvcRequestBuilders.post(path("release")).cookie(session)))
+        .andExpect(status().isOk());
+    assertThat(onlyDetail("FILE_RETENTION_RELEASED")).contains("사유=사유 없음").contains("이전 보류 사유=분쟁");
+
+    for (String body : List.of("{}", "{\"reason\":null}", "{\"reason\":\"   \"}")) {
+      holdDirectly("분쟁");
+      post(path("release"), body, session).andExpect(status().isOk());
+    }
+    assertThat(audits("FILE_RETENTION_RELEASED"))
+        .hasSize(4)
+        .allSatisfy(row -> assertThat((String) row.get("detail")).contains("사유=사유 없음"));
+  }
+
+  @Test
+  void 보류를_다시_걸어_사유가_바뀌어도_이전_사유는_감사_기록에_남는다() throws Exception {
+    stepUp(session);
+    holdDirectly("처음 분쟁");
+    post(path("hold"), HOLD, session).andExpect(status().isOk());
+
+    assertThat(storedReason()).isEqualTo("정산 확인");
+    assertThat(onlyDetail("FILE_RETENTION_HELD")).contains("사유=정산 확인").contains("이전 보류 사유=처음 분쟁");
+  }
+
+  @Test
+  void 감사_기록에는_연락처와_파일_이름과_저장_경로를_남기지_않는다() throws Exception {
+    stepUp(session);
+    holdDirectly("등록증사본.PDF를 확인");
+    post(
+            path("hold"),
+            "{\"reason\":\"010-1234-5678 person@example.com reg/12/a1b2.pdf 확인"
+                + " 2026/12/29\",\"days\":1}",
+            session)
+        .andExpect(status().isOk());
+    post(path("release"), "{\"reason\":\"C:\\\\보관\\\\원본 자료.xlsx 정리\\n끝\"}", session)
+        .andExpect(status().isOk());
+
+    assertThat(onlyDetail("FILE_RETENTION_HELD"))
+        .doesNotContain("1234", "person@", "a1b2", "등록증사본")
+        .contains("확인 2026/12/29");
+    assertThat(onlyDetail("FILE_RETENTION_RELEASED"))
+        .doesNotContain("1234", "person@", "a1b2", "보관\\", "자료.xlsx", "\n")
+        .contains("정리");
+  }
+
+  @Test
+  void 해제_사유는_500자까지_받고_넘으면_400이며_보류는_그대로다() throws Exception {
+    stepUp(session);
+    holdDirectly("분쟁");
+    assertFieldError(
+        post(path("release"), "{\"reason\":\"" + "가".repeat(501) + "\"}", session),
+        "reason",
+        "TOO_LONG");
+    assertThat(storedReason()).isEqualTo("분쟁");
+    post(path("release"), "{\"reason\":\"" + "가".repeat(500) + "\"}", session)
+        .andExpect(status().isOk());
+  }
+
+  private long seenVersion() throws Exception {
+    return json(mockMvc
+            .perform(MockMvcRequestBuilders.get("/api/ops/file-retention").cookie(session))
+            .andExpect(status().isOk())
+            .andReturn())
+        .get("items")
+        .get(0)
+        .get("holdVersion")
+        .asLong();
+  }
+
+  private ResultActions hold(String reason, int days, Long version) throws Exception {
+    return post(
+        path("hold"),
+        "{\"reason\":\"" + reason + "\",\"days\":" + days + ",\"holdVersion\":" + version + "}",
+        session);
+  }
+
+  private ResultActions release(Long version) throws Exception {
+    return post(path("release"), "{\"reason\":\"끝\",\"holdVersion\":" + version + "}", session);
+  }
+
+  @Test
+  void 화면이_본_뒤_사유나_기한이_바뀌거나_풀었다_다시_건_보류는_해제하지_않는다() throws Exception {
+    stepUp(session);
+    assertThat(seenVersion()).isZero();
+    hold("분쟁", 30, 0L).andExpect(status().isOk());
+
+    long first = seenVersion();
+    hold("소송", 30, null).andExpect(status().isOk());
+    assertError(release(first), ErrorCode.VERSION_CONFLICT);
+
+    long second = seenVersion();
+    hold("소송", 60, null).andExpect(status().isOk());
+    assertError(release(second), ErrorCode.VERSION_CONFLICT);
+
+    long third = seenVersion();
+    release(null).andExpect(status().isOk());
+    assertError(release(third), ErrorCode.VERSION_CONFLICT);
+    hold("소송", 60, null).andExpect(status().isOk());
+    assertError(release(third), ErrorCode.VERSION_CONFLICT);
+
+    assertThat(storedReason()).isEqualTo("소송");
+    assertThat(auditCount("FILE_RETENTION_RELEASED")).isEqualTo(1);
+    release(seenVersion()).andExpect(status().isOk());
+    assertThat(storedReason()).isNull();
+  }
+
+  @Test
+  void 화면이_본_뒤_바뀐_보류는_덮어쓰지_않고_응답의_값으로_이어서_바꿀_수_있다() throws Exception {
+    stepUp(session);
+    long version =
+        json(hold("분쟁", 30, 0L).andExpect(status().isOk()).andReturn()).get("holdVersion").asLong();
+    assertThat(version).isEqualTo(seenVersion()).isPositive();
+    assertError(hold("덮어쓰기", 1, 0L), ErrorCode.VERSION_CONFLICT);
+    assertThat(storedReason()).isEqualTo("분쟁");
+    assertThat(auditCount("FILE_RETENTION_HELD")).isEqualTo(1);
+    hold("연장", 90, version).andExpect(status().isOk());
+    assertThat(storedReason()).isEqualTo("연장");
+  }
+
+  @Test
+  void 같은_상태를_본_해제와_보류가_동시에_오면_하나만_된다() throws Exception {
+    stepUp(session);
+    hold("분쟁", 30, null).andExpect(status().isOk());
+    long version = seenVersion();
+    var start = new CountDownLatch(1);
+    try (var pool = Executors.newFixedThreadPool(2)) {
+      var held =
+          pool.submit(
+              () -> {
+                start.await();
+                return hold("연장", 90, version).andReturn().getResponse().getStatus();
+              });
+      var released =
+          pool.submit(
+              () -> {
+                start.await();
+                return release(version).andReturn().getResponse().getStatus();
+              });
+      start.countDown();
+      assertThat(List.of(held.get(60, TimeUnit.SECONDS), released.get(60, TimeUnit.SECONDS)))
+          .containsExactlyInAnyOrder(200, 409);
+    }
+  }
+
+  @Test
+  void 다른_역할과_비로그인은_재인증해도_막히고_이미_해제한_대상은_404다() throws Exception {
+    Cookie other = sessionOf(operator("박운영", OperatorRole.OPS));
+    stepUp(other);
+    holdDirectly("분쟁");
+    assertError(post(path("release"), "{}", other), ErrorCode.FORBIDDEN);
+    assertError(mockMvc.perform(jsonPost(path("hold"), HOLD)), ErrorCode.UNAUTHENTICATED);
+    stepUp(session);
+    post(path("release"), "{}", session).andExpect(status().isOk());
+    assertError(post(path("release"), "{}", session), ErrorCode.RESOURCE_NOT_FOUND);
+    assertThat(auditCount("FILE_RETENTION_RELEASED")).isEqualTo(1);
+  }
+}
