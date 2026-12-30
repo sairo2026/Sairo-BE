@@ -78,6 +78,7 @@ jobs:
             *OfficeSubprocessing*
             *SubprocessingConsent*
             *domain.auth.*
+            *LogMaskingTest
             *RedisAuthenticatedIntegrationTest
             *global.web.*
             *global.port.prod.*

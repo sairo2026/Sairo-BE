@@ -464,12 +464,18 @@ class LoginMethodIntegrationTest extends AuthIntegrationTestBase {
             mockMvc.perform(
                 jsonPost(
                     "/api/me/login-methods/kakao",
-                    "{\"code\":\"8002009\",\"state\":\""
-                        + start.state()
-                        + "\",\"mergeUnusedAccount\":true}",
+                    "{\"code\":\"8002009\",\"state\":\"" + start.state() + "\"}",
                     session)),
             ErrorCode.KAKAO_ALREADY_LINKED)
-        .andExpect(jsonPath("$.fieldErrors").doesNotExist());
+        .andExpect(jsonPath("$.fieldErrors").doesNotExist())
+        .andExpect(jsonPath("$.mergeTicket").doesNotExist());
+    assertError(
+        mockMvc.perform(
+            jsonPost(
+                "/api/me/login-methods/kakao",
+                "{\"mergeTicket\":\"any\",\"mergeUnusedAccount\":true}",
+                session)),
+        ErrorCode.KAKAO_ALREADY_LINKED);
 
     assertThat(
             jdbcTemplate.queryForObject(

@@ -21,6 +21,7 @@ import com.sairo.be.domain.office.service.MembershipInvitationRunner;
 import com.sairo.be.domain.office.service.OfficeRegistrationService;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.security.StepUpState;
 import com.sairo.be.global.support.AccountLock;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.AuthFlowSupport.KakaoStart;
@@ -31,6 +32,7 @@ import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
@@ -40,16 +42,22 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
+@ExtendWith(OutputCaptureExtension.class)
 @TestPropertySource(
     properties = {
       "sairo.auth.account-merge.enabled=true",
@@ -84,20 +92,42 @@ class AccountMergeIntegrationTest extends AuthIntegrationTestBase {
     return appUserRepository.saveAndFlush(AppUserBuilder.anAppUser().kakaoProviderKey(key).build());
   }
 
-  private MockHttpServletRequestBuilder kakaoLink(Cookie session, String code, boolean merge)
+  private MockHttpServletRequestBuilder kakaoLink(Cookie session, String code, String agreement)
       throws Exception {
     grantStepUp(session);
     KakaoStart start = flow.startKakao("/api/me/login-methods/kakao/start", session);
     return jsonPost(
         "/api/me/login-methods/kakao",
-        "{\"code\":\""
-            + code
-            + "\",\"state\":\""
-            + start.state()
-            + "\",\"mergeUnusedAccount\":"
-            + merge
-            + "}",
+        "{\"code\":\"" + code + "\",\"state\":\"" + start.state() + "\"" + agreement + "}",
         session);
+  }
+
+  private JsonNode mergeOffer(Cookie session, String code) throws Exception {
+    return AuthFlowSupport.json(
+        assertConsentRequired(
+                mockMvc.perform(kakaoLink(session, code, "")), ErrorCode.KAKAO_ALREADY_LINKED)
+            .andReturn());
+  }
+
+  private String mergeTicket(Cookie session, String code) throws Exception {
+    return mergeOffer(session, code).get("mergeTicket").asString();
+  }
+
+  private MockHttpServletRequestBuilder merge(Cookie session, String ticket) {
+    return jsonPost(
+        "/api/me/login-methods/kakao",
+        "{\"mergeTicket\":\"" + ticket + "\",\"mergeUnusedAccount\":true}",
+        session);
+  }
+
+  private MockHttpServletRequestBuilder agreedMerge(Cookie session, String code) throws Exception {
+    return merge(session, mergeTicket(session, code));
+  }
+
+  private void assertOpen(AppUser user, String kakaoKey) {
+    assertThat(account(user))
+        .containsEntry("account_status", "ACTIVE")
+        .containsEntry("kakao_provider_key", kakaoKey);
   }
 
   private String ticketFor(Cookie session, String email) throws Exception {
@@ -136,8 +166,9 @@ class AccountMergeIntegrationTest extends AuthIntegrationTestBase {
             session));
   }
 
-  private void assertConsentRequired(ResultActions result, ErrorCode conflict) throws Exception {
-    assertError(result, conflict)
+  private ResultActions assertConsentRequired(ResultActions result, ErrorCode conflict)
+      throws Exception {
+    return assertError(result, conflict)
         .andExpect(jsonPath("$.fieldErrors[0].field").value("mergeUnusedAccount"))
         .andExpect(jsonPath("$.fieldErrors[0].code").value("REQUIRED"));
   }
@@ -252,14 +283,10 @@ class AccountMergeIntegrationTest extends AuthIntegrationTestBase {
     AppUser kept = saveEmailUser("agent@example.com", null);
     Cookie session = login("agent@example.com", PASSWORD);
 
-    assertConsentRequired(
-        mockMvc.perform(kakaoLink(session, "8102010", false)), ErrorCode.KAKAO_ALREADY_LINKED);
-    assertThat(account(unused)).containsEntry("account_status", "ACTIVE");
+    MockHttpServletRequestBuilder agreed = agreedMerge(session, "8102010");
+    assertOpen(unused, "8102010");
 
-    mockMvc
-        .perform(kakaoLink(session, "8102010", true))
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.linked").value(true));
+    mockMvc.perform(agreed).andExpect(status().isOk()).andExpect(jsonPath("$.linked").value(true));
 
     assertThat(account(kept))
         .containsEntry("kakao_provider_key", "8102010")
@@ -292,6 +319,202 @@ class AccountMergeIntegrationTest extends AuthIntegrationTestBase {
     assertThat(login("taken@example.com", PASSWORD)).isNotNull();
   }
 
+  @Test
+  void 카카오_A로_동의하고_B로_다시_인증하면_B의_계정을_닫지_않는다() throws Exception {
+    AppUser agreed = kakaoUser("8102101");
+    AppUser other = kakaoUser("8102102");
+    AppUser kept = saveEmailUser("agent@example.com", null);
+    Cookie session = login("agent@example.com", PASSWORD);
+    assertConsentRequired(
+        mockMvc.perform(kakaoLink(session, "8102101", "")), ErrorCode.KAKAO_ALREADY_LINKED);
+
+    ResultActions switched =
+        mockMvc.perform(kakaoLink(session, "8102102", ",\"mergeUnusedAccount\":true"));
+
+    assertOpen(other, "8102102");
+    assertOpen(agreed, "8102101");
+    assertError(switched, ErrorCode.INVALID_REQUEST);
+    assertThat(account(kept)).containsEntry("kakao_provider_key", null);
+  }
+
+  @Test
+  void 동의_요청은_닫을_계정을_가려서_알리고_토큰은_기록에_남기지_않는다(CapturedOutput output) throws Exception {
+    AppUser unused = kakaoUser("8102111");
+    jdbcTemplate.update(
+        "UPDATE app_user SET name = '홍길동', created_at = '2026-12-01T20:00:00Z' WHERE id = ?",
+        unused.getId());
+    saveEmailUser("agent@example.com", null);
+    Cookie session = login("agent@example.com", PASSWORD);
+
+    JsonNode offer = mergeOffer(session, "8102111");
+    String ticket = offer.get("mergeTicket").asString();
+
+    assertThat(offer.get("mergeAccount").get("maskedName").asString()).isEqualTo("홍*동");
+    assertThat(offer.get("mergeAccount").get("joinedOn").asString()).isEqualTo("2026-12-02");
+    assertThat(offer.get("mergeAccount").size()).isEqualTo(2);
+    assertThat(OffsetDateTime.parse(offer.get("mergeTicketExpiresAt").asString()).toInstant())
+        .isBetween(Instant.now().plusSeconds(540), Instant.now().plusSeconds(601));
+    assertThat(offer.toString()).doesNotContain("8102111").doesNotContain("홍길동");
+
+    mockMvc.perform(merge(session, ticket)).andExpect(status().isOk());
+
+    assertThat(output.getAll()).doesNotContain(ticket);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM ops_audit_log a WHERE position(? IN a::text) > 0",
+                Long.class,
+                ticket))
+        .isZero();
+  }
+
+  @Test
+  void 합치기_토큰은_다른_세션이나_다른_사용자에게는_통하지_않는다() throws Exception {
+    AppUser unused = kakaoUser("8102121");
+    AppUser kept = saveEmailUser("agent@example.com", null);
+    AppUser stranger = saveEmailUser("other@example.com", null);
+    Cookie session = login("agent@example.com", PASSWORD);
+    String ticket = mergeTicket(session, "8102121");
+
+    for (AppUser user : List.of(kept, stranger)) {
+      Cookie another = kakaoSessionFor(user);
+      grantStepUp(another);
+      assertError(mockMvc.perform(merge(another, ticket)), ErrorCode.TOKEN_INVALID);
+    }
+    assertOpen(unused, "8102121");
+
+    mockMvc.perform(merge(session, ticket)).andExpect(status().isOk());
+  }
+
+  @Test
+  void 동의하는_사이_쓰기_시작한_계정은_닫지_않는다() throws Exception {
+    AppUser started = kakaoUser("8102131");
+    saveEmailUser("agent@example.com", null);
+    Cookie session = login("agent@example.com", PASSWORD);
+    String ticket = mergeTicket(session, "8102131");
+    inquiry(started);
+
+    assertError(mockMvc.perform(merge(session, ticket)), ErrorCode.KAKAO_ALREADY_LINKED)
+        .andExpect(jsonPath("$.fieldErrors").doesNotExist())
+        .andExpect(jsonPath("$.mergeTicket").doesNotExist())
+        .andExpect(jsonPath("$.mergeAccount").doesNotExist());
+
+    assertOpen(started, "8102131");
+  }
+
+  @Test
+  void 동의하는_사이_카카오가_다른_계정으로_옮겨_가면_어느_계정도_닫지_않는다() throws Exception {
+    AppUser before = kakaoUser("8102141");
+    saveEmailUser("agent@example.com", null);
+    Cookie session = login("agent@example.com", PASSWORD);
+    String ticket = mergeTicket(session, "8102141");
+    jdbcTemplate.update(
+        "UPDATE app_user SET kakao_provider_key = '8102142' WHERE id = ?", before.getId());
+    AppUser after = kakaoUser("8102141");
+
+    assertError(mockMvc.perform(merge(session, ticket)), ErrorCode.TOKEN_INVALID);
+
+    assertOpen(before, "8102142");
+    assertOpen(after, "8102141");
+  }
+
+  @Test
+  void 합치기를_동시에_두_번_눌러도_한_번만_처리한다() throws Exception {
+    AppUser unused = kakaoUser("8102151");
+    AppUser kept = saveEmailUser("agent@example.com", null);
+    Cookie session = login("agent@example.com", PASSWORD);
+    String ticket = mergeTicket(session, "8102151");
+    CyclicBarrier barrier = new CyclicBarrier(2);
+
+    try (var pool = Executors.newFixedThreadPool(2)) {
+      Future<Integer> one = start(pool, () -> statusAfter(barrier, merge(session, ticket)));
+      Future<Integer> two = start(pool, () -> statusAfter(barrier, merge(session, ticket)));
+      assertThat(
+              List.of(
+                  one.get(WAIT.toSeconds(), TimeUnit.SECONDS),
+                  two.get(WAIT.toSeconds(), TimeUnit.SECONDS)))
+          .containsExactlyInAnyOrder(200, 422);
+    }
+
+    assertError(mockMvc.perform(merge(session, ticket)), ErrorCode.TOKEN_INVALID);
+    assertOpen(kept, "8102151");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM deletion_queue WHERE target_type = 'MEMBER' AND target_id ="
+                    + " ?",
+                Long.class,
+                unused.getId()))
+        .isEqualTo(1);
+  }
+
+  @Test
+  void 재인증이_끝났으면_토큰을_쓰지_않고_다시_재인증한_뒤_같은_토큰으로_합친다() throws Exception {
+    AppUser unused = kakaoUser("8102161");
+    saveEmailUser("agent@example.com", null);
+    Cookie session = login("agent@example.com", PASSWORD);
+    String ticket = mergeTicket(session, "8102161");
+    assertThat(sessionAttribute(session, StepUpState.STEP_UP_UNTIL_ATTRIBUTE)).isNotNull();
+    setSessionAttribute(
+        session, StepUpState.STEP_UP_UNTIL_ATTRIBUTE, Instant.now().minusSeconds(1));
+
+    assertError(mockMvc.perform(merge(session, ticket)), ErrorCode.STEP_UP_REQUIRED);
+    assertOpen(unused, "8102161");
+
+    grantStepUp(session);
+    mockMvc.perform(merge(session, ticket)).andExpect(status().isOk());
+    assertThat(sessionAttribute(session, StepUpState.STEP_UP_UNTIL_ATTRIBUTE)).isNull();
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "{\"mergeTicket\":\"TICKET\"}",
+        "{\"mergeTicket\":\"TICKET\",\"mergeUnusedAccount\":false}",
+        "{\"mergeUnusedAccount\":true}",
+        "{\"mergeTicket\":\"TICKET\",\"mergeUnusedAccount\":true,\"code\":\"8102171\"}",
+        "{\"mergeTicket\":\"TICKET\",\"mergeUnusedAccount\":true,\"state\":\"s\"}",
+        "{\"code\":\"8102171\"}",
+        "{}"
+      })
+  void 합치기_요청은_토큰과_동의만_받는다(String body) throws Exception {
+    AppUser unused = kakaoUser("8102171");
+    saveEmailUser("agent@example.com", null);
+    Cookie session = login("agent@example.com", PASSWORD);
+    String ticket = mergeTicket(session, "8102171");
+
+    assertError(
+        mockMvc.perform(
+            jsonPost("/api/me/login-methods/kakao", body.replace("TICKET", ticket), session)),
+        ErrorCode.INVALID_REQUEST);
+
+    assertOpen(unused, "8102171");
+  }
+
+  @Test
+  void 이메일_합치기는_같은_세션에서_알려_준_계정에_동의한_때만_닫는다() throws Exception {
+    AppUser first = saveEmailUser("taken@example.com", null);
+    AppUser kept = kakaoUser("8102181");
+    Cookie session = kakaoSessionFor(kept);
+    String ticket = ticketFor(session, "taken@example.com");
+
+    assertConsentRequired(linkEmail(session, ticket, true), ErrorCode.EMAIL_ALREADY_REGISTERED)
+        .andExpect(jsonPath("$.mergeAccount.joinedOn").exists())
+        .andExpect(jsonPath("$.mergeTicket").doesNotExist());
+    assertConsentRequired(
+        linkEmail(kakaoSessionFor(kept), ticket, true), ErrorCode.EMAIL_ALREADY_REGISTERED);
+    assertThat(account(first)).containsEntry("account_status", "ACTIVE");
+
+    jdbcTemplate.update(
+        "UPDATE app_user SET email = 'moved@example.com' WHERE id = ?", first.getId());
+    AppUser second = saveEmailUser("taken@example.com", null);
+    assertConsentRequired(linkEmail(session, ticket, true), ErrorCode.EMAIL_ALREADY_REGISTERED);
+    assertThat(account(first)).containsEntry("account_status", "ACTIVE");
+    assertThat(account(second)).containsEntry("account_status", "ACTIVE");
+
+    linkEmail(session, ticket, true).andExpect(status().isOk());
+    assertThat(account(first)).containsEntry("account_status", "ACTIVE");
+    assertThat(account(second)).containsEntry("account_status", "WITHDRAWN");
+  }
+
   @ParameterizedTest
   @EnumSource(Trace.class)
   void 기록이_하나라도_있는_계정은_동의해도_합치지_않는다(Trace trace) throws Exception {
@@ -314,8 +537,8 @@ class AccountMergeIntegrationTest extends AuthIntegrationTestBase {
     AppUser first = kakaoUser("8102031");
     AppUser second = kakaoUser("8102032");
     AppUser kept = saveEmailUser("agent@example.com", null);
-    MockHttpServletRequestBuilder left = kakaoLink(kakaoSessionFor(kept), "8102031", true);
-    MockHttpServletRequestBuilder right = kakaoLink(kakaoSessionFor(kept), "8102032", true);
+    MockHttpServletRequestBuilder left = agreedMerge(kakaoSessionFor(kept), "8102031");
+    MockHttpServletRequestBuilder right = agreedMerge(kakaoSessionFor(kept), "8102032");
     CyclicBarrier barrier = new CyclicBarrier(2);
 
     int firstStatus;
@@ -346,7 +569,7 @@ class AccountMergeIntegrationTest extends AuthIntegrationTestBase {
   void 신청이_저장되는_중이면_합치기는_기다렸다가_그_기록을_보고_거절한다() throws Exception {
     AppUser other = kakaoUser("8102041");
     AppUser kept = saveEmailUser("agent@example.com", null);
-    MockHttpServletRequestBuilder merge = kakaoLink(kakaoSessionFor(kept), "8102041", true);
+    MockHttpServletRequestBuilder merge = agreedMerge(kakaoSessionFor(kept), "8102041");
 
     try (var pool = Executors.newSingleThreadExecutor()) {
       Future<Integer> result =
@@ -371,7 +594,7 @@ class AccountMergeIntegrationTest extends AuthIntegrationTestBase {
     AppUser unused = kakaoUser("8102051");
     saveEmailUser("agent@example.com", null);
     mockMvc
-        .perform(kakaoLink(login("agent@example.com", PASSWORD), "8102051", true))
+        .perform(agreedMerge(login("agent@example.com", PASSWORD), "8102051"))
         .andExpect(status().isOk());
 
     assertThatThrownBy(() -> registrations.create(unused.getId(), registration()))
@@ -443,7 +666,7 @@ class AccountMergeIntegrationTest extends AuthIntegrationTestBase {
         unused.getId());
     saveEmailUser("agent@example.com", null);
     mockMvc
-        .perform(kakaoLink(login("agent@example.com", PASSWORD), "8102071", true))
+        .perform(agreedMerge(login("agent@example.com", PASSWORD), "8102071"))
         .andExpect(status().isOk());
     assertThat(
             jdbcTemplate.queryForObject(

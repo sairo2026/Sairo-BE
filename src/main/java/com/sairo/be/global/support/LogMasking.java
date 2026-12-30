@@ -22,7 +22,7 @@ public final class LogMasking {
 
   private static final Pattern JSON_LINK_TOKEN_PATTERN =
       Pattern.compile(
-          "(?i)(\"(?:token|linkToken|previousToken)\"\\s*:\\s*\")(?:[^\"\\\\]|\\\\.)*+(\"|$)");
+          "(?i)(\"(?:token|linkToken|previousToken|mergeTicket)\"\\s*:\\s*\")(?:[^\"\\\\]|\\\\.)*+(\"|$)");
 
   private LogMasking() {}
 

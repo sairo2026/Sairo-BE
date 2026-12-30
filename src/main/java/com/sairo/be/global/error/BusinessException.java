@@ -35,6 +35,11 @@ public class BusinessException extends RuntimeException {
     return new BusinessException(errorCode, fieldErrors, Map.of());
   }
 
+  public static BusinessException withFieldErrors(
+      ErrorCode errorCode, List<FieldErrorItem> fieldErrors, Map<String, Object> details) {
+    return new BusinessException(errorCode, fieldErrors, details);
+  }
+
   public static BusinessException withDetails(ErrorCode errorCode, Map<String, Object> details) {
     return new BusinessException(errorCode, List.of(), details);
   }

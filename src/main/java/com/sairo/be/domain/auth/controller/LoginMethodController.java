@@ -98,22 +98,25 @@ public class LoginMethodController {
     response.sendRedirect(authorizationService.start(session, KakaoAuthFlow.LINK));
   }
 
-  @Operation(summary = "카카오 로그인수단 연결", description = "카카오 인가 콜백의 code와 state를 받아 카카오를 연결한다.")
+  @Operation(
+      summary = "카카오 로그인수단 연결",
+      description =
+          "카카오 인가 콜백의 code와 state를 받아 카카오를 연결한다. 합치기 동의가 필요한 409를 받으면 그 응답의 mergeTicket과"
+              + " mergeUnusedAccount=true만 보낸다.")
   @PostMapping("/kakao")
   public LoginMethodLinkResponse linkKakao(
       @Valid @RequestBody LinkKakaoRequest request,
       @AuthenticationPrincipal StaffPrincipal principal,
       HttpSession session) {
+    if (request.merging()) {
+      return loginMethodService.mergeKakao(principal.userId(), request.mergeTicket(), session);
+    }
     loginMethodService.requireKakaoLinkable(principal.userId(), session);
     String providerKey =
         authorizationService
             .resolveProviderKey(session, KakaoAuthFlow.LINK, request.code(), request.state(), null)
             .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_REQUEST));
-    return loginMethodService.linkKakao(
-        principal.userId(),
-        providerKey,
-        Boolean.TRUE.equals(request.mergeUnusedAccount()),
-        session);
+    return loginMethodService.linkKakao(principal.userId(), providerKey, session);
   }
 
   @Operation(summary = "로그인수단 해제", description = "재인증을 마친 상태에서 로그인수단을 해제한다. 마지막 남은 수단은 409다.")
