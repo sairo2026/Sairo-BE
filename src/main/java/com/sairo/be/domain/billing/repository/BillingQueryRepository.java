@@ -66,6 +66,11 @@ public class BillingQueryRepository {
     return new UnapprovedOfficeCharges(jdbcClient).subscriptionIds();
   }
 
+  public boolean cancelledSince(long subscriptionId, Instant attemptedAt, Instant now) {
+    return new ApprovalsAfterCancellation(jdbcClient)
+        .cancelledSince(subscriptionId, attemptedAt, now);
+  }
+
   public boolean isOfficeClosed(long officeId) {
     return jdbcClient
         .sql("SELECT closed_at IS NOT NULL FROM office WHERE id = :officeId")

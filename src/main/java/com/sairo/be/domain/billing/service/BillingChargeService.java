@@ -871,6 +871,9 @@ public class BillingChargeService {
     Subscription subscription = subscriptionRepository.findById(subscriptionId).orElseThrow();
     Instant now = clock.instant();
     FailureCategory category = null;
+    boolean cancelled =
+        result.status() != PaymentStatus.VERIFYING
+            && queryRepository.cancelledSince(subscriptionId, attempt.getAttemptedAt(), now);
     if (result.status() != PaymentStatus.VERIFYING
         && !FailureCategories.RELEASED_BY_OPERATOR.equals(result.failureCode())) {
       heldOrders.closeOpen(
@@ -884,7 +887,7 @@ public class BillingChargeService {
         attempt.markSuccess(result.paymentKey(), result.receiptUrl(), now);
         invoice.markPaid(now);
         // 사무소 종료도 같은 구독 잠금을 사용하므로 여기서 확정된 종료 여부를 읽는다.
-        if (queryRepository.isOfficeClosed(invoice.getOfficeId())) {
+        if (cancelled || queryRepository.isOfficeClosed(invoice.getOfficeId())) {
           // 종료한 사무소는 되살리지 않고, 승인된 결제는 같은 트랜잭션에서 전액 환불 접수로 이어 붙인다.
           // 접수에 실패하면 승인 반영도 함께 되돌아가 시도가 확인 중으로 남고, 기존 결제 결과 확인이 다시 반영한다.
           lateApprovalRefunds.requestIfMissing(invoice, attempt.getId(), now);
@@ -905,7 +908,7 @@ public class BillingChargeService {
         attempt.markFailed(category, result.failureCode(), now);
         invoice.markFailed(null);
         boolean wasTrial = subscription.getStatus() == SubscriptionStatus.TRIAL;
-        if (!stopped) {
+        if (!stopped && !cancelled) {
           transitions.onFailed(subscription, invoice, now);
         }
         if (wasTrial && subscription.getStatus() == SubscriptionStatus.ENDED) {
@@ -914,7 +917,9 @@ public class BillingChargeService {
               BillingPeriods.returnPeriodEnd(subscription.getEndedAt()),
               FailureCategories.label(category));
         }
-        if (transitions.isPastDue(subscription)) {
+        if (cancelled) {
+          invoice.markCancelled();
+        } else if (transitions.isPastDue(subscription)) {
           invoice.markFailed(
               FailureCategories.nextRetryAt(invoice.getDueAt(), attempt.getAttemptNo(), category));
           if (attempt.getAttemptNo() == 1 && !stopped) {

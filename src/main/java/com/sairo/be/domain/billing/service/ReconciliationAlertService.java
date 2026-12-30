@@ -1,5 +1,6 @@
 package com.sairo.be.domain.billing.service;
 
+import com.sairo.be.domain.billing.repository.ApprovalsAfterCancellation;
 import com.sairo.be.domain.billing.repository.HeldChargeOrders;
 import com.sairo.be.domain.billing.repository.LateFirstPayments;
 import com.sairo.be.domain.billing.repository.UnapprovedOfficeCharges;
@@ -93,6 +94,7 @@ public class ReconciliationAlertService {
     LATE_FIRST_PAYMENT_RENEWAL_STOPPED,
     OFFICE_NOT_APPROVED_CHARGE_STOPPED,
     OFFICE_REVOKED_HANDLING_REQUIRED,
+    PAYMENT_APPROVED_AFTER_CANCELLATION,
     JOB_FAILED,
     JOB_REPEATED_FAILURE,
     JOB_MISSING,
@@ -338,6 +340,7 @@ public class ReconciliationAlertService {
     renewalsStoppedByLateFirstPayment(alerts);
     chargesStoppedByUnapprovedOffice(now, alerts);
     revokedOffices(alerts);
+    approvalsAfterCancellation(now, alerts);
     jobAlerts(now, alerts);
     return alerts;
   }
@@ -460,6 +463,18 @@ public class ReconciliationAlertService {
               Severity.HIGH,
               "office:" + revoked.officeId(),
               revoked.detail()));
+    }
+  }
+
+  private void approvalsAfterCancellation(Instant now, List<Alert> alerts) {
+    for (ApprovalsAfterCancellation.Approval approval :
+        new ApprovalsAfterCancellation(jdbcClient).unsettled(now)) {
+      alerts.add(
+          new Alert(
+              Type.PAYMENT_APPROVED_AFTER_CANCELLATION,
+              Severity.HIGH,
+              "invoice:" + approval.invoiceId(),
+              approval.detail()));
     }
   }
 
