@@ -1,6 +1,7 @@
 package com.sairo.be.domain.billing.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -112,6 +113,47 @@ class StaleProcessingChargeIntegrationTest extends PaymentTestBase {
 
     assertThat(status(invoice)).isEqualTo("PROCESSING");
     assertThat(incidents(invoice, "DETECTED")).isZero();
+  }
+
+  @Test
+  void 배포_뒤_확인_SQL은_십오_분을_넘긴_처리_중과_확인_중_주문의_수와_가장_오래된_시각만_낸다() {
+    String sql =
+        """
+        SELECT g.result,
+               count(a.id) AS orders,
+               min(a.attempted_at) AT TIME ZONE 'Asia/Seoul' AS oldest_kst
+          FROM (VALUES ('PROCESSING'), ('VERIFYING')) g(result)
+          LEFT JOIN billing_charge_attempt a
+            ON a.result = g.result AND a.attempted_at <= now() - interval '15 minutes'
+         GROUP BY g.result
+         ORDER BY g.result
+        """;
+    assertThat(jdbcTemplate.queryForList(sql))
+        .extracting(
+            row -> row.get("result"), row -> row.get("orders"), row -> row.get("oldest_kst"))
+        .containsExactly(tuple("PROCESSING", 0L, null), tuple("VERIFYING", 0L, null));
+
+    processing(Duration.ofMinutes(5));
+    processing(Duration.ofMinutes(30));
+    long oldest = processing(Duration.ofMinutes(50));
+    long held = processing(Duration.ofMinutes(40));
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET result = 'VERIFYING' WHERE invoice_id = ?", held);
+
+    assertThat(jdbcTemplate.queryForList(sql))
+        .extracting(
+            row -> row.get("result"), row -> row.get("orders"), row -> row.get("oldest_kst"))
+        .containsExactly(
+            tuple("PROCESSING", 2L, attemptedKst(oldest)),
+            tuple("VERIFYING", 1L, attemptedKst(held)));
+  }
+
+  private Timestamp attemptedKst(long invoice) {
+    return jdbcTemplate.queryForObject(
+        "SELECT attempted_at AT TIME ZONE 'Asia/Seoul' FROM billing_charge_attempt"
+            + " WHERE invoice_id = ?",
+        Timestamp.class,
+        invoice);
   }
 
   private AtomicLong failFirstHold() {
