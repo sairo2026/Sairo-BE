@@ -58,6 +58,8 @@ jobs:
             *MatchScanTest
             *V13UpgradeTest
             *LateMigrationNumberTest
+            *OfficeWriteRestriction*
+            *OperatorIndependentPoolIntegrationTest
             *TermsNoticeGuardCoverageTest
             *FieldSearch*
             *PropertyBuildingUnits*
