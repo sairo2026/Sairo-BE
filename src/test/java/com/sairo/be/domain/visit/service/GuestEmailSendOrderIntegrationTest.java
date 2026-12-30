@@ -212,7 +212,7 @@ class GuestEmailSendOrderIntegrationTest extends VisitIntegrationTestBase {
     jdbcTemplate.update("DELETE FROM rate_limit_counter");
     assertError(
         mockMvc.perform(jsonPostAs(link(subject) + "/portal/otp", "{}", null)),
-        ErrorCode.FEATURE_NOT_OPEN);
+        ErrorCode.GUEST_CONSENT_REQUIRED);
     assertThat(order).containsExactly("발송", "철회");
   }
 
