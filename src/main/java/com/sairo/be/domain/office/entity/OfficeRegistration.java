@@ -210,6 +210,15 @@ public class OfficeRegistration {
     revokedAt = now;
   }
 
+  public void reapprove() {
+    if (status != RegistrationStatus.REVOKED) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    status = RegistrationStatus.APPROVED;
+    revocationReason = null;
+    revokedAt = null;
+  }
+
   @PrePersist
   void onCreate() {
     Instant now = Instant.now();

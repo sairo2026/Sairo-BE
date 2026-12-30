@@ -204,6 +204,11 @@ public class SubscriptionCurrentService {
     List<Long> onHold =
         heldOrders.invoicesBlockingPayment(
             subscription.getId(), !pastDue && status != SubscriptionStatus.ACTIVE);
+    boolean validConsent =
+        hasPrice
+            && hasValidConsent(subscription, consentAmount)
+            && !needsConsentForThisCard(subscription, contract);
+    boolean usableCard = customer.filter(context::cardUsable).isPresent();
     ErrorCode blockedReason = billingKeyService.registrationBlockedReason(officeId);
 
     return new SubscriptionCurrentResponse(
@@ -239,13 +244,12 @@ public class SubscriptionCurrentService {
         latestInvoice(latest, onHold),
         paymentMethod,
         new SubscriptionCurrentResponse.Readiness(
-            hasPrice
-                && hasValidConsent(subscription, consentAmount)
-                && !needsConsentForThisCard(subscription, contract),
-            hasBillingKey,
+            validConsent,
+            usableCard,
             legacyPurchaseAvailable,
             blockedReason == null,
-            blockedReason == null ? null : blockedReason.name()),
+            blockedReason == null ? null : blockedReason.name(),
+            reapprovalRestart(officeId, usableCard, validConsent)),
         inReturnPeriod,
         inReturnPeriod
             ? toDisplayOffset(BillingPeriods.returnPeriodEnd(subscription.getEndedAt()))
@@ -324,6 +328,19 @@ public class SubscriptionCurrentService {
               : subscription.getSuspendedAt().plus(BillingPeriods.RETURN_PERIOD);
       case ENDED -> subscription.getEndedAt();
     };
+  }
+
+  private SubscriptionCurrentResponse.ReapprovalRestart reapprovalRestart(
+      Long officeId, boolean usableCard, boolean validConsent) {
+    if ((usableCard && validConsent) || !context.restartsAfterReapproval(officeId)) {
+      return null;
+    }
+    if (usableCard) {
+      return SubscriptionCurrentResponse.ReapprovalRestart.CONSENT;
+    }
+    return validConsent
+        ? SubscriptionCurrentResponse.ReapprovalRestart.CARD
+        : SubscriptionCurrentResponse.ReapprovalRestart.CARD_AND_CONSENT;
   }
 
   private boolean needsConsentForThisCard(

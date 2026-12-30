@@ -1,5 +1,6 @@
 package com.sairo.be.domain.billing.repository;
 
+import com.sairo.be.domain.billing.repository.RevokedOfficeSettlements.RevokedOffice;
 import com.sairo.be.domain.billing.service.FailureCategories;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -60,6 +61,26 @@ public class BillingQueryRepository {
         .param("officeId", officeId)
         .query(Long.class)
         .optional();
+  }
+
+  public List<RevokedOffice> revokedOffices() {
+    return new RevokedOfficeSettlements(jdbcClient).all();
+  }
+
+  public Optional<RevokedOffice> revokedOffice(long officeId) {
+    return new RevokedOfficeSettlements(jdbcClient).find(officeId);
+  }
+
+  public boolean purchaseStoppedByRevocation(long officeId) {
+    return new RevokedOfficeSettlements(jdbcClient).isRevoked(officeId);
+  }
+
+  public boolean restartsAfterReapproval(long officeId) {
+    return new RevokedOfficeSettlements(jdbcClient).restartsAfterReapproval(officeId);
+  }
+
+  public boolean cardPredatesResumption(long officeId) {
+    return new RevokedOfficeSettlements(jdbcClient).cardPredatesResumption(officeId);
   }
 
   public boolean cancelledSince(long subscriptionId, Instant attemptedAt, Instant now) {

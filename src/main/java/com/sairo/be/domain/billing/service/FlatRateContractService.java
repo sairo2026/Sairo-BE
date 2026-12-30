@@ -190,6 +190,7 @@ public class FlatRateContractService {
       return record.contract();
     }
 
+    context.requireOfficeNotRevoked(officeId);
     VerifiedEmailRequirement.require(jdbc, owner.userId());
     Instant now = now();
     Draft draft = requireDraft(owner, request.quoteId(), now);

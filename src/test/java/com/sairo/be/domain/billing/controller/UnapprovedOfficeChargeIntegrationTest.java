@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.doAnswer;
 
+import com.sairo.be.domain.auth.entity.AccessCondition;
+import com.sairo.be.domain.auth.service.AccessContextService;
 import com.sairo.be.domain.billing.repository.HeldChargeOrders;
 import com.sairo.be.domain.billing.service.BillingChargeService;
 import com.sairo.be.domain.billing.service.BillingJobService;
@@ -12,7 +14,9 @@ import com.sairo.be.domain.billing.service.LiveChargingGuard;
 import com.sairo.be.domain.billing.service.ReconciliationAlertService;
 import com.sairo.be.domain.billing.service.SystemJobRunService;
 import com.sairo.be.domain.ops.dto.request.OpsBillingRequests.ReconciliationResolveRequest;
+import com.sairo.be.domain.ops.dto.request.OpsOfficeReapproveRequest;
 import com.sairo.be.domain.ops.dto.request.OpsOfficeRevokeRequest;
+import com.sairo.be.domain.ops.service.OfficeRevocationService;
 import com.sairo.be.domain.ops.service.OperatorRegistrationReviewService;
 import com.sairo.be.domain.ops.service.OpsBillingService;
 import com.sairo.be.global.config.BillingProperties;
@@ -64,6 +68,8 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
   @Autowired private DirectPaymentService payments;
   @Autowired private OpsBillingService opsBilling;
   @MockitoSpyBean private AdvisoryLock locks;
+  @Autowired private OfficeRevocationService revocations;
+  @Autowired private AccessContextService accessContext;
 
   private List<Object> originalGuard;
 
@@ -702,6 +708,40 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
     alerts.scan(Instant.now());
     assertThat(revocationIncidents(ended, "DETECTED")).isZero();
     assertThat(revocationIncidents(internal, "DETECTED")).isZero();
+  }
+
+  @Test
+  void 정리_설정이_꺼져_있으면_취소해도_구독과_환불을_건드리지_않고_재승인도_열리지_않는다() {
+    Ready ready = renewalDue(20);
+    fixtures
+        .invoice(officeId(ready), ready.subscriptionId(), ready.consentId())
+        .period(daysFromNow(-10), daysFromNow(20))
+        .insert();
+
+    revocations.revoke(
+        fixtures.creatorOperator(), officeId(ready), new OpsOfficeRevokeRequest("시험"));
+    jobs.runAll(Instant.now());
+
+    assertThat(status(ready)).isEqualTo("ACTIVE");
+    assertThat(number("SELECT count(*) FROM refund_request WHERE office_id = ?", officeId(ready)))
+        .isZero();
+    alerts.scan(Instant.now());
+    assertThat(
+            number(
+                "SELECT count(*) FROM incident_log WHERE title LIKE ?",
+                "%OFFICE_REVOKED_DECISION_NEEDED:office:" + officeId(ready)))
+        .isZero();
+    assertThatThrownBy(
+            () ->
+                revocations.reapprove(
+                    fixtures.creatorOperator(),
+                    officeId(ready),
+                    new OpsOfficeReapproveRequest("시험")))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.FEATURE_NOT_OPEN));
+    assertThat(accessContext.judge(ready.owner().user().getId()).accessCondition())
+        .isEqualTo(AccessCondition.AUTH_REVOKED);
   }
 
   private void beforeFinalCheck(Ready ready, Runnable action) {

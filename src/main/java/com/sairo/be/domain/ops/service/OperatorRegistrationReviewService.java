@@ -1,6 +1,7 @@
 package com.sairo.be.domain.ops.service;
 
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
+import com.sairo.be.domain.billing.service.AuthSuspensionService;
 import com.sairo.be.domain.billing.service.BillingNoticeDispatcher;
 import com.sairo.be.domain.billing.service.SubscriptionAllocationService;
 import com.sairo.be.domain.billing.service.SubscriptionAllocationService.VerificationFacts;
@@ -88,6 +89,7 @@ public class OperatorRegistrationReviewService {
   private final DeletionHoldService holds;
   private final BillingQueryRepository billingQueries;
   private final AdvisoryLock advisoryLock;
+  private final AuthSuspensionService authSuspensions;
   private final Clock clock;
 
   public OperatorRegistrationReviewService(
@@ -107,6 +109,7 @@ public class OperatorRegistrationReviewService {
       DeletionHoldService holds,
       BillingQueryRepository billingQueries,
       AdvisoryLock advisoryLock,
+      AuthSuspensionService authSuspensions,
       Clock clock) {
     this.registrationRepository = registrationRepository;
     this.recordRepository = recordRepository;
@@ -124,6 +127,7 @@ public class OperatorRegistrationReviewService {
     this.holds = holds;
     this.billingQueries = billingQueries;
     this.advisoryLock = advisoryLock;
+    this.authSuspensions = authSuspensions;
     this.clock = clock;
   }
 
@@ -390,9 +394,7 @@ public class OperatorRegistrationReviewService {
         registrationRepository
             .findByResultingOfficeIdForUpdate(officeId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    if (holds.registrationEvidenceDeletionInFlight(registration.getId())) {
-      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
-    }
+    requireNoEvidenceDeletion(registration.getId());
     Instant now = clock.instant();
     RegistrationStatus from = registration.getStatus();
     registration.revoke(request.reason().strip(), now);
@@ -416,9 +418,16 @@ public class OperatorRegistrationReviewService {
             .query(Long.class)
             .list();
     sessionRefreshService.terminateAfterCommit(memberUserIds);
-    noticeDispatcher.authSuspended(officeId, registration.getId(), null);
+    noticeDispatcher.authSuspended(
+        officeId, registration.getId(), authSuspensions.resumeDeadline(officeId).orElse(null));
     return new OpsOfficeRevokeResponse(
         officeId, registration.getId(), registration.getStatus().name());
+  }
+
+  void requireNoEvidenceDeletion(long registrationId) {
+    if (holds.registrationEvidenceDeletionInFlight(registrationId)) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
   }
 
   private void recordRevocationAlert(long officeId) {

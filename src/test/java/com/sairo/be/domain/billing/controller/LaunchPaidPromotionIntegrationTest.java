@@ -28,6 +28,7 @@ import com.sairo.be.domain.billing.repository.LegalWithdrawalRepository.Determin
 import com.sairo.be.domain.billing.repository.SubscriptionPurchaseConsentRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
 import com.sairo.be.domain.billing.service.AmountBreakdown;
+import com.sairo.be.domain.billing.service.AuthSuspensionService;
 import com.sairo.be.domain.billing.service.BillingChargeService;
 import com.sairo.be.domain.billing.service.BillingContextService;
 import com.sairo.be.domain.billing.service.BillingJobService;
@@ -61,6 +62,10 @@ import com.sairo.be.domain.billing.service.WithdrawalOriginalService.Registratio
 import com.sairo.be.domain.legal.service.TermsCatalogService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.service.OfficeClosureMembershipService;
+import com.sairo.be.domain.ops.dto.request.OpsOfficeReapproveRequest;
+import com.sairo.be.domain.ops.dto.request.OpsOfficeRevokeRequest;
+import com.sairo.be.domain.ops.service.OfficeRevocationService;
+import com.sairo.be.domain.ops.service.OperatorRegistrationReviewService;
 import com.sairo.be.domain.ops.service.OpsLaunchPaidPromotionPolicyService;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -105,6 +110,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -214,6 +220,9 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   @Autowired private ConsentChecker consentChecker;
   @Autowired private ReconciliationAlertService reconciliationAlerts;
   @Autowired private RefundProcessingService refundProcessing;
+  @Autowired private OperatorRegistrationReviewService registrations;
+  @Autowired private OfficeRevocationService revocations;
+  @Autowired private AuthSuspensionService suspensions;
   @MockitoSpyBean private RefundSubscriptionEndService subscriptionEnds;
 
   @Autowired
@@ -224,6 +233,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     properties.add("sairo.billing.launch-paid-promotion-enabled", () -> true);
     properties.add("sairo.billing.launch-offer-published", () -> true);
     properties.add("sairo.billing.refund-subscription-end-enabled", () -> true);
+    properties.add("sairo.billing.revoked-office-settlement-enabled", () -> true);
   }
 
   private void setEmailVerified(Long userId, boolean verified) {
@@ -2612,6 +2622,61 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(closures(office)).isZero();
     assertThat(subscriptionEnds.sweep()).isZero();
     assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ACTIVE");
+  }
+
+  @ParameterizedTest
+  @ValueSource(longs = {0, 1, 864_000})
+  void refundingTheTimeLeftAfterARevocationKeepsThePromotionSubscriptionAndItsBenefit(
+      long secondsAfterPayment) throws Exception {
+    Owner office = paidOffice();
+    long invoiceId = firstInvoiceId(office);
+    Instant freeEnd = currentPeriodEnd(office.subscriptionId());
+    registrations.revokeOffice(
+        refundOperators.creatorOperator(), office.officeId(), new OpsOfficeRevokeRequest("test"));
+    jdbcTemplate.update(
+        "UPDATE office_registration SET revoked_at = (SELECT billing_period_start FROM"
+            + " billing_invoice WHERE id = ?) + make_interval(secs => ?)"
+            + " WHERE resulting_office_id = ?",
+        invoiceId,
+        (double) secondsAfterPayment,
+        office.officeId());
+
+    suspensions.settleRevokedOffices();
+    suspensions.settleRevokedOffices();
+
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ACTIVE");
+    assertThat(count("SELECT count(*) FROM refund_request WHERE office_id = ?", office.officeId()))
+        .isEqualTo(1);
+    long refundId =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM refund_request WHERE invoice_id = ? AND reason_code ="
+                + " 'AUTH_SUSPENSION'",
+            Long.class,
+            invoiceId);
+    assertThat(refundStatus(refundId)).isEqualTo("RECEIVED");
+    assertThat(paymentGateway.cancels()).isEmpty();
+
+    approveRefund(refundId, office.officeId(), null);
+    executeRefund(refundId);
+    subscriptionEnds.sweep();
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM billing_invoice WHERE id = ?", String.class, invoiceId))
+        .isEqualTo(secondsAfterPayment == 0 ? "FULLY_REFUNDED" : "PARTIALLY_REFUNDED");
+    assertThat(closures(office)).isZero();
+    assertThat(endNotices(office)).isZero();
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ACTIVE");
+    assertThat(currentPeriodEnd(office.subscriptionId())).isEqualTo(freeEnd);
+
+    var reapproved =
+        revocations.reapprove(
+            refundOperators.creatorOperator(),
+            office.officeId(),
+            new OpsOfficeReapproveRequest("test"));
+    assertThat(reapproved.subscriptionResumed()).isFalse();
+    assertThat(reapproved.subscriptionStatus()).isEqualTo("ACTIVE");
+    assertThat(currentPeriodEnd(office.subscriptionId())).isEqualTo(freeEnd);
   }
 
   @Test

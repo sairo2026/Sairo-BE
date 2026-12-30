@@ -5,7 +5,6 @@ import static com.sairo.be.global.support.TimeRules.toDisplayOffset;
 import com.sairo.be.domain.billing.dto.request.ConfirmedRetryRequest;
 import com.sairo.be.domain.billing.dto.request.FirstPaymentRequest;
 import com.sairo.be.domain.billing.dto.response.SubscriptionStateResponse;
-import com.sairo.be.domain.billing.entity.BillingCustomer;
 import com.sairo.be.domain.billing.entity.BillingInvoice;
 import com.sairo.be.domain.billing.entity.InvoiceStatus;
 import com.sairo.be.domain.billing.entity.Subscription;
@@ -183,7 +182,7 @@ public class DirectPaymentService {
     boolean hasKey =
         customerRepository
             .findByOfficeId(subscription.getOfficeId())
-            .map(BillingCustomer::hasBillingKey)
+            .map(context::cardUsable)
             .orElse(false);
     if (!hasKey) {
       throw new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED);

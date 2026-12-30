@@ -11,9 +11,12 @@ import com.sairo.be.domain.auth.entity.AccessCondition;
 import com.sairo.be.domain.auth.service.AccessContextService;
 import com.sairo.be.domain.auth.service.OfficeWriteRestrictionJudge;
 import com.sairo.be.domain.billing.dto.request.FirstPaymentRequest;
+import com.sairo.be.domain.billing.dto.response.SubscriptionCurrentResponse.ReapprovalRestart;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
+import com.sairo.be.domain.billing.service.AuthSuspensionService;
 import com.sairo.be.domain.billing.service.BillingChargeService;
+import com.sairo.be.domain.billing.service.BillingContextService;
 import com.sairo.be.domain.billing.service.BillingJobService;
 import com.sairo.be.domain.billing.service.BillingReconciliationService;
 import com.sairo.be.domain.billing.service.ConsentWithdrawals;
@@ -48,6 +51,9 @@ import com.sairo.be.domain.billing.service.SubscriptionCurrentService;
 import com.sairo.be.domain.billing.service.SystemJobRunService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.ops.dto.request.OpsBillingRequests.ReconciliationResolveRequest;
+import com.sairo.be.domain.ops.dto.request.OpsOfficeReapproveRequest;
+import com.sairo.be.domain.ops.dto.request.OpsOfficeRevokeRequest;
+import com.sairo.be.domain.ops.service.OfficeRevocationService;
 import com.sairo.be.domain.ops.service.OpsBillingService;
 import com.sairo.be.domain.ops.service.OpsLaunchPromotionTargetService;
 import com.sairo.be.global.config.BillingProperties;
@@ -211,6 +217,9 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   @Autowired private SystemJobRunService jobRuns;
   @Autowired private PaymentGatewayRouter paymentGatewayRouter;
   @Autowired private OpsBillingService opsBilling;
+  @Autowired private AuthSuspensionService suspensions;
+  @Autowired private BillingContextService billingContext;
+  @Autowired private OfficeRevocationService revocations;
   @Autowired private LiveChargingGuard guard;
   @Autowired private AccessContextService accessContext;
   @Autowired private OfficeWriteRestrictionJudge writeRestriction;
@@ -252,6 +261,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
 
   @AfterEach
   void restore() {
+    settlement(false);
     ReflectionTestUtils.setField(opsBilling, "heldOrderReleaseEnabled", true);
     ReflectionTestUtils.setField(guard, "liveKey", originalGuard[0]);
     ReflectionTestUtils.setField(guard, "billingProperties", originalGuard[1]);
@@ -2096,6 +2106,87 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
               assertThat(item.pgOrderId()).isEqualTo(orderId);
               assertThat(item.pgAmount()).isEqualTo(pgAmount);
             });
+  }
+
+  @Test
+  void aRevokedRegularPriceOfficeBuysAgainOnlyWithANewCardAndANewConsent() {
+    settlement(true);
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+    Quote quote = acceptedQuote(principal);
+    ConfirmRequest confirmation = confirmation(contracts.status(principal, quote.quoteId()));
+    withRegistration(office, "REVOKED");
+    assertBusiness(
+        () -> contracts.confirm(principal, confirmation, null), ErrorCode.FEATURE_NOT_OPEN);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isZero();
+    withRegistration(office, "APPROVED");
+    contracts.confirm(principal, confirmation, null);
+    registerCard(office);
+    var firstConsent = consent(conversions.status(principal));
+    withRegistration(office, "REVOKED");
+    assertBusiness(
+        () -> conversions.consent(principal, firstConsent, null), ErrorCode.FEATURE_NOT_OPEN);
+    withRegistration(office, "APPROVED");
+    conversions.consent(principal, firstConsent, null);
+    pay(principal);
+    assertThat(paymentGateway.charges()).hasSize(1);
+
+    clock.runFrom(clock.instant().plus(Duration.ofDays(3)));
+    revocations.revoke(operatorId, office.id(), new OpsOfficeRevokeRequest("test"));
+    assertThat(subscriptionStatus(office)).isEqualTo("SUSPENDED");
+    clock.runFrom(clock.instant().plus(Duration.ofDays(1)));
+    revocations.reapprove(operatorId, office.id(), new OpsOfficeReapproveRequest("test"));
+
+    assertThat(subscriptionStatus(office)).isEqualTo("PRE_PAYMENT");
+    assertThat(conversions.status(principal).state().name()).isEqualTo("CARD_REQUIRED");
+    assertThat(overview(principal).nextAction()).isEqualTo(NextAction.REGISTER_CARD);
+    assertThat(reapprovalRestart(principal)).isEqualTo(ReapprovalRestart.CARD_AND_CONSENT);
+    assertBusiness(() -> pay(principal), ErrorCode.PAYMENT_METHOD_REQUIRED);
+    billingJob.runAll(clock.instant());
+    assertThat(paymentGateway.charges()).hasSize(1);
+
+    clock.runFrom(clock.instant().plusSeconds(60));
+    jdbcTemplate.update(
+        "UPDATE billing_customer SET billing_key_registered_at = ? WHERE office_id = ?",
+        Timestamp.from(clock.instant()),
+        office.id());
+    Conversion again = conversions.status(principal);
+    assertThat(again.state().name()).isEqualTo("READY_FOR_CONSENT");
+    assertThat(overview(principal).nextAction()).isEqualTo(NextAction.GIVE_CONSENT);
+    assertThat(reapprovalRestart(principal)).isEqualTo(ReapprovalRestart.CONSENT);
+    assertBusiness(() -> pay(principal), ErrorCode.PAYMENT_METHOD_REQUIRED);
+    conversions.consent(principal, consent(again), null);
+    assertThat(reapprovalRestart(principal)).isNull();
+    pay(principal);
+
+    assertThat(paymentGateway.charges()).hasSize(2);
+    assertThat(paymentGateway.charges().getLast().amount()).isEqualTo(39_000);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isEqualTo(1);
+    assertThat(count("SELECT count(*) FROM refund_request WHERE status = 'RECEIVED'")).isEqualTo(1);
+  }
+
+  private ReapprovalRestart reapprovalRestart(StaffPrincipal principal) {
+    return subscriptionCurrent.current(principal).readiness().reapprovalRestart();
+  }
+
+  private void settlement(boolean enabled) {
+    ReflectionTestUtils.setField(suspensions, "settlementEnabled", enabled);
+    ReflectionTestUtils.setField(billingContext, "revokedOfficeSettlementEnabled", enabled);
+  }
+
+  private void withRegistration(Office office, String status) {
+    boolean revoked = "REVOKED".equals(status);
+    jdbcTemplate.update(
+        "UPDATE office_registration SET status = ?, revoked_at = ?, revocation_reason = ?"
+            + " WHERE resulting_office_id = ?",
+        status,
+        revoked ? Timestamp.from(clock.instant()) : null,
+        revoked ? "test" : null,
+        office.id());
   }
 
   private Office readyToPay() {
