@@ -1,0 +1,69 @@
+name: Isolated V132 rollback rehearsal
+on:
+  push:
+    branches: ["work-1231/rehearse-v132"]
+permissions:
+  contents: read
+jobs:
+  restore:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      CANDIDATE: 157b7d7e79da873491a04f814c63c9590a8bd215
+      PREVIOUS: c5d3b4d84199eb1ed2e3afc37f32a50d40fecb22
+      COMPATIBLE: 1cc9d84b7e9dc00dce8a62f0d7dda4c7cf656528
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify pinned archives and deployed rollback source
+        run: |
+          set -euo pipefail
+          [[ "$(cat deploy/db-runtime/compat-runtime-sha)" == "$COMPATIBLE" ]]
+          git diff --exit-code "$CANDIDATE" HEAD -- src Dockerfile deploy/db-runtime
+          git diff --exit-code "$CANDIDATE" "$PREVIOUS" -- src/main/resources/db/migration
+          git worktree add --detach runtime-app "$COMPATIBLE"
+          bash deploy/scripts/verify-runtime-sources.sh
+      - name: Set up JDK 21
+        id: java
+        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: "21.0.13.1+2"
+          cache: gradle
+
+      - name: Restore previously resolved Gradle dependencies
+        if: steps.java.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: ~/.gradle/caches
+          key: setup-java-Linux-x64-gradle-${{ hashFiles('**/*.gradle*', '**/gradle.properties', '**/gradle-wrapper.properties', 'gradle/*.versions.toml') }}
+          restore-keys: setup-java-Linux-x64-gradle-
+
+      - name: Verify patched JDK
+        run: |
+          version="$(java -version 2>&1)"
+          printf '%s\n' "$version"
+          grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
+
+      - name: Build exact source revisions without AWS credentials
+        run: |
+          set -euo pipefail
+          build_image() (
+            local dir="$RUNNER_TEMP/isolated-$1"
+            mkdir "$dir"
+            git archive "$2" | tar -xf - -C "$dir"
+            cd "$dir"
+            bash deploy/scripts/run-ci-gradle.sh bootJar --no-daemon
+            mkdir -p build/image-context/app/build/libs
+            cp build/libs/*.jar build/image-context/app/build/libs/
+            docker build --pull --build-context build=./build/image-context --label "org.opencontainers.image.revision=$2" -t "sairo-be:$1" .
+            docker image inspect "sairo-be:$1" --format '{{.Id}}'
+          )
+          build_image ci "$CANDIDATE"
+          build_image previous "$PREVIOUS"
+          build_image runtime "$COMPATIBLE"
+      - name: Reuse the authenticated synthetic session through three replacements
+        working-directory: ${{ runner.temp }}/isolated-ci
+        run: python3 -B "$GITHUB_WORKSPACE/deploy/scripts/tests/rehearse_v132.py"
