@@ -27,6 +27,56 @@ class CustomerKeywordMergeAndPrefixIntegrationTest extends CustomerIntegrationTe
   @Autowired private JdbcClient jdbcClient;
 
   @Test
+  void 검색_커서의_앞뒤와_끝에서_동일시각과_병합_결과를_버리지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long manager = owner.membership().getId();
+    long rootId = insertCustomer(office, manager, "연결 대표");
+    long first = insertCustomer(office, manager, "대상 12");
+    long mid = insertCustomer(office, manager, "대상 12");
+    long last = insertCustomer(office, manager, "대상 12");
+    for (int i = 0; i < 8; i++) insertCustomer(office, manager, "제외");
+    long child = insertCustomer(office, manager, "대상 12");
+    mergeRow(rootId, child, manager);
+    long archived = insertCustomer(office, manager, "대상 12");
+    jdbcTemplate.update(
+        "UPDATE customer SET deleted_at = now() WHERE id IN (?,?)", archived, child);
+    jdbcTemplate.update(
+        "UPDATE customer SET phone=NULL, secondary_phone=NULL, updated_at=now() WHERE office_id=?",
+        office);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    insertCustomer(other.office().getId(), other.membership().getId(), "대상 12");
+    LocalDate day = LocalDate.of(2026, 12, 27);
+    var filter = new CustomerReadRepository.ListFilter("대상 12", null, false, null);
+    for (long budget : List.of(0L, 2L, 2000L)) {
+      var repo = new CustomerReadRepository(jdbcClient, 50000, 20000, 20000, budget);
+      var front =
+          repo.findSeekRows(office, filter, day, 2, Seek.of(null, "c.updated_at", false, null));
+      assertThat(ids(front)).containsExactly(last, mid);
+      var timestamp = front.get(1).updatedAt();
+      var next = Seek.of(null, "c.updated_at", false, new Seek.Position(false, timestamp, mid));
+      var prev = Seek.of(null, "c.updated_at", true, new Seek.Position(true, timestamp, first));
+      assertThat(ids(repo.findSeekRows(office, filter, day, 2, next)))
+          .containsExactly(first, rootId);
+      assertThat(ids(repo.findSeekRows(office, filter, day, 2, prev))).containsExactly(mid, last);
+      assertThat(
+              ids(
+                  repo.findSeekRows(
+                      office, filter, day, 2, Seek.of(null, "c.updated_at", true, null))))
+          .containsExactly(rootId, first);
+      assertThat(
+              repo.findSeekRows(
+                  office,
+                  filter,
+                  day,
+                  2,
+                  Seek.of(
+                      null, "c.updated_at", false, new Seek.Position(false, timestamp, rootId))))
+          .isEmpty();
+    }
+  }
+
+  @Test
   void 대형_숫자_후보에서_이름의_특수문자와_대소문자를_검사하고_두_전화번호를_검색한다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     long office = owner.office().getId();
