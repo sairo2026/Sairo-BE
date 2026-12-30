@@ -261,7 +261,7 @@ public class OfficeSubprocessingConsentService {
     return !launchGuard && graceEndsOn.map(end -> !today.isAfter(end)).orElse(false);
   }
 
-  private static String stateOf(Optional<Event> event, Optional<Requirement> requirement) {
+  public static String stateOf(Optional<Event> event, Optional<Requirement> requirement) {
     if (event.isEmpty()) {
       return "NOT_CONSENTED";
     }

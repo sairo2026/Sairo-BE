@@ -107,6 +107,20 @@ public class OfficeSubprocessingConsentRepository {
         .optional();
   }
 
+  /** 동의와 철회 각각의 마지막 증거만 읽는다. 시각이 같아도 원장 순서를 따른다. */
+  public List<Event> lastByType(long officeId, String purpose) {
+    return jdbcClient
+        .sql(
+            "SELECT DISTINCT ON (event_type) "
+                + COLUMNS
+                + " FROM office_subprocessing_consent_event WHERE office_id = :office"
+                + " AND purpose_code = :purpose ORDER BY event_type, id DESC")
+        .param("office", officeId)
+        .param("purpose", purpose)
+        .query(this::map)
+        .list();
+  }
+
   public List<Event> history(Long officeId, int limit) {
     return jdbcClient
         .sql(

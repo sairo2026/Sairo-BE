@@ -77,7 +77,8 @@ public enum ErrorCode {
   PAYMENT_VERIFYING(HttpStatus.CONFLICT, "직전 결제 결과가 확인 중이라 새 결제를 요청할 수 없음"),
   LIVE_BILLING_CLOSE_CONFIRMATION_REQUIRED(
       HttpStatus.CONFLICT,
-      "첫 결제를 마친 사무소를 닫으면 연체 시 수동 재시도 결제와 카드 재등록이 막힐 수 있습니다. 확인 후 confirmOpenPaidSubscription을 true로 보내 주세요."),
+      "첫 결제를 마친 사무소를 닫으면 연체 시 수동 재시도 결제와 카드 재등록이 막힐 수 있습니다. 확인 후 confirmOpenPaidSubscription을 true로"
+          + " 보내 주세요."),
   BILLING_AMOUNT_UNSUPPORTED(HttpStatus.CONFLICT, "PG 자동결제 최소 금액 미만은 승인 요청할 수 없음"),
   REFUND_VERIFICATION_PENDING(
       HttpStatus.CONFLICT, "같은 청구서에 PG 취소 결과를 확인하지 못한 환불이 있어 새 PG 취소를 실행할 수 없음"),
@@ -190,6 +191,7 @@ public enum ErrorCode {
       HttpStatus.UNPROCESSABLE_CONTENT, "등록할 수 있는 기기 수를 넘었습니다. 사용하지 않는 기기를 해제한 뒤 다시 시도해 주세요."),
   FEATURE_NOT_OPEN(HttpStatus.FORBIDDEN, "현재 이용할 수 없는 기능입니다."),
   GUEST_CONSENT_REQUIRED(HttpStatus.FORBIDDEN, "이메일 인증을 사용하려면 먼저 선택 동의가 필요합니다."),
+  SUBPROCESSING_STATUS_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "적용 중인 재위탁 고지를 확인할 수 없습니다."),
   SUBPROCESSING_CONSENT_REQUIRED(HttpStatus.FORBIDDEN, "재위탁 필수 동의가 없어 고객 개인정보 신규 저장·수정이 제한됨"),
   RATE_LIMITED(HttpStatus.TOO_MANY_REQUESTS, "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요."),
   LOGIN_LOCKED(HttpStatus.TOO_MANY_REQUESTS, "로그인이 일시적으로 제한되었습니다. 잠시 후 다시 시도해 주세요."),

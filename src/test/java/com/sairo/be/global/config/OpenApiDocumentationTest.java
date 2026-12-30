@@ -163,6 +163,7 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/ops/home", Set.of("200")),
           Map.entry("GET /api/ops/offices", Set.of("200")),
           Map.entry("GET /api/ops/offices/{officeId}", Set.of("200")),
+          Map.entry("GET /api/ops/offices/{officeId}/subprocessing-consent", Set.of("200", "503")),
           Map.entry("GET /api/ops/operators", Set.of("200")),
           Map.entry("POST /api/ops/operators/me/display-name", Set.of("200")),
           Map.entry("GET /api/ops/operators/options", Set.of("200")),

@@ -50,6 +50,9 @@ jobs:
       - name: Run formatting checks and selected tests
         env:
           TARGETED_TESTS: |
+            *OpsConsentIntegrationTest
+            *OpsConsoleIntegrationTest
+            *OfficeSubprocessing*
             *domain.auth.*
             *ResponseCacheControlIntegrationTest
             *OpenApiDocumentationTest
