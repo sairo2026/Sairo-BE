@@ -502,6 +502,70 @@ class BulkJobIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 빈_담당자만_채우는_작업은_다시_시도해도_그_사이_정해진_담당자를_덮어쓰지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var creator = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var target = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie boss = cookieOf(owner);
+    long apartment = categoryIdOf("APARTMENT");
+    long empty = createProperty(boss, "합성빈담당", apartment);
+    long taken = createProperty(boss, "합성정해짐", apartment);
+    long edited = createProperty(boss, "합성고쳐짐", apartment);
+    long id =
+        repository.insert(
+            new NewJob(
+                owner.office().getId(),
+                BulkJobKind.PROPERTY_ASSIGN,
+                target.membership().getId(),
+                null,
+                true,
+                null,
+                creator.membership().getId(),
+                creator.principal().role().name()),
+            List.of(
+                new VersionedId(empty, propertyVersion(empty)),
+                new VersionedId(taken, propertyVersion(taken)),
+                new VersionedId(edited, propertyVersion(edited))),
+            Instant.now());
+    changeRole(target, "DEPUTY");
+    runner.dispatch(id);
+    assertCounts(job(boss, id), "COMPLETED", 0, 0, 3, 0);
+    changeRole(target, "AGENT");
+    String assign = "UPDATE property SET managing_membership_id = ?, version = version + ?";
+    long chosen = owner.membership().getId();
+    jdbcTemplate.update(assign + " WHERE id = ?", chosen, 0, taken);
+    jdbcTemplate.update(assign + " WHERE id = ?", chosen, 1, edited);
+
+    mockMvc.perform(jsonPostAs(JOBS + "/" + id + "/retry", "", boss)).andExpect(status().isOk());
+
+    JsonNode retried = job(boss, id);
+    assertCounts(retried, "COMPLETED", 1, 1, 1, 0);
+    assertThat(retried.get("onlyUnassigned").booleanValue()).isTrue();
+    assertThat(job(cookieOf(creator), id).get("onlyUnassigned").booleanValue()).isTrue();
+    assertError(
+        mockMvc.perform(authedGet(JOBS + "/" + id, cookieOf(target))),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    assertThat(managerOf(empty)).isEqualTo(target.membership().getId());
+    assertThat(managerOf(taken)).isEqualTo(chosen);
+    assertThat(managerOf(edited)).isEqualTo(chosen);
+
+    String select =
+        ",\"selection\":{\"type\":\"ITEMS\",\"items\":["
+            + item(edited, propertyVersion(edited))
+            + "]}}";
+    String body =
+        "{\"kind\":\"PROPERTY_ASSIGN\",\"managingMembershipId\":" + target.membership().getId();
+    JsonNode kept = create(boss, body + ",\"onlyUnassigned\":true" + select);
+    assertThat(kept.get("onlyUnassigned").booleanValue()).isTrue();
+    assertThat(managerOf(edited)).isEqualTo(chosen);
+    assertThat(create(boss, body + select).get("onlyUnassigned").booleanValue()).isFalse();
+    assertThat(managerOf(edited)).isEqualTo(target.membership().getId());
+    JsonNode activation =
+        job(boss, pendingJob(owner, null, List.of(new VersionedId(empty, propertyVersion(empty)))));
+    assertThat(activation.get("onlyUnassigned").booleanValue()).isFalse();
+  }
+
+  @Test
   void 권한이_바뀐_직원은_이전_작업의_이름과_목록을_볼_수_없다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
