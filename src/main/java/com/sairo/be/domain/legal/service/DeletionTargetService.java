@@ -5,17 +5,12 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.LongSupplier;
 import java.util.stream.Stream;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.TransactionDefinition;
-import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 파기 큐 대상별 저장소 대상 산정과 실행이다(OPS-13). 회원 탈퇴(MEMBER)와 보관 기한 만료 데이터군({@link RetentionDeletionTargets})의
@@ -26,10 +21,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 public class DeletionTargetService {
 
-  private static final Logger log = LoggerFactory.getLogger(DeletionTargetService.class);
-
   public static final String RESULT_SUCCESS = "SUCCESS";
   public static final String RESULT_FAILED = "FAILED";
+  public static final String RESULT_PENDING = "PENDING";
 
   public record Target(String targetType, long targetId) {}
 
@@ -71,18 +65,10 @@ public class DeletionTargetService {
       String fileResult,
       String temporaryExportResult) {}
 
-  public static final class NotStartedException extends RuntimeException {
-
-    private NotStartedException(RuntimeException cause) {
-      super(cause);
-    }
-  }
-
   private final JdbcClient jdbcClient;
   private final DeletionObjectCleanup cleanup;
   private final RetentionDeletionTargets retentionTargets;
   private final OfficeDataPurger officeDataPurger;
-  private final PlatformTransactionManager transactionManager;
   private final Clock clock;
 
   public DeletionTargetService(
@@ -90,13 +76,11 @@ public class DeletionTargetService {
       DeletionObjectCleanup cleanup,
       RetentionDeletionTargets retentionTargets,
       OfficeDataPurger officeDataPurger,
-      PlatformTransactionManager transactionManager,
       Clock clock) {
     this.jdbcClient = jdbcClient;
     this.cleanup = cleanup;
     this.retentionTargets = retentionTargets;
     this.officeDataPurger = officeDataPurger;
-    this.transactionManager = transactionManager;
     this.clock = clock;
   }
 
@@ -167,28 +151,31 @@ public class DeletionTargetService {
     return new Plan(true, storage, List.of(), List.of(), exports, holds);
   }
 
-  /** 계획한 대상을 지운다. 회원이 탈퇴 상태가 아니면 운영 저장소는 건드리지 않고 실패로 남긴다. */
-  public Outcome execute(String targetType, long targetId, Plan plan) {
-    Outcome database;
+  @Transactional(propagation = Propagation.MANDATORY)
+  public Outcome purge(String targetType, long targetId, Plan plan) {
     if (officeDataPurger.supports(targetType)) {
-      database = isolated(targetType, () -> officeDataPurger.execute(targetId, clock.instant()));
+      officeDataPurger.execute(targetId, clock.instant());
     } else if (retentionTargets.supports(targetType)) {
-      database =
-          isolated(
-              targetType, () -> retentionTargets.execute(targetType, targetId, clock.instant()));
+      retentionTargets.execute(targetType, targetId, clock.instant());
     } else {
-      database = isolated(targetType, () -> stageMemberPurge(targetId, plan));
+      stageMemberPurge(targetId, plan);
     }
-    if (RESULT_SUCCESS.equals(database.storageResult())
-        && !cleanup.deletePending(targetType, targetId)) {
-      return DeletionQueueService.MEMBER_TARGET.equals(targetType)
-          ? new Outcome(RESULT_SUCCESS, RESULT_SUCCESS, RESULT_SUCCESS, RESULT_FAILED)
-          : new Outcome(RESULT_SUCCESS, RESULT_SUCCESS, RESULT_FAILED, RESULT_SUCCESS);
-    }
-    return database;
+    return purged(
+        targetType, hasPendingFiles(targetType, targetId) ? RESULT_PENDING : RESULT_SUCCESS);
   }
 
-  private long stageMemberPurge(long targetId, Plan plan) {
+  public Outcome deleteFiles(String targetType, long targetId) {
+    return purged(
+        targetType, cleanup.deletePending(targetType, targetId) ? RESULT_SUCCESS : RESULT_FAILED);
+  }
+
+  private static Outcome purged(String targetType, String files) {
+    return DeletionQueueService.MEMBER_TARGET.equals(targetType)
+        ? new Outcome(RESULT_SUCCESS, RESULT_SUCCESS, RESULT_SUCCESS, files)
+        : new Outcome(RESULT_SUCCESS, RESULT_SUCCESS, files, RESULT_SUCCESS);
+  }
+
+  private void stageMemberPurge(long targetId, Plan plan) {
     if (!withdrawn(targetId)) {
       throw new IllegalStateException("탈퇴한 회원만 식별 정보를 파기할 수 있습니다.");
     }
@@ -232,32 +219,10 @@ public class DeletionTargetService {
         cleanup.enqueue(DeletionQueueService.MEMBER_TARGET, targetId, key);
       }
     }
-    return 0;
   }
 
   public boolean hasPendingFiles(String targetType, long targetId) {
     return !cleanup.pending(targetType, targetId).isEmpty();
-  }
-
-  /** 별도 트랜잭션에서 실행하고 실패하면 아무것도 지우지 않고 저장소 결과를 실패로 돌려준다. */
-  private Outcome isolated(String targetType, LongSupplier work) {
-    TransactionTemplate template = new TransactionTemplate(transactionManager);
-    template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
-    AtomicBoolean started = new AtomicBoolean();
-    try {
-      template.execute(
-          status -> {
-            started.set(true);
-            return work.getAsLong();
-          });
-      return new Outcome(RESULT_SUCCESS, RESULT_SUCCESS, RESULT_SUCCESS, RESULT_SUCCESS);
-    } catch (RuntimeException e) {
-      if (!started.get()) {
-        throw new NotStartedException(e);
-      }
-      log.warn("파기 실행 실패 targetType={} error={}", targetType, e.getClass().getSimpleName());
-      return new Outcome(RESULT_FAILED, RESULT_SUCCESS, RESULT_SUCCESS, RESULT_SUCCESS);
-    }
   }
 
   private List<String> memberExportKeys(long userId) {
