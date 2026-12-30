@@ -33,9 +33,9 @@ class DemandMatchMigrationIntegrationTest extends CustomerIntegrationTestBase {
 
   private static List<String> indexSteps() throws IOException {
     return List.of(
-        indexStep("V141__index_property_photo_order.sql"),
-        indexStep("V142__match_demand_with_property.sql"),
-        indexStep("V159__index_property_name_list.sql"));
+        indexStep("V133__index_property_photo_order.sql"),
+        indexStep("V134__match_demand_with_property.sql"),
+        indexStep("V136__index_property_name_list.sql"));
   }
 
   private static String indexStep(String file) throws IOException {

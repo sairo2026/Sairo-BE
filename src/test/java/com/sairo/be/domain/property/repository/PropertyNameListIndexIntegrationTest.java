@@ -26,7 +26,7 @@ class PropertyNameListIndexIntegrationTest extends PropertyIntegrationTestBase {
   @Autowired private PlatformTransactionManager transactions;
 
   private static String migration() throws IOException {
-    return new ClassPathResource("db/migration/V159__index_property_name_list.sql")
+    return new ClassPathResource("db/migration/V136__index_property_name_list.sql")
         .getContentAsString(StandardCharsets.UTF_8);
   }
 
