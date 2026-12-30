@@ -181,6 +181,12 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
   protected TestData.Staff deputy;
   protected final Map<String, Object> variables = new HashMap<>();
 
+  @Override
+  protected Cookie cookieOf(TestData.Staff staff) {
+    return sessions.cookie(
+        sessions.createMemberSession(staff.principal(), clock.instant(), clock.instant()));
+  }
+
   static Clock clock() {
     return Clock.fixed(Instant.now().truncatedTo(ChronoUnit.MICROS), ZoneOffset.UTC);
   }
