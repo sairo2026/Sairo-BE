@@ -3,15 +3,21 @@ package com.sairo.be.support;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.sql.PreparedStatement;
+import java.sql.Statement;
 import java.sql.Timestamp;
+import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.YearMonth;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -27,7 +33,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpMethod;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.web.servlet.RequestBuilder;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
@@ -40,10 +48,13 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
 
   protected static final JsonMapper MAPPER = JsonMapper.builder().build();
   private static final String ANSWERS = "/scope/existing-answers.json";
+  private static final String ADDED = "/scope/added-answers.txt";
   private static final long NONE = 999_999_999L;
   private static final Set<String> MONTH_DAYS = Set.of("calendarDays", "monthDays");
   private static final Pattern DATE = Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
-  private static final Pattern INSTANT = Pattern.compile("\\d{4}-\\d{2}-\\d{2}T\\S+");
+  private static final Pattern INSTANT =
+      Pattern.compile(
+          "(\\d{4}-\\d{2}-\\d{2})(T\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?(?:Z|[+-]\\d{2}:\\d{2}))");
   private static final Map<String, String> QUERIES =
       Map.ofEntries(
           Map.entry("GET /api/calendar/days", "?from={from}&to={to}"),
@@ -160,6 +171,8 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
           "/api/work/history",
           "/api/work/lookup");
 
+  @TestBean protected Clock clock;
+
   @Autowired
   @Qualifier("requestMappingHandlerMapping") private RequestMappingHandlerMapping mappings;
 
@@ -167,6 +180,16 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
   protected TestData.Staff mine;
   protected TestData.Staff deputy;
   protected final Map<String, Object> variables = new HashMap<>();
+
+  @Override
+  protected Cookie cookieOf(TestData.Staff staff) {
+    return sessions.cookie(
+        sessions.createMemberSession(staff.principal(), clock.instant(), clock.instant()));
+  }
+
+  static Clock clock() {
+    return Clock.fixed(Instant.now().truncatedTo(ChronoUnit.MICROS), ZoneOffset.UTC);
+  }
 
   @BeforeEach
   void existingRecords() throws Exception {
@@ -242,10 +265,61 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
     variables.put("dueDate", today.plusDays(6));
     variables.put("from", today);
     variables.put("to", today.plusDays(30));
+    fixRecordedTimes();
   }
 
-  protected static LocalDate today() {
-    return com.sairo.be.global.support.TimeRules.displayDate(java.time.Instant.now());
+  private void fixRecordedTimes() {
+    List<Map<String, Object>> columns =
+        jdbcTemplate.queryForList(
+            """
+            SELECT c.table_name, c.column_name FROM information_schema.columns c
+            JOIN information_schema.tables t
+              ON t.table_schema = c.table_schema AND t.table_name = c.table_name
+            WHERE c.table_schema = 'public' AND t.table_type = 'BASE TABLE'
+              AND c.is_generated = 'NEVER' AND c.column_name IN ('created_at', 'updated_at')
+              AND c.data_type LIKE 'timestamp%'
+            ORDER BY c.table_name, c.column_name
+            """);
+    Timestamp start = Timestamp.from(TimeRules.startOfDisplayDay(today()));
+    jdbcTemplate.execute(
+        (ConnectionCallback<Void>)
+            connection -> {
+              try (Statement statement = connection.createStatement()) {
+                statement.execute("SET session_replication_role = replica");
+                for (Map<String, Object> column : columns) {
+                  String table = column.get("table_name").toString();
+                  String name = column.get("column_name").toString();
+                  int offset =
+                      Math.floorMod(table.hashCode(), 500) + (name.equals("updated_at") ? 1000 : 0);
+                  try (PreparedStatement update =
+                      connection.prepareStatement(
+                          "UPDATE "
+                              + table
+                              + " x SET "
+                              + name
+                              + " = CAST(? AS timestamptz) + (? + n.position) * interval"
+                              + " '1 millisecond' FROM (SELECT ctid AS place, row_number()"
+                              + " OVER (ORDER BY ctid) AS position FROM "
+                              + table
+                              + ") n WHERE x.ctid = n.place AND x."
+                              + name
+                              + " IS NOT NULL")) {
+                    update.setTimestamp(1, start);
+                    update.setInt(2, offset);
+                    update.executeUpdate();
+                  }
+                }
+              } finally {
+                try (Statement statement = connection.createStatement()) {
+                  statement.execute("RESET session_replication_role");
+                }
+              }
+              return null;
+            });
+  }
+
+  protected LocalDate today() {
+    return TimeRules.displayDate(clock.instant());
   }
 
   private long id(String sql, Object... args) {
@@ -330,17 +404,22 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
           "body", stable("", MAPPER.readTree(response.getContentAsString(StandardCharsets.UTF_8))));
     } else {
       answer.put("type", type);
+      if (type.startsWith("text/")) {
+        answer.put("text", stable(response.getContentAsString(StandardCharsets.UTF_8)));
+      }
     }
     return answer;
   }
 
-  private static JsonNode stable(String name, JsonNode node) {
+  private JsonNode stable(String name, JsonNode node) {
     if (node.isObject()) {
       ObjectNode sorted = MAPPER.createObjectNode();
       for (String field : new TreeSet<>(node.propertyNames())) {
         if (MONTH_DAYS.contains(field)) {
           sorted.put(field, "<days>");
-        } else if (!"traceId".equals(field)) {
+        } else if ("traceId".equals(field)) {
+          sorted.put(field, "<trace>");
+        } else {
           sorted.set(field, stable(field, node.get(field)));
         }
       }
@@ -359,27 +438,24 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
         .stringNode(name.toLowerCase().endsWith("cursor") ? "<cursor>" : stable(node.asString()));
   }
 
-  private static String stable(String value) {
-    LocalDate today = today();
+  private String stable(String value) {
     String text =
         INSTANT
             .matcher(value)
             .replaceAll(
                 found ->
-                    found.group().startsWith(today.toString())
-                        ? "<now>"
-                        : found.group().replace("+", "<plus>"));
-    text =
-        DATE.matcher(text)
-            .replaceAll(
-                found -> {
-                  long days = ChronoUnit.DAYS.between(today, LocalDate.parse(found.group()));
-                  return Math.abs(days) > 400 ? found.group() : "D" + (days < 0 ? "" : "+") + days;
-                });
-    return text.replace("<plus>", "+")
-        .replace(today.toString().substring(0, 7), "<month>")
+                    OffsetDateTime.parse(found.group()).toInstant().equals(clock.instant())
+                        ? "<clock>"
+                        : relative(found.group(1)) + found.group(2));
+    text = DATE.matcher(text).replaceAll(found -> relative(found.group()));
+    return text.replace(today().toString().substring(0, 7), "<month>")
         .replaceAll("11110-2026-\\d{5}", "<license>")
         .replaceAll("10000\\d{5}", "<business>");
+  }
+
+  private String relative(String date) {
+    long days = ChronoUnit.DAYS.between(today(), LocalDate.parse(date));
+    return Math.abs(days) > 400 ? date : "D" + (days < 0 ? "" : "+") + days;
   }
 
   protected Set<String> existingRoutes() {
@@ -410,24 +486,29 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
   }
 
   protected void assertExistingAnswers() throws Exception {
-    JsonNode expected;
-    try (InputStream file = ExistingAnswersTestBase.class.getResourceAsStream(ANSWERS)) {
-      assertThat(file).as("운영 응답 원본").isNotNull();
-      expected = MAPPER.readTree(file.readAllBytes());
-    } catch (IOException e) {
-      throw new IllegalStateException(e);
-    }
+    JsonNode expected = MAPPER.readTree(resource(ANSWERS));
     Map<String, JsonNode> actual = everyAnswer();
     List<String> differences = new ArrayList<>();
+    Set<String> added = new TreeSet<>();
     for (String route : expected.propertyNames()) {
       if (actual.containsKey(route)) {
-        compare(route, expected.get(route), actual.get(route), differences);
+        compare(route, expected.get(route), actual.get(route), differences, added);
       } else {
         differences.add(route + " 없음");
       }
     }
+    Set<String> known =
+        expected.propertyNames().stream()
+            .map(ExistingAnswersTestBase::withoutRole)
+            .collect(Collectors.toSet());
+    existingRoutes().stream()
+        .filter(route -> !known.contains(route))
+        .forEach(route -> added.add("route " + route));
     assertThat(expected.size()).isGreaterThan(100);
     assertThat(differences).isEmpty();
+    assertThat(added)
+        .containsExactlyInAnyOrderElementsOf(
+            resource(ADDED).lines().filter(line -> !line.isBlank()).toList());
     for (TestData.Staff staff : List.of(owner, mine)) {
       assertMonthDays(staff, "/api/home", "calendarDays", today(), 1, 2, 1, 2);
       assertMonthDays(
@@ -479,8 +560,18 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
         .containsExactlyElementsOf(expected);
   }
 
-  private static void addDay(
-      List<String> days, LocalDate month, int offset, int tasks, int visits) {
+  private static String resource(String name) throws IOException {
+    try (InputStream file = ExistingAnswersTestBase.class.getResourceAsStream(name)) {
+      assertThat(file).as(name).isNotNull();
+      return new String(file.readAllBytes(), StandardCharsets.UTF_8);
+    }
+  }
+
+  private static String withoutRole(String path) {
+    return path.substring(path.indexOf(' ') + 1);
+  }
+
+  private void addDay(List<String> days, LocalDate month, int offset, int tasks, int visits) {
     LocalDate date = today().plusDays(offset);
     if (YearMonth.from(date).equals(YearMonth.from(month)) && tasks + visits > 0) {
       days.add(date + " " + tasks + " " + visits);
@@ -488,18 +579,27 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
   }
 
   private static void compare(
-      String path, JsonNode expected, JsonNode actual, List<String> differences) {
+      String path,
+      JsonNode expected,
+      JsonNode actual,
+      List<String> differences,
+      Set<String> added) {
     if (expected.isObject() && actual.isObject()) {
       for (String field : expected.propertyNames()) {
         if (actual.has(field)) {
-          compare(path + "." + field, expected.get(field), actual.get(field), differences);
+          compare(path + "." + field, expected.get(field), actual.get(field), differences, added);
         } else {
           differences.add(path + "." + field + " 없음");
         }
       }
+      for (String field : actual.propertyNames()) {
+        if (!expected.has(field)) {
+          added.add("field " + withoutRole(path + "." + field).replaceAll("\\[\\d+]", "[]"));
+        }
+      }
     } else if (expected.isArray() && actual.isArray() && expected.size() == actual.size()) {
       for (int i = 0; i < expected.size(); i++) {
-        compare(path + "[" + i + "]", expected.get(i), actual.get(i), differences);
+        compare(path + "[" + i + "]", expected.get(i), actual.get(i), differences, added);
       }
     } else if (!expected.toString().equals(actual.toString())) {
       differences.add(path + " " + expected + " -> " + actual);

@@ -378,6 +378,58 @@ class CalendarIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
+  void 납부_일정의_상태는_계약의_납부_목록과_같다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long property = createProperty(cookie, "달력 매물", categoryIdOf("APARTMENT"));
+    long contract = contract(owner, property, "SIGNED");
+    long[] paid = {0, 40, 100, 130};
+    for (int i = 0; i < paid.length; i++) {
+      long schedule =
+          jdbcTemplate.queryForObject(
+              "INSERT INTO contract_payment_schedule (contract_id, installment_type, sequence_no,"
+                  + " scheduled_date, scheduled_amount) VALUES (?, 'INTERIM', ?, ?, 100) RETURNING"
+                  + " id",
+              Long.class,
+              contract,
+              i + 1,
+              LocalDate.parse("2027-01-05").plusDays(i));
+      if (paid[i] > 0) {
+        jdbcTemplate.update(
+            "INSERT INTO contract_payment_transaction (schedule_id, actual_amount, actual_date,"
+                + " confirmed_by_membership_id) VALUES (?, ?, '2027-01-05', ?)",
+            schedule,
+            paid[i],
+            owner.membership().getId());
+      }
+    }
+    List<String> expected = new ArrayList<>();
+    get("/api/contracts/" + contract + "/payment-schedules", cookie)
+        .get("items")
+        .forEach(
+            item ->
+                expected.add(
+                    item.get("scheduleId").asString()
+                        + " "
+                        + item.get("paymentStatus").asString()));
+    List<String> shown = new ArrayList<>();
+    get("/api/calendar/items?includeDone=true&" + RANGE, cookie)
+        .get("items")
+        .forEach(
+            item -> {
+              if ("PAYMENT_DUE".equals(item.get("kind").asString())) {
+                shown.add(item.get("id").asString() + " " + item.get("status").asString());
+                assertThat(item.get("done").booleanValue())
+                    .isEqualTo("PAID".equals(item.get("status").asString()));
+              }
+            });
+    assertThat(expected)
+        .extracting(value -> value.substring(value.indexOf(' ') + 1))
+        .containsExactlyInAnyOrder("UNPAID", "PARTIAL", "PAID", "PAID");
+    assertThat(shown).containsExactlyInAnyOrderElementsOf(expected);
+  }
+
+  @Test
   void 끝난_항목을_빼면_방문과_납부와_잔금도_목록과_건수에서_빠진다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
