@@ -24,7 +24,6 @@ public class GoogleSheetImportService {
 
   static final int MAX_RUNNING = 4;
   static final Duration SAVE_RESERVE = Duration.ofSeconds(15);
-  private static final Duration LANE_MARGIN = Duration.ofSeconds(20);
 
   private static final Pattern FILE_ID = Pattern.compile("[A-Za-z0-9_-]{10,200}");
   private static final Pattern TOKEN = Pattern.compile("[A-Za-z0-9._~+/=-]{20,4096}");
@@ -67,8 +66,7 @@ public class GoogleSheetImportService {
     if (request.sessionId() != null) {
       fingerprint.put("sessionId", request.sessionId());
     }
-    String owner = lane.acquire(principal.membershipId(), total.plus(LANE_MARGIN));
-    try {
+    try (GoogleSheetLane.Hold hold = lane.acquire(principal.membershipId())) {
       Optional<ImportBatchStatusResponse> earlier =
           uploads.beforeGoogleSheet(
               principal, request.targetType(), request.sessionId(), idempotencyKey, fingerprint);
@@ -79,12 +77,11 @@ public class GoogleSheetImportService {
         throw new BusinessException(ErrorCode.RATE_LIMITED);
       }
       try {
-        return transfer(principal, request, fileId, token, idempotencyKey, fingerprint, deadline);
+        return transfer(
+            principal, request, fileId, token, idempotencyKey, fingerprint, deadline, hold);
       } finally {
         slots.release();
       }
-    } finally {
-      lane.release(principal.membershipId(), owner);
     }
   }
 
@@ -95,7 +92,8 @@ public class GoogleSheetImportService {
       String token,
       String idempotencyKey,
       ObjectNode fingerprint,
-      long deadline) {
+      long deadline,
+      GoogleSheetLane.Hold hold) {
     ImportBatchStatusResponse batch;
     try {
       Sheet sheet = drive.read(fileId, token, deadline - SAVE_RESERVE.toNanos());
@@ -107,15 +105,16 @@ public class GoogleSheetImportService {
               request.targetType(),
               request.sessionId(),
               idempotencyKey,
-              fingerprint);
+              fingerprint,
+              hold::requireHeld);
     } catch (RuntimeException e) {
       if (!(e instanceof BusinessException known)
           || known.getErrorCode() != ErrorCode.GOOGLE_SHEET_UNAVAILABLE) {
-        drive.revoke(token, deadline);
+        drive.revoke(token);
       }
       throw e;
     }
-    return new GoogleSheetImportResponse(batch, drive.revoke(token, deadline));
+    return new GoogleSheetImportResponse(batch, drive.revoke(token));
   }
 
   static String fileName(String sheetName) {

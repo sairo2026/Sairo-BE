@@ -45,6 +45,7 @@ public final class FakeGoogle implements AutoCloseable {
   private volatile Answer export;
   private volatile Answer revoke;
   private volatile Hook beforeExport;
+  private volatile Hook beforeRevoke;
 
   public FakeGoogle() {
     try {
@@ -64,6 +65,7 @@ public final class FakeGoogle implements AutoCloseable {
     export = new Answer(200, new byte[0], null);
     revoke = Answer.json(200, "{}");
     beforeExport = () -> {};
+    beforeRevoke = () -> {};
   }
 
   public String url() {
@@ -103,6 +105,10 @@ public final class FakeGoogle implements AutoCloseable {
     beforeExport = hook;
   }
 
+  public void beforeRevoke(Hook hook) {
+    beforeRevoke = hook;
+  }
+
   public List<Call> calls() {
     return List.copyOf(calls);
   }
@@ -125,7 +131,11 @@ public final class FakeGoogle implements AutoCloseable {
               exchange.getRequestURI().getQuery(),
               exchange.getRequestHeaders().getFirst("Authorization"),
               new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)));
-      Answer answer = path.equals("/revoke") ? revoke : metadata;
+      Answer answer = metadata;
+      if (path.equals("/revoke")) {
+        beforeRevoke.run();
+        answer = revoke;
+      }
       if (path.endsWith("/export")) {
         beforeExport.run();
         answer = export;

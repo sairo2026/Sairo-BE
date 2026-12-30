@@ -8,15 +8,16 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.FakeGoogle;
 import com.sairo.be.support.FakeGoogle.Answer;
 import java.io.IOException;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 
@@ -24,8 +25,8 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 class GoogleDriveClientTest {
 
   private static final String FILE = "synthetic-file-0001";
-  private static final String TOKEN = "synthetic.token-for_test/0001+==";
 
+  private final String token = "synthetic.token-for_test/" + UUID.randomUUID() + "+==";
   private final FakeGoogle google = new FakeGoogle();
 
   @AfterEach
@@ -34,7 +35,7 @@ class GoogleDriveClientTest {
   }
 
   private GoogleDriveClient client() {
-    return new GoogleDriveClient(google.url(), google.url());
+    return GoogleDriveClients.at(google.url());
   }
 
   private static long within(long millis) {
@@ -42,7 +43,7 @@ class GoogleDriveClientTest {
   }
 
   private void assertCode(ErrorCode expected) {
-    assertThatThrownBy(() -> client().read(FILE, TOKEN, within(5_000)))
+    assertThatThrownBy(() -> client().read(FILE, token, within(5_000)))
         .isInstanceOfSatisfying(
             BusinessException.class, e -> assertThat(e.getErrorCode()).isEqualTo(expected));
   }
@@ -51,7 +52,7 @@ class GoogleDriveClientTest {
   void 고른_시트만_읽고_토큰은_인증_머리말로만_보낸다() {
     google.export("xlsx".getBytes(StandardCharsets.UTF_8));
 
-    GoogleDriveClient.Sheet sheet = client().read(FILE, TOKEN, within(5_000));
+    GoogleDriveClient.Sheet sheet = client().read(FILE, token, within(5_000));
 
     assertThat(sheet.name()).isEqualTo("고객 명단");
     assertThat(sheet.content()).isEqualTo("xlsx".getBytes(StandardCharsets.UTF_8));
@@ -63,7 +64,7 @@ class GoogleDriveClientTest {
         .allSatisfy(
             call -> {
               assertThat(call.method()).isEqualTo("GET");
-              assertThat(call.authorization()).isEqualTo("Bearer " + TOKEN);
+              assertThat(call.authorization()).isEqualTo("Bearer " + token);
               assertThat(call.query()).doesNotContain("token");
             });
   }
@@ -91,7 +92,7 @@ class GoogleDriveClientTest {
     google.export(Answer.error(status, reason));
     assertCode(expected);
 
-    assertThat(output.getAll()).doesNotContain(TOKEN, FILE, "고객 명단", "private detail");
+    assertThat(output.getAll()).doesNotContain(token, FILE, "고객 명단", "private detail");
   }
 
   @Test
@@ -105,7 +106,7 @@ class GoogleDriveClientTest {
   }
 
   private void assertRejected() {
-    assertThatThrownBy(() -> client().read(FILE, TOKEN, within(5_000)))
+    assertThatThrownBy(() -> client().read(FILE, token, within(5_000)))
         .isInstanceOfSatisfying(
             BusinessException.class,
             e -> {
@@ -173,7 +174,7 @@ class GoogleDriveClientTest {
   @Test
   void 구글이_내보내는_한도인_10MB를_넘는_내용은_끝까지_받지_않고_거절한다() {
     google.export(new byte[10 * 1024 * 1024]);
-    assertThat(client().read(FILE, TOKEN, within(20_000)).content()).hasSize(10 * 1024 * 1024);
+    assertThat(client().read(FILE, token, within(20_000)).content()).hasSize(10 * 1024 * 1024);
     google.export(new byte[10 * 1024 * 1024 + 1]);
 
     assertCode(ErrorCode.GOOGLE_SHEET_TOO_LARGE);
@@ -185,7 +186,7 @@ class GoogleDriveClientTest {
     google.beforeExport(release::await);
     long started = System.nanoTime();
 
-    assertThatThrownBy(() -> client().read(FILE, TOKEN, within(500)))
+    assertThatThrownBy(() -> client().read(FILE, token, within(500)))
         .isInstanceOfSatisfying(
             BusinessException.class,
             e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.GOOGLE_SHEET_UNAVAILABLE));
@@ -196,20 +197,21 @@ class GoogleDriveClientTest {
 
   @Test
   void 철회는_본문으로_보내고_이미_풀린_토큰은_풀린_것으로_본다() {
-    assertThat(client().revoke(TOKEN, within(5_000))).isTrue();
+    assertThat(client().revoke(token)).isTrue();
     google.revoke(Answer.json(400, "{\"error\":\"invalid_token\"}"));
-    assertThat(client().revoke(TOKEN, within(5_000))).isTrue();
+    assertThat(client().revoke(token)).isTrue();
     google.revoke(Answer.json(400, "{\"error\":\"invalid_request\"}"));
-    assertThat(client().revoke(TOKEN, within(5_000))).isFalse();
+    assertThat(client().revoke(token)).isFalse();
     google.revoke(Answer.json(503, ""));
-    assertThat(client().revoke(TOKEN, within(5_000))).isFalse();
+    assertThat(client().revoke(token)).isFalse();
 
     assertThat(google.calls())
         .allSatisfy(
             call -> {
               assertThat(call.method()).isEqualTo("POST");
               assertThat(call.query()).isNull();
-              assertThat(call.body()).startsWith("token=synthetic.token-for_test%2F0001%2B");
+              assertThat(call.body())
+                  .isEqualTo("token=" + URLEncoder.encode(token, StandardCharsets.UTF_8));
             });
   }
 
@@ -217,30 +219,20 @@ class GoogleDriveClientTest {
   void 철회_요청을_만들지_못해도_예외_대신_실패로_알린다() {
     GoogleDriveClient broken = new GoogleDriveClient(google.url(), "http://127.0.0.1:99999");
 
-    assertThat(broken.revoke(TOKEN, within(5_000))).isFalse();
-    assertThat(client().revoke(null, within(5_000))).isFalse();
+    assertThat(broken.revoke(token)).isFalse();
+    assertThat(client().revoke(null)).isFalse();
   }
 
   @Test
-  void 남은_시간이_없으면_철회를_보내지_않고_실패로_알린다() {
-    assertThat(client().revoke(TOKEN, within(0))).isFalse();
-    assertThat(google.calls()).isEmpty();
-  }
+  void 철회는_정해진_짧은_시간만_기다린다() {
+    CountDownLatch release = new CountDownLatch(1);
+    google.beforeRevoke(release::await);
+    long started = System.nanoTime();
 
-  @ParameterizedTest
-  @ValueSource(
-      strings = {
-        "http://www.googleapis.com",
-        "https://www.googleapis.com.example.com",
-        "https://example.com",
-        "https://www.googleapis.com@example.com",
-        "http://169.254.169.254"
-      })
-  void 구글이_아닌_주소로는_시작하지_않는다(String url) {
-    assertThatThrownBy(() -> new GoogleDriveClient(url, "https://oauth2.googleapis.com"))
-        .isInstanceOf(IllegalStateException.class);
-    assertThatThrownBy(() -> new GoogleDriveClient("https://www.googleapis.com", url))
-        .isInstanceOf(IllegalStateException.class);
+    assertThat(client().revoke(token)).isFalse();
+
+    assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(10));
+    release.countDown();
   }
 
   @ParameterizedTest

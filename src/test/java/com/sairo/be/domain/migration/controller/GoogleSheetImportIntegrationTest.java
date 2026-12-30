@@ -9,6 +9,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.migration.service.GoogleDriveClient;
+import com.sairo.be.domain.migration.service.GoogleDriveClients;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
@@ -19,8 +21,10 @@ import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
 import java.io.IOException;
 import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -31,8 +35,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -46,8 +53,18 @@ class GoogleSheetImportIntegrationTest extends ImportIntegrationTestBase {
 
   private static final String URL = "/api/import-batches/google-sheets";
   private static final String FILE = "synthetic-file-0001";
-  private static final String TOKEN = "synthetic.token-for_test-0001";
   private static final FakeGoogle GOOGLE = new FakeGoogle();
+
+  private final List<String> tokens = new CopyOnWriteArrayList<>();
+
+  @TestConfiguration
+  static class FakeAddress {
+    @Bean
+    @Primary
+    GoogleDriveClient fakeGoogleDriveClient() {
+      return GoogleDriveClients.at(GOOGLE.url());
+    }
+  }
 
   @DynamicPropertySource
   static void openGoogleSheets(DynamicPropertyRegistry registry) {
@@ -55,8 +72,6 @@ class GoogleSheetImportIntegrationTest extends ImportIntegrationTestBase {
     registry.add("sairo.google-sheets.client-id", () -> "client");
     registry.add("sairo.google-sheets.picker-api-key", () -> "picker");
     registry.add("sairo.google-sheets.app-id", () -> "1234");
-    registry.add("sairo.google-sheets.api-base-url", GOOGLE::url);
-    registry.add("sairo.google-sheets.oauth-base-url", GOOGLE::url);
   }
 
   @BeforeEach
@@ -74,19 +89,21 @@ class GoogleSheetImportIntegrationTest extends ImportIntegrationTestBase {
     return xlsx(
         sheets(
             "표지",
-            java.util.List.of(row("안내")),
+            List.of(row("안내")),
             "고객",
-            java.util.List.of(
+            List.of(
                 row("고객번호", "성명", "연락처", "이메일", "메모"),
                 row("C-1", "가람", "010-1111-2222", "", ""),
                 row("C-2", "나래", "010-3333-4444", "", ""))));
   }
 
-  private static String body(String extra) {
+  private String body(String extra) {
+    String token = "synthetic.token-for_test-" + UUID.randomUUID();
+    tokens.add(token);
     return "{\"fileId\":\""
         + FILE
         + "\",\"accessToken\":\""
-        + TOKEN
+        + token
         + "\",\"targetType\":\"CUSTOMER\""
         + extra
         + "}";
@@ -140,20 +157,8 @@ class GoogleSheetImportIntegrationTest extends ImportIntegrationTestBase {
     assertThat(batchStatus(id)).isEqualTo("COMPLETED");
     assertThat(count("customer")).isEqualTo(2);
     assertThat(GOOGLE.calls()).hasSize(3);
-    assertThat(output.getAll()).doesNotContain(TOKEN, FILE, "고객 명단", "가람");
-    for (String table :
-        jdbcTemplate.queryForList(
-            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'"
-                + " AND table_type = 'BASE TABLE'",
-            String.class)) {
-      assertThat(
-              jdbcTemplate.queryForObject(
-                  "SELECT count(*) FROM public." + table + " t WHERE strpos(t::text, ?) > 0",
-                  Long.class,
-                  TOKEN))
-          .as(table)
-          .isZero();
-    }
+    assertThat(output.getAll()).doesNotContain(tokens).doesNotContain(FILE, "고객 명단", "가람");
+    assertThat(tokenStored()).isFalse();
   }
 
   @Test
@@ -164,7 +169,7 @@ class GoogleSheetImportIntegrationTest extends ImportIntegrationTestBase {
     long read = GOOGLE.read();
     GOOGLE.metadata(Answer.error(404, "notFound"));
 
-    JsonNode again = received(cookie, body("").replace(TOKEN, "another.token-for_test-0002"), key);
+    JsonNode again = received(cookie, body(""), key);
 
     assertThat(again.get("batch").get("batchId").longValue()).isEqualTo(first);
     assertThat(again.get("accessRevoked").booleanValue()).isFalse();
@@ -188,7 +193,7 @@ class GoogleSheetImportIntegrationTest extends ImportIntegrationTestBase {
     assertError(send(cookie, body(""), null), ErrorCode.GOOGLE_SHEET_AUTH_EXPIRED);
     assertThat(GOOGLE.revoked()).isEqualTo(2);
     GOOGLE.metadata("고객 명단", FakeGoogle.SHEET, false);
-    GOOGLE.export(xlsx(sheets("빈 시트", java.util.List.of())));
+    GOOGLE.export(xlsx(sheets("빈 시트", List.of())));
     send(cookie, body(""), null).andExpect(status().is4xxClientError());
     assertThat(GOOGLE.revoked()).isEqualTo(3);
     GOOGLE.metadata(Answer.error(503, "backendError"));
@@ -229,8 +234,8 @@ class GoogleSheetImportIntegrationTest extends ImportIntegrationTestBase {
     }
     assertThat(storedWhileReading).isFalse();
     assertThat(tokenStored()).isFalse();
-    assertThat(output.getAll()).doesNotContain(TOKEN, FILE, "고객 명단", "가람");
-    assertThat(result.andReturn().getResponse().getContentAsString()).doesNotContain(TOKEN);
+    assertThat(output.getAll()).doesNotContain(tokens).doesNotContain(FILE, "고객 명단", "가람");
+    assertThat(result.andReturn().getResponse().getContentAsString()).doesNotContain(tokens);
   }
 
   private boolean tokenStored() {
@@ -239,13 +244,15 @@ class GoogleSheetImportIntegrationTest extends ImportIntegrationTestBase {
             "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'"
                 + " AND table_type = 'BASE TABLE'",
             String.class)) {
-      Long found =
-          jdbcTemplate.queryForObject(
-              "SELECT count(*) FROM public." + table + " t WHERE strpos(t::text, ?) > 0",
-              Long.class,
-              TOKEN);
-      if (found == null || found > 0) {
-        return true;
+      for (String token : tokens) {
+        Long found =
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM public." + table + " t WHERE strpos(t::text, ?) > 0",
+                Long.class,
+                token);
+        if (found == null || found > 0) {
+          return true;
+        }
       }
     }
     for (String redisKey : redisTemplate.keys("*")) {
@@ -258,7 +265,8 @@ class GoogleSheetImportIntegrationTest extends ImportIntegrationTestBase {
             case ZSET -> redisTemplate.opsForZSet().range(redisKey, 0, -1);
             case null, default -> null;
           };
-      if (redisKey.contains(TOKEN) || String.valueOf(value).contains(TOKEN)) {
+      if (tokens.stream()
+          .anyMatch(token -> redisKey.contains(token) || String.valueOf(value).contains(token))) {
         return true;
       }
     }
@@ -349,7 +357,8 @@ class GoogleSheetImportIntegrationTest extends ImportIntegrationTestBase {
 
     assertThat(output.getAll().lines().filter(line -> line.contains("구글 시트 요청이 거절됐습니다")))
         .hasSize(3)
-        .allSatisfy(line -> assertThat(line).contains("ERROR").doesNotContain(TOKEN, FILE));
+        .allSatisfy(
+            line -> assertThat(line).contains("ERROR").doesNotContain(tokens).doesNotContain(FILE));
     assertThat(output.getAll()).contains("accessNotConfigured").doesNotContain("private detail");
   }
 
@@ -393,7 +402,7 @@ class GoogleSheetImportIntegrationTest extends ImportIntegrationTestBase {
           send(cookie, body("").replace(FILE, file), null), "fileId", "INVALID_FORMAT");
     }
     assertFieldError(
-        send(cookie, body("").replace(TOKEN, "synthetic token with spaces"), null),
+        send(cookie, body("").replace("synthetic.token", "synthetic token"), null),
         "accessToken",
         "INVALID_FORMAT");
     assertFieldError(send(cookie, "{\"targetType\":\"CUSTOMER\"}", null), "fileId", "REQUIRED");

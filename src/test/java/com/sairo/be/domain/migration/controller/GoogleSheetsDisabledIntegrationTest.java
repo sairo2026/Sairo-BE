@@ -38,10 +38,10 @@ class GoogleSheetsDisabledIntegrationTest extends ImportIntegrationTestBase {
 
   @Test
   void 설정이_하나라도_비면_켜지지_않는다() {
-    assertThat(new GoogleSheetsPolicy(true, "client", "key", "").describe()).isNull();
-    assertThat(new GoogleSheetsPolicy(true, "client", " ", "1").describe()).isNull();
-    assertThat(new GoogleSheetsPolicy(true, "", "key", "1").describe()).isNull();
-    assertThat(new GoogleSheetsPolicy(false, "client", "key", "1").describe()).isNull();
-    assertThat(new GoogleSheetsPolicy(true, "client", "key", "1").describe()).isNotNull();
+    assertThat(new GoogleSheetsPolicy(true, "client", "key", "", "", "").describe()).isNull();
+    assertThat(new GoogleSheetsPolicy(true, "client", " ", "1", "", "").describe()).isNull();
+    assertThat(new GoogleSheetsPolicy(true, "", "key", "1", "", "").describe()).isNull();
+    assertThat(new GoogleSheetsPolicy(false, "client", "key", "1", "", "").describe()).isNull();
+    assertThat(new GoogleSheetsPolicy(true, "client", "key", "1", "", "").describe()).isNotNull();
   }
 }

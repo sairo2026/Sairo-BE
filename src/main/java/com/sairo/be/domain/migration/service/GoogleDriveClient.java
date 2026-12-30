@@ -23,7 +23,7 @@ import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
@@ -35,6 +35,8 @@ import tools.jackson.databind.json.JsonMapper;
 @Component
 public class GoogleDriveClient {
 
+  static final String API_URL = "https://www.googleapis.com";
+  static final String OAUTH_URL = "https://oauth2.googleapis.com";
   private static final JsonMapper MAPPER = JsonMapper.builder().build();
   private static final String SHEET_TYPE = "application/vnd.google-apps.spreadsheet";
   private static final String XLSX_TYPE =
@@ -61,12 +63,14 @@ public class GoogleDriveClient {
           .followRedirects(HttpClient.Redirect.NEVER)
           .build();
 
-  public GoogleDriveClient(
-      @Value("${sairo.google-sheets.api-base-url:https://www.googleapis.com}") String apiBaseUrl,
-      @Value("${sairo.google-sheets.oauth-base-url:https://oauth2.googleapis.com}")
-          String oauthBaseUrl) {
-    this.apiBaseUrl = trusted(apiBaseUrl, "www.googleapis.com");
-    this.oauthBaseUrl = trusted(oauthBaseUrl, "oauth2.googleapis.com");
+  @Autowired
+  public GoogleDriveClient() {
+    this(API_URL, OAUTH_URL);
+  }
+
+  GoogleDriveClient(String apiBaseUrl, String oauthBaseUrl) {
+    this.apiBaseUrl = apiBaseUrl;
+    this.oauthBaseUrl = oauthBaseUrl;
   }
 
   record Sheet(String name, byte[] content) {
@@ -117,19 +121,14 @@ public class GoogleDriveClient {
     return new Sheet(metadata.path("name").asString(""), exported.body());
   }
 
-  boolean revoke(String token, long deadline) {
-    long now = System.nanoTime();
-    long left = Math.min(deadline - now, REVOKE_LIMIT.toNanos());
-    if (left <= 0) {
-      return false;
-    }
+  boolean revoke(String token) {
     try {
       HttpRequest request =
           HttpRequest.newBuilder(URI.create(oauthBaseUrl + "/revoke"))
               .header("Content-Type", "application/x-www-form-urlencoded")
               .POST(HttpRequest.BodyPublishers.ofString("token=" + encode(token)))
               .build();
-      Reply reply = send(request, SMALL_BODY, now + left);
+      Reply reply = send(request, SMALL_BODY, System.nanoTime() + REVOKE_LIMIT.toNanos());
       if (reply.status() == 200) {
         return true;
       }
@@ -160,7 +159,11 @@ public class GoogleDriveClient {
   private Reply send(HttpRequest request, long limit, long deadline) throws BodyTooLargeException {
     CompletableFuture<HttpResponse<byte[]>> pending =
         http.sendAsync(
-            request, info -> new LimitedBody(info.statusCode() == 200 ? limit : SMALL_BODY));
+            request,
+            info ->
+                info.statusCode() == 200
+                    ? new LimitedBody(limit, false)
+                    : new LimitedBody(SMALL_BODY, true));
     try {
       HttpResponse<byte[]> response =
           pending.get(Math.max(1, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
@@ -240,25 +243,18 @@ public class GoogleDriveClient {
     return URLEncoder.encode(value, StandardCharsets.UTF_8);
   }
 
-  private static String trusted(String baseUrl, String host) {
-    URI uri = URI.create(baseUrl);
-    boolean local = "http".equals(uri.getScheme()) && "127.0.0.1".equals(uri.getHost());
-    if (!local && !baseUrl.equals("https://" + host)) {
-      throw new IllegalStateException("구글 주소 설정이 올바르지 않습니다.");
-    }
-    return baseUrl;
-  }
-
   private static final class LimitedBody implements BodySubscriber<byte[]> {
 
     private final BodySubscriber<byte[]> delegate = BodySubscribers.ofByteArray();
     private final long limit;
+    private final boolean cut;
     private Flow.Subscription subscription;
     private long received;
     private boolean stopped;
 
-    private LimitedBody(long limit) {
+    private LimitedBody(long limit, boolean cut) {
       this.limit = limit;
+      this.cut = cut;
     }
 
     @Override
@@ -281,7 +277,11 @@ public class GoogleDriveClient {
       if (received > limit) {
         stopped = true;
         subscription.cancel();
-        delegate.onError(new BodyTooLargeException());
+        if (cut) {
+          delegate.onComplete();
+        } else {
+          delegate.onError(new BodyTooLargeException());
+        }
         return;
       }
       delegate.onNext(items);

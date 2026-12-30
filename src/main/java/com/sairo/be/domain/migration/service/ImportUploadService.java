@@ -165,21 +165,24 @@ public class ImportUploadService {
       String targetTypeInput,
       Long sessionId,
       String idempotencyKey,
-      JsonNode fingerprint) {
+      JsonNode fingerprint,
+      Runnable beforeCommit) {
     writeGate.require(principal, null);
     ImportTargetType targetType = requireAllowed(principal, targetTypeInput, idempotencyKey);
     if (sessionId != null) {
       sessionPolicy.requireEnabled();
     }
-    if (idempotencyKey == null) {
-      return addBatch(principal, targetType, content, fileName, sessionId);
-    }
-    return createOnce(
-        principal,
-        GOOGLE_SHEET_OPERATION,
-        idempotencyKey,
-        fingerprint,
-        () -> addBatch(principal, targetType, content, fileName, sessionId).batchId());
+    ImportBatchStatusResponse batch =
+        idempotencyKey == null
+            ? addBatch(principal, targetType, content, fileName, sessionId)
+            : createOnce(
+                principal,
+                GOOGLE_SHEET_OPERATION,
+                idempotencyKey,
+                fingerprint,
+                () -> addBatch(principal, targetType, content, fileName, sessionId).batchId());
+    beforeCommit.run();
+    return batch;
   }
 
   private ImportTargetType requireAllowed(
