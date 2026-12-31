@@ -248,6 +248,7 @@ public class ImportUploadService {
       String fileName,
       Long sessionId) {
     ParsedFile parsed = SpreadsheetParser.parse(content, fileName, null);
+    String selectedSheet = initialSheet(parsed, targetType);
     List<ImportSheetInfo> sheets =
         parsed.sheets().stream()
             .map(
@@ -277,11 +278,37 @@ public class ImportUploadService {
             targetType,
             key,
             fileName,
-            sheets.get(0).name());
+            selectedSheet);
     uploaded.joinSession(sessionId);
     ImportBatch batch = batchRepository.saveAndFlush(uploaded);
     jdbcRepository.saveSheets(batch.getId(), sheets);
     return ImportBatchMapper.toStatus(batch, sheets);
+  }
+
+  static String initialSheet(ParsedFile file, ImportTargetType type) {
+    // 두 입력 양식은 반대쪽 시트의 제목 행도 포함한다. 잘못된 종류로 대신 가져오지 않는다.
+    if (type != ImportTargetType.CONTRACT
+        && file.find("고객").filter(s -> s.headers().contains("고객명")).isPresent()
+        && file.find("매물").filter(s -> s.headers().contains("매물명")).isPresent()) {
+      var target = file.find(type == ImportTargetType.CUSTOMER ? "고객" : "매물").orElseThrow();
+      requireRows(target.rowCount());
+      return target.name();
+    }
+    return file.sheets().stream()
+        .filter(sheet -> sheet.rowCount() > 0)
+        .findFirst()
+        .orElseThrow(
+            () ->
+                ImportRequestParser.invalid(
+                    "file", FieldErrorCode.INVALID_VALUE, "제목 행 아래에 가져올 자료를 입력해 주세요."))
+        .name();
+  }
+
+  private static void requireRows(int rows) {
+    if (rows == 0) {
+      throw ImportRequestParser.invalid(
+          "sheetName", FieldErrorCode.INVALID_VALUE, "선택한 시트에 가져올 자료가 없습니다.");
+    }
   }
 
   @Transactional
@@ -294,11 +321,15 @@ public class ImportUploadService {
     guard.requireEditable(batch);
     guard.requireVersion(batch, expectedVersion);
     List<ImportSheetInfo> sheets = jdbcRepository.findSheets(batchId);
-    boolean known = sheets.stream().anyMatch(sheet -> sheet.name().equals(request.sheetName()));
-    if (!known) {
-      throw ImportRequestParser.invalid(
-          "sheetName", FieldErrorCode.NOT_ALLOWED, "업로드한 파일에 없는 시트입니다.");
-    }
+    ImportSheetInfo selected =
+        sheets.stream()
+            .filter(sheet -> sheet.name().equals(request.sheetName()))
+            .findFirst()
+            .orElseThrow(
+                () ->
+                    ImportRequestParser.invalid(
+                        "sheetName", FieldErrorCode.NOT_ALLOWED, "업로드한 파일에 없는 시트입니다."));
+    requireRows(selected.rowCount());
     if (request.sheetName().equals(batch.getSelectedSheetName())) {
       return ImportBatchMapper.toStatus(batch, sheets);
     }
