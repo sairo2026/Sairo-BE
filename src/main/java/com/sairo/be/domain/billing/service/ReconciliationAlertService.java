@@ -684,7 +684,7 @@ public class ReconciliationAlertService {
               "invoice:" + approval.invoiceId(),
               approval.detail(),
               approval.refundStatus() == null
-                  ? IncidentCondition.notClosedByOperatorSince(approval.paidAt())
+                  ? IncidentCondition.notClosedByOperatorSince(approval.confirmedAt())
                   : IncidentCondition.ALWAYS));
     }
   }

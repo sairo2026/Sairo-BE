@@ -18,17 +18,20 @@ public class LateFirstPayments {
 
   private static final String LATE =
       """
-      SELECT s.id AS subscription_id, i.id AS invoice_id, i.billing_period_start, i.paid_at,
-             s.current_period_end
+      SELECT s.id AS subscription_id, i.id AS invoice_id,
+             COALESCE(b.paid_period_starts_at, i.billing_period_start) AS billing_period_start,
+             late.confirmed_at, s.current_period_end
         FROM subscription s
         JOIN billing_invoice i ON i.subscription_id = s.id AND i.invoice_kind = 'SUBSCRIPTION'
         LEFT JOIN billing_launch_paid_promotion_benefit b ON b.first_invoice_id = i.id
+        JOIN LATERAL (
+             SELECT max(GREATEST(i.paid_at, a.resolved_at)) AS confirmed_at
+               FROM billing_charge_attempt a
+              WHERE a.invoice_id = i.id AND a.result = 'SUCCESS'
+                AND a.attempted_at <= GREATEST(i.paid_at, a.resolved_at) - make_interval(secs => :late)
+        ) late ON late.confirmed_at IS NOT NULL
        WHERE s.status = 'ACTIVE' AND i.paid_at IS NOT NULL
          AND s.current_period_end <= COALESCE(b.free_period_ends_at, i.billing_period_end)
-         AND EXISTS (
-             SELECT 1 FROM billing_charge_attempt a
-              WHERE a.invoice_id = i.id AND a.result = 'SUCCESS'
-                AND a.attempted_at <= i.paid_at - make_interval(secs => :late))
          AND NOT EXISTS (
              SELECT 1 FROM billing_invoice earlier
               WHERE earlier.subscription_id = s.id AND earlier.invoice_kind = 'SUBSCRIPTION'
@@ -41,7 +44,7 @@ public class LateFirstPayments {
       long subscriptionId,
       long invoiceId,
       Instant periodStart,
-      Instant paidAt,
+      Instant confirmedAt,
       Instant currentPeriodEnd) {
 
     public String detail() {
@@ -50,7 +53,7 @@ public class LateFirstPayments {
           + " 이용 시작 "
           + periodStart
           + " 승인 확인 "
-          + paidAt
+          + confirmedAt
           + " 이용 종료 "
           + currentPeriodEnd
           + ". 쓰지 못한 기간만큼 이용 기간을 옮겨야 함";
@@ -108,7 +111,7 @@ public class LateFirstPayments {
         row.getLong("subscription_id"),
         row.getLong("invoice_id"),
         instant(row.getTimestamp("billing_period_start")),
-        instant(row.getTimestamp("paid_at")),
+        instant(row.getTimestamp("confirmed_at")),
         instant(row.getTimestamp("current_period_end")));
   }
 
