@@ -393,13 +393,13 @@ if (( ! has_base || ! has_head )); then
   exit 1
 fi
 # Explicit diagnostic comparison only. V136 already creates the property name
-# indexes. Build the other four on a disposable, unmeasured V145 copy.
+# indexes. Build the other six on a disposable, unmeasured V145 copy.
 fixture=false
 if [[ "$DIAGNOSTICS" == true && "$TRIAL_ORDER" == s,t && "$PERF_26_OFFICES" == true ]]; then
   [[ "$PGHOST" == 127.0.0.1 && "$PERF_ENFORCE" == false ]] || exit 1
   diff -qr "$BASE_DIR/src/main/resources/db/migration" "$HEAD_DIR/src/main/resources/db/migration" || exit 1
   fixture=true
-  printf 'Diagnostic V145. Only t includes the four synthetic read indexes.\n' >> "$GITHUB_STEP_SUMMARY"
+  printf 'Diagnostic V145. Only t includes the six synthetic read indexes.\n' >> "$GITHUB_STEP_SUMMARY"
   psql -X -v ON_ERROR_STOP=1 -d postgres -c 'CREATE DATABASE perf_read_template TEMPLATE sairo' || exit 1
   psql -X -v ON_ERROR_STOP=1 -v isolated_perf=1 -d perf_read_template \
     -f "$HEAD_DIR/tools/perf/build-read-fixture.sql" > "$PUBLISH/read-fixture.txt" || exit 1
@@ -408,6 +408,8 @@ if [[ "$DIAGNOSTICS" == true && "$TRIAL_ORDER" == s,t && "$PERF_26_OFFICES" == t
     cat "$PUBLISH/indexes-base.txt"
     cat <<'SQL'
 ix_contract_active_office_count|true|true|CREATE INDEX ix_contract_active_office_count ON public.contract USING btree (office_id) WHERE (duplicate_excluded_at IS NULL)
+ix_customer_party_name_cover|true|true|CREATE INDEX ix_customer_party_name_cover ON public.customer USING btree (id, office_id) INCLUDE (name)
+ix_property_current_party_cover|true|true|CREATE INDEX ix_property_current_party_cover ON public.property_owner_occupant USING btree (property_id, role, start_date) INCLUDE (id, office_id, customer_id, end_date)
 ix_customer_preview_name_cover|true|true|CREATE INDEX ix_customer_preview_name_cover ON public.customer USING btree (office_id, lower(regexp_replace((name)::text, '\s+'::text, ''::text, 'g'::text)), id) INCLUDE (phone, secondary_phone, name) WHERE (deleted_at IS NULL)
 ix_property_home_scope|true|true|CREATE INDEX ix_property_home_scope ON public.property USING btree (office_id, id) INCLUDE (name, address)
 ix_visit_home_scheduled_scope|true|true|CREATE INDEX ix_visit_home_scheduled_scope ON public.visit_coordination USING btree (office_id, id) INCLUDE (customer_id, manager_membership_id) WHERE ((status)::text <> 'CANCELLED'::text)
@@ -703,6 +705,33 @@ SQL
     status=1
   fi
   if [[ "$DIAGNOSTICS" == "true" ]]; then
+    # Collect physical sizes and cumulative access counters after the requests finish.
+    # The snapshot includes fixture setup, so it is not a per-request latency measurement.
+    psql -X --csv -v ON_ERROR_STOP=1 -d "sairo_trial_$index" > "$result/read-index-usage.csv" <<'SQL' || status=1
+SELECT i.relname, i.indexrelname, i.idx_scan, i.idx_tup_read, i.idx_tup_fetch,
+       io.idx_blks_read, io.idx_blks_hit, pg_relation_size(i.indexrelid) AS bytes
+FROM pg_stat_user_indexes i JOIN pg_statio_user_indexes io USING (indexrelid)
+WHERE i.schemaname = 'public' AND i.relname IN (
+  'customer', 'contract', 'property', 'property_owner_occupant', 'visit_coordination')
+ORDER BY i.relname, i.indexrelname;
+SQL
+    psql -X --csv -v ON_ERROR_STOP=1 -d "sairo_trial_$index" > "$result/read-table-usage.csv" <<'SQL' || status=1
+SELECT t.relname, t.n_tup_ins, t.n_tup_upd, t.n_tup_hot_upd, t.n_tup_del,
+       io.heap_blks_read, io.heap_blks_hit, pg_table_size(t.relid) AS table_bytes,
+       pg_indexes_size(t.relid) AS index_bytes
+FROM pg_stat_user_tables t JOIN pg_statio_user_tables io USING (relid)
+WHERE t.schemaname = 'public' AND t.relname IN (
+  'customer', 'contract', 'property', 'property_owner_occupant', 'visit_coordination')
+ORDER BY t.relname;
+SQL
+    [[ $(wc -l < "$result/read-table-usage.csv") == 6 ]] || status=1
+    if [[ "$fixture" == true && "$variant" == t ]]; then
+      expected_names="$(LC_ALL=C comm -13 <(cut -d'|' -f1 "$PUBLISH/indexes-base.txt" | LC_ALL=C sort) \
+        <(cut -d'|' -f1 "$PUBLISH/indexes-fixture.txt" | LC_ALL=C sort) | LC_ALL=C sort)" || status=1
+      while IFS= read -r name; do
+        grep -Fq ",$name," "$result/read-index-usage.csv" || status=1
+      done <<< "$expected_names"
+    fi
     docker logs --since "$started" pgcontainer > "$result/postgres.log" 2>&1 || true
     if [[ -s "$result/profile.jfr" ]] && [[ -s "$result/mixed-import-stages.csv" ]]; then
       python3 "$HEAD_DIR/.github/scripts/jfr_hot.py" "$result/profile.jfr" "$result/mixed-import-stages.csv" > "$result/jfr-hot.txt" 2>&1 || true

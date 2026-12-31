@@ -55,7 +55,7 @@ on:
         required: false
         default: "a,b,b,a"
       diagnostics:
-        description: "계측 진단. distinct-same-read-26의 s,t는 V145에서 t에만 합성 조회 색인 4개를 추가"
+        description: "계측 진단. distinct-same-read-26의 s,t는 V145에서 t에만 합성 조회 색인 6개를 추가"
         required: false
         type: boolean
         default: false
