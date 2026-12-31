@@ -436,6 +436,7 @@ public class LaunchPaidPromotionService {
       }
       return status(owner, null);
     }
+    context.requireOfficeNotRevoked(officeId);
     VerifiedEmailRequirement.require(jdbc, owner.userId());
     Instant now = now();
     Snapshot snapshot = policies.snapshot(now);
@@ -602,6 +603,15 @@ public class LaunchPaidPromotionService {
     if (paymentInProgress(subscription.getId())) {
       throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
     }
+    if (approvedWithoutBenefit(officeId, subscription.getId())) {
+      throw BusinessException.withDetails(
+          ErrorCode.INVALID_TRANSITION,
+          Map.of(
+              "reason",
+              "FIRST_PAYMENT_APPROVED_AFTER_END",
+              "reasonText",
+              "구독이 끝난 뒤 첫 결제가 승인돼 환불로 처리하는 계약이라 철회할 수 없습니다."));
+    }
     Instant now = now();
     jdbc.sql(
             """
@@ -669,6 +679,7 @@ public class LaunchPaidPromotionService {
     locks.lockForTransaction("billing:subscription:" + subscription.getId());
     context.lockOpeningForTransaction(officeId);
     locks.lockForTransaction(BillingKeyService.lockKey(officeId));
+    context.requireOfficeNotRevoked(officeId);
     boolean reconsent = paidStatus(subscription) && contract.benefitRecorded();
     Instant now = now();
     boolean renewalConsentWindow = reconsent && renewalConsentWindow(contract, now);
@@ -1237,6 +1248,19 @@ public class LaunchPaidPromotionService {
   private boolean open(long officeId) {
     return jdbc.sql("SELECT billing_launch_paid_promotion_open(:office)")
         .param("office", officeId)
+        .query(Boolean.class)
+        .single();
+  }
+
+  private boolean approvedWithoutBenefit(long officeId, long subscriptionId) {
+    return jdbc.sql(
+            """
+            SELECT EXISTS (SELECT FROM billing_invoice
+                            WHERE invoice_kind = 'SUBSCRIPTION' AND paid_at IS NOT NULL
+                              AND (office_id = :office OR subscription_id = :subscription))
+            """)
+        .param("office", officeId)
+        .param("subscription", subscriptionId)
         .query(Boolean.class)
         .single();
   }

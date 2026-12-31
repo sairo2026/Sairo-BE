@@ -1263,6 +1263,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_BILLING_LEGACY_PURCHASE_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_REFUND_SUBSCRIPTION_END_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_HELD_ORDER_RELEASE_ENABLED=false", lines)
+        self.assertIn("SAIRO_BILLING_REVOKED_OFFICE_SETTLEMENT_ENABLED=false", lines)
         self.assertIn("SAIRO_BILLING_INTERNAL_TEST_OFFICE_CLASSIFIABLE_IDS=", lines)
         self.assertIn("SAIRO_BILLING_LAUNCH_PROMOTION_SERVICE_AVAILABLE_AT=", lines)
 
@@ -1543,6 +1544,7 @@ class DeployScriptTests(unittest.TestCase):
             ("launchConversionNoticeEnabled", "true", "launchConversionNoticeEnabled must be a boolean"),
             ("legacyPurchaseEnabled", "true", "legacyPurchaseEnabled must be a boolean"),
             ("heldOrderReleaseEnabled", "true", "heldOrderReleaseEnabled must be a boolean"),
+            ("revokedOfficeSettlementEnabled", "true", "revokedOfficeSettlementEnabled must be a boolean"),
             ("legacyPurchaseEnabled", True, "legacyPurchaseEnabled cannot be true for a production deployment"),
             ("launchPromotionServiceAvailableAt", True, "must be a UTC instant"),
         )
