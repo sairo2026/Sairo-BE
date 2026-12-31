@@ -12,6 +12,7 @@ import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -26,6 +27,13 @@ import tools.jackson.databind.node.JsonNodeFactory;
       "sairo.migration.new-fields-enabled=true"
     })
 class StandardReimportIntegrationTest extends ExportIntegrationTestBase {
+
+  private Map<String, byte[]> fullExport(Cookie cookie) throws Exception {
+    long id = createExport(cookie, "{\"scope\":\"FULL\"}");
+    assertThat(exportStatus(id)).isEqualTo("COMPLETED");
+    assertThat(exportKey(id)).isNotBlank();
+    return unzipExport(id);
+  }
 
   private JsonNode bringBack(Cookie cookie, byte[] book, String type, String sheet, int columns)
       throws Exception {
@@ -206,7 +214,13 @@ class StandardReimportIntegrationTest extends ExportIntegrationTestBase {
     createProperty(otherCookie, "다른합성매물", categoryIdOf("APARTMENT"));
 
     grantStepUp(cookie);
-    var files = unzipExport(createExport(cookie, "{\"scope\":\"FULL\"}"));
+    var files = fullExport(cookie);
+    assertThat(files)
+        .containsKeys(
+            "reimport-v2/property-1.xlsx",
+            "reimport-v2/contract-1.xlsx",
+            "reference-v2/contacts-1.xlsx",
+            "reference-v2/source-ids-1.xlsx");
     byte[] properties = files.get("reimport-v2/property-1.xlsx");
     byte[] contracts = files.get("reimport-v2/contract-1.xlsx");
     var contacts =
@@ -268,7 +282,12 @@ class StandardReimportIntegrationTest extends ExportIntegrationTestBase {
         "UPDATE property SET common_area_sqm=NULL,maintenance_fee_amount=120000 WHERE id=?",
         property);
     grantStepUp(cookie);
-    var files = unzipExport(createExport(cookie, "{\"scope\":\"FULL\"}"));
+    var files = fullExport(cookie);
+    assertThat(files)
+        .doesNotContainKeys(
+            "reimport-v2/contract-1.xlsx",
+            "reference-v2/contacts-1.xlsx",
+            "reference-v2/source-ids-1.xlsx");
     String path = "reimport/SAIRO-1.xlsx";
     assertThat(files).containsKeys(path, "data/customer.csv", "data/property.csv", "manifest.json");
     assertThat(new String(files.get("manifest.json"), StandardCharsets.UTF_8))

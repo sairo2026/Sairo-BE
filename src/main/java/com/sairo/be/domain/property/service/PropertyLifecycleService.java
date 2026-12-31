@@ -1,6 +1,5 @@
 package com.sairo.be.domain.property.service;
 
-import com.sairo.be.domain.office.service.WorkEditService;
 import com.sairo.be.domain.property.dto.response.PropertyUpdateResponse;
 import com.sairo.be.domain.property.entity.EntityLifecycleEvent;
 import com.sairo.be.domain.property.entity.Property;

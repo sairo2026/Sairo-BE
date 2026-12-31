@@ -50,6 +50,7 @@ class OpenApiDocumentationTest {
           Map.entry("POST /api/work/recall", Set.of("200")),
           Map.entry("PUT /api/work/shares/{targetType}/{targetId}", Set.of("200")),
           Map.entry("GET /api/work/lookup", Set.of("200")),
+          Map.entry("GET /api/work/edits/{targetType}/{targetId}", Set.of("200")),
           Map.entry("GET /api/work/customers", Set.of("200")),
           Map.entry("POST /api/tasks/shared", Set.of("201")),
           Map.entry("POST /api/tasks/{taskId}/claim", Set.of("200")),

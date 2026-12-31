@@ -1,4 +1,4 @@
-package com.sairo.be.domain.office.service;
+package com.sairo.be.domain.property.service;
 
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;

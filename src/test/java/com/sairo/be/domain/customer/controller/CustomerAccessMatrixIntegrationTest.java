@@ -14,8 +14,11 @@ import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.RequestBuilder;
 
@@ -344,19 +347,39 @@ class CustomerAccessMatrixIntegrationTest extends CustomerIntegrationTestBase {
         .isEqualTo(version);
   }
 
-  @Test
-  void 대표와_소속공인중개사는_고객_엔드포인트를_호출할_수_있다() throws Exception {
+  private enum Actor {
+    OWNER,
+    MANAGER,
+    UNASSIGNED
+  }
+
+  @ParameterizedTest
+  @EnumSource(Actor.class)
+  void 고객_엔드포인트는_대표와_담당자와_미담당자의_권한을_구분한다(Actor actor) throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
-    Ids ids = fixture(cookieOf(owner), owner.membership().getId(), owner.office().getId());
-    Cookie agent = cookieOf(staffIn(owner.office(), OfficeMembershipRole.AGENT));
-    for (var entry : endpoints(ids).entrySet()) {
-      String body =
-          mockMvc
-              .perform(entry.getValue().apply(agent))
-              .andReturn()
-              .getResponse()
-              .getContentAsString();
-      assertThat(body).as(entry.getKey()).doesNotContain("\"UNAUTHENTICATED\"", "\"FORBIDDEN\"");
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long manager =
+        actor == Actor.UNASSIGNED ? owner.membership().getId() : agent.membership().getId();
+    Ids ids = fixture(cookieOf(owner), manager, owner.office().getId());
+    Set<String> restricted =
+        Set.of(
+            "PATCH /api/customers/{id}",
+            "POST /api/customers/{id}/restore",
+            "DELETE /api/customers/{id}");
+    Cookie caller = cookieOf(actor == Actor.OWNER ? owner : agent);
+    var requests = endpoints(ids);
+    assertThat(requests.keySet()).containsAll(restricted);
+    for (var entry : requests.entrySet()) {
+      var result = mockMvc.perform(entry.getValue().apply(caller));
+      if (actor == Actor.UNASSIGNED && restricted.contains(entry.getKey())) {
+        assertError(result, ErrorCode.FORBIDDEN);
+      } else {
+        var response = result.andReturn().getResponse();
+        assertThat(response.getStatus()).as(entry.getKey()).isBetween(200, 499).isNotIn(401, 403);
+        assertThat(response.getContentAsString())
+            .as(entry.getKey())
+            .doesNotContain("\"UNAUTHENTICATED\"", "\"FORBIDDEN\"");
+      }
     }
   }
 }

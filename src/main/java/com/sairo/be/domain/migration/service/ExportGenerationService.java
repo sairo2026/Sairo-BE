@@ -607,21 +607,25 @@ public class ExportGenerationService {
     for (var kind : ReimportSheets.values()) {
       try (var workbook = new ReimportWorkbook(kind, zip, counts, normalizer)) {
         var query = exportQuery(kind.sql(job.from() != null, job.to() != null), job);
-        query.query(
-            (ResultSetExtractor<Void>)
-                result -> {
-                  int seen = 0;
-                  while (result.next()) {
-                    if (seen++ % FETCH_SIZE == 0) progress.tick();
-                    try {
-                      workbook.accept(result);
-                    } catch (IOException e) {
-                      throw new UncheckedIOException(e);
-                    }
-                  }
-                  return null;
-                });
+        Long read =
+            query.query(
+                (ResultSetExtractor<Long>)
+                    result -> {
+                      long seen = 0;
+                      while (result.next()) {
+                        if (seen++ % FETCH_SIZE == 0) progress.tick();
+                        try {
+                          workbook.accept(result);
+                        } catch (IOException e) {
+                          throw new UncheckedIOException(e);
+                        }
+                      }
+                      return seen;
+                    });
         var stats = workbook.finish();
+        if (!stats.get("read").equals(read)) {
+          throw new IllegalStateException("확장 양식의 처리 행 수가 조회 결과와 일치하지 않습니다.");
+        }
         String table =
             switch (kind) {
               case PROPERTY -> "property";

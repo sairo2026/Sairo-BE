@@ -13,8 +13,11 @@ import com.sairo.be.support.PropertyIntegrationTestBase;
 import jakarta.servlet.http.Cookie;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.test.web.servlet.RequestBuilder;
 
 @IntegrationTest
@@ -194,19 +197,48 @@ class PropertyAccessMatrixIntegrationTest extends PropertyIntegrationTestBase {
     }
   }
 
-  @Test
-  void 대표와_소속공인중개사는_모든_엔드포인트를_호출할_수_있다() throws Exception {
+  private enum Actor {
+    OWNER,
+    MANAGER,
+    UNASSIGNED
+  }
+
+  @ParameterizedTest
+  @EnumSource(Actor.class)
+  void 매물_엔드포인트는_대표와_담당자와_미담당자의_권한을_구분한다(Actor actor) throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
     long[] ids = fixture(cookieOf(owner));
-    Cookie agent = cookieOf(staffIn(owner.office(), OfficeMembershipRole.AGENT));
-    for (var entry : endpoints(ids[0], ids[1]).entrySet()) {
-      String body =
-          mockMvc
-              .perform(entry.getValue().apply(agent))
-              .andReturn()
-              .getResponse()
-              .getContentAsString();
-      assertThat(body).as(entry.getKey()).doesNotContain("\"UNAUTHENTICATED\"", "\"FORBIDDEN\"");
+    if (actor != Actor.UNASSIGNED) {
+      jdbcTemplate.update(
+          "UPDATE property SET managing_membership_id = ? WHERE office_id = ? AND id = ?",
+          agent.membership().getId(),
+          owner.office().getId(),
+          ids[0]);
+    }
+    Set<String> restricted =
+        Set.of(
+            "PATCH /api/properties/{id}",
+            "PATCH /api/properties/{id}/category",
+            "POST /api/properties/{id}/restore",
+            "DELETE /api/properties/{id}");
+    Cookie caller = cookieOf(actor == Actor.OWNER ? owner : agent);
+    var requests = endpoints(ids[0], ids[1]);
+    assertThat(requests.keySet()).containsAll(restricted);
+    for (var entry : requests.entrySet()) {
+      var result = mockMvc.perform(entry.getValue().apply(caller));
+      if (actor == Actor.UNASSIGNED && restricted.contains(entry.getKey())) {
+        assertError(result, ErrorCode.FORBIDDEN);
+      } else if ("PATCH /api/property-categories/{id}".equals(entry.getKey())
+          || "PATCH /api/property-categories/{id}/fields/{fieldId}".equals(entry.getKey())) {
+        assertError(result, ErrorCode.SYSTEM_CATEGORY_IMMUTABLE);
+      } else {
+        var response = result.andReturn().getResponse();
+        assertThat(response.getStatus()).as(entry.getKey()).isBetween(200, 499).isNotIn(401, 403);
+        assertThat(response.getContentAsString())
+            .as(entry.getKey())
+            .doesNotContain("\"UNAUTHENTICATED\"", "\"FORBIDDEN\"");
+      }
     }
   }
 
