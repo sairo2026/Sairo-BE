@@ -47,15 +47,15 @@ on:
         type: boolean
         default: false
       base_sha:
-        description: "겹침 대조의 기준 애플리케이션 소스 전체 SHA"
+        description: "겹침 대조의 기준 애플리케이션 소스 전체 SHA. 비우면 실행 시점의 main(운영 커밋)"
         required: false
-        default: "c2ac222087d96cafe42eb5bce74a5265684aad46"
+        default: ""
       trial_order:
-        description: "겹침 대조 시도 순서. a는 기준 소스, b는 이 브랜치 소스, s와 t는 각각 기준·이 브랜치에 같은 V128 추가 색인을 적용, p는 이 브랜치 소스와 별도 합성 DB의 매물 이름순·계약 건수 색인, c와 d는 각각 단계별 SQL 기록과 EXPLAIN을 켠 이전 방식 계측, w와 x는 각각 기준·이 브랜치 소스에서 반입을 30초 뒤에 시작, n은 이 브랜치 소스에서 고객 키워드 앞부분 확인을 끈 시도"
+        description: "겹침 대조 시도 순서. a는 기준 소스, b는 이 브랜치 소스, s와 t는 각각 기준·이 브랜치를 운영 실행 조건(힙 640MB, 연결 풀 10개, 비동기 가져오기, DB TLS, 동의 보호)과 마이그레이션 색인으로 실행, p는 이 브랜치 소스와 별도 합성 DB의 매물 이름순·계약 건수 색인, c와 d는 각각 단계별 SQL 기록과 EXPLAIN을 켠 이전 방식 계측, w와 x는 각각 기준·이 브랜치 소스에서 반입을 30초 뒤에 시작, n은 이 브랜치 소스에서 고객 키워드 앞부분 확인을 끈 시도"
         required: false
         default: "a,b,b,a"
       diagnostics:
-        description: "겹침 대조의 pg_stat_statements 단계별 수집, auto_explain, JFR, GC 로그"
+        description: "계측 진단. distinct-same-read-26의 s,t는 V145에서 t에만 합성 조회 색인 4개를 추가"
         required: false
         type: boolean
         default: false
@@ -92,18 +92,18 @@ on:
         required: false
         default: "0"
       cpu_cap_percent:
-        description: "앱·PostgreSQL·Redis의 합산 CPU 상한(200은 2코어, 0은 제한 없음)"
+        description: "앱·Redis 묶음과 PostgreSQL 각각의 CPU 상한(200은 2코어, 0은 제한 없음)"
         required: false
         default: "0"
       production_db_settings:
-        description: "PostgreSQL 설정: 기본값, 기존 비교값, 12/17 운영 실측값"
+        description: "PostgreSQL 설정: 기본값, 기존 비교값, 12/30 운영 실측값(설정, 왕복 지연, 디스크, 메모리)"
         type: choice
         required: false
         default: "false"
         options:
           - "false"
           - "true"
-          - "rds-20261217"
+          - "rds-20261230"
 
 permissions:
   contents: read
@@ -241,7 +241,7 @@ jobs:
   overlap:
     if: ${{ inputs.overlap_compare || inputs.mode == 'distinct-same-read-26' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 300
 
     services:
       redis:
@@ -275,6 +275,7 @@ jobs:
       PERF_MIXED_PREVIEW_OFFICES: ${{ inputs.preview_offices || '0' }}
       CPU_CAP_PERCENT: ${{ inputs.cpu_cap_percent || '0' }}
       PRODUCTION_DB_SETTINGS: ${{ inputs.production_db_settings }}
+      DB_LATENCY_US: ${{ inputs.production_db_settings == 'rds-20261230' && '1000' || '0' }}
       SAIRO_COUNT_EXACT_CACHE_MS: '0'
       SPRING_FLYWAY_IGNOREMIGRATIONPATTERNS: '*:missing'
       IMPORT_ROWS: ${{ inputs.import_rows }}
@@ -311,22 +312,81 @@ jobs:
             true)
               settings=(-c shared_buffers=256MB -c effective_cache_size=512MB -c max_connections=100)
               ;;
-            rds-20261217)
+            rds-20261230)
               image=postgres:17.10
-              settings=(-c shared_buffers=184648kB -c effective_cache_size=369296kB -c max_connections=79
-                        -c jit=off -c work_mem=4096kB -c max_parallel_workers_per_gather=2)
+              sudo sh -c 'echo 1 > /proc/sys/vm/compact_memory; echo 1060 > /proc/sys/vm/nr_hugepages'
+              [[ "$(cat /proc/sys/vm/nr_hugepages)" == 1060 ]]
+              sudo modprobe dm-delay || {
+                sudo apt-get update -qq
+                sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
+                sudo modprobe dm-delay
+              }
+              df -h / /mnt
+              sudo truncate -s 50G /var/lib/perf-db.img
+              loop="$(sudo losetup --direct-io=on --find --show /var/lib/perf-db.img)"
+              echo "0 $(sudo blockdev --getsz "$loop") delay $loop 0 0" | sudo dmsetup create perfdb
+              sudo mkfs.ext4 -q -m 0 /dev/mapper/perfdb
+              sudo mkdir -p /srv/perf-db
+              sudo mount /dev/mapper/perfdb /srv/perf-db
+              sudo mkdir /srv/perf-db/data
+              network+=(-v /srv/perf-db/data:/var/lib/postgresql/data)
+              settings=(-c shared_buffers=242255 -c effective_cache_size=726767 -c max_connections=200
+                        -c work_mem=4096kB -c hash_mem_multiplier=2 -c maintenance_work_mem=127084kB
+                        -c random_page_cost=1.1 -c seq_page_cost=1 -c effective_io_concurrency=1 -c jit=off
+                        -c max_worker_processes=8 -c max_parallel_workers=8 -c max_parallel_workers_per_gather=2
+                        -c min_parallel_table_scan_size=1024 -c min_parallel_index_scan_size=64
+                        -c parallel_setup_cost=1000 -c parallel_tuple_cost=0.1 -c default_statistics_target=100
+                        -c wal_buffers=7570 -c max_wal_size=4096MB -c min_wal_size=192MB
+                        -c checkpoint_timeout=300s -c checkpoint_completion_target=0.9 -c synchronous_commit=on
+                        -c autovacuum_naptime=15s -c autovacuum_vacuum_cost_limit=200 -c huge_pages=on
+                        -c track_io_timing=on -c plan_cache_mode=auto
+                        -c autovacuum_vacuum_cost_delay=2ms -c autovacuum_max_workers=3
+                        -c autovacuum_vacuum_scale_factor=0.1 -c autovacuum_analyze_scale_factor=0.05
+                        -c autovacuum_vacuum_insert_scale_factor=0.2 -c bgwriter_delay=200ms
+                        -c bgwriter_lru_maxpages=100 -c wal_compression=zstd -c full_page_writes=on
+                        -c io_combine_limit=16 -c temp_buffers=1024 -c commit_delay=0)
               ;;
           esac
-          docker run -d --name pgcontainer --shm-size=256m "${network[@]}" \
+          docker run -d --name pgcontainer --shm-size=2g "${network[@]}" \
             -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=sairo \
             "$image" \
             -c shared_preload_libraries=pg_stat_statements,auto_explain \
             -c pg_stat_statements.track=all "${settings[@]}"
           for attempt in $(seq 1 30); do
-            if docker exec pgcontainer pg_isready -h 127.0.0.1 -U postgres -d sairo; then exit 0; fi
+            if docker exec pgcontainer pg_isready -h 127.0.0.1 -U postgres -d sairo; then break; fi
+            [[ "$attempt" != 30 ]] || exit 1
             sleep 2
           done
-          exit 1
+          openssl req -new -x509 -days 2 -nodes -subj /CN=perf \
+            -keyout "$RUNNER_TEMP/server.key" -out "$RUNNER_TEMP/server.crt"
+          for file in server.key server.crt; do
+            docker cp "$RUNNER_TEMP/$file" "pgcontainer:/var/lib/postgresql/data/$file"
+          done
+          docker exec -u root pgcontainer sh -c \
+            'cd /var/lib/postgresql/data && chown postgres:postgres server.key server.crt && chmod 600 server.key'
+          docker exec pgcontainer psql -U postgres -v ON_ERROR_STOP=1 -c 'ALTER SYSTEM SET ssl = on' -c 'SELECT pg_reload_conf()'
+
+      - name: Add database round trip latency
+        if: ${{ env.DB_LATENCY_US != '0' }}
+        run: |
+          set -o pipefail
+          [[ "$DB_LATENCY_US" =~ ^[1-9][0-9]{0,4}$ && "$PG_HOST_NETWORK" != "true" ]]
+          sudo modprobe sch_netem || {
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
+            sudo modprobe sch_netem
+          }
+          address="$(docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' pgcontainer)"
+          before="$(ping -c 20 -i 0.2 -q "$address" | tail -1)"
+          sudo tc qdisc add dev docker0 root netem delay "${DB_LATENCY_US}us" limit 100000
+          printf '지연 추가 전 %s\n지연 추가 후 %s\n' "$before" "$(ping -c 20 -i 0.2 -q "$address" | tail -1)" \
+            | tee "$RUNNER_TEMP/db-latency.txt"
+          for query in $(seq 1 26); do echo 'SELECT 1;'; done > "$RUNNER_TEMP/round-trip.sql"
+          PGSSLMODE=require psql -X -h 127.0.0.1 -U postgres -d postgres -c '\timing on' -f "$RUNNER_TEMP/round-trip.sql" \
+            | awk '/^Time:/ { print $2 }' | sort -n \
+            | awk '{ v[NR] = $1 } END {
+                printf "SELECT 1 왕복 %d번 최소 %.3f 중앙 %.3f 최대 %.3fms (운영 0.998, 1.025, 1.193ms)\n", NR, v[1], v[13], v[NR]
+                exit !(NR == 26 && v[1] >= 0.998 && v[13] >= 1.025) }' | tee -a "$RUNNER_TEMP/db-latency.txt"
 
       - name: Measure trials
         run: bash .github/scripts/overlap_trials.sh

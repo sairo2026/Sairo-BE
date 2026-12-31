@@ -1079,6 +1079,7 @@ public class CustomerReadRepository {
     params.put("officeId", officeId);
     params.put("countProbe", limit + 1);
     String hits;
+    boolean reuseMembers = false;
     if (filter.keyword() == null) {
       hits = "SELECT c.id FROM customer c" + listWhere(officeId, filter, params);
     } else if (filter.role() == null
@@ -1097,14 +1098,16 @@ public class CustomerReadRepository {
     } else {
       String digits =
           filter.role() == null && !filter.archived() ? filter.keyword().replaceAll("\\D", "") : "";
-      boolean projected = contiguousDigits(filter, digits) && smallOffice(params);
-      hits = probeBranches(filter, params, "c.id", "countProbe", false, projected ? digits : "");
+      // 목록과 같이 대형 사무소의 좁은 숫자 검색 결과를 병합 대표와 직접 일치에 공유한다.
+      reuseMembers = digits.length() >= 4 && !smallOffice(params);
+      hits = probeBranches(filter, params, "c.id", "countProbe", reuseMembers, digits);
     }
+    String closure = closureWith(filter, params, reuseMembers);
     java.util.function.Supplier<Long> readCount =
         () ->
             jdbcClient
                 .sql(
-                    closureWith(filter, params)
+                    closure
                         + "SELECT count(*) FROM ("
                         + hits
                         + " LIMIT :countProbe) bounded_hits")
@@ -1563,7 +1566,7 @@ public class CustomerReadRepository {
   private String mergedBranch(ListFilter filter, Map<String, Object> params, String columns) {
     String notDirectMatch = " AND (" + directKeyword(filter, params, "c", false) + ") IS NOT TRUE";
     String roots = mergedMemberRoots(filter, params);
-    if (otherRole(filter)) {
+    if (otherRole(filter) || (filter.role() == null && params.containsKey("countProbe"))) {
       // 검색으로 이미 찾은 병합 대표만 읽는다. 직접 검색용 부분 색인으로 사무소 전체를 읽지 않는다.
       return "SELECT "
           + columns

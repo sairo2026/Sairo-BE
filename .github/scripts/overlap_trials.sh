@@ -5,16 +5,39 @@ HEAD_DIR="$GITHUB_WORKSPACE"
 BASE_DIR="$RUNNER_TEMP/base-source"
 PUBLISH="$GITHUB_WORKSPACE/publish"
 mkdir -p "$PUBLISH"
+if [[ -z "${BASE_SHA:-}" ]]; then
+  git fetch --no-tags --depth=1 origin main || exit 1
+  BASE_SHA="$(git rev-parse FETCH_HEAD)"
+fi
+[[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "기준 커밋은 전체 SHA여야 한다: $BASE_SHA" >&2; exit 1; }
+export BASE_SHA
 export PGHOST=127.0.0.1 PGPORT=5432 PGUSER=postgres PGPASSWORD=""
 
 {
+  printf '기준 커밋 %s\n' "$BASE_SHA"
   printf 'CPU %s\n' "$(nproc)"
   lscpu | grep -E '^(Model name|CPU MHz|CPU max MHz|L3 cache|Hypervisor vendor):' || true
   free -m
   psql -X -At -d postgres -c 'select version()'
 } > "$PUBLISH/environment.txt"
 
-db_settings="$(psql -X -At -F '|' -v ON_ERROR_STOP=1 -d postgres -c "SELECT name, setting FROM pg_settings WHERE name IN ('effective_cache_size', 'shared_buffers', 'max_connections', 'jit', 'work_mem', 'max_parallel_workers_per_gather', 'server_version_num') ORDER BY name")" || exit 1
+cat "$RUNNER_TEMP/db-latency.txt" >> "$PUBLISH/environment.txt" 2>/dev/null || true
+db_settings="$(psql -X -At -F '|' -v ON_ERROR_STOP=1 -d postgres <<'SQL'
+SELECT name, setting FROM pg_settings WHERE name IN (
+  'autovacuum_analyze_scale_factor', 'autovacuum_max_workers', 'autovacuum_naptime',
+  'autovacuum_vacuum_cost_delay', 'autovacuum_vacuum_cost_limit', 'autovacuum_vacuum_insert_scale_factor',
+  'autovacuum_vacuum_scale_factor', 'bgwriter_delay', 'bgwriter_lru_maxpages',
+  'checkpoint_completion_target', 'checkpoint_timeout', 'commit_delay', 'default_statistics_target',
+  'effective_cache_size', 'effective_io_concurrency', 'full_page_writes', 'hash_mem_multiplier',
+  'huge_pages', 'huge_pages_status', 'io_combine_limit', 'jit', 'maintenance_work_mem', 'max_connections',
+  'max_parallel_workers', 'max_parallel_workers_per_gather', 'max_wal_size', 'max_worker_processes',
+  'min_parallel_index_scan_size', 'min_parallel_table_scan_size', 'min_wal_size', 'parallel_setup_cost',
+  'parallel_tuple_cost', 'plan_cache_mode', 'random_page_cost', 'seq_page_cost', 'server_version_num',
+  'shared_buffers', 'synchronous_commit', 'temp_buffers', 'track_io_timing', 'wal_buffers',
+  'wal_compression', 'work_mem'
+) ORDER BY name COLLATE "C";
+SQL
+)" || exit 1
 printf '%s\n' "$db_settings" >> "$PUBLISH/environment.txt"
 case "${PRODUCTION_DB_SETTINGS:-false}" in
   true)
@@ -22,14 +45,94 @@ case "${PRODUCTION_DB_SETTINGS:-false}" in
       grep -qxF 'max_connections|100' <<<"$db_settings" &&
       grep -qxF 'shared_buffers|32768' <<<"$db_settings" || exit 1
     ;;
-  rds-20261217)
-    expected=$'effective_cache_size|46162\njit|off\nmax_connections|79\nmax_parallel_workers_per_gather|2\nserver_version_num|170010\nshared_buffers|23081\nwork_mem|4096'
+  rds-20261230)
+    expected='autovacuum_analyze_scale_factor|0.05
+autovacuum_max_workers|3
+autovacuum_naptime|15
+autovacuum_vacuum_cost_delay|2
+autovacuum_vacuum_cost_limit|200
+autovacuum_vacuum_insert_scale_factor|0.2
+autovacuum_vacuum_scale_factor|0.1
+bgwriter_delay|200
+bgwriter_lru_maxpages|100
+checkpoint_completion_target|0.9
+checkpoint_timeout|300
+commit_delay|0
+default_statistics_target|100
+effective_cache_size|726767
+effective_io_concurrency|1
+full_page_writes|on
+hash_mem_multiplier|2
+huge_pages|on
+huge_pages_status|on
+io_combine_limit|16
+jit|off
+maintenance_work_mem|127084
+max_connections|200
+max_parallel_workers|8
+max_parallel_workers_per_gather|2
+max_wal_size|4096
+max_worker_processes|8
+min_parallel_index_scan_size|64
+min_parallel_table_scan_size|1024
+min_wal_size|192
+parallel_setup_cost|1000
+parallel_tuple_cost|0.1
+plan_cache_mode|auto
+random_page_cost|1.1
+seq_page_cost|1
+server_version_num|170010
+shared_buffers|242255
+synchronous_commit|on
+temp_buffers|1024
+track_io_timing|on
+wal_buffers|7570
+wal_compression|zstd
+work_mem|4096'
     if [[ "$db_settings" != "$expected" ]]; then
+      diff <(printf '%s\n' "$expected") <(printf '%s\n' "$db_settings") >&2
       echo "운영 PostgreSQL 실측 프로필과 실제 시험 설정이 다릅니다." >&2
       exit 1
     fi
+    locale="$(psql -X -At -d postgres -c "SELECT datcollate || ' ' || datctype FROM pg_database WHERE datname = 'sairo'")"
+    printf '로케일 %s\n' "$locale" >> "$PUBLISH/environment.txt"
+    [[ "$locale" == "en_US.utf8 en_US.utf8" ]] || exit 1
     ;;
 esac
+
+if [[ "${ENFORCE_OVERLAP_SLO:-false}" == "true" ]]; then
+  if [[ "${PRODUCTION_DB_SETTINGS:-false}" != rds-20261230 || "${CPU_CAP_PERCENT:-0}" != 200 \
+    || "${DB_LATENCY_US:-0}" == 0 || "$DIAGNOSTICS" == "true" || ! "$TRIAL_ORDER" =~ ^[st](,[st])*$ ]]; then
+    echo "정식 판정은 운영 DB 설정, CPU 200%, DB 왕복 지연, 진단 계측 없음, s와 t 시도만 받는다." >&2
+    exit 1
+  fi
+fi
+
+disk_sectors=""
+disk_device=""
+db_group=""
+set_disk() {
+  [[ -n "$disk_sectors" ]] || return 0
+  local read_delay="$1" write_delay="$2" limits="$3"
+  sudo dmsetup suspend perfdb || return 1
+  echo "0 $disk_sectors delay $disk_loop 0 $read_delay $disk_loop 0 $write_delay $disk_loop 0 0" | sudo dmsetup reload perfdb || return 1
+  sudo dmsetup resume perfdb || return 1
+  [[ -z "$db_group" ]] || echo "$disk_device $limits" | sudo tee "$db_group/io.max" > /dev/null
+}
+probe_disk() {
+  sudo python3 -I "$HEAD_DIR/.github/scripts/disk_probe.py" /dev/mapper/perfdb /srv/perf-db "$db_group" \
+    >> "$PUBLISH/environment.txt" && return 0
+  echo "디스크 지연이나 상한이 적용되지 않았다" >&2
+  tail -3 "$PUBLISH/environment.txt" >&2
+  return 1
+}
+if [[ "${PRODUCTION_DB_SETTINGS:-false}" == rds-20261230 ]]; then
+  disk_loop="$(sudo dmsetup deps -o blkdevname perfdb | sed -n 's/.*(\(loop[0-9]*\)).*/\/dev\/\1/p')"
+  disk_sectors="$(sudo blockdev --getsz "$disk_loop")"
+  disk_device="$(sudo dmsetup info -c --noheadings -o major,minor --separator : perfdb)"
+  [[ "$disk_loop" == /dev/loop* && "$disk_sectors" =~ ^[0-9]+$ && "$disk_device" =~ ^[0-9]+:[0-9]+$ ]] || exit 1
+  set_disk 2 3 "" && probe_disk && set_disk 0 0 "" || exit 1
+fi
 
 psql -X -v ON_ERROR_STOP=1 -d sairo -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements'
 
@@ -67,6 +170,13 @@ fi
 export PERF_ITERATIONS="$ITERATIONS" PERF_MIXED_USERS="$USERS" PERF_MIXED_HTTP=true
 export PERF_ENFORCE="${ENFORCE_OVERLAP_SLO:-false}" PERF_MIXED_IMPORT=true PERF_IMPORT_ROWS="$IMPORT_ROWS"
 export PERF_OVERLAP_ENFORCE="$PERF_ENFORCE"
+if [[ "$PERF_ENFORCE" == true || ( "$DIAGNOSTICS" == true && "$TRIAL_ORDER" == s,t && "$PERF_26_OFFICES" == true ) ]]; then
+  if [[ "$PERF_26_OFFICES,$USERS,$ITERATIONS,$PERF_MIXED_POST_IMPORT_ACTIONS,$IMPORT_ROWS,$PERF_MIXED_PREVIEW_OFFICES" != "true,100,45,13,10000,4" \
+    || "$PERF_PROPERTY_FE_PATHS,$PERF_CURSOR_PATHS,$PERF_IDENTICAL_CUSTOMER_READ,$PERF_COUNT_LIMIT,$PERF_BUSINESS_MIX" != "true,true,true,10000,true" ]]; then
+    echo 'Expected 26 offices, 100 accounts, 5800 requests, a 10000-row import, four previews and FE paths.' >&2
+    exit 1
+  fi
+fi
 if [[ "$PERF_ENFORCE" == "true" ]]; then
   printf 'Mode: release SLO verification. A failed control or endpoint target fails the run.\n' >> "$GITHUB_STEP_SUMMARY"
 else
@@ -75,11 +185,11 @@ fi
 export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5432/sairo?options=-c%20statement_timeout=20000'
 export SPRING_APPLICATION_JSON='{"sairo":{"launch":{"customer-intake":true}}}'
 
-git fetch --no-tags --depth=1 origin "$BASE_SHA"
-git worktree add --detach "$BASE_DIR" HEAD
+git fetch --no-tags --depth=1 origin "$BASE_SHA" || exit 1
+git worktree add --detach "$BASE_DIR" HEAD || exit 1
 HEAD_SHA="$(git -C "$HEAD_DIR" rev-parse HEAD)"
 (cd "$BASE_DIR" && git rm -rq src/main src/test && git checkout "$BASE_SHA" -- src/main src/test \
-  && git checkout "$HEAD_SHA" -- src/test/java/com/sairo/be/perf src/test/resources/perf)
+  && git checkout "$HEAD_SHA" -- src/test/java/com/sairo/be/perf src/test/resources/perf) || exit 1
 
 # Resolve dependencies before writing the shared seed, so retrying a download cannot replay a trial.
 (cd "$BASE_DIR" && bash "$HEAD_DIR/deploy/scripts/run-ci-gradle.sh" testClasses --no-daemon) || exit 1
@@ -154,6 +264,12 @@ if [[ "${VACUUM_TEMPLATE:-true}" == "true" ]]; then
 fi
 customer_layout > "$PUBLISH/customer-layout.txt" 2>&1
 
+index_definitions() {
+  psql -X -At -v ON_ERROR_STOP=1 -d "$1" -f "$HEAD_DIR/src/test/resources/perf/index-definitions.sql"
+}
+index_definitions sairo > "$PUBLISH/indexes-base.txt" || exit 1
+cp "$PUBLISH/indexes-base.txt" "$PUBLISH/indexes-head.txt"
+
 probe_new_migrations() {
   local base_dir="$BASE_DIR/src/main/resources/db/migration" head_dir="$HEAD_DIR/src/main/resources/db/migration"
   local out="$PUBLISH/migration-probe.txt"
@@ -224,6 +340,7 @@ probe_new_migrations() {
   ) > "$RUNNER_TEMP/migration-probe.log" 2>&1; then
     finished="$(date +%s%3N)"
     touch "$done_flag"
+    index_definitions sairo_migration_probe > "$PUBLISH/indexes-head.txt" || probe_failed=1
     wait "$reader" "${writers[@]}" || true
     blocked_ms="$(cat "$RUNNER_TEMP/migration-probe-blocked.txt" 2>/dev/null || echo '?')"
     {
@@ -275,11 +392,38 @@ if (( ! has_base || ! has_head )); then
   printf '시도 순서에 기준 제품과 후보 제품이 모두 있어야 한다: %s\n' "$TRIAL_ORDER" >&2
   exit 1
 fi
-for i in "${!ORDER[@]}"; do
-  psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_trial_$((i + 1)) TEMPLATE sairo"
-done
+# Explicit diagnostic comparison only. V136 already creates the property name
+# indexes. Build the other four on a disposable, unmeasured V145 copy.
+fixture=false
+if [[ "$DIAGNOSTICS" == true && "$TRIAL_ORDER" == s,t && "$PERF_26_OFFICES" == true ]]; then
+  [[ "$PGHOST" == 127.0.0.1 && "$PERF_ENFORCE" == false ]] || exit 1
+  diff -qr "$BASE_DIR/src/main/resources/db/migration" "$HEAD_DIR/src/main/resources/db/migration" || exit 1
+  fixture=true
+  printf 'Diagnostic V145. Only t includes the four synthetic read indexes.\n' >> "$GITHUB_STEP_SUMMARY"
+  psql -X -v ON_ERROR_STOP=1 -d postgres -c 'CREATE DATABASE perf_read_template TEMPLATE sairo' || exit 1
+  psql -X -v ON_ERROR_STOP=1 -v isolated_perf=1 -d perf_read_template \
+    -f "$HEAD_DIR/tools/perf/build-read-fixture.sql" > "$PUBLISH/read-fixture.txt" || exit 1
+  index_definitions perf_read_template > "$PUBLISH/indexes-fixture.txt" || exit 1
+  {
+    cat "$PUBLISH/indexes-base.txt"
+    cat <<'SQL'
+ix_contract_active_office_count|true|true|CREATE INDEX ix_contract_active_office_count ON public.contract USING btree (office_id) WHERE (duplicate_excluded_at IS NULL)
+ix_customer_preview_name_cover|true|true|CREATE INDEX ix_customer_preview_name_cover ON public.customer USING btree (office_id, lower(regexp_replace((name)::text, '\s+'::text, ''::text, 'g'::text)), id) INCLUDE (phone, secondary_phone, name) WHERE (deleted_at IS NULL)
+ix_property_home_scope|true|true|CREATE INDEX ix_property_home_scope ON public.property USING btree (office_id, id) INCLUDE (name, address)
+ix_visit_home_scheduled_scope|true|true|CREATE INDEX ix_visit_home_scheduled_scope ON public.visit_coordination USING btree (office_id, id) INCLUDE (customer_id, manager_membership_id) WHERE ((status)::text <> 'CANCELLED'::text)
+SQL
+  } | LC_ALL=C sort -t'|' -k1,1 | cmp - "$PUBLISH/indexes-fixture.txt" || exit 1
+  psql -X -v ON_ERROR_STOP=1 -d postgres -c 'CREATE DATABASE sairo_trial_1 TEMPLATE sairo' \
+    -c 'CREATE DATABASE sairo_trial_2 TEMPLATE perf_read_template' \
+    -c 'DROP DATABASE perf_read_template' || exit 1
+else
+  for i in "${!ORDER[@]}"; do
+    psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_trial_$((i + 1)) TEMPLATE sairo" || exit 1
+  done
+fi
 
 cap_root=""
+app_group=""
 cpu_cap="${CPU_CAP_PERCENT:-0}"
 if [[ ! "$cpu_cap" =~ ^(0|[1-9][0-9]{0,2})$ ]]; then
   echo "잘못된 CPU 상한: $cpu_cap" >&2
@@ -287,10 +431,16 @@ if [[ ! "$cpu_cap" =~ ^(0|[1-9][0-9]{0,2})$ ]]; then
 fi
 if (( cpu_cap > 0 )); then
   cap_root="/sys/fs/cgroup/sairo-perf-$$"
+  app_group="$cap_root/app"
+  db_group="$cap_root/db"
   sudo mkdir "$cap_root" || exit 1
+  echo '+cpu +memory +io' | sudo tee /sys/fs/cgroup/cgroup.subtree_control "$cap_root/cgroup.subtree_control" >/dev/null || exit 1
+  sudo mkdir "$app_group" "$db_group" || exit 1
   quota="$((cpu_cap * 1000)) 100000"
-  echo "$quota" | sudo tee "$cap_root/cpu.max" >/dev/null || exit 1
-  [[ "$(cat "$cap_root/cpu.max")" == "$quota" ]] || exit 1
+  for group in "$app_group" "$db_group"; do
+    echo "$quota" | sudo tee "$group/cpu.max" >/dev/null || exit 1
+    [[ "$(cat "$group/cpu.max")" == "$quota" ]] || exit 1
+  done
   readarray -t containers < <(docker ps --format '{{.ID}}')
   postgres_pid="$(docker inspect -f '{{.State.Pid}}' pgcontainer)"
   redis_pid=""
@@ -301,18 +451,37 @@ if (( cpu_cap > 0 )); then
   done
   [[ "$postgres_pid" =~ ^[1-9][0-9]*$ && "$redis_pid" =~ ^[1-9][0-9]*$ ]] || exit 1
   for pid in "$postgres_pid" "$redis_pid"; do
+    target="$app_group"
+    if [[ "$pid" == "$postgres_pid" ]]; then target="$db_group"; fi
     group="$(sed -n 's/^0:://p' "/proc/$pid/cgroup")"
     [[ -n "$group" && "$group" != / ]] || exit 1
     readarray -t members < <(sudo cat "/sys/fs/cgroup${group}/cgroup.procs")
     for member in "${members[@]}"; do
-      echo "$member" | sudo tee "$cap_root/cgroup.procs" >/dev/null || exit 1
+      echo "$member" | sudo tee "$target/cgroup.procs" >/dev/null || exit 1
     done
-    grep -qxF "0::${cap_root#/sys/fs/cgroup}" "/proc/$pid/cgroup" || exit 1
+    grep -qxF "0::${target#/sys/fs/cgroup}" "/proc/$pid/cgroup" || exit 1
   done
-  echo "$$" | sudo tee "$cap_root/cgroup.procs" >/dev/null || exit 1
-  grep -qxF "0::${cap_root#/sys/fs/cgroup}" "/proc/$$/cgroup" || exit 1
-  printf 'CPU 상한 %s%% (cgroup cpu.max %s, PG PID %s, Redis PID %s)\n' \
-    "$cpu_cap" "$quota" "$postgres_pid" "$redis_pid" >> "$PUBLISH/environment.txt"
+  echo "$$" | sudo tee "$app_group/cgroup.procs" >/dev/null || exit 1
+  grep -qxF "0::${app_group#/sys/fs/cgroup}" "/proc/$$/cgroup" || exit 1
+  printf 'CPU 상한 앱·Redis %s%%, PostgreSQL %s%% (각 cgroup cpu.max %s, PG PID %s, Redis PID %s)\n' \
+    "$cpu_cap" "$cpu_cap" "$quota" "$postgres_pid" "$redis_pid" >> "$PUBLISH/environment.txt"
+  if [[ "$PRODUCTION_DB_SETTINGS" == rds-20261230 ]]; then
+    memory_max=$((242255 * 32768 - 1060 * 2097152))
+    echo "$memory_max" | sudo tee "$db_group/memory.max" > /dev/null || exit 1
+    echo 0 | sudo tee "$db_group/memory.swap.max" > /dev/null || exit 1
+    psql -X -v ON_ERROR_STOP=1 -d postgres -c CHECKPOINT > /dev/null || exit 1
+    sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches' || exit 1
+    set_disk 2 3 "rbps=78750000 wbps=78750000 riops=3000 wiops=3000" || exit 1
+    grep -qxF "$disk_device rbps=78750000 wbps=78750000 riops=3000 wiops=3000" "$db_group/io.max" || exit 1
+    probe_disk || exit 1
+    {
+      printf 'PostgreSQL 메모리 %s바이트 + 큰 페이지 %s바이트 = 운영 인스턴스 메모리 %s바이트\n' \
+        "$(cat "$db_group/memory.max")" "$((1060 * 2097152))" "$((242255 * 32768))"
+      printf 'PostgreSQL 디스크 지연 설정 읽기 2ms, 쓰기 3ms, %s\n' "$(cat "$db_group/io.max")"
+      free -m
+      df -h /srv/perf-db /
+    } >> "$PUBLISH/environment.txt"
+  fi
 fi
 status=0
 probe_new_migrations || status=1
@@ -343,23 +512,22 @@ for variant in "${ORDER[@]}"; do
   result="$PUBLISH/${index}-${variant}"
   mkdir -p "$result"
   printf '%s\n' "$sha" > "$result/sha.txt"
-  if [[ "$variant" == "s" || "$variant" == "t" ]]; then
-    # Compare both revisions on the same additive indexes and test idempotent re-entry.
+  unset PERF_EXPECTED_INDEXES
+  if [[ "$variant" =~ ^[st]$ ]]; then
     [[ "$PGHOST" == 127.0.0.1 ]] || exit 1
     trial_db="sairo_trial_${index}"
-    # PGHOST is the client endpoint. After Docker port forwarding PostgreSQL
-    # sees the bridge address, which must come from the fixture, not the DB.
-    trial_server_addr="$(docker inspect --type container --format '{{json .NetworkSettings.Networks}}' pgcontainer |
-      python3 "$HEAD_DIR/.github/scripts/trial_server_address.py" "${PG_HOST_NETWORK:-false}")" || exit 1
     psql -X -v ON_ERROR_STOP=1 -v isolated_perf=1 -d "$trial_db" \
       -f "$HEAD_DIR/tools/perf/prepare-v128-list-index-fixture.sql" \
-      -f "$HEAD_DIR/deploy/db-runtime/apply-v128.sql" > "$result/index-fixture.txt" || exit 1
-    trial_cluster="$(psql -X -At -v ON_ERROR_STOP=1 -d "$trial_db" -c 'SELECT system_identifier FROM pg_control_system()')" || exit 1
-    for attempt in 1 2; do
-      psql -X -v ON_ERROR_STOP=1 -v expected_db="$trial_db" \
-        -v expected_cluster="$trial_cluster" -v expected_server_addr="$trial_server_addr" -d "$trial_db" \
-        -f "$HEAD_DIR/deploy/scripts/build-v128-list-indexes.sql" > "$result/index-$attempt.txt" || exit 1
-    done
+      -f "$HEAD_DIR/deploy/db-runtime/apply-v128.sql" > "$result/runtime-grants.txt" || exit 1
+    psql -X -v ON_ERROR_STOP=1 -d "$trial_db" \
+      -f "$HEAD_DIR/src/test/resources/perf/launch-guard.sql" > /dev/null || exit 1
+    export PERF_EXPECTED_INDEXES="$PUBLISH/indexes-head.txt"
+    if [[ "$variant" == "s" ]]; then
+      export PERF_EXPECTED_INDEXES="$PUBLISH/indexes-base.txt"
+    elif [[ "$fixture" == true ]]; then
+      export PERF_EXPECTED_INDEXES="$PUBLISH/indexes-fixture.txt"
+    fi
+    [[ -s "$PERF_EXPECTED_INDEXES" ]] || exit 1
   fi
   if [[ "$variant" == "p" ]]; then
     # Only this disposable clone gets the candidate property name indexes.
@@ -395,6 +563,11 @@ SQL
     fi
   fi
   export SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:5432/sairo_trial_${index}?options=-c%20statement_timeout=20000"
+  unset PERF_MAX_HEAP PERF_PRODUCTION_RUNTIME
+  if [[ "$variant" =~ ^[st]$ ]]; then
+    SPRING_DATASOURCE_URL+="&sslmode=require"
+    export PERF_MAX_HEAP=640m PERF_PRODUCTION_RUNTIME=true
+  fi
   if [[ "$variant" == "i" ]]; then
     # This index exists only on the isolated synthetic trial database.
     psql -X -v ON_ERROR_STOP=1 -d "sairo_trial_${index}" <<'SQL' > "${result}/candidate-index.txt" || exit 1
@@ -409,12 +582,15 @@ SQL
   if [[ "$variant" == "n" ]]; then
     prefix_budget=',"customer":{"keyword-prefix-budget":0}'
   fi
+  if [[ "$variant" =~ ^[st]$ ]]; then
+    prefix_budget+=',"privacy":{"subprocessing-consent":{"enabled":true,"customer-email-gate":true,"launch-guard":true,"post-grace-policy":"RESTRICT_NEW_CUSTOMER_DATA_WRITES","grace-ends-on":"2026-01-01","effective-on":"2026-01-01"}}'
+  fi
   printf -v SPRING_APPLICATION_JSON '{"sairo":{"launch":{"customer-intake":true}%s},"spring":{"data":{"redis":{"database":%d}}}}' "$prefix_budget" "$index"
   export PERF_PGSS=false
-  unset PERF_JVM_ARGS
+  export PERF_JVM_ARGS="-XX:+ExitOnOutOfMemoryError"
   if [[ "$DIAGNOSTICS" == "true" ]]; then
     export PERF_PGSS=true
-    export PERF_JVM_ARGS="-XX:StartFlightRecording=filename=$result/profile.jfr,settings=profile,dumponexit=true -Xlog:gc:file=$result/gc.log:time,uptime"
+    export PERF_JVM_ARGS+=" -XX:StartFlightRecording=filename=$result/profile.jfr,settings=profile,dumponexit=true -Xlog:gc:file=$result/gc.log:time,uptime"
     psql -X -d "sairo_trial_${index}" -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements' > /dev/null
   fi
   if [[ -n "$tweak" ]]; then
@@ -438,14 +614,40 @@ SQL
   sampler=$!
   pressure=""
   if [[ -n "$cap_root" ]]; then
-    python3 "$HEAD_DIR/.github/scripts/pressure_sampler.py" "$cap_root" "$result/pressure.csv" 2> "$result/pressure-error.txt" &
+    python3 "$HEAD_DIR/.github/scripts/pressure_sampler.py" "$app_group" "$db_group" "$disk_device" "$result/pressure.csv" 2> "$result/pressure-error.txt" &
     pressure=$!
+  fi
+  # Synthetic diagnostic only. Never add this sampler to release measurements.
+  progress_pid=""
+  if [[ "$DIAGNOSTICS" == "true" ]]; then
+    (
+      printf '%s\n' 'epoch_ms,result_inserts,customer_inserts,db_commits,db_rollbacks,blocks_read,blocks_hit,temp_bytes,active,lock_wait,io_wait,statement_calls' > "$result/import-db-progress.csv"
+      while true; do
+        psql -X -At -F, -v ON_ERROR_STOP=1 -d "sairo_trial_$index" -c "
+          SELECT (extract(epoch FROM clock_timestamp())*1000)::bigint,
+                 pg_stat_get_tuples_inserted('public.import_row_result'::regclass),
+                 pg_stat_get_tuples_inserted('public.customer'::regclass),
+                 xact_commit,xact_rollback,blks_read,blks_hit,temp_bytes,
+                 (SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND state='active' AND pid<>pg_backend_pid()),
+                 (SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'),
+                 (SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='IO'),
+                 (SELECT sum(calls) FROM pg_stat_statements WHERE dbid=d.datid)
+          FROM pg_stat_database d WHERE datname=current_database()" >> "$result/import-db-progress.csv" || exit 1
+        sleep 5
+      done
+    ) &
+    progress_pid=$!
   fi
   started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   code=0
   (cd "$dir" && ./gradlew perfTest --no-daemon \
     --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.mixedActiveUsers' \
     --tests '*ScalePerformanceTest.finish') || code=$?
+  if [[ -n "$progress_pid" ]]; then
+    kill "$progress_pid" 2>/dev/null || code=1
+    wait "$progress_pid" 2>/dev/null || true
+    if [[ $(wc -l < "$result/import-db-progress.csv") -lt 2 ]]; then code=1; fi
+  fi
   kill "$sampler" 2>/dev/null || true
   wait "$sampler" 2>/dev/null || true
   if [[ -n "$pressure" ]]; then
@@ -459,7 +661,8 @@ SQL
   fi
   printf '%s\n' "$code" > "$result/exit-code.txt"
   if [[ -n "$cap_root" ]]; then
-    cat "$cap_root/cpu.stat" > "$result/cpu-cap.stat"
+    cat "$app_group/cpu.stat" > "$result/cpu-cap.stat"
+    cat "$db_group/cpu.stat" "$db_group/memory.stat" "$db_group/memory.events" > "$result/db-cap.stat"
   fi
   awk -F'|' '$2 ~ /^ (before|overlap|after) $/ && (NF == 11 || NF == 13) {
     seen[$2]++
@@ -477,6 +680,15 @@ SQL
       print "반입 전·중·후 구간 표본이 부족합니다."
     }
   }' "$result/summary.md" > "$result/phase-misses.txt" || status=1
+  # The phase table does not include the legacy routes, cursor probes or all first requests.
+  # A diagnostic JVM can return zero even when one of those scenarios exceeded its limit.
+  if ! awk '
+    /^## 실패한 구간$/ { footer++; next }
+    footer && NF { lines++; if ($0 != "- 없음") bad=1 }
+    END { exit !(footer == 1 && lines == 1 && !bad) }
+  ' "$result/summary.md"; then
+    printf 'Missing or unsuccessful scenario verdict. Check the complete trial summary.\n' >> "$result/phase-misses.txt"
+  fi
   if [[ -s "$result/phase-misses.txt" ]]; then
     cat "$result/phase-misses.txt" >> "$GITHUB_STEP_SUMMARY"
     status=1
@@ -489,10 +701,15 @@ SQL
     fi
   fi
   psql -X -d postgres -c "SELECT pg_size_pretty(pg_database_size('sairo_trial_${index}'))" > "$result/dbsize.txt" || true
+  if [[ "$fixture" == true || "$PERF_ENFORCE" == true ]]; then
+    python3 "$HEAD_DIR/.github/scripts/check_overlap_scope.py" "$result" || status=1
+  fi
   if (( code != 0 )) || [[ ! -s "$result/mixed-http-timeline.csv" ]]; then
     status=1
   fi
 done
+
+set_disk 0 0 "rbps=max wbps=max riops=max wiops=max" || status=1
 
 fingerprint_mismatches() {
   awk -F'|' 'NR == FNR { key[FNR] = $1 "|" $2 "|" $3; row[FNR] = $1 "|" $2 "|" $3 "|" $4 "|" $5 "|" $6; ok[FNR] = ($4 == "200"); next }
@@ -513,7 +730,7 @@ for side in a b; do
   export PERF_RESULT_DIR="$RUNNER_TEMP/fingerprint-$side"
   mkdir -p "$PERF_RESULT_DIR"
   export PERF_FINGERPRINT_FILE="$PUBLISH/legacy-fingerprint-$side.txt"
-  unset PERF_JVM_ARGS
+  unset PERF_JVM_ARGS PERF_MAX_HEAP PERF_PRODUCTION_RUNTIME
   (cd "$dir" && ./gradlew perfTest --no-daemon \
     --tests '*ScalePerformanceTest.seed' --tests '*ScalePerformanceTest.legacyKeywordFingerprint') || fingerprint_status=1
   unset PERF_FINGERPRINT_FILE

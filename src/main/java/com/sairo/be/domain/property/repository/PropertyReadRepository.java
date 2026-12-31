@@ -425,7 +425,11 @@ public class PropertyReadRepository {
                 ), recent_page AS MATERIALIZED (
                     SELECT ARRAY(
                         SELECT p.id FROM recent p
-                        WHERE %s OR %s OR EXISTS (
+                        WHERE %s OR %s OR (
+                          EXISTS (SELECT 1 FROM customer cu
+                                  WHERE cu.office_id = :officeId
+                                    AND lower(cu.name) LIKE :keyword ESCAPE '\\')
+                          AND EXISTS (
                             SELECT 1 FROM property_owner_occupant oo
                             WHERE oo.property_id = p.id AND oo.office_id = :officeId
                               AND (
@@ -438,6 +442,7 @@ public class PropertyReadRepository {
                                              AND cu.office_id = :officeId
                                              AND lower(cu.name) LIKE :keyword ESCAPE '\\')
                               )
+                          )
                         )
                         ORDER BY p.updated_at DESC, p.id DESC LIMIT :limit OFFSET :offset
                     ) AS ids
@@ -480,7 +485,7 @@ public class PropertyReadRepository {
                     + " ORDER BY p.updated_at DESC, p.id DESC")
             .param("officeId", officeId)
             .param("keyword", "%" + escapeLike(keyword.toLowerCase()) + "%")
-            .param("prefix", KEYWORD_SLICE_PREFIX_LIMIT)
+            .param("prefix", Math.min(KEYWORD_SLICE_PREFIX_LIMIT, offset + 2L * limit))
             .param("limit", limit)
             .param("offset", offset)
             .param("matchRows", offset + limit);

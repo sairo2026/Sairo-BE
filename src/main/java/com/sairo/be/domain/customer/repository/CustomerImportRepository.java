@@ -69,7 +69,8 @@ public class CustomerImportRepository {
                     AND NOT EXISTS (
                         SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id)
                 ), ranked AS (
-                  SELECT c.*, row_number() OVER (PARTITION BY c.name_key ORDER BY c.id) AS position
+                  SELECT c.*, row_number() OVER (
+                      PARTITION BY c.name_key COLLATE "C" ORDER BY c.id) AS position
                   FROM office_active c
                   JOIN (SELECT DISTINCT unnest(CAST(:names AS text[])) AS name_key) wanted
                     USING (name_key)
@@ -82,7 +83,9 @@ public class CustomerImportRepository {
                 SELECT matched.id, wanted.name_key,
                        regexp_replace(coalesce(matched.phone, ''), '\\D', '', 'g'),
                        regexp_replace(coalesce(matched.secondary_phone, ''), '\\D', '', 'g')
-                FROM (SELECT DISTINCT unnest(CAST(:names AS text[])) AS name_key) wanted
+                FROM (
+                    SELECT DISTINCT unnest(CAST(:names AS text[])) AS name_key ORDER BY name_key
+                ) wanted
                 CROSS JOIN LATERAL (
                     SELECT c.id, c.phone, c.secondary_phone
                     FROM customer c
