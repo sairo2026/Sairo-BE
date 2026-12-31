@@ -2,7 +2,9 @@ package com.sairo.be.domain.migration.repository;
 
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -34,6 +36,24 @@ public class ImportSupportJdbcRepository {
 
   public List<NamedMember> lockNamedMembers(long officeId) {
     return namedMembers(officeId, " ORDER BY u.id, m.id FOR SHARE OF u");
+  }
+
+  public Map<Long, Long> originalManagers(long officeId, List<Long> propertyIds, boolean lock) {
+    if (propertyIds.isEmpty()) return Map.of();
+    Map<Long, Long> managers = new HashMap<>();
+    jdbcClient
+        .sql(
+            "SELECT id, managing_membership_id FROM property WHERE office_id = :office"
+                + " AND deleted_at IS NULL AND managing_membership_id IS NOT NULL"
+                + " AND id = ANY(CAST(:ids AS bigint[]))"
+                + (lock ? " FOR SHARE" : ""))
+        .param("office", officeId)
+        .param("ids", propertyIds.toArray(Long[]::new))
+        .query(
+            rs -> {
+              managers.put(rs.getLong(1), rs.getLong(2));
+            });
+    return managers;
   }
 
   private List<NamedMember> namedMembers(long officeId, String tail) {

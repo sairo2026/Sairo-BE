@@ -187,6 +187,7 @@ public class ImportSupportService {
   @Transactional
   public ImportSupportCancelResponse cancel(
       StaffPrincipal principal, Long requestId, long expectedVersion, JsonNode body) {
+    guard.requireOwner(principal);
     ImportSupportReasonRequest reason = ImportSupportRequestParser.optionalReason(body);
     ImportSupportRequest request = lock(principal, requestId);
     requireVersion(request, expectedVersion);

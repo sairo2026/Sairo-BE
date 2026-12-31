@@ -79,6 +79,7 @@ public class RuleBasedHeaderMappingSuggester implements HeaderMappingSuggester {
     strong(
         ImportTargetFields.PROPERTY_SOURCE_ID,
         "매물번호",
+        "회수v2매물번호",
         "매물id",
         "매물코드",
         "물건번호",
@@ -127,7 +128,7 @@ public class RuleBasedHeaderMappingSuggester implements HeaderMappingSuggester {
     weak(ImportTargetFields.PROPERTY_MONTHLY_RENT, "월세", "월차임", "월임대료");
     weak(ImportTargetFields.PROPERTY_MANAGER_NAME, "담당자", "담당자명", "담당직원", "담당중개사");
 
-    strong(ImportTargetFields.CONTRACT_SOURCE_ID, "계약번호", "계약id", "계약코드", "contractid");
+    strong(ImportTargetFields.CONTRACT_SOURCE_ID, "계약번호", "회수v2계약번호", "계약id", "계약코드", "contractid");
     weak(ImportTargetFields.CONTRACT_SOURCE_ID, "번호", "id", "no", "일련번호", "관리번호");
     strong(ImportTargetFields.CONTRACT_PROPERTY_SOURCE_ID, "매물번호", "매물id", "물건번호", "propertyid");
     strong(

@@ -163,6 +163,9 @@ public class ImportRunTransactions {
       return RowDisposition.LINKED;
     }
     managers.requireUnchanged(batch.getOfficeId(), normalized);
+    if (type == ImportTargetType.PROPERTY) {
+      managers.requireRecoveryChoice(batch.getOfficeId(), normalized, managingMembershipId);
+    }
     if (type == ImportTargetType.CONTRACT) {
       Optional<Long> same = contractLinker.lockSameContract(batch.getOfficeId(), normalized);
       if (same.isPresent()) {

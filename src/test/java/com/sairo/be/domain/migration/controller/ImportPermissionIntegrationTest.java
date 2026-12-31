@@ -2,6 +2,7 @@ package com.sairo.be.domain.migration.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -10,9 +11,13 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 
 @IntegrationTest
 class ImportPermissionIntegrationTest extends ImportIntegrationTestBase {
@@ -24,6 +29,131 @@ class ImportPermissionIntegrationTest extends ImportIntegrationTestBase {
         .perform(jsonPutAs(PERMISSIONS + membership, "{\"allowed\":" + allowed + "}", owner, null))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.allowed").value(allowed));
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = OfficeMembershipRole.class,
+      names = {"AGENT", "DEPUTY"})
+  void 정지_해제는_명시_회수를_풀거나_만료된_보조원_허용을_되살리지_않는다(OfficeMembershipRole role) throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var employee = staffIn(owner.office(), role);
+    Cookie boss = cookieOf(owner);
+    Cookie member = cookieOf(employee);
+    long id = employee.membership().getId();
+    if (role == OfficeMembershipRole.DEPUTY) {
+      change(boss, id, true);
+    }
+    long batch = readyCustomerBatch(member, "S-1,합성성공,,,", "F-2,,,,");
+    executeBatch(member, batch);
+    assertThat(detail(member, batch).get("counts").get("failed").asInt()).isEqualTo(1);
+    long version = batchVersion(batch);
+    String url = BATCHES + "/" + batch;
+    if (role == OfficeMembershipRole.AGENT) {
+      change(boss, id, false);
+    }
+    String membership = "/api/memberships/" + id;
+    mockMvc
+        .perform(jsonPostAs(membership + "/suspend", "{\"reason\":\"점검\"}", boss))
+        .andExpect(status().isOk());
+    mockMvc.perform(jsonPostAs(membership + "/reinstate", "", boss)).andExpect(status().isOk());
+    assertError(mockMvc.perform(authedGet(url, member)), ErrorCode.UNAUTHENTICATED);
+    Cookie resumed = cookieOf(employee);
+    mockMvc
+        .perform(authedGet(PERMISSIONS + "me", resumed))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.allowed").value(false));
+    mockMvc
+        .perform(authedGet(PERMISSIONS + id, boss))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.allowed").value(false));
+    String correction = url + "/rows/3/correction";
+    String body = "{\"values\":{\"customerName\":\"합성복구\"}}";
+    assertError(mockMvc.perform(jsonPutAs(correction, body, resumed, null)), ErrorCode.FORBIDDEN);
+    assertError(
+        mockMvc.perform(jsonPostAs(url + "/retry-failed", "", resumed)), ErrorCode.FORBIDDEN);
+    for (String suffix : List.of("/failed-rows.csv", "/failed-rows.csv?retry=true")) {
+      assertError(mockMvc.perform(authedGet(url + suffix, resumed)), ErrorCode.FORBIDDEN);
+    }
+    assertThat(batchVersion(batch)).isEqualTo(version);
+    assertThat(count("customer")).isEqualTo(1);
+
+    change(boss, id, true);
+    for (String suffix : List.of("/failed-rows.csv", "/failed-rows.csv?retry=true")) {
+      String csv =
+          mockMvc
+              .perform(authedGet(url + suffix, resumed))
+              .andExpect(status().isOk())
+              .andExpect(header().string("Cache-Control", "no-store"))
+              .andReturn()
+              .getResponse()
+              .getContentAsString(StandardCharsets.UTF_8);
+      assertThat(csv).contains("F-2").doesNotContain("S-1");
+    }
+    mockMvc
+        .perform(jsonPutAs(correction, body, resumed, null))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.readyToRetry").value(true));
+    change(boss, id, false);
+    assertError(
+        mockMvc.perform(jsonPostAs(url + "/retry-failed", "", resumed)), ErrorCode.FORBIDDEN);
+    assertError(
+        mockMvc.perform(authedGet(url + "/failed-rows.csv?retry=true", resumed)),
+        ErrorCode.FORBIDDEN);
+    change(boss, id, true);
+    mockMvc.perform(jsonPostAs(url + "/retry-failed", "", resumed)).andExpect(status().isOk());
+    var counts = detail(resumed, batch).get("counts");
+    assertThat(counts.get("succeeded").asInt()).isEqualTo(2);
+    assertThat(counts.get("failed").asInt()).isZero();
+    assertThat(count("customer")).isEqualTo(2);
+  }
+
+  @ParameterizedTest
+  @CsvSource({"AGENT, true", "AGENT, false", "DEPUTY, true", "DEPUTY, false"})
+  void 새_소속은_같은_사용자의_이전_허용과_회수를_승계하지_않는다(OfficeMembershipRole role, boolean sameOffice)
+      throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var employee = staffIn(owner.office(), role);
+    Cookie boss = cookieOf(owner);
+    Cookie member = cookieOf(employee);
+    long id = employee.membership().getId();
+    if (role == OfficeMembershipRole.DEPUTY) {
+      change(boss, id, true);
+    }
+    long batch = readyCustomerBatch(member, "S-1,합성성공,,,", "F-2,,,,");
+    executeBatch(member, batch);
+    assertThat(detail(member, batch).get("counts").get("failed").asInt()).isEqualTo(1);
+    if (role == OfficeMembershipRole.AGENT) {
+      change(boss, id, false);
+    }
+    mockMvc
+        .perform(jsonPostAs("/api/memberships/me/leave", "", member))
+        .andExpect(status().isNoContent());
+
+    var nextOwner = sameOffice ? owner : newStaff(OfficeMembershipRole.OWNER);
+    var replacement = testData().approvedStaffIn(nextOwner.office(), employee.user(), role);
+    long nextId = replacement.membership().getId();
+    assertThat(nextId).isNotEqualTo(id);
+    Cookie next = cookieOf(replacement);
+    mockMvc
+        .perform(authedGet(PERMISSIONS + "me", next))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.allowed").value(role == OfficeMembershipRole.AGENT));
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM import_permission_event WHERE membership_id = ?",
+                Integer.class,
+                nextId))
+        .isZero();
+    if (role == OfficeMembershipRole.DEPUTY) {
+      change(sameOffice ? boss : cookieOf(nextOwner), nextId, true);
+    }
+    String url = BATCHES + "/" + batch;
+    assertError(
+        mockMvc.perform(authedGet(url + "/failed-rows.csv", next)), ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(
+        mockMvc.perform(jsonPostAs(url + "/retry-failed", "", next)), ErrorCode.RESOURCE_NOT_FOUND);
+    mockMvc.perform(authedGet(url + "/failed-rows.csv", boss)).andExpect(status().isOk());
   }
 
   @Test

@@ -18,6 +18,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.context.TestPropertySource;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
 
 @IntegrationTest
@@ -36,6 +37,11 @@ class StandardReimportIntegrationTest extends ExportIntegrationTestBase {
   }
 
   private JsonNode bringBack(Cookie cookie, byte[] book, String type, String sheet, int columns)
+      throws Exception {
+    return detail(cookie, bringBackBatch(cookie, book, type, sheet, columns)).get("counts");
+  }
+
+  private long bringBackBatch(Cookie cookie, byte[] book, String type, String sheet, int columns)
       throws Exception {
     long id = uploadBatch(cookie, "standard.xlsx", book, type);
     String path = "/api/import-batches/" + id;
@@ -57,7 +63,25 @@ class StandardReimportIntegrationTest extends ExportIntegrationTestBase {
     confirmMapping(cookie, id, selected.toString());
     mockMvc.perform(authedGet(path + "/preview", cookie)).andExpect(status().isOk());
     executeBatch(cookie, id);
-    return detail(cookie, id).get("counts");
+    return id;
+  }
+
+  private void retry(Cookie cookie, long id, String query) throws Exception {
+    mockMvc
+        .perform(jsonPostAs("/api/import-batches/" + id + "/retry-failed" + query, "", cookie))
+        .andExpect(status().isOk());
+    assertThat(detail(cookie, id).get("counts").get("succeeded").asInt()).isOne();
+  }
+
+  private void assertUnresolved(Cookie cookie, long id, String reason) throws Exception {
+    assertThat(detail(cookie, id).get("counts").get("failed").asInt()).isOne();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT failure_reason FROM import_row_result WHERE batch_id = ? AND result ="
+                    + " 'FAILED'",
+                String.class,
+                id))
+        .contains(reason);
   }
 
   @ParameterizedTest
@@ -287,15 +311,37 @@ class StandardReimportIntegrationTest extends ExportIntegrationTestBase {
     assertThat(ids.getFirst().cell(3)).isEqualTo("0008");
     assertThat(new String(files.get("manifest.json"), StandardCharsets.UTF_8))
         .contains("workbooksV2", "unsupported.multipleOffers");
-    for (String result : List.of("succeeded", "skippedDuplicate")) {
-      assertThat(
-              bringBack(receiver, files.get("reimport/SAIRO-1.xlsx"), "CUSTOMER", "고객", 7)
-                  .get(result)
-                  .asInt())
-          .isEqualTo(2);
-      assertThat(bringBack(receiver, properties, "PROPERTY", "매물", 22).get(result).asInt()).isOne();
-      assertThat(bringBack(receiver, contracts, "CONTRACT", "계약", 19).get(result).asInt()).isOne();
-    }
+    var v2 = JsonMapper.builder().build().readTree(files.get("manifest.json")).get("workbooksV2");
+    var restore = v2.get("relationRestore");
+    assertThat(restore.get("automatic").asBoolean()).isFalse();
+    assertThat(restore.get("ownerRows").asInt()).isOne();
+    assertThat(restore.get("occupantRows").asInt()).isOne();
+    assertThat(restore.get("manualReviewRows").asInt()).isEqualTo(2);
+    assertThat(restore.get("notRestoredByImport").asInt()).isEqualTo(2);
+    assertThat(restore.get("unavailableRows").asInt()).isZero();
+    assertThat(v2.get("counts").get("PROPERTY").get("notWritten").asInt()).isOne();
+    long propertyBatch = bringBackBatch(receiver, properties, "PROPERTY", "매물", 22);
+    assertUnresolved(receiver, propertyBatch, "RECOVERY_MANAGER_REQUIRED");
+    retry(receiver, propertyBatch, "?managingMembershipId=" + target.membership().getId());
+    long contractBatch = bringBackBatch(receiver, contracts, "CONTRACT", "계약", 19);
+    assertUnresolved(receiver, contractBatch, "CUSTOMER_SOURCE_UNRESOLVED");
+    byte[] customers = files.get("reimport/SAIRO-1.xlsx");
+    assertThat(bringBack(receiver, customers, "CUSTOMER", "고객", 7).get("succeeded").asInt())
+        .isEqualTo(2);
+    retry(receiver, contractBatch, "");
+    assertThat(bringBack(receiver, customers, "CUSTOMER", "고객", 7).get("skippedDuplicate").asInt())
+        .isEqualTo(2);
+    assertThat(
+            bringBack(receiver, properties, "PROPERTY", "매물", 22).get("skippedDuplicate").asInt())
+        .isOne();
+    assertThat(bringBack(receiver, contracts, "CONTRACT", "계약", 19).get("skippedDuplicate").asInt())
+        .isOne();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM property_owner_occupant WHERE office_id = ?",
+                Long.class,
+                target.office().getId()))
+        .isZero();
     assertThat(
             jdbcTemplate.queryForObject(
                 """

@@ -105,6 +105,18 @@ final class ReimportWorkbook implements AutoCloseable {
       size += value.length();
     }
     if (!valid(cells)) return;
+    if (kind == ReimportSheets.CONTACTS) {
+      String role = cells[kind.headers.indexOf("역할")];
+      if (!"OWNER".equals(role) && !"OCCUPANT".equals(role)) {
+        reject("unsupported.role");
+        return;
+      }
+      increment("reference." + role);
+    }
+    if (kind == ReimportSheets.CONTRACT) {
+      if (cells[kind.headers.indexOf("임대인고객번호")] == null) increment("unlinked.seller");
+      if (cells[kind.headers.indexOf("임차인고객번호")] == null) increment("unlinked.buyer");
+    }
     if (rows >= StandardReimportBooks.MAX_ROWS || length + size > StandardReimportBooks.MAX_TEXT)
       flush();
     if (book == null) start();
@@ -150,6 +162,16 @@ final class ReimportWorkbook implements AutoCloseable {
             + stats.get("excluded")
             + stats.get("unsupported")) {
       throw new IllegalStateException("회수본의 행 수가 일치하지 않습니다.");
+    }
+    long reference = kind.type == null ? stats.get("written") : 0L;
+    long missing = stats.get("read") - stats.get("written");
+    stats.put("referenceOnly", reference);
+    stats.put("notWritten", missing);
+    stats.put("notForReimport", missing + reference);
+    if (kind == ReimportSheets.CONTACTS
+        && stats.getOrDefault("reference.OWNER", 0L) + stats.getOrDefault("reference.OCCUPANT", 0L)
+            != reference) {
+      throw new IllegalStateException("관계 대조표의 역할별 행 수가 일치하지 않습니다.");
     }
     return Map.copyOf(stats);
   }

@@ -335,6 +335,9 @@ public class ImportMappingService {
     if (!errors.isEmpty()) {
       throw BusinessException.withFieldErrors(ErrorCode.INVALID_REQUEST, errors);
     }
+    Map<String, String> mapped = new HashMap<>();
+    request.mappings().forEach(item -> mapped.put(item.sourceColumn(), item.targetField()));
+    ReimportSheets.verify(batch.getTargetType(), sheet.headers(), mapped::get);
   }
 
   private static List<String> samples(ParsedSheet sheet, int index, String header, String target) {

@@ -125,9 +125,7 @@ public class ImportRunService {
                 ImportTargetFields.autoSourceId(batch.getId(), row.rowNumber()),
                 data.extras(row, rowCorrections)));
       }
-      normalizedRows =
-          contractLinker.link(
-              batch.getOfficeId(), batch.getTargetType(), sourceSystem, normalizedRows);
+      normalizedRows = contractLinker.link(batch.getOfficeId(), data, normalizedRows);
       ImportDuplicateClassifier.Session session =
           classifier.open(batch.getOfficeId(), batch.getTargetType(), sourceSystem, normalizedRows);
       boolean freshCustomers =

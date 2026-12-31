@@ -11,7 +11,8 @@ public record NormalizedRow(
     String sourceId,
     boolean autoSourceId,
     ContractImportLink contract,
-    Long managerMembershipId) {
+    Long managerMembershipId,
+    Long originalManagerPropertyId) {
 
   public NormalizedRow(
       Map<String, Object> values,
@@ -27,25 +28,44 @@ public record NormalizedRow(
       List<RowWarning> warnings,
       String sourceId,
       boolean autoSourceId) {
-    this(values, unitConversions, warnings, sourceId, autoSourceId, null, null);
+    this(values, unitConversions, warnings, sourceId, autoSourceId, null, null, null);
   }
 
   NormalizedRow withContract(ContractImportLink link, List<RowWarning> added) {
     List<RowWarning> all = new ArrayList<>(warnings);
     all.addAll(added);
-    return new NormalizedRow(values, unitConversions, all, sourceId, autoSourceId, link, null);
+    return new NormalizedRow(
+        values, unitConversions, all, sourceId, autoSourceId, link, null, null);
   }
 
   NormalizedRow withManager(Long membershipId) {
+    return withManager(membershipId, null);
+  }
+
+  NormalizedRow withManager(Long membershipId, Long originalPropertyId) {
     return new NormalizedRow(
-        values, unitConversions, warnings, sourceId, autoSourceId, contract, membershipId);
+        values,
+        unitConversions,
+        warnings,
+        sourceId,
+        autoSourceId,
+        contract,
+        membershipId,
+        originalPropertyId);
   }
 
   NormalizedRow withIssue(RowWarning issue) {
     List<RowWarning> all = new ArrayList<>(warnings);
     all.add(issue);
     return new NormalizedRow(
-        values, unitConversions, all, sourceId, autoSourceId, contract, managerMembershipId);
+        values,
+        unitConversions,
+        all,
+        sourceId,
+        autoSourceId,
+        contract,
+        managerMembershipId,
+        originalManagerPropertyId);
   }
 
   /** 시스템이 붙인 번호는 사용자에게 원본 번호로 보여 주지 않는다. */

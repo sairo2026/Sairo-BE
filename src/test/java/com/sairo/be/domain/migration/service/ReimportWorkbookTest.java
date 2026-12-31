@@ -41,6 +41,9 @@ class ReimportWorkbookTest {
         .containsEntry("read", 4L)
         .containsEntry("failed", 1L)
         .containsEntry("written", 1L)
+        .containsEntry("notWritten", 3L)
+        .containsEntry("referenceOnly", kind.type == null ? 1L : 0L)
+        .containsEntry("notForReimport", kind.type == null ? 4L : 3L)
         .containsEntry("unsupported", 1L)
         .containsEntry("excluded", 1L);
     try (var zip = new ZipInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
@@ -74,6 +77,9 @@ class ReimportWorkbookTest {
                 .suggest(ImportTargetFields.forType(kind.type), sheet.headers()),
             sheet);
     assertThat(suggestions).hasSize(kind.headers.size());
+    var mapped = new LinkedHashMap<String, String>();
+    suggestions.forEach(item -> mapped.put(item.sourceColumn(), item.targetField()));
+    assertThat(ReimportSheets.verify(kind.type, sheet.headers(), mapped::get)).isTrue();
     var raw = new LinkedHashMap<String, String>();
     var headers = new LinkedHashMap<String, String>();
     for (var s : suggestions) {
@@ -167,6 +173,7 @@ class ReimportWorkbookTest {
   void 대조표는_관계와_원본번호의_앞자리_0을_보존하고_반입_폴더와_분리한다() throws Exception {
     var contacts = ReimportSheets.CONTACTS;
     var result = write(contacts, 1, 7, 8, "OCCUPANT", "2025-01-01", null, "합성점유", "0000000", null);
+    assertThat(result.stats()).containsEntry("reference.OCCUPANT", 1L);
     var row =
         SpreadsheetParser.parse(result.data(), "input.xlsx", contacts.sheet)
             .find(contacts.sheet)

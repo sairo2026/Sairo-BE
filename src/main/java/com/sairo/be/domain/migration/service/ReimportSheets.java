@@ -1,7 +1,9 @@
 package com.sairo.be.domain.migration.service;
 
 import com.sairo.be.domain.migration.entity.ImportTargetType;
+import com.sairo.be.global.error.FieldErrorCode;
 import java.util.List;
+import java.util.function.Function;
 
 /** 같은 전체 회수 범위에서 재반입할 행과 원본 대조용 행을 분리한다. */
 enum ReimportSheets {
@@ -9,12 +11,12 @@ enum ReimportSheets {
       "reimport-v2/property",
       "매물",
       ImportTargetType.PROPERTY,
-      "매물번호,매물명,기본주소,상세주소,전용면적,공용면적,공급면적,대지면적,연면적,입주가능일,입주협의,관리비,관리비포함항목,점유상태,매물설명,매물메모,매물건물명,거래유형,매매가(원),보증금(원),월세(원),담당자"),
+      "회수V2매물번호,매물명,기본주소,상세주소,전용면적,공용면적,공급면적,대지면적,연면적,입주가능일,입주협의,관리비,관리비포함항목,점유상태,매물설명,매물메모,매물건물명,거래유형,매매가(원),보증금(원),월세(원),담당자"),
   CONTRACT(
       "reimport-v2/contract",
       "계약",
       ImportTargetType.CONTRACT,
-      "계약번호,매물번호,거래유형,체결일,매매가(원),보증금(원),월세(원),잔금일,임대시작일,임대만기일,종료여부,실제종료일,매도인임대인,임대인연락처,임대인고객번호,매수인임차인,임차인연락처,임차인고객번호,계약메모"),
+      "회수V2계약번호,매물번호,거래유형,체결일,매매가(원),보증금(원),월세(원),잔금일,임대시작일,임대만기일,종료여부,실제종료일,매도인임대인,임대인연락처,임대인고객번호,매수인임차인,임차인연락처,임차인고객번호,계약메모"),
   CONTACTS("reference-v2/contacts", "소유와 점유 대조", null, "관계번호,매물번호,고객번호,역할,시작일,종료일,고객명,연락처,보조연락처"),
   SOURCE_IDS("reference-v2/source-ids", "원본 번호 대조", null, "종류,회수번호,원본출처,원본번호");
 
@@ -28,6 +30,58 @@ enum ReimportSheets {
     this.sheet = sheet;
     this.type = type;
     this.headers = List.of(headers.split(","));
+  }
+
+  // 파일명과 사용자가 정한 출처명은 판별에 쓰지 않는다. 기존 V2에는 첫 열의 버전 표지가 없다.
+  static boolean verify(
+      ImportTargetType target, List<String> supplied, Function<String, String> mappedField) {
+    for (var kind : values()) {
+      var expected = kind.headers;
+      boolean versioned = supplied.contains(expected.getFirst());
+      if (kind.type == null) {
+        if (supplied.containsAll(expected)) {
+          throw ImportRequestParser.invalid(
+              "file", FieldErrorCode.NOT_ALLOWED, "대조표는 일반 반입용이 아닙니다. 원본 번호와 관계를 별도로 확인해 주세요.");
+        }
+        continue;
+      }
+      String key = versioned ? expected.getFirst() : expected.getFirst().substring("회수V2".length());
+      boolean hasFields = supplied.containsAll(expected.subList(1, expected.size()));
+      if (!supplied.contains(key)) {
+        if (hasFields) {
+          throw ImportRequestParser.invalid(
+              "file", FieldErrorCode.INVALID_VALUE, "회수 V2의 원본 번호 열을 확인해 주세요.");
+        }
+        continue;
+      }
+      boolean complete = supplied.size() == expected.size() && hasFields;
+      if (!versioned && !complete) continue;
+      if (!complete || target != kind.type) {
+        throw ImportRequestParser.invalid(
+            "file", FieldErrorCode.INVALID_VALUE, "회수 V2의 시트 종류와 원본 열 구성을 확인해 주세요.");
+      }
+      String first = expected.getFirst();
+      var suggestions =
+          new RuleBasedHeaderMappingSuggester()
+              .suggest(ImportTargetFields.forType(kind.type), expected);
+      if (suggestions.size() != expected.size()
+          || suggestions.stream()
+              .anyMatch(
+                  item -> {
+                    String source = item.sourceColumn().equals(first) ? key : item.sourceColumn();
+                    return !item.targetField().equals(mappedField.apply(source));
+                  })) {
+        throw ImportRequestParser.invalid(
+            "mappings", FieldErrorCode.INVALID_VALUE, "회수 V2의 원본 번호와 각 열을 지정된 항목에 연결해 주세요.");
+      }
+      return true;
+    }
+    if (supplied.stream()
+        .anyMatch(header -> RuleBasedHeaderMappingSuggester.normalize(header).startsWith("회수v2"))) {
+      throw ImportRequestParser.invalid(
+          "file", FieldErrorCode.INVALID_VALUE, "회수 V2의 원본 번호 열을 확인해 주세요.");
+    }
+    return false;
   }
 
   String sql(boolean from, boolean until) {

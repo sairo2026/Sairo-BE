@@ -310,7 +310,7 @@ public class ImportPreviewService {
               hasExtras ? data.extras(row) : List.of(),
               headers));
     }
-    normalizedRows = contractLinker.link(officeId, type, sourceSystem, normalizedRows);
+    normalizedRows = contractLinker.link(officeId, data, normalizedRows);
     boolean scanOffice =
         type == ImportTargetType.CUSTOMER
             && normalizedRows.size() >= LOOKUP_CHUNK

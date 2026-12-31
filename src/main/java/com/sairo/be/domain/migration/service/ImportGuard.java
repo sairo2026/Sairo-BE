@@ -31,6 +31,10 @@ public class ImportGuard {
     permissions.require(principal, batchId);
   }
 
+  public void requireOwner(StaffPrincipal principal) {
+    permissions.requireOwner(principal);
+  }
+
   public void requireTypeAllowed(StaffPrincipal principal, ImportTargetType type) {
     if (type == ImportTargetType.CONTRACT) {
       permissions.requireAgentOrOwner(principal);

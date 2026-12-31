@@ -60,18 +60,22 @@ public class ContractImportLinker {
       Map<String, Long> properties,
       Map<AddressKey, List<Long>> addresses,
       Map<String, Long> customers,
-      Map<ContactKey, Set<Long>> contacts) {}
+      Map<ContactKey, Set<Long>> contacts,
+      boolean recovery) {}
 
-  public List<NormalizedRow> link(
-      long officeId, ImportTargetType type, String sourceSystem, List<NormalizedRow> rows) {
+  public List<NormalizedRow> link(long officeId, ImportLoadedData data, List<NormalizedRow> rows) {
+    var type = data.batch().getTargetType();
+    boolean recovery = ReimportSheets.verify(type, data.sheet().headers(), data::targetOf);
     if (type == ImportTargetType.PROPERTY) {
-      return managerLinker.link(officeId, rows);
+      return recovery
+          ? managerLinker.linkRecovery(officeId, rows)
+          : managerLinker.link(officeId, rows);
     }
     if (type != ImportTargetType.CONTRACT) {
       return rows;
     }
     LocalDate today = TimeRules.displayDate(clock.instant());
-    Lookup lookup = lookup(officeId, sourceSystem, rows);
+    Lookup lookup = lookup(officeId, data.mapping().getSourceSystem(), rows, recovery);
     List<NormalizedRow> linked = new ArrayList<>(rows.size());
     for (NormalizedRow row : rows) {
       linked.add(row.hasError() ? row : link(row, lookup, today));
@@ -105,7 +109,8 @@ public class ContractImportLinker {
         .findFirst();
   }
 
-  private Lookup lookup(long officeId, String sourceSystem, List<NormalizedRow> rows) {
+  private Lookup lookup(
+      long officeId, String sourceSystem, List<NormalizedRow> rows, boolean recovery) {
     Set<String> propertyIds = new LinkedHashSet<>();
     Set<AddressKey> addressKeys = new LinkedHashSet<>();
     Set<String> customerIds = new LinkedHashSet<>();
@@ -117,6 +122,7 @@ public class ContractImportLinker {
       add(propertyIds, row, ImportTargetFields.CONTRACT_PROPERTY_SOURCE_ID);
       add(customerIds, row, ImportTargetFields.CONTRACT_SELLER_SOURCE_ID);
       add(customerIds, row, ImportTargetFields.CONTRACT_BUYER_SOURCE_ID);
+      if (recovery) continue;
       AddressKey address = address(row);
       if (address != null) {
         addressKeys.add(address);
@@ -156,7 +162,7 @@ public class ContractImportLinker {
         }
       }
     }
-    return new Lookup(properties, addresses, customers, contacts);
+    return new Lookup(properties, addresses, customers, contacts, recovery);
   }
 
   private static NormalizedRow link(NormalizedRow row, Lookup lookup, LocalDate today) {
@@ -196,6 +202,15 @@ public class ContractImportLinker {
     if (sourceId != null && lookup.properties().containsKey(sourceId.toString())) {
       return lookup.properties().get(sourceId.toString());
     }
+    if (lookup.recovery()) {
+      added.add(
+          issue(
+              "PROPERTY_SOURCE_UNRESOLVED",
+              ImportTargetFields.CONTRACT_PROPERTY_SOURCE_ID,
+              "같은 출처의 원본 매물 번호를 찾지 못했습니다. 매물을 먼저 가져온 뒤 다시 처리해 주세요.",
+              Severity.ERROR));
+      return null;
+    }
     AddressKey key = address(row);
     List<Long> found = key == null ? List.of() : lookup.addresses().getOrDefault(key, List.of());
     if (found.size() == 1) {
@@ -223,6 +238,21 @@ public class ContractImportLinker {
     Object sourceId = row.values().get(sourceIdField);
     if (sourceId != null && lookup.customers().containsKey(sourceId.toString())) {
       return lookup.customers().get(sourceId.toString());
+    }
+    if (lookup.recovery()) {
+      added.add(
+          sourceId == null
+              ? issue(
+                  "CUSTOMER_NOT_LINKED",
+                  sourceIdField,
+                  "원본 고객 번호가 없어 고객과 연결하지 않습니다. 당사자 이름과 연락처만 저장합니다.",
+                  Severity.WARNING)
+              : issue(
+                  "CUSTOMER_SOURCE_UNRESOLVED",
+                  sourceIdField,
+                  "같은 출처의 원본 고객 번호를 찾지 못했습니다. 고객을 먼저 가져온 뒤 다시 처리해 주세요.",
+                  Severity.ERROR));
+      return null;
     }
     ContactKey key = contact.apply(row);
     Set<Long> found = key == null ? Set.of() : lookup.contacts().getOrDefault(key, Set.of());

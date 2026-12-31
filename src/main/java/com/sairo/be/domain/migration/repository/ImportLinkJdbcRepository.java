@@ -54,6 +54,7 @@ public class ImportLinkJdbcRepository {
                 + " e ON e.id = l.target_entity_id AND e.office_id = l.office_id"
                 + " AND e.deleted_at IS NULL WHERE l.office_id = :officeId"
                 + " AND l.source_system = :sourceSystem AND l.source_type = :type"
+                + " AND l.target_entity_type = :type"
                 + " AND l.source_id = ANY(CAST(:ids AS text[]))")
         .param("officeId", officeId)
         .param("sourceSystem", sourceSystem)

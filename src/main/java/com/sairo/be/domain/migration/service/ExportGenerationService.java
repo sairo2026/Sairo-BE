@@ -589,20 +589,23 @@ public class ExportGenerationService {
             + " 확장 매물은 중복으로 처리됩니다.");
     manifest.put(
         "property",
-        "건물명과 거래 가능 조건 1건을 반입합니다. 금액은 원이며 만원 표기 입력은 원으로 환산합니다. 0과 빈칸을 구분합니다. 담당자는 반입 사무소에서 이름이 유일한"
-            + " 유효 직원인지 다시 확인합니다.");
+        "건물명과 거래 가능 조건 1건을 반입합니다. 금액은 원이며 만원 표기 입력은 원으로 환산합니다. 0과 빈칸을 구분합니다. 같은 사무소에서 원본 매물의 담당자와"
+            + " 이름, 담당 가능 여부를 대조합니다. 원본 담당자를 확인할 수 없으면 반입할 사무소의 담당자를 직접 지정해야 합니다. 이름만으로 연결하지"
+            + " 않습니다.");
     manifest.put(
         "contract",
         "서명 또는 종료된 계약의 체결일, 임대 기간과 만기, 실제 종료일, 양쪽 당사자 각 1인과 매물·고객 번호를 반입합니다. 정산·첨부와 담당자 배정 이력은 복원하지"
-            + " 않습니다.");
+            + " 않습니다. 계약 당사자는 같은 출처의 원본 고객 번호로만 연결합니다. 번호가 없으면 미연결로 표시하고 번호가 있는데 찾지 못하면 해당 행을"
+            + " 중단합니다.");
     manifest.put(
         "references",
         "reference-v2는 대조용입니다. 원본 출처·번호와 회수번호, 소유주·점유자의 고객번호·연락처와 기간을 확인하세요. 점유자가 현세입자인지는 별도로"
-            + " 확인하세요. 전화번호만으로 관계를 만들지 않습니다.");
+            + " 확인하세요. 일반 반입은 소유·점유 관계를 만들지 않습니다. 고객과 매물을 가져온 뒤 각 관계를 별도로 확인하고 등록해 주세요.");
     manifest.put(
         "countsMeaning",
         "read는 written, excluded, unsupported, failed의 합입니다. normalized는 반입 전 값 변환이나 경고가 있는 written"
-            + " 행입니다. 실제 저장·실패·중복 건수는 반입 결과에서 확인하세요. 미지원 내역은 원본 CSV를 확인하세요.");
+            + " 행입니다. notWritten은 양식에서 빠진 행, referenceOnly는 대조표 전용 행, notForReimport는 두 수의 합입니다. 실제"
+            + " 저장·실패·중복 건수는 반입 결과에서 확인하세요. 미지원 내역은 원본 CSV를 확인하세요.");
     var details = manifest.putObject("counts");
     for (var kind : ReimportSheets.values()) {
       try (var workbook = new ReimportWorkbook(kind, zip, counts, normalizer)) {
@@ -637,6 +640,31 @@ public class ExportGenerationService {
           throw new IllegalStateException("반환 행 수와 확장 양식 조회 행 수가 일치하지 않습니다.");
         }
         stats.forEach(details.putObject(kind.name())::put);
+        if (kind == ReimportSheets.CONTACTS) {
+          var restore = manifest.putObject("relationRestore");
+          restore.put("version", 1);
+          restore.put("mode", "SEPARATE_CONFIRMATION_REQUIRED");
+          restore.put("automatic", false);
+          restore.put("referenceFiles", "reference-v2/contacts-*.xlsx");
+          restore.put("sourceRows", stats.get("read"));
+          restore.put("ownerRows", stats.getOrDefault("reference.OWNER", 0L));
+          restore.put("occupantRows", stats.getOrDefault("reference.OCCUPANT", 0L));
+          restore.put("manualReviewRows", stats.get("referenceOnly"));
+          restore.put("unavailableRows", stats.get("notWritten"));
+          restore.put("notRestoredByImport", stats.get("notForReimport"));
+          restore
+              .putArray("requiredColumns")
+              .add("관계번호")
+              .add("매물번호")
+              .add("고객번호")
+              .add("역할")
+              .add("시작일");
+          restore.put(
+              "instructions",
+              "같은 출처에서 가져온 매물·고객 번호를 대상 사무소 안에서 확인하세요. 관계번호로 중복을 대조하고 역할과 시작일, 종료일을 확인한 뒤 권한 있는"
+                  + " 담당자가 별도 등록합니다. 점유자를 임차인으로 추정하거나 이름·연락처로 연결하지 마세요. 자동 복원과 원본 확인자 이력 이전은 지원하지"
+                  + " 않습니다.");
+        }
       }
     }
   }
