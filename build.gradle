@@ -96,7 +96,8 @@ tasks.register('perfTest', Test) {
     useJUnitPlatform {
         includeTags 'perf'
     }
-    maxHeapSize = '1g'
+    maxHeapSize = System.getenv('PERF_MAX_HEAP') ?: '1g'
+    minHeapSize = '128m'
     def extraJvmArgs = System.getenv('PERF_JVM_ARGS')
     if (extraJvmArgs) {
         jvmArgs extraJvmArgs.split(' ')
