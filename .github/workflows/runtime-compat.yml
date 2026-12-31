@@ -86,9 +86,15 @@ jobs:
                    for c in ET.parse(report).iter("testcase")]
           if any(c.find(t) is not None for c in cases for t in ("skipped", "error", "failure")):
               raise SystemExit("Incomplete fallback suite")
-          paused = [c for c in cases if "pausingApplicationsPreservesBothV2Contracts" in c.get("name", "")]
+          # Gradle reports the JUnit parameter display name, not the source method name.
+          paused = [c for c in cases if c.get("classname", "").endswith(".LaunchPaidPromotionIntegrationTest")]
+          expected = {"PERSONAL": (39000, 19500), "PRO": (59000, 29500), "BUSINESS": (79000, 39500)}
+          for plan, (month, first) in expected.items():
+              label = f"plan = {plan}, monthly = {month}, first = {first}, unusedPaymentTime = "
+              if sum(label in c.get("name", "") for c in paused) != 1:
+                  raise SystemExit("Missing or duplicate fallback plan")
           regular = [c for c in cases if c.get("classname", "").endswith(".StandardPriceFirstPaymentIntegrationTest")]
-          if len(paused) != 3 or not regular:
+          if len(paused) != 3 or len(regular) != 102 or len(cases) != 105:
               raise SystemExit("Missing fallback coverage")
           print("Fallback cases", len(paused), "plans and", len(regular), "standard price cases")
           PY
