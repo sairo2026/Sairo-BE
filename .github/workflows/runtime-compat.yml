@@ -1,6 +1,7 @@
 name: Runtime compatibility
 
 on:
+  workflow_call:
   pull_request:
     branches:
       - dev
@@ -12,6 +13,7 @@ on:
       - "deploy/scripts/run-ci-gradle.sh"
       - ".github/workflows/runtime-compat.yml"
       - "deploy/scripts/verify-runtime-sources.sh"
+      - "deploy/scripts/verify_billing_fallback.py"
       - ".github/workflows/deploy.yml"
       - ".dockerignore"
       - "Dockerfile"
@@ -28,6 +30,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Select compatibility test source without changing the release pin
         id: runtime
@@ -55,7 +58,11 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$(git -C runtime-app rev-parse HEAD)" == "${{ steps.runtime.outputs.sha }}" ]]
-          bash deploy/scripts/verify-runtime-sources.sh
+          if [[ -f .github/compat-runtime-candidate-sha && "$(cat .github/compat-runtime-candidate-sha)" == "8b06fc89f567a997854f6de238f696d5c4cfdbd6" ]]; then
+            python3 -B deploy/scripts/verify_billing_fallback.py
+          else
+            bash deploy/scripts/verify-runtime-sources.sh
+          fi
 
       - name: Set up JDK 21
         uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
@@ -63,6 +70,28 @@ jobs:
           distribution: temurin
           java-version: "21.0.13.1+2"
           cache: gradle
+
+      - name: Verify paused intake, historical contracts and unsettled payments on the fallback
+        if: steps.runtime.outputs.sha == '8b06fc89f567a997854f6de238f696d5c4cfdbd6'
+        working-directory: runtime-app
+        run: |
+          set -euo pipefail
+          bash deploy/scripts/run-ci-gradle.sh test --no-daemon -PtestMaxHeapSize=2g \
+            --tests '*LaunchPaidPromotionIntegrationTest.pausingApplicationsPreservesBothV2ContractsAndAnUnresolvedCharge*' \
+            --tests '*StandardPriceFirstPaymentIntegrationTest'
+          python3 -B - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          cases = [c for report in Path("build/test-results/test").glob("TEST-*.xml")
+                   for c in ET.parse(report).iter("testcase")]
+          if any(c.find(t) is not None for c in cases for t in ("skipped", "error", "failure")):
+              raise SystemExit("Incomplete fallback suite")
+          paused = [c for c in cases if "pausingApplicationsPreservesBothV2Contracts" in c.get("name", "")]
+          regular = [c for c in cases if c.get("classname", "").endswith(".StandardPriceFirstPaymentIntegrationTest")]
+          if len(paused) != 3 or not regular:
+              raise SystemExit("Missing fallback coverage")
+          print("Fallback cases", len(paused), "plans and", len(regular), "standard price cases")
+          PY
 
       - name: Build candidate image for migration
         run: |
