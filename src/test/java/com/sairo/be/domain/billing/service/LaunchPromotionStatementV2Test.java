@@ -336,18 +336,20 @@ class LaunchPromotionStatementV2Test {
   }
 
   @Test
-  void 최초_구매_동의_V2는_무료_개월이_3이_아니면_문구를_만들지_않는다() {
-    for (int freeMonths : new int[] {0, 1, 2, 4, 12}) {
+  void 최초_구매_동의_V2는_확정한_무료_기간_1개월과_3개월만_지원한다() {
+    for (int freeMonths : new int[] {-1, 0, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}) {
       assertThatThrownBy(() -> consentV2(freeMonths)).isInstanceOf(IllegalStateException.class);
     }
+    assertThat(consentV2(1)).contains("이어지는 1개월은").doesNotContain("3개월", "{무료 개월}");
     assertThat(consentV2(3)).contains("이어지는 3개월은");
+    assertThat(contractV2(1)).contains("이어지는 1개월은").doesNotContain("3개월", "{무료 개월}");
   }
 
   @Test
   void 계약_V2의_무료_0개월_분기는_그대로_두고_0개월_문장은_최초_구매_동의에_나오지_않는다() {
     assertThat(contractV2(0)).contains("첫 유료 1개월이 끝나면 이어서").doesNotContain("0개월");
     assertThat(contractV2(3)).contains("이어지는 3개월은");
-    assertThat(LaunchPromotionStatementV2.FIRST_PURCHASE_V2_FREE_MONTHS).isEqualTo(3);
+    assertThat(LaunchPromotionStatementV2.supportsFirstPurchase(0)).isFalse();
   }
 
   @Test

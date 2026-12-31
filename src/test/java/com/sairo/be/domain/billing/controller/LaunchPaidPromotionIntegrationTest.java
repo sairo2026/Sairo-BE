@@ -215,7 +215,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   @MockitoSpyBean private RefundSubscriptionEndService subscriptionEnds;
 
   @Autowired
-  @Qualifier("billingKeyCipher") private TextCipher billingKeyCipher;
+  @Qualifier("billingKeyCipher")
+  private TextCipher billingKeyCipher;
 
   @DynamicPropertySource
   static void enableLaunchPaidPromotion(DynamicPropertyRegistry properties) {
@@ -714,7 +715,51 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void aV2ContractIsRefusedUpFrontForAPolicyWithoutThreeFreeMonths() {
+  void oneFreeMonthSurvivesV2RestartAndCannotBeConfirmedWithDifferentTerms() {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS),
+        Instant.parse("2029-01-01T00:00:00Z"),
+        null,
+        null,
+        1);
+    publishPrices();
+    LaunchPaidPromotionService v2 = serviceWithStatementVersion("V2");
+    Owner office = office();
+    StaffPrincipal principal = office.principal();
+    Offer offer = v2.status(principal, PlanCode.PRO).offer();
+    assertThat(v2.supportsPolicyFreeMonths(1)).isTrue();
+    assertThat(v2.supportsPolicyFreeMonths(3)).isTrue();
+    assertThat(v2.supportsPolicyFreeMonths(0)).isFalse();
+    assertThat(v2.supportsPolicyFreeMonths(2)).isFalse();
+    assertThat(offer.freeMonths()).isOne();
+    assertThat(offer.statement()).contains("이어지는 1개월은").doesNotContain("3개월");
+    assertBusiness(
+        () -> txContract(v2, principal, contractRequest(offer), "one-no-ack"),
+        ErrorCode.INVALID_REQUEST);
+    PromotionStatus confirmed =
+        txContract(v2, principal, contractRequest(offer, true), "one-confirm");
+    assertThat(confirmed.contract().freeMonths()).isOne();
+    LaunchPaidPromotionService restored = serviceWithStatementVersion("V2");
+    PromotionStatus ready = restored.status(principal, null);
+    assertThat(ready.contract().contractId()).isEqualTo(confirmed.contract().contractId());
+    assertThat(ready.consent().statementVersion()).isEqualTo("LAUNCH_PAID_PROMOTION_CONSENT_V2");
+    assertThat(ready.consent().statement()).contains("이어지는 1개월은").doesNotContain("3개월");
+    assertBusiness(
+        () -> txConsent(restored, principal, consentRequest(ready, false), "one-no-consent"),
+        ErrorCode.INVALID_REQUEST);
+    assertThat(txConsent(restored, principal, consentRequest(ready, true), "one-ok").state())
+        .isEqualTo(State.READY_FOR_FIRST_PAYMENT);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_flat_rate_paid_consent WHERE office_id = ? AND"
+                    + " statement_hash = ?",
+                office.officeId(),
+                ready.consent().statementHash()))
+        .isOne();
+  }
+
+  @Test
+  void aV2ContractIsRefusedUpFrontForAPolicyWithoutFreeMonths() {
     seedPolicy(
         databaseNow().minus(1, ChronoUnit.DAYS),
         Instant.parse("2029-01-01T00:00:00Z"),
@@ -738,7 +783,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void aV1ContractWithoutThreeFreeMonthsNeverGetsAV2FirstPurchaseStatementAfterTheSwitch() {
+  void aV1ContractWithoutFreeMonthsNeverGetsAV2FirstPurchaseStatementAfterTheSwitch() {
     seedPolicy(
         databaseNow().minus(1, ChronoUnit.DAYS),
         Instant.parse("2029-01-01T00:00:00Z"),
@@ -1595,6 +1640,42 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     post(OPS_ISSUANCE + "/" + id + "/approve", body, approverSession).andExpect(status().isOk());
     assertThat(auditCount("SPECIAL_PROMOTION_ISSUANCE_APPROVED")).isEqualTo(1);
     insertTarget(owner, proposer.id(), "LICENSE-AFTER-RESUME");
+  }
+
+  @Test
+  void scheduleOneMonthAfterThePreviousDeadlineWithoutAlteringExistingClaims() throws Exception {
+    Instant start = databaseNow().minus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+    Instant boundary = start.plus(3, ChronoUnit.DAYS);
+    seedPolicy(start, boundary, null);
+    publishPrices();
+    Owner existing = office();
+    LaunchPaidPromotionService v2 = serviceWithStatementVersion("V2");
+    StaffPrincipal principal = existing.principal();
+    Offer offer = v2.status(principal, PlanCode.PRO).offer();
+    PromotionStatus saved = txContract(v2, principal, contractRequest(offer, true), "old-contract");
+    var proposer = operator("Policy proposer", OperatorRole.OPS, OperatorRole.BILLING);
+    var approver = operator("Policy approver", OperatorRole.BILLING);
+    Cookie p = sessionOf(proposer);
+    Cookie a = sessionOf(approver);
+    stepUp(p);
+    stepUp(a);
+    Instant end = boundary.plus(31, ChronoUnit.DAYS);
+    String body =
+        policyBody("SCHEDULE", boundary, boundary, end, "POLICY-NEW-1")
+            .replace("\"freeMonthsAfterFirstPayment\":3", "\"freeMonthsAfterFirstPayment\":1");
+    long id =
+        json(post(OPS_POLICIES, body, p).andExpect(status().isCreated()).andReturn())
+            .get("id")
+            .asLong();
+    assertThat(policies.snapshot(boundary).status())
+        .isEqualTo(LaunchPaidPromotionPolicyService.Status.CLOSED);
+    post(OPS_POLICIES + "/" + id + "/approve", body, a).andExpect(status().isOk());
+    assertThat(policies.snapshot(boundary.minusNanos(1000)).revision().freeMonths()).isEqualTo(3);
+    assertThat(policies.snapshot(boundary).revision().freeMonths()).isOne();
+    assertThat(policies.snapshot(end).status())
+        .isEqualTo(LaunchPaidPromotionPolicyService.Status.CLOSED);
+    assertThat(v2.status(principal, null).contract()).isEqualTo(saved.contract());
+    assertThat(v2.status(principal, null).consent().statement()).contains("이어지는 3개월은");
   }
 
   @Test
