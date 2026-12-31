@@ -145,9 +145,12 @@ public class ImportBatchController {
       @RequestParam(required = false) Integer size,
       @AuthenticationPrincipal StaffPrincipal principal) {
     permissions.require(principal, null);
-    return page == null && size == null
-        ? queryService.list(principal)
-        : queryService.list(principal, PageQuery.of(page, size));
+    return checked(
+        principal,
+        null,
+        page == null && size == null
+            ? queryService.list(principal)
+            : queryService.list(principal, PageQuery.of(page, size)));
   }
 
   @Operation(summary = "이전 실행 단위 상세", description = "진행 상태, 건수, 실패 사유, 취소 결과, 시트 목록을 돌려준다.")
@@ -156,7 +159,7 @@ public class ImportBatchController {
   public ImportBatchDetailResponse detail(
       @PathVariable Long batchId, @AuthenticationPrincipal StaffPrincipal principal) {
     permissions.require(principal, batchId);
-    return queryService.detail(principal, batchId);
+    return checked(principal, batchId, queryService.detail(principal, batchId));
   }
 
   @Operation(
@@ -180,7 +183,7 @@ public class ImportBatchController {
   public ImportMappingSuggestionResponse mappingSuggestion(
       @PathVariable Long batchId, @AuthenticationPrincipal StaffPrincipal principal) {
     permissions.require(principal, batchId);
-    return mappingService.suggestion(principal, batchId);
+    return checked(principal, batchId, mappingService.suggestion(principal, batchId));
   }
 
   @Operation(
@@ -191,7 +194,7 @@ public class ImportBatchController {
   public ImportPreservationResponse preservation(
       @PathVariable Long batchId, @AuthenticationPrincipal StaffPrincipal principal) {
     permissions.require(principal, batchId);
-    return preservationService.report(principal, batchId);
+    return checked(principal, batchId, preservationService.report(principal, batchId));
   }
 
   @Operation(
@@ -202,7 +205,7 @@ public class ImportBatchController {
   public ImportReconciliationResponse reconciliation(
       @PathVariable Long batchId, @AuthenticationPrincipal StaffPrincipal principal) {
     permissions.require(principal, batchId);
-    return reconciliationService.report(principal, batchId);
+    return checked(principal, batchId, reconciliationService.report(principal, batchId));
   }
 
   @Operation(summary = "매핑 확정", description = "확정할 때마다 새 매핑 버전이 쌓인다. If-Match에 현재 version을 보낸다.")
@@ -357,6 +360,12 @@ public class ImportBatchController {
                 .toString())
         .header(HttpHeaders.CACHE_CONTROL, "no-store")
         .body(rowResultService.failedRowsCsv(principal, batchId, retry));
+  }
+
+  // 조회 서비스의 읽기 전용 스냅샷이 끝난 뒤 최신 소속과 권한을 확인한다.
+  private <T> T checked(StaffPrincipal principal, Long batchId, T result) {
+    permissions.require(principal, batchId);
+    return result;
   }
 
   private static Long optionalVersion(String ifMatch) {

@@ -1,5 +1,6 @@
 package com.sairo.be.domain.migration.controller;
 
+import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
@@ -9,13 +10,17 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.migration.service.ImportFileReader;
+import com.sairo.be.domain.migration.service.ImportPermissions;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -24,6 +29,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
@@ -31,6 +39,76 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 class ImportPreviewConcurrencyIntegrationTest extends ImportIntegrationTestBase {
 
   @MockitoSpyBean private ImportFileReader fileReader;
+  @Autowired private ImportPermissions permissions;
+
+  private void revokeDuringLoad(TestData.Staff owner, TestData.Staff agent) {
+    var first = new AtomicBoolean(true);
+    doAnswer(
+            invocation -> {
+              Object loaded = invocation.callRealMethod();
+              if (first.getAndSet(false)) {
+                CompletableFuture.runAsync(
+                        () -> permissions.set(owner.principal(), agent.membership().getId(), false))
+                    .get(10, TimeUnit.SECONDS);
+              }
+              return loaded;
+            })
+        .when(fileReader)
+        .load(any(), any());
+  }
+
+  @Test
+  void 읽는_중_회수하면_미리보기_상태와_응답을_확정하지_않고_대표는_계속_조회한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie member = cookieOf(agent);
+    long batch = readyCustomerBatch(member, "S-1,합성자료,,,");
+    revokeDuringLoad(owner, agent);
+
+    assertThat(preview(batch, member).getStatus()).isEqualTo(403);
+    assertThat(batchStatus(batch)).isEqualTo("MAPPING");
+    assertThat(preview(batch, cookieOf(owner)).getStatus()).isEqualTo(200);
+    assertThat(preview(batch, member).getStatus()).isEqualTo(403);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"/rows", "/failed-rows.csv", "/failed-rows.csv?retry=true"})
+  void 결과_파일을_읽는_중_회수하면_행과_재시도용_파일을_반환하지_않는다(String path) throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie member = cookieOf(agent);
+    long batch = readyCustomerBatch(member, "S-1,합성성공,,,", "F-2,,,,");
+    executeBatch(member, batch);
+    revokeDuringLoad(owner, agent);
+
+    String url = "/api/import-batches/" + batch + path;
+    assertError(mockMvc.perform(authedGet(url, member)), ErrorCode.FORBIDDEN);
+    mockMvc.perform(authedGet(url, cookieOf(owner))).andExpect(status().isOk());
+    assertThat(count("customer")).isEqualTo(1);
+  }
+
+  @Test
+  void 실행_준비_중_회수하면_이전_형식의_자동_열_보정도_저장하지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie member = cookieOf(agent);
+    long batch = readyCustomerBatch(member, "S-1,합성자료,,,추가");
+    assertThat(
+            jdbcTemplate.update(
+                "DELETE FROM import_mapping_item WHERE source_column = '메모'"
+                    + " AND mapping_version_id IN (SELECT id FROM import_mapping_version"
+                    + " WHERE import_batch_id = ?)",
+                batch))
+        .isOne();
+    long before = count("import_mapping_item");
+    revokeDuringLoad(owner, agent);
+
+    executeBatch(member, batch);
+
+    assertThat(batchStatus(batch)).isEqualTo("FAILED");
+    assertThat(count("import_mapping_item")).isEqualTo(before);
+    assertThat(count("customer")).isZero();
+  }
 
   @Test
   void 같은_배치에_동시에_온_미리보기는_파일을_한_번만_읽고_같은_응답을_준다() throws Exception {

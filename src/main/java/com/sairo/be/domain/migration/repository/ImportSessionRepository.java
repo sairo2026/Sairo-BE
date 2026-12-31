@@ -141,7 +141,28 @@ public class ImportSessionRepository {
         .list();
   }
 
+  public List<Long> withContracts(List<Long> sessionIds) {
+    if (sessionIds.isEmpty()) {
+      return List.of();
+    }
+    return jdbc.sql(
+            """
+            SELECT session_id FROM import_batch
+             WHERE session_id IN (:ids) AND target_type = 'CONTRACT'
+            UNION
+            SELECT session_id FROM import_upload
+             WHERE session_id IN (:ids) AND target_type = 'CONTRACT'
+            """)
+        .param("ids", sessionIds)
+        .query(Long.class)
+        .list();
+  }
+
   public Map<Long, Totals> totals(List<Long> sessionIds) {
+    return totals(sessionIds, false);
+  }
+
+  public Map<Long, Totals> totals(List<Long> sessionIds, boolean excludeContracts) {
     if (sessionIds.isEmpty()) {
       return Map.of();
     }
@@ -169,8 +190,10 @@ public class ImportSessionRepository {
                        count(*) FILTER (WHERE result = 'SKIPPED') AS skipped
                   FROM import_row_result WHERE batch_id = b.id AND b.status = 'EXECUTING'
               ) r ON TRUE
-             WHERE b.session_id IN (:ids) GROUP BY b.session_id
+             WHERE b.session_id IN (:ids) AND (NOT :exclude OR b.target_type <> 'CONTRACT')
+             GROUP BY b.session_id
             """)
+        .param("exclude", excludeContracts)
         .param("ids", sessionIds)
         .query(
             (rs, n) ->
@@ -264,7 +287,8 @@ public class ImportSessionRepository {
         .single();
   }
 
-  public List<Target> targets(long sessionId, String mode, List<Long> batchIds) {
+  public List<Target> targets(
+      long sessionId, String mode, List<Long> batchIds, boolean excludeContracts) {
     return jdbc.sql(
             "SELECT b.id, b.version, ("
                 + (RETRY.equals(mode) ? RETRYABLE : READY)
@@ -272,6 +296,7 @@ public class ImportSessionRepository {
                 + " AND NOT EXISTS (SELECT 1 FROM import_support_request r"
                 + " WHERE r.import_batch_id = b.id AND r.status NOT IN ('CANCELLED','REJECTED')))"
                 + " FROM import_batch b WHERE b.id = ANY(:batches) AND b.session_id = :id"
+                + (excludeContracts ? " AND b.target_type <> 'CONTRACT'" : "")
                 + " ORDER BY CASE b.target_type WHEN 'CUSTOMER' THEN 1 WHEN 'PROPERTY' THEN 2"
                 + " ELSE 3 END, b.id")
         .param("batches", batchIds.toArray(Long[]::new))

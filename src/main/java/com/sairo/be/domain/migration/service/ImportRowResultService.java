@@ -84,7 +84,7 @@ public class ImportRowResultService {
     this.normalizer = normalizer;
   }
 
-  @Transactional(readOnly = true)
+  @Transactional
   public ImportRowResultsResponse list(
       StaffPrincipal principal, Long batchId, String outcomeInput, Integer page, Integer size) {
     ImportBatch batch = guard.find(principal.officeId(), batchId);
@@ -118,15 +118,14 @@ public class ImportRowResultService {
               byNumber.get(result.getSourceRowNumber()),
               corrections.getOrDefault(result.getSourceRowNumber(), Map.of())));
     }
-    return new ImportRowResultsResponse(
-        rows,
+    var summary =
         new ImportRowResultsResponse.Summary(
             rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SUCCEEDED),
             rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.FAILED),
-            rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SKIPPED)),
-        pageIndex,
-        pageSize,
-        found.getTotalElements());
+            rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SKIPPED));
+    guard.requirePermission(principal, batchId);
+    return new ImportRowResultsResponse(
+        rows, summary, pageIndex, pageSize, found.getTotalElements());
   }
 
   @Transactional
@@ -284,7 +283,6 @@ public class ImportRowResultService {
 
   @Transactional
   public byte[] failedRowsCsv(StaffPrincipal principal, Long batchId, boolean retry) {
-    guard.requirePermission(principal, batchId);
     ImportBatch batch = guard.find(principal.officeId(), batchId);
     requireReadable(batch);
     ImportLoadedData data =
@@ -326,7 +324,9 @@ public class ImportRowResultService {
       }
       appendLine(out, cells);
     }
-    return out.toString().getBytes(StandardCharsets.UTF_8);
+    byte[] csv = out.toString().getBytes(StandardCharsets.UTF_8);
+    guard.requirePermission(principal, batchId);
+    return csv;
   }
 
   private Row toRow(

@@ -1,6 +1,7 @@
 package com.sairo.be.domain.migration.repository;
 
 import com.sairo.be.domain.migration.entity.ImportBatch;
+import com.sairo.be.domain.migration.entity.ImportTargetType;
 import jakarta.persistence.LockModeType;
 import java.util.List;
 import java.util.Optional;
@@ -33,6 +34,12 @@ public interface ImportBatchRepository extends JpaRepository<ImportBatch, Long> 
   long countByOfficeId(Long officeId);
 
   long countByOfficeIdAndUploadedByMembershipId(Long officeId, Long uploadedByMembershipId);
+
+  long countByOfficeIdAndUploadedByMembershipIdAndTargetTypeNot(
+      Long officeId, Long uploadedByMembershipId, ImportTargetType excluded);
+
+  List<ImportBatch> findByOfficeIdAndUploadedByMembershipIdAndTargetTypeNotOrderByIdDesc(
+      Long officeId, Long uploadedByMembershipId, ImportTargetType excluded, Pageable pageable);
 
   List<ImportBatch> findByOfficeIdAndUploadedByMembershipIdOrderByIdDesc(
       Long officeId, Long uploadedByMembershipId, Pageable pageable);

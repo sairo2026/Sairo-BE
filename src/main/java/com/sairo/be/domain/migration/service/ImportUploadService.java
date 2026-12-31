@@ -31,7 +31,6 @@ import java.util.regex.Pattern;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 import tools.jackson.databind.JsonNode;
@@ -247,6 +246,21 @@ public class ImportUploadService {
       byte[] content,
       String fileName,
       Long sessionId) {
+    if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+      throw new IllegalStateException("가져오기 파일을 등록하려면 트랜잭션이 필요합니다.");
+    }
+    PreparedBatch prepared = prepareBatch(principal, targetType, content, fileName);
+    try (var file = new PendingImportFile(() -> objectStorage.delete(prepared.key()))) {
+      file.bind();
+      return registerBatch(principal, targetType, sessionId, prepared);
+    }
+  }
+
+  record PreparedBatch(
+      String key, String fileName, String selectedSheet, List<ImportSheetInfo> sheets) {}
+
+  PreparedBatch prepareBatch(
+      StaffPrincipal principal, ImportTargetType targetType, byte[] content, String fileName) {
     ParsedFile parsed = SpreadsheetParser.parse(content, fileName, null);
     String selectedSheet = initialSheet(parsed, targetType);
     List<ImportSheetInfo> sheets =
@@ -261,28 +275,32 @@ public class ImportUploadService {
             .toList();
     String key =
         "import-batches/" + principal.officeId() + "/" + UUID.randomUUID() + extension(fileName);
-    TransactionSynchronizationManager.registerSynchronization(
-        new TransactionSynchronization() {
-          @Override
-          public void afterCompletion(int status) {
-            if (status == STATUS_ROLLED_BACK) {
-              objectStorage.delete(key);
-            }
-          }
-        });
-    objectStorage.put(key, content, contentType(fileName));
+    try {
+      objectStorage.put(key, content, contentType(fileName));
+      return new PreparedBatch(key, fileName, selectedSheet, sheets);
+    } catch (RuntimeException | Error failure) {
+      objectStorage.delete(key);
+      throw failure;
+    }
+  }
+
+  ImportBatchStatusResponse registerBatch(
+      StaffPrincipal principal,
+      ImportTargetType targetType,
+      Long sessionId,
+      PreparedBatch prepared) {
     ImportBatch uploaded =
         ImportBatch.upload(
             principal.officeId(),
             principal.membershipId(),
             targetType,
-            key,
-            fileName,
-            selectedSheet);
+            prepared.key(),
+            prepared.fileName(),
+            prepared.selectedSheet());
     uploaded.joinSession(sessionId);
     ImportBatch batch = batchRepository.saveAndFlush(uploaded);
-    jdbcRepository.saveSheets(batch.getId(), sheets);
-    return ImportBatchMapper.toStatus(batch, sheets);
+    jdbcRepository.saveSheets(batch.getId(), prepared.sheets());
+    return ImportBatchMapper.toStatus(batch, prepared.sheets());
   }
 
   static String initialSheet(ParsedFile file, ImportTargetType type) {

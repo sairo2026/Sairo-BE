@@ -344,7 +344,7 @@ public class ImportRunTransactions {
     }
   }
 
-  private void requireWritable(StaffPrincipal principal, ImportBatch batch) {
+  void requireWritable(StaffPrincipal principal, ImportBatch batch) {
     gate.require(principal, batch.getId());
     if (batch.getTargetType() == ImportTargetType.CONTRACT) {
       permissions.requireAgentOrOwner(principal);

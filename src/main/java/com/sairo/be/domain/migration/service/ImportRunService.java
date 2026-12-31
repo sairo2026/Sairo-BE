@@ -1,8 +1,7 @@
 package com.sairo.be.domain.migration.service;
 
-import static com.sairo.be.global.port.OfficeConsentRestriction.CUSTOMER_DATA_SAVE;
-
 import com.sairo.be.domain.migration.entity.ImportBatch;
+import com.sairo.be.domain.migration.entity.ImportBatchStatus;
 import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.domain.migration.repository.ImportBatchRepository;
 import com.sairo.be.domain.migration.repository.ImportRowCorrectionJdbcRepository;
@@ -10,9 +9,9 @@ import com.sairo.be.domain.migration.repository.ImportRowResultRepository;
 import com.sairo.be.domain.migration.service.parser.ParsedRow;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
-import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.LogMasking;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -24,6 +23,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Slf4j
 @Profile("!migrate")
@@ -39,7 +40,8 @@ public class ImportRunService {
   private final ImportRunTransactions transactions;
   private final ImportDuplicateClassifier classifier;
   private final ImportRowCorrectionJdbcRepository correctionRepository;
-  private final OfficeConsentRestriction consentRestriction;
+  private final OfficeMembershipLock officeLock;
+  private final TransactionTemplate transaction;
   private final ContractImportLinker contractLinker;
 
   public ImportRunService(
@@ -50,7 +52,8 @@ public class ImportRunService {
       ImportRunTransactions transactions,
       ImportDuplicateClassifier classifier,
       ImportRowCorrectionJdbcRepository correctionRepository,
-      OfficeConsentRestriction consentRestriction,
+      OfficeMembershipLock officeLock,
+      PlatformTransactionManager transactionManager,
       ContractImportLinker contractLinker) {
     this.batchRepository = batchRepository;
     this.rowResultRepository = rowResultRepository;
@@ -59,7 +62,8 @@ public class ImportRunService {
     this.transactions = transactions;
     this.classifier = classifier;
     this.correctionRepository = correctionRepository;
-    this.consentRestriction = consentRestriction;
+    this.officeLock = officeLock;
+    this.transaction = new TransactionTemplate(transactionManager);
     this.contractLinker = contractLinker;
   }
 
@@ -100,10 +104,10 @@ public class ImportRunService {
       if (generation == null) {
         generation = batch.getUpdatedAt();
       }
-      consentRestriction.requireWriteAllowed(batch.getOfficeId(), CUSTOMER_DATA_SAVE);
+      transactions.requireWritable(principal, batch);
       Set<Integer> recorded = new HashSet<>(rowResultRepository.findRecordedRowNumbers(batchId));
       ImportLoadedData data = loadData(batch, mappingVersionId);
-      if (fileReader.completeMappingItems(data)) {
+      if (completeMapping(principal, data, generation)) {
         data = loadData(batch, mappingVersionId);
       }
       data = data.withSensitiveColumnsExcluded();
@@ -176,6 +180,28 @@ public class ImportRunService {
           LogMasking.sqlState(e));
       transactions.markFailed(batchId, generation, stopReason(e));
     }
+  }
+
+  private boolean completeMapping(
+      StaffPrincipal principal, ImportLoadedData data, Instant generation) {
+    long batchId = data.batch().getId();
+    return Boolean.TRUE.equals(
+        transaction.execute(
+            status -> {
+              ImportBatch current = batchRepository.findForUpdateById(batchId).orElseThrow();
+              if (current.getStatus() != ImportBatchStatus.EXECUTING
+                  || generation == null
+                  || !generation.equals(current.getUpdatedAt())) {
+                throw new ImportRunTransactions.StaleExecutionException();
+              }
+              officeLock.lockShared(current.getOfficeId());
+              transactions.requireWritable(principal, current);
+              boolean changed = fileReader.completeMappingItems(data);
+              if (changed) {
+                transactions.requireWritable(principal, current);
+              }
+              return changed;
+            }));
   }
 
   private boolean tryCustomers(

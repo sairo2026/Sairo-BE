@@ -17,6 +17,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.sairo.be.domain.migration.repository.ImportSessionRepository;
 import com.sairo.be.domain.migration.repository.ImportUploadRepository;
 import com.sairo.be.domain.migration.service.BulkJobRunner;
+import com.sairo.be.domain.migration.service.ImportPermissions;
 import com.sairo.be.domain.migration.service.PropertyManagerLinker;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.settlement.repository.SettlementMetricRepository;
@@ -44,6 +45,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
@@ -62,6 +65,7 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
   @MockitoSpyBean private ImportUploadRepository uploadRows;
   @MockitoSpyBean private SettlementMetricRepository metrics;
   @Autowired private OfficeMembershipLock officeLock;
+  @Autowired private ImportPermissions permissions;
   @Autowired private TransactionTemplate transactions;
 
   private List<Long> properties(Cookie cookie, int count) throws Exception {
@@ -653,6 +657,36 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
         batch,
         staff.office().getId(),
         row);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void 묶음_조회_도중_권한을_회수하면_이미_읽은_목록과_상세도_반환하지_않는다(boolean detail) throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie member = cookieOf(agent);
+    long id =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(jsonPostAs("/api/import-sessions", "{}", member))
+                    .andExpect(status().isCreated())
+                    .andReturn())
+            .get("sessionId")
+            .longValue();
+    ImportSessionRepository target = AopTestUtils.getUltimateTargetObject(sessionRows);
+    doAnswer(
+            invocation -> {
+              Object totals = invocation.callRealMethod();
+              CompletableFuture.runAsync(
+                      () -> permissions.set(owner.principal(), agent.membership().getId(), false))
+                  .get(10, TimeUnit.SECONDS);
+              return totals;
+            })
+        .when(target)
+        .totals(anyList());
+
+    String url = detail ? "/api/import-sessions/" + id : "/api/import-sessions";
+    assertError(mockMvc.perform(authedGet(url, member)), ErrorCode.FORBIDDEN);
   }
 
   @Test

@@ -39,6 +39,8 @@ import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Profile("!migrate")
 @Service
@@ -62,6 +64,7 @@ public class ImportPreviewService {
   private final Map<SnapshotKey, SnapshotEntry> inFlight = new HashMap<>();
 
   private final ImportGuard guard;
+  private final TransactionTemplate transaction;
   private final ImportFileReader fileReader;
   private final ImportRowNormalizer normalizer;
   private final ImportDuplicateClassifier classifier;
@@ -72,6 +75,7 @@ public class ImportPreviewService {
 
   public ImportPreviewService(
       ImportGuard guard,
+      PlatformTransactionManager transactionManager,
       ImportFileReader fileReader,
       ImportRowNormalizer normalizer,
       ImportDuplicateClassifier classifier,
@@ -87,6 +91,7 @@ public class ImportPreviewService {
     this.computeSlots = new Semaphore(previewSlots, true);
     this.snapshotLimit = previewSnapshots;
     this.guard = guard;
+    this.transaction = new TransactionTemplate(transactionManager);
     this.fileReader = fileReader;
     this.normalizer = normalizer;
     this.classifier = classifier;
@@ -187,14 +192,20 @@ public class ImportPreviewService {
                 item.judgement().matchedArchived()));
       }
     }
-    if (!jdbcRepository.markPreviewed(
-        principal.officeId(),
-        batchId,
-        batch.getVersion(),
-        data.mapping().getId(),
-        batch.getStatus() == ImportBatchStatus.MAPPING)) {
-      throw new BusinessException(ErrorCode.VERSION_CONFLICT);
-    }
+    // 공유 계산이 끝난 뒤 요청자마다 다시 확인한다. 파일 읽기와 계산 대기 중에는 잠그지 않는다.
+    transaction.executeWithoutResult(
+        status -> {
+          guard.lock(principal.officeId(), batchId);
+          guard.requirePermission(principal, batchId);
+          if (!jdbcRepository.markPreviewed(
+              principal.officeId(),
+              batchId,
+              batch.getVersion(),
+              data.mapping().getId(),
+              batch.getStatus() == ImportBatchStatus.MAPPING)) {
+            throw new BusinessException(ErrorCode.VERSION_CONFLICT);
+          }
+        });
     return new ImportPreviewResponse(
         rows, duplicates, summary, pageQuery.page(), pageQuery.size(), resolved.size());
   }

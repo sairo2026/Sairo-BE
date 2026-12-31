@@ -129,8 +129,13 @@ public class ImportSessionService {
         .id();
   }
 
-  @Transactional(readOnly = true)
   public ImportSessionListResponse list(StaffPrincipal principal, PageQuery page) {
+    var result = snapshot.execute(status -> listSnapshot(principal, page));
+    guard.requirePermission(principal, null);
+    return result;
+  }
+
+  private ImportSessionListResponse listSnapshot(StaffPrincipal principal, PageQuery page) {
     List<Session> found =
         sessions.list(
             principal.officeId(),
@@ -138,7 +143,10 @@ public class ImportSessionService {
             page.size() + 1,
             (long) page.page() * page.size());
     List<Session> shown = found.subList(0, Math.min(page.size(), found.size()));
-    Map<Long, Totals> totals = sessions.totals(shown.stream().map(Session::id).toList());
+    List<Long> ids = shown.stream().map(Session::id).toList();
+    boolean deputy = principal.role() == StaffRole.DEPUTY;
+    Map<Long, Totals> totals = deputy ? sessions.totals(ids, true) : sessions.totals(ids);
+    List<Long> hidden = deputy ? sessions.withContracts(ids) : List.of();
     return new ImportSessionListResponse(
         shown.stream()
             .map(
@@ -146,6 +154,7 @@ public class ImportSessionService {
                     view(
                         principal,
                         session,
+                        hidden.contains(session.id()),
                         totals.getOrDefault(session.id(), Totals.EMPTY),
                         null,
                         null))
@@ -156,7 +165,10 @@ public class ImportSessionService {
   }
 
   public ImportSessionResponse get(StaffPrincipal principal, long sessionId) {
-    return snapshot.execute(status -> detail(principal, own(principal, sessionId, false)));
+    var result = snapshot.execute(status -> detail(principal, own(principal, sessionId, false)));
+    // 읽기 전용 스냅샷 이후에 회수된 권한도 실행·재시도·중단 응답에 반영한다.
+    guard.requirePermission(principal, null);
+    return result;
   }
 
   @Transactional
@@ -186,7 +198,7 @@ public class ImportSessionService {
         transaction.execute(status -> confirmed(principal, sessionId, sourceBatchId));
     List<Long> applied = new ArrayList<>();
     List<Skipped> skipped = new ArrayList<>();
-    for (ImportBatch target : batches.findBySessionIdOrderById(sessionId)) {
+    for (ImportBatch target : visibleFiles(principal, sessionId)) {
       if (target.getId().equals(sourceBatchId)) {
         continue;
       }
@@ -198,6 +210,7 @@ public class ImportSessionService {
         skipped.add(new Skipped(target.getId(), reason));
       }
     }
+    guard.requirePermission(principal, sourceBatchId);
     return new ImportSessionMappingResponse(applied, skipped);
   }
 
@@ -206,6 +219,7 @@ public class ImportSessionService {
 
   private Confirmed confirmed(StaffPrincipal principal, long sessionId, long batchId) {
     ImportBatch source = guard.lock(principal.officeId(), batchId);
+    guard.requirePermission(principal, batchId);
     if (!Objects.equals(source.getSessionId(), sessionId)) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
@@ -225,8 +239,8 @@ public class ImportSessionService {
 
   private String applyTo(
       StaffPrincipal principal, long sessionId, long batchId, Confirmed confirmed) {
-    guard.requirePermission(principal, batchId);
     ImportBatch batch = guard.lock(principal.officeId(), batchId);
+    guard.requirePermission(principal, batchId);
     if (!Objects.equals(batch.getSessionId(), sessionId)
         || !batch.getStatus().isEditable()
         || batch.getFileDeletedAt() != null
@@ -350,7 +364,9 @@ public class ImportSessionService {
     if (own(principal, sessionId, true).running()) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    List<Target> targets = sessions.targets(sessionId, mode, List.copyOf(versions.keySet()));
+    List<Target> targets =
+        sessions.targets(
+            sessionId, mode, List.copyOf(versions.keySet()), principal.role() == StaffRole.DEPUTY);
     if (targets.size() != versions.size()) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
@@ -428,8 +444,19 @@ public class ImportSessionService {
         .orElse(null);
   }
 
+  private List<ImportBatch> visibleFiles(StaffPrincipal principal, long sessionId) {
+    List<ImportBatch> files = batches.findBySessionIdOrderById(sessionId);
+    if (principal.role() != StaffRole.DEPUTY) {
+      return files;
+    }
+    return files.stream()
+        .filter(batch -> batch.getTargetType() != ImportTargetType.CONTRACT)
+        .toList();
+  }
+
   private ImportSessionResponse detail(StaffPrincipal principal, Session session) {
-    List<ImportBatch> files = batches.findBySessionIdOrderById(session.id());
+    boolean deputy = principal.role() == StaffRole.DEPUTY;
+    List<ImportBatch> files = visibleFiles(principal, session.id());
     var items = queries.toItems(files);
     List<ImportSessionResponse.File> views = new ArrayList<>();
     for (int index = 0; index < files.size(); index++) {
@@ -442,29 +469,34 @@ public class ImportSessionService {
               batch.getSelectedSheetName(),
               items.get(index)));
     }
-    Totals totals = sessions.totals(List.of(session.id())).getOrDefault(session.id(), Totals.EMPTY);
+    List<Long> ids = List.of(session.id());
+    Totals totals =
+        (deputy ? sessions.totals(ids, true) : sessions.totals(ids))
+            .getOrDefault(session.id(), Totals.EMPTY);
     List<ImportUploadResponse> large =
-        uploads.findBySession(session.id(), UPLOAD_LIMIT).stream()
+        uploads.findBySession(session.id(), UPLOAD_LIMIT, deputy).stream()
             .map(
                 upload ->
                     ImportUploadMapper.toResponse(upload, null, ImportLargeUploadPolicy.IDLE_LIMIT))
             .toList();
-    return view(principal, session, totals, views, large);
+    boolean hidden = deputy && !sessions.withContracts(ids).isEmpty();
+    return view(principal, session, hidden, totals, views, large);
   }
 
   private static ImportSessionResponse view(
       StaffPrincipal principal,
       Session session,
+      boolean hidden,
       Totals totals,
       List<ImportSessionResponse.File> files,
       List<ImportUploadResponse> uploads) {
     return new ImportSessionResponse(
         session.id(),
-        session.name(),
+        hidden ? null : session.name(),
         session.status(),
         session.runMode(),
-        session.stoppedReason(),
-        session.stoppedBatchId(),
+        hidden ? null : session.stoppedReason(),
+        hidden ? null : session.stoppedBatchId(),
         session.createdByMembershipId() == principal.membershipId() && totals.files() < MAX_FILES,
         TimeRules.toDisplayOffset(session.createdAt()),
         TimeRules.toDisplayOffset(session.updatedAt()),

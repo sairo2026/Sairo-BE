@@ -88,10 +88,15 @@ public class ImportQueryService {
       return recent(principal, PageRequest.of(0, LIST_LIMIT), null, 0);
     }
     long total =
-        principal.role() == StaffRole.OWNER
-            ? batchRepository.countByOfficeId(principal.officeId())
-            : batchRepository.countByOfficeIdAndUploadedByMembershipId(
-                principal.officeId(), principal.membershipId());
+        switch (principal.role()) {
+          case OWNER -> batchRepository.countByOfficeId(principal.officeId());
+          case AGENT ->
+              batchRepository.countByOfficeIdAndUploadedByMembershipId(
+                  principal.officeId(), principal.membershipId());
+          case DEPUTY ->
+              batchRepository.countByOfficeIdAndUploadedByMembershipIdAndTargetTypeNot(
+                  principal.officeId(), principal.membershipId(), ImportTargetType.CONTRACT);
+        };
     long offset = (long) pageQuery.page() * pageQuery.size();
     if (offset >= total) {
       return new ImportBatchListResponse(
@@ -122,10 +127,18 @@ public class ImportQueryService {
   private ImportBatchListResponse recent(
       StaffPrincipal principal, PageRequest request, PageQuery pageQuery, long total) {
     List<ImportBatch> batches =
-        principal.role() == StaffRole.OWNER
-            ? batchRepository.findRecent(principal.officeId(), request)
-            : batchRepository.findByOfficeIdAndUploadedByMembershipIdOrderByIdDesc(
-                principal.officeId(), principal.membershipId(), request);
+        switch (principal.role()) {
+          case OWNER -> batchRepository.findRecent(principal.officeId(), request);
+          case AGENT ->
+              batchRepository.findByOfficeIdAndUploadedByMembershipIdOrderByIdDesc(
+                  principal.officeId(), principal.membershipId(), request);
+          case DEPUTY ->
+              batchRepository.findByOfficeIdAndUploadedByMembershipIdAndTargetTypeNotOrderByIdDesc(
+                  principal.officeId(),
+                  principal.membershipId(),
+                  ImportTargetType.CONTRACT,
+                  request);
+        };
     List<ImportBatchListResponse.Item> items = toItems(batches);
     if (pageQuery == null) {
       return new ImportBatchListResponse(

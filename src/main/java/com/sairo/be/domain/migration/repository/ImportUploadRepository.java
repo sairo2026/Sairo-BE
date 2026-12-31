@@ -170,11 +170,13 @@ public class ImportUploadRepository {
         .optional();
   }
 
-  public List<Upload> findBySession(long sessionId, int limit) {
+  public List<Upload> findBySession(long sessionId, int limit, boolean excludeContracts) {
     return jdbc.sql(
             "SELECT "
                 + COLUMNS
-                + " FROM import_upload WHERE session_id = :session ORDER BY id DESC LIMIT :limit")
+                + " FROM import_upload WHERE session_id = :session"
+                + (excludeContracts ? " AND target_type <> 'CONTRACT'" : "")
+                + " ORDER BY id DESC LIMIT :limit")
         .param("session", sessionId)
         .param("limit", limit)
         .query(ImportUploadRepository::map)

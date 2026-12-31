@@ -12,6 +12,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.LogMasking;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
@@ -25,6 +26,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.function.BooleanSupplier;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.context.annotation.Profile;
@@ -87,6 +89,7 @@ public class ImportUploadSplitter implements DisposableBean {
   private final ImportSupportJdbcRepository members;
   private final ImportGuard guard;
   private final ImportWriteGate gate;
+  private final OfficeMembershipLock officeLock;
   private final ImportUploadService uploadService;
   private final ObjectStorage objectStorage;
   private final TransactionTemplate transaction;
@@ -100,6 +103,7 @@ public class ImportUploadSplitter implements DisposableBean {
       ImportSupportJdbcRepository members,
       ImportGuard guard,
       ImportWriteGate gate,
+      OfficeMembershipLock officeLock,
       ImportUploadService uploadService,
       ObjectStorage objectStorage,
       PlatformTransactionManager transactionManager,
@@ -111,6 +115,7 @@ public class ImportUploadSplitter implements DisposableBean {
     this.members = members;
     this.guard = guard;
     this.gate = gate;
+    this.officeLock = officeLock;
     this.uploadService = uploadService;
     this.objectStorage = objectStorage;
     this.transaction = new TransactionTemplate(transactionManager);
@@ -181,13 +186,14 @@ public class ImportUploadSplitter implements DisposableBean {
         members
             .findMemberPrincipal(upload.membershipId(), upload.officeId())
             .orElseThrow(() -> new Rejected("PERMISSION_REVOKED"));
+    requireAllowed(principal, upload);
     Progress progress = new Progress(upload.id(), token);
     Path file = Files.createTempFile(TEMP_PREFIX, ".part");
     try {
       assemble(upload, file, progress);
       String sheet =
           upload.totalFiles() == null
-              ? measure(upload, token, file, progress)
+              ? measure(principal, upload, token, file, progress)
               : upload.selectedSheet();
       SpreadsheetParser.stream(
           file,
@@ -223,7 +229,8 @@ public class ImportUploadSplitter implements DisposableBean {
     }
   }
 
-  private String measure(Upload upload, int token, Path file, Progress progress) {
+  private String measure(
+      StaffPrincipal principal, Upload upload, int token, Path file, Progress progress) {
     ImportPieceWriter counter =
         new ImportPieceWriter(upload.selectedSheet(), piece -> progress.tick());
     SpreadsheetParser.stream(file, upload.fileName(), counter);
@@ -233,9 +240,8 @@ public class ImportUploadSplitter implements DisposableBean {
     }
     String sheet = upload.selectedSheet();
     if (sheet == null ? filled.size() > 1 : !filled.contains(sheet)) {
-      if (!uploads.saveSheets(upload.id(), token, filled, clock.instant())) {
-        throw new Abandoned();
-      }
+      saveMeasurement(
+          principal, upload, () -> uploads.saveSheets(upload.id(), token, filled, clock.instant()));
       throw new Rejected(ImportUploadRepository.SHEET_REQUIRED);
     }
     String chosen = sheet == null ? filled.get(0) : sheet;
@@ -243,30 +249,51 @@ public class ImportUploadSplitter implements DisposableBean {
         > ImportSessionService.MAX_FILES) {
       throw new Rejected("TOO_LARGE");
     }
-    if (!uploads.saveTotals(
-        upload.id(), token, chosen, counter.rows(), counter.pieces(), clock.instant())) {
-      throw new Abandoned();
-    }
+    saveMeasurement(
+        principal,
+        upload,
+        () ->
+            uploads.saveTotals(
+                upload.id(), token, chosen, counter.rows(), counter.pieces(), clock.instant()));
     return chosen;
   }
 
-  private void store(StaffPrincipal principal, Upload upload, int token, Piece piece) {
+  private void requireAllowed(StaffPrincipal principal, Upload upload) {
+    gate.require(principal, null);
+    guard.requireTypeAllowed(principal, upload.targetType());
+  }
+
+  private void saveMeasurement(StaffPrincipal principal, Upload upload, BooleanSupplier save) {
     transaction.executeWithoutResult(
         status -> {
-          if (!uploads.advance(
-              upload.id(), token, piece.number(), piece.rowCount(), clock.instant())) {
+          officeLock.lockShared(upload.officeId());
+          requireAllowed(principal, upload);
+          if (!save.getAsBoolean()) {
             throw new Abandoned();
           }
-          gate.require(principal, null);
-          guard.requireTypeAllowed(principal, upload.targetType());
-          sessionService.requireRoom(principal, upload.sessionId());
-          uploadService.createBatch(
-              principal,
-              upload.targetType(),
-              piece.bytes(),
-              pieceName(upload.fileName(), piece),
-              upload.sessionId());
         });
+  }
+
+  private void store(StaffPrincipal principal, Upload upload, int token, Piece piece) {
+    requireAllowed(principal, upload);
+    var prepared =
+        uploadService.prepareBatch(
+            principal, upload.targetType(), piece.bytes(), pieceName(upload.fileName(), piece));
+    try (var file = new PendingImportFile(() -> objectStorage.delete(prepared.key()))) {
+      transaction.executeWithoutResult(
+          status -> {
+            file.bind();
+            officeLock.lockShared(upload.officeId());
+            requireAllowed(principal, upload);
+            if (!uploads.advance(
+                upload.id(), token, piece.number(), piece.rowCount(), clock.instant())) {
+              throw new Abandoned();
+            }
+            sessionService.requireRoom(principal, upload.sessionId());
+            uploadService.registerBatch(
+                principal, upload.targetType(), upload.sessionId(), prepared);
+          });
+    }
   }
 
   static String pieceName(String fileName, Piece piece) {

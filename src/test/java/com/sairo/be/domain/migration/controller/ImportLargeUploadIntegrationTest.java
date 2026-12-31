@@ -7,6 +7,9 @@ import static com.sairo.be.support.SpreadsheetFixtures.xlsx;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.contains;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -20,6 +23,7 @@ import com.sairo.be.domain.migration.service.ImportUploadSplitter;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.stub.InMemoryObjectStorage;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ImportIntegrationTestBase;
@@ -30,11 +34,14 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.RequestBuilder;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
@@ -47,6 +54,74 @@ class ImportLargeUploadIntegrationTest extends ImportIntegrationTestBase {
   @Autowired private ImportUploadSplitter splitter;
   @Autowired private ImportLargeUploadService service;
   @Autowired private ImportPermissions permissions;
+  @MockitoSpyBean private InMemoryObjectStorage storage;
+
+  @Test
+  void 조각을_합치다_권한이_회수되면_시트와_합계가_등록되지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie member = cookieOf(agent);
+    byte[] content = customerCsv("S-1,합성자료,,,");
+    long id = started(member, content).get("uploadId").longValue();
+    mockMvc.perform(part(member, id, 0, content)).andExpect(status().isNoContent());
+    doAnswer(
+            invocation -> {
+              Object received = invocation.callRealMethod();
+              permissions.set(owner.principal(), agent.membership().getId(), false);
+              return received;
+            })
+        .when(storage)
+        .find(anyString());
+
+    mockMvc
+        .perform(jsonPostAs(UPLOADS + "/" + id + "/complete", "", member))
+        .andExpect(status().isOk());
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT failure_code = 'PERMISSION_REVOKED' AND total_rows IS NULL"
+                    + " AND total_files IS NULL AND selected_sheet_name IS NULL"
+                    + " FROM import_upload WHERE id = ?",
+                Boolean.class,
+                id))
+        .isTrue();
+    assertThat(count("import_batch")).isZero();
+  }
+
+  @Test
+  void 분할_파일을_저장하는_동안_회수하면_새_임시_파일만_지운다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie member = cookieOf(agent);
+    long previous = readyCustomerBatch(member, "A-1,합성기존,,,");
+    byte[] content = customerCsv("S-1,합성신규,,,");
+    long id = started(member, content).get("uploadId").longValue();
+    mockMvc.perform(part(member, id, 0, content)).andExpect(status().isNoContent());
+    AtomicReference<String> staged = new AtomicReference<>();
+    doAnswer(
+            invocation -> {
+              invocation.callRealMethod();
+              staged.set(invocation.getArgument(0, String.class));
+              assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+              permissions.set(owner.principal(), agent.membership().getId(), false);
+              return null;
+            })
+        .when(storage)
+        .put(anyString(), any(), anyString());
+
+    mockMvc
+        .perform(jsonPostAs(UPLOADS + "/" + id + "/complete", "", member))
+        .andExpect(status().isOk());
+    assertThat(staged.get()).isNotBlank();
+    assertThat(storage.find(staged.get())).isEmpty();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT failure_code FROM import_upload WHERE id = ?", String.class, id))
+        .isEqualTo("PERMISSION_REVOKED");
+    assertThat(count("import_batch")).isOne();
+    mockMvc
+        .perform(authedGet("/api/import-batches/" + previous + "/preview", cookieOf(owner)))
+        .andExpect(status().isOk());
+  }
 
   @Test
   void 본문을_받는_사이_가져오기_권한이_회수되면_조각을_등록하지_않는다() throws Exception {

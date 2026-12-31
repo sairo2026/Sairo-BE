@@ -16,6 +16,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -30,6 +31,51 @@ class ImportSessionIntegrationTest extends ImportIntegrationTestBase {
   private static final String SESSIONS = "/api/import-sessions";
 
   @Autowired private ImportSessionRunner runner;
+
+  @Test
+  void 보조원으로_바뀐_뒤_다시_허용해도_계약_파일은_묶음과_목록에서_보이지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie member = cookieOf(agent);
+    long session = session(member);
+    long visible = add(member, session, customerCsv("A-1,합성자료,,,"), "CUSTOMER");
+    confirmMapping(member, visible, CUSTOMER_MAPPING);
+    long contract = add(member, session, csvWith("계약번호,거래유형", "K-1,매매"), "CONTRACT");
+    long id = agent.membership().getId();
+    jdbcTemplate.update(
+        "UPDATE office_membership SET role = 'DEPUTY', qualification_number = NULL,"
+            + " version = version + 1 WHERE id = ?",
+        id);
+    Cookie boss = cookieOf(owner);
+    mockMvc
+        .perform(jsonPutAs("/api/import-permissions/" + id, "{\"allowed\":true}", boss, null))
+        .andExpect(status().isOk());
+    Cookie deputy =
+        cookieOf(
+            new TestData.Staff(
+                agent.user(),
+                agent.office(),
+                officeMembershipRepository.findById(id).orElseThrow()));
+
+    JsonNode detail = view(deputy, session);
+    assertThat(detail.get("summary").get("files").asInt()).isOne();
+    assertThat(detail.get("files")).hasSize(1);
+    assertThat(detail.get("files").get(0).get("batch").get("batchId").asLong()).isEqualTo(visible);
+    mockMvc
+        .perform(
+            jsonPostAs(
+                SESSIONS + "/" + session + "/mapping", "{\"batchId\":" + visible + "}", deputy))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.skipped").isEmpty());
+    mockMvc
+        .perform(authedGet("/api/import-batches?page=0&size=25", deputy))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.items[0].batchId").value(visible));
+    assertError(
+        mockMvc.perform(authedGet("/api/import-batches/" + contract, deputy)), ErrorCode.FORBIDDEN);
+    assertThat(view(boss, session).get("files")).hasSize(2);
+  }
 
   private long session(Cookie cookie) throws Exception {
     return AuthFlowSupport.json(
