@@ -19,6 +19,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -178,6 +179,37 @@ class TossPaymentGatewayTest {
     assertThat(provenance.credentialRef()).hasSize(64).doesNotContain("test_sk_fake");
     assertThat(gateway.provenance().merchantId()).isNull();
     assertThat(gateway.provenance().credentialRef()).isEqualTo(provenance.credentialRef());
+  }
+
+  @Test
+  void 승인과_지연_재조회에서_원승인_시각을_같이_보존한다() {
+    respond(
+        200,
+        """
+        {"paymentKey":"pk_1","status":"DONE","orderId":"order-1","totalAmount":100,
+         "approvedAt":"2027-01-01T00:00:01+09:00"}
+        """);
+    Instant expected = Instant.parse("2026-12-31T15:00:01Z");
+    assertThat(
+            gateway
+                .charge(new ChargeCommand("bk", "ck", "order-1", 100, "상품", "idem-1"))
+                .approvedAt())
+        .isEqualTo(expected);
+    assertThat(gateway.inquire("order-1", 100).approvedAt()).isEqualTo(expected);
+    assertThat(gateway.inquire("order-1", 101).approvedAt()).isNull();
+  }
+
+  @Test
+  void 승인_시각이_비었거나_시차가_없으면_재조회_시각을_대입하지_않는다() {
+    for (String value : new String[] {"null", "\"2027-01-01T00:00:00\"", "\"bad\""}) {
+      respond(
+          200,
+          """
+          {"paymentKey":"pk_1","status":"DONE","orderId":"order-1","totalAmount":100,"approvedAt":%s}
+          """
+              .formatted(value));
+      assertThat(gateway.inquire("order-1", 100).approvedAt()).isNull();
+    }
   }
 
   @Test

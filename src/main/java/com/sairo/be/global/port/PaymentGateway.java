@@ -112,7 +112,17 @@ public interface PaymentGateway {
       String paymentKey,
       String failureCode,
       String receiptUrl,
-      String merchantId) {
+      String merchantId,
+      Instant approvedAt) {
+    public PaymentResult(
+        PaymentStatus status,
+        String paymentKey,
+        String failureCode,
+        String receiptUrl,
+        String merchantId) {
+      this(status, paymentKey, failureCode, receiptUrl, merchantId, null);
+    }
+
     public PaymentResult(PaymentStatus status, String paymentKey, String failureCode) {
       this(status, paymentKey, failureCode, null, null);
     }
