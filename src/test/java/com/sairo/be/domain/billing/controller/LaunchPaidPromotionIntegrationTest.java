@@ -1228,6 +1228,45 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void delayedApprovalUsesTheGatewayClockWithoutChangingTheIssuedInvoice() throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    Owner office = office();
+    contractAndConsent(office, PlanCode.PRO);
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    firstPayment(office.principal());
+    var order = paymentGateway.charges().getLast();
+    long invoice = jdbcTemplate.queryForObject("SELECT id FROM billing_invoice", Long.class);
+    Instant issued =
+        jdbcTemplate
+            .queryForObject("SELECT billing_period_start FROM billing_invoice", Timestamp.class)
+            .toInstant();
+    Instant approved = issued.plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+    offsetClock.advanceTo(approved.plus(4, ChronoUnit.HOURS));
+    paymentGateway.resolve(order.orderId(), PaymentStatus.SUCCEEDED, approved);
+    assertThat(chargeService.reconcile(invoice)).isPresent();
+    assertThat(chargeService.reconcile(invoice)).isEmpty();
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(
+            count(
+                """
+                SELECT count(*) FROM billing_invoice i JOIN billing_launch_paid_promotion_benefit b
+                  ON b.first_invoice_id=i.id AND b.office_id=i.office_id
+                  JOIN subscription s ON s.id=b.subscription_id
+                 WHERE i.id=? AND i.billing_period_start=? AND i.paid_at=?
+                   AND b.paid_period_starts_at=i.paid_at AND s.current_period_start=i.paid_at
+                   AND s.cycle_anchor_at=i.paid_at AND s.current_period_end=b.free_period_ends_at
+                """,
+                invoice,
+                Timestamp.from(issued),
+                Timestamp.from(approved)))
+        .isOne();
+    assertThat(currentPeriodEnd(office.subscriptionId()))
+        .isEqualTo(LaunchPaidPromotionSchedule.schedule(approved, 3).freePeriodEndsAt());
+  }
+
+  @Test
   void theBenefitIsOncePerRegistrationIdentityAndTheRecordsAreImmutable() throws Exception {
     seedPolicy(
         databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);

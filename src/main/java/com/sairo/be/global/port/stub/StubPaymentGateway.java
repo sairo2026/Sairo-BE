@@ -104,12 +104,21 @@ public class StubPaymentGateway implements PaymentGateway {
   }
 
   public void resolve(String orderId, PaymentStatus status) {
+    resolve(orderId, status, null);
+  }
+
+  public void resolve(String orderId, PaymentStatus status, java.time.Instant approvedAt) {
     PaymentResult previous = orders.get(orderId);
     String paymentKey = previous == null ? "stub-payment-" + orderId : previous.paymentKey();
     orders.put(
         orderId,
         new PaymentResult(
-            status, paymentKey, status == PaymentStatus.FAILED ? "STUB_DECLINED" : null));
+            status,
+            paymentKey,
+            status == PaymentStatus.FAILED ? "STUB_DECLINED" : null,
+            null,
+            null,
+            approvedAt));
     if (status == PaymentStatus.SUCCEEDED) {
       orderByPaymentKey.put(paymentKey, orderId);
     }

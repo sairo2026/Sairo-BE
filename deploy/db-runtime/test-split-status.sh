@@ -17,6 +17,7 @@ psql() {
             echo "$mock_property"; return "$mock_property_rc" ;;
         *"success AND version = '139'"*|*"success AND version = '14"[0-5]"'"*)
             echo "$mock_import"; return "$mock_import_rc" ;;
+        *'billing_guard_launch_paid_promotion_benefit'*) echo "$mock_period"; return "$mock_period_rc" ;;
         *'work_edit_event'*) echo "$mock_edit"; return "$mock_edit_rc" ;;
         *'runtime'*|*'role'*)
             if [[ "$mock_mode" == apply ]]; then echo UNEXPECTED_SQL >&2; return 9; fi
@@ -29,7 +30,7 @@ export mock_mode mock_history mock_history_rc mock_acl mock_acl_rc
 export mock_info='130|3|1|1|1|1|1|1|1|1|1' mock_info_rc=0
 export mock_visit=t mock_visit_rc=0 mock_permission=t mock_permission_rc=0
 export mock_property=t mock_property_rc=0 mock_import=t mock_import_rc=0
-export mock_edit=t mock_edit_rc=0
+export mock_edit=t mock_edit_rc=0 mock_period=t mock_period_rc=0
 trials=0
 trial() {
     local expected=$2 output actual
@@ -44,6 +45,10 @@ trial() {
     if [[ "$mock_history" =~ ^([0-9][|]){17}[0-9][|][0-9]+$ ]]; then
         local prefix="${mock_history%|*|*}"
         mock_history="$prefix|0|${mock_history#"$prefix"|}"
+    fi
+    if [[ "$mock_history" =~ ^([0-9][|]){18}[0-9][|][0-9]+$ ]]; then
+        local prev="${mock_history%|*|*}"
+        mock_history="$prev|0|${mock_history#"$prev"|}"
     fi
     trials=$((trials + 1))
     if output=$(bash "$workdir/split-apply.sh" "$mock_mode" 2>&1); then
@@ -166,5 +171,16 @@ for mode in apply verify rollback; do
     trial "$mode" failed "0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|0|1|0|146" 0 t 0
     trial "$mode" failed "0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|2|0|146" 0 t 0
     trial "$mode" failed "0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|0|147" 0 t 0
+done
+history="0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|0|147"
+trial verify ok "$history" 0 t 0
+mock_period_rc=3 trial verify failed "$history" 0 t 0
+for bad in f '' 'unexpected' $'t\nf'; do
+    mock_period="$bad" trial verify failed "$history" 0 t 0
+done
+for mode in apply verify rollback; do
+    trial "$mode" failed "0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|2|0|147" 0 t 0
+    trial "$mode" failed "0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|0|0|147" 0 t 0
+    trial "$mode" failed "0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|0|148" 0 t 0
 done
 echo "SPLIT_PASS migration history and grant verification fail closed ($trials checks)"

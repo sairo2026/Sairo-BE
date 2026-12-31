@@ -24,6 +24,7 @@ import com.sairo.be.global.port.PaymentGateway.PaymentResult;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
 import com.sairo.be.global.port.PaymentGatewayRouter;
 import com.sairo.be.global.port.PgAccess;
+import com.sairo.be.global.port.PgEnvironment;
 import com.sairo.be.global.port.PgProvenance;
 import com.sairo.be.global.port.PgRoute;
 import com.sairo.be.global.support.AdvisoryLock;
@@ -811,6 +812,16 @@ public class BillingChargeService {
     }
   }
 
+  static boolean usableApprovalTime(
+      PgEnvironment environment, Instant attemptedAt, Instant approval, Instant resolvedAt) {
+    // 격리 모의 결제기는 PG 시각이 없다. 실거래는 초 단위 응답의 정밀도만 허용한다.
+    if (approval == null) {
+      return environment == PgEnvironment.TEST;
+    }
+    return !approval.isBefore(attemptedAt.truncatedTo(java.time.temporal.ChronoUnit.SECONDS))
+        && !approval.isAfter(resolvedAt);
+  }
+
   private ChargeOutcome apply(Long invoiceId, Long attemptId, PaymentResult result) {
     Long subscriptionId = lockSubscriptionOf(invoiceId);
     BillingInvoice invoice = invoiceRepository.findById(invoiceId).orElseThrow();
@@ -838,6 +849,19 @@ public class BillingChargeService {
     }
     Subscription subscription = subscriptionRepository.findById(subscriptionId).orElseThrow();
     Instant now = clock.instant();
+    boolean firstPromotion =
+        result.status() == PaymentStatus.SUCCEEDED
+            && launchPaidPromotionBenefits.awaitsFirstPayment(invoice);
+    if (firstPromotion
+        && !usableApprovalTime(
+            attempt.getPgEnvironment(), attempt.getAttemptedAt(), result.approvedAt(), now)) {
+      // 거래는 승인됐으므로 새 결제를 만들지 않는다. 동일 주문 조회에서 시각을 검증해야 한다.
+      recordApproval(invoice, attempt);
+      return apply(
+          invoiceId,
+          attemptId,
+          new PaymentResult(PaymentStatus.VERIFYING, result.paymentKey(), null));
+    }
     FailureCategory category = null;
     if (result.status() != PaymentStatus.VERIFYING
         && !FailureCategories.RELEASED_BY_OPERATOR.equals(result.failureCode())) {
@@ -850,7 +874,8 @@ public class BillingChargeService {
     switch (result.status()) {
       case SUCCEEDED -> {
         attempt.markSuccess(result.paymentKey(), result.receiptUrl(), now);
-        invoice.markPaid(now);
+        Instant promotionApproval = firstPromotion ? result.approvedAt() : null;
+        invoice.markPaid(promotionApproval == null ? now : promotionApproval);
         // 사무소 종료도 같은 구독 잠금을 사용하므로 여기서 확정된 종료 여부를 읽는다.
         if (queryRepository.isOfficeClosed(invoice.getOfficeId())) {
           // 종료한 사무소는 되살리지 않고, 승인된 결제는 같은 트랜잭션에서 전액 환불 접수로 이어 붙인다.
@@ -859,7 +884,9 @@ public class BillingChargeService {
         } else {
           transitions.onPaid(subscription, invoice);
           // 출시 유료 프로모션 첫 할인 결제면 같은 트랜잭션에서 혜택 일정을 기록하고 무료 기간 끝까지 이용 기간을 늘린다.
-          launchPaidPromotionBenefits.recordOnPaid(subscription, invoice, now);
+          if (firstPromotion) {
+            launchPaidPromotionBenefits.recordOnPaid(subscription, invoice, now, promotionApproval);
+          }
           if ("SUBSCRIPTION".equals(invoice.getInvoiceKind())) {
             attemptRepository.flush();
             queryRepository.recordStoppedRenewalIncident(subscriptionId, now);
