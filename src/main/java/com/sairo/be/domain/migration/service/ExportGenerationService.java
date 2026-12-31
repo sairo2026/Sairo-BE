@@ -1,5 +1,6 @@
 package com.sairo.be.domain.migration.service;
 
+import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.domain.migration.repository.ExportJobJdbcRepository;
 import com.sairo.be.domain.migration.repository.ExportJobJdbcRepository.Row;
 import com.sairo.be.global.port.ObjectStorage;
@@ -100,6 +101,8 @@ public class ExportGenerationService {
   private final TransactionTemplate snapshot;
   private final Clock clock;
   private final boolean includeStandardBooks;
+  private final ImportNewFields importFields;
+  private final ImportRowNormalizer normalizer;
 
   public ExportGenerationService(
       ExportJobJdbcRepository jobRepository,
@@ -109,8 +112,12 @@ public class ExportGenerationService {
       ExportScheduleNotices notices,
       PlatformTransactionManager transactionManager,
       Clock clock,
+      ImportNewFields importFields,
+      ImportRowNormalizer normalizer,
       @Value("${sairo.export.standard-workbooks-enabled:false}") boolean includeStandardBooks) {
     this.includeStandardBooks = includeStandardBooks;
+    this.importFields = importFields;
+    this.normalizer = normalizer;
     this.jobRepository = jobRepository;
     this.jdbcClient = jdbcClient;
     this.objectStorage = objectStorage;
@@ -467,10 +474,14 @@ public class ExportGenerationService {
       report.put("scope", "고객 7열·매물 16열만 반입합니다. 각 유형에 해당하는 시트를 선택하고 같은 사무소의 자료에는 같은 출처 이름을 사용하세요.");
       report.put(
           "limitations",
-          "반환 CSV와 첨부는 별도입니다. 관계·거래 금액·상태·담당자·첨부는 XLSX에 포함되지 않습니다. 원본 번호는 이 사무소에서 사용한 번호입니다.");
+          "반환 CSV와 첨부는 별도입니다. reimport 폴더는 관계·거래 금액·상태·담당자·첨부를 포함하지 않습니다. 원본 번호는 이 사무소에서 사용한"
+              + " 번호입니다.");
       report.put("formats", "번호와 연락처는 텍스트, 면적은 ㎡, 관리비는 원, 날짜는 연-월-일, 참과 거짓은 예와 아니오입니다.");
       var details = report.putObject("counts");
       stats.forEach(details::put);
+      if (importFields.allows(ImportTargetType.CONTRACT)) {
+        writeExtendedBooks(zip, job, rowCounts, progress, manifest.putObject("workbooksV2"));
+      }
     }
     ArrayNode tableNodes = manifest.putArray("tables");
     tables.forEach(table -> tableNodes.add(table.name()));
@@ -562,6 +573,67 @@ public class ExportGenerationService {
         }
       }
       return books.finish();
+    }
+  }
+
+  private void writeExtendedBooks(
+      ZipOutputStream zip,
+      Row job,
+      Map<String, Long> counts,
+      Progress progress,
+      ObjectNode manifest)
+      throws IOException {
+    manifest.put(
+        "order",
+        "동일한 출처 이름으로 reimport의 고객, reimport-v2의 매물, 계약 순으로 모든 분권을 가져오세요. 기존 16열 매물을 먼저 가져오면 같은 번호의"
+            + " 확장 매물은 중복으로 처리됩니다.");
+    manifest.put(
+        "property",
+        "건물명과 거래 가능 조건 1건을 반입합니다. 금액은 원이며 만원 표기 입력은 원으로 환산합니다. 0과 빈칸을 구분합니다. 담당자는 반입 사무소에서 이름이 유일한"
+            + " 유효 직원인지 다시 확인합니다.");
+    manifest.put(
+        "contract",
+        "서명 또는 종료된 계약의 체결일, 임대 기간과 만기, 실제 종료일, 양쪽 당사자 각 1인과 매물·고객 번호를 반입합니다. 정산·첨부와 담당자 배정 이력은 복원하지"
+            + " 않습니다.");
+    manifest.put(
+        "references",
+        "reference-v2는 대조용입니다. 원본 출처·번호와 회수번호, 소유주·점유자의 고객번호·연락처와 기간을 확인하세요. 점유자가 현세입자인지는 별도로"
+            + " 확인하세요. 전화번호만으로 관계를 만들지 않습니다.");
+    manifest.put(
+        "countsMeaning",
+        "read는 written, excluded, unsupported, failed의 합입니다. normalized는 반입 전 값 변환이나 경고가 있는 written"
+            + " 행입니다. 실제 저장·실패·중복 건수는 반입 결과에서 확인하세요. 미지원 내역은 원본 CSV를 확인하세요.");
+    var details = manifest.putObject("counts");
+    for (var kind : ReimportSheets.values()) {
+      try (var workbook = new ReimportWorkbook(kind, zip, counts, normalizer)) {
+        var query = exportQuery(kind.sql(job.from() != null, job.to() != null), job);
+        query.query(
+            (ResultSetExtractor<Void>)
+                result -> {
+                  int seen = 0;
+                  while (result.next()) {
+                    if (seen++ % FETCH_SIZE == 0) progress.tick();
+                    try {
+                      workbook.accept(result);
+                    } catch (IOException e) {
+                      throw new UncheckedIOException(e);
+                    }
+                  }
+                  return null;
+                });
+        var stats = workbook.finish();
+        String table =
+            switch (kind) {
+              case PROPERTY -> "property";
+              case CONTRACT -> "contract";
+              case CONTACTS -> "property_owner_occupant";
+              case SOURCE_IDS -> null;
+            };
+        if (table != null && !stats.get("read").equals(counts.get("data/" + table + ".csv"))) {
+          throw new IllegalStateException("반환 행 수와 확장 양식 조회 행 수가 일치하지 않습니다.");
+        }
+        stats.forEach(details.putObject(kind.name())::put);
+      }
     }
   }
 

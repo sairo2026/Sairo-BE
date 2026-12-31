@@ -88,6 +88,7 @@ public class RuleBasedHeaderMappingSuggester implements HeaderMappingSuggester {
         "propertyno");
     weak(ImportTargetFields.PROPERTY_SOURCE_ID, "번호", "id", "no", "seq", "일련번호", "관리번호", "코드");
     strong(ImportTargetFields.PROPERTY_NAME, "매물명", "물건명", "건물명", "단지명", "매물이름", "propertyname");
+    strong(ImportTargetFields.PROPERTY_BUILDING_NAME, "매물건물명", "건물명칭", "buildingname");
     weak(ImportTargetFields.PROPERTY_NAME, "이름", "name", "명칭", "상호");
     strong(
         ImportTargetFields.PROPERTY_ADDRESS,

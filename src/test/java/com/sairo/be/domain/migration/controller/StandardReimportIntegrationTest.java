@@ -20,7 +20,11 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 
 @IntegrationTest
-@TestPropertySource(properties = "sairo.export.standard-workbooks-enabled=true")
+@TestPropertySource(
+    properties = {
+      "sairo.export.standard-workbooks-enabled=true",
+      "sairo.migration.new-fields-enabled=true"
+    })
 class StandardReimportIntegrationTest extends ExportIntegrationTestBase {
 
   private JsonNode bringBack(Cookie cookie, byte[] book, String type, String sheet, int columns)
@@ -133,6 +137,122 @@ class StandardReimportIntegrationTest extends ExportIntegrationTestBase {
     assertThat(bringBack(cookie, unnamed, "CUSTOMER", "고객", 6).get("failed").asInt()).isOne();
     assertThat(bringBack(cookie, unnamed, "PROPERTY", "매물", 16).get("failed").asInt()).isOne();
     assertThat(count("import_record_link")).isZero();
+  }
+
+  @Test
+  void 확장_매물과_계약은_같은_출처의_고객과_연결하고_대조표에_다른_사무소를_섞지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var target = newStaff(OfficeMembershipRole.OWNER);
+    var cookie = cookieOf(owner);
+    var receiver = cookieOf(target);
+    long office = owner.office().getId();
+    long manager = owner.membership().getId();
+    jdbcTemplate.update(
+        "UPDATE app_user SET name = '합성담당' WHERE id IN (?, ?)",
+        owner.principal().userId(),
+        target.principal().userId());
+    executeBatch(cookie, readyCustomerBatch(cookie, "0008,합성임대,01000000000,,"));
+    long seller =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM customer WHERE office_id = ?", Long.class, office);
+    long buyer = insertCustomer(office, manager, "합성임차");
+    long property = createProperty(cookie, "합성매물", categoryIdOf("APARTMENT"));
+    jdbcTemplate.update(
+        "UPDATE property SET address = name, building_name = '합성건물', managing_membership_id = ?"
+            + " WHERE id = ?",
+        manager,
+        property);
+    insertOffer(property, "MONTHLY", "AVAILABLE", null, 0L, 990000L);
+    jdbcTemplate.update(
+        "INSERT INTO property_owner_occupant"
+            + " (office_id, property_id, customer_id, role, start_date)"
+            + " VALUES (?, ?, ?, 'OWNER', current_date - 5),"
+            + " (?, ?, ?, 'OCCUPANT', current_date - 3)",
+        office,
+        property,
+        seller,
+        office,
+        property,
+        buyer);
+    long contract =
+        jdbcTemplate.queryForObject(
+            """
+            INSERT INTO contract
+              (office_id, property_id, deal_type, managing_membership_id, contract_status,
+               seller_landlord_name, buyer_tenant_name, signed_date, balance_due_date,
+               lease_start_date, lease_end_date, deposit_amount, monthly_rent_amount)
+            VALUES (?, ?, 'MONTHLY', ?, 'SIGNED', '합성임대', '합성임차', current_date - 5,
+                    current_date - 3, current_date - 3, current_date + 360, 1000000, 990000)
+            RETURNING id
+            """,
+            Long.class,
+            office,
+            property,
+            manager);
+    jdbcTemplate.update(
+        "INSERT INTO contract_party (contract_id, side, sequence_no, name, customer_id)"
+            + " VALUES (?, 'SELLER_LANDLORD', 1, '합성임대', ?),"
+            + " (?, 'BUYER_TENANT', 1, '합성임차', ?)",
+        contract,
+        seller,
+        contract,
+        buyer);
+    long multi = createProperty(cookie, "복수조건", categoryIdOf("APARTMENT"));
+    insertOffer(multi, "SALE", "AVAILABLE", 2000000L, null, null);
+    insertOffer(multi, "JEONSE", "AVAILABLE", null, 1500000L, null);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    var otherCookie = cookieOf(other);
+    executeBatch(otherCookie, readyCustomerBatch(otherCookie, "0009,다른합성,,,"));
+    createProperty(otherCookie, "다른합성매물", categoryIdOf("APARTMENT"));
+
+    grantStepUp(cookie);
+    var files = unzipExport(createExport(cookie, "{\"scope\":\"FULL\"}"));
+    byte[] properties = files.get("reimport-v2/property-1.xlsx");
+    byte[] contracts = files.get("reimport-v2/contract-1.xlsx");
+    var contacts =
+        SpreadsheetParser.parse(files.get("reference-v2/contacts-1.xlsx"), "c.xlsx", "소유와 점유 대조")
+            .find("소유와 점유 대조")
+            .orElseThrow()
+            .rows();
+    assertThat(contacts).hasSize(2);
+    assertThat(contacts.getFirst().cell(7)).isEqualTo("010-0000-0000");
+    assertThat(contacts.getLast().cell(3)).isEqualTo("OCCUPANT");
+    var ids =
+        SpreadsheetParser.parse(files.get("reference-v2/source-ids-1.xlsx"), "i.xlsx", "원본 번호 대조")
+            .find("원본 번호 대조")
+            .orElseThrow()
+            .rows();
+    assertThat(ids).hasSize(1);
+    assertThat(ids.getFirst().cell(3)).isEqualTo("0008");
+    assertThat(new String(files.get("manifest.json"), StandardCharsets.UTF_8))
+        .contains("workbooksV2", "unsupported.multipleOffers");
+    for (String result : List.of("succeeded", "skippedDuplicate")) {
+      assertThat(
+              bringBack(receiver, files.get("reimport/SAIRO-1.xlsx"), "CUSTOMER", "고객", 7)
+                  .get(result)
+                  .asInt())
+          .isEqualTo(2);
+      assertThat(bringBack(receiver, properties, "PROPERTY", "매물", 22).get(result).asInt()).isOne();
+      assertThat(bringBack(receiver, contracts, "CONTRACT", "계약", 19).get(result).asInt()).isOne();
+    }
+    assertThat(
+            jdbcTemplate.queryForObject(
+                """
+                SELECT count(*) FROM contract c
+                JOIN property p ON p.id = c.property_id AND p.office_id = c.office_id
+                JOIN property_offer o ON o.property_id = p.id
+                JOIN contract_party a ON a.contract_id = c.id
+                JOIN customer u ON u.id = a.customer_id AND u.office_id = c.office_id
+                WHERE c.office_id = ? AND c.lease_end_date = current_date + 360
+                  AND p.building_name = '합성건물' AND p.managing_membership_id = ?
+                  AND o.deposit_amount = 0 AND o.monthly_rent_amount = 990000 AND u.name = a.name
+                """,
+                Long.class,
+                target.office().getId(),
+                target.membership().getId()))
+        .isEqualTo(2L);
+    assertThat(unzipExport(createExport(cookie, tablesBody("PROPERTY"))))
+        .doesNotContainKeys("reimport-v2/property-1.xlsx", "reference-v2/contacts-1.xlsx");
   }
 
   @Test

@@ -21,8 +21,8 @@ import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 /** 전체 회수본의 두 입력 시트. 반환 CSV, 관계 및 첨부는 원래 범위로 별도 보존한다. */
 final class StandardReimportBooks implements AutoCloseable {
   private static final String TEMPLATE = "/import/standard-template.xlsx";
-  private static final int MAX_ROWS = 5000;
-  private static final int MAX_TEXT = 512_000;
+  static final int MAX_ROWS = 5000;
+  static final int MAX_TEXT = 512_000;
 
   enum Kind {
     CUSTOMER(
@@ -57,9 +57,10 @@ final class StandardReimportBooks implements AutoCloseable {
   }
 
   // 반복 문자열도 가져오기 압축 비율 보호에 걸리지 않도록 안쪽 XLSX를 무압축으로 쓴다.
-  private static final class Book extends SXSSFWorkbook {
+  static final class Book extends SXSSFWorkbook {
     Book() {
       super(32);
+      getXSSFWorkbook().getProperties().getCoreProperties().setCreator("");
       setCompressTempFiles(true);
       // 분권된 파일은 ZIP32 한도보다 작다. 기존 업로더의 스트림 판독과 호환한다.
       setZip64Mode(org.apache.commons.compress.archivers.zip.Zip64Mode.Never);
@@ -122,11 +123,18 @@ final class StandardReimportBooks implements AutoCloseable {
     }
   }
 
-  private static String value(Object cell) {
+  static String value(Object cell) {
     if (cell == null) return null;
     if (cell instanceof Boolean b) return b ? "예" : "아니오";
     if (cell instanceof BigDecimal amount) return amount.toPlainString();
     return cell.toString();
+  }
+
+  static boolean fits(String value) {
+    return value.length() <= 32767
+        && value
+            .codePoints()
+            .noneMatch(c -> (c < 32 && c != 9 && c != 10 && c != 13) || c == 0xfffe || c == 0xffff);
   }
 
   private void increment(String key) {
@@ -157,10 +165,7 @@ final class StandardReimportBooks implements AutoCloseable {
       String field = kind.columns.get(i);
       String v = value(result.getObject(field));
       if (v == null) continue;
-      if (v.length() > 32767
-          || v.codePoints()
-              .anyMatch(
-                  c -> (c < 32 && c != 9 && c != 10 && c != 13) || c == 0xfffe || c == 0xffff)) {
+      if (!fits(v)) {
         increment(prefix + "excluded.invalidCell." + field);
         return;
       }
@@ -186,25 +191,29 @@ final class StandardReimportBooks implements AutoCloseable {
     String path = "reimport/SAIRO-" + (++volumes) + ".xlsx";
     try (var part = book) {
       book = null;
-      zip.putNextEntry(new ZipEntry(path));
-      part.write(
-          new FilterOutputStream(zip) {
-            @Override
-            public void write(byte[] data, int offset, int size) throws IOException {
-              out.write(data, offset, size);
-            }
-
-            @Override
-            public void close() throws IOException {
-              flush();
-            }
-          });
-      zip.closeEntry();
+      writeBook(zip, part, path);
       counts.put(path, (long) rows);
     }
     rows = 0;
     textLength = 0;
     positions.clear();
+  }
+
+  static void writeBook(ZipOutputStream zip, Book part, String path) throws IOException {
+    zip.putNextEntry(new ZipEntry(path));
+    part.write(
+        new FilterOutputStream(zip) {
+          @Override
+          public void write(byte[] data, int offset, int size) throws IOException {
+            out.write(data, offset, size);
+          }
+
+          @Override
+          public void close() throws IOException {
+            flush();
+          }
+        });
+    zip.closeEntry();
   }
 
   Map<String, Long> finish() throws IOException {
