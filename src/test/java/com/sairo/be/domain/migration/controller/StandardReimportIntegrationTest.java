@@ -148,6 +148,53 @@ class StandardReimportIntegrationTest extends ExportIntegrationTestBase {
   }
 
   @Test
+  void extendedOffersPreserveAllDealCodesAndDistinguishZeroFromMissingOnRetry() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var target = newStaff(OfficeMembershipRole.OWNER);
+    var cookie = cookieOf(owner);
+    var receiver = cookieOf(target);
+    jdbcTemplate.update(
+        "UPDATE app_user SET name = '합성담당' WHERE id IN (?, ?)",
+        owner.principal().userId(),
+        target.principal().userId());
+    for (String deal : List.of("SALE", "JEONSE", "MONTHLY")) {
+      long id = createProperty(cookie, "합성매물" + deal, categoryIdOf("APARTMENT"));
+      jdbcTemplate.update(
+          "UPDATE property SET address = name, managing_membership_id = ? WHERE id = ?",
+          owner.membership().getId(),
+          id);
+      switch (deal) {
+        case "SALE" -> insertOffer(id, deal, "AVAILABLE", 2000000L, null, null);
+        case "JEONSE" -> insertOffer(id, deal, "AVAILABLE", null, 1500000L, null);
+        case "MONTHLY" -> insertOffer(id, deal, "AVAILABLE", null, 0L, 990000L);
+        default -> throw new AssertionError(deal);
+      }
+    }
+    grantStepUp(cookie);
+    var files = fullExport(cookie);
+    byte[] book = files.get("reimport-v2/property-1.xlsx");
+    var rows = SpreadsheetParser.parse(book, "p.xlsx", "매물").find("매물").orElseThrow().rows();
+    assertThat(rows)
+        .extracting(row -> row.cell(17))
+        .containsExactlyInAnyOrder("SALE", "JEONSE", "MONTHLY");
+    for (String result : List.of("succeeded", "skippedDuplicate")) {
+      assertThat(bringBack(receiver, book, "PROPERTY", "매물", 22).get(result).asInt()).isEqualTo(3);
+      assertThat(
+              jdbcTemplate.queryForList(
+                  """
+                  SELECT concat_ws('/', o.deal_type, coalesce(o.sale_price::text, '-'),
+                                   coalesce(o.deposit_amount::text, '-'), coalesce(o.monthly_rent_amount::text, '-'))
+                    FROM property p JOIN property_offer o ON p.id = o.property_id
+                   WHERE p.office_id = ?
+                  """,
+                  String.class,
+                  target.office().getId()))
+          .containsExactlyInAnyOrder(
+              "SALE/2000000/-/-", "JEONSE/-/1500000/-", "MONTHLY/-/0/990000");
+    }
+  }
+
+  @Test
   void 확장_매물과_계약은_같은_출처의_고객과_연결하고_대조표에_다른_사무소를_섞지_않는다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var target = newStaff(OfficeMembershipRole.OWNER);
