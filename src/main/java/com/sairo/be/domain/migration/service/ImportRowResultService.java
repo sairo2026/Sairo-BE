@@ -22,6 +22,7 @@ import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.PhoneNumbers;
 import com.sairo.be.global.support.TimeRules;
+import jakarta.persistence.EntityManager;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.LocalDate;
@@ -65,6 +66,7 @@ public class ImportRowResultService {
   private final ImportRowCorrectionJdbcRepository correctionRepository;
   private final ImportFileReader fileReader;
   private final ImportRowNormalizer normalizer;
+  private final EntityManager entityManager;
   private final Clock clock;
 
   public ImportRowResultService(
@@ -74,6 +76,7 @@ public class ImportRowResultService {
       ImportRowCorrectionJdbcRepository correctionRepository,
       ImportFileReader fileReader,
       ImportRowNormalizer normalizer,
+      EntityManager entityManager,
       Clock clock) {
     this.clock = clock;
     this.guard = guard;
@@ -82,6 +85,7 @@ public class ImportRowResultService {
     this.correctionRepository = correctionRepository;
     this.fileReader = fileReader;
     this.normalizer = normalizer;
+    this.entityManager = entityManager;
   }
 
   @Transactional
@@ -123,7 +127,7 @@ public class ImportRowResultService {
             rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SUCCEEDED),
             rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.FAILED),
             rowResultRepository.countByBatchIdAndResult(batchId, ImportRowOutcome.SKIPPED));
-    guard.requirePermission(principal, batchId);
+    recheckSource(principal, batch);
     return new ImportRowResultsResponse(
         rows, summary, pageIndex, pageSize, found.getTotalElements());
   }
@@ -325,8 +329,19 @@ public class ImportRowResultService {
       appendLine(out, cells);
     }
     byte[] csv = out.toString().getBytes(StandardCharsets.UTF_8);
-    guard.requirePermission(principal, batchId);
+    ImportBatch current = recheckSource(principal, batch);
+    guard.requireVersion(current, batch.getVersion());
     return csv;
+  }
+
+  private ImportBatch recheckSource(StaffPrincipal principal, ImportBatch batch) {
+    // 보존 기한이 지나면 버전 변경 없이 원본이 가려진다. 파일 처리 후 캐시된 배치를 빼고 다시 읽는다.
+    entityManager.detach(batch);
+    ImportBatch current = guard.lock(principal.officeId(), batch.getId());
+    guard.requirePermission(principal, current.getId());
+    guard.requireFileAvailable(current);
+    requireReadable(current);
+    return current;
   }
 
   private Row toRow(

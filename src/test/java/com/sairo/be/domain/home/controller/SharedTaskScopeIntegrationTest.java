@@ -178,6 +178,57 @@ class SharedTaskScopeIntegrationTest extends PropertyIntegrationTestBase {
     visible(boss, id);
   }
 
+  private void assertCalendarCounts(Cookie viewer, int expected) throws Exception {
+    var calendar = getPage("/api/home/calendar?date=" + day(), viewer);
+    assertThat(calendar.get("tasks")).hasSize(expected);
+    var days = calendar.get("monthDays");
+    assertThat(days).hasSize(1);
+    assertThat(days.get(0).get("date").asString()).isEqualTo(day().toString());
+    assertThat(days.get(0).get("taskCount").asInt()).isEqualTo(expected);
+    assertThat(getPage("/api/home", viewer).get("calendarDays")).isEqualTo(days);
+  }
+
+  @Test
+  void 다른_사무소와_현재_사무소에_공유_업무가_생겨도_홈과_달력은_열람_가능한_업무만_센다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var participant = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var outsider = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var former = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    long office = owner.office().getId();
+    long manager = owner.membership().getId();
+    Cookie viewer = cookieOf(outsider);
+    jdbcTemplate.update(
+        "INSERT INTO task (office_id, title, assignee_membership_id, due_date) VALUES"
+            + " (?, '일반 업무', ?, ?), (?, '보조 업무', ?, ?)",
+        office,
+        former.membership().getId(),
+        day(),
+        office,
+        deputy.membership().getId(),
+        day());
+    jdbcTemplate.update(
+        "UPDATE app_user SET account_status = 'WITHDRAWN', withdrawn_at = now() WHERE id = ?",
+        former.user().getId());
+    jdbcTemplate.update(
+        "UPDATE office_membership SET withdrawn_alias_no = 1 WHERE id = ?",
+        former.membership().getId());
+    assertCalendarCounts(viewer, 2);
+
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    var colleague = staffIn(other.office(), OfficeMembershipRole.AGENT);
+    long customer = insertCustomer(other.office().getId(), other.membership().getId(), "합성고객");
+    createShared(cookieOf(other), customer, colleague.membership().getId());
+    assertCalendarCounts(viewer, 2);
+
+    Cookie boss = cookieOf(owner);
+    createShared(boss, insertCustomer(office, manager, "합성고객"), participant.membership().getId());
+    assertCalendarCounts(viewer, 2);
+    assertCalendarCounts(cookieOf(participant), 3);
+    assertCalendarCounts(boss, 3);
+    assertCalendarCounts(cookieOf(deputy), 1);
+  }
+
   @Test
   void 공유하지_않은_일반_업무의_기존_조회와_수동_수정을_유지한다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);

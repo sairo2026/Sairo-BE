@@ -9,6 +9,7 @@ import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.migration.repository.ImportRowCorrectionJdbcRepository;
 import com.sairo.be.domain.migration.service.ImportFileReader;
 import com.sairo.be.domain.migration.service.ImportPermissions;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
@@ -17,8 +18,10 @@ import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -40,16 +43,19 @@ class ImportPreviewConcurrencyIntegrationTest extends ImportIntegrationTestBase 
 
   @MockitoSpyBean private ImportFileReader fileReader;
   @Autowired private ImportPermissions permissions;
+  @Autowired private ImportRowCorrectionJdbcRepository corrections;
 
   private void revokeDuringLoad(TestData.Staff owner, TestData.Staff agent) {
+    afterNextLoad(() -> permissions.set(owner.principal(), agent.membership().getId(), false));
+  }
+
+  private void afterNextLoad(Runnable change) {
     var first = new AtomicBoolean(true);
     doAnswer(
             invocation -> {
               Object loaded = invocation.callRealMethod();
               if (first.getAndSet(false)) {
-                CompletableFuture.runAsync(
-                        () -> permissions.set(owner.principal(), agent.membership().getId(), false))
-                    .get(10, TimeUnit.SECONDS);
+                CompletableFuture.runAsync(change).get(10, TimeUnit.SECONDS);
               }
               return loaded;
             })
@@ -85,6 +91,46 @@ class ImportPreviewConcurrencyIntegrationTest extends ImportIntegrationTestBase 
     assertError(mockMvc.perform(authedGet(url, member)), ErrorCode.FORBIDDEN);
     mockMvc.perform(authedGet(url, cookieOf(owner))).andExpect(status().isOk());
     assertThat(count("customer")).isEqualTo(1);
+  }
+
+  @Test
+  void 실패행_CSV_생성_중_수정된_배치는_다시_요청해야_최신_교정값을_받는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long batch = readyCustomerBatch(cookie, "F-1,교정전,,오류,");
+    executeBatch(cookie, batch);
+    afterNextLoad(() -> corrections.save(batch, 2, Map.of("customerName", "교정후")));
+    String url = "/api/import-batches/" + batch + "/failed-rows.csv?retry=true";
+
+    assertError(mockMvc.perform(authedGet(url, cookie)), ErrorCode.VERSION_CONFLICT);
+    String csv =
+        mockMvc
+            .perform(authedGet(url, cookie))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString(StandardCharsets.UTF_8);
+    assertThat(csv).contains("F-1,교정후,,오류,").doesNotContain("교정전");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"/rows?outcome=FAILED", "/failed-rows.csv", "/failed-rows.csv?retry=true"})
+  void 읽는_도중_원본이_만료되면_실패행과_CSV를_반환하지_않는다(String path) throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long batch = readyCustomerBatch(cookie, "F-1,합성실패,,오류,");
+    executeBatch(cookie, batch);
+    afterNextLoad(
+        () ->
+            jdbcTemplate.update(
+                "UPDATE import_batch SET file_deleted_at = now() WHERE id = ?", batch));
+    String url = "/api/import-batches/" + batch + path;
+
+    var expired =
+        assertError(mockMvc.perform(authedGet(url, cookie)), ErrorCode.IMPORT_FILE_DELETED)
+            .andReturn()
+            .getResponse();
+    assertThat(expired.getContentAsString(StandardCharsets.UTF_8)).doesNotContain("합성실패");
+    assertError(mockMvc.perform(authedGet(url, cookie)), ErrorCode.IMPORT_FILE_DELETED);
   }
 
   @Test

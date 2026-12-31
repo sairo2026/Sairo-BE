@@ -306,12 +306,8 @@ public class HomeSummaryRepository {
                 + " WHERE si.office_id = :office AND si.result <> 'CANCELLED'"
                 + " AND si.scheduled_start_at >= :visitsFrom AND si.scheduled_start_at < :visitsTo"
                 + managerClause(member)
-                + " GROUP BY day UNION ALL"
-                + " SELECT t.due_date AS day, 0::bigint AS visit_count, count(*) AS task_count"
-                + " FROM task t WHERE t.office_id = :office AND t.status = 'TODO'"
-                + " AND t.due_date BETWEEN :tasksFrom AND :tasksTo"
-                + taskScope(member, excludeContract, sharedViewer)
-                + " GROUP BY t.due_date")
+                + " GROUP BY day UNION ALL "
+                + calendarTaskCounts(member, excludeContract, sharedViewer))
         .params(scope(officeId, member))
         .params(taskParams(officeId, member, sharedViewer))
         .param("visitsFrom", Timestamp.from(visitsFrom))
@@ -325,6 +321,35 @@ public class HomeSummaryRepository {
                     rs.getLong("visit_count"),
                     rs.getLong("task_count")))
         .list();
+  }
+
+  private static String calendarTaskCounts(
+      Long member, boolean excludeContract, Long sharedViewer) {
+    String tasks =
+        "SELECT t.due_date AS day, 0::bigint AS visit_count, count(*) AS task_count"
+            + " FROM task t WHERE t.office_id = :office AND t.status = 'TODO'"
+            + " AND t.due_date BETWEEN :tasksFrom AND :tasksTo"
+            + taskScope(member, excludeContract, null);
+    if (sharedViewer == null) {
+      return tasks + " GROUP BY t.due_date";
+    }
+    // 공통 공유 조건이 읽는 work_share를 이 사무소로 한정하되, 전체 공유 목록을 임시 저장하지 않는다.
+    // 같은 스냅샷에서 색인 순으로 업무 공유 한 건만 찾아 없으면 기한 색인으로 바로 집계한다.
+    return """
+    (WITH work_share AS NOT MATERIALIZED (
+       SELECT office_id, target_type, target_id, membership_id, shared_by_membership_id
+       FROM work_share WHERE office_id = :office
+     ), task_sharing AS MATERIALIZED (
+       SELECT FROM work_share WHERE target_type = 'TASK'
+       ORDER BY membership_id LIMIT 1
+     )
+     %1$s AND NOT EXISTS (SELECT FROM task_sharing)
+     GROUP BY t.due_date
+     UNION ALL
+     %1$s AND EXISTS (SELECT FROM task_sharing) %2$s
+     GROUP BY t.due_date)
+    """
+        .formatted(tasks, SharedTaskScope.condition(sharedViewer));
   }
 
   public record SummaryCounts(

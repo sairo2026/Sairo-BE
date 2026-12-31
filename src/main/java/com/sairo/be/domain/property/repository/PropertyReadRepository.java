@@ -730,16 +730,39 @@ public class PropertyReadRepository {
     Map<String, Object> params = new HashMap<>();
     String where = whereClause(officeId, filter, params);
     params.put("countProbe", limit + 1);
-    Long count =
-        jdbcClient
-            .sql(
-                "SELECT count(*) FROM (SELECT 1 FROM property p"
-                    + where
-                    + " LIMIT :countProbe) bounded_hits")
-            .params(params)
-            .query(Long.class)
-            .single();
+    String sql =
+        "SELECT count(*) FROM (SELECT 1 FROM property p"
+            + where
+            + " LIMIT :countProbe) bounded_hits";
+    if (filter.keyword() != null
+        && !filter.archived()
+        && filter.attributesUnfiltered()
+        && !params.containsKey("unitKeyword")) {
+      sql = boundedKeywordCount(sql);
+    }
+    Long count = jdbcClient.sql(sql).params(params).query(Long.class).single();
     return count == null ? 0 : count;
+  }
+
+  // 활성 매물 수는 경로 선택에만 쓴다. 이름·주소에서 상한보다 한 건 더 확인해야
+  // 원본 조회를 생략한다. 첫 불일치부터는 건물명과 고객 관계까지 포함해 원래 조건으로 센다.
+  private static String boundedKeywordCount(String fallback) {
+    return """
+    WITH probe AS MATERIALIZED (
+        SELECT %s AS hit
+        FROM property_exact_search_row p
+        WHERE p.office_id = :officeId
+          AND (SELECT active_count FROM property_active_count
+               WHERE office_id = :officeId) >= :countProbe
+        LIMIT :countProbe
+    )
+    SELECT coalesce(
+        CASE WHEN NOT EXISTS (SELECT 1 FROM probe WHERE NOT hit)
+             THEN (SELECT count(*) FROM probe HAVING count(*) = :countProbe) END,
+        (%s))
+    """
+        .formatted(
+            propertyFieldKeywordMatches("p.name_folded", "p.address_folded", false), fallback);
   }
 
   public List<VersionedId> findTargets(long officeId, ListFilter filter, int limit) {

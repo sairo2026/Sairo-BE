@@ -57,7 +57,10 @@ class StandardReimportIntegrationTest extends ExportIntegrationTestBase {
 
   private long mapBatch(Cookie cookie, byte[] book, String type, String sheet, int columns)
       throws Exception {
-    long id = uploadBatch(cookie, "standard.xlsx", book, type);
+    return mapUploaded(cookie, uploadBatch(cookie, "standard.xlsx", book, type), sheet, columns);
+  }
+
+  private long mapUploaded(Cookie cookie, long id, String sheet, int columns) throws Exception {
     String path = "/api/import-batches/" + id;
     assertThat(detail(cookie, id).get("selectedSheetName").asString()).isEqualTo(sheet);
     var suggestion =
@@ -238,8 +241,8 @@ class StandardReimportIntegrationTest extends ExportIntegrationTestBase {
     grantStepUp(cookie);
     var files = fullExport(cookie);
     byte[] book = files.get("reimport-v2/property-1.xlsx");
-    var rows = SpreadsheetParser.parse(book, "p.xlsx", "매물").find("매물").orElseThrow().rows();
-    assertThat(rows)
+    var original = SpreadsheetParser.parse(book, "p.xlsx", "매물").find("매물").orElseThrow();
+    assertThat(original.rows())
         .extracting(row -> row.cell(17))
         .containsExactlyInAnyOrder("SALE", "JEONSE", "MONTHLY");
     long batch = bringBackBatch(receiver, book, "PROPERTY", "매물", 22);
@@ -254,6 +257,28 @@ class StandardReimportIntegrationTest extends ExportIntegrationTestBase {
                 batch))
         .hasSize(3)
         .allSatisfy(reason -> assertThat(reason).contains("RECOVERY_MANAGER_REQUIRED"));
+
+    String url = "/api/import-batches/" + batch + "/failed-rows.csv?retry=true";
+    byte[] csv =
+        mockMvc
+            .perform(authedGet(url, receiver))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsByteArray();
+    var retry = SpreadsheetParser.parse(csv, "retry.csv", "Sheet1").find("Sheet1").orElseThrow();
+    assertThat(retry.headers()).isEqualTo(original.headers());
+    assertThat(retry.rows()).isEqualTo(original.rows());
+    long reuploaded =
+        mapUploaded(receiver, uploadBatch(receiver, "retry.csv", csv, "PROPERTY"), "Sheet1", 22);
+    var preview =
+        body(
+            mockMvc
+                .perform(authedGet("/api/import-batches/" + reuploaded + "/preview", receiver))
+                .andExpect(status().isOk()));
+    assertThat(preview.get("summary").get("recoveryManagerRequired").asBoolean()).isTrue();
+    executeBatch(receiver, reuploaded);
+    assertThat(detail(receiver, reuploaded).get("counts").get("failed").asInt()).isEqualTo(3);
     assertThat(
             jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM property WHERE office_id = ?",
