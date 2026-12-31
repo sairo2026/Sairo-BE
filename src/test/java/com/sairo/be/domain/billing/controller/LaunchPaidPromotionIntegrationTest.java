@@ -1968,6 +1968,129 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(v2.status(principal, null).consent().statement()).contains("이어지는 3개월은");
   }
 
+  @ParameterizedTest
+  @MethodSource("plansAndFirstPaymentTimes")
+  void pausingApplicationsPreservesBothV2ContractsAndAnUnresolvedCharge(
+      PlanCode plan, long monthly, long first, String unusedPaymentTime) throws Exception {
+    Instant start = databaseNow().minus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+    Instant boundary = start.plus(2, ChronoUnit.DAYS);
+    Instant end = boundary.plus(31, ChronoUnit.DAYS);
+    Instant pause = boundary.plus(1, ChronoUnit.HOURS);
+    seedPolicy(start, boundary, null);
+    publishPrices();
+    Owner prior = office();
+    Owner recent = office();
+    Owner pending = office();
+    LaunchPaidPromotionService v2 = serviceWithStatementVersion("V2");
+    Offer earlier = v2.status(prior.principal(), plan).offer();
+    PromotionStatus old =
+        txContract(v2, prior.principal(), contractRequest(earlier, true), "three-month");
+    assertThat(old.contract().freeMonths()).isEqualTo(3);
+    Offer stale = v2.status(pending.principal(), plan).offer();
+
+    Cookie proposer =
+        sessionOf(operator("Schedule proposer", OperatorRole.OPS, OperatorRole.BILLING));
+    Cookie approver = sessionOf(operator("Schedule approver", OperatorRole.BILLING));
+    stepUp(proposer);
+    stepUp(approver);
+    for (String action : List.of("SCHEDULE", "PAUSE")) {
+      String body =
+          policyBody(
+                  action,
+                  action.equals("SCHEDULE") ? boundary : pause,
+                  boundary,
+                  end,
+                  "TEST-REVISION-" + action)
+              .replace("\"freeMonthsAfterFirstPayment\":3", "\"freeMonthsAfterFirstPayment\":1");
+      long id =
+          json(post(OPS_POLICIES, body, proposer).andExpect(status().isCreated()).andReturn())
+              .get("id")
+              .asLong();
+      post(OPS_POLICIES + "/" + id + "/approve", body, approver).andExpect(status().isOk());
+    }
+    offsetClock.advanceTo(boundary.plusSeconds(5));
+    assertBusiness(
+        () -> txContract(v2, pending.principal(), contractRequest(stale, true), "stale-quote"),
+        ErrorCode.INVALID_TRANSITION);
+    Offer one = v2.status(recent.principal(), plan).offer();
+    assertThat(one.freeMonths()).isOne();
+    assertThat(one.freeBenefitAmountWon()).isEqualTo(monthly);
+    assertThat(one.firstPaymentBreakdown().totalAmount()).isEqualTo(first);
+    PromotionStatus current =
+        txContract(v2, recent.principal(), contractRequest(one, true), "one-month");
+    txConsent(v2, recent.principal(), consentRequest(current, true), "first-consent");
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    firstPayment(recent.principal());
+    String order = paymentGateway.charges().getLast().orderId();
+    long invoice =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM billing_invoice WHERE subscription_id = ?",
+            Long.class,
+            recent.subscriptionId());
+    Offer beforePause = v2.status(pending.principal(), plan).offer();
+
+    offsetClock.advanceTo(pause.plusSeconds(5));
+    LaunchPaidPromotionService restored = serviceWithStatementVersion("V2");
+    assertThat(restored.status(pending.principal(), plan).unavailableReason()).isEqualTo("PAUSED");
+    assertBusiness(
+        () -> txContract(restored, pending.principal(), contractRequest(beforePause, true), "late"),
+        ErrorCode.INVALID_TRANSITION);
+    assertThat(restored.status(recent.principal(), null).state())
+        .isEqualTo(State.PAYMENT_VERIFYING);
+    assertBusiness(() -> firstPayment(recent.principal()), ErrorCode.PAYMENT_VERIFYING);
+    assertThat(paymentGateway.charges()).hasSize(1);
+    Instant approved = pause.minusSeconds(1);
+    paymentGateway.resolve(order, PaymentStatus.SUCCEEDED, approved);
+    assertThat(chargeService.reconcile(invoice)).isPresent();
+    assertThat(chargeService.reconcile(invoice)).isEmpty();
+    assertThat(
+            count(
+                """
+                SELECT count(*) FROM billing_invoice i
+                  JOIN billing_launch_paid_promotion_benefit b ON b.first_invoice_id = i.id
+                 WHERE i.id = ? AND i.paid_at = ? AND i.billing_period_start < i.paid_at
+                   AND b.paid_period_starts_at = i.paid_at
+                   AND b.paid_period_ends_at = i.service_period_end
+                   AND b.free_months = 1
+                """,
+                invoice,
+                Timestamp.from(approved)))
+        .isOne();
+    assertThat(restored.status(recent.principal(), null).contract()).isEqualTo(current.contract());
+    assertThat(restored.status(recent.principal(), null).state()).isEqualTo(State.PAID_PERIOD);
+    PromotionStatus preserved = restored.status(prior.principal(), null);
+    assertThat(preserved.contract()).isEqualTo(old.contract());
+    txConsent(restored, prior.principal(), consentRequest(preserved, true), "earlier-consent");
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    firstPayment(prior.principal());
+    assertThat(paymentGateway.charges()).hasSize(2).allMatch(c -> c.amount() == first);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isEqualTo(2);
+    for (Owner o : List.of(prior, recent)) {
+      int months = o == prior ? 3 : 1;
+      assertThat(
+              count(
+                  "SELECT count(*) FROM billing_launch_paid_promotion_benefit WHERE office_id = ?"
+                      + " AND first_payment_amount_won = ? AND free_benefit_amount_won = ?",
+                  o.officeId(),
+                  first,
+                  monthly * months))
+          .isOne();
+      Instant paidStart =
+          jdbcTemplate
+              .queryForObject(
+                  "SELECT billing_period_start FROM billing_invoice WHERE subscription_id = ?",
+                  Timestamp.class,
+                  o.subscriptionId())
+              .toInstant();
+      if (o == recent) {
+        assertThat(paidStart).isBefore(approved);
+        paidStart = approved;
+      }
+      assertThat(currentPeriodEnd(o.subscriptionId()))
+          .isEqualTo(LaunchPaidPromotionSchedule.schedule(paidStart, months).freePeriodEndsAt());
+    }
+  }
+
   @Test
   void operatorsReviseThePolicyOnlyThroughAnIndependentApproval() throws Exception {
     Instant start = databaseNow().minus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
