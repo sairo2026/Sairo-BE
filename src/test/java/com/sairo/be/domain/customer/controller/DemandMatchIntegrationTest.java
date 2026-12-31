@@ -29,6 +29,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -613,27 +614,7 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
         .executeWithoutResult(
             status -> {
               status.setRollbackOnly();
-              jdbcTemplate.update(
-                  """
-                  WITH merged AS (
-                      INSERT INTO customer (office_id, name, managing_membership_id,
-                                            data_source, data_purpose, retention_until)
-                      SELECT ?, '합친 고객 ' || g, ?, 'test', 'test', current_date + 30
-                      FROM generate_series(1, 50) g RETURNING id), logged AS (
-                      INSERT INTO customer_merge_log (primary_customer_id, merged_customer_id,
-                                                      executed_by_membership_id)
-                      SELECT ?, id, ? FROM merged)
-                  INSERT INTO customer_demand_condition (customer_id, deal_type)
-                  SELECT merged.id, 'SALE' FROM generate_series(1, 400), merged
-                  """,
-                  office,
-                  manager,
-                  root,
-                  manager);
-              for (String table :
-                  List.of("customer", "customer_merge_log", "customer_demand_condition")) {
-                jdbcTemplate.execute("ANALYZE " + table);
-              }
+              seedMergedConditions(root);
               var reads =
                   TableReads.of(
                       jdbcTemplate,
@@ -651,6 +632,96 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
                   .as("%s", reads)
                   .isLessThanOrEqualTo(5L * MATCH_SCAN_ROWS);
             });
+  }
+
+  private void seedMergedConditions(long root) {
+    jdbcTemplate.update(
+        """
+        WITH merged AS (
+            INSERT INTO customer (office_id, name, managing_membership_id,
+                                  data_source, data_purpose, retention_until)
+            SELECT ?, '합친 고객 ' || g, ?, 'test', 'test', current_date + 30
+            FROM generate_series(1, 50) g RETURNING id), logged AS (
+            INSERT INTO customer_merge_log (primary_customer_id, merged_customer_id,
+                                            executed_by_membership_id)
+            SELECT ?, id, ? FROM merged)
+        INSERT INTO customer_demand_condition (customer_id, deal_type)
+        SELECT merged.id, 'SALE' FROM generate_series(1, 400), merged
+        """,
+        office,
+        manager,
+        root,
+        manager);
+    for (String table : List.of("customer", "customer_merge_log", "customer_demand_condition")) {
+      jdbcTemplate.execute("ANALYZE " + table);
+    }
+  }
+
+  @Test
+  void 같은_대표로_합쳐지는_조건은_경계와_매칭과_대표_조회까지_전체_읽기_상한을_지킨다() throws Exception {
+    long target = property("매물", "서울 마포구 1", null, null);
+    insertOffer(target, "SALE", "AVAILABLE", 100L, null, null);
+    long root = createCustomer(cookie, "남의 고객", null, manager);
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              seedMergedConditions(root);
+              searchRepository.limitTime(3_000);
+              var bounds = new ArrayList<TableReads>();
+              boolean withoutOffice = measured(bounds, matchRepository::hasConditionsWithoutOffice);
+              var matches = new ArrayList<TableReads>();
+              var customers = new ArrayList<TableReads>();
+              // 같은 대표로 합쳐져 다음 구간으로 넘어갈 때는 마지막 후보부터 이어 읽는다.
+              Long cursor = null;
+              for (int i = 0; i < MATCH_SCAN_ROWS / WINDOW; i++) {
+                Long after = cursor;
+                long through =
+                    measured(
+                        bounds,
+                        () ->
+                            matchRepository
+                                .conditionWindowEnd(office, after, WINDOW, withoutOffice)
+                                .orElseThrow());
+                var rows =
+                    measured(
+                        matches,
+                        () ->
+                            matchRepository.findConditions(
+                                office, target, after, through, 26, withoutOffice));
+                assertThat(rows).hasSize(26);
+                var ids =
+                    rows.stream().map(row -> row.condition().customerId()).distinct().toList();
+                var resolved =
+                    measured(
+                        customers, () -> matchRepository.findActiveFinalCustomers(office, ids));
+                assertThat(resolved).hasSize(ids.size());
+                assertThat(resolved.values())
+                    .extracting(DemandMatchRepository.FinalCustomer::customerId)
+                    .containsOnly(root);
+                cursor = rows.getLast().condition().conditionId();
+              }
+              // 각 단계까지 누적한 수치에 같은 상한을 적용해 초과 시점을 구분한다.
+              long endReads = readRows(bounds);
+              long matchedReads = endReads + readRows(matches);
+              assertThat(endReads).isLessThanOrEqualTo(5L * MATCH_SCAN_ROWS);
+              assertThat(matchedReads).isLessThanOrEqualTo(5L * MATCH_SCAN_ROWS);
+              assertThat(matchedReads + readRows(customers))
+                  .isLessThanOrEqualTo(5L * MATCH_SCAN_ROWS);
+            });
+  }
+
+  private <T> T measured(List<TableReads> samples, Supplier<T> lookup) {
+    var result = new ArrayList<T>(1);
+    samples.add(TableReads.of(jdbcTemplate, () -> result.add(lookup.get())));
+    return result.getFirst();
+  }
+
+  private static long readRows(List<TableReads> samples) {
+    return samples.stream()
+        .flatMap(reads -> reads.rows().values().stream())
+        .mapToLong(Long::longValue)
+        .sum();
   }
 
   @Test
