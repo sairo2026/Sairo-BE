@@ -378,8 +378,11 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).isEmpty();
 
     firstPayment(principal);
+    Cookie activeSession =
+        sessions.cookie(
+            sessions.createMemberSession(principal, offsetClock.instant(), offsetClock.instant()));
     mockMvc
-        .perform(get("/api/subscriptions/seat-capacity").cookie(office.session()))
+        .perform(get("/api/subscriptions/seat-capacity").cookie(activeSession))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.contractStatus").value("ACTIVE"))
         .andExpect(jsonPath("$.planCode").value(plan.name()))
@@ -1219,6 +1222,9 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
 
     paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
     if (throughApi) {
+      Cookie activeSession =
+          sessions.cookie(
+              sessions.createMemberSession(principal, offsetClock.instant(), offsetClock.instant()));
       var current = subscriptionCurrent.current(principal);
       assertThat(current.canRetryPayment()).isTrue();
       assertThat(current.latestInvoice().invoiceId()).isEqualTo(invoiceId);
@@ -1226,12 +1232,12 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
       assertThat(current.outstandingAmount()).isEqualTo(39000);
       String endpoint = "/api/subscriptions/retry-payment/confirmed";
       String body = "{\"invoiceId\":%d,\"amount\":%d}";
-      post(endpoint, body.formatted(invoiceId, 39001), office.session())
+      post(endpoint, body.formatted(invoiceId, 39001), activeSession)
           .andExpect(status().isConflict());
       assertThat(paymentGateway.charges()).hasSize(2);
-      post(endpoint, body.formatted(invoiceId, 39000), office.session()).andExpect(status().isOk());
+      post(endpoint, body.formatted(invoiceId, 39000), activeSession).andExpect(status().isOk());
       assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isFalse();
-      post(endpoint, body.formatted(invoiceId, 39000), office.session())
+      post(endpoint, body.formatted(invoiceId, 39000), activeSession)
           .andExpect(status().isConflict());
     } else {
       chargeService.charge(invoiceId);
