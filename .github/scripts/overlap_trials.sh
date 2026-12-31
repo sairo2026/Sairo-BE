@@ -601,10 +601,14 @@ SQL
     done
   fi
   if [[ "$DIAGNOSTICS" == "true" ]]; then
-    psql -X -d "sairo_trial_${index}" -c 'CREATE EXTENSION IF NOT EXISTS pageinspect' > /dev/null
+    psql -X -v ON_ERROR_STOP=1 -d "sairo_trial_$index" -c 'CREATE EXTENSION IF NOT EXISTS pageinspect' > /dev/null || exit 1
     (
       while true; do
-        psql -X -At -F, -d "sairo_trial_${index}" -c "SELECT (extract(epoch from clock_timestamp()) * 1000)::bigint, (gin_metapage_info(get_raw_page('ix_customer_name_trgm', 0))).n_pending_pages, (gin_metapage_info(get_raw_page('ix_customer_name_trgm', 0))).n_pending_heap_tuples" >> "$result/gin-pending.csv" 2>/dev/null
+        psql -X -At -F, -v ON_ERROR_STOP=1 -d "sairo_trial_$index" -c "
+          SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint,
+                 info.n_pending_pages, info.n_pending_tuples
+          FROM gin_metapage_info(get_raw_page('ix_customer_name_trgm', 0)) AS info" \
+          >> "$result/gin-pending.csv" 2>> "$result/gin-pending-error.txt" || exit 1
         sleep 1
       done
     ) &
@@ -658,6 +662,11 @@ SQL
     kill "$pending_sampler" 2>/dev/null || true
     wait "$pending_sampler" 2>/dev/null || true
     unset pending_sampler
+    if ! awk -F, 'NF != 3 || $1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/ { invalid=1 }
+                  END { exit !(NR >= 2 && !invalid) }' "$result/gin-pending.csv"; then
+      echo 'Missing or malformed GIN pending-list samples.' >&2
+      status=1
+    fi
   fi
   printf '%s\n' "$code" > "$result/exit-code.txt"
   if [[ -n "$cap_root" ]]; then
