@@ -1,0 +1,43 @@
+name: Isolated package reproduction
+on:
+  push:
+    branches: ["work-0103/be-isolate"]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      digest: ${{ steps.binary.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78
+        with:
+          distribution: temurin
+          java-version: "21.0.13.1+2"
+          cache: gradle
+      - run: |
+          shellcheck deploy/scripts/{rebuild-package,package-digest}.sh deploy/scripts/tests/test_rebuild_package.sh
+          bash deploy/scripts/tests/test_rebuild_package.sh
+          python3 -B deploy/scripts/tests/test_change_window.py
+      - id: binary
+        run: |
+          bash deploy/scripts/run-ci-gradle.sh bootJar --no-daemon
+          bash deploy/scripts/package-digest.sh candidate
+  rebuild:
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - env:
+          EXPECTED: ${{ needs.package.outputs.digest }}
+        run: |
+          set -euo pipefail
+          bash deploy/scripts/rebuild-package.sh "$GITHUB_SHA" "$EXPECTED"
+          test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "sairo-be:$GITHUB_SHA")" = "$GITHUB_SHA"

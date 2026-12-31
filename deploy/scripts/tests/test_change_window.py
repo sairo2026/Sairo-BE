@@ -121,6 +121,23 @@ class ReleaseWindowTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             require(self.created, (self.created, self.created), 0)
 
+    def test_only_the_fresh_publish_runner_can_obtain_a_role(self):
+        root = Path(__file__).resolve().parents[3]
+        workflow = (root / ".github/workflows/deploy.yml").read_text(encoding="utf8")
+        package, publish = workflow.split("\n  publish:\n")
+        self.assertNotIn("id-token:", package)
+        self.assertNotIn("aws-actions/", package)
+        self.assertIn("needs: package", publish)
+        self.assertEqual(publish.count("id-token: write"), 1)
+        self.assertNotIn("run-ci-gradle.sh", publish)
+        self.assertNotIn("upload-artifact", workflow)
+        self.assertIn("package-digest.sh candidate", package)
+        self.assertIn("package-digest.sh fallback", package)
+        self.assertEqual(publish.count("rebuild-package.sh"), 2)
+        self.assertLess(publish.rindex("rebuild-package.sh"), publish.index("configure-aws-credentials"))
+        self.assertLess(publish.index("before isolated reconstruction"), publish.index("rebuild-package.sh"))
+        self.assertNotIn("docker build ", publish)
+
     def test_publication_and_command_have_a_final_check(self):
         root = Path(__file__).resolve().parents[3]
         workflow = (root / ".github/workflows/deploy.yml").read_text(encoding="utf8").splitlines()
