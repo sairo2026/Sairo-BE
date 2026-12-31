@@ -72,17 +72,18 @@ public class UnapprovedOfficeCharges {
         FROM subscription s
         JOIN office_registration r ON r.resulting_office_id = s.office_id
        CROSS JOIN LATERAL (
-             SELECT s.id IN ("""
+             SELECT s.id IN (\
+      """
           + HeldChargeOrders.HELD_SUBSCRIPTIONS
           + """
-             ) OR EXISTS (
-                 SELECT 1 FROM billing_charge_attempt a
-                   JOIN billing_invoice i ON i.id = a.invoice_id
-                  WHERE i.subscription_id = s.id
-                    AND a.result IN ('PROCESSING', 'VERIFYING')) AS pending) orders
-       WHERE r.status = 'REVOKED' AND (s.status <> 'ENDED' OR orders.pending)
-         AND NOT billing_internal_test_office(s.office_id)
-      """;
+                 ) OR EXISTS (
+                     SELECT 1 FROM billing_charge_attempt a
+                       JOIN billing_invoice i ON i.id = a.invoice_id
+                      WHERE i.subscription_id = s.id
+                        AND a.result IN ('PROCESSING', 'VERIFYING')) AS pending) orders
+           WHERE r.status = 'REVOKED' AND (s.status <> 'ENDED' OR orders.pending)
+             AND NOT billing_internal_test_office(s.office_id)
+          """;
 
   private static final Map<String, Object> REVOKED_PARAMS =
       Map.of(
@@ -153,26 +154,36 @@ public class UnapprovedOfficeCharges {
         .ifPresent(this::insertIncident);
   }
 
-  public boolean recover(long incidentId, Instant now) {
+  /** 인증 취소가 계속된 사무소는 닫지 않는다. 해제한 건만 같은 문장에서 복구 통지를 등록한다. */
+  public int recover(long incidentId, Instant now, String job, String key) {
     return jdbcClient
-            .sql(
-                """
-                UPDATE incident_log SET status = 'RECOVERED', recovered_at = :now,
-                       summary = COALESCE(summary, '') || CAST(:recovery AS text)
-                 WHERE id = :id AND status IN ('DETECTED', 'CONFIRMED', 'RESPONDING')
-                   AND NOT EXISTS (
-                       SELECT 1 FROM ("""
-                    + REVOKED
-                    + """
+        .sql(
+            """
+            WITH closed AS (
+            UPDATE incident_log SET status = 'RECOVERED', recovered_at = :now,
+                   summary = COALESCE(summary, '') || CAST(:recovery AS text)
+             WHERE id = :id AND status IN ('DETECTED', 'CONFIRMED', 'RESPONDING')
+               AND NOT EXISTS (
+                   SELECT 1 FROM (\
+            """
+                + REVOKED
+                + """
                        ) revoked WHERE incident_log.title = CAST(:title AS text) || revoked.office_id)
+                RETURNING id)
+                INSERT INTO system_job_run (job_name, idempotency_key, status, scheduled_at,
+                    started_at, error_code)
+                SELECT CAST(:job AS text), CAST(:key AS text), 'FAILED',
+                       CAST(:now AS timestamptz), CAST(:now AS timestamptz), 'RECOVERY_MAIL_PENDING'
+                  FROM closed
                 """)
-            .params(REVOKED_PARAMS)
-            .param("now", Timestamp.from(now))
-            .param("recovery", ReconciliationAlertService.AUTO_RECOVERED)
-            .param("id", incidentId)
-            .param("title", ReconciliationAlertService.REVOKED_OFFICE_TITLE)
-            .update()
-        > 0;
+        .params(REVOKED_PARAMS)
+        .param("now", Timestamp.from(now))
+        .param("recovery", ReconciliationAlertService.AUTO_RECOVERED)
+        .param("id", incidentId)
+        .param("title", ReconciliationAlertService.REVOKED_OFFICE_TITLE)
+        .param("job", job)
+        .param("key", key)
+        .update();
   }
 
   private void insertIncident(RevokedOffice revoked) {

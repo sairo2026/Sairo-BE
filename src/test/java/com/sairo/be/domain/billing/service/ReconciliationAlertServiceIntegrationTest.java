@@ -14,6 +14,8 @@ import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.repository.OfficeMembershipRepository;
 import com.sairo.be.domain.office.repository.OfficeRepository;
 import com.sairo.be.global.port.MailDeliveryException;
+import com.sairo.be.global.port.MailSender;
+import com.sairo.be.global.port.MailSender.MailMessage;
 import com.sairo.be.global.port.PaymentGatewayRouter;
 import com.sairo.be.global.port.stub.StubMailSender;
 import com.sairo.be.support.AuthIntegrationTestBase;
@@ -24,11 +26,14 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
@@ -202,6 +207,210 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
     assertThat(jobRunService.rerunFailed(key, sends::incrementAndGet))
         .isEqualTo(SystemJobRunService.RerunOutcome.NOT_STARTED);
     assertThat(sends.get()).isEqualTo(1);
+  }
+
+  @Test
+  void 중복을_막는_발송_수단은_결과를_모르는_알림을_같은_키로_다시_보낸다() {
+    entry("AMOUNT_MISMATCH", "ORDER-SAMEKEY", null, 33_000, 30_000);
+    MailFake mail = new MailFake(true);
+    ReconciliationAlertService alerts = mailing(mail);
+    mail.failure = MailDeliveryException.uncertainProviderOutcome("RESEND_500");
+
+    assertThat(alerts.scan(NOW).sent()).isZero();
+    mail.failure = null;
+    assertThat(alerts.scan(NOW.plusSeconds(1)).sent()).isEqualTo(1);
+
+    assertThat(mail.attempted).hasSize(2);
+    assertThat(mail.attempted.get(0).idempotencyKey())
+        .isNotBlank()
+        .isEqualTo(mail.attempted.get(1).idempotencyKey());
+  }
+
+  @Test
+  void 같은_키가_이미_쓰였다는_응답이면_그_주기에는_다시_보내지_않는다() {
+    entry("AMOUNT_MISMATCH", "ORDER-USEDKEY", null, 33_000, 30_000);
+    MailFake mail = new MailFake(true);
+    ReconciliationAlertService alerts = mailing(mail);
+    mail.failure = new MailDeliveryException(false, true, "RESEND_409");
+
+    alerts.scan(NOW);
+    alerts.scan(NOW.plusSeconds(1));
+
+    assertThat(mail.attempted).hasSize(1);
+  }
+
+  @Test
+  void 복구_메일이_실패하면_간격을_늘려_정해진_횟수까지만_다시_보낸다() {
+    MailFake mail = new MailFake(false);
+    ReconciliationAlertService alerts = openedThenCleared("ORDER-RETRY", mail);
+    mail.failure = new MailDeliveryException(false, true, "SES_THROTTLED");
+
+    Instant at = NOW.plus(Duration.ofMinutes(10));
+    assertThat(alerts.scan(at).recovered()).isEqualTo(1);
+    assertThat(openIncidents()).isZero();
+    recoveryStartedAt(at);
+    alerts.scan(at.plus(Duration.ofMinutes(4)));
+    assertThat(mail.recoveries()).hasSize(1);
+    for (int retry = 1; retry < 12; retry++) {
+      at = at.plus(Duration.ofMinutes(5L * Math.min(retry, 7)));
+      alerts.scan(at);
+      recoveryStartedAt(at);
+    }
+
+    assertThat(mail.recoveries()).hasSize(ReconciliationAlertService.RECOVERY_MAIL_ATTEMPTS);
+  }
+
+  @Test
+  void 실패한_복구_메일은_다음_점검에서_한_번만_나간다() {
+    MailFake mail = new MailFake(false);
+    ReconciliationAlertService alerts = openedThenCleared("ORDER-LATER", mail);
+    mail.failure = new MailDeliveryException(false, true, "SES_THROTTLED");
+    Instant at = NOW.plus(Duration.ofMinutes(10));
+    alerts.scan(at);
+    recoveryStartedAt(at);
+    mail.failure = null;
+
+    alerts.scan(at.plus(Duration.ofMinutes(5)));
+    alerts.scan(at.plus(Duration.ofMinutes(30)));
+
+    assertThat(mail.recoveries()).hasSize(2);
+    assertThat(mail.recoveries().get(1).body()).contains("ORDER-LATER");
+    assertThat(recoveryStatus()).isEqualTo("SUCCESS");
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void 결과를_모르는_복구_메일은_중복을_막을_수_있을_때만_같은_키로_다시_보낸다(boolean idempotent) {
+    MailFake mail = new MailFake(idempotent);
+    ReconciliationAlertService alerts = openedThenCleared("ORDER-UNSURE", mail);
+    mail.failure = MailDeliveryException.uncertainProviderOutcome("MAIL_500");
+    Instant at = NOW.plus(Duration.ofMinutes(10));
+    alerts.scan(at);
+    recoveryStartedAt(at);
+    mail.failure = null;
+
+    alerts.scan(at.plus(Duration.ofMinutes(10)));
+
+    assertThat(mail.recoveries()).hasSize(idempotent ? 2 : 1);
+    assertThat(mail.recoveries())
+        .extracting(MailMessage::idempotencyKey)
+        .containsOnly(mail.recoveries().getFirst().idempotencyKey());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void 보내다_멈춘_복구_메일은_중복을_막을_수_있을_때만_다시_보낸다(boolean idempotent) {
+    MailFake mail = new MailFake(idempotent);
+    ReconciliationAlertService alerts = openedThenCleared("ORDER-CRASH", mail);
+    mail.failure = new MailDeliveryException(false, true, "MAIL_429");
+    Instant at = NOW.plus(Duration.ofMinutes(10));
+    alerts.scan(at);
+    jdbcTemplate.update(
+        "UPDATE system_job_run SET status = 'RUNNING', error_code = NULL, finished_at = NULL,"
+            + " started_at = ? WHERE job_name = 'billing-reconciliation-recovery'",
+        Timestamp.from(at));
+    mail.failure = null;
+
+    alerts.scan(at.plus(Duration.ofMinutes(10)));
+    assertThat(mail.recoveries()).hasSize(1);
+    alerts.scan(at.plus(Duration.ofMinutes(20)));
+
+    assertThat(mail.recoveries()).hasSize(idempotent ? 2 : 1);
+    assertThat(recoveryStatus()).isEqualTo(idempotent ? "SUCCESS" : "FAILED");
+  }
+
+  @Test
+  void 메일_주소가_없던_동안_닫힌_장애_건의_복구는_주소가_생긴_뒤_보낸다() {
+    MailFake mail = new MailFake(false);
+    openedThenCleared("ORDER-NOADDR", mail);
+    new ReconciliationAlertService(jdbcClient, jobRunService, router, mail, "")
+        .scan(NOW.plus(Duration.ofMinutes(10)));
+    assertThat(openIncidents()).isZero();
+    assertThat(mail.recoveries()).isEmpty();
+
+    mailing(mail).scan(NOW.plus(Duration.ofMinutes(20)));
+
+    assertThat(mail.recoveries()).hasSize(1);
+  }
+
+  @Test
+  void 복구_발송_대기를_저장하지_못하면_장애_건도_닫지_않는다() {
+    MailFake mail = new MailFake(false);
+    ReconciliationAlertService alerts = openedThenCleared("ORDER-ATOMIC", mail);
+    Instant at = NOW.plus(Duration.ofMinutes(10));
+    long incident =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM incident_log WHERE title LIKE '%ORDER-ATOMIC%'", Long.class);
+    jdbcTemplate.update(
+        "INSERT INTO system_job_run (job_name, idempotency_key, status) VALUES"
+            + " ('billing-reconciliation-recovery', ?, 'SUCCESS')",
+        "recon-recovery:" + incident + ":" + at.toEpochMilli());
+
+    assertThat(alerts.scan(at).recovered()).isZero();
+    assertThat(openIncidents()).isEqualTo(1);
+    assertThat(mail.recoveries()).isEmpty();
+
+    assertThat(alerts.scan(at.plusSeconds(1)).recovered()).isEqualTo(1);
+    assertThat(mail.recoveries()).hasSize(1);
+  }
+
+  private static final class MailFake implements MailSender {
+
+    private final boolean idempotent;
+    private final List<MailMessage> attempted = new ArrayList<>();
+    private MailDeliveryException failure;
+
+    private MailFake(boolean idempotent) {
+      this.idempotent = idempotent;
+    }
+
+    @Override
+    public void send(MailMessage message) {
+      attempted.add(message);
+      if (failure != null) {
+        throw failure;
+      }
+    }
+
+    @Override
+    public boolean supportsIdempotency() {
+      return idempotent;
+    }
+
+    private List<MailMessage> recoveries() {
+      return attempted.stream().filter(mail -> mail.subject().contains("복구")).toList();
+    }
+  }
+
+  private ReconciliationAlertService mailing(MailSender sender) {
+    return new ReconciliationAlertService(
+        jdbcClient, jobRunService, router, sender, "ops@sairo.test");
+  }
+
+  private ReconciliationAlertService openedThenCleared(String orderId, MailSender sender) {
+    long id = entry("AMOUNT_MISMATCH", orderId, null, 33_000, 30_000);
+    ReconciliationAlertService alerts = mailing(sender);
+    alerts.scan(NOW);
+    assertThat(openIncidents()).isEqualTo(1);
+    jdbcTemplate.update(
+        "UPDATE billing_reconciliation_entry SET resolved_at = ?, difference_reason = 'x',"
+            + " resolution_evidence = 'y' WHERE id = ?",
+        Timestamp.from(NOW),
+        id);
+    return alerts;
+  }
+
+  private void recoveryStartedAt(Instant at) {
+    jdbcTemplate.update(
+        "UPDATE system_job_run SET started_at = ? WHERE job_name ="
+            + " 'billing-reconciliation-recovery'",
+        Timestamp.from(at));
+  }
+
+  private String recoveryStatus() {
+    return jdbcTemplate.queryForObject(
+        "SELECT status FROM system_job_run WHERE job_name = 'billing-reconciliation-recovery'",
+        String.class);
   }
 
   @Test

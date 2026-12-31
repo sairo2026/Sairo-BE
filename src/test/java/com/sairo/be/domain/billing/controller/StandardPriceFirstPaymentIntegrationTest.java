@@ -3,6 +3,10 @@ package com.sairo.be.domain.billing.controller;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -109,6 +113,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.core.env.Environment;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -227,7 +232,8 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   @Autowired private TransactionTemplate transactionTemplate;
 
   @Autowired
-  @Qualifier("billingKeyCipher") private TextCipher billingKeyCipher;
+  @Qualifier("billingKeyCipher")
+  private TextCipher billingKeyCipher;
 
   private final Object[] originalGuard = new Object[4];
   private Object originalConversionEnabled;
@@ -1667,6 +1673,117 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     } else {
       assertThat(recovered).contains("발생 후 복구", "첫 결제 승인이 늦게 확인돼");
     }
+  }
+
+  @Test
+  void anAlertSkippedForAMissingAddressDoesNotCountAsAnnounced() {
+    Office office = readyToPay();
+    approvedAfter(office, Duration.ofDays(34));
+    new ReconciliationAlertService(
+            jdbcClient,
+            jobRuns,
+            paymentGatewayRouter,
+            message -> {
+              throw new AssertionError(message);
+            },
+            "")
+        .scan(clock.instant());
+    end(office);
+    List<MailMessage> mails = new ArrayList<>();
+
+    alertsMailing(mails::add).scan(clock.instant());
+
+    onlyStoppedIncident(office, "RECOVERED");
+    assertThat(stoppedMails(mails)).hasSize(1);
+    assertThat(stoppedMails(mails).getFirst()).contains("발생 후 복구", "자동 갱신을 멈췄던 건입니다");
+  }
+
+  @Test
+  void anOlderRunRecordThatMayHaveSkippedTheMailDoesNotCountAsAnnounced() {
+    Office office = readyToPay();
+    approvedAfter(office, Duration.ofDays(34));
+    long incident = onlyStoppedIncident(office, "DETECTED");
+    jdbcTemplate.update(
+        "INSERT INTO system_job_run (job_name, idempotency_key, status) VALUES"
+            + " ('billing-reconciliation-alert', ?, 'SUCCESS')",
+        "recon-alert:LATE_FIRST_PAYMENT_RENEWAL_STOPPED:subscription:"
+            + office.subscriptionId()
+            + ":HIGH:"
+            + incident
+            + ":1");
+    end(office);
+    List<MailMessage> mails = new ArrayList<>();
+
+    alertsMailing(mails::add).scan(clock.instant());
+
+    assertThat(stoppedMails(mails)).hasSize(1);
+    assertThat(stoppedMails(mails).getFirst()).contains("발생 후 복구", "자동 갱신을 멈췄던 건입니다");
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aStoppedRenewalKeepsItsReasonEvenWhenTheSummaryWasEdited(boolean cleared) {
+    Office office = readyToPay();
+    approvedAfter(office, Duration.ofDays(34));
+    jdbcTemplate.update(
+        "UPDATE incident_log SET summary = ? WHERE id = ?",
+        cleared ? null : "고객 확인 중",
+        onlyStoppedIncident(office, "DETECTED"));
+    end(office);
+    List<MailMessage> mails = new ArrayList<>();
+
+    alertsMailing(mails::add).scan(clock.instant());
+
+    assertThat(stoppedMails(mails)).hasSize(1);
+    String recovered = stoppedMails(mails).getFirst();
+    assertThat(recovered).contains("자동 갱신을 멈췄던 건입니다").doesNotContain("null");
+    if (!cleared) {
+      assertThat(recovered).contains("고객 확인 중");
+    }
+  }
+
+  @Test
+  void anUnreadableMailHistoryLeavesThatIncidentOpenAndStillRecoversTheRest() {
+    Office office = readyToPay();
+    approvedAfter(office, Duration.ofDays(34));
+    onlyStoppedIncident(office, "DETECTED");
+    end(office);
+    String other = "[대사경보] AMOUNT_MISMATCH:order:cleared";
+    jdbcTemplate.update(
+        "INSERT INTO incident_log (title, affected_services, status, detected_at)"
+            + " VALUES (?, ?, 'DETECTED', ?)",
+        other,
+        ReconciliationAlertService.AFFECTED_SERVICES,
+        Timestamp.from(clock.instant()));
+    JdbcClient unreadable = mock(JdbcClient.class, delegatesTo(jdbcClient));
+    doThrow(new QueryTimeoutException("history"))
+        .when(unreadable)
+        .sql(contains("idempotency_key = :delivered"));
+    List<MailMessage> mails = new ArrayList<>();
+
+    new ReconciliationAlertService(
+            unreadable, jobRuns, paymentGatewayRouter, mails::add, "ops@example.invalid")
+        .scan(clock.instant());
+
+    onlyStoppedIncident(office, "DETECTED");
+    assertThat(stoppedMails(mails)).isEmpty();
+    assertThat(
+            count(
+                "SELECT count(*) FROM incident_log WHERE title = ? AND status = 'RECOVERED'",
+                other))
+        .isEqualTo(1);
+
+    alertsMailing(mails::add).scan(clock.instant());
+
+    onlyStoppedIncident(office, "RECOVERED");
+    assertThat(stoppedMails(mails)).hasSize(1);
+  }
+
+  private void end(Office office) {
+    jdbcTemplate.update(
+        "UPDATE subscription SET status = 'ENDED', ended_at = ? WHERE id = ?",
+        Timestamp.from(clock.instant()),
+        office.subscriptionId());
   }
 
   private ReconciliationAlertService alertsMailing(MailSender sender) {
