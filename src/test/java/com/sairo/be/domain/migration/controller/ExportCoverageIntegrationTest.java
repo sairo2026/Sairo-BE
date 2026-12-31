@@ -167,6 +167,8 @@ class ExportCoverageIntegrationTest extends ExportIntegrationTestBase {
           "system_job_run",
           "terms_agreement",
           "work_assignment_event",
+          // 대표가 별도 이력 API로 조회하는 업무 절차 정보다. 고객·매물 원자료는 기존 반환 범위에 남는다.
+          "work_edit_event",
           "work_share");
 
   private static Set<String> exported() {

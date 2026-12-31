@@ -1,5 +1,6 @@
 package com.sairo.be.domain.property.service;
 
+import com.sairo.be.domain.office.service.WorkEditService;
 import com.sairo.be.domain.property.dto.response.PropertyUpdateResponse;
 import com.sairo.be.domain.property.entity.EntityLifecycleEvent;
 import com.sairo.be.domain.property.entity.Property;
@@ -20,6 +21,7 @@ import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.port.ApplyGrantPort;
 import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
@@ -44,6 +46,8 @@ public class PropertyLifecycleService {
   private final ManagingMemberDirectory managingMemberDirectory;
   private final ObjectStorage objectStorage;
   private final ApplyGrantPort applyGrants;
+  private final OfficeMembershipLock officeLock;
+  private final WorkEditService edits;
   private final Clock clock;
 
   public PropertyLifecycleService(
@@ -57,6 +61,8 @@ public class PropertyLifecycleService {
       ManagingMemberDirectory managingMemberDirectory,
       ObjectStorage objectStorage,
       ApplyGrantPort applyGrants,
+      OfficeMembershipLock officeLock,
+      WorkEditService edits,
       Clock clock) {
     this.propertyRepository = propertyRepository;
     this.archiveRepository = archiveRepository;
@@ -68,12 +74,17 @@ public class PropertyLifecycleService {
     this.managingMemberDirectory = managingMemberDirectory;
     this.objectStorage = objectStorage;
     this.applyGrants = applyGrants;
+    this.officeLock = officeLock;
+    this.edits = edits;
     this.clock = clock;
   }
 
   @Transactional
   public void delete(StaffPrincipal principal, Long propertyId, Long expectedVersion) {
+    officeLock.lockShared(principal.officeId());
     Property property = guard.lockProperty(principal.officeId(), propertyId);
+    edits.requireEditor(
+        principal, "PROPERTY", propertyId, property.getManagingMembershipId(), true);
     if (expectedVersion != null) {
       guard.requireVersion(property, expectedVersion);
     }
@@ -106,7 +117,10 @@ public class PropertyLifecycleService {
   @Transactional
   public PropertyUpdateResponse restore(
       StaffPrincipal principal, Long propertyId, Long expectedVersion) {
+    officeLock.lockShared(principal.officeId());
     Property property = guard.lockProperty(principal.officeId(), propertyId);
+    edits.requireEditor(
+        principal, "PROPERTY", propertyId, property.getManagingMembershipId(), true);
     if (expectedVersion != null) {
       guard.requireVersion(property, expectedVersion);
     }
@@ -140,7 +154,10 @@ public class PropertyLifecycleService {
 
   private CategoryChange applyCategory(
       StaffPrincipal principal, Long propertyId, long expectedVersion, Long newCategoryId) {
+    officeLock.lockShared(principal.officeId());
     Property property = guard.lockProperty(principal.officeId(), propertyId);
+    edits.requireEditor(
+        principal, "PROPERTY", propertyId, property.getManagingMembershipId(), true);
     guard.requireNotArchived(property);
     guard.requireVersion(property, expectedVersion);
     PropertyCategory target = guard.requireUsableCategory(principal.officeId(), newCategoryId);

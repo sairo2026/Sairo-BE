@@ -84,7 +84,7 @@ public class WorkShareService {
     List<Long> desired = WorkInput.longs(body, "membershipIds", false);
     List<Long> expected = WorkInput.expectedShareMembers(body);
     officeLock.lockShared(principal.officeId());
-    requireCaller(principal);
+    Member caller = requireCaller(principal);
     Target target =
         repository
             .lock(principal.officeId(), type, targetId)
@@ -102,8 +102,20 @@ public class WorkShareService {
           });
     }
     List<Long> current = repository.shareMembers(principal.officeId(), type, targetId);
+    boolean delegated =
+        !"TASK".equals(type)
+            && !"OWNER".equals(caller.role())
+            && !principal.membershipId().equals(target.assignee());
+    if (delegated && !current.contains(principal.membershipId())) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
     if (!Set.copyOf(current).equals(Set.copyOf(expected))) {
       throw new BusinessException(ErrorCode.VERSION_CONFLICT);
+    }
+    if (delegated
+        && current.stream()
+            .anyMatch(id -> !id.equals(principal.membershipId()) && !desired.contains(id))) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
     }
     requireShareable(principal, desired);
     Instant now = clock.instant();
@@ -209,8 +221,8 @@ public class WorkShareService {
             typed ? targetId : null));
   }
 
-  private void requireCaller(StaffPrincipal principal) {
-    repository
+  private Member requireCaller(StaffPrincipal principal) {
+    return repository
         .member(principal.officeId(), principal.membershipId())
         .filter(Member::agentOrOwner)
         .orElseThrow(() -> new BusinessException(ErrorCode.FORBIDDEN));

@@ -806,6 +806,34 @@ esac
 for version in $import_tail; do
     expect_sql t migrator < "$workdir/verify-v$version.sql"
 done
+edit_version=$(migrator -c "SELECT version FROM public.flyway_schema_history WHERE success AND version = '146'")
+if [[ "$edit_version" == 146 ]]; then
+    [[ "$import_tail" == *145 ]]
+    expect_sql t migrator < "$workdir/verify-v146.sql"
+    migrator -c 'GRANT DELETE ON TABLE public.work_edit_event TO sairo_member_runtime'
+    expect_sql f migrator < "$workdir/verify-v146.sql"
+    migrator < "$workdir/apply-v146.sql"
+    expect_sql t migrator < "$workdir/verify-v146.sql"
+    [[ $(sql sairo_member_runtime isolated-member -c "
+        INSERT INTO public.work_edit_event (office_id, target_type, target_id, version, actor_membership_id, changed_fields, created_at)
+        SELECT office_id, 'CUSTOMER', 1, 2, id, ARRAY['memo'], now()
+        FROM public.office_membership ORDER BY id LIMIT 1 RETURNING version") == 2 ]]
+    if sql sairo_member_runtime isolated-member -c "DELETE FROM public.work_edit_event"; then
+        echo 'V146 member deleted edit history' >&2
+        exit 1
+    fi
+    if migrator < "$workdir/rollback-v146.sql"; then
+        echo 'V146 reversal discarded edit history' >&2
+        exit 1
+    fi
+    [[ $(sql sairo_operator_runtime isolated-operator -c "
+        DELETE FROM public.work_edit_event WHERE target_type = 'CUSTOMER' AND target_id = 1 RETURNING version") == 2 ]]
+    migrator < "$workdir/rollback-v146.sql"
+    expect_sql f migrator < "$workdir/verify-v146.sql"
+    migrator < "$workdir/../../src/main/resources/db/migration/V146__record_work_edits.sql"
+    migrator < "$workdir/apply-v146.sql"
+    expect_sql t migrator < "$workdir/verify-v146.sql"
+fi
 import_bundle_items=8
 expect_import_bundle() {
     local broken=${1:-} rows
@@ -2050,7 +2078,7 @@ fi
 if [[ "$v132_installed" == 1 ]]; then
     expect_sql t restore_sql < "$workdir/verify-v132.sql"
 fi
-for version in $property_tail $import_tail; do
+for version in $property_tail $import_tail $edit_version; do
     expect_sql t restore_sql < "$workdir/verify-v$version.sql"
 done
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"

@@ -43,7 +43,9 @@ public class WorkRepository {
   public Optional<Member> member(long officeId, long membershipId) {
     return jdbcClient
         .sql(
-            "SELECT id, role, status FROM office_membership WHERE id = :id AND office_id = :office")
+            "SELECT m.id, m.role, m.status FROM office_membership m JOIN app_user u ON u.id ="
+                + " m.user_id WHERE m.id = :id AND m.office_id = :office AND u.account_status ="
+                + " 'ACTIVE'")
         .param("id", membershipId)
         .param("office", officeId)
         .query(
@@ -115,6 +117,44 @@ public class WorkRepository {
         .update();
   }
 
+  public record Edit(long version, long actor, Instant at, List<String> fields) {}
+
+  public long countEdits(long officeId, String type, long id) {
+    return jdbcClient
+        .sql(
+            "SELECT count(*) FROM work_edit_event WHERE office_id = :office"
+                + " AND target_type = :type AND target_id = :id")
+        .param("office", officeId)
+        .param("type", type)
+        .param("id", id)
+        .query(Long.class)
+        .single();
+  }
+
+  public List<Edit> edits(long officeId, String type, long id, int size, long offset) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT version, actor_membership_id, created_at, array_to_string(changed_fields, ',') AS fields
+            FROM work_edit_event
+            WHERE office_id = :office AND target_type = :type AND target_id = :id
+            ORDER BY version DESC LIMIT :size OFFSET :offset
+            """)
+        .param("office", officeId)
+        .param("type", type)
+        .param("id", id)
+        .param("size", size)
+        .param("offset", offset)
+        .query(
+            (rs, rowNum) ->
+                new Edit(
+                    rs.getLong("version"),
+                    rs.getLong("actor_membership_id"),
+                    rs.getTimestamp("created_at").toInstant(),
+                    List.of(rs.getString("fields").split(","))))
+        .list();
+  }
+
   public List<Long> shareMembers(long officeId, String type, long id) {
     return jdbcClient
         .sql(
@@ -153,8 +193,8 @@ public class WorkRepository {
                     + " shared_by_membership_id, created_at) SELECT :office, :type, :id, :member,"
                     + " :by, :now WHERE EXISTS (SELECT 1 FROM "
                     + WorkAssignmentEvents.targetTable(type)
-                    + " WHERE id = :id AND office_id = :office) ON CONFLICT (target_type, target_id,"
-                    + " membership_id) DO NOTHING")
+                    + " WHERE id = :id AND office_id = :office) ON CONFLICT (target_type,"
+                    + " target_id, membership_id) DO NOTHING")
             .param("office", officeId)
             .param("type", type)
             .param("id", id)

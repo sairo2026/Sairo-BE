@@ -10,6 +10,7 @@ import com.sairo.be.domain.customer.entity.Customer;
 import com.sairo.be.domain.customer.entity.ProcessingBasis;
 import com.sairo.be.domain.customer.repository.CustomerReadRepository;
 import com.sairo.be.domain.customer.repository.CustomerRepository;
+import com.sairo.be.domain.office.service.WorkEditService;
 import com.sairo.be.domain.property.entity.EntityLifecycleEvent;
 import com.sairo.be.domain.property.entity.LifecycleCreationSource;
 import com.sairo.be.domain.property.repository.EntityLifecycleEventRepository;
@@ -80,6 +81,7 @@ public class CustomerCommandService {
   private final OfficeConsentRestriction consentRestriction;
   private final OfficeMembershipLock officeLock;
   private final WorkAssignmentEvents assignmentEvents;
+  private final WorkEditService edits;
   private final Clock clock;
 
   public CustomerCommandService(
@@ -93,6 +95,7 @@ public class CustomerCommandService {
       OfficeConsentRestriction consentRestriction,
       OfficeMembershipLock officeLock,
       WorkAssignmentEvents assignmentEvents,
+      WorkEditService edits,
       Clock clock) {
     this.customerRepository = customerRepository;
     this.readRepository = readRepository;
@@ -104,6 +107,7 @@ public class CustomerCommandService {
     this.consentRestriction = consentRestriction;
     this.officeLock = officeLock;
     this.assignmentEvents = assignmentEvents;
+    this.edits = edits;
     this.clock = clock;
   }
 
@@ -196,10 +200,12 @@ public class CustomerCommandService {
     String secondary = has(body, "secondaryPhone") ? phoneText(body, "secondaryPhone") : null;
     String email = has(body, "email") ? email(body) : null;
     String memo = has(body, "memo") ? CustomerInput.optionalText(body, "memo", 10_000, true) : null;
-    if (managerId != null) {
-      officeLock.lockShared(principal.officeId());
-    }
+    officeLock.lockShared(principal.officeId());
     Customer customer = guard.lock(principal.officeId(), customerId);
+    boolean managerChanged =
+        managerId != null && !managerId.equals(customer.getManagingMembershipId());
+    edits.requireEditor(
+        principal, "CUSTOMER", customerId, customer.getManagingMembershipId(), managerChanged);
     guard.requireNotMerged(customerId);
     guard.requireNotArchived(customer);
     guard.requireVersion(customer, expectedVersion);
@@ -215,10 +221,41 @@ public class CustomerCommandService {
     if (!Objects.equals(secondary, customer.getSecondaryPhone())) {
       requireContactFormat("secondaryPhone", secondary);
     }
+    var changes = new WorkEditService.Changes();
+    if (has(body, "name")) {
+      changes.compare("name", customer.getName(), name);
+    }
+    if (has(body, "managingMembershipId")) {
+      changes.compare("managingMembershipId", customer.getManagingMembershipId(), managerId);
+    }
+    if (has(body, "phone")) {
+      changes.compare("phone", customer.getPhone(), phone);
+    }
+    if (has(body, "secondaryPhone")) {
+      changes.compare("secondaryPhone", customer.getSecondaryPhone(), secondary);
+    }
+    if (has(body, "email")) {
+      changes.compare("email", customer.getEmail(), email);
+    }
+    if (has(body, "memo")) {
+      changes.compare("memo", customer.getMemo(), memo);
+    }
+    if (has(body, "dataSource")) {
+      changes.compare("dataSource", customer.getDataSource(), dataSource);
+    }
+    if (has(body, "processingBasis")) {
+      changes.compare("processingBasis", customer.getProcessingBasis(), basis);
+    }
+    if (has(body, "dataPurpose")) {
+      changes.compare("dataPurpose", customer.getDataPurpose(), purpose);
+    }
+    if (has(body, "retentionUntil")) {
+      changes.compare("retentionUntil", customer.getRetentionUntil(), retention);
+    }
     if (name != null) {
       customer.changeName(name);
     }
-    if (managerId != null && !managerId.equals(customer.getManagingMembershipId())) {
+    if (managerChanged) {
       guard.validateManager(principal.officeId(), managerId, "managingMembershipId");
       assignmentEvents.recordAssignment(
           principal.officeId(),
@@ -256,7 +293,11 @@ public class CustomerCommandService {
         basis != null ? basis : customer.getProcessingBasis(),
         purpose != null ? purpose : customer.getDataPurpose(),
         retention != null ? retention : customer.getRetentionUntil());
-    return assembler.assemble(customerRepository.saveAndFlush(customer));
+    Customer saved = customerRepository.saveAndFlush(customer);
+    if (saved.getVersion() != expectedVersion) {
+      edits.record(principal, "CUSTOMER", customerId, saved.getVersion(), changes);
+    }
+    return assembler.assemble(saved);
   }
 
   private static boolean addsValue(String current, String next) {
@@ -265,7 +306,10 @@ public class CustomerCommandService {
 
   @Transactional
   public void delete(StaffPrincipal principal, Long customerId, Long expectedVersion) {
+    officeLock.lockShared(principal.officeId());
     Customer customer = guard.lock(principal.officeId(), customerId);
+    edits.requireEditor(
+        principal, "CUSTOMER", customerId, customer.getManagingMembershipId(), true);
     guard.requireNotMerged(customerId);
     if (expectedVersion != null) {
       guard.requireVersion(customer, expectedVersion);
@@ -287,7 +331,10 @@ public class CustomerCommandService {
   public CustomerDetailResponse restore(
       StaffPrincipal principal, Long customerId, Long expectedVersion) {
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
+    officeLock.lockShared(principal.officeId());
     Customer customer = guard.lock(principal.officeId(), customerId);
+    edits.requireEditor(
+        principal, "CUSTOMER", customerId, customer.getManagingMembershipId(), true);
     guard.requireNotMerged(customerId);
     if (expectedVersion != null) {
       guard.requireVersion(customer, expectedVersion);

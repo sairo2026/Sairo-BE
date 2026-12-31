@@ -67,7 +67,7 @@ public class WorkAssignmentService {
     Long to = CustomerInput.requiredLong(body, "toMembershipId");
     List<Ref> items = WorkInput.items(body, true);
     officeLock.lockShared(principal.officeId());
-    requireCaller(principal);
+    Member caller = requireCaller(principal);
     return idempotentRequests.execute(
         principal,
         "POST /api/work/reassign",
@@ -75,7 +75,7 @@ public class WorkAssignmentService {
         body,
         ChangeResult.class,
         200,
-        () -> doReassign(principal, to, items));
+        () -> doReassign(principal, caller, to, items));
   }
 
   @Transactional
@@ -117,10 +117,12 @@ public class WorkAssignmentService {
       long version,
       long to,
       boolean onlyUnassigned) {
+    Member caller = requireCaller(principal);
     if (!eligible(principal.officeId(), to, type)) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
     Target target = lockUsable(principal, new Ref(type, id, version));
+    requireAssignmentAuthority(caller, type, target);
     if (target.assignee() != null && (onlyUnassigned || target.assignee() == to)) {
       return false;
     }
@@ -138,7 +140,16 @@ public class WorkAssignmentService {
     return true;
   }
 
-  private ChangeResult doReassign(StaffPrincipal principal, Long to, List<Ref> items) {
+  private static void requireAssignmentAuthority(Member caller, String type, Target target) {
+    if (!"TASK".equals(type)
+        && !"OWNER".equals(caller.role())
+        && (target.assignee() == null || target.assignee() != caller.id())) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
+  }
+
+  private ChangeResult doReassign(
+      StaffPrincipal principal, Member caller, Long to, List<Ref> items) {
     Member recipient =
         repository
             .member(principal.officeId(), to)
@@ -153,6 +164,7 @@ public class WorkAssignmentService {
     int changed = 0;
     for (Ref ref : items) {
       Target target = lockUsable(principal, ref);
+      requireAssignmentAuthority(caller, ref.type(), target);
       if (to.equals(target.assignee())) {
         result.add(item(ref, target.assignee(), to, target.version(), false));
         continue;

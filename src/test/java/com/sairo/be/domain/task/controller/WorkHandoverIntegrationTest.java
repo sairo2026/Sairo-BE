@@ -10,6 +10,7 @@ import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ErrorResponseAssertions;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.PropertyIntegrationTestBase;
+import com.sairo.be.support.fixture.BillingFixtures;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.util.List;
@@ -498,6 +499,142 @@ class WorkHandoverIntegrationTest extends PropertyIntegrationTestBase {
   }
 
   @Test
+  void 고객과_매물은_미지정_직원이_직접_공유받거나_재배정할_수_없고_공유_해제_직후_수정이_막힌다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff manager = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    TestData.Staff shared = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie boss = cookieOf(owner);
+    Cookie editor = cookieOf(shared);
+    Cookie managerCookie = cookieOf(manager);
+    Cookie other = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long sharedId = shared.membership().getId();
+    long managerId = manager.membership().getId();
+    long customer = insertCustomer(owner.office().getId(), managerId, "합성 고객");
+    long property = createProperty(managerCookie, "합성 매물", categoryIdOf("APARTMENT"));
+    jdbcTemplate.update(
+        "UPDATE property SET managing_membership_id = ? WHERE id = ?", managerId, property);
+
+    for (String type : List.of("CUSTOMER", "PROPERTY")) {
+      boolean isCustomer = "CUSTOMER".equals(type);
+      long id = isCustomer ? customer : property;
+      long current = version(isCustomer ? "customer" : "property", id);
+      String url = (isCustomer ? "/api/customers/" : "/api/properties/") + id;
+      String shares = "/api/work/shares/" + type + "/" + id;
+      String edits = "/api/work/edits/" + type + "/" + id;
+      String body = "{\"memo\":\"수정 내용 원문\"}";
+
+      putShares(shares, editor, List.of(), List.of(sharedId)).andExpect(status().isForbidden());
+      post("/api/work/reassign", reassignBody(sharedId, type, id, current), editor, null)
+          .andExpect(status().isForbidden());
+      mockMvc.perform(jsonPatchAs(url, body, editor, current)).andExpect(status().isForbidden());
+      putShares(shares, managerCookie, List.of(), List.of(sharedId)).andExpect(status().isOk());
+      mockMvc
+          .perform(jsonPatchAs(url, "{\"managingMembershipId\":" + sharedId + "}", editor, current))
+          .andExpect(status().isForbidden());
+      mockMvc.perform(deleteAs(url, editor)).andExpect(status().isForbidden());
+      mockMvc.perform(jsonPatchAs(url, body, editor, current)).andExpect(status().isOk());
+      ErrorResponseAssertions.assertError(
+          mockMvc.perform(jsonPatchAs(url, body, managerCookie, current)),
+          ErrorCode.VERSION_CONFLICT);
+      mockMvc
+          .perform(jsonPatchAs(url, body, managerCookie, current + 1))
+          .andExpect(status().isOk());
+      String result =
+          mockMvc
+              .perform(authedGet(edits, boss))
+              .andExpect(status().isOk())
+              .andExpect(jsonPath("$.totalElements").value(1))
+              .andExpect(jsonPath("$.items[0].version").value(current + 1))
+              .andExpect(jsonPath("$.items[0].actorMembershipId").value(sharedId))
+              .andExpect(jsonPath("$.items[0].editedAt").isNotEmpty())
+              .andExpect(jsonPath("$.items[0].changedFields[0]").value("memo"))
+              .andReturn()
+              .getResponse()
+              .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+      assertThat(result).doesNotContain("수정 내용 원문");
+      mockMvc.perform(authedGet(edits, editor)).andExpect(status().isForbidden());
+      mockMvc.perform(authedGet(edits, other)).andExpect(status().isNotFound());
+      putShares(shares, boss, List.of(sharedId), List.of()).andExpect(status().isOk());
+      mockMvc
+          .perform(jsonPatchAs(url, body, editor, current + 1))
+          .andExpect(status().isForbidden());
+      mockMvc
+          .perform(jsonPatchAs(url, "{\"memo\":null}", boss, current + 1))
+          .andExpect(status().isOk());
+      mockMvc
+          .perform(authedGet(edits, boss))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.totalElements").value(2))
+          .andExpect(jsonPath("$.items[0].actorMembershipId").value(owner.membership().getId()));
+    }
+  }
+
+  @Test
+  void 소속_정지는_공동담당을_이력과_함께_거두고_정지_해제는_권한을_되살리지_않는다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie boss = cookieOf(owner);
+    long agentId = agent.membership().getId();
+    long ownerId = owner.membership().getId();
+    long office = owner.office().getId();
+    long customer = insertCustomer(office, ownerId, "합성 고객");
+    long task = insertTask(office, ownerId, "TODO", "MANUAL");
+    long property = createProperty(boss, "합성 매물", categoryIdOf("APARTMENT"));
+    for (String target : List.of("CUSTOMER/" + customer, "TASK/" + task, "PROPERTY/" + property)) {
+      putShares("/api/work/shares/" + target, boss, List.of(), List.of(agentId, ownerId))
+          .andExpect(status().isOk());
+    }
+    long version = version("office_membership", agentId);
+    String membership = "/api/memberships/" + agentId;
+    String reason = "{\"reason\":\"시험\"}";
+    ErrorResponseAssertions.assertError(
+        mockMvc.perform(
+            jsonPostAs(membership + "/suspend", reason, boss).header("If-Match", version + 1)),
+        ErrorCode.VERSION_CONFLICT);
+    mockMvc
+        .perform(jsonPostAs(membership + "/suspend", reason, boss).header("If-Match", version))
+        .andExpect(status().isOk());
+    post(membership + "/reinstate", "", boss, null).andExpect(status().isOk());
+    List<Long> remaining =
+        jdbcTemplate.queryForList(
+            "SELECT membership_id FROM work_share WHERE office_id = ?", Long.class, office);
+    assertThat(remaining).containsExactly(ownerId, ownerId, ownerId);
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT target_type FROM work_assignment_event WHERE office_id = ? AND action ="
+                    + " 'UNSHARE' AND actor_membership_id = ? AND to_membership_id = ?",
+                String.class,
+                office,
+                ownerId,
+                agentId))
+        .containsExactlyInAnyOrder("CUSTOMER", "PROPERTY", "TASK");
+  }
+
+  @Test
+  void 구성원_업무현황은_타사와_내부_시험_사무소를_포함하지_않는다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff other = newStaff(OfficeMembershipRole.OWNER);
+    insertCustomer(other.office().getId(), other.membership().getId(), "다른 사무소");
+    Cookie boss = cookieOf(owner);
+    String url = "/api/offices/current/work-status";
+    mockMvc
+        .perform(authedGet(url, boss))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.members.length()").value(1))
+        .andExpect(jsonPath("$.members[0].membershipId").value(owner.membership().getId()))
+        .andExpect(jsonPath("$.members[0].customers").value(0));
+    jdbcTemplate.update(
+        "INSERT INTO billing_internal_test_office_event (office_id, action, operator_id, reason)"
+            + " VALUES (?, 'CLASSIFY', ?, '시험')",
+        owner.office().getId(),
+        new BillingFixtures(jdbcTemplate).creatorOperator());
+    mockMvc
+        .perform(authedGet(url, boss))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.members").isEmpty());
+  }
+
+  @Test
   void 공동_담당_교체는_조회한_목록이_바뀌면_다른_화면의_변경을_보존한다() throws Exception {
     TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
     TestData.Staff agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
@@ -530,6 +667,7 @@ class WorkHandoverIntegrationTest extends PropertyIntegrationTestBase {
                 Long.class,
                 customer))
         .isEqualTo(2L);
+    putShares(url, second, List.of(a, b), List.of(b)).andExpect(status().isForbidden());
     putShares(url, second, List.of(b, a), List.of(a, b, c))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.addedMembershipIds[0]").value(c))
