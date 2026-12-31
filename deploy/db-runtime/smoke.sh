@@ -908,6 +908,30 @@ if [[ "$count_version" == 148 ]]; then
     expect_sql "$count_before" migrator -c "$count_history"
     echo "ROLLBACK_PASS V148 preserves existing indexes, Flyway history, checksums and grants"
 fi
+service_version=$(migrator -c "SELECT version FROM public.flyway_schema_history WHERE success AND version = '149'")
+if [[ "$service_version" == 149 ]]; then
+    [[ "$count_version" == 148 ]]
+    expect_sql t migrator < "$workdir/verify-v149.sql"
+    # Exercise detection in uncommitted transactions. Keep invoice rows and Flyway history intact.
+    reject_service_period_change() {
+        {
+            echo "BEGIN; SET LOCAL lock_timeout = '3s';"
+            printf '%s;\n' "$1"
+            cat "$workdir/verify-v149.sql"
+            echo 'ROLLBACK;'
+        } | expect_sql f migrator
+    }
+    reject_service_period_change \
+        'ALTER TABLE public.billing_invoice ALTER COLUMN service_period_end SET DEFAULT now()'
+    reject_service_period_change \
+        'ALTER TABLE public.billing_invoice DISABLE TRIGGER billing_guard_first_paid_service_period'
+    reject_service_period_change \
+        'GRANT REFERENCES (service_period_end) ON public.billing_invoice TO sairo_member_runtime'
+    reject_service_period_change \
+        'REVOKE UPDATE ON public.billing_invoice FROM sairo_operator_runtime'
+    expect_sql t migrator < "$workdir/verify-v149.sql"
+    echo "SQL_PASS V149 service period column, trigger and inherited runtime privileges"
+fi
 import_bundle_items=8
 expect_import_bundle() {
     local broken=${1:-} rows
@@ -2152,7 +2176,7 @@ fi
 if [[ "$v132_installed" == 1 ]]; then
     expect_sql t restore_sql < "$workdir/verify-v132.sql"
 fi
-for version in $property_tail $import_tail $edit_version $count_version; do
+for version in $property_tail $import_tail $edit_version $count_version $service_version; do
     expect_sql t restore_sql < "$workdir/verify-v$version.sql"
 done
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"

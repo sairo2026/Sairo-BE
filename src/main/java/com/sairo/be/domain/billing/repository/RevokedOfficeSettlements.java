@@ -25,7 +25,8 @@ public class RevokedOfficeSettlements {
              EXISTS (SELECT 1 FROM billing_invoice i
                       WHERE i.subscription_id = s.id AND i.invoice_kind = 'SUBSCRIPTION'
                         AND i.paid_at IS NOT NULL
-                        AND i.billing_period_start > r.revoked_at) AS paid_after,
+                        AND (CASE WHEN i.service_period_end IS NOT NULL THEN i.paid_at
+                              ELSE i.billing_period_start END) > r.revoked_at) AS paid_after,
              EXISTS (SELECT 1 FROM billing_flat_rate_contract c
                       WHERE c.office_id = s.office_id AND c.kind = 'LAUNCH_PAID_PROMOTION'
                         AND NOT billing_launch_paid_promotion_withdrawn(c.id)
@@ -33,8 +34,9 @@ public class RevokedOfficeSettlements {
              EXISTS (SELECT 1 FROM billing_invoice i
                       WHERE i.subscription_id = s.id AND i.invoice_kind = 'SUBSCRIPTION'
                         AND i.status IN ('PAID', 'PARTIALLY_REFUNDED')
-                        AND i.billing_period_start <= r.revoked_at
-                        AND i.billing_period_end > r.revoked_at
+                        AND (CASE WHEN i.service_period_end IS NOT NULL THEN i.paid_at
+                              ELSE i.billing_period_start END) <= r.revoked_at
+                        AND COALESCE(i.service_period_end, i.billing_period_end) > r.revoked_at
                         AND NOT EXISTS (
                             SELECT 1 FROM refund_request f
                              WHERE f.invoice_id = i.id

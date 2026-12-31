@@ -88,7 +88,7 @@ class StandardReimportIntegrationTest extends ExportIntegrationTestBase {
       sheet.shiftRows(1, 1, 25);
       for (int i = 1; i <= 25; i++) {
         var other = sheet.createRow(i);
-        other.createCell(0).setCellValue("extra-" + i);
+        other.createCell(0).setCellValue(Integer.toString(800_000 + i));
         other.createCell(1).setCellValue("담당자 정보 없는 별도 매물 " + i);
       }
       book.write(output);

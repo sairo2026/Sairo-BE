@@ -35,10 +35,10 @@ public class RemainingPeriodRefunds {
         .findBySubscriptionIdAndStatusIn(
             subscription.getId(), List.of(InvoiceStatus.PAID, InvoiceStatus.PARTIALLY_REFUNDED))
         .stream()
-        .filter(invoice -> invoice.getBillingPeriodStart() != null)
-        .filter(invoice -> invoice.getBillingPeriodEnd().isAfter(now))
-        .filter(invoice -> !invoice.getBillingPeriodStart().isAfter(now))
-        .max((first, second) -> first.getBillingPeriodEnd().compareTo(second.getBillingPeriodEnd()))
+        .filter(invoice -> invoice.paidPeriodStart() != null)
+        .filter(invoice -> invoice.paidPeriodEnd().isAfter(now))
+        .filter(invoice -> !invoice.paidPeriodStart().isAfter(now))
+        .max((first, second) -> first.paidPeriodEnd().compareTo(second.paidPeriodEnd()))
         .ifPresent(
             invoice -> {
               if (refundRepository
@@ -47,10 +47,9 @@ public class RemainingPeriodRefunds {
                 return;
               }
               long total =
-                  Duration.between(invoice.getBillingPeriodStart(), invoice.getBillingPeriodEnd())
-                      .toSeconds();
+                  Duration.between(invoice.paidPeriodStart(), invoice.paidPeriodEnd()).toSeconds();
               long remaining =
-                  Math.max(0, Duration.between(now, invoice.getBillingPeriodEnd()).toSeconds());
+                  Math.max(0, Duration.between(now, invoice.paidPeriodEnd()).toSeconds());
               long entitlement = Math.floorDiv(invoice.getAmount() * remaining, total);
               long completed = refundRepository.sumCompleted(invoice.getId());
               long reserved = refundRepository.sumReserved(invoice.getId());

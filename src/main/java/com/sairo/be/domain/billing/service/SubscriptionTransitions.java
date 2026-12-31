@@ -12,8 +12,8 @@ import org.springframework.stereotype.Component;
 public class SubscriptionTransitions {
 
   public void onPaid(Subscription subscription, BillingInvoice invoice) {
-    Instant start = invoice.getBillingPeriodStart();
-    Instant end = invoice.getBillingPeriodEnd();
+    Instant start = invoice.paidPeriodStart();
+    Instant end = invoice.paidPeriodEnd();
     switch (subscription.getStatus()) {
       case PRE_PAYMENT, TRIAL, ENDED -> subscription.activate(start, end, start);
       case PAST_DUE_GRACE, PAST_DUE_RESTRICTED, ACTIVE -> subscription.activate(start, end, null);

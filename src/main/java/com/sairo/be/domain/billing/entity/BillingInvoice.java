@@ -76,6 +76,10 @@ public class BillingInvoice {
   @Column(name = "paid_at")
   private Instant paidAt;
 
+  @Getter(AccessLevel.NONE)
+  @Column(name = "service_period_end")
+  private Instant servicePeriodEnd;
+
   @Column(name = "next_retry_at")
   private Instant nextRetryAt;
 
@@ -137,6 +141,31 @@ public class BillingInvoice {
     this.status = InvoiceStatus.PAID;
     this.paidAt = now;
     this.nextRetryAt = null;
+  }
+
+  public void markFirstPaid(Instant approvedAt, Instant paidThrough) {
+    if (!"SUBSCRIPTION".equals(invoiceKind)
+        || paidAt != null
+        || servicePeriodEnd != null
+        || (status != InvoiceStatus.PROCESSING && status != InvoiceStatus.VERIFYING)
+        || !paidThrough.isAfter(approvedAt)) {
+      throw new IllegalStateException("invalid first payment");
+    }
+    markPaid(approvedAt);
+    servicePeriodEnd = paidThrough;
+  }
+
+  // 발행 조건은 별도로 보전한다. 무료 혜택 기간은 유료 일할 환불에 합산하지 않는다.
+  public boolean hasFirstPaidPeriod() {
+    return servicePeriodEnd != null;
+  }
+
+  public Instant paidPeriodStart() {
+    return servicePeriodEnd == null ? billingPeriodStart : paidAt;
+  }
+
+  public Instant paidPeriodEnd() {
+    return servicePeriodEnd == null ? billingPeriodEnd : servicePeriodEnd;
   }
 
   public void markFailed(Instant retryAt) {

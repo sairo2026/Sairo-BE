@@ -19,6 +19,7 @@ psql() {
             echo "$mock_import"; return "$mock_import_rc" ;;
         *'billing_guard_launch_paid_promotion_benefit'*) echo "$mock_period"; return "$mock_period_rc" ;;
         *'ix_contract_active_office_count'*) echo "$mock_count"; return "$mock_count_rc" ;;
+        *'service_period_end'*) echo "$mock_service_end"; return "$mock_service_end_rc" ;;
         *'work_edit_event'*) echo "$mock_edit"; return "$mock_edit_rc" ;;
         *'runtime'*|*'role'*)
             if [[ "$mock_mode" == apply ]]; then echo UNEXPECTED_SQL >&2; return 9; fi
@@ -33,6 +34,7 @@ export mock_visit=t mock_visit_rc=0 mock_permission=t mock_permission_rc=0
 export mock_property=t mock_property_rc=0 mock_import=t mock_import_rc=0
 export mock_edit=t mock_edit_rc=0 mock_period=t mock_period_rc=0
 export mock_count=t mock_count_rc=0
+export mock_service_end=t mock_service_end_rc=0
 trials=0
 trial() {
     local expected=$2 output actual
@@ -55,6 +57,10 @@ trial() {
     if [[ "$mock_history" =~ ^([0-9][|]){19}[0-9][|][0-9]+$ ]]; then
         local prior="${mock_history%|*|*}"
         mock_history="$prior|0|${mock_history#"$prior"|}"
+    fi
+    if [[ "$mock_history" =~ ^([0-9][|]){20}[0-9][|][0-9]+$ ]]; then
+        local v148="${mock_history%|*|*}"
+        mock_history="$v148|0|${mock_history#"$v148"|}"
     fi
     trials=$((trials + 1))
     if output=$(bash "$workdir/split-apply.sh" "$mock_mode" 2>&1); then
@@ -200,6 +206,25 @@ for mode in apply verify rollback; do
     trial "$mode" failed "0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|2|0|148" 0 t 0
     trial "$mode" failed "0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|148" 0 t 0
     trial "$mode" failed "0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|0|149" 0 t 0
+    trial "$mode" failed "$history" 3 t 0
+done
+history="0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|0|149"
+trial verify ok "$history" 0 t 0
+trial rollback failed "$history" 0 t 0
+mock_service_end_rc=3 trial verify failed "$history" 0 t 0
+mock_count=f trial verify failed "$history" 0 t 0
+mock_period=f trial verify failed "$history" 0 t 0
+for bad in f '' 'unexpected' $'t\nf'; do
+    mock_service_end="$bad" trial verify failed "$history" 0 t 0
+done
+# Gaps, duplicate rows, a failed or mismatched script, and an unknown newer version.
+for mode in apply verify rollback; do
+    trial "$mode" failed "0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|0|1|0|149" 0 t 0
+    trial "$mode" failed "0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|2|1|0|149" 0 t 0
+    trial "$mode" failed "0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|2|0|149" 0 t 0
+    trial "$mode" failed "0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|0|0|149" 0 t 0
+    trial "$mode" failed "0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|149" 0 t 0
+    trial "$mode" failed "0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|0|150" 0 t 0
     trial "$mode" failed "$history" 3 t 0
 done
 echo "SPLIT_PASS migration history and grant verification fail closed ($trials checks)"

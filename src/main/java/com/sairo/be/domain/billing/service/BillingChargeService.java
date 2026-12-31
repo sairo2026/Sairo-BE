@@ -978,7 +978,13 @@ public class BillingChargeService {
     boolean firstPromotion =
         result.status() == PaymentStatus.SUCCEEDED
             && launchPaidPromotionBenefits.awaitsFirstPayment(invoice);
-    if (firstPromotion
+    boolean firstGeneral =
+        result.status() == PaymentStatus.SUCCEEDED
+            && !firstPromotion
+            && "SUBSCRIPTION".equals(invoice.getInvoiceKind())
+            && subscription.getStatus() == SubscriptionStatus.PRE_PAYMENT
+            && queryRepository.firstGeneralPayment(invoiceId);
+    if ((firstPromotion || firstGeneral)
         && !usableApprovalTime(
             attempt.getPgEnvironment(), attempt.getAttemptedAt(), result.approvedAt(), now)) {
       // 거래는 승인됐으므로 새 결제를 만들지 않는다. 동일 주문 조회에서 시각을 검증해야 한다.
@@ -1003,8 +1009,15 @@ public class BillingChargeService {
     switch (result.status()) {
       case SUCCEEDED -> {
         attempt.markSuccess(result.paymentKey(), result.receiptUrl(), now);
-        Instant promotionApproval = firstPromotion ? result.approvedAt() : null;
-        invoice.markPaid(promotionApproval == null ? now : promotionApproval);
+        Instant firstApproval =
+            (firstPromotion || firstGeneral) && result.approvedAt() != null
+                ? result.approvedAt().truncatedTo(java.time.temporal.ChronoUnit.MICROS)
+                : null;
+        if (firstApproval == null) {
+          invoice.markPaid(now);
+        } else {
+          invoice.markFirstPaid(firstApproval, BillingPeriods.boundary(firstApproval, 1));
+        }
         // 사무소 종료도 같은 구독 잠금을 사용하므로 여기서 확정된 종료 여부를 읽는다.
         if (cancelled || queryRepository.isOfficeClosed(invoice.getOfficeId())) {
           // 종료한 사무소는 되살리지 않고, 승인된 결제는 같은 트랜잭션에서 전액 환불 접수로 이어 붙인다.
@@ -1014,7 +1027,7 @@ public class BillingChargeService {
           transitions.onPaid(subscription, invoice);
           // 출시 유료 프로모션 첫 할인 결제면 같은 트랜잭션에서 혜택 일정을 기록하고 무료 기간 끝까지 이용 기간을 늘린다.
           if (firstPromotion) {
-            launchPaidPromotionBenefits.recordOnPaid(subscription, invoice, now, promotionApproval);
+            launchPaidPromotionBenefits.recordOnPaid(subscription, invoice, now, firstApproval);
           }
           if ("SUBSCRIPTION".equals(invoice.getInvoiceKind())) {
             attemptRepository.flush();
@@ -1080,8 +1093,8 @@ public class BillingChargeService {
           subscription.getId(),
           invoice.getId(),
           invoice.getAmount(),
-          invoice.getBillingPeriodStart(),
-          invoice.getBillingPeriodEnd());
+          invoice.paidPeriodStart(),
+          invoice.paidPeriodEnd());
     } catch (IllegalArgumentException | IllegalStateException e) {
       log.error(
           "결제 성공 안내를 만들지 못했습니다. invoiceId={} reason={}",

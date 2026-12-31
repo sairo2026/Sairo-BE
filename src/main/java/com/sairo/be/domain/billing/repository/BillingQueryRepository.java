@@ -479,6 +479,30 @@ public class BillingQueryRepository {
         .single();
   }
 
+  // 대사 시 요청 본문이 없어도 청구서에 연결한 원계약을 확인한다.
+  public boolean firstGeneralPayment(long invoiceId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM billing_invoice i
+                  JOIN billing_flat_rate_paid_consent pc ON pc.purchase_consent_id = i.purchase_consent_id
+                       AND pc.office_id = i.office_id
+                  JOIN billing_flat_rate_contract c ON c.id = pc.contract_id AND c.office_id = i.office_id
+                 WHERE i.id = :invoice AND i.invoice_kind = 'SUBSCRIPTION'
+                   AND c.kind = 'GENERAL_FIRST_PAID' AND c.monthly_amount_won = i.amount
+                   AND i.paid_at IS NULL
+                   AND NOT EXISTS (
+                       SELECT 1 FROM billing_invoice prior
+                        WHERE prior.subscription_id = i.subscription_id
+                          AND prior.invoice_kind = 'SUBSCRIPTION' AND prior.id <> i.id
+                          AND prior.paid_at IS NOT NULL))
+            """)
+        .param("invoice", invoiceId)
+        .query(Boolean.class)
+        .single();
+  }
+
   public boolean isFlatRatePaidConsent(Long purchaseConsentId) {
     if (purchaseConsentId == null) {
       return false;

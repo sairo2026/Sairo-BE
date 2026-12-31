@@ -175,12 +175,15 @@ class AmountBreakdownJsonTest {
   @Test
   void 청구서_목록_항목은_저장된_분해가_없으면_null로_나간다() {
     BillingInvoiceItemResponse item =
-        new BillingInvoiceItemResponse(1L, null, null, 59000, 1, 59000, "PAID", 0, 59000, null);
+        new BillingInvoiceItemResponse(
+            1L, null, null, null, null, 59000, 1, 59000, "PAID", 0, 59000, null);
 
     JsonNode node = STRICT.valueToTree(item);
 
     assertThat(node.get("amount").asLong()).isEqualTo(59000);
     assertThat(node.has("amountBreakdown")).isTrue();
     assertThat(node.get("amountBreakdown").isNull()).isTrue();
+    assertThat(node.get("firstPaidServiceStart").isNull()).isTrue();
+    assertThat(node.get("firstPaidServiceEnd").isNull()).isTrue();
   }
 }

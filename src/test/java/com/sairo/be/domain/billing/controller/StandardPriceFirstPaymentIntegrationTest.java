@@ -959,7 +959,8 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
       strings = {
         "billing:office-subscription:",
         "billing:subscription:",
-        "billing:live-office-opening:"
+        "billing:live-office-opening:",
+        "billing:launch-paid-promotion:"
       })
   void aPromotionRequestThatWaitsPastMidnightIsRefusedWithoutAnyRecord(String prefix)
       throws Exception {
@@ -969,7 +970,12 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     open(office);
     StaffPrincipal principal = office.principal();
     String lock =
-        prefix + ("billing:subscription:".equals(prefix) ? office.subscriptionId() : office.id());
+        switch (prefix) {
+          case "billing:subscription:" -> prefix + office.subscriptionId();
+          case "billing:launch-paid-promotion:" ->
+              prefix + LaunchPaidPromotionPolicyService.DEFAULT_PROGRAM;
+          default -> prefix + office.id();
+        };
     clock.pin(CUTOFF.minusSeconds(1));
     LaunchPaidPromotionService.ContractRequest request =
         promotionContract(promotions.status(principal, PlanCode.PERSONAL).offer());
@@ -994,7 +1000,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void aPromotionRequestAcceptedInTheLastSecondStaysOneContractWhenItIsStoredAfterMidnight()
+  void aPromotionConfirmedInTheLastSecondStaysOneContractWhenItIsRetriedAfterMidnight()
       throws Exception {
     publishPrices();
     pauseGeneralWindow();
@@ -1005,10 +1011,9 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     LaunchPaidPromotionService.ContractRequest request =
         promotionContract(promotions.status(principal, PlanCode.PERSONAL).offer());
 
-    contractWaitingPastMidnight(
-        "billing:launch-paid-promotion:" + LaunchPaidPromotionPolicyService.DEFAULT_PROGRAM,
-        principal,
-        request);
+    promotions.contract(principal, request, "waiting");
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isOne();
+    clock.pin(CUTOFF);
     promotions.contract(principal, request, "waiting");
     promotions.contract(principal, request, "again");
 
@@ -1020,6 +1025,84 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
         .isEqualTo(1);
     assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isEqualTo(1);
     assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_claim")).isEqualTo(1);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void firstPaidServiceStartsAtVerifiedApprovalAcrossMidnight(boolean promotion) {
+    Instant midnight = promotion ? CUTOFF : Instant.parse("2027-03-01T00:00:00+09:00");
+    Office office;
+    if (promotion) {
+      office = promotionConsentedBeforeMidnight();
+    } else {
+      publishPrices();
+      pauseGeneralWindow();
+      office = office();
+      open(office);
+      clock.runFrom(midnight.minusSeconds(120));
+      confirmedWithCard(office);
+      var principal = office.principal();
+      conversions.consent(principal, consent(conversions.status(principal)), null);
+    }
+    clock.pin(midnight.minusSeconds(30));
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    pay(office.principal(), promotion ? 19_500 : 39_000);
+    var order = paymentGateway.charges().getFirst().orderId();
+    long id = onlyInvoice();
+    Instant approved = midnight.plusSeconds(10);
+    clock.pin(approved.plusSeconds(180));
+    paymentGateway.resolve(order, PaymentStatus.SUCCEEDED, approved);
+    assertThat(chargeService.reconcile(id)).isPresent();
+    assertThat(chargeService.reconcile(id)).isEmpty();
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(
+            count(
+                """
+                SELECT count(*) FROM billing_invoice i
+                  JOIN subscription s ON s.id=i.subscription_id
+                  JOIN billing_charge_attempt a ON a.invoice_id=i.id
+                 WHERE i.id=? AND i.billing_period_start < ? AND i.paid_at=?
+                   AND i.service_period_end=? AND s.current_period_start=i.paid_at
+                   AND s.cycle_anchor_at=i.paid_at AND a.result='SUCCESS' AND a.resolved_at > i.paid_at
+                """,
+                id,
+                Timestamp.from(midnight),
+                Timestamp.from(approved),
+                Timestamp.from(
+                    approved.atZone(java.time.ZoneId.of("Asia/Seoul")).plusMonths(1).toInstant())))
+        .isOne();
+    assertThat(TimeRules.displayDate(currentPeriodEnd(office)))
+        .hasToString(promotion ? "2027-05-01" : "2027-04-01");
+    assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_benefit"))
+        .isEqualTo(promotion ? 1 : 0);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+  }
+
+  @Test
+  void regularFirstChargeWithAnImpossibleApprovalWaitsForTheSameOrder() {
+    Office office = readyToPay();
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    pay(office.principal());
+    long id = onlyInvoice();
+    var order = paymentGateway.charges().getFirst().orderId();
+    Instant at = clock.instant();
+    clock.pin(at.plus(Duration.ofHours(25)));
+    paymentGateway.resolve(order, PaymentStatus.SUCCEEDED, at.plus(Duration.ofHours(26)));
+    chargeService.reconcile(id);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_invoice WHERE status='VERIFYING' AND paid_at IS NULL"
+                    + " AND service_period_end IS NULL"))
+        .isOne();
+    paymentGateway.resolve(order, PaymentStatus.SUCCEEDED, at.plusSeconds(65));
+    assertThat(chargeService.reconcile(id)).isPresent();
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_invoice WHERE status='PAID' AND service_period_end >"
+                    + " billing_period_end"))
+        .isOne();
+    assertRenewalStoppedAlert(office, true);
   }
 
   @Test

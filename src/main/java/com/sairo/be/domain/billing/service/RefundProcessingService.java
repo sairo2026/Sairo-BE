@@ -818,7 +818,7 @@ public class RefundProcessingService {
       return invoice.getAmount();
     }
     Instant end = refund.getEffectiveEndAt() != null ? refund.getEffectiveEndAt() : now;
-    long remaining = Math.max(0, Duration.between(end, invoice.getBillingPeriodEnd()).toSeconds());
+    long remaining = Math.max(0, Duration.between(end, invoice.paidPeriodEnd()).toSeconds());
     return BigInteger.valueOf(invoice.getAmount())
         .multiply(BigInteger.valueOf(Math.min(remaining, total)))
         .divide(BigInteger.valueOf(total))
@@ -826,12 +826,10 @@ public class RefundProcessingService {
   }
 
   private static Long periodSeconds(BillingInvoice invoice) {
-    if (invoice.getBillingPeriodStart() == null) {
+    if (invoice.paidPeriodStart() == null) {
       return null;
     }
-    long seconds =
-        Duration.between(invoice.getBillingPeriodStart(), invoice.getBillingPeriodEnd())
-            .toSeconds();
+    long seconds = Duration.between(invoice.paidPeriodStart(), invoice.paidPeriodEnd()).toSeconds();
     return seconds > 0 ? seconds : null;
   }
 

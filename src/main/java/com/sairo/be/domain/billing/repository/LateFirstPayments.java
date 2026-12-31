@@ -19,7 +19,9 @@ public class LateFirstPayments {
   private static final String LATE =
       """
       SELECT s.id AS subscription_id, i.id AS invoice_id,
-             COALESCE(b.paid_period_starts_at, i.billing_period_start) AS billing_period_start,
+             COALESCE(b.paid_period_starts_at,
+                      CASE WHEN i.service_period_end IS NOT NULL THEN i.paid_at END,
+                      i.billing_period_start) AS billing_period_start,
              late.confirmed_at, s.current_period_end
         FROM subscription s
         JOIN billing_invoice i ON i.subscription_id = s.id AND i.invoice_kind = 'SUBSCRIPTION'
@@ -31,7 +33,7 @@ public class LateFirstPayments {
                 AND a.attempted_at <= GREATEST(i.paid_at, a.resolved_at) - make_interval(secs => :late)
         ) late ON late.confirmed_at IS NOT NULL
        WHERE s.status = 'ACTIVE' AND i.paid_at IS NOT NULL
-         AND s.current_period_end <= COALESCE(b.free_period_ends_at, i.billing_period_end)
+         AND s.current_period_end <= COALESCE(b.free_period_ends_at, i.service_period_end, i.billing_period_end)
          AND NOT EXISTS (
              SELECT 1 FROM billing_invoice earlier
               WHERE earlier.subscription_id = s.id AND earlier.invoice_kind = 'SUBSCRIPTION'
