@@ -1,5 +1,6 @@
 package com.sairo.be.domain.task.repository;
 
+import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.WorkAssignmentEvents;
 import com.sairo.be.global.support.WorkAssignmentEvents.Attribution;
 import java.sql.Timestamp;
@@ -18,7 +19,7 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class WorkRepository {
 
-  public record Member(long id, String role, String status) {
+  public record Member(long id, long userId, String role, String status) {
 
     public boolean approved() {
       return "APPROVED".equals(status);
@@ -26,6 +27,14 @@ public class WorkRepository {
 
     public boolean agentOrOwner() {
       return approved() && ("OWNER".equals(role) || "AGENT".equals(role));
+    }
+
+    public boolean matchesCaller(StaffPrincipal principal) {
+      return agentOrOwner()
+          && principal.userId() != null
+          && userId == principal.userId()
+          && principal.role() != null
+          && role.equals(principal.role().name());
     }
   }
 
@@ -43,14 +52,20 @@ public class WorkRepository {
   public Optional<Member> member(long officeId, long membershipId) {
     return jdbcClient
         .sql(
-            "SELECT m.id, m.role, m.status FROM office_membership m JOIN app_user u ON u.id ="
-                + " m.user_id WHERE m.id = :id AND m.office_id = :office AND u.account_status ="
-                + " 'ACTIVE'")
+            """
+            SELECT m.id, m.user_id, m.role, m.status
+              FROM office_membership m JOIN app_user u ON u.id = m.user_id
+             WHERE m.id = :id AND m.office_id = :office AND u.account_status = 'ACTIVE'
+            """)
         .param("id", membershipId)
         .param("office", officeId)
         .query(
             (rs, rowNum) ->
-                new Member(rs.getLong("id"), rs.getString("role"), rs.getString("status")))
+                new Member(
+                    rs.getLong("id"),
+                    rs.getLong("user_id"),
+                    rs.getString("role"),
+                    rs.getString("status")))
         .optional();
   }
 

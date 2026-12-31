@@ -239,8 +239,46 @@ class StandardReimportIntegrationTest extends ExportIntegrationTestBase {
     assertThat(rows)
         .extracting(row -> row.cell(17))
         .containsExactlyInAnyOrder("SALE", "JEONSE", "MONTHLY");
+    long batch = bringBackBatch(receiver, book, "PROPERTY", "매물", 22);
+    var initial = detail(receiver, batch).get("counts");
+    assertThat(initial.get("failed").asInt()).isEqualTo(3);
+    assertThat(initial.get("succeeded").asInt()).isZero();
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT failure_reason FROM import_row_result WHERE batch_id = ? AND result ="
+                    + " 'FAILED'",
+                String.class,
+                batch))
+        .hasSize(3)
+        .allSatisfy(reason -> assertThat(reason).contains("RECOVERY_MANAGER_REQUIRED"));
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM property WHERE office_id = ?",
+                Long.class,
+                target.office().getId()))
+        .isZero();
+
+    long manager = target.membership().getId();
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/import-batches/" + batch + "/retry-failed?managingMembershipId=" + manager,
+                "",
+                receiver))
+        .andExpect(status().isOk());
     for (String result : List.of("succeeded", "skippedDuplicate")) {
-      assertThat(bringBack(receiver, book, "PROPERTY", "매물", 22).get(result).asInt()).isEqualTo(3);
+      var counts =
+          result.equals("succeeded")
+              ? detail(receiver, batch).get("counts")
+              : bringBack(receiver, book, "PROPERTY", "매물", 22);
+      assertThat(counts.get(result).asInt()).isEqualTo(3);
+      assertThat(counts.get("failed").asInt()).isZero();
+      assertThat(
+              jdbcTemplate.queryForList(
+                  "SELECT managing_membership_id FROM property WHERE office_id = ?",
+                  Long.class,
+                  target.office().getId()))
+          .containsExactly(manager, manager, manager);
       assertThat(
               jdbcTemplate.queryForList(
                   """

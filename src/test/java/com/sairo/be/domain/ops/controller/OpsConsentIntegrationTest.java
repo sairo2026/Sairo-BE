@@ -117,5 +117,20 @@ class OpsConsentIntegrationTest extends OpsConsoleTestBase {
                 "SELECT count(*) FROM office_subprocessing_consent_event WHERE office_id=?",
                 office))
         .isEqualTo(3);
+
+    post(OWNER_PATH, body.replace("2.1", "2.2"), member).andExpect(status().isOk());
+    var renewed =
+        mockMvc
+            .perform(get(STATUS, office).cookie(ops))
+            .andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control", containsString("no-store")))
+            .andExpect(jsonPath("$.required.state").value("CONSENTED"))
+            .andExpect(jsonPath("$.optional.state").value("CONSENTED"))
+            .andExpect(jsonPath("$.optional.lastConsent.providerListVersion").value("2.2"))
+            .andExpect(jsonPath("$.optional.lastWithdrawal.providerListVersion").value("2.1"))
+            .andReturn();
+    assertThat(renewed.getResponse().getContentAsString())
+        .doesNotContain("recordedBy", "sha256", "Sha256", "copyVersion", "\"id\"", "body");
+    assertThat(count(AUDITS + " AND operator_account_id=?", office, operator.id())).isEqualTo(3);
   }
 }

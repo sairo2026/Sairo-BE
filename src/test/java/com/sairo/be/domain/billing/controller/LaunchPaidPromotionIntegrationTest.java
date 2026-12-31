@@ -226,7 +226,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   @MockitoSpyBean private RefundSubscriptionEndService subscriptionEnds;
 
   @Autowired
-  @Qualifier("billingKeyCipher") private TextCipher billingKeyCipher;
+  @Qualifier("billingKeyCipher")
+  private TextCipher billingKeyCipher;
 
   @DynamicPropertySource
   static void enableLaunchPaidPromotion(DynamicPropertyRegistry properties) {
@@ -1082,6 +1083,95 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void aWithdrawnRenewalOnAReplacementCardDoesNotSuppressNoticesOrStartPastDue() throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    Owner office = office();
+    StaffPrincipal principal = office.principal();
+    contractAndConsent(office, PlanCode.PERSONAL);
+    firstPayment(principal);
+    Instant freeEnd = currentPeriodEnd(office.subscriptionId());
+
+    offsetClock.advanceTo(freeEnd.minus(30, ChronoUnit.DAYS));
+    ConsentRequest original = consentRequest(promotions.status(principal, null));
+    promotions.consent(principal, original, "lpp-original-card");
+    assertThat(subscriptionCurrent.current(principal).nextChargeAt().toInstant())
+        .isEqualTo(freeEnd);
+
+    offsetClock.advanceTo(freeEnd.minus(14, ChronoUnit.DAYS));
+    jdbcTemplate.update(
+        "UPDATE billing_customer SET billing_key_registered_at = ?, billing_key_encrypted = ?"
+            + " WHERE office_id = ?",
+        Timestamp.from(offsetClock.instant()),
+        billingKeyCipher.encrypt("synthetic-replacement-key"),
+        principal.officeId());
+    PromotionStatus replaced = promotions.status(principal, null);
+    assertThat(replaced.reconsentRequired()).isTrue();
+    assertThat(replaced.schedule().renewalConsentRecorded()).isFalse();
+    assertBusiness(
+        () -> promotions.consent(principal, original, "lpp-stale-card"),
+        ErrorCode.CONSENT_TERMS_MISMATCH);
+    PromotionStatus renewed =
+        promotions.consent(principal, consentRequest(replaced), "lpp-replacement-card");
+    assertThat(renewed.schedule().renewalConsentRecorded()).isTrue();
+
+    offsetClock.advanceTo(freeEnd.minus(7, ChronoUnit.DAYS));
+    transactionTemplate.executeWithoutResult(
+        tx ->
+            consentWithdrawals.record(
+                subscriptionRepository.findById(office.subscriptionId()).orElseThrow(),
+                offsetClock.instant()));
+    PromotionStatus withdrawn = promotions.status(principal, null);
+    assertThat(withdrawn.reconsentRequired()).isTrue();
+    assertThat(withdrawn.schedule().renewalConsentRecorded()).isFalse();
+    assertThat(subscriptionCurrent.current(principal).nextChargeAt()).isNull();
+    billingJob.runLaunchRenewalNotices(offsetClock.instant());
+    billingJob.runLaunchRenewalNotices(offsetClock.instant());
+    assertThat(
+            count(
+                "SELECT count(*) FROM system_job_run WHERE office_id = ?"
+                    + " AND job_name = 'billing-launch-renewal-consent-notice'",
+                principal.officeId()))
+        .isEqualTo(1);
+
+    offsetClock.advanceTo(freeEnd.plusSeconds(30));
+    billingJob.runRenewals(offsetClock.instant());
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
+    assertThat(paymentGateway.charges()).hasSize(1);
+  }
+
+  @Test
+  void cancellationAtTheFirstNormalRenewalWithdrawsConsentAndRemovesTheRetry() throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    Owner office = office();
+    StaffPrincipal principal = office.principal();
+    contractAndConsent(office, PlanCode.PERSONAL);
+    firstPayment(principal);
+    Instant freeEnd = currentPeriodEnd(office.subscriptionId());
+    offsetClock.advanceTo(freeEnd.minus(7, ChronoUnit.DAYS));
+    PromotionStatus renewal = promotions.status(principal, null);
+    promotions.consent(principal, consentRequest(renewal), "lpp-renew-then-cancel");
+
+    MockHttpSession session = new MockHttpSession();
+    stepUpState.grant(session);
+    cancellationService.cancel(principal, session);
+    offsetClock.advanceTo(freeEnd.plusSeconds(30));
+    billingJob.runRenewals(offsetClock.instant());
+
+    var ended = subscriptionCurrent.current(principal);
+    assertThat(ended.status()).isEqualTo("ENDED");
+    assertThat(ended.readiness().hasValidConsent()).isFalse();
+    assertThat(ended.canRetryPayment()).isFalse();
+    assertBusiness(() -> directPayment.retryPayment(principal), ErrorCode.PAYMENT_METHOD_REQUIRED);
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
+    assertThat(paymentGateway.charges()).hasSize(1);
+  }
+
+  @Test
   void anAuthorizedNormalInvoiceCanBeRetriedWithAReplacementCard() throws Exception {
     seedPolicy(
         databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
@@ -1125,6 +1215,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
 
     assertThat(paymentGateway.charges()).hasSize(3);
     assertThat(paymentGateway.charges().getLast().amount()).isEqualTo(39000);
+    assertThat(paymentGateway.charges().getLast().billingKey())
+        .isEqualTo("synthetic-replacement-key");
     assertThat(
             count(
                 "SELECT count(*) FROM billing_invoice WHERE id = ? AND status = 'PAID'", invoiceId))

@@ -2,9 +2,11 @@ package com.sairo.be.domain.legal.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.hasItems;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -275,6 +277,59 @@ class OfficeSubprocessingRestrictionIntegrationTest extends CustomerIntegrationT
         .perform(jsonPostAs(URL, consent("[\"SERVICE_INFRA\"]"), cookie))
         .andExpect(status().isOk());
     createCustomerRaw(cookie, managerId, 201);
+  }
+
+  @Test
+  void 철회와_재동의_직후_같은_세션의_간략_조회와_표시_이력에_최신_원장이_반영된다() throws Exception {
+    var owner = approvedStaff("now()");
+    Cookie cookie = cookieOf(owner);
+    Cookie staff = cookieOf(staffIn(owner.office(), OfficeMembershipRole.AGENT));
+    String grant = consent("[\"SERVICE_INFRA\"]");
+    String revoke = "{\"purposeCodes\":[\"SERVICE_INFRA\"]}";
+    mockMvc.perform(jsonPostAs(URL, grant, cookie)).andExpect(status().isOk());
+    assertAccess(staff, false);
+    mockMvc
+        .perform(jsonPostAs(URL + "/withdrawals?view=display", revoke, cookie))
+        .andExpect(status().isOk())
+        .andExpect(header().string("Cache-Control", "no-store"))
+        .andExpect(jsonPath("$.status.restricted").value(true))
+        .andExpect(jsonPath("$.status.purposes[0].state").value("WITHDRAWN"))
+        .andExpect(
+            jsonPath(
+                "$.status.allowedTasks",
+                hasItems("VIEW", "EXPORT", "RETURN", "CONSENT_WITHDRAWAL")));
+    assertAccess(staff, true);
+    mockMvc
+        .perform(jsonPostAs(URL + "/withdrawals", revoke, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.changed").value(false));
+    mockMvc
+        .perform(jsonPostAs(URL + "?view=display", grant, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status.restricted").value(false))
+        .andExpect(jsonPath("$.status.purposes[0].state").value("CONSENTED"));
+    assertAccess(staff, false);
+    mockMvc
+        .perform(authedGet(URL + "/events?view=display", cookie))
+        .andExpect(status().isOk())
+        .andExpect(header().string("Cache-Control", "no-store"))
+        .andExpect(jsonPath("$.items.length()").value(3))
+        .andExpect(jsonPath("$.items[0].eventType").value("CONSENT"))
+        .andExpect(jsonPath("$.items[1].eventType").value("WITHDRAWAL"))
+        .andExpect(jsonPath("$.items[2].eventType").value("CONSENT"))
+        .andExpect(jsonPath("$.items[0].id").doesNotHaveJsonPath());
+  }
+
+  private void assertAccess(Cookie staff, boolean restricted) throws Exception {
+    mockMvc
+        .perform(authedGet(URL + "?view=access", staff))
+        .andExpect(status().isOk())
+        .andExpect(header().string("Cache-Control", "no-store"))
+        .andExpect(jsonPath("$.length()").value(4))
+        .andExpect(jsonPath("$.enabled").value(true))
+        .andExpect(jsonPath("$.open").value(true))
+        .andExpect(jsonPath("$.canManage").value(false))
+        .andExpect(jsonPath("$.restricted").value(restricted));
   }
 
   @Test

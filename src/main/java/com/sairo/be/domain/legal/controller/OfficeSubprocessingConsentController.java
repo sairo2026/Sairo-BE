@@ -69,12 +69,11 @@ public class OfficeSubprocessingConsentController {
   public ResponseEntity<Object> status(
       @AuthenticationPrincipal StaffPrincipal principal,
       @RequestParam(defaultValue = "legacy") StatusView view) {
-    Status status = service.status(principal);
     Object response =
         switch (view) {
-          case access -> ConsentAccess.of(status);
-          case display -> ConsentDisplay.of(status);
-          case legacy -> status;
+          case access -> service.access(principal);
+          case display -> ConsentDisplay.of(service.status(principal));
+          case legacy -> service.status(principal);
         };
     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(response);
   }

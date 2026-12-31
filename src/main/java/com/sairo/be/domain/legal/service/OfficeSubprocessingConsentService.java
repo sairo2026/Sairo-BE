@@ -2,6 +2,7 @@ package com.sairo.be.domain.legal.service;
 
 import com.sairo.be.domain.customer.service.CustomerInput;
 import com.sairo.be.domain.legal.dto.response.SubprocessingConsentResponses.Change;
+import com.sairo.be.domain.legal.dto.response.SubprocessingConsentResponses.ConsentAccess;
 import com.sairo.be.domain.legal.dto.response.SubprocessingConsentResponses.Copy;
 import com.sairo.be.domain.legal.dto.response.SubprocessingConsentResponses.Current;
 import com.sairo.be.domain.legal.dto.response.SubprocessingConsentResponses.EventItem;
@@ -20,12 +21,14 @@ import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -52,6 +55,7 @@ public class OfficeSubprocessingConsentService {
   private final SubprocessingConsentPolicy policy;
   private final OfficeSubprocessingRestriction restriction;
   private final ManagingMemberDirectory memberDirectory;
+  private final OfficeMembershipLock officeLock;
   private final AdvisoryLock advisoryLock;
   private final Clock clock;
 
@@ -60,19 +64,35 @@ public class OfficeSubprocessingConsentService {
       SubprocessingConsentPolicy policy,
       OfficeSubprocessingRestriction restriction,
       ManagingMemberDirectory memberDirectory,
+      OfficeMembershipLock officeLock,
       AdvisoryLock advisoryLock,
       Clock clock) {
     this.repository = repository;
     this.policy = policy;
     this.restriction = restriction;
     this.memberDirectory = memberDirectory;
+    this.officeLock = officeLock;
     this.advisoryLock = advisoryLock;
     this.clock = clock;
   }
 
-  @Transactional(readOnly = true)
+  @Transactional
   public Status status(StaffPrincipal principal) {
+    requireReader(principal);
     return buildStatus(principal);
+  }
+
+  @Transactional
+  public ConsentAccess access(StaffPrincipal principal) {
+    requireReader(principal);
+    Long officeId = principal.officeId();
+    Optional<Requirement> requirement = policy.current();
+    Optional<Event> latest = repository.latest(officeId, SubprocessingPurpose.SERVICE_INFRA.name());
+    return new ConsentAccess(
+        policy.enabled(),
+        requirement.isPresent(),
+        restriction.customerDataWriteBlocked(officeId, requirement, latest),
+        principal.role() == StaffRole.OWNER);
   }
 
   @Transactional
@@ -165,9 +185,10 @@ public class OfficeSubprocessingConsentService {
     return new Change(changed, buildStatus(principal));
   }
 
-  @Transactional(readOnly = true)
+  @Transactional
   public Events events(StaffPrincipal principal) {
     requireOwner(principal);
+    Map<Long, Optional<String>> names = new HashMap<>();
     List<EventItem> items =
         repository.history(principal.officeId(), HISTORY_LIMIT).stream()
             .map(
@@ -180,7 +201,11 @@ public class OfficeSubprocessingConsentService {
                         event.noticeVersion(),
                         event.providerListVersion(),
                         event.copyVersion(),
-                        nameOf(event.recordedByMembershipId()),
+                        names
+                            .computeIfAbsent(
+                                event.recordedByMembershipId(),
+                                id -> nameOf(principal.officeId(), id))
+                            .orElse(null),
                         TimeRules.toDisplayOffset(event.recordedAt())))
             .toList();
     return new Events(items);
@@ -230,9 +255,15 @@ public class OfficeSubprocessingConsentService {
               event.map(Event::noticeVersion).orElse(null),
               event.map(Event::providerListVersion).orElse(null),
               event.map(e -> TimeRules.toDisplayOffset(e.recordedAt())).orElse(null),
-              owner ? event.map(e -> nameOf(e.recordedByMembershipId())).orElse(null) : null));
+              owner
+                  ? event
+                      .flatMap(e -> nameOf(principal.officeId(), e.recordedByMembershipId()))
+                      .orElse(null)
+                  : null));
     }
-    boolean restricted = restriction.customerDataWriteBlocked(principal.officeId());
+    boolean restricted =
+        restriction.customerDataWriteBlocked(
+            principal.officeId(), requirement, latest.get(SubprocessingPurpose.SERVICE_INFRA));
     return new Status(
         policy.enabled(),
         requirement.isPresent(),
@@ -284,11 +315,11 @@ public class OfficeSubprocessingConsentService {
         TimeRules.toDisplayOffset(requirement.providerList().effectiveAt()));
   }
 
-  private String nameOf(Long membershipId) {
+  private Optional<String> nameOf(Long officeId, Long membershipId) {
     return memberDirectory
         .find(membershipId)
-        .map(ManagingMemberDirectory.ManagingMember::displayName)
-        .orElse(null);
+        .filter(member -> officeId.equals(member.officeId()))
+        .map(ManagingMemberDirectory.ManagingMember::displayName);
   }
 
   private void lock(Long officeId) {
@@ -303,8 +334,33 @@ public class OfficeSubprocessingConsentService {
     return "privacy:subprocessing-consent:" + officeId + ":" + purpose.name();
   }
 
-  private static void requireOwner(StaffPrincipal principal) {
+  private void requireReader(StaffPrincipal principal) {
+    requireCurrentMember(principal);
+    // 모든 기록·철회가 두 목적을 함께 잠그므로 한 공유 잠금으로도 조회 도중의 변경을 막는다.
+    advisoryLock.lockSharedForTransaction(
+        consentLockKey(principal.officeId(), SubprocessingPurpose.SERVICE_INFRA));
+  }
+
+  private void requireOwner(StaffPrincipal principal) {
     if (principal.role() != StaffRole.OWNER) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
+    requireCurrentMember(principal);
+  }
+
+  private void requireCurrentMember(StaffPrincipal principal) {
+    if (principal.officeId() == null
+        || principal.membershipId() == null
+        || principal.userId() == null
+        || principal.role() == null) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
+    officeLock.lockShared(principal.officeId());
+    if (!repository.lockCurrentMember(
+        principal.officeId(),
+        principal.membershipId(),
+        principal.userId(),
+        principal.role().name())) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
   }

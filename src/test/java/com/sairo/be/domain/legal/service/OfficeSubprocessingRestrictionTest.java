@@ -9,6 +9,7 @@ import com.sairo.be.domain.legal.repository.OfficeSubprocessingConsentRepository
 import com.sairo.be.domain.legal.service.SubprocessingConsentPolicy.DocumentVersion;
 import com.sairo.be.domain.legal.service.SubprocessingConsentPolicy.Requirement;
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -26,7 +27,11 @@ class OfficeSubprocessingRestrictionTest {
   private final SubprocessingConsentPolicy policy = mock(SubprocessingConsentPolicy.class);
   private final OfficeSubprocessingRestriction restriction =
       new OfficeSubprocessingRestriction(
-          repository, policy, mock(AdvisoryLock.class), Clock.fixed(NOW, ZoneOffset.UTC));
+          repository,
+          policy,
+          mock(OfficeMembershipLock.class),
+          mock(AdvisoryLock.class),
+          Clock.fixed(NOW, ZoneOffset.UTC));
 
   @Test
   void 운영에서는_정책이나_필수_문서가_없어도_신규_저장은_열리지_않는다() {

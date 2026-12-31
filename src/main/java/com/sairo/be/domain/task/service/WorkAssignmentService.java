@@ -117,6 +117,7 @@ public class WorkAssignmentService {
       long version,
       long to,
       boolean onlyUnassigned) {
+    officeLock.lockShared(principal.officeId());
     Member caller = requireCaller(principal);
     if (!eligible(principal.officeId(), to, type)) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
@@ -251,12 +252,13 @@ public class WorkAssignmentService {
     if (!repository.isParticipant(principal.officeId(), "TASK", taskId, principal.membershipId())) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
-    boolean claimed =
+    // 최초 공유와 반납 뒤에만 자율 선점을 연다. 공유가 남아 있어도 명시 배정·인계를 덮지 않는다.
+    boolean reserved =
         events
             .current(principal.officeId(), "TASK", taskId, target.assignee())
-            .map(found -> "CLAIM".equals(found.action()))
+            .map(found -> !"RECALL".equals(found.action()))
             .orElse(false);
-    if (claimed) {
+    if (reserved) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     Instant now = clock.instant();
@@ -306,7 +308,7 @@ public class WorkAssignmentService {
   private Member requireCaller(StaffPrincipal principal) {
     return repository
         .member(principal.officeId(), principal.membershipId())
-        .filter(Member::agentOrOwner)
+        .filter(member -> member.matchesCaller(principal))
         .orElseThrow(() -> new BusinessException(ErrorCode.FORBIDDEN));
   }
 

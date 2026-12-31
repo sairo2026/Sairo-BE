@@ -87,7 +87,8 @@ public class WorkController {
           "고객·매물·수동 업무의 공동 담당 대상을 membershipIds(최대 20명)로 통째로 바꾼다(빈 배열이면 해제). 승인된 대표·중개사만 지정할 수 있다."
               + " expectedMembershipIds에 GET /api/work/lookup의 해당 항목 sharedMembers[].membershipId를"
               + " 모두 보낸다(없으면 빈 배열). 두 배열은 필수다. 조회 후 공동 담당자가 바뀌었으면 순서와 무관하게 409(VERSION_CONFLICT)이며"
-              + " 다시 조회하고 변경 사항을 확인한 뒤 저장한다. 공동 담당은 담당자 표시와 목록 구분이며 중개보조원의 접근 범위를 넓히지 않는다.")
+              + " 다시 조회하고 변경 사항을 확인한 뒤 저장한다. 수동 업무는 대표·담당자·현재 배정자·기존 참여자만 공유를 바꿀 수 있다."
+              + " 선점자를 제외하려면 먼저 반납하거나 재배정한다. 중개보조원의 접근 범위는 넓히지 않는다.")
   @PutMapping("/work/shares/{targetType}/{targetId}")
   public SharesResult replaceShares(
       @PathVariable String targetType,
@@ -156,7 +157,8 @@ public class WorkController {
   @Operation(
       summary = "공유 업무 맡기",
       description =
-          "공유 업무의 참여자가 담당자가 된다. If-Match에 업무 version을 보낸다. 이미 누가 맡았으면 409다."
+          "공유 업무의 참여자가 담당자가 된다. If-Match에 업무 version을 보낸다. 이미 선점·배정·인계한 업무는 409다."
+              + " 반납한 공유 업무는 최신 버전으로 다시 맡을 수 있다."
               + " Idempotency-Key를 지원한다.")
   @PostMapping("/tasks/{taskId}/claim")
   public ChangeResult claim(

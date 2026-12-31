@@ -103,16 +103,31 @@ public class WorkShareService {
     }
     List<Long> current = repository.shareMembers(principal.officeId(), type, targetId);
     boolean delegated =
-        !"TASK".equals(type)
-            && !"OWNER".equals(caller.role())
-            && !principal.membershipId().equals(target.assignee());
-    if (delegated && !current.contains(principal.membershipId())) {
+        !"OWNER".equals(caller.role()) && !principal.membershipId().equals(target.assignee());
+    if (delegated
+        && !current.contains(caller.id())
+        && (!"TASK".equals(type)
+            || events
+                .current(principal.officeId(), type, targetId, target.assignee())
+                .filter(a -> principal.membershipId().equals(a.actorMembershipId()))
+                .isEmpty())) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
     if (!Set.copyOf(current).equals(Set.copyOf(expected))) {
       throw new BusinessException(ErrorCode.VERSION_CONFLICT);
     }
-    if (delegated
+    // 선점과 같은 업무 행을 잠근 뒤 검사한다. 선점자의 반납 또는 재배정이 먼저여야 한다.
+    if ("TASK".equals(type)
+        && current.contains(target.assignee())
+        && !desired.contains(target.assignee())
+        && events
+            .current(principal.officeId(), type, targetId, target.assignee())
+            .filter(a -> "CLAIM".equals(a.action()))
+            .isPresent()) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+    }
+    if (!"TASK".equals(type)
+        && delegated
         && current.stream()
             .anyMatch(id -> !id.equals(principal.membershipId()) && !desired.contains(id))) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
@@ -224,7 +239,7 @@ public class WorkShareService {
   private Member requireCaller(StaffPrincipal principal) {
     return repository
         .member(principal.officeId(), principal.membershipId())
-        .filter(Member::agentOrOwner)
+        .filter(member -> member.matchesCaller(principal))
         .orElseThrow(() -> new BusinessException(ErrorCode.FORBIDDEN));
   }
 }

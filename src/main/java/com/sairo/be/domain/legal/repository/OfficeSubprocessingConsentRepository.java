@@ -53,6 +53,24 @@ public class OfficeSubprocessingConsentRepository {
     this.jdbcClient = jdbcClient;
   }
 
+  public boolean lockCurrentMember(long officeId, long membershipId, long userId, String role) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT true FROM office_membership m JOIN app_user u ON u.id = m.user_id
+             WHERE m.id = :member AND m.office_id = :office AND m.user_id = :user
+               AND m.status = 'APPROVED' AND m.role = :role AND u.account_status = 'ACTIVE'
+             FOR SHARE OF m, u
+            """)
+        .param("office", officeId)
+        .param("member", membershipId)
+        .param("user", userId)
+        .param("role", role)
+        .query(Boolean.class)
+        .optional()
+        .orElse(false);
+  }
+
   public Event insert(NewEvent event) {
     return jdbcClient
         .sql(
