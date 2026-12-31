@@ -64,6 +64,80 @@ class ChangeWindowTests(unittest.TestCase):
         self.assertEqual(change_window.main(["--need-minutes", "1", "--step", "test"]), 1)
 
 
+class ReleaseWindowTests(unittest.TestCase):
+    def setUp(self):
+        self.sha = "1" * 40
+        self.base = "2" * 40
+        self.repo = "sairo2026/Sairo-BE"
+        self.env = dict(GITHUB_SHA=self.sha, GITHUB_REPOSITORY=self.repo, GITHUB_RUN_ID="123",
+                        GITHUB_RUN_ATTEMPT="1", GITHUB_EVENT_NAME="push", GITHUB_REF="refs/heads/main")
+        self.event = dict(ref="refs/heads/main", after=self.sha, before=self.base,
+                          created=False, forced=False, deleted=False)
+        self.created = at(2027, 1, 1, 0)
+        self.run = dict(id=123, run_attempt=1, status="in_progress", event="push",
+                        head_branch="main", head_sha=self.sha,
+                        head_repository=dict(full_name=self.repo), created_at="2026-12-31T15:00:00Z")
+        self.commit = dict(sha=self.sha, parents=[dict(sha=self.base), dict(sha="3" * 40)])
+
+    def check(self, *, event=None, env=None, commit=None, run=None, total=1, checkout=None):
+        def api(url):
+            if url == "commits/main":
+                return {**self.commit, **(commit or {})}
+            self.assertEqual(url, f"actions/workflows/deploy.yml/runs?head_sha={self.sha}&event=push&per_page=2")
+            return dict(total_count=total, workflow_runs=[{**self.run, **(run or {})}])
+        return change_window.check_run({**self.env, **(env or {})}, {**self.event, **(event or {})},
+                                       api, checkout or self.sha)
+
+    def test_only_initial_current_merge_is_eligible(self):
+        self.assertEqual(self.check(), self.created)
+        for kwargs in (
+            dict(env=dict(GITHUB_RUN_ATTEMPT="2")), dict(run=dict(run_attempt=2)),
+            dict(env=dict(GITHUB_EVENT_NAME="workflow_dispatch")), dict(event=dict(forced=True)),
+            dict(event=dict(created=True)), dict(run=dict(head_branch="dev")),
+            dict(run=dict(head_repository=dict(full_name="example/fork"))),
+            dict(run=dict(status="completed")), dict(run=dict(id=999)), dict(total=2),
+            dict(total=0), dict(checkout=self.base), dict(commit=dict(sha=self.base)),
+            dict(commit=dict(parents=[])), dict(event=dict(before="f" * 40)),
+        ):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                self.check(**kwargs)
+
+    def test_expiry_is_independent_from_the_daily_rule(self):
+        require = change_window.require_release_window
+        for day in (1, 2, 3):
+            start = at(2027, 1, day, 0)
+            require(start, (start, start), 150 * 60)
+        later = at(2027, 1, 4, 1)
+        self.assertIsNone(change_window.refusal(later, 60))
+        for start, now in (
+            (self.created, at(2027, 1, 2, 1)), (self.created, at(2027, 1, 1, 4, 30, 1)),
+            (self.created, at(2027, 1, 1, 6, 59, 59)), (later, later),
+            (at(2027, 1, 3, 0), at(2027, 1, 3, 7)),
+            (at(2026, 12, 31, 23, 59, 59), self.created),
+            (at(2026, 12, 31, 1), at(2026, 12, 31, 1)),
+        ):
+            with self.subTest(start=start, now=now), self.assertRaises(ValueError):
+                require(start, (start, now), 150 * 60)
+        with self.assertRaises(ValueError):
+            require(self.created, (self.created, self.created), 0)
+
+    def test_publication_and_command_have_a_final_check(self):
+        root = Path(__file__).resolve().parents[3]
+        workflow = (root / ".github/workflows/deploy.yml").read_text(encoding="utf8").splitlines()
+        writes = [i for i, line in enumerate(workflow)
+                  if line.strip().startswith(("docker push ", 'command_id="$('))]
+        self.assertEqual(len(writes), 3)
+        for index in writes:
+            self.assertIn("change_window.py --release --need-minutes", workflow[index - 2])
+            self.assertEqual(workflow[index - 1].strip(), "unset GH_TOKEN")
+        deadline = str(int(change_window.APPROVAL_END.timestamp()))
+        doc = (root / "deploy/ssm-document.yml").read_text(encoding="utf8")
+        self.assertEqual(doc.count(deadline), 2)
+        self.assertLess(doc.index("flock -n 9"), doc.rindex(deadline))
+        self.assertLess(doc.rindex(deadline), doc.index("mv -f"))
+        self.assertIn(deadline, (root / "deploy/deploy.sh").read_text(encoding="utf8"))
+
+
 class VerifiedTreeTests(unittest.TestCase):
     def answer(self, artifact=None, run=None):
         source = {"id": 7, "head_sha": "h", "repository_id": 1, "head_repository_id": 1}

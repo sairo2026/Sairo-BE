@@ -33,7 +33,9 @@ jobs:
           persist-credentials: false
 
       - name: Require the production change window
-        run: python3 deploy/scripts/change_window.py --need-minutes 60 --step "require the production change window"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 deploy/scripts/change_window.py --release --need-minutes 150 --step "require the production change window"
 
       - name: Require reviewed rollback image before deployment
         run: |
@@ -116,7 +118,9 @@ jobs:
             -t "sairo-be:$ROLLBACK_SHA" .
 
       - name: Recheck the window before the deployment role
-        run: python3 deploy/scripts/change_window.py --need-minutes 20 --step "recheck the window before the deployment role"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 deploy/scripts/change_window.py --release --need-minutes 110 --step "recheck the window before the deployment role"
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
@@ -134,6 +138,7 @@ jobs:
       - name: Publish and verify the immutable rollback image before the candidate
         if: steps.rollback.outputs.sha != ''
         env:
+          GH_TOKEN: ${{ github.token }}
           ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
           ROLLBACK_SHA: ${{ steps.rollback.outputs.sha }}
         run: |
@@ -147,6 +152,8 @@ jobs:
           if jq -e '.images | length == 0' <<< "$result" >/dev/null; then
             jq -e '.failures[0].failureCode == "ImageNotFound"' <<< "$result" >/dev/null
             docker tag "sairo-be:$ROLLBACK_SHA" "$image"
+            python3 deploy/scripts/change_window.py --release --need-minutes 105 --step "guard Publish and verify"
+            unset GH_TOKEN
             docker push "$image"
             result="$(lookup)"
             config="$(docker image inspect -f '{{.Id}}' "sairo-be:$ROLLBACK_SHA")"
@@ -156,10 +163,13 @@ jobs:
           fi
 
       - name: Recheck the window before publishing
-        run: python3 deploy/scripts/change_window.py --need-minutes 15 --step "recheck the window before publishing"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 deploy/scripts/change_window.py --release --need-minutes 100 --step "recheck the window before publishing"
 
       - name: Build and push image
         env:
+          GH_TOKEN: ${{ github.token }}
           ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
           IMAGE_TAG: ${{ github.sha }}
         run: |
@@ -188,6 +198,8 @@ jobs:
               -t "${image}" \
               .
 
+            python3 deploy/scripts/change_window.py --release --need-minutes 90 --step "guard Build and push"
+            unset GH_TOKEN
             docker push "${image}"
           fi
 
@@ -203,11 +215,14 @@ jobs:
 
       - name: Recheck the window before replacing servers
         if: steps.rollout-mode.outputs.staged == 'false'
-        run: python3 deploy/scripts/change_window.py --need-minutes 65 --step "recheck the window before replacing servers"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 deploy/scripts/change_window.py --release --need-minutes 80 --step "recheck the window before replacing servers"
 
       - name: Deploy via SSM
         if: steps.rollout-mode.outputs.staged == 'false'
         env:
+          GH_TOKEN: ${{ github.token }}
           DEPLOY_ROLE_ARN: arn:aws:iam::632154834220:role/sairo-be-github-actions-deploy-role
           IMAGE_TAG: ${{ github.sha }}
         run: |
@@ -216,6 +231,8 @@ jobs:
           deploy_script_gzip_base64="$(gzip -9c deploy/deploy.sh | base64 -w0)"
           compose_gzip_base64="$(gzip -9c deploy/docker-compose.prod.yml | base64 -w0)"
 
+          python3 deploy/scripts/change_window.py --release --need-minutes 80 --step "guard Deploy via SSM"
+          unset GH_TOKEN
           command_id="$(
             aws ssm send-command \
               --document-name "${SSM_DOCUMENT}" \

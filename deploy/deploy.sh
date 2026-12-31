@@ -86,6 +86,11 @@ require_change_window() {
     return 1
   fi
   for now in ${clocks}; do
+    # This release expires at 07:00 KST on January 3, independently of the daily window.
+    if [ "${now}" -ge 1798927200 ]; then
+      echo "[deploy] refusing ${step}: release authorization expired" >&2
+      return 1
+    fi
     left=$((25200 - (now + 32400) % 86400))
     if [ "${left}" -le 0 ]; then
       echo "[deploy] refusing ${step}: production changes are allowed only from 00:00 to 07:00 KST (${CHANGE_WINDOW_RULE})" >&2

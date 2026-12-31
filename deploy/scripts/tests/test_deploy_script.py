@@ -4262,6 +4262,9 @@ class DeployScriptTests(unittest.TestCase):
             (kst_epoch(2026, 12, 30, 7, 0, 0), False),
             (kst_epoch(2026, 12, 31, 23, 59, 59), False),
             (kst_epoch(2027, 1, 1, 0, 0, 0), True),
+            (kst_epoch(2027, 1, 3, 1, 0, 0), True),
+            (kst_epoch(2027, 1, 3, 7, 0, 0), False),
+            (kst_epoch(2027, 1, 4, 1, 0, 0), False),
         )
         for epoch, allowed in cases:
             with self.subTest(epoch=epoch):
@@ -4481,6 +4484,8 @@ class SsmDocumentTests(unittest.TestCase):
             (kst_epoch(2026, 12, 30, 6, 0, 1), True, False),
             (kst_epoch(2026, 12, 30, 7, 0, 0), True, False),
             (kst_epoch(2026, 12, 30, 1, 0, 0), False, False),
+            (kst_epoch(2027, 1, 3, 1, 0, 0), True, True),
+            (kst_epoch(2027, 1, 4, 1, 0, 0), True, False),
         ):
             with self.subTest(now=now, clock=clock):
                 result, installed = self.run_install(payload, now=now, clock=clock)

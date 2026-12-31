@@ -23,7 +23,7 @@ mainSteps:
         - clock_local="$(date -u +%s)"
         - clock_skew=$((clock_remote - clock_local))
         - test "${clock_skew#-}" -le 60 || { echo "[ssm] refusing, the production change window clocks disagree" >&2; exit 1; }
-        - for clock in "${clock_remote}" "${clock_local}"; do test $((25200 - (clock + 32400) % 86400)) -ge 3600 || { echo "[ssm] refusing, production changes need 60 minutes left between 00:00 and 07:00 KST" >&2; exit 1; }; done
+        - for clock in "${clock_remote}" "${clock_local}"; do test "$clock" -lt 1798927200 && test $((25200 - (clock + 32400) % 86400)) -ge 3600 || { echo "[ssm] refusing, production changes need 60 minutes left between 00:00 and 07:00 KST" >&2; exit 1; }; done
         - deploy_temp="$(mktemp "${install_dir}/deploy.sh.XXXXXX")"
         - compose_temp="$(mktemp "${install_dir}/docker-compose.prod.yml.XXXXXX")"
         - cleanup() { rm -f "${deploy_temp}" "${compose_temp}"; }
@@ -41,6 +41,12 @@ mainSteps:
         - chmod 600 "${compose_temp}"
         - exec 9>"${install_dir}/.sairo-deploy.lock"
         - flock -n 9 || { echo "[ssm] another deployment is already running" >&2; exit 1; }
+        - clock_header="$(curl -sSI --max-time 5 https://sts.ap-northeast-2.amazonaws.com/ 2>/dev/null | tr -d '\r' | sed -n 's/^[Dd][Aa][Tt][Ee]:[ ]*//p')"
+        - clock_remote="$(date -u -d "${clock_header:-invalid}" +%s 2>/dev/null)" || { echo "[ssm] refusing, the production change window clock is unavailable" >&2; exit 1; }
+        - clock_local="$(date -u +%s)"
+        - clock_skew=$((clock_remote - clock_local))
+        - test "${clock_skew#-}" -le 60 || { echo "[ssm] refusing, the production change window clocks disagree" >&2; exit 1; }
+        - for clock in "${clock_remote}" "${clock_local}"; do test "$clock" -lt 1798927200 && test $((25200 - (clock + 32400) % 86400)) -ge 3600 || { echo "[ssm] refusing, production changes need 60 minutes left between 00:00 and 07:00 KST" >&2; exit 1; }; done
         - mv -f "${deploy_temp}" "${install_dir}/deploy.sh"
         - mv -f "${compose_temp}" "${install_dir}/docker-compose.prod.yml"
         - trap - EXIT
