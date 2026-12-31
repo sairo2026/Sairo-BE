@@ -18,6 +18,14 @@ SET lock_timeout = '3s';
 
 CREATE INDEX CONCURRENTLY ix_contract_active_office_count
     ON public.contract (office_id) WHERE duplicate_excluded_at IS NULL;
+
+\if :{?contract_only}
+\else
+\set contract_only false
+\endif
+\if :contract_only
+\echo 'Contract count comparison only'
+\else
 CREATE INDEX CONCURRENTLY ix_visit_home_scheduled_scope
     ON public.visit_coordination (office_id, id)
     INCLUDE (customer_id, manager_membership_id) WHERE status <> 'CANCELLED';
@@ -31,6 +39,8 @@ CREATE INDEX CONCURRENTLY ix_customer_party_name_cover
 CREATE INDEX CONCURRENTLY ix_customer_preview_name_cover
     ON public.customer (office_id, lower(regexp_replace(name, '\s+', '', 'g')), id)
     INCLUDE (phone, secondary_phone, name) WHERE deleted_at IS NULL;
+
+\endif
 
 SELECT c.relname, pg_relation_size(c.oid) AS bytes, pg_get_indexdef(c.oid) AS definition
 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid

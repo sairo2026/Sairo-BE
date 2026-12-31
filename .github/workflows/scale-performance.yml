@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "baseline-and-current, current-only, baseline-only, assisted-import, distinct-business, distinct-same-read, distinct-same-read-26 (1000000 large, 24 mid, 100 users)"
+        description: "baseline-and-current, current-only, baseline-only, assisted-import, distinct-business, distinct-same-read, distinct-same-read-26, contract-count-26 (diagnostic index comparison on the same SHA)"
         required: false
         default: "baseline-and-current"
       baseline_flyway_target:
@@ -47,7 +47,7 @@ on:
         type: boolean
         default: false
       base_sha:
-        description: "겹침 대조의 기준 애플리케이션 소스 전체 SHA. 비우면 실행 시점의 main(운영 커밋)"
+        description: "겹침 대조의 기준 애플리케이션 소스 전체 SHA. 비우면 contract-count-26은 현 시험 커밋, 나머지는 main"
         required: false
         default: ""
       trial_order:
@@ -55,7 +55,7 @@ on:
         required: false
         default: "a,b,b,a"
       diagnostics:
-        description: "계측 진단. distinct-same-read-26의 s,t는 V145에서 t에만 합성 조회 색인 6개를 추가"
+        description: "V145 s,t 또는 t,s 계측 진단. t에만 contract-count-26은 계약 건수 색인 1개, distinct-same-read-26은 합성 색인 6개를 추가"
         required: false
         type: boolean
         default: false
@@ -110,7 +110,7 @@ permissions:
 
 jobs:
   measure:
-    if: ${{ !inputs.overlap_compare && inputs.mode != 'distinct-same-read-26' }}
+    if: ${{ !inputs.overlap_compare && inputs.mode != 'distinct-same-read-26' && inputs.mode != 'contract-count-26' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
 
@@ -239,7 +239,7 @@ jobs:
           if-no-files-found: warn
 
   overlap:
-    if: ${{ inputs.overlap_compare || inputs.mode == 'distinct-same-read-26' }}
+    if: ${{ inputs.overlap_compare || inputs.mode == 'distinct-same-read-26' || inputs.mode == 'contract-count-26' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 300
 
@@ -263,10 +263,11 @@ jobs:
       PG_HOST_NETWORK: ${{ inputs.pg_host_network }}
       ITERATIONS: ${{ inputs.overlap_iterations }}
       USERS: ${{ inputs.overlap_users }}
-      PERF_26_OFFICES: ${{ inputs.mode == 'distinct-same-read-26' }}
-      PERF_BUSINESS_MIX: ${{ inputs.mode == 'distinct-business' || inputs.mode == 'distinct-post-import' || inputs.mode == 'distinct-same-read' || inputs.mode == 'distinct-same-read-26' }}
-      PERF_MIXED_POST_IMPORT_ACTIONS: ${{ (inputs.mode == 'distinct-post-import' || inputs.mode == 'distinct-same-read' || inputs.mode == 'distinct-same-read-26') && '13' || '0' }}
-      PERF_IDENTICAL_CUSTOMER_READ: ${{ inputs.mode == 'distinct-same-read' || inputs.mode == 'distinct-same-read-26' }}
+      PERF_CONTRACT_ONLY: ${{ inputs.mode == 'contract-count-26' }}
+      PERF_26_OFFICES: ${{ inputs.mode == 'distinct-same-read-26' || inputs.mode == 'contract-count-26' }}
+      PERF_BUSINESS_MIX: ${{ inputs.mode == 'distinct-business' || inputs.mode == 'distinct-post-import' || inputs.mode == 'distinct-same-read' || inputs.mode == 'distinct-same-read-26' || inputs.mode == 'contract-count-26' }}
+      PERF_MIXED_POST_IMPORT_ACTIONS: ${{ (inputs.mode == 'distinct-post-import' || inputs.mode == 'distinct-same-read' || inputs.mode == 'distinct-same-read-26' || inputs.mode == 'contract-count-26') && '13' || '0' }}
+      PERF_IDENTICAL_CUSTOMER_READ: ${{ inputs.mode == 'distinct-same-read' || inputs.mode == 'distinct-same-read-26' || inputs.mode == 'contract-count-26' }}
       PERF_CUSTOMER_SLICE: ${{ inputs.fe_paths }}
       PERF_CUSTOMER_POST_READ: ${{ inputs.fe_paths }}
       PERF_PROPERTY_FE_PATHS: ${{ inputs.fe_paths }}

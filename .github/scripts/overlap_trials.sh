@@ -5,6 +5,22 @@ HEAD_DIR="$GITHUB_WORKSPACE"
 BASE_DIR="$RUNNER_TEMP/base-source"
 PUBLISH="$GITHUB_WORKSPACE/publish"
 mkdir -p "$PUBLISH"
+
+# The control and the candidate must run the same application for an index-only comparison.
+contract_only="${PERF_CONTRACT_ONLY:-false}"
+fixture=false
+if [[ "$DIAGNOSTICS" == true && "$PERF_26_OFFICES" == true && ( "$TRIAL_ORDER" == s,t || "$TRIAL_ORDER" == t,s ) ]]; then
+  fixture=true
+fi
+if [[ "$contract_only" == true ]]; then
+  head="$(git -C "$HEAD_DIR" rev-parse HEAD)" || exit 1
+  BASE_SHA="${BASE_SHA:-$head}"
+  if [[ "$fixture" != true || "$BASE_SHA" != "$head" || "$PRODUCTION_DB_SETTINGS" != rds-20261230 \
+    || "$CPU_CAP_PERCENT" != 200 || "$DB_LATENCY_US" != 1000 || "$ENFORCE_OVERLAP_SLO" != false ]]; then
+    echo 'contract-count-26 requires the same SHA, diagnostic s,t or t,s, and the production resource profile.' >&2
+    exit 1
+  fi
+fi
 if [[ -z "${BASE_SHA:-}" ]]; then
   git fetch --no-tags --depth=1 origin main || exit 1
   BASE_SHA="$(git rev-parse FETCH_HEAD)"
@@ -170,7 +186,7 @@ fi
 export PERF_ITERATIONS="$ITERATIONS" PERF_MIXED_USERS="$USERS" PERF_MIXED_HTTP=true
 export PERF_ENFORCE="${ENFORCE_OVERLAP_SLO:-false}" PERF_MIXED_IMPORT=true PERF_IMPORT_ROWS="$IMPORT_ROWS"
 export PERF_OVERLAP_ENFORCE="$PERF_ENFORCE"
-if [[ "$PERF_ENFORCE" == true || ( "$DIAGNOSTICS" == true && "$TRIAL_ORDER" == s,t && "$PERF_26_OFFICES" == true ) ]]; then
+if [[ "$PERF_ENFORCE" == true || "$fixture" == true ]]; then
   if [[ "$PERF_26_OFFICES,$USERS,$ITERATIONS,$PERF_MIXED_POST_IMPORT_ACTIONS,$IMPORT_ROWS,$PERF_MIXED_PREVIEW_OFFICES" != "true,100,45,13,10000,4" \
     || "$PERF_PROPERTY_FE_PATHS,$PERF_CURSOR_PATHS,$PERF_IDENTICAL_CUSTOMER_READ,$PERF_COUNT_LIMIT,$PERF_BUSINESS_MIX" != "true,true,true,10000,true" ]]; then
     echo 'Expected 26 offices, 100 accounts, 5800 requests, a 10000-row import, four previews and FE paths.' >&2
@@ -392,36 +408,41 @@ if (( ! has_base || ! has_head )); then
   printf '시도 순서에 기준 제품과 후보 제품이 모두 있어야 한다: %s\n' "$TRIAL_ORDER" >&2
   exit 1
 fi
-# Explicit diagnostic comparison only. V136 already creates the property name
-# indexes. Build the other six on a disposable, unmeasured V145 copy.
-fixture=false
-if [[ "$DIAGNOSTICS" == true && "$TRIAL_ORDER" == s,t && "$PERF_26_OFFICES" == true ]]; then
+# V136 already creates the property name indexes. Only the diagnostic candidate
+# receives additional indexes, built on a disposable, unmeasured V145 copy.
+if [[ "$fixture" == true ]]; then
   [[ "$PGHOST" == 127.0.0.1 && "$PERF_ENFORCE" == false ]] || exit 1
   diff -qr "$BASE_DIR/src/main/resources/db/migration" "$HEAD_DIR/src/main/resources/db/migration" || exit 1
-  fixture=true
-  printf 'Diagnostic V145. Only t includes the six synthetic read indexes.\n' >> "$GITHUB_STEP_SUMMARY"
+  printf 'Diagnostic V145. Only t includes synthetic read indexes. Contract only: %s\n' "$contract_only" >> "$GITHUB_STEP_SUMMARY"
   psql -X -v ON_ERROR_STOP=1 -d postgres -c 'CREATE DATABASE perf_read_template TEMPLATE sairo' || exit 1
-  psql -X -v ON_ERROR_STOP=1 -v isolated_perf=1 -d perf_read_template \
+  psql -X -v ON_ERROR_STOP=1 -v isolated_perf=1 -v contract_only="$contract_only" -d perf_read_template \
     -f "$HEAD_DIR/tools/perf/build-read-fixture.sql" > "$PUBLISH/read-fixture.txt" || exit 1
   index_definitions perf_read_template > "$PUBLISH/indexes-fixture.txt" || exit 1
   {
     cat "$PUBLISH/indexes-base.txt"
     cat <<'SQL'
 ix_contract_active_office_count|true|true|CREATE INDEX ix_contract_active_office_count ON public.contract USING btree (office_id) WHERE (duplicate_excluded_at IS NULL)
+SQL
+    if [[ "$contract_only" != true ]]; then
+      cat <<'SQL'
 ix_customer_party_name_cover|true|true|CREATE INDEX ix_customer_party_name_cover ON public.customer USING btree (id, office_id) INCLUDE (name)
 ix_property_current_party_cover|true|true|CREATE INDEX ix_property_current_party_cover ON public.property_owner_occupant USING btree (property_id, role, start_date) INCLUDE (id, office_id, customer_id, end_date)
 ix_customer_preview_name_cover|true|true|CREATE INDEX ix_customer_preview_name_cover ON public.customer USING btree (office_id, lower(regexp_replace((name)::text, '\s+'::text, ''::text, 'g'::text)), id) INCLUDE (phone, secondary_phone, name) WHERE (deleted_at IS NULL)
 ix_property_home_scope|true|true|CREATE INDEX ix_property_home_scope ON public.property USING btree (office_id, id) INCLUDE (name, address)
 ix_visit_home_scheduled_scope|true|true|CREATE INDEX ix_visit_home_scheduled_scope ON public.visit_coordination USING btree (office_id, id) INCLUDE (customer_id, manager_membership_id) WHERE ((status)::text <> 'CANCELLED'::text)
 SQL
+    fi
   } | LC_ALL=C sort -t'|' -k1,1 | cmp - "$PUBLISH/indexes-fixture.txt" || exit 1
-  psql -X -v ON_ERROR_STOP=1 -d postgres -c 'CREATE DATABASE sairo_trial_1 TEMPLATE sairo' \
-    -c 'CREATE DATABASE sairo_trial_2 TEMPLATE perf_read_template' \
-    -c 'DROP DATABASE perf_read_template' || exit 1
-else
-  for i in "${!ORDER[@]}"; do
-    psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_trial_$((i + 1)) TEMPLATE sairo" || exit 1
-  done
+fi
+for i in "${!ORDER[@]}"; do
+  template=sairo
+  if [[ "$fixture" == true && "${ORDER[$i]}" == t ]]; then
+    template=perf_read_template
+  fi
+  psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE sairo_trial_$((i + 1)) TEMPLATE $template" || exit 1
+done
+if [[ "$fixture" == true ]]; then
+  psql -X -v ON_ERROR_STOP=1 -d postgres -c 'DROP DATABASE perf_read_template' || exit 1
 fi
 
 cap_root=""
@@ -732,7 +753,11 @@ SQL
         grep -Fq ",$name," "$result/read-index-usage.csv" || status=1
       done <<< "$expected_names"
     fi
-    docker logs --since "$started" pgcontainer > "$result/postgres.log" 2>&1 || true
+    docker logs --since "$started" pgcontainer > "$result/postgres.log" 2>&1 || status=1
+    if [[ "$fixture" == true ]]; then
+      python3 "$HEAD_DIR/.github/scripts/contract_first.py" "$result" "$variant" \
+        > "$result/contract-first.csv" || status=1
+    fi
     if [[ -s "$result/profile.jfr" ]] && [[ -s "$result/mixed-import-stages.csv" ]]; then
       python3 "$HEAD_DIR/.github/scripts/jfr_hot.py" "$result/profile.jfr" "$result/mixed-import-stages.csv" > "$result/jfr-hot.txt" 2>&1 || true
       rm -f "$result/profile.jfr"
