@@ -20,6 +20,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -41,20 +42,27 @@ public class PropertyReadRepository {
 
   public static final String OPEN_OFFER = "o.status IN " + ACTIVE_OFFER_STATUSES + NOT_SIGNED_OFFER;
 
-  private static final String LIST_COLUMNS =
+  private static final String PROPERTY_COLUMNS =
       "p.id, p.office_id, p.name, p.address, p.address_detail, p.building_name, p.category_id,"
-          + " c.name AS category_name, p.registration_stage, p.managing_membership_id,"
-          + " u.name AS manager_name, (u.account_status = 'WITHDRAWN') AS manager_withdrawn,"
-          + " m.withdrawn_alias_no, p.occupancy_status, p.reference_lease_end_date,"
-          + " p.reference_lease_end_source, p.memo, p.created_at, p.updated_at, p.version,"
-          + " p.exclusive_area_sqm, p.common_area_sqm, p.supply_area_sqm, p.land_area_sqm,"
-          + " p.gross_floor_area_sqm";
+          + " p.registration_stage, p.managing_membership_id, p.occupancy_status,"
+          + " p.reference_lease_end_date, p.reference_lease_end_source, p.memo, p.created_at,"
+          + " p.updated_at, p.version, p.exclusive_area_sqm, p.common_area_sqm, p.supply_area_sqm,"
+          + " p.land_area_sqm, p.gross_floor_area_sqm";
 
-  private static final String LIST_JOINS =
-      " FROM property p JOIN property_category c ON c.id = p.category_id"
+  private static final String LIST_COLUMNS =
+      PROPERTY_COLUMNS
+          + ", c.name AS category_name, u.name AS manager_name,"
+          + " (u.account_status = 'WITHDRAWN') AS manager_withdrawn, m.withdrawn_alias_no";
+
+  private static final String LABEL_JOINS =
+      " JOIN property_category c ON c.id = p.category_id"
           + " LEFT JOIN office_membership m ON m.id = p.managing_membership_id"
           + " LEFT JOIN app_user u ON u.id = m.user_id";
 
+  private static final String LIST_JOINS = " FROM property p" + LABEL_JOINS;
+
+  // 세 글자 이상 붙어 있을 때만 이름 부분 문자열 색인으로 연락처 일치 가능성을 먼저 검사한다.
+  private static final Pattern NAME_TRIGRAM = Pattern.compile("[\\p{L}\\p{N}]{3}");
   private static final int UNIT_KEY_MIN_LENGTH = 3;
   private static final String ADDRESS_DETAIL_KEY =
       "lower(regexp_replace(coalesce(p.address_detail, ''), '\\s+', '', 'g'))";
@@ -274,6 +282,9 @@ public class PropertyReadRepository {
     params.put("limit", limit);
     params.put("offset", offset);
     String order = orderBy(filter);
+    if (offset == 0 && filter.unfiltered()) {
+      return orderedWindow(where, order, params);
+    }
     String sql =
         "WITH page AS MATERIALIZED (SELECT p.id FROM property p"
             + where
@@ -338,16 +349,24 @@ public class PropertyReadRepository {
     String where = whereClause(officeId, filter, params) + seekPredicate(seek);
     seek.bind(params);
     params.put("limit", limit);
-    String order = seek.orderBy("p.id");
+    return orderedWindow(where, seek.orderBy("p.id"), params);
+  }
+
+  // 첫 쪽과 커서는 건너뛰는 행이 없다. 정렬 색인으로 읽은 매물을 기본키로 다시 찾지 않고
+  // 요청한 수만큼만 잘라 분류와 담당자 이름을 붙인다.
+  private List<ListRow> orderedWindow(String where, String order, Map<String, Object> params) {
     String sql =
-        "WITH page AS MATERIALIZED (SELECT p.id FROM property p"
+        "SELECT "
+            + LIST_COLUMNS
+            + " FROM (SELECT "
+            + PROPERTY_COLUMNS
+            + " FROM property p"
             + where
             + " ORDER BY "
             + order
-            + " LIMIT :limit) SELECT "
-            + LIST_COLUMNS
-            + LIST_JOINS
-            + " JOIN page ON page.id = p.id WHERE p.office_id = :officeId ORDER BY "
+            + " LIMIT :limit) p"
+            + LABEL_JOINS
+            + " ORDER BY "
             + order;
     return jdbcClient.sql(sql).params(params).query(this::mapListRow).list();
   }
@@ -426,9 +445,9 @@ public class PropertyReadRepository {
                     SELECT ARRAY(
                         SELECT p.id FROM recent p
                         WHERE %s OR %s OR (
-                          EXISTS (SELECT 1 FROM customer cu
-                                  WHERE cu.office_id = :officeId
-                                    AND lower(cu.name) LIKE :keyword ESCAPE '\\')
+                          (NOT :checkNames OR EXISTS (
+                             SELECT 1 FROM customer cu WHERE cu.office_id = :officeId
+                               AND lower(cu.name) LIKE :keyword ESCAPE '\\'))
                           AND EXISTS (
                             SELECT 1 FROM property_owner_occupant oo
                             WHERE oo.property_id = p.id AND oo.office_id = :officeId
@@ -485,6 +504,7 @@ public class PropertyReadRepository {
                     + " ORDER BY p.updated_at DESC, p.id DESC")
             .param("officeId", officeId)
             .param("keyword", "%" + escapeLike(keyword.toLowerCase()) + "%")
+            .param("checkNames", NAME_TRIGRAM.matcher(keyword).find())
             .param("prefix", Math.min(KEYWORD_SLICE_PREFIX_LIMIT, offset + 2L * limit))
             .param("limit", limit)
             .param("offset", offset)
@@ -549,8 +569,8 @@ public class PropertyReadRepository {
                     + KeywordPageProbe.sortColumns("p", filter.sort())
                     + " FROM property p"
                     + where
+                    + seekAnd
                     + " LIMIT :probe), page AS (SELECT p.id FROM hits p"
-                    + (seek == null ? "" : " WHERE TRUE" + seekAnd)
                     + " ORDER BY "
                     + order
                     + " LIMIT :limit OFFSET :offset) SELECT (SELECT count(*) FROM hits) AS total,"
@@ -1115,7 +1135,7 @@ public class PropertyReadRepository {
     jdbcClient
         .sql(
             "SELECT oo.property_id, cu.name FROM property_owner_occupant oo"
-                + " JOIN customer cu ON cu.id = oo.customer_id"
+                + " JOIN customer cu ON cu.id = oo.customer_id AND cu.office_id = oo.office_id"
                 + " WHERE oo.property_id IN (:ids) AND oo.role = :role AND oo.start_date <= :today"
                 + " AND (oo.end_date IS NULL OR oo.end_date >= :today)"
                 + " ORDER BY oo.start_date DESC, oo.id")

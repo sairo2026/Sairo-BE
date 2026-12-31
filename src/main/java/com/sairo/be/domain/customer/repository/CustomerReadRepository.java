@@ -1106,11 +1106,7 @@ public class CustomerReadRepository {
     java.util.function.Supplier<Long> readCount =
         () ->
             jdbcClient
-                .sql(
-                    closure
-                        + "SELECT count(*) FROM ("
-                        + hits
-                        + " LIMIT :countProbe) bounded_hits")
+                .sql(closure + "SELECT count(*) FROM (" + hits + " LIMIT :countProbe) bounded_hits")
                 .params(params)
                 .query(Long.class)
                 .single();
