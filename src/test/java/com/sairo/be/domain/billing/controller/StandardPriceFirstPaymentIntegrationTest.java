@@ -232,8 +232,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   @Autowired private TransactionTemplate transactionTemplate;
 
   @Autowired
-  @Qualifier("billingKeyCipher")
-  private TextCipher billingKeyCipher;
+  @Qualifier("billingKeyCipher") private TextCipher billingKeyCipher;
 
   private final Object[] originalGuard = new Object[4];
   private Object originalConversionEnabled;
