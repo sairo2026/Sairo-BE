@@ -10,9 +10,12 @@ import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.support.ExportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -44,6 +47,16 @@ class StandardReimportIntegrationTest extends ExportIntegrationTestBase {
 
   private long bringBackBatch(Cookie cookie, byte[] book, String type, String sheet, int columns)
       throws Exception {
+    long id = mapBatch(cookie, book, type, sheet, columns);
+    mockMvc
+        .perform(authedGet("/api/import-batches/" + id + "/preview", cookie))
+        .andExpect(status().isOk());
+    executeBatch(cookie, id);
+    return id;
+  }
+
+  private long mapBatch(Cookie cookie, byte[] book, String type, String sheet, int columns)
+      throws Exception {
     long id = uploadBatch(cookie, "standard.xlsx", book, type);
     String path = "/api/import-batches/" + id;
     assertThat(detail(cookie, id).get("selectedSheetName").asString()).isEqualTo(sheet);
@@ -62,9 +75,33 @@ class StandardReimportIntegrationTest extends ExportIntegrationTestBase {
     }
     assertThat(mappings.size()).isEqualTo(columns);
     confirmMapping(cookie, id, selected.toString());
-    mockMvc.perform(authedGet(path + "/preview", cookie)).andExpect(status().isOk());
-    executeBatch(cookie, id);
     return id;
+  }
+
+  private void assertManagerSummary(Cookie cookie, byte[] properties, boolean expected)
+      throws Exception {
+    byte[] mixed;
+    try (var book = new XSSFWorkbook(new ByteArrayInputStream(properties));
+        var output = new ByteArrayOutputStream()) {
+      var sheet = book.getSheet("매물");
+      sheet.shiftRows(1, 1, 1);
+      var first = sheet.createRow(1);
+      first.createCell(0).setCellValue("910000001");
+      first.createCell(1).setCellValue("담당자 정보 없는 별도 매물");
+      book.write(output);
+      mixed = output.toByteArray();
+    }
+    long id = mapBatch(cookie, mixed, "PROPERTY", "매물", 22);
+    String url = "/api/import-batches/" + id + "/preview?size=1&page=";
+    for (int page : List.of(0, 1)) {
+      var preview = body(mockMvc.perform(authedGet(url + page, cookie)).andExpect(status().isOk()));
+      assertThat(preview.get("rows").size()).isOne();
+      var summary = preview.get("summary");
+      assertThat(summary.get("rowCount").asInt()).isEqualTo(2);
+      assertThat(summary.get("errorRowCount").asInt()).isZero();
+      assertThat(summary.get("newCount").asInt()).isEqualTo(expected ? 2 : 1);
+      assertThat(summary.get("recoveryManagerRequired").asBoolean()).isEqualTo(expected);
+    }
   }
 
   private void retry(Cookie cookie, long id, String query) throws Exception {
@@ -322,9 +359,11 @@ class StandardReimportIntegrationTest extends ExportIntegrationTestBase {
     assertThat(restore.get("notRestoredByImport").asInt()).isEqualTo(2);
     assertThat(restore.get("unavailableRows").asInt()).isZero();
     assertThat(v2.get("counts").get("PROPERTY").get("notWritten").asInt()).isOne();
+    assertManagerSummary(receiver, properties, true);
     long propertyBatch = bringBackBatch(receiver, properties, "PROPERTY", "매물", 22);
     assertUnresolved(receiver, propertyBatch, "RECOVERY_MANAGER_REQUIRED");
     retry(receiver, propertyBatch, "?managingMembershipId=" + target.membership().getId());
+    assertManagerSummary(receiver, properties, false);
     long contractBatch = bringBackBatch(receiver, contracts, "CONTRACT", "계약", 19);
     assertUnresolved(receiver, contractBatch, "CUSTOMER_SOURCE_UNRESOLVED");
     byte[] customers = files.get("reimport/SAIRO-1.xlsx");

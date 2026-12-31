@@ -62,5 +62,7 @@ public record ImportPreviewResponse(
       @Schema(description = "오류 없이 새로 만들 줄 수다.") int newCount,
       int alreadyImportedCount,
       int duplicateInFileCount,
-      int duplicateExistingCount) {}
+      int duplicateExistingCount,
+      @Schema(description = "전체 페이지의 신규 반입 가능 행 중 담당자 직접 지정이 필요한 매물이 있는지 여부")
+          boolean recoveryManagerRequired) {}
 }

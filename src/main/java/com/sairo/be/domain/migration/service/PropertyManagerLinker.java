@@ -18,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Profile("!migrate")
 @Component
 public class PropertyManagerLinker {
+  static final String RECOVERY_MANAGER_REQUIRED = "RECOVERY_MANAGER_REQUIRED";
 
   private final ImportSupportJdbcRepository members;
   private final OfficeMembershipLock officeLock;
@@ -81,7 +82,7 @@ public class PropertyManagerLinker {
               }
               return row.withIssue(
                   new RowWarning(
-                      "RECOVERY_MANAGER_REQUIRED",
+                      RECOVERY_MANAGER_REQUIRED,
                       ImportTargetFields.PROPERTY_MANAGER_NAME,
                       reason + " 자동 연결하지 않습니다. 반입할 사무소의 담당자를 직접 지정해 주세요.",
                       Severity.WARNING));
@@ -112,7 +113,7 @@ public class PropertyManagerLinker {
   @Transactional(propagation = Propagation.MANDATORY)
   public void requireRecoveryChoice(long officeId, NormalizedRow row, Long selected) {
     for (RowWarning warning : row.warnings()) {
-      if (!"RECOVERY_MANAGER_REQUIRED".equals(warning.code())) continue;
+      if (!RECOVERY_MANAGER_REQUIRED.equals(warning.code())) continue;
       if (selected == null
           || members.lockNamedMembers(officeId).stream()
               .noneMatch(member -> member.manageable() && member.membershipId() == selected)) {

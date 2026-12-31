@@ -356,12 +356,15 @@ public class ImportPreviewService {
     int inFile = 0;
     int existing = 0;
     int relationRows = 0;
+    boolean recoveryManagerRequired = false;
     for (Computed item : resolved) {
       boolean error = false;
       boolean warning = false;
+      boolean needsManager = false;
       for (RowWarning issue : item.warnings()) {
         error |= issue.severity() == Severity.ERROR;
         warning |= issue.severity() == Severity.WARNING;
+        needsManager |= PropertyManagerLinker.RECOVERY_MANAGER_REQUIRED.equals(issue.code());
       }
       if (error) {
         errorRows++;
@@ -377,6 +380,7 @@ public class ImportPreviewService {
         }
       } else if (!error) {
         newRows++;
+        recoveryManagerRequired |= needsManager;
       }
       if (!item.matches().isEmpty()) {
         relationRows++;
@@ -391,7 +395,8 @@ public class ImportPreviewService {
         newRows,
         alreadyImported,
         inFile,
-        existing);
+        existing,
+        recoveryManagerRequired);
   }
 
   private PreviewRow toRow(ImportLoadedData data, Computed item) {
