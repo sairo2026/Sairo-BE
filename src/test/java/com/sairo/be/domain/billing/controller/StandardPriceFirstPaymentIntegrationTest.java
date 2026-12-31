@@ -421,6 +421,76 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertRefused(operation, ErrorCode.FEATURE_NOT_OPEN, Reason.OFFICE_NOT_OPENED);
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void generalEventIsIndependentOfLaunchEntitlementAndDoesNotCharge(
+      boolean stoppedBeforeStart,
+      @Autowired com.sairo.be.domain.billing.service.PriceScheduleActivationService activation,
+      @Autowired com.sairo.be.domain.ops.service.OpsTrialPriceService eventOps) {
+    publishPrices();
+    pauseGeneralWindow();
+    generalTrialsAsInProduction();
+    assertThat(
+            environment.getProperty(
+                "sairo.billing.launch-trial-entitlement-enabled", Boolean.class))
+        .isFalse();
+    Instant starts = Instant.parse("2027-02-01T00:00:00+09:00");
+    Instant ends = Instant.parse("2027-03-02T00:00:00+09:00");
+    Instant freeThrough = Instant.parse("2027-04-01T00:00:00+09:00");
+    long eventId =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM trial_event WHERE audience = 'GENERAL' AND starts_at = ? AND status ="
+                + " 'SCHEDULED'",
+            Long.class,
+            Timestamp.from(starts));
+    jdbcTemplate.update(
+        "UPDATE trial_event SET approved_by_operator_id = ? WHERE id = ?", operatorId, eventId);
+    clock.pin(starts.minusSeconds(1));
+    activation.activateDue(clock.instant());
+    assertThat(
+            count(
+                "SELECT count(*) FROM trial_event WHERE id = ? AND status = 'SCHEDULED'", eventId))
+        .isOne();
+    if (stoppedBeforeStart) {
+      eventOps.stopEvent(operatorId, eventId);
+    }
+    clock.pin(starts);
+    activation.activateDue(clock.instant());
+    activation.activateDue(clock.instant());
+    Office applicant = approvedThroughAllocation(starts);
+    assertThat(subscriptionStatus(applicant))
+        .isEqualTo(stoppedBeforeStart ? "PRE_PAYMENT" : "TRIAL");
+    if (!stoppedBeforeStart) {
+      assertThat(
+              count(
+                  "SELECT count(*) FROM subscription WHERE id = ? AND trial_event_id = ? AND"
+                      + " trial_ends_at = ?",
+                  applicant.subscriptionId(),
+                  eventId,
+                  Timestamp.from(freeThrough)))
+          .isOne();
+      open(applicant);
+      assertThat(overview(applicant.principal()).firstPaymentReady()).isFalse();
+    }
+    clock.pin(ends);
+    assertThat(subscriptionStatus(approvedThroughAllocation(ends))).isEqualTo("PRE_PAYMENT");
+    if (!stoppedBeforeStart) {
+      eventOps.stopEvent(operatorId, eventId);
+      assertThat(
+              count(
+                  "SELECT count(*) FROM subscription WHERE id = ? AND status = 'TRIAL' AND"
+                      + " trial_ends_at = ?",
+                  applicant.subscriptionId(),
+                  Timestamp.from(freeThrough)))
+          .isOne();
+    }
+    assertThat(count("SELECT count(*) FROM trial_event WHERE id = ? AND status = 'ENDED'", eventId))
+        .isOne();
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isZero();
+    assertThat(paymentGateway.charges()).isEmpty();
+  }
+
   private void generalTrialsAsInProduction() {
     BillingFixtures fixtures = new BillingFixtures(jdbcTemplate);
     Instant february = Instant.parse("2027-02-01T00:00:00+09:00");
