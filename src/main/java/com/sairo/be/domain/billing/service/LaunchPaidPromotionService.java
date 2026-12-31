@@ -437,6 +437,9 @@ public class LaunchPaidPromotionService {
       return status(owner, null);
     }
     VerifiedEmailRequirement.require(jdbc, owner.userId());
+    // Match the policy approval and contract trigger lock. A queued confirmation
+    // must use the time and terms in force after the preceding writer finishes.
+    locks.lockForTransaction("billing:launch-paid-promotion:" + policies.program());
     Instant now = now();
     Snapshot snapshot = policies.snapshot(now);
     Revision revision = snapshot.revision();

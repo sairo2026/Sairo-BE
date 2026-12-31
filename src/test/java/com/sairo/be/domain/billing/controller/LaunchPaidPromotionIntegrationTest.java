@@ -1392,6 +1392,52 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         "claim is durable");
   }
 
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(ints = {1, 3})
+  void confirmationBlockedByPolicyWriterMustRespectTheExclusiveDeadline(int freeMonths)
+      throws Exception {
+    Instant start = databaseNow().minus(1, ChronoUnit.DAYS);
+    Instant end = start.plus(2, ChronoUnit.DAYS);
+    seedPolicy(start, end, null, null, freeMonths);
+    publishPrices();
+    var service = serviceWithStatementVersion("V2");
+    var principal = office().principal();
+    var request = contractRequest(service.status(principal, PlanCode.PRO).offer(), true);
+    try (ExecutorService worker = Executors.newSingleThreadExecutor()) {
+      Future<?> confirmation =
+          transactionTemplate.execute(
+              tx -> {
+                advisoryLock.lockForTransaction(
+                    "billing:launch-paid-promotion:" + policies.program());
+                var pending =
+                    worker.submit(
+                        () ->
+                            assertBusiness(
+                                () -> txContract(service, principal, request, "window-crossing"),
+                                ErrorCode.INVALID_TRANSITION));
+                long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (!Boolean.TRUE.equals(
+                    jdbcTemplate.queryForObject(
+                        "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT"
+                            + " granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+                        Boolean.class))) {
+                  if (pending.isDone() || System.nanoTime() >= until) {
+                    throw new AssertionError("confirmation did not queue behind the program lock");
+                  }
+                  java.util.concurrent.locks.LockSupport.parkNanos(
+                      TimeUnit.MILLISECONDS.toNanos(20));
+                }
+                offsetClock.advanceTo(end);
+                return pending;
+              });
+      confirmation.get(30, TimeUnit.SECONDS);
+    }
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_quote")).isZero();
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isZero();
+    assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_claim")).isZero();
+    assertThat(paymentGateway.charges()).isEmpty();
+  }
+
   @Test
   void eligibilityFollowsTheApprovedWindowCapacityPlansAndOtherBenefits() throws Exception {
     publishPrices();
