@@ -2,6 +2,7 @@ package com.sairo.be.domain.task.controller;
 
 import com.sairo.be.domain.task.dto.response.WorkResponses.ChangeResult;
 import com.sairo.be.domain.task.dto.response.WorkResponses.CustomerBrief;
+import com.sairo.be.domain.task.dto.response.WorkResponses.EditItem;
 import com.sairo.be.domain.task.dto.response.WorkResponses.LookupResult;
 import com.sairo.be.domain.task.dto.response.WorkResponses.SharedTaskResult;
 import com.sairo.be.domain.task.dto.response.WorkResponses.SharesResult;
@@ -105,6 +106,20 @@ public class WorkController {
       @RequestParam String ids,
       @AuthenticationPrincipal StaffPrincipal principal) {
     return queryService.lookup(principal, targetType, ids);
+  }
+
+  @Operation(
+      summary = "고객·매물 기본 정보 수정 이력",
+      description = "대표 전용이다. 직접 수정한 항목 이름과 소속 번호·시각·버전을 최신순으로 돌려준다. 입력값은 보관하지 않는다.")
+  @GetMapping("/work/edits/{targetType}/{targetId}")
+  @RequiresAccess(AccessPermission.OWNER)
+  public PageResponse<EditItem> edits(
+      @PathVariable String targetType,
+      @PathVariable Long targetId,
+      @RequestParam(required = false) Integer page,
+      @RequestParam(required = false) Integer size,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return queryService.edits(principal, targetType, targetId, PageQuery.of(page, size));
   }
 
   @Operation(

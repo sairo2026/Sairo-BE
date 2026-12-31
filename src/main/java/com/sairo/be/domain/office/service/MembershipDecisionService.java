@@ -113,7 +113,7 @@ public class MembershipDecisionService {
       LegalNoticeConfirmationInput legalNoticeConfirmation) {
     MemberLegalIdentity legalIdentity = LegalIdentityRules.parseApprovalStatus(legalStatus);
     boolean declaredAssistant = legalIdentity == MemberLegalIdentity.ASSISTANT;
-    officeLock.lockExclusive(owner.officeId());
+    lockForOwner(owner);
     advisoryLock.lockForTransaction("membership-quota:" + owner.officeId());
     advisoryLock.lockSharedForTransaction("billing:internal-test-office:" + owner.officeId());
     Row row = lockInOffice(owner, membershipId);
@@ -177,6 +177,7 @@ public class MembershipDecisionService {
 
   @Transactional
   public MembershipResultResponse reject(StaffPrincipal owner, Long membershipId, String reason) {
+    lockForOwner(owner);
     Row row = lockInOffice(owner, membershipId);
     Instant now = clock.instant();
     requireDecidable(row, now);
@@ -195,8 +196,7 @@ public class MembershipDecisionService {
   @Transactional
   public MembershipInvitationResponse invite(
       StaffPrincipal owner, MembershipInviteRequest request) {
-    officeLock.lockExclusive(owner.officeId());
-    requireApprovedOwner(owner);
+    lockForOwner(owner);
     requireWritable(owner);
     OfficeMembershipRole role = MembershipRules.invitedRole(request.role());
     advisoryLock.lockSharedForTransaction("billing:internal-test-office:" + owner.officeId());
@@ -277,14 +277,9 @@ public class MembershipDecisionService {
         .single();
   }
 
-  private void requireApprovedOwner(StaffPrincipal owner) {
-    Row caller = repository.find(owner.membershipId()).orElse(null);
-    if (caller == null
-        || caller.officeId() != owner.officeId()
-        || caller.status() != OfficeMembershipStatus.APPROVED
-        || caller.role() != OfficeMembershipRole.OWNER) {
-      throw new BusinessException(ErrorCode.FORBIDDEN);
-    }
+  private void lockForOwner(StaffPrincipal owner) {
+    officeLock.lockExclusive(owner.officeId());
+    MembershipRules.requireApprovedOwner(owner, repository.find(owner.membershipId()).orElse(null));
   }
 
   private void requireWritable(StaffPrincipal owner) {
@@ -295,6 +290,7 @@ public class MembershipDecisionService {
 
   @Transactional
   public MembershipResultResponse cancelInvitation(StaffPrincipal owner, Long membershipId) {
+    lockForOwner(owner);
     Row row = lockInOffice(owner, membershipId);
     requireInvitePending(row);
     Instant now = clock.instant();
@@ -313,6 +309,7 @@ public class MembershipDecisionService {
 
   @Transactional
   public MembershipInvitationResponse resendInvitation(StaffPrincipal owner, Long membershipId) {
+    lockForOwner(owner);
     requireWritable(owner);
     Row row = lockInOffice(owner, membershipId);
     requireInvitePending(row);

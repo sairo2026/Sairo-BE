@@ -8,6 +8,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
+import com.sairo.be.global.security.StaffPrincipal;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -18,6 +19,16 @@ final class MembershipRules {
   static final Duration INVITATION_VALIDITY = Duration.ofDays(7);
 
   private MembershipRules() {}
+
+  static void requireApprovedOwner(StaffPrincipal principal, Row caller) {
+    if (caller == null
+        || caller.officeId() != principal.officeId()
+        || caller.userId() != principal.userId()
+        || caller.status() != OfficeMembershipStatus.APPROVED
+        || caller.role() != OfficeMembershipRole.OWNER) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
+  }
 
   static Instant expiresAt(Row row) {
     return row.requestSource() == OfficeRequestSource.INVITE

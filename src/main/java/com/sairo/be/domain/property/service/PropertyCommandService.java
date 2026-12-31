@@ -1,5 +1,6 @@
 package com.sairo.be.domain.property.service;
 
+import com.sairo.be.domain.office.service.WorkEditService;
 import com.sairo.be.domain.property.dto.response.PropertyCreateResponse;
 import com.sairo.be.domain.property.dto.response.PropertyUpdateResponse;
 import com.sairo.be.domain.property.entity.EntityLifecycleEvent;
@@ -47,6 +48,7 @@ public class PropertyCommandService {
   private final IdempotentRequests idempotentRequests;
   private final OfficeMembershipLock officeLock;
   private final WorkAssignmentEvents assignmentEvents;
+  private final WorkEditService edits;
   private final Clock clock;
 
   public PropertyCommandService(
@@ -59,6 +61,7 @@ public class PropertyCommandService {
       IdempotentRequests idempotentRequests,
       OfficeMembershipLock officeLock,
       WorkAssignmentEvents assignmentEvents,
+      WorkEditService edits,
       Clock clock) {
     this.propertyRepository = propertyRepository;
     this.lifecycleEventRepository = lifecycleEventRepository;
@@ -69,6 +72,7 @@ public class PropertyCommandService {
     this.idempotentRequests = idempotentRequests;
     this.officeLock = officeLock;
     this.assignmentEvents = assignmentEvents;
+    this.edits = edits;
     this.clock = clock;
   }
 
@@ -153,7 +157,8 @@ public class PropertyCommandService {
   public PropertyUpdateResponse update(
       StaffPrincipal principal, Long propertyId, long expectedVersion, JsonNode body) {
     return PropertyMapper.toUpdate(
-        assembler.assemble(applyPatch(principal, propertyId, expectedVersion, body, true), false));
+        assembler.assemble(
+            applyPatch(principal, propertyId, expectedVersion, body, true, true), false));
   }
 
   private Property applyPatch(
@@ -161,24 +166,27 @@ public class PropertyCommandService {
       Long propertyId,
       long expectedVersion,
       JsonNode body,
-      boolean notifyManager) {
+      boolean notifyManager,
+      boolean manualEdit) {
     PropertyInputParser.Parsed parsed = PropertyInputParser.parsePatch(body);
-    if (parsed.has("managingMembershipId") || parsed.activate()) {
-      officeLock.lockShared(principal.officeId());
-    }
+    officeLock.lockShared(principal.officeId());
     Property property = guard.lockProperty(principal.officeId(), propertyId);
-    guard.requireNotArchived(property);
-    guard.requireVersion(property, expectedVersion);
     PropertyAttributes current = property.attributes();
     PropertyAttributes merged = PropertyInputParser.merge(current, parsed.values());
+    boolean managerChanged =
+        !Objects.equals(current.managingMembershipId(), merged.managingMembershipId());
+    if (manualEdit) {
+      edits.requireEditor(
+          principal, "PROPERTY", propertyId, current.managingMembershipId(), managerChanged);
+    }
+    guard.requireNotArchived(property);
+    guard.requireVersion(property, expectedVersion);
     PropertyInputParser.validateCombination(merged);
     boolean becomesActive = parsed.activate() || property.isActive();
     if (becomesActive && !activationComplete(merged)) {
       throw new BusinessException(ErrorCode.INCOMPLETE_FOR_ACTIVATION);
     }
-    boolean managerChanged =
-        parsed.has("managingMembershipId")
-            && !Objects.equals(current.managingMembershipId(), merged.managingMembershipId());
+    boolean wasActive = property.isActive();
     if (managerChanged || parsed.activate()) {
       guard.validateManagingMember(principal.officeId(), merged.managingMembershipId());
     }
@@ -190,6 +198,11 @@ public class PropertyCommandService {
       property.activate();
     }
     Property saved = propertyRepository.saveAndFlush(property);
+    if (manualEdit && saved.getVersion() != expectedVersion) {
+      var changes = changedFields(current, merged);
+      changes.compare("registrationStage", wasActive, saved.isActive());
+      edits.record(principal, "PROPERTY", propertyId, saved.getVersion(), changes);
+    }
     if (managerChanged) {
       if (merged.managingMembershipId() != null) {
         assignmentEvents.recordAssignment(
@@ -207,6 +220,44 @@ public class PropertyCommandService {
       }
     }
     return saved;
+  }
+
+  private static WorkEditService.Changes changedFields(
+      PropertyAttributes before, PropertyAttributes after) {
+    var changes = new WorkEditService.Changes();
+    changes.compare("name", before.name(), after.name());
+    changes.compare("address", before.address(), after.address());
+    changes.compare("addressDetail", before.addressDetail(), after.addressDetail());
+    changes.compare("buildingName", before.buildingName(), after.buildingName());
+    changes.compare(
+        "managingMembershipId", before.managingMembershipId(), after.managingMembershipId());
+    changes.compare("exclusiveAreaSqm", before.exclusiveAreaSqm(), after.exclusiveAreaSqm());
+    changes.compare("commonAreaSqm", before.commonAreaSqm(), after.commonAreaSqm());
+    changes.compare("supplyAreaSqm", before.supplyAreaSqm(), after.supplyAreaSqm());
+    changes.compare("landAreaSqm", before.landAreaSqm(), after.landAreaSqm());
+    changes.compare("grossFloorAreaSqm", before.grossFloorAreaSqm(), after.grossFloorAreaSqm());
+    changes.compare("areaSource", before.areaSource(), after.areaSource());
+    changes.compare("areaSourceDate", before.areaSourceDate(), after.areaSourceDate());
+    changes.compare("moveInDate", before.moveInDate(), after.moveInDate());
+    changes.compare("moveInNegotiable", before.moveInNegotiable(), after.moveInNegotiable());
+    changes.compare(
+        "maintenanceFeeAmount", before.maintenanceFeeAmount(), after.maintenanceFeeAmount());
+    changes.compare(
+        "maintenanceFeeItems", before.maintenanceFeeItems(), after.maintenanceFeeItems());
+    changes.compare("occupancyStatus", before.occupancyStatus(), after.occupancyStatus());
+    changes.compare("description", before.description(), after.description());
+    changes.compare("memo", before.memo(), after.memo());
+    changes.compare(
+        "referenceLeaseEndDate", before.referenceLeaseEndDate(), after.referenceLeaseEndDate());
+    changes.compare(
+        "referenceLeaseEndSource",
+        before.referenceLeaseEndSource(),
+        after.referenceLeaseEndSource());
+    changes.compare(
+        "duplicateOverrideReason",
+        before.duplicateOverrideReason(),
+        after.duplicateOverrideReason());
+    return changes;
   }
 
   public record Activation(String status, Long version, Long assignedMembershipId) {
@@ -289,7 +340,7 @@ public class PropertyCommandService {
     if (!confirm) {
       return new Activation("READY", version);
     }
-    applyPatch(principal, propertyId, version, patch, notifyManager);
+    applyPatch(principal, propertyId, version, patch, notifyManager, false);
     return new Activation(
         "ACTIVATED",
         property.getVersion(),

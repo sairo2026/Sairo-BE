@@ -75,13 +75,7 @@ public class WorkHandoverCommandService {
           "toMembershipId", FieldErrorCode.NOT_ALLOWED, "같은 구성원에게는 넘길 수 없습니다.");
     }
     officeLock.lockExclusive(owner.officeId());
-    Row caller = repository.find(owner.membershipId()).orElse(null);
-    if (caller == null
-        || caller.officeId() != owner.officeId()
-        || caller.status() != OfficeMembershipStatus.APPROVED
-        || caller.role() != OfficeMembershipRole.OWNER) {
-      throw new BusinessException(ErrorCode.FORBIDDEN);
-    }
+    MembershipRules.requireApprovedOwner(owner, repository.find(owner.membershipId()).orElse(null));
     return idempotentRequests.execute(
         owner,
         "POST /api/offices/current/memberships/" + fromMembershipId + "/work-handover",

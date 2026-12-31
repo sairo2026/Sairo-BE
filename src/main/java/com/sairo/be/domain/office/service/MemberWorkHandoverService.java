@@ -3,6 +3,7 @@ package com.sairo.be.domain.office.service;
 import com.sairo.be.global.port.ContractAssignments;
 import com.sairo.be.global.port.MemberWorkHandover;
 import com.sairo.be.global.port.MemberWorkHandover.WorkKind;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.EnumMap;
 import java.util.List;
@@ -38,6 +39,32 @@ public class MemberWorkHandoverService {
 
   @Transactional(propagation = Propagation.MANDATORY)
   public int handOverToOwner(Long officeId, Long fromMembershipId, Instant now) {
+    return handOverToOwner(officeId, fromMembershipId, fromMembershipId, now);
+  }
+
+  @Transactional(propagation = Propagation.MANDATORY)
+  public int handOverToOwner(
+      Long officeId, Long fromMembershipId, Long actorMembershipId, Instant now) {
+    // 소속 정지·회수·강등·탈퇴 때만 공동 담당을 거둔다. 지정 인계는 별도 공유를 유지한다.
+    jdbcClient
+        .sql(
+            """
+            WITH removed AS (
+              DELETE FROM work_share
+              WHERE office_id = :office AND membership_id = :member
+              RETURNING office_id, target_type, target_id, membership_id
+            )
+            INSERT INTO work_assignment_event
+              (office_id, target_type, target_id, action, to_membership_id,
+               actor_membership_id, created_at)
+            SELECT office_id, target_type, target_id, 'UNSHARE', membership_id, :actor, :now
+            FROM removed
+            """)
+        .param("office", officeId)
+        .param("member", fromMembershipId)
+        .param("actor", actorMembershipId)
+        .param("now", Timestamp.from(now))
+        .update();
     int changed = contractAssignments.handOverToOwner(officeId, fromMembershipId, now);
     Optional<Long> owner = ownerMembershipId(officeId);
     if (owner.isEmpty() || owner.get().equals(fromMembershipId)) {

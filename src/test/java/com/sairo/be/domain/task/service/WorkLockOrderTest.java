@@ -60,6 +60,7 @@ class WorkLockOrderTest {
     MembershipRecordRepository repository = mock(MembershipRecordRepository.class);
     Row row = mock(Row.class);
     when(row.officeId()).thenReturn(OFFICE);
+    when(row.userId()).thenReturn(owner.userId());
     when(row.status()).thenReturn(OfficeMembershipStatus.APPROVED);
     when(row.role()).thenReturn(OfficeMembershipRole.OWNER);
     when(repository.find(CALLER)).thenReturn(Optional.of(row));
@@ -94,6 +95,7 @@ class WorkLockOrderTest {
     MembershipRecordRepository repository = mock(MembershipRecordRepository.class);
     Row row = mock(Row.class);
     when(row.officeId()).thenReturn(OFFICE);
+    when(row.userId()).thenReturn(owner.userId());
     when(row.status()).thenReturn(OfficeMembershipStatus.APPROVED);
     when(row.role()).thenReturn(OfficeMembershipRole.AGENT);
     when(repository.find(CALLER)).thenReturn(Optional.of(row));

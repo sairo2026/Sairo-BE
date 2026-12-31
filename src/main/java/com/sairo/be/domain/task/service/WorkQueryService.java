@@ -2,6 +2,7 @@ package com.sairo.be.domain.task.service;
 
 import com.sairo.be.domain.customer.service.CustomerInput;
 import com.sairo.be.domain.task.dto.response.WorkResponses.CustomerBrief;
+import com.sairo.be.domain.task.dto.response.WorkResponses.EditItem;
 import com.sairo.be.domain.task.dto.response.WorkResponses.LookupItem;
 import com.sairo.be.domain.task.dto.response.WorkResponses.LookupResult;
 import com.sairo.be.domain.task.dto.response.WorkResponses.SharedMember;
@@ -119,6 +120,35 @@ public class WorkQueryService {
                         names.get(row.managingMembershipId()),
                         row.version(),
                         TimeRules.toDisplayOffset(row.updatedAt())))
+            .toList();
+    return PageResponse.of(items, page.page(), page.size(), total);
+  }
+
+  @Transactional(readOnly = true)
+  public PageResponse<EditItem> edits(
+      StaffPrincipal principal, String rawType, Long id, PageQuery page) {
+    String type = WorkInput.type(rawType);
+    if ("TASK".equals(type)) {
+      throw CustomerInput.invalid("targetType", FieldErrorCode.NOT_ALLOWED, "고객·매물만 조회할 수 있습니다.");
+    }
+    long office = principal.officeId();
+    repository
+        .member(office, principal.membershipId())
+        .filter(member -> member.approved() && "OWNER".equals(member.role()))
+        .orElseThrow(() -> new BusinessException(ErrorCode.FORBIDDEN));
+    if (!repository.assignees(office, type, List.of(id)).containsKey(id)) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
+    long total = repository.countEdits(office, type, id);
+    var items =
+        repository.edits(office, type, id, page.size(), (long) page.page() * page.size()).stream()
+            .map(
+                edit ->
+                    new EditItem(
+                        edit.version(),
+                        edit.actor(),
+                        TimeRules.toDisplayOffset(edit.at()),
+                        edit.fields()))
             .toList();
     return PageResponse.of(items, page.page(), page.size(), total);
   }

@@ -58,6 +58,9 @@ public final class WorkResponses {
 
   public record LookupResult(List<LookupItem> items) {}
 
+  public record EditItem(
+      long version, long actorMembershipId, OffsetDateTime editedAt, List<String> changedFields) {}
+
   public record CustomerBrief(
       Long customerId,
       String name,

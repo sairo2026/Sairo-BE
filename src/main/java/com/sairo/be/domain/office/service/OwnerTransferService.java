@@ -71,6 +71,8 @@ public class OwnerTransferService {
       StaffPrincipal owner, HttpSession session, OwnerTransferCreateRequest request) {
     stepUpState.require(session);
     officeLock.lockExclusive(owner.officeId());
+    MembershipRules.requireApprovedOwner(
+        owner, membershipRepository.find(owner.membershipId()).orElse(null));
     advisoryLock.lockForTransaction("owner-transfer:" + owner.officeId());
     Row target =
         jdbcClient
@@ -83,7 +85,8 @@ public class OwnerTransferService {
             .optional()
             .flatMap(membershipRepository::find)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    if (target.role() != OfficeMembershipRole.AGENT || target.qualificationNumber() == null) {
+    if (target.role() != OfficeMembershipRole.AGENT
+        || !MembershipRules.hasQualificationNumber(target.qualificationNumber())) {
       throw MembershipRules.invalid("toUserId", FieldErrorCode.NOT_ALLOWED, "직원만 신규 대표가 될 수 있습니다.");
     }
     if (transferRepository.inProgress(owner.officeId()).isPresent()) {
@@ -203,12 +206,14 @@ public class OwnerTransferService {
             > 0;
     if (from == null
         || to == null
+        || from.officeId() != row.officeId()
+        || to.officeId() != row.officeId()
         || !officeActive
         || from.status() != OfficeMembershipStatus.APPROVED
         || from.role() != OfficeMembershipRole.OWNER
         || to.status() != OfficeMembershipStatus.APPROVED
         || to.role() != OfficeMembershipRole.AGENT
-        || to.qualificationNumber() == null) {
+        || !MembershipRules.hasQualificationNumber(to.qualificationNumber())) {
       throw new BusinessException(ErrorCode.TRANSFER_PRECONDITION_FAILED);
     }
     Instant now = clock.instant();
