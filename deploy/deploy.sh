@@ -870,7 +870,7 @@ chmod 600 "${APP_ENV_TARGET}"
 
 write_runtime_env() {
   local target="$1" mode="$2" username="$3" password="$4" heap_mb="$5" pool="$6" min_idle="$7"
-  local excluded='^(DB_APP_USERNAME|DB_APP_PASSWORD|SAIRO_DB_RUNTIME_MODE|JAVA_TOOL_OPTIONS|SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE|SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE)='
+  local excluded='^(DB_APP_USERNAME|DB_APP_PASSWORD|SAIRO_DB_RUNTIME_MODE|JAVA_TOOL_OPTIONS|SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE|SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE|SAIRO_INDEPENDENT_POOL_MAXIMUM_SIZE)='
   if [ "${mode}" = "MEMBER" ]; then
     excluded='^(DB_APP_USERNAME|DB_APP_PASSWORD|SAIRO_DB_RUNTIME_MODE|JAVA_TOOL_OPTIONS|SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE|SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE|SAIRO_BATCH_ENABLED|SAIRO_BOOTSTRAP_OPERATOR_ENABLED|SAIRO_BOOTSTRAP_OPERATOR_EMAIL)='
   fi
@@ -883,6 +883,8 @@ write_runtime_env() {
     if [ "${mode}" = "MEMBER" ]; then
       echo "SAIRO_BATCH_ENABLED=false"
       echo "SAIRO_BOOTSTRAP_OPERATOR_ENABLED=false"
+    else
+      echo "SAIRO_INDEPENDENT_POOL_MAXIMUM_SIZE=3"
     fi
     echo "SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=${pool}"
     echo "SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE=${min_idle}"
@@ -1255,7 +1257,11 @@ deploy_tag() {
     docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" up -d "${service}"
 }
 
+SPLIT_RELEASE_DIGEST=""
+VERIFIED_RUNTIME_DIGEST=""
+
 report_runtime() {
+  VERIFIED_RUNTIME_DIGEST=""
   local container_id image_id expected_id actual_image expected_image image_digest java_release
   expected_image="${ECR_REPOSITORY_URI}:${IMAGE_TAG}"
   container_id="$(
@@ -1295,7 +1301,31 @@ report_runtime() {
     echo "[deploy] runtime identity UNVERIFIED: digest or patched JVM metadata is missing"
     return
   fi
+  VERIFIED_RUNTIME_DIGEST="${image_digest##*@}"
   echo "[deploy] runtime identity VERIFIED for requested image and patched JVM"
+}
+
+# Both live routes must serve the same immutable build. A health probe alone
+# cannot distinguish a stale container or a tag resolved to different images.
+verify_split_slot() {
+  local service="$1" phase="$2"
+  report_runtime "${service}" || return 1
+  if [[ ! "${VERIFIED_RUNTIME_DIGEST}" =~ ^sha256:[a-f0-9]{64}$ ]] \
+    || { [ -n "${SPLIT_RELEASE_DIGEST}" ] && [ "${VERIFIED_RUNTIME_DIGEST}" != "${SPLIT_RELEASE_DIGEST}" ]; }; then
+    echo "[deploy] refusing ${phase}: ${service} runtime identity missing or inconsistent" >&2
+    return 1
+  fi
+  SPLIT_RELEASE_DIGEST="${VERIFIED_RUNTIME_DIGEST}"
+  echo "[deploy] verified ${phase} ${service} ${IMAGE_TAG} ${SPLIT_RELEASE_DIGEST}"
+}
+
+verify_switch_pair() {
+  [ "${OPS_SWITCHED}" = "true" ] || return 0
+  verify_split_slot "${TARGET_SERVICE}" member-ready \
+    && verify_split_slot "${OPS_TARGET_SERVICE}" operator-live \
+    && check_slot_health "${OPS_TARGET_PORT}" /actuator/health/readiness \
+    && probe_slot "${OPS_TARGET_PORT}" /api/ops/me 401 \
+    && payment_switch_ready
 }
 
 # Only reports healthy once the slot's own port answers both the aggregate
@@ -1383,9 +1413,11 @@ SELECT 'imports:' || (SELECT count(*) FROM public.import_batch b
        ';locks:' || (SELECT count(*) FROM public.shedlock l
          WHERE l.locked_by IN ($1) AND l.lock_until > timezone('utc', now())) ||
        ';charges:' || ((SELECT count(*) FROM public.billing_charge_attempt a
-         WHERE a.result = 'PROCESSING' AND a.attempted_at >= now() - interval '2 minutes') +
+         WHERE a.result IN ('PROCESSING','VERIFYING')) +
+       (SELECT count(*) FROM public.billing_invoice i
+         WHERE i.status IN ('PROCESSING','VERIFYING')) +
        (SELECT count(*) FROM public.refund_request f
-         WHERE f.status = 'PROCESSING' AND f.pg_requested_at >= now() - interval '2 minutes') +
+         WHERE f.status = 'PROCESSING') +
        (SELECT count(*) FROM public.system_job_run j
          WHERE j.job_name = 'import-support-payment' AND j.status = 'RUNNING'
            AND j.started_at >= now() - interval '70 minutes'));
@@ -1395,6 +1427,24 @@ SQL
 longer_wait() {
   local elapsed=$((SECONDS - $2))
   if [ "${elapsed}" -gt "$1" ]; then echo "${elapsed}"; else echo "$1"; fi
+}
+
+# A response may have been lost after approval. Its age is not evidence that
+# the old runtime has finished. Do not update the ledger or resend a payment.
+payment_switch_ready() {
+  local state
+  if ! state="$(DB_QUERY_LIMIT_SECONDS="${WAIT_QUERY_LIMIT_SECONDS}" db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}" <<'SQL'
+SELECT CASE WHEN EXISTS (SELECT FROM public.billing_charge_attempt
+                         WHERE result IN ('PROCESSING','VERIFYING'))
+              OR EXISTS (SELECT FROM public.billing_invoice
+                         WHERE status IN ('PROCESSING','VERIFYING'))
+              OR EXISTS (SELECT FROM public.refund_request WHERE status = 'PROCESSING')
+            THEN 'payment-gate:busy' ELSE 'payment-gate:idle' END;
+SQL
+  )" || [ "${state}" != "payment-gate:idle" ]; then
+    echo "[deploy] payment state is unresolved or unavailable, refusing route change" >&2
+    return 1
+  fi
 }
 
 billing_cycle_state() {
@@ -1492,7 +1542,7 @@ drain_work_and_stop() {
       return 1
     fi
     if [ "${answer}" = "${IDLE_WORK}" ]; then
-      if [ "${purpose}" != "recovery" ] && ! require_change_window 240 "stopping ${service}"; then
+      if ! require_change_window 240 "stopping ${service} (${purpose})"; then
         return 1
       fi
       outcome=0
@@ -1624,15 +1674,22 @@ nginx_routing_ready() {
 nginx_validate_and_reload() {
   nginx -t >/dev/null 2>&1 || return 1
   nginx_reload >/dev/null 2>&1 || return 1
-  local code expected
+  # During a graceful reload different workers can still answer on the
+  # old route. A single hit on the new marker is not a settled handoff.
+  local code expected stable=0
   expected="$(sed -n 's/^ *return 200 "\(route-[0-9a-z-]*\)";$/\1/p' "${NGINX_UPSTREAM_CONF}" 2>/dev/null || true)"
   for _ in 1 2 3 4 5; do
     code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 \
       "http://127.0.0.1:${MAINTENANCE_PORT}/" 2>/dev/null || true)
     if [ "${code}" = "503" ] && { [ -z "${expected}" ] \
       || [ "$(curl -s --max-time 3 "http://127.0.0.1:${MAINTENANCE_PORT}/route" 2>/dev/null || true)" = "${expected}" ]; }; then
-      NGINX_UNCERTAIN=false
-      return 0
+      stable=$((stable + 1))
+      if [ "${stable}" -ge 3 ]; then
+        NGINX_UNCERTAIN=false
+        return 0
+      fi
+    else
+      stable=0
     fi
     sleep 1
   done
@@ -1945,6 +2002,11 @@ revert_operator_slot() {
     echo "[deploy] ACTION REQUIRED: ${OPS_ACTIVE_SERVICE} does not answer, the operator paths stay on ${OPS_TARGET_SERVICE}" >&2
     return 0
   fi
+  if ! require_change_window 60 "operator route recovery"; then
+    OPS_SWITCHED=false
+    echo "[deploy] ACTION REQUIRED: operator route recovery window unavailable, both slots left running" >&2
+    return 1
+  fi
   OPS_ROUTE_PORT="${OPS_ACTIVE_PORT}"
   if nginx_apply "${ACTIVE_PORT}" "" "" split; then
     OPS_SWITCHED=false
@@ -2027,7 +2089,7 @@ split_flow() {
       OPS_TARGET_PORT="${OPS_ACTIVE_PORT}"
       OPS_TARGET_SERVICE="${OPS_ACTIVE_SERVICE}"
     fi
-    if ! require_change_window $((2 * HEALTH_WAIT_SECONDS + 300)) "operator start"; then
+    if ! require_change_window $((2 * HEALTH_WAIT_SECONDS + 2700)) "operator start"; then
       exit 1
     fi
     if split_overlap_requested; then
@@ -2046,7 +2108,9 @@ split_flow() {
         retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" recovery || true
         exit 1
       fi
-      if ! require_change_window $((HEALTH_WAIT_SECONDS + 240)) "operator switch"; then
+      if ! verify_split_slot "${OPS_TARGET_SERVICE}" operator-ready \
+        || ! payment_switch_ready \
+        || ! require_change_window $((HEALTH_WAIT_SECONDS + 2500)) "operator switch"; then
         retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" recovery || true
         exit 1
       fi
@@ -2118,7 +2182,7 @@ split_flow() {
 
   deploy_tag "${IMAGE_TAG}" "${TARGET_SERVICE}"
   echo "[deploy] waiting up to ${HEALTH_WAIT_SECONDS}s for health check"
-  if member_slot_ready "${TARGET_PORT}" && { [ "${USE_BLUE_GREEN}" != "true" ] || require_change_window 300 "member switch"; }; then
+  if member_slot_ready "${TARGET_PORT}" && verify_switch_pair && { [ "${USE_BLUE_GREEN}" != "true" ] || require_change_window 2100 "member switch"; }; then
     echo "[deploy] ${TARGET_SERVICE} is ready, applying the ${routing} routing on port ${TARGET_PORT}"
     if ! nginx_apply "${TARGET_PORT}" "" "" "${routing}"; then
       if [ "${USE_BLUE_GREEN}" = "true" ]; then
@@ -2152,9 +2216,19 @@ split_flow() {
       retire_service "${OPS_ALT_PORT}" "${OPS_ALT_SERVICE}" || unfinished=true
       rm -f "${OPS_ENV_FILE}" "${LEGACY_ENV_FILE}"
     fi
-    report_runtime "${TARGET_SERVICE}"
-    if [ "${SPLIT_FLOW}" = "split" ]; then
-      report_runtime "${OPS_TARGET_SERVICE}"
+    if [ "${operator_replaced}" = "true" ]; then
+      verify_split_slot "${TARGET_SERVICE}" member-final || unfinished=true
+      verify_split_slot "${OPS_TARGET_SERVICE}" operator-final || unfinished=true
+      if [ "${unfinished}" = "true" ]; then
+        echo "[deploy] ACTION REQUIRED: retirement or runtime verification incomplete, this deployment is not finished" >&2
+        exit 3
+      fi
+      echo "[deploy] split complete ${IMAGE_TAG} ${SPLIT_RELEASE_DIGEST}"
+    else
+      report_runtime "${TARGET_SERVICE}"
+      if [ "${SPLIT_FLOW}" = "split" ]; then
+        report_runtime "${OPS_TARGET_SERVICE}"
+      fi
     fi
     if require_change_window 60 "removing old images"; then
       prune_old_images "${IMAGE_TAG}" "${PREVIOUS_TAG}" "${ROLLBACK_TAG}"
@@ -2174,7 +2248,7 @@ split_flow() {
       echo "[deploy] ACTION REQUIRED: ${ACTIVE_SERVICE} serves ${PREVIOUS_TAG} without the purchase consent rule after migrations; redeploy a labelled image before the next renewal" >&2
     fi
     compose_run logs --tail 80 "${TARGET_SERVICE}" >&2 || true
-    stop_service "${TARGET_SERVICE}" || true
+    retire_service "${TARGET_PORT}" "${TARGET_SERVICE}" recovery || true
     if [ "${FIRST_SPLIT}" = "true" ]; then
       abandon_first_split
     fi
@@ -2238,14 +2312,21 @@ if [ "${SPLIT_FLOW}" = "split" ]; then
   fi
 fi
 
-if ! require_change_window $((3 * HEALTH_WAIT_SECONDS + MIGRATION_LIMIT_SECONDS + 1800)) "live route check"; then
+# Five runtime identity checks (6 docker calls, each 15s + 5s), plus
+# two fresh readiness/role probes. Reserve the split handoff budget before DB changes.
+SPLIT_WINDOW_SECONDS=4500
+route_budget=$((3 * HEALTH_WAIT_SECONDS + MIGRATION_LIMIT_SECONDS + 1800))
+if split_overlap_requested && [ "${route_budget}" -lt "${SPLIT_WINDOW_SECONDS}" ]; then
+  route_budget="${SPLIT_WINDOW_SECONDS}"
+fi
+if ! require_change_window "${route_budget}" "live route check"; then
   exit 1
 fi
 if ! split_preflight; then
   echo "[deploy] refusing ${IMAGE_TAG} before migration, current api containers untouched" >&2
   exit 1
 fi
-if ! require_change_window $((3 * HEALTH_WAIT_SECONDS + MIGRATION_LIMIT_SECONDS + 1200)) "migration"; then
+if ! require_change_window "${route_budget}" "migration"; then
   exit 1
 fi
 

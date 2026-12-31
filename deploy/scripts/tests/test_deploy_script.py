@@ -51,9 +51,11 @@ echo "IMAGE_TAG=${IMAGE_TAG:-} $*" >> "${STUB_DIR}/docker.log"
 if [ "$1" = "login" ]; then cat > /dev/null; exit 0; fi
 case "$*" in
   *" ps -q api"*)
-    if [ ! -f "${STUB_DIR}/no-runtime-container" ]; then echo stub-container; fi ;;
+    if [ ! -f "${STUB_DIR}/no-runtime-container" ]; then echo "stub-container-${*: -1}"; fi ;;
   "inspect --format {{.Config.Image}} "*)
-    if [ -f "${STUB_DIR}/wrong-runtime-image" ]; then echo example.invalid/other:tag
+    if [ -f "${STUB_DIR}/wrong-member-only" ] && [ "${*: -1}" = stub-container-api-alt ]; then
+      echo example.invalid/other:tag
+    elif [ -f "${STUB_DIR}/wrong-runtime-image" ]; then echo example.invalid/other:tag
     else echo "${STUB_EXPECTED_IMAGE}"; fi ;;
   *" ps --status running --status restarting --status paused -q "*)
     for word in "$@"; do
@@ -82,7 +84,7 @@ case "$*" in
   "image inspect --format {{range .RepoDigests}}{{println .}}{{end}} "*)
     echo 'example.invalid/other@sha256:foreign-digest'
     if [ ! -f "${STUB_DIR}/no-ecr-digest" ]; then
-      echo '632154834220.dkr.ecr.ap-northeast-2.amazonaws.com/sairo-be@sha256:stub-digest'
+      echo '632154834220.dkr.ecr.ap-northeast-2.amazonaws.com/sairo-be@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd'
     fi ;;
   "exec "*)
     if [ -f "${STUB_DIR}/runtime-metadata-fails" ]; then exit 1; fi
@@ -137,7 +139,15 @@ RULE
     { printf '%s\n' "${opening}"; cat; } > "${STUB_DIR}/psql-last-input"
     echo "${PGUSER:-}" >> "${STUB_DIR}/psql-users"
     echo "${PGPASSWORD:-}" >> "${STUB_DIR}/psql-passwords"
-    if grep -q "WHERE l.name = 'billing-cycle'" "${STUB_DIR}/psql-last-input"; then
+    if grep -q "payment-gate:busy" "${STUB_DIR}/psql-last-input"; then
+      answers="${STUB_DIR}/payment-gate"
+      if [ -f "${answers}" ]; then
+        head -n 1 "${answers}"
+        if [ "$(wc -l < "${answers}")" -gt 1 ]; then sed -i 1d "${answers}"; fi
+      else
+        echo "payment-gate:idle"
+      fi
+    elif grep -q "WHERE l.name = 'billing-cycle'" "${STUB_DIR}/psql-last-input"; then
       echo "BILLING CYCLE checked" >> "${STUB_DIR}/docker.log"
       [ -z "${STUB_ANSWER_SECONDS:-}" ] || /bin/sleep "${STUB_ANSWER_SECONDS}"
       answers="${STUB_DIR}/billing-cycle"
@@ -148,7 +158,11 @@ RULE
         echo "billing-cycle:idle"
       fi
     elif grep -q "FROM public.import_batch b" "${STUB_DIR}/psql-last-input"; then
-      echo "checked" >> "${STUB_DIR}/work-checks"
+      if grep -q 'host-stub-api-ops-alt' "${STUB_DIR}/psql-last-input"; then
+        echo "checked ops" >> "${STUB_DIR}/work-checks"
+      else
+        echo "checked app" >> "${STUB_DIR}/work-checks"
+      fi
       [ -z "${STUB_ANSWER_SECONDS:-}" ] || /bin/sleep "${STUB_ANSWER_SECONDS}"
       answers="${STUB_DIR}/running-imports"
       if [ -s "${answers}" ]; then
@@ -231,6 +245,8 @@ case "$* " in
     fi
     if [ -f "${STUB_DIR}/probe-fail" ] && [[ "${url}" == *":$(cat "${STUB_DIR}/probe-fail")/"* ]]; then
       printf 500
+    elif [[ "${url}" == */actuator/health/readiness ]]; then
+      printf 200
     else
       printf 401
     fi
@@ -2021,7 +2037,7 @@ class DeployScriptTests(unittest.TestCase):
         result = self.run_deploy()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"runtime image digest: {REPO}@sha256:stub-digest", result.stdout)
+        self.assertIn(f"runtime image digest: {REPO}@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", result.stdout)
         self.assertIn('runtime JVM: JAVA_RUNTIME_VERSION="21.0.13.1+2-LTS"', result.stdout)
         self.assertIn("runtime identity VERIFIED", result.stdout)
         self.assertEqual(
@@ -2771,6 +2787,9 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_BOOTSTRAP_OPERATOR_ENABLED=false", member)
         self.assertIn("JAVA_TOOL_OPTIONS=-Xmx640m -XX:+ExitOnOutOfMemoryError", member)
         self.assertIn("SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=10", member)
+        self.assertFalse(
+            [line for line in member if line.startswith("SAIRO_INDEPENDENT_POOL_MAXIMUM_SIZE=")]
+        )
         self.assertNotIn("DB_APP_USERNAME=user", member)
         operator = self.env_lines("ops.env")
         self.assertIn("DB_APP_USERNAME=sairo_operator_runtime", operator)
@@ -2778,6 +2797,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_DB_RUNTIME_MODE=OPERATOR", operator)
         self.assertIn("JAVA_TOOL_OPTIONS=-Xmx384m -XX:+ExitOnOutOfMemoryError", operator)
         self.assertIn("SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=5", operator)
+        self.assertIn("SAIRO_INDEPENDENT_POOL_MAXIMUM_SIZE=3", operator)
         self.assertNotIn("SAIRO_BATCH_ENABLED=false", operator)
         self.assertIn("DB_APP_USERNAME=user", self.env_lines("legacy.env"))
         self.assertFalse((self.deploy_dir / "env" / "app.env.next").exists())
@@ -3881,6 +3901,34 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertNotIn(" down;", route)
                 self.assertEqual(self.upstream_port(), "8081")
 
+                for phase in (f"operator-ready {new}", "member-ready api-alt", f"operator-live {new}",
+                              "member-final api-alt", f"operator-final {new}"):
+                    self.assertIn(f"verified {phase} {NEW_TAG} sha256:" + "d"*64, result.stdout)
+                self.assertIn(f"split complete {NEW_TAG} sha256:" + "d"*64, result.stdout)
+
+    def test_unverified_live_split_runtime_cannot_be_promoted(self):
+        for name in ("no-runtime-container", "wrong-runtime-image", "wrong-image-id",
+                     "no-ecr-digest", "old-jvm-version", "runtime-metadata-fails", "wrong-member-only"):
+            with self.subTest(failure=name):
+                self.reset_run_state()
+                self.prepare_split_nginx(port="8080")
+                self.set_healthy(NEW_TAG, OLD_TAG)
+                self.mark_verified()
+                self.enable_split()
+                (self.stub / name).touch()
+                result = self.run_deploy()
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertNotIn("split complete", result.stdout)
+                self.assertIn("runtime identity missing or inconsistent", result.stderr)
+                self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+                self.assertEqual(self.upstream_port(), "8080")
+                self.assertIn("server 127.0.0.1:8082 max_fails=0;", self.route_conf().read_text())
+                if name == "wrong-member-only":
+                    self.assertEqual(self.stopped(), [["api-alt"], ["api-ops-alt"]])
+                else:
+                    self.assertEqual(self.started(), ["api-ops-alt"])
+                    self.assertEqual(self.stopped(), [["api-ops-alt"]])
+
     def test_unready_operator_leaves_both_live_slots_untouched(self):
         for name in ("health", "probe"):
             with self.subTest(failure=name):
@@ -4017,6 +4065,20 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertEqual(self.stopped(), [])
                 self.assertEqual(self.upstream_port(), "8081")
 
+    def test_each_switch_refuses_unresolved_payments_and_empty_results(self):
+        for answer in ("", "payment-gate:busy", "payment-gate:idle\npayment-gate:busy"):
+            with self.subTest(answer=answer):
+                self.reset_run_state()
+                self.split_ready()
+                (self.stub / "payment-gate").write_text(answer + "\n", encoding="utf-8")
+                result = self.run_deploy()
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("payment state is unresolved", result.stderr)
+                self.assertEqual(self.upstream_port(), "8080")
+                self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text())
+                self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+                self.assertEqual(self.started(), ["api-ops-alt", "api-alt"] if "\n" in answer else ["api-ops-alt"])
+
     def test_new_operator_waits_until_the_previous_billing_cycle_ends(self):
         self.split_ready()
         (self.stub / "billing-cycle").write_text(
@@ -4054,7 +4116,11 @@ class DeployScriptTests(unittest.TestCase):
 
             self.assertEqual(result.returncode, 1)
             self.assertIn("ACTION REQUIRED: api-ops-alt is left running", result.stderr)
-            self.assertEqual((self.stub / "work-checks").read_text(encoding="utf-8").count("checked"), 3)
+            self.assertIn("ACTION REQUIRED: api-alt is left running", result.stderr)
+            checks = (self.stub / "work-checks").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(checks.count("checked ops"), 3)
+            self.assertEqual(checks.count("checked app"), 3)
+            self.assertEqual(self.stopped(), [])
 
     def test_new_operator_never_starts_beside_an_unfinished_billing_cycle(self):
         for answer in ("billing-cycle:running:300", "billing-cycle:overrun", "failed"):
@@ -4100,6 +4166,10 @@ class DeployScriptTests(unittest.TestCase):
         last_check = 5 + seconds(r"WAIT_QUERY_LIMIT_SECONDS=(\d+)", script) + 5
         total = migration + 3 * 180 + cycle + last_check + 2 * (drain + work + last_check + answers + grace)
         self.assertLessEqual(total, 3600)
+        identity = 5 * 6 * (15 + 5)
+        probes = 2 * 10
+        payments = 2 * seconds(r"WAIT_QUERY_LIMIT_SECONDS=(\d+)", script)
+        self.assertLessEqual(total + identity + probes + payments, seconds(r"SPLIT_WINDOW_SECONDS=(\d+)", script))
 
     def test_reverted_operator_with_running_work_is_left_running(self):
         self.split_ready()
@@ -4109,6 +4179,21 @@ class DeployScriptTests(unittest.TestCase):
 
         result = self.run_deploy(extra_env={"WORK_DRAIN_SECONDS": "10"})
 
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.stopped(), [])
+        self.assertIn("ACTION REQUIRED: api-alt is left running", result.stderr)
+        self.assertIn("ACTION REQUIRED: api-ops-alt is left running", result.stderr)
+        self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+        self.assertEqual(self.upstream_port(), "8080")
+        self.assertIn("server 127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+
+    def test_idle_member_can_stop_when_only_the_reverted_operator_is_busy(self):
+        self.split_ready()
+        self.set_healthy(OLD_TAG)
+        (self.stub / "healthy-ops-tags").write_text(NEW_TAG + "\n", encoding="utf-8")
+        (self.stub / "running-imports").write_text(
+            "imports:0;locks:0;charges:0\nimports:0;locks:1;charges:0\n", encoding="utf-8")
+        result = self.run_deploy(extra_env={"WORK_DRAIN_SECONDS": "10"})
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.stopped(), [["api-alt"]])
         self.assertIn("ACTION REQUIRED: api-ops-alt is left running", result.stderr)
@@ -4358,9 +4443,19 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("refusing deployment start", result.stderr)
         self.assertEqual(self.docker_log(), "")
 
+    def test_live_split_needs_more_than_the_legacy_one_hour(self):
+        self.split_ready()
+        for_left = kst_epoch(2026, 12, 30, 6, 0, 0)
+        (self.stub / "clock-schedule").write_text(f"{for_left}\n", encoding="utf-8")
+        result = self.run_deploy()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("refusing live route check", result.stderr)
+        self.assertEqual(self.started(), [])
+        self.assertEqual(self.stopped(), [])
+
     def test_window_that_runs_out_mid_deploy_keeps_the_previous_instances(self):
-        opened = kst_epoch(2026, 12, 30, 6, 0, 0)
-        late = kst_epoch(2026, 12, 30, 6, 59, 0)
+        opened = kst_epoch(2026, 12, 30, 5, 40, 0)
+        late = kst_epoch(2026, 12, 30, 6, 55, 30)
         steps = (
             ("live route check", 1, [], []),
             ("migration", 2, [], []),
@@ -4392,6 +4487,25 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
                 self.assertEqual(self.upstream_port(), "8080")
                 self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+
+    def test_late_recovery_never_stops_running_slots_without_time(self):
+        for late in (kst_epoch(2026, 12, 30, 6, 59, 0), kst_epoch(2026, 12, 30, 7, 0, 0)):
+            with self.subTest(late=late):
+                self.reset_run_state()
+                self.split_ready()
+                opened = kst_epoch(2026, 12, 30, 5, 10, 0)
+                (self.stub / "clock-schedule").write_text(f"{opened}\n" * 8 + f"{late}\n")
+                result = self.run_deploy()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("refusing member switch", result.stderr)
+                self.assertIn("refusing stopping api-alt", result.stderr)
+                self.assertEqual(self.stopped(), [])
+                self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+                self.assertEqual(self.upstream_port(), "8080")
+                if late == kst_epoch(2026, 12, 30, 7, 0, 0):
+                    self.assertIn("refusing operator route recovery", result.stderr)
+                else:
+                    self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text())
 
     def test_turning_split_off_returns_every_route_to_the_legacy_runtime(self):
         self.prepare_split_nginx(port="8080")
