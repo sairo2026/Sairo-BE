@@ -1160,6 +1160,15 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
 
   @Test
   void anAuthorizedNormalInvoiceCanBeRetriedWithAReplacementCard() throws Exception {
+    retryAfterCardReplacement(false);
+  }
+
+  @Test
+  void confirmedRetryMatchesTheIssuedInvoiceAndRejectsReplay() throws Exception {
+    retryAfterCardReplacement(true);
+  }
+
+  private void retryAfterCardReplacement(boolean throughApi) throws Exception {
     seedPolicy(
         databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
     publishPrices();
@@ -1198,7 +1207,24 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         "UPDATE office_membership SET role = 'OWNER' WHERE id = ?", principal.membershipId());
 
     paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
-    chargeService.charge(invoiceId);
+    if (throughApi) {
+      var current = subscriptionCurrent.current(principal);
+      assertThat(current.canRetryPayment()).isTrue();
+      assertThat(current.latestInvoice().invoiceId()).isEqualTo(invoiceId);
+      assertThat(current.latestInvoice().status()).isEqualTo("FAILED");
+      assertThat(current.outstandingAmount()).isEqualTo(39000);
+      String endpoint = "/api/subscriptions/retry-payment/confirmed";
+      String body = "{\"invoiceId\":%d,\"amount\":%d}";
+      post(endpoint, body.formatted(invoiceId, 39001), office.session())
+          .andExpect(status().isConflict());
+      assertThat(paymentGateway.charges()).hasSize(2);
+      post(endpoint, body.formatted(invoiceId, 39000), office.session()).andExpect(status().isOk());
+      assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isFalse();
+      post(endpoint, body.formatted(invoiceId, 39000), office.session())
+          .andExpect(status().isConflict());
+    } else {
+      chargeService.charge(invoiceId);
+    }
 
     assertThat(paymentGateway.charges()).hasSize(3);
     assertThat(paymentGateway.charges().getLast().amount()).isEqualTo(39000);
