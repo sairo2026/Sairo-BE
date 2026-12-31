@@ -401,37 +401,26 @@ class OpsStepUpRequiredIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void 파기를_시작한_뒤에_기록할_DB_연결이_끊기면_503으로_단정하지_않는다() throws Exception {
-    Cookie cookie = sessionOf(operator("파기담당", OperatorRole.PRIVACY));
-    stepUp(cookie);
-    Target target = execution();
-    String before = member();
-
-    assertError(
-        disconnectedWhileWaiting(
-            target,
-            cookie,
-            Lock.row("app_user", owner.user().getId()),
-            waiter ->
-                jdbcTemplate.queryForObject(
-                    "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted AND "
-                        + LockWaits.ADVISORY_KEY,
-                    Integer.class,
-                    "deletion-hold-scope")),
-        ErrorCode.INTERNAL_ERROR);
-
-    assertThat(member()).isNotEqualTo(before);
-  }
-
-  @Test
-  void 파기를_시작한_뒤에_지우던_DB_연결이_끊기면_파기_실패로_기록한다() throws Exception {
+  void 지우는_연결이_보류_잠금과_기록까지_맡아_끊기면_아무것도_지우지_않고_실패로_기록한다() throws Exception {
     Cookie cookie = sessionOf(operator("파기담당", OperatorRole.PRIVACY));
     stepUp(cookie);
     Target target = execution();
     String before = member();
 
     disconnectedWhileWaiting(
-            target, cookie, Lock.row("app_user", owner.user().getId()), waiter -> waiter)
+            target,
+            cookie,
+            Lock.row("app_user", owner.user().getId()),
+            waiter -> {
+              assertThat(
+                      jdbcTemplate.queryForList(
+                          "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted AND "
+                              + LockWaits.ADVISORY_KEY,
+                          Integer.class,
+                          "deletion-hold-scope"))
+                  .containsExactly(waiter);
+              return waiter;
+            })
         .andExpect(status().isAccepted())
         .andExpect(jsonPath("$.storageResult").value("FAILED"));
 
@@ -439,11 +428,10 @@ class OpsStepUpRequiredIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void 파기용_DB_연결을_얻지_못하면_실패로_기록하지_않고_그대로_다시_할_수_있다() throws Exception {
+  void 남은_DB_연결이_하나뿐이어도_파기를_끝낸다() throws Exception {
     Cookie cookie = sessionOf(operator("파기담당", OperatorRole.PRIVACY));
     stepUp(cookie);
     Target target = execution();
-    String before = queueAndMember(target);
     var settings = dataSource.unwrap(HikariDataSource.class).getHikariConfigMXBean();
     long timeout = settings.getConnectionTimeout();
     List<Connection> occupied = new ArrayList<>();
@@ -452,19 +440,16 @@ class OpsStepUpRequiredIntegrationTest extends OpsConsoleTestBase {
         occupied.add(dataSource.getConnection());
       }
       settings.setConnectionTimeout(1_000);
-      assertError(post(target.url(), target.body(), cookie), ErrorCode.SERVICE_UNAVAILABLE);
+      post(target.url(), target.body(), cookie)
+          .andExpect(status().isAccepted())
+          .andExpect(jsonPath("$.storageResult").value("SUCCESS"))
+          .andExpect(jsonPath("$.retryCount").value(0));
     } finally {
       settings.setConnectionTimeout(timeout);
       for (Connection connection : occupied) {
         connection.close();
       }
     }
-
-    assertThat(queueAndMember(target)).isEqualTo(before);
-    post(target.url(), target.body(), cookie)
-        .andExpect(status().isAccepted())
-        .andExpect(jsonPath("$.storageResult").value("SUCCESS"))
-        .andExpect(jsonPath("$.retryCount").value(0));
   }
 
   private String member() {

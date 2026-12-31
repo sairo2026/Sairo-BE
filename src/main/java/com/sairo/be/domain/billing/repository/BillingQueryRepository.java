@@ -1,5 +1,7 @@
 package com.sairo.be.domain.billing.repository;
 
+import com.sairo.be.domain.billing.repository.RevokedOfficeSettlements.RevokedOffice;
+import com.sairo.be.domain.billing.service.FailureCategories;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Collection;
@@ -35,6 +37,55 @@ public class BillingQueryRepository {
 
   public void recordStoppedRenewalIncident(long subscriptionId, Instant now) {
     new LateFirstPayments(jdbcClient).recordIncident(subscriptionId, now);
+  }
+
+  public boolean chargeStoppedByUnapprovedOffice(long subscriptionId) {
+    return new UnapprovedOfficeCharges(jdbcClient).stops(subscriptionId);
+  }
+
+  public void recordOfficeRevocation(long officeId) {
+    new UnapprovedOfficeCharges(jdbcClient).recordRevocation(officeId);
+  }
+
+  public boolean chargeRefusedByUnapprovedOffice(long subscriptionId) {
+    return new UnapprovedOfficeCharges(jdbcClient).refuses(subscriptionId);
+  }
+
+  public UnapprovedOfficeCharges.StoppedSubscriptions stoppedByUnapprovedOffice(Instant now) {
+    return new UnapprovedOfficeCharges(jdbcClient).stopped(now);
+  }
+
+  public Optional<Long> subscriptionIdOfOffice(long officeId) {
+    return jdbcClient
+        .sql("SELECT id FROM subscription WHERE office_id = :officeId")
+        .param("officeId", officeId)
+        .query(Long.class)
+        .optional();
+  }
+
+  public List<RevokedOffice> revokedOffices() {
+    return new RevokedOfficeSettlements(jdbcClient).all();
+  }
+
+  public Optional<RevokedOffice> revokedOffice(long officeId) {
+    return new RevokedOfficeSettlements(jdbcClient).find(officeId);
+  }
+
+  public boolean purchaseStoppedByRevocation(long officeId) {
+    return new RevokedOfficeSettlements(jdbcClient).isRevoked(officeId);
+  }
+
+  public boolean restartsAfterReapproval(long officeId) {
+    return new RevokedOfficeSettlements(jdbcClient).restartsAfterReapproval(officeId);
+  }
+
+  public boolean cardPredatesResumption(long officeId) {
+    return new RevokedOfficeSettlements(jdbcClient).cardPredatesResumption(officeId);
+  }
+
+  public boolean cancelledSince(long subscriptionId, Instant attemptedAt, Instant now) {
+    return new ApprovalsAfterCancellation(jdbcClient)
+        .cancelledSince(subscriptionId, attemptedAt, now);
   }
 
   public boolean isOfficeClosed(long officeId) {
@@ -805,12 +856,15 @@ public class BillingQueryRepository {
             """
             SELECT i.id, i.status, i.next_retry_at,
                    (SELECT a.failure_category FROM billing_charge_attempt a
-                    WHERE a.invoice_id = i.id ORDER BY a.attempt_no DESC LIMIT 1) AS failure_category
+                    WHERE a.invoice_id = i.id
+                      AND a.failure_reason IS DISTINCT FROM CAST(:notSent AS text)
+                    ORDER BY a.attempt_no DESC LIMIT 1) AS failure_category
             FROM billing_invoice i
             WHERE i.office_id = :officeId
             ORDER BY i.billing_period_end DESC, i.id DESC LIMIT 1
             """)
         .param("officeId", officeId)
+        .param("notSent", FailureCategories.NOT_SENT)
         .query(
             (rs, n) ->
                 new LatestInvoiceRow(

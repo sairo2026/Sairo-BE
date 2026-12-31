@@ -19,6 +19,7 @@ import com.sairo.be.domain.billing.repository.BillingInvoiceRepository;
 import com.sairo.be.domain.billing.repository.PriceChangeNoticeRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionCancellationRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
+import com.sairo.be.domain.billing.repository.UnapprovedOfficeCharges.StoppedSubscriptions;
 import com.sairo.be.global.config.BillingProperties;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -30,6 +31,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.transaction.support.TransactionCallback;
@@ -57,6 +59,12 @@ class ChargeJobRoutingFailureTest {
   private final BillingNoticeDispatcher noticeDispatcher = mock(BillingNoticeDispatcher.class);
   private final Subscription subscription = mock(Subscription.class);
   private final List<RuntimeException> jobFailures = new ArrayList<>();
+
+  @BeforeEach
+  void noOfficeIsStopped() {
+    when(invoiceIssuer.stoppedByUnapprovedOffice(any(Instant.class)))
+        .thenReturn(new StoppedSubscriptions(Set.of(), Set.of()));
+  }
 
   @BeforeEach
   void setUp() {

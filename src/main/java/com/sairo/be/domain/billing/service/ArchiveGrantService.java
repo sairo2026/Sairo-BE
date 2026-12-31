@@ -94,7 +94,8 @@ public class ArchiveGrantService {
     if (job.isCompleted() && job.getFileObjectKey() != null) {
       url =
           objectStorage
-              .issueDownloadUrl(job.getFileObjectKey(), ReturnGrantService.DOWNLOAD_URL_VALIDITY)
+              .issueNoStoreDownloadUrl(
+                  job.getFileObjectKey(), ReturnGrantService.DOWNLOAD_URL_VALIDITY)
               .toString();
       urlExpiresAt = now.plus(ReturnGrantService.DOWNLOAD_URL_VALIDITY);
     }

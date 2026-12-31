@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.auth.entity.AppUser;
+import com.sairo.be.domain.billing.service.AuthSuspensionService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.repository.OfficeMembershipRepository;
 import com.sairo.be.domain.office.repository.OfficeRepository;
@@ -30,6 +31,7 @@ import java.util.concurrent.Executors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
@@ -47,6 +49,7 @@ class OperatorRegistrationReviewIntegrationTest extends OpsIntegrationTestBase {
   @Autowired private OfficeRepository officeRepository;
   @Autowired private OfficeMembershipRepository officeMembershipRepository;
   @Autowired private InMemoryObjectStorage objectStorage;
+  @Autowired private AuthSuspensionService suspensions;
 
   private Operator reviewer;
   private Cookie reviewSession;
@@ -236,6 +239,7 @@ class OperatorRegistrationReviewIntegrationTest extends OpsIntegrationTestBase {
           base + "/reject",
           base + "/evidence/download-url",
           "/api/ops/offices/1/revoke",
+          "/api/ops/offices/1/reapprove",
           "/api/ops/office-change-requests/1/approve",
           "/api/ops/office-change-requests/1/reject"
         }) {
@@ -717,7 +721,10 @@ class OperatorRegistrationReviewIntegrationTest extends OpsIntegrationTestBase {
             .andReturn()
             .getResponse()
             .getContentAsString();
-    assertThat(body).contains("storage.stub.invalid").contains("ttl=300");
+    assertThat(body)
+        .contains("storage.stub.invalid")
+        .contains("ttl=300")
+        .contains("response-cache-control=private,%20no-store");
     assertThat(
             jdbcTemplate.queryForObject(
                 "SELECT detail FROM ops_audit_log WHERE action_type ="
@@ -812,6 +819,47 @@ class OperatorRegistrationReviewIntegrationTest extends OpsIntegrationTestBase {
     assertError(
         mockMvc.perform(get("/api/offices/current").cookie(ownerSession)),
         ErrorCode.UNAUTHENTICATED);
+  }
+
+  @Test
+  void 재승인은_설정이_켜져_있을_때만_단계_인증과_사유를_받아_인증과_구독_상태를_돌려준다() throws Exception {
+    AppUser owner = applicant();
+    long id = submittedRegistration(owner.getId(), "PENDING_REVIEW");
+    checkAll(id);
+    post("/api/ops/office-registrations/" + id + "/approve", "", reviewSession)
+        .andExpect(status().isOk());
+    long officeId = jdbcTemplate.queryForObject("SELECT id FROM office", Long.class);
+    String base = "/api/ops/offices/" + officeId;
+    String reason = "{\"reason\":\"소명 확인\"}";
+    post(base + "/revoke", reason, reviewSession).andExpect(status().isOk());
+    assertError(post(base + "/reapprove", reason, reviewSession), ErrorCode.FEATURE_NOT_OPEN);
+
+    ReflectionTestUtils.setField(suspensions, "settlementEnabled", true);
+    try {
+      suspensions.settleRevokedOffice(officeId);
+      expireStepUp(reviewSession);
+      assertError(post(base + "/reapprove", reason, reviewSession), ErrorCode.STEP_UP_REQUIRED);
+      stepUp(reviewSession);
+      assertError(
+          post(base + "/reapprove", "{\"reason\":\" \"}", reviewSession),
+          ErrorCode.INVALID_REQUEST);
+      assertError(
+          post("/api/ops/offices/99999/reapprove", reason, reviewSession),
+          ErrorCode.RESOURCE_NOT_FOUND);
+      post(base + "/reapprove", reason, reviewSession)
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.officeId").value(officeId))
+          .andExpect(jsonPath("$.registrationId").value(id))
+          .andExpect(jsonPath("$.registrationStatus").value("APPROVED"))
+          .andExpect(jsonPath("$.subscriptionStatus").value("PRE_PAYMENT"))
+          .andExpect(jsonPath("$.subscriptionResumed").value(true));
+      post(base + "/reapprove", reason, reviewSession)
+          .andExpect(status().isConflict())
+          .andExpect(jsonPath("$.code").value("INVALID_TRANSITION"))
+          .andExpect(jsonPath("$.reason").value("NOT_REVOKED"));
+    } finally {
+      ReflectionTestUtils.setField(suspensions, "settlementEnabled", false);
+    }
   }
 
   @Test

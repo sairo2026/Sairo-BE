@@ -258,7 +258,7 @@ public class ExportService {
       DownloadWindow window =
           returnPeriod.downloadWindow(principal.officeId(), now, DOWNLOAD_URL_VALIDITY);
       try {
-        url = window.issueUrl(objectStorage, job.fileObjectKey());
+        url = window.issueNoStoreUrl(objectStorage, job.fileObjectKey());
       } catch (IllegalArgumentException e) {
         throw new BusinessException(ErrorCode.EXPORT_EXPIRED);
       }
@@ -318,7 +318,7 @@ public class ExportService {
 
   @Transactional
   public ExportAllowedTablesResponse updatePolicy(StaffPrincipal principal, JsonNode body) {
-    permissions.requireAgentOrOwner(principal);
+    permissions.requireOwner(principal);
     ExportPolicyUpdateRequest request = ImportSupportRequestParser.exportPolicy(body);
     advisoryLock.lockForTransaction("export-policy:" + principal.officeId());
     jobRepository.replaceAllowedTables(principal.officeId(), request.allowedTables());
@@ -346,6 +346,7 @@ public class ExportService {
   }
 
   private void requireAllowed(Long officeId, List<String> tables) {
+    advisoryLock.lockSharedForTransaction("export-policy:" + officeId);
     if (!jobRepository.findAllowedTables(officeId).containsAll(tables)) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }

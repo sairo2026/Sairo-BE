@@ -128,6 +128,11 @@ public class BillingInvoice {
     this.status = InvoiceStatus.VERIFYING;
   }
 
+  public void returnUnsent(InvoiceStatus before, Instant retryAt) {
+    this.status = before;
+    this.nextRetryAt = retryAt;
+  }
+
   public void markPaid(Instant now) {
     this.status = InvoiceStatus.PAID;
     this.paidAt = now;

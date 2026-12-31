@@ -70,5 +70,17 @@ public record SubscriptionCurrentResponse(
       @Schema(
               description = "카드 등록 제한 사유. FEATURE_NOT_OPEN 또는 PAYMENT_SYSTEM_UNAVAILABLE",
               nullable = true)
-          String cardRegistrationBlockedReason) {}
+          String cardRegistrationBlockedReason,
+      @Schema(
+              description =
+                  "인증 취소 뒤 재승인된 사무소가 결제 전에 다시 해야 할 일. CARD_AND_CONSENT면 카드를 먼저 등록하고 동의한다."
+                      + " 해당하지 않거나 모두 마쳤으면 null",
+              nullable = true)
+          ReapprovalRestart reapprovalRestart) {}
+
+  public enum ReapprovalRestart {
+    CARD_AND_CONSENT,
+    CARD,
+    CONSENT
+  }
 }

@@ -216,7 +216,7 @@ public class ContractDocumentService {
         returnPeriod.downloadWindow(principal.officeId(), support.now(), DOWNLOAD_TTL);
     return new ContractDocumentResponse.DocumentDownload(
         document.id(),
-        window.issueUrl(storage, document.objectKey()),
+        window.issueNoStoreUrl(storage, document.objectKey()),
         TimeRules.toDisplayOffset(window.expiresAt()),
         row.officeId(),
         row.version());

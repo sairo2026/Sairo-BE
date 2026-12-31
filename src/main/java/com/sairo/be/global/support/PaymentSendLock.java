@@ -27,6 +27,15 @@ public class PaymentSendLock implements DisposableBean {
 
   public static final Duration SEND_ENDS_WITHIN = Duration.ofMinutes(3);
 
+  public static final String BILLING_INVOICE = "payment-send:billing-invoice:";
+
+  public static final String SHARED_LOCKS =
+      """
+      SELECT (classid::bigint << 32) | objid::bigint FROM pg_locks
+       WHERE locktype = 'advisory' AND granted AND objsubid = 1 AND mode = 'ShareLock'
+         AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+      """;
+
   private static final int VALIDATION_SECONDS = 5;
   private static final Duration OPENING_WAIT = Duration.ofSeconds(5);
   private static final Duration FINISH_WAIT = Duration.ofSeconds(90);
@@ -42,7 +51,7 @@ public class PaymentSendLock implements DisposableBean {
   }
 
   public static String billingInvoice(long invoiceId) {
-    return "payment-send:billing-invoice:" + invoiceId;
+    return BILLING_INVOICE + invoiceId;
   }
 
   public static String importSupport(long requestId) {

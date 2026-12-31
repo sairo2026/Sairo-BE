@@ -305,12 +305,20 @@ public class OpsLaunchPaidPromotionPolicyService {
             SELECT count(*) FILTER (WHERE w.contract_id IS NULL) AS claimed,
                    count(w.contract_id) AS withdrawn,
                    count(b.contract_id) AS first_paid,
-                   count(*) FILTER (WHERE b.contract_id IS NULL AND w.contract_id IS NULL)
-                       AS awaiting_first_payment,
+                   count(*) FILTER (
+                       WHERE b.contract_id IS NULL AND w.contract_id IS NULL AND NOT EXISTS (
+                           SELECT FROM billing_invoice paid
+                            WHERE paid.office_id = cl.office_id
+                              AND paid.invoice_kind = 'SUBSCRIPTION'
+                              AND paid.paid_at IS NOT NULL)) AS awaiting_first_payment,
                    (SELECT count(DISTINCT f.invoice_id)
                       FROM billing_launch_paid_promotion_benefit_failure f
                       JOIN billing_launch_paid_promotion_claim fc ON fc.office_id = f.office_id
                      WHERE fc.program_code = :program
+                       AND NOT EXISTS (
+                           SELECT FROM refund_request late
+                            WHERE late.invoice_id = f.invoice_id
+                              AND late.reason_code = 'LATE_APPROVAL')
                        AND NOT EXISTS (
                            SELECT FROM billing_launch_paid_promotion_benefit fb
                             WHERE fb.office_id = f.office_id)) AS unresolved_benefit_failures,

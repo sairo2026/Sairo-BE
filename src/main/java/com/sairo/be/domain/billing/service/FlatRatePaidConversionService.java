@@ -126,7 +126,7 @@ public class FlatRatePaidConversionService {
     Instant chargeNotBefore = chargeNotBefore(owner.officeId());
     Optional<PaidConsent> consent = latestConsent(contract.contractId());
     Optional<BillingCustomer> customer =
-        customers.findByOfficeId(owner.officeId()).filter(BillingCustomer::hasBillingKey);
+        customers.findByOfficeId(owner.officeId()).filter(context::cardUsable);
     boolean general = GENERAL_KIND.equals(contract.kind());
     boolean cardReady =
         customer
@@ -308,6 +308,7 @@ public class FlatRatePaidConversionService {
         && existing.get().termsVersion().equals(request.termsVersion())) {
       return status(owner);
     }
+    context.requireOfficeNotRevoked(officeId);
     VerifiedEmailRequirement.require(jdbc, owner.userId());
     Instant now = now();
     Instant chargeNotBefore = chargeNotBefore(officeId);
@@ -329,7 +330,7 @@ public class FlatRatePaidConversionService {
     BillingCustomer customer =
         customers
             .findByOfficeId(officeId)
-            .filter(BillingCustomer::hasBillingKey)
+            .filter(context::cardUsable)
             .orElseThrow(() -> new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED));
     if (!chargeable(customer)) {
       throw new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED);

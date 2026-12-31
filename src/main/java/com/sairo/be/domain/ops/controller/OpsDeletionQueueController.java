@@ -105,7 +105,7 @@ public class OpsDeletionQueueController {
   @Operation(
       summary = "파기 실행",
       description =
-          "5분 재인증이 필요하다. 예정 시각이 지난 대기 건만 실행하고 검증 전에는 result가 비어 있다. 지우기 전에 DB 연결이 끊기거나 지울 연결을 얻지 못하면 503이고 바뀐 것은 없다.")
+          "5분 재인증이 필요하다. 예정 시각이 지난 대기 건만 실행하고 검증 전에는 result가 비어 있다. 지우기 전에 DB 연결이 끊기면 503이고 바뀐 것은 없다. 지우기, 실행 결과, 감사 기록은 함께 남거나 함께 되돌아간다. 파일은 그 뒤에 지우며 끝을 확인하지 못한 동안 fileResult 또는 temporaryExportResult가 PENDING이다.")
   @PostMapping("/{queueId}/execute")
   @ResponseStatus(HttpStatus.ACCEPTED)
   public DeletionQueueExecuteResponse execute(

@@ -5,6 +5,7 @@ import com.sairo.be.domain.migration.repository.ExportJobJdbcRepository;
 import com.sairo.be.domain.migration.repository.ExportJobJdbcRepository.Row;
 import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.port.OfficeWriteRestriction;
+import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.LogMasking;
 import com.sairo.be.global.support.TimeRules;
 import java.io.BufferedOutputStream;
@@ -92,6 +93,7 @@ public class ExportGenerationService {
 
   private record Attachment(String directory, long id, String objectKey) {}
 
+  private final AdvisoryLock advisoryLock;
   private final ExportJobJdbcRepository jobRepository;
   private final JdbcClient jdbcClient;
   private final ObjectStorage objectStorage;
@@ -106,6 +108,7 @@ public class ExportGenerationService {
 
   public ExportGenerationService(
       ExportJobJdbcRepository jobRepository,
+      AdvisoryLock advisoryLock,
       JdbcClient jdbcClient,
       ObjectStorage objectStorage,
       OfficeWriteRestriction writeRestriction,
@@ -118,6 +121,7 @@ public class ExportGenerationService {
     this.includeStandardBooks = includeStandardBooks;
     this.importFields = importFields;
     this.normalizer = normalizer;
+    this.advisoryLock = advisoryLock;
     this.jobRepository = jobRepository;
     this.jdbcClient = jdbcClient;
     this.objectStorage = objectStorage;
@@ -215,6 +219,11 @@ public class ExportGenerationService {
           Boolean.TRUE.equals(
               writes.execute(
                   status -> {
+                    // 파일을 쓰는 동안 소속이나 허용 표가 바뀔 수 있다. 잠금은 최종 확정 때만 잡는다.
+                    if (!stillAllowed(job, true)) {
+                      failInTransaction(job, token, REVOKED_REASON, "PERMISSION_REVOKED");
+                      return false;
+                    }
                     if (!jobRepository.complete(job.id(), token, key, now())) {
                       return false;
                     }
@@ -232,22 +241,28 @@ public class ExportGenerationService {
   }
 
   private void finishFailed(Row job, int token, String reason, String action) {
-    writes.executeWithoutResult(
-        status -> {
-          if (jobRepository.failPending(job.id(), token, reason, now())) {
-            jobRepository.recordEvent(job.officeId(), job.id(), null, action, now());
-            if (job.scheduled()) {
-              notices.failed(job);
-            }
-          }
-        });
+    writes.executeWithoutResult(status -> failInTransaction(job, token, reason, action));
+  }
+
+  private void failInTransaction(Row job, int token, String reason, String action) {
+    if (jobRepository.failPending(job.id(), token, reason, now())) {
+      jobRepository.recordEvent(job.officeId(), job.id(), null, action, now());
+      if (job.scheduled()) {
+        notices.failed(job);
+      }
+    }
   }
 
   private boolean stillAllowed(Row job) {
+    return stillAllowed(job, false);
+  }
+
+  private boolean stillAllowed(Row job, boolean lock) {
     if (!job.recheckPermission()) {
       return true;
     }
-    Optional<String> role = jobRepository.activeRole(job.officeId(), job.createdByMembershipId());
+    Optional<String> role =
+        jobRepository.activeRole(job.officeId(), job.createdByMembershipId(), lock);
     if (role.isEmpty()) {
       return false;
     }
@@ -257,6 +272,9 @@ public class ExportGenerationService {
     }
     if (role.get().equals("OWNER")) {
       return true;
+    }
+    if (lock) {
+      advisoryLock.lockSharedForTransaction("export-policy:" + job.officeId());
     }
     return role.get().equals("AGENT")
         && job.scope().equals("TABLES")
@@ -299,26 +317,7 @@ public class ExportGenerationService {
             writeCsvQuery(zip, source.sql(false, false), job, progress));
         zip.closeEntry();
       }
-      ArrayNode attachmentsNode = MAPPER.createArrayNode();
-      long included = 0;
-      long missing = 0;
-      for (Attachment attachment : retainedDocumentAttachments(job.officeId())) {
-        progress.tick();
-        Optional<byte[]> content = objectStorage.find(attachment.objectKey());
-        ObjectNode node = attachmentsNode.addObject();
-        String path = attachmentPath(attachment);
-        node.put("path", path);
-        if (content.isPresent()) {
-          zip.putNextEntry(new ZipEntry(path));
-          zip.write(content.get());
-          zip.closeEntry();
-          node.put("included", true);
-          included++;
-        } else {
-          node.put("included", false);
-          missing++;
-        }
-      }
+      AttachmentReport filesReport = writeAttachments(zip, job.officeId(), progress, false);
       ObjectNode manifest = MAPPER.createObjectNode();
       manifest.put("exportId", job.id());
       manifest.put("scope", job.scope());
@@ -327,30 +326,17 @@ public class ExportGenerationService {
       manifest.put("encoding", "UTF-8 (BOM)");
       ObjectNode files = manifest.putObject("rowCounts");
       rowCounts.forEach(files::put);
-      manifest.putObject("attachmentSummary").put("included", included).put("missing", missing);
-      manifest.set("attachments", attachmentsNode);
+      manifest
+          .putObject("attachmentSummary")
+          .put("included", filesReport.included())
+          .put("missing", filesReport.missing());
+      manifest.set("attachments", filesReport.entries());
       zip.putNextEntry(new ZipEntry("manifest.json"));
       zip.write(MAPPER.writerWithDefaultPrettyPrinter().writeValueAsBytes(manifest));
       zip.closeEntry();
     } catch (IOException e) {
       throw new IllegalStateException("내보내기 압축 파일을 만들 수 없습니다.", e);
     }
-  }
-
-  private List<Attachment> retainedDocumentAttachments(long officeId) {
-    List<Attachment> result = new ArrayList<>();
-    jdbcClient
-        .sql(
-            "SELECT t.id, t.object_key FROM contract_document t JOIN contract c ON c.id ="
-                + " t.contract_id WHERE c.office_id = :officeId"
-                + RETAINED_DOCUMENT_CONDITION
-                + " ORDER BY t.id")
-        .param("officeId", officeId)
-        .query(
-            rs -> {
-              result.add(new Attachment("contract_document", rs.getLong(1), rs.getString(2)));
-            });
-    return result;
   }
 
   private static ZipOutputStream open(Path file) throws IOException {
@@ -443,26 +429,7 @@ public class ExportGenerationService {
             null,
             progress));
     zip.closeEntry();
-    ArrayNode attachmentsNode = MAPPER.createArrayNode();
-    long included = 0;
-    long missing = 0;
-    for (Attachment attachment : attachments(job.officeId())) {
-      progress.tick();
-      Optional<byte[]> content = objectStorage.find(attachment.objectKey());
-      ObjectNode node = attachmentsNode.addObject();
-      String path = attachmentPath(attachment);
-      node.put("path", path);
-      if (content.isPresent()) {
-        zip.putNextEntry(new ZipEntry(path));
-        zip.write(content.get());
-        zip.closeEntry();
-        node.put("included", true);
-        included++;
-      } else {
-        node.put("included", false);
-        missing++;
-      }
-    }
+    AttachmentReport filesReport = writeAttachments(zip, job.officeId(), progress, true);
     ObjectNode manifest = MAPPER.createObjectNode();
     manifest.put("exportId", job.id());
     manifest.put("scope", job.scope());
@@ -487,34 +454,67 @@ public class ExportGenerationService {
     tables.forEach(table -> tableNodes.add(table.name()));
     ObjectNode files = manifest.putObject("rowCounts");
     rowCounts.forEach(files::put);
-    manifest.putObject("attachmentSummary").put("included", included).put("missing", missing);
-    manifest.set("attachments", attachmentsNode);
+    manifest
+        .putObject("attachmentSummary")
+        .put("included", filesReport.included())
+        .put("missing", filesReport.missing());
+    manifest.set("attachments", filesReport.entries());
     zip.putNextEntry(new ZipEntry("manifest.json"));
     zip.write(MAPPER.writerWithDefaultPrettyPrinter().writeValueAsBytes(manifest));
     zip.closeEntry();
   }
 
-  private List<Attachment> attachments(long officeId) {
-    List<Attachment> result = new ArrayList<>();
-    jdbcClient
-        .sql(
-            "SELECT t.id, t.object_key FROM property_photo t JOIN property p ON p.id ="
-                + " t.property_id WHERE p.office_id = :officeId ORDER BY t.id")
+  private record AttachmentReport(ArrayNode entries, long included, long missing) {}
+
+  private AttachmentReport writeAttachments(
+      ZipOutputStream zip, long officeId, Progress progress, boolean full) throws IOException {
+    ArrayNode entries = MAPPER.createArrayNode();
+    long included = 0;
+    byte[] buffer = new byte[64 * 1024];
+    for (String type :
+        full ? List.of("property_photo", "contract_document") : List.of("contract_document")) {
+      long after = 0;
+      while (true) {
+        List<Attachment> page = attachmentPage(officeId, type, full, after);
+        if (page.isEmpty()) {
+          break;
+        }
+        for (Attachment attachment : page) {
+          progress.tick();
+          String path = attachmentPath(attachment);
+          boolean present =
+              objectStorage.readContent(
+                  attachment.objectKey(),
+                  (input, length) -> {
+                    zip.putNextEntry(new ZipEntry(path));
+                    ExportAttachment.copy(input, length, zip, buffer, progress::tick);
+                    zip.closeEntry();
+                  });
+          entries.addObject().put("path", path).put("included", present);
+          if (present) {
+            included++;
+          }
+          after = attachment.id();
+        }
+      }
+    }
+    return new AttachmentReport(entries, included, entries.size() - included);
+  }
+
+  private List<Attachment> attachmentPage(long officeId, String type, boolean full, long after) {
+    String sql =
+        type.equals("property_photo")
+            ? "SELECT t.id, t.object_key FROM property_photo t JOIN property p ON p.id ="
+                + " t.property_id WHERE p.office_id = :officeId"
+            : "SELECT t.id, t.object_key FROM contract_document t JOIN contract c ON c.id ="
+                + " t.contract_id WHERE c.office_id = :officeId"
+                + (full ? "" : RETAINED_DOCUMENT_CONDITION);
+    return jdbcClient
+        .sql(sql + " AND t.id > :after ORDER BY t.id LIMIT 128")
         .param("officeId", officeId)
-        .query(
-            rs -> {
-              result.add(new Attachment("property_photo", rs.getLong(1), rs.getString(2)));
-            });
-    jdbcClient
-        .sql(
-            "SELECT t.id, t.object_key FROM contract_document t JOIN contract c ON c.id ="
-                + " t.contract_id WHERE c.office_id = :officeId ORDER BY t.id")
-        .param("officeId", officeId)
-        .query(
-            rs -> {
-              result.add(new Attachment("contract_document", rs.getLong(1), rs.getString(2)));
-            });
-    return result;
+        .param("after", after)
+        .query((rs, n) -> new Attachment(type, rs.getLong(1), rs.getString(2)))
+        .list();
   }
 
   private static String attachmentPath(Attachment attachment) {

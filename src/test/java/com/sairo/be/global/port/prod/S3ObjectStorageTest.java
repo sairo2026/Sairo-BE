@@ -2,6 +2,7 @@ package com.sairo.be.global.port.prod;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
@@ -11,14 +12,25 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.MalformedURLException;
 import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.ResponseInputStream;
 import software.amazon.awssdk.http.AbortableInputStream;
+import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectResponse;
@@ -28,6 +40,60 @@ import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignReques
 import software.amazon.awssdk.services.s3.presigner.model.PresignedGetObjectRequest;
 
 class S3ObjectStorageTest {
+
+  @Test
+  void attachmentReaderSeesLengthAndMissingObjectDoesNotInvokeIt() throws IOException {
+    S3Client client = mock(S3Client.class);
+    var storage = new S3ObjectStorage(client, mock(S3Presigner.class), "synthetic");
+    var stream =
+        new ResponseInputStream<>(
+            GetObjectResponse.builder().contentLength(1L).build(),
+            AbortableInputStream.create(new ByteArrayInputStream(new byte[] {42})));
+    when(client.getObject(any(GetObjectRequest.class)))
+        .thenReturn(stream)
+        .thenThrow(NoSuchKeyException.builder().build());
+    assertThat(
+            storage.readContent(
+                "a",
+                (input, length) -> {
+                  assertThat(length).isOne();
+                  assertThat(input).isSameAs(stream);
+                  assertThat(input.read()).isEqualTo(42);
+                  assertThat(input.read()).isEqualTo(-1);
+                }))
+        .isTrue();
+    assertThat(
+            storage.readContent(
+                "missing",
+                (input, length) -> {
+                  throw new AssertionError();
+                }))
+        .isFalse();
+  }
+
+  @Test
+  void partialAttachmentAbortsDownloadAndPropagatesFailure() {
+    S3Client client = mock(S3Client.class);
+    var storage = new S3ObjectStorage(client, mock(S3Presigner.class), "synthetic");
+    AtomicBoolean aborted = new AtomicBoolean();
+    when(client.getObject(any(GetObjectRequest.class)))
+        .thenReturn(
+            new ResponseInputStream<>(
+                GetObjectResponse.builder().contentLength(2L).build(),
+                AbortableInputStream.create(
+                    new ByteArrayInputStream(new byte[] {42, 24}), () -> aborted.set(true))));
+    assertThatThrownBy(
+            () ->
+                storage.readContent(
+                    "a",
+                    (input, length) -> {
+                      input.read();
+                      throw new IOException("write failed");
+                    }))
+        .isInstanceOf(IOException.class)
+        .hasMessage("write failed");
+    assertThat(aborted).isTrue();
+  }
 
   @Test
   void 서명기가_반환_시각을_넘긴_링크를_생성하면_노출하지_않는다() throws MalformedURLException {
@@ -71,6 +137,63 @@ class S3ObjectStorageTest {
     when(client.getObject(any(GetObjectRequest.class)))
         .thenThrow(NoSuchKeyException.builder().build());
     assertThat(storage.findUpTo("synthetic", 3)).isEmpty();
+  }
+
+  private static final String KEY = "exports/1/반환 자료.zip";
+
+  private static S3ObjectStorage signing(S3Presigner presigner) {
+    return new S3ObjectStorage(mock(S3Client.class), presigner, "synthetic");
+  }
+
+  private static S3Presigner presigner() {
+    return S3Presigner.builder()
+        .region(Region.AP_NORTHEAST_2)
+        .credentialsProvider(
+            StaticCredentialsProvider.create(AwsBasicCredentials.create("synthetic", "synthetic")))
+        .build();
+  }
+
+  private static Map<String, String> query(URI link) {
+    return Arrays.stream(link.getRawQuery().split("&"))
+        .map(pair -> pair.split("=", 2))
+        .collect(
+            Collectors.toMap(
+                pair -> pair[0], pair -> URLDecoder.decode(pair[1], StandardCharsets.UTF_8)));
+  }
+
+  @Test
+  void 저장_금지_링크는_서명에_캐시_금지만_더하고_다른_응답_헤더와_만료는_그대로_둔다() {
+    try (S3Presigner presigner = presigner()) {
+      S3ObjectStorage storage = signing(presigner);
+      URI plain = storage.issueDownloadUrl(KEY, Duration.ofMinutes(10));
+      URI noStore = storage.issueNoStoreDownloadUrl(KEY, Duration.ofMinutes(10));
+
+      Map<String, String> added = new HashMap<>(query(noStore));
+      added.keySet().removeAll(query(plain).keySet());
+      assertThat(added).isEqualTo(Map.of("response-cache-control", "private, no-store"));
+      assertThat(query(noStore))
+          .containsEntry("X-Amz-Expires", "600")
+          .containsEntry("X-Amz-SignedHeaders", "host");
+      assertThat(noStore.getRawPath()).isEqualTo(plain.getRawPath());
+      assertThat(query(plain))
+          .noneSatisfy((name, value) -> assertThat(name).startsWith("response-"));
+    }
+  }
+
+  @Test
+  void 반환_기한이_있는_저장_금지_링크도_기한을_넘기지_않는다() {
+    try (S3Presigner presigner = presigner()) {
+      S3ObjectStorage storage = signing(presigner);
+      Instant now = Instant.now();
+
+      Map<String, String> query =
+          query(storage.issueNoStoreDownloadUrlUntil(KEY, now, now.plusSeconds(120)));
+
+      assertThat(query).containsEntry("response-cache-control", "private, no-store");
+      assertThat(Long.parseLong(query.get("X-Amz-Expires"))).isBetween(1L, 120L);
+      assertThatIllegalArgumentException()
+          .isThrownBy(() -> storage.issueNoStoreDownloadUrlUntil(KEY, now, now));
+    }
   }
 
   private static PresignedGetObjectRequest signedRequest(URI uri, Instant expiry)

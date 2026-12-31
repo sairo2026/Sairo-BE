@@ -3,6 +3,8 @@ package com.sairo.be.domain.property.controller;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -552,7 +554,7 @@ class PropertyQueryIntegrationTest extends PropertyIntegrationTestBase {
         .andExpect(jsonPath("$.categoryName").value("오피스텔"))
         .andExpect(jsonPath("$.photos.length()").value(1))
         .andExpect(jsonPath("$.photos[0].description").value("거실"))
-        .andExpect(jsonPath("$.photos[0].url").isString())
+        .andExpect(jsonPath("$.photos[0].url").value(not(containsString("response-"))))
         .andExpect(jsonPath("$.photos[0].urlExpiresAt").isString())
         .andExpect(jsonPath("$.customFields[0].fieldName").value("해당층"))
         .andExpect(jsonPath("$.customFields[0].fieldType").value("NUMBER"))

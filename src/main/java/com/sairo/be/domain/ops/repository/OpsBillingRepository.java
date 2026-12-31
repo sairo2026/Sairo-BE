@@ -1,5 +1,6 @@
 package com.sairo.be.domain.ops.repository;
 
+import com.sairo.be.domain.billing.repository.HeldChargeOrders;
 import java.sql.Date;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -156,7 +157,12 @@ public class OpsBillingRepository {
 
   private static final String ENTRY_COLUMNS =
       "SELECT id, business_date, source_type, pg_order_id, invoice_id, refund_request_id,"
-          + " office_id, internal_amount, pg_amount, status, difference_reason,"
+          + " office_id, internal_amount, pg_amount, status,"
+          + " COALESCE(difference_reason, CASE WHEN "
+          + HeldChargeOrders.anotherPaymentSucceeded("billing_reconciliation_entry")
+          + " THEN '"
+          + HeldChargeOrders.REFUND_NOT_RECEIVED
+          + "' END) AS difference_reason,"
           + " resolution_evidence, assigned_operator_id, resolved_at, created_at"
           + " FROM billing_reconciliation_entry";
 
