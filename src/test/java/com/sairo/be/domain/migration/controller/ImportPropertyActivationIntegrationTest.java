@@ -262,6 +262,88 @@ class ImportPropertyActivationIntegrationTest extends ImportIntegrationTestBase 
   }
 
   @Test
+  void 빈_주소만_두_페이지에서_선택해_미리보고_보완해도_기존_담당자와_원본은_보존된다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    String[] rows =
+        IntStream.rangeClosed(1, 50)
+            .mapToObj(i -> "A-" + i + ",주소보완합성" + i + ",,,,,,")
+            .toArray(String[]::new);
+    long batch = readyPropertyBatch(cookie, rows);
+    executeBatch(cookie, batch);
+    String url = activationUrl(batch);
+    var selected = new java.util.ArrayList<String>();
+    for (int page = 0; page < 2; page++) {
+      JsonNode list =
+          AuthFlowSupport.json(
+              mockMvc
+                  .perform(authedGet(url + "?page=" + page, cookie))
+                  .andExpect(status().isOk())
+                  .andExpect(jsonPath("$.draftCount").value(50))
+                  .andExpect(jsonPath("$.items.length()").value(25))
+                  .andReturn());
+      for (JsonNode item : list.get("items")) {
+        assertThat(item.get("reason").asString()).isEqualTo("ADDRESS_REQUIRED");
+        long id = item.get("propertyId").longValue();
+        long version = item.get("version").longValue();
+        selected.add(
+            """
+            {"propertyId":%d,"version":%d,"address":"가상로 %d"}
+            """
+                .formatted(id, version, id));
+      }
+    }
+    String preview =
+        """
+        {"confirm":false,"items":[%s]}
+        """
+            .formatted(String.join(",", selected));
+    mockMvc
+        .perform(jsonPostAs(url, preview, cookie))
+        .andExpect(status().isOk())
+        .andExpect(
+            jsonPath("$.items[?(@.status == 'READY')]").value(org.hamcrest.Matchers.hasSize(50)));
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM property WHERE office_id=? AND address IS NULL AND"
+                    + " registration_stage='DRAFT' AND managing_membership_id=?",
+                Long.class,
+                owner.office().getId(),
+                owner.membership().getId()))
+        .isEqualTo(50L);
+    String apply = preview.replace("false", "true");
+    mockMvc
+        .perform(jsonPostAs(url, apply, cookie))
+        .andExpect(status().isOk())
+        .andExpect(
+            jsonPath("$.items[?(@.status == 'ACTIVATED')]")
+                .value(org.hamcrest.Matchers.hasSize(50)));
+    mockMvc
+        .perform(jsonPostAs(url, apply, cookie))
+        .andExpect(status().isOk())
+        .andExpect(
+            jsonPath("$.items[?(@.status == 'ALREADY_ACTIVE')]")
+                .value(org.hamcrest.Matchers.hasSize(50)));
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM property p JOIN import_record_link l ON"
+                    + " l.office_id=p.office_id AND l.target_entity_id=p.id WHERE l.batch_id=? AND"
+                    + " l.source_type='PROPERTY' AND p.address=('가상로 ' || p.id) AND"
+                    + " p.registration_stage='ACTIVE' AND p.managing_membership_id=?",
+                Long.class,
+                batch,
+                owner.membership().getId()))
+        .isEqualTo(50L);
+    mockMvc
+        .perform(
+            authedGet(
+                "/api/properties?searchScope=VISIT&registrationStage=ACTIVE&keyword=주소보완합성",
+                cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(50));
+  }
+
+  @Test
   void 다른_사무소의_담당자는_저장하지_않고_기본값으로_덮어쓰지_않는다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var foreign = newStaff(OfficeMembershipRole.OWNER);
