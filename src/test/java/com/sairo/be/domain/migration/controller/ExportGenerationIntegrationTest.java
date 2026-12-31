@@ -4,6 +4,7 @@ import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -17,6 +18,7 @@ import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
@@ -28,6 +30,43 @@ class ExportGenerationIntegrationTest extends ExportIntegrationTestBase {
 
   @Autowired private ExportGenerationService generationService;
   @MockitoSpyBean private InMemoryObjectStorage spiedStorage;
+
+  @Test
+  void revocationDuringUploadPreventsCompletionAndRemovesStoredFile() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long officeId = owner.office().getId();
+    jdbcTemplate.update(
+        "INSERT INTO office_export_table_policy (office_id, table_code) VALUES (?, 'TASK')",
+        officeId);
+    AtomicReference<String> uploaded = new AtomicReference<>();
+    doAnswer(
+            invocation -> {
+              invocation.callRealMethod();
+              uploaded.set(invocation.getArgument(0, String.class));
+              assertThat(
+                      jdbcTemplate.update(
+                          "DELETE FROM office_export_table_policy WHERE office_id = ?", officeId))
+                  .isOne();
+              return null;
+            })
+        .when(spiedStorage)
+        .put(anyString(), any(), anyString());
+
+    long id = createExport(cookieOf(agent), tablesBody("TASK"));
+
+    assertThat(uploaded.get()).isNotBlank();
+    assertThat(exportStatus(id)).isEqualTo("FAILED");
+    assertThat(exportKey(id)).isNull();
+    assertThat(spiedStorage.find(uploaded.get())).isEmpty();
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT action FROM export_audit_event WHERE export_job_id = ? ORDER BY id",
+                String.class,
+                id))
+        .containsOnlyOnce("PERMISSION_REVOKED")
+        .doesNotContain("COMPLETED");
+  }
 
   private static String text(Map<String, byte[]> entries, String name) {
     return new String(entries.get(name), StandardCharsets.UTF_8);

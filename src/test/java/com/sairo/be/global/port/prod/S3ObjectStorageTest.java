@@ -2,6 +2,7 @@ package com.sairo.be.global.port.prod;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
@@ -11,6 +12,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.MalformedURLException;
 import java.net.URI;
@@ -28,6 +30,60 @@ import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignReques
 import software.amazon.awssdk.services.s3.presigner.model.PresignedGetObjectRequest;
 
 class S3ObjectStorageTest {
+
+  @Test
+  void attachmentReaderSeesLengthAndMissingObjectDoesNotInvokeIt() throws IOException {
+    S3Client client = mock(S3Client.class);
+    var storage = new S3ObjectStorage(client, mock(S3Presigner.class), "synthetic");
+    var stream =
+        new ResponseInputStream<>(
+            GetObjectResponse.builder().contentLength(1L).build(),
+            AbortableInputStream.create(new ByteArrayInputStream(new byte[] {42})));
+    when(client.getObject(any(GetObjectRequest.class)))
+        .thenReturn(stream)
+        .thenThrow(NoSuchKeyException.builder().build());
+    assertThat(
+            storage.readContent(
+                "a",
+                (input, length) -> {
+                  assertThat(length).isOne();
+                  assertThat(input).isSameAs(stream);
+                  assertThat(input.read()).isEqualTo(42);
+                  assertThat(input.read()).isEqualTo(-1);
+                }))
+        .isTrue();
+    assertThat(
+            storage.readContent(
+                "missing",
+                (input, length) -> {
+                  throw new AssertionError();
+                }))
+        .isFalse();
+  }
+
+  @Test
+  void partialAttachmentAbortsDownloadAndPropagatesFailure() {
+    S3Client client = mock(S3Client.class);
+    var storage = new S3ObjectStorage(client, mock(S3Presigner.class), "synthetic");
+    AtomicBoolean aborted = new AtomicBoolean();
+    when(client.getObject(any(GetObjectRequest.class)))
+        .thenReturn(
+            new ResponseInputStream<>(
+                GetObjectResponse.builder().contentLength(2L).build(),
+                AbortableInputStream.create(
+                    new ByteArrayInputStream(new byte[] {42, 24}), () -> aborted.set(true))));
+    assertThatThrownBy(
+            () ->
+                storage.readContent(
+                    "a",
+                    (input, length) -> {
+                      input.read();
+                      throw new IOException("write failed");
+                    }))
+        .isInstanceOf(IOException.class)
+        .hasMessage("write failed");
+    assertThat(aborted).isTrue();
+  }
 
   @Test
   void 서명기가_반환_시각을_넘긴_링크를_생성하면_노출하지_않는다() throws MalformedURLException {

@@ -173,11 +173,16 @@ public class ExportJobJdbcRepository {
   }
 
   public Optional<String> activeRole(long officeId, long membershipId) {
+    return activeRole(officeId, membershipId, false);
+  }
+
+  public Optional<String> activeRole(long officeId, long membershipId, boolean lock) {
     return jdbcClient
         .sql(
             "SELECT m.role FROM office_membership m JOIN app_user u ON u.id = m.user_id"
                 + " WHERE m.id = :member AND m.office_id = :office AND m.status = 'APPROVED'"
-                + " AND u.account_status = 'ACTIVE'")
+                + " AND u.account_status = 'ACTIVE'"
+                + (lock ? " FOR SHARE OF m, u" : ""))
         .param("member", membershipId)
         .param("office", officeId)
         .query(String.class)

@@ -69,6 +69,29 @@ class S3ObjectStorage implements ObjectStorage {
   }
 
   @Override
+  public boolean readContent(String key, ContentReader reader) throws IOException {
+    ResponseInputStream<GetObjectResponse> response;
+    try {
+      response = client.getObject(GetObjectRequest.builder().bucket(bucket).key(key).build());
+    } catch (NoSuchKeyException missing) {
+      return false;
+    }
+    try (response) {
+      try {
+        Long length = response.response().contentLength();
+        if (length == null || length < 0) {
+          throw new IOException("첨부 파일의 크기를 확인할 수 없습니다.");
+        }
+        reader.read(response, length);
+        return true;
+      } catch (IOException | RuntimeException cause) {
+        response.abort();
+        throw cause;
+      }
+    }
+  }
+
+  @Override
   public Optional<byte[]> findUpTo(String key, long maxBytes) {
     GetObjectRequest request =
         GetObjectRequest.builder()
