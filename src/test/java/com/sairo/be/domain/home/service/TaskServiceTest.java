@@ -221,6 +221,8 @@ class TaskServiceTest {
     verify(repository, times(2)).list(filters.capture(), anyInt(), anyLong());
     assertThat(filters.getAllValues().get(0).assistantMembershipId()).isEqualTo(DEPUTY_MEMBER);
     assertThat(filters.getAllValues().get(1).assistantMembershipId()).isNull();
+    assertThat(filters.getAllValues().get(0).sharedViewer()).isNull();
+    assertThat(filters.getAllValues().get(1).sharedViewer()).isEqualTo(AGENT_MEMBER);
   }
 
   @Test

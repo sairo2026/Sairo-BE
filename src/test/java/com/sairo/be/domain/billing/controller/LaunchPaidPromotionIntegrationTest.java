@@ -1237,7 +1237,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     if (throughApi) {
       Cookie activeSession =
           sessions.cookie(
-              sessions.createMemberSession(principal, offsetClock.instant(), offsetClock.instant()));
+              sessions.createMemberSession(
+                  principal, offsetClock.instant(), offsetClock.instant()));
       var current = subscriptionCurrent.current(principal);
       assertThat(current.canRetryPayment()).isTrue();
       assertThat(current.latestInvoice().invoiceId()).isEqualTo(invoiceId);

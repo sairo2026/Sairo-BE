@@ -123,7 +123,7 @@ public class WorkAssignmentService {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
     Target target = lockUsable(principal, new Ref(type, id, version));
-    requireAssignmentAuthority(caller, type, target);
+    requireAssignmentAuthority(principal, caller, type, id, target);
     if (target.assignee() != null && (onlyUnassigned || target.assignee() == to)) {
       return false;
     }
@@ -141,10 +141,13 @@ public class WorkAssignmentService {
     return true;
   }
 
-  private static void requireAssignmentAuthority(Member caller, String type, Target target) {
+  private void requireAssignmentAuthority(
+      StaffPrincipal principal, Member caller, String type, long id, Target target) {
+    if ("OWNER".equals(caller.role()) || principal.membershipId().equals(target.assignee())) {
+      return;
+    }
     if (!"TASK".equals(type)
-        && !"OWNER".equals(caller.role())
-        && (target.assignee() == null || target.assignee() != caller.id())) {
+        || repository.sharedTaskDenied(principal.officeId(), id, caller.id())) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
   }
@@ -165,7 +168,7 @@ public class WorkAssignmentService {
     int changed = 0;
     for (Ref ref : items) {
       Target target = lockUsable(principal, ref);
-      requireAssignmentAuthority(caller, ref.type(), target);
+      requireAssignmentAuthority(principal, caller, ref.type(), ref.id(), target);
       if (to.equals(target.assignee())) {
         result.add(item(ref, target.assignee(), to, target.version(), false));
         continue;

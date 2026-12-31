@@ -192,14 +192,14 @@ public class HomeSummaryRepository {
   }
 
   public List<CalendarTaskRow> calendarTasks(
-      Long officeId, Long assignee, LocalDate date, boolean excludeContract) {
+      Long officeId, Long assignee, LocalDate date, boolean excludeContract, Long sharedViewer) {
     return jdbcClient
         .sql(
             "SELECT t.id, t.title, t.due_date, t.due_time, t.source_type, t.source_id FROM task t"
                 + " WHERE t.office_id = :office AND t.status = 'TODO' AND t.due_date = :date"
-                + taskScope(assignee, excludeContract)
+                + taskScope(assignee, excludeContract, sharedViewer)
                 + " ORDER BY t.due_time NULLS LAST, t.id")
-        .params(taskParams(officeId, assignee))
+        .params(taskParams(officeId, assignee, sharedViewer))
         .param("date", date)
         .query(
             (rs, rowNum) ->
@@ -250,7 +250,12 @@ public class HomeSummaryRepository {
   }
 
   public List<OpenTaskRow> openTasks(
-      Long officeId, Long assignee, LocalDate until, boolean excludeContract, int limit) {
+      Long officeId,
+      Long assignee,
+      LocalDate until,
+      boolean excludeContract,
+      int limit,
+      Long sharedViewer) {
     return jdbcClient
         .sql(
             "SELECT t.id, t.title, t.due_date, t.status, t.source_type, t.source_id,"
@@ -259,9 +264,9 @@ public class HomeSummaryRepository {
                 + " m.withdrawn_alias_no FROM task t JOIN office_membership m ON m.id ="
                 + " t.assignee_membership_id JOIN app_user u ON u.id = m.user_id WHERE"
                 + " t.office_id = :office AND t.status = 'TODO' AND t.due_date <= :until"
-                + taskScope(assignee, excludeContract)
+                + taskScope(assignee, excludeContract, sharedViewer)
                 + " ORDER BY t.due_date, t.due_time NULLS LAST, t.id LIMIT :limit")
-        .params(taskParams(officeId, assignee))
+        .params(taskParams(officeId, assignee, sharedViewer))
         .param("until", until)
         .param("limit", limit)
         .query(
@@ -286,7 +291,8 @@ public class HomeSummaryRepository {
       Instant visitsTo,
       LocalDate tasksFrom,
       LocalDate tasksTo,
-      boolean excludeContract) {
+      boolean excludeContract,
+      Long sharedViewer) {
     String managerJoin =
         member == null
             ? ""
@@ -304,10 +310,10 @@ public class HomeSummaryRepository {
                 + " SELECT t.due_date AS day, 0::bigint AS visit_count, count(*) AS task_count"
                 + " FROM task t WHERE t.office_id = :office AND t.status = 'TODO'"
                 + " AND t.due_date BETWEEN :tasksFrom AND :tasksTo"
-                + taskScope(member, excludeContract)
+                + taskScope(member, excludeContract, sharedViewer)
                 + " GROUP BY t.due_date")
         .params(scope(officeId, member))
-        .params(taskParams(officeId, member))
+        .params(taskParams(officeId, member, sharedViewer))
         .param("visitsFrom", Timestamp.from(visitsFrom))
         .param("visitsTo", Timestamp.from(visitsTo))
         .param("tasksFrom", tasksFrom)
@@ -396,17 +402,20 @@ public class HomeSummaryRepository {
     return params;
   }
 
-  private static String taskScope(Long assignee, boolean excludeContract) {
+  private static String taskScope(Long assignee, boolean excludeContract, Long sharedViewer) {
     String clause = assignee == null ? "" : " AND t.assignee_membership_id = :assignee";
     if (excludeContract) {
       clause += " AND t.source_type NOT IN ('CONTRACT_BALANCE','CONTRACT_MATURITY')";
     }
-    return clause;
+    return clause + SharedTaskScope.condition(sharedViewer);
   }
 
-  private static Map<String, Object> taskParams(Long officeId, Long assignee) {
+  private static Map<String, Object> taskParams(Long officeId, Long assignee, Long sharedViewer) {
     Map<String, Object> params = new HashMap<>();
     params.put("office", officeId);
+    if (sharedViewer != null) {
+      params.put("taskViewer", sharedViewer);
+    }
     if (assignee != null) {
       params.put("assignee", assignee);
     }

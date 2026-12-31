@@ -75,6 +75,7 @@ public class HomeSummaryService {
     boolean deputy = principal.role() == StaffRole.DEPUTY;
     Long officeId = principal.officeId();
     Long scope = deputy ? principal.membershipId() : null;
+    Long sharedViewer = principal.role() == StaffRole.AGENT ? principal.membershipId() : null;
     LocalDate today = TimeRules.displayDate(clock.instant());
 
     List<TodayVisit> visits =
@@ -106,7 +107,7 @@ public class HomeSummaryService {
                 .toList();
 
     List<OpenTask> openTasks =
-        repository.openTasks(officeId, scope, today, deputy, OPEN_TASK_LIMIT).stream()
+        repository.openTasks(officeId, scope, today, deputy, OPEN_TASK_LIMIT, sharedViewer).stream()
             .map(
                 row ->
                     new OpenTask(
@@ -162,10 +163,11 @@ public class HomeSummaryService {
             requests.pending(), requests.revalidationFailed(), requests.timeClosed()),
         statusCounts,
         requests.leaseExpiring(),
-        calendar(officeId, scope, deputy, YearMonth.from(today)));
+        calendar(officeId, scope, deputy, YearMonth.from(today), sharedViewer));
   }
 
-  private List<CalendarDay> calendar(Long officeId, Long scope, boolean deputy, YearMonth month) {
+  private List<CalendarDay> calendar(
+      Long officeId, Long scope, boolean deputy, YearMonth month, Long sharedViewer) {
     LocalDate first = month.atDay(1);
     LocalDate last = month.atEndOfMonth();
     TreeMap<LocalDate, long[]> days = new TreeMap<>();
@@ -177,7 +179,8 @@ public class HomeSummaryService {
             TimeRules.endOfDisplayDayExclusive(last),
             first,
             last,
-            deputy)) {
+            deputy,
+            sharedViewer)) {
       long[] counts = days.computeIfAbsent(day.date(), key -> new long[2]);
       counts[0] += day.visitCount();
       counts[1] += day.taskCount();
@@ -213,6 +216,7 @@ public class HomeSummaryService {
     boolean deputy = principal.role() == StaffRole.DEPUTY;
     Long office = principal.officeId();
     Long scope = deputy ? principal.membershipId() : null;
+    Long sharedViewer = principal.role() == StaffRole.AGENT ? principal.membershipId() : null;
     var visits =
         repository
             .calendarVisits(
@@ -234,7 +238,7 @@ public class HomeSummaryService {
                         row.status()))
             .toList();
     var tasks =
-        repository.calendarTasks(office, scope, date, deputy).stream()
+        repository.calendarTasks(office, scope, date, deputy, sharedViewer).stream()
             .map(
                 row ->
                     new HomeCalendarResponse.Task(
@@ -254,6 +258,10 @@ public class HomeSummaryService {
                 TimeRules.startOfDisplayDay(date),
                 TimeRules.endOfDisplayDayExclusive(date));
     return new HomeCalendarResponse(
-        date, calendar(office, scope, deputy, YearMonth.from(date)), visits, visitTotal, tasks);
+        date,
+        calendar(office, scope, deputy, YearMonth.from(date), sharedViewer),
+        visits,
+        visitTotal,
+        tasks);
   }
 }

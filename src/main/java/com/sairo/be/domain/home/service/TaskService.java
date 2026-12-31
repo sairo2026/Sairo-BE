@@ -177,7 +177,8 @@ public class TaskService {
             relatedPropertyId,
             keyword,
             viewName,
-            participantMembershipId);
+            participantMembershipId,
+            principal.role() == StaffRole.AGENT ? principal.membershipId() : null);
     long total = repository.count(filter);
     List<TaskListRow> rows = repository.list(filter, page.size(), (long) page.page() * page.size());
     Map<Long, TaskAttribution> attributions =
@@ -255,7 +256,7 @@ public class TaskService {
         repository
             .lock(principal.officeId(), taskId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    requireOwnTaskForDeputy(principal, task);
+    requireTaskAccess(principal, task);
     TaskSourceType source = TaskSourceType.valueOf(task.sourceType());
     TaskStatus current = TaskStatus.valueOf(task.status());
     TaskStatus next =
@@ -328,7 +329,7 @@ public class TaskService {
         repository
             .lock(principal.officeId(), taskId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    requireOwnTaskForDeputy(principal, task);
+    requireTaskAccess(principal, task);
     if (TaskSourceType.valueOf(task.sourceType()).isAutomatic()) {
       throw new BusinessException(ErrorCode.AUTO_TASK_IMMUTABLE);
     }
@@ -363,7 +364,12 @@ public class TaskService {
         || (current == TaskStatus.DONE && next == TaskStatus.TODO);
   }
 
-  private static void requireOwnTaskForDeputy(StaffPrincipal principal, TaskRow task) {
+  private void requireTaskAccess(StaffPrincipal principal, TaskRow task) {
+    if (principal.role() == StaffRole.AGENT
+        && "MANUAL".equals(task.sourceType())
+        && repository.sharedTaskDenied(principal.officeId(), task.id(), principal.membershipId())) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
     if (principal.role() != StaffRole.DEPUTY) {
       return;
     }

@@ -104,14 +104,18 @@ public class WorkShareService {
     List<Long> current = repository.shareMembers(principal.officeId(), type, targetId);
     boolean delegated =
         !"OWNER".equals(caller.role()) && !principal.membershipId().equals(target.assignee());
-    if (delegated
-        && !current.contains(caller.id())
-        && (!"TASK".equals(type)
-            || events
-                .current(principal.officeId(), type, targetId, target.assignee())
-                .filter(a -> principal.membershipId().equals(a.actorMembershipId()))
-                .isEmpty())) {
-      throw new BusinessException(ErrorCode.FORBIDDEN);
+    if (delegated && !current.contains(caller.id())) {
+      if (!"TASK".equals(type)
+          || repository.sharedTaskDenied(principal.officeId(), targetId, caller.id())) {
+        throw new BusinessException(ErrorCode.FORBIDDEN);
+      }
+      if (current.isEmpty()
+          && events
+              .current(principal.officeId(), type, targetId, target.assignee())
+              .filter(a -> principal.membershipId().equals(a.actorMembershipId()))
+              .isEmpty()) {
+        throw new BusinessException(ErrorCode.FORBIDDEN);
+      }
     }
     if (!Set.copyOf(current).equals(Set.copyOf(expected))) {
       throw new BusinessException(ErrorCode.VERSION_CONFLICT);

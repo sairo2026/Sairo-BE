@@ -1,0 +1,205 @@
+package com.sairo.be.domain.home.controller;
+
+import static com.sairo.be.support.ErrorResponseAssertions.assertError;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.support.TimeRules;
+import com.sairo.be.support.AuthFlowSupport;
+import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.PropertyIntegrationTestBase;
+import jakarta.servlet.http.Cookie;
+import java.time.Clock;
+import java.time.LocalDate;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.web.servlet.ResultActions;
+import tools.jackson.databind.JsonNode;
+
+@IntegrationTest
+class SharedTaskScopeIntegrationTest extends PropertyIntegrationTestBase {
+
+  @Autowired private Clock clock;
+
+  private LocalDate day() {
+    return TimeRules.displayDate(clock.instant());
+  }
+
+  private JsonNode ok(ResultActions actions) throws Exception {
+    return AuthFlowSupport.json(actions.andExpect(status().isOk()).andReturn());
+  }
+
+  private JsonNode getPage(String path, Cookie cookie) throws Exception {
+    return ok(mockMvc.perform(authedGet(path, cookie)));
+  }
+
+  private JsonNode createShared(Cookie creator, long customer, long participant) throws Exception {
+    String body =
+        """
+        {"title":"합성제목","memo":"syntheticmemo","dueDate":"%s",
+         "relatedCustomerId":%d,"participantMembershipIds":[%d]}
+        """
+            .formatted(day(), customer, participant);
+    return AuthFlowSupport.json(
+            mockMvc
+                .perform(jsonPostAs("/api/tasks/shared", body, creator))
+                .andExpect(status().isCreated())
+                .andReturn())
+        .get("task");
+  }
+
+  private ResultActions shares(Cookie actor, long task, String expected, String desired)
+      throws Exception {
+    String body =
+        """
+        {"membershipIds":[%s],"expectedMembershipIds":[%s]}
+        """
+            .formatted(desired, expected);
+    return mockMvc.perform(jsonPutAs("/api/work/shares/TASK/" + task, body, actor, null));
+  }
+
+  private ResultActions assign(Cookie actor, long task, long version, long to) throws Exception {
+    String body =
+        """
+        {"toMembershipId":%d,"items":[{"targetType":"TASK","targetId":%d,"version":%d}]}
+        """
+            .formatted(to, task, version);
+    return mockMvc.perform(jsonPostAs("/api/work/reassign", body, actor));
+  }
+
+  private void visible(Cookie viewer, long task) throws Exception {
+    var list = getPage("/api/tasks", viewer);
+    assertThat(list.get("totalElements").asInt()).isOne();
+    var item = list.get("items").get(0);
+    assertThat(item.get("taskId").longValue()).isEqualTo(task);
+    assertThat(item.get("title").asString()).isEqualTo("합성제목");
+    assertThat(item.get("relatedCustomerName").asString()).isEqualTo("합성고객");
+    assertThat(getPage("/api/home", viewer).get("openTasks")).hasSize(1);
+    var calendar = getPage("/api/home/calendar?date=" + day(), viewer);
+    assertThat(calendar.get("tasks")).hasSize(1);
+    assertThat(calendar.get("monthDays").get(0).get("taskCount").asInt()).isOne();
+  }
+
+  private void hidden(Cookie viewer, long customer, long participant) throws Exception {
+    for (String path :
+        List.of(
+            "/api/tasks",
+            "/api/tasks?q=syntheticmemo",
+            "/api/tasks?relatedCustomerId=" + customer,
+            "/api/tasks?view=SHARED&participantMembershipId=" + participant)) {
+      var list = getPage(path, viewer);
+      assertThat(list.get("totalElements").asInt()).isZero();
+      assertThat(list.get("items")).isEmpty();
+      assertThat(list.toString()).doesNotContain("합성제목", "합성고객", "syntheticmemo");
+    }
+    var home = getPage("/api/home", viewer);
+    assertThat(home.get("openTasks")).isEmpty();
+    assertThat(home.get("calendarDays")).isEmpty();
+    var calendar = getPage("/api/home/calendar?date=" + day(), viewer);
+    assertThat(calendar.get("tasks")).isEmpty();
+    assertThat(calendar.get("monthDays")).isEmpty();
+  }
+
+  private void denied(Cookie viewer, long id, long version, long self) throws Exception {
+    String path = "/api/tasks/" + id;
+    String patch = "{\"assigneeMembershipId\":" + self + "}";
+    assertError(mockMvc.perform(jsonPatchAs(path, patch, viewer, version)), ErrorCode.FORBIDDEN);
+    assertError(mockMvc.perform(deleteAs(path, viewer)), ErrorCode.FORBIDDEN);
+    assertError(assign(viewer, id, version, self), ErrorCode.FORBIDDEN);
+  }
+
+  @Test
+  void 비참여자와_반납_후_공유가_해제된_직원에게_목록과_집계와_변경을_허용하지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var participant = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var other = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long ownerId = owner.membership().getId();
+    long member = participant.membership().getId();
+    long customer = insertCustomer(owner.office().getId(), ownerId, "합성고객");
+    Cookie boss = cookieOf(owner);
+    Cookie holder = cookieOf(participant);
+    Cookie outside = cookieOf(other);
+    var task = createShared(boss, customer, member);
+    long id = task.get("taskId").longValue();
+    long version = task.get("version").longValue();
+
+    visible(boss, id);
+    visible(holder, id);
+    hidden(outside, customer, ownerId);
+    denied(outside, id, version, other.membership().getId());
+    ok(
+        mockMvc.perform(
+            jsonPatchAs("/api/tasks/" + id, "{\"memo\":\"syntheticmemo2\"}", holder, version)));
+    ok(
+        mockMvc.perform(
+            jsonPostAs("/api/tasks/" + id + "/claim", "", holder).header("If-Match", version + 1)));
+    String recall =
+        """
+        {"items":[{"targetType":"TASK","targetId":%d,"version":%d}]}
+        """
+            .formatted(id, version + 2);
+    ok(mockMvc.perform(jsonPostAs("/api/work/recall", recall, holder)));
+    ok(shares(boss, id, ownerId + "," + member, Long.toString(ownerId)));
+
+    hidden(holder, customer, ownerId);
+    denied(holder, id, version + 3, member);
+    assertError(
+        shares(holder, id, Long.toString(ownerId), ownerId + "," + member), ErrorCode.FORBIDDEN);
+    visible(boss, id);
+    ok(shares(boss, id, Long.toString(ownerId), ownerId + "," + member));
+    visible(holder, id);
+  }
+
+  @Test
+  void 현재_담당자와_원래_담당자와_현_배정자는_참여_목록_밖에서도_유효하다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var creator = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var delegate = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var recipient = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie boss = cookieOf(owner);
+    Cookie author = cookieOf(creator);
+    Cookie assigning = cookieOf(delegate);
+    long ownerId = owner.membership().getId();
+    long authorId = creator.membership().getId();
+    long delegateId = delegate.membership().getId();
+    long customer = insertCustomer(owner.office().getId(), ownerId, "합성고객");
+    var task = createShared(author, customer, delegateId);
+    long id = task.get("taskId").longValue();
+    long version = task.get("version").longValue();
+
+    ok(assign(assigning, id, version, recipient.membership().getId()));
+    ok(shares(boss, id, authorId + "," + delegateId, Long.toString(ownerId)));
+    visible(author, id);
+    visible(assigning, id);
+    visible(cookieOf(recipient), id);
+    visible(boss, id);
+  }
+
+  @Test
+  void 공유하지_않은_일반_업무의_기존_조회와_수동_수정을_유지한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie agent = cookieOf(staffIn(owner.office(), OfficeMembershipRole.AGENT));
+    String body =
+        """
+        {"title":"합성일반","dueDate":"%s","assigneeMembershipId":%d}
+        """
+            .formatted(day(), owner.membership().getId());
+    var task =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(jsonPostAs("/api/tasks", body, cookieOf(owner)))
+                .andExpect(status().isCreated())
+                .andReturn());
+    assertThat(getPage("/api/tasks", agent).get("totalElements").asInt()).isOne();
+    ok(
+        mockMvc.perform(
+            jsonPatchAs(
+                "/api/tasks/" + task.get("taskId").longValue(),
+                "{\"memo\":\"합성수정\"}",
+                agent,
+                task.get("version").longValue())));
+  }
+}

@@ -1,5 +1,6 @@
 package com.sairo.be.domain.task.repository;
 
+import com.sairo.be.domain.home.repository.SharedTaskScope;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.WorkAssignmentEvents;
 import com.sairo.be.global.support.WorkAssignmentEvents.Attribution;
@@ -184,6 +185,10 @@ public class WorkRepository {
 
   public boolean isShared(long officeId, String type, long id) {
     return !shareMembers(officeId, type, id).isEmpty();
+  }
+
+  public boolean sharedTaskDenied(long office, long task, long viewer) {
+    return SharedTaskScope.denied(jdbcClient, office, task, viewer);
   }
 
   public boolean isParticipant(long officeId, String type, long id, long membershipId) {

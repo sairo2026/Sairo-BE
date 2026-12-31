@@ -74,7 +74,8 @@ public class TaskRepository {
       Long relatedPropertyId,
       String keyword,
       String view,
-      Long participantMembershipId) {
+      Long participantMembershipId,
+      Long sharedViewer) {
 
     public ListFilter(
         Long officeId,
@@ -96,6 +97,7 @@ public class TaskRepository {
           relatedPropertyId,
           null,
           null,
+          null,
           null);
     }
 
@@ -111,6 +113,7 @@ public class TaskRepository {
           statuses,
           excludeContract,
           assistantMembershipId,
+          null,
           null,
           null,
           null,
@@ -223,6 +226,10 @@ public class TaskRepository {
         .params(filterParams(filter))
         .query(Long.class)
         .single();
+  }
+
+  public boolean sharedTaskDenied(long office, long task, long viewer) {
+    return SharedTaskScope.denied(jdbcClient, office, task, viewer);
   }
 
   public List<TaskListRow> list(ListFilter filter, int limit, long offset) {
@@ -385,6 +392,7 @@ public class TaskRepository {
           " AND (lower(t.title) LIKE :keyword ESCAPE '\\' OR lower(coalesce(t.memo, '')) LIKE"
               + " :keyword ESCAPE '\\')");
     }
+    where.append(SharedTaskScope.condition(filter.sharedViewer()));
     where.append(viewCondition(filter));
     return where.toString();
   }
@@ -419,6 +427,9 @@ public class TaskRepository {
   private static Map<String, Object> filterParams(ListFilter filter) {
     Map<String, Object> params = new HashMap<>();
     params.put("office", filter.officeId());
+    if (filter.sharedViewer() != null) {
+      params.put("taskViewer", filter.sharedViewer());
+    }
     if (filter.assigneeMembershipId() != null) {
       params.put("assignee", filter.assigneeMembershipId());
     }
