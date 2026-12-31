@@ -225,6 +225,10 @@ case "${url}" in
 esac
 case "$* " in
   *"%{http_code}"*)
+    if [ -f "${STUB_DIR}/abort-probe" ] && [[ "${url}" == *":$(cat "${STUB_DIR}/abort-probe")/"* ]]; then
+      printf 401
+      exit 28
+    fi
     if [ -f "${STUB_DIR}/probe-fail" ] && [[ "${url}" == *":$(cat "${STUB_DIR}/probe-fail")/"* ]]; then
       printf 500
     else
@@ -246,7 +250,12 @@ healthy="${STUB_DIR}/healthy-tags"
 if [[ "${slot}" == running-api-ops* ]] && [ -f "${STUB_DIR}/healthy-ops-tags" ]; then
   healthy="${STUB_DIR}/healthy-ops-tags"
 fi
-grep -qx "${current}" "${healthy}" 2>/dev/null
+grep -qx "${current}" "${healthy}" 2>/dev/null || exit 1
+if [ -f "${STUB_DIR}/invalid-url" ] && [[ "${url}" == *"$(cat "${STUB_DIR}/invalid-url")" ]]; then
+  cat "${STUB_DIR}/health-reply"
+else
+  printf '%s\\n200' '{"status":"UP","groups":["readiness"]}'
+fi
 """
 
 # `nginx -t` fails while the file named by the stub's `nginx-reject` token
@@ -3895,6 +3904,38 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertNotIn("8083", route)
                 self.assertTrue((self.stub / "running-api-ops").is_file())
                 self.assertEqual(self.upstream_port(), "8080")
+                self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+
+    def test_split_never_switches_on_invalid_health_or_aborted_auth_probes(self):
+        for slot, path, response in (
+            (8083, "/actuator/health", "\n200"),
+            (8083, "/actuator/health/readiness", '{"status":"DOWN"}\n200'),
+            (8083, "/actuator/health", '{"status":"UP"}\n302'),
+            (8083, "/actuator/health", '{"status":"UP"}{}\n200'),
+            (8081, "/actuator/health/readiness", 'not JSON\n200'),
+            (8081, "/actuator/health", '{"status":"UNKNOWN"}\n200'),
+            (8081, "/actuator/health/readiness", '{}\n200'),
+            (8083, "/api/ops/me", None),
+            (8081, "/api/me", None),
+        ):
+            with self.subTest(slot=slot, path=path, response=response):
+                self.reset_run_state()
+                self.prepare_split_nginx(port="8080")
+                self.set_healthy(NEW_TAG, OLD_TAG)
+                self.mark_verified()
+                self.enable_split()
+                if response is None:
+                    (self.stub / "abort-probe").write_text(str(slot), encoding="utf-8")
+                else:
+                    (self.stub / "invalid-url").write_text(f":{slot}{path}", encoding="utf-8")
+                    (self.stub / "health-reply").write_text(response, encoding="utf-8")
+                result = self.run_deploy()
+                self.assertEqual(result.returncode, 1)
+                expected = ["api-ops-alt"] if slot == 8083 else ["api-ops-alt", "api-alt"]
+                self.assertEqual(self.started(), expected)
+                self.assertEqual(self.stopped(), [[s] for s in reversed(expected)])
+                self.assertEqual(self.upstream_port(), "8080")
+                self.assertIn("server 127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
                 self.assertEqual(self.read("last-good-tag"), OLD_TAG)
 
     def test_failed_member_returns_the_operator_paths_to_the_previous_operator(self):

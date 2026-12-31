@@ -1302,6 +1302,15 @@ report_runtime() {
 # health and the readiness probe on HEALTH_STABLE_PASSES consecutive checks, so
 # an instance that answers once and then drops out again is not promoted.
 HEALTH_STABLE_PASSES=3
+check_slot_health() {
+  local port="$1" path="$2" result
+  result="$(curl -fsS --max-time 5 --noproxy '*' --max-filesize 32768 \
+    -w '\n%{response_code}' "http://127.0.0.1:${port}${path}" 2>/dev/null)" || return 1
+  [[ "${result}" == *$'\n200' ]] || return 1
+  jq -se 'length == 1 and .[0].status == "UP"' \
+    >/dev/null 2>&1 <<<"${result%$'\n200'}"
+}
+
 wait_for_healthy() {
   local port="$1"
   local passes=0 deadline=$((SECONDS + HEALTH_WAIT_SECONDS + 15))
@@ -1309,8 +1318,8 @@ wait_for_healthy() {
     if [ "${SECONDS}" -ge "${deadline}" ]; then
       return 1
     fi
-    if curl -fsS --max-time 5 "http://127.0.0.1:${port}/actuator/health" >/dev/null 2>&1 \
-      && curl -fsS --max-time 5 "http://127.0.0.1:${port}/actuator/health/readiness" >/dev/null 2>&1; then
+    if check_slot_health "${port}" /actuator/health \
+      && check_slot_health "${port}" /actuator/health/readiness; then
       passes=$((passes + 1))
       if [ "${passes}" -ge "${HEALTH_STABLE_PASSES}" ]; then
         return 0
@@ -1325,7 +1334,7 @@ wait_for_healthy() {
 
 probe_slot() {
   local port="$1" path="$2" expected="$3" code
-  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:${port}${path}" 2>/dev/null || true)"
+  code="$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:${port}${path}" 2>/dev/null)" || return 1
   if [ "${code}" != "${expected}" ]; then
     echo "[deploy] port ${port} answered ${code:-nothing} for ${path}, ${expected} expected" >&2
     return 1
