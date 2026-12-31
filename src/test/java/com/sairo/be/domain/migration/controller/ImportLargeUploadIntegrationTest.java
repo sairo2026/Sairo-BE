@@ -502,6 +502,42 @@ class ImportLargeUploadIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void aPreviousContractUploadIsNotVisibleWithOnlyDeputyImportAccess() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var member = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    permissions.set(owner.principal(), member.membership().getId(), true);
+    Cookie cookie = cookieOf(member);
+    long id = started(cookie, customerCsv("C-1,합성,,,")).get("uploadId").longValue();
+    assertThat(service.get(member.principal(), id).uploadId()).isEqualTo(id);
+    // 과거에 허용된 역할로 올렸던 파일이 남아 있는 상태를 만든다.
+    assertThat(
+            jdbcTemplate.update(
+                "UPDATE import_upload SET target_type = 'CONTRACT' WHERE id = ?", id))
+        .isOne();
+    assertError(mockMvc.perform(authedGet(UPLOADS + "/" + id, cookie)), ErrorCode.FORBIDDEN);
+    assertError(mockMvc.perform(deleteAs(UPLOADS + "/" + id, cookie)), ErrorCode.FORBIDDEN);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM import_upload WHERE id = ?", String.class, id))
+        .isEqualTo("UPLOADING");
+  }
+
+  @Test
+  void anEarlierControllerCheckDoesNotPermitReadingAfterRevocation() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var member = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long id = started(cookieOf(member), customerCsv("C-2,합성,,,")).get("uploadId").longValue();
+    permissions.require(member.principal(), null);
+    permissions.set(owner.principal(), member.membership().getId(), false);
+    assertThatThrownBy(() -> service.get(member.principal(), id))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+    permissions.set(owner.principal(), member.membership().getId(), true);
+    assertThat(service.get(member.principal(), id).uploadId()).isEqualTo(id);
+  }
+
+  @Test
   void 올린_본인만_이어_올리고_권한이_회수되면_나누지_않는다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);

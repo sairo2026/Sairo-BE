@@ -255,9 +255,13 @@ public class ImportLargeUploadService {
     }
   }
 
-  @Transactional(readOnly = true)
+  // 권한의 공유 잠금을 상태와 시트 이름을 모두 읽을 때까지 유지한다.
+  @Transactional
   public ImportUploadResponse get(StaffPrincipal principal, long uploadId) {
-    return view(own(principal, uploadId, false));
+    guard.requirePermission(principal, null);
+    Upload upload = own(principal, uploadId, false);
+    guard.requireTypeAllowed(principal, upload.targetType());
+    return view(upload);
   }
 
   @Transactional
@@ -299,6 +303,7 @@ public class ImportLargeUploadService {
   public void cancel(StaffPrincipal principal, long uploadId) {
     guard.requirePermission(principal, null);
     Upload upload = own(principal, uploadId, true);
+    guard.requireTypeAllowed(principal, upload.targetType());
     if ("COMPLETED".equals(upload.status())) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
