@@ -27,9 +27,9 @@ import org.springframework.test.context.TestPropertySource;
       "sairo.launch.customer-email-verification=true",
       "kakao.admin-key=test-admin-key",
       "kakao.app-id=1234567",
-      "sairo.migration.import-executor=sync",
       "sairo.support.scan-dispatch=manual",
       "server.address=127.0.0.1",
-      "spring.datasource.hikari.maximum-pool-size=12"
+      "spring.datasource.hikari.maximum-pool-size=10",
+      "spring.datasource.hikari.minimum-idle=5"
     })
 public @interface PerfTest {}
