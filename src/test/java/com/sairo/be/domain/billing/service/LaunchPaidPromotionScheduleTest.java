@@ -76,6 +76,22 @@ class LaunchPaidPromotionScheduleTest {
     assertThat(schedule.freePeriodEndsAt()).isEqualTo(Instant.parse("2027-04-30T15:30:00Z"));
   }
 
+  @ParameterizedTest
+  @CsvSource({
+    "2027-01-15T16:56:00+09:00, 2027-02-15T16:56:00+09:00, 2027-03-15T16:56:00+09:00",
+    "2027-01-31T23:59:59+09:00, 2027-02-28T23:59:59+09:00, 2027-03-31T23:59:59+09:00",
+    "2028-01-31T23:59:59+09:00, 2028-02-29T23:59:59+09:00, 2028-03-31T23:59:59+09:00"
+  })
+  void oneFreeMonthUsesTheOriginalApprovalDay(String approved, String paidEnd, String freeEnd) {
+    Instant start = Instant.parse(approved);
+    var shortTerm = LaunchPaidPromotionSchedule.schedule(start, 1);
+    assertThat(shortTerm.paidPeriodStartsAt()).isEqualTo(start);
+    assertThat(shortTerm.paidPeriodEndsAt()).isEqualTo(Instant.parse(paidEnd));
+    assertThat(shortTerm.freePeriodEndsAt()).isEqualTo(Instant.parse(freeEnd));
+    assertThat(LaunchPaidPromotionSchedule.schedule(start, 3).freePeriodEndsAt())
+        .isAfter(shortTerm.freePeriodEndsAt());
+  }
+
   @Test
   void zeroFreeMonthsResumesNormalBillingRightAfterThePaidMonth() {
     Schedule schedule =

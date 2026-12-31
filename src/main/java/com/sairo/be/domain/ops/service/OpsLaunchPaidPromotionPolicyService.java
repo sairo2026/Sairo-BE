@@ -464,7 +464,7 @@ public class OpsLaunchPaidPromotionPolicyService {
     return sameBenefit && endsKept && deadlineKept && capacityKept && changed;
   }
 
-  private static PolicyInput normalize(PolicyInput input) {
+  private PolicyInput normalize(PolicyInput input) {
     if (input == null
         || input.programCode() == null
         || !PROGRAM.matcher(input.programCode()).matches()
@@ -489,6 +489,11 @@ public class OpsLaunchPaidPromotionPolicyService {
         || tooLong(input.publicDescription(), 500)
         || tooLong(input.internalDescription(), 1000)) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
+    }
+    // 호환되지 않는 기존 정책도 중지·종료할 수 있어야 한다. 제안과 승인 모두 다시 검증한다.
+    if (input.action().isActive()
+        && !promotions.supportsPolicyFreeMonths(input.freeMonthsAfterFirstPayment())) {
+      throw new BusinessException(ErrorCode.UNSUPPORTED_PROMOTION_FREE_MONTHS);
     }
     return new PolicyInput(
         input.programCode(),
