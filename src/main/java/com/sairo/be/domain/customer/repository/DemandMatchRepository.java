@@ -52,27 +52,34 @@ public class DemandMatchRepository {
               WHERE r.demand_condition_id = %%s)) region(name)), true))
       """
           .formatted(SPACES, " ".repeat(SPACES.length()));
+  // 조건마다 같은 매물과 분류를 다시 읽지 않도록 대상 매물의 열린 거래만 먼저 구한다.
   private static final String MATCHED_PROPERTY =
       """
-       JOIN property p ON p.id = :propertyId AND p.office_id = :officeId
-          AND p.deleted_at IS NULL AND p.registration_stage = 'ACTIVE'
-      %s
-       JOIN property_offer o ON o.property_id = p.id AND o.deal_type = d.deal_type AND %s
+      WITH target AS MATERIALIZED (
+          SELECT p.id, p.name, p.address, p.address_detail, p.category_id,
+                 pc.name AS category_name, p.exclusive_area_sqm, p.supply_area_sqm,
+                 p.move_in_date, p.move_in_negotiable, p.updated_at, o.deal_type,
+                 o.sale_price, o.deposit_amount, o.monthly_rent_amount
+          FROM property p
+          JOIN property_category pc ON pc.id = p.category_id
+          JOIN property_offer o ON o.property_id = p.id AND %s
+          WHERE p.id = :propertyId AND %s
+      )
       """
-          .formatted(ADDRESS_WORDS, OPEN_OFFER);
+          .formatted(OPEN_OFFER, LISTED);
   private static final String CONDITION_MATCHES =
       """
       d.ended_at IS NULL AND d.deleted_at IS NULL
       AND (d.category_id IS NULL OR d.category_id = p.category_id)
-      AND (o.sale_price IS NULL
-           OR (o.sale_price >= coalesce(d.price_min, o.sale_price)
-           AND o.sale_price <= coalesce(d.price_max, o.sale_price)))
-      AND (o.deposit_amount IS NULL
-           OR (o.deposit_amount >= coalesce(d.deposit_min, o.deposit_amount)
-           AND o.deposit_amount <= coalesce(d.deposit_max, o.deposit_amount)))
-      AND (o.monthly_rent_amount IS NULL
-           OR (o.monthly_rent_amount >= coalesce(d.rent_min, o.monthly_rent_amount)
-           AND o.monthly_rent_amount <= coalesce(d.rent_max, o.monthly_rent_amount)))
+      AND (p.sale_price IS NULL
+           OR (p.sale_price >= coalesce(d.price_min, p.sale_price)
+           AND p.sale_price <= coalesce(d.price_max, p.sale_price)))
+      AND (p.deposit_amount IS NULL
+           OR (p.deposit_amount >= coalesce(d.deposit_min, p.deposit_amount)
+           AND p.deposit_amount <= coalesce(d.deposit_max, p.deposit_amount)))
+      AND (p.monthly_rent_amount IS NULL
+           OR (p.monthly_rent_amount >= coalesce(d.rent_min, p.monthly_rent_amount)
+           AND p.monthly_rent_amount <= coalesce(d.rent_max, p.monthly_rent_amount)))
       AND (p.exclusive_area_sqm IS NULL
            OR (p.exclusive_area_sqm >= coalesce(d.area_min, p.exclusive_area_sqm)
            AND p.exclusive_area_sqm <= coalesce(d.area_max, p.exclusive_area_sqm)))
@@ -268,25 +275,27 @@ public class DemandMatchRepository {
 
   public List<DemandRow> findConditions(
       long officeId, long propertyId, Long after, Long through, int limit, boolean withoutOffice) {
+    // 희망 분류는 미지정이거나 매물과 같은 번호일 때만 매칭된다. 미지정이면 이름도 비워 둔다.
     return jdbcClient
         .sql(
             """
+            %s
             SELECT d.id AS condition_id, d.customer_id, d.category_id AS wanted_category_id,
-                   wanted.name AS wanted_category_name, d.price_min, d.price_max, d.deposit_min,
-                   d.deposit_max, d.rent_min, d.rent_max, d.area_min, d.area_max,
-                   d.move_in_date AS wanted_move_in_date, d.created_at,
-                   p.id, p.name, p.address, p.address_detail, p.category_id,
-                   pc.name AS category_name, p.exclusive_area_sqm, p.supply_area_sqm,
-                   p.move_in_date, p.move_in_negotiable, p.updated_at, o.deal_type, o.sale_price,
-                   o.deposit_amount, o.monthly_rent_amount,
+                   CASE WHEN d.category_id = p.category_id THEN p.category_name END
+                       AS wanted_category_name,
+                   d.price_min, d.price_max, d.deposit_min, d.deposit_max, d.rent_min, d.rent_max,
+                   d.area_min, d.area_max, d.move_in_date AS wanted_move_in_date, d.created_at,
+                   p.id, p.name, p.address, p.address_detail, p.category_id, p.category_name,
+                   p.exclusive_area_sqm, p.supply_area_sqm, p.move_in_date, p.move_in_negotiable,
+                   p.updated_at, p.deal_type, p.sale_price, p.deposit_amount, p.monthly_rent_amount,
                    btrim(place.words) <> '' AS address_known
-            FROM %s d %s
-            JOIN property_category pc ON pc.id = p.category_id
-            LEFT JOIN property_category wanted ON wanted.id = d.category_id
+            FROM %s d JOIN target p ON p.deal_type = d.deal_type
+            %s
             WHERE d.id < :after AND d.id >= :through AND %s
             ORDER BY d.id DESC LIMIT :limit
             """
-                .formatted(conditions(withoutOffice), MATCHED_PROPERTY, CONDITION_MATCHES))
+                .formatted(
+                    MATCHED_PROPERTY, conditions(withoutOffice), ADDRESS_WORDS, CONDITION_MATCHES))
         .param("officeId", officeId)
         .param("propertyId", propertyId)
         .param("after", after == null ? Long.MAX_VALUE : after)

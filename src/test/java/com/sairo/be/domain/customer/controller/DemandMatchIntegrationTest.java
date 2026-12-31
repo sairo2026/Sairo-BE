@@ -708,7 +708,35 @@ class DemandMatchIntegrationTest extends CustomerIntegrationTestBase {
               assertThat(matchedReads).isLessThanOrEqualTo(5L * MATCH_SCAN_ROWS);
               assertThat(matchedReads + readRows(customers))
                   .isLessThanOrEqualTo(5L * MATCH_SCAN_ROWS);
+
+              assertCategoryReadsAfterAnalyze(target, withoutOffice);
             });
+  }
+
+  private void assertCategoryReadsAfterAnalyze(long target, boolean withoutOffice) {
+    // 작은 분류 표의 통계가 갱신되면 두 이름을 구간 전체에서 반복 조회하기 쉽다.
+    jdbcTemplate.update(
+        "UPDATE customer_demand_condition SET category_id = ? WHERE id ="
+            + " (SELECT max(id) FROM customer_demand_condition WHERE office_id = ?)",
+        categoryIdOf("OFFICETEL"),
+        office);
+    jdbcTemplate.execute("ANALYZE property_category");
+    long through =
+        matchRepository.conditionWindowEnd(office, null, WINDOW, withoutOffice).orElseThrow();
+    var reads =
+        TableReads.of(
+            jdbcTemplate,
+            () -> {
+              var rows =
+                  matchRepository.findConditions(office, target, null, through, 26, withoutOffice);
+              assertThat(rows).hasSize(26);
+              var first = rows.getFirst();
+              assertThat(first.categoryName())
+                  .isNotBlank()
+                  .isEqualTo(first.property().categoryName());
+              assertThat(rows.get(1).categoryName()).isNull();
+            });
+    assertThat(reads.rows().get("property_category")).as("%s", reads).isLessThanOrEqualTo(WINDOW);
   }
 
   private <T> T measured(List<TableReads> samples, Supplier<T> lookup) {
