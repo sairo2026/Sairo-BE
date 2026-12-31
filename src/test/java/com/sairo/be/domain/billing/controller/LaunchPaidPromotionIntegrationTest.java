@@ -378,6 +378,17 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).isEmpty();
 
     firstPayment(principal);
+    mockMvc
+        .perform(get("/api/subscriptions/seat-capacity").cookie(office.session()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.contractStatus").value("ACTIVE"))
+        .andExpect(jsonPath("$.planCode").value(plan.name()))
+        .andExpect(jsonPath("$.occupiedSeats").value(1))
+        .andExpect(jsonPath("$.memberLimit").value(offer.memberLimit()))
+        .andExpect(jsonPath("$.remainingSeats").value(offer.memberLimit() - 1))
+        .andExpect(jsonPath("$.monthlyAmountWon").value((int) monthly))
+        .andExpect(jsonPath("$.activatedAt").isNotEmpty())
+        .andExpect(jsonPath("$.expiresAt").isEmpty());
     assertThat(paymentGateway.charges()).hasSize(1);
     assertThat(paymentGateway.charges().getFirst().amount()).isEqualTo(first);
     assertThat(
@@ -2159,6 +2170,17 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     contractAndConsent(first, PlanCode.PRO);
     UUID contractId = promotions.status(first.principal(), null).contract().contractId();
     Owner waiting = office();
+    String capacity = "/api/subscriptions/seat-capacity";
+    mockMvc
+        .perform(get(capacity).cookie(first.session()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.contractStatus").value("ACTIVE"))
+        .andExpect(jsonPath("$.remainingSeats").value(2));
+    mockMvc
+        .perform(get(capacity).cookie(waiting.session()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.contractStatus").value("LEGACY"))
+        .andExpect(jsonPath("$.monthlyAmountWon").isEmpty());
     assertThat(promotions.status(waiting.principal(), PlanCode.PRO).unavailableReason())
         .isEqualTo("CAPACITY_REACHED");
 
@@ -2176,6 +2198,11 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(withdrawn.state()).isEqualTo(State.NOT_AVAILABLE);
     assertThat(withdrawn.unavailableReason()).isEqualTo("WITHDRAWN");
     assertThat(withdrawn.contract().withdrawnAt()).isNotNull();
+    mockMvc
+        .perform(get(capacity).cookie(first.session()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.contractStatus").value("LEGACY"))
+        .andExpect(jsonPath("$.planCode").isEmpty());
     assertThat(
             promotions
                 .withdraw(first.principal(), new WithdrawRequest(contractId, true), "lpp-wd")
