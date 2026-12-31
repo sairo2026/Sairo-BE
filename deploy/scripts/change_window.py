@@ -99,7 +99,15 @@ def require_release_window(created, clocks, need):
             raise ValueError("expired or insufficient release window")
 
 
+def require_split_apply(root):
+    marker = root / "deploy/db-runtime/staged-rollout"
+    if (marker.is_symlink() or not marker.is_file()
+            or marker.read_text(encoding="utf-8") != "manual-split-apply\n"):
+        raise ValueError("manual split-apply is required")
+
+
 def release_time(need):
+    require_split_apply(Path.cwd())
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf8"))
     created = check_run(os.environ, event, fetch, git("rev-parse", "HEAD"))
     clocks = trusted_clocks(remote_time(), dt.datetime.now(dt.timezone.utc))

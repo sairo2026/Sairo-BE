@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 import datetime as dt
 import sys
+import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -138,12 +140,38 @@ class ReleaseWindowTests(unittest.TestCase):
         self.assertLess(publish.index("before isolated reconstruction"), publish.index("rebuild-package.sh"))
         self.assertNotIn("docker build ", publish)
 
-    def test_publication_and_command_have_a_final_check(self):
+    def test_staged_rollout_is_mandatory_for_this_release(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            marker = root / "deploy/db-runtime/staged-rollout"
+            marker.parent.mkdir(parents=True)
+            with self.assertRaises(ValueError):
+                change_window.require_split_apply(root)
+            for value in ("", "auto\n", "manual-split-apply\n\n", "manual-split-apply\nother"):
+                marker.write_text(value, encoding="ascii")
+                with self.assertRaises(ValueError):
+                    change_window.require_split_apply(root)
+            marker.write_text("manual-split-apply\n", encoding="ascii")
+            change_window.require_split_apply(root)
+
+    def test_publication_has_a_final_check_and_runner_cannot_replace_servers(self):
         root = Path(__file__).resolve().parents[3]
         workflow = (root / ".github/workflows/deploy.yml").read_text(encoding="utf8").splitlines()
         writes = [i for i, line in enumerate(workflow)
                   if line.strip().startswith(("docker push ", 'command_id="$('))]
-        self.assertEqual(len(writes), 3)
+        self.assertEqual(len(writes), 2)
+        self.assertTrue(all(workflow[i].strip().startswith("docker push ") for i in writes))
+        flow = "\n".join(workflow)
+        for name in ("aws ssm", "send-command", "StandardOutputContent", "StandardErrorContent",
+                     "EC2_INSTANCE_ID", "SSM_DOCUMENT", "staged=false"):
+            self.assertNotIn(name, flow)
+        self.assertIn("manual split-apply", flow)
+        with mock.patch.object(
+            change_window, "require_split_apply", side_effect=ValueError("split required")
+        ) as check:
+            with self.assertRaisesRegex(ValueError, "split required"):
+                change_window.release_time(100)
+            check.assert_called_once()
         for index in writes:
             self.assertIn("change_window.py --release --need-minutes", workflow[index - 2])
             self.assertEqual(workflow[index - 1].strip(), "unset GH_TOKEN")

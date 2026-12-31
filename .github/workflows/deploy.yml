@@ -87,12 +87,10 @@ jobs:
         id: rollback
         run: |
           set -euo pipefail
-          if [[ -f deploy/db-runtime/staged-rollout ]]; then
-            sha="$(tr -d '[:space:]' < deploy/db-runtime/compat-runtime-sha)"
-            # Review a new pin together with any new runtime baseline before publishing it.
-            [[ "$sha" == "1cc9d84b7e9dc00dce8a62f0d7dda4c7cf656528" ]]
-            echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          fi
+          sha="$(tr -d '[:space:]' < deploy/db-runtime/compat-runtime-sha)"
+          # Review a new pin together with any new runtime baseline before publishing it.
+          [[ "$sha" == "1cc9d84b7e9dc00dce8a62f0d7dda4c7cf656528" ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
       - name: Checkout reviewed rollback source
         if: steps.rollback.outputs.sha != ''
@@ -137,8 +135,6 @@ jobs:
     env:
       AWS_REGION: ap-northeast-2
       ECR_REPOSITORY: sairo-be
-      SSM_DOCUMENT: sairo-be-deploy
-      EC2_INSTANCE_ID: i-0306e7dd93fa22383
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -155,12 +151,8 @@ jobs:
           set -euo pipefail
           [[ "$GITHUB_SHA" == "$SOURCE" && "$(git rev-parse HEAD)" == "$SOURCE" ]]
           [[ ! -e .github/compat-runtime-candidate-sha && ! -L .github/compat-runtime-candidate-sha ]]
-          if [[ -f deploy/db-runtime/staged-rollout ]]; then
-            [[ "$ROLLBACK_SHA" =~ ^[0-9a-f]{40}$ ]]
-            [[ "$(cat deploy/db-runtime/compat-runtime-sha)" == "$ROLLBACK_SHA" ]]
-          else
-            [[ -z "$ROLLBACK_SHA" ]]
-          fi
+          [[ "$ROLLBACK_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$(cat deploy/db-runtime/compat-runtime-sha)" == "$ROLLBACK_SHA" ]]
           python3 deploy/scripts/change_window.py --release --need-minutes 135 --step "before isolated reconstruction"
 
       - name: Checkout reviewed rollback source
@@ -261,117 +253,7 @@ jobs:
           python3 deploy/scripts/verify_candidate.py verify "$IMAGE_TAG" "$config" <<< "$result"
 
       - name: Check staged schema rollout
-        id: rollout-mode
-        run: |
-          if [[ -f deploy/db-runtime/staged-rollout ]]; then
-            echo "staged=true" >> "${GITHUB_OUTPUT}"
-            echo "Image prepared. SSM application is held for the manual split-apply rollout." >> "${GITHUB_STEP_SUMMARY}"
-          else
-            echo "staged=false" >> "${GITHUB_OUTPUT}"
-          fi
-
-      - name: Recheck the window before replacing servers
-        if: steps.rollout-mode.outputs.staged == 'false'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 deploy/scripts/change_window.py --release --need-minutes 80 --step "recheck the window before replacing servers"
-
-      - name: Deploy via SSM
-        if: steps.rollout-mode.outputs.staged == 'false'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          DEPLOY_ROLE_ARN: arn:aws:iam::632154834220:role/sairo-be-github-actions-deploy-role
-          IMAGE_TAG: ${{ github.sha }}
         run: |
           set -euo pipefail
-
-          deploy_script_gzip_base64="$(gzip -9c deploy/deploy.sh | base64 -w0)"
-          compose_gzip_base64="$(gzip -9c deploy/docker-compose.prod.yml | base64 -w0)"
-
-          python3 deploy/scripts/change_window.py --release --need-minutes 80 --step "guard Deploy via SSM"
-          unset GH_TOKEN
-          command_id="$(
-            aws ssm send-command \
-              --document-name "${SSM_DOCUMENT}" \
-              --instance-ids "${EC2_INSTANCE_ID}" \
-              --parameters \
-                "imageTag=${IMAGE_TAG},deployScriptGzipBase64=${deploy_script_gzip_base64},composeGzipBase64=${compose_gzip_base64}" \
-              --comment "GitHub Actions run ${GITHUB_RUN_ID}" \
-              --query "Command.CommandId" \
-              --output text
-          )"
-
-          echo "SSM command ID: ${command_id}"
-
-          identity_file="$(mktemp)"
-          chmod 600 "${identity_file}"
-          trap 'rm -f "${identity_file}"' EXIT
-          identity_at=-1000
-          unanswered=0
-          fresh_aws() {
-            env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
-              AWS_ROLE_ARN="${DEPLOY_ROLE_ARN}" AWS_ROLE_SESSION_NAME="gha-${GITHUB_RUN_ID}" \
-              AWS_WEB_IDENTITY_TOKEN_FILE="${identity_file}" aws "$@"
-          }
-          refresh_identity() {
-            if [ $((SECONDS - identity_at)) -ge 240 ]; then
-              curl -fsS --max-time 20 -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
-                "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" | jq -r .value > "${identity_file}" || return 1
-              identity_at="${SECONDS}"
-            fi
-          }
-
-          for attempt in $(seq 1 1100); do
-            refresh_identity || true
-            status="$(
-              fresh_aws ssm get-command-invocation \
-                --command-id "${command_id}" \
-                --instance-id "${EC2_INSTANCE_ID}" \
-                --query "Status" \
-                --output text 2>/dev/null || echo "Unknown"
-            )"
-            if [ "${status}" = "Unknown" ]; then
-              unanswered=$((unanswered + 1))
-            else
-              unanswered=0
-            fi
-            if [ "${unanswered}" -ge 60 ]; then
-              echo "::error::The result of SSM command ${command_id} is unknown and it may still be running. Check it before any new deployment."
-              exit 1
-            fi
-
-            echo "Attempt ${attempt}/1100: ${status}"
-
-            case "${status}" in
-              Success)
-                echo "---- deployment output ----"
-                fresh_aws ssm get-command-invocation \
-                  --command-id "${command_id}" \
-                  --instance-id "${EC2_INSTANCE_ID}" \
-                  --query "StandardOutputContent" \
-                  --output text
-                exit 0
-                ;;
-              Failed|Cancelled|TimedOut)
-                echo "---- stdout ----"
-                fresh_aws ssm get-command-invocation \
-                  --command-id "${command_id}" \
-                  --instance-id "${EC2_INSTANCE_ID}" \
-                  --query "StandardOutputContent" \
-                  --output text || true
-
-                echo "---- stderr ----"
-                fresh_aws ssm get-command-invocation \
-                  --command-id "${command_id}" \
-                  --instance-id "${EC2_INSTANCE_ID}" \
-                  --query "StandardErrorContent" \
-                  --output text || true
-                exit 1
-                ;;
-            esac
-
-            sleep 10
-          done
-
-          echo "::error::Stopped waiting for SSM command ${command_id}, it may still be running."
-          exit 1
+          PYTHONPATH=deploy/scripts python3 -B -c 'from pathlib import Path; from change_window import require_split_apply; require_split_apply(Path.cwd())'
+          echo "Images verified. Server switch requires manual split-apply and observation." >> "$GITHUB_STEP_SUMMARY"
