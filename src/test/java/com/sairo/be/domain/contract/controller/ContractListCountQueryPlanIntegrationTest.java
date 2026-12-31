@@ -10,6 +10,8 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
 class ContractListCountQueryPlanIntegrationTest extends ContractIntegrationTestBase {
@@ -19,9 +21,10 @@ class ContractListCountQueryPlanIntegrationTest extends ContractIntegrationTestB
 
   @Autowired private ContractReadRepository readRepository;
   @Autowired private JdbcClient jdbcClient;
+  @Autowired private PlatformTransactionManager transactions;
 
   @Test
-  void 조건_없는_계약_건수는_계약_표를_훑지_않고_목록_색인만_읽는다() throws Exception {
+  void 좁은_부분색인을_제거하면_기존_목록_색인으로_같은_건수를_센다() throws Exception {
     seed(officeId, ownerMembership, property);
     var other = newStaff(OfficeMembershipRole.OWNER);
     seed(
@@ -30,17 +33,15 @@ class ContractListCountQueryPlanIntegrationTest extends ContractIntegrationTestB
         addressedProperty(cookieOf(other), "다른 사무소 매물", "가상시 가상로 2"));
     jdbcTemplate.execute("VACUUM (ANALYZE) contract");
 
-    List<String> lines =
-        jdbcClient
-            .sql("EXPLAIN " + ContractReadRepository.LISTED_COUNT_SQL)
-            .param("office", officeId)
-            .query(String.class)
-            .list();
-
-    assertThat(String.join("\n", lines))
-        .contains("Index Only Scan using ix_contract_office_created_active")
-        .doesNotContain("Seq Scan")
-        .doesNotContain("Sort");
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              jdbcTemplate.execute("DROP INDEX public.ix_contract_active_office_count");
+              assertCountPlan("ix_contract_office_created_active");
+              assertThat(readRepository.count(filter(null, false))).isEqualTo(ROWS - EXCLUDED);
+            });
+    assertCountPlan("ix_contract_active_office_count");
     assertThat(readRepository.count(filter(null, false))).isEqualTo(ROWS - EXCLUDED);
     assertThat(readRepository.count(filter(null, true))).isEqualTo(ROWS);
     assertThat(readRepository.count(filter("SIGNED", false))).isEqualTo(ROWS - EXCLUDED);
@@ -70,34 +71,30 @@ class ContractListCountQueryPlanIntegrationTest extends ContractIntegrationTestB
   }
 
   @Test
-  void 좁은_부분색인은_유효한_사무소_계약만_세고_제거해도_값은_같다() throws Exception {
+  void 이행으로_만든_좁은_부분색인은_해당_사무소의_유효한_계약만_센다() throws Exception {
     seed(officeId, ownerMembership, property);
     var other = newStaff(OfficeMembershipRole.OWNER);
     seed(
         other.office().getId(),
         other.membership().getId(),
         addressedProperty(cookieOf(other), "다른 사무소 매물", "가상시 가상로 3"));
-    jdbcTemplate.execute(
-        "CREATE INDEX ix_contract_active_office_count ON contract (office_id) WHERE"
-            + " duplicate_excluded_at IS NULL");
-    try {
-      jdbcTemplate.execute("VACUUM (ANALYZE) contract");
-      List<String> lines =
-          jdbcClient
-              .sql("EXPLAIN " + ContractReadRepository.LISTED_COUNT_SQL)
-              .param("office", officeId)
-              .query(String.class)
-              .list();
-      assertThat(String.join("\n", lines))
-          .contains("Index Only Scan using ix_contract_active_office_count")
-          .doesNotContain("Seq Scan")
-          .doesNotContain("Sort");
-      assertThat(readRepository.count(filter(null, false))).isEqualTo(ROWS - EXCLUDED);
-      assertThat(readRepository.count(filter(null, true))).isEqualTo(ROWS);
-    } finally {
-      jdbcTemplate.execute("DROP INDEX ix_contract_active_office_count");
-    }
+    jdbcTemplate.execute("VACUUM (ANALYZE) contract");
+    assertCountPlan("ix_contract_active_office_count");
     assertThat(readRepository.count(filter(null, false))).isEqualTo(ROWS - EXCLUDED);
+    assertThat(readRepository.count(filter(null, true))).isEqualTo(ROWS);
+  }
+
+  private void assertCountPlan(String index) {
+    List<String> lines =
+        jdbcClient
+            .sql("EXPLAIN " + ContractReadRepository.LISTED_COUNT_SQL)
+            .param("office", officeId)
+            .query(String.class)
+            .list();
+    assertThat(String.join("\n", lines))
+        .contains("Index Only Scan using " + index)
+        .doesNotContain("Seq Scan")
+        .doesNotContain("Sort");
   }
 
   private ListFilter filter(String status, boolean includeExcluded) {

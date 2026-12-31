@@ -834,6 +834,80 @@ if [[ "$edit_version" == 146 ]]; then
     migrator < "$workdir/apply-v146.sql"
     expect_sql t migrator < "$workdir/verify-v146.sql"
 fi
+count_version=$(migrator -c "SELECT version FROM public.flyway_schema_history WHERE success AND version = '148'")
+if [[ "$count_version" == 148 ]]; then
+    count_sql="$workdir/../../src/main/resources/db/migration/V148__index_active_contract_count.sql"
+    count_index=public.ix_contract_active_office_count
+    count_history="SELECT md5(string_agg(concat_ws(':', installed_rank, version, script, checksum,
+        success), '|' ORDER BY installed_rank)), obj_description('public.flyway_schema_history'::regclass,
+        'pg_class') FROM public.flyway_schema_history"
+    count_before=$(migrator -c "$count_history")
+    expect_sql t migrator < "$workdir/verify-v148.sql"
+    count_oid=$(migrator -c "SELECT '$count_index'::regclass::oid")
+    refuse_count_build() {
+        expect_sql f migrator < "$workdir/verify-v148.sql"
+        if { echo 'BEGIN;'; cat "$count_sql"; echo 'COMMIT;'; } | migrator; then
+            echo "V148 accepted a conflicting index" >&2
+            exit 1
+        fi
+        if migrator < "$workdir/build-v148.sql"; then
+            echo "V148 online build accepted a conflicting index" >&2
+            exit 1
+        fi
+    }
+
+    # A prior V128 build keeps its object and ownership marker, including during a reversal.
+    migrator -c "COMMENT ON INDEX $count_index IS 'sairo.v128_list_index_build=isolated'"
+    { echo 'BEGIN;'; cat "$count_sql"; echo 'COMMIT;'; } | migrator
+    migrator < "$workdir/build-v148.sql"
+    expect_sql t migrator < "$workdir/verify-v148.sql"
+    if migrator < "$workdir/rollback-v148.sql"; then
+        echo "V148 removed a pre-existing index" >&2
+        exit 1
+    fi
+    expect_sql t migrator -c "SELECT '$count_index'::regclass::oid = $count_oid
+        AND obj_description('$count_index'::regclass, 'pg_class') = 'sairo.v128_list_index_build=isolated'"
+    sql boundary_admin isolated-admin -c "UPDATE pg_catalog.pg_index SET indisvalid = false
+        WHERE indexrelid = '$count_index'::regclass"
+    refuse_count_build
+    expect_sql "$count_oid" migrator -c "SELECT '$count_index'::regclass::oid"
+
+    # A failed unmarked concurrent build of the exact definition is recoverable.
+    migrator -c "COMMENT ON INDEX $count_index IS NULL"
+    migrator < "$workdir/build-v148.sql"
+    expect_sql t migrator < "$workdir/verify-v148.sql"
+    migrator < "$workdir/rollback-v148.sql"
+    expect_sql f migrator < "$workdir/verify-v148.sql"
+    expect_sql t migrator < "$workdir/verify-v105.sql"
+    if { echo 'BEGIN;'; cat "$count_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
+        echo "V148 committed despite the injected failure" >&2
+        exit 1
+    fi
+    expect_sql t migrator -c "SELECT to_regclass('$count_index') IS NULL"
+
+    for key in 'office (id)' 'contract (office_id)'; do
+        migrator -c "CREATE INDEX ix_contract_active_office_count ON public.$key"
+        refuse_count_build
+        sql boundary_admin isolated-admin -c "UPDATE pg_catalog.pg_index SET indisvalid = false
+            WHERE indexrelid = '$count_index'::regclass"
+        refuse_count_build
+        migrator -c "DROP INDEX $count_index"
+    done
+    migrator -c "CREATE INDEX ix_count_duplicate ON public.contract (office_id)
+        WHERE duplicate_excluded_at IS NULL"
+    refuse_count_build
+    migrator -c 'DROP INDEX public.ix_count_duplicate'
+    { echo 'BEGIN;'; echo "SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on';"
+      cat "$count_sql"; echo 'COMMIT;'; } | migrator
+    expect_sql t migrator -c "SELECT to_regclass('$count_index') IS NULL"
+    migrator < "$workdir/build-v148.sql"
+    count_oid=$(migrator -c "SELECT '$count_index'::regclass::oid")
+    migrator < "$workdir/build-v148.sql"
+    expect_sql "$count_oid" migrator -c "SELECT '$count_index'::regclass::oid"
+    expect_sql t migrator < "$workdir/verify-v148.sql"
+    expect_sql "$count_before" migrator -c "$count_history"
+    echo "ROLLBACK_PASS V148 preserves existing indexes, Flyway history, checksums and grants"
+fi
 import_bundle_items=8
 expect_import_bundle() {
     local broken=${1:-} rows
@@ -2078,7 +2152,7 @@ fi
 if [[ "$v132_installed" == 1 ]]; then
     expect_sql t restore_sql < "$workdir/verify-v132.sql"
 fi
-for version in $property_tail $import_tail $edit_version; do
+for version in $property_tail $import_tail $edit_version $count_version; do
     expect_sql t restore_sql < "$workdir/verify-v$version.sql"
 done
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"
