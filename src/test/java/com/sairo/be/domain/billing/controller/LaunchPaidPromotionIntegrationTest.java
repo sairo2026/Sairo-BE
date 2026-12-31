@@ -390,6 +390,17 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).isEmpty();
 
     firstPayment(principal);
+    mockMvc
+        .perform(get("/api/subscriptions/seat-capacity").cookie(office.session()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.contractStatus").value("ACTIVE"))
+        .andExpect(jsonPath("$.planCode").value(plan.name()))
+        .andExpect(jsonPath("$.occupiedSeats").value(1))
+        .andExpect(jsonPath("$.memberLimit").value(offer.memberLimit()))
+        .andExpect(jsonPath("$.remainingSeats").value(offer.memberLimit() - 1))
+        .andExpect(jsonPath("$.monthlyAmountWon").value((int) monthly))
+        .andExpect(jsonPath("$.activatedAt").isNotEmpty())
+        .andExpect(jsonPath("$.expiresAt").isEmpty());
     assertThat(paymentGateway.charges()).hasSize(1);
     assertThat(paymentGateway.charges().getFirst().amount()).isEqualTo(first);
     assertThat(
@@ -1172,6 +1183,15 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
 
   @Test
   void anAuthorizedNormalInvoiceCanBeRetriedWithAReplacementCard() throws Exception {
+    retryAfterCardReplacement(false);
+  }
+
+  @Test
+  void confirmedRetryMatchesTheIssuedInvoiceAndRejectsReplay() throws Exception {
+    retryAfterCardReplacement(true);
+  }
+
+  private void retryAfterCardReplacement(boolean throughApi) throws Exception {
     seedPolicy(
         databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
     publishPrices();
@@ -1210,7 +1230,24 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         "UPDATE office_membership SET role = 'OWNER' WHERE id = ?", principal.membershipId());
 
     paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
-    chargeService.charge(invoiceId);
+    if (throughApi) {
+      var current = subscriptionCurrent.current(principal);
+      assertThat(current.canRetryPayment()).isTrue();
+      assertThat(current.latestInvoice().invoiceId()).isEqualTo(invoiceId);
+      assertThat(current.latestInvoice().status()).isEqualTo("FAILED");
+      assertThat(current.outstandingAmount()).isEqualTo(39000);
+      String endpoint = "/api/subscriptions/retry-payment/confirmed";
+      String body = "{\"invoiceId\":%d,\"amount\":%d}";
+      post(endpoint, body.formatted(invoiceId, 39001), office.session())
+          .andExpect(status().isConflict());
+      assertThat(paymentGateway.charges()).hasSize(2);
+      post(endpoint, body.formatted(invoiceId, 39000), office.session()).andExpect(status().isOk());
+      assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isFalse();
+      post(endpoint, body.formatted(invoiceId, 39000), office.session())
+          .andExpect(status().isConflict());
+    } else {
+      chargeService.charge(invoiceId);
+    }
 
     assertThat(paymentGateway.charges()).hasSize(3);
     assertThat(paymentGateway.charges().getLast().amount()).isEqualTo(39000);
@@ -1441,6 +1478,52 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         () -> jdbcTemplate.update("DELETE FROM billing_launch_paid_promotion_claim"),
         "55000",
         "claim is durable");
+  }
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(ints = {1, 3})
+  void confirmationBlockedByPolicyWriterMustRespectTheExclusiveDeadline(int freeMonths)
+      throws Exception {
+    Instant start = databaseNow().minus(1, ChronoUnit.DAYS);
+    Instant end = start.plus(2, ChronoUnit.DAYS);
+    seedPolicy(start, end, null, null, freeMonths);
+    publishPrices();
+    var service = serviceWithStatementVersion("V2");
+    var principal = office().principal();
+    var request = contractRequest(service.status(principal, PlanCode.PRO).offer(), true);
+    try (ExecutorService worker = Executors.newSingleThreadExecutor()) {
+      Future<?> confirmation =
+          transactionTemplate.execute(
+              tx -> {
+                advisoryLock.lockForTransaction(
+                    "billing:launch-paid-promotion:" + policies.program());
+                var pending =
+                    worker.submit(
+                        () ->
+                            assertBusiness(
+                                () -> txContract(service, principal, request, "window-crossing"),
+                                ErrorCode.INVALID_TRANSITION));
+                long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (!Boolean.TRUE.equals(
+                    jdbcTemplate.queryForObject(
+                        "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT"
+                            + " granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+                        Boolean.class))) {
+                  if (pending.isDone() || System.nanoTime() >= until) {
+                    throw new AssertionError("confirmation did not queue behind the program lock");
+                  }
+                  java.util.concurrent.locks.LockSupport.parkNanos(
+                      TimeUnit.MILLISECONDS.toNanos(20));
+                }
+                offsetClock.advanceTo(end);
+                return pending;
+              });
+      confirmation.get(30, TimeUnit.SECONDS);
+    }
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_quote")).isZero();
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isZero();
+    assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_claim")).isZero();
+    assertThat(paymentGateway.charges()).isEmpty();
   }
 
   @Test
@@ -2034,6 +2117,17 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     contractAndConsent(first, PlanCode.PRO);
     UUID contractId = promotions.status(first.principal(), null).contract().contractId();
     Owner waiting = office();
+    String capacity = "/api/subscriptions/seat-capacity";
+    mockMvc
+        .perform(get(capacity).cookie(first.session()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.contractStatus").value("ACTIVE"))
+        .andExpect(jsonPath("$.remainingSeats").value(2));
+    mockMvc
+        .perform(get(capacity).cookie(waiting.session()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.contractStatus").value("LEGACY"))
+        .andExpect(jsonPath("$.monthlyAmountWon").isEmpty());
     assertThat(promotions.status(waiting.principal(), PlanCode.PRO).unavailableReason())
         .isEqualTo("CAPACITY_REACHED");
 
@@ -2051,6 +2145,11 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(withdrawn.state()).isEqualTo(State.NOT_AVAILABLE);
     assertThat(withdrawn.unavailableReason()).isEqualTo("WITHDRAWN");
     assertThat(withdrawn.contract().withdrawnAt()).isNotNull();
+    mockMvc
+        .perform(get(capacity).cookie(first.session()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.contractStatus").value("LEGACY"))
+        .andExpect(jsonPath("$.planCode").isEmpty());
     assertThat(
             promotions
                 .withdraw(first.principal(), new WithdrawRequest(contractId, true), "lpp-wd")

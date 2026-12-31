@@ -84,22 +84,25 @@ class StandardReimportIntegrationTest extends ExportIntegrationTestBase {
     try (var book = new XSSFWorkbook(new ByteArrayInputStream(properties));
         var output = new ByteArrayOutputStream()) {
       var sheet = book.getSheet("매물");
-      sheet.shiftRows(1, 1, 1);
-      var first = sheet.createRow(1);
-      first.createCell(0).setCellValue("910000001");
-      first.createCell(1).setCellValue("담당자 정보 없는 별도 매물");
+      // Only the original record on the second page needs a recovery manager.
+      sheet.shiftRows(1, 1, 25);
+      for (int i = 1; i <= 25; i++) {
+        var other = sheet.createRow(i);
+        other.createCell(0).setCellValue("extra-" + i);
+        other.createCell(1).setCellValue("담당자 정보 없는 별도 매물 " + i);
+      }
       book.write(output);
       mixed = output.toByteArray();
     }
     long id = mapBatch(cookie, mixed, "PROPERTY", "매물", 22);
-    String url = "/api/import-batches/" + id + "/preview?size=1&page=";
+    String url = "/api/import-batches/" + id + "/preview?size=25&page=";
     for (int page : List.of(0, 1)) {
       var preview = body(mockMvc.perform(authedGet(url + page, cookie)).andExpect(status().isOk()));
-      assertThat(preview.get("rows").size()).isOne();
+      assertThat(preview.get("rows").size()).isEqualTo(page == 0 ? 25 : 1);
       var summary = preview.get("summary");
-      assertThat(summary.get("rowCount").asInt()).isEqualTo(2);
+      assertThat(summary.get("rowCount").asInt()).isEqualTo(26);
       assertThat(summary.get("errorRowCount").asInt()).isZero();
-      assertThat(summary.get("newCount").asInt()).isEqualTo(expected ? 2 : 1);
+      assertThat(summary.get("newCount").asInt()).isEqualTo(expected ? 26 : 25);
       assertThat(summary.get("recoveryManagerRequired").asBoolean()).isEqualTo(expected);
     }
   }
