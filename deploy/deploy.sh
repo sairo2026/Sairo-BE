@@ -86,6 +86,11 @@ require_change_window() {
     return 1
   fi
   for now in ${clocks}; do
+    # This release expires at 07:00 KST on January 3, independently of the daily window.
+    if [ "${now}" -ge 1798927200 ]; then
+      echo "[deploy] refusing ${step}: release authorization expired" >&2
+      return 1
+    fi
     left=$((25200 - (now + 32400) % 86400))
     if [ "${left}" -le 0 ]; then
       echo "[deploy] refusing ${step}: production changes are allowed only from 00:00 to 07:00 KST (${CHANGE_WINDOW_RULE})" >&2
@@ -1156,10 +1161,16 @@ db_split_can_resume_v115() {
   local result target floor starting=-1 minimum=115 recorded_target recorded_tag extra
   [ "${SAIRO_SSM_RUNTIME_SCHEMA_GUARD:-}" = "1" ] || return 1
   target="$(runtime_schema_through "${IMAGE_TAG}")" || return 1
-  [[ "${target}" =~ ^(11[5-9]|12[0-8]|13[0-9]|14[0-5])$ ]] || return 1
+  [[ "$target" =~ ^(11[5-9]|12[0-8]|13[0-9]|14[0-5]|149)$ ]] || return 1
   [ -f "${RUNTIME_SCHEMA_FLOOR_FILE}" ] || return 1
   floor="$(cat "${RUNTIME_SCHEMA_FLOOR_FILE}")" || return 1
-  [[ "${floor}" =~ ^(11[5-9]|12[0-8]|13[0-9]|14[0-5])$ ]] || return 1
+  if [ "$target" = 149 ]; then
+    # Only the recorded V132 expansion for the very same image is resumable.
+    [ "$floor" = 149 ] && [ -f "$PENDING_SPLIT_SCHEMA_FILE" ] && [ ! -L "$PENDING_SPLIT_SCHEMA_FILE" ] || return 1
+    printf '132 149 %s\n' "$IMAGE_TAG" | cmp -s - "$PENDING_SPLIT_SCHEMA_FILE" || return 1
+  else
+    [[ "$floor" =~ ^(11[5-9]|12[0-8]|13[0-9]|14[0-5])$ ]] || return 1
+  fi
   [ "${floor}" -le "${target}" ] || return 1
   if [ -e "${PENDING_SPLIT_SCHEMA_FILE}" ]; then
     read -r starting recorded_target recorded_tag extra < "${PENDING_SPLIT_SCHEMA_FILE}" || return 1
@@ -1319,7 +1330,7 @@ verify_switch_pair() {
   [ "${OPS_SWITCHED}" = "true" ] || return 0
   verify_split_slot "${TARGET_SERVICE}" member-ready \
     && verify_split_slot "${OPS_TARGET_SERVICE}" operator-live \
-    && probe_slot "${OPS_TARGET_PORT}" /actuator/health/readiness 200 \
+    && check_slot_health "${OPS_TARGET_PORT}" /actuator/health/readiness \
     && probe_slot "${OPS_TARGET_PORT}" /api/ops/me 401 \
     && payment_switch_ready
 }
@@ -1328,6 +1339,15 @@ verify_switch_pair() {
 # health and the readiness probe on HEALTH_STABLE_PASSES consecutive checks, so
 # an instance that answers once and then drops out again is not promoted.
 HEALTH_STABLE_PASSES=3
+check_slot_health() {
+  local port="$1" path="$2" result
+  result="$(curl -fsS --max-time 5 --noproxy '*' --max-filesize 32768 \
+    -w '\n%{response_code}' "http://127.0.0.1:${port}${path}" 2>/dev/null)" || return 1
+  [[ "${result}" == *$'\n200' ]] || return 1
+  jq -se 'length == 1 and .[0].status == "UP"' \
+    >/dev/null 2>&1 <<<"${result%$'\n200'}"
+}
+
 wait_for_healthy() {
   local port="$1"
   local passes=0 deadline=$((SECONDS + HEALTH_WAIT_SECONDS + 15))
@@ -1335,8 +1355,8 @@ wait_for_healthy() {
     if [ "${SECONDS}" -ge "${deadline}" ]; then
       return 1
     fi
-    if curl -fsS --max-time 5 "http://127.0.0.1:${port}/actuator/health" >/dev/null 2>&1 \
-      && curl -fsS --max-time 5 "http://127.0.0.1:${port}/actuator/health/readiness" >/dev/null 2>&1; then
+    if check_slot_health "${port}" /actuator/health \
+      && check_slot_health "${port}" /actuator/health/readiness; then
       passes=$((passes + 1))
       if [ "${passes}" -ge "${HEALTH_STABLE_PASSES}" ]; then
         return 0
@@ -1351,7 +1371,7 @@ wait_for_healthy() {
 
 probe_slot() {
   local port="$1" path="$2" expected="$3" code
-  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:${port}${path}" 2>/dev/null || true)"
+  code="$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:${port}${path}" 2>/dev/null)" || return 1
   if [ "${code}" != "${expected}" ]; then
     echo "[deploy] port ${port} answered ${code:-nothing} for ${path}, ${expected} expected" >&2
     return 1

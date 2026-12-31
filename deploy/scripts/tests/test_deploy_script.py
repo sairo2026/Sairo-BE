@@ -247,6 +247,10 @@ case "${url}" in
 esac
 case "$* " in
   *"%{http_code}"*)
+    if [ -f "${STUB_DIR}/abort-probe" ] && [[ "${url}" == *":$(cat "${STUB_DIR}/abort-probe")/"* ]]; then
+      printf 401
+      exit 28
+    fi
     if [ -f "${STUB_DIR}/probe-fail" ] && [[ "${url}" == *":$(cat "${STUB_DIR}/probe-fail")/"* ]]; then
       printf 500
     elif [[ "${url}" == */actuator/health/readiness ]]; then
@@ -270,7 +274,12 @@ healthy="${STUB_DIR}/healthy-tags"
 if [[ "${slot}" == running-api-ops* ]] && [ -f "${STUB_DIR}/healthy-ops-tags" ]; then
   healthy="${STUB_DIR}/healthy-ops-tags"
 fi
-grep -qx "${current}" "${healthy}" 2>/dev/null
+grep -qx "${current}" "${healthy}" 2>/dev/null || exit 1
+if [ -f "${STUB_DIR}/invalid-url" ] && [[ "${url}" == *"$(cat "${STUB_DIR}/invalid-url")" ]]; then
+  cat "${STUB_DIR}/health-reply"
+else
+  printf '%s\\n200' '{"status":"UP","groups":["readiness"]}'
+fi
 """
 
 # `nginx -t` fails while the file named by the stub's `nginx-reject` token
@@ -2995,6 +3004,45 @@ class DeployScriptTests(unittest.TestCase):
     def test_v145_split_migration_resumes_v115_backfill_after_floor_is_written(self):
         self.assert_v115_resume_before_slot_changes("145", "145")
 
+    def test_v149_resume_requires_recorded_v132_upgrade_and_matching_image_and_floor(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        for service in ("api", "api-alt", "api-ops"):
+            (self.stub / f"terms-guard-stub-{service}").touch()
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("149\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("148\n", encoding="utf-8")
+        for flag in ("migrated", "db-check-fail-after-migrate", "reviewed-grant-bundle", "v115-pending"):
+            (self.stub / flag).touch()
+        env = {"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"}
+        pending = self.deploy_dir / "pending-split-schema"
+        floor = self.deploy_dir / "minimum-runtime-schema"
+        floor.write_text("149\n", encoding="utf-8")
+        recorded = f"132 149 {NEW_TAG}\n"
+        for invalid in (None, f"132 149 {OLD_TAG}\n", f"129 149 {NEW_TAG}\n", f"132 148 {NEW_TAG}\n",
+                        recorded + recorded, recorded.rstrip(), recorded.strip() + " extra\n"):
+            if invalid is not None:
+                pending.write_text(invalid, encoding="utf-8")
+            result = self.run_deploy(extra_env=env)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("no resumable V115 transition", result.stderr)
+            self.assertEqual(self.started(), [])
+            self.assertFalse((self.stub / "reviewed-grants-applied").exists())
+        pending.write_text(recorded, encoding="utf-8")
+        floor.write_text("132\n", encoding="utf-8")
+        result = self.run_deploy(extra_env=env)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("no resumable V115 transition", result.stderr)
+        self.assertEqual(self.started(), [])
+        floor.write_text("149\n", encoding="utf-8")
+        result = self.run_deploy(extra_env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.stub / "reviewed-grants-applied").is_file())
+        self.assertFalse(pending.exists())
+        log = self.docker_log()
+        self.assertLess(log.index("cp sairo-runtime-grant-fixture:"), log.index("up -d api-ops"))
+
     def test_v129_target_is_not_resumable_until_the_resume_range_is_reviewed(self):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
@@ -4005,6 +4053,38 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertEqual(self.upstream_port(), "8080")
                 self.assertEqual(self.read("last-good-tag"), OLD_TAG)
 
+    def test_split_never_switches_on_invalid_health_or_aborted_auth_probes(self):
+        for slot, path, response in (
+            (8083, "/actuator/health", "\n200"),
+            (8083, "/actuator/health/readiness", '{"status":"DOWN"}\n200'),
+            (8083, "/actuator/health", '{"status":"UP"}\n302'),
+            (8083, "/actuator/health", '{"status":"UP"}{}\n200'),
+            (8081, "/actuator/health/readiness", 'not JSON\n200'),
+            (8081, "/actuator/health", '{"status":"UNKNOWN"}\n200'),
+            (8081, "/actuator/health/readiness", '{}\n200'),
+            (8083, "/api/ops/me", None),
+            (8081, "/api/me", None),
+        ):
+            with self.subTest(slot=slot, path=path, response=response):
+                self.reset_run_state()
+                self.prepare_split_nginx(port="8080")
+                self.set_healthy(NEW_TAG, OLD_TAG)
+                self.mark_verified()
+                self.enable_split()
+                if response is None:
+                    (self.stub / "abort-probe").write_text(str(slot), encoding="utf-8")
+                else:
+                    (self.stub / "invalid-url").write_text(f":{slot}{path}", encoding="utf-8")
+                    (self.stub / "health-reply").write_text(response, encoding="utf-8")
+                result = self.run_deploy()
+                self.assertEqual(result.returncode, 1)
+                expected = ["api-ops-alt"] if slot == 8083 else ["api-ops-alt", "api-alt"]
+                self.assertEqual(self.started(), expected)
+                self.assertEqual(self.stopped(), [[s] for s in reversed(expected)])
+                self.assertEqual(self.upstream_port(), "8080")
+                self.assertIn("server 127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+                self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+
     def test_failed_member_returns_the_operator_paths_to_the_previous_operator(self):
         self.prepare_split_nginx(port="8080")
         self.set_healthy(OLD_TAG)
@@ -4407,6 +4487,9 @@ class DeployScriptTests(unittest.TestCase):
             (kst_epoch(2026, 12, 30, 7, 0, 0), False),
             (kst_epoch(2026, 12, 31, 23, 59, 59), False),
             (kst_epoch(2027, 1, 1, 0, 0, 0), True),
+            (kst_epoch(2027, 1, 3, 1, 0, 0), True),
+            (kst_epoch(2027, 1, 3, 7, 0, 0), False),
+            (kst_epoch(2027, 1, 4, 1, 0, 0), False),
         )
         for epoch, allowed in cases:
             with self.subTest(epoch=epoch):
@@ -4655,6 +4738,8 @@ class SsmDocumentTests(unittest.TestCase):
             (kst_epoch(2026, 12, 30, 6, 0, 1), True, False),
             (kst_epoch(2026, 12, 30, 7, 0, 0), True, False),
             (kst_epoch(2026, 12, 30, 1, 0, 0), False, False),
+            (kst_epoch(2027, 1, 3, 1, 0, 0), True, True),
+            (kst_epoch(2027, 1, 4, 1, 0, 0), True, False),
         ):
             with self.subTest(now=now, clock=clock):
                 result, installed = self.run_install(payload, now=now, clock=clock)

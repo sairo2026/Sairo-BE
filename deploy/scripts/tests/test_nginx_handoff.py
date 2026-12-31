@@ -174,12 +174,20 @@ http {{
 
             switch(old_app, old_ops, 1)
             samples = {"app": [], "ops": []}
+            periods = []
+
+            def measured_switch(label, app, ops, revision):
+                begin = time.monotonic()
+                duration = switch(app, ops, revision)
+                periods.append((label, begin, time.monotonic()))
+                return duration
             done = threading.Event()
             def observe(role, path):
                 while not done.is_set():
                     start = time.monotonic()
                     response = request(port, path)
-                    samples[role].append((response[0], response[1], (time.monotonic()-start)*1000))
+                    finish = time.monotonic()
+                    samples[role].append((response[0], response[1], (finish - start) * 1000, start, finish))
                     time.sleep(0.006)
 
             with concurrent.futures.ThreadPoolExecutor(4) as pool:
@@ -192,12 +200,12 @@ http {{
                     ]:
                         slow = pool.submit(request, port, path, "GET", True)
                         self.assertTrue(old.started.wait(2))
-                        durations.append(switch(app, ops, revision))
+                        durations.append(measured_switch(role, app, ops, revision))
                         self.assertFalse(slow.done())
                         old.complete.set()
                         self.assertEqual(slow.result(timeout=2)[:2], (200, old.label))
                         until(lambda: any(s[1] == role+"-new" for s in samples[role]))
-                    rollback = switch(old_app, old_ops, 4)
+                    rollback = measured_switch("rollback", old_app, old_ops, 4)
                     for role in samples:
                         until(lambda: len(samples[role]) >= 15 and samples[role][-1][1] == role+"-old")
                 finally:
@@ -209,6 +217,15 @@ http {{
             for role, results in samples.items():
                 self.assertEqual(set(r[0] for r in results), {200})
                 self.assertEqual(set(r[1] for r in results), {role+"-old", role+"-new"})
+                for phase, begin, end in periods:
+                    interval = [item for item in results if begin <= item[3] and item[4] <= end]
+                    self.assertGreater(len(interval), 1, (phase, role))
+                    failed = sum(item[0] != 200 for item in interval)
+                    self.assertEqual(failed, 0)
+                    times = [begin, *(item[4] for item in interval), end]
+                    gap = max(b - a for a, b in zip(times, times[1:]))
+                    print("phase", phase, "route", role, "interval_ms", round((end - begin) * 1000, 1),
+                          "reads", len(interval), "errors", failed, "max_sample_gap_ms", round(gap * 1000, 2))
                 print(role, "reads",len(results), "errors",0, "max_ms",round(max(r[2] for r in results),2),
                       "p95_ms",round(statistics.quantiles([r[2] for r in results], n=20, method="inclusive")[18],2))
             print("isolated single OPS 503, recovery header 5, split reload ms", durations,
