@@ -25,7 +25,8 @@ import tools.jackson.databind.node.JsonNodeFactory;
 @TestPropertySource(
     properties = {
       "sairo.export.standard-workbooks-enabled=true",
-      "sairo.migration.new-fields-enabled=true"
+      "sairo.migration.new-fields-enabled=true",
+      "sairo.migration.relation-recovery-enabled=true"
     })
 class StandardReimportIntegrationTest extends ExportIntegrationTestBase {
 
@@ -314,6 +315,7 @@ class StandardReimportIntegrationTest extends ExportIntegrationTestBase {
     var v2 = JsonMapper.builder().build().readTree(files.get("manifest.json")).get("workbooksV2");
     var restore = v2.get("relationRestore");
     assertThat(restore.get("automatic").asBoolean()).isFalse();
+    assertThat(restore.get("requiresOwner").asBoolean()).isTrue();
     assertThat(restore.get("ownerRows").asInt()).isOne();
     assertThat(restore.get("occupantRows").asInt()).isOne();
     assertThat(restore.get("manualReviewRows").asInt()).isEqualTo(2);
@@ -342,6 +344,57 @@ class StandardReimportIntegrationTest extends ExportIntegrationTestBase {
                 Long.class,
                 target.office().getId()))
         .isZero();
+    for (var contact : contacts) {
+      var row =
+          JsonNodeFactory.instance
+              .objectNode()
+              .put("sourceSystem", "SAIRO")
+              .put("relationSourceId", contact.cell(0))
+              .put("propertySourceId", contact.cell(1))
+              .put("customerSourceId", contact.cell(2))
+              .put("role", contact.cell(3))
+              .put("startDate", contact.cell(4));
+      var preview =
+          body(
+              mockMvc
+                  .perform(
+                      jsonPostAs(restore.get("previewPath").asString(), row.toString(), receiver))
+                  .andExpect(status().isOk()));
+      assertThat(preview.get("status").asString()).isEqualTo("READY");
+      var confirmation =
+          JsonNodeFactory.instance
+              .objectNode()
+              .put("confirm", true)
+              .put("previewToken", preview.get("previewToken").asString());
+      confirmation.set("relation", row);
+      var saved =
+          body(
+              mockMvc
+                  .perform(
+                      jsonPostAs(
+                              restore.get("confirmPath").asString(),
+                              confirmation.toString(),
+                              receiver)
+                          .header("If-Match", preview.get("customerVersion").longValue()))
+                  .andExpect(status().isOk()));
+      assertThat(saved.get("status").asString()).isEqualTo("RESTORED");
+    }
+    assertThat(
+            jdbcTemplate.queryForObject(
+                """
+                SELECT count(*) FROM property_owner_occupant r
+                JOIN import_record_link c ON c.office_id = r.office_id AND c.target_entity_id = r.customer_id
+                  AND c.source_system = 'SAIRO' AND c.target_entity_type = 'CUSTOMER'
+                WHERE r.office_id = ? AND r.confirmed_by_membership_id = ? AND r.confirmed_at IS NOT NULL
+                  AND ((r.role = 'OWNER' AND c.source_id = ? AND r.start_date = current_date - 5)
+                    OR (r.role = 'OCCUPANT' AND c.source_id = ? AND r.start_date = current_date - 3))
+                """,
+                Long.class,
+                target.office().getId(),
+                target.membership().getId(),
+                Long.toString(seller),
+                Long.toString(buyer)))
+        .isEqualTo(2);
     assertThat(
             jdbcTemplate.queryForObject(
                 """

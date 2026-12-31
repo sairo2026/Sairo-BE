@@ -63,6 +63,14 @@ public class ExportScheduleRepository {
         .optional();
   }
 
+  public boolean officeClosed(long officeId) {
+    return jdbcClient
+        .sql("SELECT closed_at IS NOT NULL FROM office WHERE id = :office")
+        .param("office", officeId)
+        .query(Boolean.class)
+        .single();
+  }
+
   public boolean insert(Schedule schedule, Instant now) {
     return save(
         "INSERT INTO export_schedule (office_id, enabled, frequency, table_codes,"
@@ -158,6 +166,7 @@ public class ExportScheduleRepository {
                 + ended
                 + " OR NOT EXISTS (SELECT FROM office_membership m JOIN app_user u"
                 + " ON u.id = m.user_id WHERE m.id = s.scheduled_by_membership_id"
+                + " AND m.office_id = s.office_id"
                 + " AND m.role = 'OWNER' AND m.status = 'APPROVED'"
                 + " AND u.account_status = 'ACTIVE'))"
                 + " ORDER BY s.office_id LIMIT :limit FOR UPDATE OF s SKIP LOCKED")
@@ -188,10 +197,21 @@ public class ExportScheduleRepository {
   public Optional<Run> findLastRun(long officeId) {
     return jdbcClient
         .sql(
-            "SELECT id, status, table_codes::text, scheduled_for, completed_at, file_expires_at,"
-                + " failure_reason, file_object_key IS NOT NULL FROM export_job"
-                + " WHERE office_id = :office AND scheduled_for IS NOT NULL"
-                + " ORDER BY scheduled_for DESC LIMIT 1")
+            """
+            WITH RECURSIVE latest AS (
+              (SELECT id, scheduled_for FROM export_job
+                WHERE office_id = :office AND scheduled_for IS NOT NULL
+                ORDER BY scheduled_for DESC LIMIT 1)
+              UNION
+              SELECT j.id, parent.scheduled_for FROM export_job j
+                JOIN latest parent ON j.retry_of_id = parent.id
+               WHERE j.office_id = :office
+            )
+            SELECT j.id, j.status, j.table_codes::text, latest.scheduled_for,
+                   j.completed_at, j.file_expires_at, j.failure_reason, j.file_object_key IS NOT NULL
+              FROM latest JOIN export_job j ON j.id = latest.id
+             ORDER BY j.id DESC LIMIT 1
+            """)
         .param("office", officeId)
         .query(
             (rs, n) ->
@@ -205,6 +225,27 @@ public class ExportScheduleRepository {
                     rs.getString(7),
                     rs.getBoolean(8)))
         .optional();
+  }
+
+  // 호출자가 예약 행을 잠근 뒤 대기 작업과 그 취소 기록을 함께 확정한다.
+  public void cancelPending(long officeId, Long actor, Instant now) {
+    jdbcClient
+        .sql(
+            """
+            WITH cancelled AS (
+              UPDATE export_job j SET status = 'CANCELLED', updated_at = :now
+               WHERE j.office_id = :office AND j.status = 'PENDING' AND %s
+               RETURNING j.office_id, j.id
+            )
+            INSERT INTO export_audit_event
+              (office_id, export_job_id, actor_membership_id, action, occurred_at)
+            SELECT office_id, id, :actor, 'CANCELLED', :now FROM cancelled
+            """
+                .formatted(ExportJobJdbcRepository.SCHEDULED_JOB))
+        .param("office", officeId)
+        .param("actor", actor)
+        .param("now", Timestamp.from(now))
+        .update();
   }
 
   public void recordEvent(long officeId, Long actor, String action, Instant now) {

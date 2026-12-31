@@ -600,6 +600,8 @@ class OfficeSubprocessingRestrictionIntegrationTest extends CustomerIntegrationT
           new Endpoint("POST", "/api/properties/1/contracts/drafts"),
           new Endpoint("POST", "/api/contracts/1/renew"),
           new Endpoint("POST", "/api/import-batches/1/execute"),
+          new Endpoint("POST", "/api/import-relations/preview"),
+          new Endpoint("POST", "/api/import-relations/confirm"),
           new Endpoint("POST", "/api/import-batches/1/retry-failed"),
           new Endpoint("POST", "/api/import-support-requests"),
           new Endpoint("POST", "/api/visit-coordinations"),

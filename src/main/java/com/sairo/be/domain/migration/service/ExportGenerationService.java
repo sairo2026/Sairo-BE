@@ -176,18 +176,30 @@ public class ExportGenerationService {
 
   public int purgeExpired() {
     List<Row> expired = jobRepository.findExpiredWithFile(clock.instant(), SWEEP_LIMIT);
+    int removed = 0;
     for (Row row : expired) {
       objectStorage.delete(row.fileObjectKey());
-      writes.executeWithoutResult(
-          status -> {
-            jobRepository.clearFile(row.id(), now());
-            jobRepository.recordEvent(row.officeId(), row.id(), null, "FILE_DELETED", now());
-          });
+      Boolean cleared =
+          writes.execute(
+              status -> {
+                if (!jobRepository.clearFile(row.id(), now())) {
+                  return false;
+                }
+                jobRepository.recordEvent(row.officeId(), row.id(), null, "FILE_DELETED", now());
+                return true;
+              });
+      if (Boolean.TRUE.equals(cleared)) {
+        removed++;
+      }
     }
-    return expired.size();
+    return removed;
   }
 
   private void generateClaimed(Row job, int token) {
+    if ((job.recheckPermission() || job.scheduled()) && !now().isBefore(job.fileExpiresAt())) {
+      finishFailed(job, token, FAILURE_REASON, "FAILED");
+      return;
+    }
     if (!stillAllowed(job)) {
       finishFailed(job, token, REVOKED_REASON, "PERMISSION_REVOKED");
       return;
@@ -224,7 +236,13 @@ public class ExportGenerationService {
                       failInTransaction(job, token, REVOKED_REASON, "PERMISSION_REVOKED");
                       return false;
                     }
-                    if (!jobRepository.complete(job.id(), token, key, now())) {
+                    Instant completedAt = now();
+                    if ((job.recheckPermission() || job.scheduled())
+                        && !completedAt.isBefore(job.fileExpiresAt())) {
+                      failInTransaction(job, token, FAILURE_REASON, "FAILED");
+                      return false;
+                    }
+                    if (!jobRepository.complete(job.id(), token, key, completedAt)) {
                       return false;
                     }
                     jobRepository.recordEvent(job.officeId(), job.id(), null, "COMPLETED", now());
@@ -258,7 +276,7 @@ public class ExportGenerationService {
   }
 
   private boolean stillAllowed(Row job, boolean lock) {
-    if (!job.recheckPermission()) {
+    if (!job.recheckPermission() && !job.scheduled()) {
       return true;
     }
     Optional<String> role =
@@ -268,6 +286,7 @@ public class ExportGenerationService {
     }
     if (job.scheduled()) {
       return role.get().equals("OWNER")
+          && jobRepository.activeSchedule(job.officeId(), job.createdByMembershipId(), lock)
           && !writeRestriction.businessDataWriteBlocked(job.officeId());
     }
     if (role.get().equals("OWNER")) {
@@ -645,6 +664,14 @@ public class ExportGenerationService {
           restore.put("version", 1);
           restore.put("mode", "SEPARATE_CONFIRMATION_REQUIRED");
           restore.put("automatic", false);
+          restore.put("previewPath", "/api/import-relations/preview");
+          restore.put("confirmPath", "/api/import-relations/confirm");
+          restore.put("requiresOwner", true);
+          restore.put(
+              "confirmation",
+              "대상 사무소에서 별도 복원이 활성화된 경우에만 대표가 한 건씩 확인할 수 있습니다. 같은 출처의 활성 매물과 고객을 미리 보고 미리보기 번호와 고객"
+                  + " 버전, 명시 확인을 보냅니다. 원본 관계번호의 재사용 검사는 같은 대표의 24시간 이내 요청에 적용되며 이미 존재하는 관계와 기간은 계속"
+                  + " 대조합니다.");
           restore.put("referenceFiles", "reference-v2/contacts-*.xlsx");
           restore.put("sourceRows", stats.get("read"));
           restore.put("ownerRows", stats.getOrDefault("reference.OWNER", 0L));

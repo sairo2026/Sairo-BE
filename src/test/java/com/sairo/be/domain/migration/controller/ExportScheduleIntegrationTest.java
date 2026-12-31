@@ -3,6 +3,9 @@ package com.sairo.be.domain.migration.controller;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.contains;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -10,22 +13,27 @@ import com.sairo.be.domain.migration.service.ExportGenerationService;
 import com.sairo.be.domain.migration.service.ExportScheduleRunner;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.stub.InMemoryObjectStorage;
 import com.sairo.be.global.security.StepUpState;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ExportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.net.URI;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.ResultActions;
 import tools.jackson.databind.JsonNode;
 
@@ -37,6 +45,7 @@ class ExportScheduleIntegrationTest extends ExportIntegrationTestBase {
 
   @Autowired private ExportScheduleRunner runner;
   @Autowired private ExportGenerationService generationService;
+  @MockitoSpyBean private InMemoryObjectStorage spiedStorage;
 
   private static String schedule(boolean enabled) {
     return "{\"enabled\":"
@@ -84,6 +93,18 @@ class ExportScheduleIntegrationTest extends ExportIntegrationTestBase {
   private List<String> actions() {
     return jdbcTemplate.queryForList(
         "SELECT action FROM export_audit_event ORDER BY id", String.class);
+  }
+
+  private ResultActions action(Cookie cookie, long id, String action) throws Exception {
+    return mockMvc.perform(jsonPostAs("/api/exports/" + id + "/" + action, "", cookie));
+  }
+
+  private Cookie refreshed(TestData.Staff member) {
+    return cookieOf(
+        new TestData.Staff(
+            member.user(),
+            member.office(),
+            officeMembershipRepository.findById(member.membership().getId()).orElseThrow()));
   }
 
   private void restrict(TestData.Staff owner, String subscription) {
@@ -184,6 +205,182 @@ class ExportScheduleIntegrationTest extends ExportIntegrationTestBase {
     getExport(cookie, again)
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.scheduled").value(false));
+  }
+
+  @Test
+  void 이미_접수한_시각은_한_번만_기록하고_해제하면_대기_중인_정기_작업만_취소한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = reserved(owner);
+    due();
+    assertThat(runner.startDue()).isOne();
+    long scheduled = onlyExport();
+    jdbcTemplate.update(
+        "UPDATE export_schedule SET next_run_at = (SELECT scheduled_for FROM export_job)");
+    assertThat(runner.startDue()).isZero();
+    assertThat(actions()).containsExactly("SCHEDULE_SAVED", "SCHEDULED");
+    assertError(save(cookie, schedule(false), 9), ErrorCode.VERSION_CONFLICT);
+    assertThat(exportStatus(scheduled)).isEqualTo("PENDING");
+    long manual = createExport(cookie, tablesBody("CUSTOMER"));
+
+    save(cookie, schedule(false), 1)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.lastRun.status").value("CANCELLED"))
+        .andExpect(jsonPath("$.lastRun.retryable").value(false));
+    assertThat(generationService.generatePending()).isZero();
+    assertThat(exportKey(scheduled)).isNull();
+    assertThat(exportKey(manual)).isNotNull();
+    assertError(action(cookie, scheduled, "retry"), ErrorCode.INVALID_TRANSITION);
+    assertThat(actions()).endsWith("CANCELLED", "SCHEDULE_STOPPED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT actor_membership_id FROM export_audit_event WHERE action = 'CANCELLED'",
+                Long.class))
+        .isEqualTo(owner.membership().getId());
+  }
+
+  @Test
+  void 파일_저장_도중_예약을_해제하면_작업이_완료되지_않고_임시_파일도_지운다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = reserved(owner);
+    due();
+    assertThat(runner.startDue()).isOne();
+    long scheduled = onlyExport();
+    AtomicReference<String> uploaded = new AtomicReference<>();
+    doAnswer(
+            invocation -> {
+              invocation.callRealMethod();
+              uploaded.set(invocation.getArgument(0, String.class));
+              save(cookie, schedule(false), 1).andExpect(status().isOk());
+              return null;
+            })
+        .when(spiedStorage)
+        .put(anyString(), any(), anyString());
+
+    generationService.generate(scheduled);
+
+    assertThat(uploaded.get()).isNotBlank();
+    assertThat(spiedStorage.find(uploaded.get())).isEmpty();
+    assertThat(exportStatus(scheduled)).isEqualTo("CANCELLED");
+    assertThat(exportKey(scheduled)).isNull();
+    assertThat(actions())
+        .containsExactly("SCHEDULE_SAVED", "SCHEDULED", "CANCELLED", "SCHEDULE_STOPPED");
+    assertThat(messages()).isEmpty();
+  }
+
+  @Test
+  void 정기_재시도도_대표만_받으며_직원으로_바뀐_예약자에게는_허용_표여도_보이지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var successor = agentOf(owner);
+    Cookie boss = reserved(owner);
+    due();
+    assertThat(runner.startDue()).isOne();
+    long original = onlyExport();
+    action(boss, original, "cancel").andExpect(status().isOk());
+    long retry =
+        body(action(boss, original, "retry").andExpect(status().isCreated()))
+            .get("exportId")
+            .asLong();
+    action(boss, original, "retry")
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.exportId").value(retry));
+    assertThat(count("export_job")).isEqualTo(2);
+    assertThat(actions()).containsOnlyOnce("RETRIED", "COMPLETED");
+    assertThat(current(boss).get("lastRun").get("exportId").asLong()).isEqualTo(retry);
+    assertError(getExport(boss, retry), ErrorCode.STEP_UP_REQUIRED);
+
+    allow(owner.office().getId(), "CUSTOMER", "PROPERTY");
+    jdbcTemplate.update(
+        "UPDATE office_membership SET role = 'AGENT', version = version + 1 WHERE id = ?",
+        owner.membership().getId());
+    jdbcTemplate.update(
+        "UPDATE office_membership SET role = 'OWNER', version = version + 1 WHERE id = ?",
+        successor.membership().getId());
+    Cookie former = refreshed(owner);
+    stepUp(former, 300);
+    for (long id : new long[] {original, retry}) {
+      assertError(getExport(former, id), ErrorCode.FORBIDDEN);
+      assertError(action(former, id, "cancel"), ErrorCode.FORBIDDEN);
+      assertError(action(former, id, "retry"), ErrorCode.FORBIDDEN);
+    }
+    mockMvc
+        .perform(authedGet("/api/exports", former))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(0));
+    mockMvc
+        .perform(authedGet("/api/exports/summary", former))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.lastCompletedAt").doesNotExist());
+    assertThat(actions()).doesNotContain("DOWNLOAD_ISSUED");
+    Cookie currentOwner = refreshed(successor);
+    assertError(getExport(currentOwner, retry), ErrorCode.STEP_UP_REQUIRED);
+    stepUp(currentOwner, 300);
+    getExport(currentOwner, retry)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.scheduled").value(true))
+        .andExpect(jsonPath("$.downloadUrl").isNotEmpty());
+    assertThat(actions()).containsOnlyOnce("DOWNLOAD_ISSUED");
+  }
+
+  @Test
+  void 해제_전에_완료된_정기_파일은_재인증_뒤_만료_안에서만_받고_동시_발급은_한_번_기록한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = reserved(owner);
+    due();
+    assertThat(runner.startDue()).isOne();
+    long export = onlyExport();
+    generationService.generate(export);
+    save(cookie, schedule(false), 1).andExpect(status().isOk());
+    assertError(getExport(cookie, export), ErrorCode.STEP_UP_REQUIRED);
+    stepUp(cookie, 300);
+    jdbcTemplate.update(
+        "UPDATE export_job SET created_at = now() - interval '23 hours 58 minutes',"
+            + " file_expires_at = now() + interval '2 minutes' WHERE id = ?",
+        export);
+    CountDownLatch ready = new CountDownLatch(2);
+    try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+      List<Future<JsonNode>> calls =
+          List.of(1, 2).stream()
+              .map(
+                  n ->
+                      pool.submit(
+                          () -> {
+                            ready.countDown();
+                            assertThat(ready.await(30, TimeUnit.SECONDS)).isTrue();
+                            return body(getExport(cookie, export).andExpect(status().isOk()));
+                          }))
+              .toList();
+      for (Future<JsonNode> call : calls) {
+        JsonNode file = call.get(60, TimeUnit.SECONDS);
+        assertThat(OffsetDateTime.parse(file.get("expiresAt").asString()))
+            .isEqualTo(OffsetDateTime.parse(file.get("fileExpiresAt").asString()));
+        String query = URI.create(file.get("downloadUrl").asString()).getQuery();
+        assertThat(Long.parseLong(query.substring(4, query.indexOf('&')))).isBetween(1L, 120L);
+      }
+    }
+    assertThat(actions()).containsOnlyOnce("DOWNLOAD_ISSUED");
+    expireExport(export);
+    assertError(getExport(cookie, export), ErrorCode.EXPORT_EXPIRED);
+    assertThat(generationService.purgeExpired()).isOne();
+    assertThat(generationService.purgeExpired()).isZero();
+    assertThat(actions()).containsOnlyOnce("FILE_DELETED");
+  }
+
+  @Test
+  void 대기하다_만료된_정기_작업은_파일을_남기지_않고_재시도도_같은_권한을_확인한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = reserved(owner);
+    due();
+    assertThat(runner.startDue()).isOne();
+    long export = onlyExport();
+    expireExport(export);
+    generationService.generate(export);
+    assertThat(exportStatus(export)).isEqualTo("FAILED");
+    assertThat(exportKey(export)).isNull();
+    assertThat(actions()).endsWith("FAILED");
+    restrict(owner, "PAST_DUE_RESTRICTED");
+    assertError(action(cookie, export, "retry"), ErrorCode.OFFICE_WRITE_RESTRICTED);
+    assertThat(count("export_job")).isOne();
+    assertThat(actions()).doesNotContain("RETRIED");
   }
 
   @Test

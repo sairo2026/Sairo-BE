@@ -54,7 +54,7 @@ public class ExportScheduleService {
   @Transactional
   public ExportScheduleResponse get(StaffPrincipal principal) {
     requireAvailable(principal);
-    return response(principal.officeId());
+    return response(principal);
   }
 
   @Transactional
@@ -65,7 +65,7 @@ public class ExportScheduleService {
     long officeId = principal.officeId();
     if (request.enabled()) {
       stepUpState.require(session);
-      if (writeRestriction.businessDataWriteBlocked(officeId)) {
+      if (schedules.officeClosed(officeId) || writeRestriction.businessDataWriteBlocked(officeId)) {
         throw new BusinessException(ErrorCode.OFFICE_WRITE_RESTRICTED);
       }
     }
@@ -88,12 +88,15 @@ public class ExportScheduleService {
     if (!saved) {
       throw new BusinessException(ErrorCode.VERSION_CONFLICT);
     }
+    if (!request.enabled()) {
+      schedules.cancelPending(officeId, principal.membershipId(), now);
+    }
     schedules.recordEvent(
         officeId,
         principal.membershipId(),
         request.enabled() ? "SCHEDULE_SAVED" : "SCHEDULE_STOPPED",
         now);
-    return response(officeId);
+    return response(principal);
   }
 
   private void requireAvailable(StaffPrincipal principal) {
@@ -103,8 +106,9 @@ public class ExportScheduleService {
     permissions.requireOwner(principal);
   }
 
-  private ExportScheduleResponse response(long officeId) {
-    LastRun lastRun = schedules.findLastRun(officeId).map(this::lastRun).orElse(null);
+  private ExportScheduleResponse response(StaffPrincipal principal) {
+    long officeId = principal.officeId();
+    Optional<Run> latest = schedules.findLastRun(officeId);
     return schedules
         .find(officeId)
         .map(
@@ -118,14 +122,16 @@ public class ExportScheduleService {
                     schedule.scheduledByMembershipId(),
                     schedule.stoppedReason(),
                     schedule.version(),
-                    lastRun))
+                    latest
+                        .map(run -> lastRun(run, schedule, principal.membershipId()))
+                        .orElse(null)))
         .orElseGet(
             () ->
                 new ExportScheduleResponse(
-                    false, false, null, List.of(), null, null, null, 0, lastRun));
+                    false, false, null, List.of(), null, null, null, 0, null));
   }
 
-  private LastRun lastRun(Run run) {
+  private LastRun lastRun(Run run, Schedule schedule, long membershipId) {
     return new LastRun(
         run.exportId(),
         run.status(),
@@ -134,7 +140,13 @@ public class ExportScheduleService {
         TimeRules.toDisplayOffset(run.completedAt()),
         TimeRules.toDisplayOffset(run.fileExpiresAt()),
         run.failureReason(),
-        run.hasFile() && clock.instant().isBefore(run.fileExpiresAt()),
-        run.status().equals("FAILED") || run.status().equals("CANCELLED"));
+        run.status().equals("COMPLETED")
+            && run.hasFile()
+            && clock.instant().isBefore(run.fileExpiresAt()),
+        (run.status().equals("FAILED") || run.status().equals("CANCELLED"))
+            && schedule.enabled()
+            && schedule.scheduledByMembershipId() == membershipId
+            && !schedules.officeClosed(schedule.officeId())
+            && !writeRestriction.businessDataWriteBlocked(schedule.officeId()));
   }
 }

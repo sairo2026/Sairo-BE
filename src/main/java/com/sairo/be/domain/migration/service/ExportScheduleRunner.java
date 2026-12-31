@@ -89,8 +89,12 @@ public class ExportScheduleRunner {
     if (schedule == null) {
       return false;
     }
+    if (schedules.officeClosed(officeId)) {
+      stop(officeId, "OFFICE_CLOSED", now);
+      return false;
+    }
     boolean owner =
-        jobs.activeRole(officeId, schedule.scheduledByMembershipId())
+        jobs.activeRole(officeId, schedule.scheduledByMembershipId(), true)
             .filter("OWNER"::equals)
             .isPresent();
     if (!owner) {
@@ -101,16 +105,16 @@ public class ExportScheduleRunner {
       stop(officeId, "OFFICE_RESTRICTED", now);
       return false;
     }
-    schedules
-        .insertJob(schedule, now, now.plus(ExportService.FILE_RETENTION))
-        .ifPresent(id -> jobs.recordEvent(officeId, id, null, "SCHEDULED", now));
+    var inserted = schedules.insertJob(schedule, now, now.plus(ExportService.FILE_RETENTION));
+    inserted.ifPresent(id -> jobs.recordEvent(officeId, id, null, "SCHEDULED", now));
     schedules.advance(
         officeId, ExportFrequency.valueOf(schedule.frequency()).next(officeId, now), now);
-    return true;
+    return inserted.isPresent();
   }
 
   private void stop(long officeId, String reason, Instant now) {
     if (schedules.stop(officeId, reason, now)) {
+      schedules.cancelPending(officeId, null, now);
       schedules.recordEvent(officeId, null, "SCHEDULE_STOPPED", now);
       notices.stopped(officeId, reason);
     }

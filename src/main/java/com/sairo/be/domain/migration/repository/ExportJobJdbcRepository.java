@@ -44,11 +44,45 @@ public class ExportJobJdbcRepository {
   public record Event(String action, Long actorMembershipId, Instant occurredAt) {}
 
   private static final ObjectMapper MAPPER = JsonMapper.builder().build();
+  // 예약 시각은 중복 실행을 막는 원본에만 있다. 재시도를 거듭해도 같은 사무소의 원본 권한을 따른다.
+  static final String SCHEDULED_JOB =
+      """
+      (CASE WHEN j.scheduled_for IS NOT NULL THEN true
+            WHEN j.retry_of_id IS NULL THEN false
+            ELSE EXISTS (
+              WITH RECURSIVE parents AS (
+                SELECT id, retry_of_id, scheduled_for FROM export_job
+                 WHERE id = j.retry_of_id AND office_id = j.office_id
+                UNION
+                SELECT p.id, p.retry_of_id, p.scheduled_for
+                  FROM export_job p JOIN parents r ON p.id = r.retry_of_id
+                 WHERE p.office_id = j.office_id
+              )
+              SELECT FROM parents WHERE scheduled_for IS NOT NULL
+            ) END)
+      """;
+
+  private static final String VISIBLE_TO_CREATOR =
+      """
+      AND (CAST(:creator AS bigint) IS NULL OR (
+        j.created_by_membership_id = :creator AND j.scope = 'TABLES'
+        AND NOT EXISTS (
+          SELECT FROM jsonb_array_elements_text(j.table_codes) code(value)
+           WHERE NOT EXISTS (
+             SELECT FROM office_export_table_policy p
+              WHERE p.office_id = j.office_id AND p.table_code = code.value
+           )
+        )
+        AND NOT %s
+      ))
+      """
+          .formatted(SCHEDULED_JOB);
+
   private static final String COLUMNS =
       "id, office_id, created_by_membership_id, scope, table_codes::text, status,"
           + " file_object_key, file_expires_at, failure_reason, created_at, archive_grant_id,"
           + " period_from, period_to, coalesce(recheck_permission, false), run_token,"
-          + " scheduled_for IS NOT NULL";
+          + SCHEDULED_JOB;
 
   private static final RowMapper<Row> ROW_MAPPER = ExportJobJdbcRepository::mapRow;
 
@@ -97,7 +131,7 @@ public class ExportJobJdbcRepository {
 
   public Optional<Row> findRetry(long originalId) {
     return jdbcClient
-        .sql("SELECT " + COLUMNS + " FROM export_job WHERE retry_of_id = :id")
+        .sql("SELECT " + COLUMNS + " FROM export_job j WHERE retry_of_id = :id")
         .param("id", originalId)
         .query(ROW_MAPPER)
         .optional();
@@ -105,7 +139,7 @@ public class ExportJobJdbcRepository {
 
   public Optional<Row> findById(long id) {
     return jdbcClient
-        .sql("SELECT " + COLUMNS + " FROM export_job WHERE id = :id")
+        .sql("SELECT " + COLUMNS + " FROM export_job j WHERE id = :id")
         .param("id", id)
         .query(ROW_MAPPER)
         .optional();
@@ -116,7 +150,7 @@ public class ExportJobJdbcRepository {
         .sql(
             "SELECT "
                 + COLUMNS
-                + " FROM export_job WHERE id = :id AND office_id = :officeId AND scope <>"
+                + " FROM export_job j WHERE id = :id AND office_id = :officeId AND scope <>"
                 + " 'ARCHIVE'")
         .param("id", id)
         .param("officeId", officeId)
@@ -176,6 +210,20 @@ public class ExportJobJdbcRepository {
     return activeRole(officeId, membershipId, false);
   }
 
+  public boolean activeSchedule(long officeId, long membershipId, boolean lock) {
+    return jdbcClient
+        .sql(
+            "SELECT true FROM export_schedule WHERE office_id = :office AND enabled"
+                + " AND scheduled_by_membership_id = :member"
+                + " AND EXISTS (SELECT FROM office WHERE id = :office AND closed_at IS NULL)"
+                + (lock ? " FOR SHARE" : ""))
+        .param("office", officeId)
+        .param("member", membershipId)
+        .query(Boolean.class)
+        .optional()
+        .orElse(false);
+  }
+
   public Optional<String> activeRole(long officeId, long membershipId, boolean lock) {
     return jdbcClient
         .sql(
@@ -232,9 +280,9 @@ public class ExportJobJdbcRepository {
   public Optional<Instant> lastCompleted(long officeId, Long creator) {
     return jdbcClient
         .sql(
-            "SELECT coalesce(completed_at, created_at) FROM export_job"
-                + " WHERE office_id = :office AND scope <> 'ARCHIVE' AND status = 'COMPLETED'"
-                + (creator == null ? "" : " AND created_by_membership_id = :creator")
+            "SELECT coalesce(completed_at, created_at) FROM export_job j"
+                + " WHERE office_id = :office AND scope <> 'ARCHIVE' AND status = 'COMPLETED' "
+                + VISIBLE_TO_CREATOR
                 + " ORDER BY created_at DESC, id DESC LIMIT 1")
         .param("office", officeId)
         .param("creator", creator)
@@ -245,9 +293,9 @@ public class ExportJobJdbcRepository {
   public int countPending(long officeId, Long creator) {
     return jdbcClient
         .sql(
-            "SELECT count(*) FROM export_job WHERE office_id = :office AND scope <> 'ARCHIVE'"
-                + " AND status = 'PENDING'"
-                + (creator == null ? "" : " AND created_by_membership_id = :creator"))
+            "SELECT count(*) FROM export_job j WHERE office_id = :office AND scope <> 'ARCHIVE'"
+                + " AND status = 'PENDING' "
+                + VISIBLE_TO_CREATOR)
         .param("office", officeId)
         .param("creator", creator)
         .query(Integer.class)
@@ -260,7 +308,9 @@ public class ExportJobJdbcRepository {
             "SELECT "
                 + COLUMNS
                 + " FROM export_job j WHERE file_object_key IS NOT NULL AND (file_expires_at <="
-                + " :now OR (scheduled_for IS NOT NULL AND "
+                + " :now OR ("
+                + SCHEDULED_JOB
+                + " AND "
                 + ExportScheduleRepository.ENDED_OFFICE.formatted("j")
                 + "))"
                 + " ORDER BY id LIMIT :limit")
@@ -298,12 +348,15 @@ public class ExportJobJdbcRepository {
         == 1;
   }
 
-  public void clearFile(long id, Instant now) {
-    jdbcClient
-        .sql("UPDATE export_job SET file_object_key = NULL, updated_at = :now WHERE id = :id")
-        .param("now", Timestamp.from(now))
-        .param("id", id)
-        .update();
+  public boolean clearFile(long id, Instant now) {
+    return jdbcClient
+            .sql(
+                "UPDATE export_job SET file_object_key = NULL, updated_at = :now"
+                    + " WHERE id = :id AND file_object_key IS NOT NULL")
+            .param("now", Timestamp.from(now))
+            .param("id", id)
+            .update()
+        == 1;
   }
 
   public List<Row> list(
@@ -317,9 +370,10 @@ public class ExportJobJdbcRepository {
         .sql(
             "SELECT "
                 + COLUMNS
-                + " FROM export_job WHERE office_id = :officeId AND scope <> 'ARCHIVE' AND"
-                + " file_expires_at > :now AND status IN (:statuses) AND (CAST(:creator AS BIGINT)"
-                + " IS NULL OR created_by_membership_id = :creator) ORDER BY created_at DESC, id"
+                + " FROM export_job j WHERE office_id = :officeId AND scope <> 'ARCHIVE' AND"
+                + " file_expires_at > :now AND status IN (:statuses) "
+                + VISIBLE_TO_CREATOR
+                + " ORDER BY created_at DESC, id"
                 + " DESC OFFSET :offset LIMIT :limit")
         .param("officeId", officeId)
         .param("now", Timestamp.from(now))
@@ -336,9 +390,9 @@ public class ExportJobJdbcRepository {
     Long total =
         jdbcClient
             .sql(
-                "SELECT count(*) FROM export_job WHERE office_id = :officeId AND scope <> 'ARCHIVE'"
-                    + " AND file_expires_at > :now AND status IN (:statuses) AND (CAST(:creator AS"
-                    + " BIGINT) IS NULL OR created_by_membership_id = :creator)")
+                "SELECT count(*) FROM export_job j WHERE office_id = :officeId AND scope <> 'ARCHIVE'"
+                    + " AND file_expires_at > :now AND status IN (:statuses) "
+                    + VISIBLE_TO_CREATOR)
             .param("officeId", officeId)
             .param("now", Timestamp.from(now))
             .param("statuses", statuses)

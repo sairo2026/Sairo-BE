@@ -786,6 +786,8 @@ class OpenApiDocumentationTest {
           Map.entry(
               "GET /api/archive-grants/{grantId}/documents/exports/{exportId}", Set.of("200")),
           Map.entry("POST /api/import-batches", Set.of("200")),
+          Map.entry("POST /api/import-relations/preview", Set.of("200")),
+          Map.entry("POST /api/import-relations/confirm", Set.of("200")),
           Map.entry("POST /api/bulk-jobs/preview", Set.of("200")),
           Map.entry("POST /api/bulk-jobs", Set.of("201")),
           Map.entry("GET /api/bulk-jobs", Set.of("200")),
@@ -984,6 +986,20 @@ class OpenApiDocumentationTest {
     assertThat(properties(schemas, "GrantStatusResponse")).contains("officeId");
     assertThat(properties(schemas, "ArchiveGrantCreateResponse")).contains("officeId");
     assertThat(properties(schemas, "ExportResponse")).contains("failureReason");
+    assertThat(properties(schemas, "RelationPreview"))
+        .contains(
+            "previewToken",
+            "propertyId",
+            "customerId",
+            "propertyVersion",
+            "customerVersion",
+            "status",
+            "role",
+            "startDate",
+            "endDate",
+            "expiresAt");
+    assertThat(properties(schemas, "RelationResult"))
+        .containsExactlyInAnyOrder("status", "linkId", "customerVersion");
   }
 
   @Test

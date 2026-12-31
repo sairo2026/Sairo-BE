@@ -61,6 +61,16 @@ class LaunchAccessIntegrationTest extends VisitIntegrationTestBase {
   }
 
   @Test
+  void closedIntakeBlocksRelationPreviewAndConfirmation() throws Exception {
+    var owner = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    for (String action : new String[] {"preview", "confirm"}) {
+      assertError(
+          mockMvc.perform(jsonPostAs("/api/import-relations/" + action, "{}", owner)),
+          ErrorCode.FEATURE_NOT_OPEN);
+    }
+  }
+
+  @Test
   void closedSignupDoesNotSendMailOrSmsAndExistingAccountCanLogInAndRecover() throws Exception {
     String email = "launch-check@example.test";
     String emailBody = "{\"email\":\"" + email + "\"}";

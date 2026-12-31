@@ -15,6 +15,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.port.OfficeReturnPeriod;
 import com.sairo.be.global.port.OfficeReturnPeriod.DownloadWindow;
+import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.security.StepUpState;
@@ -60,6 +61,7 @@ public class ExportService {
   private final ExportDispatcher dispatcher;
   private final ObjectStorage objectStorage;
   private final OfficeReturnPeriod returnPeriod;
+  private final OfficeWriteRestriction writeRestriction;
   private final StepUpState stepUpState;
   private final AdvisoryLock advisoryLock;
   private final Clock clock;
@@ -70,6 +72,7 @@ public class ExportService {
       ExportDispatcher dispatcher,
       ObjectStorage objectStorage,
       OfficeReturnPeriod returnPeriod,
+      OfficeWriteRestriction writeRestriction,
       StepUpState stepUpState,
       AdvisoryLock advisoryLock,
       Clock clock) {
@@ -78,6 +81,7 @@ public class ExportService {
     this.dispatcher = dispatcher;
     this.objectStorage = objectStorage;
     this.returnPeriod = returnPeriod;
+    this.writeRestriction = writeRestriction;
     this.stepUpState = stepUpState;
     this.advisoryLock = advisoryLock;
     this.clock = clock;
@@ -143,6 +147,14 @@ public class ExportService {
     if (job.scope().equals("FULL")) {
       stepUpState.require(session);
     }
+    if (job.scheduled()) {
+      if (!jobRepository.activeSchedule(job.officeId(), principal.membershipId(), true)) {
+        throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+      }
+      if (writeRestriction.businessDataWriteBlocked(job.officeId())) {
+        throw new BusinessException(ErrorCode.OFFICE_WRITE_RESTRICTED);
+      }
+    }
     Optional<ExportCreateResponse> started =
         start(principal, job.scope(), job.tableCodes(), job.from(), job.to(), job.id());
     if (started.isPresent()) {
@@ -152,6 +164,7 @@ public class ExportService {
     return started.orElseGet(
         () -> {
           Row existing = jobRepository.findRetry(job.id()).orElseThrow();
+          visible(principal, existing.id());
           return new ExportCreateResponse(
               existing.id(),
               existing.status(),
@@ -172,7 +185,7 @@ public class ExportService {
     if (!current.status().equals(Status.CANCELLED.name())) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    return toResult(current, null, null);
+    return toResult(principal, current, null, null);
   }
 
   @Transactional
@@ -206,7 +219,9 @@ public class ExportService {
             .findByIdAndOffice(exportId, principal.officeId())
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     if (principal.role() != StaffRole.OWNER) {
-      if (job.createdByMembershipId() != principal.membershipId() || job.scope().equals("FULL")) {
+      if (job.scheduled()
+          || job.createdByMembershipId() != principal.membershipId()
+          || job.scope().equals("FULL")) {
         throw new BusinessException(ErrorCode.FORBIDDEN);
       }
       requireAllowed(principal.officeId(), job.tableCodes());
@@ -214,7 +229,8 @@ public class ExportService {
     return job;
   }
 
-  private static ExportResultResponse toResult(Row job, String url, Instant urlExpiresAt) {
+  private ExportResultResponse toResult(
+      StaffPrincipal principal, Row job, String url, Instant urlExpiresAt) {
     return new ExportResultResponse(
         job.id(),
         job.status(),
@@ -226,8 +242,13 @@ public class ExportService {
         job.from(),
         job.to(),
         cancellable(job),
-        retryable(job),
+        retryable(job) && (!job.scheduled() || scheduleRetryAllowed(principal)),
         job.scheduled());
+  }
+
+  private boolean scheduleRetryAllowed(StaffPrincipal principal) {
+    return jobRepository.activeSchedule(principal.officeId(), principal.membershipId(), false)
+        && !writeRestriction.businessDataWriteBlocked(principal.officeId());
   }
 
   private static boolean cancellable(Row job) {
@@ -255,8 +276,17 @@ public class ExportService {
       if (job.scheduled()) {
         stepUpState.require(session);
       }
+      advisoryLock.lockForTransaction(
+          "export-download:" + job.id() + ":" + principal.membershipId());
+      now = clock.instant();
+      if (Duration.between(now, job.fileExpiresAt()).toSeconds() < 1) {
+        throw new BusinessException(ErrorCode.EXPORT_EXPIRED);
+      }
       DownloadWindow window =
           returnPeriod.downloadWindow(principal.officeId(), now, DOWNLOAD_URL_VALIDITY);
+      if (job.fileExpiresAt().isBefore(window.expiresAt())) {
+        window = new DownloadWindow(now, job.fileExpiresAt(), true);
+      }
       try {
         url = window.issueNoStoreUrl(objectStorage, job.fileObjectKey());
       } catch (IllegalArgumentException e) {
@@ -265,7 +295,7 @@ public class ExportService {
       urlExpiresAt = window.expiresAt();
       recordDownload(principal, job.id(), now);
     }
-    return toResult(job, url, urlExpiresAt);
+    return toResult(principal, job, url, urlExpiresAt);
   }
 
   @Transactional
@@ -286,6 +316,9 @@ public class ExportService {
             (long) pageQuery.page() * pageQuery.size(),
             pageQuery.size());
     long total = jobRepository.count(principal.officeId(), creator, names, now);
+    boolean scheduledRetry =
+        rows.stream().anyMatch(row -> row.scheduled() && retryable(row))
+            && scheduleRetryAllowed(principal);
     return PageResponse.of(
         rows.stream()
             .map(
@@ -301,7 +334,7 @@ public class ExportService {
                         row.to(),
                         row.failureReason(),
                         cancellable(row),
-                        retryable(row),
+                        retryable(row) && (!row.scheduled() || scheduledRetry),
                         row.createdByMembershipId(),
                         row.scheduled()))
             .toList(),
