@@ -589,6 +589,7 @@ public class BillingQueryRepository {
 
   private static boolean hasLaunchRenewalConsent(
       JdbcClient jdbc, UUID contractId, Long invoiceConsentId) {
+    // 발행 전에는 철회를 포함한 최신 구매 동의를 보고, 발행 후에는 청구서에 고정한 전환 동의를 확인한다.
     return Boolean.TRUE.equals(
         jdbc.sql(
                 """
@@ -607,7 +608,11 @@ public class BillingQueryRepository {
                       AND (
                         c.purchase_consent_id = CAST(:invoiceConsent AS bigint)
                         OR (CAST(:invoiceConsent AS bigint) IS NULL
-                            AND c.recorded_at >= card.billing_key_registered_at))
+                            AND c.recorded_at >= card.billing_key_registered_at
+                            AND (SELECT x.agreed AND x.id = c.purchase_consent_id
+                                   FROM subscription_purchase_consent x
+                                  WHERE x.subscription_id = b.subscription_id
+                                  ORDER BY x.id DESC LIMIT 1)))
                       AND c.recorded_at >= b.free_period_ends_at - INTERVAL '720 hours'
                       AND c.recorded_at < b.free_period_ends_at
                       AND c.statement_version IN ('FLAT_RATE_PAID_RECONSENT_V1', 'LAUNCH_RENEWAL_CONSENT_V2')
