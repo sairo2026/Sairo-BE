@@ -115,15 +115,12 @@ public class InvoiceIssuer {
 
   public record RetryPeriod(Instant startsAt, Instant endsAt) {}
 
-  public Optional<RetryPeriod> retryPeriod(Subscription subscription) {
+  public RetryPeriod retryPeriod(Subscription subscription, Instant now) {
     return newestUnpaid(subscription)
         .map(
             invoice ->
-                new RetryPeriod(invoice.getBillingPeriodStart(), invoice.getBillingPeriodEnd()));
-  }
-
-  public boolean hasUnpaidInvoice(Subscription subscription) {
-    return newestUnpaid(subscription).isPresent();
+                new RetryPeriod(invoice.getBillingPeriodStart(), invoice.getBillingPeriodEnd()))
+        .orElseGet(() -> new RetryPeriod(now, BillingPeriods.boundary(now, 1)));
   }
 
   private Optional<BillingInvoice> newestUnpaid(Subscription subscription) {
