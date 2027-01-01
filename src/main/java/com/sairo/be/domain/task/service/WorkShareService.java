@@ -209,7 +209,7 @@ public class WorkShareService {
         notifyShared(principal, member, "TASK", task.taskId());
       }
     }
-    return new SharedTaskResult(task, List.copyOf(all));
+    return new SharedTaskResult(task.withoutImportance(), List.copyOf(all));
   }
 
   private void requireShareable(StaffPrincipal principal, List<Long> members) {

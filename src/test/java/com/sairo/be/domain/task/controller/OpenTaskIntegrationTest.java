@@ -303,7 +303,8 @@ class OpenTaskIntegrationTest extends CustomerIntegrationTestBase {
             "assignedByName",
             "assignedAt",
             "originMembershipId",
-            "originName");
+            "originName",
+            "importance");
     assertThat(openRows(id)).isZero();
   }
 

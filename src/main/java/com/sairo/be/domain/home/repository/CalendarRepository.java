@@ -67,7 +67,8 @@ public class CalendarRepository {
       String title,
       String status,
       long memberId,
-      boolean done) {}
+      boolean done,
+      String taskKind) {}
 
   private static final String SEOUL = " AT TIME ZONE 'Asia/Seoul')";
   private static final String CONTRACT_OPEN =
@@ -165,7 +166,8 @@ public class CalendarRepository {
                     rs.getString("title"),
                     rs.getString("status"),
                     rs.getLong("member"),
-                    rs.getBoolean("done")))
+                    rs.getBoolean("done"),
+                    rs.getString("task_kind")))
         .list();
   }
 
@@ -203,7 +205,9 @@ public class CalendarRepository {
         + source.member()
         + " AS member, "
         + source.done()
-        + " AS done FROM "
+        + " AS done, "
+        + (kind == Kind.TASK ? "t.task_kind::text" : "NULL::text")
+        + " AS task_kind FROM "
         + source.from()
         + source.where()
         + seek

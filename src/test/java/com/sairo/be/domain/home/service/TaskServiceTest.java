@@ -29,6 +29,7 @@ import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.MemberDisplayNames;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.PageQuery;
+import com.sairo.be.global.support.TaskKinds;
 import com.sairo.be.global.support.WorkAssignmentEvents;
 import com.sairo.be.global.support.WorkHandoffSwitch;
 import java.time.Clock;
@@ -66,6 +67,7 @@ class TaskServiceTest {
           mock(WorkAssignmentEvents.class),
           mock(MemberDisplayNames.class),
           mock(IdempotentRequests.class),
+          new TaskKinds(false),
           new WorkHandoffSwitch(true),
           false,
           Clock.fixed(NOW, ZoneOffset.UTC));
@@ -101,7 +103,9 @@ class TaskServiceTest {
         null,
         NOW,
         NOW,
-        1L);
+        1L,
+        null,
+        2);
   }
 
   private static JsonNode body(long assignee, String extra) {

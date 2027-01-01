@@ -146,7 +146,18 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
   void 배포하는_검증_SQL은_권한과_열과_색인이_맞을_때만_통과한다() throws Exception {
     for (String name :
         List.of(
-            "139", "140", "141", "142", "143-index", "143", "144", "145", "151", "152", "153")) {
+            "139",
+            "140",
+            "141",
+            "142",
+            "143-index",
+            "143",
+            "144",
+            "145",
+            "151",
+            "152",
+            "153",
+            "154")) {
       assertThat(verified(DEPLOYED.resolve("verify-v" + name + ".sql"))).as(name).isTrue();
     }
     admin("GRANT UPDATE (status) ON public.bulk_job TO " + OPERATOR);
@@ -294,6 +305,7 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     rebuild("build-v145.sql", 2, "verify-v145.sql");
     rebuild("build-v151.sql", 11, "verify-v151.sql");
     rebuild("build-v153.sql", 2, "verify-v153.sql");
+    rebuild("build-v154.sql", 2, "verify-v154.sql");
   }
 
   private void rebuild(String script, int expected, String verification) throws Exception {

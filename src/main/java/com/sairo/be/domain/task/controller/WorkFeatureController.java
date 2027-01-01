@@ -3,6 +3,7 @@ package com.sairo.be.domain.task.controller;
 import com.sairo.be.domain.task.dto.response.WorkFeaturesResponse;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
+import com.sairo.be.global.support.TaskKinds;
 import com.sairo.be.global.support.WorkHandoffSwitch;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -21,6 +22,7 @@ public class WorkFeatureController {
   private final boolean unclassifiedPropertyEnabled;
   private final boolean inquiryEnabled;
   private final boolean taskCreateRetry;
+  private final TaskKinds taskKinds;
   private final WorkHandoffSwitch handoff;
 
   public WorkFeatureController(
@@ -29,11 +31,13 @@ public class WorkFeatureController {
           boolean unclassifiedPropertyEnabled,
       @Value("${sairo.customer.inquiry-enabled:false}") boolean inquiryEnabled,
       @Value("${sairo.task.create-retry-enabled:false}") boolean taskCreateRetry,
+      TaskKinds taskKinds,
       WorkHandoffSwitch handoff) {
     this.quickRecordEnabled = quickRecordEnabled;
     this.unclassifiedPropertyEnabled = unclassifiedPropertyEnabled;
     this.inquiryEnabled = inquiryEnabled;
     this.taskCreateRetry = taskCreateRetry;
+    this.taskKinds = taskKinds;
     this.handoff = handoff;
   }
 
@@ -64,6 +68,12 @@ public class WorkFeatureController {
         false,
         false,
         false,
+        true,
+        false,
+        true,
+        true,
+        taskKinds.siteVisitEnabled(),
+        true,
         false,
         handoff.enabled(),
         taskCreateRetry,
