@@ -80,19 +80,25 @@ public class ImportDuplicateClassifier {
   }
 
   private static Set<String> customerKeys(NormalizedRow row) {
-    String name = compact(row.values().get(ImportTargetFields.CUSTOMER_NAME));
     Set<String> keys = new LinkedHashSet<>();
-    if (name.isEmpty()) {
-      return keys;
-    }
-    for (String field :
-        List.of(ImportTargetFields.CUSTOMER_PHONE, ImportTargetFields.CUSTOMER_SECONDARY_PHONE)) {
-      String phone = digits(row.values().get(field));
-      if (!phone.isEmpty()) {
-        keys.add(customerKey(name, phone));
-      }
+    for (CustomerImportRepository.ContactKey key : contactKeys(row)) {
+      keys.add(customerKey(key.normalizedName(), key.phoneDigits()));
     }
     return keys;
+  }
+
+  static List<CustomerImportRepository.ContactKey> contactKeys(NormalizedRow row) {
+    String name = compact(row.values().get(ImportTargetFields.CUSTOMER_NAME));
+    if (name.isEmpty()) {
+      return List.of();
+    }
+    return List.of(ImportTargetFields.CUSTOMER_PHONE, ImportTargetFields.CUSTOMER_SECONDARY_PHONE)
+        .stream()
+        .map(field -> digits(row.values().get(field)))
+        .filter(phone -> !phone.isEmpty())
+        .distinct()
+        .map(phone -> new CustomerImportRepository.ContactKey(name, phone))
+        .toList();
   }
 
   private Map<String, Long> loadLinked(

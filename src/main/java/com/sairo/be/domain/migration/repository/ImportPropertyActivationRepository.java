@@ -37,6 +37,18 @@ public class ImportPropertyActivationRepository {
       String registrationStage,
       String reason,
       boolean undoable) {
+    public Row notUndoable() {
+      return new Row(
+          propertyId,
+          version,
+          name,
+          address,
+          managingMembershipId,
+          registrationStage,
+          reason,
+          false);
+    }
+
     @Override
     public String toString() {
       return "Row[redacted]";
@@ -56,11 +68,12 @@ public class ImportPropertyActivationRepository {
         .single();
   }
 
-  public List<Row> list(long office, long batch, PageQuery page) {
+  public List<Row> list(long office, long member, long batch, PageQuery page) {
     return jdbc.sql(
             """
             SELECT p.id, p.version, p.name, p.address, p.managing_membership_id, p.registration_stage,
                    CASE WHEN p.registration_stage = 'ACTIVE' THEN NULL
+                        WHEN NOT %1$s THEN 'MANAGER_UNAVAILABLE'
                         WHEN nullif(btrim(p.address), '') IS NULL THEN 'ADDRESS_REQUIRED'
                         WHEN NOT EXISTS (SELECT 1 FROM office_membership m JOIN app_user u ON u.id = m.user_id
                             WHERE m.office_id = p.office_id AND m.id = p.managing_membership_id
@@ -70,10 +83,18 @@ public class ImportPropertyActivationRepository {
                    p.registration_stage = 'ACTIVE'
                      AND coalesce(CAST(l.saved_values->'activation'->>'version' AS bigint) = p.version,
                                   false)
+                     AND %2$s
             """
+                    .formatted(
+                        PropertyEditorSql.editable("true", "true"),
+                        PropertyEditorSql.editable(
+                            "NOT (l.saved_values->'activation'->'fields'"
+                                + " @> CAST('[\"managingMembershipId\"]' AS jsonb))",
+                            "true"))
                 + LINKED
                 + " ORDER BY l.id LIMIT :size OFFSET :offset")
         .param("office", office)
+        .param("member", member)
         .param("batch", batch)
         .param("size", page.size())
         .param("offset", (long) page.page() * page.size())
@@ -91,21 +112,34 @@ public class ImportPropertyActivationRepository {
         .list();
   }
 
-  public record Filled(long version, List<String> fields) {}
+  public record Filled(long version, List<String> fields, String previousAddress) {
+    @Override
+    public String toString() {
+      return "Filled[redacted]";
+    }
+  }
 
   public void recordActivation(
-      long office, long batch, long property, long version, List<String> fields) {
+      long office,
+      long batch,
+      long property,
+      long version,
+      List<String> fields,
+      String previousAddress) {
     jdbc.sql(
             """
             UPDATE import_record_link
                SET saved_values = coalesce(saved_values, CAST('{}' AS jsonb)) || jsonb_build_object(
-                     'activation', jsonb_build_object('version', CAST(:version AS bigint),
-                       'fields', to_jsonb(string_to_array(:fields, ','))))
+                     'activation', jsonb_strip_nulls(jsonb_build_object(
+                       'version', CAST(:version AS bigint),
+                       'fields', to_jsonb(string_to_array(:fields, ',')),
+                       'address', CAST(:address AS text))))
              WHERE office_id = :office AND batch_id = :batch AND source_type = 'PROPERTY'
                AND target_entity_type = 'PROPERTY' AND target_entity_id = :property
             """)
         .param("version", version)
         .param("fields", String.join(",", fields))
+        .param("address", previousAddress)
         .param("office", office)
         .param("batch", batch)
         .param("property", property)
@@ -130,7 +164,8 @@ public class ImportPropertyActivationRepository {
     return jdbc.sql(
             """
             SELECT CAST(l.saved_values->'activation'->>'version' AS bigint),
-                   ARRAY(SELECT jsonb_array_elements_text(l.saved_values->'activation'->'fields'))
+                   ARRAY(SELECT jsonb_array_elements_text(l.saved_values->'activation'->'fields')),
+                   l.saved_values->'activation'->>'address'
               FROM import_record_link l
              WHERE l.office_id = :office AND l.batch_id = :batch AND l.source_type = 'PROPERTY'
                AND l.target_entity_type = 'PROPERTY' AND l.target_entity_id = :property
@@ -140,7 +175,9 @@ public class ImportPropertyActivationRepository {
         .param("batch", batch)
         .param("property", property)
         .query(
-            (rs, pos) -> new Filled(rs.getLong(1), List.of((String[]) rs.getArray(2).getArray())))
+            (rs, pos) ->
+                new Filled(
+                    rs.getLong(1), List.of((String[]) rs.getArray(2).getArray()), rs.getString(3)))
         .optional();
   }
 

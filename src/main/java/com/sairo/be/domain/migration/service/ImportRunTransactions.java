@@ -1,6 +1,7 @@
 package com.sairo.be.domain.migration.service;
 
 import com.sairo.be.domain.contract.service.ContractImportService;
+import com.sairo.be.domain.customer.repository.CustomerImportRepository;
 import com.sairo.be.domain.customer.service.CustomerImportService;
 import com.sairo.be.domain.migration.entity.ImportBatch;
 import com.sairo.be.domain.migration.entity.ImportRecordLink;
@@ -18,6 +19,7 @@ import com.sairo.be.domain.property.service.PropertyImportService.ImportedOffer;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
@@ -67,6 +69,12 @@ public class ImportRunTransactions {
     }
     for (CustomerRow row : rows) {
       managers.requireUnchanged(batch.getOfficeId(), row.normalized());
+    }
+    if (lockSameCustomer(batch.getOfficeId(), rows.stream().map(CustomerRow::normalized).toList())
+        .isPresent()) {
+      return false;
+    }
+    for (CustomerRow row : rows) {
       createAndRecord(principal, batch, sourceSystem, row.normalized(), row.number(), false, null);
     }
     requireWritable(principal, batch);
@@ -99,6 +107,7 @@ public class ImportRunTransactions {
   private final PropertyManagerLinker managers;
   private final OfficeMembershipLock officeLock;
   private final ContractImportLinker contractLinker;
+  private final AdvisoryLock advisoryLock;
 
   public ImportRunTransactions(
       ImportPermissions permissions,
@@ -115,7 +124,8 @@ public class ImportRunTransactions {
       ImportLinkJdbcRepository links,
       PropertyManagerLinker managers,
       OfficeMembershipLock officeLock,
-      ContractImportLinker contractLinker) {
+      ContractImportLinker contractLinker,
+      AdvisoryLock advisoryLock) {
     this.permissions = permissions;
     this.batchRepository = batchRepository;
     this.linkRepository = linkRepository;
@@ -131,6 +141,7 @@ public class ImportRunTransactions {
     this.managers = managers;
     this.officeLock = officeLock;
     this.contractLinker = contractLinker;
+    this.advisoryLock = advisoryLock;
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -151,6 +162,11 @@ public class ImportRunTransactions {
     Optional<ImportRecordLink> existing =
         linkRepository.findByOfficeIdAndSourceSystemAndSourceTypeAndSourceId(
             batch.getOfficeId(), sourceSystem, type, sourceId);
+    if (existing.isPresent() && !targetExists(batch, existing.get().getTargetEntityId())) {
+      existing =
+          linkRepository.findByOfficeIdAndSourceSystemAndSourceTypeAndSourceId(
+              batch.getOfficeId(), sourceSystem, type, sourceId);
+    }
     if (existing.isPresent()) {
       saveResult(
           batch,
@@ -166,19 +182,22 @@ public class ImportRunTransactions {
     if (type == ImportTargetType.PROPERTY) {
       managers.requireRecoveryChoice(batch.getOfficeId(), normalized, managingMembershipId);
     }
-    if (type == ImportTargetType.CONTRACT) {
-      Optional<Long> same = contractLinker.lockSameContract(batch.getOfficeId(), normalized);
-      if (same.isPresent()) {
-        saveResult(
-            batch,
-            rowNumber,
-            ImportRowOutcome.SKIPPED,
-            null,
-            ImportSkipReason.DUPLICATE_EXISTING,
-            same.get(),
-            resultRecorded);
-        return RowDisposition.LINKED;
-      }
+    Optional<Long> same =
+        switch (type) {
+          case CONTRACT -> contractLinker.lockSameContract(batch.getOfficeId(), normalized);
+          case CUSTOMER -> lockSameCustomer(batch.getOfficeId(), List.of(normalized));
+          case PROPERTY -> Optional.empty();
+        };
+    if (same.isPresent()) {
+      saveResult(
+          batch,
+          rowNumber,
+          ImportRowOutcome.SKIPPED,
+          null,
+          ImportSkipReason.DUPLICATE_EXISTING,
+          same.get(),
+          resultRecorded);
+      return RowDisposition.LINKED;
     }
     return createAndRecord(
         principal,
@@ -188,6 +207,42 @@ public class ImportRunTransactions {
         rowNumber,
         resultRecorded,
         managingMembershipId);
+  }
+
+  private boolean targetExists(ImportBatch batch, Long targetId) {
+    return !batches
+        .lockCancellationTargets(batch.getOfficeId(), batch.getTargetType(), List.of(targetId))
+        .isEmpty();
+  }
+
+  private Optional<Long> lockSameCustomer(long officeId, List<NormalizedRow> rows) {
+    List<CustomerImportRepository.ContactKey> keys =
+        rows.stream().flatMap(row -> ImportDuplicateClassifier.contactKeys(row).stream()).toList();
+    if (keys.isEmpty()) {
+      return Optional.empty();
+    }
+    advisoryLock.lockDistinctForTransaction(
+        keys.stream()
+            .map(
+                key ->
+                    "import-customer:"
+                        + officeId
+                        + ":"
+                        + key.normalizedName()
+                        + "|"
+                        + key.phoneDigits())
+            .toList());
+    return customerImportService
+        .findExistingMatches(
+            officeId,
+            keys.stream()
+                .map(CustomerImportRepository.ContactKey::normalizedName)
+                .distinct()
+                .toList(),
+            keys)
+        .stream()
+        .map(CustomerImportService.ExistingMatch::customerId)
+        .findFirst();
   }
 
   private RowDisposition createAndRecord(
@@ -215,7 +270,7 @@ public class ImportRunTransactions {
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
-  public void recordSkipped(
+  public boolean recordSkipped(
       StaffPrincipal principal,
       ImportBatch batch,
       int rowNumber,
@@ -225,12 +280,16 @@ public class ImportRunTransactions {
       Instant generation) {
     requireOwnedExecution(batch.getId(), generation);
     requireWritable(principal, batch);
+    if (matchedEntityId != null && !targetExists(batch, matchedEntityId)) {
+      return false;
+    }
     saveResult(
         batch, rowNumber, ImportRowOutcome.SKIPPED, null, reason, matchedEntityId, resultRecorded);
+    return true;
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
-  public void recordFailure(
+  public ImportRowOutcome recordFailure(
       StaffPrincipal principal,
       ImportBatch batch,
       int rowNumber,
@@ -239,7 +298,15 @@ public class ImportRunTransactions {
       Instant generation) {
     requireOwnedExecution(batch.getId(), generation);
     requireWritable(principal, batch);
-    saveResult(batch, rowNumber, ImportRowOutcome.FAILED, reason, null, null, resultRecorded);
+    Optional<ImportRowOutcome> saved =
+        rowResultRepository
+            .findByBatchIdAndSourceRowNumber(batch.getId(), rowNumber)
+            .map(ImportRowResult::getResult);
+    if (saved.isPresent() && saved.get() != ImportRowOutcome.FAILED) {
+      return saved.get();
+    }
+    saveResult(batch, rowNumber, ImportRowOutcome.FAILED, reason, null, null, saved.isPresent());
+    return ImportRowOutcome.FAILED;
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)

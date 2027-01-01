@@ -415,7 +415,11 @@ public class BulkJobRepository {
   }
 
   public List<ReasonCount> activationReasons(
-      long officeId, List<VersionedId> targets, boolean managerAvailable) {
+      long officeId,
+      long membershipId,
+      boolean importing,
+      List<VersionedId> targets,
+      boolean managerAvailable) {
     return jdbc.sql(
             """
             SELECT reason, count(*) FROM (
@@ -424,6 +428,7 @@ public class BulkJobRepository {
                        WHEN p.version <> target.version THEN 'VERSION_CONFLICT'
                        WHEN p.deleted_at IS NOT NULL THEN 'PROPERTY_ARCHIVED'
                        WHEN p.registration_stage = 'ACTIVE' THEN 'ALREADY_ACTIVE'
+                       WHEN NOT %s THEN 'MANAGER_UNAVAILABLE'
                        WHEN p.managing_membership_id IS NULL AND NOT :managerAvailable
                          THEN 'MANAGER_UNAVAILABLE'
                        WHEN nullif(btrim(p.address), '') IS NULL THEN 'ADDRESS_REQUIRED'
@@ -438,8 +443,11 @@ public class BulkJobRepository {
                      AS target(id, version)
                 LEFT JOIN property p ON p.id = target.id AND p.office_id = :office
             ) judged GROUP BY reason ORDER BY reason
-            """)
+            """
+                .formatted(PropertyEditorSql.editable("true", ":importing")))
         .param("office", officeId)
+        .param("member", membershipId)
+        .param("importing", importing)
         .param("managerAvailable", managerAvailable)
         .param("ids", array(targets.stream().map(VersionedId::id).toList()))
         .param("versions", array(targets.stream().map(VersionedId::version).toList()))

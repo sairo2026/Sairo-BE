@@ -63,14 +63,17 @@ public class ImportReconciliationService {
   public ImportReconciliationResponse report(StaffPrincipal principal, Long batchId) {
     ImportBatch batch = guard.find(principal.officeId(), batchId);
     long total = batch.getRowCount() == null ? 0 : batch.getRowCount();
-    if (batch.getExecutedAt() == null) {
-      return new ImportReconciliationResponse(
-          false, false, new Rows(total, 0, 0, 0, total), 0, List.of(), List.of(), null);
-    }
     long succeeded = count(batchId, ImportRowOutcome.SUCCEEDED);
     long failed = count(batchId, ImportRowOutcome.FAILED);
     long skipped = count(batchId, ImportRowOutcome.SKIPPED);
     long saved = linkRepository.countByBatch(batchId);
+    Rows rows =
+        new Rows(
+            total, succeeded, failed, skipped, Math.max(0, total - succeeded - failed - skipped));
+    if (batch.getExecutedAt() == null) {
+      return new ImportReconciliationResponse(
+          false, false, rows, saved, List.of(), List.of(), null);
+    }
     List<ContractGroup> contracts =
         batch.getTargetType() == ImportTargetType.CONTRACT ? contracts(batch) : List.of();
     List<OfferGroup> offers = List.of();
@@ -95,14 +98,7 @@ public class ImportReconciliationService {
                         group.sourceRows() == group.savedContracts()
                             && group.source().equals(group.saved()));
     return new ImportReconciliationResponse(
-        true,
-        matched,
-        new Rows(
-            total, succeeded, failed, skipped, Math.max(0, total - succeeded - failed - skipped)),
-        saved,
-        contracts,
-        offers,
-        managers);
+        true, matched, rows, saved, contracts, offers, managers);
   }
 
   private List<OfferGroup> offers(long batchId, Map<String, Source> sources) {

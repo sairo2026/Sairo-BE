@@ -109,6 +109,8 @@ public class BulkJobService {
             : repository
                 .activationReasons(
                     principal.officeId(),
+                    principal.membershipId(),
+                    plan.batchId() != null,
                     plan.targets(),
                     managerAvailable(principal, request.managingMembershipId()))
                 .stream()

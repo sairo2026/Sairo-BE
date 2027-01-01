@@ -30,40 +30,55 @@ public class WorkEditService {
   /** 소속 공유 잠금과 대상 행 잠금을 획득한 뒤 현재 담당·공유를 다시 확인한다. */
   public void requireEditor(
       StaffPrincipal actor, String type, long targetId, Long manager, boolean manage) {
-    boolean allowed =
-        jdbc.sql(
-                """
-                SELECT EXISTS (
-                  SELECT FROM office_membership m JOIN app_user u ON u.id = m.user_id
-                  WHERE m.office_id = :office AND m.id = :member AND m.user_id = :user
-                    AND m.status = 'APPROVED' AND u.account_status = 'ACTIVE'
-                    AND (m.role = 'OWNER' OR (m.role = 'AGENT' AND (
-                      :assigned OR (:unassigned AND :type = 'PROPERTY' AND EXISTS (
-                        SELECT FROM entity_lifecycle_event e
-                        WHERE e.office_id = m.office_id AND e.entity_type = 'PROPERTY'
-                          AND e.property_id = :id AND e.event_type = 'CREATED'
-                          AND e.recorded_by_membership_id = m.id
-                      )) OR (:editOnly AND EXISTS (
-                        SELECT FROM work_share s
-                        WHERE s.office_id = m.office_id AND s.target_type = :type
-                          AND s.target_id = :id AND s.membership_id = m.id
-                      ))
-                    )))
-                )
-                """)
-            .param("office", actor.officeId())
-            .param("member", actor.membershipId())
-            .param("user", actor.userId())
-            .param("type", type)
-            .param("id", targetId)
-            .param("assigned", actor.membershipId().equals(manager))
-            .param("unassigned", manager == null)
-            .param("editOnly", !manage)
-            .query(Boolean.class)
-            .single();
-    if (!allowed) {
+    if (!canEdit(actor, type, targetId, manager, manage, false)) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
+  }
+
+  public boolean canEditProperty(
+      StaffPrincipal actor, long propertyId, Long manager, boolean manage, boolean importing) {
+    return canEdit(actor, "PROPERTY", propertyId, manager, manage, importing);
+  }
+
+  private boolean canEdit(
+      StaffPrincipal actor,
+      String type,
+      long targetId,
+      Long manager,
+      boolean manage,
+      boolean importing) {
+    return jdbc.sql(
+            """
+            SELECT EXISTS (
+              SELECT FROM office_membership m JOIN app_user u ON u.id = m.user_id
+              WHERE m.office_id = :office AND m.id = :member AND m.user_id = :user
+                AND m.status = 'APPROVED' AND u.account_status = 'ACTIVE'
+                AND (m.role = 'OWNER' OR (m.role = 'AGENT' AND (
+                  :assigned OR (:editOnly AND EXISTS (
+                    SELECT FROM work_share s
+                    WHERE s.office_id = m.office_id AND s.target_type = :type
+                      AND s.target_id = :id AND s.membership_id = m.id
+                  ))
+                )) OR ((m.role = 'AGENT' OR (m.role = 'DEPUTY' AND :importing))
+                  AND :unassigned AND :type = 'PROPERTY' AND EXISTS (
+                    SELECT FROM entity_lifecycle_event e
+                    WHERE e.office_id = m.office_id AND e.entity_type = 'PROPERTY'
+                      AND e.property_id = :id AND e.event_type = 'CREATED'
+                      AND e.recorded_by_membership_id = m.id
+                  )))
+            )
+            """)
+        .param("office", actor.officeId())
+        .param("member", actor.membershipId())
+        .param("user", actor.userId())
+        .param("type", type)
+        .param("id", targetId)
+        .param("assigned", actor.membershipId().equals(manager))
+        .param("unassigned", manager == null)
+        .param("editOnly", !manage)
+        .param("importing", importing)
+        .query(Boolean.class)
+        .single();
   }
 
   public void record(

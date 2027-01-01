@@ -2,6 +2,7 @@ package com.sairo.be.domain.migration.service;
 
 import com.sairo.be.domain.migration.entity.ImportBatch;
 import com.sairo.be.domain.migration.entity.ImportBatchStatus;
+import com.sairo.be.domain.migration.entity.ImportRowOutcome;
 import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.domain.migration.repository.ImportBatchRepository;
 import com.sairo.be.domain.migration.repository.ImportRowCorrectionJdbcRepository;
@@ -259,15 +260,15 @@ public class ImportRunService {
       return;
     }
     ImportDuplicateClassifier.Judgement judgement = session.judge(normalized);
-    if (judgement.skipped()) {
-      transactions.recordSkipped(
-          principal,
-          batch,
-          row.rowNumber(),
-          judgement.reason(),
-          judgement.matchedEntityId(),
-          resultRecorded,
-          generation);
+    if (judgement.skipped()
+        && transactions.recordSkipped(
+            principal,
+            batch,
+            row.rowNumber(),
+            judgement.reason(),
+            judgement.matchedEntityId(),
+            resultRecorded,
+            generation)) {
       return;
     }
     try {
@@ -302,13 +303,17 @@ public class ImportRunService {
           row.rowNumber(),
           e.getClass().getSimpleName(),
           LogMasking.sqlState(e));
-      transactions.recordFailure(
-          principal,
-          batch,
-          row.rowNumber(),
-          "SAVE_ERROR: 저장 중 오류가 발생했습니다.",
-          resultRecorded,
-          generation);
+      ImportRowOutcome saved =
+          transactions.recordFailure(
+              principal,
+              batch,
+              row.rowNumber(),
+              "SAVE_ERROR: 저장 중 오류가 발생했습니다.",
+              resultRecorded,
+              generation);
+      if (saved == ImportRowOutcome.SUCCEEDED) {
+        session.markCreated(normalized);
+      }
     }
   }
 

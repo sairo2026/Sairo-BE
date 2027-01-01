@@ -49,6 +49,21 @@ public class AdvisoryLock {
         .listOfRows();
   }
 
+  public void lockDistinctForTransaction(Collection<String> keys) {
+    jdbcClient
+        .sql(
+            """
+            SELECT pg_advisory_xact_lock(ordered.hash) FROM (
+              SELECT DISTINCT hashtextextended(wanted.key, 0) AS hash
+                FROM unnest(CAST(:keys AS text[])) AS wanted(key)
+               ORDER BY hash OFFSET 0
+            ) ordered
+            """)
+        .param("keys", keys.toArray(String[]::new))
+        .query()
+        .listOfRows();
+  }
+
   public void lockAllForTransaction(Collection<String> keys) {
     List<Long> hashes = new ArrayList<>();
     for (String key : keys) {

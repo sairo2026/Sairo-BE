@@ -94,9 +94,12 @@ public class ImportPropertyActivationService {
       return new Page(
           properties.approvedOwner(office), 0, 0, page.page(), page.size(), 0, false, List.of());
     }
-    requireFinished(batch);
+    requireFinished(batch, true);
     var counts = repository.counts(office, batchId);
     long total = counts.active() + counts.drafts();
+    List<Row> rows = repository.list(office, principal.membershipId(), batchId, page);
+    Set<Long> inUse =
+        imported.referenced(rows.stream().filter(Row::undoable).map(Row::propertyId).toList());
     return new Page(
         properties.approvedOwner(office),
         counts.active(),
@@ -105,7 +108,9 @@ public class ImportPropertyActivationService {
         page.size(),
         total,
         ((long) page.page() + 1) * page.size() < total,
-        repository.list(office, batchId, page));
+        rows.stream()
+            .map(row -> inUse.contains(row.propertyId()) ? row.notUndoable() : row)
+            .toList());
   }
 
   @FunctionalInterface
@@ -126,7 +131,8 @@ public class ImportPropertyActivationService {
           var result =
               commands.activateImported(principal, id, row, confirm, confirm ? null : selected);
           if ("ACTIVATED".equals(result.status())) {
-            repository.recordActivation(office, batchId, id, result.version(), result.filled());
+            repository.recordActivation(
+                office, batchId, id, result.version(), result.filled(), result.previousAddress());
           }
           return result;
         });
@@ -151,6 +157,7 @@ public class ImportPropertyActivationService {
                   row.get("version").longValue(),
                   filled.map(Filled::version).orElse(null),
                   filled.map(Filled::fields).orElse(List.of()),
+                  filled.map(Filled::previousAddress).orElse(null),
                   confirm);
           if ("RESTORED".equals(result.status())) {
             repository.clearActivation(office, batchId, id);
@@ -160,7 +167,7 @@ public class ImportPropertyActivationService {
   }
 
   private Result change(
-      StaffPrincipal principal, long batchId, JsonNode body, boolean needsConsent, Change change) {
+      StaffPrincipal principal, long batchId, JsonNode body, boolean activating, Change change) {
     boolean confirm = body.get("confirm").booleanValue();
     List<Item> results = new ArrayList<>();
     for (JsonNode row : body.get("items")) {
@@ -170,14 +177,16 @@ public class ImportPropertyActivationService {
             transactions.execute(
                 tx -> {
                   long office = principal.officeId();
-                  requireFinished(guard.lock(office, batchId));
-                  guard.requireNotManagedBySupport(batchId);
+                  guard.requirePermission(principal, batchId);
+                  ImportBatch batch = guard.lock(office, batchId);
                   officeLock.lockShared(office);
                   guard.requirePermission(principal, batchId);
+                  requireFinished(batch, !activating);
+                  guard.requireNotManagedBySupport(batchId);
                   if (writeRestriction.businessDataWriteBlocked(office)) {
                     throw new BusinessException(ErrorCode.OFFICE_WRITE_RESTRICTED);
                   }
-                  if (needsConsent) {
+                  if (activating) {
                     consent.requireWriteAllowed(office, CUSTOMER_DATA_SAVE);
                   }
                   if (!repository.contains(office, batchId, id)) {
@@ -201,10 +210,11 @@ public class ImportPropertyActivationService {
     return new Result(confirm, List.copyOf(results));
   }
 
-  private static void requireFinished(ImportBatch batch) {
+  private static void requireFinished(ImportBatch batch, boolean cancelledAllowed) {
     if (batch.getTargetType() != ImportTargetType.PROPERTY
         || (batch.getStatus() != ImportBatchStatus.COMPLETED
-            && batch.getStatus() != ImportBatchStatus.FAILED)) {
+            && batch.getStatus() != ImportBatchStatus.FAILED
+            && !(cancelledAllowed && batch.getStatus() == ImportBatchStatus.CANCELLED))) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
   }
