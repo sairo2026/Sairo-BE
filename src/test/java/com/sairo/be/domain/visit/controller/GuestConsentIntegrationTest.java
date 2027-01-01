@@ -36,6 +36,9 @@ import org.springframework.test.context.TestPropertySource;
     })
 class GuestConsentIntegrationTest extends VisitIntegrationTestBase {
 
+  @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+  private com.sairo.be.domain.visit.service.CustomerVisitPortalService portal;
+
   private static final String EMAIL = "guest-consent@example.test";
   private static final String OTHER_EMAIL = "guest-consent-other@example.test";
   private static final String EMAIL_PURPOSE = "CUSTOMER_EMAIL_VERIFICATION";
@@ -455,6 +458,13 @@ class GuestConsentIntegrationTest extends VisitIntegrationTestBase {
 
   @Test
   void 같은_링크를_여러_탭에서_동시에_동의해도_기록은_한_건이다() throws Exception {
+    org.mockito.Mockito.doThrow(
+            new org.springframework.data.redis.RedisConnectionFailureException(
+                "person@example.test secret-token-value"))
+        .doCallRealMethod()
+        .when(portal)
+        .discardPendingCodes(
+            org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyLong());
     Office office = office(EMAIL);
     ExecutorService pool = Executors.newFixedThreadPool(6);
     try {
