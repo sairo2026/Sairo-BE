@@ -263,6 +263,7 @@ RULE
     if [ -f "${STUB_DIR}/stop-fails" ]; then
       if [ "$(cat "${STUB_DIR}/stop-fails")" = ended ]; then rm -f "${STUB_DIR}/running-${*: -1}"; fi
       if [ "$(cat "${STUB_DIR}/stop-fails")" = unreadable ]; then touch "${STUB_DIR}/ps-fails"; fi
+      if [ "$(cat "${STUB_DIR}/stop-fails")" = hangs ]; then exec /bin/sleep 120; fi
       exit 1
     fi
     if [ -f "${STUB_DIR}/break-fence" ]; then touch "${STUB_DIR}/fence-broken"; /bin/sleep 2; fi
@@ -291,6 +292,14 @@ case "${url}" in
   https://sts.*)
     schedule="${STUB_DIR}/clock-schedule"
     [ -s "${schedule}" ] || exit 28
+    case "$(head -n 1 "${schedule}")" in
+      down)
+        if [ -f "${STUB_DIR}/uptime-when-down" ]; then cp "${STUB_DIR}/uptime-when-down" "${SAIRO_PROC_DIR}/uptime"; fi
+        exit 28 ;;
+      skewed)
+        LC_ALL=C date -u -d "@$(( $(cat "${STUB_DIR}/clock-epoch") + 61 ))" '+Date: %a, %d %b %Y %H:%M:%S GMT'
+        exit 0 ;;
+    esac
     head -n 1 "${schedule}" > "${STUB_DIR}/clock-epoch"
     if [ "$(wc -l < "${schedule}")" -gt 1 ]; then sed -i 1d "${schedule}"; fi
     remote=$(( $(cat "${STUB_DIR}/clock-epoch") + $(cat "${STUB_DIR}/clock-skew" 2>/dev/null || echo 0) ))
@@ -357,6 +366,7 @@ count=$(cat "${STUB_DIR}/curl-count" 2>/dev/null || echo 0)
 echo $((count + 1)) > "${STUB_DIR}/curl-count"
 if grep -qx "$((count + 1))" "${STUB_DIR}/curl-fail-calls" 2>/dev/null; then exit 1; fi
 [ "${ready}" = true ] && [ "${failing}" = false ] || exit 1
+if [ -f "${STUB_DIR}/health-down" ] && [[ "${url}" == *":$(cat "${STUB_DIR}/health-down")/actuator/health" ]]; then exit 22; fi
 if [ -f "${STUB_DIR}/invalid-url" ] && [[ "${url}" == *"$(cat "${STUB_DIR}/invalid-url")" ]]; then
   cat "${STUB_DIR}/health-reply"
 else
@@ -4588,9 +4598,10 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertEqual(self.upstream_port(), "8081")
 
     def test_each_switch_refuses_unresolved_payments_and_empty_results(self):
-        steps = {1: [], 2: ["api-ops-alt"], 3: ["api-ops-alt", "api-alt"]}
+        steps = {1: [], 2: ["api-ops-alt"], 3: ["api-ops-alt", "api-alt"], 4: ["api-ops-alt", "api-alt"]}
         for answer in ("", "payment-gate:busy", "payment-gate:idle\npayment-gate:busy",
-                       "payment-gate:idle\npayment-gate:idle\npayment-gate:busy"):
+                       "payment-gate:idle\npayment-gate:idle\npayment-gate:busy",
+                       "payment-gate:idle\npayment-gate:idle\npayment-gate:idle\npayment-gate:busy"):
             with self.subTest(answer=answer):
                 self.reset_run_state()
                 self.split_ready()
@@ -4613,9 +4624,9 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         log = self.docker_lines()
         checks = [index for index, line in enumerate(log) if line == "GATE payment"]
-        self.assertEqual(len(checks), 3)
+        self.assertEqual(len(checks), 4)
         self.assertLess(checks[0], self.index_of("run --rm migrate"))
-        for check in checks[1:]:
+        for check in (checks[1], checks[3]):
             self.assertEqual(log[check + 1:check + 3], ["NGINX test", "NGINX reload"])
 
     def test_answer_of_a_database_client_that_then_fails_is_never_trusted(self):
@@ -5171,7 +5182,8 @@ class DeployScriptTests(unittest.TestCase):
     def test_failed_stop_command_is_judged_by_the_container_and_the_hold(self):
         for state, lost, code, message in (
             ("ended", False, 0, ""),
-            ("running", False, 3, "ACTION REQUIRED: api is left running"),
+            ("running", False, 3, "api was asked to stop and may still end without protection"),
+            ("hangs", False, 3, "api was asked to stop and may still end without protection"),
             ("unreadable", False, 3, "could not be confirmed"),
             ("ended", True, 3, "api is stopped but was not protected until it ended"),
             ("running", True, 3, "api was asked to stop and may still end without protection"),
@@ -5183,11 +5195,113 @@ class DeployScriptTests(unittest.TestCase):
                 if lost:
                     (self.stub / "hold-lost").write_text("1", encoding="utf-8")
 
-                result = self.run_deploy()
+                result = self.run_deploy(extra_env={"STOP_COMMAND_SECONDS": "2"} if state == "hangs" else None)
 
                 self.assertEqual(result.returncode, code, result.stderr)
                 self.assertIn(message, result.stderr)
                 self.assertEqual(self.upstream_port(), "8081")
+
+    def test_unfinished_stop_before_the_migration_keeps_its_exit_code(self):
+        self.split_ready()
+        (self.stub / "running-api-alt").write_text(OLD_TAG + "\n", encoding="utf-8")
+        (self.stub / "stop-fails").write_text("running", encoding="utf-8")
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("api-alt was asked to stop and may still end without protection", result.stderr)
+        self.assertNotIn("run --rm migrate", self.docker_log())
+        self.assertEqual(self.started(), [])
+        self.assertEqual(self.upstream_port(), "8080")
+
+    def test_new_pair_is_checked_again_after_the_last_payment_wait(self):
+        changes = {
+            "member not ready": 'echo 8081 > "${STUB_DIR}/not-ready"',
+            "operator health down": 'echo 8083 > "${STUB_DIR}/health-down"',
+            "operator gone": 'rm -f "${STUB_DIR}/running-api-ops-alt"',
+            "other image": 'echo ' + "c" * 40 + ' > "${STUB_DIR}/running-api-alt"',
+        }
+        for name, change in changes.items():
+            with self.subTest(name=name):
+                self.reset_run_state()
+                self.split_ready()
+                self.set_healthy(NEW_TAG, OLD_TAG, "c" * 40)
+                (self.stub / "running-api").unlink()
+                (self.stub / "payment-changes").write_text(
+                    f'if [ -f "${{STUB_DIR}}/running-api-alt" ]; then {change}; fi\n', encoding="utf-8", newline="\n")
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("changed or are not healthy after the payment wait", result.stderr)
+                self.assertEqual(self.reloads_around_starts(), [1, 0, 0])
+                self.assertEqual(self.upstream_port(), "8080")
+                self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+
+    def test_pair_with_a_failing_overall_health_is_neither_recorded_nor_chosen(self):
+        self.split_ready()
+        (self.stub / "health-down").write_text("8080", encoding="utf-8")
+        result = self.run_deploy()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("both are switched together", result.stdout)
+        self.assertFalse((self.deploy_dir / "earlier-good-pair").exists())
+        self.assertEqual(self.upstream_port(), "8081")
+
+        self.reset_run_state()
+        self.cut_after_switch()
+        (self.stub / "probe-fail").write_text("8081", encoding="utf-8")
+        (self.stub / "health-down").write_text("8080", encoding="utf-8")
+        result = self.run_deploy()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("the live route is ambiguous", result.stderr)
+        self.assertEqual((self.reloads(), self.stopped()), ([], []))
+
+    def test_return_to_an_incomplete_pair_is_reported(self):
+        for name in ("mixed", "health down"):
+            with self.subTest(name=name):
+                self.reset_run_state()
+                self.split_ready()
+                self.set_healthy(NEW_TAG, OLD_TAG, "c" * 40)
+                if name == "mixed":
+                    (self.stub / "running-api-ops").write_text("c" * 40 + "\n", encoding="utf-8")
+                else:
+                    (self.stub / "health-down").write_text("8080", encoding="utf-8")
+                (self.stub / "fail-after-member-switch").write_text(":8081\n", encoding="utf-8")
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn("nginx routes every path back to api and api-ops", result.stderr)
+                self.assertIn("serve again but are not one healthy pair of the same image", result.stderr)
+                self.assertEqual(self.upstream_port(), "8080")
+                self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+                self.assertEqual(self.stopped(), [["api-alt"], ["api-ops-alt"]])
+                self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+
+    def test_operator_route_returns_without_the_clock_service_only_inside_the_window(self):
+        opened = kst_epoch(2026, 12, 30, 5, 10, 0)
+        for clock, before, later, back in (("down", 1000, 1000, True), ("down", 1000, 7300, True), ("down", 1000, 7380, False),
+                                           ("down", 1000, 900, False), ("down", None, 1000, False), ("skewed", 1000, 1000, False)):
+            with self.subTest(clock=clock, before=before, later=later):
+                self.reset_run_state()
+                self.split_ready()
+                proc = self.tmp / "proc"
+                proc.mkdir(exist_ok=True)
+                (proc / "uptime").unlink(missing_ok=True)
+                if before is not None:
+                    (proc / "uptime").write_text(f"{before}.25 1.00\n", encoding="utf-8")
+                    (self.stub / "uptime-when-down").write_text(f"{later}.25 1.00\n", encoding="utf-8")
+                (self.stub / "clock-schedule").write_text(f"{opened}\n" * 8 + f"{clock}\n", encoding="utf-8", newline="\n")
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("refusing member switch: the production change window clock is unavailable", result.stderr)
+                self.assertEqual(self.upstream_port(), "8080")
+                self.assertEqual(self.stopped(), [])
+                self.assertEqual("nginx routes the operator paths back to api-ops" in result.stderr, back)
+                self.assertIn(f"127.0.0.1:{8082 if back else 8083} max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+                self.assertEqual("both operator instances are left running" in result.stderr, not back)
 
     def test_nginx_is_not_changed_without_time_to_change_it_back(self):
         end = kst_epoch(2026, 12, 30, 7, 0, 0)

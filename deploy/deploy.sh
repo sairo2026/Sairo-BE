@@ -71,7 +71,7 @@ change_window_now() {
   local header remote current skew
   header="$(curl -sSI --max-time 5 "${CHANGE_WINDOW_CLOCK_URL}" 2>/dev/null \
     | tr -d '\r' | sed -n 's/^[Dd][Aa][Tt][Ee]: *//p' || true)"
-  [[ -n "${header}" ]] || return 1
+  [[ -n "${header}" ]] || return 2
   remote="$(date -u -d "${header}" +%s 2>/dev/null)" || return 1
   current="$(date -u +%s)" || return 1
   [[ "${remote}" =~ ^[0-9]+$ && "${current}" =~ ^[0-9]+$ ]] || return 1
@@ -80,14 +80,30 @@ change_window_now() {
   printf '%s %s\n' "${remote}" "${current}"
 }
 
+PROC_DIR="${SAIRO_PROC_DIR:-/proc}"
 CLOCK_AHEAD_SECONDS=0
+CONFIRMED_CLOCK=0
+CONFIRMED_AT=""
+host_uptime() {
+  local up
+  read -r up _ <"${PROC_DIR}/uptime" && [[ "${up%%.*}" =~ ^[0-9]+$ ]] && echo "${up%%.*}"
+} 2>/dev/null
+
 require_change_window() {
-  local need="$1" step="$2" clocks now left
-  if ! clocks="$(change_window_now)"; then
+  local need="$1" step="$2" purpose="${3:-change}" clocks now left up status=0
+  clocks="$(change_window_now)" || status=$?
+  if [ "${status}" -eq 0 ]; then
+    CLOCK_AHEAD_SECONDS=$((${clocks% *} > ${clocks#* } ? ${clocks% *} - ${clocks#* } : 0))
+    CONFIRMED_CLOCK=$((${clocks#* } + CLOCK_AHEAD_SECONDS))
+    CONFIRMED_AT="$(host_uptime)" || CONFIRMED_AT=""
+  elif [ "${status}" -eq 2 ] && [ "${purpose}" = "return" ] && [ -n "${CONFIRMED_AT}" ] \
+    && up="$(host_uptime)" && [ "${up}" -ge "${CONFIRMED_AT}" ]; then
+    clocks=$((CONFIRMED_CLOCK + up - CONFIRMED_AT + 1))
+    echo "[deploy] the clock service does not answer, ${step} uses the time confirmed $((up - CONFIRMED_AT))s ago" >&2
+  else
     echo "[deploy] refusing ${step}: the production change window clock is unavailable or disagrees" >&2
     return 1
   fi
-  CLOCK_AHEAD_SECONDS=$((${clocks% *} > ${clocks#* } ? ${clocks% *} - ${clocks#* } : 0))
   for now in ${clocks}; do
     # This release expires at 07:00 KST on January 3, independently of the daily window.
     if [ "${now}" -ge 1798927200 ]; then
@@ -145,7 +161,8 @@ REQUEST_SETTLE_SECONDS=70
 OPEN_TRANSACTION_SECONDS=3
 NGINX_RELOAD_SECONDS=35
 NGINX_CHANGE_SECONDS=210
-STOP_CONFIRM_SECONDS=165
+STOP_COMMAND_SECONDS="${STOP_COMMAND_SECONDS:-160}"
+STOP_CONFIRM_SECONDS=180
 MIGRATION_LIMIT_SECONDS=1200
 WAIT_QUERY_LIMIT_SECONDS=30
 PAYMENT_SWITCH_WAIT_SECONDS=60
@@ -156,7 +173,6 @@ OPERATOR_START_CONNECTIONS=4
 MEMBER_START_CONNECTIONS=7
 OPERATOR_PAIR_CONNECTIONS=20
 MEMBER_PAIR_CONNECTIONS=30
-PROC_DIR="${SAIRO_PROC_DIR:-/proc}"
 IDLE_WORK="imports:0;locks:0;charges:0"
 NGINX_UNCERTAIN=false
 NGINX_REVISION=0
@@ -1782,7 +1798,7 @@ running_work() {
 }
 
 wait_until_stopped() {
-  local started="${SECONDS}" left
+  local started="$2" left
   for _ in $(seq 1 "$((STOP_CONFIRM_SECONDS / 3))"); do
     left="$(slot_container "$1")" || return 1
     if [ -z "${left}" ] || [ $((SECONDS - started)) -ge "${STOP_CONFIRM_SECONDS}" ]; then
@@ -1800,7 +1816,7 @@ wait_until_stopped() {
 # hold is released and tried again. No row changes, and the hold ends with this
 # connection if the script dies.
 stop_without_new_jobs() {
-  local service="$1" hosts="$2" port="${3:-}" answer="" opened="" remaining="" held="" left="" status=1 fence_pid fence_in fence_out
+  local service="$1" hosts="$2" port="${3:-}" answer="" opened="" remaining="" held="" left="" status=1 asked fence_pid fence_in fence_out
   trap '' PIPE
   coproc WORK_FENCE { DB_QUERY_LIMIT_SECONDS=300 db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}"; }
   fence_pid="${WORK_FENCE_PID}"
@@ -1825,7 +1841,8 @@ stop_without_new_jobs() {
   if [ "${held}" = "held" ] && [ "${NGINX_UNCERTAIN}" = "true" ]; then
     stop_service "${service}" || status=2
   elif [ "${held}" = "held" ]; then
-    stop_service "${service}" || left="$(wait_until_stopped "${service}")" || left=unknown
+    asked="${SECONDS}"
+    stop_service "${service}" || left="$(wait_until_stopped "${service}" "${asked}")" || left=unknown
     { echo "SELECT 'held';" >&"${fence_in}"; } 2>/dev/null || true
     read -r -t 15 held <&"${fence_out}" || held=""
     status=0
@@ -1836,7 +1853,7 @@ stop_without_new_jobs() {
       status=3
       echo "[deploy] ACTION REQUIRED: the scheduled job hold ended before ${service} stopped, check its last jobs" >&2
     elif [ -n "${left}" ]; then
-      status=2
+      status=3
     fi
   fi
   exec {fence_in}>&- {fence_out}<&-
@@ -1919,7 +1936,7 @@ stop_service() {
     return 1
   fi
   IMAGE_TAG="${IMAGE_TAG}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
-    docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" stop "$@"
+    timeout -k 5 "${STOP_COMMAND_SECONDS}" docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" stop "$@"
 }
 
 service_for_port() {
@@ -2441,12 +2458,18 @@ split_overlap_requested() {
     && [ "${DEPLOY_MODE}" = "auto" ] && [ ! -f "${ZERO_DOWNTIME_DISABLED_FILE}" ]
 }
 
-slot_answers() {
+slot_serves() {
   check_slot_health "$1" /actuator/health/readiness && probe_slot "$1" "$2" 401
 }
 
+slot_answers() {
+  check_slot_health "$1" /actuator/health && slot_serves "$1" "$2"
+}
+
 slot_container() {
-  compose_run ps --status running --status restarting --status paused -q "$1"
+  IMAGE_TAG="${IMAGE_TAG}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" timeout -k 2 10 \
+    docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" \
+    ps --status running --status restarting --status paused -q "$1"
 }
 
 container_image() {
@@ -2465,9 +2488,27 @@ serving_pair() {
 confirmed_pair_unchanged() {
   local serving
   [ -n "${CONFIRMED_PAIR}" ] && serving="$(serving_pair "${CONFIRMED_ROUTE%:*}" "${CONFIRMED_ROUTE#*:}")" \
-    && [ "${serving}" = "${CONFIRMED_PAIR}" ] \
-    && check_slot_health "${CONFIRMED_ROUTE%:*}" /actuator/health \
-    && check_slot_health "${CONFIRMED_ROUTE#*:}" /actuator/health
+    && [ "${serving}" = "${CONFIRMED_PAIR}" ]
+}
+
+joint_switch_ready() {
+  local pair now
+  if ! pair="$(serving_pair "${TARGET_PORT}" "${OPS_TARGET_PORT}")"; then
+    echo "[deploy] the new instances are not one healthy pair, refusing route change" >&2
+    return 1
+  fi
+  for _ in 1 2 3; do
+    payment_switch_ready || return 1
+    now="$(serving_pair "${TARGET_PORT}" "${OPS_TARGET_PORT}")" || now=""
+    if [ "${now}" != "${pair}" ]; then
+      echo "[deploy] the new instances changed or are not healthy after the payment wait, refusing route change" >&2
+      return 1
+    fi
+    if PAYMENT_SWITCH_WAIT_SECONDS=0 payment_switch_ready; then
+      return 0
+    fi
+  done
+  return 1
 }
 
 record_earlier_pair() {
@@ -2522,7 +2563,7 @@ split_preflight() {
     echo "[deploy] the live member and operator ports could not be read from nginx" >&2
     return 1
   fi
-  slot_answers "${member_port}" /api/me && slot_answers "${ops_port}" /api/ops/me || answering=false
+  slot_serves "${member_port}" /api/me && slot_serves "${ops_port}" /api/ops/me || answering=false
   if ! member_container="$(slot_container "$(service_for_port "${member_port}")")" \
     || ! operator_container="$(slot_container "$(operator_for_port "${ops_port}")")" \
     || ! member_image="$(container_image "${member_container}")" \
@@ -2591,7 +2632,7 @@ split_preflight() {
 
 answers_within() {
   local attempts="$1" port="$2" path="$3"
-  while ! slot_answers "${port}" "${path}"; do
+  while ! slot_serves "${port}" "${path}"; do
     attempts=$((attempts - 1))
     [ "${attempts}" -gt 0 ] || return 1
     sleep 3
@@ -2607,7 +2648,7 @@ restore_operator_route() {
     return 0
   fi
   for _ in 1 2 3; do
-    if ! require_change_window $((NGINX_CHANGE_SECONDS + 30)) "operator route recovery"; then
+    if ! require_change_window $((NGINX_CHANGE_SECONDS + 30)) "operator route recovery" return; then
       echo "[deploy] ACTION REQUIRED: the operator paths stay on ${OPS_TARGET_SERVICE}, both operator instances are left running" >&2
       return 0
     fi
@@ -2642,12 +2683,13 @@ confirm_live_pair() {
   return 1
 }
 
+RETURNED_INCOMPLETE=false
 return_to_previous_pair() {
   if ! { answers_within 3 "${ACTIVE_PORT}" /api/me && answers_within 3 "${OPS_ACTIVE_PORT}" /api/ops/me; }; then
     echo "[deploy] ACTION REQUIRED: the new instances failed after the switch and the previous ones do not answer, all of them are left running" >&2
     return 1
   fi
-  if ! require_change_window $((NGINX_CHANGE_SECONDS + 30)) "return to the previous pair"; then
+  if ! require_change_window $((NGINX_CHANGE_SECONDS + 30)) "return to the previous pair" return; then
     echo "[deploy] ACTION REQUIRED: the new instances failed after the switch, the change window is over and all of them are left running" >&2
     return 1
   fi
@@ -2658,6 +2700,10 @@ return_to_previous_pair() {
     return 1
   fi
   echo "[deploy] the new instances failed after the switch, nginx routes every path back to ${ACTIVE_SERVICE} and ${OPS_ACTIVE_SERVICE}" >&2
+  if ! serving_pair "${ACTIVE_PORT}" "${OPS_ACTIVE_PORT}" >/dev/null; then
+    RETURNED_INCOMPLETE=true
+    echo "[deploy] ACTION REQUIRED: ${ACTIVE_SERVICE} and ${OPS_ACTIVE_SERVICE} serve again but are not one healthy pair of the same image, repair them" >&2
+  fi
 }
 
 record_last_good() {
@@ -2866,7 +2912,7 @@ split_flow() {
   fi
   echo "[deploy] waiting up to ${HEALTH_WAIT_SECONDS}s for health check"
   if member_slot_ready "${TARGET_PORT}" && { [ "${both}" != "true" ] || verify_switch_pair; } && { [ "${USE_BLUE_GREEN}" != "true" ] || require_change_window 2600 "member switch"; } \
-    && { [ "${both}" != "true" ] || payment_switch_ready; }; then
+    && { [ "${both}" != "true" ] || joint_switch_ready; }; then
     echo "[deploy] ${TARGET_SERVICE} is ready, applying the ${routing} routing on port ${TARGET_PORT}"
     if [ "${both}" = "true" ]; then
       OPS_ROUTE_PORT="${OPS_TARGET_PORT}"
@@ -2897,6 +2943,9 @@ split_flow() {
       fi
       retire_service "${TARGET_PORT}" "${TARGET_SERVICE}" recovery || true
       retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" recovery || true
+      if [ "${RETURNED_INCOMPLETE}" = "true" ]; then
+        exit 3
+      fi
       exit 1
     fi
     echo "[deploy] healthy, recording ${IMAGE_TAG} as last-good"
