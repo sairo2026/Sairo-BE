@@ -12,7 +12,9 @@ public record HomeOverviewResponse(
     OverviewSection today,
     OverviewSection overdue,
     OverviewSection waiting,
-    OverviewSection recent) {
+    OverviewSection recent,
+    @Schema(description = "예정일이 오늘이거나 지난 재연락 업무. today와 overdue에도 같은 업무가 있다")
+        OverviewSection recontact) {
 
   public record OverviewSection(List<OverviewItem> items, boolean hasMore) {}
 
@@ -58,5 +60,10 @@ public record HomeOverviewResponse(
               nullable = true,
               description =
                   "VISIT이면 방문 일정 항목, CONTRACT_BALANCE와 CONTRACT_MATURITY면 계약 번호. 볼 수 없으면 null")
-          Long sourceId) {}
+          Long sourceId,
+      @Schema(
+              nullable = true,
+              allowableValues = {"HIGH", "NORMAL", "LOW"},
+              description = "TASK에서 업무의 중요도. 다른 종류에서는 null")
+          String importance) {}
 }

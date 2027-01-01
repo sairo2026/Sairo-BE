@@ -12,6 +12,7 @@ import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.MemberDisplayNames;
 import com.sairo.be.global.support.Seek;
+import com.sairo.be.global.support.SharedTaskVisibility;
 import com.sairo.be.global.support.SliceCursor;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Instant;
@@ -85,7 +86,7 @@ public class CustomerFilterService {
           repository.anyCustomer(officeId, filter.archived()) ? "NO_MATCH" : "NO_CUSTOMERS";
     }
     return new CustomerFilterResponse(
-        items(officeId, shown),
+        items(principal, shown),
         next.map(position -> SliceCursor.encode(false, sort, position.at(), position.id()))
             .orElse(null),
         next.isPresent(),
@@ -93,12 +94,18 @@ public class CustomerFilterService {
         emptyReason);
   }
 
-  private List<CustomerFilterResponse.Item> items(long officeId, List<FilterRow> rows) {
+  private List<CustomerFilterResponse.Item> items(StaffPrincipal principal, List<FilterRow> rows) {
+    long officeId = principal.officeId();
     Map<Long, CustomerReadRepository.RoleFlags> roles =
         readRepository.findRoles(officeId, rows.stream().map(FilterRow::id).toList());
     Map<Long, String> names =
         displayNames.names(
             officeId, rows.stream().map(FilterRow::managerId).collect(Collectors.toSet()));
+    Map<Long, CustomerReadRepository.ContactDates> contacts =
+        readRepository.findContactDates(
+            officeId,
+            rows.stream().map(FilterRow::id).toList(),
+            SharedTaskVisibility.viewer(principal));
     return rows.stream()
         .map(
             row ->
@@ -113,7 +120,9 @@ public class CustomerFilterService {
                     TimeRules.toDisplayOffset(row.deletedAt()),
                     TimeRules.toDisplayOffset(row.createdAt()),
                     TimeRules.toDisplayOffset(row.updatedAt()),
-                    row.version()))
+                    row.version(),
+                    TimeRules.toDisplayOffset(contacts.get(row.id()).lastContactAt()),
+                    contacts.get(row.id()).nextContactOn()))
         .toList();
   }
 
