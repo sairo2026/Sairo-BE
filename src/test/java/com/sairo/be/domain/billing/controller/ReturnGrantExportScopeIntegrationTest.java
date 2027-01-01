@@ -2,11 +2,14 @@ package com.sairo.be.domain.billing.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.migration.repository.ExportJobJdbcRepository;
 import com.sairo.be.domain.migration.service.ExportGenerationService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.port.stub.InMemoryObjectStorage;
@@ -18,6 +21,10 @@ import jakarta.servlet.http.Cookie;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -26,6 +33,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.util.AopTestUtils;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
 class ReturnGrantExportScopeIntegrationTest extends GrantTestBase {
@@ -35,12 +45,20 @@ class ReturnGrantExportScopeIntegrationTest extends GrantTestBase {
   private static final String EXPIRE =
       "UPDATE return_grant SET granted_at = now() - interval '31 days',"
           + " expires_at = now() - interval '31 days' + interval '30 days'";
+  private static final String EXPIRE_SOON =
+      "UPDATE return_grant SET granted_at = now() + interval '3 seconds' - interval '30 days',"
+          + " expires_at = now() + interval '3 seconds' - interval '30 days' + interval '30 days'";
+  private static final String GRANT_AGAIN =
+      "INSERT INTO return_grant (office_id, granted_to_user_id, granted_at, expires_at) SELECT"
+          + " office_id, granted_to_user_id, now(), now() + interval '30 days' FROM return_grant";
 
   @Autowired private ExportGenerationService generationService;
+  @Autowired private PlatformTransactionManager transactions;
   @MockitoSpyBean private InMemoryObjectStorage objectStorage;
+  @MockitoSpyBean private ExportJobJdbcRepository jobRepository;
 
   private final AtomicReference<String> uploaded = new AtomicReference<>();
-  private String duringUpload;
+  private Runnable duringUpload;
 
   private long closedOfficeExport() throws Exception {
     TestData.Staff owner = owner();
@@ -95,7 +113,7 @@ class ReturnGrantExportScopeIntegrationTest extends GrantTestBase {
               call.callRealMethod();
               uploaded.set(call.getArgument(0, String.class));
               if (duringUpload != null) {
-                assertThat(jdbcTemplate.update(duringUpload)).isOne();
+                duringUpload.run();
               }
               return null;
             })
@@ -163,7 +181,7 @@ class ReturnGrantExportScopeIntegrationTest extends GrantTestBase {
   @ValueSource(strings = {REVOKE, EXPIRE})
   void 올리는_동안_반환권한이_없어지면_올린_파일을_지운다(String end) throws Exception {
     long exportId = closedOfficeExport();
-    duringUpload = end;
+    duringUpload = () -> assertThat(jdbcTemplate.update(end)).isOne();
     watchUpload();
 
     generationService.generate(exportId);
@@ -171,5 +189,101 @@ class ReturnGrantExportScopeIntegrationTest extends GrantTestBase {
     assertRevoked(exportId);
     assertThat(uploaded.get()).isNotBlank();
     assertThat(objectStorage.find(uploaded.get())).isEmpty();
+  }
+
+  @Test
+  void 내용을_읽을_때만_반환권한이_없었으면_다시_받았어도_빠진_파일을_남기지_않는다() throws Exception {
+    long exportId = closedOfficeExport();
+    watchUpload();
+    ExportJobJdbcRepository jobs = AopTestUtils.getUltimateTargetObject(jobRepository);
+    AtomicInteger checks = new AtomicInteger();
+    doAnswer(
+            call -> {
+              boolean snapshot = checks.incrementAndGet() == 2;
+              if (snapshot) {
+                elsewhere(REVOKE);
+              }
+              Object role = call.callRealMethod();
+              if (snapshot) {
+                elsewhere(GRANT_AGAIN);
+              }
+              return role;
+            })
+        .when(jobs)
+        .activeRole(anyLong(), anyLong(), anyBoolean());
+
+    generationService.generate(exportId);
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM return_grant WHERE revoked_at IS NULL", Long.class))
+        .isOne();
+    assertRevoked(exportId);
+    assertThat(uploaded.get()).isNull();
+  }
+
+  @Test
+  void 마지막_확인이_기다리는_사이_반환권한이_만료되면_올린_파일을_지운다() throws Exception {
+    long exportId = closedOfficeExport();
+    AtomicReference<CompletableFuture<Boolean>> holder = new AtomicReference<>();
+    duringUpload =
+        () -> {
+          assertThat(jdbcTemplate.update(EXPIRE_SOON)).isOne();
+          holder.set(holdGrantUntilExpired());
+        };
+    watchUpload();
+
+    generationService.generate(exportId);
+
+    assertThat(holder.get().get(30, TimeUnit.SECONDS)).isTrue();
+    assertRevoked(exportId);
+    assertThat(uploaded.get()).isNotBlank();
+    assertThat(objectStorage.find(uploaded.get())).isEmpty();
+  }
+
+  private void elsewhere(String sql) {
+    CompletableFuture.runAsync(() -> assertThat(jdbcTemplate.update(sql)).isOne()).join();
+  }
+
+  private CompletableFuture<Boolean> holdGrantUntilExpired() {
+    CountDownLatch held = new CountDownLatch(1);
+    CompletableFuture<Boolean> waited =
+        CompletableFuture.supplyAsync(
+            () ->
+                new TransactionTemplate(transactions)
+                    .execute(
+                        status -> {
+                          jdbcTemplate.queryForList(
+                              "SELECT id FROM return_grant FOR UPDATE", Long.class);
+                          held.countDown();
+                          return holdsUntilExpired();
+                        }));
+    try {
+      assertThat(held.await(10, TimeUnit.SECONDS)).isTrue();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException(e);
+    }
+    return waited;
+  }
+
+  private boolean holdsUntilExpired() {
+    boolean waiting = false;
+    boolean expired = false;
+    for (int i = 0; i < 150 && !(waiting && expired); i++) {
+      jdbcTemplate.queryForList("SELECT pg_sleep(0.1)::text", String.class);
+      waiting =
+          waiting
+              || jdbcTemplate.queryForObject(
+                  "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND"
+                      + " pg_backend_pid() = ANY (pg_blocking_pids(pid)))",
+                  Boolean.class);
+      expired =
+          jdbcTemplate.queryForObject(
+              "SELECT expires_at < clock_timestamp() - interval '100 milliseconds' FROM"
+                  + " return_grant",
+              Boolean.class);
+    }
+    return waiting && expired;
   }
 }
