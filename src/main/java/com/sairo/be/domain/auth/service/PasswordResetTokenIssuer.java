@@ -11,17 +11,13 @@ import com.sairo.be.global.support.TokenGenerator;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Optional;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
-@Slf4j
 @Profile("!migrate")
 @Component
 public class PasswordResetTokenIssuer {
-
-  private static final int LIMIT_SECONDS = 20;
 
   private final AppUserRepository appUserRepository;
   private final PasswordResetTokenRepository tokenRepository;
@@ -42,8 +38,8 @@ public class PasswordResetTokenIssuer {
     this.clock = clock;
   }
 
-  @Transactional(timeout = LIMIT_SECONDS)
-  public Optional<IssuedLink> issueToken(String email, long latestIdWhenRequested) {
+  @Transactional(timeout = AuthBackgroundTasks.DATABASE_LIMIT_SECONDS)
+  public Optional<IssuedLink> issueToken(String email) {
     Optional<AppUser> user =
         appUserRepository
             .findByEmail(email)
@@ -58,10 +54,6 @@ public class PasswordResetTokenIssuer {
     advisoryLock.lockForTransaction("password-reset:" + user.get().getId());
     if (!appUserRepository.existsByIdAndEmailAndAccountStatusAndPasswordHashIsNotNull(
         user.get().getId(), email, AccountStatus.ACTIVE)) {
-      return Optional.empty();
-    }
-    if (tokenRepository.existsByUserIdAndIdGreaterThan(user.get().getId(), latestIdWhenRequested)) {
-      log.info("AUTH_BACKGROUND_STALE task=password-reset-link");
       return Optional.empty();
     }
     Instant now = clock.instant();

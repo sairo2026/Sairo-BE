@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
@@ -67,9 +68,9 @@ class SolapiSmsSender implements SmsSender {
             .POST(HttpRequest.BodyPublishers.ofString(payload))
             .build();
     try {
-      int status = DeliveryHttp.status(client, request);
-      if (status / 100 != 2) {
-        throw new IllegalStateException("문자 발송 요청이 거절되었습니다. 상태 " + status);
+      HttpResponse<Void> response = client.send(request, HttpResponse.BodyHandlers.discarding());
+      if (response.statusCode() / 100 != 2) {
+        throw new IllegalStateException("문자 발송 요청이 거절되었습니다. 상태 " + response.statusCode());
       }
     } catch (IOException e) {
       throw new IllegalStateException("문자 발송 서비스에 연결할 수 없습니다.", e);

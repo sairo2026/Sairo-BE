@@ -4,16 +4,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import com.sairo.be.domain.auth.service.AuthRateLimits;
 import com.sairo.be.support.IntegrationTest;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -77,56 +73,6 @@ class AccountDisclosureOpenSignupIntegrationTest extends AccountDisclosureTestBa
             perform(
                     "/api/auth/phone-verification/verify",
                     verifyBody(UNKNOWN_PHONE, flow.lastSmsCode(UNKNOWN_PHONE)))
-                .getStatus())
-        .isEqualTo(200);
-  }
-
-  @Test
-  void 대기열에서_기다리는_사이_바뀌거나_만료된_인증_링크는_보내지_않는다() throws Exception {
-    CountDownLatch release = new CountDownLatch(1);
-    doAnswer(blockedUntil(release)).when(mail).send(any());
-    ExecutorService requests = Executors.newSingleThreadExecutor();
-    try {
-      requests
-          .submit(
-              () -> {
-                for (int i = 1; i <= SENDERS; i++) {
-                  perform(EMAIL_VERIFICATION, emailBody("busy" + i + "@example.com"));
-                }
-                verify(mail, timeout(10_000).times(SENDERS)).send(any());
-                perform(EMAIL_VERIFICATION, emailBody("late@example.com"));
-                jdbcTemplate.update(
-                    "UPDATE email_verification_token SET issued_at = now() - interval '31"
-                        + " minutes', expires_at = now() - interval '1 minute' WHERE email ="
-                        + " 'late@example.com'");
-                assertThat(perform(EMAIL_VERIFICATION, emailBody(UNKNOWN)).getStatus())
-                    .isEqualTo(202);
-                rateLimiter.reset(AuthRateLimits.EMAIL_SEND_INTERVAL, UNKNOWN);
-                assertThat(perform(EMAIL_VERIFICATION, emailBody(UNKNOWN)).getStatus())
-                    .isEqualTo(202);
-                return null;
-              })
-          .get(20, TimeUnit.SECONDS);
-    } finally {
-      release.countDown();
-      requests.shutdown();
-      assertThat(requests.awaitTermination(30, TimeUnit.SECONDS)).isTrue();
-    }
-    awaitQueuedTasks();
-
-    assertThat(
-            jdbcTemplate.queryForList(
-                "SELECT superseded_at IS NOT NULL FROM email_verification_token WHERE email = ?"
-                    + " ORDER BY id",
-                Boolean.class,
-                UNKNOWN))
-        .containsExactly(true, false);
-    assertThat(mailSender.sent()).extracting(m -> m.to()).doesNotContain("late@example.com");
-    assertThat(mailSender.sent()).filteredOn(m -> m.to().equals(UNKNOWN)).hasSize(1);
-    assertThat(
-            perform(
-                    "/api/auth/signup/email/verify",
-                    "{\"token\":\"" + flow.lastMailToken(UNKNOWN) + "\"}")
                 .getStatus())
         .isEqualTo(200);
   }

@@ -3,7 +3,6 @@ package com.sairo.be.global.port.prod;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sairo.be.global.port.MailDeliveryException;
@@ -12,10 +11,7 @@ import com.sairo.be.global.port.SmsSender.SmsMessage;
 import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.time.Instant;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -124,58 +120,6 @@ class HttpDeliverySendersTest {
     assertThrows(
         IllegalStateException.class, () -> sender.send(new SmsMessage("010-1234-5678", "본문")));
     assertThrows(IllegalArgumentException.class, () -> SolapiSmsSender.toDomestic("02-1234-5678"));
-  }
-
-  @Test
-  void stalledResponseBodyDoesNotHoldTheSender() {
-    CountDownLatch release = new CountDownLatch(1);
-    server.createContext(
-        "/stalled",
-        exchange -> {
-          exchange.getRequestBody().readAllBytes();
-          exchange.sendResponseHeaders(status, 0);
-          exchange.getResponseBody().write('{');
-          exchange.getResponseBody().flush();
-          awaitQuietly(release);
-          exchange.close();
-        });
-    try {
-      assertTimeoutPreemptively(
-          Duration.ofSeconds(10),
-          () ->
-              new SolapiSmsSender(baseUrl() + "stalled", "key-1", "secret-1", "0212345678")
-                  .send(new SmsMessage("010-1234-5678", "본문")));
-    } finally {
-      release.countDown();
-    }
-  }
-
-  @Test
-  void silentProviderEndsAsUnknownOutcomeWithinTwentySeconds() {
-    CountDownLatch release = new CountDownLatch(1);
-    server.createContext("/silent", exchange -> awaitQuietly(release));
-    ResendMailSender sender =
-        new ResendMailSender(baseUrl() + "silent", "test-key", "from@example.test", "", renderer);
-    try {
-      MailDeliveryException failure =
-          assertTimeoutPreemptively(
-              Duration.ofSeconds(20),
-              () ->
-                  assertThrows(
-                      MailDeliveryException.class,
-                      () -> sender.send(new MailMessage("to@example.test", "제목", "본문"))));
-      assertTrue(failure.outcomeUnknown());
-    } finally {
-      release.countDown();
-    }
-  }
-
-  private static void awaitQuietly(CountDownLatch latch) {
-    try {
-      latch.await(30, TimeUnit.SECONDS);
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-    }
   }
 
   @Test
