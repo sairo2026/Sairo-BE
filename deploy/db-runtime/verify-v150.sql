@@ -87,9 +87,8 @@ AND NOT EXISTS (
 AND NOT EXISTS (
     SELECT FROM pg_attribute a CROSS JOIN LATERAL aclexplode(a.attacl) AS acl
     WHERE acl.grantee = 0
-      AND (a.attrelid = to_regclass('public.contract_notice_timing')
-           OR (a.attrelid = to_regclass('public.task') AND a.attname = 'auto_completed_at')
-           OR (a.attrelid = to_regclass('public.contract_status_history') AND a.attname = 'change_origin'))
+      AND a.attrelid IN (to_regclass('public.contract_notice_timing'), to_regclass('public.task'),
+                         to_regclass('public.contract_status_history'))
 )
 AND NOT EXISTS (
     SELECT FROM (VALUES

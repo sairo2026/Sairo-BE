@@ -1,6 +1,35 @@
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '30s';
 
+DO $$
+DECLARE
+    relations text[] := ARRAY['task', 'contract_status_history', 'office', 'office_membership'];
+    modes text[] := ARRAY['ACCESS EXCLUSIVE', 'ACCESS EXCLUSIVE', 'SHARE ROW EXCLUSIVE', 'SHARE ROW EXCLUSIVE'];
+    lead_no integer := 1;
+    try_no integer;
+    deadline timestamptz := clock_timestamp() + interval '20 seconds';
+BEGIN
+    LOOP
+        BEGIN
+            try_no := lead_no;
+            EXECUTE format('LOCK TABLE public.%I IN %s MODE', relations[lead_no], modes[lead_no]);
+            FOR i IN 1..array_length(relations, 1) LOOP
+                CONTINUE WHEN i = lead_no;
+                try_no := i;
+                EXECUTE format('LOCK TABLE public.%I IN %s MODE NOWAIT', relations[i], modes[i]);
+            END LOOP;
+            EXIT;
+        EXCEPTION WHEN lock_not_available THEN
+            IF clock_timestamp() > deadline THEN
+                RAISE;
+            END IF;
+            lead_no := try_no;
+            PERFORM pg_sleep(0.1);
+        END;
+    END LOOP;
+END;
+$$;
+
 ALTER TABLE public.task
     ADD COLUMN auto_completed_at TIMESTAMPTZ,
     DROP CONSTRAINT task_source_type_check,

@@ -236,6 +236,8 @@ class ContractScheduleRuntimeRoleIntegrationTest extends ContractIntegrationTest
         "GRANT SELECT ON public.task TO PUBLIC",
         "GRANT INSERT ON public.contract_status_history TO PUBLIC",
         "GRANT SELECT (auto_completed_at) ON public.task TO PUBLIC",
+        "GRANT SELECT (source_type) ON public.task TO PUBLIC",
+        "GRANT INSERT (to_status) ON public.contract_status_history TO PUBLIC",
         "GRANT UPDATE (change_origin) ON public.contract_status_history TO PUBLIC",
         "REVOKE INSERT ON public.task FROM sairo_member_runtime",
         "REVOKE INSERT ON public.task FROM sairo_operator_runtime",
