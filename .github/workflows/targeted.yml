@@ -58,13 +58,18 @@ jobs:
             com.sairo.be.domain.home.*
             com.sairo.be.domain.customer.*
             com.sairo.be.domain.task.*
-            com.sairo.be.domain.legal.service.*
-            com.sairo.be.domain.legal.seed.TermsNoticeGuard*
-            com.sairo.be.domain.contract.repository.*
-            com.sairo.be.domain.contract.controller.*Draft*
+            com.sairo.be.domain.property.controller.*Categor*
             com.sairo.be.domain.property.controller.*Archive*
             com.sairo.be.domain.property.controller.*Delete*
+            com.sairo.be.domain.property.controller.PropertyController*
+            com.sairo.be.domain.property.entity.*
+            com.sairo.be.domain.property.service.*
+            com.sairo.be.domain.legal.service.*
+            com.sairo.be.domain.legal.seed.TermsNoticeGuard*
             com.sairo.be.domain.migration.service.ImportRuntimeRole*
+            com.sairo.be.domain.migration.controller.BulkJob*
+            com.sairo.be.domain.migration.controller.ImportPropertyActivation*
+            com.sairo.be.domain.migration.controller.ImportCancel*
             com.sairo.be.domain.migration.*Revert*
             com.sairo.be.domain.migration.*Rollback*
             com.sairo.be.global.config.OpenApi*
