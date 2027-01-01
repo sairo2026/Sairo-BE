@@ -707,7 +707,7 @@ class ContractScheduleConsistencyIntegrationTest extends ContractIntegrationTest
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"업무 배치", "만기 업무 배치", "알림 배치", "대금 입력"})
+  @ValueSource(strings = {"업무 배치", "만기 업무 배치", "알림 배치", "대금 입력", "후속업무 제출"})
   void 담당자_인계가_먼저_구성원을_잠가도_서로_기다리다_멈추지_않는다(String other) throws Exception {
     TestData.Staff agent = managedByAgent();
     long membership = agent.membership().getId();
@@ -717,6 +717,7 @@ class ContractScheduleConsistencyIntegrationTest extends ContractIntegrationTest
           case "업무 배치" -> () -> followupService.createExtendedDue();
           case "만기 업무 배치" -> () -> followupService.createDue();
           case "알림 배치" -> () -> noticeService.publishDue();
+          case "후속업무 제출" -> submission(agentCookie);
           default ->
               () ->
                   mockMvc
@@ -768,6 +769,7 @@ class ContractScheduleConsistencyIntegrationTest extends ContractIntegrationTest
               switch (other) {
                 case "업무 배치", "만기 업무 배치" -> 1;
                 case "알림 배치" -> 3;
+                case "후속업무 제출" -> 200;
                 default -> 201;
               });
     } finally {
@@ -775,6 +777,58 @@ class ContractScheduleConsistencyIntegrationTest extends ContractIntegrationTest
     }
     assertThat(text("SELECT managing_membership_id::text FROM contract WHERE id = ?", contractId))
         .isEqualTo(String.valueOf(ownerMembership));
+  }
+
+  private Callable<Object> submission(Cookie cookie) {
+    long taskId =
+        longValue(
+            "INSERT INTO contract_followup_task (contract_id, task_type, submitted) VALUES (?,"
+                + " 'D90_FOLLOWUP', false) RETURNING id",
+            contractId);
+    long version = contractVersion(contractId);
+    return () ->
+        mockMvc
+            .perform(
+                jsonPatchAs(
+                    "/api/contract-followup-tasks/" + taskId,
+                    "{\"submitted\":true}",
+                    cookie,
+                    version))
+            .andReturn()
+            .getResponse()
+            .getStatus();
+  }
+
+  @Test
+  void 제출을_기다리는_동안_계약_권한이_없어지면_제출하지_않는다() throws Exception {
+    TestData.Staff agent = managedByAgent();
+    Callable<Object> work = submission(cookieOf(agent));
+    var pool = Executors.newSingleThreadExecutor();
+    try {
+      Future<Object> running =
+          new TransactionTemplate(transactionManager)
+              .execute(
+                  tx -> {
+                    jdbcTemplate.queryForList(
+                        "SELECT pg_advisory_xact_lock(hashtextextended('office-members:"
+                            + officeId
+                            + "', 0))::text");
+                    Future<Object> submitted = pool.submit(work);
+                    assertThat(waitsForUs(submitted)).isTrue();
+                    jdbcTemplate.update(
+                        "UPDATE office_membership SET role = 'DEPUTY' WHERE id = ?",
+                        agent.membership().getId());
+                    return submitted;
+                  });
+      assertThat(running.get(60, TimeUnit.SECONDS)).isEqualTo(403);
+    } finally {
+      pool.shutdownNow();
+    }
+    assertThat(
+            longValue(
+                "SELECT count(*) FROM contract_followup_task WHERE contract_id = ? AND submitted",
+                contractId))
+        .isZero();
   }
 
   @Test

@@ -89,16 +89,21 @@ public class ContractFollowupService {
   public ContractFollowupTaskResponse submit(
       StaffPrincipal principal, Long taskId, long expectedVersion, JsonNode body) {
     Instant now = support.now();
-    FollowupRow task =
+    support.lockManager(principal);
+    Long contractId =
         followups
-            .lock(principal.officeId(), taskId)
+            .contractOf(principal.officeId(), taskId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     CustomerInput.requireObject(body, UPDATE_KEYS);
     if (!CustomerInput.requiredBoolean(body, "submitted")) {
       throw CustomerInput.invalid(
           "submitted", FieldErrorCode.NOT_ALLOWED, "제출 처리는 true만 보낼 수 있습니다.");
     }
-    ContractRow row = support.lock(principal.officeId(), task.contractId());
+    ContractRow row = support.lock(principal.officeId(), contractId);
+    FollowupRow task =
+        followups
+            .lock(principal.officeId(), taskId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     if (task.submitted()) {
       return response(task.id(), task.submittedAt(), row);
     }

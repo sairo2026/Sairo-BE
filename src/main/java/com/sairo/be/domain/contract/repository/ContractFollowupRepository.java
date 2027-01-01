@@ -50,14 +50,25 @@ public class ContractFollowupRepository {
         .list();
   }
 
-  /** 사무소 범위의 후속업무와 그 계약을 잠근다. 다른 사무소 업무는 비어 있다. */
+  public Optional<Long> contractOf(Long officeId, Long taskId) {
+    return jdbcClient
+        .sql(
+            "SELECT f.contract_id FROM contract_followup_task f JOIN contract c ON c.id ="
+                + " f.contract_id WHERE f.id = :id AND c.office_id = :office")
+        .param("id", taskId)
+        .param("office", officeId)
+        .query(Long.class)
+        .optional();
+  }
+
+  /** 사무소 범위의 후속업무를 잠근다. 계약을 먼저 잠근 뒤에 부른다. 다른 사무소 업무는 비어 있다. */
   public Optional<FollowupRow> lock(Long officeId, Long taskId) {
     return jdbcClient
         .sql(
             "SELECT "
                 + COLUMNS
                 + " FROM contract_followup_task f JOIN contract c ON c.id = f.contract_id WHERE"
-                + " f.id = :id AND c.office_id = :office FOR UPDATE OF f, c")
+                + " f.id = :id AND c.office_id = :office FOR UPDATE OF f")
         .param("id", taskId)
         .param("office", officeId)
         .query((rs, i) -> row(rs))

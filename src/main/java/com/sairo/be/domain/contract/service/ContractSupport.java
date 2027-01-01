@@ -20,6 +20,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.port.ContractWorkHooks;
 import com.sairo.be.global.port.SettlementRecalculator;
+import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.ContractDues;
 import com.sairo.be.global.support.ContractDues.Due;
 import com.sairo.be.global.support.OfficeMembershipLock;
@@ -128,6 +129,14 @@ class ContractSupport {
   void lockOffice(Long officeId) {
     if (settings.extended()) {
       officeLock.lockShared(officeId);
+    }
+  }
+
+  void lockManager(StaffPrincipal principal) {
+    lockOffice(principal.officeId());
+    if (settings.extended()
+        && !contracts.isContractManager(principal.officeId(), principal.membershipId())) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
     }
   }
 
