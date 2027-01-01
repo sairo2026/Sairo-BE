@@ -23,6 +23,7 @@ import com.sairo.be.global.port.PaymentGateway;
 import com.sairo.be.global.port.PaymentGateway.ChargeCommand;
 import com.sairo.be.global.port.PaymentGateway.PaymentResult;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
+import com.sairo.be.global.port.PaymentGateway.TransactionSnapshot;
 import com.sairo.be.global.port.PaymentGatewayRouter;
 import com.sairo.be.global.port.PgAccess;
 import com.sairo.be.global.port.PgEnvironment;
@@ -731,12 +732,15 @@ public class BillingChargeService {
     PaymentResult result = inquire(order.orderId(), order.provenance(), order.expectedAmount());
     if (result.status() != PaymentStatus.SUCCEEDED) {
       heldOrders.inquiryFinished(inquiry, result);
-      ChargeOutcome closed =
-          sendingDone && confirmsNoApproval(order, result, askedAt)
-              ? transactionTemplate.execute(
-                  status ->
-                      closeByInquiry(invoiceId, order.attemptId(), inquiry, result.failureCode()))
-              : null;
+      ChargeOutcome closed = null;
+      if (sendingDone && confirmsNoApproval(order, result, askedAt)) {
+        String code = result.failureCode();
+        boolean cancelledInFull = isCancelledInFull(order, code);
+        closed =
+            transactionTemplate.execute(
+                status ->
+                    closeByInquiry(invoiceId, order.attemptId(), inquiry, code, cancelledInFull));
+      }
       if (closed == null) {
         log.warn(
             "주문 조회로도 결과가 확정되지 않아 보류를 유지합니다. invoiceId={} code={}", invoiceId, result.failureCode());
@@ -774,14 +778,35 @@ public class BillingChargeService {
     return FAILED_ORDER_STATUSES.contains(code) || FailureCategories.isConfirmedDecline(code);
   }
 
+  private boolean isCancelledInFull(InFlight order, String code) {
+    if (!"CANCELED".equals(code)) {
+      return false;
+    }
+    try {
+      TransactionSnapshot found = paymentGatewayRouter.lookup(order.orderId(), order.provenance());
+      return found.status() == PaymentStatus.SUCCEEDED
+          && order.expectedAmount() != null
+          && order.expectedAmount().equals(found.approvedAmount())
+          && order.expectedAmount().equals(found.cancelledAmount());
+    } catch (RuntimeException e) {
+      log.warn("취소된 주문의 금액을 조회하지 못했습니다. reason={}", e.getClass().getSimpleName());
+      return false;
+    }
+  }
+
   private ChargeOutcome closeByInquiry(
-      Long invoiceId, Long attemptId, HeldChargeOrders.Inquiry inquiry, String code) {
+      Long invoiceId,
+      Long attemptId,
+      HeldChargeOrders.Inquiry inquiry,
+      String code,
+      boolean cancelledInFull) {
     lockSubscriptionOf(invoiceId);
     BillingChargeAttempt attempt = attemptRepository.findById(attemptId).orElseThrow();
     Optional<HeldChargeOrders.Order> held = heldOrders.byOrder(attempt.getPgOrderId());
     if ((!attempt.isInFlight() && held.isEmpty())
-        || isMarkedNeverSent(attemptId)
-        || held.filter(HeldChargeOrders.Order::approvalRecorded).isPresent()
+        || (!cancelledInFull
+            && (isMarkedNeverSent(attemptId)
+                || held.filter(HeldChargeOrders.Order::approvalRecorded).isPresent()))
         || !sendingTimePassed(attempt)
         || !senderFinished(invoiceId)) {
       return null;
@@ -793,11 +818,18 @@ public class BillingChargeService {
     if (heldOrders.hasUnfinishedInquiry(attempt.getPgOrderId())) {
       return null;
     }
-    log.warn("주문 조회로 승인이 없음을 확인해 결제를 실패로 닫습니다. invoiceId={} code={}", invoiceId, code);
+    log.warn(
+        "주문 조회로 승인이 없거나 전액 취소됐음을 확인해 결제를 실패로 닫습니다. invoiceId={} code={} cancelledInFull={}",
+        invoiceId,
+        code,
+        cancelledInFull);
     heldOrders.closeOpen(
         attempt.getPgOrderId(),
-        "승인 요청 결과를 바로 알 수 없었음",
-        "주문 조회 결과 " + code + (stopped.isEmpty() ? "" : ". 결과를 남기지 않은 조회의 시작 시각 " + stopped),
+        cancelledInFull ? "승인된 결제가 전액 취소됨" : "승인 요청 결과를 바로 알 수 없었음",
+        "주문 조회 결과 "
+            + code
+            + (cancelledInFull ? ". 승인액과 취소액이 모두 청구액과 같음. 승인 뒤 남은 금액 0원" : "")
+            + (stopped.isEmpty() ? "" : ". 결과를 남기지 않은 조회의 시작 시각 " + stopped),
         clock.instant());
     if (attempt.isInFlight()) {
       return apply(
@@ -806,8 +838,10 @@ public class BillingChargeService {
           new PaymentResult(PaymentStatus.FAILED, null, FailureCategories.CLOSED_BY_INQUIRY),
           FailureCategories.from(code));
     }
-    attempt.markFailed(
-        attempt.getFailureCategory(), FailureCategories.CLOSED_BY_INQUIRY, clock.instant());
+    if (!FailureCategories.isConfirmedDecline(attempt.getFailureReason())) {
+      attempt.markFailed(
+          attempt.getFailureCategory(), FailureCategories.CLOSED_BY_INQUIRY, clock.instant());
+    }
     InvoiceStatus status = invoiceRepository.findById(invoiceId).orElseThrow().getStatus();
     return new ChargeOutcome(status, attempt.getFailureCategory(), invoiceId);
   }

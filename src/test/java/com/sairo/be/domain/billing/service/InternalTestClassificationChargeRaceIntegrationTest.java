@@ -42,7 +42,6 @@ import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
@@ -1454,61 +1453,125 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
   }
 
   @ParameterizedTest
-  @CsvSource({
-    "true,ATTEMPT_DAY",
-    "true,LISTED",
-    "true,RECHECK",
-    "false,ATTEMPT_DAY",
-    "false,LISTED",
-    "false,RECHECK"
-  })
-  void 일일_대사가_먼저_돌아도_전액_취소된_보류는_조회로_닫히고_부분_취소는_계속_막는다(boolean fully, String foundBy) {
+  @ValueSource(
+      strings = {
+        "NEVER_SENT_MARK",
+        "VERIFYING",
+        "CLOSED",
+        "FAILED_BY_THE_PREVIOUS_SERVER",
+        "DECLINED"
+      })
+  void 승인_기록이_있어도_조회로_전액_취소가_확인되면_보류를_풀고_취소_사실을_남긴다(String attempt) {
+    Due due = renewalDue();
+    boolean neverSent = attempt.equals("NEVER_SENT_MARK");
+    long invoiceId = neverSent ? savedButNeverSent(due, false) : heldAfterCrash(due);
+    ageAttempts(Duration.ofHours(2));
+    if (!neverSent && !attempt.equals("VERIFYING")) {
+      jobService.runReconciliation();
+      assertClosedByInquiry(due, invoiceId);
+    }
+    if (attempt.equals("FAILED_BY_THE_PREVIOUS_SERVER")) {
+      jdbcTemplate.update("UPDATE billing_charge_attempt SET failure_reason = 'CANCELED'");
+    } else if (attempt.equals("DECLINED")) {
+      jdbcTemplate.update(
+          "UPDATE billing_charge_attempt SET failure_reason = 'REJECT_CARD_PAYMENT'");
+    }
+    recordEntry(due, invoiceId, "PG_ONLY", 39_900L);
+    gateway.recordCanceledApproval(orderOf(invoiceId), 39_900);
+    assertThat(errorOf(() -> chargeService.charge(invoiceId)))
+        .isEqualTo(ErrorCode.PAYMENT_VERIFYING);
+
+    jobService.runReconciliation();
+
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("FAILED");
+    assertThat(text("SELECT result || ' ' || failure_reason FROM billing_charge_attempt"))
+        .isEqualTo(
+            "FAILED "
+                + (attempt.equals("DECLINED")
+                    ? "REJECT_CARD_PAYMENT"
+                    : FailureCategories.CLOSED_BY_INQUIRY));
+    assertThat(unresolvedEntries()).isEmpty();
+    assertThat(ordersOnHold()).isEmpty();
+    assertThat(
+            text(
+                "SELECT pg_amount || ' ' || difference_reason || ' ' || resolution_evidence"
+                    + " FROM billing_reconciliation_entry WHERE status = 'PG_ONLY'"))
+        .contains("39900", "전액 취소", "CANCELED", "남은 금액 0원");
+    assertPaidByANewOrder(due, invoiceId);
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "PARTLY_CANCELED",
+        "ANOTHER_AMOUNT",
+        "AMOUNT_UNKNOWN",
+        "UNDETERMINED",
+        "MISSING",
+        "ABORTED",
+        "REJECT_CARD_PAYMENT"
+      })
+  void 승인_기록이_있으면_전액_취소가_확인되지_않는_한_보류를_풀지_않는다(String found) {
     Due due = renewalDue();
     long invoiceId = heldAfterCrash(due);
     String order = orderOf(invoiceId);
-    Instant tomorrow = Instant.now().plus(Duration.ofDays(1));
-    LocalDate day =
-        foundBy.equals("ATTEMPT_DAY")
-            ? jdbcTemplate.queryForObject(
-                "SELECT (attempted_at AT TIME ZONE 'Asia/Seoul')::date FROM billing_charge_attempt",
-                LocalDate.class)
-            : TimeRules.displayDate(tomorrow);
-    if (fully) {
-      gateway.recordCanceledApproval(order, 39_900);
-    } else {
-      gateway.resolve(order, PaymentStatus.VERIFYING);
-      doReturn(new TransactionSnapshot(PaymentStatus.SUCCEEDED, 39_900L, 10_000L))
-          .when(gateway)
-          .lookup(any());
-    }
-    if (foundBy.equals("LISTED")) {
-      gateway.recordListedTransaction(
-          order, fully ? "CANCELED" : "PARTIAL_CANCELED", 39_900, tomorrow);
+    recordEntry(due, invoiceId, "PG_ONLY", 39_900L);
+    switch (found) {
+      case "PARTLY_CANCELED" -> {
+        gateway.recordCanceledApproval(order, 39_900);
+        doReturn(new TransactionSnapshot(PaymentStatus.SUCCEEDED, 39_900L, 10_000L))
+            .when(gateway)
+            .lookup(any());
+      }
+      case "ANOTHER_AMOUNT" -> gateway.recordCanceledApproval(order, 30_000);
+      case "AMOUNT_UNKNOWN" -> {
+        gateway.recordCanceledApproval(order, 39_900);
+        doThrow(new IllegalStateException("조회 실패")).when(gateway).lookup(any());
+      }
+      case "UNDETERMINED" -> gateway.resolve(order, PaymentStatus.VERIFYING);
+      case "MISSING" -> gateway.forgetOrder(order);
+      default ->
+          doReturn(new PaymentResult(PaymentStatus.FAILED, null, found))
+              .when(gateway)
+              .inquire(any(), anyLong());
     }
 
-    assertThat(dailyReconciliation.run(day)).isTrue();
+    jobService.runReconciliation();
 
-    assertThat(
-            count(
-                "SELECT count(*) FROM billing_reconciliation_entry WHERE status = 'PG_ONLY'"
-                    + " AND resolved_at IS NULL"))
-        .isEqualTo(fully ? 0 : 1);
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("VERIFYING");
+    assertThat(openApprovals()).isEqualTo(1);
     assertThat(errorOf(() -> chargeService.charge(invoiceId)))
         .isEqualTo(ErrorCode.PAYMENT_VERIFYING);
-    jobService.runReconciliation();
-    if (!fully) {
-      assertThat(invoiceStatus(invoiceId)).isEqualTo("VERIFYING");
+    assertThat(gateway.charges()).isEmpty();
+  }
+
+  @ParameterizedTest
+  @CsvSource({"true,true", "false,true", "false,false"})
+  void 일일_대사가_전액_취소된_주문에_승인_기록을_남겨도_다음_조회에서_보류가_풀린다(boolean closed, boolean lookupFails) {
+    Due due = renewalDue();
+    long invoiceId = heldAfterCrash(due);
+    String order = orderOf(invoiceId);
+    gateway.recordCanceledApproval(order, 39_900);
+    if (closed) {
+      jobService.runReconciliation();
+      assertClosedByInquiry(due, invoiceId);
+    }
+    Instant tomorrow = Instant.now().plus(Duration.ofDays(1));
+    gateway.recordListedTransaction(order, "CANCELED", 39_900, tomorrow);
+    if (lookupFails) {
+      doThrow(new IllegalStateException("조회 실패")).doCallRealMethod().when(gateway).lookup(any());
+    }
+
+    assertThat(dailyReconciliation.run(TimeRules.displayDate(tomorrow))).isTrue();
+
+    assertThat(openApprovals()).isEqualTo(closed ? 0 : 1);
+    if (!closed) {
       assertThat(errorOf(() -> chargeService.charge(invoiceId)))
           .isEqualTo(ErrorCode.PAYMENT_VERIFYING);
-      assertThat(gateway.charges()).isEmpty();
-      return;
     }
+    jobService.runReconciliation();
     assertClosedByInquiry(due, invoiceId);
-    assertThat(text("SELECT resolution_evidence FROM billing_reconciliation_entry"))
-        .isEqualTo("주문 조회 결과 CANCELED");
-    assertThat(dailyReconciliation.run(TimeRules.displayDate(tomorrow.plus(Duration.ofDays(1)))))
-        .isTrue();
-    assertThat(unresolvedEntries()).isEmpty();
+    assertThat(openApprovals()).isZero();
     assertPaidByANewOrder(due, invoiceId);
   }
 
