@@ -53,6 +53,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.JsonNode;
 
@@ -200,7 +201,7 @@ public class TaskService {
     }
   }
 
-  @Transactional(readOnly = true)
+  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public TaskSliceResponse slice(
       StaffPrincipal principal, SliceCriteria criteria, String sort, String cursor, int size) {
     ListFilter filter =
@@ -664,7 +665,7 @@ public class TaskService {
     return value;
   }
 
-  private static TaskListItem listItem(
+  private TaskListItem listItem(
       TaskListRow listRow,
       TaskAttribution attribution,
       Map<Long, String> names,
