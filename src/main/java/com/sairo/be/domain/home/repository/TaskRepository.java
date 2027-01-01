@@ -1,5 +1,6 @@
 package com.sairo.be.domain.home.repository;
 
+import com.sairo.be.domain.home.entity.TaskImportance;
 import com.sairo.be.global.support.WithdrawnMemberDisplay;
 import com.sairo.be.global.support.WorkAssignmentEvents;
 import java.sql.ResultSet;
@@ -9,6 +10,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -290,16 +292,42 @@ public class TaskRepository {
   }
 
   public static final int NO_TIME = 86_400;
+  private static final int MOST_IMPORTANT = TaskImportance.HIGH.level();
+  private static final int LEAST_IMPORTANT = TaskImportance.LOW.level();
   private static final String DUE_ORDER = "t.due_date, t.due_time NULLS LAST, t.id";
   private static final String DUE_ORDER_DESC =
       "t.due_date DESC, t.due_time DESC NULLS FIRST, t.id DESC";
 
   public List<TaskListRow> slice(
       ListFilter filter, DueRange due, SliceOrder order, DuePosition after, int limit) {
-    boolean descending = order == SliceOrder.DUE_DESC;
-    boolean important = order == SliceOrder.IMPORTANCE;
+    if (order != SliceOrder.IMPORTANCE) {
+      return dueSlice(filter, due, order == SliceOrder.DUE_DESC, after, "", limit);
+    }
+    String open = filter.statuses().equals(Set.of("TODO")) ? " AND t.status = 'TODO'" : "";
+    List<TaskListRow> found = new ArrayList<>();
+    int first = after == null ? MOST_IMPORTANT : after.importance();
+    for (int level = first; level <= LEAST_IMPORTANT && found.size() < limit; level++) {
+      found.addAll(
+          dueSlice(
+              filter,
+              due,
+              false,
+              after != null && level == first ? after : null,
+              open + " AND t.importance = " + level,
+              limit - found.size()));
+    }
+    return found;
+  }
+
+  private List<TaskListRow> dueSlice(
+      ListFilter filter,
+      DueRange due,
+      boolean descending,
+      DuePosition after,
+      String condition,
+      int limit) {
     Map<String, Object> params = filterParams(filter);
-    StringBuilder extra = new StringBuilder();
+    StringBuilder extra = new StringBuilder(condition);
     if (due.from() != null) {
       params.put("dueFrom", due.from());
       extra.append(" AND t.due_date >= :dueFrom");
@@ -312,30 +340,17 @@ public class TaskRepository {
       params.put("afterDate", after.dueDate());
       params.put("afterSecond", after.second());
       params.put("afterId", after.id());
-      if (important) {
-        params.put("afterImportance", after.importance());
-        extra.append(" AND t.importance >= :afterImportance");
-      } else {
-        extra.append(" AND t.due_date ").append(descending ? "<=" : ">=").append(" :afterDate");
-      }
       extra
-          .append(" AND (")
-          .append(important ? "t.importance, " : "")
-          .append("t.due_date, coalesce(extract(epoch FROM t.due_time), ")
+          .append(" AND t.due_date ")
+          .append(descending ? "<=" : ">=")
+          .append(" :afterDate AND (t.due_date, coalesce(extract(epoch FROM t.due_time), ")
           .append(NO_TIME)
           .append(")::int, t.id) ")
           .append(descending ? "<" : ">")
-          .append(" (")
-          .append(important ? ":afterImportance, " : "")
-          .append("CAST(:afterDate AS date), :afterSecond, :afterId)");
+          .append(" (CAST(:afterDate AS date), :afterSecond, :afterId)");
     }
-    String orderBy =
-        switch (order) {
-          case DUE_ASC -> DUE_ORDER;
-          case DUE_DESC -> DUE_ORDER_DESC;
-          case IMPORTANCE -> "t.importance, " + DUE_ORDER;
-        };
-    return rows(filter, params, where(filter) + extra, orderBy, limit, 0);
+    return rows(
+        filter, params, where(filter) + extra, descending ? DUE_ORDER_DESC : DUE_ORDER, limit, 0);
   }
 
   public List<TaskListRow> list(ListFilter filter, int limit, long offset) {

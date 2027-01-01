@@ -107,8 +107,25 @@ class DeployedVerificationIntegrationTest extends CustomerIntegrationTestBase {
           "GRANT SELECT (importance) ON task TO PUBLIC",
           "REVOKE UPDATE ON task FROM sairo_member_runtime",
           "REVOKE INSERT ON customer_consultation_revision FROM sairo_member_runtime",
-          "DROP INDEX ix_task_office_importance_todo",
-          "DROP INDEX ix_task_office_recontact_todo");
+          "GRANT SELECT ON task TO PUBLIC",
+          "GRANT SELECT ON customer_consultation TO sairo_member_runtime WITH GRANT OPTION",
+          "GRANT TRUNCATE ON task TO sairo_member_runtime",
+          "REVOKE SELECT ON task FROM sairo_operator_runtime",
+          "REVOKE DELETE ON customer_consultation FROM sairo_operator_runtime",
+          "ALTER TABLE task ADD CHECK (importance <> 2) NOT VALID",
+          "ALTER TABLE customer_consultation ADD CHECK (contact_method IS NOT NULL) NOT VALID",
+          "CREATE UNIQUE INDEX one_task_per_kind ON task (office_id, task_kind)",
+          "DROP TRIGGER customer_consultation_revision_contact_method ON"
+              + " customer_consultation_revision",
+          "ALTER TABLE customer_consultation_revision DISABLE TRIGGER"
+              + " customer_consultation_revision_contact_method",
+          "CREATE OR REPLACE FUNCTION sairo_consultation_revision_contact_method() RETURNS trigger"
+              + " LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$ BEGIN RETURN NEW;"
+              + " END; $$",
+          "DROP INDEX ix_task_office_marked_todo",
+          "DROP INDEX ix_task_office_recontact_todo",
+          "DROP INDEX ix_task_assignee_marked_todo",
+          "DROP INDEX ix_task_customer_recontact_todo");
 
   private static String verification(int version) {
     try {
