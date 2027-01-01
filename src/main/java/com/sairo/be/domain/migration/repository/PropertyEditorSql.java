@@ -9,6 +9,7 @@ final class PropertyEditorSql {
          WHERE em.office_id = :office AND em.id = :member
            AND em.status = 'APPROVED' AND eu.account_status = 'ACTIVE'
            AND (em.role = 'OWNER'
+             OR (em.role = 'AGENT' AND NOT :assignedOnly)
              OR (em.role = 'AGENT' AND p.managing_membership_id IS NOT NULL
                AND (p.managing_membership_id = em.id OR %s AND EXISTS (
                  SELECT FROM work_share es

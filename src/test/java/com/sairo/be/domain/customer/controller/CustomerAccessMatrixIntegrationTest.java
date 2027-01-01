@@ -4,6 +4,7 @@ import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
@@ -20,9 +21,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.http.MediaType;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.RequestBuilder;
 
 @IntegrationTest
+@TestPropertySource(properties = "sairo.work.assigned-edit-only=true")
 class CustomerAccessMatrixIntegrationTest extends CustomerIntegrationTestBase {
 
   private record Ids(long customer, long property, long link, long interest, long condition) {}
@@ -370,6 +373,20 @@ class CustomerAccessMatrixIntegrationTest extends CustomerIntegrationTestBase {
         .isEqualTo(version);
   }
 
+  boolean assignedEditOnly() {
+    return true;
+  }
+
+  @Test
+  void 기능_조회는_담당자만_고치는지를_설정대로_알려_준다() throws Exception {
+    for (var role : OfficeMembershipRole.values()) {
+      mockMvc
+          .perform(authedGet("/api/work/features", cookieOf(newStaff(role))))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.assignedEditOnly").value(assignedEditOnly()));
+    }
+  }
+
   private enum Actor {
     OWNER,
     MANAGER,
@@ -394,7 +411,7 @@ class CustomerAccessMatrixIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(requests.keySet()).containsAll(restricted);
     for (var entry : requests.entrySet()) {
       var result = mockMvc.perform(entry.getValue().apply(caller));
-      if (actor == Actor.UNASSIGNED && restricted.contains(entry.getKey())) {
+      if (assignedEditOnly() && actor == Actor.UNASSIGNED && restricted.contains(entry.getKey())) {
         assertError(result, ErrorCode.FORBIDDEN);
       } else {
         var response = result.andReturn().getResponse();

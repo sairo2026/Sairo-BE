@@ -1,6 +1,7 @@
 package com.sairo.be.domain.migration.repository;
 
 import com.sairo.be.global.support.PageQuery;
+import com.sairo.be.global.support.WorkEditPolicy;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
@@ -21,9 +22,11 @@ public class ImportPropertyActivationRepository {
       """;
 
   private final JdbcClient jdbc;
+  private final WorkEditPolicy editPolicy;
 
-  public ImportPropertyActivationRepository(JdbcClient jdbc) {
+  public ImportPropertyActivationRepository(JdbcClient jdbc, WorkEditPolicy editPolicy) {
     this.jdbc = jdbc;
+    this.editPolicy = editPolicy;
   }
 
   public record Counts(long active, long drafts) {}
@@ -95,6 +98,7 @@ public class ImportPropertyActivationRepository {
                 + " ORDER BY l.id LIMIT :size OFFSET :offset")
         .param("office", office)
         .param("member", member)
+        .param("assignedOnly", editPolicy.assignedOnly())
         .param("batch", batch)
         .param("size", page.size())
         .param("offset", (long) page.page() * page.size())
@@ -157,7 +161,8 @@ public class ImportPropertyActivationRepository {
                        'address', CAST(:address AS text))))
              WHERE office_id = :office AND source_type = 'PROPERTY'
                AND target_entity_type = 'PROPERTY' AND target_entity_id = :property
-               AND\s"""
+               AND\s\
+            """
                 + column
                 + " = :value")
         .param("version", version)

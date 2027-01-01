@@ -17,6 +17,7 @@ import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.WorkAssignmentEvents;
 import com.sairo.be.global.support.WorkAssignmentEvents.Attribution;
+import com.sairo.be.global.support.WorkEditPolicy;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -44,6 +45,7 @@ public class WorkAssignmentService {
   private final OfficeMembershipLock officeLock;
   private final IdempotentRequests idempotentRequests;
   private final NotificationPublisher notificationPublisher;
+  private final WorkEditPolicy editPolicy;
   private final Clock clock;
 
   public WorkAssignmentService(
@@ -52,12 +54,14 @@ public class WorkAssignmentService {
       OfficeMembershipLock officeLock,
       IdempotentRequests idempotentRequests,
       NotificationPublisher notificationPublisher,
+      WorkEditPolicy editPolicy,
       Clock clock) {
     this.repository = repository;
     this.events = events;
     this.officeLock = officeLock;
     this.idempotentRequests = idempotentRequests;
     this.notificationPublisher = notificationPublisher;
+    this.editPolicy = editPolicy;
     this.clock = clock;
   }
 
@@ -144,6 +148,9 @@ public class WorkAssignmentService {
   private void requireAssignmentAuthority(
       StaffPrincipal principal, Member caller, String type, long id, Target target) {
     if ("OWNER".equals(caller.role()) || principal.membershipId().equals(target.assignee())) {
+      return;
+    }
+    if (!"TASK".equals(type) && !editPolicy.assignedOnly()) {
       return;
     }
     if (!"TASK".equals(type)

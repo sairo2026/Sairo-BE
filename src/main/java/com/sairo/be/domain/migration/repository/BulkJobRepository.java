@@ -6,6 +6,7 @@ import com.sairo.be.domain.migration.entity.BulkJobStatus;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.VersionedId;
+import com.sairo.be.global.support.WorkEditPolicy;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -110,9 +111,11 @@ public class BulkJobRepository {
       "finished_at < :before AND status IN ('COMPLETED', 'CANCELLED', 'FAILED')";
 
   private final JdbcClient jdbc;
+  private final WorkEditPolicy editPolicy;
 
-  public BulkJobRepository(JdbcClient jdbc) {
+  public BulkJobRepository(JdbcClient jdbc, WorkEditPolicy editPolicy) {
     this.jdbc = jdbc;
+    this.editPolicy = editPolicy;
   }
 
   public long insert(NewJob job, List<VersionedId> targets, Instant now) {
@@ -526,6 +529,7 @@ public class BulkJobRepository {
         .param("office", officeId)
         .param("member", membershipId)
         .param("importing", importing)
+        .param("assignedOnly", editPolicy.assignedOnly())
         .param("managerAvailable", managerAvailable)
         .param("ids", array(targets.stream().map(VersionedId::id).toList()))
         .param("versions", array(targets.stream().map(VersionedId::version).toList()))

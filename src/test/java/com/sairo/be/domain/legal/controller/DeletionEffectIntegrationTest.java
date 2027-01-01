@@ -16,9 +16,11 @@ import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.ResultActions;
 
 @IntegrationTest
+@TestPropertySource(properties = "sairo.work.assigned-edit-only=true")
 class DeletionEffectIntegrationTest extends CustomerIntegrationTestBase {
 
   private ResultActions property(Cookie cookie, long id) throws Exception {

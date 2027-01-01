@@ -119,6 +119,24 @@ class WorkFeatureIntegrationTest extends CustomerIntegrationTestBase {
                       == 201,
           "taskImportance",
               (cookie, member, customer) -> task(member, "", cookie).has("importance"),
+          "assignedEditOnly",
+              (cookie, member, customer) -> {
+                var owner = newStaff(OfficeMembershipRole.OWNER);
+                long record =
+                    insertCustomer(owner.office().getId(), owner.membership().getId(), "담당 고객");
+                var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+                return mockMvc
+                        .perform(
+                            jsonPatchAs(
+                                "/api/customers/" + record,
+                                "{\"memo\":\"기능 확인\"}",
+                                cookieOf(agent),
+                                1))
+                        .andReturn()
+                        .getResponse()
+                        .getStatus()
+                    == 403;
+              },
           "taskCreateRetry",
               (cookie, member, customer) -> {
                 String key = UUID.randomUUID().toString();
@@ -160,7 +178,8 @@ class WorkFeatureIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Autowired
-  @Qualifier("requestMappingHandlerMapping") private RequestMappingHandlerMapping mappings;
+  @Qualifier("requestMappingHandlerMapping")
+  private RequestMappingHandlerMapping mappings;
 
   @Test
   void 켜진_기능은_경로가_있고_꺼진_기능은_경로가_없다() throws Exception {
@@ -257,7 +276,8 @@ class WorkFeatureIntegrationTest extends CustomerIntegrationTestBase {
               "unclassifiedProperty",
               "changeHistory",
               "workDelegation",
-              "taskCreateRetry");
+              "taskCreateRetry",
+              "assignedEditOnly");
       assertThat(features.get("myRecordScope").asString()).isEqualTo("ALL");
     }
   }

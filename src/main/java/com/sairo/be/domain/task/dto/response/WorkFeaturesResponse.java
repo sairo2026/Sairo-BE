@@ -38,6 +38,11 @@ public record WorkFeaturesResponse(
                 "업무 등록(POST /api/tasks)을 같은 Idempotency-Key로 자동 재전송해도 되는지. false면 재전송하지 않는다")
         boolean taskCreateRetry,
     @Schema(
+            description =
+                "소속공인중개사가 담당하거나 공유받은 고객·매물만 고치게 하는지. false면 사무소의 모든 고객·매물을 고칠 수 있다."
+                    + " 중개보조원은 이 값과 관계없이 고칠 수 없다")
+        boolean assignedEditOnly,
+    @Schema(
             allowableValues = {"ALL", "ASSIGNED_AND_SHARED"},
             description = "지금 로그인한 사람에게 적용되는 기록 범위. 대표는 항상 ALL")
         String myRecordScope) {}
