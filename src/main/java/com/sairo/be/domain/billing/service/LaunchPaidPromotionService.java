@@ -913,12 +913,17 @@ public class LaunchPaidPromotionService {
     } else {
       statement = consentStatement(contract, termsVersion, reconsent);
     }
+    PaidConsent kept = reconsent && consentCurrent ? consent.orElseThrow() : null;
     ConsentView consentView =
         new ConsentView(
-            termsVersion,
-            consentStatementVersion(reconsent, renewalStatement),
-            statement,
-            statement == null ? null : FlatRateContractService.sha256(statement),
+            kept == null ? termsVersion : kept.termsVersion(),
+            kept == null
+                ? consentStatementVersion(reconsent, renewalStatement)
+                : kept.statementVersion(),
+            kept == null ? statement : kept.statement(),
+            kept != null
+                ? kept.statementHash()
+                : statement == null ? null : FlatRateContractService.sha256(statement),
             consentCurrent,
             consent.map(PaidConsent::recordedAt).map(r -> toDisplayOffset(r)).orElse(null),
             checkItems,
@@ -1311,7 +1316,8 @@ public class LaunchPaidPromotionService {
   private Optional<PaidConsent> latestConsent(UUID contractId) {
     return jdbc.sql(
             """
-            SELECT pc.purchase_consent_id, pc.recorded_at, ta.terms_version
+            SELECT pc.purchase_consent_id, pc.recorded_at, ta.terms_version,
+                   pc.statement_version, pc.statement_text, pc.statement_hash
               FROM billing_flat_rate_paid_consent pc
               JOIN terms_agreement ta ON ta.id = pc.terms_agreement_id
              WHERE pc.contract_id = :contract
@@ -1323,7 +1329,10 @@ public class LaunchPaidPromotionService {
                 new PaidConsent(
                     rs.getLong("purchase_consent_id"),
                     rs.getTimestamp("recorded_at").toInstant(),
-                    rs.getString("terms_version")))
+                    rs.getString("terms_version"),
+                    rs.getString("statement_version"),
+                    rs.getString("statement_text"),
+                    rs.getString("statement_hash")))
         .optional();
   }
 
@@ -1681,7 +1690,13 @@ public class LaunchPaidPromotionService {
       String termsUrl,
       String planName) {}
 
-  private record PaidConsent(long purchaseConsentId, Instant recordedAt, String termsVersion) {}
+  private record PaidConsent(
+      long purchaseConsentId,
+      Instant recordedAt,
+      String termsVersion,
+      String statementVersion,
+      String statement,
+      String statementHash) {}
 
   record StoredContract(
       UUID contractId,

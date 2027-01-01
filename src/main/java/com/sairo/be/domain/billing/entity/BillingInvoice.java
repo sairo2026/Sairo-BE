@@ -116,6 +116,7 @@ public class BillingInvoice {
     invoice.vatAmount = command.vatAmount();
     invoice.vatRateBpSnapshot = command.vatRateBp();
     invoice.supplierInfoVersion = command.supplierInfoVersion();
+    invoice.createdAt = command.issuedAt();
     return invoice;
   }
 
@@ -126,6 +127,11 @@ public class BillingInvoice {
 
   public void markVerifying() {
     this.status = InvoiceStatus.VERIFYING;
+  }
+
+  public void returnUnsent(InvoiceStatus before, Instant retryAt) {
+    this.status = before;
+    this.nextRetryAt = retryAt;
   }
 
   public void markPaid(Instant now) {
@@ -177,10 +183,13 @@ public class BillingInvoice {
       long supplyAmount,
       long vatAmount,
       int vatRateBp,
-      Integer supplierInfoVersion) {}
+      Integer supplierInfoVersion,
+      Instant issuedAt) {}
 
   @PrePersist
   void onCreate() {
-    createdAt = Instant.now();
+    if (createdAt == null) {
+      createdAt = Instant.now();
+    }
   }
 }
