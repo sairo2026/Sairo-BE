@@ -27,8 +27,9 @@ sleep() { :; }
 pass() { if [ -f $B/pass-at-$1 ]; then SECONDS=$((SECONDS + $(<"$B/pass-at-$1"))); rm $B/pass-at-$1; fi; if [ -f $B/term-at-$1 ]; then rm $B/term-at-$1; kill -TERM $$; fi; }
 sync() { pass sync; if [ -f $B/folder-at-sync ]; then rm $B/folder-at-sync; echo "$(<"$B/now")" > $B/changed-conf.d; fi; if [ -f $B/change-at-sync ]; then rm $B/change-at-sync; echo "$(<"$B/now")" > $B/changed-sairo-api-route.conf; fi; }
 stat() {
-  local name=${4##*/} at status
+  local name at status
   [ "$1 $3" = '-L %Y %Z' ] || { command stat "$@"; return; }
+  name=${4##*/}
   pass stat
   command env | grep -qx LC_ALL=C || { echo "stat: another language"; return 1; }
   if [ -f "$B/stat-says-$name" ]; then
