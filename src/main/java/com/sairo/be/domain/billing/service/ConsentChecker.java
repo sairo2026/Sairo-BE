@@ -97,8 +97,9 @@ public class ConsentChecker {
     return switch (subscription.getStatus()) {
       case ENDED -> !invoice.getBillingPeriodEnd().isAfter(clock.instant());
       case PAST_DUE_GRACE, PAST_DUE_RESTRICTED ->
-          TimeRules.displayDate(invoice.getBillingPeriodStart())
-              .isAfter(TimeRules.displayDate(subscription.getCurrentPeriodEnd()));
+          subscription.getCurrentPeriodEnd() == null
+              || TimeRules.displayDate(invoice.getBillingPeriodStart())
+                  .isAfter(TimeRules.displayDate(subscription.getCurrentPeriodEnd()));
       default -> false;
     };
   }
@@ -118,7 +119,8 @@ public class ConsentChecker {
     return switch (subscription.getStatus()) {
       case ENDED -> true;
       case PAST_DUE_GRACE, PAST_DUE_RESTRICTED ->
-          periodStart.isAfter(subscription.getCurrentPeriodEnd());
+          subscription.getCurrentPeriodEnd() == null
+              || periodStart.isAfter(subscription.getCurrentPeriodEnd());
       default -> false;
     };
   }

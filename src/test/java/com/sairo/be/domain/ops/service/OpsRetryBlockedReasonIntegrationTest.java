@@ -96,6 +96,22 @@ class OpsRetryBlockedReasonIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void 이용_기간_끝과_미납_시각이_비어도_사무소_상세가_열리고_결제일을_알_수_없다고_알린다() throws Exception {
+    PastDue office = pastDueWithoutConsent();
+    jdbcTemplate.update(
+        "UPDATE subscription SET current_period_end = NULL, past_due_since = NULL WHERE id = ?",
+        office.subscriptionId());
+
+    mockMvc
+        .perform(
+            get("/api/ops/offices/" + office.officeId())
+                .cookie(sessionOf(operator("지원", OperatorRole.SUPPORT))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.subscription.status").value("PAST_DUE_GRACE"))
+        .andExpect(jsonPath("$.subscription.retryBlockedReason").value("BILLING_DAY_CHANGED"));
+  }
+
+  @Test
   void 저장소의_권한_파일만_적용한_OPS_계정으로도_까닭을_읽는다() throws Exception {
     PastDue office = pastDueWithoutConsent();
     try {
