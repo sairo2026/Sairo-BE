@@ -828,7 +828,19 @@ class ScalePerformanceTest {
             && !path.contains("/duplicate-check")
             && !path.contains("/conflicts")
             && LIST_PARAMS.containsAll(built.getParameterMap().keySet());
-    return list ? LIST_P95_LIMIT_MS : SEARCH_P95_LIMIT_MS;
+    return list || isUnfilteredSlice(built) ? LIST_P95_LIMIT_MS : SEARCH_P95_LIMIT_MS;
+  }
+
+  private static boolean isUnfilteredSlice(org.springframework.mock.web.MockHttpServletRequest r) {
+    byte[] content = r.getContentAsByteArray();
+    if (!r.getRequestURI().endsWith("/slice") || content == null) {
+      return false;
+    }
+    java.util.regex.Matcher criteria =
+        java.util.regex.Pattern.compile("\"criteria\"\\s*:\\s*\\{([^{}]*)\\}")
+            .matcher(new String(content, StandardCharsets.UTF_8));
+    return criteria.find()
+        && criteria.group(1).replaceAll("\"sort\"\\s*:\\s*\"[^\"]*\"", "").isBlank();
   }
 
   private void measureFirst(String name, MockHttpServletRequestBuilder request) throws Exception {
@@ -1497,6 +1509,9 @@ class ScalePerformanceTest {
           if (!judgeSweep(sweepSamples, began, importTiming)) {
             failures++;
           }
+          if (!judgeFirstRequests(samples, sweepSamples)) {
+            failures++;
+          }
           if (!PREVIEW_ATTEMPTS.isEmpty()) {
             PerfReport.write(
                 "mixed-preview-attempts.csv",
@@ -1968,8 +1983,7 @@ class ScalePerformanceTest {
             failed < group.size() * 0.001
                 && p95 <= mixedP95Limit(part[0])
                 && p99 <= 1000
-                && mixedSucceeded(firstSample)
-                && firstSample.milliseconds() <= 1000;
+                && mixedSucceeded(firstSample);
         passed &= within;
         PerfReport.line(
             String.format(
@@ -1989,6 +2003,33 @@ class ScalePerformanceTest {
       }
     }
     return passed;
+  }
+
+  private static boolean judgeFirstRequests(
+      java.util.Collection<MixedSample> samples, java.util.Collection<MixedSample> sweep) {
+    var firsts = new java.util.TreeMap<String, MixedSample>();
+    java.util.stream.Stream.concat(samples.stream(), sweep.stream())
+        .forEach(
+            s ->
+                firsts.merge(
+                    s.segment() + " | " + s.kind() + " | " + s.route(),
+                    s,
+                    (a, b) -> a.startedNanos() <= b.startedNanos() ? a : b));
+    PerfReport.section("경로별 첫 요청 (사용자 표본과 순회 표본 합산)");
+    PerfReport.line("| 대상 | 종류 | 경로 | 첫 요청(ms) | 기준(ms) | 판정 |\n|---|---|---|---|---|---|");
+    long missed = 0;
+    for (var entry : firsts.entrySet()) {
+      MixedSample first = entry.getValue();
+      double limit = mixedP95Limit(first.kind());
+      boolean within = mixedSucceeded(first) && first.milliseconds() <= limit;
+      missed += within ? 0 : 1;
+      PerfReport.line(
+          String.format(
+              "| %s | %.1f | %.0f | %s |",
+              entry.getKey(), first.milliseconds(), limit, within ? "통과" : "미달"));
+    }
+    PerfReport.line("- 첫 요청 " + firsts.size() + "종 중 미달 " + missed + "종");
+    return !firsts.isEmpty() && missed == 0;
   }
 
   private static void writeMixedTimeline(
