@@ -52,24 +52,13 @@ jobs:
         env:
           TARGETED_TESTS: |
             com.sairo.be.architecture.*
-            com.sairo.be.schema.*
             com.sairo.be.support.*
-            com.sairo.be.demo.*
-            com.sairo.be.domain.home.*
-            com.sairo.be.domain.customer.*
-            com.sairo.be.domain.task.*
+            com.sairo.be.domain.migration.*
+            com.sairo.be.domain.property.controller.*Part*
+            com.sairo.be.domain.property.controller.UploadCleanup*
+            com.sairo.be.domain.property.service.PropertyPhoto*
             com.sairo.be.domain.legal.service.*
-            com.sairo.be.domain.legal.seed.TermsNoticeGuard*
-            com.sairo.be.domain.contract.repository.*
-            com.sairo.be.domain.contract.controller.*Draft*
-            com.sairo.be.domain.property.controller.*Archive*
-            com.sairo.be.domain.property.controller.*Delete*
-            com.sairo.be.domain.migration.*Export*
-            com.sairo.be.domain.migration.service.ImportRuntimeRole*
-            com.sairo.be.domain.migration.*Revert*
-            com.sairo.be.domain.migration.*Rollback*
             com.sairo.be.global.config.OpenApi*
-            com.sairo.be.global.config.MigrateProfile*
             com.sairo.be.global.security.access.*
         run: |
           set -euo pipefail
@@ -113,3 +102,15 @@ jobs:
         if: failure()
         continue-on-error: true
         run: python3 -B .github/scripts/failed_test_errors.py
+
+      - name: Measure large imports with the member server heap
+        if: always() && steps.java.outcome == 'success'
+        env:
+          PERF_LARGE_IMPORT: "true"
+          PERF_MAX_HEAP: 640m
+          PERF_JVM_ARGS: -XX:+ExitOnOutOfMemoryError
+          PERF_RESULT_DIR: build/perf-results-large-import
+        run: |
+          set -euo pipefail
+          trap 'cat build/perf-results-large-import/summary.md || true' EXIT
+          bash deploy/scripts/run-ci-gradle.sh perfTest --tests '*LargeImportHeapIntegrationTest' --no-daemon
