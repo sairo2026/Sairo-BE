@@ -64,6 +64,7 @@ jobs:
             com.sairo.be.domain.contract.controller.*Draft*
             com.sairo.be.domain.property.controller.*Archive*
             com.sairo.be.domain.property.controller.*Delete*
+            com.sairo.be.domain.migration.*Export*
             com.sairo.be.domain.migration.service.ImportRuntimeRole*
             com.sairo.be.domain.migration.*Revert*
             com.sairo.be.domain.migration.*Rollback*
