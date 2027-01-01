@@ -5,6 +5,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.SecurityProperties;
 import com.sairo.be.global.support.HmacSupport;
+import com.sairo.be.global.support.LogMasking;
 import com.sairo.be.global.support.TimeRules;
 import java.sql.Timestamp;
 import java.sql.Types;
@@ -48,8 +49,15 @@ public class GuestEmailFeedbackStore {
     Outcome(int rank) {
       this.rank = rank;
     }
+
+    boolean refuses() {
+      return rank >= PERMANENT_BOUNCE.rank;
+    }
   }
 
+  static final long BUSY_RETRY_SECONDS = 3;
+
+  private static final String LOCK_TIMEOUT = "55P03";
   private static final Duration RETENTION = Duration.ofDays(90);
   private static final Duration UNCONFIRMED_RETRY_INTERVAL = Duration.ofMinutes(5);
 
@@ -118,32 +126,45 @@ public class GuestEmailFeedbackStore {
       return Optional.empty();
     }
     UUID id = UUID.randomUUID();
-    Instant now = clock.instant();
-    int started =
-        jdbc.sql(RESERVE)
-            .param("id", id)
-            .param("office", office)
-            .param("customer", customer)
-            .param("link", link)
-            .param("people", people.toArray(Long[]::new))
-            .param(
-                "hashes",
-                people.stream()
-                    .map(person -> recipientHash(office, person, recipient))
-                    .toArray(String[]::new))
-            .param("recipient", recipientHash(office, customer, recipient))
-            .param("currentEmail", recipient.strip().toLowerCase(Locale.ROOT))
-            .param("today", TimeRules.displayDate(now))
-            .param("now", Timestamp.from(now))
-            .param("retryCutoff", Timestamp.from(now.minus(UNCONFIRMED_RETRY_INTERVAL)))
-            .param("complaint", Outcome.COMPLAINT.rank)
-            .param("requested", Outcome.REQUESTED.rank)
-            .param("unknown", Outcome.UNKNOWN.rank)
-            .update();
+    int started;
+    try {
+      jdbc.sql("SET LOCAL lock_timeout = '1s'").update();
+      started = insertStart(id, office, customer, link, recipient, people);
+    } catch (DataAccessException e) {
+      if (LOCK_TIMEOUT.equals(LogMasking.sqlState(e))) {
+        throw BusinessException.rateLimited(BUSY_RETRY_SECONDS);
+      }
+      throw e;
+    }
     if (started != 1) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
     }
     return Optional.of(id);
+  }
+
+  private int insertStart(
+      UUID id, Long office, Long customer, Long link, String recipient, List<Long> people) {
+    Instant now = clock.instant();
+    return jdbc.sql(RESERVE)
+        .param("id", id)
+        .param("office", office)
+        .param("customer", customer)
+        .param("link", link)
+        .param("people", people.toArray(Long[]::new))
+        .param(
+            "hashes",
+            people.stream()
+                .map(person -> recipientHash(office, person, recipient))
+                .toArray(String[]::new))
+        .param("recipient", recipientHash(office, customer, recipient))
+        .param("currentEmail", recipient.strip().toLowerCase(Locale.ROOT))
+        .param("today", TimeRules.displayDate(now))
+        .param("now", Timestamp.from(now))
+        .param("retryCutoff", Timestamp.from(now.minus(UNCONFIRMED_RETRY_INTERVAL)))
+        .param("complaint", Outcome.COMPLAINT.rank)
+        .param("requested", Outcome.REQUESTED.rank)
+        .param("unknown", Outcome.UNKNOWN.rank)
+        .update();
   }
 
   void completeSafely(UUID id, String messageId, Outcome outcome) {
@@ -179,29 +200,34 @@ public class GuestEmailFeedbackStore {
   }
 
   @Transactional
-  public void record(UUID id, String messageId, String recipient, Outcome outcome) {
+  public boolean record(UUID id, String messageId, String recipient, Outcome outcome) {
     String providerHash = HmacSupport.sha256Hex(messageId);
     String match =
         id == null
             ? "d.message_hash = :messageHash"
             : "d.id = :id AND (d.message_hash IS NULL OR d.message_hash = :messageHash)";
-    if (outcome.rank >= Outcome.PERMANENT_BOUNCE.rank) {
-      target(match, "", id, providerHash)
-          .ifPresent(target -> sendLock.holdToChangeRefusal(target.office()));
+    if (outcome.refuses()) {
+      Optional<Target> refused = target(match, "", id, providerHash);
+      if (refused.isEmpty()) {
+        return false;
+      }
+      sendLock.holdToChangeRefusal(refused.get().office());
     }
-    target(match, " FOR UPDATE OF c", id, providerHash)
-        .filter(
-            target ->
-                HmacSupport.constantTimeEquals(
-                    target.recipientHash(),
-                    recipientHash(target.office(), target.customer(), recipient)))
-        .ifPresent(
-            target -> {
-              sent(target.id(), messageId, outcome);
-              if (outcome.rank >= Outcome.PERMANENT_BOUNCE.rank) {
-                suppress(target, outcome);
-              }
-            });
+    Optional<Target> found =
+        target(match, " FOR UPDATE OF c", id, providerHash)
+            .filter(
+                target ->
+                    HmacSupport.constantTimeEquals(
+                        target.recipientHash(),
+                        recipientHash(target.office(), target.customer(), recipient)));
+    found.ifPresent(
+        target -> {
+          sent(target.id(), messageId, outcome);
+          if (outcome.refuses()) {
+            suppress(target, outcome);
+          }
+        });
+    return found.isPresent();
   }
 
   private Optional<Target> target(String match, String lock, UUID id, String messageHash) {

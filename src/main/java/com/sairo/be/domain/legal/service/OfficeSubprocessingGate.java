@@ -53,8 +53,8 @@ public class OfficeSubprocessingGate {
         && effective(officeId, SubprocessingPurpose.CUSTOMER_EMAIL_VERIFICATION, requirement.get());
   }
 
-  public void holdConsent(Long officeId) {
-    advisoryLock.lockSharedForTransaction(
+  public boolean tryHoldConsent(Long officeId) {
+    return advisoryLock.tryLockSharedForTransaction(
         OfficeSubprocessingConsentService.consentLockKey(
             officeId, SubprocessingPurpose.SERVICE_INFRA));
   }

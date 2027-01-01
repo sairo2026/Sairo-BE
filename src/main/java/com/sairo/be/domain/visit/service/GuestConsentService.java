@@ -102,6 +102,7 @@ public class GuestConsentService {
     if (!noticeProvider.current().noticeVersion().equals(noticeVersion)) {
       throw new BusinessException(ErrorCode.NOTICE_VERSION_CHANGED);
     }
+    sendLock.holdToChangeRefusal(subject.officeId());
     ledger.lock(subject.officeId(), subject.subject(), purposes);
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     boolean changed = false;

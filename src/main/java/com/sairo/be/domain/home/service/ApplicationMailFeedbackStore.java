@@ -90,10 +90,10 @@ public class ApplicationMailFeedbackStore implements ApplicationMailFeedbackJour
   }
 
   @Transactional
-  public void record(UUID id, String providerMessageId, String recipient, String providerState) {
+  public boolean record(UUID id, String providerMessageId, String recipient, String providerState) {
     Integer outcome = PROVIDER_STATES.get(providerState);
     if (outcome == null) {
-      return;
+      return false;
     }
     String providerHash = messageHash(providerMessageId);
     String recipientHash = recipientHash(recipient);
@@ -112,12 +112,12 @@ public class ApplicationMailFeedbackStore implements ApplicationMailFeedbackJour
                     new Feedback(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3)))
             .optional();
     if (found.isEmpty()) {
-      return;
+      return false;
     }
     Feedback entry = found.get();
     if (!equalHash(entry.recipientHash(), recipientHash)
         || (entry.providerHash() != null && !equalHash(entry.providerHash(), providerHash))) {
-      return;
+      return false;
     }
     Instant now = clock.instant();
     int changed =
@@ -146,6 +146,7 @@ public class ApplicationMailFeedbackStore implements ApplicationMailFeedbackJour
           .param("expires", Timestamp.from(now.plus(RETENTION)))
           .update();
     }
+    return true;
   }
 
   @Transactional(timeout = 20)

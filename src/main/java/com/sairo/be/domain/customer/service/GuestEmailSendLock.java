@@ -12,8 +12,8 @@ public class GuestEmailSendLock {
     this.advisoryLock = advisoryLock;
   }
 
-  public void holdToStartSending(Long officeId) {
-    advisoryLock.lockSharedForTransaction(key(officeId));
+  public boolean tryHoldToStartSending(Long officeId) {
+    return advisoryLock.tryLockSharedForTransaction(key(officeId));
   }
 
   public void holdToChangeRefusal(Long officeId) {

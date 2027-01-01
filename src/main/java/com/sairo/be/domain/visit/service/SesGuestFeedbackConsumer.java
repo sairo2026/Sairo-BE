@@ -163,12 +163,18 @@ class SesGuestFeedbackConsumer {
         log.warn("서울 SES 피드백 해석 실패 유형={}", e.getClass().getSimpleName());
         continue;
       }
+      List<Feedback> unlinked = new ArrayList<>();
       try {
         if (!events.isEmpty()) {
-          store.recordFromQueue(() -> events.forEach(this::record));
+          store.recordFromQueue(
+              () -> events.stream().filter(event -> !record(event)).forEach(unlinked::add));
         }
       } catch (RuntimeException e) {
         log.warn("서울 SES 피드백 저장 실패 유형={}", e.getClass().getSimpleName());
+        continue;
+      }
+      if (unlinked.stream().anyMatch(event -> event.outcome().refuses())) {
+        log.warn("보낸 메일을 찾지 못한 수신 거부를 지우지 않고 다시 받습니다.");
         continue;
       }
       try {
@@ -180,14 +186,16 @@ class SesGuestFeedbackConsumer {
     }
   }
 
-  private void record(Feedback event) {
-    if (event.applicationId() == null) {
-      store.record(event.id(), event.messageId(), event.recipient(), event.outcome());
-    }
+  private boolean record(Feedback event) {
+    boolean linked =
+        event.applicationId() == null
+            && store.record(event.id(), event.messageId(), event.recipient(), event.outcome());
     if (event.id() == null) {
-      applicationStore.record(
-          event.applicationId(), event.messageId(), event.recipient(), event.outcome().name());
+      linked |=
+          applicationStore.record(
+              event.applicationId(), event.messageId(), event.recipient(), event.outcome().name());
     }
+    return linked;
   }
 
   private void purge() {

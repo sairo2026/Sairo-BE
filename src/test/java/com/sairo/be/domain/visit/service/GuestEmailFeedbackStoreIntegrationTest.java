@@ -2,8 +2,15 @@ package com.sairo.be.domain.visit.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.home.service.ApplicationMailFeedbackStore;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.visit.repository.GuestRecipientGroupRepository;
 import com.sairo.be.domain.visit.service.GuestEmailFeedbackStore.Outcome;
@@ -12,24 +19,47 @@ import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.VisitIntegrationTestBase;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.DeleteMessageRequest;
+import software.amazon.awssdk.services.sqs.model.GetQueueAttributesRequest;
+import software.amazon.awssdk.services.sqs.model.GetQueueAttributesResponse;
+import software.amazon.awssdk.services.sqs.model.Message;
+import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
+import software.amazon.awssdk.services.sqs.model.ReceiveMessageRequest;
+import software.amazon.awssdk.services.sqs.model.ReceiveMessageResponse;
+import tools.jackson.databind.ObjectMapper;
 
 @IntegrationTest
 class GuestEmailFeedbackStoreIntegrationTest extends VisitIntegrationTestBase {
   private static final String ADDRESS = "feedback@example.invalid";
   private static final String OTHER_ADDRESS = "second@example.invalid";
+  private static final String TOPIC = "arn:aws:sns:ap-northeast-2:111111111111:ses-feedback";
+
   @Autowired private GuestEmailFeedbackStore store;
+  @Autowired private ApplicationMailFeedbackStore applicationStore;
+  @Autowired private ObjectMapper mapper;
+  @MockitoSpyBean private JdbcClient jdbc;
   @Autowired private PlatformTransactionManager transactions;
   @Autowired private GuestRecipientGroupRepository recipientGroup;
 
@@ -392,6 +422,173 @@ class GuestEmailFeedbackStoreIntegrationTest extends VisitIntegrationTestBase {
             status ->
                 store.startSending(
                     office, customer, link, address, recipientGroup.people(office, customer)));
+  }
+
+  private List<Integer> exclusiveLocksWhenSuppressing() {
+    List<Integer> held = new ArrayList<>();
+    doAnswer(
+            invocation -> {
+              held.add(
+                  jdbcTemplate.queryForObject(
+                      "SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory'"
+                          + " AND mode = 'ExclusiveLock' AND pid = pg_backend_pid()",
+                      Integer.class));
+              return invocation.callRealMethod();
+            })
+        .when(jdbc)
+        .sql(argThat(sql -> sql != null && sql.contains("INSERT INTO guest_email_suppression")));
+    return held;
+  }
+
+  @Test
+  void 처음에_찾지_못한_신고는_그사이_발송_결과가_저장돼도_사무소_잠금_없이_저장하지_않는다() throws Exception {
+    Subject subject = subject();
+    UUID send =
+        reserve(subject.office(), subject.customer(), subject.link(), ADDRESS).orElseThrow();
+    List<Integer> locks = exclusiveLocksWhenSuppressing();
+    doAnswer(
+            invocation -> {
+              store.completeSafely(send, "racing-complaint", Outcome.ACCEPTED);
+              return invocation.callRealMethod();
+            })
+        .when(jdbc)
+        .sql(argThat(sql -> sql != null && sql.endsWith("FOR UPDATE OF c")));
+
+    store.record(null, "racing-complaint", ADDRESS, Outcome.COMPLAINT);
+    store.completeSafely(send, "racing-complaint", Outcome.ACCEPTED);
+    store.record(null, "racing-complaint", ADDRESS, Outcome.COMPLAINT);
+
+    assertThat(suppressions(subject)).isEqualTo(1);
+    assertThat(locks).isNotEmpty().allMatch(held -> held == 1);
+  }
+
+  private record Queue(SesGuestFeedbackConsumer consumer, SqsClient sqs) {
+    private void assertDeleted(int times) {
+      verify(sqs, times(times))
+          .deleteMessage(
+              org.mockito.ArgumentMatchers.<Consumer<DeleteMessageRequest.Builder>>any());
+    }
+  }
+
+  private Queue queue(String type, String messageId, String... recipients) {
+    var addresses = Stream.of(recipients).map(address -> Map.of("emailAddress", address)).toList();
+    Map<String, Object> event =
+        switch (type) {
+          case "Complaint" ->
+              Map.of(
+                  "notificationType", type,
+                  "mail", Map.of("messageId", messageId),
+                  "complaint", Map.of("complainedRecipients", addresses));
+          case "Bounce" ->
+              Map.of(
+                  "notificationType",
+                  type,
+                  "mail",
+                  Map.of("messageId", messageId),
+                  "bounce",
+                  Map.of("bounceType", "Permanent", "bouncedRecipients", addresses));
+          default ->
+              Map.of(
+                  "notificationType", type,
+                  "mail", Map.of("messageId", messageId),
+                  "delivery", Map.of("recipients", List.of(recipients)));
+        };
+    String body =
+        mapper.writeValueAsString(
+            Map.of(
+                "Type",
+                "Notification",
+                "TopicArn",
+                TOPIC,
+                "Message",
+                mapper.writeValueAsString(event)));
+    var sqs = mock(SqsClient.class);
+    when(sqs.getQueueAttributes(
+            org.mockito.ArgumentMatchers.<Consumer<GetQueueAttributesRequest.Builder>>any()))
+        .thenReturn(
+            GetQueueAttributesResponse.builder()
+                .attributes(
+                    Map.of(
+                        QueueAttributeName.REDRIVE_POLICY,
+                        "{\"deadLetterTargetArn\":\"arn:aws:sqs:ap-northeast-2:111111111111:ses-dlq\","
+                            + "\"maxReceiveCount\":5}",
+                        QueueAttributeName.SQS_MANAGED_SSE_ENABLED,
+                        "true"))
+                .build());
+    when(sqs.receiveMessage(
+            org.mockito.ArgumentMatchers.<Consumer<ReceiveMessageRequest.Builder>>any()))
+        .thenReturn(
+            ReceiveMessageResponse.builder()
+                .messages(Message.builder().body(body).build())
+                .build());
+    return new Queue(
+        new SesGuestFeedbackConsumer(
+            mapper,
+            store,
+            applicationStore,
+            Clock.systemUTC(),
+            "https://sqs.ap-northeast-2.amazonaws.com/111111111111/feedback",
+            TOPIC,
+            sqs),
+        sqs);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"Complaint", "Bounce"})
+  void 발송_결과보다_먼저_온_거부는_지우지_않고_다시_받아_저장한_뒤에_지운다(String type) throws Exception {
+    Subject subject = subject();
+    UUID send =
+        reserve(subject.office(), subject.customer(), subject.link(), ADDRESS).orElseThrow();
+    Queue queue = queue(type, "early-refusal", ADDRESS);
+
+    queue.consumer().poll();
+    queue.assertDeleted(0);
+    assertThat(suppressions(subject)).isZero();
+
+    store.completeSafely(send, "early-refusal", Outcome.ACCEPTED);
+    queue.consumer().poll();
+    queue.assertDeleted(1);
+    assertThat(suppressions(subject)).isEqualTo(1);
+  }
+
+  @Test
+  void 회원_메일도_발송_결과보다_먼저_온_신고를_지우지_않고_다시_받아_저장한다() {
+    UUID send = applicationStore.reserve("member@example.invalid", "AUTH_SIGNUP", null);
+    Queue queue = queue("Complaint", "early-member-complaint", "member@example.invalid");
+
+    queue.consumer().poll();
+    queue.assertDeleted(0);
+
+    applicationStore.complete(send, "early-member-complaint", true, false);
+    queue.consumer().poll();
+    queue.assertDeleted(1);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM application_mail_suppression", Long.class))
+        .isEqualTo(1);
+  }
+
+  @Test
+  void 받는_사람_가운데_일부만_찾으면_찾은_거부는_저장하고_메시지는_남긴다() throws Exception {
+    Subject subject = subject();
+    UUID send =
+        reserve(subject.office(), subject.customer(), subject.link(), ADDRESS).orElseThrow();
+    store.completeSafely(send, "partly-linked", Outcome.ACCEPTED);
+    Queue queue = queue("Complaint", "partly-linked", ADDRESS, "unknown@example.invalid");
+
+    queue.consumer().poll();
+
+    assertThat(suppressions(subject)).isEqualTo(1);
+    queue.assertDeleted(0);
+  }
+
+  @Test
+  void 거부가_아닌_결과는_보낸_메일을_찾지_못해도_지운다() {
+    Queue queue = queue("Delivery", "unknown-delivery", ADDRESS);
+
+    queue.consumer().poll();
+
+    queue.assertDeleted(1);
   }
 
   private Long sends(UUID id) {
