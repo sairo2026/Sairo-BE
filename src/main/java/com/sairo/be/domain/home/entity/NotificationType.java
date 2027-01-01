@@ -3,7 +3,7 @@ package com.sairo.be.domain.home.entity;
 import java.util.EnumSet;
 import java.util.Set;
 
-/** 알림함 알림 종류 20가지와 수신 설정 키, 이동 대상 종류의 대응이다(API 명세서 17장 NotificationListResponse). */
+/** 알림함 알림 종류와 수신 설정 키, 이동 대상 종류의 대응이다(API 명세서 17장 NotificationListResponse). */
 public enum NotificationType {
   OFFICE_REVIEW(null, EnumSet.of(NotificationTargetType.OFFICE_REGISTRATION)),
   MEMBERSHIP_APPROVAL_NEEDED(null, EnumSet.of(NotificationTargetType.MEMBERSHIP)),
@@ -33,7 +33,8 @@ public enum NotificationType {
   CONTRACT_EXPIRY(null, EnumSet.of(NotificationTargetType.CONTRACT)),
   OWNER_TRANSFER(null, EnumSet.of(NotificationTargetType.NONE)),
   PRIVACY_REQUEST(null, EnumSet.of(NotificationTargetType.NONE)),
-  EXPORT_SCHEDULE(null, EnumSet.of(NotificationTargetType.NONE));
+  EXPORT_SCHEDULE(null, EnumSet.of(NotificationTargetType.NONE)),
+  MEMBERSHIP_RESULT(null, EnumSet.of(NotificationTargetType.NONE));
 
   private static final Set<NotificationType> EMAIL_DELIVERED =
       EnumSet.of(
@@ -45,7 +46,8 @@ public enum NotificationType {
           RETURN_SCHEDULED,
           DELETION_SCHEDULED,
           TERMS_CHANGED,
-          OWNER_TRANSFER);
+          OWNER_TRANSFER,
+          MEMBERSHIP_RESULT);
 
   private final String preferenceKey;
   private final Set<NotificationTargetType> targets;

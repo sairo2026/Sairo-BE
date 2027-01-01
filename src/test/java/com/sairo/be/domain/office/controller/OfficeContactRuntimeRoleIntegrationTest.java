@@ -1,0 +1,107 @@
+package com.sairo.be.domain.office.controller;
+
+import static com.sairo.be.support.AuthFlowSupport.jsonPatch;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.domain.office.repository.OfficeMembershipRepository;
+import com.sairo.be.domain.office.repository.OfficeRepository;
+import com.sairo.be.domain.office.service.OfficeRegistrationNotices;
+import com.sairo.be.global.port.OfficeDirectory;
+import com.sairo.be.support.AuthIntegrationTestBase;
+import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.RuntimeRoles;
+import com.sairo.be.support.fixture.TestData;
+import jakarta.servlet.http.Cookie;
+import java.time.Instant;
+import javax.sql.DataSource;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+@IntegrationTest
+class OfficeContactRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
+
+  private static final int MIGRATION = 161;
+
+  @Autowired private PostgreSQLContainer postgres;
+  @Autowired private DataSource dataSource;
+  @Autowired private OfficeRepository officeRepository;
+  @Autowired private OfficeMembershipRepository officeMembershipRepository;
+  @Autowired private OfficeDirectory officeDirectory;
+  @Autowired private OfficeRegistrationNotices registrationNotices;
+  @Autowired private TransactionTemplate transaction;
+
+  private RuntimeRoles roles;
+  private TestData.Staff owner;
+  private Cookie ownerCookie;
+
+  @BeforeEach
+  void applyRoles() throws Exception {
+    roles = new RuntimeRoles(postgres, dataSource);
+    roles.apply();
+    owner =
+        new TestData(appUserRepository, officeRepository, officeMembershipRepository)
+            .approvedStaff(OfficeMembershipRole.OWNER);
+    ownerCookie =
+        sessions.cookie(
+            sessions.createMemberSession(owner.principal(), Instant.now(), Instant.now()));
+  }
+
+  @AfterEach
+  void removeRoles() throws Exception {
+    roles.remove();
+  }
+
+  @Test
+  void 업무_연락처는_회원_서버가_바꾸고_운영_서버가_읽으며_값이_있으면_되돌리지_않는다() throws Exception {
+    assertThat(roles.verified(MIGRATION)).isTrue();
+    roles.rehearseRollback(MIGRATION);
+
+    roles.as(
+        RuntimeRoles.MEMBER,
+        () ->
+            mockMvc
+                .perform(
+                    jsonPatch(
+                            "/api/offices/current",
+                            "{\"businessContactPhone\":\"02-700-0001\"}",
+                            ownerCookie)
+                        .header("If-Match", "1"))
+                .andExpect(status().isOk()));
+    roles.as(
+        RuntimeRoles.OPERATOR,
+        () ->
+            assertThat(officeDirectory.find(owner.office().getId()).orElseThrow().contactPhone())
+                .isEqualTo("02-700-0001"));
+
+    assertThatThrownBy(() -> roles.rehearseRollback(MIGRATION))
+        .hasMessageContaining("preserve the schema");
+    roles.admin("REVOKE UPDATE ON public.office FROM " + RuntimeRoles.MEMBER);
+    assertThat(roles.verified(MIGRATION)).isFalse();
+  }
+
+  @Test
+  void 운영_서버가_남긴_심사_결과를_신청자가_회원_서버의_계정_알림에서_본다() throws Exception {
+    roles.as(
+        RuntimeRoles.OPERATOR,
+        () ->
+            transaction.executeWithoutResult(
+                status -> registrationNotices.rejected(owner.user().getId(), 1L)));
+    roles.as(
+        RuntimeRoles.MEMBER,
+        () ->
+            mockMvc
+                .perform(get("/api/me/notifications").cookie(ownerCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].type").value("OFFICE_REVIEW")));
+  }
+}

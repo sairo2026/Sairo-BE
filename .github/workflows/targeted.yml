@@ -52,16 +52,16 @@ jobs:
       - name: Run formatting checks and selected tests
         env:
           TARGETED_TESTS: |
-            *DeletionEffect*
-            *PropertyDraftReference*
-            *PropertyIntegrationTest
-            *PropertyArchive*
-            *PropertyLifecycle*
-            *WorkEdit*
-            *LaunchPaidPromotion*
-            *LaunchPromotion*
-            *OpsLaunch*
-            *ExportPermission*
+            *domain.home.*
+            *domain.office.*
+            *OperatorRegistrationReview*
+            *RegistrationReview*
+            *PublicCustomerVisitLink*
+            *Approver*
+            *OfficeDirectory*
+            *Notification*
+            *V13UpgradeTest
+            *Migration*Test
             *OpenApiDocumentationTest
             *ArchitectureConventionTest
             *ResponseCacheControlIntegrationTest

@@ -44,6 +44,14 @@ final class MembershipNotices {
         .withEventCode(INVITATION_EVENT);
   }
 
+  static String approved(String officeName) {
+    return officeLabel(officeName) + "에서 참여를 승인했습니다. 이제 사무소 업무를 이용할 수 있습니다.";
+  }
+
+  static String rejected(String officeName) {
+    return officeLabel(officeName) + "에서 참여 요청을 거절했습니다. 참여 상태 화면에서 사유를 확인해 주세요.";
+  }
+
   static String suspended(String officeName) {
     return officeLabel(officeName)
         + "에서 접근을 정지했습니다. 정지가 풀릴 때까지 사무소 업무를 이용할 수 없습니다. 자세한 내용은 대표에게 문의해 주세요.";
