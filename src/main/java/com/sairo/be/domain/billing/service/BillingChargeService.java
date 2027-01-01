@@ -766,6 +766,14 @@ public class BillingChargeService {
         });
   }
 
+  public void requireNoAutomaticCharge(HeldChargeOrders.Order order) {
+    advisoryLock.lockForTransaction("billing:subscription:" + order.subscriptionId());
+    if (heldOrders.automaticChargeMayFollow(order.subscriptionId())) {
+      throw notReleasable(
+          "AUTOMATIC_CHARGE_MAY_FOLLOW", "해소하면 자동 결제로 이어질 수 있는 구독입니다. 결제 전이거나 종료된 구독만 해소할 수 있습니다.");
+    }
+  }
+
   public void requireReleasable(HeldChargeOrders.Order order) {
     if (clock.instant().isBefore(order.attemptedAt().plus(SEND_WITHIN).plus(ORDER_RELEASE_AFTER))) {
       throw notReleasable("TOO_SOON", "마지막 전송 뒤 1시간이 지나야 해소할 수 있습니다.");

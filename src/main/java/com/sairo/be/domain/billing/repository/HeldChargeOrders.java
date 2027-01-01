@@ -135,6 +135,16 @@ public class HeldChargeOrders {
     return held(scope, subscriptionId).stream().map(Order::invoiceId).distinct().toList();
   }
 
+  public boolean automaticChargeMayFollow(long subscriptionId) {
+    return jdbcClient
+        .sql(
+            "SELECT EXISTS (SELECT 1 FROM subscription WHERE id = :id"
+                + " AND status NOT IN ('PRE_PAYMENT', 'ENDED'))")
+        .param("id", subscriptionId)
+        .query(Boolean.class)
+        .single();
+  }
+
   public boolean onOffice(long officeId) {
     return !held(" AND i.office_id = :id", officeId).isEmpty();
   }

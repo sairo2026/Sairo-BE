@@ -28,6 +28,7 @@ import org.springframework.test.context.TestPropertySource;
       "kakao.app-id=1234567",
       "sairo.migration.import-executor=sync",
       "sairo.billing.held-order-release-enabled=true",
+      "sairo.billing.held-auto-charge-release-enabled=true",
       "sairo.migration.new-fields-enabled=true",
       "sairo.migration.sessions-enabled=true",
       "sairo.support.scan-dispatch=manual",

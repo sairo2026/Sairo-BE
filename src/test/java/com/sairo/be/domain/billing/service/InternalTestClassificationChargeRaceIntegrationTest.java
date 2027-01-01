@@ -127,6 +127,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     executor.shutdownNow();
     ReflectionTestUtils.setField(internalTests, "classifiableOfficeIds", originalClassifiable);
     ReflectionTestUtils.setField(opsBilling, "heldOrderReleaseEnabled", true);
+    ReflectionTestUtils.setField(opsBilling, "heldAutoChargeReleaseEnabled", true);
     gateway.reset();
   }
 
@@ -1454,6 +1455,95 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     jobService.runReconciliation();
     assertThat(invoiceStatus(invoiceId)).isEqualTo("PAID");
     assertThat(gateway.charges()).hasSize(1);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"PRE_PAYMENT", "ENDED"})
+  void 결제_전이거나_종료된_구독의_보류는_해소해도_자동으로_결제하지_않고_대표가_누를_때_한_번만_결제한다(String status) {
+    ReflectionTestUtils.setField(opsBilling, "heldAutoChargeReleaseEnabled", false);
+    boolean ended = status.equals("ENDED");
+    Due due =
+        ended
+            ? due(
+                seed ->
+                    seed.status(status)
+                        .period(daysFromNow(-60), daysFromNow(-30))
+                        .endedAt(daysFromNow(-1)))
+            : due(seed -> seed.status(status).prePaymentSince(daysFromNow(-2)));
+    Runnable pay =
+        () -> {
+          if (ended) {
+            directPayments.retryPayment(due.owner().principal());
+          } else {
+            directPayments.firstPayment(due.owner().principal(), null);
+          }
+        };
+    gateway.respondWith(PaymentStatus.VERIFYING);
+    pay.run();
+    gateway.respondWith(PaymentStatus.SUCCEEDED);
+    gateway.forgetOrder(orderOf(onlyInvoice()));
+    ageAttempts(Duration.ofHours(2));
+    assertThat(errorOf(pay)).isEqualTo(ErrorCode.PAYMENT_VERIFYING);
+
+    releaseOrder();
+    for (long days : new long[] {0, 2, 8, 20}) {
+      runChargeJobs(Instant.now().plus(days, ChronoUnit.DAYS));
+    }
+
+    assertThat(gateway.charges()).hasSize(1);
+    assertThat(subscriptionStatus(due)).isEqualTo(status);
+    pay.run();
+    assertThat(gateway.charges()).hasSize(2);
+    assertThat(sentOrders()).isEqualTo(2);
+    assertThat(subscriptionStatus(due)).isEqualTo("ACTIVE");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"ACTIVE", "PAST_DUE_GRACE", "TRIAL"})
+  void 자동_결제로_이어질_수_있는_구독의_보류는_이유를_알려_해소를_거절하고_보류를_그대로_둔다(String status) {
+    ReflectionTestUtils.setField(opsBilling, "heldAutoChargeReleaseEnabled", false);
+    Due due =
+        switch (status) {
+          case "ACTIVE" -> renewalDue();
+          case "PAST_DUE_GRACE" -> pastDue(1);
+          default -> {
+            long event =
+                fixtures.trialEvent(
+                    "GENERAL", "DURATION", daysFromNow(-90), daysFromNow(30), null, "ACTIVE");
+            yield due(seed -> seed.status(status).trial(event, daysFromNow(-61), daysFromNow(-1)));
+          }
+        };
+    if (status.equals("PAST_DUE_GRACE")) {
+      invoice(due, "FAILED");
+      makeRetryDue();
+    }
+    gateway.respondWith(PaymentStatus.VERIFYING);
+    runChargeJobs(Instant.now());
+    gateway.respondWith(PaymentStatus.SUCCEEDED);
+    long invoiceId = onlyInvoice();
+    gateway.forgetOrder(orderOf(invoiceId));
+    ageAttempts(Duration.ofHours(2));
+    String before = subscriptionStatus(due);
+
+    assertThatThrownBy(this::releaseOrder)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            refused ->
+                assertThat(refused.getDetails())
+                    .containsEntry("reason", "AUTOMATIC_CHARGE_MAY_FOLLOW"));
+    runChargeJobs(Instant.now());
+
+    assertThat(gateway.charges()).hasSize(1);
+    assertThat(unresolvedEntries()).hasSize(1);
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("VERIFYING");
+    assertThat(subscriptionStatus(due)).isEqualTo(before);
+  }
+
+  private void runChargeJobs(Instant at) {
+    jobService.runFirstCharges(at);
+    jobService.runRenewals(at);
+    jobService.runRetries(at);
+    jobService.runDelinquency(at);
   }
 
   @Test
