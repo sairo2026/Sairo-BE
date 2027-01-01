@@ -2403,6 +2403,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     assertThat(invoiceStatus(cancelled)).isEqualTo("FAILED");
     int sent = gateway.charges().size();
     Instant closedAt = closedAt();
+    resolveAllAt(closedAt);
     LocalDate date = TimeRules.displayDate(closedAt);
     String foundOrder = orderOf(found);
     String cancelledOrder = orderOf(cancelled);
@@ -2418,6 +2419,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
                 () -> {
                   cancelInFull.run();
                   chargeService.charge(cancelled);
+                  resolveAllAt(closedAt);
                 }))
         .isFalse();
 
@@ -2428,15 +2430,30 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     assertThat(reconciledAsPaid()).isZero();
     gateway.forgetOrder(foundOrder);
     assertThat(errorOf(() -> chargeService.charge(found))).isEqualTo(ErrorCode.PAYMENT_VERIFYING);
+    alerts.scan(Instant.now());
     List<Map<String, Object>> incidents = incidents();
+    List<Map<String, Object>> mismatches = openMismatchIncidents();
+    assertThat(mismatches).hasSize(1);
+    gateway.recordApproval(foundOrder, "late-payment-key", 39_900);
+    AtomicInteger lookups = new AtomicInteger();
+    doAnswer(
+            invocation ->
+                foundOrder.equals(invocation.getArgument(0)) && lookups.incrementAndGet() == 1
+                    ? new TransactionSnapshot(PaymentStatus.VERIFYING, null, null)
+                    : invocation.callRealMethod())
+        .when(gateway)
+        .lookup(any());
 
     assertThat(dailyReconciliation.run(date)).isTrue();
 
+    assertThat(lookups).hasValueGreaterThan(1);
     assertThat(reconciliationOf(date)).isEqualTo("SUCCESS");
     assertThat(openApprovalAmounts()).containsExactly(39_900L);
     assertThat(heldOrders.openEntryIds(foundOrder)).hasSize(1);
     assertThat(reconciledAsPaid()).isEqualTo(2);
     assertThat(incidents()).isEqualTo(incidents);
+    alerts.scan(Instant.now());
+    assertThat(openMismatchIncidents()).isEqualTo(mismatches);
     assertThat(unfinishedInquiries()).isZero();
     assertThat(errorOf(() -> chargeService.charge(found))).isEqualTo(ErrorCode.PAYMENT_VERIFYING);
     assertThat(gateway.charges()).hasSize(sent + 1);
@@ -2539,6 +2556,17 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
 
   private List<Map<String, Object>> incidents() {
     return jdbcTemplate.queryForList("SELECT id, status, summary FROM incident_log ORDER BY id");
+  }
+
+  private List<Map<String, Object>> openMismatchIncidents() {
+    return jdbcTemplate.queryForList(
+        "SELECT id, title, summary FROM incident_log WHERE title LIKE '%PG_ONLY_TRANSACTION%'"
+            + " AND status IN ('DETECTED','CONFIRMED','RESPONDING') ORDER BY id");
+  }
+
+  private void resolveAllAt(Instant instant) {
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET resolved_at = ?", Timestamp.from(instant));
   }
 
   private Instant closedAt() {

@@ -172,7 +172,7 @@ public class BillingReconciliationService {
   private boolean recordEntries(LocalDate businessDate, List<Entry> entries, Seen seen) {
     lockSubscriptions(
         entries.stream()
-            .filter(entry -> isApprovalOfFailedCharge(entry) || closesFailedCharge(entry))
+            .filter(entry -> isApprovalOfFailedCharge(entry) || isFailedChargeUnapproved(entry))
             .map(Entry::invoiceId)
             .distinct()
             .toList());
@@ -199,7 +199,7 @@ public class BillingReconciliationService {
               entry.orderId(), entry.invoiceId(), entry.officeId(), entry.pgAmount(), businessDate);
         }
       } else if (superseded.isEmpty()
-          && (!closesFailedCharge(entry) || !heldOrders.hasOpenApproval(entry.orderId()))) {
+          && (!isFailedChargeUnapproved(entry) || !heldOrders.hasOpenApproval(entry.orderId()))) {
         insert(businessDate, entry);
       }
     }
@@ -275,7 +275,11 @@ public class BillingReconciliationService {
   }
 
   private static boolean closesFailedCharge(Entry entry) {
-    return "MATCHED".equals(entry.status())
+    return "MATCHED".equals(entry.status()) && isFailedChargeUnapproved(entry);
+  }
+
+  private static boolean isFailedChargeUnapproved(Entry entry) {
+    return !"PG_ONLY".equals(entry.status())
         && entry.invoiceId() != null
         && entry.refundId() == null
         && entry.internalAmount() == null;
