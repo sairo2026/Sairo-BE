@@ -16,6 +16,7 @@ import com.sairo.be.global.support.RequestRateLimiter;
 import jakarta.annotation.PreDestroy;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Optional;
 import java.util.Queue;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -90,7 +91,10 @@ public class PasswordResetService {
           } catch (MailDeliveryException e) {
             log.warn("비밀번호 재설정 메일 발송 실패 permanent={} code={}", e.isPermanent(), e.code());
             if (MailDeliveryException.SUPPRESSED.equals(e.code())) {
-              keepBlockedMail(new BlockedMail(HmacSupport.sha256Hex(value), clock.instant()));
+              keepBlockedMail(
+                  new BlockedMail(
+                      HmacSupport.sha256Hex(value),
+                      clock.instant().truncatedTo(ChronoUnit.MICROS)));
               recordBlockedMails();
             }
           }
