@@ -2938,7 +2938,7 @@ class DeployScriptTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         log = self.docker_log()
-        migration = "SPRING_FLYWAY_INIT_SQLS=SET statement_timeout = '900s'; SET sairo.defer_customer_phone_pair_backfill = 'on'"
+        migration = "SPRING_FLYWAY_INIT_SQLS=SET lock_timeout = '3s'; SET statement_timeout = '900s'; SET sairo.defer_customer_phone_pair_backfill = 'on'"
         self.assertLess(log.index(migration), log.index("cp sairo-runtime-grant-fixture:"))
         self.assertLess(log.index("cp sairo-runtime-grant-fixture:"), log.index("up -d api-ops"))
         self.assertTrue((self.stub / "reviewed-grants-applied").is_file())
@@ -3091,6 +3091,38 @@ class DeployScriptTests(unittest.TestCase):
         (self.stub / "v115-pending").touch()
         resumed = self.run_deploy(extra_env=env)
         self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        self.assertTrue((self.stub / "reviewed-grants-applied").is_file())
+        self.assertFalse((self.deploy_dir / "pending-split-schema").exists())
+
+    def test_v149_migration_stopped_partway_keeps_old_slots_and_resumes_with_the_same_image(self):
+        self.prepare_split_nginx(port="8080")
+        self.enable_split()
+        self.mark_verified()
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        for service in ("api", "api-alt", "api-ops"):
+            (self.stub / f"terms-guard-stub-{service}").touch()
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("149\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("132\n", encoding="utf-8")
+        (self.stub / "migrate-exit").write_text("1\n", encoding="utf-8")
+        env = {"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"}
+
+        stopped = self.run_deploy(extra_env=env)
+
+        self.assertEqual(stopped.returncode, 1, stopped.stderr)
+        self.assertIn("migration failed", stopped.stderr)
+        self.assertEqual(self.started(), [])
+        self.assertEqual(self.read("pending-split-schema"), f"132 149 {NEW_TAG}")
+
+        (self.stub / "migrate-exit").unlink()
+        (self.stub / "flyway-version").write_text("145\n", encoding="utf-8")
+        for flag in ("db-check-fail-after-migrate", "reviewed-grant-bundle", "v115-pending"):
+            (self.stub / flag).touch()
+        resumed = self.run_deploy(extra_env=env)
+
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        log = self.docker_log()
+        self.assertEqual(log.count("SPRING_FLYWAY_INIT_SQLS=SET lock_timeout = '3s';"), 2)
+        self.assertLess(log.rindex("SPRING_FLYWAY_INIT_SQLS="), log.index("up -d api-ops"))
         self.assertTrue((self.stub / "reviewed-grants-applied").is_file())
         self.assertFalse((self.deploy_dir / "pending-split-schema").exists())
 
