@@ -369,6 +369,37 @@ class ApproverAccountIntegrationTest extends ApproverAccountTestBase {
   }
 
   @Test
+  void 일괄_저장이_기다리는_사이_방문이_취소되면_응답과_이력에_바뀐_영향_건수를_남긴다() throws Exception {
+    SelectionFixture s = confirmed();
+    RequestFixture f = s.base();
+    Cookie cookie = claim(s.token());
+    long version = coordinationVersion(f.coordinationId());
+    long item = scheduledItem(f.coordinationId());
+
+    new LockProbe(jdbcTemplate, transactionManager)
+        .waiting(
+            () ->
+                patchResultAsScheduled(
+                        f.cookie(),
+                        item,
+                        "{\"result\":\"CANCELLED\",\"cancelReasonCode\":\"CUSTOMER_REASON\"}",
+                        version)
+                    .andExpect(status().isOk()),
+            () -> applyBulk(cookie, bulkCondition(earlyWindows()), f.approvalId()),
+            () -> {})
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].result").value("APPLIED"))
+        .andExpect(jsonPath("$.items[0].affectedItemCount").value(0));
+
+    assertThat(
+            count(
+                "SELECT count(*) FROM approver_condition_bulk_item WHERE approval_id = ? AND result"
+                    + " = 'APPLIED' AND affected_item_count = 0",
+                f.approvalId()))
+        .isEqualTo(1);
+  }
+
+  @Test
   void 승인자가_조건을_저장하려고_기다리는_사이_승인이_철회되면_저장하지_않는다() throws Exception {
     SelectionFixture s = confirmed();
     RequestFixture f = s.base();

@@ -194,7 +194,7 @@ public class ApproverConditionService {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     return save(
-        offices,
+        impactOf(offices, approval, parsed.spec()),
         approval,
         parsed,
         InputSource.PROXY,
@@ -203,7 +203,6 @@ public class ApproverConditionService {
         null,
         noticeProvider.current(),
         null,
-        now,
         principal.membershipId());
   }
 
@@ -266,7 +265,7 @@ public class ApproverConditionService {
           active.get(), parsed.normalizedRanges(), parsed.dateRuleReplacedCount(), notice);
     }
     return save(
-        offices,
+        impactOf(offices, approval, parsed.spec()),
         approval,
         parsed,
         InputSource.DIRECT,
@@ -275,7 +274,6 @@ public class ApproverConditionService {
         null,
         notice,
         consent,
-        now,
         null);
   }
 
@@ -305,7 +303,7 @@ public class ApproverConditionService {
           active.get(), parsed.normalizedRanges(), parsed.dateRuleReplacedCount(), notice);
     }
     return save(
-        offices,
+        impactOf(offices, approval, parsed.spec()),
         approval,
         parsed,
         InputSource.DIRECT,
@@ -314,7 +312,6 @@ public class ApproverConditionService {
         profileId,
         notice,
         consent,
-        now,
         null);
   }
 
@@ -370,7 +367,11 @@ public class ApproverConditionService {
     if (propertyOfficeRestricted(approval)) {
       return new BulkItemOutcome("FAILED", null, null, "OFFICE_RESTRICTED", 0);
     }
-    int affected = affectedFor(approvalId, parsed.spec()).size();
+    Impact impact = impactOf(offices, approval, parsed.spec());
+    if (!approval.isUsableAt(impact.now())) {
+      return new BulkItemOutcome("FAILED", null, null, "APPROVAL_INACTIVE", 0);
+    }
+    int affected = impact.violations().size();
     if (affected > 0 && !impactAcknowledged) {
       return new BulkItemOutcome("NEEDS_IMPACT_ACK", null, null, null, affected);
     }
@@ -393,7 +394,7 @@ public class ApproverConditionService {
             notice.noticeVersion());
     ApproverConditionResponse registered =
         save(
-            offices,
+            impact,
             approval,
             acknowledged,
             InputSource.DIRECT,
@@ -402,7 +403,6 @@ public class ApproverConditionService {
             profileId,
             notice,
             consent,
-            now,
             null);
     return new BulkItemOutcome(
         "APPLIED", registered.conditionId(), registered.versionNo(), null, affected);
@@ -475,8 +475,23 @@ public class ApproverConditionService {
     return locks.offices(lockRepository.upcomingOfApproval(approvalId, now()), officeIds);
   }
 
+  private record Impact(List<Long> coordinationIds, List<Violation> violations, Instant now) {}
+
+  private Impact impactOf(Set<Long> offices, PropertyAccessApproval approval, ConditionSpec spec) {
+    List<Long> coordinationIds = lockRepository.upcomingOfApproval(approval.getId(), now());
+    if (!locks.coordinations(offices, coordinationIds, null)) {
+      throw new BusinessException(ErrorCode.VERSION_CONFLICT);
+    }
+    Instant now = now();
+    return new Impact(
+        coordinationIds,
+        ApproverConditionEvaluator.evaluate(
+            spec, confirmedVisits.findByApproval(approval.getId()), now),
+        now);
+  }
+
   private ApproverConditionResponse save(
-      Set<Long> offices,
+      Impact impact,
       PropertyAccessApproval approval,
       Parsed parsed,
       InputSource source,
@@ -485,17 +500,13 @@ public class ApproverConditionService {
       Long profileId,
       ApproverLinkNoticeProvider.Notice notice,
       GuestLinkConsentService.Verified consent,
-      Instant now,
       Long actorMembershipId) {
     ConditionSpec spec = parsed.spec();
-    List<Long> coordinationIds = lockRepository.upcomingOfApproval(approval.getId(), now);
-    if (!locks.coordinations(offices, coordinationIds, null)) {
-      throw new BusinessException(ErrorCode.VERSION_CONFLICT);
+    Instant now = impact.now();
+    if (!approval.isUsableAt(now)) {
+      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    List<Violation> violations =
-        ApproverConditionEvaluator.evaluate(
-            spec, confirmedVisits.findByApproval(approval.getId()), now);
-    List<AffectedItem> affected = affectedItems(violations);
+    List<AffectedItem> affected = affectedItems(impact.violations());
     if (!affected.isEmpty() && !parsed.impactAcknowledged()) {
       throw BusinessException.impactNotAcknowledged(affected);
     }
@@ -562,8 +573,8 @@ public class ApproverConditionService {
       }
     }
     markImpact(
-        coordinationIds,
-        violations,
+        impact.coordinationIds(),
+        impact.violations(),
         source == InputSource.PROXY ? StatusChangeSource.STAFF : StatusChangeSource.APPROVER,
         actorMembershipId);
     return response(saved, parsed.normalizedRanges(), parsed.dateRuleReplacedCount(), notice);
