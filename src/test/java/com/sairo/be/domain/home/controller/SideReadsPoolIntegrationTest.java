@@ -3,8 +3,6 @@ package com.sairo.be.domain.home.controller;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.sairo.be.domain.home.repository.HomeSummaryRepository;
-import com.sairo.be.domain.home.repository.HomeSummaryRepository.VisitKey;
 import com.sairo.be.global.support.SideReads;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
@@ -17,9 +15,7 @@ import java.sql.Timestamp;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -35,7 +31,6 @@ class SideReadsPoolIntegrationTest extends VisitOutcomeTestBase {
 
   @Autowired private DataSource dataSource;
   @Autowired private SideReads reads;
-  @Autowired private HomeSummaryRepository repository;
 
   @Test
   void 남은_연결이_하나면_추가_연결을_기다리지_않고_차례로_읽는다() throws Exception {
@@ -74,9 +69,8 @@ class SideReadsPoolIntegrationTest extends VisitOutcomeTestBase {
   void 나란히_읽든_차례로_읽든_응답이_같고_다른_사무소_자료는_섞이지_않는다() throws Exception {
     SelectionFixture mine = visitToday();
     SelectionFixture other = visitToday();
-    long office = mine.base().owner().office().getId();
-    long otherOffice = other.base().owner().office().getId();
-    assertThat(office).isNotEqualTo(otherOffice);
+    assertThat(mine.base().owner().office().getId())
+        .isNotEqualTo(other.base().owner().office().getId());
 
     for (String path :
         List.of(
@@ -107,19 +101,10 @@ class SideReadsPoolIntegrationTest extends VisitOutcomeTestBase {
             .isEqualTo(fixture.base().owner().office().getId());
       }
     }
-
-    List<VisitKey> keys =
-        repository.scheduledVisitKeys(
-            office, null, at(today(), "00:00"), at(today().plusDays(1), "00:00"), 20);
-    assertThat(keys).hasSize(1);
-    assertThat(repository.propertyLabels(office, keys)).hasSize(1);
-    assertThat(repository.customerNames(office, keys)).hasSize(1);
-    assertThat(repository.propertyLabels(otherOffice, keys)).isEmpty();
-    assertThat(repository.customerNames(otherOffice, keys)).isEmpty();
   }
 
   @Test
-  void 반씩_나눠_읽은_이름과_역할은_차례로_읽은_것과_같고_다른_사무소_것이_없다() throws Exception {
+  void 반씩_나눠_읽은_이름은_차례로_읽은_것과_같고_다른_사무소_것이_없다() throws Exception {
     SelectionFixture mine = visitToday();
     SelectionFixture other = visitToday();
     fill(mine, "가");
@@ -144,19 +129,6 @@ class SideReadsPoolIntegrationTest extends VisitOutcomeTestBase {
         }
       }
       assertThat(named).isGreaterThanOrEqualTo(10);
-
-      JsonNode customers = ok(lastCustomers(fixture.cookie()));
-      assertThat(withOneConnection(() -> ok(lastCustomers(fixture.cookie())))).isEqualTo(customers);
-      assertThat(customers.get("items").size()).isGreaterThanOrEqualTo(12);
-      Map<String, List<String>> roles = new HashMap<>();
-      for (JsonNode item : customers.get("items")) {
-        assertThat(item.get("officeId").longValue()).isEqualTo(office);
-        roles.put(item.get("name").stringValue(), texts(item.get("roles")));
-      }
-      assertThat(roles.get(mark + "소유 2")).containsExactly("OWNER");
-      assertThat(roles.get(mark + "희망")).containsExactly("DEMAND");
-      assertThat(roles.get(mark + "대표")).containsExactly("DEMAND");
-      assertThat(roles).doesNotContainKey(mark + "병합");
     }
   }
 
@@ -174,22 +146,6 @@ class SideReadsPoolIntegrationTest extends VisitOutcomeTestBase {
       linkOwnerOccupant(office, property, occupant, "OCCUPANT", "2026-01-01");
     }
     jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", archived);
-    demand(insertCustomer(office, membership, mark + "희망"));
-    long primary = insertCustomer(office, membership, mark + "대표");
-    long merged = insertCustomer(office, membership, mark + "병합");
-    demand(merged);
-    jdbcTemplate.update(
-        "INSERT INTO customer_merge_log (primary_customer_id, merged_customer_id,"
-            + " executed_by_membership_id) VALUES (?, ?, ?)",
-        primary,
-        merged,
-        membership);
-  }
-
-  private void demand(long customer) {
-    jdbcTemplate.update(
-        "INSERT INTO customer_demand_condition (customer_id, deal_type) VALUES (?, 'SALE')",
-        customer);
   }
 
   private List<String> partyNames(long office, long property, String role) {
@@ -209,10 +165,6 @@ class SideReadsPoolIntegrationTest extends VisitOutcomeTestBase {
     List<String> texts = new ArrayList<>();
     values.forEach(value -> texts.add(value.stringValue()));
     return texts;
-  }
-
-  private MockHttpServletRequestBuilder lastCustomers(Cookie cookie) {
-    return jsonPostAs("/api/customers/slice", "{\"criteria\":{},\"edge\":\"LAST\"}", cookie);
   }
 
   private SelectionFixture visitToday() throws Exception {

@@ -73,10 +73,18 @@ class StartupWarmupRunnerTest {
             webContext(), sessions, Clock.systemUTC(), stuck, "MEMBER", 40, Duration.ofSeconds(2));
     long started = System.nanoTime();
     runner.run(null);
-    assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(8));
+    assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(4));
     assertThat(runner.lastResult().failed()).isPositive();
     verify(stuck).round(eq(0), intThat(seconds -> seconds > 0 && seconds <= 3));
     verify(sessions).deleteById(anyString());
+  }
+
+  @Test
+  void 고객_생성_예열은_필수값이_없어_검증에서_끝나는_본문만_보낸다() {
+    assertThat(StartupWarmupRunner.CALLS)
+        .filteredOn(call -> "POST".equals(call.method()) && call.path().equals("/api/customers"))
+        .singleElement()
+        .satisfies(call -> assertThat(call.body()).isEqualTo("{}"));
   }
 
   @Test

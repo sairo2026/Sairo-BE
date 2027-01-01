@@ -30,7 +30,7 @@ class ImportPreviewWarmupTest extends ImportIntegrationTestBase {
   private static final List<String> TABLES =
       List.of("customer", "property", "import_batch", "import_record_link");
   private static final Duration BUDGET = Duration.ofSeconds(4);
-  private static final Duration START_LIMIT = Duration.ofSeconds(7);
+  private static final Duration START_LIMIT = BUDGET.plusSeconds(1);
 
   @Autowired private ImportRowNormalizer normalizer;
   @Autowired private ImportDuplicateClassifier classifier;
