@@ -637,6 +637,495 @@ if [[ "$v132_installed" == 1 ]]; then
     echo "SQL_PASS V132 append-only import permissions and operator isolation"
 fi
 
+property_tail=$(migrator -c "
+    SELECT coalesce(string_agg(version, ' ' ORDER BY installed_rank), '')
+    FROM public.flyway_schema_history
+    WHERE success AND version IN ('133', '134', '135', '136', '137', '138')")
+case "$property_tail" in
+    ''|'133'|'133 134'|'133 134 135'|'133 134 135 136'|'133 134 135 136 137'|\
+    '133 134 135 136 137 138') ;;
+    *) echo "Unexpected property bundle history: $property_tail" >&2; exit 1 ;;
+esac
+[[ -z "$property_tail" || "$v132_installed" == 1 ]]
+v134_sql="$workdir/../../src/main/resources/db/migration/V134__match_demand_with_property.sql"
+v137_sql="$workdir/../../src/main/resources/db/migration/V137__end_demand_condition_and_keep_area_source.sql"
+v138_sql="$workdir/../../src/main/resources/db/migration/V138__index_consultation_revision_parent.sql"
+for version in $property_tail; do
+    expect_sql t migrator < "$workdir/verify-v$version.sql"
+done
+property_bundle_items=10
+expect_property_bundle_false() {
+    local item=$1 rows
+    rows=$(migrator < "$workdir/check-property-bundle.sql")
+    [[ $(grep -c '|[tf]$' <<<"$rows") == "$property_bundle_items" ]]
+    [[ $(grep '|f$' <<<"$rows") == "$item|f" ]]
+}
+expect_property_bundle_ok() {
+    local rows
+    rows=$(migrator < "$workdir/check-property-bundle.sql")
+    if [[ $(wc -l <<<"$rows") != "$property_bundle_items" ||
+          $(grep -c '|t$' <<<"$rows") != "$property_bundle_items" ]]; then
+        echo "Property bundle check differs" >&2
+        echo "$rows" >&2
+        return 1
+    fi
+}
+if [[ "$property_tail" == *138 ]]; then
+    expect_property_bundle_ok
+    migrator -c "ALTER TABLE public.customer_demand_condition DISABLE TRIGGER customer_demand_condition_office"
+    expect_sql f migrator < "$workdir/verify-v134.sql"
+    expect_property_bundle_false '트리거 2개 켜짐'
+    migrator -c "ALTER TABLE public.customer_demand_condition ENABLE TRIGGER customer_demand_condition_office"
+    migrator -c "GRANT EXECUTE ON FUNCTION public.sairo_demand_condition_deleted_changed() TO PUBLIC"
+    expect_sql f migrator < "$workdir/verify-v137.sql"
+    expect_property_bundle_false '트리거 함수에 PUBLIC 실행 권한 없음'
+    migrator -c "REVOKE ALL ON FUNCTION public.sairo_demand_condition_deleted_changed() FROM PUBLIC"
+    sql boundary_admin isolated-admin -c "UPDATE pg_catalog.pg_index SET indisvalid = false
+        WHERE indexrelid = 'public.ix_property_photo_property_order'::regclass"
+    expect_sql f migrator < "$workdir/verify-v133.sql"
+    expect_property_bundle_false '색인 10개 유효'
+    migrator < "$workdir/build-v133.sql"
+    expect_sql t migrator < "$workdir/verify-v133.sql"
+    expect_property_bundle_ok
+    migrator -c "DROP INDEX public.ix_customer_consultation_revision_consultation"
+    expect_sql f migrator < "$workdir/verify-v138.sql"
+    expect_property_bundle_false '색인 10개 유효'
+    migrator -c "BEGIN; LOCK TABLE public.customer_consultation_revision IN ROW EXCLUSIVE MODE;
+        SELECT pg_sleep(20); COMMIT" >/dev/null &
+    revision_writer=$!
+    for _ in $(seq 1 50); do
+        [[ $(migrator -c "SELECT count(*) FROM pg_locks WHERE granted AND mode = 'RowExclusiveLock'
+            AND relation = 'public.customer_consultation_revision'::regclass") == 0 ]] || break
+        sleep 0.2
+    done
+    if migrator < "$workdir/build-v138.sql"; then
+        echo "V138 online build unexpectedly finished while a writer was open" >&2
+        exit 1
+    fi
+    expect_sql t migrator -c "SELECT NOT indisvalid FROM pg_index
+        WHERE indexrelid = 'public.ix_customer_consultation_revision_consultation'::regclass"
+    expect_sql f migrator < "$workdir/verify-v138.sql"
+    expect_property_bundle_false '색인 10개 유효'
+    if { echo 'BEGIN;'; cat "$v138_sql"; echo 'COMMIT;'; } | migrator; then
+        echo "V138 migration accepted an invalid index" >&2
+        exit 1
+    fi
+    wait "$revision_writer"
+    migrator < "$workdir/build-v138.sql"
+    expect_sql t migrator < "$workdir/verify-v138.sql"
+    expect_property_bundle_ok
+
+    migrator <<'SQL'
+DROP TRIGGER customer_demand_condition_office ON public.customer_demand_condition;
+CREATE TRIGGER customer_demand_condition_office
+BEFORE INSERT ON public.customer_demand_condition
+FOR EACH ROW EXECUTE FUNCTION public.sairo_set_demand_condition_office();
+SQL
+    expect_sql f migrator < "$workdir/verify-v134.sql"
+    migrator -c "DROP TRIGGER customer_demand_condition_office ON public.customer_demand_condition"
+    sed -n '/^CREATE TRIGGER customer_demand_condition_office$/,/;$/p' "$v134_sql" | migrator
+    expect_sql t migrator < "$workdir/verify-v134.sql"
+    migrator <<'SQL'
+CREATE OR REPLACE FUNCTION public.sairo_set_demand_condition_office() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$ BEGIN RETURN NEW; END; $$;
+SQL
+    expect_sql f migrator < "$workdir/verify-v134.sql"
+    sed -n '/^CREATE FUNCTION public.sairo_set_demand_condition_office/,/^\$\$;/p' "$v134_sql" |
+        sed 's/^CREATE FUNCTION/CREATE OR REPLACE FUNCTION/' | migrator
+    expect_sql t migrator < "$workdir/verify-v134.sql"
+    migrator <<'SQL'
+DROP TRIGGER customer_demand_condition_deleted_role_relation ON public.customer_demand_condition;
+CREATE TRIGGER customer_demand_condition_deleted_role_relation
+AFTER UPDATE OF ended_at ON public.customer_demand_condition
+FOR EACH ROW WHEN (OLD.ended_at IS DISTINCT FROM NEW.ended_at)
+EXECUTE FUNCTION public.sairo_demand_condition_deleted_changed();
+SQL
+    expect_sql f migrator < "$workdir/verify-v137.sql"
+    migrator -c "DROP TRIGGER customer_demand_condition_deleted_role_relation
+        ON public.customer_demand_condition"
+    sed -n '/^CREATE TRIGGER customer_demand_condition_deleted_role_relation$/,/;$/p' "$v137_sql" |
+        migrator
+    expect_sql t migrator < "$workdir/verify-v137.sql"
+    for target in 'customer_demand_condition ck_customer_demand_condition_end' \
+        'property ck_property_area_source'; do
+        read -r relation constraint <<<"$target"
+        definition=$(migrator -c "SELECT pg_get_constraintdef(oid) FROM pg_constraint
+            WHERE conrelid = 'public.$relation'::regclass AND conname = '$constraint'")
+        migrator -c "ALTER TABLE public.$relation DROP CONSTRAINT $constraint,
+            ADD CONSTRAINT $constraint CHECK (true)"
+        expect_sql f migrator < "$workdir/verify-v137.sql"
+        migrator -c "ALTER TABLE public.$relation DROP CONSTRAINT $constraint,
+            ADD CONSTRAINT $constraint $definition"
+        expect_sql t migrator < "$workdir/verify-v137.sql"
+    done
+    migrator -c "REVOKE INSERT ON public.property FROM sairo_member_runtime"
+    expect_sql f migrator < "$workdir/verify-v135.sql"
+    expect_sql f migrator < "$workdir/verify-v137.sql"
+    expect_property_bundle_false '두 역할이 새 열을 씀'
+    migrator -c "GRANT INSERT ON public.property TO sairo_member_runtime"
+    migrator -c "REVOKE INSERT ON public.customer_demand_condition FROM sairo_operator_runtime"
+    expect_sql f migrator < "$workdir/verify-v134.sql"
+    expect_sql f migrator < "$workdir/verify-v137.sql"
+    expect_property_bundle_false '두 역할이 새 열을 씀'
+    migrator -c "GRANT INSERT ON public.customer_demand_condition TO sairo_operator_runtime"
+    expect_property_bundle_ok
+    for target in '133 ix_property_photo_property_order' '134 ix_customer_demand_region_condition' \
+        '136 ix_property_office_building_key' '137 ix_property_offer_property_status' \
+        '138 ix_customer_consultation_revision_consultation'; do
+        read -r version index <<<"$target"
+        migrator -c "DROP INDEX public.$index"
+        migrator -c "CREATE INDEX $index ON public.office USING btree (id)"
+        sql boundary_admin isolated-admin -c "UPDATE pg_catalog.pg_index SET indisvalid = false
+            WHERE indexrelid = 'public.$index'::regclass"
+        if result=$(migrator < "$workdir/build-v$version.sql" 2>&1); then
+            echo "V$version build accepted an index on another table" >&2
+            exit 1
+        fi
+        [[ "$result" == *"V$version index name belongs to another table: $index"* ]]
+        expect_sql t migrator -c "SELECT indrelid = 'public.office'::regclass FROM pg_index
+            WHERE indexrelid = 'public.$index'::regclass"
+        expect_sql f migrator < "$workdir/verify-v$version.sql"
+        migrator -c "DROP INDEX public.$index"
+        migrator < "$workdir/build-v$version.sql"
+        expect_sql t migrator < "$workdir/verify-v$version.sql"
+    done
+    expect_property_bundle_ok
+    echo "SQL_PASS V133-V138 objects and the post-deploy read check detect each broken state"
+fi
+
+import_tail=$(migrator -c "
+    SELECT coalesce(string_agg(version, ' ' ORDER BY installed_rank), '')
+    FROM public.flyway_schema_history
+    WHERE success AND version IN ('139', '140', '141', '142', '143', '144', '145')")
+case "$import_tail" in
+    ''|'139'|'139 140'|'139 140 141'|'139 140 141 142'|'139 140 141 142 143'|\
+    '139 140 141 142 143 144'|'139 140 141 142 143 144 145') ;;
+    *) echo "Unexpected import bundle history: $import_tail" >&2; exit 1 ;;
+esac
+[[ -z "$import_tail" || "$property_tail" == *138 ]]
+for version in $import_tail; do
+    expect_sql t migrator < "$workdir/verify-v$version.sql"
+done
+edit_version=$(migrator -c "SELECT version FROM public.flyway_schema_history WHERE success AND version = '146'")
+if [[ "$edit_version" == 146 ]]; then
+    [[ "$import_tail" == *145 ]]
+    expect_sql t migrator < "$workdir/verify-v146.sql"
+    migrator -c 'GRANT DELETE ON TABLE public.work_edit_event TO sairo_member_runtime'
+    expect_sql f migrator < "$workdir/verify-v146.sql"
+    migrator < "$workdir/apply-v146.sql"
+    expect_sql t migrator < "$workdir/verify-v146.sql"
+    [[ $(sql sairo_member_runtime isolated-member -c "
+        INSERT INTO public.work_edit_event (office_id, target_type, target_id, version, actor_membership_id, changed_fields, created_at)
+        SELECT office_id, 'CUSTOMER', 1, 2, id, ARRAY['memo'], now()
+        FROM public.office_membership ORDER BY id LIMIT 1 RETURNING version") == 2 ]]
+    if sql sairo_member_runtime isolated-member -c "DELETE FROM public.work_edit_event"; then
+        echo 'V146 member deleted edit history' >&2
+        exit 1
+    fi
+    if migrator < "$workdir/rollback-v146.sql"; then
+        echo 'V146 reversal discarded edit history' >&2
+        exit 1
+    fi
+    [[ $(sql sairo_operator_runtime isolated-operator -c "
+        DELETE FROM public.work_edit_event WHERE target_type = 'CUSTOMER' AND target_id = 1 RETURNING version") == 2 ]]
+    migrator < "$workdir/rollback-v146.sql"
+    expect_sql f migrator < "$workdir/verify-v146.sql"
+    migrator < "$workdir/../../src/main/resources/db/migration/V146__record_work_edits.sql"
+    migrator < "$workdir/apply-v146.sql"
+    expect_sql t migrator < "$workdir/verify-v146.sql"
+fi
+period_version=$(migrator -c "SELECT version FROM public.flyway_schema_history WHERE success AND version = '147'")
+if [[ "$period_version" == 147 ]]; then
+    expect_sql t migrator < "$workdir/verify-v147.sql"
+fi
+count_version=$(migrator -c "SELECT version FROM public.flyway_schema_history WHERE success AND version = '148'")
+if [[ "$count_version" == 148 ]]; then
+    count_sql="$workdir/../../src/main/resources/db/migration/V148__index_active_contract_count.sql"
+    count_index=public.ix_contract_active_office_count
+    count_history="SELECT md5(string_agg(concat_ws(':', installed_rank, version, script, checksum,
+        success), '|' ORDER BY installed_rank)), obj_description('public.flyway_schema_history'::regclass,
+        'pg_class') FROM public.flyway_schema_history"
+    count_before=$(migrator -c "$count_history")
+    expect_sql t migrator < "$workdir/verify-v148.sql"
+    count_oid=$(migrator -c "SELECT '$count_index'::regclass::oid")
+    refuse_count_build() {
+        expect_sql f migrator < "$workdir/verify-v148.sql"
+        if { echo 'BEGIN;'; cat "$count_sql"; echo 'COMMIT;'; } | migrator; then
+            echo "V148 accepted a conflicting index" >&2
+            exit 1
+        fi
+        if migrator < "$workdir/build-v148.sql"; then
+            echo "V148 online build accepted a conflicting index" >&2
+            exit 1
+        fi
+    }
+
+    # A prior V128 build keeps its object and ownership marker, including during a reversal.
+    migrator -c "COMMENT ON INDEX $count_index IS 'sairo.v128_list_index_build=isolated'"
+    { echo 'BEGIN;'; cat "$count_sql"; echo 'COMMIT;'; } | migrator
+    migrator < "$workdir/build-v148.sql"
+    expect_sql t migrator < "$workdir/verify-v148.sql"
+    if migrator < "$workdir/rollback-v148.sql"; then
+        echo "V148 removed a pre-existing index" >&2
+        exit 1
+    fi
+    expect_sql t migrator -c "SELECT '$count_index'::regclass::oid = $count_oid
+        AND obj_description('$count_index'::regclass, 'pg_class') = 'sairo.v128_list_index_build=isolated'"
+    sql boundary_admin isolated-admin -c "UPDATE pg_catalog.pg_index SET indisvalid = false
+        WHERE indexrelid = '$count_index'::regclass"
+    refuse_count_build
+    expect_sql "$count_oid" migrator -c "SELECT '$count_index'::regclass::oid"
+
+    # A failed unmarked concurrent build of the exact definition is recoverable.
+    migrator -c "COMMENT ON INDEX $count_index IS NULL"
+    migrator < "$workdir/build-v148.sql"
+    expect_sql t migrator < "$workdir/verify-v148.sql"
+    migrator < "$workdir/rollback-v148.sql"
+    expect_sql f migrator < "$workdir/verify-v148.sql"
+    expect_sql t migrator < "$workdir/verify-v105.sql"
+    if { echo 'BEGIN;'; cat "$count_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
+        echo "V148 committed despite the injected failure" >&2
+        exit 1
+    fi
+    expect_sql t migrator -c "SELECT to_regclass('$count_index') IS NULL"
+
+    for key in 'office (id)' 'contract (office_id)'; do
+        migrator -c "CREATE INDEX ix_contract_active_office_count ON public.$key"
+        refuse_count_build
+        sql boundary_admin isolated-admin -c "UPDATE pg_catalog.pg_index SET indisvalid = false
+            WHERE indexrelid = '$count_index'::regclass"
+        refuse_count_build
+        migrator -c "DROP INDEX $count_index"
+    done
+    migrator -c "CREATE INDEX ix_count_duplicate ON public.contract (office_id)
+        WHERE duplicate_excluded_at IS NULL"
+    refuse_count_build
+    migrator -c 'DROP INDEX public.ix_count_duplicate'
+    { echo 'BEGIN;'; echo "SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on';"
+      cat "$count_sql"; echo 'COMMIT;'; } | migrator
+    expect_sql t migrator -c "SELECT to_regclass('$count_index') IS NULL"
+    migrator < "$workdir/build-v148.sql"
+    count_oid=$(migrator -c "SELECT '$count_index'::regclass::oid")
+    migrator < "$workdir/build-v148.sql"
+    expect_sql "$count_oid" migrator -c "SELECT '$count_index'::regclass::oid"
+    expect_sql t migrator < "$workdir/verify-v148.sql"
+    expect_sql "$count_before" migrator -c "$count_history"
+    echo "ROLLBACK_PASS V148 preserves existing indexes, Flyway history, checksums and grants"
+fi
+service_version=$(migrator -c "SELECT version FROM public.flyway_schema_history WHERE success AND version = '149'")
+if [[ "$service_version" == 149 ]]; then
+    [[ "$count_version" == 148 ]]
+    expect_sql t migrator < "$workdir/verify-v149.sql"
+    # Exercise detection in uncommitted transactions. Keep invoice rows and Flyway history intact.
+    reject_service_period_change() {
+        {
+            echo "BEGIN; SET LOCAL lock_timeout = '3s';"
+            printf '%s;\n' "$1"
+            cat "$workdir/verify-v149.sql"
+            echo 'ROLLBACK;'
+        } | expect_sql f migrator
+    }
+    reject_service_period_change \
+        'ALTER TABLE public.billing_invoice ALTER COLUMN service_period_end SET DEFAULT now()'
+    reject_service_period_change \
+        'ALTER TABLE public.billing_invoice DISABLE TRIGGER billing_guard_first_paid_service_period'
+    reject_service_period_change \
+        'GRANT REFERENCES (service_period_end) ON public.billing_invoice TO sairo_member_runtime'
+    reject_service_period_change \
+        'REVOKE UPDATE ON public.billing_invoice FROM sairo_operator_runtime'
+    expect_sql t migrator < "$workdir/verify-v149.sql"
+    echo "SQL_PASS V149 service period column, trigger and inherited runtime privileges"
+fi
+schema_through=$(migrator -c "SELECT max(version::int) FROM public.flyway_schema_history WHERE success AND version ~ '^[0-9]+$'")
+added_versions=""
+declare -A added_migration=() added_steps=()
+if (( schema_through >= 149 )); then
+    added_plan=$(PGHOST=plan.invalid PGDATABASE=plan bash "$workdir/split-apply.sh" plan "$schema_through")
+    while read -r _ kind version script steps; do
+        [[ "$kind" == plan ]] || continue
+        added_versions+="${added_versions:+ }$version"
+        added_migration[$version]=$script
+        added_steps[$version]=$steps
+    done <<<"$added_plan"
+    [[ "$(migrator -c "SELECT coalesce(string_agg(version, ' ' ORDER BY installed_rank), '')
+        FROM public.flyway_schema_history WHERE success AND version ~ '^[0-9]+$' AND version::int > 149")" == "$added_versions" ]]
+fi
+added_rollback() {
+    [[ "$(sed -n 3p "$workdir/verify-v$1.sql")" == '-- split-rollback: yes' ]]
+}
+run_added_steps() {
+    local step
+    for step in ${added_steps[$1]}; do
+        [[ "$step" == none ]] || migrator < "$workdir/$step-v$1.sql" || return 1
+    done
+}
+state_files=$(mktemp -d)
+database_state() {
+    "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db pg_dump \
+        -h 127.0.0.1 -U boundary_admin -d boundary_test \
+        --exclude-table-data=public.shedlock --exclude-table-data=public.system_job_run |
+        grep -vE '^\\(un)?restrict ' | awk '/^COPY /{table = $2} {print table "\t" $0} /^\\\.$/{table = ""}' |
+        LC_ALL=C sort > "$state_files/$1"
+}
+same_when_repeated() {
+    local attempt settled=false
+    for ((attempt = 0; attempt < 5; attempt++)); do
+        database_state earlier && database_state before || return 1
+        if cmp -s "$state_files/earlier" "$state_files/before"; then settled=true; break; fi
+    done
+    if [[ $settled != true ]]; then
+        echo "The database keeps changing without any step" >&2
+        return 1
+    fi
+    "$@" || return 1
+    database_state after || return 1
+    cmp -s "$state_files/before" "$state_files/after" && return 0
+    diff "$state_files/before" "$state_files/after" | head -n 20 | cut -c1-200 >&2 || true
+    return 1
+}
+run_step() {
+    migrator < "$workdir/$1"
+}
+"${compose[@]}" stop -t 60 member operator
+if [[ -n "$added_versions" ]]; then
+    migrator -c 'CREATE TABLE public.boundary_repeat_probe (id int)'
+    migrator -c 'INSERT INTO public.boundary_repeat_probe VALUES (1)'
+    if same_when_repeated migrator -c 'UPDATE public.boundary_repeat_probe SET id = 2'; then
+        echo "A first repetition that changes the result was not noticed" >&2
+        exit 1
+    fi
+    migrator -c 'DELETE FROM public.boundary_repeat_probe'
+    same_when_repeated migrator -c 'DELETE FROM public.boundary_repeat_probe WHERE id = 1'
+    if same_when_repeated migrator -c 'INSERT INTO public.boundary_repeat_probe VALUES (1)'; then
+        echo "A step that changes the result when repeated was not noticed" >&2
+        exit 1
+    fi
+    migrator -c 'DROP TABLE public.boundary_repeat_probe'
+fi
+for version in $added_versions; do
+    expect_sql t migrator < "$workdir/verify-v$version.sql"
+    if ! same_when_repeated run_added_steps "$version"; then
+        echo "The steps of V$version do not give the same result when repeated" >&2
+        exit 1
+    fi
+    for step in ${added_steps[$version]}; do
+        [[ "$step" != none ]] || continue
+        if ! same_when_repeated run_step "$step-v$version.sql"; then
+            echo "The $step step of V$version does not give the same result when repeated alone" >&2
+            exit 1
+        fi
+    done
+    expect_sql t migrator < "$workdir/verify-v$version.sql"
+done
+"${compose[@]}" start member operator
+for target in '150 ix_task_source' '151 ix_contract_fee_due' '154 ix_task_office_high_todo'; do
+    read -r version index <<<"$target"
+    [[ " $added_versions " == *" $version "* ]] || continue
+    sql boundary_admin isolated-admin -c "UPDATE pg_catalog.pg_index SET indisvalid = false
+        WHERE indexrelid = 'public.$index'::regclass"
+    expect_sql f migrator < "$workdir/verify-v$version.sql"
+    migrator < "$workdir/build-v$version.sql"
+    expect_sql t migrator < "$workdir/verify-v$version.sql"
+    table=$(migrator -c "SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid WHERE i.indexrelid = 'public.$index'::regclass")
+    for other in office "$table"; do
+        migrator -c "DROP INDEX public.$index"
+        migrator -c "CREATE INDEX $index ON public.$other USING btree (id)"
+        sql boundary_admin isolated-admin -c "UPDATE pg_catalog.pg_index SET indisvalid = false
+            WHERE indexrelid = 'public.$index'::regclass"
+        if result=$(migrator < "$workdir/build-v$version.sql" 2>&1); then
+            echo "V$version build accepted another index with its name" >&2
+            exit 1
+        fi
+        [[ "$result" == *"V$version index name belongs to another index: $index"* ]]
+        expect_sql t migrator -c "SELECT indrelid = 'public.$other'::regclass AND NOT indisvalid FROM pg_index
+            WHERE indexrelid = 'public.$index'::regclass"
+    done
+    migrator -c "DROP INDEX public.$index"
+    migrator < "$workdir/build-v$version.sql"
+    expect_sql t migrator < "$workdir/verify-v$version.sql"
+done
+import_bundle_items=8
+expect_import_bundle() {
+    local broken=${1:-} rows
+    rows=$(migrator < "$workdir/check-import-bundle.sql")
+    if [[ $(wc -l <<<"$rows") != "$import_bundle_items" ||
+          $(grep -c '|[tf]$' <<<"$rows") != "$import_bundle_items" ||
+          $(grep '|f$' <<<"$rows" || true) != "${broken:+$broken|f}" ]]; then
+        echo "Import bundle check differs" >&2
+        echo "$rows" >&2
+        return 1
+    fi
+}
+broken_import_grant() {
+    local version=$1 item=$2 change=$3
+    migrator -c "$change"
+    expect_sql f migrator < "$workdir/verify-v$version.sql"
+    expect_import_bundle "$item"
+    migrator < "$workdir/apply-v$version.sql"
+    expect_sql t migrator < "$workdir/verify-v$version.sql"
+    expect_import_bundle
+}
+reject_bundle_change() {
+    local version=$1
+    {
+        echo "BEGIN; SET LOCAL lock_timeout = '3s';"
+        printf '%s;\n' "$2"
+        cat "$workdir/verify-v$version.sql"
+        echo 'ROLLBACK;'
+    } | expect_sql f migrator
+}
+if [[ "$import_tail" == *145 ]]; then
+    v143_sql="$workdir/../../src/main/resources/db/migration/V143__index_import_links_and_contracts.sql"
+    expect_import_bundle
+    broken_import_grant 139 '' \
+        "GRANT UPDATE (status) ON public.bulk_job TO sairo_operator_runtime"
+    broken_import_grant 141 '회원 서버가 새 표를 읽고 씀' \
+        "REVOKE INSERT ON public.export_audit_event FROM sairo_member_runtime"
+    broken_import_grant 142 '운영자 서버가 새 표를 읽고 지우되 만들지 않음' \
+        "GRANT INSERT ON public.import_session TO sairo_operator_runtime"
+    broken_import_grant 144 '새 표에 PUBLIC 권한 없음' \
+        "GRANT REFERENCES ON public.export_schedule TO PUBLIC"
+    sql boundary_admin isolated-admin -c "UPDATE pg_catalog.pg_index SET indisvalid = false
+        WHERE indexrelid IN ('public.ix_import_record_link_batch'::regclass,
+                             'public.uq_export_job_retry'::regclass)"
+    expect_sql f migrator < "$workdir/verify-v143.sql"
+    expect_sql f migrator < "$workdir/verify-v145.sql"
+    expect_import_bundle '색인 23개 유효'
+    if { echo 'BEGIN;'; cat "$v143_sql"; echo 'COMMIT;'; } | migrator; then
+        echo "V143 migration accepted an invalid index" >&2
+        exit 1
+    fi
+    migrator < "$workdir/build-v143.sql"
+    expect_sql t migrator < "$workdir/verify-v143.sql"
+    expect_import_bundle '색인 23개 유효'
+    migrator < "$workdir/build-v145.sql"
+    expect_sql t migrator < "$workdir/verify-v145.sql"
+    expect_import_bundle
+    for target in '143 ix_contract_fee_contract' '145 uq_export_job_retry'; do
+        read -r version index <<<"$target"
+        migrator -c "DROP INDEX public.$index"
+        migrator -c "CREATE INDEX $index ON public.office USING btree (id)"
+        sql boundary_admin isolated-admin -c "UPDATE pg_catalog.pg_index SET indisvalid = false
+            WHERE indexrelid = 'public.$index'::regclass"
+        if result=$(migrator < "$workdir/build-v$version.sql" 2>&1); then
+            echo "V$version build accepted an index on another table" >&2
+            exit 1
+        fi
+        [[ "$result" == *"V$version index name belongs to another table: $index"* ]]
+        expect_sql t migrator -c "SELECT indrelid = 'public.office'::regclass FROM pg_index
+            WHERE indexrelid = 'public.$index'::regclass"
+        migrator -c "DROP INDEX public.$index"
+        migrator < "$workdir/build-v$version.sql"
+        expect_sql t migrator < "$workdir/verify-v$version.sql"
+    done
+    reject_bundle_change 145 'ALTER TABLE public.import_upload DROP CONSTRAINT ck_import_upload_owner'
+    reject_bundle_change 145 "ALTER TABLE public.export_job DROP CONSTRAINT export_job_status_check,
+        ADD CONSTRAINT export_job_status_check CHECK (status <> 'CANCELLED')"
+    expect_sql t migrator < "$workdir/verify-v145.sql"
+    expect_import_bundle
+    echo "SQL_PASS V139-V145 objects and the post-deploy read check detect each broken state"
+fi
+
 v128_installed=$(migrator -c "
     SELECT count(*) FROM public.flyway_schema_history WHERE success AND version = '128'")
 if [[ "$v128_installed" == 1 ]]; then
@@ -894,6 +1383,65 @@ if [[ $role_relation_migration == 1 ]]; then
     [[ $(role_relation) == f ]]
     [[ $(migrator < "$workdir/verify-v101.sql") == t ]]
     echo "SQL_PASS V101 role relation follows member and operator runtime writes"
+    if [[ "$property_tail" == *138 ]]; then
+        probe_condition=$(sql sairo_member_runtime isolated-member -c "
+            INSERT INTO public.customer_demand_condition (customer_id, deal_type)
+            VALUES ($probe_customer, 'SALE') RETURNING id" | head -n 1)
+        expect_sql "$probe_office" migrator -c \
+            "SELECT office_id FROM public.customer_demand_condition WHERE id = $probe_condition"
+        expect_property_bundle_ok
+        migrator -c "INSERT INTO public.customer_demand_condition (customer_id, deal_type)
+            SELECT $probe_customer, 'SALE' FROM generate_series(1, 2500)"
+        migrator -c "UPDATE public.customer_demand_condition SET office_id = NULL
+            WHERE customer_id = $probe_customer"
+        expect_sql 2501 migrator -c \
+            "SELECT count(*) FROM public.customer_demand_condition WHERE office_id IS NULL"
+        expect_sql f migrator < "$workdir/verify-v134.sql"
+        expect_property_bundle_false '조건의 사무소가 고객과 같음'
+        blocked_condition=$(migrator -c "SELECT id FROM public.customer_demand_condition
+            WHERE office_id IS NULL ORDER BY id OFFSET 1500 LIMIT 1")
+        migrator -c "BEGIN; SELECT id FROM public.customer_demand_condition
+            WHERE id = $blocked_condition FOR UPDATE; SELECT pg_sleep(20); COMMIT" >/dev/null &
+        condition_holder=$!
+        for _ in $(seq 1 50); do
+            [[ $(migrator -c "SELECT count(*) FROM pg_locks WHERE granted AND mode = 'RowShareLock'
+                AND relation = 'public.customer_demand_condition'::regclass") == 0 ]] || break
+            sleep 0.2
+        done
+        if migrator < "$workdir/build-v134.sql"; then
+            echo "V134 online fill unexpectedly finished while a row was locked" >&2
+            exit 1
+        fi
+        expect_sql 1501 migrator -c \
+            "SELECT count(*) FROM public.customer_demand_condition WHERE office_id IS NULL"
+        filled_through=$(migrator -c "SELECT min(id) - 1 FROM public.customer_demand_condition
+            WHERE office_id IS NULL")
+        filled_rows="SELECT count(*), md5(string_agg(id || ':' || xmin::text, ',' ORDER BY id))
+            FROM public.customer_demand_condition
+            WHERE customer_id = $probe_customer AND id <= $filled_through"
+        filled_before=$(migrator -c "$filled_rows")
+        [[ "$filled_before" == '1000|'* ]]
+        wait "$condition_holder"
+        migrator < "$workdir/build-v134.sql"
+        expect_sql t migrator < "$workdir/verify-v134.sql"
+        expect_sql "$filled_before" migrator -c "$filled_rows"
+        migrator -c "DELETE FROM public.customer_demand_condition
+            WHERE customer_id = $probe_customer AND id <> $probe_condition"
+        expect_property_bundle_ok
+        sql sairo_member_runtime isolated-member -c "
+            UPDATE public.customer_demand_condition SET deleted_at = now() WHERE id = $probe_condition"
+        [[ $(role_relation) == f ]]
+        expect_sql t migrator < "$workdir/verify-v101.sql"
+        expect_property_bundle_false '스위치가 꺼진 동안 끝내거나 삭제한 조건 없음'
+        migrator -c "UPDATE public.customer SET has_role_relation = true WHERE id = $probe_customer"
+        expect_sql f migrator < "$workdir/verify-v101.sql"
+        migrator < "$workdir/backfill-v101.sql"
+        [[ $(role_relation) == f ]]
+        expect_sql t migrator < "$workdir/verify-v101.sql"
+        migrator -c "DELETE FROM public.customer_demand_condition WHERE id = $probe_condition"
+        expect_property_bundle_ok
+        echo "SQL_PASS V134 and V137 resume the office fill and ignore deleted conditions in the role relation"
+    fi
     migrator < "$workdir/rollback-v101.sql"
     [[ $(migrator -c "
         SELECT count(*) FROM information_schema.columns
@@ -901,6 +1449,12 @@ if [[ $role_relation_migration == 1 ]]; then
           AND column_name = 'has_role_relation'") == 0 ]]
     { echo 'BEGIN;'; cat "$workdir/../../src/main/resources/db/migration/V101__track_customer_role_relation.sql"; echo 'COMMIT;'; } | migrator
     [[ $(migrator < "$workdir/verify-v101.sql") == t ]]
+    if [[ "$property_tail" == *137* ]]; then
+        expect_sql f migrator < "$workdir/verify-v137.sql"
+        sed -n '/^CREATE OR REPLACE FUNCTION public.sairo_sync_customer_role_relation/,/^\$\$;/p' \
+            "$v137_sql" | migrator
+        expect_sql t migrator < "$workdir/verify-v137.sql"
+    fi
     echo "ROLLBACK_PASS V101 rollback removes the column and reapplying restores verified values"
 else
     echo "SQL_SKIP V101 is not present in this image"
@@ -1306,6 +1860,134 @@ expect_tail_refusal() {
     expect_sql t migrator < "$workdir/verify-v$version.sql"
     echo "ROLLBACK_GUARD_PASS V$version protected data preserved"
 }
+property_source() {
+    printf '%s\n' "$workdir"/../../src/main/resources/db/migration/V"$1"__*.sql
+}
+property_columns_absent="SELECT NOT EXISTS (
+    SELECT FROM information_schema.columns WHERE table_schema = 'public' AND (
+        (table_name = 'customer_demand_condition' AND column_name IN ('office_id', 'ended_at',
+            'end_reason', 'ended_by_membership_id', 'deleted_at', 'deleted_by_membership_id'))
+        OR (table_name = 'property' AND column_name IN ('building_name', 'area_source',
+            'area_source_date', 'area_source_basis'))))
+    AND to_regclass('public.ix_property_photo_property_order') IS NULL
+    AND to_regclass('public.ix_customer_demand_region_condition') IS NULL
+    AND to_regclass('public.ix_property_office_listed_updated') IS NULL
+    AND to_regclass('public.ix_property_office_name_active') IS NULL
+    AND to_regclass('public.ix_property_office_name_archived') IS NULL
+    AND to_regclass('public.ix_property_office_building_key') IS NULL
+    AND to_regclass('public.ix_property_offer_property_status') IS NULL
+    AND to_regclass('public.ix_customer_consultation_revision_consultation') IS NULL
+    AND to_regprocedure('public.sairo_set_demand_condition_office()') IS NULL
+    AND to_regprocedure('public.sairo_demand_condition_deleted_changed()') IS NULL"
+import_actor="FROM public.office_membership WHERE role = 'OWNER' AND status = 'APPROVED'
+    ORDER BY id LIMIT 1"
+import_probe() {
+    case "$1" in
+        139) echo "INSERT INTO public.bulk_job (office_id, kind, created_by_membership_id,
+                 run_by_membership_id, run_by_role, total_count, created_at, updated_at)
+             SELECT office_id, 'PROPERTY_ACTIVATE', id, id, 'OWNER', 1, now(), now() $import_actor;" ;;
+        140) echo "INSERT INTO public.import_batch (office_id, uploaded_by_membership_id, source_system,
+                 target_type, file_object_key, file_name, row_count, status, run_heartbeat_at)
+             SELECT office_id, id, 'boundary', 'CUSTOMER', 'boundary/probe', 'probe.csv', 1,
+                 'EXECUTING', now() $import_actor;" ;;
+        141) echo "INSERT INTO public.export_job (office_id, created_by_membership_id, scope, table_codes,
+                 status, created_at, file_expires_at)
+             SELECT office_id, id, 'TABLES', '[\"PROPERTY\"]'::jsonb, 'CANCELLED', now(),
+                 now() + interval '24 hours' $import_actor;" ;;
+        142) echo "INSERT INTO public.import_session (office_id, created_by_membership_id, created_at,
+                 updated_at)
+             SELECT office_id, id, now(), now() $import_actor;" ;;
+        144) echo "INSERT INTO public.export_schedule (office_id, enabled, frequency, table_codes,
+                 scheduled_by_membership_id, stopped_reason, version, created_at, updated_at)
+             SELECT office_id, false, 'MONTHLY', '[\"PROPERTY\"]'::jsonb, id, 'OWNER_STOPPED', 0, now(),
+                 now() $import_actor;" ;;
+        145) echo "INSERT INTO public.import_upload (kind, subject_id, user_id, file_name, file_size,
+                 file_sha256, part_bytes, part_count, created_at, updated_at)
+             VALUES ('CONTRACT_DOCUMENT', 1, 1, 'probe.pdf', 1, repeat('a', 64), 1, 1, now(), now());" ;;
+    esac
+}
+declare -A import_guard=(
+    [139]='V139 bulk job history exists'
+    [140]='V140 running import exists'
+    [141]='V141 export history exists'
+    [142]='V142 import session, contract or correction data exists'
+    [144]='V144 export schedule data exists'
+    [145]='V145 document upload exists'
+)
+import_absent="SELECT NOT EXISTS (
+    SELECT FROM information_schema.columns WHERE table_schema = 'public' AND (
+        (table_name = 'import_batch' AND (column_name LIKE 'run\\_%'
+            OR column_name IN ('session_id', 'assignee_membership_id', 'corrected_version',
+                'correction_base_version')))
+        OR (table_name = 'export_job' AND column_name IN ('period_from', 'period_to', 'retry_of_id',
+            'recheck_permission', 'run_token', 'worked_at', 'completed_at', 'scheduled_for'))
+        OR (table_name = 'contract' AND column_name = 'imported')
+        OR (table_name = 'import_record_link' AND column_name = 'saved_values')))
+    AND NOT EXISTS (SELECT FROM unnest(ARRAY['bulk_job', 'bulk_job_item', 'export_audit_event',
+        'import_session', 'import_upload', 'import_upload_part', 'export_schedule',
+        'ix_import_record_link_batch', 'ix_import_batch_executing', 'ix_import_batch_session',
+        'ix_contract_previous', 'ix_contract_duplicate_of', 'ix_contract_followup_task_contract',
+        'ix_contract_fee_contract', 'uq_export_job_retry', 'uq_export_job_schedule']) AS name
+        WHERE to_regclass('public.' || name) IS NOT NULL)
+    AND NOT EXISTS (SELECT FROM pg_constraint
+        WHERE conname IN ('export_job_status_check', 'notification_notification_type_check')
+          AND pg_get_constraintdef(oid) ~ 'CANCELLED|EXPORT_SCHEDULE')"
+for version in $(tr ' ' '\n' <<<"$added_versions" | sort -rn); do
+    if added_rollback "$version"; then
+        migrator < "$workdir/rollback-v$version.sql"
+        expect_sql f migrator < "$workdir/verify-v$version.sql"
+    fi
+done
+if [[ -n "$added_versions" && "$import_tail" == *145 ]]; then
+    expect_sql t migrator < "$workdir/verify-v145.sql"
+fi
+for version in $(tr ' ' '\n' <<<"$import_tail" | sort -rn); do
+    if [[ "$version" != 143 ]]; then
+        expect_tail_refusal "$version" "${import_guard[$version]}" < <(import_probe "$version")
+    fi
+    migrator < "$workdir/rollback-v$version.sql"
+    expect_sql f migrator < "$workdir/verify-v$version.sql"
+done
+if [[ -n "$import_tail" ]]; then
+    expect_sql t migrator -c "$import_absent"
+    expect_property_bundle_ok
+fi
+if [[ "$property_tail" == *137* ]]; then
+    expect_tail_refusal 137 'V137 ended condition or area source data exists' <<'SQL'
+INSERT INTO public.customer (office_id, name, managing_membership_id, data_source,
+    data_purpose, retention_until)
+SELECT office_id, 'Synthetic condition probe', id, 'boundary', 'boundary', current_date + 30
+FROM public.office_membership WHERE role = 'OWNER' AND status = 'APPROVED' ORDER BY id LIMIT 1;
+INSERT INTO public.customer_demand_condition (customer_id, deal_type, ended_at, end_reason)
+SELECT id, 'SALE', now(), 'OTHER' FROM public.customer WHERE name = 'Synthetic condition probe';
+SQL
+    expect_tail_refusal 137 'V137 ended condition or area source data exists' <<'SQL'
+INSERT INTO public.property (office_id, category_id, name, address, occupancy_status,
+    managing_membership_id, registration_stage, area_source_basis)
+SELECT m.office_id, (SELECT min(id) FROM public.property_category), 'Synthetic area probe',
+       'Synthetic', 'VACANT', m.id, 'ACTIVE', 'Synthetic basis'
+FROM public.office_membership m WHERE m.role = 'OWNER' AND m.status = 'APPROVED'
+ORDER BY m.id LIMIT 1;
+SQL
+fi
+if [[ "$property_tail" == *135* ]]; then
+    expect_tail_refusal 135 'V135 building name data exists' <<'SQL'
+INSERT INTO public.property (office_id, category_id, name, address, occupancy_status,
+    managing_membership_id, registration_stage, building_name)
+SELECT m.office_id, (SELECT min(id) FROM public.property_category), 'Synthetic building probe',
+       'Synthetic', 'VACANT', m.id, 'ACTIVE', 'Synthetic building'
+FROM public.office_membership m WHERE m.role = 'OWNER' AND m.status = 'APPROVED'
+ORDER BY m.id LIMIT 1;
+SQL
+fi
+for version in $(tr ' ' '\n' <<<"$property_tail" | sort -rn); do
+    migrator < "$workdir/rollback-v$version.sql"
+    expect_sql f migrator < "$workdir/verify-v$version.sql"
+done
+if [[ -n "$property_tail" ]]; then
+    expect_sql t migrator -c "$property_columns_absent"
+    expect_sql t migrator < "$workdir/verify-v101.sql"
+fi
 if [[ "$v132_installed" == 1 ]]; then
     v132_sql="$workdir/../../src/main/resources/db/migration/V132__staff_import_permissions.sql"
     expect_tail_refusal 132 'V132 permission history exists' <<'SQL'
@@ -1505,6 +2187,96 @@ fi
 if [[ "$v132_installed" == 1 ]]; then
     reapply_tail 132 "$v132_sql" "$v132_absent"
 fi
+for version in $property_tail; do
+    property_sql=$(property_source "$version")
+    if { echo 'BEGIN;'; cat "$property_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
+        echo "V$version unexpected success with injected migration error" >&2
+        exit 1
+    fi
+    expect_sql f migrator < "$workdir/verify-v$version.sql"
+    {
+        echo 'BEGIN;'
+        echo "SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on';"
+        cat "$property_sql"
+        echo 'COMMIT;'
+    } | migrator
+    if [[ "$version" != 135 ]]; then
+        expect_sql f migrator < "$workdir/verify-v$version.sql"
+        migrator < "$workdir/build-v$version.sql"
+        migrator < "$workdir/build-v$version.sql"
+    fi
+    expect_sql t migrator < "$workdir/verify-v$version.sql"
+    echo "ROLLBACK_PASS V$version isolated reversal, deferred reapplication and online build"
+done
+if [[ "$property_tail" == *138 ]]; then
+    expect_property_bundle_ok
+fi
+for version in $import_tail; do
+    import_sql=$(property_source "$version")
+    if { echo 'BEGIN;'; cat "$import_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
+        echo "V$version unexpected success with injected migration error" >&2
+        exit 1
+    fi
+    expect_sql f migrator < "$workdir/verify-v$version.sql"
+    {
+        echo 'BEGIN;'
+        echo "SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on';"
+        cat "$import_sql"
+        echo 'COMMIT;'
+    } | migrator
+    case "$version" in
+        140) ;;
+        143|145)
+            expect_sql f migrator < "$workdir/verify-v$version.sql"
+            migrator < "$workdir/build-v$version.sql"
+            migrator < "$workdir/build-v$version.sql"
+            ;;
+        *)
+            expect_sql f migrator < "$workdir/verify-v$version.sql"
+            migrator < "$workdir/apply-v$version.sql"
+            ;;
+    esac
+    expect_sql t migrator < "$workdir/verify-v$version.sql"
+    echo "ROLLBACK_PASS V$version guarded isolated reversal and deferred reapplication"
+done
+if [[ "$import_tail" == *145 ]]; then
+    expect_import_bundle
+fi
+for version in $added_versions; do
+    if ! added_rollback "$version"; then
+        expect_sql t migrator < "$workdir/verify-v$version.sql"
+        echo "ROLLBACK_SKIP V$version states that it has no reversal"
+        continue
+    fi
+    added_sql="$workdir/../../src/main/resources/db/migration/${added_migration[$version]}"
+    if { echo 'BEGIN;'; cat "$added_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
+        echo "V$version unexpected success with injected migration error" >&2
+        exit 1
+    fi
+    expect_sql f migrator < "$workdir/verify-v$version.sql"
+    {
+        echo 'BEGIN;'
+        echo "SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on';"
+        cat "$added_sql"
+        echo 'COMMIT;'
+    } | migrator
+    for step in ${added_steps[$version]}; do
+        [[ "$step" != none ]] || continue
+        run_step "$step-v$version.sql"
+        if ! same_when_repeated run_step "$step-v$version.sql"; then
+            echo "The $step step of V$version does not give the same result when repeated after the reversal" >&2
+            exit 1
+        fi
+    done
+    run_added_steps "$version"
+    expect_sql t migrator < "$workdir/verify-v$version.sql"
+    echo "ROLLBACK_PASS V$version isolated reversal and reapplication"
+done
+if [[ -n "$added_versions" && "$import_tail" == *145 ]]; then
+    expect_sql t migrator < "$workdir/verify-v145.sql"
+    expect_import_bundle
+    echo "ROLLBACK_PASS V145 matches again after every later version returned"
+fi
 
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
@@ -1525,6 +2297,11 @@ SELECT (SELECT string_agg(version, ',' ORDER BY installed_rank) FROM public.flyw
        (SELECT status FROM public.platform_announcement WHERE title = 'boundary scheduler announcement')"
 [[ $(restore_sql -c "$restore_inventory") == "$(migrator -c "$restore_inventory")" ]]
 [[ $(restore_sql < "$workdir/verify-split.sql") == t ]]
+core_grants="$workdir/../scripts/tests/core_grants.sql"
+[[ -z $(restore_sql < "$core_grants") ]]
+restore_sql -c 'REVOKE UPDATE ON public.office FROM sairo_member_runtime'
+[[ $(restore_sql < "$core_grants") == 'sairo_member_runtime|office|UPDATE' ]]
+restore_sql -c 'GRANT UPDATE ON public.office TO sairo_member_runtime'
 if [[ "$v107_installed" == 1 ]]; then
     [[ $(restore_sql < "$workdir/verify-v107.sql") == t ]]
 fi
@@ -1591,4 +2368,7 @@ fi
 if [[ "$v132_installed" == 1 ]]; then
     expect_sql t restore_sql < "$workdir/verify-v132.sql"
 fi
+for version in $property_tail $import_tail $edit_version $period_version $count_version $service_version $added_versions; do
+    expect_sql t restore_sql < "$workdir/verify-v$version.sql"
+done
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"
