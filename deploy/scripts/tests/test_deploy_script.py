@@ -5139,6 +5139,68 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
                 self.assertEqual(self.read("last-good-tag"), OLD_TAG)
 
+    def interrupted_repair(self, waiting, image=NEW_TAG):
+        self.split_ready()
+        (self.stub / "running-api").unlink()
+        (self.stub / f"running-{waiting}").write_text(image + "\n", encoding="utf-8")
+
+    def test_repair_cut_before_the_second_start_continues_with_the_same_image(self):
+        for waiting, routed_operator in (("api-ops-alt", True), ("api-ops-alt", False), ("api-alt", True)):
+            with self.subTest(waiting=waiting, routed_operator=routed_operator):
+                self.reset_run_state()
+                self.interrupted_repair(waiting)
+                if not routed_operator:
+                    (self.stub / "running-api-ops").unlink()
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("no complete pair runs and only", result.stderr)
+                self.assertEqual(self.started(), ["api-ops-alt", "api-alt"])
+                self.assertEqual(self.reloads_around_starts(), [1, 0, 1])
+                self.assertEqual(self.stopped(), [[waiting], ["api-ops"]] if routed_operator else [[waiting]])
+                self.assertEqual(self.upstream_port(), "8081")
+                self.assertIn("127.0.0.1:8083 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+                self.assertEqual(self.read("last-good-tag"), NEW_TAG)
+
+    def test_repair_is_not_continued_with_another_image_or_while_a_pair_serves(self):
+        for name in ("another image", "two images wait", "new pair serves", "crossed pair serves"):
+            with self.subTest(name=name):
+                self.reset_run_state()
+                self.interrupted_repair("api-ops-alt", "c" * 40 if name == "another image" else NEW_TAG)
+                self.set_healthy(NEW_TAG, OLD_TAG, "c" * 40)
+                if name == "two images wait":
+                    (self.stub / "running-api-alt").write_text("c" * 40 + "\n", encoding="utf-8")
+                elif name == "new pair serves":
+                    (self.stub / "running-api-alt").write_text(NEW_TAG + "\n", encoding="utf-8")
+                elif name == "crossed pair serves":
+                    (self.stub / "running-api-alt").write_text(NEW_TAG + "\n", encoding="utf-8")
+                    (self.stub / "running-api-ops").write_text(NEW_TAG + "\n", encoding="utf-8")
+                    (self.stub / "running-api-ops-alt").unlink()
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("the live route is ambiguous", result.stderr)
+                self.assertEqual((self.reloads(), self.started(), self.stopped()), ([], [], []))
+                self.assertNotIn("run --rm migrate", self.docker_log())
+
+    def test_repair_never_stops_a_waiting_instance_that_works(self):
+        for answer in ("imports:1;locks:0;charges:0", "imports:0;locks:1;charges:0", "imports:0;locks:0;charges:1", "failed"):
+            with self.subTest(answer=answer):
+                self.reset_run_state()
+                self.interrupted_repair("api-ops-alt")
+                (self.stub / "running-imports").write_text(answer + "\n", encoding="utf-8")
+
+                result = self.run_deploy(extra_env={"WORK_DRAIN_SECONDS": "10"})
+
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("ACTION REQUIRED: api-ops-alt is left running", result.stderr)
+                self.assertEqual((self.started(), self.stopped()), ([], []))
+                self.assertNotIn("run --rm migrate", self.docker_log())
+                self.assertEqual(self.upstream_port(), "8080")
+                self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+
     def test_routed_pair_is_checked_again_after_the_waits_before_migration(self):
         changes = {
             "gone": 'rm -f "${STUB_DIR}/running-api"',

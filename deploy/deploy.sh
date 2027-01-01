@@ -2491,6 +2491,21 @@ confirmed_pair_unchanged() {
     && [ "${serving}" = "${CONFIRMED_PAIR}" ]
 }
 
+only_this_release_waits() {
+  local waiting="$1" container image member operator
+  while IFS= read -r container; do
+    image="$(container_image "${container}")" || return 1
+    [ "${image%% *}" = "${ECR_REPOSITORY_URI}:${IMAGE_TAG}" ] || return 1
+  done <<<"${waiting}"
+  for member in "${SLOT_PRIMARY_PORT}" "${SLOT_ALT_PORT}"; do
+    for operator in "${OPS_PORT}" "${OPS_ALT_PORT}"; do
+      if serving_pair "${member}" "${operator}" >/dev/null; then
+        return 1
+      fi
+    done
+  done
+}
+
 joint_switch_ready() {
   local pair now
   if ! pair="$(serving_pair "${TARGET_PORT}" "${OPS_TARGET_PORT}")"; then
@@ -2597,16 +2612,20 @@ split_preflight() {
         fi
         good_member="" good_ops=""
       done
-      if [ -z "${good_ops}" ]; then
+      if [ -n "${good_ops}" ]; then
+        echo "[deploy] the routed pair is not complete, returning to the recorded pair on ports ${good_member} and ${good_ops}" >&2
+        member_port="${good_member}"
+        ops_port="${good_ops}"
+        idle_member="$(service_for_port "$(other_port "${member_port}")")"
+        idle_ops_port="$((OPS_PORT + OPS_ALT_PORT - ops_port))"
+        idle_ops="$(operator_for_port "${idle_ops_port}")"
+      elif only_this_release_waits "${leftover}"; then
+        ROUTE_BROKEN=true
+        echo "[deploy] no complete pair runs and only ${IMAGE_TAG} waits outside the route, it is stopped and both runtimes are started again together" >&2
+      else
         echo "[deploy] a routed instance does not answer or the routed images differ while an idle instance runs, the live route is ambiguous" >&2
         return 1
       fi
-      echo "[deploy] the routed pair is not complete, returning to the recorded pair on ports ${good_member} and ${good_ops}" >&2
-      member_port="${good_member}"
-      ops_port="${good_ops}"
-      idle_member="$(service_for_port "$(other_port "${member_port}")")"
-      idle_ops_port="$((OPS_PORT + OPS_ALT_PORT - ops_port))"
-      idle_ops="$(operator_for_port "${idle_ops_port}")"
     else
       ROUTE_BROKEN=true
     fi
