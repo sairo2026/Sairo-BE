@@ -49,6 +49,14 @@ public final class RuntimeRoles {
     WORK.forEach(file -> apply(DEPLOYED.resolve(file)));
   }
 
+  public void validateChecks(String file) {
+    try (var lines = Files.lines(DEPLOYED.resolve(file))) {
+      lines.filter(line -> line.contains(" VALIDATE CONSTRAINT ")).forEach(jdbcTemplate::execute);
+    } catch (IOException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
   private void apply(Path file) {
     try {
       jdbcTemplate.execute(
