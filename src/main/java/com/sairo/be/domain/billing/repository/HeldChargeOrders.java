@@ -14,6 +14,7 @@ import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -137,30 +138,30 @@ public class HeldChargeOrders {
     return jdbcClient
         .sql(
             ORDER_COLUMNS
-                + " WHERE a.result = 'FAILED' AND a.failure_reason = :released"
+                + " WHERE a.result = 'FAILED' AND a.failure_reason IN (:released)"
                 + scope
                 + " ORDER BY a.id")
-        .param("released", FailureCategories.RELEASED_BY_OPERATOR)
+        .param("released", FailureCategories.recheckedAfterClosing())
         .param("id", id)
         .query(HeldChargeOrders::map)
         .list();
   }
 
   public boolean isReleased(String orderId) {
-    return isClosedAs(FailureCategories.RELEASED_BY_OPERATOR, orderId);
+    return isClosedAs(FailureCategories.recheckedAfterClosing(), orderId);
   }
 
   public boolean isClosedUnsent(String orderId) {
-    return isClosedAs(FailureCategories.NOT_SENT, orderId);
+    return isClosedAs(Set.of(FailureCategories.NOT_SENT), orderId);
   }
 
-  private boolean isClosedAs(String reason, String orderId) {
+  private boolean isClosedAs(Set<String> reasons, String orderId) {
     return jdbcClient
         .sql(
             "SELECT EXISTS (SELECT 1 FROM billing_charge_attempt WHERE pg_order_id = :order"
-                + " AND result = 'FAILED' AND failure_reason = :reason)")
+                + " AND result = 'FAILED' AND failure_reason IN (:reasons))")
         .param("order", orderId)
-        .param("reason", reason)
+        .param("reasons", reasons)
         .query(Boolean.class)
         .single();
   }

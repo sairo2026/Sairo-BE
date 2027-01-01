@@ -45,6 +45,8 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.mock.web.MockHttpSession;
@@ -209,9 +211,10 @@ class BillingCrashScenarioIntegrationTest extends AuthIntegrationTestBase {
     return results;
   }
 
-  @Test
-  void 호출_전_중단은_주문이_없어도_보류하고_해소한_뒤에만_새_주문으로_한_번_청구해_구독을_복구한다() {
-    Due due = crashBeforePgCall(Duration.ofHours(2));
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void 호출_전_중단은_한_시간_동안_보류하고_주문이_없다고_확인되거나_해소하면_새_주문으로_한_번_청구해_구독을_복구한다(boolean released) {
+    Due due = crashBeforePgCall(Duration.ofMinutes(30));
     String crashedOrder = lastOrderId();
     long before = notices(due);
 
@@ -224,7 +227,13 @@ class BillingCrashScenarioIntegrationTest extends AuthIntegrationTestBase {
     assertThat(gateway.charges()).isEmpty();
     assertThat(notices(due)).isEqualTo(before);
 
-    releaseHeldOrder();
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = attempted_at - interval '2 hours'");
+    if (released) {
+      releaseHeldOrder();
+    } else {
+      jobService.runReconciliation();
+    }
     assertThat(invoiceStatus()).isEqualTo("FAILED");
     assertThat(subscriptionStatus(due)).isEqualTo("PAST_DUE_GRACE");
     assertThat(notices(due)).isEqualTo(before + 1);
@@ -255,7 +264,12 @@ class BillingCrashScenarioIntegrationTest extends AuthIntegrationTestBase {
                 "SELECT concat_ws(':', attempt_no, result, failure_reason)"
                     + " FROM billing_charge_attempt ORDER BY attempt_no",
                 String.class))
-        .containsExactly("1:FAILED:RELEASED_BY_OPERATOR", "2:SUCCESS");
+        .containsExactly(
+            "1:FAILED:"
+                + (released
+                    ? FailureCategories.RELEASED_BY_OPERATOR
+                    : FailureCategories.CLOSED_BY_INQUIRY),
+            "2:SUCCESS");
     assertThat(invoiceStatus()).isEqualTo("PAID");
     assertThat(subscriptionStatus(due)).isEqualTo("ACTIVE");
     assertThat(notices(due)).isEqualTo(before + 2);

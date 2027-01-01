@@ -34,10 +34,16 @@ public final class FailureCategories {
 
   public static final String NOT_SENT = "NOT_SENT_BY_FINAL_CHECK";
 
+  public static final String CLOSED_BY_INQUIRY = "CLOSED_BY_ORDER_INQUIRY";
+
+  private static final Set<String> RECHECKED_AFTER_CLOSING =
+      Set.of(RELEASED_BY_OPERATOR, CLOSED_BY_INQUIRY);
+
   private static final Set<String> CONFIRMED_DECLINE_CODES =
       Set.of(
           RELEASED_BY_OPERATOR,
           NOT_SENT,
+          CLOSED_BY_INQUIRY,
           "INVALID_STOPPED_CARD",
           "INVALID_REJECT_CARD",
           "INVALID_CARD",
@@ -90,6 +96,10 @@ public final class FailureCategories {
 
   public static boolean isConfirmedDecline(String failureCode) {
     return failureCode != null && CONFIRMED_DECLINE_CODES.contains(failureCode);
+  }
+
+  public static Set<String> recheckedAfterClosing() {
+    return RECHECKED_AFTER_CLOSING;
   }
 
   public static Set<String> confirmedDeclineCodes() {
