@@ -140,7 +140,9 @@ class TaskSliceIntegrationTest extends CustomerIntegrationTestBase {
     for (String body :
         List.of(
             "{\"criteria\":{\"status\":\"TODO\"},\"sort\":\"importance,asc\"}",
-            "{\"criteria\":{\"status\":\"TODO\"},\"sort\":\"importance\"}")) {
+            "{\"criteria\":{\"status\":\"TODO\"},\"sort\":\"importance\"}",
+            "{\"criteria\":{},\"sort\":\"importance,desc\"}",
+            "{\"criteria\":{\"status\":\"TODO,DONE\"},\"sort\":\"importance,desc\"}")) {
       assertFieldError(mockMvc.perform(jsonPostAs(URL, body, cookie)), "sort", "NOT_ALLOWED");
     }
     for (String cursor : List.of("A.2027-01-01.0.1", "I4.2027-01-01.0.1", "I.2027-01-01.0.1")) {
