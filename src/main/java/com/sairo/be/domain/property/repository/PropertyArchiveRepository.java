@@ -1,6 +1,10 @@
 package com.sairo.be.domain.property.repository;
 
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -57,6 +61,17 @@ public class PropertyArchiveRepository {
       }
     }
     return false;
+  }
+
+  public Set<Long> findReferenced(Collection<Long> propertyIds) {
+    if (propertyIds.isEmpty()) {
+      return Set.of();
+    }
+    String sql =
+        Arrays.stream(REFERENCE_TABLES)
+            .map(table -> "SELECT property_id FROM " + table + " WHERE property_id IN (:ids)")
+            .collect(Collectors.joining(" UNION "));
+    return Set.copyOf(jdbcClient.sql(sql).param("ids", propertyIds).query(Long.class).list());
   }
 
   public void deleteDraftRows(long propertyId) {

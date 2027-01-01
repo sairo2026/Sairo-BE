@@ -14,6 +14,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -37,6 +38,7 @@ public class PropertyImportService {
   private final PropertyOfferService offerService;
   private final PropertyGuard guard;
   private final OfficeMembershipLock officeLock;
+  private final WorkEditService edits;
 
   public PropertyImportService(
       PropertyCommandService commandService,
@@ -44,13 +46,15 @@ public class PropertyImportService {
       PropertyArchiveRepository archiveRepository,
       PropertyOfferService offerService,
       PropertyGuard guard,
-      OfficeMembershipLock officeLock) {
+      OfficeMembershipLock officeLock,
+      WorkEditService edits) {
     this.commandService = commandService;
     this.importRepository = importRepository;
     this.archiveRepository = archiveRepository;
     this.offerService = offerService;
     this.guard = guard;
     this.officeLock = officeLock;
+    this.edits = edits;
   }
 
   @Transactional
@@ -123,6 +127,7 @@ public class PropertyImportService {
       long version,
       Long activatedVersion,
       List<String> filled,
+      String previousAddress,
       boolean confirm) {
     Property property = guard.lockProperty(principal.officeId(), propertyId);
     guard.requireNotArchived(property);
@@ -130,6 +135,13 @@ public class PropertyImportService {
     String blocked = null;
     if (!property.isActive()) {
       blocked = "ALREADY_DRAFT";
+    } else if (!edits.canEditProperty(
+        principal,
+        propertyId,
+        property.getManagingMembershipId(),
+        filled.contains("managingMembershipId"),
+        true)) {
+      blocked = "EDIT_NOT_ALLOWED";
     } else if (activatedVersion == null) {
       blocked = "NOT_ACTIVATED_HERE";
     } else if (current != version) {
@@ -142,7 +154,12 @@ public class PropertyImportService {
     if (blocked != null || !confirm) {
       return new PropertyCommandService.Activation(blocked == null ? "READY" : blocked, current);
     }
-    return commandService.undoImportedActivation(principal, property, filled);
+    return commandService.undoImportedActivation(principal, property, filled, previousAddress);
+  }
+
+  @Transactional(readOnly = true)
+  public Set<Long> referenced(Collection<Long> propertyIds) {
+    return archiveRepository.findReferenced(propertyIds);
   }
 
   @Transactional

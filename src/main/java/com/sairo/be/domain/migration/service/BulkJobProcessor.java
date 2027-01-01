@@ -7,6 +7,7 @@ import com.sairo.be.domain.migration.repository.BulkJobRepository;
 import com.sairo.be.domain.migration.repository.BulkJobRepository.Item;
 import com.sairo.be.domain.migration.repository.BulkJobRepository.Job;
 import com.sairo.be.domain.migration.repository.BulkJobRepository.Recipient;
+import com.sairo.be.domain.migration.repository.ImportPropertyActivationRepository;
 import com.sairo.be.domain.property.service.PropertyCommandService;
 import com.sairo.be.domain.property.service.PropertyLifecycleService;
 import com.sairo.be.domain.task.service.WorkAssignmentService;
@@ -60,6 +61,7 @@ public class BulkJobProcessor {
   private final WorkAssignmentService assignments;
   private final OfficeMembershipLock officeLock;
   private final ImportWriteGate gate;
+  private final ImportPropertyActivationRepository activations;
   private final NotificationPublisher notifications;
   private final TransactionTemplate transactions;
   private final Clock clock;
@@ -72,6 +74,7 @@ public class BulkJobProcessor {
       WorkAssignmentService assignments,
       OfficeMembershipLock officeLock,
       ImportWriteGate gate,
+      ImportPropertyActivationRepository activations,
       NotificationPublisher notifications,
       PlatformTransactionManager manager,
       Clock clock) {
@@ -82,6 +85,7 @@ public class BulkJobProcessor {
     this.assignments = assignments;
     this.officeLock = officeLock;
     this.gate = gate;
+    this.activations = activations;
     this.notifications = notifications;
     this.transactions = new TransactionTemplate(manager);
     this.transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -205,7 +209,20 @@ public class BulkJobProcessor {
       case PROPERTY_ACTIVATE -> {
         var activation =
             properties.activateInBulk(
-                actor, item.targetId(), item.targetVersion(), job.managingMembershipId());
+                actor,
+                item.targetId(),
+                item.targetVersion(),
+                job.managingMembershipId(),
+                job.sourceBatchId() != null);
+        if (job.sourceBatchId() != null && "ACTIVATED".equals(activation.status())) {
+          activations.recordActivation(
+              job.officeId(),
+              job.sourceBatchId(),
+              item.targetId(),
+              activation.version(),
+              activation.filled(),
+              activation.previousAddress());
+        }
         yield switch (activation.status()) {
           case "ACTIVATED" ->
               new Outcome(BulkItemResult.SUCCEEDED, null, activation.assignedMembershipId());

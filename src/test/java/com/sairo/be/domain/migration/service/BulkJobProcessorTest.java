@@ -18,6 +18,7 @@ import com.sairo.be.domain.migration.entity.BulkJobStatus;
 import com.sairo.be.domain.migration.repository.BulkJobRepository;
 import com.sairo.be.domain.migration.repository.BulkJobRepository.Item;
 import com.sairo.be.domain.migration.repository.BulkJobRepository.Job;
+import com.sairo.be.domain.migration.repository.ImportPropertyActivationRepository;
 import com.sairo.be.domain.property.service.PropertyCommandService;
 import com.sairo.be.domain.property.service.PropertyLifecycleService;
 import com.sairo.be.domain.task.service.WorkAssignmentService;
@@ -79,6 +80,7 @@ class BulkJobProcessorTest {
           mock(OfficeMembershipLock.class),
           new ImportWriteGate(
               mock(ImportPermissions.class), mock(OfficeWriteRestriction.class), consent),
+          mock(ImportPropertyActivationRepository.class),
           mock(NotificationPublisher.class),
           mock(PlatformTransactionManager.class),
           Clock.fixed(NOW, ZoneOffset.UTC));
