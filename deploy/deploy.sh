@@ -609,6 +609,13 @@ LAUNCH_ENV_LINES=$(jq -er --arg routing "${TOSS_LIVE_ROUTING_ENABLED}" --arg cha
          and (.privacySubprocessingPostGracePolicy | test("^[A-Z_]{1,60}$"))
     then .privacySubprocessingPostGracePolicy
     else error("privacySubprocessingPostGracePolicy must be an upper-case code") end;
+  def preview_slots:
+    if .migrationPreviewSlots == null then 2
+    elif .migrationPreviewSlots == 1 or .migrationPreviewSlots == 2 then .migrationPreviewSlots
+    else error("migrationPreviewSlots must be 1 or 2") end;
+  if allowed("importLargeUploadEnabled") and (allowed("migrationSessionsEnabled") | not)
+  then error("importLargeUploadEnabled requires migrationSessionsEnabled")
+  else . end |
   if allowed("legacyPurchaseEnabled")
   then error("legacyPurchaseEnabled cannot be true for a production deployment")
   else . end |
@@ -649,6 +656,11 @@ LAUNCH_ENV_LINES=$(jq -er --arg routing "${TOSS_LIVE_ROUTING_ENABLED}" --arg cha
   "SAIRO_PRIVACY_GUEST_CONSENT_ENABLED=\(allowed("privacyGuestConsentEnabled"))",
   "SAIRO_PRIVACY_GUEST_CONSENT_CUSTOMER_EMAIL_GATE=\(allowed("privacyGuestConsentCustomerEmailGate"))",
   "SAIRO_PRIVACY_RETENTION_EXTENDED_TARGETS_ENABLED=\(allowed("privacyRetentionExtendedTargetsEnabled"))",
+  "SAIRO_PROPERTY_PHOTO_PART_UPLOAD_ENABLED=\(allowed("propertyPhotoPartUploadEnabled"))",
+  "SAIRO_PROPERTY_PHOTO_DELETION_RETRY_ENABLED=\(allowed("propertyPhotoDeletionRetryEnabled"))",
+  "SAIRO_MIGRATION_SESSIONS_ENABLED=\(allowed("migrationSessionsEnabled"))",
+  "SAIRO_IMPORT_LARGE_UPLOAD_ENABLED=\(allowed("importLargeUploadEnabled"))",
+  "SAIRO_MIGRATION_PREVIEW_SLOTS=\(preview_slots)",
   "APP_OPS_TRUSTED_DEVICE_ENABLED=\(allowed("operatorTrustedDeviceEnabled"))",
   "SAIRO_BILLING_FLAT_RATE_QUOTE_ACCEPTANCE_ENABLED=\(allowed("flatRateQuoteAcceptanceEnabled"))",
   "SAIRO_BILLING_FLAT_RATE_CONTRACT_CONFIRMATION_ENABLED=\(allowed("flatRateContractConfirmationEnabled"))",

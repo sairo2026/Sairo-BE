@@ -1289,6 +1289,71 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertIn(key, result.stderr)
                 self.assertNotIn("up -d api", self.docker_log())
 
+    def test_photo_and_import_controls_default_to_closed(self):
+        self.set_healthy(NEW_TAG)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        self.assertIn("SAIRO_PROPERTY_PHOTO_PART_UPLOAD_ENABLED=false", lines)
+        self.assertIn("SAIRO_PROPERTY_PHOTO_DELETION_RETRY_ENABLED=false", lines)
+        self.assertIn("SAIRO_MIGRATION_SESSIONS_ENABLED=false", lines)
+        self.assertIn("SAIRO_IMPORT_LARGE_UPLOAD_ENABLED=false", lines)
+        self.assertIn("SAIRO_MIGRATION_PREVIEW_SLOTS=2", lines)
+
+    def test_photo_deletion_retry_opens_alone(self):
+        self.set_healthy(NEW_TAG)
+        self.write_secret(
+            "sairo_be_app-secrets", {**APP_SECRETS, "propertyPhotoDeletionRetryEnabled": True}
+        )
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        self.assertIn("SAIRO_PROPERTY_PHOTO_DELETION_RETRY_ENABLED=true", lines)
+        self.assertIn("SAIRO_PROPERTY_PHOTO_PART_UPLOAD_ENABLED=false", lines)
+
+    def test_import_controls_are_delivered_when_configured(self):
+        self.set_healthy(NEW_TAG)
+        self.write_secret(
+            "sairo_be_app-secrets",
+            {
+                **APP_SECRETS,
+                "migrationSessionsEnabled": True,
+                "importLargeUploadEnabled": True,
+                "migrationPreviewSlots": 1,
+            },
+        )
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        self.assertIn("SAIRO_MIGRATION_SESSIONS_ENABLED=true", lines)
+        self.assertIn("SAIRO_IMPORT_LARGE_UPLOAD_ENABLED=true", lines)
+        self.assertIn("SAIRO_MIGRATION_PREVIEW_SLOTS=1", lines)
+
+    def test_photo_and_import_controls_reject_invalid_secret_fields(self):
+        cases = (
+            ("propertyPhotoPartUploadEnabled", "true", "propertyPhotoPartUploadEnabled must be a boolean"),
+            ("propertyPhotoDeletionRetryEnabled", 1, "propertyPhotoDeletionRetryEnabled must be a boolean"),
+            ("migrationSessionsEnabled", "true", "migrationSessionsEnabled must be a boolean"),
+            ("importLargeUploadEnabled", True, "importLargeUploadEnabled requires migrationSessionsEnabled"),
+            ("migrationPreviewSlots", 3, "migrationPreviewSlots must be 1 or 2"),
+            ("migrationPreviewSlots", "1", "migrationPreviewSlots must be 1 or 2"),
+        )
+        for field, value, message in cases:
+            with self.subTest(field=field, value=value):
+                self.write_secret("sairo_be_app-secrets", {**APP_SECRETS, field: value})
+
+                result = self.run_deploy()
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("up -d api", self.docker_log())
+
     def test_new_billing_launch_controls_default_to_closed(self):
         self.set_healthy(NEW_TAG)
 
