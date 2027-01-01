@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - "work-1229/**"
-      - "work-0101/**"
 
 permissions:
   contents: read
@@ -51,26 +50,35 @@ jobs:
       - name: Run formatting checks and selected tests
         env:
           TARGETED_TESTS: |
-            com.sairo.be.architecture.*
-            com.sairo.be.schema.*
-            com.sairo.be.support.*
-            com.sairo.be.demo.*
-            com.sairo.be.domain.home.*
-            com.sairo.be.domain.customer.*
-            com.sairo.be.domain.task.*
-            com.sairo.be.domain.legal.service.*
-            com.sairo.be.domain.legal.seed.TermsNoticeGuard*
-            com.sairo.be.domain.contract.repository.*
-            com.sairo.be.domain.contract.controller.*Draft*
-            com.sairo.be.domain.property.controller.*Archive*
-            com.sairo.be.domain.property.controller.*Delete*
-            com.sairo.be.domain.migration.*Export*
-            com.sairo.be.domain.migration.service.ImportRuntimeRole*
-            com.sairo.be.domain.migration.*Revert*
-            com.sairo.be.domain.migration.*Rollback*
-            com.sairo.be.global.config.OpenApi*
-            com.sairo.be.global.config.MigrateProfile*
-            com.sairo.be.global.security.access.*
+            com.sairo.be.global.security.access.OfficeWriteRestrictionIntegrationTest
+            com.sairo.be.domain.billing.controller.DirectPaymentIntegrationTest
+            com.sairo.be.domain.ops.service.OpsRetryBlockedReasonIntegrationTest
+            com.sairo.be.domain.billing.controller.SubscriptionCurrentIntegrationTest
+            com.sairo.be.domain.billing.controller.BillingKeyIntegrationTest
+            com.sairo.be.domain.billing.controller.CancellationIntegrationTest
+            com.sairo.be.domain.billing.controller.PurchaseConsentIntegrationTest
+            com.sairo.be.domain.billing.controller.RevokedOfficeSettlementIntegrationTest
+            com.sairo.be.domain.billing.controller.FlatRateContractIntegrationTest
+            com.sairo.be.domain.billing.controller.PurchaseTermsRevisionIntegrationTest
+            com.sairo.be.domain.billing.controller.StandardPriceFirstPaymentIntegrationTest
+            com.sairo.be.domain.billing.controller.UnapprovedOfficeChargeIntegrationTest
+            com.sairo.be.domain.billing.controller.LaunchPaidPromotionIntegrationTest
+            com.sairo.be.domain.billing.controller.GeneralFirstPaidAndRequoteIntegrationTest
+            com.sairo.be.domain.billing.controller.SubscriptionTransitionGapIntegrationTest
+            com.sairo.be.domain.billing.controller.AccessOverdueReasonIntegrationTest
+            com.sairo.be.domain.billing.service.BillingJobIntegrationTest
+            com.sairo.be.domain.billing.service.InternalTestClassificationChargeRaceIntegrationTest
+            com.sairo.be.scenario.LaunchScenarioBillingIntegrationTest
+            com.sairo.be.scenario.LaunchScenarioOpsIntegrationTest
+            com.sairo.be.demo.DemoEnvironmentIntegrationTest
+            com.sairo.be.devseed.ReviewAccountSeederTest
+            com.sairo.be.domain.office.controller.OfficeMemberIntegrationTest
+            com.sairo.be.domain.office.controller.StaffOwnerOnlyBoundaryIntegrationTest
+            com.sairo.be.domain.office.controller.InternalTestOfficeApplicationIntegrationTest
+            com.sairo.be.domain.ops.controller.OpsConsoleIntegrationTest
+            com.sairo.be.global.security.access.RestrictedOfficeQueryIntegrationTest
+            com.sairo.be.global.config.OpenApiDocumentationTest
+            com.sairo.be.global.web.RequestLatencyMetricsTest
         run: |
           set -euo pipefail
           args=()
@@ -108,8 +116,3 @@ jobs:
           if not total or bad:
               raise SystemExit(1)
           PY
-
-      - name: Show error types of failed test classes
-        if: failure()
-        continue-on-error: true
-        run: python3 -B .github/scripts/failed_test_errors.py
