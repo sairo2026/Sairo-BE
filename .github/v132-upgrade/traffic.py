@@ -124,7 +124,7 @@ READS = [
     ("read customer detail", "GET", lambda r: f"/api/customers/{r.randrange(1, 19)}", None),
     ("read properties", "GET", "/api/properties", None),
     ("read property slice", "POST", "/api/properties/slice", {"criteria": {"keyword": "매물 12"}, "size": 25}),
-    ("read property detail", "GET", lambda r: f"/api/properties/{r.randrange(1, 24)}", None),
+    ("read property detail", "GET", lambda r: f"/api/properties/{r.randrange(901, 925)}", None),
     ("read contracts", "GET", "/api/contracts", None),
     ("read contract detail", "GET", lambda r: f"/api/contracts/{r.randrange(1, 300)}", None),
     ("read consultations", "GET", lambda r: f"/api/customers/{r.randrange(1, 19)}/consultations", None),

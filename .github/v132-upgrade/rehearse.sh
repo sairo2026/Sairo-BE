@@ -126,6 +126,46 @@ begin_requests() {
   requests=$!
 }
 end_requests() { kill -TERM "$requests"; wait "$requests" || true; }
+causes() {
+  docker logs pg > "$out/pg.log" 2>&1
+  python3 - "$out/pg.log" "$1" "$2" <<'PY'
+import json
+import re
+import sys
+from collections import Counter
+
+path, database, calls = sys.argv[1:]
+lines = open(path, encoding="utf-8", errors="replace").read().split("\n")
+found, other = Counter(), Counter()
+for number, line in enumerate(lines):
+    parts = line.split("|", 4)
+    if len(parts) < 5 or parts[2] != database or "ERROR:" not in parts[4]:
+        continue
+    text = parts[4].split("ERROR:", 1)[1].strip()
+    statement = next((l for l in lines[number + 1:number + 6] if "STATEMENT:" in l and l.split("|")[1] == parts[1]), "")
+    target = re.search(r"STATEMENT:\s*(\w+(?: into| from)? \w+)", statement)
+    if "cached plan" in text:
+        found[(parts[1], target.group(1) if target else "?")] += 1
+    else:
+        other[(parts[3], text)] += 1
+failed = sum(1 for line in open(calls, encoding="utf-8") if not 200 <= json.loads(line)[3] < 300)
+print(f"CAUSES {database}: {failed} failed requests, {sum(found.values())} cached plan errors, "
+      f"most on one connection and statement {max(found.values(), default=0)}")
+for statement, count in Counter(key[1] for key in found.elements()).items():
+    print(f"  cached plan {count} x {statement}")
+for (user, text), count in other.items():
+    print(f"  other {count} x {user} {text}")
+PY
+}
+kept_tables=(billing_ subscription terms_ refund_ promotion_ contract customer_merge_log customer_text_consent privacy_)
+attempt() {
+  local label=$1 status=0
+  python3 "$here/columns.py" save stopped "$out/base.json" "$out/$label.json"
+  step "$label" first 169 stopped || status=$?
+  python3 "$here/columns.py" compare stopped "$out/$label.json" "${kept_tables[@]}" \
+    || fail "money, consent or contract columns changed during $label"
+  return "$status"
+}
 begin_watch() { python3 "$here/watch.py" "$2" "$out/$1.locks" & watching=$!; }
 end_watch() { kill -TERM "$watching"; wait "$watching" || fail "lock sampling"; }
 
@@ -143,6 +183,7 @@ sleep 30
 end_requests
 expect "live state" "$(state live)" "169 0 sairo-split-grants-through=169 0"
 python3 "$here/report.py" "live upgrade" "$out/live.calls" "$out/live.steps" "$out/live.locks" "$out/live.log" || fail "requests during the live upgrade"
+causes live "$out/live.calls"
 same_schema live fresh
 echo "== first-step and candidate images on the same database"
 start_pair first first live || fail "first-step image did not start"
@@ -150,6 +191,7 @@ begin_requests first first
 sleep 20
 end_requests
 python3 "$here/report.py" "first-step image" "$out/first.calls" /dev/null <(echo '{"polls":0,"widest_gap":0,"held":[],"waits":[]}') || fail "requests to the first-step image"
+docker logs old-member > "$out/old-member.log" 2>&1
 docker rm -f old-member old-operator >/dev/null
 step next next 169 live || fail "candidate database step"
 grep -qE "No migration necessary|is up to date" "$out/next.log" && pass "candidate applied no migration" || fail "candidate migration count"
@@ -159,6 +201,8 @@ begin_requests next next
 sleep 20
 end_requests
 python3 "$here/report.py" "candidate image" "$out/next.calls" /dev/null <(echo '{"polls":0,"widest_gap":0,"held":[],"waits":[]}') || fail "requests to the candidate image"
+docker logs first-member > "$out/first-member.log" 2>&1
+docker logs next-member > "$out/next-member.log" 2>&1
 docker rm -f first-member first-operator next-member next-operator >/dev/null
 
 echo "== stopped twice by an open transaction, then finished"
@@ -180,16 +224,16 @@ still_serving() {
 }
 rm -f "$WORK/server/pending-split-schema"
 hold "BEGIN; SELECT count(*) FROM public.property;"
-if step stop1 first 169 stopped; then fail "table lock did not stop the migration"; else pass "table lock stopped the migration"; fi
+if attempt stop1; then fail "table lock did not stop the migration"; else pass "table lock stopped the migration"; fi
 sleep 5
 still_serving "the table lock"
 release
 hold "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1;"
-if step stop2 first 169 stopped; then fail "old snapshot did not stop the index build"; else pass "old snapshot stopped the index build"; fi
+if attempt stop2; then fail "old snapshot did not stop the index build"; else pass "old snapshot stopped the index build"; fi
 sleep 5
 still_serving "the old snapshot"
 release
-step stop3 first 169 stopped || fail "third attempt"
+attempt stop3 || fail "third attempt"
 sleep 15
 end_requests
 end_watch
@@ -199,8 +243,7 @@ cat "$out"/stop{1,2,3}.steps > "$out/stopped.steps"
 python3 "$here/report.py" "stopped upgrade" "$out/stopped.calls" "$out/stopped.steps" "$out/stopped.locks" \
   "$out/stop1.log" "$out/stop2.log" "$out/stop3.log" || fail "requests during the stopped upgrade"
 same_schema stopped fresh
-python3 "$here/columns.py" compare stopped "$out/base.json" billing_ subscription terms_ refund_ promotion_ contract \
-  customer_merge_log customer_text_consent privacy_ || fail "money, consent or contract columns changed in the stopped upgrade"
+causes stopped "$out/stopped.calls"
 docker logs pg > "$out/pg.log" 2>&1
 grep -cE "still waiting for" "$out/pg.log" | sed 's/^/SERVER_LOCK_WAITS /' || true
 echo "== result: ${#failures[@]} failed"
