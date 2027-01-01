@@ -121,6 +121,12 @@ class DeployedVerificationIntegrationTest extends CustomerIntegrationTestBase {
               + " customer_consultation_contact_method_check",
           "ALTER TABLE customer_consultation_revision DROP COLUMN previous_contact_method",
           "GRANT SELECT (importance) ON task TO PUBLIC",
+          "GRANT SELECT (title) ON task TO PUBLIC",
+          "GRANT UPDATE (content) ON customer_consultation TO PUBLIC",
+          "GRANT SELECT (id) ON customer_consultation_revision TO PUBLIC",
+          "GRANT SELECT (title) ON task TO sairo_member_runtime WITH GRANT OPTION",
+          "GRANT UPDATE (content) ON customer_consultation TO sairo_operator_runtime WITH GRANT"
+              + " OPTION",
           "REVOKE UPDATE ON task FROM sairo_member_runtime",
           "REVOKE INSERT ON customer_consultation_revision FROM sairo_member_runtime",
           "GRANT SELECT ON task TO PUBLIC",
@@ -154,7 +160,8 @@ class DeployedVerificationIntegrationTest extends CustomerIntegrationTestBase {
           "DROP INDEX ix_task_assignee_marked_todo",
           "DROP INDEX ix_task_office_high_todo",
           "DROP INDEX ix_task_assignee_todo",
-          "DROP INDEX ix_task_customer_recontact_todo");
+          "DROP INDEX ix_task_customer_recontact_todo",
+          "DROP INDEX ix_work_share_office_task");
 
   private static String verification(int version) {
     try {
@@ -239,6 +246,28 @@ class DeployedVerificationIntegrationTest extends CustomerIntegrationTestBase {
   @Test
   void 열이나_제약이나_권한이나_색인이_하나라도_다르면_V154_확인이_실패한다() {
     assertBroken(154, CONTACT_BREAKS);
+  }
+
+  @Test
+  void 백업을_복원해_검사_조건의_표기가_달라도_V154_확인은_통과한다() {
+    String restored =
+        "ALTER TABLE %1$s DROP CONSTRAINT %1$s_%2$s_check, ADD CONSTRAINT %1$s_%2$s_check CHECK"
+            + " ((%2$s)::text = ANY (ARRAY[%3$s]))";
+    String kinds = "('RECONTACT'::varchar)::text, ('SITE_VISIT'::varchar)::text";
+    String methods =
+        "('PHONE'::varchar)::text, ('SMS'::varchar)::text, ('MESSENGER'::varchar)::text,"
+            + " ('IN_PERSON'::varchar)::text";
+    inDeployedSchema(
+        () -> {
+          jdbcTemplate.execute(restored.formatted("task", "task_kind", kinds));
+          jdbcTemplate.execute(
+              restored.formatted("customer_consultation", "contact_method", methods));
+          jdbcTemplate.execute(
+              restored.formatted(
+                  "customer_consultation_revision", "previous_contact_method", methods));
+          assertThat(actual()).anyMatch(row -> row.contains("ANY (ARRAY[('RECONTACT'"));
+          assertThat(failing(154)).as("%s", actual()).isEmpty();
+        });
   }
 
   private void assertBroken(int version, List<String> changes) {

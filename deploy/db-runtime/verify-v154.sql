@@ -29,7 +29,9 @@ AND NOT EXISTS (
     WHERE NOT EXISTS (
         SELECT FROM pg_constraint c
         WHERE c.conrelid = to_regclass('public.' || want.relation) AND c.conname = want.name
-          AND c.convalidated AND pg_get_constraintdef(c.oid) = want.definition)
+          AND c.convalidated
+          AND regexp_replace(regexp_replace(pg_get_constraintdef(c.oid), '\((''[^'']*''::character varying)\)::text', '\1', 'g'),
+    'ANY \(ARRAY\[([^]]*)\]\)', 'ANY ((ARRAY[\1])::text[])', 'g') = want.definition)
 )
 AND NOT EXISTS (
     SELECT FROM pg_constraint c
@@ -79,6 +81,12 @@ AND NOT EXISTS (
       AND (acl.grantee = 0 OR (acl.is_grantable AND acl.grantee IN (to_regrole('sairo_member_runtime'), to_regrole('sairo_operator_runtime'))))
 )
 AND NOT EXISTS (
+    SELECT FROM pg_attribute a CROSS JOIN LATERAL aclexplode(a.attacl) AS acl
+    WHERE a.attrelid IN (to_regclass('public.task'), to_regclass('public.customer_consultation'), to_regclass('public.customer_consultation_revision'))
+      AND a.attnum > 0 AND NOT a.attisdropped
+      AND (acl.grantee = 0 OR (acl.is_grantable AND acl.grantee IN (to_regrole('sairo_member_runtime'), to_regrole('sairo_operator_runtime'))))
+)
+AND NOT EXISTS (
     SELECT FROM pg_attribute a
     WHERE a.attacl IS NOT NULL AND (a.attrelid, a.attname) IN (
         (to_regclass('public.task'), 'task_kind'),
@@ -108,7 +116,8 @@ AND NOT EXISTS (
         ('ix_task_assignee_marked_todo', 'CREATE INDEX ix_task_assignee_marked_todo ON public.task USING btree (assignee_membership_id, due_date, due_time NULLS FIRST, id) WHERE (((status)::text = ''TODO''::text) AND ((importance = 1) OR ((task_kind)::text = ''RECONTACT''::text)))'),
         ('ix_task_office_high_todo', 'CREATE INDEX ix_task_office_high_todo ON public.task USING btree (office_id, due_date, due_time NULLS FIRST, id) WHERE (((status)::text = ''TODO''::text) AND (importance = 1))'),
         ('ix_task_assignee_todo', 'CREATE INDEX ix_task_assignee_todo ON public.task USING btree (assignee_membership_id, importance, due_date, due_time, id) WHERE ((status)::text = ''TODO''::text)'),
-        ('ix_task_customer_recontact_todo', 'CREATE INDEX ix_task_customer_recontact_todo ON public.task USING btree (related_customer_id, due_date) WHERE (((task_kind)::text = ''RECONTACT''::text) AND ((status)::text = ''TODO''::text))')
+        ('ix_task_customer_recontact_todo', 'CREATE INDEX ix_task_customer_recontact_todo ON public.task USING btree (related_customer_id, due_date) WHERE (((task_kind)::text = ''RECONTACT''::text) AND ((status)::text = ''TODO''::text))'),
+        ('ix_work_share_office_task', 'CREATE INDEX ix_work_share_office_task ON public.work_share USING btree (office_id, target_id) WHERE ((target_type)::text = ''TASK''::text)')
     ) AS want(name, definition)
     WHERE NOT EXISTS (
         SELECT FROM pg_index i

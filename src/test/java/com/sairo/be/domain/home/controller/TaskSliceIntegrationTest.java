@@ -291,6 +291,60 @@ class TaskSliceIntegrationTest extends CustomerIntegrationTestBase {
             });
   }
 
+  private long shareBlocks() {
+    return jdbcTemplate.queryForObject(
+        "SELECT sum(pg_stat_get_xact_blocks_fetched(c.oid)) FROM pg_class c WHERE c.oid ="
+            + " 'work_share'::regclass OR c.oid IN (SELECT indexrelid FROM pg_index WHERE indrelid"
+            + " = 'work_share'::regclass)",
+        Long.class);
+  }
+
+  @Test
+  void 고객과_매물_공유가_삼십만_건이어도_공유_보기의_중요도_순서는_업무_공유만_읽는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie cookie = cookieOf(owner);
+    long me = owner.membership().getId();
+    tasks(owner, 3);
+    jdbcTemplate.update(
+        "INSERT INTO work_share (office_id, target_type, target_id, membership_id,"
+            + " shared_by_membership_id, created_at) SELECT ?, kind, n, ?, ?, now() FROM"
+            + " generate_series(1, 150000) n, unnest(ARRAY['CUSTOMER', 'PROPERTY']) kind",
+        owner.office().getId(),
+        agent.membership().getId(),
+        me);
+    jdbcTemplate.update(
+        "INSERT INTO work_share (office_id, target_type, target_id, membership_id,"
+            + " shared_by_membership_id, created_at) SELECT office_id, 'TASK', id, ?, ?, now() FROM"
+            + " task",
+        agent.membership().getId(),
+        me);
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              jdbcTemplate.execute("ANALYZE task");
+              jdbcTemplate.execute("ANALYZE work_share");
+              String shared = "\"status\":\"TODO\",\"view\":\"SHARED\"";
+              for (String criteria :
+                  List.of(
+                      shared,
+                      shared + ",\"participantMembershipId\":" + agent.membership().getId())) {
+                long before = shareBlocks();
+                var reads =
+                    TableReads.of(
+                        jdbcTemplate,
+                        () -> assertThat(important(criteria, "null", cookie)).hasSize(3));
+                long blocks = shareBlocks() - before;
+                assertThat(reads.scans().get("work_share")).as("%s %s", criteria, reads).isZero();
+                assertThat(reads.rows().get("work_share"))
+                    .as("%s %s", criteria, reads)
+                    .isLessThanOrEqualTo(30);
+                assertThat(blocks).as(criteria).isLessThanOrEqualTo(100);
+              }
+            });
+  }
+
   @Test
   void 매물을_지정하면_사무소에_업무가_많아도_그_매물의_업무만_읽는다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);

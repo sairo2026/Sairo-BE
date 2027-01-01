@@ -291,7 +291,7 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     rebuild("build-v143.sql", 7, "verify-v143-index.sql");
     rebuild("build-v145.sql", 2, "verify-v145.sql");
     rebuild("build-v151.sql", 16, "verify-v151.sql");
-    rebuild("build-v154.sql", 6, "verify-v154.sql");
+    rebuild("build-v154.sql", 7, "verify-v154.sql");
   }
 
   private static List<String> validations(String script) throws IOException {

@@ -132,6 +132,17 @@ BEGIN
         ) THEN
             RAISE EXCEPTION 'ix_task_customer_recontact_todo index is not valid';
         END IF;
+        IF to_regclass('public.ix_work_share_office_task') IS NULL THEN
+            CREATE INDEX ix_work_share_office_task ON work_share (office_id, target_id)
+                WHERE target_type = 'TASK';
+        ELSIF NOT EXISTS (
+            SELECT 1 FROM pg_index
+            WHERE indexrelid = 'public.ix_work_share_office_task'::regclass
+              AND indrelid = 'public.work_share'::regclass
+              AND indisvalid
+        ) THEN
+            RAISE EXCEPTION 'ix_work_share_office_task index is not valid';
+        END IF;
     END IF;
 END;
 $$;

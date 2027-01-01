@@ -25,6 +25,7 @@ DROP INDEX IF EXISTS public.ix_task_assignee_marked_todo;
 DROP INDEX IF EXISTS public.ix_task_office_high_todo;
 DROP INDEX IF EXISTS public.ix_task_assignee_todo;
 DROP INDEX IF EXISTS public.ix_task_customer_recontact_todo;
+DROP INDEX IF EXISTS public.ix_work_share_office_task;
 ALTER TABLE public.task DROP COLUMN task_kind, DROP COLUMN importance;
 ALTER TABLE public.customer_consultation DROP COLUMN contact_method;
 ALTER TABLE public.customer_consultation_revision DROP COLUMN previous_contact_method;
