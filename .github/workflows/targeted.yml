@@ -16,7 +16,17 @@ concurrency:
 jobs:
   targeted:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: screens
+            tests: "com.sairo.be.architecture.* com.sairo.be.schema.* com.sairo.be.support.* com.sairo.be.demo.* com.sairo.be.domain.home.* com.sairo.be.domain.customer.* com.sairo.be.domain.task.* com.sairo.be.global.config.OpenApi* com.sairo.be.global.config.MigrateProfile* com.sairo.be.global.security.access.*"
+          - part: records
+            tests: "com.sairo.be.domain.legal.* com.sairo.be.domain.contract.* com.sairo.be.domain.property.* com.sairo.be.domain.auth.* com.sairo.be.domain.office.* com.sairo.be.global.web.* com.sairo.be.global.support.*"
+          - part: imports
+            tests: "com.sairo.be.domain.migration.* com.sairo.be.domain.visit.service.* com.sairo.be.domain.visit.*PublicCustomerVisitLink*"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -50,33 +60,13 @@ jobs:
 
       - name: Run formatting checks and selected tests
         env:
-          TARGETED_TESTS: |
-            com.sairo.be.architecture.*
-            com.sairo.be.schema.*
-            com.sairo.be.support.*
-            com.sairo.be.demo.*
-            com.sairo.be.domain.home.*
-            com.sairo.be.domain.customer.*
-            com.sairo.be.domain.task.*
-            com.sairo.be.domain.legal.service.*
-            com.sairo.be.domain.legal.seed.TermsNoticeGuard*
-            com.sairo.be.domain.contract.repository.*
-            com.sairo.be.domain.contract.controller.*Draft*
-            com.sairo.be.domain.property.controller.*Archive*
-            com.sairo.be.domain.property.controller.*Delete*
-            com.sairo.be.domain.migration.*Export*
-            com.sairo.be.domain.migration.service.ImportRuntimeRole*
-            com.sairo.be.domain.migration.*Revert*
-            com.sairo.be.domain.migration.*Rollback*
-            com.sairo.be.global.config.OpenApi*
-            com.sairo.be.global.config.MigrateProfile*
-            com.sairo.be.global.security.access.*
+          TARGETED_TESTS: ${{ matrix.tests }}
         run: |
           set -euo pipefail
           args=()
           while IFS= read -r name; do
             [[ -z "$name" || "$name" == \#* ]] || args+=(--tests "$name")
-          done <<<"$TARGETED_TESTS"
+          done <<<"${TARGETED_TESTS// /$'\n'}"
           [[ "${#args[@]}" -gt 0 ]]
           bash deploy/scripts/run-ci-gradle.sh spotlessCheck test "${args[@]}" --no-daemon --continue -PtestMaxHeapSize=2g
 
