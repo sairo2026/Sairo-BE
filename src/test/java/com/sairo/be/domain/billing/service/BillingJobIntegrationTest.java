@@ -1,12 +1,14 @@
 package com.sairo.be.domain.billing.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doAnswer;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.repository.OfficeMembershipRepository;
 import com.sairo.be.domain.office.repository.OfficeRepository;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
 import com.sairo.be.global.port.stub.StubPaymentGateway;
+import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.TextCipher;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
@@ -20,11 +22,14 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 @IntegrationTest
 class BillingJobIntegrationTest extends AuthIntegrationTestBase {
@@ -34,6 +39,7 @@ class BillingJobIntegrationTest extends AuthIntegrationTestBase {
   @Autowired private SystemJobRunService jobRunService;
   @Autowired private DirectPaymentService directPaymentService;
   @Autowired private StubPaymentGateway gateway;
+  @MockitoSpyBean private AdvisoryLock advisoryLock;
   @Autowired private OfficeRepository officeRepository;
   @Autowired private OfficeMembershipRepository officeMembershipRepository;
 
@@ -487,8 +493,61 @@ class BillingJobIntegrationTest extends AuthIntegrationTestBase {
         .isEqualTo(new BillingJobService.ChargeRunSummary(0, 1, 0, 0));
     assertThat(subscription(ready).get("status")).isEqualTo("PRE_PAYMENT");
     assertThat(gateway.charges()).isEmpty();
-    assertThat(count("SELECT count(*) FROM billing_invoice WHERE status = 'UNBILLED'"))
+    assertThat(count("SELECT count(*) FROM billing_invoice WHERE status = 'CANCELLED'"))
         .isEqualTo(1);
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
+  }
+
+  @Test
+  void 전송_직전에_거절된_첫_청구서는_취소하고_다시_동의한_첫_결제는_그_시각부터_시작한다() {
+    Ready ready = trialDue(true, true);
+    Instant scheduled =
+        ((Timestamp) subscription(ready).get("first_billing_scheduled_at")).toInstant();
+    AtomicBoolean revised = new AtomicBoolean();
+    doAnswer(
+            call -> {
+              if (count("SELECT count(*) FROM billing_charge_attempt WHERE result = 'PROCESSING'")
+                      == 1
+                  && revised.compareAndSet(false, true)) {
+                CompletableFuture.runAsync(
+                        () ->
+                            fixtures.purchaseTermsRevision(
+                                "9.0", Instant.now().minusSeconds(1), true))
+                    .join();
+              }
+              return call.callRealMethod();
+            })
+        .when(advisoryLock)
+        .lockForTransaction("billing:subscription:" + ready.subscriptionId());
+
+    jobService.runFirstCharges(Instant.now());
+
+    assertThat(revised).isTrue();
+    assertThat(gateway.charges()).isEmpty();
+    assertThat(subscription(ready).get("status")).isEqualTo("PRE_PAYMENT");
+    assertThat(invoiceStatus()).isEqualTo("CANCELLED");
+
+    long consentId =
+        fixtures.consent(
+            ready.subscriptionId(),
+            ready.owner().user().getId(),
+            ready.owner().office().getId(),
+            39_900,
+            3_627,
+            39_900);
+    jdbcTemplate.update(
+        "UPDATE terms_agreement SET terms_version = '9.0' WHERE id = (SELECT terms_agreement_id"
+            + " FROM subscription_purchase_consent WHERE id = ?)",
+        consentId);
+    Instant paying = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    directPaymentService.firstPayment(ready.owner().principal(), null);
+
+    assertThat(gateway.charges()).hasSize(1);
+    Map<String, Object> paid = subscription(ready);
+    assertThat(paid.get("status")).isEqualTo("ACTIVE");
+    assertThat(((Timestamp) paid.get("current_period_start")).toInstant())
+        .isAfter(scheduled)
+        .isAfterOrEqualTo(paying);
   }
 
   @Test

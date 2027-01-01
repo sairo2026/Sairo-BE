@@ -2467,6 +2467,33 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).singleElement().returns(39_000L, c -> c.amount());
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void theConversionReadAfterATermsRevisionIsAcceptedAsItWasShown(boolean reconsentRequired) {
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+    confirmedWithCard(office);
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+    new BillingFixtures(jdbcTemplate)
+        .purchaseTermsRevision("v-next", clock.instant().minusSeconds(5), reconsentRequired);
+
+    Conversion shown = conversions.status(principal);
+    assertThat(shown.state())
+        .isEqualTo(
+            reconsentRequired
+                ? FlatRatePaidConversionService.State.READY_FOR_CONSENT
+                : FlatRatePaidConversionService.State.CONSENTED);
+    assertThat(shown.termsVersion()).isEqualTo("v-next");
+    Conversion agreed = conversions.consent(principal, consent(shown), null);
+
+    assertThat(agreed.state()).isEqualTo(FlatRatePaidConversionService.State.CONSENTED);
+    pay(principal);
+    assertThat(paymentGateway.charges()).singleElement().returns(39_000L, c -> c.amount());
+  }
+
   @Test
   void aKeptPromotionAlsoAsksForANewConsentBeforeItsFirstPayment() {
     publishPrices();
