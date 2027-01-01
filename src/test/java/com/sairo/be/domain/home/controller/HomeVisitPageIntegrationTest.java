@@ -84,14 +84,24 @@ class HomeVisitPageIntegrationTest extends VisitOutcomeTestBase {
               status.setRollbackOnly();
               insertVisits(fixture);
 
-              assertThat(explained.scheduledVisits(office, null, from, to, PAGE)).hasSize(PAGE);
-              assertPage(explaining.plan, List.of("property", "customer"));
-              assertThat(explained.calendarVisits(office, null, from, to, PAGE, 0)).hasSize(PAGE);
-              assertPage(explaining.plan, List.of("property"));
+              for (String sequential : List.of("on", "off")) {
+                jdbcTemplate.execute("SET LOCAL enable_seqscan = " + sequential);
+                boolean indexed = sequential.equals("off");
+                assertThat(explained.scheduledVisits(office, null, from, to, PAGE)).hasSize(PAGE);
+                assertPage(
+                    explaining.plan,
+                    List.of("property", "customer"),
+                    indexed ? List.of("property", "customer") : List.of("customer"));
+                assertThat(explained.calendarVisits(office, null, from, to, PAGE, 0)).hasSize(PAGE);
+                assertPage(
+                    explaining.plan,
+                    List.of("property"),
+                    indexed ? List.of("property") : List.of());
+              }
             });
   }
 
-  private void assertPage(String json, List<String> named) {
+  private void assertPage(String json, List<String> named, List<String> counted) {
     JsonNode root = objectMapper.readTree(json).get(0).get("Plan");
     List<JsonNode> limits =
         nodes(root).stream().filter(node -> text(node, "Node Type").equals("Limit")).toList();
@@ -103,7 +113,7 @@ class HomeVisitPageIntegrationTest extends VisitOutcomeTestBase {
         .as(json)
         .noneMatch(node -> named.contains(text(node, "Relation Name")))
         .anyMatch(node -> text(node, "Relation Name").equals("visit_schedule_item"));
-    for (String table : named) {
+    for (String table : counted) {
       assertThat(nodes(root))
           .as(json)
           .filteredOn(node -> text(node, "Relation Name").equals(table))
@@ -113,7 +123,7 @@ class HomeVisitPageIntegrationTest extends VisitOutcomeTestBase {
     assertThat(chosen)
         .as(json)
         .filteredOn(node -> text(node, "Relation Name").equals("visit_schedule_item"))
-        .allSatisfy(node -> assertThat(rows(node)).isLessThan(VISITS / 4));
+        .allSatisfy(node -> assertThat(rows(node)).isLessThanOrEqualTo(2 * PAGE));
   }
 
   private static List<JsonNode> nodes(JsonNode node) {
@@ -199,7 +209,6 @@ class HomeVisitPageIntegrationTest extends VisitOutcomeTestBase {
     jdbcTemplate.execute(
         "ANALYZE customer, property, visit_coordination, visit_candidate_property,"
             + " visit_schedule_item");
-    jdbcTemplate.execute("SET LOCAL enable_seqscan = off");
   }
 
   private static final class ExplainingJdbcTemplate extends JdbcTemplate {

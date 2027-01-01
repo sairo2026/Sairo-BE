@@ -26,6 +26,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicIntegerArray;
+import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -174,42 +175,53 @@ public class StartupWarmupRunner implements ApplicationRunner {
     if (started >= deadline) {
       return;
     }
-    Session session = sessions.createSession();
-    String sessionId = session.getId();
+    var sessionId = new AtomicReference<String>();
     ExecutorService storage =
         Executors.newSingleThreadExecutor(
             Thread.ofPlatform().daemon().name("startup-warmup-session").factory());
     try {
-      session.setMaxInactiveInterval(budget.plusMinutes(1));
-      session.setAttribute(AbsoluteSessionTimeoutFilter.KIND_ATTRIBUTE, SessionKind.MEMBER);
-      session.setAttribute(AbsoluteSessionTimeoutFilter.ISSUED_AT_ATTRIBUTE, clock.instant());
-      SecurityContext security = SecurityContextHolder.createEmptyContext();
-      security.setAuthentication(
-          new StaffAuthentication(
-              new StaffPrincipal(ABSENT_ID, ABSENT_ID, ABSENT_ID, "기동 예열", StaffRole.OWNER)));
-      session.setAttribute(
-          HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY, security);
-      if (!finished(storage.submit(() -> sessions.save(session)), deadline)) {
-        log.warn("기동 예열 세션을 정한 시간 안에 저장하지 못해 예열을 건너뜁니다.");
+      if (!finished(storage.submit(() -> openSession(sessionId)), deadline)) {
+        log.warn("기동 예열 세션을 정한 시간 안에 만들지 못해 예열을 건너뜁니다.");
         return;
       }
       String csrf = UUID.randomUUID().toString();
       String cookie =
           SessionCookieConfig.MEMBER_COOKIE_NAME
               + "="
-              + Base64.getEncoder().encodeToString(sessionId.getBytes(StandardCharsets.UTF_8))
+              + Base64.getEncoder().encodeToString(sessionId.get().getBytes(StandardCharsets.UTF_8))
               + "; "
               + CSRF_COOKIE
               + "="
               + csrf;
       send(port, cookie, csrf, started, deadline);
     } finally {
-      Future<?> deleted = storage.submit(() -> sessions.deleteById(sessionId));
+      Future<?> deleted =
+          storage.submit(
+              () -> {
+                if (sessionId.get() != null) {
+                  sessions.deleteById(sessionId.get());
+                }
+              });
       storage.shutdown();
       if (!finished(deleted, end)) {
         log.warn("기동 예열 세션 삭제가 늦어 뒤에서 마칩니다.");
       }
     }
+  }
+
+  private void openSession(AtomicReference<String> sessionId) {
+    Session session = sessions.createSession();
+    sessionId.set(session.getId());
+    session.setMaxInactiveInterval(budget.plusMinutes(1));
+    session.setAttribute(AbsoluteSessionTimeoutFilter.KIND_ATTRIBUTE, SessionKind.MEMBER);
+    session.setAttribute(AbsoluteSessionTimeoutFilter.ISSUED_AT_ATTRIBUTE, clock.instant());
+    SecurityContext security = SecurityContextHolder.createEmptyContext();
+    security.setAuthentication(
+        new StaffAuthentication(
+            new StaffPrincipal(ABSENT_ID, ABSENT_ID, ABSENT_ID, "기동 예열", StaffRole.OWNER)));
+    session.setAttribute(
+        HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY, security);
+    sessions.save(session);
   }
 
   private static boolean finished(Future<?> work, long deadline) throws InterruptedException {

@@ -10,13 +10,17 @@ import static org.mockito.ArgumentMatchers.intThat;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.time.Clock;
 import java.time.Duration;
-import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.web.server.WebServer;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.data.redis.RedisConnectionFailureException;
@@ -93,37 +97,48 @@ class StartupWarmupRunnerTest {
         .allSatisfy(call -> assertThat(call.body()).isEqualTo("{}"));
   }
 
-  @Test
-  void 세션_저장이나_삭제가_멈춰도_예산이_지나면_기동을_이어_간다() {
-    for (boolean saving : List.of(true, false)) {
-      SessionRepository sessions = mock(SessionRepository.class);
-      Session session = mock(Session.class);
-      when(session.getId()).thenReturn("임시");
-      when(sessions.createSession()).thenReturn(session);
-      if (saving) {
-        doAnswer(call -> sleepLong()).when(sessions).save(any());
-      } else {
-        doAnswer(call -> sleepLong()).when(sessions).deleteById(anyString());
-      }
-      var runner =
-          new StartupWarmupRunner(
-              webContext(),
-              sessions,
-              Clock.systemUTC(),
-              mock(ResultReadWarmup.class),
-              "MEMBER",
-              1,
-              Duration.ofSeconds(2));
+  @ParameterizedTest
+  @ValueSource(strings = {"생성", "만료 시간", "속성", "저장", "삭제"})
+  void 세션_저장소가_어느_단계에서_멈춰도_예산이_지나면_기동을_이어_가고_세션은_지운다(String stuck) {
+    SessionRepository sessions = mock(SessionRepository.class);
+    Session session = mock(Session.class);
+    when(session.getId()).thenReturn("임시");
+    var released = new CountDownLatch(1);
+    when(sessions.createSession())
+        .thenAnswer(call -> stuck.equals("생성") ? waiting(released, session) : session);
+    switch (stuck) {
+      case "만료 시간" ->
+          doAnswer(call -> waiting(released, null)).when(session).setMaxInactiveInterval(any());
+      case "속성" ->
+          doAnswer(call -> waiting(released, null)).when(session).setAttribute(anyString(), any());
+      case "저장" -> doAnswer(call -> waiting(released, null)).when(sessions).save(any());
+      case "삭제" -> doAnswer(call -> waiting(released, null)).when(sessions).deleteById(anyString());
+      default -> {}
+    }
+    var runner =
+        new StartupWarmupRunner(
+            webContext(),
+            sessions,
+            Clock.systemUTC(),
+            mock(ResultReadWarmup.class),
+            "MEMBER",
+            1,
+            Duration.ofSeconds(2));
+    try {
       long started = System.nanoTime();
       runner.run(null);
       assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(3));
-      assertThat(runner.lastResult() == null).isEqualTo(saving);
+      assertThat(runner.lastResult() == null).isEqualTo(!stuck.equals("삭제"));
+    } finally {
+      released.countDown();
     }
+    verify(sessions, timeout(5_000)).deleteById("임시");
   }
 
-  private static Object sleepLong() throws InterruptedException {
-    Thread.sleep(Duration.ofSeconds(20));
-    return null;
+  private static Object waiting(CountDownLatch released, Object result)
+      throws InterruptedException {
+    released.await(30, TimeUnit.SECONDS);
+    return result;
   }
 
   @Test
