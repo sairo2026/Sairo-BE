@@ -39,6 +39,7 @@ class ColdReadProbeTest {
   private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
   private static final List<String> TABLES =
       List.of(
+          "contract",
           "visit_schedule_item",
           "property_owner_occupant",
           "property_offer",
@@ -97,7 +98,230 @@ class ColdReadProbeTest {
             ((Number) other.get("first_member_id")).longValue());
     jdbc.execute("CREATE EXTENSION IF NOT EXISTS pg_buffercache");
 
-    taskWrites();
+    visits();
+    roles();
+    requests();
+    contractSlices();
+  }
+
+  private interface Reading {
+    int read() throws Exception;
+  }
+
+  private void compare(String file, Map<String, Reading> forms) throws Exception {
+    StringBuilder rows = new StringBuilder("form,round,ms,pages_read,rows\n");
+    List<String> order = new ArrayList<>(forms.keySet());
+    for (Reading form : forms.values()) {
+      for (int i = 0; i < 50; i++) {
+        form.read();
+      }
+    }
+    for (int round = 1; round <= 7; round++) {
+      Collections.rotate(order, 1);
+      for (String form : order) {
+        cold();
+        jdbc.queryForObject("SELECT count(*) FROM office WHERE id = ?", Long.class, office);
+        jdbc.execute("SELECT pg_stat_statements_reset()");
+        long start = System.nanoTime();
+        int found = forms.get(form).read();
+        double elapsed = (System.nanoTime() - start) / 1e6;
+        long pages =
+            jdbc.queryForObject(
+                "SELECT coalesce(sum(shared_blks_read), 0)::bigint FROM pg_stat_statements"
+                    + " WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())"
+                    + " AND query NOT LIKE '%pg_stat_statements%'",
+                Long.class);
+        rows.append(String.format("%s,%d,%.1f,%d,%d%n", form, round, elapsed, pages, found));
+      }
+    }
+    PerfReport.write(file, rows.toString());
+  }
+
+  private void visits() throws Exception {
+    var repository = context.getBean(HomeSummaryRepository.class);
+    LocalDate today = LocalDate.now(SEOUL);
+    Instant from = today.atStartOfDay(SEOUL).toInstant();
+    Instant to = today.plusDays(1).atStartOfDay(SEOUL).toInstant();
+    String keys =
+        "SELECT si.id, vcp.property_id, vc.customer_id FROM visit_schedule_item si"
+            + " JOIN visit_coordination vc ON vc.id = si.coordination_id"
+            + " AND vc.office_id = si.office_id JOIN visit_candidate_property vcp"
+            + " ON vcp.id = si.candidate_property_id AND vcp.coordination_id = vc.id"
+            + " WHERE si.office_id = ? AND si.result = 'SCHEDULED' AND vc.status <> 'CANCELLED'"
+            + " AND si.scheduled_start_at >= ? AND si.scheduled_start_at < ?"
+            + " ORDER BY si.scheduled_start_at, si.id LIMIT 20";
+    Reading joined = () -> repository.scheduledVisits(office, null, from, to, 20).size();
+    Reading split =
+        () -> {
+          var found =
+              jdbc.queryForList(
+                  keys, office, java.sql.Timestamp.from(from), java.sql.Timestamp.from(to));
+          try (var threads = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var names =
+                List.of(
+                    threads.submit(() -> names("property", found, "property_id")),
+                    threads.submit(() -> names("customer", found, "customer_id")));
+            for (var name : names) {
+              name.get();
+            }
+          }
+          return found.size();
+        };
+    compare("probe-visits.csv", Map.of("joined", joined, "split", split));
+  }
+
+  private int names(String table, List<Map<String, Object>> found, String column) {
+    return client
+        .sql("SELECT id, name FROM " + table + " WHERE id IN (:ids) AND office_id = :office")
+        .param("ids", found.stream().map(row -> row.get(column)).distinct().toList())
+        .param("office", office)
+        .query()
+        .listOfRows()
+        .size();
+  }
+
+  private void roles() throws Exception {
+    var repository =
+        context.getBean(com.sairo.be.domain.customer.repository.CustomerReadRepository.class);
+    List<Long> ids =
+        jdbc.queryForList(
+            "SELECT c.id FROM customer c WHERE c.office_id = ? AND c.deleted_at IS NULL"
+                + " AND NOT EXISTS (SELECT 1 FROM customer_merge_log l"
+                + " WHERE l.merged_customer_id = c.id) ORDER BY c.updated_at, c.id LIMIT 25",
+            Long.class,
+            office);
+    Reading single = () -> repository.findRoles(office, ids).size();
+    Reading halves =
+        () -> {
+          try (var threads = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = threads.submit(() -> repository.findRoles(office, ids.subList(0, 12)));
+            int rest = repository.findRoles(office, ids.subList(12, 25)).size();
+            return rest + first.get().size();
+          }
+        };
+    compare("probe-roles.csv", Map.of("single", single, "halves", halves));
+  }
+
+  private void contractSlices() throws Exception {
+    if (sendContracts("{\"criteria\":{}}", large) != 200) {
+      return;
+    }
+    Long total =
+        jdbc.queryForObject(
+            "SELECT count(*) FROM contract WHERE office_id = ? AND duplicate_excluded_at IS NULL",
+            Long.class,
+            office);
+    StringBuilder rows = new StringBuilder("sort,manager,position,cache,round,ms,pages_read\n");
+    for (int i = 0; i < 200; i++) {
+      String sort = i % 2 == 0 ? "signedDate,desc" : "balanceDueDate,desc";
+      sendContracts(contracts(sort, null, null), i % 4 < 2 ? large : mid);
+    }
+    for (String sort :
+        List.of(
+            "createdAt,desc",
+            "signedDate,desc",
+            "signedDate,asc",
+            "balanceDueDate,desc",
+            "balanceDueDate,asc")) {
+      for (Long manager : java.util.Arrays.asList(null, firstMember)) {
+        for (String position : List.of("first", "second", "middle", "end")) {
+          String cursor = contractCursor(sort, manager, position);
+          for (int round = 1; round <= 5; round++) {
+            cold();
+            sendContracts(contracts("createdAt,desc", null, null), mid);
+            for (String cache : List.of("cold", "warm")) {
+              jdbc.execute("SELECT pg_stat_statements_reset()");
+              long start = System.nanoTime();
+              assertThat(sendContracts(contracts(sort, manager, cursor), large)).isEqualTo(200);
+              double elapsed = (System.nanoTime() - start) / 1e6;
+              long pages =
+                  jdbc.queryForObject(
+                      "SELECT coalesce(sum(shared_blks_read), 0)::bigint FROM pg_stat_statements",
+                      Long.class);
+              rows.append(
+                  String.format(
+                      "\"%s\",%s,%s,%s,%d,%.1f,%d%n",
+                      sort,
+                      manager == null ? "all" : "one",
+                      position,
+                      cache,
+                      round,
+                      elapsed,
+                      pages));
+              if (round == 1) {
+                record("contracts " + sort.replace(',', ' ') + " " + position, cache, 1, elapsed);
+              }
+            }
+          }
+        }
+        PerfReport.write("probe-contract-slices.csv", "contracts," + total + "\n" + rows);
+      }
+    }
+  }
+
+  private String contractCursor(String sort, Long manager, String position) {
+    if (position.equals("first")) {
+      return null;
+    }
+    String column =
+        sort.startsWith("created")
+            ? "created_at"
+            : sort.startsWith("signed") ? "signed_date" : "balance_due_date";
+    boolean descending = sort.endsWith("desc");
+    String where =
+        " FROM contract WHERE office_id = "
+            + office
+            + " AND duplicate_excluded_at IS NULL AND "
+            + column
+            + " IS NOT NULL"
+            + (manager == null ? "" : " AND managing_membership_id = " + manager);
+    long count = jdbc.queryForObject("SELECT count(*)" + where, Long.class);
+    long offset =
+        switch (position) {
+          case "second" -> 24;
+          case "middle" -> count / 2;
+          default -> count - 10;
+        };
+    Map<String, Object> row =
+        jdbc.queryForMap(
+            "SELECT id, "
+                + (column.equals("created_at") ? column : column + "::timestamp AT TIME ZONE 'UTC'")
+                + " AS value"
+                + where
+                + " ORDER BY "
+                + column
+                + (descending ? " DESC" : " ASC")
+                + ", id DESC OFFSET "
+                + offset
+                + " LIMIT 1");
+    return com.sairo.be.global.support.SliceCursor.encode(
+        false,
+        new com.sairo.be.global.support.ListSort("c." + column, descending),
+        ((java.sql.Timestamp) row.get("value")).toInstant(),
+        ((Number) row.get("id")).longValue());
+  }
+
+  private static String contracts(String sort, Long manager, String cursor) {
+    return "{\"criteria\":{\"sort\":\""
+        + sort
+        + "\""
+        + (manager == null ? "" : ",\"managingMembershipId\":" + manager)
+        + "},\"size\":25"
+        + (cursor == null ? "" : ",\"cursor\":\"" + cursor + "\"")
+        + "}";
+  }
+
+  private int sendContracts(String body, Cookie cookie) throws Exception {
+    return mockMvc
+        .perform(
+            post("/api/contracts/slice")
+                .cookie(cookie, new Cookie("XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE))
+                .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body))
+        .andReturn()
+        .getResponse()
+        .getStatus();
   }
 
   private Cookie owner(long officeId, long member) {
