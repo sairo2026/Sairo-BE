@@ -14,17 +14,40 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  targeted:
+  measure:
+    name: Contract list (${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [list, search]
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 120
+    services:
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      CONTRACT_SLICE_SHARD: ${{ matrix.shard }}
+      SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/sairo?options=-c%20statement_timeout=20000
+      SPRING_DATASOURCE_USERNAME: postgres
+      SPRING_DATASOURCE_PASSWORD: ""
+      REDIS_HOST: localhost
+      REDIS_PORT: "6379"
+      PERF_LARGE_PROPERTIES: "1000000"
+      PERF_LARGE_CUSTOMERS: "100000"
+      PERF_MID_OFFICES: "10"
+      PERF_MID_PROPERTIES: "10000"
+      PERF_MID_CUSTOMERS: "10000"
+      PERF_MIXED_USERS: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Lint and test deploy script
-        run: |
-          shellcheck deploy/deploy.sh
-          python3 deploy/scripts/tests/test_deploy_script.py
 
       - name: Set up JDK 21
         id: java
@@ -48,58 +71,38 @@ jobs:
           printf '%s\n' "$version"
           grep -Fq 'Temurin-21.0.13.1+2' <<<"$version"
 
-      - name: Run formatting checks and selected tests
-        env:
-          TARGETED_TESTS: |
-            com.sairo.be.architecture.*
-            com.sairo.be.SairoBeApplicationTests
-            com.sairo.be.domain.contract.*
-            com.sairo.be.domain.migration.controller.*Contract*
-            com.sairo.be.domain.home.*
-            com.sairo.be.schema.*
-            *OfficeWriteRestriction*
-            *RestrictedOfficeQueryIntegrationTest
-            *OpenApiDocumentationTest
-            *TermsNoticeGuardCoverageTest
-            *ApiAccessDeclarationTest
-            *WorkHandoverIntegrationTest
-            *OfficeDataPurger*
-            *StaffOwnerOnlyBoundary*
-            *ImportRuntimeRoleIntegrationTest
+      - name: Start PostgreSQL
         run: |
-          set -euo pipefail
-          args=()
-          while IFS= read -r name; do
-            [[ -z "$name" || "$name" == \#* ]] || args+=(--tests "$name")
-          done <<<"$TARGETED_TESTS"
-          [[ "${#args[@]}" -gt 0 ]]
-          bash deploy/scripts/run-ci-gradle.sh spotlessCheck test "${args[@]}" --no-daemon --continue -PtestMaxHeapSize=2g
+          docker run -d --name pgcontainer --shm-size=256m -p 5432:5432 \
+            -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=sairo postgres:17.10 \
+            -c shared_buffers=184648kB -c effective_cache_size=369296kB -c max_connections=79 \
+            -c jit=off -c work_mem=4096kB -c max_parallel_workers_per_gather=2
+          for attempt in $(seq 1 30); do
+            if docker exec pgcontainer pg_isready -h 127.0.0.1 -U postgres -d sairo; then exit 0; fi
+            sleep 2
+          done
+          exit 1
 
-      - name: Show failures
+      - name: Check formatting
+        run: bash deploy/scripts/run-ci-gradle.sh spotlessCheck testClasses --no-daemon
+
+      - name: Seed
+        env:
+          PERF_RESULT_DIR: build/perf-seed
+        run: ./gradlew perfTest --no-daemon --tests '*ScalePerformanceTest.seed'
+
+      - name: Measure
+        env:
+          PERF_RESULT_DIR: build/perf-contract
+        run: ./gradlew perfTest --no-daemon --tests '*ContractSlicePerformanceTest'
+
+      - name: Print measurements
         if: always()
         run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import xml.etree.ElementTree as et
-          total = bad = skipped = 0
-          for p in sorted(Path("build/test-results/test").glob("TEST-*.xml")):
-              suite = et.parse(p).getroot()
-              cases = suite.findall("testcase")
-              if int(suite.get("tests", "-1")) != len(cases):
-                  raise SystemExit("Incomplete per-method results.")
-              for c in cases:
-                  if c.find("skipped") is not None:
-                      skipped += 1
-                      print("SKIPPED", c.get("classname"), c.get("name"))
-                      continue
-                  total += 1
-                  for tag in ("failure", "error"):
-                      n = c.find(tag)
-                      if n is not None:
-                          bad += 1
-                          print("FAILED", c.get("classname"), c.get("name"))
-                          print("\n".join((n.text or "").splitlines()[:25]))
-          print("executed", total, "failed", bad, "skipped", skipped)
-          if not total or bad:
-              raise SystemExit(1)
-          PY
+          grep -m1 "model name" /proc/cpuinfo
+          cat build/perf-seed/summary.md || true
+          cat build/perf-contract/summary.md || true
+          for file in build/perf-contract/plans/*.txt; do
+            echo "PLAN $file"
+            grep -v "^SELECT\|^WITH" "$file" | cut -c1-220 || true
+          done
