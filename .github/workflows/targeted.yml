@@ -25,6 +25,7 @@ jobs:
             tests: |
               com.sairo.be.demo.service.DemoLoginTokensTest
               com.sairo.be.domain.contract.controller.ContractAccessRevocationIntegrationTest
+              com.sairo.be.domain.contract.controller.ContractMaturityBatchIntegrationTest
               com.sairo.be.domain.home.controller.NotificationEmailRecipientIntegrationTest
               com.sairo.be.domain.home.controller.TaskKeywordSearchIntegrationTest
               com.sairo.be.domain.home.service.NotificationEmailFreshnessTest
