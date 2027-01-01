@@ -24,7 +24,7 @@ public class DemandMatchExclusionRepository {
       Instant restoredAt,
       Long restoredByMembershipId) {}
 
-  public record HistoryRow(ExclusionRow exclusion, String propertyName) {}
+  public record HistoryRow(long id, ExclusionRow exclusion, String propertyName) {}
 
   static final String NOT_EXCLUDED =
       " AND NOT EXISTS (SELECT FROM demand_match_exclusion x WHERE x.demand_condition_id = %s"
@@ -38,6 +38,16 @@ public class DemandMatchExclusionRepository {
 
   public DemandMatchExclusionRepository(JdbcClient jdbcClient) {
     this.jdbcClient = jdbcClient;
+  }
+
+  public boolean lockProperty(long officeId, long propertyId) {
+    return jdbcClient
+        .sql("SELECT id FROM property WHERE id = :id AND office_id = :office FOR KEY SHARE")
+        .param("id", propertyId)
+        .param("office", officeId)
+        .query(Long.class)
+        .optional()
+        .isPresent();
   }
 
   public Optional<ExclusionRow> findActive(long conditionId, long propertyId) {
@@ -112,18 +122,21 @@ public class DemandMatchExclusionRepository {
         .update();
   }
 
-  public List<HistoryRow> history(long conditionId, int limit, long offset) {
+  public List<HistoryRow> history(long conditionId, long before, int limit) {
     return jdbcClient
         .sql(
-            "SELECT "
+            "SELECT x.id, "
                 + COLUMNS
                 + ", p.name AS property_name FROM demand_match_exclusion x JOIN property p ON p.id"
-                + " = x.property_id WHERE x.demand_condition_id = :condition ORDER BY x.id DESC"
-                + " LIMIT :limit OFFSET :offset")
+                + " = x.property_id WHERE x.demand_condition_id = :condition AND x.id < :before"
+                + " ORDER BY x.id DESC LIMIT :limit")
         .param("condition", conditionId)
         .param("limit", limit)
-        .param("offset", offset)
-        .query((rs, rowNum) -> new HistoryRow(exclusion(rs, rowNum), rs.getString("property_name")))
+        .param("before", before)
+        .query(
+            (rs, rowNum) ->
+                new HistoryRow(
+                    rs.getLong("id"), exclusion(rs, rowNum), rs.getString("property_name")))
         .list();
   }
 

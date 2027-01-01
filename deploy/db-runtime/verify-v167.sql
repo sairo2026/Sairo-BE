@@ -53,20 +53,23 @@ AND NOT EXISTS (
 )
 AND NOT EXISTS (
     SELECT FROM (VALUES
-        ('sairo_member_runtime', ARRAY['SELECT','INSERT','UPDATE']),
-        ('sairo_operator_runtime', ARRAY[]::text[])
-    ) AS want(role_name, allowed)
+        ('sairo_member_runtime', ARRAY['SELECT','INSERT'], ARRAY['SELECT','INSERT','UPDATE']),
+        ('sairo_operator_runtime', ARRAY[]::text[], ARRAY[]::text[])
+    ) AS want(role_name, allowed, allowed_columns)
     CROSS JOIN unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) AS privilege
     WHERE has_table_privilege(want.role_name, to_regclass('public.demand_match_exclusion'), privilege)
               IS DISTINCT FROM (privilege = ANY (want.allowed))
        OR CASE WHEN privilege IN ('SELECT','INSERT','UPDATE','REFERENCES') THEN
               has_any_column_privilege(want.role_name, to_regclass('public.demand_match_exclusion'), privilege)
-              IS DISTINCT FROM (privilege = ANY (want.allowed)) ELSE false END
+              IS DISTINCT FROM (privilege = ANY (want.allowed_columns)) ELSE false END
 )
+AND (SELECT array_agg(attname::text ORDER BY attnum) = ARRAY['restored_at', 'restored_by_membership_id']
+     FROM pg_attribute
+     WHERE attrelid = to_regclass('public.demand_match_exclusion') AND attnum > 0 AND NOT attisdropped
+       AND has_column_privilege('sairo_member_runtime', attrelid, attnum, 'UPDATE'))
 AND NOT EXISTS (
     SELECT FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) AS acl
     WHERE acl.grantee = 0 AND c.oid IN (to_regclass('public.demand_match_exclusion'), to_regclass('public.demand_match_exclusion_id_seq'))
 )
-AND has_sequence_privilege('sairo_member_runtime', to_regclass('public.demand_match_exclusion_id_seq'), 'USAGE')
-AND NOT has_sequence_privilege('sairo_member_runtime', to_regclass('public.demand_match_exclusion_id_seq'), 'SELECT,UPDATE')
+AND NOT has_sequence_privilege('sairo_member_runtime', to_regclass('public.demand_match_exclusion_id_seq'), 'SELECT,UPDATE,USAGE')
 AND NOT has_sequence_privilege('sairo_operator_runtime', to_regclass('public.demand_match_exclusion_id_seq'), 'SELECT,UPDATE,USAGE');

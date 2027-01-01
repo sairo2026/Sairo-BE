@@ -41,5 +41,9 @@ public final class DemandMatchExclusionResponses {
       @Schema(nullable = true) String restoredByName) {}
 
   @Schema(name = "DemandMatchExclusionHistory")
-  public record History(List<HistoryItem> items, int page, int size, boolean hasNext) {}
+  public record History(
+      List<HistoryItem> items,
+      int size,
+      boolean hasNext,
+      @Schema(nullable = true) String nextCursor) {}
 }

@@ -12,13 +12,13 @@ import com.sairo.be.domain.customer.repository.CustomerReadRepository.ConditionR
 import com.sairo.be.domain.customer.repository.DemandMatchExclusionRepository;
 import com.sairo.be.domain.customer.repository.DemandMatchExclusionRepository.ExclusionRow;
 import com.sairo.be.domain.customer.repository.DemandMatchExclusionRepository.HistoryRow;
-import com.sairo.be.domain.property.repository.PropertyRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
-import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.MemberDisplayNames;
 import com.sairo.be.global.support.PageQuery;
+import com.sairo.be.global.support.SliceCursor;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Instant;
@@ -49,29 +49,24 @@ public class DemandMatchExclusionService {
   }
 
   private static final Set<String> KEYS = Set.of("reason");
+  private static final ListSort HISTORY_ORDER = new ListSort("x.id", true);
 
   private final DemandMatchExclusionRepository exclusionRepository;
   private final CustomerReadRepository customerReadRepository;
-  private final PropertyRepository propertyRepository;
   private final CustomerGuard guard;
   private final MemberDisplayNames memberNames;
-  private final AdvisoryLock advisoryLock;
   private final Clock clock;
 
   public DemandMatchExclusionService(
       DemandMatchExclusionRepository exclusionRepository,
       CustomerReadRepository customerReadRepository,
-      PropertyRepository propertyRepository,
       CustomerGuard guard,
       MemberDisplayNames memberNames,
-      AdvisoryLock advisoryLock,
       Clock clock) {
     this.exclusionRepository = exclusionRepository;
     this.customerReadRepository = customerReadRepository;
-    this.propertyRepository = propertyRepository;
     this.guard = guard;
     this.memberNames = memberNames;
-    this.advisoryLock = advisoryLock;
     this.clock = clock;
   }
 
@@ -96,17 +91,23 @@ public class DemandMatchExclusionService {
   }
 
   @Transactional(readOnly = true)
-  public History history(StaffPrincipal principal, Long conditionId, PageQuery page) {
+  public History history(
+      StaffPrincipal principal, Long conditionId, Integer requestedSize, String cursor) {
+    int size = PageQuery.of(null, requestedSize).size();
+    long before = cursor == null ? Long.MAX_VALUE : SliceCursor.decode(cursor, HISTORY_ORDER).id();
     requireCustomerOf(principal, conditionId);
-    List<HistoryRow> rows =
-        exclusionRepository.history(conditionId, page.size() + 1, (long) page.page() * page.size());
+    List<HistoryRow> found = exclusionRepository.history(conditionId, before, size + 1);
+    boolean hasNext = found.size() > size;
+    List<HistoryRow> rows = hasNext ? found.subList(0, size) : found;
     Map<Long, String> names =
         names(principal.officeId(), rows.stream().map(HistoryRow::exclusion).toList());
     return new History(
-        rows.stream().limit(page.size()).map(row -> historyItem(row, names)).toList(),
-        page.page(),
-        page.size(),
-        rows.size() > page.size());
+        rows.stream().map(row -> historyItem(row, names)).toList(),
+        size,
+        hasNext,
+        hasNext
+            ? SliceCursor.encode(false, HISTORY_ORDER, Instant.EPOCH, rows.getLast().id())
+            : null);
   }
 
   @Transactional(readOnly = true)
@@ -134,28 +135,36 @@ public class DemandMatchExclusionService {
   }
 
   private void lockWritablePair(StaffPrincipal principal, Long conditionId, Long propertyId) {
-    Customer customer = requireCustomerOf(principal, conditionId);
-    if (propertyRepository.findByIdAndOfficeId(propertyId, principal.officeId()).isEmpty()) {
+    if (!exclusionRepository.lockProperty(principal.officeId(), propertyId)) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
+    Customer customer =
+        guard.lockFinal(principal.officeId(), requireCondition(conditionId).customerId());
+    requireVisible(principal, customer);
+    requireCondition(conditionId);
     guard.requireNotArchived(customer);
-    advisoryLock.lockForTransaction("demand-match-exclusion:" + conditionId + ":" + propertyId);
   }
 
-  private Customer requireCustomerOf(StaffPrincipal principal, Long conditionId) {
-    Long officeId = principal.officeId();
-    ConditionRow condition =
-        customerReadRepository
-            .findCondition(conditionId)
-            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    guard.find(officeId, condition.customerId());
-    Customer customer =
-        guard.find(
-            officeId, customerReadRepository.finalCustomerId(officeId, condition.customerId()));
+  private ConditionRow requireCondition(Long conditionId) {
+    return customerReadRepository
+        .findCondition(conditionId)
+        .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+  }
+
+  private static void requireVisible(StaffPrincipal principal, Customer customer) {
     if (!DemandMatchRules.seesDemand(principal, customer.getManagingMembershipId())) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
-    return customer;
+  }
+
+  private void requireCustomerOf(StaffPrincipal principal, Long conditionId) {
+    Long officeId = principal.officeId();
+    ConditionRow condition = requireCondition(conditionId);
+    guard.find(officeId, condition.customerId());
+    requireVisible(
+        principal,
+        guard.find(
+            officeId, customerReadRepository.finalCustomerId(officeId, condition.customerId())));
   }
 
   private Map<Long, String> names(Long officeId, List<ExclusionRow> rows) {

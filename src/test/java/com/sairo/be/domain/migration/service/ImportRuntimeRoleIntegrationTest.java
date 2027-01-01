@@ -330,6 +330,20 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 추천_제외_검증은_실제로_쓰는_열보다_넓은_권한을_거부한다() throws Exception {
+    String table = "public.demand_match_exclusion";
+    for (String change :
+        List.of(
+            "GRANT UPDATE ON TABLE " + table + " TO " + MEMBER,
+            "GRANT UPDATE (reason) ON TABLE " + table + " TO " + MEMBER,
+            "REVOKE UPDATE (restored_at) ON TABLE " + table + " FROM " + MEMBER,
+            "GRANT USAGE ON SEQUENCE " + table + "_id_seq TO " + MEMBER,
+            "GRANT SELECT ON TABLE " + table + " TO " + OPERATOR)) {
+      assertThat(verifiedAfter(167, change)).as(change).isFalse();
+    }
+  }
+
+  @Test
   void 나눠_올리기_종류의_검증은_사진을_더하기_전과_뒤에_모두_통과하고_기본값이_없으면_모두_거부한다() throws Exception {
     String before =
         "DELETE FROM public.flyway_schema_history WHERE version = '166';"

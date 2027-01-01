@@ -8,7 +8,6 @@ import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.LaunchAccess.Feature;
 import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.security.access.RequiresLaunchFeature;
-import com.sairo.be.global.support.PageQuery;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.context.annotation.Profile;
@@ -59,13 +58,15 @@ public class DemandMatchExclusionController {
     return exclusionService.restore(principal, conditionId, propertyId);
   }
 
-  @Operation(summary = "추천에서 빼고 되돌린 이력", description = "최근에 뺀 것부터다. restoredAt이 null이면 지금 빠져 있다.")
+  @Operation(
+      summary = "추천에서 빼고 되돌린 이력",
+      description = "최근에 뺀 것부터다. restoredAt이 null이면 지금 빠져 있다. 다음 쪽은 nextCursor로 잇는다.")
   @GetMapping
   public History history(
       @PathVariable Long conditionId,
-      @RequestParam(required = false) Integer page,
       @RequestParam(required = false) Integer size,
+      @RequestParam(required = false) String cursor,
       @AuthenticationPrincipal StaffPrincipal principal) {
-    return exclusionService.history(principal, conditionId, PageQuery.of(page, size));
+    return exclusionService.history(principal, conditionId, size, cursor);
   }
 }

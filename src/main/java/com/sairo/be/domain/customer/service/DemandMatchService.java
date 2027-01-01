@@ -4,6 +4,7 @@ import com.sairo.be.domain.customer.dto.response.DemandMatchExclusionResponses.E
 import com.sairo.be.domain.customer.dto.response.MatchingCustomerSliceResponse;
 import com.sairo.be.domain.customer.dto.response.MatchingCustomerSliceResponse.UnavailableReason;
 import com.sairo.be.domain.customer.dto.response.MatchingPropertySliceResponse;
+import com.sairo.be.domain.customer.entity.Customer;
 import com.sairo.be.domain.customer.repository.CustomerReadRepository;
 import com.sairo.be.domain.customer.repository.CustomerReadRepository.ConditionRow;
 import com.sairo.be.domain.customer.repository.DemandMatchRepository;
@@ -94,11 +95,11 @@ public class DemandMatchService {
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     guard.find(officeId, condition.customerId());
     long finalCustomerId = customerReadRepository.finalCustomerId(officeId, condition.customerId());
-    if (!DemandMatchRules.seesDemand(
-        principal, guard.find(officeId, finalCustomerId).getManagingMembershipId())) {
+    Customer customer = guard.find(officeId, finalCustomerId);
+    if (!DemandMatchRules.seesDemand(principal, customer.getManagingMembershipId())) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
-    if (condition.endedAt() != null) {
+    if (condition.endedAt() != null || customer.isArchived()) {
       return new MatchingPropertySliceResponse(List.of(), pageSize, false, null);
     }
     boolean hasRegions = !customerReadRepository.findRegions(List.of(conditionId)).isEmpty();

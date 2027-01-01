@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -299,6 +300,97 @@ class DemandMatchExclusionIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(past.get("restoredByName").asString()).isEqualTo(agent.user().getName());
     assertThat(jdbcTemplate.queryForObject(others, String.class, customer, property))
         .isEqualTo(before);
+  }
+
+  @Test
+  void 이력은_보는_사이에_새로_빼도_다음_쪽에서_겹치거나_빠지지_않는다() throws Exception {
+    long wanted = condition(customer(owner, "고객"));
+    List<Long> expected = new ArrayList<>();
+    for (int i = 0; i < 5; i++) {
+      long property = listedProperty(owner, "매물 " + i);
+      exclude(wanted, property, "{}", cookie).andExpect(status().isOk());
+      expected.addFirst(property);
+    }
+
+    JsonNode page = read(exclusions(wanted) + "?size=2");
+    List<Long> seen = new ArrayList<>(ids(page, "propertyId"));
+    exclude(wanted, listedProperty(owner, "새로 뺀 매물"), "{}", cookie).andExpect(status().isOk());
+    while (page.get("hasNext").asBoolean()) {
+      page = read(exclusions(wanted) + "?size=2&cursor=" + page.get("nextCursor").asString());
+      seen.addAll(ids(page, "propertyId"));
+    }
+
+    assertThat(seen).containsExactlyElementsOf(expected);
+    assertThat(page.get("nextCursor").isNull()).isTrue();
+    assertFieldError(
+        mockMvc.perform(authedGet(exclusions(wanted) + "?cursor=x", cookie)),
+        "cursor",
+        "INVALID_FORMAT");
+  }
+
+  @Test
+  void 삭제되는_매물을_동시에_빼면_오류_대신_없는_매물로_답한다() throws Exception {
+    long property = listedProperty(owner, "매물");
+    long wanted = condition(customer(owner, "고객"));
+    jdbcTemplate.update("DELETE FROM property_offer WHERE property_id = ?", property);
+    try (var worker = Executors.newSingleThreadExecutor();
+        var remover = jdbcTemplate.getDataSource().getConnection()) {
+      remover.setAutoCommit(false);
+      try (var statement = remover.createStatement()) {
+        statement.executeUpdate("DELETE FROM property WHERE id = " + property);
+        var excluding = worker.submit(() -> exclude(wanted, property, "{}", cookie));
+        boolean waiting = false;
+        for (int i = 0; i < 400 && !waiting && !excluding.isDone(); i++) {
+          try (var blocked =
+              statement.executeQuery(
+                  "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted"
+                      + " AND pg_backend_pid() = ANY (pg_blocking_pids(pid)))")) {
+            waiting = blocked.next() && blocked.getBoolean(1);
+          }
+          Thread.sleep(25);
+        }
+        assertThat(waiting).isTrue();
+        remover.commit();
+        assertError(excluding.get(20, TimeUnit.SECONDS), ErrorCode.RESOURCE_NOT_FOUND);
+      } finally {
+        remover.rollback();
+        remover.setAutoCommit(true);
+      }
+    }
+    assertThat(rows("SELECT count(*) FROM demand_match_exclusion")).isZero();
+  }
+
+  @Test
+  void 후보_매물에서도_뺀_매물은_빠지고_되돌리면_다시_나온다() throws Exception {
+    long excluded = listedProperty(owner, "뺄 매물");
+    long kept = listedProperty(owner, "남길 매물");
+    long wanted = condition(customer(owner, "고객"));
+    long other = condition(customer(owner, "다른 고객"));
+    String candidates = "/candidate-properties";
+    exclude(wanted, excluded, "{}", cookie).andExpect(status().isOk());
+
+    assertThat(ids(read("/api/demand-conditions/" + wanted + candidates), "propertyId"))
+        .containsExactly(kept);
+    assertThat(ids(read("/api/demand-conditions/" + other + candidates), "propertyId"))
+        .containsExactlyInAnyOrder(excluded, kept);
+
+    restore(wanted, excluded, cookie).andExpect(status().isOk());
+    assertThat(ids(read("/api/demand-conditions/" + wanted + candidates), "propertyId"))
+        .containsExactlyInAnyOrder(excluded, kept);
+  }
+
+  @Test
+  void 보관한_고객의_조건은_두_방향_모두_추천하지_않는다() throws Exception {
+    long property = listedProperty(owner, "매물");
+    long customer = customer(owner, "고객");
+    long wanted = condition(customer);
+    exclude(wanted, property, "{}", cookie).andExpect(status().isOk());
+    jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", customer);
+
+    for (String option : List.of("", "?includeExcluded=true")) {
+      assertThat(read(propertiesOf(wanted) + option).get("items").size()).isZero();
+      assertThat(read(customersOf(property) + option).get("items").size()).isZero();
+    }
   }
 
   @Test

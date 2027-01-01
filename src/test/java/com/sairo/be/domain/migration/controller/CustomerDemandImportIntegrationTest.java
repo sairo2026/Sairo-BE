@@ -82,6 +82,42 @@ class CustomerDemandImportIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 가져온_뒤_추천에서_매물을_뺀_고객과_매물은_취소하지_않고_기록을_남긴다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long customers =
+        imported(
+            cookie, "합성하나,010-1000-0021,매수,매매,역삼동,50000,", "합성둘,010-1000-0022,매수,매매,역삼동,50000,");
+    long properties = readyPropertyBatch(cookie, "P1,뺀 매물,서울 1,,,,,", "P2,그대로,서울 2,,,,,");
+    executeBatch(cookie, properties);
+    long property =
+        jdbcTemplate.queryForObject("SELECT id FROM property WHERE name = '뺀 매물'", Long.class);
+    long condition =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM customer_demand_condition WHERE customer_id = ?",
+            Long.class,
+            customer("합성하나"));
+    String excluded = "/api/demand-conditions/" + condition + "/excluded-properties/" + property;
+    mockMvc.perform(jsonPutAs(excluded, "{}", cookie, null)).andExpect(status().isOk());
+    mockMvc.perform(deleteAs(excluded, cookie)).andExpect(status().isOk());
+
+    for (var kept :
+        List.of(
+            java.util.Map.entry(customers, customer("합성하나")),
+            java.util.Map.entry(properties, property))) {
+      mockMvc
+          .perform(jsonPostAs("/api/import-batches/" + kept.getKey() + "/cancel", "", cookie))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.cancelledCount").value(1))
+          .andExpect(jsonPath("$.notCancelled.length()").value(1))
+          .andExpect(jsonPath("$.notCancelled[0].entityId").value(kept.getValue()))
+          .andExpect(jsonPath("$.notCancelled[0].reason").value("FOLLOW_UP_EDIT"));
+    }
+    assertThat(
+            jdbcTemplate.queryForObject("SELECT count(*) FROM demand_match_exclusion", Long.class))
+        .isOne();
+  }
+
+  @Test
   void 가져온_뒤_조건을_더하거나_고친_고객은_취소하지_않는다() throws Exception {
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
     long batch =
