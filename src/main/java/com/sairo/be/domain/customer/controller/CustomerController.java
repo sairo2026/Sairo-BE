@@ -16,6 +16,7 @@ import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.security.access.RequiresLaunchFeature;
 import com.sairo.be.global.support.BoundedCount;
 import com.sairo.be.global.support.CappedPageResponse;
+import com.sairo.be.global.support.DeletionOutcome;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.IfMatchVersion;
 import com.sairo.be.global.support.PageQuery;
@@ -275,16 +276,26 @@ public class CustomerController {
     return commandService.update(principal, customerId, IfMatchVersion.parse(ifMatch), body);
   }
 
-  @Operation(summary = "고객 삭제 또는 보관", description = "참조가 없으면 물리 삭제하고 있으면 보관한다. If-Match는 보내면 검사한다.")
+  @Operation(
+      summary = "고객 삭제 또는 보관",
+      description =
+          "참조가 없으면 물리 삭제하고 있으면 보관한다. If-Match는 보내면 검사한다. "
+              + "expectedEffect에 삭제 안내의 effect(DELETE 또는 ARCHIVE)를 보내면 지금의 결과와 비교한다. DELETE와"
+              + " ARCHIVE가 서로 바뀌었으면 아무것도 바꾸지 않고 409(VERSION_CONFLICT)와 currentEffect를 돌려준다."
+              + " 다른 고객으로 합쳐져 삭제도 보관도 할 수 없는 상태면 currentEffect 없이 기존 오류를 돌려준다.")
   @DeleteMapping("/{customerId}")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   @ResponseStatus(HttpStatus.NO_CONTENT)
   public void delete(
       @PathVariable Long customerId,
       @RequestHeader(value = "If-Match", required = false) String ifMatch,
+      @RequestParam(required = false) DeletionOutcome expectedEffect,
       @AuthenticationPrincipal StaffPrincipal principal) {
     commandService.delete(
-        principal, customerId, ifMatch == null ? null : IfMatchVersion.parse(ifMatch));
+        principal,
+        customerId,
+        ifMatch == null ? null : IfMatchVersion.parse(ifMatch),
+        expectedEffect);
   }
 
   @Operation(summary = "보관 고객 복원", description = "If-Match는 보내면 검사한다.")

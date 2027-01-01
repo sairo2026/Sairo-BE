@@ -47,7 +47,8 @@ class WorkFeatureIntegrationTest extends CustomerIntegrationTestBase {
               "coverPhoto",
               "matchExclusion",
               "propertyBuildingName",
-              "taskDetail");
+              "taskDetail",
+              "deletionEffects");
       assertThat(closed)
           .containsExactlyInAnyOrder(
               "quickRecords",
@@ -57,7 +58,6 @@ class WorkFeatureIntegrationTest extends CustomerIntegrationTestBase {
               "recordScope",
               "unclassifiedProperty",
               "contactDetails",
-              "deletionEffects",
               "contactDates",
               "homeRecontact",
               "siteVisitTask",

@@ -21,12 +21,20 @@ class PropertyLifecycleIntegrationTest extends PropertyIntegrationTestBase {
 
   private long activeProperty(Cookie cookie, long managerId, long categoryId, String name)
       throws Exception {
+    return activeProperty(cookie, managerId, categoryId, name, "서울 어딘가 1");
+  }
+
+  private long activeProperty(
+      Cookie cookie, long managerId, long categoryId, String name, String address)
+      throws Exception {
     long id = createProperty(cookie, name, categoryId);
     mockMvc
         .perform(
             jsonPatchAs(
                 "/api/properties/" + id,
-                "{\"registrationStage\":\"ACTIVE\",\"address\":\"서울 어딘가 1\",\"managingMembershipId\":"
+                "{\"registrationStage\":\"ACTIVE\",\"address\":\""
+                    + address
+                    + "\",\"managingMembershipId\":"
                     + managerId
                     + "}",
                 cookie,
@@ -131,6 +139,71 @@ class PropertyLifecycleIntegrationTest extends PropertyIntegrationTestBase {
     jdbcTemplate.update(
         "UPDATE visit_coordination SET status = 'VISIT_COMPLETED' WHERE id = ?", coordination);
     mockMvc.perform(deleteAs("/api/properties/" + id, cookie)).andExpect(status().isNoContent());
+  }
+
+  @Test
+  void 같은_매물의_예정된_방문만_막고_끝난_방문과_같은_조율의_다른_매물은_막지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    long scheduled = activeProperty(cookie, member, categoryIdOf("APARTMENT"), "예정");
+    long neighbor = activeProperty(cookie, member, categoryIdOf("APARTMENT"), "같은 조율", "서울 어딘가 2");
+    long customer = insertCustomer(office, member, "고객");
+    Long item = null;
+    for (String result : new String[] {"CANCELLED", "SCHEDULED"}) {
+      Long coordination =
+          jdbcTemplate.queryForObject(
+              "INSERT INTO visit_coordination (office_id, customer_id, manager_membership_id,"
+                  + " status, period_start_date, period_end_date) VALUES (?, ?, ?,"
+                  + " 'VISIT_COMPLETED', '2026-12-01', '2026-12-05') RETURNING id",
+              Long.class,
+              office,
+              customer,
+              member);
+      for (long property : new long[] {scheduled, neighbor}) {
+        Long candidate =
+            jdbcTemplate.queryForObject(
+                "INSERT INTO visit_candidate_property (coordination_id, office_id, property_id,"
+                    + " property_office_id, sort_order) VALUES (?, ?, ?, ?, 1) RETURNING id",
+                Long.class,
+                coordination,
+                office,
+                property,
+                office);
+        Long created =
+            jdbcTemplate.queryForObject(
+                "INSERT INTO visit_schedule_item (coordination_id, office_id,"
+                    + " candidate_property_id, scheduled_start_at, scheduled_end_at, sort_order,"
+                    + " result) VALUES (?, ?, ?, now(), now() + interval '30 minutes', 1, ?)"
+                    + " RETURNING id",
+                Long.class,
+                coordination,
+                office,
+                candidate,
+                property == scheduled ? result : "CANCELLED");
+        if (property == scheduled) {
+          item = created;
+        }
+      }
+    }
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM visit_schedule_item s JOIN visit_candidate_property cp ON"
+                    + " cp.id = s.candidate_property_id WHERE cp.coordination_id <>"
+                    + " s.coordination_id",
+                Long.class))
+        .isZero();
+    assertError(
+        mockMvc.perform(deleteAs("/api/properties/" + scheduled, cookie)),
+        ErrorCode.PROPERTY_HAS_ACTIVE_COORDINATION);
+    mockMvc
+        .perform(deleteAs("/api/properties/" + neighbor, cookie))
+        .andExpect(status().isNoContent());
+    jdbcTemplate.update("UPDATE visit_schedule_item SET result = 'CANCELLED' WHERE id = ?", item);
+    mockMvc
+        .perform(deleteAs("/api/properties/" + scheduled, cookie))
+        .andExpect(status().isNoContent());
   }
 
   @Test

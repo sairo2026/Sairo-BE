@@ -39,6 +39,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -148,7 +149,7 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
   @Test
   void 배포하는_검증_SQL은_권한과_열과_색인이_맞을_때만_통과한다() throws Exception {
     for (String name :
-        List.of("139", "140", "141", "142", "143-index", "143", "144", "145", "151")) {
+        List.of("139", "140", "141", "142", "143-index", "143", "144", "145", "151", "161")) {
       assertThat(verified(DEPLOYED.resolve("verify-v" + name + ".sql"))).as(name).isTrue();
     }
     admin("GRANT UPDATE (status) ON public.bulk_job TO " + OPERATOR);
@@ -216,7 +217,7 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
 
   @Test
   void 배포_검증은_이름이_같아도_내용이_다른_제약과_트리거를_거부한다() throws Exception {
-    for (int version : List.of(145, 146, 147, 149, 166, 167)) {
+    for (int version : List.of(145, 146, 147, 149, 161, 166, 167)) {
       assertThat(verifiedAfter(version, "SELECT 1")).as("V" + version).isTrue();
     }
     for (var target :
@@ -481,7 +482,33 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     rebuild("build-v143.sql", 7, "verify-v143-index.sql");
     rebuild("build-v145.sql", 2, "verify-v145.sql");
     rebuild("build-v151.sql", 16, "verify-v151.sql");
+    rebuild("build-v161.sql", 6, "verify-v161.sql");
     rebuild("build-v166.sql", 1, "verify-v166.sql");
+  }
+
+  @Test
+  void 같은_업무_색인을_만드는_두_이전은_이미_있는_색인을_그대로_받는다() throws Exception {
+    Map<String, String> migrations =
+        Map.of(
+            "161", "V161__add_office_business_contact_phone.sql",
+            "169", "V169__cover_first_home_and_property_reads.sql");
+    for (String builder : migrations.keySet()) {
+      admin("DROP INDEX public.ix_task_related_property");
+      for (String version : migrations.keySet()) {
+        assertThat(verified(DEPLOYED.resolve("verify-v" + version + ".sql"))).isFalse();
+      }
+      runScript(DEPLOYED.resolve("build-v" + builder + ".sql"));
+      for (var migration : migrations.entrySet()) {
+        String sql =
+            Files.readString(
+                Path.of("src/main/resources/db/migration").resolve(migration.getValue()));
+        admin(sql.substring(sql.indexOf("DO $$")));
+        runScript(DEPLOYED.resolve("build-v" + migration.getKey() + ".sql"));
+        assertThat(verified(DEPLOYED.resolve("verify-v" + migration.getKey() + ".sql")))
+            .as("V%s 뒤 V%s", builder, migration.getKey())
+            .isTrue();
+      }
+    }
   }
 
   @Test

@@ -191,7 +191,8 @@ class OfficeMembershipLockOrderTest {
             mock(ContractAssignments.class),
             handover,
             mock(OfficeWriteRestriction.class),
-            "http://localhost");
+            "http://localhost",
+            false);
     when(repository.lock(TARGET)).thenReturn(Optional.empty());
     catchThrowable(() -> service.approve(owner, TARGET));
     InOrder order = inOrder(officeLock, advisoryLock, repository);
@@ -280,7 +281,8 @@ class OfficeMembershipLockOrderTest {
             mock(ContractAssignments.class),
             handover,
             mock(OfficeWriteRestriction.class),
-            "http://localhost");
+            "http://localhost",
+            false);
     catchThrowable(
         () ->
             service.invite(

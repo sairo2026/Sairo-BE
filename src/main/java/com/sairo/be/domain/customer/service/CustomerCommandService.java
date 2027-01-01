@@ -21,6 +21,7 @@ import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.DeletionOutcome;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.PhoneNumbers;
@@ -305,7 +306,11 @@ public class CustomerCommandService {
   }
 
   @Transactional
-  public void delete(StaffPrincipal principal, Long customerId, Long expectedVersion) {
+  public void delete(
+      StaffPrincipal principal,
+      Long customerId,
+      Long expectedVersion,
+      DeletionOutcome expectedOutcome) {
     officeLock.lockShared(principal.officeId());
     Customer customer = guard.lock(principal.officeId(), customerId);
     edits.requireEditor(
@@ -315,7 +320,12 @@ public class CustomerCommandService {
       guard.requireVersion(customer, expectedVersion);
     }
     guard.requireNotArchived(customer);
-    if (readRepository.isDeletable(readRepository.mergedSet(principal.officeId(), customerId))) {
+    DeletionOutcome outcome =
+        readRepository.isDeletable(readRepository.mergedSet(principal.officeId(), customerId))
+            ? DeletionOutcome.DELETE
+            : DeletionOutcome.ARCHIVE;
+    outcome.requireExpected(expectedOutcome);
+    if (outcome == DeletionOutcome.DELETE) {
       readRepository.deleteCustomerRows(customerId);
       return;
     }
