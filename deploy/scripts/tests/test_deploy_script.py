@@ -5085,6 +5085,59 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertEqual(self.upstream_port(), "8080")
                 self.assertEqual(self.stopped(), [["api-alt"], ["api-ops-alt"]])
 
+    def first_step_cut_with_the_oldest_pair_running(self):
+        oldest, step = "c" * 40, OLD_TAG
+        self.prepare_split_nginx(port="8081", ops_port="8083", running=step)
+        self.set_healthy(oldest, step, NEW_TAG)
+        self.mark_verified(step)
+        self.enable_split()
+        for service in ("api", "api-ops"):
+            (self.stub / f"running-{service}").write_text(oldest + "\n", encoding="utf-8")
+            (self.stub / f"image-id-stub-{service}").write_text("sha256:oldest-build\n", encoding="utf-8")
+        for service in ("api", "api-alt", "api-ops", "api-ops-alt"):
+            (self.stub / f"terms-guard-stub-{service}").touch()
+        (self.deploy_dir / "earlier-good-pair").write_text("stub-api stub-api-ops\n", encoding="utf-8")
+        (self.deploy_dir / "minimum-runtime-schema").write_text("168\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("168\n", encoding="utf-8")
+        for image, through in (("oldest-build", "132"), ("stub-image", "168"), (step, "168"), (NEW_TAG, "168")):
+            (self.stub / f"runtime-schema-{image}").write_text(through + "\n", encoding="utf-8")
+        (self.stub / "running-api-alt").unlink()
+        return step
+
+    def test_next_release_never_returns_to_a_pair_older_than_the_database(self):
+        for name in ("older", "label unreadable", "last good missing", "last good empty"):
+            with self.subTest(name=name):
+                self.reset_run_state()
+                self.first_step_cut_with_the_oldest_pair_running()
+                if name == "label unreadable":
+                    (self.stub / "runtime-schema-oldest-build").unlink()
+                elif name == "last good missing":
+                    (self.deploy_dir / "last-good-tag").unlink()
+                elif name == "last good empty":
+                    (self.deploy_dir / "last-good-tag").write_text("", encoding="utf-8")
+
+                result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("is not confirmed to support the current database and is not used", result.stderr)
+                self.assertIn("the live route is ambiguous", result.stderr)
+                self.assertEqual((self.reloads(), self.started(), self.stopped()), ([], [], []))
+                self.assertNotIn("run --rm migrate", self.docker_log())
+                self.assertEqual(self.upstream_port(), "8081")
+                self.assertIn("127.0.0.1:8083 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+
+    def test_same_release_returns_to_the_oldest_pair_and_finishes(self):
+        step = self.first_step_cut_with_the_oldest_pair_running()
+
+        result = self.run_deploy(tag=step, extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertIn("returning to the recorded pair on ports 8080 and 8082", result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.stopped(), [["api-ops-alt"], ["api"], ["api-ops"]])
+        self.assertEqual(self.upstream_port(), "8081")
+        self.assertIn("127.0.0.1:8083 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+        self.assertEqual(self.read("last-good-tag"), step)
+
     def test_release_records_the_pair_it_replaced(self):
         self.split_ready()
 

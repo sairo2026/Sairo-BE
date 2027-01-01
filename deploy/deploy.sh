@@ -2547,6 +2547,14 @@ record_earlier_pair() {
   return 1
 }
 
+instance_meets_schema_floor() {
+  local image floor through
+  [ -f "${RUNTIME_SCHEMA_FLOOR_FILE}" ] || return 0
+  floor="$(cat "${RUNTIME_SCHEMA_FLOOR_FILE}")" && image="$(container_image "$1")" && [ -n "${image}" ] \
+    && through="$(timeout -k 2 10 docker image inspect --format '{{index .Config.Labels "agency.sairo.runtime-schema-through"}}' "${image##* }" 2>/dev/null)" \
+    && [[ "${floor}" =~ ^[1-9][0-9]{0,3}$ ]] && [[ "${through}" =~ ^[1-9][0-9]{0,3}$ ]] && [ "${through}" -ge "${floor}" ]
+}
+
 recorded_slot() {
   local wanted="$1" path="$2" port service container image
   shift 2
@@ -2609,6 +2617,11 @@ split_preflight() {
         recorded_pair="$(cat "${EARLIER_PAIR_FILE}")" || recorded_pair=""
         if [[ "${recorded_pair}" =~ ^([A-Za-z0-9_-]+)\ ([A-Za-z0-9_-]+)$ ]]; then
           earlier_member="${BASH_REMATCH[1]}" earlier_operator="${BASH_REMATCH[2]}"
+          if [ "${PREVIOUS_TAG}" != "${IMAGE_TAG}" ] \
+            && ! { instance_meets_schema_floor "${earlier_member}" && instance_meets_schema_floor "${earlier_operator}"; }; then
+            echo "[deploy] the pair in ${EARLIER_PAIR_FILE} is not confirmed to support the current database and is not used for ${IMAGE_TAG}" >&2
+            earlier_member="" earlier_operator=""
+          fi
         else
           echo "[deploy] ${EARLIER_PAIR_FILE} does not name one pair and is not used" >&2
         fi
