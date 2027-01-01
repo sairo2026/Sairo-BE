@@ -98,6 +98,7 @@ class ColdReadProbeTest {
     writes();
     requests();
     importLinks();
+    propertyTasks();
   }
 
   private Cookie owner(long officeId, long member) {
@@ -511,8 +512,8 @@ class ColdReadProbeTest {
         unlimited(
             "CREATE INDEX CONCURRENTLY "
                 + index
-                + " ON import_record_link (office_id, target_entity_id)"
-                + " WHERE source_type = 'PROPERTY' AND target_entity_type = 'PROPERTY'");
+                + " ON import_record_link (office_id, target_entity_id, batch_id)"
+                + " WHERE target_entity_type = 'PROPERTY'");
         rows.append(
             String.format(
                 "true,build,cold,1,%.0f,%d%n", (System.nanoTime() - start) / 1e6, size(index)));
@@ -570,6 +571,51 @@ class ColdReadProbeTest {
               "%s,insert-one,warm,%d,%.2f,400%n",
               on, block, (System.nanoTime() - start) / 1e6 / 400));
       PerfReport.write("probe-import-links.csv", rows.toString());
+    }
+  }
+
+  private void propertyTasks() {
+    String index = "probe_task_property";
+    unlimited(
+        "UPDATE task t SET related_property_id = p.id FROM (SELECT id, row_number() OVER (ORDER BY"
+            + " hashint8(id)) AS n FROM property WHERE office_id = "
+            + office
+            + ") p, (SELECT id, row_number() OVER (ORDER BY id) AS n FROM task WHERE office_id = "
+            + office
+            + " AND id % 5 = 0) k WHERE k.id = t.id AND p.n = k.n");
+    unlimited("VACUUM (ANALYZE) task");
+    long property =
+        jdbc.queryForObject(
+            "SELECT related_property_id FROM task WHERE related_property_id IS NOT NULL"
+                + " ORDER BY id OFFSET 50000 LIMIT 1",
+            Long.class);
+    StringBuilder rows = new StringBuilder("indexed,read,cache,round,ms,rows\n");
+    for (boolean indexed : List.of(false, true)) {
+      if (indexed) {
+        cold();
+        long start = System.nanoTime();
+        unlimited(
+            "CREATE INDEX CONCURRENTLY "
+                + index
+                + " ON task (related_property_id) WHERE related_property_id IS NOT NULL");
+        rows.append(
+            String.format(
+                "true,build,cold,1,%.0f,%d%n", (System.nanoTime() - start) / 1e6, size(index)));
+      }
+      for (int round = 1; round <= 3; round++) {
+        cold();
+        for (String cache : List.of("cold", "warm")) {
+          long start = System.nanoTime();
+          int found =
+              jdbc.queryForList("SELECT id FROM task WHERE related_property_id = ?", property)
+                  .size();
+          rows.append(
+              String.format(
+                  "%s,one-property,%s,%d,%.1f,%d%n",
+                  indexed, cache, round, (System.nanoTime() - start) / 1e6, found));
+        }
+      }
+      PerfReport.write("probe-property-tasks.csv", rows.toString());
     }
   }
 
