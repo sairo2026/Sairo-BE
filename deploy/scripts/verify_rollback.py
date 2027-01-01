@@ -30,6 +30,28 @@ def verify(result, revision, reviewed_config=""):
     return identity["imageDigest"]
 
 
+def lookup(result, revision):
+    if revision != REVISION or bool(MANIFEST) != bool(CONFIG):
+        raise ValueError("Inconsistent rollback pins")
+    images, failures = result["images"], result["failures"]
+    if images == [] and len(failures) == 1:
+        failure = failures[0]
+        if failure["failureCode"] != "ImageNotFound" or failure["imageId"] != {"imageTag": revision}:
+            raise ValueError("Rollback image lookup failed")
+        if MANIFEST:
+            raise ValueError("The reviewed rollback image is missing from the registry")
+        return "missing"
+    if MANIFEST:
+        verify(result, revision)
+        return "pinned"
+    if len(images) != 1:
+        raise ValueError("Missing or ambiguous rollback image")
+    return verify(result, revision, json.loads(images[0]["imageManifest"])["config"]["digest"])
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["lookup"]:
+        print(lookup(json.load(sys.stdin), sys.argv[2]))
+        sys.exit()
     digest = verify(json.load(sys.stdin), *sys.argv[1:3])
     print(f"Verified rollback image {REVISION} digest {digest}")

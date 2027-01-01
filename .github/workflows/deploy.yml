@@ -36,7 +36,7 @@ jobs:
       - name: Require the production change window
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 deploy/scripts/change_window.py --release --need-minutes 150 --step "require the production change window"
+        run: python3 deploy/scripts/change_window.py --release --need-minutes 160 --step "require the production change window"
 
       - name: Require reviewed rollback image before deployment
         run: |
@@ -153,7 +153,7 @@ jobs:
           [[ ! -e .github/compat-runtime-candidate-sha && ! -L .github/compat-runtime-candidate-sha ]]
           [[ "$ROLLBACK_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$(cat deploy/db-runtime/compat-runtime-sha)" == "$ROLLBACK_SHA" ]]
-          python3 deploy/scripts/change_window.py --release --need-minutes 135 --step "before isolated reconstruction"
+          python3 deploy/scripts/change_window.py --release --need-minutes 145 --step "before isolated reconstruction"
 
       - name: Checkout reviewed rollback source
         if: needs.package.outputs.rollback != ''
@@ -178,7 +178,7 @@ jobs:
       - name: Recheck the window before the deployment role
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 deploy/scripts/change_window.py --release --need-minutes 110 --step "recheck the window before the deployment role"
+        run: python3 deploy/scripts/change_window.py --release --need-minutes 120 --step "recheck the window before the deployment role"
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
@@ -207,23 +207,31 @@ jobs:
               --image-ids "imageTag=$ROLLBACK_SHA"
           }
           result="$(lookup)"
-          if jq -e '.images | length == 0' <<< "$result" >/dev/null; then
-            jq -e '.failures[0].failureCode == "ImageNotFound"' <<< "$result" >/dev/null
-            docker tag "sairo-be:$ROLLBACK_SHA" "$image"
-            python3 deploy/scripts/change_window.py --release --need-minutes 105 --step "guard Publish and verify"
-            unset GH_TOKEN
-            docker push "$image"
-            result="$(lookup)"
-            config="$(docker image inspect -f '{{.Id}}' "sairo-be:$ROLLBACK_SHA")"
-            python3 deploy/scripts/verify_rollback.py "$ROLLBACK_SHA" "$config" <<< "$result" >> "$GITHUB_STEP_SUMMARY"
-          else
-            python3 deploy/scripts/verify_rollback.py "$ROLLBACK_SHA" <<< "$result" >> "$GITHUB_STEP_SUMMARY"
-          fi
+          receipt="$(python3 deploy/scripts/verify_rollback.py lookup "$ROLLBACK_SHA" <<< "$result")"
+          case "$receipt" in
+            missing)
+              docker tag "sairo-be:$ROLLBACK_SHA" "$image"
+              python3 deploy/scripts/change_window.py --release --need-minutes 115 --step "guard Publish and verify"
+              unset GH_TOKEN
+              docker push "$image"
+              result="$(lookup)"
+              config="$(docker image inspect -f '{{.Id}}' "sairo-be:$ROLLBACK_SHA")"
+              python3 deploy/scripts/verify_rollback.py "$ROLLBACK_SHA" "$config" <<< "$result" >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            pinned)
+              python3 deploy/scripts/verify_rollback.py "$ROLLBACK_SHA" <<< "$result" >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            sha256:*)
+              bash deploy/scripts/compare-image.sh "sairo-be:$ROLLBACK_SHA" "${image%:*}@$receipt"
+              echo "Verified rollback image $ROLLBACK_SHA digest $receipt" >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            *) exit 1 ;;
+          esac
 
       - name: Recheck the window before publishing
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 deploy/scripts/change_window.py --release --need-minutes 100 --step "recheck the window before publishing"
+        run: python3 deploy/scripts/change_window.py --release --need-minutes 110 --step "recheck the window before publishing"
 
       - name: Publish verified candidate image
         env:
@@ -241,14 +249,17 @@ jobs:
           config="$(docker image inspect -f '{{.Id}}' "$local_image")"
           [[ "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$local_image")" == "$IMAGE_TAG" ]]
           result="$(lookup_candidate)"
-          receipt="$(python3 deploy/scripts/verify_candidate.py lookup "$IMAGE_TAG" "$config" <<< "$result")"
+          receipt="$(python3 deploy/scripts/verify_candidate.py lookup "$IMAGE_TAG" <<< "$result")"
+          image="$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
           if [[ "$receipt" == missing ]]; then
-            image="$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
             docker tag "$local_image" "$image"
-            python3 deploy/scripts/change_window.py --release --need-minutes 90 --step "guard Build and push"
+            python3 deploy/scripts/change_window.py --release --need-minutes 100 --step "guard Build and push"
             unset GH_TOKEN
             docker push "$image"
             result="$(lookup_candidate)"
+          else
+            bash deploy/scripts/compare-image.sh "$local_image" "${image%:*}@$receipt"
+            config="$(docker image inspect -f '{{.Id}}' "${image%:*}@$receipt")"
           fi
           python3 deploy/scripts/verify_candidate.py verify "$IMAGE_TAG" "$config" <<< "$result"
 

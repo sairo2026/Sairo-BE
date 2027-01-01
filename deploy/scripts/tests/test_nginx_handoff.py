@@ -40,8 +40,10 @@ def render(app, ops, maintenance, revision):
 
 def validate_and_reload(work, conf, maintenance):
     text = SOURCE.read_text(encoding="utf-8")
-    start = text.index("nginx_validate_and_reload() {")
-    validate = text[start:text.index("\n}\n",start)+3]
+    validate = ""
+    for name in ("nginx_route_marker() {", "nginx_validate_and_reload() {"):
+        start = text.index(name)
+        validate += text[start:text.index("\n}\n", start) + 3]
     code = """
 set -eu
 NGINX_UPSTREAM_CONF="$1"

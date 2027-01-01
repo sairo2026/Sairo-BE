@@ -30,6 +30,16 @@ class CandidateTest(unittest.TestCase):
             with self.subTest(revision=revision), self.assertRaises(ValueError):
                 check(data, revision, config, True)
 
+    def test_lookup_reports_the_existing_digest_for_a_content_comparison(self):
+        data = found()
+        digest = data["images"][0]["imageId"]["imageDigest"]
+        self.assertEqual(check(data, SHA, None, True), digest)
+        with self.assertRaises(ValueError):
+            check(data, SHA, None)
+        data["images"][0]["imageManifest"] += " "
+        with self.assertRaises(ValueError):
+            check(data, SHA, None, True)
+
     def test_unknown_responses_do_not_authorize_a_push(self):
         for data in [{"images": [], "failures": []}, {"images": [], "failures": [MISS, MISS]},
                      {"images": [], "failures": [dict(MISS, failureCode="AccessDenied")]},
@@ -60,6 +70,9 @@ class CandidateTest(unittest.TestCase):
         self.assertLess(steps.index("verify_candidate.py lookup"), steps.index("docker push"))
         self.assertLess(steps.rindex("          fi\n"), steps.index("verify_candidate.py verify"))
         self.assertIn('if [[ "$receipt" == missing ]]', steps)
+        existing = steps[steps.rindex("          else\n"):steps.rindex("          fi\n")]
+        self.assertIn('compare-image.sh "$local_image" "${image%:*}@$receipt"', existing)
+        self.assertNotIn("docker push", existing)
 
 
 if __name__ == "__main__":

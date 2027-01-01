@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import datetime as dt
+import re
 import sys
 import tempfile
 import unittest
@@ -78,31 +79,100 @@ class ReleaseWindowTests(unittest.TestCase):
         self.created = at(2027, 1, 1, 0)
         self.run = dict(id=123, run_attempt=1, status="in_progress", event="push",
                         head_branch="main", head_sha=self.sha,
+                        path=".github/workflows/deploy.yml",
                         head_repository=dict(full_name=self.repo), created_at="2026-12-31T15:00:00Z")
         self.commit = dict(sha=self.sha, parents=[dict(sha=self.base), dict(sha="3" * 40)])
 
-    def check(self, *, event=None, env=None, commit=None, run=None, total=1, checkout=None):
-        def api(url):
-            if url == "commits/main":
-                return {**self.commit, **(commit or {})}
-            self.assertEqual(url, f"actions/workflows/deploy.yml/runs?head_sha={self.sha}&event=push&per_page=2")
-            return dict(total_count=total, workflow_runs=[{**self.run, **(run or {})}])
-        return change_window.check_run({**self.env, **(env or {})}, {**self.event, **(event or {})},
-                                       api, checkout or self.sha)
+    def check(self, *, event=None, env=None, commit=None, run=None, listed=(123,), checkout=None, replies=None):
+        replies = {key: list(value) for key, value in (replies or {}).items()}
+        self.asked = []
 
-    def test_only_initial_current_merge_is_eligible(self):
+        def api(url):
+            self.asked.append(url)
+            kind = ("main" if url == "commits/main" else "run" if url == "actions/runs/123" else "list")
+            if kind == "list":
+                self.assertEqual(
+                    url, f"actions/workflows/deploy.yml/runs?head_sha={self.sha}&event=push&per_page=5")
+            if replies.get(kind):
+                reply = replies[kind].pop(0)
+                if isinstance(reply, Exception):
+                    raise reply
+            else:
+                reply = {}
+            if kind == "main":
+                return {**self.commit, **(commit or {}), **reply}
+            if kind == "run":
+                return {**self.run, **(run or {}), **reply}
+            return {**dict(total_count=len(listed), workflow_runs=[dict(id=value) for value in listed]), **reply}
+
+        self.pauses = []
+        return change_window.check_run({**self.env, **(env or {})}, {**self.event, **(event or {})},
+                                       api, checkout or self.sha, self.pauses.append)
+
+    def test_only_current_merge_is_eligible(self):
         self.assertEqual(self.check(), self.created)
+        self.assertEqual(self.pauses, [])
         for kwargs in (
-            dict(env=dict(GITHUB_RUN_ATTEMPT="2")), dict(run=dict(run_attempt=2)),
+            dict(env=dict(GITHUB_RUN_ATTEMPT="4"), run=dict(run_attempt=4)), dict(run=dict(run_attempt=2)),
+            dict(env=dict(GITHUB_RUN_ATTEMPT="2")), dict(env=dict(GITHUB_RUN_ATTEMPT="0")),
             dict(env=dict(GITHUB_EVENT_NAME="workflow_dispatch")), dict(event=dict(forced=True)),
             dict(event=dict(created=True)), dict(run=dict(head_branch="dev")),
             dict(run=dict(head_repository=dict(full_name="example/fork"))),
-            dict(run=dict(status="completed")), dict(run=dict(id=999)), dict(total=2),
-            dict(total=0), dict(checkout=self.base), dict(commit=dict(sha=self.base)),
+            dict(run=dict(path=".github/workflows/other.yml")), dict(run=dict(head_sha=self.base)),
+            dict(run=dict(status="completed")), dict(run=dict(id=999)), dict(listed=(123, 124)),
+            dict(listed=(124,)), dict(checkout=self.base), dict(commit=dict(sha=self.base)),
+            dict(commit=dict(sha="4" * 40)),
             dict(commit=dict(parents=[])), dict(event=dict(before="f" * 40)),
         ):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 self.check(**kwargs)
+
+    def test_rerun_of_the_same_merge_keeps_the_original_start(self):
+        for attempt in (2, 3):
+            self.assertEqual(
+                self.check(env=dict(GITHUB_RUN_ATTEMPT=str(attempt)), run=dict(run_attempt=attempt)), self.created)
+
+    def test_late_answers_from_github_do_not_refuse_a_normal_merge(self):
+        self.assertEqual(self.check(listed=()), self.created)
+        self.assertEqual(self.check(replies=dict(
+            run=[OSError("503"), dict(status="queued"), {}],
+            main=[dict(sha=self.base, parents=[]), OSError("timeout"), {}])), self.created)
+        self.assertEqual(self.pauses, [5, 5, 5, 5])
+        self.assertEqual(self.asked.count("actions/runs/123"), 3)
+        self.assertEqual(self.asked.count("commits/main"), 3)
+        with self.assertRaises(OSError):
+            self.check(replies=dict(run=[OSError("503")] * 6))
+        self.assertEqual(len(self.pauses), 5)
+        with self.assertRaises(ValueError):
+            self.check(replies=dict(main=[dict(sha=self.base)] * 6))
+
+    def test_rehearsal_never_runs_on_main_and_never_replaces_the_release_check(self):
+        for name, ref, event in (("main", "refs/heads/main", "push"), ("manual", "refs/heads/x", "workflow_dispatch")):
+            with self.subTest(name=name), mock.patch.dict(
+                change_window.os.environ, dict(GITHUB_REF=ref, GITHUB_EVENT_NAME=event)
+            ), mock.patch.object(change_window, "fetch") as fetch:
+                self.assertEqual(change_window.main(["--need-minutes", "1", "--step", "test", "--rehearse"]), 1)
+                fetch.assert_not_called()
+        root = Path(__file__).resolve().parents[3]
+        deploy = (root / ".github/workflows/deploy.yml").read_text(encoding="utf8")
+        rehearsal = (root / ".github/workflows/release-rehearsal.yml").read_text(encoding="utf8")
+        self.assertNotIn("--rehearse", deploy)
+        self.assertNotIn("--release", rehearsal)
+        for forbidden in ("id-token", "aws-actions", "amazonaws", "secrets."):
+            self.assertNotIn(forbidden, rehearsal)
+        steps = re.findall(r'--release (--need-minutes \d+) --step "([^"]+)"', deploy)
+        self.assertEqual(len(steps), 6)
+        for minutes, step in steps:
+            with self.subTest(step=step):
+                self.assertTrue(f'--rehearse {minutes} --step "{step}"' in rehearsal
+                                or f'"{minutes.split()[1]}:{step}"' in rehearsal)
+        for command in (
+            "verify-runtime-sources.sh", "package-digest.sh candidate", "package-digest.sh fallback",
+            'rebuild-package.sh "$GITHUB_SHA" "$EXPECTED"', 'rebuild-package.sh "$ROLLBACK_SHA" "$FALLBACK"',
+            "compare-image.sh",
+        ):
+            self.assertIn(command, deploy)
+            self.assertIn(command, rehearsal)
 
     def test_expiry_is_independent_from_the_daily_rule(self):
         require = change_window.require_release_window

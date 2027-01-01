@@ -9,6 +9,7 @@ import urllib.request
 import json
 import os
 import re
+import time
 from pathlib import Path
 from verified_tree import fetch, git
 
@@ -53,33 +54,64 @@ APPROVAL_START = dt.datetime(2027, 1, 1, tzinfo=KST)
 APPROVAL_END = dt.datetime(2027, 1, 3, 7, tzinfo=KST)
 
 
-def check_run(env, event, api, checkout):
-    sha = env["GITHUB_SHA"]
-    run_id = env["GITHUB_RUN_ID"]
+MAX_ATTEMPTS = 3
+API_TRIES = 6
+API_WAIT_SECONDS = 5
+
+
+def ask(api, path, ready, pause=time.sleep):
+    answer = None
+    for attempt in range(API_TRIES):
+        if attempt:
+            pause(API_WAIT_SECONDS)
+        try:
+            answer = api(path)
+        except OSError:
+            if attempt == API_TRIES - 1:
+                raise
+            continue
+        if ready(answer):
+            break
+    if answer is None:
+        raise ValueError("no answer")
+    return answer
+
+
+def current_run(env, api, workflow, pause):
+    run_id, attempt = env["GITHUB_RUN_ID"], env["GITHUB_RUN_ATTEMPT"]
     repo = env["GITHUB_REPOSITORY"]
+    if not (re.fullmatch(r"[1-9][0-9]*", run_id) and re.fullmatch(r"[1-9][0-9]*", attempt)
+            and int(attempt) <= MAX_ATTEMPTS and repo.lower() == "sairo2026/sairo-be"):
+        raise ValueError("unexpected run")
+    run = ask(api, f"actions/runs/{run_id}",
+              lambda run: run["status"] == "in_progress" and run["run_attempt"] == int(attempt), pause)
+    if not (
+        str(run["id"]) == run_id and run["run_attempt"] == int(attempt)
+        and run["status"] == "in_progress" and run["event"] == "push"
+        and run["path"].split("@")[0] == f".github/workflows/{workflow}"
+        and run["head_branch"] == env["GITHUB_REF"].removeprefix("refs/heads/")
+        and run["head_sha"] == env["GITHUB_SHA"]
+        and run["head_repository"]["full_name"].lower() == repo.lower()
+    ):
+        raise ValueError("stale or different execution")
+    return run
+
+
+def check_run(env, event, api, checkout, pause=time.sleep):
+    sha = env["GITHUB_SHA"]
     if not (
         re.fullmatch(r"[0-9a-f]{40}", sha)
-        and re.fullmatch(r"[1-9][0-9]*", run_id)
-        and repo.lower() == "sairo2026/sairo-be"
-        and env["GITHUB_RUN_ATTEMPT"] == "1"
         and env["GITHUB_EVENT_NAME"] == "push"
         and env["GITHUB_REF"] == event["ref"] == "refs/heads/main"
         and event["after"] == checkout == sha
         and event["forced"] is False and event["deleted"] is False and event["created"] is False
     ):
-        raise ValueError("not the initial main push")
-    data = api(f"actions/workflows/deploy.yml/runs?head_sha={sha}&event=push&per_page=2")
-    if data["total_count"] != 1 or len(data["workflow_runs"]) != 1:
-        raise ValueError("missing or duplicate deployment")
-    run = data["workflow_runs"][0]
-    if not (
-        str(run["id"]) == run_id and run["run_attempt"] == 1
-        and run["status"] == "in_progress" and run["event"] == "push"
-        and run["head_branch"] == "main" and run["head_sha"] == sha
-        and run["head_repository"]["full_name"].lower() == repo.lower()
-    ):
-        raise ValueError("stale or different execution")
-    current = api("commits/main")
+        raise ValueError("not a main push")
+    run = current_run(env, api, "deploy.yml", pause)
+    data = ask(api, f"actions/workflows/deploy.yml/runs?head_sha={sha}&event=push&per_page=5", lambda _: True, pause)
+    if any(str(other["id"]) != env["GITHUB_RUN_ID"] for other in data["workflow_runs"]) or data["total_count"] > 1:
+        raise ValueError("duplicate deployment")
+    current = ask(api, "commits/main", lambda commit: commit["sha"] != event["before"], pause)
     if (current["sha"] != sha or len(current["parents"]) != 2
             or current["parents"][0]["sha"] != event["before"]):
         raise ValueError("unexpected merge or changed main")
@@ -115,12 +147,31 @@ def release_time(need):
     return clocks
 
 
+def rehearse():
+    if os.environ["GITHUB_REF"] == "refs/heads/main" or os.environ["GITHUB_EVENT_NAME"] != "push":
+        raise ValueError("a rehearsal never runs on main")
+    require_split_apply(Path.cwd())
+    current_run(os.environ, fetch, "release-rehearsal.yml", time.sleep)
+    ask(fetch, "commits/main", lambda commit: len(commit["parents"]) > 0)
+    return trusted_clocks(remote_time(), dt.datetime.now(dt.timezone.utc))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--need-minutes", type=int, required=True)
     parser.add_argument("--step", required=True)
-    parser.add_argument("--release", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--release", action="store_true")
+    mode.add_argument("--rehearse", action="store_true")
     args = parser.parse_args(argv)
+    if args.rehearse:
+        try:
+            rehearse()
+        except Exception as error:
+            print(f"::error::{args.step} rehearsal failed: {type(error).__name__}: {error}")
+            return 1
+        print(f"{args.step} rehearsed, this run cannot publish")
+        return 0
     try:
         if args.need_minutes < 1:
             raise ValueError("a positive budget is required")
