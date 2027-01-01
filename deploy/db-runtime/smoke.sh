@@ -986,6 +986,7 @@ same_when_repeated() {
 run_step() {
     migrator < "$workdir/$1"
 }
+"${compose[@]}" stop -t 60 member operator
 if [[ -n "$added_versions" ]]; then
     migrator -c 'CREATE TABLE public.boundary_repeat_probe (id int)'
     migrator -c 'INSERT INTO public.boundary_repeat_probe VALUES (1)'
@@ -1016,6 +1017,7 @@ for version in $added_versions; do
     done
     expect_sql t migrator < "$workdir/verify-v$version.sql"
 done
+"${compose[@]}" start member operator
 for target in '150 ix_task_source' '151 ix_contract_fee_due' '154 ix_task_office_high_todo'; do
     read -r version index <<<"$target"
     [[ " $added_versions " == *" $version "* ]] || continue
