@@ -54,6 +54,10 @@ jobs:
             com.sairo.be.domain.migration.*
             com.sairo.be.domain.home.*
             com.sairo.be.domain.task.*
+            com.sairo.be.domain.legal.seed.*
+            *QueryPlan*
+            *Flyway*
+            *MigrationTest*
             com.sairo.be.global.support.*
             com.sairo.be.global.web.*
             *SensitiveData*
