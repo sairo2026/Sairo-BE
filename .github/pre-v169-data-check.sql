@@ -1,8 +1,8 @@
 -- 읽기 전용. V132에서 V169로 올리기 전에 한 번 돌린다. V132에서만 쓴다. 건수와 표 크기만 나온다.
--- 표 주인인 마이그레이션 계정으로 돌린다. 다른 계정이면 표를 읽지 못하거나 D 항목이 덜 세진다.
+-- 표 주인인 마이그레이션 계정으로 돌린다. 다른 계정이면 표를 읽지 못할 수 있다.
 -- A, B, C가 모두 0이어야 한다. A5만 예외로, 이미 만든 색인이 있으면 정의를 따로 견준다.
 -- C는 V132에서도 지켜지던 값이다. 어긋나 있으면 마이그레이션이 끝난 뒤 split-apply.sh가 멈추고 스스로 고치지 않는다.
--- D는 잠금에 걸릴 거래다. 0이 아니면 그 거래가 끝난 뒤 다시 돌린다. E는 자동으로 고치므로 멈추지 않는다.
+-- D는 잠금에 걸릴 거래다. 시작 직전에 다시 보고, 0이 아니면 그 거래가 끝난 뒤 다시 돌린다. E는 자동으로 고치므로 멈추지 않는다.
 -- 마지막 줄에 end reached가 없으면 결과를 쓰지 않는다.
 BEGIN TRANSACTION READ ONLY;
 SET LOCAL statement_timeout = '60s';
@@ -49,9 +49,6 @@ WITH history AS (
             UNION ALL
             SELECT office_id, active_delta, no_relation_delta FROM public.customer_summary_delta) s
      GROUP BY 1
-), sessions AS (
-    SELECT * FROM pg_stat_activity
-     WHERE datname = current_database() AND pid <> pg_backend_pid()
 ), checks (ord, item, n) AS (
     SELECT 1, 'A1 실패한 마이그레이션 이력', failed FROM history
     UNION ALL
@@ -137,8 +134,8 @@ WITH history AS (
     SELECT 12, 'A12 V148과 같은 계약 색인이 다른 이름으로 있음', count(*)
       FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
      WHERE i.indrelid = 'public.contract'::regclass AND c.relname <> 'ix_contract_active_office_count'
-       AND pg_get_indexdef(i.indexrelid) = format('CREATE INDEX %I ON public.contract USING btree (office_id)'
-             || ' WHERE (duplicate_excluded_at IS NULL)', c.relname)
+       AND NOT i.indisunique AND pg_get_indexdef(i.indexrelid)
+           LIKE '% ON public.contract USING btree (office\_id) WHERE (duplicate\_excluded\_at IS NULL)'
     UNION ALL
     SELECT 13, 'A13 쓸 수 없는 상태의 색인', count(*)
       FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
@@ -215,12 +212,6 @@ WITH history AS (
     UNION ALL
     SELECT 40, 'D1 준비만 된 거래', count(*) FROM pg_prepared_xacts WHERE database = current_database()
     UNION ALL
-    SELECT 41, 'D2 3초 넘게 열린 거래', count(*) FROM sessions WHERE xact_start < now() - interval '3 seconds'
-    UNION ALL
-    SELECT 42, 'D3 20초 넘게 열린 거래', count(*) FROM sessions WHERE xact_start < now() - interval '20 seconds'
-    UNION ALL
-    SELECT 43, 'D4 권한이 없어 볼 수 없는 접속', count(*) FROM sessions WHERE query = '<insufficient privilege>'
-    UNION ALL
     SELECT 50, 'E1 고객의 역할 표시가 관계와 다름 (V101)', count(*) FROM public.customer c
      WHERE c.has_role_relation IS DISTINCT FROM (
               EXISTS (SELECT FROM public.customer_demand_condition d WHERE d.customer_id = c.id)
@@ -247,6 +238,30 @@ SELECT relname AS "표", greatest(reltuples, 0)::bigint AS "어림 행 수",
               'visit_contact_record', 'visit_coordination', 'visit_property_apply_grant', 'visit_request',
               'visit_schedule_item', 'work_share')
  ORDER BY pg_total_relation_size(oid) DESC, relname;
+
+-- D2와 D3은 누구나 볼 수 있는 pg_locks를 5초 간격으로 두 번 본다. 같은 거래가 두 번 다 보이면 센다. 거래 시작 시각은 쓰지 않는다.
+-- D2는 public의 어느 표든 잠금을 쥔 거래다. 마이그레이션과 권한 적용을 막는다.
+-- D3은 잠금이 없어도 열려 있는 거래까지 모두다. 색인을 만드는 단계를 기다리게 할 수 있다.
+SELECT length(set_config('sairo.before', coalesce((
+    SELECT string_agg(DISTINCT virtualtransaction, ',') FROM pg_locks
+     WHERE pid <> pg_backend_pid() AND virtualtransaction <> '-1/0'), ''), true)) >= 0 AS "첫 번째 봄";
+
+SELECT pg_sleep(5);
+
+WITH kept AS (
+    SELECT l.pid, l.virtualtransaction,
+           bool_or(l.locktype = 'relation' AND c.oid IS NOT NULL) AS holds_relation
+      FROM pg_locks l
+      JOIN pg_stat_activity a ON a.pid = l.pid AND a.datname = current_database()
+      LEFT JOIN pg_class c ON c.oid = l.relation AND l.database = a.datid AND c.relkind IN ('r', 'p')
+                          AND c.relnamespace = 'public'::regnamespace
+     WHERE l.pid <> pg_backend_pid()
+       AND l.virtualtransaction = ANY (string_to_array(current_setting('sairo.before'), ','))
+     GROUP BY 1, 2
+)
+SELECT 'D2 5초 넘게 표 잠금을 쥔 다른 거래' AS "항목", count(*) FILTER (WHERE holds_relation) AS "건수" FROM kept
+UNION ALL
+SELECT 'D3 5초 넘게 열려 있는 다른 거래', count(*) FROM kept;
 
 SELECT 'end reached', now();
 

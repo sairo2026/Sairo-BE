@@ -23,6 +23,13 @@ jobs:
             postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193
           for i in $(seq 1 30); do pg_isready -q && break; sleep 1; done
           sleep 2
+          psql -X -q -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE mig LOGIN NOINHERIT PASSWORD 'synthetic';
+          CREATE ROLE member LOGIN NOINHERIT PASSWORD 'synthetic';
+          ALTER DATABASE sairo OWNER TO mig;
+          CREATE EXTENSION pgcrypto;
+          SQL
+          export PGUSER=mig
           git worktree add --detach "$RUNNER_TEMP/old" c5d3b4d84199eb1ed2e3afc37f32a50d40fecb22
           psql -X -q -v ON_ERROR_STOP=1 -c "CREATE TABLE public.flyway_schema_history (installed_rank serial PRIMARY KEY, version text, script text, success boolean)"
           for file in $(ls "$RUNNER_TEMP/old/src/main/resources/db/migration" | sort -V); do
@@ -33,7 +40,7 @@ jobs:
           done
           psql -X -q -c "COMMENT ON TABLE public.flyway_schema_history IS 'sairo-split-grants-through=132'"
       - name: Empty V132 database
-        run: psql -X -v ON_ERROR_STOP=1 -f .github/pre-v169-data-check.sql
+        run: PGUSER=mig psql -X -v ON_ERROR_STOP=1 -f .github/pre-v169-data-check.sql
       - run: docker exec -e PGPASSWORD=synthetic pg pg_dump -U postgres -d sairo --schema-only --no-owner --no-privileges > v132.sql
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -63,6 +70,10 @@ jobs:
           CREATE ROLE other_owner;
           ALTER TABLE contract_fee OWNER TO other_owner;
           SQL
-          (echo "BEGIN; SELECT 1;"; sleep 40) | psql -X -q >/dev/null &
-          sleep 22
-          psql -X -v ON_ERROR_STOP=1 -f .github/pre-v169-data-check.sql
+          psql -X -q -c "GRANT SELECT ON public.customer TO member"
+          (echo "BEGIN; SELECT count(*) FROM public.customer;"; sleep 40) | PGUSER=member psql -X -q >/dev/null &
+          (echo "BEGIN; SELECT 1;"; sleep 40) | PGUSER=member psql -X -q >/dev/null &
+          (for i in $(seq 1 60); do echo "SELECT count(*) FROM public.customer;"; sleep 0.3; done) | PGUSER=member psql -X -q >/dev/null &
+          sleep 3
+          PGUSER=mig psql -X -v ON_ERROR_STOP=1 -f .github/pre-v169-data-check.sql
+          PGUSER=mig psql -X -c "SELECT usename, xact_start IS NULL AS hidden, query FROM pg_stat_activity WHERE datname = 'sairo'"
