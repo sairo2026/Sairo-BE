@@ -120,6 +120,7 @@ class OfficeMembershipLockOrderTest {
         quota,
         publisher,
         mock(MemberDevicePurge.class),
+        new InvitationPrivacy(false),
         jdbcClient,
         CLOCK);
   }
@@ -192,6 +193,7 @@ class OfficeMembershipLockOrderTest {
             handover,
             mock(OfficeWriteRestriction.class),
             mock(InternalTestOfficeMembers.class),
+            new InvitationPrivacy(false),
             "http://localhost");
     when(repository.lock(TARGET)).thenReturn(Optional.empty());
     catchThrowable(() -> service.approve(owner, TARGET));
@@ -282,6 +284,7 @@ class OfficeMembershipLockOrderTest {
             handover,
             mock(OfficeWriteRestriction.class),
             mock(InternalTestOfficeMembers.class),
+            new InvitationPrivacy(false),
             "http://localhost");
     catchThrowable(
         () ->

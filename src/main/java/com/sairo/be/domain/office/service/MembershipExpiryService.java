@@ -7,6 +7,7 @@ import com.sairo.be.domain.office.repository.MembershipRecordRepository.Row;
 import com.sairo.be.domain.office.repository.OfficeMembershipHistoryRepository;
 import com.sairo.be.domain.office.repository.OfficeMembershipHistoryRepository.Actor;
 import com.sairo.be.global.port.NotificationPublisher;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
@@ -21,16 +22,19 @@ public class MembershipExpiryService {
   private final MembershipRecordRepository repository;
   private final OfficeMembershipHistoryRepository historyRepository;
   private final NotificationPublisher notificationPublisher;
+  private final OfficeMembershipLock officeLock;
   private final Clock clock;
 
   public MembershipExpiryService(
       MembershipRecordRepository repository,
       OfficeMembershipHistoryRepository historyRepository,
       NotificationPublisher notificationPublisher,
+      OfficeMembershipLock officeLock,
       Clock clock) {
     this.repository = repository;
     this.historyRepository = historyRepository;
     this.notificationPublisher = notificationPublisher;
+    this.officeLock = officeLock;
     this.clock = clock;
   }
 
@@ -39,6 +43,7 @@ public class MembershipExpiryService {
     Instant now = clock.instant();
     List<Row> overdue =
         repository.pendingOlderThan(now.minus(MembershipRules.REQUEST_VALIDITY), now);
+    officeLock.lockExclusiveAll(overdue.stream().map(Row::officeId).toList());
     int expired = 0;
     for (Row candidate : overdue) {
       Row row = repository.lock(candidate.id()).orElse(null);

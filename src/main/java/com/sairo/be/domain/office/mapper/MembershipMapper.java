@@ -59,6 +59,7 @@ public final class MembershipMapper {
         row.officeId(),
         TimeRules.toDisplayOffset(row.createdAt()),
         TimeRules.toDisplayOffset(row.updatedAt()),
-        row.version());
+        row.version(),
+        null);
   }
 }

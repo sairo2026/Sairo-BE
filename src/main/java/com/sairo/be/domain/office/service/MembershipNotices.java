@@ -1,9 +1,12 @@
 package com.sairo.be.domain.office.service;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.port.MailSender.MailMessage;
 import com.sairo.be.global.support.KoreanParticles;
 
 final class MembershipNotices {
+
+  private static final String INVITATION_EVENT = "OFFICE_MEMBERSHIP_INVITATION";
 
   private MembershipNotices() {}
 
@@ -16,6 +19,29 @@ final class MembershipNotices {
 
   static String invitation(String officeName, OfficeMembershipRole role) {
     return officeName + " 사무소가 " + joinRoleWithEuro(role) + " 초대했습니다. 초대를 확인하고 수락해 주세요.";
+  }
+
+  static MailMessage invitationMail(String email, String officeName, String frontendBaseUrl) {
+    return new MailMessage(
+            email,
+            "[사이로] " + officeName + " 사무소에서 초대를 보냈습니다",
+            officeName
+                + " 사무소가 구성원으로 초대했습니다. 로그인한 뒤 "
+                + frontendBaseUrl
+                + "/memberships 에서 "
+                + MembershipRules.INVITATION_VALIDITY.toDays()
+                + "일 안에 수락해 주세요. 이 메일을 받은 주소로 로그인하는 계정에서만 초대가 보입니다.")
+        .withEventCode(INVITATION_EVENT);
+  }
+
+  static MailMessage invitationBlockedMail(String email, String officeName) {
+    return new MailMessage(
+            email,
+            "[사이로] " + officeName + " 사무소의 초대를 지금은 받을 수 없습니다",
+            officeName
+                + " 사무소가 구성원으로 초대했지만, 이미 참여 중이거나 확인을 기다리는 사무소가 있어 이 초대를 받을 수 없습니다."
+                + " 이 내용은 초대한 사무소에 알리지 않았습니다. 원하지 않는 초대라면 이 메일을 무시해 주세요.")
+        .withEventCode(INVITATION_EVENT);
   }
 
   static String suspended(String officeName) {

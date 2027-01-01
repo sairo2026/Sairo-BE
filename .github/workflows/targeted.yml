@@ -53,22 +53,15 @@ jobs:
         env:
           TARGETED_TESTS: |
             *domain.auth.*
-            *global.web.*
-            *global.error.*
-            *RedisAuthenticated*
+            *domain.office.*
+            *domain.legal.*
+            *OpsLaunch*
             *V13UpgradeTest
-            *TermsCatalog*
-            *DeletionSingleTransaction*
-            *LegalRetentionBatch*
-            *OpsStepUp*
             *OpenApiDocumentationTest
             *ArchitectureConventionTest
-            *ResponseCacheControlIntegrationTest
-            *SecurityHeadersTest
-            *MembershipIntegrationTest
-            *OfficeRegistrationIntegrationTest
-            *RuntimeSchema*
+            *global.security.*
             *Migration*Test
+            *ResponseCacheControlIntegrationTest
         run: |
           set -euo pipefail
           args=()

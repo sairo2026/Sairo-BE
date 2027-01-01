@@ -14,10 +14,12 @@ import com.sairo.be.domain.office.dto.response.MembershipResultResponse;
 import com.sairo.be.domain.office.dto.response.MembershipRoleUpdateResponse;
 import com.sairo.be.domain.office.dto.response.MembershipStatusResponse;
 import com.sairo.be.domain.office.dto.response.OfficeSearchItemResponse;
+import com.sairo.be.domain.office.service.InvitationPrivacy;
 import com.sairo.be.domain.office.service.MemberWorkStatusService;
 import com.sairo.be.domain.office.service.MembershipAdminService;
 import com.sairo.be.domain.office.service.MembershipApplicationService;
 import com.sairo.be.domain.office.service.MembershipDecisionService;
+import com.sairo.be.domain.office.service.MembershipInvitationService;
 import com.sairo.be.domain.office.service.OfficeSearchService;
 import com.sairo.be.domain.office.service.WorkHandoverCommandService;
 import com.sairo.be.global.security.StaffPrincipal;
@@ -59,6 +61,8 @@ public class MembershipController {
   private final OfficeSearchService searchService;
   private final MembershipApplicationService applicationService;
   private final MembershipDecisionService decisionService;
+  private final MembershipInvitationService invitationService;
+  private final InvitationPrivacy invitationPrivacy;
   private final MembershipAdminService adminService;
   private final WorkHandoverCommandService workHandoverService;
   private final MemberWorkStatusService workStatusService;
@@ -67,12 +71,16 @@ public class MembershipController {
       OfficeSearchService searchService,
       MembershipApplicationService applicationService,
       MembershipDecisionService decisionService,
+      MembershipInvitationService invitationService,
+      InvitationPrivacy invitationPrivacy,
       MembershipAdminService adminService,
       WorkHandoverCommandService workHandoverService,
       MemberWorkStatusService workStatusService) {
     this.searchService = searchService;
     this.applicationService = applicationService;
     this.decisionService = decisionService;
+    this.invitationService = invitationService;
+    this.invitationPrivacy = invitationPrivacy;
     this.adminService = adminService;
     this.workHandoverService = workHandoverService;
     this.workStatusService = workStatusService;
@@ -237,7 +245,9 @@ public class MembershipController {
   public MembershipInvitationResponse invite(
       @Valid @RequestBody MembershipInviteRequest request,
       @AuthenticationPrincipal StaffPrincipal principal) {
-    return decisionService.invite(principal, request);
+    return invitationPrivacy.enabled()
+        ? invitationService.invite(principal, request)
+        : decisionService.invite(principal, request);
   }
 
   @Operation(summary = "초대 취소")

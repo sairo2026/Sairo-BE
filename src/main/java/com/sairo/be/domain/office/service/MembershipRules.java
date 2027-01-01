@@ -46,6 +46,12 @@ final class MembershipRules {
     }
   }
 
+  static boolean awaitsAcceptance(Row row) {
+    return row.requestSource() == OfficeRequestSource.INVITE
+        && row.status() == OfficeMembershipStatus.PENDING
+        && row.invitationAcceptedAt() == null;
+  }
+
   static boolean isGenericStaff(String role) {
     return role == null || role.isBlank() || "STAFF".equals(role.strip());
   }
