@@ -130,6 +130,7 @@ public class OpsBillingService {
   private final TransactionTemplate transactionTemplate;
   private final Clock clock;
   private final boolean heldOrderReleaseEnabled;
+  private final boolean heldAutoChargeReleaseEnabled;
 
   public OpsBillingService(
       OpsBillingRepository billing,
@@ -145,7 +146,9 @@ public class OpsBillingService {
       BillingChargeService charges,
       TransactionTemplate transactionTemplate,
       Clock clock,
-      @Value("${sairo.billing.held-order-release-enabled:false}") boolean heldOrderReleaseEnabled) {
+      @Value("${sairo.billing.held-order-release-enabled:false}") boolean heldOrderReleaseEnabled,
+      @Value("${sairo.billing.held-auto-charge-release-enabled:false}")
+          boolean heldAutoChargeReleaseEnabled) {
     this.billing = billing;
     this.refunds = refunds;
     this.legalWithdrawals = legalWithdrawals;
@@ -160,6 +163,7 @@ public class OpsBillingService {
     this.transactionTemplate = transactionTemplate;
     this.clock = clock;
     this.heldOrderReleaseEnabled = heldOrderReleaseEnabled;
+    this.heldAutoChargeReleaseEnabled = heldAutoChargeReleaseEnabled;
   }
 
   // 청구서
@@ -766,10 +770,17 @@ public class OpsBillingService {
             ErrorCode.PAYMENT_VERIFYING,
             Map.of("reason", "RELEASE_DISABLED", "reasonText", "보류한 결제의 해소를 아직 열지 않았습니다."));
       }
+      transactionTemplate.executeWithoutResult(status -> requireNoAutomaticCharge(held.get()));
       charges.requireReleasable(held.get());
     }
     return transactionTemplate.execute(
         status -> resolveLocked(operatorId, assignee, entryId, body, held, openEntries));
+  }
+
+  private void requireNoAutomaticCharge(HeldChargeOrders.Order order) {
+    if (!heldAutoChargeReleaseEnabled) {
+      charges.requireNoAutomaticCharge(order);
+    }
   }
 
   private ReconciliationResolveResponse resolveLocked(
@@ -779,6 +790,7 @@ public class OpsBillingService {
       ReconciliationResolveRequest body,
       Optional<HeldChargeOrders.Order> held,
       List<Long> openEntries) {
+    held.ifPresent(this::requireNoAutomaticCharge);
     String previousReason = held.map(order -> charges.release(order, openEntries)).orElse(null);
     ReconciliationRow entry = billing.lockEntry(entryId).orElseThrow(OpsBillingService::notFound);
     requireResolvable(entry, operatorId, body);

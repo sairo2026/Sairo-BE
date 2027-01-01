@@ -5,14 +5,23 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionService.StoredContract;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class LaunchPaidPromotionStatementGoldenTest {
 
   private static final String NOTICE = LaunchPaidPromotionService.CANCELLATION_REFUND_NOTICE;
 
   private static StoredContract contract(int freeMonths) {
+    Instant firstPayment = Instant.parse("2026-12-20T01:00:00Z");
+    return contract(freeMonths, firstPayment, BillingPeriods.boundary(firstPayment, 4));
+  }
+
+  private static StoredContract contract(int freeMonths, Instant firstPayment, Instant freeEnd) {
     return new StoredContract(
         UUID.fromString("00000000-0000-0000-0000-000000000001"),
         1L,
@@ -32,9 +41,9 @@ class LaunchPaidPromotionStatementGoldenTest {
         "x",
         "x",
         Instant.parse("2026-12-19T01:00:00Z"),
-        Instant.parse("2026-12-20T01:00:00Z"),
-        Instant.parse("2027-01-20T01:00:00Z"),
-        Instant.parse("2027-04-20T01:00:00Z"),
+        firstPayment,
+        BillingPeriods.boundary(firstPayment, 1),
+        freeEnd,
         null,
         null,
         null);
@@ -116,5 +125,27 @@ class LaunchPaidPromotionStatementGoldenTest {
         .contains("동의 기한은 2027년 4월 20일 10:00입니다")
         .contains("청구하지 않고 2027년 4월 20일에 구독이 종료되며")
         .contains("매월 20일(그 날짜가 없는 달은 그달 말일)에 선불로 자동 결제되고");
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {1, 3})
+  void V2_정상가_전환_문구의_결제일은_12월_어느_날에_첫_결제해도_실제_갱신일과_같다(int freeMonths) {
+    ZoneId seoul = ZoneId.of("Asia/Seoul");
+    for (int day = 1; day <= 31; day++) {
+      Instant firstPayment = LocalDate.of(2026, 12, day).atTime(10, 0).atZone(seoul).toInstant();
+      Instant freeEnd = BillingPeriods.boundary(firstPayment, 1 + freeMonths);
+
+      assertThat(
+              LaunchPaidPromotionService.renewalConsentStatementV2(
+                  contract(freeMonths, firstPayment, freeEnd), "1.1", "국민카드", "1234"))
+          .contains("매월 " + day + "일(그 날짜가 없는 달은 그달 말일)에 선불로 자동 결제되고");
+
+      Instant charge = freeEnd;
+      for (int month = 0; month < 13; month++) {
+        LocalDate date = charge.atZone(seoul).toLocalDate();
+        assertThat(date.getDayOfMonth()).isEqualTo(Math.min(day, date.lengthOfMonth()));
+        charge = BillingJobService.nextBoundary(firstPayment, charge);
+      }
+    }
   }
 }

@@ -263,6 +263,7 @@ class SubscriptionCurrentIntegrationTest extends BillingIntegrationTestBase {
             .period(daysFromNow(-39), pastDue)
             .pastDueSince(pastDue)
             .insert();
+    fixtures.billingCustomer(owner.office().getId(), "customer-" + owner.office().getId(), true);
     long consent =
         fixtures.consent(
             subscriptionId, owner.user().getId(), owner.office().getId(), 39_900, 3_627, 39_900);
@@ -270,6 +271,7 @@ class SubscriptionCurrentIntegrationTest extends BillingIntegrationTestBase {
         .invoice(owner.office().getId(), subscriptionId, consent)
         .status("FAILED")
         .amount(39_900)
+        .period(pastDue, daysFromNow(21))
         .insert();
     current(owner)
         .andExpect(status().isOk())
@@ -312,7 +314,7 @@ class SubscriptionCurrentIntegrationTest extends BillingIntegrationTestBase {
         .andExpect(jsonPath("$.planBasis").value("STORED"))
         .andExpect(jsonPath("$.isInReturnPeriod").value(true))
         .andExpect(jsonPath("$.returnPeriodEndsAt").exists())
-        .andExpect(jsonPath("$.canRetryPayment").value(true))
+        .andExpect(jsonPath("$.canRetryPayment").value(false))
         .andExpect(jsonPath("$.nextChargeAt").value(nullValue()));
   }
 
@@ -464,6 +466,7 @@ class SubscriptionCurrentIntegrationTest extends BillingIntegrationTestBase {
   }
 
   private long pastDueSubscription(TestData.Staff owner) {
+    fixtures.billingCustomer(owner.office().getId(), "customer-" + owner.office().getId(), true);
     return fixtures
         .subscription(owner.office().getId())
         .status("PAST_DUE_GRACE")

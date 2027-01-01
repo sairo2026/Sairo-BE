@@ -50,6 +50,8 @@ public class SubscriptionCurrentService {
   private final VatCalculator vatCalculator;
   private final BillingKeyService billingKeyService;
   private final HeldChargeOrders heldOrders;
+  private final InvoiceIssuer invoiceIssuer;
+  private final BillingChargeService chargeService;
 
   public SubscriptionCurrentService(
       BillingContextService context,
@@ -63,7 +65,9 @@ public class SubscriptionCurrentService {
       PromotionRepository promotionRepository,
       VatCalculator vatCalculator,
       BillingKeyService billingKeyService,
-      HeldChargeOrders heldOrders) {
+      HeldChargeOrders heldOrders,
+      InvoiceIssuer invoiceIssuer,
+      BillingChargeService chargeService) {
     this.context = context;
     this.priceSelector = priceSelector;
     this.purchaseQuote = purchaseQuote;
@@ -76,6 +80,8 @@ public class SubscriptionCurrentService {
     this.vatCalculator = vatCalculator;
     this.billingKeyService = billingKeyService;
     this.heldOrders = heldOrders;
+    this.invoiceIssuer = invoiceIssuer;
+    this.chargeService = chargeService;
   }
 
   public SubscriptionCurrentResponse current(StaffPrincipal principal) {
@@ -188,7 +194,9 @@ public class SubscriptionCurrentService {
         status == SubscriptionStatus.ENDED
             && BillingPeriods.isInReturnPeriod(subscription.getEndedAt(), now);
     boolean retryTarget =
-        pastDue || (inReturnPeriod && !queryRepository.launchRenewalConsentMissing(officeId, now));
+        (pastDue || inReturnPeriod)
+            && chargeService.canChargeRegisteredCard(subscription)
+            && !invoiceIssuer.retryRefused(subscription, now);
 
     Optional<BillingCustomer> customer = customerRepository.findByOfficeId(officeId);
     boolean hasBillingKey = customer.map(BillingCustomer::hasBillingKey).orElse(false);
@@ -209,6 +217,12 @@ public class SubscriptionCurrentService {
             && hasValidConsent(subscription, consentAmount)
             && !needsConsentForThisCard(subscription, contract);
     boolean usableCard = customer.filter(context::cardUsable).isPresent();
+    boolean canRetryPayment =
+        retryTarget
+            && !refundClosed
+            && invoiceIssuer.hasUnpaidInvoice(subscription)
+            && onHold.isEmpty()
+            && !queryRepository.hasInProgressInvoice(officeId);
     ErrorCode blockedReason = billingKeyService.registrationBlockedReason(officeId);
 
     return new SubscriptionCurrentResponse(
@@ -237,10 +251,7 @@ public class SubscriptionCurrentService {
             : null,
         toDisplayOffset(cancellation.orElse(null)),
         queryRepository.outstandingAmount(officeId),
-        retryTarget
-            && !refundClosed
-            && onHold.isEmpty()
-            && !queryRepository.hasInProgressInvoice(officeId),
+        canRetryPayment,
         latestInvoice(latest, onHold),
         paymentMethod,
         new SubscriptionCurrentResponse.Readiness(
@@ -249,7 +260,8 @@ public class SubscriptionCurrentService {
             legacyPurchaseAvailable,
             blockedReason == null,
             blockedReason == null ? null : blockedReason.name(),
-            reapprovalRestart(officeId, usableCard, validConsent)),
+            reapprovalRestart(officeId, usableCard, validConsent),
+            invoiceIssuer.retryBlockedReasonShownToOwner(subscription, now).orElse(null)),
         inReturnPeriod,
         inReturnPeriod
             ? toDisplayOffset(BillingPeriods.returnPeriodEnd(subscription.getEndedAt()))
@@ -263,7 +275,20 @@ public class SubscriptionCurrentService {
         PriceCalculator.displaysStoredPlan(status, subscription.getPlan())
             ? SubscriptionCurrentResponse.PlanBasis.STORED
             : SubscriptionCurrentResponse.PlanBasis.MEMBER_COUNT,
-        contract.map(FlatRateTerms::planCode).orElse(null));
+        contract.map(FlatRateTerms::planCode).orElse(null),
+        canRetryPayment ? retryPeriod(subscription) : null);
+  }
+
+  private SubscriptionCurrentResponse.RetryPeriod retryPeriod(Subscription subscription) {
+    return invoiceIssuer
+        .retryPeriod(subscription)
+        .map(
+            period ->
+                new SubscriptionCurrentResponse.RetryPeriod(
+                    toDisplayOffset(period.startsAt()),
+                    toDisplayOffset(period.endsAt()),
+                    toDisplayOffset(period.endsAt())))
+        .orElse(null);
   }
 
   private static SubscriptionCurrentResponse.LatestInvoice latestInvoice(

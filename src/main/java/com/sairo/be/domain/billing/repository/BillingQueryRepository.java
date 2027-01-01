@@ -659,11 +659,29 @@ public class BillingQueryRepository {
       long subscriptionId, long officeId, Instant effectiveAt, long monthlyAmountWon) {}
 
   public static boolean hasLaunchRenewalConsent(JdbcClient jdbc, UUID contractId) {
-    return hasLaunchRenewalConsent(jdbc, contractId, null);
+    return hasLaunchRenewalConsent(jdbc, contractId, null, null);
+  }
+
+  public static boolean hasUnsettledLaunchRenewalConsent(JdbcClient jdbc, UUID contractId) {
+    return hasLaunchRenewalConsent(jdbc, contractId)
+        && Boolean.TRUE.equals(
+            jdbc.sql(
+                    """
+                    SELECT NOT EXISTS (
+                        SELECT FROM billing_launch_paid_promotion_benefit b
+                        JOIN billing_invoice i ON i.subscription_id = b.subscription_id
+                         WHERE b.contract_id = :contract
+                           AND i.invoice_kind = 'SUBSCRIPTION'
+                           AND i.billing_period_start >= b.free_period_ends_at
+                           AND i.status IN ('PAID', 'PARTIALLY_REFUNDED', 'FULLY_REFUNDED'))
+                    """)
+                .param("contract", contractId)
+                .query(Boolean.class)
+                .single());
   }
 
   private static boolean hasLaunchRenewalConsent(
-      JdbcClient jdbc, UUID contractId, Long invoiceConsentId) {
+      JdbcClient jdbc, UUID contractId, Long invoiceConsentId, Instant issuedAt) {
     // 발행 전에는 철회를 포함한 최신 구매 동의를 보고, 발행 후에는 청구서에 고정한 전환 동의를 확인한다.
     return Boolean.TRUE.equals(
         jdbc.sql(
@@ -680,14 +698,20 @@ public class BillingQueryRepository {
                       AND m.role = 'OWNER' AND m.status = 'APPROVED'
                       AND card.billing_key_encrypted IS NOT NULL
                       AND card.billing_key_pg_environment = c.billing_key_environment
+                      AND (c.recorded_at >= card.billing_key_registered_at
+                           OR card.billing_key_registered_at > CAST(:issuedAt AS timestamptz))
                       AND (
                         c.purchase_consent_id = CAST(:invoiceConsent AS bigint)
                         OR (CAST(:invoiceConsent AS bigint) IS NULL
-                            AND c.recorded_at >= card.billing_key_registered_at
                             AND (SELECT x.agreed AND x.id = c.purchase_consent_id
                                    FROM subscription_purchase_consent x
                                   WHERE x.subscription_id = b.subscription_id
                                   ORDER BY x.id DESC LIMIT 1)))
+                      AND NOT EXISTS (
+                          SELECT FROM subscription_purchase_consent withdrawn
+                           WHERE withdrawn.subscription_id = b.subscription_id
+                             AND withdrawn.id > c.purchase_consent_id
+                             AND NOT withdrawn.agreed)
                       AND c.recorded_at >= b.free_period_ends_at - INTERVAL '720 hours'
                       AND c.recorded_at < b.free_period_ends_at
                       AND c.statement_version IN ('FLAT_RATE_PAID_RECONSENT_V1', 'LAUNCH_RENEWAL_CONSENT_V2')
@@ -696,6 +720,10 @@ public class BillingQueryRepository {
             .param("contract", contractId)
             .param("statementPrefix", LAUNCH_RENEWAL_STATEMENT_PREFIX)
             .param("invoiceConsent", invoiceConsentId)
+            .param(
+                "issuedAt",
+                issuedAt == null ? null : java.sql.Timestamp.from(issuedAt),
+                java.sql.Types.TIMESTAMP)
             .query(Boolean.class)
             .single());
   }
@@ -706,13 +734,60 @@ public class BillingQueryRepository {
         .isPresent();
   }
 
+  public boolean launchRenewalUnsettled(long officeId, Instant periodStart) {
+    return findUnsettledLaunchRenewal(officeId, periodStart).isPresent();
+  }
+
+  public Optional<Integer> agreedBillingDay(Long purchaseConsentId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT CAST(extract(day FROM b.paid_period_starts_at AT TIME ZONE 'Asia/Seoul') AS int)
+              FROM billing_flat_rate_paid_consent c
+              JOIN billing_launch_paid_promotion_benefit b ON b.contract_id = c.contract_id
+             WHERE c.purchase_consent_id = :consent
+               AND c.statement_version = 'LAUNCH_RENEWAL_CONSENT_V2'
+            """)
+        .param("consent", purchaseConsentId)
+        .query(Integer.class)
+        .optional();
+  }
+
+  public boolean consentNamesAnotherBillingDay(Long purchaseConsentId, Instant anchor) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (
+                SELECT FROM billing_flat_rate_paid_consent c
+                JOIN billing_launch_paid_promotion_benefit b ON b.contract_id = c.contract_id
+                 WHERE c.purchase_consent_id = :consent
+                   AND c.statement_version = 'LAUNCH_RENEWAL_CONSENT_V2'
+                   AND extract(day FROM b.paid_period_starts_at AT TIME ZONE 'Asia/Seoul')
+                       <> extract(day FROM CAST(:anchor AS timestamptz) AT TIME ZONE 'Asia/Seoul'))
+            """)
+        .param("consent", purchaseConsentId)
+        .param("anchor", java.sql.Timestamp.from(anchor))
+        .query(Boolean.class)
+        .single();
+  }
+
+  public Optional<Instant> launchPaidPromotionFirstPaymentDeadline(java.util.UUID contractId) {
+    return jdbcClient
+        .sql("SELECT billing_launch_paid_promotion_first_payment_deadline(:contract) AS deadline")
+        .param("contract", contractId)
+        .query((row, n) -> Optional.ofNullable(row.getTimestamp("deadline")))
+        .single()
+        .map(java.sql.Timestamp::toInstant);
+  }
+
   public boolean launchRenewalInvoiceProofMissing(
-      long officeId, Instant periodStart, Long purchaseConsentId) {
+      long officeId, Instant periodStart, Long purchaseConsentId, Instant issuedAt) {
     return findUnsettledLaunchRenewal(officeId, periodStart)
         .filter(
             terms ->
                 purchaseConsentId == null
-                    || !hasLaunchRenewalConsent(jdbcClient, terms.contractId(), purchaseConsentId))
+                    || !hasLaunchRenewalConsent(
+                        jdbcClient, terms.contractId(), purchaseConsentId, issuedAt))
         .isPresent();
   }
 
@@ -861,6 +936,68 @@ public class BillingQueryRepository {
             .query(Long.class)
             .single();
     return sum;
+  }
+
+  public static final String OVERDUE_STATE =
+      """
+      SELECT CASE
+               WHEN s.status NOT IN ('PAST_DUE_RESTRICTED', 'ENDED') THEN 'UNDETERMINED'
+               WHEN EXISTS (
+                        SELECT 1 FROM billing_invoice i
+                         WHERE i.subscription_id = s.id AND i.invoice_kind = 'SUBSCRIPTION'
+                           AND i.status IN ('PROCESSING', 'VERIFYING'))
+                 THEN 'UNDETERMINED'
+               WHEN EXISTS (
+                        SELECT 1 FROM billing_invoice i
+                          JOIN billing_charge_attempt a ON a.invoice_id = i.id
+                         WHERE i.subscription_id = s.id AND i.invoice_kind = 'SUBSCRIPTION'
+                           AND a.result <> 'SUCCESS'
+                           AND (a.result = 'VERIFYING'
+                                OR (a.result = 'FAILED' AND i.status IN ('FAILED', 'CANCELLED')
+                                    AND COALESCE(a.failure_reason, '') NOT IN (:closed))))
+                 THEN 'UNDETERMINED'
+               WHEN EXISTS (
+                        SELECT 1 FROM billing_invoice i
+                          JOIN billing_charge_attempt a ON a.invoice_id = i.id
+                         WHERE i.subscription_id = s.id AND i.invoice_kind = 'SUBSCRIPTION'
+                           AND a.result <> 'SUCCESS')
+                    AND EXISTS (
+                        SELECT 1 FROM billing_reconciliation_entry e
+                         WHERE e.status = 'PG_ONLY' AND e.resolved_at IS NULL
+                           AND e.refund_request_id IS NULL
+                           AND e.pg_order_id = ANY (ARRAY(
+                               SELECT a.pg_order_id FROM billing_invoice i
+                                 JOIN billing_charge_attempt a ON a.invoice_id = i.id
+                                WHERE i.subscription_id = s.id
+                                  AND i.invoice_kind = 'SUBSCRIPTION'
+                                  AND a.result <> 'SUCCESS')))
+                 THEN 'UNDETERMINED'
+               WHEN EXISTS (
+                        SELECT 1 FROM billing_invoice i
+                         WHERE i.subscription_id = s.id AND i.invoice_kind = 'SUBSCRIPTION'
+                           AND i.amount > 0 AND i.status IN ('UNBILLED', 'FAILED')
+                           AND i.due_at <= :now)
+                 THEN 'UNPAID'
+               WHEN s.status = 'ENDED' THEN 'ENDED'
+               ELSE 'UNDETERMINED'
+             END
+        FROM subscription s
+       WHERE s.office_id = :officeId
+      """;
+
+  public String overdueState(long officeId, Instant now) {
+    jdbcClient
+        .sql("SELECT set_config('statement_timeout', '1000', true)")
+        .query(String.class)
+        .single();
+    return jdbcClient
+        .sql(OVERDUE_STATE)
+        .param("officeId", officeId)
+        .param("now", Timestamp.from(now))
+        .param("closed", FailureCategories.closedUnpaidCodes())
+        .query(String.class)
+        .optional()
+        .orElse("UNDETERMINED");
   }
 
   public boolean hasInProgressPayment(long officeId) {
