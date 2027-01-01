@@ -272,7 +272,7 @@ SELECT i, CASE WHEN i % 40 = 0 THEN 'synthetic/shared.jpg' ELSE 'synthetic/' || 
        NULL, CASE WHEN i % 3 = 0 THEN 0 ELSE k END
 FROM generate_series(1, 900) i, generate_series(1, 4) k;
 INSERT INTO property_offer (property_id, deal_type, status, sale_price, deposit_amount, monthly_rent_amount, premium_amount)
-SELECT i, 'SALE', CASE WHEN i % 3 = 0 THEN 'NEGOTIATING' ELSE 'AVAILABLE' END, i * 1000000, NULL::bigint, NULL::bigint, NULL::bigint
+SELECT i, 'SALE', CASE WHEN i % 3 = 0 THEN 'NEGOTIATING' ELSE 'AVAILABLE' END, i * 1000000::bigint, NULL::bigint, NULL::bigint, NULL::bigint
 FROM generate_series(1, 2500, 2) i
 UNION ALL
 SELECT i, 'MONTHLY', CASE WHEN i % 2 = 0 THEN 'COMPLETED' ELSE 'AVAILABLE' END, NULL, 10000000, 500000, NULL

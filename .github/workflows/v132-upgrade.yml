@@ -10,40 +10,7 @@ env:
   NEXT: 874be453fed22beaffab32256d6230c9073591a6
   IMAGES: "53212062046"
 jobs:
-  seed:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env:
-      PGHOST: 127.0.0.1
-      PGUSER: postgres
-      PGPASSWORD: synthetic
-      PGDATABASE: sairo
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - run: |
-          set -euo pipefail
-          docker run -d --name pg -p 5432:5432 -e POSTGRES_PASSWORD=synthetic -e POSTGRES_DB=sairo \
-            postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193
-          for i in $(seq 1 30); do pg_isready -q && break; sleep 1; done
-          sleep 2
-          psql -X -q -c "CREATE EXTENSION pgcrypto"
-          git worktree add --detach "$RUNNER_TEMP/old" "$PRODUCTION"
-          cd "$RUNNER_TEMP/old/src/main/resources/db/migration"
-          for file in $(ls | sort -V); do
-            psql -X -q -1 -v ON_ERROR_STOP=1 -f "$file" >/dev/null || { echo "failed at $file"; exit 1; }
-          done
-      - run: |
-          set -euo pipefail
-          sed -e 's/ON_ERROR_STOP on/ON_ERROR_STOP off/' -e '/^BEGIN;$/d' -e '/^COMMIT;$/d' -e 's/SET LOCAL/SET/' \
-            -e 's/ ON COMMIT DROP//' .github/v132-upgrade/seed.sql > each.sql
-          psql -X -q -f each.sql > each.log 2>&1
-          psql -X -c "SELECT relname, n_live_tup FROM pg_stat_user_tables WHERE n_live_tup > 0 ORDER BY 1"
-          if grep -A4 ERROR each.log; then exit 1; fi
   upgrade:
-    needs: seed
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
