@@ -1,10 +1,12 @@
 package com.sairo.be.domain.auth.service;
 
 import com.sairo.be.domain.auth.entity.EmailVerificationPurpose;
-import com.sairo.be.domain.auth.entity.EmailVerificationToken;
 import com.sairo.be.domain.auth.entity.PasswordResetToken;
 import com.sairo.be.global.port.MailSender;
 import com.sairo.be.global.port.MailSender.MailMessage;
+import com.sairo.be.global.support.TimeRules;
+import java.time.Instant;
+import java.time.format.DateTimeFormatter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -16,6 +18,7 @@ import org.springframework.stereotype.Component;
 public class AuthMailComposer {
 
   private static final Logger log = LoggerFactory.getLogger(AuthMailComposer.class);
+  private static final DateTimeFormatter EXPIRY = DateTimeFormatter.ofPattern("M월 d일 HH:mm");
 
   private final MailSender mailSender;
   private final String frontendBaseUrl;
@@ -27,7 +30,8 @@ public class AuthMailComposer {
     this.frontendBaseUrl = frontendBaseUrl;
   }
 
-  public void sendVerificationLink(String email, EmailVerificationPurpose purpose, String token) {
+  public void sendVerificationLink(
+      String email, EmailVerificationPurpose purpose, String token, Instant expiresAt) {
     String path =
         switch (purpose) {
           case SIGNUP -> "/signup/verify-email";
@@ -40,8 +44,8 @@ public class AuthMailComposer {
             email,
             "[사이로] 이메일 인증 링크",
             "아래 링크로 이메일 인증을 완료해 주세요. 링크는 "
-                + EmailVerificationToken.VALIDITY.toMinutes()
-                + "분 동안 한 번만 사용할 수 있습니다.\n"
+                + EXPIRY.format(TimeRules.toDisplay(expiresAt))
+                + "까지 한 번만 사용할 수 있습니다.\n"
                 + link,
             null,
             null,

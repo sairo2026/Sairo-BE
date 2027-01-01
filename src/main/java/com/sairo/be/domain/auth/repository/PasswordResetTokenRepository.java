@@ -12,6 +12,11 @@ public interface PasswordResetTokenRepository extends JpaRepository<PasswordRese
 
   Optional<PasswordResetToken> findByTokenHash(String tokenHash);
 
+  @Query("select coalesce(max(t.id), 0) from PasswordResetToken t")
+  long latestId();
+
+  boolean existsByUserIdAndIdGreaterThan(Long userId, Long id);
+
   @Modifying(flushAutomatically = true, clearAutomatically = true)
   @Query(
       """
