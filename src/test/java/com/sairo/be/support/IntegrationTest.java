@@ -30,6 +30,7 @@ import org.springframework.test.context.TestPropertySource;
       "sairo.billing.held-order-release-enabled=true",
       "sairo.migration.new-fields-enabled=true",
       "sairo.migration.sessions-enabled=true",
+      "sairo.import.large-upload-enabled=true",
       "sairo.support.scan-dispatch=manual",
       "sairo.count-job.office-interval-seconds=0"
     })
