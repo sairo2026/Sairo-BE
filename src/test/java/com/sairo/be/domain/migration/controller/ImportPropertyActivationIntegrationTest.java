@@ -773,7 +773,7 @@ class ImportPropertyActivationIntegrationTest extends ImportIntegrationTestBase 
   void 목록의_되돌리기_표시는_연결된_매물을_빼고_빈칸_주소는_원래_값으로_되돌린다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
-    long batch = readyPropertyBatch(cookie, "B-1,빈칸주소,,,,,,", "B-2,관심연결,,,,,,");
+    long batch = readyPropertyBatch(cookie, "B-1,빈칸주소,,,,,,", "B-2,관심연결,,,,,,", "B-3,업무연결,,,,,,");
     executeBatch(cookie, batch);
     jdbcTemplate.update("UPDATE property SET address = '  ' WHERE name = '빈칸주소'");
     List<String> fills = new ArrayList<>();
@@ -793,9 +793,19 @@ class ImportPropertyActivationIntegrationTest extends ImportIntegrationTestBase 
                 cookie))
         .andExpect(status().isCreated());
 
+    connectTask(owner, cookie, ids.get(2));
+
     JsonNode items = activationPage(cookie, batch, 0).get("items");
     assertThat(items.get(0).get("undoable").booleanValue()).isTrue();
     assertThat(items.get(1).get("undoable").booleanValue()).isFalse();
+    assertThat(items.get(2).get("undoable").booleanValue()).isFalse();
+    long worked = ids.get(2);
+    for (boolean confirm : new boolean[] {false, true}) {
+      assertThat(
+              statuses(
+                  undo(cookie, batch, confirm, List.of(undoItem(worked, propertyVersion(worked))))))
+          .containsExactly("IN_USE");
+    }
     long blank = ids.getFirst();
     assertThat(
             statuses(undo(cookie, batch, true, List.of(undoItem(blank, propertyVersion(blank))))))
@@ -804,6 +814,39 @@ class ImportPropertyActivationIntegrationTest extends ImportIntegrationTestBase 
             jdbcTemplate.queryForObject(
                 "SELECT address FROM property WHERE id = ?", String.class, blank))
         .isEqualTo("  ");
+  }
+
+  private void connectTask(TestData.Staff owner, Cookie cookie, long property) throws Exception {
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/tasks",
+                "{\"title\":\"합성 업무\",\"dueDate\":\"2027-02-01\",\"assigneeMembershipId\":"
+                    + owner.membership().getId()
+                    + ",\"relatedPropertyId\":"
+                    + property
+                    + "}",
+                cookie))
+        .andExpect(status().isCreated());
+  }
+
+  @Test
+  void 업무를_연결한_초안은_지우지_않고_보관한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    executeBatch(cookie, readyPropertyBatch(cookie, "T-1,업무초안,,,,,,", "T-2,그냥초안,,,,,,"));
+    long worked = propertyNamed("업무초안");
+    connectTask(owner, cookie, worked);
+
+    for (long id : new long[] {worked, propertyNamed("그냥초안")}) {
+      mockMvc.perform(deleteAs("/api/properties/" + id, cookie)).andExpect(status().isNoContent());
+    }
+
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT name FROM property WHERE deleted_at IS NOT NULL", String.class))
+        .containsExactly("업무초안");
+    assertThat(count("property")).isEqualTo(1);
   }
 
   private static String undoItem(long id, long version) {
