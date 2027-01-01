@@ -69,27 +69,23 @@ public class HomeSummaryRepository {
 
   public List<VisitRow> scheduledVisits(
       Long officeId, Long manager, Instant from, Instant to, Integer limit) {
-    Map<String, Object> params = scope(officeId, manager);
-    if (limit != null) {
-      params.put("limit", limit);
-    }
-    return jdbcClient
-        .sql(
-            "SELECT si.id, si.coordination_id, si.scheduled_start_at, p.address, p.name AS"
-                + " property_name, c.name AS customer_name FROM visit_schedule_item si JOIN"
-                + " visit_coordination vc ON vc.id = si.coordination_id AND vc.office_id ="
-                + " si.office_id JOIN visit_candidate_property vcp ON vcp.id ="
-                + " si.candidate_property_id AND vcp.coordination_id = vc.id LEFT JOIN property p"
-                + " ON p.id = vcp.property_id AND p.office_id = si.office_id JOIN customer c ON"
-                + " c.id = vc.customer_id AND c.office_id = si.office_id WHERE si.office_id ="
-                + " :office AND si.result = 'SCHEDULED' AND vc.status <> 'CANCELLED' AND"
-                + " si.scheduled_start_at >= :from AND si.scheduled_start_at < :to"
-                + managerClause(manager)
-                + " ORDER BY si.scheduled_start_at, si.id"
-                + (limit == null ? "" : " LIMIT :limit"))
-        .params(params)
-        .param("from", Timestamp.from(from))
-        .param("to", Timestamp.from(to))
+    return visits(
+            """
+            SELECT v.id, v.coordination_id, v.scheduled_start_at, p.address,
+                   p.name AS property_name, c.name AS customer_name
+            FROM (%s) v
+            LEFT JOIN property p ON p.id = v.property_id AND p.office_id = v.office_id
+            JOIN customer c ON c.id = v.customer_id AND c.office_id = v.office_id
+            ORDER BY v.scheduled_start_at, v.id
+            """,
+            " AND si.result = 'SCHEDULED' AND vc.status <> 'CANCELLED'"
+                + " AND vc.customer_id IS NOT NULL",
+            officeId,
+            manager,
+            from,
+            to,
+            limit,
+            0)
         .query(
             (rs, rowNum) ->
                 new VisitRow(
@@ -100,6 +96,41 @@ public class HomeSummaryRepository {
                     rs.getString("property_name"),
                     rs.getString("customer_name")))
         .list();
+  }
+
+  private JdbcClient.StatementSpec visits(
+      String labeled,
+      String condition,
+      Long officeId,
+      Long manager,
+      Instant from,
+      Instant to,
+      Integer limit,
+      int offset) {
+    Map<String, Object> params = scope(officeId, manager);
+    params.put("from", Timestamp.from(from));
+    params.put("to", Timestamp.from(to));
+    String page = "";
+    if (limit != null) {
+      page = " ORDER BY si.scheduled_start_at, si.id LIMIT :limit OFFSET :offset";
+      params.put("limit", limit);
+      params.put("offset", offset);
+    }
+    String chosen =
+        """
+        SELECT si.id, si.office_id, si.coordination_id, si.scheduled_start_at, si.scheduled_end_at,
+               si.result, vcp.property_id, vc.customer_id
+        FROM visit_schedule_item si
+        JOIN visit_coordination vc ON vc.id = si.coordination_id AND vc.office_id = si.office_id
+        JOIN visit_candidate_property vcp ON vcp.id = si.candidate_property_id
+             AND vcp.coordination_id = vc.id
+        WHERE si.office_id = :office
+          AND si.scheduled_start_at >= :from AND si.scheduled_start_at < :to
+        """
+            + condition
+            + managerClause(manager)
+            + page;
+    return jdbcClient.sql(labeled.formatted(chosen)).params(params);
   }
 
   public long scheduledVisitCount(Long officeId, Long manager, Instant from, Instant to) {
@@ -133,30 +164,15 @@ public class HomeSummaryRepository {
 
   public List<CalendarVisitRow> calendarVisits(
       Long officeId, Long manager, Instant from, Instant to, Integer limit, int offset) {
-    Map<String, Object> params = scope(officeId, manager);
-    if (limit != null) {
-      params.put("limit", limit);
-      params.put("offset", offset);
-    }
-    return jdbcClient
-        .sql(
+    return visits(
             """
-            SELECT si.id, si.coordination_id, si.scheduled_start_at, si.scheduled_end_at,
-                   p.name AS property_name, si.result
-            FROM visit_schedule_item si
-            JOIN visit_coordination vc ON vc.id = si.coordination_id AND vc.office_id = si.office_id
-            JOIN visit_candidate_property vcp ON vcp.id = si.candidate_property_id
-                 AND vcp.coordination_id = vc.id
-            LEFT JOIN property p ON p.id = vcp.property_id AND p.office_id = si.office_id
-            WHERE si.office_id = :office AND si.result <> 'CANCELLED'
-              AND si.scheduled_start_at >= :from AND si.scheduled_start_at < :to
-            """
-                + managerClause(manager)
-                + " ORDER BY si.scheduled_start_at, si.id"
-                + (limit == null ? "" : " LIMIT :limit OFFSET :offset"))
-        .params(params)
-        .param("from", Timestamp.from(from))
-        .param("to", Timestamp.from(to))
+            SELECT v.id, v.coordination_id, v.scheduled_start_at, v.scheduled_end_at,
+                   p.name AS property_name, v.result
+            FROM (%s) v
+            LEFT JOIN property p ON p.id = v.property_id AND p.office_id = v.office_id
+            ORDER BY v.scheduled_start_at, v.id
+            """,
+            " AND si.result <> 'CANCELLED'", officeId, manager, from, to, limit, offset)
         .query(
             (rs, rowNum) ->
                 new CalendarVisitRow(
@@ -333,23 +349,29 @@ public class HomeSummaryRepository {
     if (sharedViewer == null) {
       return tasks + " GROUP BY t.due_date";
     }
-    // 공통 공유 조건이 읽는 work_share를 이 사무소로 한정하되, 전체 공유 목록을 임시 저장하지 않는다.
-    // 같은 스냅샷에서 색인 순으로 업무 공유 한 건만 찾아 없으면 기한 색인으로 바로 집계한다.
     return """
-    (WITH work_share AS NOT MATERIALIZED (
-       SELECT office_id, target_type, target_id, membership_id, shared_by_membership_id
-       FROM work_share WHERE office_id = :office
-     ), task_sharing AS MATERIALIZED (
-       SELECT FROM work_share WHERE target_type = 'TASK'
-       ORDER BY membership_id LIMIT 1
-     )
-     %1$s AND NOT EXISTS (SELECT FROM task_sharing)
-     GROUP BY t.due_date
-     UNION ALL
-     %1$s AND EXISTS (SELECT FROM task_sharing) %2$s
-     GROUP BY t.due_date)
+    SELECT counted.day, 0::bigint AS visit_count, sum(counted.task_count)::bigint AS task_count
+    FROM (
+      %1$s GROUP BY t.due_date
+      UNION ALL
+      SELECT hidden.due_date, 0::bigint, -count(*)
+      FROM (SELECT DISTINCT target_id FROM work_share
+            WHERE office_id = :office AND target_type = 'TASK') shared
+      CROSS JOIN LATERAL (
+        SELECT t.due_date FROM task t
+        WHERE t.id = shared.target_id AND t.office_id = :office AND t.status = 'TODO'
+          AND t.due_date BETWEEN :tasksFrom AND :tasksTo
+          %2$s AND (TRUE %3$s) IS NOT TRUE
+        OFFSET 0
+      ) hidden
+      GROUP BY hidden.due_date
+    ) counted
+    GROUP BY counted.day HAVING sum(counted.task_count) > 0
     """
-        .formatted(tasks, SharedTaskScope.condition(sharedViewer));
+        .formatted(
+            tasks,
+            taskScope(member, excludeContract, null),
+            SharedTaskScope.condition(sharedViewer));
   }
 
   public record SummaryCounts(

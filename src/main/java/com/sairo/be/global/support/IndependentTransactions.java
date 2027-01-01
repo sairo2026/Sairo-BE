@@ -4,6 +4,8 @@ import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import com.zaxxer.hikari.metrics.micrometer.MicrometerMetricsTrackerFactory;
 import io.micrometer.core.instrument.MeterRegistry;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -83,6 +85,18 @@ public class IndependentTransactions implements DisposableBean {
           work.accept(client);
           return null;
         });
+  }
+
+  public boolean connect() {
+    try (Connection connection = dataSource.getConnection()) {
+      return true;
+    } catch (SQLException | RuntimeException e) {
+      return false;
+    }
+  }
+
+  public boolean closed() {
+    return dataSource.isClosed();
   }
 
   @Override

@@ -26,6 +26,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicIntegerArray;
+import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -63,6 +64,8 @@ public class StartupWarmupRunner implements ApplicationRunner {
   private static final String CSRF_COOKIE = "XSRF-TOKEN";
   private static final int WORKERS = 2;
   private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(10);
+  private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(2);
+  private static final Duration CLEANUP_RESERVE = Duration.ofSeconds(1);
 
   record Call(String method, String path, String body) {}
 
@@ -112,12 +115,15 @@ public class StartupWarmupRunner implements ApplicationRunner {
               "POST",
               "/api/properties/count",
               "{\"criteria\":{\"keyword\":\"예열\"},\"limit\":1000}"),
+          new Call("GET", "/api/property-categories", null),
+          new Call("GET", "/api/terms", null),
           new Call("POST", "/api/customers", "{}"),
-          new Call("PATCH", "/api/customers/0", "{\"memo\":\"예열\"}"));
+          new Call("PATCH", "/api/customers/0", "{}"));
 
   private final ApplicationContext context;
   private final SessionRepository sessions;
   private final Clock clock;
+  private final ResultReadWarmup resultReads;
   private final String runtimeMode;
   private final int rounds;
   private final Duration budget;
@@ -127,12 +133,14 @@ public class StartupWarmupRunner implements ApplicationRunner {
       ApplicationContext context,
       SessionRepository sessions,
       Clock clock,
+      ResultReadWarmup resultReads,
       @Value("${sairo.db.runtime-mode:LEGACY}") String runtimeMode,
       @Value("${sairo.warmup.rounds:200}") int rounds,
-      @Value("${sairo.warmup.budget:PT45S}") Duration budget) {
+      @Value("${sairo.warmup.budget:PT44S}") Duration budget) {
     this.context = context;
     this.sessions = sessions;
     this.clock = clock;
+    this.resultReads = resultReads;
     this.runtimeMode = runtimeMode;
     this.rounds = rounds;
     this.budget = budget;
@@ -161,37 +169,94 @@ public class StartupWarmupRunner implements ApplicationRunner {
   }
 
   private void warm(int port) throws InterruptedException {
-    Session session = sessions.createSession();
-    String sessionId = session.getId();
+    long started = System.nanoTime();
+    long end = started + budget.toNanos();
+    long deadline = end - Math.min(CLEANUP_RESERVE.toNanos(), budget.toNanos() / 4);
+    if (started >= deadline) {
+      return;
+    }
+    var sessionId = new AtomicReference<String>();
+    ExecutorService storage =
+        Executors.newSingleThreadExecutor(
+            Thread.ofPlatform().daemon().name("startup-warmup-session").factory());
     try {
-      session.setMaxInactiveInterval(budget.plusMinutes(1));
-      session.setAttribute(AbsoluteSessionTimeoutFilter.KIND_ATTRIBUTE, SessionKind.MEMBER);
-      session.setAttribute(AbsoluteSessionTimeoutFilter.ISSUED_AT_ATTRIBUTE, clock.instant());
-      SecurityContext security = SecurityContextHolder.createEmptyContext();
-      security.setAuthentication(
-          new StaffAuthentication(
-              new StaffPrincipal(ABSENT_ID, ABSENT_ID, ABSENT_ID, "기동 예열", StaffRole.OWNER)));
-      session.setAttribute(
-          HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY, security);
-      sessions.save(session);
+      if (!finished(storage.submit(() -> openSession(sessionId, deadline)), deadline)
+          || sessionId.get() == null) {
+        log.warn("기동 예열 세션을 정한 시간 안에 만들지 못해 예열을 건너뜁니다.");
+        return;
+      }
       String csrf = UUID.randomUUID().toString();
       String cookie =
           SessionCookieConfig.MEMBER_COOKIE_NAME
               + "="
-              + Base64.getEncoder().encodeToString(sessionId.getBytes(StandardCharsets.UTF_8))
+              + Base64.getEncoder().encodeToString(sessionId.get().getBytes(StandardCharsets.UTF_8))
               + "; "
               + CSRF_COOKIE
               + "="
               + csrf;
-      send(port, cookie, csrf);
+      send(port, cookie, csrf, started, deadline);
     } finally {
-      sessions.deleteById(sessionId);
+      Future<?> deleted =
+          storage.submit(
+              () -> {
+                if (sessionId.get() != null) {
+                  sessions.deleteById(sessionId.get());
+                }
+              });
+      storage.shutdown();
+      if (!finished(deleted, end)) {
+        log.warn("기동 예열 세션 삭제가 늦어 뒤에서 마칩니다.");
+      }
     }
   }
 
-  private void send(int port, String cookie, String csrf) throws InterruptedException {
-    long started = System.nanoTime();
-    long deadline = started + budget.toNanos();
+  void openSession(AtomicReference<String> sessionId, long deadline) {
+    if (System.nanoTime() - deadline >= 0) {
+      return;
+    }
+    Session session = sessions.createSession();
+    sessionId.set(session.getId());
+    SecurityContext security = SecurityContextHolder.createEmptyContext();
+    security.setAuthentication(
+        new StaffAuthentication(
+            new StaffPrincipal(ABSENT_ID, ABSENT_ID, ABSENT_ID, "기동 예열", StaffRole.OWNER)));
+    List<Runnable> steps =
+        List.of(
+            () -> session.setMaxInactiveInterval(budget.plusMinutes(1)),
+            () ->
+                session.setAttribute(
+                    AbsoluteSessionTimeoutFilter.KIND_ATTRIBUTE, SessionKind.MEMBER),
+            () ->
+                session.setAttribute(
+                    AbsoluteSessionTimeoutFilter.ISSUED_AT_ATTRIBUTE, clock.instant()),
+            () ->
+                session.setAttribute(
+                    HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY, security),
+            () -> sessions.save(session));
+    for (Runnable step : steps) {
+      if (System.nanoTime() - deadline >= 0) {
+        return;
+      }
+      step.run();
+    }
+  }
+
+  private static boolean finished(Future<?> work, long deadline) throws InterruptedException {
+    try {
+      work.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+      return true;
+    } catch (TimeoutException e) {
+      return false;
+    } catch (ExecutionException e) {
+      if (e.getCause() instanceof RuntimeException cause) {
+        throw cause;
+      }
+      throw new IllegalStateException(e.getCause());
+    }
+  }
+
+  private void send(int port, String cookie, String csrf, long started, long deadline)
+      throws InterruptedException {
     AtomicIntegerArray outcomes = new AtomicIntegerArray(4);
     AtomicIntegerArray statuses = new AtomicIntegerArray(CALLS.size());
     HttpClient client =
@@ -207,6 +272,8 @@ public class StartupWarmupRunner implements ApplicationRunner {
     try {
       for (; round < rounds && System.nanoTime() < deadline; round++) {
         List<Future<?>> pending = new ArrayList<>();
+        int current = round;
+        pending.add(workers.submit(() -> resultReads.round(current, deadline)));
         for (int index = 0; index < CALLS.size(); index++) {
           int slot = index;
           pending.add(
@@ -227,9 +294,11 @@ public class StartupWarmupRunner implements ApplicationRunner {
             outcomes.incrementAndGet(3);
           }
         }
+        if (round == 0) {
+          health = probe(client, port, "/actuator/health", deadline);
+          readiness = probe(client, port, "/actuator/health/readiness", deadline);
+        }
       }
-      health = probe(client, port, "/actuator/health");
-      readiness = probe(client, port, "/actuator/health/readiness");
     } finally {
       workers.shutdownNow();
       client.shutdownNow();
@@ -264,21 +333,29 @@ public class StartupWarmupRunner implements ApplicationRunner {
         Duration.ofNanos(System.nanoTime() - started).toMillis());
   }
 
-  private static int probe(HttpClient client, int port, String path) {
+  private static int probe(HttpClient client, int port, String path, long deadline) {
+    Duration left = Duration.ofNanos(deadline - System.nanoTime());
+    if (!left.isPositive()) {
+      return 0;
+    }
+    return status(
+        client,
+        HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).GET(),
+        left.compareTo(PROBE_TIMEOUT) < 0 ? left : PROBE_TIMEOUT);
+  }
+
+  private static int status(HttpClient client, HttpRequest.Builder request, Duration timeout) {
+    Future<HttpResponse<Void>> response =
+        client.sendAsync(request.timeout(timeout).build(), HttpResponse.BodyHandlers.discarding());
     try {
-      return client
-          .send(
-              HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
-                  .timeout(Duration.ofSeconds(2))
-                  .GET()
-                  .build(),
-              HttpResponse.BodyHandlers.discarding())
-          .statusCode();
+      return response.get(timeout.toNanos(), TimeUnit.NANOSECONDS).statusCode();
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       return 0;
-    } catch (java.io.IOException e) {
+    } catch (ExecutionException | TimeoutException e) {
       return 0;
+    } finally {
+      response.cancel(true);
     }
   }
 
@@ -298,7 +375,6 @@ public class StartupWarmupRunner implements ApplicationRunner {
                             .replace(
                                 TODAY_PLACEHOLDER,
                                 LocalDate.now(clock.withZone(SEOUL)).toString())))
-            .timeout(timeout)
             .header("Cookie", cookie)
             .header(ClientBuildMetricsFilter.HEADER, ClientBuildMetricsFilter.WARMUP_LABEL)
             .header(WarmupRequestToken.HEADER, WarmupRequestToken.value())
@@ -311,13 +387,6 @@ public class StartupWarmupRunner implements ApplicationRunner {
           .header("If-Match", "1")
           .method(call.method(), HttpRequest.BodyPublishers.ofString(call.body()));
     }
-    try {
-      return client.send(request.build(), HttpResponse.BodyHandlers.discarding()).statusCode();
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      return 0;
-    } catch (java.io.IOException e) {
-      return 0;
-    }
+    return status(client, request, timeout);
   }
 }

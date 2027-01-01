@@ -163,13 +163,14 @@ public class CustomerImportRepository {
         .sql(
             """
             WITH RECURSIVE keys AS MATERIALIZED (
-                SELECT DISTINCT name_key, phone_digits
+                SELECT name_key, phone_digits
                 FROM unnest(CAST(:keyNames AS text[]), CAST(:keyPhones AS text[]))
                      AS k(name_key, phone_digits)
                 JOIN (SELECT DISTINCT unnest(CAST(:names AS text[])) AS allowed_name) n
                   ON n.allowed_name = k.name_key
+                GROUP BY name_key, phone_digits
             """
-                + (scanOffice ? "" : " ORDER BY name_key, phone_digits")
+                + (scanOffice ? "" : " ORDER BY name_key COLLATE \"C\", phone_digits COLLATE \"C\"")
                 + matches
                 + """
                 ), up(start_id, current_id) AS (

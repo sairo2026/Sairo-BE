@@ -14,7 +14,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Pattern;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -24,8 +23,6 @@ public class ImportDuplicateClassifier {
 
   private static final int LOOKUP_CHUNK = 500;
   private static final int CUSTOMER_CONTACT_LOOKUP_CHUNK = 2_000;
-  private static final Pattern WHITESPACE = Pattern.compile("\\s+");
-  private static final Pattern NON_DIGIT = Pattern.compile("\\D");
 
   public record Judgement(ImportSkipReason reason, Long matchedEntityId, boolean matchedArchived) {
 
@@ -71,14 +68,6 @@ public class ImportDuplicateClassifier {
     return name + "|" + phoneDigits;
   }
 
-  private static String compact(Object value) {
-    return value == null ? "" : WHITESPACE.matcher(value.toString()).replaceAll("").toLowerCase();
-  }
-
-  private static String digits(Object value) {
-    return value == null ? "" : NON_DIGIT.matcher(value.toString()).replaceAll("");
-  }
-
   private static Set<String> customerKeys(NormalizedRow row) {
     Set<String> keys = new LinkedHashSet<>();
     for (CustomerImportRepository.ContactKey key : contactKeys(row)) {
@@ -88,13 +77,13 @@ public class ImportDuplicateClassifier {
   }
 
   static List<CustomerImportRepository.ContactKey> contactKeys(NormalizedRow row) {
-    String name = compact(row.values().get(ImportTargetFields.CUSTOMER_NAME));
+    String name = ImportMatchKeys.compact(row.values().get(ImportTargetFields.CUSTOMER_NAME));
     if (name.isEmpty()) {
       return List.of();
     }
     return List.of(ImportTargetFields.CUSTOMER_PHONE, ImportTargetFields.CUSTOMER_SECONDARY_PHONE)
         .stream()
-        .map(field -> digits(row.values().get(field)))
+        .map(field -> ImportMatchKeys.digits(row.values().get(field)))
         .filter(phone -> !phone.isEmpty())
         .distinct()
         .map(phone -> new CustomerImportRepository.ContactKey(name, phone))
@@ -133,10 +122,10 @@ public class ImportDuplicateClassifier {
       if (row.hasError()) {
         continue;
       }
-      String name = compact(row.values().get(ImportTargetFields.CUSTOMER_NAME));
+      String name = ImportMatchKeys.compact(row.values().get(ImportTargetFields.CUSTOMER_NAME));
       for (String field :
           List.of(ImportTargetFields.CUSTOMER_PHONE, ImportTargetFields.CUSTOMER_SECONDARY_PHONE)) {
-        String phone = digits(row.values().get(field));
+        String phone = ImportMatchKeys.digits(row.values().get(field));
         if (!name.isEmpty() && !phone.isEmpty()) {
           keysByName
               .computeIfAbsent(name, key -> new ArrayList<>())

@@ -156,9 +156,8 @@ public class PropertyQueryService {
       List<PropertyReadRepository.ListRow> rows) {
     List<Long> ids = rows.stream().map(PropertyReadRepository.ListRow::propertyId).toList();
     LocalDate today = TimeRules.displayDate(clock.instant());
-    Map<Long, List<String>> owners = readRepository.findCurrentPartyNames(ids, "OWNER", today);
-    Map<Long, List<String>> occupants =
-        readRepository.findCurrentPartyNames(ids, "OCCUPANT", today);
+    Map<Long, PropertyReadRepository.PartyNames> parties =
+        readRepository.findCurrentPartyNames(officeId, ids, today);
     Map<Long, List<PropertyReadRepository.OfferRow>> offers =
         filter.manualSearch() == null
             ? readRepository.findActiveOffers(ids)
@@ -167,14 +166,17 @@ public class PropertyQueryService {
     Map<Long, PropertyReadRepository.CoverPhotoRow> covers = readRepository.findCoverPhotos(ids);
     return rows.stream()
         .map(
-            row ->
-                PropertyMapper.toListItem(
-                    row,
-                    owners.getOrDefault(row.propertyId(), List.of()),
-                    occupants.getOrDefault(row.propertyId(), List.of()),
-                    offers.getOrDefault(row.propertyId(), List.of()),
-                    leaseEnds.get(row.propertyId()),
-                    covers.get(row.propertyId())))
+            row -> {
+              var names =
+                  parties.getOrDefault(row.propertyId(), PropertyReadRepository.PartyNames.NONE);
+              return PropertyMapper.toListItem(
+                  row,
+                  names.owners(),
+                  names.occupants(),
+                  offers.getOrDefault(row.propertyId(), List.of()),
+                  leaseEnds.get(row.propertyId()),
+                  covers.get(row.propertyId()));
+            })
         .toList();
   }
 
