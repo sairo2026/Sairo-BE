@@ -38,13 +38,13 @@ public class EmailVerificationTokenIssuer {
   }
 
   @Transactional
-  public String issue(Long userId, String email, EmailVerificationPurpose purpose) {
+  public IssuedLink issue(Long userId, String email, EmailVerificationPurpose purpose) {
     advisoryLock.lockForTransaction("email-verification:" + email);
     return replace(userId, email, purpose);
   }
 
   @Transactional(timeout = LIMIT_SECONDS)
-  public Optional<String> issueRecovery(String email, long latestIdWhenRequested) {
+  public Optional<IssuedLink> issueRecovery(String email, long latestIdWhenRequested) {
     advisoryLock.lockForTransaction("email-verification:" + email);
     if (tokenRepository.existsByEmailAndIdGreaterThan(email, latestIdWhenRequested)) {
       log.info("AUTH_BACKGROUND_STALE task=signup-email-recovery");
@@ -53,12 +53,14 @@ public class EmailVerificationTokenIssuer {
     return Optional.of(replace(null, email, EmailVerificationPurpose.SIGNUP));
   }
 
-  private String replace(Long userId, String email, EmailVerificationPurpose purpose) {
+  private IssuedLink replace(Long userId, String email, EmailVerificationPurpose purpose) {
     Instant now = clock.instant();
     tokenRepository.supersedeActive(email, now);
     String token = tokenGenerator.randomToken();
-    tokenRepository.saveAndFlush(
-        EmailVerificationToken.issue(userId, email, purpose, HmacSupport.sha256Hex(token), now));
-    return token;
+    EmailVerificationToken stored =
+        tokenRepository.saveAndFlush(
+            EmailVerificationToken.issue(
+                userId, email, purpose, HmacSupport.sha256Hex(token), now));
+    return new IssuedLink(token, stored.getExpiresAt());
   }
 }

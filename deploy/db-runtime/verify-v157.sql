@@ -28,6 +28,14 @@ AND NOT EXISTS (
       AND a.attname IN ('email_linked_at', 'kakao_linked_at', 'signup_privacy_version')
 )
 AND NOT EXISTS (
+    SELECT FROM pg_index i
+    JOIN pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = i.indexrelid
+      AND d.refclassid = 'pg_class'::regclass AND d.refobjid = i.indrelid
+    JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = d.refobjsubid
+    WHERE i.indrelid = to_regclass('public.app_user')
+      AND a.attname IN ('email_linked_at', 'kakao_linked_at', 'signup_privacy_version')
+)
+AND NOT EXISTS (
     SELECT FROM (VALUES ('sairo_member_runtime'), ('sairo_operator_runtime')) AS runtime(role_name)
     CROSS JOIN unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER','MAINTAIN']) AS privilege
     WHERE has_table_privilege(runtime.role_name, to_regclass('public.app_user'), privilege)
@@ -46,7 +54,7 @@ AND EXISTS (
     JOIN pg_proc p ON p.oid = t.tgfoid
     JOIN pg_language l ON l.oid = p.prolang
     WHERE t.tgrelid = to_regclass('public.app_user')
-      AND t.tgname = 'clear_stale_login_link_time' AND t.tgenabled IN ('O', 'A')
+      AND t.tgname = 'clear_stale_login_link_time' AND t.tgenabled = 'O'
       AND replace(pg_get_triggerdef(t.oid), 'EXECUTE FUNCTION public.', 'EXECUTE FUNCTION ')
           = 'CREATE TRIGGER clear_stale_login_link_time'
             || ' BEFORE UPDATE OF email, password_hash, kakao_provider_key, kakao_unlinked_at'

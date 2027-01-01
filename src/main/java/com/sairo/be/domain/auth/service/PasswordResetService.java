@@ -78,12 +78,12 @@ public class PasswordResetService {
   }
 
   private void sendResetLink(String email, long latestIdWhenRequested) {
-    Optional<String> token = tokenIssuer.issueToken(email, latestIdWhenRequested);
-    if (token.isEmpty()) {
+    Optional<IssuedLink> link = tokenIssuer.issueToken(email, latestIdWhenRequested);
+    if (link.isEmpty()) {
       return;
     }
     try {
-      mailComposer.sendPasswordResetLink(email, token.get());
+      mailComposer.sendPasswordResetLink(email, link.get().token(), link.get().expiresAt());
     } catch (MailDeliveryException e) {
       log.warn("비밀번호 재설정 메일 발송 실패 permanent={} code={}", e.isPermanent(), e.code());
     }

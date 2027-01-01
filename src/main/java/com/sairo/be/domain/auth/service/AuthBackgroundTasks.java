@@ -28,6 +28,7 @@ public class AuthBackgroundTasks implements SmartLifecycle {
   static final int CAPACITY = 202;
   static final long RETRY_AFTER_SECONDS = 30;
   private static final int THREADS = 2;
+  private static final int THREADS_WHEN_BEHIND = 5;
   private static final int MAX_THREADS = 8;
   private static final Duration TASK_LIMIT = Duration.ofSeconds(60);
   private static final Duration WATCH_INTERVAL = Duration.ofSeconds(30);
@@ -114,7 +115,8 @@ public class AuthBackgroundTasks implements SmartLifecycle {
       }
       wasFull = full;
       if (!stopping) {
-        pool.setCorePoolSize(Math.min(MAX_THREADS, THREADS + overdue));
+        int base = waiting() > 0 ? THREADS_WHEN_BEHIND : THREADS;
+        pool.setCorePoolSize(Math.min(MAX_THREADS, base + overdue));
       }
     }
 
@@ -129,7 +131,9 @@ public class AuthBackgroundTasks implements SmartLifecycle {
 
     private void drop() {
       int active = pool.getActiveCount();
-      log.error("AUTH_BACKGROUND_DROPPED waiting={} running={}", pool.shutdownNow().size(), active);
+      int dropped = pool.shutdownNow().size();
+      slots.release(dropped);
+      log.error("AUTH_BACKGROUND_DROPPED waiting={} running={}", dropped, active);
     }
   }
 

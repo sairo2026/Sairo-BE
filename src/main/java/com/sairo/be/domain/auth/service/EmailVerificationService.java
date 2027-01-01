@@ -81,10 +81,9 @@ public class EmailVerificationService {
       Long userId, EmailVerificationPurpose purpose, String rawEmail) {
     String email = normalizeEmail(rawEmail);
     limitSending(email);
-    Instant expiresAt = clock.instant().plus(EmailVerificationToken.VALIDITY);
-    String token = tokenIssuer.issue(userId, email, purpose);
-    mailComposer.sendVerificationLink(email, purpose, token, expiresAt);
-    return accepted(email, statusTicket(purpose, token));
+    IssuedLink link = tokenIssuer.issue(userId, email, purpose);
+    mailComposer.sendVerificationLink(email, purpose, link.token(), link.expiresAt());
+    return accepted(email, statusTicket(purpose, link.token()));
   }
 
   private void limitSending(String email) {
@@ -101,7 +100,7 @@ public class EmailVerificationService {
         email, AccountStatus.ACTIVE)) {
       tokenIssuer
           .issueRecovery(email, latestIdWhenRequested)
-          .ifPresent(token -> sendCurrentSignupLink(email, token));
+          .ifPresent(link -> sendCurrentSignupLink(email, link.token()));
     }
   }
 
@@ -185,7 +184,7 @@ public class EmailVerificationService {
         slot.run("signup-email-recovery", () -> sendRecoveryLink(email, latestId));
         return accepted(email, null);
       }
-      String token = tokenIssuer.issue(null, email, EmailVerificationPurpose.SIGNUP);
+      String token = tokenIssuer.issue(null, email, EmailVerificationPurpose.SIGNUP).token();
       slot.run("signup-email-link", () -> sendCurrentSignupLink(email, token));
       return accepted(email, statusTicket(EmailVerificationPurpose.SIGNUP, token));
     }

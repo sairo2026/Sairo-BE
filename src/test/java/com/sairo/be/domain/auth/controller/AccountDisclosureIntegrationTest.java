@@ -25,7 +25,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -101,7 +100,7 @@ class AccountDisclosureIntegrationTest extends AccountDisclosureTestBase {
   void 늦게_실행된_앞_요청은_다른_서버가_먼저_보낸_재설정_링크를_무효로_만들지_않는다() throws Exception {
     CountDownLatch release = occupySenders();
     assertThat(perform(RESET_REQUEST, emailBody(REGISTERED)).getStatus()).isEqualTo(200);
-    String newer = resetIssuer.issueToken(REGISTERED, resetTokens.latestId()).orElseThrow();
+    String newer = resetIssuer.issueToken(REGISTERED, resetTokens.latestId()).orElseThrow().token();
     release.countDown();
     awaitQueuedTasks();
 
@@ -122,7 +121,8 @@ class AccountDisclosureIntegrationTest extends AccountDisclosureTestBase {
     CountDownLatch release = occupySenders();
     String url = "/api/auth/signup/email/verification";
     assertThat(perform(url, emailBody(REGISTERED)).getStatus()).isEqualTo(202);
-    String newer = emailIssuer.issueRecovery(REGISTERED, emailTokens.latestId()).orElseThrow();
+    String newer =
+        emailIssuer.issueRecovery(REGISTERED, emailTokens.latestId()).orElseThrow().token();
     release.countDown();
     awaitQueuedTasks();
 
@@ -149,9 +149,7 @@ class AccountDisclosureIntegrationTest extends AccountDisclosureTestBase {
     saveEmailUser(REGISTERED, REGISTERED_PHONE);
     perform("/api/auth/phone-verification", phoneBody(REGISTERED_PHONE));
     perform("/api/auth/phone-verification", phoneBody(UNKNOWN_PHONE));
-    for (int i = 0; i < 100 && smsSender.sent().isEmpty(); i++) {
-      TimeUnit.MILLISECONDS.sleep(100);
-    }
+    awaitQueuedTasks();
     assertThat(smsSender.sent()).hasSize(1);
     String sent = flow.lastSmsCode(REGISTERED_PHONE);
     String wrong = sent.equals("000000") ? "000001" : "000000";
@@ -231,17 +229,36 @@ class AccountDisclosureIntegrationTest extends AccountDisclosureTestBase {
   }
 
   @Test
-  void 대기열에서_기다리는_사이_5분이_지난_인증번호는_보내지_않는다() throws Exception {
+  void 대기열에서_5분_넘게_기다린_인증번호도_보내고_유효시간은_보낼_때부터_센다() throws Exception {
     CountDownLatch release = occupySenders();
-    perform("/api/auth/phone-verification", phoneBody(REGISTERED_PHONE));
-    String expired = String.valueOf(Instant.now().minusSeconds(301).getEpochSecond());
-    redisTemplate
-        .keys("sairo:phone-code:SIGNUP:*")
-        .forEach(key -> redisTemplate.opsForHash().put(key, "issuedAt", expired));
+    for (String phone : List.of(REGISTERED_PHONE, UNKNOWN_PHONE)) {
+      assertThat(perform("/api/auth/phone-verification", phoneBody(phone)).getStatus())
+          .isEqualTo(202);
+    }
+    Set<String> keys = redisTemplate.keys("sairo:phone-code:SIGNUP:*");
+    String past = String.valueOf(Instant.now().minusSeconds(301).getEpochSecond());
+    for (String key : keys) {
+      redisTemplate.opsForHash().put(key, "issuedAt", past);
+    }
+    assertThat(keys.stream().filter(key -> redisTemplate.getExpire(key) > 900)).hasSize(2);
+    long released = Instant.now().getEpochSecond();
     release.countDown();
     awaitQueuedTasks();
 
-    assertThat(smsSender.sent()).filteredOn(m -> m.toPhone().equals(REGISTERED_PHONE)).isEmpty();
+    List<Long> restarted =
+        keys.stream()
+            .map(key -> Long.valueOf((String) redisTemplate.opsForHash().get(key, "issuedAt")))
+            .filter(issuedAt -> issuedAt >= released)
+            .toList();
+    assertThat(restarted).hasSize(2);
+    assertThat(keys).allMatch(key -> redisTemplate.getExpire(key) <= 900);
+    assertThat(smsSender.sent()).filteredOn(m -> m.toPhone().equals(UNKNOWN_PHONE)).isEmpty();
+    assertThat(
+            perform(
+                    "/api/auth/phone-verification/verify",
+                    verifyBody(REGISTERED_PHONE, flow.lastSmsCode(REGISTERED_PHONE)))
+                .getStatus())
+        .isEqualTo(200);
   }
 
   private Set<Object> issuedCodes() {

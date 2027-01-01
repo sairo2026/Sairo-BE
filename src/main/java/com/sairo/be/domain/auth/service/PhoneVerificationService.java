@@ -34,6 +34,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Profile;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Service;
 
 @Slf4j
@@ -45,12 +46,24 @@ public class PhoneVerificationService {
   public static final Duration TICKET_VALIDITY = Duration.ofMinutes(10);
   public static final int MAX_ATTEMPTS = 5;
   private static final Duration RETENTION = Duration.ofMinutes(15);
+  private static final Duration RETENTION_WHILE_WAITING = Duration.ofHours(1);
   private static final String KEY_PREFIX = "sairo:phone-code:";
   private static final String FIELD_CODE_HASH = "codeHash";
   private static final String FIELD_ATTEMPTS = "attempts";
   private static final String FIELD_ISSUED_AT = "issuedAt";
   private static final String FIELD_USER_ID = "userId";
   private static final DateTimeFormatter EXPIRY = DateTimeFormatter.ofPattern("HH:mm");
+
+  private static final RedisScript<Long> START_VALIDITY =
+      RedisScript.of(
+          """
+          if redis.call('HGET', KEYS[1], 'codeHash') == ARGV[1] then
+            redis.call('HSET', KEYS[1], 'issuedAt', ARGV[2])
+            return redis.call('EXPIRE', KEYS[1], ARGV[3])
+          end
+          return 0
+          """,
+          Long.class);
 
   private final StringRedisTemplate redis;
   private final ObjectProvider<SmsSender> smsSender;
@@ -96,7 +109,7 @@ public class PhoneVerificationService {
     requireLoginForChange(currentUserId, purpose);
     if (purpose != PhoneVerificationPurpose.SIGNUP) {
       Code code = prepareCode(currentUserId, phone, purpose, clientIp);
-      sendCode(phone, code);
+      sendCode(phone, code.value(), code.issuedAt());
       return accepted();
     }
     try (AuthBackgroundTasks.Slot slot = backgroundTasks.reserve()) {
@@ -129,31 +142,36 @@ public class PhoneVerificationService {
       state.put(FIELD_USER_ID, String.valueOf(currentUserId));
     }
     redis.opsForHash().putAll(key, state);
-    redis.expire(key, RETENTION);
-    return new Code(key, code, issuedAt.plus(CODE_VALIDITY));
+    redis.expire(
+        key, purpose == PhoneVerificationPurpose.SIGNUP ? RETENTION_WHILE_WAITING : RETENTION);
+    return new Code(key, code, issuedAt);
   }
 
-  private record Code(String key, String value, Instant expiresAt) {}
+  private record Code(String key, String value, Instant issuedAt) {}
 
   private void sendSignupCode(String phone, Code code, boolean membersOnly) {
+    Instant issuedAt = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+    if (!startValidity(phone, code, issuedAt)) {
+      log.info("AUTH_BACKGROUND_STALE task=signup-phone-code");
+      return;
+    }
     if (membersOnly
         && !appUserRepository.existsByPhoneAndPhoneVerifiedAtIsNotNullAndAccountStatus(
             phone, AccountStatus.ACTIVE)) {
       return;
     }
-    if (!isCurrent(code.key(), phone, code.value())) {
-      log.info("AUTH_BACKGROUND_STALE task=signup-phone-code");
-      return;
-    }
-    sendCode(phone, code);
+    sendCode(phone, code.value(), issuedAt);
   }
 
-  private boolean isCurrent(String key, String phone, String code) {
-    List<Object> state =
-        redis.opsForHash().multiGet(key, List.of(FIELD_CODE_HASH, FIELD_ISSUED_AT));
-    return codeHash(phone, code).equals(state.get(0))
-        && state.get(1) instanceof String issuedAt
-        && !isExpired(issuedAt);
+  private boolean startValidity(String phone, Code code, Instant issuedAt) {
+    Long started =
+        redis.execute(
+            START_VALIDITY,
+            List.of(code.key()),
+            codeHash(phone, code.value()),
+            String.valueOf(issuedAt.getEpochSecond()),
+            String.valueOf(RETENTION.toSeconds()));
+    return started != null && started == 1;
   }
 
   private boolean isExpired(String issuedAt) {
@@ -162,16 +180,16 @@ public class PhoneVerificationService {
         .isAfter(clock.instant());
   }
 
-  private void sendCode(String phone, Code code) {
+  private void sendCode(String phone, String code, Instant issuedAt) {
     smsSender
         .getObject()
         .send(
             new SmsMessage(
                 phone,
                 "[사이로] 인증번호는 "
-                    + code.value()
+                    + code
                     + "입니다. "
-                    + EXPIRY.format(TimeRules.toDisplay(code.expiresAt()))
+                    + EXPIRY.format(TimeRules.toDisplay(issuedAt.plus(CODE_VALIDITY)))
                     + "까지 입력해 주세요."));
   }
 

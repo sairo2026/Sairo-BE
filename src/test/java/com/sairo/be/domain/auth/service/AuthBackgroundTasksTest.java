@@ -188,6 +188,22 @@ class AuthBackgroundTasksTest {
   }
 
   @Test
+  void 발송이_밀리면_작업자를_늘려_뒤의_요청을_처리한다() throws Exception {
+    var tasks =
+        new AuthBackgroundTasks("async", Duration.ofSeconds(5), LONG, Duration.ofMillis(100));
+    CountDownLatch release = new CountDownLatch(1);
+    for (int i = 0; i < 2; i++) {
+      run(tasks, () -> awaitQuietly(release));
+    }
+    CountDownLatch later = new CountDownLatch(1);
+    run(tasks, later::countDown);
+
+    assertThat(later.await(10, TimeUnit.SECONDS)).isTrue();
+    release.countDown();
+    tasks.stop();
+  }
+
+  @Test
   void 자리가_계속_비지_않으면_오류를_남긴다(CapturedOutput output) throws Exception {
     var tasks =
         new AuthBackgroundTasks("async", Duration.ofSeconds(5), LONG, Duration.ofMillis(100));
