@@ -131,6 +131,11 @@ class DeployedVerificationIntegrationTest extends CustomerIntegrationTestBase {
           "ALTER TABLE task ADD CHECK (importance <> 2) NOT VALID",
           "ALTER TABLE customer_consultation ADD CHECK (contact_method IS NOT NULL) NOT VALID",
           "CREATE UNIQUE INDEX one_task_per_kind ON task (office_id, task_kind)",
+          "CREATE UNIQUE INDEX one_recontact ON task (related_customer_id) WHERE task_kind ="
+              + " 'RECONTACT'",
+          "CREATE UNIQUE INDEX one_importance ON task (office_id, (importance + 1))",
+          "ALTER TABLE task ADD CONSTRAINT customer_consultation_contact_method_check CHECK"
+              + " (importance <> 2) NOT VALID",
           "DROP TRIGGER customer_consultation_revision_contact_method ON"
               + " customer_consultation_revision",
           "ALTER TABLE customer_consultation_revision DISABLE TRIGGER"
@@ -141,6 +146,8 @@ class DeployedVerificationIntegrationTest extends CustomerIntegrationTestBase {
           "DROP INDEX ix_task_office_marked_todo",
           "DROP INDEX ix_task_office_recontact_todo",
           "DROP INDEX ix_task_assignee_marked_todo",
+          "DROP INDEX ix_task_office_high_todo",
+          "DROP INDEX ix_task_assignee_todo",
           "DROP INDEX ix_task_customer_recontact_todo");
 
   private static String verification(int version) {

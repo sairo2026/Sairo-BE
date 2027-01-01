@@ -190,14 +190,55 @@ class TaskSliceIntegrationTest extends CustomerIntegrationTestBase {
             });
   }
 
+  @Test
+  void 다른_직원의_업무가_많아도_담당자별_중요도_순서는_그_직원의_업무만_읽는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie cookie = cookieOf(owner);
+    tasks(owner, 20_000);
+    jdbcTemplate.update("UPDATE task SET importance = 1 + id % 3 WHERE id % 50 = 1");
+    tasks(agent, 3);
+    long me = agent.membership().getId();
+    List<Long> own =
+        jdbcTemplate.queryForList(
+            "SELECT id FROM task WHERE assignee_membership_id = ? ORDER BY due_date, due_time"
+                + " NULLS LAST, id",
+            Long.class,
+            me);
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              jdbcTemplate.execute("ANALYZE task");
+              String criteria = "\"status\":\"TODO\",\"assigneeMembershipId\":" + me;
+              var reads =
+                  TableReads.of(
+                      jdbcTemplate,
+                      () -> {
+                        List<Long> found = new ArrayList<>();
+                        important(criteria, "null", cookie)
+                            .forEach(item -> found.add(item.get("id").longValue()));
+                        assertThat(found).isEqualTo(own);
+                      });
+              assertThat(reads.scans().get("task")).as("%s", reads).isZero();
+              assertThat(reads.rows().get("task")).as("%s", reads).isLessThanOrEqualTo(30);
+            });
+  }
+
   private JsonNode important(String cursor, Cookie cookie) {
+    return important("\"status\":\"TODO\"", cursor, cookie);
+  }
+
+  private JsonNode important(String criteria, String cursor, Cookie cookie) {
     try {
       return AuthFlowSupport.json(
               mockMvc
                   .perform(
                       jsonPostAs(
                           URL,
-                          "{\"criteria\":{\"status\":\"TODO\"},\"sort\":\"importance,desc\","
+                          "{\"criteria\":{"
+                              + criteria
+                              + "},\"sort\":\"importance,desc\","
                               + "\"size\":25,\"cursor\":"
                               + cursor
                               + "}",

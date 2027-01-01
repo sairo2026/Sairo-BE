@@ -867,6 +867,46 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
+  void 하루에_중요_업무가_몰려도_종일_업무부터_한_쪽만큼만_읽는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long me = owner.membership().getId();
+    jdbcTemplate.update(
+        "INSERT INTO task (office_id, title, assignee_membership_id, due_date, due_time,"
+            + " importance) SELECT ?, '시각 중요 업무', ?, ?, TIME '09:00' + n % 60 * interval '1"
+            + " minute', 1 FROM generate_series(1, 5000) n",
+        office, me, today);
+    task(owner, "종일 중요 업무", today);
+    jdbcTemplate.update("UPDATE task SET importance = 1 WHERE title = '종일 중요 업무'");
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              jdbcTemplate.execute("ANALYZE task");
+              List<String> titles =
+                  overviews
+                      .rows(
+                          office,
+                          me,
+                          null,
+                          false,
+                          null,
+                          today,
+                          TimeRules.startOfDisplayDay(today),
+                          TimeRules.endOfDisplayDayExclusive(today),
+                          Instant.now(),
+                          new HomeOverviewRepository.Limits(21, 11, 11, 11))
+                      .stream()
+                      .filter(row -> row.section() == HomeOverviewRepository.Section.HIGH)
+                      .map(HomeOverviewRepository.Row::title)
+                      .toList();
+              assertThat(titles).hasSize(11).startsWith("종일 중요 업무");
+              assertThat(read("ix_task_office_marked_todo")).isZero();
+              assertThat(read("ix_task_office_high_todo")).isBetween(11L, 20L);
+            });
+  }
+
+  @Test
   void 중요한_업무는_지난_업무보다_먼저_나오고_한_번만_보인다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     task(owner, "오래된 업무", today.minusDays(9));

@@ -23,6 +23,8 @@ DROP FUNCTION public.sairo_consultation_revision_contact_method();
 DROP INDEX public.ix_task_office_marked_todo;
 DROP INDEX public.ix_task_office_recontact_todo;
 DROP INDEX public.ix_task_assignee_marked_todo;
+DROP INDEX public.ix_task_office_high_todo;
+DROP INDEX public.ix_task_assignee_todo;
 DROP INDEX public.ix_task_customer_recontact_todo;
 ALTER TABLE public.task DROP COLUMN task_kind, DROP COLUMN importance;
 ALTER TABLE public.customer_consultation DROP COLUMN contact_method;
