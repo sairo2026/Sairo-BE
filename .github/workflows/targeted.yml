@@ -86,6 +86,8 @@ jobs:
             *OperatorRegistrationReview*
             *RegistrationReview*
             *PublicCustomerVisitLink*
+            *CustomerRegistrationIntegrationTest
+            *CustomerAccessMatrixIntegrationTest
             *Approver*
             *OfficeDirectory*
             *Notification*

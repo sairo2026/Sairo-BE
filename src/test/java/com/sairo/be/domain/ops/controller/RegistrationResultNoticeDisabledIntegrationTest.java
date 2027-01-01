@@ -39,7 +39,7 @@ class RegistrationResultNoticeDisabledIntegrationTest extends OpsIntegrationTest
         "{\"reason\":\"보완\",\"supplementDueAt\":\"" + Instant.now().plusSeconds(3 * 86400) + "\"}",
         reviewer);
     decide(pending(rejected, 2), "reject", "{\"reason\":\"사유\"}", reviewer);
-    transaction.executeWithoutResult(status -> notices.approved(approved.getId(), 1L, 3L));
+    transaction.executeWithoutResult(status -> notices.approved(approved.getId(), 3L));
 
     assertThat(count("notification")).isZero();
     assertThat(count("notification_delivery")).isZero();
