@@ -14,7 +14,7 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class PropertyArchiveRepository {
 
-  private static final Map<String, String> REFERENCES =
+  static final Map<String, String> REFERENCES =
       Map.of(
           "property_owner_occupant", "property_id",
           "customer_property_interest", "property_id",
@@ -25,6 +25,9 @@ public class PropertyArchiveRepository {
           "visit_request", "property_id",
           "visit_contact_record", "office_id = :officeId AND property_id",
           "task", "office_id = :officeId AND related_property_id");
+
+  static final List<String> DRAFT_ROW_TABLES =
+      List.of("property_offer", "property_field_value", "property_photo", "entity_lifecycle_event");
 
   private final JdbcClient jdbcClient;
 
@@ -38,7 +41,8 @@ public class PropertyArchiveRepository {
             + " ON vc.id = cp.coordination_id WHERE cp.property_id = :propertyId AND vc.office_id"
             + " = :officeId AND vc.status NOT IN ('VISIT_COMPLETED','VISIT_INCOMPLETE','CANCELLED'))"
             + " OR EXISTS (SELECT 1 FROM visit_schedule_item s JOIN visit_candidate_property cp"
-            + " ON cp.id = s.candidate_property_id WHERE cp.property_id = :propertyId AND"
+            + " ON cp.id = s.candidate_property_id AND cp.coordination_id ="
+            + " s.coordination_id WHERE cp.property_id = :propertyId AND"
             + " s.result = 'SCHEDULED')",
         officeId,
         propertyId);
@@ -80,9 +84,7 @@ public class PropertyArchiveRepository {
   }
 
   public void deleteDraftRows(long propertyId) {
-    for (String table :
-        List.of(
-            "property_offer", "property_field_value", "property_photo", "entity_lifecycle_event")) {
+    for (String table : DRAFT_ROW_TABLES) {
       jdbcClient
           .sql("DELETE FROM " + table + " WHERE property_id = :propertyId")
           .param("propertyId", propertyId)

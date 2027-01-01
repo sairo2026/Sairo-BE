@@ -343,7 +343,8 @@ class PublicCustomerVisitLinkIntegrationTest extends VisitIntegrationTestBase {
             .andExpect(jsonPath("$.role").value("CUSTOMER"))
             .andExpect(jsonPath("$.managerLegalRole").value("REPRESENTATIVE_AGENT"))
             .andExpect(jsonPath("$.officeName").value(f.owner().office().getName()))
-            .andExpect(jsonPath("$.officeContactPhone").exists())
+            .andExpect(
+                jsonPath("$.officeContactPhone").value(f.owner().office().getRepresentativePhone()))
             .andExpect(jsonPath("$.linkExpiresAt").exists())
             .andExpect(jsonPath("$.candidateWindow.startDate").value(f.start().toString()))
             .andExpect(jsonPath("$.candidateProperties.length()").value(2))
@@ -358,6 +359,12 @@ class PublicCustomerVisitLinkIntegrationTest extends VisitIntegrationTestBase {
             .getResponse()
             .getContentAsString();
     assertThat(json).doesNotContain("101동", "역삼동", "customerName", "이수요");
+
+    jdbcTemplate.update("UPDATE office SET business_contact_phone = '02-000-0000'");
+    mockMvc
+        .perform(authedGet(view(f.token()), null))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.officeContactPhone").value("02-000-0000"));
   }
 
   private String managerLegalRoleJson(TestData.Staff owner, long managerMembershipId)

@@ -2,6 +2,7 @@ package com.sairo.be.domain.legal.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItems;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -228,6 +229,49 @@ class OfficeSubprocessingRestrictionIntegrationTest extends CustomerIntegrationT
         .andExpect(status().isOk());
     createCustomerRaw(cookie, managerId, 201);
     mockMvc.perform(authedGet(URL, cookie)).andExpect(jsonPath("$.restricted").value(false));
+  }
+
+  @Test
+  void 고객_저장이_제한되면_삭제_안내도_복원할_수_없다고_답하고_동의한_뒤에는_복원할_수_있다고_답한다() throws Exception {
+    var owner = approvedStaff("now()");
+    Cookie cookie = cookieOf(owner);
+    long office = owner.office().getId();
+    long customer = insertCustomer(office, owner.membership().getId(), "연결된 고객");
+    long property = createProperty(cookie, "임시", categoryIdOf("OFFICETEL"));
+    linkOwnerOccupant(office, property, customer, "OWNER", "2024-01-01");
+    String effect = "/api/deletion-effects/customers/" + customer;
+    String restore = "/api/customers/" + customer + "/restore";
+
+    mockMvc
+        .perform(authedGet(effect, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.effect").value("ARCHIVE"))
+        .andExpect(jsonPath("$.restorable").value(false))
+        .andExpect(jsonPath("$.message").value(containsString("복원할 수 없습니다.")));
+    mockMvc
+        .perform(authedGet("/api/deletion-effects/properties/" + property, cookie))
+        .andExpect(jsonPath("$.effect").value("ARCHIVE"))
+        .andExpect(jsonPath("$.restorable").value(true));
+    mockMvc
+        .perform(deleteAs("/api/customers/" + customer + "?expectedEffect=ARCHIVE", cookie))
+        .andExpect(status().isNoContent());
+    mockMvc
+        .perform(authedGet(effect, cookie))
+        .andExpect(jsonPath("$.effect").value("ALREADY_ARCHIVED"))
+        .andExpect(jsonPath("$.restorable").value(false))
+        .andExpect(jsonPath("$.message").value(containsString("복원할 수 없습니다.")));
+    assertError(
+        mockMvc.perform(jsonPostAs(restore, "{}", cookie)),
+        ErrorCode.SUBPROCESSING_CONSENT_REQUIRED);
+
+    mockMvc
+        .perform(jsonPostAs(URL, consent("[\"SERVICE_INFRA\"]"), cookie))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(authedGet(effect, cookie))
+        .andExpect(jsonPath("$.effect").value("ALREADY_ARCHIVED"))
+        .andExpect(jsonPath("$.restorable").value(true));
+    mockMvc.perform(jsonPostAs(restore, "{}", cookie)).andExpect(status().isOk());
   }
 
   @Test

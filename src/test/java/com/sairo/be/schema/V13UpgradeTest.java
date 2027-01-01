@@ -195,7 +195,7 @@ class V13UpgradeTest {
               "demand_match_exclusion")
           .doesNotContain("coordination", "property_contract", "spring_session", "expiry_task");
 
-      assertThat(count(conn, columns)).isEqualTo(beforeApprovalPeriod + 1 + 3 + 7 + 2 + 9 + 12);
+      assertThat(count(conn, columns)).isEqualTo(beforeApprovalPeriod + 1 + 3 + 7 + 2 + 9 + 12 + 1);
       assertThat(
               count(
                   conn,

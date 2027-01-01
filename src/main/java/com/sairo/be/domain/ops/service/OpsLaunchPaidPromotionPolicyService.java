@@ -29,6 +29,7 @@ import java.util.regex.Pattern;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -274,7 +275,7 @@ public class OpsLaunchPaidPromotionPolicyService {
   }
 
   /** 프로그램의 신청(확정 계약)·첫 결제·혜택 금액 현황이다. 매출(실제 결제액), 할인액, 무료 개월 정상가 합계를 따로 보여 준다. */
-  @Transactional(readOnly = true)
+  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public Issuance issuance(long actor, long id) {
     PolicyView policy = read(actor, id);
     if (policy.status() != Status.APPROVED) {
@@ -290,7 +291,7 @@ public class OpsLaunchPaidPromotionPolicyService {
                   JOIN billing_flat_rate_contract c ON c.id = cl.contract_id
                   LEFT JOIN billing_launch_paid_promotion_benefit b ON b.contract_id = cl.contract_id
                   LEFT JOIN billing_launch_paid_promotion_withdrawal w ON w.contract_id = cl.contract_id
-                 WHERE cl.program_code = :program
+                 WHERE cl.program_code = :program AND NOT billing_internal_test_office(cl.office_id)
                  GROUP BY c.plan_code ORDER BY c.plan_code
                 """)
             .param("program", program)
@@ -303,6 +304,11 @@ public class OpsLaunchPaidPromotionPolicyService {
     return jdbc.sql(
             """
             SELECT count(*) FILTER (WHERE w.contract_id IS NULL) AS claimed,
+                   (SELECT count(*)
+                      FROM billing_launch_paid_promotion_claim held
+                      LEFT JOIN billing_launch_paid_promotion_withdrawal gone
+                        ON gone.contract_id = held.contract_id
+                     WHERE held.program_code = :program AND gone.contract_id IS NULL) AS issued,
                    count(w.contract_id) AS withdrawn,
                    count(b.contract_id) AS first_paid,
                    count(*) FILTER (
@@ -315,6 +321,7 @@ public class OpsLaunchPaidPromotionPolicyService {
                       FROM billing_launch_paid_promotion_benefit_failure f
                       JOIN billing_launch_paid_promotion_claim fc ON fc.office_id = f.office_id
                      WHERE fc.program_code = :program
+                       AND NOT billing_internal_test_office(fc.office_id)
                        AND NOT EXISTS (
                            SELECT FROM refund_request late
                             WHERE late.invoice_id = f.invoice_id
@@ -330,22 +337,24 @@ public class OpsLaunchPaidPromotionPolicyService {
                          JOIN billing_launch_paid_promotion_benefit nb ON nb.office_id = i.office_id
                          JOIN billing_launch_paid_promotion_claim ncl ON ncl.contract_id = nb.contract_id
                         WHERE ncl.program_code = :program AND i.invoice_kind = 'SUBSCRIPTION'
-                          AND i.status = 'PAID' AND i.id <> nb.first_invoice_id), 0)
+                          AND i.status = 'PAID' AND i.id <> nb.first_invoice_id
+                          AND NOT billing_internal_test_office(i.office_id)), 0)
                        AS normal_renewal_revenue
               FROM billing_launch_paid_promotion_claim cl
               LEFT JOIN billing_launch_paid_promotion_benefit b ON b.contract_id = cl.contract_id
               LEFT JOIN billing_launch_paid_promotion_withdrawal w ON w.contract_id = cl.contract_id
-             WHERE cl.program_code = :program
+             WHERE cl.program_code = :program AND NOT billing_internal_test_office(cl.office_id)
             """)
         .param("program", program)
         .query(
             (rs, row) -> {
               long claimed = rs.getLong("claimed");
+              long issued = rs.getLong("issued");
               return new Issuance(
                   id,
                   program,
                   capacity,
-                  capacity == null ? null : (int) Math.max(0, capacity - claimed),
+                  capacity == null ? null : (int) Math.max(0, capacity - issued),
                   claimed,
                   rs.getLong("first_paid"),
                   rs.getLong("awaiting_first_payment"),
@@ -355,6 +364,7 @@ public class OpsLaunchPaidPromotionPolicyService {
                   rs.getLong("normal_renewal_revenue"),
                   rs.getLong("withdrawn"),
                   rs.getLong("unresolved_benefit_failures"),
+                  issued - claimed,
                   plans);
             })
         .single();
@@ -627,6 +637,7 @@ public class OpsLaunchPaidPromotionPolicyService {
       long normalRenewalRevenueWon,
       long withdrawn,
       long unresolvedBenefitFailures,
+      long internalTestClaimed,
       List<PlanIssuance> plans) {}
 
   public record ContractWithdrawal(

@@ -10,6 +10,7 @@ import com.sairo.be.domain.auth.entity.AppUser;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.DeployedRoles;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.RuntimeRoleDataSource;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -19,9 +20,11 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Import;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @IntegrationTest
+@Import(RuntimeRoleDataSource.Config.class)
 class LoginLinkRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
 
   private static final int MIGRATION = 157;
@@ -34,7 +37,7 @@ class LoginLinkRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
 
   @BeforeEach
   void applyRoles() throws Exception {
-    roles = new DeployedRoles(postgres, dataSource);
+    roles = new DeployedRoles(postgres);
     roles.apply();
   }
 
@@ -127,9 +130,12 @@ class LoginLinkRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
     AppUser user = saveEmailUser("linked@example.com", "010-7400-0001");
     Instant linkedAt = Instant.parse("2026-12-30T01:00:00Z");
     for (String role : new String[] {DeployedRoles.MEMBER, DeployedRoles.OPERATOR}) {
-      roles.as(
+      RuntimeRoleDataSource.as(
+          dataSource,
           role,
           () -> {
+            assertThat(jdbcTemplate.queryForObject("SELECT current_user", String.class))
+                .isEqualTo(role);
             jdbcTemplate.update(
                 "UPDATE app_user SET kakao_provider_key = ?, kakao_unlinked_at = NULL,"
                     + " kakao_linked_at = ? WHERE id = ?",

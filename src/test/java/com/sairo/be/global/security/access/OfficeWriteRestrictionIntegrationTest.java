@@ -37,6 +37,7 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
    */
   private static final Set<String> EXEMPT_CONTROLLERS =
       Set.of(
+          "AccountNotificationController",
           "AccountSettingsController",
           "AppSessionController",
           "ApplyGrantController",

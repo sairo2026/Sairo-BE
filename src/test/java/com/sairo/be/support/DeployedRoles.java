@@ -2,19 +2,18 @@ package com.sairo.be.support;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.zaxxer.hikari.HikariDataSource;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import javax.sql.DataSource;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 public final class DeployedRoles {
@@ -22,20 +21,16 @@ public final class DeployedRoles {
   public static final String MEMBER = "sairo_member_runtime";
   public static final String OPERATOR = "sairo_operator_runtime";
 
+  private static final List<String> TABLE_PRIVILEGES =
+      List.of(
+          "SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "MAINTAIN");
   private static final Path DEPLOYED = Path.of("deploy/db-runtime");
   private static final Pattern VERSION = Pattern.compile("^apply-v(\\d+)");
 
-  @FunctionalInterface
-  public interface Work {
-    void run() throws Exception;
-  }
-
   private final PostgreSQLContainer postgres;
-  private final DataSource dataSource;
 
-  public DeployedRoles(PostgreSQLContainer postgres, DataSource dataSource) {
+  public DeployedRoles(PostgreSQLContainer postgres) {
     this.postgres = postgres;
-    this.dataSource = dataSource;
   }
 
   public void apply() throws Exception {
@@ -95,28 +90,30 @@ public final class DeployedRoles {
     }
   }
 
+  public static List<String> privilegeDrift(
+      String table, List<String> member, List<String> operator) {
+    List<String> changes = new ArrayList<>();
+    Map<String, List<String>> allowed = Map.of(MEMBER, member, OPERATOR, operator);
+    allowed.forEach(
+        (role, privileges) -> {
+          for (String privilege : TABLE_PRIVILEGES) {
+            changes.add(
+                privileges.contains(privilege)
+                    ? "REVOKE " + privilege + " ON " + table + " FROM " + role
+                    : "GRANT " + privilege + " ON " + table + " TO " + role);
+          }
+          changes.add("GRANT SELECT ON " + table + " TO " + role + " WITH GRANT OPTION");
+          changes.add("GRANT UPDATE (id) ON " + table + " TO " + role);
+        });
+    changes.add("GRANT SELECT ON " + table + " TO PUBLIC");
+    return changes;
+  }
+
   public void rehearseRollback(int version) throws Exception {
     admin(
         Files.readString(DEPLOYED.resolve("rollback-v" + version + ".sql"))
             .replace("'boundary_test'", "'" + postgres.getDatabaseName() + "'")
             .replace("COMMIT;", "ROLLBACK;"));
-  }
-
-  public void as(String role, Work work) throws Exception {
-    admin("ALTER ROLE " + postgres.getUsername() + " SET role = '" + role + "'");
-    reconnect();
-    try {
-      assertThat(new JdbcTemplate(dataSource).queryForObject("SELECT current_user", String.class))
-          .isEqualTo(role);
-      work.run();
-    } finally {
-      admin("ALTER ROLE " + postgres.getUsername() + " RESET role");
-      reconnect();
-    }
-  }
-
-  private void reconnect() throws SQLException {
-    dataSource.unwrap(HikariDataSource.class).getHikariPoolMXBean().softEvictConnections();
   }
 
   private Connection connect() throws SQLException {
