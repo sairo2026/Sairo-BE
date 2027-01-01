@@ -1068,8 +1068,12 @@ public class BillingChargeService {
             : ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
   }
 
+  static boolean isSupportedPgAmount(long amount) {
+    return amount >= MIN_PG_CHARGE_AMOUNT;
+  }
+
   static void requireSupportedPgAmount(long amount) {
-    if (amount < MIN_PG_CHARGE_AMOUNT) {
+    if (!isSupportedPgAmount(amount)) {
       throw new BusinessException(ErrorCode.BILLING_AMOUNT_UNSUPPORTED);
     }
   }

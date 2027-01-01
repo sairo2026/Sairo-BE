@@ -944,6 +944,55 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertNothingMoreIsCharged(office);
   }
 
+  private void assertBothReadsBlockThePromotionPayment(StaffPrincipal principal, String invoice) {
+    assertThat(subscriptionCurrent.current(principal).latestInvoice().status()).isEqualTo(invoice);
+    assertThat(promotions.status(principal, null).state())
+        .isEqualTo(LaunchPaidPromotionService.State.PAYMENT_VERIFYING);
+    assertBusiness(() -> payPromotion(principal), ErrorCode.PAYMENT_VERIFYING);
+    assertThat(paymentGateway.charges()).hasSize(1);
+  }
+
+  @Test
+  void anUnclearPromotionFailureBlocksBothReadsEvenWhenTheOrderIsMissing() {
+    Office office = promotionConsentedBeforeMidnight();
+    StaffPrincipal principal = office.principal();
+    clock.runFrom(CUTOFF.minusSeconds(30));
+    paymentGateway.respondWith(PaymentStatus.FAILED);
+    paymentGateway.failWithCode("SOME_NEW_CODE");
+    payPromotion(principal);
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    assertBothReadsBlockThePromotionPayment(principal, "VERIFYING");
+
+    clock.runFrom(CUTOFF.plusSeconds(600));
+    orderMissing();
+    assertBothReadsBlockThePromotionPayment(principal, "VERIFYING");
+  }
+
+  @Test
+  void aPromotionPaymentBeingSentBlocksBothReads() throws Exception {
+    Office office = promotionConsentedBeforeMidnight();
+    StaffPrincipal principal = office.principal();
+    clock.runFrom(CUTOFF.minusSeconds(30));
+    paymentGateway.delayCharges(5_000);
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    try {
+      Future<?> paying = pool.submit(() -> payPromotion(principal));
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+      while (paymentGateway.charges().isEmpty() && !paying.isDone()) {
+        assertThat(System.nanoTime()).isLessThan(deadline);
+        Thread.sleep(20);
+      }
+      assertBothReadsBlockThePromotionPayment(principal, "PROCESSING");
+      assertThat(paying.isDone()).isFalse();
+      paying.get(30, TimeUnit.SECONDS);
+    } finally {
+      pool.shutdownNow();
+      paymentGateway.delayCharges(0);
+    }
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+  }
+
   @Test
   void aPromotionPaymentAnsweredAfterMidnightIsAppliedOnceWithItsBenefit() throws Exception {
     Office office = promotionConsentedBeforeMidnight();
@@ -3260,7 +3309,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     open(office);
     StaffPrincipal principal = office.principal();
     confirmedWithCard(office);
-    conversions.consent(principal, consent(conversions.status(principal)), null);
+    Conversion first = conversions.consent(principal, consent(conversions.status(principal)), null);
     new BillingFixtures(jdbcTemplate)
         .purchaseTermsRevision("v-next", clock.instant().minusSeconds(5), reconsentRequired);
 
@@ -3270,9 +3319,17 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
             reconsentRequired
                 ? FlatRatePaidConversionService.State.READY_FOR_CONSENT
                 : FlatRatePaidConversionService.State.CONSENTED);
-    assertThat(shown.termsVersion()).isEqualTo("v-next");
+    assertThat(shown.termsVersion()).isEqualTo(reconsentRequired ? "v-next" : first.termsVersion());
+    if (!reconsentRequired) {
+      assertThat(shown.statement()).isEqualTo(first.statement());
+      assertThat(shown.statementHash()).isEqualTo(first.statementHash());
+      assertThat(shown.termsContentHash()).isEqualTo(first.termsContentHash());
+      assertThat(shown.checkItems()).isEqualTo(first.checkItems());
+    }
     Conversion agreed = conversions.consent(principal, consent(shown), null);
 
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent"))
+        .isEqualTo(reconsentRequired ? 2 : 1);
     assertThat(agreed.state()).isEqualTo(FlatRatePaidConversionService.State.CONSENTED);
     pay(principal);
     assertThat(paymentGateway.charges()).singleElement().returns(39_000L, c -> c.amount());

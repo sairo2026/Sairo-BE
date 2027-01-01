@@ -116,24 +116,35 @@ public class InvoiceIssuer {
   public record RetryPeriod(Instant startsAt, Instant endsAt) {}
 
   public RetryPeriod retryPeriod(Subscription subscription, Instant now) {
-    return newestUnpaid(subscription)
+    return newestUnpaid(subscription, now)
         .map(
             invoice ->
                 new RetryPeriod(invoice.getBillingPeriodStart(), invoice.getBillingPeriodEnd()))
         .orElseGet(() -> new RetryPeriod(now, BillingPeriods.boundary(now, 1)));
   }
 
-  private Optional<BillingInvoice> newestUnpaid(Subscription subscription) {
+  boolean isExpiredFirstAfterTrial(Subscription subscription, BillingInvoice invoice, Instant now) {
+    return subscription.getStatus() == SubscriptionStatus.ENDED
+        && "SUBSCRIPTION".equals(invoice.getInvoiceKind())
+        && invoice.getBillingPeriodStart().equals(subscription.getTrialEndsAt())
+        && !invoice.getBillingPeriodEnd().isAfter(now);
+  }
+
+  private Optional<BillingInvoice> newestUnpaid(Subscription subscription, Instant now) {
     return invoiceRepository
         .findBySubscriptionIdAndStatusIn(
             subscription.getId(), List.of(InvoiceStatus.UNBILLED, InvoiceStatus.FAILED))
         .stream()
+        .filter(invoice -> !isExpiredFirstAfterTrial(subscription, invoice, now))
         .max(Comparator.comparing(BillingInvoice::getBillingPeriodEnd));
   }
 
   public boolean retryRefused(Subscription subscription, Instant now) {
-    return newestUnpaid(subscription)
-        .map(invoice -> chargeRefused(subscription, invoice))
+    return newestUnpaid(subscription, now)
+        .map(
+            invoice ->
+                !BillingChargeService.isSupportedPgAmount(invoice.getAmount())
+                    || chargeRefused(subscription, invoice))
         .orElseGet(() -> check(subscription, now).gate() != IssueGate.READY);
   }
 
@@ -149,7 +160,7 @@ public class InvoiceIssuer {
       return Optional.empty();
     }
     Long officeId = subscription.getOfficeId();
-    Optional<BillingInvoice> invoice = newestUnpaid(subscription);
+    Optional<BillingInvoice> invoice = newestUnpaid(subscription, now);
     Instant periodStart = invoice.map(BillingInvoice::getBillingPeriodStart).orElse(now);
     Long consentId =
         invoice
