@@ -2,6 +2,7 @@ package com.sairo.be.domain.migration.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -12,6 +13,7 @@ import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ExportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
+import jakarta.servlet.http.Cookie;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Optional;
@@ -102,7 +104,9 @@ class ExportTaskVisibilityIntegrationTest extends ExportIntegrationTestBase {
                 .get("items"))
         .hasSize(1);
 
-    long full = createExport(cookieOf(owner), "{\"scope\":\"FULL\"}");
+    Cookie cookie = cookieOf(owner);
+    grantStepUp(cookie);
+    long full = createExport(cookie, "{\"scope\":\"FULL\"}");
     assertRows(full, 2);
     assertThat(new String(unzipExport(full).get("manifest.json"), StandardCharsets.UTF_8))
         .containsPattern("\"data/task.csv\" : 2");
@@ -111,6 +115,8 @@ class ExportTaskVisibilityIntegrationTest extends ExportIntegrationTestBase {
   @Test
   void 파일을_만들기_전에_대표가_아니게_되면_볼_수_있는_업무만_넣는다() throws Exception {
     tasks();
+    jdbcTemplate.update(
+        "DELETE FROM work_share WHERE membership_id = ?", owner.membership().getId());
     jdbcTemplate.update(
         "UPDATE work_share SET shared_by_membership_id = ?", participant.membership().getId());
     jdbcTemplate.update(
@@ -129,7 +135,10 @@ class ExportTaskVisibilityIntegrationTest extends ExportIntegrationTestBase {
     long exportId = pending(owner);
     demoteOwner();
     ExportJobJdbcRepository jobs = AopTestUtils.getUltimateTargetObject(jobRepository);
-    doReturn(Optional.of("OWNER")).when(jobs).activeRole(anyLong(), anyLong());
+    doReturn(Optional.of("OWNER"), Optional.of("OWNER"))
+        .doCallRealMethod()
+        .when(jobs)
+        .activeRole(anyLong(), anyLong(), eq(false));
 
     generationService.generate(exportId);
 
