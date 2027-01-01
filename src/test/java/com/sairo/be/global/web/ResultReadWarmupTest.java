@@ -5,7 +5,11 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 
 import com.sairo.be.support.IntegrationTest;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import tools.jackson.databind.ObjectMapper;
@@ -40,8 +44,41 @@ class ResultReadWarmupTest {
 
     for (int round = 0; round < 6; round++) {
       int current = round;
-      assertThatCode(() -> warmup.round(current, 5)).doesNotThrowAnyException();
+      assertThatCode(() -> warmup.round(current, System.nanoTime() + 5_000_000_000L))
+          .doesNotThrowAnyException();
     }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void 첫_조회_뒤에_마감이_지나거나_중단되면_두_번째_조회를_시작하지_않는다(boolean interrupted) {
+    var calls = new AtomicInteger();
+    long deadline = System.nanoTime() + (interrupted ? 60_000_000_000L : 1_000_000_000L);
+    var warmup =
+        new ResultReadWarmup(jdbcClient, objectMapper) {
+          @Override
+          List<Item> read(String sql, long from, int rows, int timeoutSeconds) {
+            calls.incrementAndGet();
+            assertThat(timeoutSeconds).isBetween(1, 10);
+            if (interrupted) {
+              Thread.currentThread().interrupt();
+            } else {
+              LockSupport.parkNanos(deadline - System.nanoTime());
+              while (System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+              }
+            }
+            return List.of();
+          }
+        };
+    try {
+      warmup.round(0, deadline);
+    } finally {
+      assertThat(Thread.interrupted()).isEqualTo(interrupted);
+    }
+    assertThat(calls).hasValue(1);
+    warmup.round(1, System.nanoTime());
+    assertThat(calls).hasValue(1);
   }
 
   @Test

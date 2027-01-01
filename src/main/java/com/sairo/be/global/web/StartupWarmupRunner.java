@@ -180,7 +180,8 @@ public class StartupWarmupRunner implements ApplicationRunner {
         Executors.newSingleThreadExecutor(
             Thread.ofPlatform().daemon().name("startup-warmup-session").factory());
     try {
-      if (!finished(storage.submit(() -> openSession(sessionId, deadline)), deadline)) {
+      if (!finished(storage.submit(() -> openSession(sessionId, deadline)), deadline)
+          || sessionId.get() == null) {
         log.warn("기동 예열 세션을 정한 시간 안에 만들지 못해 예열을 건너뜁니다.");
         return;
       }
@@ -209,7 +210,10 @@ public class StartupWarmupRunner implements ApplicationRunner {
     }
   }
 
-  private void openSession(AtomicReference<String> sessionId, long deadline) {
+  void openSession(AtomicReference<String> sessionId, long deadline) {
+    if (System.nanoTime() - deadline >= 0) {
+      return;
+    }
     Session session = sessions.createSession();
     sessionId.set(session.getId());
     SecurityContext security = SecurityContextHolder.createEmptyContext();
@@ -269,7 +273,7 @@ public class StartupWarmupRunner implements ApplicationRunner {
       for (; round < rounds && System.nanoTime() < deadline; round++) {
         List<Future<?>> pending = new ArrayList<>();
         int current = round;
-        pending.add(workers.submit(() -> resultReads.round(current, secondsBefore(deadline))));
+        pending.add(workers.submit(() -> resultReads.round(current, deadline)));
         for (int index = 0; index < CALLS.size(); index++) {
           int slot = index;
           pending.add(
@@ -358,10 +362,6 @@ public class StartupWarmupRunner implements ApplicationRunner {
   private static Duration timeoutBefore(long deadline) {
     long left = Math.max(TimeUnit.MILLISECONDS.toNanos(1), deadline - System.nanoTime());
     return left < REQUEST_TIMEOUT.toNanos() ? Duration.ofNanos(left) : REQUEST_TIMEOUT;
-  }
-
-  private static int secondsBefore(long deadline) {
-    return (int) timeoutBefore(deadline).plusSeconds(1).toSeconds();
   }
 
   private int call(
