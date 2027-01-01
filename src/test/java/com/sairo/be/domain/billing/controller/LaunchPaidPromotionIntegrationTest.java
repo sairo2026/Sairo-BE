@@ -3530,6 +3530,47 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void internalTestOfficesLeavePromotionSalesFiguresButStillTakeCapacity() throws Exception {
+    long policy =
+        seedPolicy(
+            databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), 10);
+    publishPrices();
+    Owner customer = office();
+    contractAndConsent(customer, PlanCode.PRO);
+    firstPayment(customer.principal());
+    Owner internal = office();
+    contractAndConsent(internal, PlanCode.PERSONAL);
+    firstPayment(internal.principal());
+    Cookie reader = sessionOf(operator("Sales reader", OperatorRole.OPS));
+    String issuance = OPS_POLICIES + "/" + policy + "/issuance";
+    mockMvc
+        .perform(get(issuance).cookie(reader))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.claimed").value(2))
+        .andExpect(jsonPath("$.firstPaymentRevenueWon").value(49000))
+        .andExpect(jsonPath("$.remainingCapacity").value(8));
+
+    jdbcTemplate.update(
+        "INSERT INTO billing_internal_test_office_event (office_id, action, operator_id, reason)"
+            + " VALUES (?, 'CLASSIFY', ?, '시험')",
+        internal.officeId(),
+        new BillingFixtures(jdbcTemplate).creatorOperator());
+
+    mockMvc
+        .perform(get(issuance).cookie(reader))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.claimed").value(1))
+        .andExpect(jsonPath("$.firstPaid").value(1))
+        .andExpect(jsonPath("$.firstPaymentRevenueWon").value(29500))
+        .andExpect(jsonPath("$.discountTotalWon").value(29500))
+        .andExpect(jsonPath("$.freeBenefitTotalWon").value(177000))
+        .andExpect(jsonPath("$.plans.length()").value(1))
+        .andExpect(jsonPath("$.plans[0].planCode").value("PRO"))
+        .andExpect(jsonPath("$.remainingCapacity").value(8))
+        .andExpect(jsonPath("$.internalTestClaimed").value(1));
+  }
+
+  @Test
   void theRefundReasonListOffersTheSevenCustomerChoices() throws Exception {
     Owner office = office();
     mockMvc
