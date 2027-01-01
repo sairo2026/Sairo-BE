@@ -892,7 +892,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
   }
 
   @Test
-  void 재시도가_거절됐어도_그_예정일에_아직_낼_청구서면_작업을_실패로_남기고_다음_주기에_한_번만_결제한다() {
+  void 재시도가_동의나_카드_때문에_거절되면_자동으로_다시_보내지_않고_대표가_누를_때_한_번만_결제한다() {
     Due due = pastDue(1);
     long invoiceId = invoice(due, "FAILED");
     makeRetryDue();
@@ -902,14 +902,138 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
         .chargeScheduledRetry(anyLong(), any());
 
     jobService.runRetries(Instant.now());
-    assertThat(gateway.charges()).isEmpty();
-    assertThat(retryJob()).isEqualTo("FAILED PAYMENT_METHOD_REQUIRED");
-
     jobService.runRetries(Instant.now());
+    assertThat(gateway.charges()).isEmpty();
+    assertThat(retryJob()).isEqualTo("SUCCESS");
+
+    directPayments.retryPayment(due.owner().principal());
     jobService.runRetries(Instant.now());
     assertThat(gateway.charges()).hasSize(1);
     assertThat(invoiceStatus(invoiceId)).isEqualTo("PAID");
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void 보내지_않고_닫은_재시도는_같은_예정일로_이어_가되_그사이_동의가_없었으면_대표가_누를_때만_결제한다(boolean consentMissing) {
+    Due due = pastDue(1);
+    long invoiceId = invoice(due, "FAILED");
+    makeRetryDue();
+    String scheduled = text("SELECT next_retry_at::text FROM billing_invoice");
+    AtomicBoolean once = new AtomicBoolean();
+    doAnswer(
+            invocation -> {
+              if (once.compareAndSet(false, true)) {
+                afterCommitOfCurrentTransaction(() -> loseSendLock(invoiceId));
+              }
+              return invocation.callRealMethod();
+            })
+        .when(tokenGenerator)
+        .uuid();
+
+    jobService.runRetries(Instant.now());
+
+    assertThat(gateway.charges()).isEmpty();
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("FAILED");
+    assertThat(text("SELECT next_retry_at::text FROM billing_invoice")).isEqualTo(scheduled);
+    assertThat(text("SELECT result || ' ' || failure_reason FROM billing_charge_attempt"))
+        .isEqualTo("FAILED " + FailureCategories.NOT_SENT);
+    assertThat(retryJob()).isEqualTo("FAILED PAYMENT_SYSTEM_UNAVAILABLE");
+
+    if (consentMissing) {
+      jdbcTemplate.update(
+          "UPDATE subscription_purchase_consent SET agreed = false WHERE id = ?", newConsent(due));
+      jobService.runRetries(Instant.now());
+      newConsent(due);
+      jobService.runRetries(Instant.now());
+      assertThat(gateway.charges()).isEmpty();
+      directPayments.retryPayment(due.owner().principal());
+    }
+    jobService.runRetries(Instant.now());
+    jobService.runRetries(Instant.now());
+
+    assertThat(gateway.charges()).hasSize(1);
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("PAID");
+    assertThat(subscriptionStatus(due)).isEqualTo("ACTIVE");
     assertThat(retryJob()).isEqualTo("SUCCESS");
+  }
+
+  private long newConsent(Due due) {
+    return fixtures.consent(
+        due.subscriptionId(),
+        due.owner().user().getId(),
+        due.officeId(),
+        39_900,
+        3_627,
+        39_900,
+        Instant.now());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void 결제_단추와_재시도_배치_가운데_하나가_보내는_동안_다른_쪽은_보내지_않는다(boolean buttonFirst) throws Exception {
+    Due due = pastDue(1);
+    long invoiceId = invoice(due, "FAILED");
+    makeRetryDue();
+    Runnable button = () -> directPayments.retryPayment(due.owner().principal());
+    Runnable batch = () -> jobService.runRetries(Instant.now());
+
+    ErrorCode refused = duringCharge(buttonFirst ? button : batch, buttonFirst ? batch : button);
+
+    assertThat(refused).isEqualTo(buttonFirst ? null : ErrorCode.PAYMENT_VERIFYING);
+    assertPaidOnce(due, invoiceId);
+  }
+
+  @Test
+  void 재시도_배치가_청구서를_고른_뒤_대표가_먼저_결제하면_배치는_보내지_않는다() {
+    Due due = pastDue(1);
+    long invoiceId = invoice(due, "FAILED");
+    makeRetryDue();
+    doAnswer(
+            invocation -> {
+              directPayments.retryPayment(due.owner().principal());
+              return invocation.callRealMethod();
+            })
+        .when(chargeService)
+        .chargeScheduledRetry(anyLong(), any());
+
+    jobService.runRetries(Instant.now());
+
+    assertPaidOnce(due, invoiceId);
+  }
+
+  @Test
+  void 결제_단추와_재시도_배치를_동시에_실행해도_한_번만_결제한다() throws Exception {
+    Due due = pastDue(1);
+    long invoiceId = invoice(due, "FAILED");
+    makeRetryDue();
+    gateway.delayCharges(200);
+    CountDownLatch start = new CountDownLatch(1);
+    Future<?> button =
+        executor.submit(
+            () -> {
+              awaitLatch(start);
+              errorOf(() -> directPayments.retryPayment(due.owner().principal()));
+            });
+    Future<?> batch =
+        executor.submit(
+            () -> {
+              awaitLatch(start);
+              jobService.runRetries(Instant.now());
+            });
+
+    start.countDown();
+    button.get(WAIT_SECONDS, TimeUnit.SECONDS);
+    batch.get(WAIT_SECONDS, TimeUnit.SECONDS);
+
+    assertPaidOnce(due, invoiceId);
+  }
+
+  private void assertPaidOnce(Due due, long invoiceId) {
+    jobService.runRetries(Instant.now());
+    assertThat(gateway.charges()).hasSize(1);
+    assertThat(count("SELECT count(*) FROM billing_charge_attempt")).isEqualTo(1);
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("PAID");
+    assertThat(subscriptionStatus(due)).isEqualTo("ACTIVE");
   }
 
   private String retryJob() {

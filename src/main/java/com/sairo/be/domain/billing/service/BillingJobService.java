@@ -428,8 +428,7 @@ public class BillingJobService {
         invoiceRepository.findByStatusAndNextRetryAtLessThanEqual(InvoiceStatus.FAILED, now)) {
       if (!liveChargingGuard.officeAllowedForScheduledRun(invoice.getOfficeId())
           || testOffices.contains(invoice.getOfficeId())
-          || chargeService.awaitsOrderDecision(invoice)
-          || awaitsCustomer(invoice)) {
+          || chargeService.awaitsOrderDecision(invoice)) {
         continue;
       }
       String key = "retry:" + invoice.getId() + ":" + invoice.getNextRetryAt().getEpochSecond();
@@ -913,30 +912,6 @@ public class BillingJobService {
         FailureCategories.PAYMENT_METHOD_REREGISTRATION_LABEL);
   }
 
-  private boolean awaitsCustomer(BillingInvoice invoice) {
-    return subscriptionRepository
-        .findById(invoice.getSubscriptionId())
-        .filter(
-            subscription ->
-                !hasBillingKey(subscription)
-                    || chargeService.requiresNewPaymentMethod(invoice.getOfficeId())
-                    || invoiceIssuer.chargeRefused(subscription, invoice))
-        .isPresent();
-  }
-
-  private boolean retryStillDue(Long invoiceId, Long subscriptionId, Instant selectedRetryAt) {
-    return Boolean.TRUE.equals(
-        transactionTemplate.execute(
-            status -> {
-              Subscription subscription = lockedSubscription(subscriptionId);
-              BillingInvoice invoice = invoiceRepository.findById(invoiceId).orElseThrow();
-              return invoice.getStatus() == InvoiceStatus.FAILED
-                  && selectedRetryAt.equals(invoice.getNextRetryAt())
-                  && (subscription.getStatus() == SubscriptionStatus.PAST_DUE_GRACE
-                      || subscription.getStatus() == SubscriptionStatus.PAST_DUE_RESTRICTED);
-            }));
-  }
-
   private void retry(Long invoiceId, Long subscriptionId, Instant selectedRetryAt) {
     boolean eligible =
         Boolean.TRUE.equals(
@@ -958,7 +933,7 @@ public class BillingJobService {
                   if (consentChecker.findValid(subscriptionId, invoice.getAmount()).isEmpty()) {
                     log.warn(
                         "재시도를 건너뜁니다. invoiceId={} reason=no_valid_purchase_consent", invoiceId);
-                    throw new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED);
+                    return false;
                   }
                   return true;
                 }));
@@ -966,7 +941,7 @@ public class BillingJobService {
       try {
         chargeService.chargeScheduledRetry(invoiceId, selectedRetryAt);
       } catch (BusinessException e) {
-        if (stopsChargeJob(e) || retryStillDue(invoiceId, subscriptionId, selectedRetryAt)) {
+        if (stopsChargeJob(e)) {
           throw e;
         }
         log.warn("재시도를 건너뜁니다. invoiceId={} reason={}", invoiceId, e.getErrorCode());
