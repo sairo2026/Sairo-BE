@@ -2012,7 +2012,6 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     long incident = onlyStoppedIncident(office, "DETECTED");
     alerts.scan(clock.instant().plus(Duration.ofHours(1)));
     assertThat(onlyStoppedIncident(office, "DETECTED")).isEqualTo(incident);
-    assertThat(mails).noneMatch(mail -> mail.subject().contains("복구"));
 
     clock.runFrom(currentPeriodEnd(office).plusSeconds(60));
     billingJob.runRenewals(clock.instant());
@@ -2020,6 +2019,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
 
     assertThat(paymentGateway.charges()).hasSize(1);
     assertThat(onlyStoppedIncident(office, "DETECTED")).isEqualTo(incident);
+    assertThat(stoppedMails(mails)).isNotEmpty().noneMatch(mail -> mail.contains("복구"));
   }
 
   @Test
