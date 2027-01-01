@@ -97,6 +97,7 @@ class ColdReadProbeTest {
     buildIndexes();
     writes();
     requests();
+    importLinks();
   }
 
   private Cookie owner(long officeId, long member) {
@@ -469,6 +470,107 @@ class ColdReadProbeTest {
       unlimited("REINDEX INDEX CONCURRENTLY " + index);
     }
     unlimited("VACUUM (ANALYZE) " + String.join(", ", TABLES));
+  }
+
+  private void importLinks() {
+    String index = "probe_import_link_property";
+    jdbc.execute("ALTER TABLE import_record_link DROP CONSTRAINT import_record_link_batch_id_fkey");
+    unlimited(
+        "INSERT INTO import_record_link (batch_id, office_id, source_system, source_type,"
+            + " source_id, target_entity_type, target_entity_id) SELECT 1 + (row_number() OVER"
+            + " (ORDER BY id)) / 10000, office_id, 'PROBE', 'PROPERTY', 'SRC-' || id, 'PROPERTY', id"
+            + " FROM property WHERE office_id = "
+            + office);
+    unlimited(
+        "CREATE TABLE probe_job_item AS SELECT size AS job_id, p.id AS target_id,"
+            + " 'PENDING'::varchar(20) AS result FROM (VALUES (100), (10000)) v(size)"
+            + " CROSS JOIN LATERAL (SELECT id FROM property WHERE office_id = "
+            + office
+            + " ORDER BY hashint8(id) LIMIT v.size) p");
+    unlimited("CREATE INDEX ON probe_job_item (job_id)");
+    unlimited("VACUUM (ANALYZE) import_record_link, probe_job_item");
+    String find =
+        "SELECT l.target_entity_id, l.batch_id FROM probe_job_item i JOIN import_record_link l"
+            + " ON l.target_entity_id = i.target_id WHERE i.job_id = ? AND i.result = 'PENDING'"
+            + " AND l.office_id = ? AND l.source_type = 'PROPERTY'"
+            + " AND l.target_entity_type = 'PROPERTY'";
+    String one =
+        "SELECT l.id FROM import_record_link l WHERE l.office_id = ? AND l.batch_id = ?"
+            + " AND l.source_type = 'PROPERTY' AND l.target_entity_type = 'PROPERTY'"
+            + " AND l.target_entity_id = ?";
+    Map<String, Object> link =
+        jdbc.queryForMap(
+            "SELECT batch_id, target_entity_id FROM import_record_link WHERE office_id = ?"
+                + " ORDER BY id OFFSET 505000 LIMIT 1",
+            office);
+    StringBuilder rows = new StringBuilder("indexed,read,cache,round,ms,rows\n");
+    for (boolean indexed : List.of(false, true)) {
+      if (indexed) {
+        cold();
+        long start = System.nanoTime();
+        unlimited(
+            "CREATE INDEX CONCURRENTLY "
+                + index
+                + " ON import_record_link (office_id, target_entity_id)"
+                + " WHERE source_type = 'PROPERTY' AND target_entity_type = 'PROPERTY'");
+        rows.append(
+            String.format(
+                "true,build,cold,1,%.0f,%d%n", (System.nanoTime() - start) / 1e6, size(index)));
+        unlimited("ANALYZE import_record_link");
+      }
+      for (int round = 1; round <= 3; round++) {
+        for (int size : List.of(100, 10000)) {
+          cold();
+          for (String cache : List.of("cold", "warm")) {
+            long start = System.nanoTime();
+            int found = jdbc.queryForList(find, size, office).size();
+            rows.append(
+                String.format(
+                    "%s,job-%d,%s,%d,%.1f,%d%n",
+                    indexed, size, cache, round, (System.nanoTime() - start) / 1e6, found));
+          }
+        }
+        cold();
+        for (String cache : List.of("cold", "warm")) {
+          long start = System.nanoTime();
+          int found =
+              jdbc.queryForList(one, office, link.get("batch_id"), link.get("target_entity_id"))
+                  .size();
+          rows.append(
+              String.format(
+                  "%s,one-property,%s,%d,%.1f,%d%n",
+                  indexed, cache, round, (System.nanoTime() - start) / 1e6, found));
+        }
+      }
+      PerfReport.write("probe-import-links.csv", rows.toString());
+    }
+    for (int block = 1; block <= 8; block++) {
+      boolean on = List.of(2, 3, 6, 7).contains(block);
+      jdbc.update(
+          "UPDATE pg_catalog.pg_index SET indisvalid = ?, indisready = ?"
+              + " WHERE indexrelid = to_regclass(?)",
+          on,
+          on,
+          "public." + index);
+      jdbc.execute("ALTER TABLE import_record_link SET (autovacuum_enabled = false)");
+      jdbc.execute("CHECKPOINT");
+      long start = System.nanoTime();
+      for (int i = 0; i < 400; i++) {
+        jdbc.update(
+            "INSERT INTO import_record_link (batch_id, office_id, source_system, source_type,"
+                + " source_id, target_entity_type, target_entity_id)"
+                + " VALUES (?, ?, 'PROBE', 'PROPERTY', ?, 'PROPERTY', ?)",
+            1000 + block,
+            office,
+            "NEW-" + block + "-" + i,
+            100_000_000L + block * 1000L + i);
+      }
+      rows.append(
+          String.format(
+              "%s,insert-one,warm,%d,%.2f,400%n",
+              on, block, (System.nanoTime() - start) / 1e6 / 400));
+      PerfReport.write("probe-import-links.csv", rows.toString());
+    }
   }
 
   private long wal() {
