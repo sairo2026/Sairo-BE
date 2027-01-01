@@ -1,4 +1,4 @@
-package com.sairo.be.domain.home.service;
+package com.sairo.be.global.support;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -15,25 +15,33 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 @Profile("!migrate")
 @Component
-class HomeReads {
+public class SideReads {
 
-  static final int EXTRA_READERS = 4;
+  static final int EXTRA_READERS = 6;
 
   private final Semaphore extraReaders = new Semaphore(EXTRA_READERS);
   private final TransactionTemplate readOnly;
 
-  HomeReads(PlatformTransactionManager transactions) {
+  public SideReads(PlatformTransactionManager transactions) {
     this.readOnly = new TransactionTemplate(transactions);
     this.readOnly.setReadOnly(true);
   }
 
-  interface Scope {
+  public interface Scope {
     <T> Supplier<T> beside(Supplier<T> read);
   }
 
-  <T> T run(Function<Scope, T> work) {
+  public static final Scope INLINE =
+      new Scope() {
+        @Override
+        public <T> Supplier<T> beside(Supplier<T> read) {
+          return inline(read);
+        }
+      };
+
+  public <T> T run(Function<Scope, T> work) {
     if (TransactionSynchronizationManager.isActualTransactionActive()) {
-      return work.apply(HomeReads::inline);
+      return work.apply(INLINE);
     }
     try (var executor =
         Executors.newThreadPerTaskExecutor(

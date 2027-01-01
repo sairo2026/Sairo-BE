@@ -1,4 +1,4 @@
-package com.sairo.be.domain.home.service;
+package com.sairo.be.global.support;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -13,9 +13,9 @@ import org.junit.jupiter.api.Test;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
-class HomeReadsTest {
+class SideReadsTest {
 
-  private final HomeReads reads = new HomeReads(mock(PlatformTransactionManager.class));
+  private final SideReads reads = new SideReads(mock(PlatformTransactionManager.class));
 
   @Test
   void 곁에서_읽는_조회는_본_조회와_겹쳐_실행된다() {
@@ -47,7 +47,7 @@ class HomeReadsTest {
         reads.run(
             scope -> {
               List<Supplier<Thread>> results = new ArrayList<>();
-              for (int i = 0; i < HomeReads.EXTRA_READERS; i++) {
+              for (int i = 0; i < SideReads.EXTRA_READERS; i++) {
                 results.add(
                     scope.beside(
                         () -> {
@@ -61,7 +61,7 @@ class HomeReadsTest {
             });
 
     assertThat(threads.getLast()).isSameAs(Thread.currentThread());
-    assertThat(threads.subList(0, HomeReads.EXTRA_READERS)).doesNotContain(Thread.currentThread());
+    assertThat(threads.subList(0, SideReads.EXTRA_READERS)).doesNotContain(Thread.currentThread());
   }
 
   @Test
@@ -77,7 +77,7 @@ class HomeReadsTest {
 
   @Test
   void 실패한_조회의_예외를_그대로_전하고_자리를_돌려준다() {
-    for (int i = 0; i <= HomeReads.EXTRA_READERS; i++) {
+    for (int i = 0; i <= SideReads.EXTRA_READERS; i++) {
       assertThatThrownBy(
               () ->
                   reads.run(

@@ -27,6 +27,7 @@ import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageTotals;
+import com.sairo.be.global.support.SideReads;
 import com.sairo.be.global.support.SliceNavigation;
 import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.VersionedId;
@@ -34,8 +35,10 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Profile("!migrate")
@@ -46,16 +49,19 @@ public class PropertyQueryService {
   private final PropertyRepository propertyRepository;
   private final PropertyReadRepository readRepository;
   private final PropertyViewAssembler assembler;
+  private final SideReads reads;
   private final Clock clock;
 
   public PropertyQueryService(
       PropertyRepository propertyRepository,
       PropertyReadRepository readRepository,
       PropertyViewAssembler assembler,
+      SideReads reads,
       Clock clock) {
     this.propertyRepository = propertyRepository;
     this.readRepository = readRepository;
     this.assembler = assembler;
+    this.reads = reads;
     this.clock = clock;
   }
 
@@ -84,9 +90,13 @@ public class PropertyQueryService {
             ? new PageTotals.Resolved(page.total(), false, page.rows().size() > pageQuery.size())
             : PageTotals.resolve(page.total(), page.rows().size(), pageQuery.size(), offset);
     return CappedPageResponse.of(
-        listItems(officeId, filter, rows), pageQuery.page(), pageQuery.size(), totals);
+        listItems(officeId, filter, rows, SideReads.INLINE),
+        pageQuery.page(),
+        pageQuery.size(),
+        totals);
   }
 
+  @Transactional(propagation = Propagation.SUPPORTS, readOnly = true)
   public PropertyListSliceResponse slice(
       StaffPrincipal principal,
       PropertyListRequest request,
@@ -94,6 +104,18 @@ public class PropertyQueryService {
       String cursor,
       String edge,
       Integer requestedPage) {
+    return reads.run(
+        reading -> slice(principal, request, page, cursor, edge, requestedPage, reading));
+  }
+
+  private PropertyListSliceResponse slice(
+      StaffPrincipal principal,
+      PropertyListRequest request,
+      PageQuery page,
+      String cursor,
+      String edge,
+      Integer requestedPage,
+      SideReads.Scope reading) {
     readRepository.useCustomPlans();
     var filter = toFilter(request);
     long officeId = principal.officeId();
@@ -118,7 +140,8 @@ public class PropertyQueryService {
             PropertyReadRepository.ListRow::propertyId,
             page.page());
     return new PropertyListSliceResponse(
-        listItems(officeId, filter, result.rows()),
+        listItems(
+            officeId, filter, result.rows(), navigation.seekMode() ? reading : SideReads.INLINE),
         page.page(),
         page.size(),
         result.hasNext(),
@@ -150,21 +173,43 @@ public class PropertyQueryService {
     return readRepository.findTargets(officeId, filter, limit);
   }
 
+  private record Terms(
+      Map<Long, List<PropertyReadRepository.OfferRow>> offers,
+      Map<Long, LocalDate> leaseEnds,
+      Map<Long, PropertyReadRepository.CoverPhotoRow> covers) {}
+
   private List<PropertyListItemResponse> listItems(
       long officeId,
       PropertyReadRepository.ListFilter filter,
-      List<PropertyReadRepository.ListRow> rows) {
+      List<PropertyReadRepository.ListRow> rows,
+      SideReads.Scope reading) {
     List<Long> ids = rows.stream().map(PropertyReadRepository.ListRow::propertyId).toList();
     LocalDate today = TimeRules.displayDate(clock.instant());
+    boolean beside = reading != SideReads.INLINE;
+    Supplier<Map<Long, List<String>>> occupantNames =
+        reading.beside(
+            () -> {
+              if (beside) {
+                readRepository.useCustomPlans();
+              }
+              return readRepository.findCurrentPartyNames(ids, "OCCUPANT", today);
+            });
+    Supplier<Terms> termRows =
+        reading.beside(
+            () -> {
+              if (beside) {
+                readRepository.useCustomPlans();
+              }
+              return new Terms(
+                  filter.manualSearch() == null
+                      ? readRepository.findActiveOffers(ids)
+                      : readRepository.findMatchingOffers(officeId, ids, filter),
+                  readRepository.findContractLeaseEnds(ids),
+                  readRepository.findCoverPhotos(ids));
+            });
     Map<Long, List<String>> owners = readRepository.findCurrentPartyNames(ids, "OWNER", today);
-    Map<Long, List<String>> occupants =
-        readRepository.findCurrentPartyNames(ids, "OCCUPANT", today);
-    Map<Long, List<PropertyReadRepository.OfferRow>> offers =
-        filter.manualSearch() == null
-            ? readRepository.findActiveOffers(ids)
-            : readRepository.findMatchingOffers(officeId, ids, filter);
-    Map<Long, LocalDate> leaseEnds = readRepository.findContractLeaseEnds(ids);
-    Map<Long, PropertyReadRepository.CoverPhotoRow> covers = readRepository.findCoverPhotos(ids);
+    Map<Long, List<String>> occupants = occupantNames.get();
+    Terms terms = termRows.get();
     return rows.stream()
         .map(
             row ->
@@ -172,9 +217,9 @@ public class PropertyQueryService {
                     row,
                     owners.getOrDefault(row.propertyId(), List.of()),
                     occupants.getOrDefault(row.propertyId(), List.of()),
-                    offers.getOrDefault(row.propertyId(), List.of()),
-                    leaseEnds.get(row.propertyId()),
-                    covers.get(row.propertyId())))
+                    terms.offers().getOrDefault(row.propertyId(), List.of()),
+                    terms.leaseEnds().get(row.propertyId()),
+                    terms.covers().get(row.propertyId())))
         .toList();
   }
 
