@@ -39,12 +39,14 @@ import com.sairo.be.domain.billing.service.AuthSuspensionService;
 import com.sairo.be.domain.billing.service.BillingChargeService;
 import com.sairo.be.domain.billing.service.BillingContextService;
 import com.sairo.be.domain.billing.service.BillingJobService;
+import com.sairo.be.domain.billing.service.BillingPeriods;
 import com.sairo.be.domain.billing.service.BillingPlanService;
 import com.sairo.be.domain.billing.service.CancellationService;
 import com.sairo.be.domain.billing.service.ConsentChecker;
 import com.sairo.be.domain.billing.service.ConsentWithdrawals;
 import com.sairo.be.domain.billing.service.DirectPaymentService;
 import com.sairo.be.domain.billing.service.FlatRateQuoteService.PlanCode;
+import com.sairo.be.domain.billing.service.InvoiceIssuer;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionPolicyService;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionSchedule;
 import com.sairo.be.domain.billing.service.LaunchPaidPromotionSchedule.Schedule;
@@ -102,13 +104,16 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.AfterEach;
@@ -208,12 +213,13 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   @Autowired private PurchaseConsentService legacyConsent;
   @Autowired private BillingJobService billingJob;
   @Autowired private BillingChargeService chargeService;
+  @Autowired private InvoiceIssuer invoiceIssuer;
   @Autowired private StubPaymentGateway paymentGateway;
   @Autowired private SubscriptionRepository subscriptionRepository;
   @Autowired private JdbcClient jdbcClient;
   @Autowired private TransactionTemplate transactionTemplate;
   @Autowired private WithdrawalOriginalService withdrawalOriginals;
-  @Autowired private AdvisoryLock advisoryLock;
+  @MockitoSpyBean private AdvisoryLock advisoryLock;
   @Autowired private OfficeClosureMembershipService closureMemberships;
   @Autowired private TermsCatalogService termsCatalog;
   @Autowired private TermsAgreementRepository termsAgreements;
@@ -1221,6 +1227,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(kept.schedule().renewalConsentRecorded()).isTrue();
     assertThat(kept.reconsentRequired()).isFalse();
     assertThat(latestPurchaseConsent(office)).isEqualTo(conversionConsent);
+    assertShowsTheStoredConsent(kept, conversionConsent);
+    assertShowsTheStoredConsent(promotions.status(principal, null), conversionConsent);
     assertThat(subscriptionCurrent.current(principal).nextChargeAt().toInstant())
         .isEqualTo(freeEnd);
 
@@ -1237,10 +1245,15 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
                 conversionConsent))
         .isEqualTo(1);
 
+    new BillingFixtures(jdbcTemplate).purchaseTermsRevision("1.3", freeEnd.plusSeconds(50), true);
     offsetClock.advanceTo(freeEnd.plusSeconds(60));
     PromotionStatus settled = promotions.status(principal, null);
-    promotions.consent(principal, consentRequest(settled), "lpp-general-after-renewal");
+    assertThat(settled.reconsentRequired()).isTrue();
+    assertThat(settled.consent().termsVersion()).isEqualTo("1.3");
+    PromotionStatus renewed =
+        promotions.consent(principal, consentRequest(settled), "lpp-general-after-renewal");
     assertThat(latestPurchaseConsent(office)).isGreaterThan(conversionConsent);
+    assertShowsTheStoredConsent(renewed, latestPurchaseConsent(office));
     offsetClock.advanceTo(currentPeriodEnd(office.subscriptionId()).plusSeconds(30));
     billingJob.runRenewals(offsetClock.instant());
     assertThat(paymentGateway.charges()).hasSize(3);
@@ -1411,6 +1424,322 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         """,
         officeId,
         appUserRepository.saveAndFlush(AppUserBuilder.anAppUser().build()).getId());
+  }
+
+  private void assertShowsTheStoredConsent(PromotionStatus shown, long purchaseConsentId) {
+    Map<String, Object> stored =
+        jdbcTemplate.queryForMap(
+            "SELECT ta.terms_version, c.statement_version, c.statement_text, c.statement_hash"
+                + " FROM billing_flat_rate_paid_consent c"
+                + " JOIN terms_agreement ta ON ta.id = c.terms_agreement_id"
+                + " WHERE c.purchase_consent_id = ?",
+            purchaseConsentId);
+    assertThat(shown.consent().consented()).isTrue();
+    assertThat(shown.consent().termsVersion()).isEqualTo(stored.get("terms_version"));
+    assertThat(shown.consent().statementVersion()).isEqualTo(stored.get("statement_version"));
+    assertThat(shown.consent().statement()).isEqualTo(stored.get("statement_text"));
+    assertThat(shown.consent().statementHash()).isEqualTo(stored.get("statement_hash"));
+  }
+
+  @Test
+  void aWithdrawalSavedBeforeTheScheduledSendStopsIt() throws Exception {
+    Owner office = paidOffice();
+    Instant freeEnd = consentToTheNormalPrice(office);
+    offsetClock.advanceTo(freeEnd.plusSeconds(30));
+    AtomicBoolean withdrawn = beforeTheFinalCheck(office, () -> withdrawPurchaseConsent(office));
+
+    billingJob.runRenewals(offsetClock.instant());
+
+    assertThat(withdrawn).isTrue();
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(lastAttempt(office)).isEqualTo("FAILED NOT_SENT_BY_FINAL_CHECK");
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
+    assertThat(invoiceStatusFrom(office, freeEnd)).isEqualTo("CANCELLED");
+    billingJob.runAll(offsetClock.instant().plus(Duration.ofMinutes(20)));
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(heldOrders()).isZero();
+  }
+
+  @Test
+  void aCancellationSavedBeforeTheOwnerRetryIsSentStopsIt() throws Exception {
+    Owner office = paidOffice();
+    Instant freeEnd = pastDueAfterTheFirstNormalPrice(office);
+    AtomicBoolean cancelled = beforeTheFinalCheck(office, () -> cancelNow(office));
+
+    assertBusiness(
+        () -> directPayment.retryPayment(office.principal()), ErrorCode.INVALID_TRANSITION);
+
+    assertThat(cancelled).isTrue();
+    assertThat(paymentGateway.charges()).hasSize(2);
+    assertThat(lastAttempt(office)).isEqualTo("FAILED NOT_SENT_BY_FINAL_CHECK");
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
+    assertThat(invoiceStatusFrom(office, freeEnd)).isEqualTo("CANCELLED");
+    assertThat(heldOrders()).isZero();
+  }
+
+  @Test
+  void aCancellationSavedBeforeTheFirstDiscountedPaymentIsSentStopsIt() throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    Owner office = office();
+    contractAndConsent(office, PlanCode.PRO);
+    AtomicBoolean cancelled = beforeTheFinalCheck(office, () -> cancelNow(office));
+
+    assertBusiness(() -> firstPayment(office.principal()), ErrorCode.INVALID_TRANSITION);
+
+    assertThat(cancelled).isTrue();
+    assertThat(paymentGateway.charges()).isEmpty();
+    assertThat(lastAttempt(office)).isEqualTo("FAILED NOT_SENT_BY_FINAL_CHECK");
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
+    assertThat(heldOrders()).isZero();
+  }
+
+  @Test
+  void aCardDeletedBeforeTheSendIsNotCharged() throws Exception {
+    Owner office = paidOffice();
+    pastDueAfterTheFirstNormalPrice(office);
+    AtomicBoolean deleted =
+        beforeTheFinalCheck(
+            office,
+            () ->
+                jdbcTemplate.update(
+                    "UPDATE billing_customer SET billing_key_encrypted = ? WHERE office_id = ?",
+                    billingKeyCipher.encrypt("synthetic-other-key"),
+                    office.officeId()));
+
+    assertBusiness(
+        () -> directPayment.retryPayment(office.principal()), ErrorCode.PAYMENT_METHOD_REQUIRED);
+
+    assertThat(deleted).isTrue();
+    assertThat(paymentGateway.charges()).hasSize(2);
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("PAST_DUE_GRACE");
+    directPayment.retryPayment(office.principal());
+    assertThat(paymentGateway.charges()).hasSize(3);
+    assertThat(paymentGateway.charges().getLast().billingKey()).isEqualTo("synthetic-other-key");
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ACTIVE");
+  }
+
+  @Test
+  void aWithdrawalAfterTheSendBeganWaitsForNothingAndStopsTheNextRenewal() throws Exception {
+    Owner office = paidOffice();
+    Instant freeEnd = consentToTheNormalPrice(office);
+    offsetClock.advanceTo(freeEnd.plusSeconds(30));
+    paymentGateway.delayCharges(4_000);
+    CompletableFuture<Void> paying =
+        CompletableFuture.runAsync(() -> billingJob.runRenewals(offsetClock.instant()));
+    long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+    while (paymentGateway.charges().size() < 2 && !paying.isDone()) {
+      assertThat(System.nanoTime()).isLessThan(deadline);
+      Thread.sleep(20);
+    }
+
+    withdrawPurchaseConsent(office);
+
+    assertThat(paying).isNotDone();
+    paying.join();
+    paymentGateway.delayCharges(0);
+    assertThat(paymentGateway.charges()).hasSize(2);
+    assertThat(invoiceStatusFrom(office, freeEnd)).isEqualTo("PAID");
+    offsetClock.advanceTo(currentPeriodEnd(office.subscriptionId()).plusSeconds(30));
+    billingJob.runRenewals(offsetClock.instant());
+    assertThat(paymentGateway.charges()).hasSize(2);
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("PAST_DUE_GRACE");
+  }
+
+  @Test
+  void anInvoiceIssuedBeforeTheTermsRequiredReconsentIsNeverSentOnTheEarlierConsent()
+      throws Exception {
+    Owner office = paidOffice();
+    StaffPrincipal principal = office.principal();
+    Instant freeEnd = consentToTheNormalPrice(office);
+    offsetClock.advanceTo(freeEnd.plusSeconds(5));
+    issueTheNormalPrice(office, freeEnd);
+    new BillingFixtures(jdbcTemplate).purchaseTermsRevision("1.2", freeEnd.plusSeconds(10), true);
+
+    offsetClock.advanceTo(freeEnd.plusSeconds(20));
+    billingJob.runRenewals(offsetClock.instant());
+
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("PAST_DUE_GRACE");
+    PromotionStatus general = promotions.status(principal, null);
+    promotions.consent(principal, consentRequest(general), "lpp-general-after-issue");
+    assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isFalse();
+    assertBusiness(() -> directPayment.retryPayment(principal), ErrorCode.CONSENT_TERMS_MISMATCH);
+    assertThat(paymentGateway.charges()).hasSize(1);
+  }
+
+  @Test
+  void theRetryIsOfferedOnlyWhenTheServerWouldAcceptItAfterTheTermsChange() throws Exception {
+    Owner office = paidOffice();
+    StaffPrincipal principal = office.principal();
+    Instant freeEnd = pastDueAfterTheFirstNormalPrice(office);
+    assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isTrue();
+    new BillingFixtures(jdbcTemplate).purchaseTermsRevision("1.2", freeEnd.plusSeconds(50), true);
+
+    offsetClock.advanceTo(freeEnd.plusSeconds(60));
+    assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isFalse();
+    assertBusiness(() -> directPayment.retryPayment(principal), ErrorCode.PAYMENT_METHOD_REQUIRED);
+    PromotionStatus general = promotions.status(principal, null);
+    promotions.consent(principal, consentRequest(general), "lpp-general-after-failure");
+    assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isFalse();
+    assertBusiness(() -> directPayment.retryPayment(principal), ErrorCode.CONSENT_TERMS_MISMATCH);
+    assertThat(paymentGateway.charges()).hasSize(2);
+  }
+
+  @Test
+  void aCardRegisteredWhileTheInvoiceIsBeingIssuedIsNotChargedOnTheEarlierConsent()
+      throws Exception {
+    Owner office = paidOffice();
+    Instant freeEnd = consentToTheNormalPrice(office);
+    offsetClock.advanceTo(freeEnd.plusSeconds(5));
+    transactionTemplate.executeWithoutResult(
+        tx -> {
+          replaceCard(office);
+          CompletableFuture.runAsync(() -> issueTheNormalPrice(office, freeEnd)).join();
+        });
+
+    offsetClock.advanceTo(freeEnd.plusSeconds(20));
+    billingJob.runRenewals(offsetClock.instant());
+
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(invoiceStatusFrom(office, freeEnd)).isEqualTo("CANCELLED");
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
+  }
+
+  @Test
+  void aCardRegisteredAfterTheInvoiceWasIssuedIsStillCharged() throws Exception {
+    Owner office = paidOffice();
+    Instant freeEnd = consentToTheNormalPrice(office);
+    offsetClock.advanceTo(freeEnd.plusSeconds(5));
+    issueTheNormalPrice(office, freeEnd);
+    offsetClock.advanceTo(freeEnd.plusSeconds(10));
+    replaceCard(office);
+
+    offsetClock.advanceTo(freeEnd.plusSeconds(20));
+    billingJob.runRenewals(offsetClock.instant());
+
+    assertThat(paymentGateway.charges()).hasSize(2);
+    assertThat(paymentGateway.charges().getLast().billingKey())
+        .isEqualTo("synthetic-replacement-key");
+    assertThat(invoiceStatusFrom(office, freeEnd)).isEqualTo("PAID");
+  }
+
+  @Test
+  void aReturningOfficeIsChargedOnlyWhenTheNewBillingDayIsTheAgreedOne() throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    offsetClock.advanceTo(upcoming("12-31T09:00:00+09:00"));
+    LaunchPaidPromotionService v2 = serviceWithStatementVersion("V2");
+    Owner office = office();
+    StaffPrincipal principal = office.principal();
+    contractAndConsent(office, PlanCode.PRO);
+    firstPayment(principal);
+    Instant freeEnd = currentPeriodEnd(office.subscriptionId());
+    offsetClock.advanceTo(freeEnd.minus(7, ChronoUnit.DAYS));
+    txConsent(v2, principal, consentRequest(v2.status(principal, null), true), "lpp-returning");
+    offsetClock.advanceTo(freeEnd.plusSeconds(30));
+    paymentGateway.respondWith(PaymentStatus.FAILED);
+    billingJob.runRenewals(offsetClock.instant());
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    offsetClock.advanceTo(freeEnd.plus(30, ChronoUnit.DAYS).plusSeconds(60));
+    billingJob.runDelinquency(offsetClock.instant());
+    billingJob.runDelinquency(offsetClock.instant());
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
+
+    ZoneId seoul = ZoneId.of("Asia/Seoul");
+    assertThat(offsetClock.instant().atZone(seoul).getDayOfMonth()).isEqualTo(30);
+    assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isFalse();
+    assertBusiness(() -> directPayment.retryPayment(principal), ErrorCode.PAYMENT_METHOD_REQUIRED);
+    assertThat(paymentGateway.charges()).hasSize(2);
+
+    offsetClock.advanceTo(freeEnd.plus(31, ChronoUnit.DAYS).plusSeconds(60));
+    assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isTrue();
+    directPayment.retryPayment(principal);
+    assertThat(paymentGateway.charges()).hasSize(3);
+    offsetClock.advanceTo(currentPeriodEnd(office.subscriptionId()).plusSeconds(30));
+    billingJob.runRenewals(offsetClock.instant());
+    assertThat(paymentGateway.charges()).hasSize(4);
+    assertThat(currentPeriodEnd(office.subscriptionId()).atZone(seoul).getDayOfMonth())
+        .isEqualTo(31);
+  }
+
+  private AtomicBoolean beforeTheFinalCheck(Owner office, Runnable action) {
+    AtomicBoolean acted = new AtomicBoolean();
+    doAnswer(
+            call -> {
+              if (count("SELECT count(*) FROM billing_charge_attempt WHERE result = 'PROCESSING'")
+                      == 1
+                  && acted.compareAndSet(false, true)) {
+                CompletableFuture.runAsync(action).join();
+              }
+              return call.callRealMethod();
+            })
+        .when(advisoryLock)
+        .lockForTransaction("billing:subscription:" + office.subscriptionId());
+    return acted;
+  }
+
+  private Instant pastDueAfterTheFirstNormalPrice(Owner office) {
+    Instant freeEnd = consentToTheNormalPrice(office);
+    offsetClock.advanceTo(freeEnd.plusSeconds(30));
+    paymentGateway.respondWith(PaymentStatus.FAILED);
+    billingJob.runRenewals(offsetClock.instant());
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("PAST_DUE_GRACE");
+    return freeEnd;
+  }
+
+  private void cancelNow(Owner office) {
+    MockHttpSession session = new MockHttpSession();
+    stepUpState.grant(session);
+    cancellationService.cancel(office.principal(), session);
+  }
+
+  private void issueTheNormalPrice(Owner office, Instant freeEnd) {
+    assertThat(
+            transactionTemplate.execute(
+                tx ->
+                    invoiceIssuer.issue(
+                        subscriptionRepository.findById(office.subscriptionId()).orElseThrow(),
+                        freeEnd,
+                        BillingPeriods.boundary(freeEnd, 1),
+                        freeEnd)))
+        .isPresent();
+  }
+
+  private void replaceCard(Owner office) {
+    jdbcTemplate.update(
+        "UPDATE billing_customer SET billing_key_registered_at = ?, billing_key_encrypted = ?"
+            + " WHERE office_id = ?",
+        Timestamp.from(offsetClock.instant()),
+        billingKeyCipher.encrypt("synthetic-replacement-key"),
+        office.officeId());
+  }
+
+  private String lastAttempt(Owner office) {
+    return jdbcTemplate.queryForObject(
+        "SELECT concat_ws(' ', a.result, a.failure_reason) FROM billing_charge_attempt a"
+            + " JOIN billing_invoice i ON i.id = a.invoice_id WHERE i.subscription_id = ?"
+            + " ORDER BY a.id DESC LIMIT 1",
+        String.class,
+        office.subscriptionId());
+  }
+
+  private String invoiceStatusFrom(Owner office, Instant periodStart) {
+    return jdbcTemplate.queryForObject(
+        "SELECT status FROM billing_invoice WHERE subscription_id = ? AND billing_period_start = ?",
+        String.class,
+        office.subscriptionId(),
+        Timestamp.from(periodStart));
+  }
+
+  private long heldOrders() {
+    return count(
+            "SELECT count(*) FROM billing_charge_attempt"
+                + " WHERE result IN ('PROCESSING', 'VERIFYING')")
+        + count("SELECT count(*) FROM billing_reconciliation_entry");
   }
 
   private Instant consentToTheNormalPrice(Owner office) {
