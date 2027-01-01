@@ -61,8 +61,8 @@ def tearDownModule():
     sh(BIN / 'pg_ctl', '-D', data, '-m', 'immediate', '-w', 'stop')
 
 
-def admin(sql, db='sairo'):
-    env = dict(os.environ, PGPASSWORD=PASSWORD)
+def admin(sql, db='sairo', quiet=False):
+    env = dict(os.environ, PGPASSWORD=PASSWORD, **({'PGOPTIONS': '-c log_statement=none'} if quiet else {}))
     return sh(BIN / 'psql', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '-c', sql, f'host=127.0.0.1 port={port} user=boss dbname={db} sslmode=require', env=env).strip()
 
 
@@ -249,7 +249,7 @@ class LimitTest(unittest.TestCase):
         self.go('check', code=1, left='35/25', says='터널이 열리지 않음')
 
     def test_owner_without_superuser_can_change_only_what_it_manages(self):
-        admin(f"CREATE ROLE owner LOGIN CREATEROLE PASSWORD '{PASSWORD}'")
+        admin(f"CREATE ROLE owner LOGIN CREATEROLE PASSWORD '{PASSWORD}'", quiet=True)
         self.addCleanup(admin, 'DROP ROLE owner')
         admin('GRANT pg_monitor TO owner')
         self.state(username='owner')
@@ -264,7 +264,9 @@ class LimitTest(unittest.TestCase):
 
     def test_password_is_not_in_the_database_log_or_the_work_files(self):
         self.go('forward', *CHANGE, code=0, left='35/25')
-        self.assertNotIn(PASSWORD, (work / 'server.log').read_text(encoding='utf-8', errors='replace'))
+        log = (work / 'server.log').read_text(encoding='utf-8', errors='replace')
+        self.assertIn('sairo_operator_runtime CONNECTION LIMIT 25', log)
+        self.assertNotIn(PASSWORD, log)
 
 
 if __name__ == '__main__':
