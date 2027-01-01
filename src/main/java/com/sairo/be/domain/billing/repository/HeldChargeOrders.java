@@ -188,12 +188,20 @@ public class HeldChargeOrders {
   }
 
   public boolean isReleased(String orderId) {
+    return isClosedAs(FailureCategories.RELEASED_BY_OPERATOR, orderId);
+  }
+
+  public boolean isClosedUnsent(String orderId) {
+    return isClosedAs(FailureCategories.NOT_SENT, orderId);
+  }
+
+  private boolean isClosedAs(String reason, String orderId) {
     return jdbcClient
         .sql(
             "SELECT EXISTS (SELECT 1 FROM billing_charge_attempt WHERE pg_order_id = :order"
-                + " AND result = 'FAILED' AND failure_reason = :released)")
+                + " AND result = 'FAILED' AND failure_reason = :reason)")
         .param("order", orderId)
-        .param("released", FailureCategories.RELEASED_BY_OPERATOR)
+        .param("reason", reason)
         .query(Boolean.class)
         .single();
   }

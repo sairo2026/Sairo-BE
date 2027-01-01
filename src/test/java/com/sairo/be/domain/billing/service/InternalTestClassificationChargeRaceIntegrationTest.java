@@ -873,13 +873,14 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     Due due = renewalDue();
     long invoiceId = invoice(due, "UNBILLED");
     AtomicInteger reads = new AtomicInteger();
+    AtomicBoolean closingFails = new AtomicBoolean(true);
     doAnswer(
             invocation -> {
               int read = reads.incrementAndGet();
               if (read == 2) {
                 afterCommitOfCurrentTransaction(() -> loseSendLock(invoiceId));
               }
-              if (read == 3) {
+              if (read >= 3 && closingFails.get()) {
                 throw new IllegalStateException("닫는 기록 실패");
               }
               return invocation.callRealMethod();
@@ -889,12 +890,127 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
 
     ErrorCode stopped = errorOf(() -> chargeService.chargeScheduledRenewal(invoiceId));
 
+    closingFails.set(false);
     assertThat(gateway.charges()).isEmpty();
     assertThat(stopped).isEqualTo(ErrorCode.PAYMENT_VERIFYING);
     jobService.recoverInterruptedCharges(Instant.now());
     assertThat(invoiceStatus(invoiceId)).isEqualTo("PROCESSING");
     jobService.recoverInterruptedCharges(Instant.now().plus(Duration.ofMinutes(20)));
     assertClosedUnsentAndChargedOnceLater(invoiceId);
+  }
+
+  @Test
+  void 보내지_않은_시도를_닫은_응답만_잃으면_다시_확인해_닫힌_것으로_보고_다음에_한_번만_결제한다() {
+    Due due = renewalDue();
+    long invoiceId = invoice(due, "UNBILLED");
+    AtomicInteger reads = new AtomicInteger();
+    doAnswer(
+            invocation -> {
+              int read = reads.incrementAndGet();
+              if (read == 2) {
+                afterCommitOfCurrentTransaction(() -> loseSendLock(invoiceId));
+              }
+              if (read == 3) {
+                onCommitOfCurrentTransaction(
+                    () -> {
+                      throw new IllegalStateException("저장 결과를 모름");
+                    });
+              }
+              return invocation.callRealMethod();
+            })
+        .when(billingQueries)
+        .findInvoiceSubscriptionId(anyLong());
+
+    assertThat(errorOf(() -> chargeService.chargeScheduledRenewal(invoiceId)))
+        .isEqualTo(ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
+
+    assertThat(reads.get()).isEqualTo(4);
+    assertClosedUnsentAndChargedOnceLater(invoiceId);
+  }
+
+  @Test
+  void 닫기를_다시_시도하는_사이_승인_기록이_생기면_닫지_않고_보류한다() {
+    Due due = renewalDue();
+    long invoiceId = invoice(due, "UNBILLED");
+    AtomicInteger reads = new AtomicInteger();
+    doAnswer(
+            invocation -> {
+              int read = reads.incrementAndGet();
+              if (read == 2) {
+                afterCommitOfCurrentTransaction(() -> loseSendLock(invoiceId));
+              }
+              if (read == 3) {
+                inAnotherWorker(() -> recordEntry(due, invoiceId, "PG_ONLY", 39_900L));
+                throw new IllegalStateException("닫는 기록 실패");
+              }
+              return invocation.callRealMethod();
+            })
+        .when(billingQueries)
+        .findInvoiceSubscriptionId(anyLong());
+
+    assertThat(errorOf(() -> chargeService.chargeScheduledRenewal(invoiceId)))
+        .isEqualTo(ErrorCode.PAYMENT_VERIFYING);
+
+    assertThat(reads.get()).isEqualTo(4);
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("PROCESSING");
+    assertThat(unresolvedEntries()).hasSize(1);
+    assertThat(gateway.charges()).isEmpty();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void 보내지_않고_닫은_시도는_대사_조회_불명으로_보류하지_않고_승인이_발견될_때만_보류한다(boolean approved) {
+    Due due = renewalDue();
+    long invoiceId = savedButNeverSent(due, false);
+    jobService.recoverInterruptedCharges(Instant.now());
+    String order = orderOf(invoiceId);
+    if (approved) {
+      gateway.recordApproval(order, "found-payment-key", 39_900);
+    } else {
+      gateway.resolve(order, PaymentStatus.VERIFYING);
+    }
+
+    assertThat(dailyReconciliation.run(TimeRules.displayDate(Instant.now()))).isTrue();
+
+    if (!approved) {
+      assertClosedUnsentAndChargedOnceLater(invoiceId);
+      return;
+    }
+    assertThat(unresolvedEntries()).hasSize(1);
+    assertThat(errorOf(() -> chargeService.charge(invoiceId)))
+        .isEqualTo(ErrorCode.PAYMENT_VERIFYING);
+    assertThat(gateway.charges()).isEmpty();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"NOT_SENT_YET UNBILLED null null", "NOT_SENT_YET UNKNOWN null null"})
+  void 실패로_끝난_시도의_사유가_보내지_않은_기록과_같아도_보류_항목을_만든다(String reason) {
+    Due due = renewalDue();
+    long invoiceId = savedButNeverSent(due, false);
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET result = 'FAILED', failure_category = 'OTHER',"
+            + " failure_reason = ?, resolved_at = now()",
+        reason);
+    jdbcTemplate.update("UPDATE billing_invoice SET status = 'FAILED'");
+
+    jobService.recoverInterruptedCharges(Instant.now());
+
+    assertThat(unresolvedEntries()).hasSize(1);
+    assertThat(errorOf(() -> chargeService.charge(invoiceId)))
+        .isEqualTo(ErrorCode.PAYMENT_VERIFYING);
+    assertThat(gateway.charges()).isEmpty();
+  }
+
+  private void recordEntry(Due due, long invoiceId, String status, Long approvedAmount) {
+    jdbcTemplate.update(
+        "INSERT INTO billing_reconciliation_entry (business_date, source_type, pg_order_id,"
+            + " invoice_id, office_id, internal_amount, pg_amount, status)"
+            + " VALUES (current_date, 'PG_QUERY', ?, ?, ?, 39900, ?, ?)",
+        orderOf(invoiceId),
+        invoiceId,
+        due.officeId(),
+        approvedAmount,
+        status);
   }
 
   private void stopRightAfterTheAttemptIsSaved() {
@@ -1085,15 +1201,8 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
   void 이미_보류한_시도도_보내지_않은_기록이_있으면_풀되_승인_기록이_있으면_그대로_막는다(boolean approved) {
     Due due = renewalDue();
     long invoiceId = savedButNeverSent(due, true);
-    jdbcTemplate.update(
-        "INSERT INTO billing_reconciliation_entry (business_date, source_type, pg_order_id,"
-            + " invoice_id, office_id, internal_amount, pg_amount, status)"
-            + " VALUES (current_date, 'PG_QUERY', ?, ?, ?, 39900, ?, ?)",
-        orderOf(invoiceId),
-        invoiceId,
-        due.officeId(),
-        approved ? 39_900L : null,
-        approved ? "PG_ONLY" : "VERIFYING");
+    recordEntry(
+        due, invoiceId, approved ? "PG_ONLY" : "VERIFYING", approved ? Long.valueOf(39_900) : null);
 
     jobService.recoverInterruptedCharges(Instant.now());
 
@@ -1113,13 +1222,14 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     Due due = renewalDue();
     long invoiceId = invoice(due, "UNBILLED");
     AtomicInteger reads = new AtomicInteger();
+    AtomicBoolean closingFails = new AtomicBoolean(true);
     doAnswer(
             invocation -> {
               int read = reads.incrementAndGet();
               if (read == 2) {
                 afterCommitOfCurrentTransaction(() -> ageAttempts(Duration.ofMinutes(1)));
               }
-              if (read == 4) {
+              if (read >= 4 && closingFails.get()) {
                 throw new IllegalStateException("닫는 기록 실패");
               }
               return invocation.callRealMethod();
@@ -1130,6 +1240,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     assertThat(errorOf(() -> chargeService.chargeScheduledRenewal(invoiceId)))
         .isEqualTo(ErrorCode.PAYMENT_VERIFYING);
 
+    closingFails.set(false);
     assertThat(text("SELECT result || ' ' || failure_reason FROM billing_charge_attempt"))
         .startsWith("PROCESSING " + BeforeSend.MARK);
     jobService.recoverInterruptedCharges(Instant.now().plus(Duration.ofMinutes(20)));
@@ -1174,11 +1285,12 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
   }
 
   @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void 마지막_확인이_저장된_뒤_응답을_받지_못하면_보내지_않고_닫지도_못하면_보류한다(boolean closed) {
+  @ValueSource(ints = {0, 1, Integer.MAX_VALUE})
+  void 마지막_확인이_저장된_뒤_응답을_받지_못하면_보내지_않고_닫기를_다시_시도해도_못_닫을_때만_보류한다(int failures) {
     Due due = renewalDue();
     long invoiceId = invoice(due, "UNBILLED");
     AtomicInteger reads = new AtomicInteger();
+    AtomicInteger closingFailures = new AtomicInteger(failures);
     doAnswer(
             invocation -> {
               int read = reads.incrementAndGet();
@@ -1188,7 +1300,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
                       throw new IllegalStateException("저장 결과를 모름");
                     });
               }
-              if (read == 4 && !closed) {
+              if (read >= 4 && closingFailures.getAndDecrement() > 0) {
                 throw new IllegalStateException("닫는 기록 실패");
               }
               return invocation.callRealMethod();
@@ -1198,8 +1310,9 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
 
     ErrorCode stopped = errorOf(() -> chargeService.chargeScheduledRenewal(invoiceId));
 
+    closingFailures.set(0);
     assertThat(gateway.charges()).isEmpty();
-    if (closed) {
+    if (failures <= 1) {
       assertThat(stopped).isEqualTo(ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
       assertClosedUnsentAndChargedOnceLater(invoiceId);
       return;

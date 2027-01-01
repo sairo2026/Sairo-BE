@@ -217,6 +217,10 @@ public class BillingReconciliationService {
         && heldOrders.isReleased(entry.orderId());
   }
 
+  private boolean unknownButUnsent(Entry entry) {
+    return "VERIFYING".equals(entry.status()) && heldOrders.isClosedUnsent(entry.orderId());
+  }
+
   private List<Entry> collectEntries(LocalDate businessDate, Seen seen) {
     Instant from = TimeRules.startOfDisplayDay(businessDate);
     Instant to = TimeRules.endOfDisplayDayExclusive(businessDate);
@@ -224,7 +228,7 @@ public class BillingReconciliationService {
     for (ChargeRow charge : charges(from, to)) {
       TransactionSnapshot snapshot = lookup(charge, seen, false);
       Entry entry = chargeEntry(charge, snapshot);
-      if (entry != null && !cancelledAndReleased(entry)) {
+      if (entry != null && !cancelledAndReleased(entry) && !unknownButUnsent(entry)) {
         entries.add(entry);
       }
     }
