@@ -133,7 +133,8 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
   @Autowired private StubPaymentGateway paymentGateway;
 
   @Autowired
-  @Qualifier("billingKeyCipher") private TextCipher billingKeyCipher;
+  @Qualifier("billingKeyCipher")
+  private TextCipher billingKeyCipher;
 
   @AfterEach
   void restoreClock() {
@@ -221,10 +222,14 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
                 .andExpect(jsonPath("$.statementHash").value(offer.get("statementHash").asString()))
                 .andReturn());
     String contractId = first.get("contractId").asString();
-    mockMvc
-        .perform(jsonPost(CONTRACT, body, session).header("Idempotency-Key", "qa-contract"))
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.contractId").value(contractId));
+    assertThat(
+            json(
+                mockMvc
+                    .perform(
+                        jsonPost(CONTRACT, body, session).header("Idempotency-Key", "qa-contract"))
+                    .andExpect(status().isOk())
+                    .andReturn()))
+        .isEqualTo(first);
     post(CONTRACT, body, session)
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.contractId").value(contractId));
@@ -292,7 +297,8 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
         .isEqualTo(extended);
     assertThat(
             count(
-                "SELECT count(*) FROM billing_flat_rate_contract WHERE first_charge_eligible_at = ?",
+                "SELECT count(*) FROM billing_flat_rate_contract WHERE first_charge_eligible_at ="
+                    + " ?",
                 Timestamp.from(trial.endsAt())))
         .isEqualTo(1);
   }
@@ -721,7 +727,8 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
     assertThat(count("SELECT count(*) FROM billing_invoice WHERE amount = 39000")).isEqualTo(2);
     assertThat(
             count(
-                "SELECT count(*) FROM billing_invoice WHERE status = 'PAID' AND billing_period_start = ?",
+                "SELECT count(*) FROM billing_invoice WHERE status = 'PAID' AND"
+                    + " billing_period_start = ?",
                 Timestamp.from(periodEnd)))
         .isEqualTo(1);
     assertThat(
