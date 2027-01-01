@@ -8,6 +8,7 @@ import com.sairo.be.domain.billing.service.BillingPeriods;
 import com.sairo.be.domain.billing.service.CancellationService;
 import com.sairo.be.domain.billing.service.DirectPaymentService;
 import com.sairo.be.domain.billing.service.PlanNoticeJobService;
+import com.sairo.be.domain.billing.service.SubscriptionCurrentService;
 import com.sairo.be.domain.home.repository.NotificationDeliveryRepository;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
 import com.sairo.be.global.security.StepUpState;
@@ -15,6 +16,7 @@ import com.sairo.be.support.IntegrationTest;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -31,6 +33,7 @@ class ResubscribedAfterCancellationIntegrationTest extends PaymentTestBase {
   @Autowired private BillingJobService jobs;
   @Autowired private PlanNoticeJobService notices;
   @Autowired private NotificationDeliveryRepository deliveries;
+  @Autowired private SubscriptionCurrentService subscriptions;
 
   @Test
   void 해지한_뒤_다시_결제하면_다음_갱신도_청구하고_이용을_이어_간다() {
@@ -85,6 +88,17 @@ class ResubscribedAfterCancellationIntegrationTest extends PaymentTestBase {
   }
 
   @Test
+  void 해지한_뒤_다시_결제하면_구독_조회에_해지_시각은_없고_다음_결제일이_나온다() {
+    Ready ready = pastDue();
+    cancel(ready);
+    assertCurrent(ready, null, null);
+
+    payAgain(ready);
+
+    assertCurrent(ready, null, periodEnd(ready));
+  }
+
+  @Test
   void 다시_결제한_뒤_또_해지하면_새_해지가_기간_끝에_적용된다() {
     Ready ready = pastDue();
     cancel(ready);
@@ -95,6 +109,7 @@ class ResubscribedAfterCancellationIntegrationTest extends PaymentTestBase {
 
     assertThat(status(ready)).isEqualTo("ACTIVE");
     assertThat(cancellationScheduled(ready)).isTrue();
+    assertCurrent(ready, end, null);
     notices.runPaymentUpcomingNotices(end.minus(3, ChronoUnit.DAYS));
     assertThat(emails(ready, "PAYMENT")).hasSize(1);
 
@@ -124,6 +139,7 @@ class ResubscribedAfterCancellationIntegrationTest extends PaymentTestBase {
     cancel(ready);
     assertThat(status(ready)).isEqualTo("ACTIVE");
     assertThat(cancellationScheduled(ready)).isTrue();
+    assertCurrent(ready, end, null);
 
     jobs.runRenewals(end.plusSeconds(1));
 
@@ -179,6 +195,16 @@ class ResubscribedAfterCancellationIntegrationTest extends PaymentTestBase {
                 Long.class,
                 officeId(ready)))
         .isZero();
+  }
+
+  private void assertCurrent(Ready ready, Instant cancellationEffectiveAt, Instant nextChargeAt) {
+    var found = subscriptions.current(ready.owner().principal());
+    assertThat(instant(found.cancellationEffectiveAt())).isEqualTo(cancellationEffectiveAt);
+    assertThat(instant(found.nextChargeAt())).isEqualTo(nextChargeAt);
+  }
+
+  private static Instant instant(OffsetDateTime at) {
+    return at == null ? null : at.toInstant();
   }
 
   private Ready pastDue() {

@@ -75,6 +75,7 @@ jobs:
             --tests '*BillingReconciliationServiceIntegrationTest' \
             --tests '*.CancelledBeforeApprovalIntegrationTest' \
             --tests '*.ResubscribedAfterCancellationIntegrationTest' \
+            --tests '*.SubscriptionCurrentIntegrationTest' \
             --tests '*.PaymentUpcomingNotice*' \
             --tests '*.BillingNotice*' \
             --tests '*.NotificationDeliveryServiceTest' \
