@@ -271,6 +271,7 @@ class SubscriptionCurrentIntegrationTest extends BillingIntegrationTestBase {
         .invoice(owner.office().getId(), subscriptionId, consent)
         .status("FAILED")
         .amount(39_900)
+        .period(pastDue, daysFromNow(21))
         .insert();
     current(owner)
         .andExpect(status().isOk())

@@ -738,14 +738,6 @@ public class BillingQueryRepository {
     return findUnsettledLaunchRenewal(officeId, periodStart).isPresent();
   }
 
-  private static final String NOT_ON_THE_AGREED_DAY =
-      """
-      extract(day FROM CAST(%1$s AS timestamptz) AT TIME ZONE 'Asia/Seoul') <> least(
-          extract(day FROM b.paid_period_starts_at AT TIME ZONE 'Asia/Seoul'),
-          extract(day FROM date_trunc('month', CAST(%1$s AS timestamptz) AT TIME ZONE 'Asia/Seoul')
-                           + interval '1 month -1 day'))
-      """;
-
   public Optional<Integer> agreedBillingDay(Long purchaseConsentId) {
     return jdbcClient
         .sql(
@@ -770,65 +762,13 @@ public class BillingQueryRepository {
                 JOIN billing_launch_paid_promotion_benefit b ON b.contract_id = c.contract_id
                  WHERE c.purchase_consent_id = :consent
                    AND c.statement_version = 'LAUNCH_RENEWAL_CONSENT_V2'
-                   AND %s)
-            """
-                .formatted(NOT_ON_THE_AGREED_DAY.formatted(":anchor")))
+                   AND extract(day FROM b.paid_period_starts_at AT TIME ZONE 'Asia/Seoul')
+                       <> extract(day FROM CAST(:anchor AS timestamptz) AT TIME ZONE 'Asia/Seoul'))
+            """)
         .param("consent", purchaseConsentId)
         .param("anchor", java.sql.Timestamp.from(anchor))
         .query(Boolean.class)
         .single();
-  }
-
-  public static boolean repaymentNeedsNewConsent(
-      JdbcClient jdbc, long subscriptionId, Instant now) {
-    return Boolean.TRUE.equals(
-            jdbc.sql(
-                    """
-                SELECT EXISTS (
-                    SELECT FROM subscription s
-                    JOIN billing_launch_paid_promotion_benefit b ON b.subscription_id = s.id
-                    JOIN billing_flat_rate_paid_consent c ON c.contract_id = b.contract_id
-                     WHERE s.id = :subscription
-                       AND s.status IN ('PAST_DUE_GRACE', 'PAST_DUE_RESTRICTED')
-                       AND s.current_period_end < :now
-                       AND c.purchase_consent_id = (
-                           SELECT max(x.id) FROM subscription_purchase_consent x
-                            WHERE x.subscription_id = s.id)
-                       AND c.statement_version = 'LAUNCH_RENEWAL_CONSENT_V2'
-                       AND %s
-                       AND NOT EXISTS (
-                           SELECT FROM billing_invoice i
-                            WHERE i.subscription_id = s.id
-                              AND (i.status IN ('PROCESSING', 'VERIFYING')
-                                   OR (i.status IN ('UNBILLED', 'FAILED')
-                                       AND NOT (i.billing_period_start > s.current_period_end
-                                                AND %s
-                                                AND EXISTS (
-                                                    SELECT FROM billing_flat_rate_paid_consent ic
-                                                     WHERE ic.purchase_consent_id
-                                                           = i.purchase_consent_id
-                                                       AND ic.contract_id = b.contract_id
-                                                       AND ic.statement_version
-                                                           = 'LAUNCH_RENEWAL_CONSENT_V2')))))
-                       AND EXISTS (
-                           SELECT FROM billing_invoice i
-                            WHERE i.subscription_id = s.id
-                              AND i.invoice_kind = 'SUBSCRIPTION'
-                              AND i.billing_period_start >= b.free_period_ends_at
-                              AND i.status IN ('PAID', 'PARTIALLY_REFUNDED', 'FULLY_REFUNDED')))
-                """
-                        .formatted(
-                            NOT_ON_THE_AGREED_DAY.formatted(":now"),
-                            NOT_ON_THE_AGREED_DAY.formatted("i.billing_period_start")))
-                .param("subscription", subscriptionId)
-                .param("now", java.sql.Timestamp.from(now))
-                .query(Boolean.class)
-                .single())
-        && !new HeldChargeOrders(jdbc).onSubscription(subscriptionId);
-  }
-
-  public boolean repaymentNeedsNewConsent(long subscriptionId, Instant now) {
-    return repaymentNeedsNewConsent(jdbcClient, subscriptionId, now);
   }
 
   public Optional<Instant> launchPaidPromotionFirstPaymentDeadline(java.util.UUID contractId) {

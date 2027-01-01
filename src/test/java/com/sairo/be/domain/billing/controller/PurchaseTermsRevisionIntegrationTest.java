@@ -123,6 +123,11 @@ class PurchaseTermsRevisionIntegrationTest extends PaymentTestBase {
             true,
             true,
             CONSENT_AT);
+    fixtures
+        .invoice(ready.owner().office().getId(), ready.subscriptionId(), ready.consentId())
+        .status("FAILED")
+        .period(NOW.minus(Duration.ofDays(1)), NOW.plus(Duration.ofDays(29)))
+        .insert();
 
     mockMvc
         .perform(postRequest(RETRY, "").apply(cookieAtClock(ready)))
@@ -150,7 +155,7 @@ class PurchaseTermsRevisionIntegrationTest extends PaymentTestBase {
 
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
-  void 청구서_없는_미납은_서버가_받을_때만_재결제할_수_있다고_알린다(boolean reconsentRequired) throws Exception {
+  void 청구서_없는_미납은_재결제할_수_없다고_알리고_받지_않는다(boolean reconsentRequired) throws Exception {
     fixtures.purchaseTermsRevision("1.1", REVISION_EFFECTIVE_AT, reconsentRequired);
     Ready ready =
         ready(
@@ -165,11 +170,12 @@ class PurchaseTermsRevisionIntegrationTest extends PaymentTestBase {
     mockMvc
         .perform(getRequest(CURRENT).apply(cookieAtClock(ready)))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.canRetryPayment").value(!reconsentRequired));
+        .andExpect(jsonPath("$.canRetryPayment").value(false));
     mockMvc
         .perform(postRequest(RETRY, "").apply(cookieAtClock(ready)))
-        .andExpect(reconsentRequired ? status().is4xxClientError() : status().isOk());
-    assertThat(paymentGateway.charges()).hasSize(reconsentRequired ? 0 : 1);
+        .andExpect(status().isPaymentRequired());
+    assertThat(invoiceCount(ready.subscriptionId())).isZero();
+    assertThat(paymentGateway.charges()).isEmpty();
   }
 
   @ParameterizedTest

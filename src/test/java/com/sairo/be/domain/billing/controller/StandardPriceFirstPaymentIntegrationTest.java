@@ -71,6 +71,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.MailSender;
 import com.sairo.be.global.port.MailSender.MailMessage;
+import com.sairo.be.global.port.PaymentGateway.PaymentResult;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
 import com.sairo.be.global.port.PaymentGatewayRouter;
 import com.sairo.be.global.port.stub.StubPaymentGateway;
@@ -3320,23 +3321,19 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
   }
 
-  @Test
-  void aDeclinedPromotionPaidLaterTheSameDayKeepsItsWholePeriod() {
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aDeclinedPromotionPaidLaterTheSameDayKeepsItsWholePeriod(boolean approvedAtOnce) {
     Office office = promotionConsentedBeforeMidnight();
     StaffPrincipal principal = office.principal();
     clock.runFrom(CUTOFF.plusSeconds(600));
     decline(() -> payPromotion(principal), "REJECT_CARD_COMPANY");
     Instant paidFrom = CUTOFF.plus(Duration.ofHours(9));
     clock.runFrom(paidFrom);
-    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    Instant approvedAt =
+        approvedAtOnce ? paidAndApprovedAtOnce(principal) : paidAndApprovedLater(principal);
 
-    payPromotion(principal);
-    Instant approvedAt = clock.instant().truncatedTo(ChronoUnit.MICROS);
-    clock.runFrom(approvedAt.plus(Duration.ofMinutes(5)));
-    paymentGateway.resolve(
-        paymentGateway.charges().getLast().orderId(), PaymentStatus.SUCCEEDED, approvedAt);
-    assertThat(chargeService.reconcile(onlyInvoice())).isPresent();
-
+    assertThat(approvedAt).isAfterOrEqualTo(paidFrom);
     assertThat(paymentGateway.charges()).hasSize(2);
     assertThat(
             count(
@@ -3346,6 +3343,37 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
                     + " AT TIME ZONE 'Asia/Seoul'",
                 Timestamp.from(approvedAt)))
         .isEqualTo(1);
+  }
+
+  private Instant paidAndApprovedAtOnce(StaffPrincipal principal) {
+    AtomicReference<Instant> approvedAt = new AtomicReference<>();
+    doAnswer(
+            call -> {
+              PaymentResult approved = (PaymentResult) call.callRealMethod();
+              approvedAt.set(clock.instant().truncatedTo(ChronoUnit.MICROS));
+              return new PaymentResult(
+                  approved.status(),
+                  approved.paymentKey(),
+                  approved.failureCode(),
+                  approved.receiptUrl(),
+                  approved.merchantId(),
+                  approvedAt.get());
+            })
+        .when(paymentGateway)
+        .charge(any(), any());
+    payPromotion(principal);
+    return approvedAt.get();
+  }
+
+  private Instant paidAndApprovedLater(StaffPrincipal principal) {
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    payPromotion(principal);
+    Instant approvedAt = clock.instant().truncatedTo(ChronoUnit.MICROS);
+    clock.runFrom(approvedAt.plus(Duration.ofMinutes(5)));
+    paymentGateway.resolve(
+        paymentGateway.charges().getLast().orderId(), PaymentStatus.SUCCEEDED, approvedAt);
+    assertThat(chargeService.reconcile(onlyInvoice())).isPresent();
+    return approvedAt;
   }
 
   @Test

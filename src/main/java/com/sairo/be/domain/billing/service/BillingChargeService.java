@@ -1114,7 +1114,9 @@ public class BillingChargeService {
       }
     } else {
       heldOrders.inquiryFinished(inquiry, found);
-      if (sendingDone
+      if (PaymentGateway.PARTIAL_CANCELED.equals(found.failureCode())) {
+        recordApprovalLeft(order);
+      } else if (sendingDone
           && PaymentGateway.ORDER_NOT_FOUND.equals(found.failureCode())
           && confirmsNoOrder(order.attemptedAt(), order.provenance(), askedAt)) {
         transactionTemplate.executeWithoutResult(
@@ -1128,6 +1130,30 @@ public class BillingChargeService {
       }
     }
     return found.status();
+  }
+
+  private void recordApprovalLeft(HeldChargeOrders.Order order) {
+    long amountLeft =
+        cancellationOf(
+                new InFlight(
+                    order.attemptId(),
+                    order.orderId(),
+                    order.attemptedAt(),
+                    order.provenance(),
+                    order.amount()),
+                PaymentGateway.PARTIAL_CANCELED)
+            .amountLeft();
+    log.error("승인 없이 닫은 주문이 일부만 취소돼 새 결제를 막습니다. invoiceId={}", order.invoiceId());
+    transactionTemplate.executeWithoutResult(
+        status -> {
+          advisoryLock.lockForTransaction("billing:subscription:" + order.subscriptionId());
+          heldOrders.approvalFound(
+              order.orderId(),
+              order.invoiceId(),
+              order.officeId(),
+              amountLeft > 0 ? amountLeft : null,
+              TimeRules.displayDate(clock.instant()));
+        });
   }
 
   private boolean noOtherSender(HeldChargeOrders.Order order, Long heldForSending) {
@@ -1408,13 +1434,17 @@ public class BillingChargeService {
     Long officeId = subscription.getOfficeId();
     try {
       liveChargingGuard.requireChargeAllowed(officeId);
+      context.requireOfficeNotRevoked(officeId);
       context.requirePaidRouteAvailable(subscription);
     } catch (BusinessException e) {
       return false;
     }
+    if (refusedByUnapprovedOffice(subscription.getId(), false)) {
+      return false;
+    }
     return customerRepository
         .findByOfficeId(officeId)
-        .filter(BillingCustomer::hasBillingKey)
+        .filter(context::cardUsable)
         .map(
             customer ->
                 paymentGatewayRouter

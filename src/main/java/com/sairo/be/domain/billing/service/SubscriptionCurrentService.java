@@ -215,12 +215,12 @@ public class SubscriptionCurrentService {
     boolean validConsent =
         hasPrice
             && hasValidConsent(subscription, consentAmount)
-            && !queryRepository.repaymentNeedsNewConsent(subscription.getId(), now)
             && !needsConsentForThisCard(subscription, contract);
     boolean usableCard = customer.filter(context::cardUsable).isPresent();
     boolean canRetryPayment =
         retryTarget
             && !refundClosed
+            && invoiceIssuer.hasUnpaidInvoice(subscription)
             && onHold.isEmpty()
             && !queryRepository.hasInProgressInvoice(officeId);
     ErrorCode blockedReason = billingKeyService.registrationBlockedReason(officeId);
@@ -276,16 +276,19 @@ public class SubscriptionCurrentService {
             ? SubscriptionCurrentResponse.PlanBasis.STORED
             : SubscriptionCurrentResponse.PlanBasis.MEMBER_COUNT,
         contract.map(FlatRateTerms::planCode).orElse(null),
-        canRetryPayment ? retryPeriod(subscription, now) : null);
+        canRetryPayment ? retryPeriod(subscription) : null);
   }
 
-  private SubscriptionCurrentResponse.RetryPeriod retryPeriod(
-      Subscription subscription, Instant now) {
-    InvoiceIssuer.RetryPeriod period = invoiceIssuer.retryPeriod(subscription, now);
-    return new SubscriptionCurrentResponse.RetryPeriod(
-        toDisplayOffset(period.startsAt()),
-        toDisplayOffset(period.endsAt()),
-        toDisplayOffset(period.endsAt()));
+  private SubscriptionCurrentResponse.RetryPeriod retryPeriod(Subscription subscription) {
+    return invoiceIssuer
+        .retryPeriod(subscription)
+        .map(
+            period ->
+                new SubscriptionCurrentResponse.RetryPeriod(
+                    toDisplayOffset(period.startsAt()),
+                    toDisplayOffset(period.endsAt()),
+                    toDisplayOffset(period.endsAt())))
+        .orElse(null);
   }
 
   private static SubscriptionCurrentResponse.LatestInvoice latestInvoice(

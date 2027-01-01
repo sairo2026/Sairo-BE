@@ -1631,6 +1631,53 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     assertThat(gateway.charges()).isEmpty();
   }
 
+  @ParameterizedTest
+  @CsvSource({"true,false", "true,true", "false,false", "false,true"})
+  void 조회로_닫은_주문이_일부만_취소됐으면_전액_취소가_확인될_때까지_새_결제를_보내지_않는다(
+      boolean foundWhilePaying, boolean amountUnknownAtFirst) {
+    Due due = renewalDue();
+    long invoiceId = heldAfterCrash(due);
+    String order = orderOf(invoiceId);
+    jobService.runReconciliation();
+    assertClosedByInquiry(due, invoiceId);
+    doReturn(new PaymentResult(PaymentStatus.VERIFYING, null, PaymentGateway.PARTIAL_CANCELED))
+        .when(gateway)
+        .inquire(any(), anyLong());
+    TransactionSnapshot partlyCancelled =
+        new TransactionSnapshot(PaymentStatus.SUCCEEDED, 39_900L, 10_000L);
+    if (amountUnknownAtFirst) {
+      doThrow(new IllegalStateException("조회 실패"))
+          .doReturn(partlyCancelled)
+          .when(gateway)
+          .lookup(any());
+    } else {
+      doReturn(partlyCancelled).when(gateway).lookup(any());
+    }
+
+    if (foundWhilePaying) {
+      assertThat(errorOf(() -> chargeService.charge(invoiceId)))
+          .isEqualTo(ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
+    } else {
+      jobService.runReconciliation();
+    }
+    assertThat(openApprovals()).isEqualTo(1);
+    jobService.runReconciliation();
+    assertThat(openApprovalAmounts().getLast()).isEqualTo(29_900L);
+
+    doCallRealMethod().when(gateway).inquire(any(), anyLong());
+    doCallRealMethod().when(gateway).lookup(any());
+    jobService.runReconciliation();
+    assertThat(errorOf(() -> chargeService.charge(invoiceId)))
+        .isEqualTo(ErrorCode.PAYMENT_VERIFYING);
+    jobService.runRetries(Instant.now().plus(Duration.ofDays(3)));
+    assertThat(gateway.charges()).isEmpty();
+
+    gateway.recordCanceledApproval(order, 39_900);
+    jobService.runReconciliation();
+    assertClosedByInquiry(due, invoiceId);
+    assertPaidByANewOrder(due, invoiceId);
+  }
+
   @Test
   void 조회로_확인하지_못한_목록_금액은_이미_있는_승인_기록의_금액을_바꾸지_않는다() {
     Due due = renewalDue();

@@ -1679,7 +1679,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).hasSize(2);
 
     offsetClock.advanceTo(freeEnd.plus(31, ChronoUnit.DAYS).plusSeconds(60));
-    assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isTrue();
+    assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isFalse();
     if (declinedFirst) {
       paymentGateway.respondWith(PaymentStatus.FAILED);
       assertBusiness(() -> directPayment.retryPayment(principal), ErrorCode.PAYMENT_FAILED);
@@ -1729,69 +1729,35 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     return freeEnd;
   }
 
-  private void assertRestartedOnceAndRenewedOn(
-      Owner office, Instant restartedAt, String periodEnd, String nextPeriodEnd) {
-    ZoneId seoul = ZoneId.of("Asia/Seoul");
+  private void assertRefusedWithoutAnInvoice(Owner office) {
     int charged = paymentGateway.charges().size();
-    Instant paidThrough = currentPeriodEnd(office.subscriptionId());
-    assertThat(paidThrough.atZone(seoul).toLocalDate()).isEqualTo(periodEnd);
-    assertThat(
-            count(
-                "SELECT count(*) FROM billing_invoice WHERE status = 'PAID'"
-                    + " AND billing_period_start >= ? AND billing_period_end = ?",
-                Timestamp.from(restartedAt),
-                Timestamp.from(paidThrough)))
-        .isEqualTo(1);
-    offsetClock.advanceTo(paidThrough.minusSeconds(60));
-    billingJob.runAll(offsetClock.instant());
+    var shown = subscriptionCurrent.current(office.principal());
+    assertThat(shown.canRetryPayment()).isFalse();
+    assertThat(shown.retryPeriod()).isNull();
+    assertThat(shown.readiness().retryBlockedReason())
+        .isEqualTo(InvoiceIssuer.RetryBlockedReason.BILLING_DAY_CHANGED);
+    assertBusiness(
+        () -> directPayment.retryPayment(office.principal()), ErrorCode.PAYMENT_METHOD_REQUIRED);
     assertThat(paymentGateway.charges()).hasSize(charged);
-    offsetClock.advanceTo(paidThrough.plusSeconds(30));
-    billingJob.runRenewals(offsetClock.instant());
-    billingJob.runRenewals(offsetClock.instant());
-    assertThat(paymentGateway.charges()).hasSize(charged + 1);
-    assertThat(currentPeriodEnd(office.subscriptionId()).atZone(seoul).toLocalDate())
-        .isEqualTo(nextPeriodEnd);
   }
 
   @Test
-  void anOfficeThatAgreedToThe31stReturnsOnTheLastDayOfAShorterMonthAndKeepsIts31st()
-      throws Exception {
+  void anEndedOfficeThatAgreedToThe31stIsNotChargedOnTheLastDayOfAShorterMonth() throws Exception {
     Owner office = agreedToTheNormalPriceAfterPayingOn("2028-01-31T09:00:00+09:00");
-    StaffPrincipal principal = office.principal();
     Instant freeEnd = endedAfterTheFirstNormalPriceFailed(office);
     assertThat(freeEnd.truncatedTo(ChronoUnit.MINUTES))
         .isEqualTo(Instant.parse("2028-05-31T09:00:00+09:00"));
-    int charged = paymentGateway.charges().size();
 
-    offsetClock.advanceTo(Instant.parse("2028-07-01T09:00:00+09:00"));
-    assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isFalse();
-    assertBusiness(() -> directPayment.retryPayment(principal), ErrorCode.PAYMENT_METHOD_REQUIRED);
-    assertThat(paymentGateway.charges()).hasSize(charged);
-
-    Instant restartedAt = Instant.parse("2028-06-30T10:00:00+09:00");
-    offsetClock.advanceTo(restartedAt);
-    var shown = subscriptionCurrent.current(principal);
-    assertThat(shown.canRetryPayment()).isTrue();
-    directPayment.retryPayment(principal);
-
-    assertThat(paymentGateway.charges()).hasSize(charged + 1);
-    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ACTIVE");
-    ZoneId seoul = ZoneId.of("Asia/Seoul");
-    assertThat(shown.retryPeriod().endsAt().toInstant().atZone(seoul).toLocalDate())
-        .isEqualTo("2028-07-31");
-    assertRestartedOnceAndRenewedOn(office, restartedAt, "2028-07-31", "2028-08-31");
+    for (String day : List.of("2028-06-30", "2028-07-01")) {
+      offsetClock.advanceTo(Instant.parse(day + "T10:00:00+09:00"));
+      assertRefusedWithoutAnInvoice(office);
+    }
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
   }
 
-  @ParameterizedTest
-  @CsvSource({
-    "2027-09-30,2028-02-28,2028-02-29,2028-03-30,2028-04-30",
-    "2028-09-29,2029-02-27,2029-02-28,2029-03-29,2029-04-29"
-  })
-  void anUnpaidOfficeWithoutAnInvoiceRestartsOnTheLastDayOfFebruaryAndKeepsItsAgreedDay(
-      String firstPaidAt, String dayBefore, String lastDay, String periodEnd, String nextPeriodEnd)
-      throws Exception {
-    Owner office = agreedToTheNormalPriceAfterPayingOn(firstPaidAt + "T09:00:00+09:00");
-    StaffPrincipal principal = office.principal();
+  @Test
+  void anUnpaidOfficeWithoutAnInvoiceIsNotChargedOnAnyDay() throws Exception {
+    Owner office = agreedToTheNormalPriceAfterPayingOn("2027-09-30T09:00:00+09:00");
     Instant freeEnd = currentPeriodEnd(office.subscriptionId());
     transactionTemplate.executeWithoutResult(
         tx -> {
@@ -1801,47 +1767,17 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
           subscriptionRepository.save(subscription);
         });
 
-    offsetClock.advanceTo(Instant.parse(dayBefore + "T00:10:00+09:00"));
-    assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isFalse();
-    assertBusiness(() -> directPayment.retryPayment(principal), ErrorCode.PAYMENT_METHOD_REQUIRED);
-    assertThat(paymentGateway.charges()).hasSize(1);
-
-    Instant restartedAt = Instant.parse(lastDay + "T00:10:00+09:00");
-    offsetClock.advanceTo(restartedAt);
-    assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isTrue();
-    directPayment.retryPayment(principal);
-
-    assertThat(paymentGateway.charges()).hasSize(2);
-    assertRestartedOnceAndRenewedOn(office, restartedAt, periodEnd, nextPeriodEnd);
-  }
-
-  @Test
-  void anEndedOfficeThatReturnsOnTheNextAgreedDayPaysForAWholeNewPeriod() throws Exception {
-    Owner office = agreedToTheNormalPriceAfterPayingOn("2027-08-31T09:00:00+09:00");
-    StaffPrincipal principal = office.principal();
-    endedAfterTheFirstNormalPriceFailed(office);
-    offsetClock.advanceTo(Instant.parse("2028-01-31T09:10:00+09:00"));
-    paymentGateway.respondWith(PaymentStatus.FAILED);
-    assertBusiness(() -> directPayment.retryPayment(principal), ErrorCode.PAYMENT_FAILED);
-    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
-    int charged = paymentGateway.charges().size();
-
-    Instant restartedAt = Instant.parse("2028-02-29T08:00:00+09:00");
-    offsetClock.advanceTo(restartedAt);
-
-    var shown = subscriptionCurrent.current(principal);
-    assertThat(shown.canRetryPayment()).isTrue();
-    ZoneId seoul = ZoneId.of("Asia/Seoul");
-    assertThat(shown.retryPeriod().endsAt().toInstant().atZone(seoul).toLocalDate())
-        .isEqualTo("2028-03-31");
-    directPayment.retryPayment(principal);
-    assertThat(paymentGateway.charges()).hasSize(charged + 1);
-    assertRestartedOnceAndRenewedOn(office, restartedAt, "2028-03-31", "2028-04-30");
+    for (String day : List.of("2028-01-30", "2028-02-28", "2028-02-29")) {
+      offsetClock.advanceTo(Instant.parse(day + "T10:00:00+09:00"));
+      assertRefusedWithoutAnInvoice(office);
+    }
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("PAST_DUE_GRACE");
   }
 
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
-  void anExpiredRestartInvoiceIsReplacedOnTheNextAgreedDayUnlessItsOrderIsUnknown(boolean unknown)
+  void anExpiredRestartInvoiceIsNeitherChargedNorReplacedOnTheNextAgreedDay(boolean unknown)
       throws Exception {
     Owner office = agreedToTheNormalPriceAfterPayingOn("2028-09-28T09:00:00+09:00");
     StaffPrincipal principal = office.principal();
@@ -1852,41 +1788,35 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
     long expired = count("SELECT max(id) FROM billing_invoice");
     int charged = paymentGateway.charges().size();
-    Instant restartedAt = Instant.parse("2029-03-28T10:00:00+09:00");
-    offsetClock.advanceTo(restartedAt);
+    offsetClock.advanceTo(Instant.parse("2029-03-28T10:00:00+09:00"));
     if (unknown) {
       jdbcTemplate.update(
           "UPDATE billing_charge_attempt SET failure_reason = 'UNKNOWN_ERROR'"
               + " WHERE invoice_id = ?",
           expired);
-
-      assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isFalse();
-      assertBusiness(() -> directPayment.retryPayment(principal), ErrorCode.PAYMENT_VERIFYING);
-
-      assertThat(count("SELECT max(id) FROM billing_invoice")).isEqualTo(expired);
-      assertThat(paymentGateway.charges()).hasSize(charged);
-      return;
     }
 
-    assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isTrue();
-    directPayment.retryPayment(principal);
+    assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isFalse();
+    assertBusiness(
+        () -> directPayment.retryPayment(principal),
+        unknown ? ErrorCode.PAYMENT_VERIFYING : ErrorCode.CONSENT_TERMS_MISMATCH);
 
-    assertThat(paymentGateway.charges()).hasSize(charged + 1);
+    assertThat(count("SELECT max(id) FROM billing_invoice")).isEqualTo(expired);
     assertThat(
             count(
-                "SELECT count(*) FROM billing_invoice WHERE id = ? AND status = 'CANCELLED'",
-                expired))
+                "SELECT count(*) FROM billing_invoice WHERE id = ? AND status = 'FAILED'", expired))
         .isEqualTo(1);
-    assertRestartedOnceAndRenewedOn(office, restartedAt, "2029-04-28", "2029-05-28");
+    assertThat(paymentGateway.charges()).hasSize(charged);
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
   }
 
   @Test
   void aRestartThatReachesTheNextDayRightBeforeTheRequestIsNotSent() throws Exception {
-    Owner office = agreedToTheNormalPriceAfterPayingOn("2028-01-31T09:00:00+09:00");
+    Owner office = agreedToTheNormalPriceAfterPayingOn("2027-08-31T09:00:00+09:00");
     StaffPrincipal principal = office.principal();
     endedAfterTheFirstNormalPriceFailed(office);
     int charged = paymentGateway.charges().size();
-    Instant midnight = Instant.parse("2028-07-01T00:00:00+09:00");
+    Instant midnight = Instant.parse("2028-02-01T00:00:00+09:00");
     offsetClock.advanceTo(midnight.minusSeconds(5));
     doAnswer(
             call -> {
@@ -1908,8 +1838,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void anUnpaidInvoiceFromAnotherDayIsIssuedAgainOnlyOnANewConsentAndAfterItsOrderIsKnown()
-      throws Exception {
+  void anUnpaidInvoiceThatStartsAfterThePaidPeriodIsNeitherChargedNorReplaced() throws Exception {
     Owner office = agreedToTheNormalPriceAfterPayingOn("2027-08-31T09:00:00+09:00");
     StaffPrincipal principal = office.principal();
     offsetClock.advanceTo(currentPeriodEnd(office.subscriptionId()).plusSeconds(30));
@@ -1921,71 +1850,52 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("PAST_DUE_GRACE");
     Instant declinedAt = unpaidFrom.plus(2, ChronoUnit.DAYS);
     offsetClock.advanceTo(declinedAt);
-    restoreCard(office, card, declinedAt);
+    restoreCard(office, card, ((Timestamp) card.get("billing_key_registered_at")).toInstant());
     long agreed = latestPurchaseConsent(office);
     long invoice =
-        new BillingFixtures(jdbcTemplate)
-            .invoice(office.officeId(), office.subscriptionId(), agreed)
-            .amount(paymentGateway.charges().getLast().amount())
-            .status("FAILED")
-            .period(declinedAt, BillingPeriods.boundary(declinedAt, 1))
-            .insert();
+        jdbcTemplate.queryForObject(
+            """
+            INSERT INTO billing_invoice
+                (office_id, invoice_kind, subscription_id, billing_period_start, billing_period_end,
+                 amount, member_count_snapshot, unit_price_snapshot, vat_included_amount,
+                 price_version, consent_version, consent_amount_limit, consented_at,
+                 purchase_consent_id, status, due_at, supply_amount, vat_amount,
+                 vat_rate_bp_snapshot, supplier_info_version)
+            SELECT office_id, invoice_kind, subscription_id, ?, ?, amount, member_count_snapshot,
+                   unit_price_snapshot, vat_included_amount, price_version, consent_version,
+                   consent_amount_limit, consented_at, purchase_consent_id, 'FAILED', ?,
+                   supply_amount, vat_amount, vat_rate_bp_snapshot, supplier_info_version
+              FROM billing_invoice
+             WHERE purchase_consent_id = ? AND status = 'PAID'
+            RETURNING id
+            """,
+            Long.class,
+            Timestamp.from(declinedAt),
+            Timestamp.from(BillingPeriods.boundary(declinedAt, 1)),
+            Timestamp.from(declinedAt),
+            agreed);
     jdbcTemplate.update(
-        "INSERT INTO billing_charge_attempt (pg_environment, pg_merchant_id, pg_credential_ref,"
-            + " invoice_id, attempt_no, idempotency_key, pg_order_id, attempted_at, result,"
-            + " resolved_at, failure_reason) VALUES ('TEST', 'sairo-stub',"
-            + " 'sairo-stub-credential', ?, 1, ?, ?, ?, 'FAILED', ?, 'UNKNOWN_ERROR')",
-        invoice,
-        "idem-" + invoice,
-        "ORDER-" + invoice,
+        "UPDATE billing_invoice SET next_retry_at = ? WHERE id = ?",
         Timestamp.from(declinedAt),
-        Timestamp.from(declinedAt));
+        invoice);
     int charged = paymentGateway.charges().size();
     offsetClock.advanceTo(declinedAt.plus(1, ChronoUnit.HOURS));
 
-    assertThat(promotions.status(principal, null).reconsentRequired()).isFalse();
-    assertThatThrownBy(() -> directPayment.retryPayment(principal))
-        .isInstanceOf(BusinessException.class);
-    assertThat(paymentGateway.charges()).hasSize(charged);
-
-    jdbcTemplate.update(
-        "UPDATE billing_charge_attempt SET failure_reason = 'REJECT_CARD_PAYMENT'"
-            + " WHERE invoice_id = ?",
-        invoice);
-    var before = subscriptionCurrent.current(principal);
-    assertThat(before.canRetryPayment()).isFalse();
-    assertThat(before.readiness().hasValidConsent()).isFalse();
-    assertThat(before.readiness().retryBlockedReason())
-        .isEqualTo(InvoiceIssuer.RetryBlockedReason.NEW_CONSENT_REQUIRED);
+    var shown = subscriptionCurrent.current(principal);
+    assertThat(shown.canRetryPayment()).isFalse();
+    assertThat(shown.retryPeriod()).isNull();
+    assertThat(shown.readiness().retryBlockedReason())
+        .isEqualTo(InvoiceIssuer.RetryBlockedReason.BILLING_DAY_CHANGED);
     assertBusiness(() -> directPayment.retryPayment(principal), ErrorCode.CONSENT_TERMS_MISMATCH);
-    PromotionStatus asked = promotions.status(principal, null);
-    assertThat(asked.reconsentRequired()).isTrue();
-    promotions.consent(principal, consentRequest(asked), "lpp-replaces-the-invoice");
-    long renewed = latestPurchaseConsent(office);
-    assertThat(renewed).isGreaterThan(agreed);
     billingJob.runRetries(offsetClock.instant());
+
     assertThat(paymentGateway.charges()).hasSize(charged);
-
-    assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isTrue();
-    directPayment.retryPayment(principal);
-
-    assertThat(paymentGateway.charges()).hasSize(charged + 1);
+    assertThat(count("SELECT max(id) FROM billing_invoice")).isEqualTo(invoice);
     assertThat(
             count(
-                "SELECT count(*) FROM billing_invoice WHERE id = ? AND status = 'CANCELLED'"
-                    + " AND purchase_consent_id = ? AND billing_period_start = ?",
-                invoice,
-                agreed,
-                Timestamp.from(declinedAt)))
+                "SELECT count(*) FROM billing_invoice WHERE id = ? AND status = 'FAILED'", invoice))
         .isEqualTo(1);
-    assertThat(
-            count(
-                "SELECT count(*) FROM billing_invoice WHERE id > ? AND status = 'PAID'"
-                    + " AND purchase_consent_id = ?",
-                invoice,
-                renewed))
-        .isEqualTo(1);
-    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ACTIVE");
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("PAST_DUE_GRACE");
   }
 
   @ParameterizedTest
@@ -1995,8 +1905,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     "2027-08-29T09:00:00+09:00,29",
     "2027-08-28T09:00:00+09:00,28"
   })
-  void theLastDayStandsInForTheAgreedDayOnlyInAMonthWithoutIt(String firstPaidAt, int agreedDay)
-      throws Exception {
+  void onlyTheAgreedDayItselfMatchesTheConsent(String firstPaidAt, int agreedDay) throws Exception {
     Owner office = agreedToTheNormalPriceAfterPayingOn(firstPaidAt);
     long consentId = latestPurchaseConsent(office);
     assertThat(billingQueries.agreedBillingDay(consentId)).contains(agreedDay);
@@ -2007,7 +1916,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
             yearMonth.atDay(day).atTime(0, 30).atZone(ZoneId.of("Asia/Seoul")).toInstant();
         assertThat(billingQueries.consentNamesAnotherBillingDay(consentId, anchor))
             .as(month + "-" + day)
-            .isEqualTo(day != Math.min(agreedDay, yearMonth.lengthOfMonth()));
+            .isEqualTo(day != agreedDay);
       }
     }
   }
@@ -2290,8 +2199,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void payingWithoutAnInvoiceOnAnotherDayAsksForANewConsentAndKeepsTheShownPeriod()
-      throws Exception {
+  void anUnpaidRenewalWithoutAnInvoiceIsRefusedAfterTheCardIsBack() throws Exception {
     seedPolicy(
         databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
     publishPrices();
@@ -2315,38 +2223,11 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     offsetClock.advanceTo(unpaidFrom.plus(5, ChronoUnit.DAYS));
     restoreCard(office, card, offsetClock.instant());
 
-    var before = subscriptionCurrent.current(principal);
-    assertThat(before.canRetryPayment()).isFalse();
-    assertThat(before.retryPeriod()).isNull();
-    assertThat(before.readiness().hasValidConsent()).isFalse();
-    assertThat(before.readiness().retryBlockedReason())
-        .isEqualTo(InvoiceIssuer.RetryBlockedReason.NEW_CONSENT_REQUIRED);
-    assertBusiness(() -> directPayment.retryPayment(principal), ErrorCode.PAYMENT_METHOD_REQUIRED);
-    PromotionStatus asked = promotions.status(principal, null);
-    assertThat(asked.reconsentRequired()).isTrue();
-    long agreed = latestPurchaseConsent(office);
-    promotions.consent(principal, consentRequest(asked), "lpp-new-cycle-agreed");
-    assertThat(latestPurchaseConsent(office)).isGreaterThan(agreed);
-
-    var shown = subscriptionCurrent.current(principal);
-    assertThat(shown.canRetryPayment()).isTrue();
-    assertThat(shown.readiness().retryBlockedReason()).isNull();
-    directPayment.retryPayment(principal);
-    assertThat(paymentGateway.charges()).hasSize(3);
-    Instant paidThrough = currentPeriodEnd(office.subscriptionId());
-    ZoneId seoul = ZoneId.of("Asia/Seoul");
-    assertThat(shown.retryPeriod().endsAt().toInstant().atZone(seoul).toLocalDate())
-        .isEqualTo(paidThrough.atZone(seoul).toLocalDate());
-    assertThat(shown.retryPeriod().nextChargeAt()).isEqualTo(shown.retryPeriod().endsAt());
-    offsetClock.advanceTo(paidThrough.plusSeconds(30));
-    billingJob.runRenewals(offsetClock.instant());
-    assertThat(paymentGateway.charges()).hasSize(4);
-    assertThat(currentPeriodEnd(office.subscriptionId()))
-        .isEqualTo(BillingPeriods.boundary(paidThrough, 1));
+    assertRefusedWithoutAnInvoice(office);
   }
 
   @Test
-  void anUnpaidFirstNormalPriceWithoutAnInvoiceIsRefusedWithAReasonOnAnotherDay() throws Exception {
+  void anUnpaidFirstNormalPriceWithoutAnInvoiceIsRefusedWithAReason() throws Exception {
     seedPolicy(
         databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
     publishPrices();
@@ -2371,8 +2252,9 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
 
     offsetClock.advanceTo(freeEnd.plusSeconds(60));
     var sameDay = subscriptionCurrent.current(principal);
-    assertThat(sameDay.canRetryPayment()).isTrue();
-    assertThat(sameDay.readiness().retryBlockedReason()).isNull();
+    assertThat(sameDay.canRetryPayment()).isFalse();
+    assertThat(sameDay.readiness().retryBlockedReason())
+        .isEqualTo(InvoiceIssuer.RetryBlockedReason.BILLING_DAY_CHANGED);
 
     offsetClock.advanceTo(freeEnd.plus(1, ChronoUnit.DAYS));
     var nextDay = subscriptionCurrent.current(principal);

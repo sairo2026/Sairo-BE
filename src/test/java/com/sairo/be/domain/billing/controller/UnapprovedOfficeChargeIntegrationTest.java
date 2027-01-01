@@ -13,6 +13,7 @@ import com.sairo.be.domain.billing.service.BillingPeriods;
 import com.sairo.be.domain.billing.service.DirectPaymentService;
 import com.sairo.be.domain.billing.service.LiveChargingGuard;
 import com.sairo.be.domain.billing.service.ReconciliationAlertService;
+import com.sairo.be.domain.billing.service.SubscriptionCurrentService;
 import com.sairo.be.domain.billing.service.SystemJobRunService;
 import com.sairo.be.domain.ops.dto.request.OpsBillingRequests.ReconciliationResolveRequest;
 import com.sairo.be.domain.ops.dto.request.OpsOfficeReapproveRequest;
@@ -67,6 +68,7 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
   @Autowired private PaymentGatewayRouter gatewayRouter;
   @Autowired private TransactionTemplate transactionTemplate;
   @Autowired private DirectPaymentService payments;
+  @Autowired private SubscriptionCurrentService subscriptionCurrent;
   @Autowired private OpsBillingService opsBilling;
   @MockitoSpyBean private AdvisoryLock locks;
   @Autowired private OfficeRevocationService revocations;
@@ -344,9 +346,11 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
         ready(seed -> seed.status("PRE_PAYMENT").prePaymentSince(daysFromNow(-2)), true, true);
     register(first);
     open(first);
+    assertThat(subscriptionCurrent.current(retry.owner().principal()).canRetryPayment()).isTrue();
     revoke(retry);
     revoke(first);
     List<Map<String, Object>> before = allInvoices();
+    assertThat(subscriptionCurrent.current(retry.owner().principal()).canRetryPayment()).isFalse();
 
     assertRefused(() -> payments.retryPayment(retry.owner().principal()));
     assertRefused(() -> payments.firstPayment(first.owner().principal(), null));

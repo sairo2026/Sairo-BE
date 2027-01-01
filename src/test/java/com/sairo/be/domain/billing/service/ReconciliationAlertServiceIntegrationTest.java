@@ -507,6 +507,45 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
     assertThat(detect(NOW)).extracting(Alert::type).containsExactly(Type.PG_ONLY_TRANSACTION);
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"INTERNAL_ONLY", "VERIFYING"})
+  void 주문과_환불_번호가_모두_없는_항목은_청구서별로_따로_세고_따로_알린다(String status) {
+    long old = invoiceOnlyEntry(invoice(39_900, "PAID"), status, NOW.minus(Duration.ofDays(4)));
+    long recent = invoiceOnlyEntry(invoice(59_000, "PAID"), status, NOW.minus(Duration.ofHours(1)));
+    String oldSubject = "invoice:" + old;
+    String recentSubject = "invoice:" + recent;
+
+    List<Alert> alerts = detect(NOW);
+
+    if ("VERIFYING".equals(status)) {
+      assertThat(alerts)
+          .filteredOn(alert -> alert.type() == Type.UNDETERMINED_ENTRY)
+          .extracting(Alert::subject)
+          .contains(oldSubject);
+      return;
+    }
+    assertThat(alerts)
+        .filteredOn(alert -> alert.type() == Type.INTERNAL_ONLY_TRANSACTION)
+        .extracting(Alert::subject)
+        .containsExactlyInAnyOrder(oldSubject, recentSubject);
+    assertThat(alerts)
+        .filteredOn(alert -> alert.type() == Type.LONG_UNRESOLVED)
+        .extracting(Alert::subject)
+        .containsExactly(oldSubject);
+  }
+
+  private long invoiceOnlyEntry(long invoiceId, String status, Instant createdAt) {
+    jdbcTemplate.update(
+        "INSERT INTO billing_reconciliation_entry (business_date, source_type, invoice_id,"
+            + " office_id, internal_amount, status, created_at)"
+            + " VALUES (DATE '2027-01-05', 'INTERNAL', ?, ?, 39900, ?, ?)",
+        invoiceId,
+        owner.office().getId(),
+        status,
+        Timestamp.from(createdAt));
+    return invoiceId;
+  }
+
   @Test
   void 조건이_사라지면_열린_장애_건을_복구로_닫는다() {
     long id = entry("AMOUNT_MISMATCH", "ORDER-C1", null, 33_000, 30_000);

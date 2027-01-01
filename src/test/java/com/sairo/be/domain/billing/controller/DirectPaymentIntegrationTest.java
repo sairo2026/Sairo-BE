@@ -2,13 +2,10 @@ package com.sairo.be.domain.billing.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.sairo.be.domain.billing.service.BillingJobService;
-import com.sairo.be.domain.billing.service.BillingPeriods;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.PaymentGateway.ChargeCommand;
@@ -23,7 +20,6 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.springframework.beans.factory.annotation.Autowired;
 
 @IntegrationTest
 class DirectPaymentIntegrationTest extends PaymentTestBase {
@@ -33,8 +29,6 @@ class DirectPaymentIntegrationTest extends PaymentTestBase {
   private static final String CURRENT = "/api/subscriptions/current";
   private static final Pattern UUID_V4 =
       Pattern.compile("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$");
-
-  @Autowired private BillingJobService billingJobs;
 
   private Ready preparing() {
     return ready(seed -> seed.status("PRE_PAYMENT").prePaymentSince(daysFromNow(-2)), true, true);
@@ -126,7 +120,7 @@ class DirectPaymentIntegrationTest extends PaymentTestBase {
   }
 
   @Test
-  void 체험_뒤_첫_청구가_실패해_끝난_구독은_청구_기간이_지나면_실제_결제일부터_새로_청구한다() throws Exception {
+  void 체험_뒤_첫_청구가_실패해_끝난_구독은_청구_기간이_지나면_결제하지_않는다() throws Exception {
     Instant trialEnd = daysFromNow(-29);
     Ready ready = ready(seed -> seed.status("ENDED").endedAt(daysFromNow(-28)), true, true);
     jdbcTemplate.update(
@@ -143,25 +137,25 @@ class DirectPaymentIntegrationTest extends PaymentTestBase {
 
     mockMvc
         .perform(getRequest(CURRENT).apply(cookieOf(ready.owner())))
-        .andExpect(jsonPath("$.canRetryPayment").value(true))
-        .andExpect(jsonPath("$.retryPeriod.endsAt").value(greaterThan(daysFromNow(20).toString())));
-    mockMvc
-        .perform(postRequest(RETRY, "").apply(cookieOf(ready.owner())))
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.status").value("ACTIVE"));
+        .andExpect(jsonPath("$.canRetryPayment").value(false))
+        .andExpect(jsonPath("$.retryPeriod").value(nullValue()))
+        .andExpect(jsonPath("$.readiness.retryBlockedReason").value("BILLING_DAY_CHANGED"));
+    assertError(
+        mockMvc.perform(postRequest(RETRY, "").apply(cookieOf(ready.owner()))),
+        ErrorCode.CONSENT_TERMS_MISMATCH);
 
     assertThat(
             jdbcTemplate.queryForObject(
                 "SELECT status FROM billing_invoice WHERE id = ?", String.class, expired))
-        .isEqualTo("CANCELLED");
+        .isEqualTo("FAILED");
     assertThat(
             jdbcTemplate.queryForObject(
-                "SELECT current_period_end > now() + interval '20 days' FROM subscription"
-                    + " WHERE id = ?",
-                Boolean.class,
+                "SELECT status FROM subscription WHERE id = ?",
+                String.class,
                 ready.subscriptionId()))
-        .isTrue();
-    assertThat(paymentGateway.charges()).hasSize(1);
+        .isEqualTo("ENDED");
+    assertThat(count("billing_invoice")).isEqualTo(1);
+    assertThat(paymentGateway.charges()).isEmpty();
   }
 
   @ParameterizedTest
@@ -490,7 +484,7 @@ class DirectPaymentIntegrationTest extends PaymentTestBase {
   }
 
   @Test
-  void 청구서_없이_미납된_뒤_결제하면_그_시각부터_한_달이고_다음_갱신도_한_달이다() throws Exception {
+  void 청구서_없이_미납되면_다시_결제할_수_없다고_알리고_청구서도_결제도_만들지_않는다() throws Exception {
     Ready ready =
         ready(
             seed ->
@@ -502,39 +496,16 @@ class DirectPaymentIntegrationTest extends PaymentTestBase {
     mockMvc
         .perform(getRequest("/api/subscriptions/current").apply(cookieOf(ready.owner())))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.canRetryPayment").value(true))
-        .andExpect(jsonPath("$.retryPeriod.startsAt").exists())
-        .andExpect(jsonPath("$.retryPeriod.endsAt").exists())
-        .andExpect(jsonPath("$.retryPeriod.nextChargeAt").exists());
+        .andExpect(jsonPath("$.canRetryPayment").value(false))
+        .andExpect(jsonPath("$.retryPeriod").value(nullValue()))
+        .andExpect(jsonPath("$.readiness.retryBlockedReason").value("BILLING_DAY_CHANGED"));
 
-    mockMvc
-        .perform(postRequest(RETRY, "").apply(cookieOf(ready.owner())))
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.status").value("ACTIVE"));
+    assertError(
+        mockMvc.perform(postRequest(RETRY, "").apply(cookieOf(ready.owner()))),
+        ErrorCode.PAYMENT_METHOD_REQUIRED);
 
-    Instant paidFrom = latestInvoiceTime(ready, "billing_period_start");
-    Instant paidThrough = latestInvoiceTime(ready, "billing_period_end");
-    assertThat(paidFrom).isAfter(Instant.now().minusSeconds(60));
-    assertThat(paidThrough).isEqualTo(BillingPeriods.boundary(paidFrom, 1));
-    assertThat(anchor(ready)).isEqualTo(paidFrom);
-
-    billingJobs.runRenewals(paidThrough.plusSeconds(1));
-    billingJobs.runRenewals(paidThrough.plusSeconds(2));
-
-    assertThat(latestInvoiceTime(ready, "billing_period_start")).isEqualTo(paidThrough);
-    assertThat(latestInvoiceTime(ready, "billing_period_end"))
-        .isEqualTo(BillingPeriods.boundary(paidFrom, 2));
-    assertThat(anchor(ready)).isEqualTo(paidFrom);
-    assertThat(paymentGateway.charges()).hasSize(2);
-  }
-
-  private Instant latestInvoiceTime(Ready ready, String column) {
-    return jdbcTemplate
-        .queryForObject(
-            "SELECT max(" + column + ") FROM billing_invoice WHERE subscription_id = ?",
-            Timestamp.class,
-            ready.subscriptionId())
-        .toInstant();
+    assertThat(count("billing_invoice")).isZero();
+    assertThat(paymentGateway.charges()).isEmpty();
   }
 
   private Instant anchor(Ready ready) {

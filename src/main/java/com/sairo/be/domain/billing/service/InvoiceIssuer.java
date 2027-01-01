@@ -115,49 +115,32 @@ public class InvoiceIssuer {
 
   public record RetryPeriod(Instant startsAt, Instant endsAt) {}
 
-  public RetryPeriod retryPeriod(Subscription subscription, Instant now) {
-    return newestUnpaid(subscription, now)
+  public Optional<RetryPeriod> retryPeriod(Subscription subscription) {
+    return newestUnpaid(subscription)
         .map(
             invoice ->
-                new RetryPeriod(invoice.getBillingPeriodStart(), invoice.getBillingPeriodEnd()))
-        .orElseGet(
-            () -> {
-              Instant endsAt = BillingPeriods.boundary(now, 1);
-              return new RetryPeriod(
-                  now,
-                  consentChecker
-                      .latest(subscription.getId())
-                      .map(
-                          consent ->
-                              consentChecker.periodEnd(subscription, consent.getId(), now, endsAt))
-                      .orElse(endsAt));
-            });
+                new RetryPeriod(invoice.getBillingPeriodStart(), invoice.getBillingPeriodEnd()));
   }
 
-  boolean isReplaced(Subscription subscription, BillingInvoice invoice, Instant now) {
-    return isExpiredFirstAfterTrial(subscription, invoice, now)
-        || consentChecker.replacedOnTheAgreedBillingDay(subscription, invoice, now);
+  public boolean hasUnpaidInvoice(Subscription subscription) {
+    return newestUnpaid(subscription).isPresent();
   }
 
-  private static boolean isExpiredFirstAfterTrial(
-      Subscription subscription, BillingInvoice invoice, Instant now) {
-    return subscription.getStatus() == SubscriptionStatus.ENDED
-        && "SUBSCRIPTION".equals(invoice.getInvoiceKind())
-        && invoice.getBillingPeriodStart().equals(subscription.getTrialEndsAt())
-        && !invoice.getBillingPeriodEnd().isAfter(now);
-  }
-
-  private Optional<BillingInvoice> newestUnpaid(Subscription subscription, Instant now) {
+  private Optional<BillingInvoice> newestUnpaid(Subscription subscription) {
     return invoiceRepository
         .findBySubscriptionIdAndStatusIn(
             subscription.getId(), List.of(InvoiceStatus.UNBILLED, InvoiceStatus.FAILED))
         .stream()
-        .filter(invoice -> !isReplaced(subscription, invoice, now))
         .max(Comparator.comparing(BillingInvoice::getBillingPeriodEnd));
   }
 
+  private static boolean restartsWhilePastDue(Subscription subscription, Instant periodStart) {
+    return subscription.getStatus() != SubscriptionStatus.ENDED
+        && ConsentChecker.startsNewCycle(subscription, periodStart);
+  }
+
   public boolean retryRefused(Subscription subscription, Instant now) {
-    return newestUnpaid(subscription, now)
+    return newestUnpaid(subscription)
         .map(
             invoice ->
                 !BillingChargeService.isSupportedPgAmount(invoice.getAmount())
@@ -194,7 +177,7 @@ public class InvoiceIssuer {
       return Optional.empty();
     }
     Long officeId = subscription.getOfficeId();
-    Optional<BillingInvoice> invoice = newestUnpaid(subscription, now);
+    Optional<BillingInvoice> invoice = newestUnpaid(subscription);
     Instant periodStart = invoice.map(BillingInvoice::getBillingPeriodStart).orElse(now);
     Long consentId =
         invoice
@@ -217,11 +200,11 @@ public class InvoiceIssuer {
             || !consentChecker.matchesCurrentTerms(consentId))) {
       return Optional.of(RetryBlockedReason.CONSENT_NOT_RENEWABLE);
     }
-    if (consentChecker.changesAgreedBillingDay(subscription, consentId, periodStart)) {
-      return Optional.of(
-          ended || unsettled
-              ? RetryBlockedReason.BILLING_DAY_CHANGED
-              : RetryBlockedReason.NEW_CONSENT_REQUIRED);
+    if (invoice
+            .map(unpaid -> consentChecker.needsAnotherInvoice(subscription, unpaid))
+            .orElseGet(() -> restartsWhilePastDue(subscription, now))
+        || consentChecker.changesAgreedBillingDay(subscription, consentId, periodStart)) {
+      return Optional.of(RetryBlockedReason.BILLING_DAY_CHANGED);
     }
     Optional<FlatRateTerms> terms = queryRepository.findFlatRateTerms(officeId);
     long amount =
@@ -289,6 +272,9 @@ public class InvoiceIssuer {
 
   private IssueCheck prepare(
       Subscription subscription, Instant periodStart, Instant periodEnd, Instant dueAt) {
+    if (restartsWhilePastDue(subscription, periodStart)) {
+      return IssueCheck.blocked();
+    }
     if (queryRepository.hasFlatRateContract(subscription.getOfficeId())) {
       return prepareFlatRate(subscription, periodStart, periodEnd, dueAt);
     }
@@ -402,7 +388,7 @@ public class InvoiceIssuer {
             officeId,
             subscription.getId(),
             periodStart,
-            consentChecker.periodEnd(subscription, consent.get().getId(), periodStart, periodEnd),
+            periodEnd,
             amount,
             terms.memberLimit(),
             priceVersion,

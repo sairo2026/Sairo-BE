@@ -587,15 +587,18 @@ public class ReconciliationAlertService {
     List<EntryRow> rows =
         jdbcClient
             .sql(
-                "SELECT e.* FROM (SELECT id, status, pg_order_id, refund_request_id,"
+                "SELECT e.* FROM (SELECT id, status, pg_order_id, refund_request_id, invoice_id,"
                     + " business_date, internal_amount, pg_amount, min(created_at) OVER"
-                    + " (PARTITION BY pg_order_id, refund_request_id) AS unresolved_since"
+                    + " (PARTITION BY pg_order_id, refund_request_id, CASE WHEN pg_order_id IS NULL"
+                    + " AND refund_request_id IS NULL THEN invoice_id END) AS unresolved_since"
                     + " FROM billing_reconciliation_entry"
                     + " WHERE status IN ('AMOUNT_MISMATCH','PG_ONLY','INTERNAL_ONLY')"
                     + " AND resolved_at IS NULL) e WHERE e.id = (SELECT max(l.id) FROM"
                     + " billing_reconciliation_entry l WHERE l.pg_order_id IS NOT DISTINCT FROM"
                     + " e.pg_order_id AND l.refund_request_id IS NOT DISTINCT FROM"
-                    + " e.refund_request_id) ORDER BY e.id")
+                    + " e.refund_request_id AND (e.pg_order_id IS NOT NULL OR e.refund_request_id"
+                    + " IS NOT NULL OR l.invoice_id IS NOT DISTINCT FROM e.invoice_id))"
+                    + " ORDER BY e.id")
             .query(
                 (rs, n) ->
                     new EntryRow(
@@ -603,13 +606,14 @@ public class ReconciliationAlertService {
                         rs.getString("status"),
                         rs.getString("pg_order_id"),
                         (Long) rs.getObject("refund_request_id"),
+                        (Long) rs.getObject("invoice_id"),
                         rs.getDate("business_date").toLocalDate(),
                         (Long) rs.getObject("internal_amount"),
                         (Long) rs.getObject("pg_amount"),
                         rs.getTimestamp("unresolved_since").toInstant()))
             .list();
     for (EntryRow row : rows) {
-      String subject = subject(row.orderId(), row.refundId());
+      String subject = subject(row.orderId(), row.refundId(), row.invoiceId());
       String detail =
           "영업일 "
               + row.businessDate()
@@ -914,12 +918,14 @@ public class ReconciliationAlertService {
     List<Map<String, Object>> rows =
         jdbcClient
             .sql(
-                "SELECT e.id, e.pg_order_id, e.refund_request_id, e.created_at FROM"
+                "SELECT e.id, e.pg_order_id, e.refund_request_id, e.invoice_id, e.created_at FROM"
                     + " billing_reconciliation_entry e WHERE e.status = 'VERIFYING' AND"
                     + " e.resolved_at IS NULL AND e.id = (SELECT max(l.id) FROM"
                     + " billing_reconciliation_entry l WHERE l.pg_order_id IS NOT DISTINCT FROM"
                     + " e.pg_order_id AND l.refund_request_id IS NOT DISTINCT FROM"
-                    + " e.refund_request_id) ORDER BY e.id")
+                    + " e.refund_request_id AND (e.pg_order_id IS NOT NULL OR e.refund_request_id"
+                    + " IS NOT NULL OR l.invoice_id IS NOT DISTINCT FROM e.invoice_id))"
+                    + " ORDER BY e.id")
             .query()
             .listOfRows();
     for (Map<String, Object> row : rows) {
@@ -929,7 +935,7 @@ public class ReconciliationAlertService {
       }
       undetermined(
               Type.UNDETERMINED_ENTRY,
-              subject((String) row.get("pg_order_id"), refundId),
+              subject((String) row.get("pg_order_id"), refundId, (Long) row.get("invoice_id")),
               ((Timestamp) row.get("created_at")).toInstant(),
               now)
           .ifPresent(alerts::add);
@@ -1024,8 +1030,11 @@ public class ReconciliationAlertService {
     }
   }
 
-  private static String subject(String orderId, Long refundId) {
-    String base = refundId == null ? "order:" + orderId : "refund:" + refundId;
+  private static String subject(String orderId, Long refundId, Long invoiceId) {
+    String base =
+        refundId != null
+            ? "refund:" + refundId
+            : orderId == null && invoiceId != null ? "invoice:" + invoiceId : "order:" + orderId;
     return base.length() > SUBJECT_MAX ? base.substring(0, SUBJECT_MAX) : base;
   }
 
@@ -1034,6 +1043,7 @@ public class ReconciliationAlertService {
       String status,
       String orderId,
       Long refundId,
+      Long invoiceId,
       LocalDate businessDate,
       Long internalAmount,
       Long pgAmount,
