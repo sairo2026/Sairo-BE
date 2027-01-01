@@ -1511,7 +1511,7 @@ PAIR_UNREAD=false
 report_runtime() {
   VERIFIED_RUNTIME_DIGEST=""
   RUNTIME_UNREAD=false
-  local container_id image_id expected_id actual_image expected_image image_digest java_release status=0
+  local container_id image_id expected_id actual_image expected_image image_digest java_release
   expected_image="${ECR_REPOSITORY_URI}:${IMAGE_TAG}"
   container_id="$(
     IMAGE_TAG="${IMAGE_TAG}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
@@ -1535,10 +1535,7 @@ report_runtime() {
   echo "[deploy] runtime image ID: ${image_id}"
   echo "[deploy] runtime image digest: ${image_digest:-unavailable}"
   java_release="$(timeout -k 5s 15s docker exec "${container_id}" cat /opt/java/openjdk/release 2>/dev/null)" \
-    || { status=$?; java_release=""; }
-  if [ "${status}" -eq 124 ] || [ "${status}" -eq 137 ]; then
-    RUNTIME_UNREAD=true
-  fi
+    || { RUNTIME_UNREAD=true; java_release=""; }
   java_release="$(grep -E '^(IMPLEMENTOR|JAVA_RUNTIME_VERSION|JAVA_VERSION)=' <<<"${java_release}" || true)"
   if [ -z "${java_release}" ]; then
     echo "[deploy] runtime JVM release metadata unavailable"
@@ -2064,24 +2061,32 @@ nginx_route_marker() {
 }
 
 route_serves_without() {
-  local stopping="$1" attempts="$2" marker member operator=""
+  local stopping="$1" attempts="$2" marker running member operator=""
   marker="$(nginx_route_marker)"
-  if [ -n "${marker}" ] \
-    && [ "$(curl -s --max-time 3 "http://127.0.0.1:${MAINTENANCE_PORT}/route" 2>/dev/null || true)" != "${marker}" ]; then
-    echo "[deploy] the running nginx route differs from its configuration" >&2
-    return 1
+  if [ -n "${marker}" ]; then
+    running="$(curl -s --max-time 3 "http://127.0.0.1:${MAINTENANCE_PORT}/route" 2>/dev/null)" || running=""
+    if [ -z "${running}" ]; then
+      echo "[deploy] the running nginx route could not be read" >&2
+      return 2
+    elif [ "${running}" != "${marker}" ]; then
+      echo "[deploy] the running nginx route differs from its configuration" >&2
+      return 1
+    fi
   fi
   if [ -z "$(nginx_current_port || true)" ]; then
     echo "[deploy] the live member port could not be read from nginx" >&2
-    return 1
+    return 2
   fi
   member="$(nginx_open_port sairo_api "${NGINX_UPSTREAM_CONF}" || true)"
   if [ -f "${NGINX_ROUTE_CONF}" ]; then
     operator="$(nginx_open_port sairo_ops "${NGINX_ROUTE_CONF}" || true)"
     if [ -z "$(nginx_current_ops_port || true)" ]; then
       echo "[deploy] the live operator port could not be read from nginx" >&2
-      return 1
+      return 2
     fi
+  elif [ "${SPLIT_FLOW}" = "split" ] && [ "${FIRST_SPLIT}" != "true" ]; then
+    echo "[deploy] the operator route file is missing" >&2
+    return 2
   fi
   if [ "${member}" = "${stopping}" ] || [ "${operator}" = "${stopping}" ]; then
     echo "[deploy] nginx still routes to port ${stopping}" >&2
@@ -2468,6 +2473,13 @@ fi
 SPLIT_ACTIVE=false
 if [ -f "${NGINX_ROUTE_CONF}" ]; then
   SPLIT_ACTIVE=true
+elif [ -d "${NGINX_DIR}" ]; then
+  status=0
+  grep -rqE 'proxy_pass[[:space:]]+http://[$]sairo_upstream' "${NGINX_DIR}" 2>/dev/null || status=$?
+  if [ "${status}" -ne 1 ]; then
+    echo "[deploy] refusing ${IMAGE_TAG} before migration: nginx sites use the split route or could not be read, and ${NGINX_ROUTE_CONF} is missing without a kept copy" >&2
+    exit 1
+  fi
 fi
 SPLIT_FLOW="none"
 if [ "${SAIRO_DB_RUNTIME_SPLIT}" = "true" ]; then
@@ -2790,14 +2802,17 @@ retire_reverted_operator() {
 }
 
 confirm_live_pair() {
+  local status
   for _ in 1 2 3; do
-    if route_serves_without "${ACTIVE_PORT}" 1 && route_serves_without "${OPS_ACTIVE_PORT}" 1 \
-      && check_slot_health "${TARGET_PORT}" /actuator/health/readiness \
+    status=0
+    { route_serves_without "${ACTIVE_PORT}" 1 && route_serves_without "${OPS_ACTIVE_PORT}" 1; } || status=$?
+    if [ "${status}" -eq 0 ] && check_slot_health "${TARGET_PORT}" /actuator/health/readiness \
       && check_slot_health "${OPS_TARGET_PORT}" /actuator/health/readiness; then
       return 0
     fi
     sleep 5
   done
+  [ "${status}" -ne 2 ] || return 2
   return 1
 }
 
@@ -2990,7 +3005,10 @@ split_flow() {
     echo "[deploy] deploy mode: in-place (requested)"
   else
     AVAILABLE_MB=$(available_memory_mb)
-    if [[ ! "${AVAILABLE_MB}" =~ ^[0-9]+$ ]]; then
+    if [[ ! "${AVAILABLE_MB}" =~ ^[0-9]+$ ]] && [ "${FIRST_SPLIT}" = "true" ]; then
+      echo "[deploy] available memory could not be read, ${ACTIVE_SERVICE} is not replaced in place for the first split" >&2
+      exit 1
+    elif [[ ! "${AVAILABLE_MB}" =~ ^[0-9]+$ ]]; then
       echo "[deploy] deploy mode: in-place (available memory could not be read)"
     elif [ "${AVAILABLE_MB}" -lt "${threshold}" ]; then
       echo "[deploy] deploy mode: in-place (${AVAILABLE_MB}MB available, ${threshold}MB needed to run two member instances)"
@@ -3068,7 +3086,12 @@ split_flow() {
     OPS_SWITCHED=false
     OPERATOR_REVERTED=false
     ROUTE_BROKEN=false
-    if [ "${operator_replaced}" = "true" ] && ! confirm_live_pair; then
+    status=0
+    [ "${operator_replaced}" != "true" ] || confirm_live_pair || status=$?
+    if [ "${status}" -eq 2 ]; then
+      echo "[deploy] ACTION REQUIRED: nginx was switched to ${TARGET_SERVICE} and ${OPS_TARGET_SERVICE} but the route could not be read afterwards, it is not changed again and all instances are left running" >&2
+      exit 3
+    elif [ "${status}" -ne 0 ]; then
       if ! return_to_previous_pair; then
         exit 3
       fi

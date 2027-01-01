@@ -299,6 +299,7 @@ url=""
 for arg in "$@"; do
   case "${arg}" in http*) url="${arg}" ;; esac
 done
+if [ -f "${STUB_DIR}/curl-hook" ]; then . "${STUB_DIR}/curl-hook"; fi
 case "${url}" in
   https://sts.*)
     schedule="${STUB_DIR}/clock-schedule"
@@ -4467,9 +4468,11 @@ class DeployScriptTests(unittest.TestCase):
                 self.enable_split()
                 (self.stub / name).touch()
                 result = self.run_deploy()
-                self.assertEqual(result.returncode, 1, result.stderr)
+                unread = name == "runtime-metadata-fails"
+                self.assertEqual(result.returncode, 3 if unread else 1, result.stderr)
                 self.assertNotIn("split complete", result.stdout)
-                self.assertIn("runtime identity missing or inconsistent", result.stderr)
+                self.assertIn("could not be read for operator-ready" if unread else "runtime identity missing or inconsistent",
+                              result.stderr)
                 self.assertEqual(self.read("last-good-tag"), OLD_TAG)
                 self.assertEqual(self.upstream_port(), "8080")
                 self.assertIn("server 127.0.0.1:8082 max_fails=0;", self.route_conf().read_text())
@@ -4477,7 +4480,7 @@ class DeployScriptTests(unittest.TestCase):
                     self.assertEqual(self.stopped(), [["api-alt"], ["api-ops-alt"]])
                 else:
                     self.assertEqual(self.started(), ["api-ops-alt"])
-                    self.assertEqual(self.stopped(), [["api-ops-alt"]])
+                    self.assertEqual(self.stopped(), [] if unread else [["api-ops-alt"]])
 
     def test_unready_operator_leaves_both_live_slots_untouched(self):
         for name in ("health", "probe"):
@@ -5271,7 +5274,7 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertNotIn("run --rm migrate", self.docker_log())
 
     def test_repair_stops_nothing_when_an_instance_or_its_image_cannot_be_read(self):
-        for name in ("later read fails", "other image id", "release id unreadable"):
+        for name in ("later read fails", "other image id", "release id unreadable", "release id empty"):
             with self.subTest(name=name):
                 self.reset_run_state()
                 self.interrupted_repair("api-ops-alt")
@@ -5283,7 +5286,8 @@ class DeployScriptTests(unittest.TestCase):
                 elif name == "other image id":
                     (self.stub / "image-id-stub-api-ops-alt").write_text("sha256:another-build\n", encoding="utf-8")
                 else:
-                    self.hook(f'[ "$*" = "image inspect --format {{{{.Id}}}} {REPO}:{NEW_TAG}" ]', "exit 1")
+                    self.hook(f'[ "$*" = "image inspect --format {{{{.Id}}}} {REPO}:{NEW_TAG}" ]',
+                              "exit 0" if name == "release id empty" else "exit 1")
 
                 result = self.run_deploy()
 
@@ -5291,7 +5295,7 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertIn("the live route is ambiguous", result.stderr)
                 if name == "later read fails":
                     self.assertIn("could not be read, no waiting instance is stopped", result.stderr)
-                elif name == "release id unreadable":
+                elif name.startswith("release id"):
                     self.assertIn(f"the identity of {NEW_TAG} could not be read", result.stderr)
                 self.assertEqual((self.reloads(), self.started(), self.stopped()), ([], [], []))
                 self.assertNotIn("run --rm migrate", self.docker_log())
@@ -5586,6 +5590,7 @@ class DeployScriptTests(unittest.TestCase):
             ("api-alt", "member-ready", '[[ "$*" == *" ps -q api-alt" ]]', "exec /bin/sleep 60", [1, 1, 1]),
             ("api-alt", "member-ready", '[[ "$*" == "inspect --format {{.Image}} stub-container-api-alt" ]]', "exit 1", [1, 1, 1]),
             ("api-alt", "member-ready", digests + ' && [ -f "${STUB_DIR}/running-api-alt" ]', "exit 1", [1, 1, 1]),
+            ("api-alt", "member-ready", '[[ "$*" == "exec stub-container-api-alt "* ]]', "exit 1", [1, 1, 1]),
             ("api-ops-alt", "operator-live", '[[ "$*" == *" ps -q api-ops-alt" ]] && [ -f "${STUB_DIR}/running-api-alt" ]',
              "exit 1", [1, 1, 1]),
         ):
@@ -5607,22 +5612,98 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertEqual(self.read("last-good-tag"), OLD_TAG)
 
     def test_first_split_start_that_never_ends_stops_nothing(self):
+        for service in ("api-ops", "api-alt"):
+            with self.subTest(service=service):
+                self.reset_run_state()
+                self.prepare_managed_nginx(port="8080")
+                self.set_healthy(NEW_TAG, OLD_TAG)
+                self.mark_verified()
+                self.enable_split()
+                self.hook(f'[[ "$*" == *" up -d {service}" ]]', "exec /bin/sleep 60")
+                started = time.monotonic()
+
+                result = self.run_deploy(extra_env={"START_COMMAND_SECONDS": "5"})
+
+                self.assert_quick(started)
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn(f"the start of {service} was not confirmed in 5s", result.stderr)
+                self.assertEqual(self.stopped(), [])
+                self.assertFalse(self.route_conf().exists())
+                self.assertEqual(self.upstream_port(), "8080")
+                self.assertIn("DB_APP_USERNAME=user", self.env_lines("app.env"))
+
+    def test_route_that_cannot_be_read_after_the_switch_changes_nothing_more(self):
+        for name, action in (
+            ("operator port", ': > "${SAIRO_NGINX_DIR}/conf.d/sairo-api-route.conf"'),
+            ("operator file", 'rm -f "${SAIRO_NGINX_DIR}/conf.d/sairo-api-route.conf"'),
+            ("member port", ': > "${SAIRO_NGINX_DIR}/conf.d/sairo-api-upstream.conf"'),
+            ("running route", "exit 28"),
+        ):
+            with self.subTest(name=name):
+                self.reset_run_state()
+                self.split_ready()
+                (self.stub / "curl-hook").write_text(
+                    'if [[ "${url}" == *:8099/route ]] && { [ -f "${STUB_DIR}/switched-reads" ] \\\n'
+                    '  || grep -q "127.0.0.1:8081 max_fails=0;" "${SAIRO_NGINX_DIR}/conf.d/sairo-api-upstream.conf"; }; then\n'
+                    '  echo read >> "${STUB_DIR}/switched-reads"\n'
+                    f'  if [ "$(wc -l < "${{STUB_DIR}}/switched-reads")" -ge 4 ]; then\n{action}\nfi\nfi\n',
+                    encoding="utf-8", newline="\n")
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn("the route could not be read afterwards, it is not changed again", result.stderr)
+                self.assertNotIn("nginx routes every path back", result.stderr)
+                self.assertEqual(self.started(), ["api-ops-alt", "api-alt"])
+                self.assertEqual(self.stopped(), [])
+                self.assertEqual(self.reloads_around_starts(), [1, 1, 1])
+                self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+
+    def test_split_sites_without_a_route_file_are_refused_before_migration(self):
+        for split in (True, False):
+            with self.subTest(split=split):
+                self.reset_run_state()
+                self.split_ready()
+                if not split:
+                    (self.nginx_dir / "app.conf").chmod(0)
+                self.route_conf().unlink()
+
+                result = self.run_deploy()
+                (self.nginx_dir / "app.conf").chmod(0o644)
+
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("is missing without a kept copy", result.stderr)
+                self.assertEqual((self.reloads(), self.started(), self.stopped()), ([], [], []))
+                self.assertNotIn("run --rm migrate", self.docker_log())
+
+    def test_first_split_without_a_memory_reading_keeps_the_legacy_member(self):
         self.prepare_managed_nginx(port="8080")
         self.set_healthy(NEW_TAG, OLD_TAG)
         self.mark_verified()
         self.enable_split()
-        self.hook('[[ "$*" == *" up -d api-alt" ]]', "exec /bin/sleep 60")
-        started = time.monotonic()
+        (self.stub / "meminfo").write_text("MemTotal: 1 kB\n", encoding="utf-8")
 
-        result = self.run_deploy(extra_env={"START_COMMAND_SECONDS": "5"})
+        result = self.run_deploy()
 
-        self.assert_quick(started)
-        self.assertEqual(result.returncode, 3, result.stderr)
-        self.assertIn("the start of api-alt was not confirmed in 5s", result.stderr)
-        self.assertEqual(self.stopped(), [])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("available memory could not be read, api is not replaced in place for the first split", result.stderr)
+        self.assertNotIn(["api"], self.stopped())
+        self.assertNotIn("api", self.started())
         self.assertFalse(self.route_conf().exists())
         self.assertEqual(self.upstream_port(), "8080")
         self.assertIn("DB_APP_USERNAME=user", self.env_lines("app.env"))
+
+    def test_verified_tag_that_cannot_be_read_is_refused_before_migration(self):
+        self.split_ready()
+        (self.deploy_dir / "last-good-verified").chmod(0)
+
+        result = self.run_deploy()
+        (self.deploy_dir / "last-good-verified").chmod(0o644)
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("last-good-verified could not be read, current containers untouched", result.stderr)
+        self.assertEqual((self.reloads(), self.started(), self.stopped()), ([], [], []))
+        self.assertNotIn("run --rm migrate", self.docker_log())
 
     def test_start_that_never_ends_returns_the_route_and_stops_nothing(self):
         for service, reloads in (("api-ops-alt", 1), ("api-alt", 3)):
