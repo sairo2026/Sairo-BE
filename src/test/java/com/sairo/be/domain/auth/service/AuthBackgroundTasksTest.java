@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -106,6 +107,26 @@ class AuthBackgroundTasksTest {
 
     assertThat(stopping.isAlive()).isFalse();
     assertThat(done).hasValue(1);
+  }
+
+  @Test
+  void 멈췄다가_다시_시작하면_자리를_모두_되찾아_다시_접수한다() {
+    for (String mode : List.of("sync", "async")) {
+      var tasks = new AuthBackgroundTasks(mode);
+      AtomicInteger done = new AtomicInteger();
+      tasks.start();
+      tasks.stop();
+      assertRateLimited(tasks::reserve);
+
+      tasks.start();
+      assertThat(tasks.isRunning()).isTrue();
+      for (int i = 0; i < 10; i++) {
+        run(tasks, done::incrementAndGet);
+      }
+      tasks.stop();
+
+      assertThat(done).as(mode).hasValue(10);
+    }
   }
 
   @Test

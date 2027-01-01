@@ -112,7 +112,7 @@ class AccountDisclosureIntegrationTest extends AccountDisclosureTestBase {
     assertThat(
             perform(
                     "/api/auth/password/reset",
-                    "{\"token\":\"" + newer + "\",\"newPassword\":\"Changed-pass#34\"}")
+                    "{\"token\":\"" + newer + "\",\"newPassword\":\"Newpass#1234\"}")
                 .getStatus())
         .isEqualTo(204);
   }
