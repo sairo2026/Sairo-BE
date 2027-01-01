@@ -25,7 +25,14 @@ direct_run() { if [ "$1" = docker ]; then shift; real_docker "$@"; else "$@"; fi
 emit() { if [[ "$1" == *~* ]]; then printf "${1//\~/\\0}.${#1}"; else printf '%s.%s' "$1" "${#1}"; fi; }
 sleep() { :; }
 pass() { if [ -f $B/pass-at-$1 ]; then SECONDS=$((SECONDS + $(<"$B/pass-at-$1"))); rm $B/pass-at-$1; fi; if [ -f $B/term-at-$1 ]; then rm $B/term-at-$1; kill -TERM $$; fi; }
-sync() { pass sync; }
+sync() { pass sync; if [ -f $B/folder-at-sync ]; then rm $B/folder-at-sync; echo "$(<"$B/now")" > $B/changed-conf.d; fi; if [ -f $B/change-at-sync ]; then rm $B/change-at-sync; echo "$(<"$B/now")" > $B/changed-sairo-api-route.conf; fi; }
+stat() {
+  local name=${3##*/} at
+  [ "$2" = '%Y %Z' ] || { command stat "$@"; return; }
+  [ -e "$3" ] && [ ! -f "$B/time-fails-$name" ] || return 1
+  at=$(($(<"$B/now") - 1000)); [ ! -f "$B/changed-$name" ] || at=$(<"$B/changed-$name")
+  if [ -f $B/only-renamed ]; then echo "$((at - 5000)) $at"; else echo "$at $((at - 5000))"; fi
+}
 bash() { local n s; if [ -f $B/pass-at-group ] && read -r n s < $B/pass-at-group; then if [ $n -le 1 ]; then rm $B/pass-at-group; SECONDS=$((SECONDS + s)); else echo "$((n - 1)) $s" > $B/pass-at-group; fi; fi; command bash "$@"; }
 load() {
   local f line
@@ -49,12 +56,14 @@ mv() {
     nth=$(($(cat "$B/moves-$file" 2>/dev/null || echo 0) + 1)); echo $nth > "$B/moves-$file"
     if [[ " $(<"$B/mv-at") " == *" $file:$nth "* ]]; then echo "$file:$nth" >> $B/moves-failed; return 1; fi
   fi
+  if [[ "$to" == */sairo-api-route.conf && -f $B/pending ]]; then rm $B/pending; load $B/nginx/conf.d; fi
   if [ -f $B/mv-never ] && [[ "$to" == *"$(<"$B/mv-never")" ]]; then return 1; fi
   if [ -f $B/mv-fails ] && read -r file nth < $B/mv-fails && [[ "$to" == *"$file" ]]; then
     if [ "${nth:-1}" -le 1 ]; then rm $B/mv-fails; return 1; fi
     echo "$file $((nth - 1))" > $B/mv-fails
   fi
-  command mv "$@"
+  command mv "$@" || return 1
+  if [[ "$to" == $B/nginx/conf.d/* ]]; then echo "$(<"$B/now")" > "$B/changed-${to##*/}"; fi
 }
 date() { if [[ "$*" == *+%s && "$*" != *-d* ]]; then echo "$(<"$B/now")"; else command date "$@"; fi; }
 nginx() {
@@ -77,6 +86,7 @@ systemctl() {
   reload|start)
     echo "$1" >> $B/log
     if [ -f $B/reload-fails ]; then rm $B/reload-fails; return 1; fi
+    if [ -f $B/reload-pending ]; then command mv $B/reload-pending $B/pending; return 0; fi
     if [ -f $B/reload-ignored ]; then
       n=$(<"$B/reload-ignored")
       if [ "${n:-1}" -le 1 ]; then rm $B/reload-ignored; return 0; fi
@@ -239,6 +249,13 @@ unseen() { [ "$rc" = 2 ] || bad "exit $rc"; grep -q 'what nginx has read cannot 
 judged() { grep -q 'nginx and the marker answered' "$B/out" || bad "the marker did not change while the route was judged"; }
 codes() { printf '%s\n' $1 > "$B/codes-upstream"; }
 restore_old() { run restore 8081 8083 "$O" "${1:-$LOCK_END}" "$N" "$O"; }
+disk_now() { sha256sum "$B"/nginx/conf.d/*.conf; }
+later() { echo $(($(<"$B/now") + $1)) > "$B/now"; }
+refused_early() {
+  [ "$rc" = 1 ] || bad "exit $rc"; grep -q -- "$1" "$B/out" || bad "no message '$1'"; grep -q 'ended with 1' "$B/out" && grep -q 'do not reload or restart nginx' "$B/out" || bad "no warning"
+  [ "$before" = "$(disk_now)" ] || bad "files changed"; ! ls "$B"/nginx/conf.d/*.new >/dev/null 2>&1 || bad "left a new file"
+}
+waits() { refused_early "Wait $1s, then run check first"; }
 stopped() { sed -i s/running/exited/ "$B"/state-*alt-1; }
 if case_ 'check changes nothing and takes no lock'; then
   before=$(cd "$B" && find sairo nginx -type f -exec sha256sum {} +); : > "$B/windows"; run check
@@ -339,9 +356,9 @@ if case_ 'killed between the two files'; then
   echo 'KILL sairo-api-route.conf' > "$B/mv-signal"; restore_old
   [ "$rc" = 137 ] || bad "exit $rc"; route $NEWR || bad "the running route moved"; loads 0
   run check; grep -q 'running route: NO' "$B/out" && grep -q 'accepted by nginx -t' "$B/out" || bad "mixed files not shown"
-  restore_old; expect 0 "$OLDR" serving; untouched
+  before=$(disk_now); restore_old; waits 120; later 120; restore_old; expect 0 "$OLDR" serving; untouched
 fi
-if case_ 'killed between the two files, same route again'; then echo 'KILL sairo-api-route.conf' > "$B/mv-signal"; restore_old; run restore 8080 8082 $N $LOCK_END $N none; expect 0 "$NEWR" serving; whole_disk; fi
+if case_ 'killed between the two files, same route again'; then echo 'KILL sairo-api-route.conf' > "$B/mv-signal"; restore_old; later 120; run restore 8080 8082 $N $LOCK_END $N none; expect 0 "$NEWR" serving; whole_disk; fi
 for reads in 10 11; do
   if case_ "new marker comes with read $reads"; then
     echo $reads > "$B/reload-slow"; restore_old; untouched
@@ -425,7 +442,6 @@ if case_ 'refused after the earlier files are kept'; then touch "$B/warming-8083
 if case_ 'schema floor without its line end'; then printf 169 > "$B/sairo/minimum-runtime-schema"; restore_old; expect 0 "$OLDR" serving; loads 1; fi
 if case_ 'the schema floor that was read first is used for the way back'; then echo 100 > "$B/floor-later"; echo 168 v1 > "$B/labels-new"; echo 8081 > "$B/dies"; restore_old; [ ! -f "$B/floor-later" ] || bad "not reached"; expect 2 "$OLDR" 'the earlier servers are not put back'; loads 1; fi
 late_reload() { conf "$O" 8081 8083; cp -r "$B/nginx/conf.d" "$B/read"; echo $1 > "$B/reads-left"; }
-disk_now() { sha256sum "$B"/nginx/conf.d/*.conf; }
 if case_ 'a late reload ends just before the files are replaced'; then late_reload 2; before=$(disk_now); restore_old; expect 1 "$OLDR" 'the running route is no longer route-1.*the files were not replaced'; [ "$before" = "$(disk_now)" ] || bad "files changed"; untouched; loads 0; fi
 for file in upstream route; do
   if case_ "a late reload ends after replacing the $file file fails"; then
@@ -506,6 +522,40 @@ for way in there back; do
     done
   done
 done
+for late in comes never; do
+  if case_ "run again after a reload that was not confirmed and $late later"; then
+    touch "$B/reload-pending" "$B/only-renamed"; restore_old; unseen 1; route $NEWR || bad route; before=$(disk_now)
+    echo 'sairo-api-route.conf' > "$B/mv-fails"
+    restore_old; waits 120; route $NEWR || bad route; later 119; stopped; restore_old; waits 1; unlogged '^start'; loads 1; sed -i s/exited/running/ "$B"/state-*alt-1
+    if [ $late = comes ]; then rm "$B/pending"; ( . "$STUBS"; load "$B/nginx/conf.d" ); else rm "$B/pending"; fi
+    rm "$B/mv-fails"; later 1; run check; [ $rc = 0 ] || bad "check $rc"; restore_old; expect 0 "$OLDR" serving; whole_disk; untouched; loads 2
+  fi
+done
+if case_ 'files that were just changed and match the running route do not wait'; then
+  restore_old; expect 0 "$OLDR" serving; run restore 8080 8082 $N $LOCK_END $N $O; expect 0 "$NEWR" serving; loads 2
+fi
+for file in upstream route; do
+  if case_ "the $file file was cut a moment ago"; then
+    : > "$B/nginx/conf.d/sairo-api-$file.conf"; cat "$B/now" > "$B/changed-sairo-api-$file.conf"; before=$(disk_now); later 50; restore_old; waits 70; loads 0
+    later 70; restore_old; expect 0 "$OLDR" serving; whole_disk; loads 1
+  fi
+  if case_ "the last change of the $file file is in the future"; then
+    : > "$B/nginx/conf.d/sairo-api-route.conf"; echo $((START + 1)) > "$B/changed-sairo-api-$file.conf"; before=$(disk_now); restore_old; refused_early "sairo-api-$file.conf is in the future"; loads 0
+  fi
+  if case_ "the last change of the $file file cannot be read"; then
+    : > "$B/nginx/conf.d/sairo-api-route.conf"; touch "$B/time-fails-sairo-api-$file.conf"; before=$(disk_now); restore_old; refused_early "the last change of .*sairo-api-$file.conf cannot be read"; loads 0
+  fi
+  if case_ "the $file file is missing"; then
+    rm "$B/nginx/conf.d/sairo-api-$file.conf"; cat "$B/now" > "$B/changed-conf.d"; before=$(disk_now); restore_old; waits 120; loads 0
+    later 120; restore_old; expect 0 "$OLDR" serving; whole_disk; loads 1
+  fi
+done
+if case_ 'both files are missing and the folder changes while the new ones are written'; then
+  rm "$B"/nginx/conf.d/*.conf; touch "$B/folder-at-sync"; restore_old; [ ! -f "$B/folder-at-sync" ] || bad "not reached"; expect 0 "$OLDR" serving; whole_disk; loads 1
+fi
+if case_ 'a cut file changes again just before the first replacement'; then
+  : > "$B/nginx/conf.d/sairo-api-route.conf"; touch "$B/change-at-sync"; before=$(disk_now); restore_old; waits 120; [ ! -f "$B/change-at-sync" ] || bad "not reached"; loads 0
+fi
 if case_ 'only the member server is stopped and the database secret cannot be read'; then
   echo "exited - r.x/sairo-be:$O" > "$B/state-sairo-api-alt-1"; touch "$B/aws-fails"; restore_old; expect 0 "$OLDR" serving; logged 'start sairo-api-alt-1'; untouched; loads 1
 fi

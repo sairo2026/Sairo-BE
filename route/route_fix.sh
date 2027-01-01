@@ -191,6 +191,25 @@ write_pair() {
     rendered upstream "${@:2}" > "$1/upstream" && rendered route "${@:2}" > "$1/route" \
         && whole "$1/upstream" "$1/route" "route-${2:0:12}-$3-$4-$5"
 }
+quiet_disk() {
+    local file times now rest=0
+    disk_matches "$route_running" && return 0
+    route_recent=true
+    now=$(date -u +%s) || now=0
+    for file in "$UPSTREAM" "$ROUTE"; do
+        if ! quick test -e "$file"; then
+            [[ "$route_gone " != *" $file "* ]] || continue
+            route_gone="$route_gone $file" file=$CONF
+        fi
+        times=$(quick stat -c '%Y %Z' "$file" 2>/dev/null) && [[ "$times" =~ ^([0-9]{1,10})\ ([0-9]{1,10})$ ]] \
+            || { echo "[route] the time of the last change of $file cannot be read, run check and let a person decide" >&2; return 1; }
+        times=$((BASH_REMATCH[1] > BASH_REMATCH[2] ? BASH_REMATCH[1] : BASH_REMATCH[2]))
+        [ "$times" -le "$now" ] || { echo "[route] the last change of $file is in the future, run check and let a person decide" >&2; return 1; }
+        if [ $((times + 120 - now)) -gt "$rest" ]; then rest=$((times + 120 - now)); fi
+    done
+    [ "$rest" = 0 ] || { echo "[route] the files on disk differ from $route_running and changed less than 120s ago, nginx may still read them. Wait ${rest}s, then run check first" >&2; return 1; }
+    route_recent=false
+}
 same_pair() { quick bash -c 'cmp -s "$1/upstream" "$2" && cmp -s "$1/route" "$3"' compare "$@"; }
 on_disk() { same_pair "$1" "$UPSTREAM" "$ROUTE"; }
 install_pair() {
@@ -200,6 +219,7 @@ install_pair() {
     if [ "$route_open" = true ]; then seen=$(steady_marker); else seen=$(marker); fi
     [ "$seen" = "$route_running" ] || { echo "[route] the running route is no longer $route_running or cannot be read, the files were not replaced" >&2; return 2; }
     if [ "$route_exit_code" = 1 ]; then
+        quiet_disk || return 1
         left 620 || { echo "[route] less than 620s left, the files were not replaced" >&2; return 1; }
         trap '' INT TERM HUP
         route_exit_code=2
@@ -335,7 +355,7 @@ close() {
     set +e
     local container seen how changed=$route_exit_code
     if [ "$route_exit_code" = 1 ] && ! sound; then
-        route_exit_code=2
+        [ "$route_recent" = true ] || route_exit_code=2
         echo "[route] ACTION REQUIRED: nothing was changed, but the files on disk are not the complete pair of the running route, do not reload or restart nginx" >&2
     fi
     if [ "$route_exit_code" != 0 ]; then
@@ -360,7 +380,7 @@ close() {
     fi
     exit "$route_exit_code"
 }
-route_exit_code=1 route_confirmed=false route_loaded=false route_open=false route_saved="" route_kept="" route_tried="" route_woken="" route_running="" route_pair=""
+route_exit_code=1 route_confirmed=false route_loaded=false route_open=false route_recent=false route_gone="" route_saved="" route_kept="" route_tried="" route_woken="" route_running="" route_pair=""
 trap close EXIT
 trap close INT TERM HUP
 [[ "$MEMBER" =~ ^(8080|8081)$ && "$OPS" =~ ^(8082|8083)$ && "$TAG" =~ ^[0-9a-f]{40}$ && "$LOCK_UNTIL" =~ ^[0-9]{10}$ \
@@ -406,6 +426,7 @@ route_before=$(marker)
 [ "$route_before" != none ] || refuse "nginx is not running or does not report its route. Run check: only if the files are a complete pair and accepted by nginx -t, a person starts nginx and runs check again"
 [[ "$route_before" =~ ^route-([0-9a-f]{12})-(808[01])-(808[23])-([0-9]+)$ ]] || refuse "the running route $route_before is not understood"
 route_before_tag=${BASH_REMATCH[1]} route_before_member=${BASH_REMATCH[2]} route_before_ops=${BASH_REMATCH[3]} route_before_revision=${BASH_REMATCH[4]} route_running=$route_before route_pair=$route_saved/earlier
+quiet_disk || refuse "nothing was changed"
 route_revision=$(date -u +%s)
 route_wanted=route-${TAG:0:12}-$MEMBER-$OPS-$route_revision
 route_returned=route-$route_before_tag-$route_before_member-$route_before_ops-$((route_revision + 1))
