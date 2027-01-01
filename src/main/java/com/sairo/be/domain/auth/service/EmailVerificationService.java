@@ -23,6 +23,7 @@ import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import lombok.extern.slf4j.Slf4j;
@@ -79,47 +80,43 @@ public class EmailVerificationService {
   public VerificationSendResponse send(
       Long userId, EmailVerificationPurpose purpose, String rawEmail) {
     String email = normalizeEmail(rawEmail);
+    limitSending(email);
+    Instant expiresAt = clock.instant().plus(EmailVerificationToken.VALIDITY);
+    String token = tokenIssuer.issue(userId, email, purpose);
+    mailComposer.sendVerificationLink(email, purpose, token, expiresAt);
+    return accepted(email, statusTicket(purpose, token));
+  }
+
+  private void limitSending(String email) {
     rateLimiter.hit(AuthRateLimits.EMAIL_SEND_INTERVAL, email);
     rateLimiter.hit(AuthRateLimits.EMAIL_SEND_HOURLY, email);
-    boolean signup = purpose == EmailVerificationPurpose.SIGNUP;
-    if (signup && !launchAccess.availability().memberSignup()) {
-      backgroundTasks.run("signup-email-recovery", () -> sendRecoveryLink(email));
-      return accepted(email, null);
-    }
-    String token = tokenIssuer.issue(userId, email, purpose);
-    if (signup) {
-      backgroundTasks.run("signup-email-link", () -> sendCurrentSignupLink(email, token));
-    } else {
-      mailComposer.sendVerificationLink(email, purpose, token);
-    }
-    return accepted(email, statusTicket(purpose, token));
   }
 
   public VerificationSendResponse sendLink(Long userId, String rawEmail) {
     return send(userId, EmailVerificationPurpose.LINK, rawEmail);
   }
 
-  private void sendRecoveryLink(String email) {
+  private void sendRecoveryLink(String email, long latestIdWhenRequested) {
     if (appUserRepository.existsByEmailAndEmailVerifiedAtIsNotNullAndAccountStatus(
         email, AccountStatus.ACTIVE)) {
-      sendSignupLink(email, tokenIssuer.issue(null, email, EmailVerificationPurpose.SIGNUP));
+      tokenIssuer
+          .issueRecovery(email, latestIdWhenRequested)
+          .ifPresent(token -> sendCurrentSignupLink(email, token));
     }
   }
 
   private void sendCurrentSignupLink(String email, String token) {
-    if (tokenRepository
+    tokenRepository
         .findByTokenHash(HmacSupport.sha256Hex(token))
         .filter(stored -> stored.stateAt(clock.instant()) == EmailVerificationToken.State.PENDING)
-        .isEmpty()) {
-      log.info("AUTH_BACKGROUND_STALE task=signup-email-link");
-      return;
-    }
-    sendSignupLink(email, token);
+        .ifPresentOrElse(
+            stored -> sendSignupLink(email, token, stored.getExpiresAt()),
+            () -> log.info("AUTH_BACKGROUND_STALE task=signup-email-link"));
   }
 
-  private void sendSignupLink(String email, String token) {
+  private void sendSignupLink(String email, String token, Instant expiresAt) {
     try {
-      mailComposer.sendVerificationLink(email, EmailVerificationPurpose.SIGNUP, token);
+      mailComposer.sendVerificationLink(email, EmailVerificationPurpose.SIGNUP, token, expiresAt);
     } catch (MailDeliveryException e) {
       log.warn("가입·계정 복구 인증 메일 발송 실패 permanent={} code={}", e.isPermanent(), e.code());
     }
@@ -179,8 +176,19 @@ public class EmailVerificationService {
   }
 
   public VerificationSendResponse sendSignup(String rawEmail, String clientIp) {
-    rateLimiter.hit(AuthRateLimits.EMAIL_SEND_SIGNUP_IP_HOURLY, clientIp);
-    return send(null, EmailVerificationPurpose.SIGNUP, rawEmail);
+    String email = normalizeEmail(rawEmail);
+    try (AuthBackgroundTasks.Slot slot = backgroundTasks.reserve()) {
+      rateLimiter.hit(AuthRateLimits.EMAIL_SEND_SIGNUP_IP_HOURLY, clientIp);
+      limitSending(email);
+      if (!launchAccess.availability().memberSignup()) {
+        long latestId = tokenRepository.latestId();
+        slot.run("signup-email-recovery", () -> sendRecoveryLink(email, latestId));
+        return accepted(email, null);
+      }
+      String token = tokenIssuer.issue(null, email, EmailVerificationPurpose.SIGNUP);
+      slot.run("signup-email-link", () -> sendCurrentSignupLink(email, token));
+      return accepted(email, statusTicket(EmailVerificationPurpose.SIGNUP, token));
+    }
   }
 
   @Transactional

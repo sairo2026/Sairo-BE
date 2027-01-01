@@ -18,6 +18,8 @@ import com.sairo.be.support.RuntimeRoles;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -60,6 +62,24 @@ class OfficeContactRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
   @AfterEach
   void removeRoles() throws Exception {
     roles.remove();
+  }
+
+  @Test
+  void 검증_SQL은_열과_제약과_권한이_하나라도_다르면_거절한다() throws Exception {
+    List<String> all = List.of("SELECT", "INSERT", "UPDATE", "DELETE");
+    List<String> changes = new ArrayList<>(RuntimeRoles.privilegeDrift("public.office", all, all));
+    String alter = "ALTER TABLE public.office ALTER business_contact_phone ";
+    changes.remove("GRANT UPDATE (id) ON public.office TO " + RuntimeRoles.MEMBER);
+    changes.remove("GRANT UPDATE (id) ON public.office TO " + RuntimeRoles.OPERATOR);
+    changes.addAll(
+        List.of(
+            "GRANT UPDATE (business_contact_phone) ON public.office TO " + RuntimeRoles.OPERATOR,
+            alter + "TYPE varchar(20)",
+            alter + "SET DEFAULT ''",
+            "ALTER TABLE public.office ADD CHECK (business_contact_phone <> '') NOT VALID",
+            "ALTER TABLE public.office DROP business_contact_phone",
+            "ALTER TABLE public.notification DROP CONSTRAINT notification_notification_type_check"));
+    roles.assertVerifyRejects(MIGRATION, changes);
   }
 
   @Test

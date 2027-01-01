@@ -11,10 +11,12 @@ import com.sairo.be.global.support.TokenGenerator;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Optional;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
+@Slf4j
 @Profile("!migrate")
 @Component
 public class PasswordResetTokenIssuer {
@@ -39,7 +41,7 @@ public class PasswordResetTokenIssuer {
   }
 
   @Transactional
-  public Optional<String> issueToken(String email) {
+  public Optional<String> issueToken(String email, long latestIdWhenRequested) {
     Optional<AppUser> user =
         appUserRepository
             .findByEmail(email)
@@ -54,6 +56,10 @@ public class PasswordResetTokenIssuer {
     advisoryLock.lockForTransaction("password-reset:" + user.get().getId());
     if (!appUserRepository.existsByIdAndEmailAndAccountStatusAndPasswordHashIsNotNull(
         user.get().getId(), email, AccountStatus.ACTIVE)) {
+      return Optional.empty();
+    }
+    if (tokenRepository.existsByUserIdAndIdGreaterThan(user.get().getId(), latestIdWhenRequested)) {
+      log.info("AUTH_BACKGROUND_STALE task=password-reset-link");
       return Optional.empty();
     }
     Instant now = clock.instant();

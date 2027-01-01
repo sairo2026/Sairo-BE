@@ -3,12 +3,19 @@ package com.sairo.be.domain.auth.controller;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.auth.repository.EmailVerificationTokenRepository;
+import com.sairo.be.domain.auth.repository.PasswordResetTokenRepository;
 import com.sairo.be.domain.auth.service.AuthRateLimits;
+import com.sairo.be.domain.auth.service.EmailVerificationTokenIssuer;
+import com.sairo.be.domain.auth.service.PasswordResetTokenIssuer;
+import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
@@ -20,6 +27,7 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -28,6 +36,12 @@ import org.springframework.test.context.DynamicPropertySource;
 class AccountDisclosureIntegrationTest extends AccountDisclosureTestBase {
 
   private static final Duration LOGIN_FLOOR = Duration.ofMillis(1500);
+  private static final String RESET_REQUEST = "/api/auth/password/reset-request";
+
+  @Autowired private PasswordResetTokenIssuer resetIssuer;
+  @Autowired private PasswordResetTokenRepository resetTokens;
+  @Autowired private EmailVerificationTokenIssuer emailIssuer;
+  @Autowired private EmailVerificationTokenRepository emailTokens;
 
   @DynamicPropertySource
   static void settings(DynamicPropertyRegistry registry) {
@@ -64,7 +78,70 @@ class AccountDisclosureIntegrationTest extends AccountDisclosureTestBase {
         phoneBody(REGISTERED_PHONE),
         phoneBody(UNKNOWN_PHONE),
         202);
-    verify(sms, timeout(10_000).times(1)).send(any());
+    awaitQueuedTasks();
+    verify(sms, times(1)).send(any());
+  }
+
+  @Test
+  void 보낼_자리가_없으면_가입_여부와_관계없이_같은_거절을_주고_자리가_나면_바로_다시_받는다() throws Exception {
+    saveEmailUser(REGISTERED, REGISTERED_PHONE);
+
+    assertRefusedAlikeUntilSlotsReturn(
+        RESET_REQUEST, emailBody(REGISTERED), emailBody(UNKNOWN), 200);
+    assertRefusedAlikeUntilSlotsReturn(
+        "/api/auth/signup/email/verification", emailBody(REGISTERED), emailBody(UNKNOWN), 202);
+    assertRefusedAlikeUntilSlotsReturn(
+        "/api/auth/phone-verification", phoneBody(REGISTERED_PHONE), phoneBody(UNKNOWN_PHONE), 202);
+
+    verify(mail, times(2)).send(any());
+    verify(sms, times(1)).send(any());
+  }
+
+  @Test
+  void 늦게_실행된_앞_요청은_다른_서버가_먼저_보낸_재설정_링크를_무효로_만들지_않는다() throws Exception {
+    CountDownLatch release = occupySenders();
+    assertThat(perform(RESET_REQUEST, emailBody(REGISTERED)).getStatus()).isEqualTo(200);
+    String newer = resetIssuer.issueToken(REGISTERED, resetTokens.latestId()).orElseThrow();
+    release.countDown();
+    awaitQueuedTasks();
+
+    verify(mail, never()).send(any());
+    assertThat(resetTokens.findByTokenHash(HmacSupport.sha256Hex(newer)))
+        .get()
+        .matches(token -> token.isUsable());
+    assertThat(
+            perform(
+                    "/api/auth/password/reset",
+                    "{\"token\":\"" + newer + "\",\"newPassword\":\"Changed-pass#34\"}")
+                .getStatus())
+        .isEqualTo(204);
+  }
+
+  @Test
+  void 늦게_실행된_앞_요청은_다른_서버가_먼저_보낸_계정_복구_링크를_무효로_만들지_않는다() throws Exception {
+    CountDownLatch release = occupySenders();
+    String url = "/api/auth/signup/email/verification";
+    assertThat(perform(url, emailBody(REGISTERED)).getStatus()).isEqualTo(202);
+    String newer = emailIssuer.issueRecovery(REGISTERED, emailTokens.latestId()).orElseThrow();
+    release.countDown();
+    awaitQueuedTasks();
+
+    verify(mail, never()).send(any());
+    assertThat(emailTokens.findByTokenHash(HmacSupport.sha256Hex(newer)))
+        .get()
+        .matches(token -> token.isUsable());
+  }
+
+  @Test
+  void 앞서_끝난_토큰이_있어도_새_요청은_새_링크를_보낸다() throws Exception {
+    saveEmailUser(REGISTERED, null);
+    for (int i = 0; i < 2; i++) {
+      assertThat(perform(RESET_REQUEST, emailBody(REGISTERED)).getStatus()).isEqualTo(200);
+      awaitQueuedTasks();
+      rateLimiter.reset(AuthRateLimits.PASSWORD_RESET_INTERVAL, REGISTERED);
+    }
+
+    verify(mail, times(2)).send(any());
   }
 
   @Test
