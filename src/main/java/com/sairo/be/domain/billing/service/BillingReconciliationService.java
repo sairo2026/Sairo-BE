@@ -176,25 +176,31 @@ public class BillingReconciliationService {
             .map(Entry::invoiceId)
             .distinct()
             .toList());
-    Set<String> superseded = new java.util.HashSet<>();
+    Set<String> inquiryGone =
+        entries.stream()
+            .filter(BillingReconciliationService::isApprovalOfFailedCharge)
+            .map(Entry::orderId)
+            .filter(orderId -> !isCancelledInFull(orderId, seen) && isInquiryGone(orderId, seen))
+            .collect(Collectors.toSet());
+    Set<String> superseded =
+        inquiryGone.stream()
+            .filter(orderId -> !isSettledOrHeld(orderId))
+            .collect(Collectors.toSet());
     for (Entry entry : entries) {
-      if (!isApprovalOfFailedCharge(entry)
-          || (seen.fullyCancelled().contains(entry.orderId())
-              && heldOrders.isReleased(entry.orderId()))) {
-        continue;
-      }
-      if (isInquiryGone(entry.orderId(), seen)) {
-        if (!isSettledOrHeld(entry.orderId())) {
-          superseded.add(entry.orderId());
+      if (isApprovalOfFailedCharge(entry)) {
+        if (inquiryGone.contains(entry.orderId()) || isCancelledInFull(entry.orderId(), seen)) {
+          continue;
         }
-        continue;
-      }
-      if (seen.listedOnly().contains(entry)) {
-        heldOrders.approvalListed(
-            entry.orderId(), entry.invoiceId(), entry.officeId(), entry.pgAmount(), businessDate);
-      } else {
-        heldOrders.approvalFound(
-            entry.orderId(), entry.invoiceId(), entry.officeId(), entry.pgAmount(), businessDate);
+        if (seen.listedOnly().contains(entry)) {
+          heldOrders.approvalListed(
+              entry.orderId(), entry.invoiceId(), entry.officeId(), entry.pgAmount(), businessDate);
+        } else {
+          heldOrders.approvalFound(
+              entry.orderId(), entry.invoiceId(), entry.officeId(), entry.pgAmount(), businessDate);
+        }
+      } else if (superseded.isEmpty()
+          && (!closesFailedCharge(entry) || !heldOrders.hasOpenApproval(entry.orderId()))) {
+        insert(businessDate, entry);
       }
     }
     seen.inquiries().stream()
@@ -202,15 +208,12 @@ public class BillingReconciliationService {
         .forEach(heldOrders::inquiryFinished);
     if (!superseded.isEmpty()) {
       log.warn("대사하는 사이 조회 기록이 지워진 주문이 있어 찾은 승인만 남기고 대사를 다시 합니다. orderIds={}", superseded);
-      return false;
     }
-    for (Entry entry : entries) {
-      if (!isApprovalOfFailedCharge(entry)
-          && (!closesFailedCharge(entry) || !heldOrders.hasOpenApproval(entry.orderId()))) {
-        insert(businessDate, entry);
-      }
-    }
-    return true;
+    return superseded.isEmpty();
+  }
+
+  private boolean isCancelledInFull(String orderId, Seen seen) {
+    return seen.fullyCancelled().contains(orderId) && heldOrders.isReleased(orderId);
   }
 
   private boolean isInquiryGone(String orderId, Seen seen) {
