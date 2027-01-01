@@ -45,6 +45,7 @@ public class MembershipApplicationService {
   private final LegalNoticeService legalNoticeService;
   private final NotificationPublisher notificationPublisher;
   private final RequestRateLimiter rateLimiter;
+  private final InternalTestOfficeMembers internalTestOffices;
   private final Clock clock;
 
   public MembershipApplicationService(
@@ -56,6 +57,7 @@ public class MembershipApplicationService {
       LegalNoticeService legalNoticeService,
       NotificationPublisher notificationPublisher,
       RequestRateLimiter rateLimiter,
+      InternalTestOfficeMembers internalTestOffices,
       Clock clock) {
     this.repository = repository;
     this.historyRepository = historyRepository;
@@ -65,6 +67,7 @@ public class MembershipApplicationService {
     this.legalNoticeService = legalNoticeService;
     this.notificationPublisher = notificationPublisher;
     this.rateLimiter = rateLimiter;
+    this.internalTestOffices = internalTestOffices;
     this.clock = clock;
   }
 
@@ -178,6 +181,10 @@ public class MembershipApplicationService {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     MembershipRules.requireLivePending(row, now);
+    boolean internalTest = internalTestOffices.isInternalTest(row.officeId());
+    if (internalTest && !internalTestOffices.isDesignatedStaff(row.officeId(), userId)) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
     LegalNotice legalNotice =
         legalNoticeService.requireMatch(
             LegalNoticeRoute.INVITE_ACCEPT, request.legalNoticeConfirmation());
@@ -185,7 +192,7 @@ public class MembershipApplicationService {
     if (!MembershipRules.isGenericStaff(request.role())) {
       MembershipRules.requestedRole(request.role(), request.qualificationNumber());
     }
-    if (internalTestOffice(row.officeId())
+    if (internalTest
         && (!MembershipRules.isGenericStaff(request.role())
             || MembershipRules.hasQualificationNumber(request.qualificationNumber())
             || request.employmentReportConfirmed() != null
@@ -301,17 +308,6 @@ public class MembershipApplicationService {
     if (found == 0) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
-  }
-
-  private boolean internalTestOffice(long officeId) {
-    return jdbcClient
-        .sql(
-            "SELECT internal_test_id IS NOT NULL OR billing_internal_test_office(id) FROM office"
-                + " WHERE id = :office")
-        .param("office", officeId)
-        .query(Boolean.class)
-        .optional()
-        .orElse(false);
   }
 
   private Row lockOwned(Long userId, Long membershipId) {

@@ -18,6 +18,8 @@ import com.sairo.be.domain.office.repository.OfficeMembershipHistoryRepository;
 import com.sairo.be.domain.office.repository.OfficeMembershipHistoryRepository.Actor;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.port.ContractAssignments;
 import com.sairo.be.global.port.MailSender;
 import com.sairo.be.global.port.MailSender.MailMessage;
@@ -34,6 +36,7 @@ import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.WithdrawnMemberDisplay;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -60,6 +63,7 @@ public class MembershipDecisionService {
   private final OfficeWriteRestriction writeRestriction;
   private final Clock clock;
   private final String frontendBaseUrl;
+  private final InternalTestOfficeMembers internalTestOffices;
 
   public MembershipDecisionService(
       MembershipRecordRepository repository,
@@ -76,6 +80,7 @@ public class MembershipDecisionService {
       ContractAssignments contractAssignments,
       MemberWorkHandoverService workHandoverService,
       OfficeWriteRestriction writeRestriction,
+      InternalTestOfficeMembers internalTestOffices,
       @Value("${app.frontend-base-url:http://localhost:3000}") String frontendBaseUrl) {
     this.repository = repository;
     this.historyRepository = historyRepository;
@@ -91,6 +96,7 @@ public class MembershipDecisionService {
     this.contractAssignments = contractAssignments;
     this.workHandoverService = workHandoverService;
     this.writeRestriction = writeRestriction;
+    this.internalTestOffices = internalTestOffices;
     this.frontendBaseUrl = frontendBaseUrl;
   }
 
@@ -119,9 +125,9 @@ public class MembershipDecisionService {
     Row row = lockInOffice(owner, membershipId);
     Instant now = clock.instant();
     requireDecidable(row, now);
-    if (internalTestOffice(owner.officeId())
+    if (internalTestOffices.isInternalTest(owner.officeId())
         && (row.requestSource() != OfficeRequestSource.INVITE
-            || !designatedInternalTestStaff(owner.officeId(), row.userId())
+            || !internalTestOffices.isDesignatedStaff(owner.officeId(), row.userId())
             || (legalIdentity != null && legalIdentity != MemberLegalIdentity.UNCONFIRMED))) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
@@ -208,11 +214,11 @@ public class MembershipDecisionService {
             .param("email", request.email().strip())
             .query(Long.class)
             .optional()
-            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    if (internalTestOffice(owner.officeId())
+            .orElseThrow(MembershipDecisionService::inviteeNotFound);
+    if (internalTestOffices.isInternalTest(owner.officeId())
         && (!MembershipRules.isGenericStaff(request.role())
-            || !designatedInternalTestStaff(owner.officeId(), targetUserId))) {
-      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+            || !internalTestOffices.isDesignatedStaff(owner.officeId(), targetUserId))) {
+      throw inviteeNotFound();
     }
     advisoryLock.lockForTransaction("membership:user:" + targetUserId);
     Long open =
@@ -253,28 +259,15 @@ public class MembershipDecisionService {
     return MembershipMapper.toInvitation(repository.find(id).orElseThrow());
   }
 
-  private boolean internalTestOffice(long officeId) {
-    return jdbcClient
-        .sql(
-            "SELECT internal_test_id IS NOT NULL OR billing_internal_test_office(id) FROM office"
-                + " WHERE id = :office")
-        .param("office", officeId)
-        .query(Boolean.class)
-        .optional()
-        .orElse(false);
-  }
-
-  private boolean designatedInternalTestStaff(long officeId, long userId) {
-    return jdbcClient
-        .sql(
-            """
-            SELECT EXISTS (SELECT 1 FROM internal_test_office_application
-              WHERE office_id = :office AND staff_user_id = :user AND decision = 'APPROVED')
-            """)
-        .param("office", officeId)
-        .param("user", userId)
-        .query(Boolean.class)
-        .single();
+  private static BusinessException inviteeNotFound() {
+    return BusinessException.withFieldErrors(
+        ErrorCode.RESOURCE_NOT_FOUND,
+        List.of(
+            new FieldErrorItem(
+                "email",
+                FieldErrorCode.INVALID_VALUE,
+                "이 주소로는 초대할 수 없습니다. 상대방이 가입할 때 인증한 이메일인지 확인하거나, "
+                    + "상대방에게 사무소를 검색해 참여를 요청해 달라고 알려 주세요.")));
   }
 
   private void lockForOwner(StaffPrincipal owner) {
@@ -311,8 +304,12 @@ public class MembershipDecisionService {
   public MembershipInvitationResponse resendInvitation(StaffPrincipal owner, Long membershipId) {
     lockForOwner(owner);
     requireWritable(owner);
+    advisoryLock.lockSharedForTransaction("billing:internal-test-office:" + owner.officeId());
     Row row = lockInOffice(owner, membershipId);
     requireInvitePending(row);
+    if (internalTestOffices.isClosedTo(owner.officeId(), row.userId())) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
     Instant now = clock.instant();
     repository.extendInvitation(membershipId, now.plus(MembershipRules.INVITATION_VALIDITY), now);
     String email =
@@ -416,7 +413,7 @@ public class MembershipDecisionService {
                     + frontendBaseUrl
                     + "/memberships 에서 "
                     + MembershipRules.INVITATION_VALIDITY.toDays()
-                    + "일 안에 수락해 주세요.")
+                    + "일 안에 수락해 주세요. 이 메일을 받은 주소로 로그인하는 계정에서만 초대가 보입니다.")
             .withEventCode("OFFICE_MEMBERSHIP_INVITATION");
     AfterCommit.run(() -> mailSender.send(message));
   }
