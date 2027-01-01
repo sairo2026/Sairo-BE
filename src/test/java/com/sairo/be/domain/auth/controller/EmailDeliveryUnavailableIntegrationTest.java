@@ -12,8 +12,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.auth.repository.BlockedResetMailRepository;
 import com.sairo.be.domain.auth.service.AuthRateLimits;
+import com.sairo.be.domain.auth.service.PasswordResetTokenIssuer;
 import com.sairo.be.global.port.MailDeliveryException;
 import com.sairo.be.global.port.stub.StubMailSender;
+import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
@@ -32,6 +34,8 @@ class EmailDeliveryUnavailableIntegrationTest extends AuthIntegrationTestBase {
   @MockitoSpyBean private BlockedResetMailRepository blockedMails;
 
   @Autowired private RequestRateLimiter rateLimiter;
+
+  @Autowired private PasswordResetTokenIssuer tokenIssuer;
 
   private static final List<MailDeliveryException> FAILURES =
       List.of(
@@ -157,12 +161,35 @@ class EmailDeliveryUnavailableIntegrationTest extends AuthIntegrationTestBase {
     org.mockito.Mockito.reset(blockedMails);
     requestReset("none@example.test");
     assertThat(blockedCount()).isEqualTo(1);
-    String tokenHash =
-        jdbcTemplate.queryForObject(
-            "SELECT token_hash FROM password_reset_token WHERE superseded_at IS NOT NULL",
-            String.class);
-    blockedMails.count(tokenHash, java.time.Instant.now());
+    var counted =
+        jdbcTemplate.queryForMap(
+            "SELECT token_hash, superseded_at FROM password_reset_token"
+                + " WHERE superseded_at IS NOT NULL");
+    blockedMails.count(
+        (String) counted.get("token_hash"),
+        ((java.sql.Timestamp) counted.get("superseded_at")).toInstant());
     assertThat(blockedCount()).isEqualTo(1);
+  }
+
+  @Test
+  void 건수를_기록하기_전에_다른_서버가_새_링크를_발급해도_막힌_메일을_빠뜨리지_않는다() throws Exception {
+    saveEmailUser("blocked@example.test", null);
+    doThrow(new MailDeliveryException(true, false, true, MailDeliveryException.SUPPRESSED))
+        .when(stubMail)
+        .send(any());
+    doThrow(new QueryTimeoutException("시간 초과")).when(blockedMails).count(any(), any());
+    requestReset("blocked@example.test");
+    org.mockito.Mockito.reset(blockedMails);
+
+    String reissued = tokenIssuer.issueToken("blocked@example.test").orElseThrow();
+    requestReset("none@example.test");
+
+    assertThat(blockedCount()).isEqualTo(1);
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT token_hash FROM password_reset_token WHERE superseded_at IS NULL",
+                String.class))
+        .containsExactly(HmacSupport.sha256Hex(reissued));
   }
 
   private long blockedCount() {
