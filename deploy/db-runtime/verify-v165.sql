@@ -18,12 +18,27 @@ AND (SELECT array_agg(attname::text || ':' || format_type(atttypid, atttypmod) |
      FROM pg_attribute
      WHERE attrelid = to_regclass('public.contract_checklist_record') AND attnum > 0 AND NOT attisdropped)
 AND NOT EXISTS (
-    SELECT FROM (VALUES ('contract_checklist_setting', 1), ('contract_checklist_record', 3)) AS want(relation, checks)
-    WHERE (SELECT count(*) FILTER (WHERE contype = 'p') = 1 AND count(*) FILTER (WHERE contype = 'f') = 2
-                  AND count(*) FILTER (WHERE contype = 'c') = want.checks AND bool_and(convalidated)
-           FROM pg_constraint
-           WHERE conrelid = to_regclass('public.' || want.relation) AND contype IN ('p', 'f', 'c')) IS DISTINCT FROM true
+    SELECT FROM pg_attribute
+    WHERE attrelid IN (to_regclass('public.contract_checklist_setting'), to_regclass('public.contract_checklist_record'))
+      AND attnum > 0 AND NOT attisdropped AND (atthasdef OR attidentity <> '' OR attgenerated <> '')
 )
+AND (SELECT array_agg(definition ORDER BY definition COLLATE "C")
+     FROM (SELECT relation || ' ' || pg_get_constraintdef(c.oid) AS definition
+           FROM unnest(ARRAY['contract_checklist_setting', 'contract_checklist_record']) AS relation
+           JOIN pg_constraint c ON c.conrelid = to_regclass('public.' || relation)
+           WHERE c.contype <> 'n') AS found)
+    = (SELECT array_agg(definition ORDER BY definition COLLATE "C") FROM (VALUES
+        ('contract_checklist_setting PRIMARY KEY (office_id, item_kind)'),
+        ('contract_checklist_setting FOREIGN KEY (office_id) REFERENCES office(id) ON DELETE CASCADE'),
+        ('contract_checklist_setting FOREIGN KEY (changed_by_membership_id, office_id) REFERENCES office_membership(id, office_id)'),
+        ('contract_checklist_setting CHECK (((item_kind)::text = ANY ((ARRAY[''MOVE_OUT''::character varying, ''UTILITY_SETTLEMENT''::character varying, ''REPORT_FILING''::character varying])::text[])))'),
+        ('contract_checklist_record PRIMARY KEY (contract_id, item_kind, version)'),
+        ('contract_checklist_record FOREIGN KEY (contract_id, office_id) REFERENCES contract(id, office_id) ON DELETE CASCADE'),
+        ('contract_checklist_record FOREIGN KEY (recorded_by_membership_id, office_id) REFERENCES office_membership(id, office_id)'),
+        ('contract_checklist_record CHECK (((item_kind)::text = ANY ((ARRAY[''MOVE_OUT''::character varying, ''UTILITY_SETTLEMENT''::character varying, ''REPORT_FILING''::character varying])::text[])))'),
+        ('contract_checklist_record CHECK ((version > 1))'),
+        ('contract_checklist_record CHECK (((status)::text = ANY ((ARRAY[''OPEN''::character varying, ''DONE''::character varying, ''NOT_APPLICABLE''::character varying])::text[])))')
+    ) AS want(definition))
 AND NOT EXISTS (
     SELECT FROM (VALUES
         ('sairo_member_runtime', 'contract_checklist_setting', ARRAY['SELECT','INSERT','UPDATE']),
@@ -36,12 +51,22 @@ AND NOT EXISTS (
               IS DISTINCT FROM (privilege = ANY (want.allowed))
        OR CASE WHEN privilege IN ('SELECT','INSERT','UPDATE','REFERENCES') THEN
               has_any_column_privilege(want.role_name, to_regclass('public.' || want.relation), privilege)
-              IS DISTINCT FROM (privilege = ANY (want.allowed)) ELSE false END
+              IS DISTINCT FROM (privilege = ANY (want.allowed))
+              OR has_any_column_privilege(want.role_name, to_regclass('public.' || want.relation),
+                                          privilege || ' WITH GRANT OPTION') IS DISTINCT FROM false
+              ELSE false END
+       OR has_table_privilege(want.role_name, to_regclass('public.' || want.relation),
+                              privilege || ' WITH GRANT OPTION') IS DISTINCT FROM false
 )
 AND NOT EXISTS (
     SELECT FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) AS acl
     WHERE acl.grantee = 0
       AND c.oid IN (to_regclass('public.contract_checklist_setting'), to_regclass('public.contract_checklist_record'))
+)
+AND NOT EXISTS (
+    SELECT FROM pg_attribute a CROSS JOIN LATERAL aclexplode(a.attacl) AS acl
+    WHERE acl.grantee = 0
+      AND a.attrelid IN (to_regclass('public.contract_checklist_setting'), to_regclass('public.contract_checklist_record'))
 )
 AND EXISTS (
     SELECT FROM pg_index i

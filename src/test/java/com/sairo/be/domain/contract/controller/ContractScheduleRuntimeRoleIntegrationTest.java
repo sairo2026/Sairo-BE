@@ -8,28 +8,18 @@ import com.sairo.be.domain.contract.service.ContractFollowupService;
 import com.sairo.be.domain.contract.service.ContractScheduleNoticeService;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
-import com.zaxxer.hikari.HikariDataSource;
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.sql.Connection;
 import java.sql.Date;
-import java.sql.DriverManager;
-import java.sql.SQLException;
-import java.util.Comparator;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import javax.sql.DataSource;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.TestPropertySource;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @IntegrationTest
 @TestPropertySource(
@@ -38,146 +28,25 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
       "sairo.contract.followup-extended-enabled=true",
       "sairo.contract.followup-extended-from=2020-01-01"
     })
-class ContractScheduleRuntimeRoleIntegrationTest extends ContractIntegrationTestBase {
+class ContractScheduleRuntimeRoleIntegrationTest extends ContractRuntimeRoleTestBase {
 
-  private static final String MEMBER = "sairo_member_runtime";
-  private static final String OPERATOR = "sairo_operator_runtime";
-  private static final Path DEPLOYED = Path.of("deploy/db-runtime");
   private static final Path VERIFY = DEPLOYED.resolve("verify-v150.sql");
-  private static final Pattern VERSION = Pattern.compile("^apply-v(\\d+)");
 
-  @FunctionalInterface
-  private interface Work {
-    void run() throws Exception;
-  }
-
-  @Autowired private PostgreSQLContainer postgres;
-  @Autowired private DataSource dataSource;
   @Autowired private ContractFollowupService followupService;
   @Autowired private ContractExpiryNoticeService expiryNotices;
   @Autowired private ContractScheduleNoticeService scheduleNotices;
 
-  private Connection connect() throws SQLException {
-    return DriverManager.getConnection(
-        postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
-  }
-
-  private void admin(String sql) throws SQLException {
-    try (Connection connection = connect();
-        var statement = connection.createStatement()) {
-      statement.execute("SET ROLE NONE");
-      statement.execute(sql);
-    }
-  }
-
-  @BeforeEach
-  void applyRuntimeRoles() throws Exception {
-    for (String role : List.of(MEMBER, OPERATOR)) {
-      admin(
-          "DO $$ BEGIN IF to_regrole('"
-              + role
-              + "') IS NULL THEN CREATE ROLE "
-              + role
-              + " LOGIN NOINHERIT; END IF; END $$");
-    }
-    admin("REVOKE CREATE, TEMPORARY ON DATABASE " + postgres.getDatabaseName() + " FROM PUBLIC");
-    for (Path script : scripts()) {
-      admin(Files.readString(script));
-    }
-  }
-
-  @AfterEach
-  void removeRuntimeRoles() throws SQLException {
-    admin("DROP OWNED BY " + MEMBER + ", " + OPERATOR);
-    admin("DROP ROLE " + MEMBER + ", " + OPERATOR);
-    admin("GRANT TEMPORARY ON DATABASE " + postgres.getDatabaseName() + " TO PUBLIC");
-  }
-
-  private static List<Path> scripts() throws IOException {
-    try (var deployed = Files.list(DEPLOYED)) {
-      return deployed
-          .filter(path -> version(path) > 0)
-          .sorted(Comparator.comparingInt(ContractScheduleRuntimeRoleIntegrationTest::version))
-          .toList();
-    }
-  }
-
-  private static int version(Path path) {
-    Matcher matcher = VERSION.matcher(path.getFileName().toString());
-    return matcher.find() ? Integer.parseInt(matcher.group(1)) : 0;
-  }
-
-  private boolean verified(String... changes) throws Exception {
-    try (Connection connection = connect();
-        var statement = connection.createStatement()) {
-      connection.setAutoCommit(false);
-      statement.execute("SET ROLE NONE");
-      for (String change : changes) {
-        statement.execute(change);
-      }
-      String[] steps = Files.readString(VERIFY).split(";\\s*\\n", 2);
-      statement.execute(steps[0]);
-      try (var result = statement.executeQuery(steps[1])) {
-        return result.next() && result.getBoolean(1);
-      } finally {
-        connection.rollback();
-      }
-    }
-  }
-
-  private void as(String role, Work work) throws Exception {
-    admin("ALTER ROLE " + postgres.getUsername() + " SET role = '" + role + "'");
-    reconnect();
-    try {
-      assertThat(jdbcTemplate.queryForObject("SELECT current_user", String.class)).isEqualTo(role);
-      work.run();
-    } finally {
-      admin("ALTER ROLE " + postgres.getUsername() + " RESET role");
-      reconnect();
-    }
-  }
-
-  private void reconnect() throws SQLException {
-    dataSource.unwrap(HikariDataSource.class).getHikariPoolMXBean().softEvictConnections();
-  }
-
   @Test
   void 검증_SQL은_권한이_정한_것과_다르면_통과하지_않는다() throws Exception {
-    assertThat(verified()).isTrue();
+    assertThat(verified(VERIFY)).isTrue();
 
     admin("REVOKE UPDATE ON public.contract_notice_timing FROM " + MEMBER);
-    assertThat(verified()).isFalse();
+    assertThat(verified(VERIFY)).isFalse();
     admin("GRANT UPDATE ON public.contract_notice_timing TO " + MEMBER);
-    assertThat(verified()).isTrue();
+    assertThat(verified(VERIFY)).isTrue();
 
     admin("GRANT INSERT ON public.contract_notice_timing TO " + OPERATOR);
-    assertThat(verified()).isFalse();
-  }
-
-  private static final Pattern TEXT_LIST =
-      Pattern.compile("\\((\\w+)\\)::text = ANY \\(\\(ARRAY\\[([^\\]]*)\\]\\)::text\\[\\]\\)");
-
-  private record Constraint(String name, String definition) {}
-
-  private List<Constraint> constraints(String table) {
-    return jdbcTemplate.query(
-        "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid ="
-            + " CAST(? AS regclass) AND contype <> 'n' ORDER BY conname",
-        (rs, i) ->
-            new Constraint(
-                rs.getString(1), TEXT_LIST.matcher(rs.getString(2)).replaceAll("$1 IN ($2)")),
-        table);
-  }
-
-  private static String replacing(String table, String name, String definition) {
-    return "ALTER TABLE public."
-        + table
-        + " DROP CONSTRAINT "
-        + name
-        + ", ADD CONSTRAINT "
-        + name
-        + " "
-        + definition;
+    assertThat(verified(VERIFY)).isFalse();
   }
 
   @ParameterizedTest
@@ -201,20 +70,7 @@ class ContractScheduleRuntimeRoleIntegrationTest extends ContractIntegrationTest
       })
   void 검증_SQL은_제약_정의가_하나라도_다르면_통과하지_않는다(String table, String part, String changed)
       throws Exception {
-    List<Constraint> matching =
-        constraints(table).stream()
-            .filter(constraint -> constraint.definition().contains(part))
-            .toList();
-    assertThat(matching).hasSize(1);
-    Constraint original = matching.getFirst();
-
-    assertThat(verified(replacing(table, original.name(), original.definition())))
-        .as(original.definition())
-        .isTrue();
-    assertThat(
-            verified(
-                replacing(table, original.name(), original.definition().replace(part, changed))))
-        .isFalse();
+    assertRejectsConstraint(VERIFY, table, part, changed);
   }
 
   @ParameterizedTest
@@ -245,8 +101,7 @@ class ContractScheduleRuntimeRoleIntegrationTest extends ContractIntegrationTest
             + " sairo_member_runtime WITH GRANT OPTION"
       })
   void 검증_SQL은_기본값이나_제약이나_권한이_더해지면_통과하지_않는다(String change) throws Exception {
-    assertThat(verified()).isTrue();
-    assertThat(verified(change)).isFalse();
+    assertRejectsChange(VERIFY, change);
   }
 
   @Test
@@ -262,14 +117,14 @@ class ContractScheduleRuntimeRoleIntegrationTest extends ContractIntegrationTest
     try {
       for (Matcher build : builds) {
         admin("DROP INDEX public." + build.group(1));
-        assertThat(verified()).isFalse();
+        assertThat(verified(VERIFY)).isFalse();
       }
     } finally {
       for (Matcher build : builds) {
         admin(build.group());
       }
     }
-    assertThat(verified()).isTrue();
+    assertThat(verified(VERIFY)).isTrue();
   }
 
   @Test
