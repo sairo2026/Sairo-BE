@@ -8,6 +8,7 @@ import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.auth.entity.AppUser;
 import com.sairo.be.domain.auth.service.AuthRateLimits;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
@@ -194,6 +195,32 @@ class AccountDisclosureIntegrationTest extends AccountDisclosureTestBase {
                     PHONE_VERIFICATION + "/verify",
                     verifyBody(REGISTERED_PHONE, flow.lastSmsCode(REGISTERED_PHONE)))
                 .getStatus())
+        .isEqualTo(200);
+  }
+
+  @Test
+  void 보내지_않는_번호는_이미_보낸_번호를_대체하지_않고_보낸_적_없는_번호는_다시_받기처럼_횟수를_새로_센다() throws Exception {
+    AppUser user = saveEmailUser(REGISTERED, REGISTERED_PHONE);
+    perform(PHONE_VERIFICATION, phoneBody(REGISTERED_PHONE));
+    awaitQueuedTasks();
+    String sent = flow.lastSmsCode(REGISTERED_PHONE);
+    jdbcTemplate.update("UPDATE app_user SET phone_verified_at = NULL WHERE id = ?", user.getId());
+
+    for (int i = 0; i < 2; i++) {
+      rateLimiter.reset(AuthRateLimits.PHONE_SEND_INTERVAL, REGISTERED_PHONE);
+      rateLimiter.reset(AuthRateLimits.PHONE_SEND_INTERVAL, UNKNOWN_PHONE);
+      perform(PHONE_VERIFICATION, phoneBody(REGISTERED_PHONE));
+      perform(PHONE_VERIFICATION, phoneBody(UNKNOWN_PHONE));
+      awaitQueuedTasks();
+      assertThat(
+              perform(PHONE_VERIFICATION + "/verify", verifyBody(UNKNOWN_PHONE, "000000"))
+                  .getContentAsString())
+          .contains("\"remainingAttempts\":4");
+    }
+
+    assertThat(smsSender.sent()).hasSize(1);
+    assertThat(
+            perform(PHONE_VERIFICATION + "/verify", verifyBody(REGISTERED_PHONE, sent)).getStatus())
         .isEqualTo(200);
   }
 }

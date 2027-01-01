@@ -50,6 +50,7 @@ public class PhoneVerificationService {
   private static final String FIELD_ATTEMPTS = "attempts";
   private static final String FIELD_ISSUED_AT = "issuedAt";
   private static final String FIELD_USER_ID = "userId";
+  private static final String FIELD_UNSENT = "unsent";
   private static final DateTimeFormatter EXPIRY = DateTimeFormatter.ofPattern("HH:mm");
 
   private final StringRedisTemplate redis;
@@ -134,8 +135,11 @@ public class PhoneVerificationService {
 
   private void sendNewCode(
       Long currentUserId, String phone, PhoneVerificationPurpose purpose, boolean deliver) {
-    String code = tokenGenerator.numericCode(6);
     String key = key(phone, purpose);
+    if (!deliver && holdsSentCode(key)) {
+      return;
+    }
+    String code = tokenGenerator.numericCode(6);
     redis.delete(key);
     Map<String, String> state = new HashMap<>();
     state.put(FIELD_CODE_HASH, codeHash(phone, code));
@@ -145,11 +149,20 @@ public class PhoneVerificationService {
     if (purpose == PhoneVerificationPurpose.CHANGE) {
       state.put(FIELD_USER_ID, String.valueOf(currentUserId));
     }
+    if (!deliver) {
+      state.put(FIELD_UNSENT, "1");
+    }
     redis.opsForHash().putAll(key, state);
     redis.expire(key, RETENTION);
     if (deliver) {
       sendCode(phone, code, issuedAt);
     }
+  }
+
+  private boolean holdsSentCode(String key) {
+    Map<Object, Object> state = redis.opsForHash().entries(key);
+    String issuedAt = (String) state.get(FIELD_ISSUED_AT);
+    return issuedAt != null && !state.containsKey(FIELD_UNSENT) && !isExpired(issuedAt);
   }
 
   private boolean isExpired(String issuedAt) {

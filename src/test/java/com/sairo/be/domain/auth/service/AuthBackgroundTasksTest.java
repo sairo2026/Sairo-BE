@@ -179,45 +179,95 @@ class AuthBackgroundTasksTest {
   }
 
   @Test
-  void 종료를_시작하면_잡아_둔_자리의_일까지_마치고_새_일은_받지_않으며_다시_시작하면_받는다() throws Exception {
-    var tasks = new AuthBackgroundTasks("async");
+  void 종료를_시작하면_자리만_잡아_둔_요청도_시작하지_않고_거절하며_다시_시작하면_받는다(CapturedOutput output) {
+    var tasks = new AuthBackgroundTasks("async", LONG, LONG, LONG);
     AtomicInteger done = new AtomicInteger();
-    AuthBackgroundTasks.Slot reserved = tasks.reserve();
-    Thread stopping = new Thread(tasks::stop);
-    stopping.start();
-    await().atMost(Duration.ofSeconds(10)).until(() -> !tasks.isRunning());
+    try (AuthBackgroundTasks.Slot reserved = tasks.reserve()) {
+      tasks.stop();
 
-    assertRateLimited(tasks::reserve);
-    reserved.run("late", done::incrementAndGet);
-    reserved.close();
-    stopping.join(10_000);
-    assertThat(stopping.isAlive()).isFalse();
-    assertThat(done).hasValue(1);
+      assertRateLimited(tasks::reserve);
+      assertRateLimited(() -> reserved.run("late", done::incrementAndGet));
+    }
+    assertThat(output).doesNotContain("AUTH_BACKGROUND_DROPPED");
 
     tasks.start();
     assertThat(tasks.isRunning()).isTrue();
     awaitEverySlot(tasks);
+    assertThat(done).hasValue(0);
+  }
+
+  @Test
+  void 종료_대기가_끝난_뒤에는_잡아_둔_자리로도_새_발송을_시작하지_않는다() {
+    var tasks = new AuthBackgroundTasks("async", LONG, Duration.ofMillis(300), LONG);
+    CountDownLatch release = new CountDownLatch(1);
+    AtomicInteger late = new AtomicInteger();
+    try (AuthBackgroundTasks.Slot reserved = tasks.reserve()) {
+      run(tasks, () -> awaitQuietly(release));
+      tasks.stop();
+
+      assertRateLimited(() -> reserved.run("late", late::incrementAndGet));
+    } finally {
+      release.countDown();
+    }
+    tasks.start();
+    awaitEverySlot(tasks);
+    assertThat(late).hasValue(0);
+  }
+
+  @Test
+  void 종료와_등록이_겹쳐도_받은_일은_종료가_끝나기_전에_모두_마친다() throws Exception {
+    for (int round = 0; round < 200; round++) {
+      var tasks = new AuthBackgroundTasks("async");
+      AtomicInteger accepted = new AtomicInteger();
+      AtomicInteger done = new AtomicInteger();
+      CountDownLatch ready = new CountDownLatch(1);
+      Thread request =
+          new Thread(
+              () -> {
+                ready.countDown();
+                while (tasks.isRunning()) {
+                  try {
+                    run(tasks, done::incrementAndGet);
+                    accepted.incrementAndGet();
+                  } catch (BusinessException refused) {
+                    Thread.yield();
+                  }
+                }
+              });
+      request.start();
+      ready.await();
+      tasks.stop();
+      int doneWhenStopped = done.get();
+      request.join(10_000);
+
+      assertThat(request.isAlive()).isFalse();
+      assertThat(accepted).hasValue(doneWhenStopped);
+    }
   }
 
   @Test
   void 제한시간을_넘긴_발송은_끊어서_자리를_돌려받고_오류를_남긴다(CapturedOutput output) {
     var tasks = new AuthBackgroundTasks("async", Duration.ofMillis(300), LONG, LONG);
     CountDownLatch never = new CountDownLatch(1);
-    for (int i = 0; i < AuthBackgroundTasks.CAPACITY; i++) {
-      run(
-          tasks,
-          () -> {
-            try {
-              never.await();
-            } catch (InterruptedException e) {
-              throw new IllegalStateException(e);
-            }
-          });
-    }
+    try {
+      for (int i = 0; i < AuthBackgroundTasks.CAPACITY; i++) {
+        run(
+            tasks,
+            () -> {
+              try {
+                never.await();
+              } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+              }
+            });
+      }
 
-    awaitEverySlot(tasks);
-    assertThat(output)
-        .contains("AUTH_BACKGROUND_TIMEOUT task=test", "AUTH_BACKGROUND_FAILED task=test");
+      awaitEverySlot(tasks);
+      assertThat(output)
+          .contains("AUTH_BACKGROUND_TIMEOUT task=test", "AUTH_BACKGROUND_FAILED task=test");
+    } finally {
+      never.countDown();
+    }
   }
 
   @Test

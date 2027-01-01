@@ -2,9 +2,9 @@ package com.sairo.be.domain.auth.service;
 
 import com.sairo.be.global.error.BusinessException;
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -34,7 +34,7 @@ public class AuthBackgroundTasks implements SmartLifecycle {
   private final Duration stopWait;
   private final Duration exhaustedAfter;
   private final Semaphore slots = new Semaphore(CAPACITY);
-  private final Set<Thread> running = ConcurrentHashMap.newKeySet();
+  private final Set<Thread> running = new HashSet<>();
   private volatile boolean stopping;
   private Long fullSince;
 
@@ -94,19 +94,17 @@ public class AuthBackgroundTasks implements SmartLifecycle {
       }
       Thread worker =
           Thread.ofPlatform().daemon().name("auth-background").unstarted(() -> work(name, task));
-      worker.start();
+      begin(worker);
       handedOver = true;
       CompletableFuture.delayedExecutor(taskLimit.toMillis(), TimeUnit.MILLISECONDS, Runnable::run)
           .execute(() -> cut(name, worker));
     }
 
     private void work(String name, Runnable task) {
-      running.add(Thread.currentThread());
       try {
         runGuarded(name, task);
       } finally {
-        running.remove(Thread.currentThread());
-        giveBack();
+        finish(Thread.currentThread(), this);
       }
     }
 
@@ -124,7 +122,29 @@ public class AuthBackgroundTasks implements SmartLifecycle {
     }
   }
 
-  private void cut(String name, Thread worker) {
+  private synchronized void begin(Thread worker) {
+    if (stopping) {
+      throw BusinessException.rateLimited(RETRY_AFTER_SECONDS);
+    }
+    running.add(worker);
+    boolean started = false;
+    try {
+      worker.start();
+      started = true;
+    } finally {
+      if (!started) {
+        running.remove(worker);
+      }
+    }
+  }
+
+  private synchronized void finish(Thread worker, Slot slot) {
+    slot.giveBack();
+    running.remove(worker);
+    notifyAll();
+  }
+
+  private synchronized void cut(String name, Thread worker) {
     if (running.contains(worker)) {
       log.error("AUTH_BACKGROUND_TIMEOUT task={} seconds={}", name, taskLimit.toSeconds());
       worker.interrupt();
@@ -140,7 +160,7 @@ public class AuthBackgroundTasks implements SmartLifecycle {
   }
 
   @Override
-  public void start() {
+  public synchronized void start() {
     stopping = false;
   }
 
@@ -160,18 +180,22 @@ public class AuthBackgroundTasks implements SmartLifecycle {
   }
 
   @Override
-  public void stop() {
+  public synchronized void stop() {
     stopping = true;
+    long deadline = System.nanoTime() + stopWait.toNanos();
     try {
-      if (slots.tryAcquire(CAPACITY, stopWait.toMillis(), TimeUnit.MILLISECONDS)) {
-        slots.release(CAPACITY);
-        return;
+      long left = stopWait.toNanos();
+      while (!running.isEmpty() && left > 0) {
+        TimeUnit.NANOSECONDS.timedWait(this, left);
+        left = deadline - System.nanoTime();
       }
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
     }
-    log.error("AUTH_BACKGROUND_DROPPED running={}", running.size());
-    running.forEach(Thread::interrupt);
+    if (!running.isEmpty()) {
+      log.error("AUTH_BACKGROUND_DROPPED running={}", running.size());
+      running.forEach(Thread::interrupt);
+    }
   }
 
   @Override
