@@ -1,5 +1,6 @@
 package com.sairo.be.domain.billing.repository;
 
+import com.sairo.be.domain.billing.service.FailureCategories;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Collection;
@@ -584,7 +585,7 @@ public class BillingQueryRepository {
       long subscriptionId, long officeId, Instant effectiveAt, long monthlyAmountWon) {}
 
   public static boolean hasLaunchRenewalConsent(JdbcClient jdbc, UUID contractId) {
-    return hasLaunchRenewalConsent(jdbc, contractId, null);
+    return hasLaunchRenewalConsent(jdbc, contractId, null, null);
   }
 
   public static boolean hasUnsettledLaunchRenewalConsent(JdbcClient jdbc, UUID contractId) {
@@ -606,7 +607,7 @@ public class BillingQueryRepository {
   }
 
   private static boolean hasLaunchRenewalConsent(
-      JdbcClient jdbc, UUID contractId, Long invoiceConsentId) {
+      JdbcClient jdbc, UUID contractId, Long invoiceConsentId, Instant issuedAt) {
     // 발행 전에는 철회를 포함한 최신 구매 동의를 보고, 발행 후에는 청구서에 고정한 전환 동의를 확인한다.
     return Boolean.TRUE.equals(
         jdbc.sql(
@@ -623,10 +624,11 @@ public class BillingQueryRepository {
                       AND m.role = 'OWNER' AND m.status = 'APPROVED'
                       AND card.billing_key_encrypted IS NOT NULL
                       AND card.billing_key_pg_environment = c.billing_key_environment
+                      AND (c.recorded_at >= card.billing_key_registered_at
+                           OR card.billing_key_registered_at > CAST(:issuedAt AS timestamptz))
                       AND (
                         c.purchase_consent_id = CAST(:invoiceConsent AS bigint)
                         OR (CAST(:invoiceConsent AS bigint) IS NULL
-                            AND c.recorded_at >= card.billing_key_registered_at
                             AND (SELECT x.agreed AND x.id = c.purchase_consent_id
                                    FROM subscription_purchase_consent x
                                   WHERE x.subscription_id = b.subscription_id
@@ -644,6 +646,10 @@ public class BillingQueryRepository {
             .param("contract", contractId)
             .param("statementPrefix", LAUNCH_RENEWAL_STATEMENT_PREFIX)
             .param("invoiceConsent", invoiceConsentId)
+            .param(
+                "issuedAt",
+                issuedAt == null ? null : java.sql.Timestamp.from(issuedAt),
+                java.sql.Types.TIMESTAMP)
             .query(Boolean.class)
             .single());
   }
@@ -654,41 +660,38 @@ public class BillingQueryRepository {
         .isPresent();
   }
 
+  public boolean launchRenewalUnsettled(long officeId, Instant periodStart) {
+    return findUnsettledLaunchRenewal(officeId, periodStart).isPresent();
+  }
+
+  public boolean consentNamesAnotherBillingDay(Long purchaseConsentId, Instant anchor) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (
+                SELECT FROM billing_flat_rate_paid_consent c
+                JOIN billing_launch_paid_promotion_benefit b ON b.contract_id = c.contract_id
+                 WHERE c.purchase_consent_id = :consent
+                   AND c.statement_version = 'LAUNCH_RENEWAL_CONSENT_V2'
+                   AND extract(day FROM b.paid_period_starts_at AT TIME ZONE 'Asia/Seoul')
+                       <> extract(day FROM CAST(:anchor AS timestamptz) AT TIME ZONE 'Asia/Seoul'))
+            """)
+        .param("consent", purchaseConsentId)
+        .param("anchor", java.sql.Timestamp.from(anchor))
+        .query(Boolean.class)
+        .single();
+  }
+
   public boolean launchRenewalInvoiceProofMissing(
-      long officeId, Instant periodStart, Long purchaseConsentId) {
+      long officeId, Instant periodStart, Long purchaseConsentId, Instant issuedAt) {
     return findUnsettledLaunchRenewal(officeId, periodStart)
         .filter(
             terms ->
                 purchaseConsentId == null
-                    || !hasLaunchRenewalConsent(jdbcClient, terms.contractId(), purchaseConsentId))
+                    || !hasLaunchRenewalConsent(
+                        jdbcClient, terms.contractId(), purchaseConsentId, issuedAt))
         .isPresent();
   }
-
-  public boolean launchRenewalPaymentRefused(long officeId, Instant now) {
-    Optional<UnpaidInvoice> unpaid =
-        jdbcClient
-            .sql(
-                """
-                SELECT billing_period_start, purchase_consent_id
-                  FROM billing_invoice
-                 WHERE office_id = :office AND invoice_kind = 'SUBSCRIPTION'
-                   AND status IN ('UNBILLED', 'FAILED')
-                 ORDER BY billing_period_end DESC LIMIT 1
-                """)
-            .param("office", officeId)
-            .query(
-                (rs, n) ->
-                    new UnpaidInvoice(
-                        rs.getTimestamp("billing_period_start").toInstant(),
-                        rs.getObject("purchase_consent_id", Long.class)))
-            .optional();
-    return unpaid.isPresent()
-        ? launchRenewalInvoiceProofMissing(
-            officeId, unpaid.get().periodStart(), unpaid.get().purchaseConsentId())
-        : launchRenewalConsentMissing(officeId, now);
-  }
-
-  private record UnpaidInvoice(Instant periodStart, Long purchaseConsentId) {}
 
   private Optional<LaunchPaidPromotionTerms> findUnsettledLaunchRenewal(
       long officeId, Instant periodStart) {
@@ -859,12 +862,15 @@ public class BillingQueryRepository {
             """
             SELECT i.id, i.status, i.next_retry_at,
                    (SELECT a.failure_category FROM billing_charge_attempt a
-                    WHERE a.invoice_id = i.id ORDER BY a.attempt_no DESC LIMIT 1) AS failure_category
+                    WHERE a.invoice_id = i.id
+                      AND a.failure_reason IS DISTINCT FROM CAST(:notSent AS text)
+                    ORDER BY a.attempt_no DESC LIMIT 1) AS failure_category
             FROM billing_invoice i
             WHERE i.office_id = :officeId
             ORDER BY i.billing_period_end DESC, i.id DESC LIMIT 1
             """)
         .param("officeId", officeId)
+        .param("notSent", FailureCategories.NOT_SENT)
         .query(
             (rs, n) ->
                 new LatestInvoiceRow(
