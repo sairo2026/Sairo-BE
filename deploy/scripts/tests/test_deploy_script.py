@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -49,6 +50,7 @@ esac
 DOCKER_STUB = """#!/usr/bin/env bash
 echo "IMAGE_TAG=${IMAGE_TAG:-} $*" >> "${STUB_DIR}/docker.log"
 if [ "$1" = "login" ]; then cat > /dev/null; exit 0; fi
+if [ -f "${STUB_DIR}/docker-hook" ]; then . "${STUB_DIR}/docker-hook"; fi
 case "$*" in
   *" ps -q api"*)
     if [ ! -f "${STUB_DIR}/no-runtime-container" ]; then echo "stub-container-${*: -1}"; fi ;;
@@ -305,14 +307,16 @@ case "${url}" in
       down)
         if [ -f "${STUB_DIR}/uptime-when-down" ]; then cp "${STUB_DIR}/uptime-when-down" "${SAIRO_PROC_DIR}/uptime"; fi
         exit 28 ;;
-      skewed | garbled | undated)
+      skewed | garbled | undated | skewed-cut | dated-cut)
         case "$(head -n 1 "${schedule}")" in
-          skewed) LC_ALL=C date -u -d "@$(( $(cat "${STUB_DIR}/clock-epoch") + 61 ))" '+Date: %a, %d %b %Y %H:%M:%S GMT' ;;
+          dated-cut) LC_ALL=C date -u -d "@$(cat "${STUB_DIR}/clock-epoch")" '+Date: %a, %d %b %Y %H:%M:%S GMT' ;;
+          skewed | skewed-cut) LC_ALL=C date -u -d "@$(( $(cat "${STUB_DIR}/clock-epoch") + 61 ))" '+Date: %a, %d %b %Y %H:%M:%S GMT' ;;
           garbled) echo "Date: not a time" ;;
           undated) echo "HTTP/1.1 200 OK" ;;
         esac
+        case "$(head -n 1 "${schedule}")" in *-cut) status=28 ;; *) status=0 ;; esac
         if [ "$(wc -l < "${schedule}")" -gt 1 ]; then sed -i 1d "${schedule}"; fi
-        exit 0 ;;
+        exit "${status}" ;;
     esac
     head -n 1 "${schedule}" > "${STUB_DIR}/clock-epoch"
     if [ "$(wc -l < "${schedule}")" -gt 1 ]; then sed -i 1d "${schedule}"; fi
@@ -5105,7 +5109,7 @@ class DeployScriptTests(unittest.TestCase):
         return step
 
     def test_next_release_never_returns_to_a_pair_older_than_the_database(self):
-        for name in ("older", "label unreadable", "last good missing", "last good empty"):
+        for name in ("older", "label unreadable", "last good missing", "last good empty", "floor missing"):
             with self.subTest(name=name):
                 self.reset_run_state()
                 self.first_step_cut_with_the_oldest_pair_running()
@@ -5115,6 +5119,8 @@ class DeployScriptTests(unittest.TestCase):
                     (self.deploy_dir / "last-good-tag").unlink()
                 elif name == "last good empty":
                     (self.deploy_dir / "last-good-tag").write_text("", encoding="utf-8")
+                elif name == "floor missing":
+                    (self.deploy_dir / "minimum-runtime-schema").unlink()
 
                 result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
 
@@ -5122,7 +5128,7 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertIn("is not confirmed to support the current database and is not used", result.stderr)
                 self.assertIn("the live route is ambiguous", result.stderr)
                 self.assertEqual((self.reloads(), self.started(), self.stopped()), ([], [], []))
-                self.assertNotIn("run --rm migrate", self.docker_log())
+                self.assertFalse((self.stub / "migrated").exists())
                 self.assertEqual(self.upstream_port(), "8081")
                 self.assertIn("127.0.0.1:8083 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
 
@@ -5311,6 +5317,7 @@ class DeployScriptTests(unittest.TestCase):
             "gone": 'rm -f "${STUB_DIR}/running-api"',
             "other image": f'echo {NEW_TAG} > "${{STUB_DIR}}/running-api-ops"',
             "not ready": 'echo 8082 > "${STUB_DIR}/not-ready"',
+            "cannot be read": 'touch "${STUB_DIR}/inspect-hangs"',
         }
         for name, change in changes.items():
             with self.subTest(name=name):
@@ -5325,7 +5332,9 @@ class DeployScriptTests(unittest.TestCase):
                 result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
 
                 self.assertEqual(result.returncode, 1)
-                self.assertIn("changed or are not healthy after the waits", result.stderr)
+                self.assertIn(
+                    "could not be read after the waits" if name == "cannot be read" else "changed or are not healthy after the waits",
+                    result.stderr)
                 self.assertNotIn("SPRING_FLYWAY_INIT_SQLS", self.docker_log())
                 self.assertFalse((self.deploy_dir / "minimum-runtime-schema").exists())
                 self.assertFalse((self.deploy_dir / "pending-split-schema").exists())
@@ -5387,7 +5396,6 @@ class DeployScriptTests(unittest.TestCase):
             "operator health down": 'echo 8083 > "${STUB_DIR}/health-down"',
             "operator gone": 'rm -f "${STUB_DIR}/running-api-ops-alt"',
             "other image": 'echo ' + "c" * 40 + ' > "${STUB_DIR}/running-api-alt"',
-            "identity never answers": 'touch "${STUB_DIR}/inspect-hangs"',
         }
         for name, change in changes.items():
             with self.subTest(name=name):
@@ -5405,6 +5413,154 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertEqual(self.reloads_around_starts(), [1, 0, 0])
                 self.assertEqual(self.upstream_port(), "8080")
                 self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+
+    HANGING_IDENTITY = 'case "$*" in "inspect --format {{.Config.Image}} {{.Image}} "*) exec /bin/sleep 60 ;; esac\n'
+
+    def hook(self, condition, action):
+        (self.stub / "docker-hook").write_text(f"if {condition}; then\n{action}\nfi\n", encoding="utf-8", newline="\n")
+
+    def assert_quick(self, started):
+        self.assertLess(time.monotonic() - started, 50)
+
+    def test_new_pair_that_cannot_be_read_is_left_running(self):
+        for name in ("first read", "after the payment wait"):
+            for member_runs in (True, False):
+                with self.subTest(name=name, member_runs=member_runs):
+                    self.reset_run_state()
+                    self.split_ready()
+                    if not member_runs:
+                        (self.stub / "running-api").unlink()
+                    if name == "first read":
+                        self.hook('[ -f "${STUB_DIR}/running-api-alt" ]', self.HANGING_IDENTITY)
+                    else:
+                        (self.stub / "payment-changes").write_text(
+                            'if [ -f "${STUB_DIR}/running-api-alt" ]; then touch "${STUB_DIR}/inspect-hangs"; fi\n',
+                            encoding="utf-8", newline="\n")
+                    started = time.monotonic()
+
+                    result = self.run_deploy()
+
+                    self.assert_quick(started)
+                    self.assertEqual(result.returncode, 3, result.stderr)
+                    self.assertIn("api-alt and api-ops-alt could not be read, refusing route change and leaving both running", result.stderr)
+                    self.assertEqual(self.stopped(), [])
+                    self.assertEqual(self.reloads_around_starts(), [1, 1, 1] if member_runs else [1, 0, 0])
+                    self.assertEqual(self.upstream_port(), "8080")
+                    self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+                    self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+
+    def test_serving_pair_that_cannot_be_read_stops_the_release_before_any_switch(self):
+        self.split_ready()
+        self.hook('[ -f "${STUB_DIR}/running-api-ops-alt" ]', self.HANGING_IDENTITY)
+        started = time.monotonic()
+
+        result = self.run_deploy()
+
+        self.assert_quick(started)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("api-ops-alt is left running without traffic", result.stderr)
+        self.assertEqual(self.started(), ["api-ops-alt"])
+        self.assertEqual(self.reloads_around_starts(), [1, 0])
+        self.assertEqual(self.stopped(), [])
+        self.assertFalse((self.deploy_dir / "earlier-good-pair").exists())
+        self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+        (self.stub / "docker-hook").unlink()
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read("earlier-good-pair"), "stub-api stub-api-ops")
+        self.assertEqual(self.stopped(), [["api-ops-alt"], ["api"], ["api-ops"]])
+        self.assertEqual(self.read("last-good-tag"), NEW_TAG)
+
+    def test_returned_pair_that_cannot_be_read_stops_nothing(self):
+        self.split_ready()
+        (self.stub / "fail-after-member-switch").write_text(":8081\n", encoding="utf-8")
+        self.hook('[ "$(grep -c "^NGINX reload" "${STUB_DIR}/docker.log")" -ge 4 ]', self.HANGING_IDENTITY)
+        started = time.monotonic()
+
+        result = self.run_deploy()
+
+        self.assert_quick(started)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("nginx routes every path back to api and api-ops", result.stderr)
+        self.assertIn("serve again but could not be read, no instance is stopped", result.stderr)
+        self.assertEqual(self.stopped(), [])
+        self.assertEqual(self.upstream_port(), "8080")
+        self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+
+    def test_waiting_instance_stays_when_a_read_fails_after_the_route_is_confirmed(self):
+        for name in ("no complete pair", "complete pair"):
+            with self.subTest(name=name):
+                self.reset_run_state()
+                if name == "complete pair":
+                    self.split_ready()
+                    (self.stub / "running-api-ops-alt").write_text(NEW_TAG + "\n", encoding="utf-8")
+                else:
+                    self.interrupted_repair("api-ops-alt")
+                self.hook('grep -q "^NGINX reload" "${STUB_DIR}/docker.log"', self.HANGING_IDENTITY)
+                started = time.monotonic()
+
+                result = self.run_deploy()
+
+                self.assert_quick(started)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("the routed instances could not be read, no waiting instance is stopped", result.stderr)
+                self.assertEqual((len(self.reloads()), self.started(), self.stopped()), (1, [], []))
+                self.assertFalse((self.stub / "migrated").exists())
+
+    def test_recorded_pair_that_cannot_be_read_is_not_replaced_by_an_older_one(self):
+        for name in ("identity of the release", "instance"):
+            with self.subTest(name=name):
+                self.reset_run_state()
+                self.cut_after_switch()
+                (self.stub / "probe-fail").write_text("8081", encoding="utf-8")
+                (self.deploy_dir / "earlier-good-pair").write_text("stub-api stub-api-ops\n", encoding="utf-8")
+                if name == "instance":
+                    (self.stub / "image-id-changes").write_text(
+                        'echo 0 > "${STUB_DIR}/inspect-answers-stub-api"\n', encoding="utf-8", newline="\n")
+                    message = "the recorded instances could not be read"
+                else:
+                    (self.stub / "image-id-changes").write_text("exec /bin/sleep 60\n", encoding="utf-8", newline="\n")
+                    message = f"the identity of {OLD_TAG} could not be read"
+                started = time.monotonic()
+
+                result = self.run_deploy(tag=NEW_TAG)
+
+                self.assert_quick(started)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertEqual((self.reloads(), self.started(), self.stopped()), ([], [], []))
+
+    def test_name_lookup_that_never_answers_stops_no_instance(self):
+        self.split_ready()
+        (self.stub / "running-api-alt").write_text(NEW_TAG + "\n", encoding="utf-8")
+        self.hook('[[ "$*" == *"{{.Config.Hostname}}"* ]]', "exec /bin/sleep 60")
+        started = time.monotonic()
+
+        result = self.run_deploy()
+
+        self.assert_quick(started)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("api-alt is left running", result.stderr)
+        self.assertEqual((self.started(), self.stopped()), ([], []))
+
+    def test_terms_label_lookup_that_never_answers_changes_nothing(self):
+        self.first_step_cut_with_the_oldest_pair_running()
+        for service in ("api", "api-alt", "api-ops", "api-ops-alt"):
+            (self.stub / f"running-{service}").write_text(OLD_TAG + "\n", encoding="utf-8")
+            (self.stub / f"image-id-stub-{service}").unlink(missing_ok=True)
+        (self.stub / "flyway-version").write_text("167\n", encoding="utf-8")
+        self.hook('[[ "$*" == "inspect "*tos-1-2-notice-guard* ]]', "exec /bin/sleep 60")
+        started = time.monotonic()
+
+        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assert_quick(started)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("tos-1-2-notice-guard", self.docker_log())
+        self.assertEqual(self.started(), [])
+        self.assertFalse((self.stub / "migrated").exists())
 
     def test_pair_with_a_failing_overall_health_is_neither_recorded_nor_chosen(self):
         self.split_ready()
@@ -5451,7 +5607,8 @@ class DeployScriptTests(unittest.TestCase):
         for clock, before, later, back in (("down", 1000, 1000, True), ("down", 1000, 7300, True), ("down", 1000, 7380, False),
                                            ("down", 1000, 900, False), ("down", None, 1000, False), ("skewed", 1000, 1000, False),
                                            ("skewed\ndown", 1000, 1000, False), ("garbled\ndown", 1000, 1000, False),
-                                           ("undated\ndown", 1000, 1000, False)):
+                                           ("undated\ndown", 1000, 1000, False), ("skewed-cut", 1000, 1000, False),
+                                           ("dated-cut\ndown", 1000, 1000, False)):
             with self.subTest(clock=clock, before=before, later=later):
                 self.reset_run_state()
                 self.split_ready()
@@ -5784,6 +5941,8 @@ class DeployScriptTests(unittest.TestCase):
         phase = seconds(r"timeout-per-shutdown-phase: (\d+)s", settings)
         grace = seconds(r"stop_grace_period: (\d+)s", compose)
         idle = seconds(r"idle_in_transaction_session_timeout = '(\d+)s'", script)
+        statement = seconds(r"SET LOCAL statement_timeout = '(\d+)s'; LOCK TABLE", script)
+        self.assertLess(statement, 45)
         hold = seconds(r"DB_QUERY_LIMIT_SECONDS=(\d+) db_split_query", script)
         stopping = seconds(r'require_change_window (\d+) "stopping', script)
         answers = 45 + 15 + 3 + 15

@@ -105,6 +105,21 @@ outcome=0
 stop_without_new_jobs busy-service "'hold-host'" || outcome=$?
 [[ $outcome == 1 && $stops == 1 ]]
 [[ $(as_role boundary_migrator isolated-migrator -c "WITH gone AS (DELETE FROM public.shedlock WHERE name = 'hold-probe' RETURNING 1) SELECT count(*) FROM gone") == 1 ]]
+as_role boundary_migrator isolated-migrator -c "BEGIN" \
+    -c "LOCK TABLE public.import_row_result IN ACCESS EXCLUSIVE MODE" -c "SELECT pg_sleep(60)" -c "COMMIT" >/dev/null &
+locker=$!
+sleep 4
+started=$SECONDS
+outcome=0
+stop_without_new_jobs blocked-read "'hold-host'" || outcome=$?
+waited=$((SECONDS - started))
+[[ $outcome == 1 && $stops == 1 ]]
+(( waited >= 28 && waited < 42 ))
+[[ $(as_role boundary_migrator isolated-migrator -c "SELECT count(*) FROM pg_locks
+    WHERE relation = 'public.shedlock'::regclass AND mode = 'ShareRowExclusiveLock'") == 0 ]]
+kill -0 "$locker"
+echo "HOLD_RELEASED a blocked read gave the job tables back after ${waited}s"
+wait "$locker"
 as_role boundary_migrator isolated-migrator -c "INSERT INTO public.system_job_run
     VALUES ('import-support-payment', 'SUCCESS', now()), ('other-job', 'RUNNING', now()),
            ('import-support-payment', 'RUNNING', now() - interval '3 hours')"
