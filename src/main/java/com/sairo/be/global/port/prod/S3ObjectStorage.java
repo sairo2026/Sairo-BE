@@ -30,7 +30,7 @@ import software.amazon.awssdk.services.s3.presigner.model.PresignedGetObjectRequ
 @Profile("prod")
 class S3ObjectStorage implements ObjectStorage {
   static final String NO_STORE = "private, no-store";
-  static final Duration PUT_TIMEOUT = Duration.ofMinutes(10);
+  static final Duration PUT_TIMEOUT = Duration.ofSeconds(60);
 
   private final S3Client client;
   private final S3Presigner presigner;
