@@ -2,7 +2,10 @@ package com.sairo.be.domain.billing.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.HeldChargeOrders;
@@ -10,12 +13,18 @@ import com.sairo.be.domain.billing.service.BillingChargeService;
 import com.sairo.be.domain.billing.service.BillingJobService;
 import com.sairo.be.domain.billing.service.CancellationService;
 import com.sairo.be.domain.billing.service.DirectPaymentService;
+import com.sairo.be.domain.billing.service.LiveChargingGuard;
 import com.sairo.be.domain.billing.service.ReconciliationAlertService;
 import com.sairo.be.domain.ops.dto.request.OpsBillingRequests.ReconciliationResolveRequest;
 import com.sairo.be.domain.ops.dto.response.OpsBillingResponses.ReconciliationItem;
 import com.sairo.be.domain.ops.service.OpsBillingService;
 import com.sairo.be.global.error.BusinessException;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.PaymentGateway;
+import com.sairo.be.global.port.PaymentGateway.PaymentResult;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
+import com.sairo.be.global.port.PaymentGateway.TransactionSnapshot;
+import com.sairo.be.global.port.stub.StubPaymentGateway;
 import com.sairo.be.global.security.StepUpState;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.PageQuery;
@@ -33,16 +42,25 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
 class CancelledWhilePayingIntegrationTest extends PaymentTestBase {
 
   private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
+
+  private static final PaymentResult PARTLY_CANCELLED =
+      new PaymentResult(PaymentStatus.VERIFYING, null, PaymentGateway.PARTIAL_CANCELED);
+  private static final TransactionSnapshot TEN_THOUSAND_CANCELLED =
+      new TransactionSnapshot(PaymentStatus.SUCCEEDED, 39_900L, 10_000L);
 
   @Autowired private OpsBillingService opsBilling;
   @Autowired private BillingQueryRepository queries;
@@ -54,7 +72,9 @@ class CancelledWhilePayingIntegrationTest extends PaymentTestBase {
   @Autowired private HeldChargeOrders heldOrders;
   @Autowired private ReconciliationAlertService alerts;
   @Autowired private TransactionTemplate transactionTemplate;
+  @Autowired private LiveChargingGuard guard;
   @MockitoSpyBean private AdvisoryLock locks;
+  @MockitoSpyBean private StubPaymentGateway gateway;
 
   @Test
   void 결과를_모르는_첫_결제를_두고_해지하면_승인돼도_되살리지_않고_전액_환불을_접수만_한다() {
@@ -265,6 +285,160 @@ class CancelledWhilePayingIntegrationTest extends PaymentTestBase {
     assertThat(openIncidents(ready)).isEqualTo(1);
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"DONE", "PARTIAL_CANCELED", "CANCELED"})
+  void 해지_뒤_닫은_주문에서_찾은_승인은_보류로만_남기고_환불은_다음_주기의_조회_결과를_따른다(String nextFound) {
+    Ready ready = releasedAfterCancellation();
+    String order = firstOrder();
+    paymentGateway.recordApproval(order, "late-payment-key", 39_900);
+
+    jobs.runReconciliation();
+
+    assertOnlyHeld(ready, 39_900);
+
+    switch (nextFound) {
+      case "PARTIAL_CANCELED" -> {
+        doReturn(PARTLY_CANCELLED).when(gateway).inquire(any(), anyLong());
+        doReturn(TEN_THOUSAND_CANCELLED).when(gateway).lookup(any());
+      }
+      case "CANCELED" -> paymentGateway.recordCanceledApproval(order, 39_900);
+      default -> assertThat(nextFound).isEqualTo("DONE");
+    }
+    jobs.runReconciliation();
+    jobs.runReconciliation();
+
+    switch (nextFound) {
+      case "PARTIAL_CANCELED" -> assertOnlyHeld(ready, 29_900);
+      case "CANCELED" -> assertClosedWithoutRefund(ready);
+      default -> {
+        assertEndedWithFullRefundReceived(ready);
+        assertThat(heldOrders.all()).isEmpty();
+      }
+    }
+  }
+
+  @Test
+  void 승인_응답이_늦게_오는_사이_다른_작업이_일부_취소를_확인했으면_환불을_접수하지_않는다() {
+    Ready ready = releasedAfterCancellation();
+    paymentGateway.recordApproval(firstOrder(), "late-payment-key", 39_900);
+    AtomicInteger inquiries = new AtomicInteger();
+    doReturn(TEN_THOUSAND_CANCELLED).when(gateway).lookup(any());
+    doAnswer(
+            call -> {
+              if (inquiries.incrementAndGet() > 1) {
+                return PARTLY_CANCELLED;
+              }
+              CompletableFuture.runAsync(charges::reconcileHeldOrders).join();
+              return call.callRealMethod();
+            })
+        .when(gateway)
+        .inquire(any(), anyLong());
+
+    charges.reconcileHeldOrders();
+
+    assertThat(inquiries).hasValue(2);
+    assertThat(count("refund_request")).isZero();
+    jobs.runReconciliation();
+    assertOnlyHeld(ready, 29_900);
+  }
+
+  @Test
+  void 먼저_물은_작업이_전액_취소를_확인하면_그사이_찾은_승인의_환불을_접수하지_않고_다음_주기에_보류를_닫는다() {
+    Ready ready = releasedAfterCancellation();
+    String order = firstOrder();
+    paymentGateway.recordApproval(order, "late-payment-key", 39_900);
+    AtomicBoolean first = new AtomicBoolean();
+    doAnswer(
+            call -> {
+              if (first.compareAndSet(false, true)) {
+                CompletableFuture.runAsync(charges::reconcileHeldOrders).join();
+                paymentGateway.recordCanceledApproval(order, 39_900);
+              }
+              return call.callRealMethod();
+            })
+        .when(gateway)
+        .inquire(any(), anyLong());
+
+    charges.reconcileHeldOrders();
+
+    assertThat(count("refund_request")).isZero();
+    jobs.runReconciliation();
+    assertClosedWithoutRefund(ready);
+  }
+
+  @Test
+  void 해지_뒤_다시_결제하려다_옛_주문의_승인을_찾으면_보내지_않고_다음_주기에_환불을_접수한다() {
+    Ready ready = releasedAfterCancellation();
+    consentAgain(ready);
+    paymentGateway.recordApproval(firstOrder(), "late-payment-key", 39_900);
+
+    assertThatThrownBy(() -> payments.retryPayment(ready.owner().principal()))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_VERIFYING));
+
+    assertOnlyHeld(ready, 39_900);
+    assertNewInvoiceNotSent();
+    jobs.runReconciliation();
+    jobs.runReconciliation();
+    assertEndedWithFullRefundReceived(ready);
+    assertNewInvoiceNotSent();
+  }
+
+  @Test
+  void 자동_청구가_멈춰_있어도_해지_뒤_찾은_승인의_환불을_다음_주기에_접수한다() {
+    Ready ready = releasedAfterCancellation();
+    paymentGateway.recordApproval(firstOrder(), "late-payment-key", 39_900);
+    Object liveKey = ReflectionTestUtils.getField(guard, "liveKey");
+    ReflectionTestUtils.setField(guard, "liveKey", true);
+    try {
+      assertThat(guard.canRunScheduledCharges()).isFalse();
+      jobs.runAll(Instant.now());
+      assertOnlyHeld(ready, 39_900);
+      jobs.runAll(Instant.now());
+    } finally {
+      ReflectionTestUtils.setField(guard, "liveKey", liveKey);
+    }
+
+    assertEndedWithFullRefundReceived(ready);
+    assertThat(heldOrders.all()).isEmpty();
+  }
+
+  private void assertOnlyHeld(Ready ready, long amount) {
+    assertThat(count("refund_request")).isZero();
+    assertThat(firstOrderInvoiceStatus()).isEqualTo("CANCELLED");
+    assertThat(status(ready)).isEqualTo("ENDED");
+    assertThat(heldOrders.all()).singleElement().matches(HeldChargeOrders.Order::approvalRecorded);
+    assertThat(
+            heldOrders.latestOpenApproval(firstOrder()).map(HeldChargeOrders.OpenApproval::amount))
+        .contains(amount);
+  }
+
+  private void assertClosedWithoutRefund(Ready ready) {
+    assertThat(count("refund_request")).isZero();
+    assertThat(heldOrders.all()).isEmpty();
+    assertThat(firstOrderInvoiceStatus()).isEqualTo("CANCELLED");
+    assertThat(status(ready)).isEqualTo("ENDED");
+  }
+
+  private String firstOrderInvoiceStatus() {
+    return jdbcTemplate.queryForObject(
+        "SELECT i.status FROM billing_invoice i"
+            + " JOIN billing_charge_attempt a ON a.invoice_id = i.id WHERE a.pg_order_id = ?",
+        String.class,
+        firstOrder());
+  }
+
+  private void assertNewInvoiceNotSent() {
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT i.status FROM billing_invoice i WHERE NOT EXISTS (SELECT 1 FROM"
+                    + " billing_charge_attempt a WHERE a.invoice_id = i.id)",
+                String.class))
+        .containsExactly("UNBILLED");
+  }
+
   @Test
   void 환불_접수를_저장하지_못하면_승인을_보류로_남기고_다음_점검에서_한_번만_접수한다() {
     Ready ready = releasedAfterCancellation();
@@ -273,6 +447,7 @@ class CancelledWhilePayingIntegrationTest extends PaymentTestBase {
         "ALTER TABLE refund_request ADD CONSTRAINT refuse_late_refund"
             + " CHECK (reason_code <> 'LATE_APPROVAL') NOT VALID");
     try {
+      jobs.runReconciliation();
       jobs.runReconciliation();
     } finally {
       jdbcTemplate.execute("ALTER TABLE refund_request DROP CONSTRAINT refuse_late_refund");
@@ -626,7 +801,7 @@ class CancelledWhilePayingIntegrationTest extends PaymentTestBase {
         .containsEntry("status", "RECEIVED")
         .containsEntry("reason_code", "LATE_APPROVAL")
         .containsEntry("refund_amount", 39_900L);
-    assertThat(invoice(ready)).containsEntry("status", "PAID");
+    assertThat(firstOrderInvoiceStatus()).isEqualTo("PAID");
     assertThat(paymentGateway.cancels()).isEmpty();
     assertThat(
             jdbcTemplate.queryForObject(

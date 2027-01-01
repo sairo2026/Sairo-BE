@@ -27,6 +27,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.json.JsonMapper;
 
 class TossPaymentGatewayTest {
@@ -691,6 +693,20 @@ class TossPaymentGatewayTest {
     assertThat(snapshot.cancelledAmount()).isEqualTo(39_900L);
     assertThat(snapshot.cancels()).containsExactly(new CancelRecord(39_900L, "tx_9"));
     assertThat(snapshot.lastCancelTransactionKey()).isEqualTo("tx_9");
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      nullValues = "없음",
+      value = {"CANCELED,없음", "PARTIAL_CANCELED,없음", "DONE,0"})
+  void 대사_조회는_취소된_결제의_잔액이_응답에_없으면_취소액을_모른다고_알린다(String status, Long cancelled) {
+    respond(200, "{\"paymentKey\":\"pk_1\",\"status\":\"" + status + "\",\"totalAmount\":39900}");
+
+    TransactionSnapshot snapshot = gateway.lookup("order-000001");
+
+    assertThat(snapshot.status()).isEqualTo(PaymentStatus.SUCCEEDED);
+    assertThat(snapshot.approvedAmount()).isEqualTo(39_900L);
+    assertThat(snapshot.cancelledAmount()).isEqualTo(cancelled);
   }
 
   @Test

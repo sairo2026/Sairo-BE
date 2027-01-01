@@ -10,11 +10,13 @@ import com.sairo.be.global.port.PgProvenance;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.TimeRules;
 import java.sql.Timestamp;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
@@ -40,6 +42,10 @@ public class BillingReconciliationService {
 
   static final int RETRY_FAILED_DAYS_MAX = 5;
 
+  private static final String INQUIRY_SUPERSEDED = "INQUIRY_SUPERSEDED";
+
+  private static final Duration INQUIRIES_REFRESHED_EVERY = Duration.ofMinutes(1);
+
   /** 조회 실패로 확인 중이 된 지난 대사 항목을 한 번에 다시 조회하는 상한이다. */
   static final int RECHECK_VERIFYING_MAX = 50;
 
@@ -49,6 +55,7 @@ public class BillingReconciliationService {
   private final TransactionTemplate transactionTemplate;
   private final AdvisoryLock advisoryLock;
   private final HeldChargeOrders heldOrders;
+  private final Clock clock;
 
   public BillingReconciliationService(
       JdbcClient jdbcClient,
@@ -56,13 +63,15 @@ public class BillingReconciliationService {
       SystemJobRunService jobRunService,
       TransactionTemplate transactionTemplate,
       AdvisoryLock advisoryLock,
-      HeldChargeOrders heldOrders) {
+      HeldChargeOrders heldOrders,
+      Clock clock) {
     this.jdbcClient = jdbcClient;
     this.paymentGatewayRouter = paymentGatewayRouter;
     this.jobRunService = jobRunService;
     this.transactionTemplate = transactionTemplate;
     this.advisoryLock = advisoryLock;
     this.heldOrders = heldOrders;
+    this.clock = clock;
   }
 
   /** 지금 시각 기준 KST 전일을 대사한다. 이미 끝난 영업일이면 아무것도 하지 않는다. */
@@ -144,32 +153,42 @@ public class BillingReconciliationService {
           Seen seen =
               new Seen(
                   new java.util.ArrayList<>(),
+                  new java.util.ArrayList<>(),
                   new java.util.HashSet<>(),
-                  new java.util.HashSet<>());
+                  new java.util.HashSet<>(),
+                  new AtomicReference<>(clock.instant()));
           List<Entry> entries = collectEntries(businessDate, seen);
-          return () -> {
-            recordEntries(businessDate, entries, seen);
-            seen.inquiries().forEach(heldOrders::inquiryFinished);
-          };
+          return () -> recordEntries(businessDate, entries, seen) ? null : INQUIRY_SUPERSEDED;
         });
   }
 
   private record Seen(
       List<HeldChargeOrders.Inquiry> inquiries,
+      List<HeldChargeOrders.Inquiry> latest,
       Set<String> fullyCancelled,
-      Set<Entry> listedOnly) {}
+      Set<Entry> listedOnly,
+      AtomicReference<Instant> refreshedAt) {}
 
-  private void recordEntries(LocalDate businessDate, List<Entry> entries, Seen seen) {
+  private boolean recordEntries(LocalDate businessDate, List<Entry> entries, Seen seen) {
     lockSubscriptions(
         entries.stream()
-            .filter(entry -> isApprovalOfFailedCharge(entry) || closesFailedCharge(entry))
+            .filter(entry -> isApprovalOfFailedCharge(entry) || isFailedChargeUnapproved(entry))
             .map(Entry::invoiceId)
             .distinct()
             .toList());
+    Set<String> inquiryGone =
+        entries.stream()
+            .filter(BillingReconciliationService::isApprovalOfFailedCharge)
+            .map(Entry::orderId)
+            .filter(orderId -> !isCancelledInFull(orderId, seen) && isInquiryGone(orderId, seen))
+            .collect(Collectors.toSet());
+    Set<String> superseded =
+        inquiryGone.stream()
+            .filter(orderId -> !isSettledOrHeld(orderId))
+            .collect(Collectors.toSet());
     for (Entry entry : entries) {
       if (isApprovalOfFailedCharge(entry)) {
-        if (seen.fullyCancelled().contains(entry.orderId())
-            && heldOrders.isReleased(entry.orderId())) {
+        if (inquiryGone.contains(entry.orderId()) || isCancelledInFull(entry.orderId(), seen)) {
           continue;
         }
         if (seen.listedOnly().contains(entry)) {
@@ -179,9 +198,59 @@ public class BillingReconciliationService {
           heldOrders.approvalFound(
               entry.orderId(), entry.invoiceId(), entry.officeId(), entry.pgAmount(), businessDate);
         }
-      } else if (!closesFailedCharge(entry) || !heldOrders.hasOpenApproval(entry.orderId())) {
+      } else if (superseded.isEmpty()
+          && (!isFailedChargeUnapproved(entry) || !heldOrders.hasOpenApproval(entry.orderId()))) {
         insert(businessDate, entry);
       }
+    }
+    seen.inquiries().stream()
+        .filter(inquiry -> !superseded.contains(inquiry.orderId()))
+        .forEach(heldOrders::inquiryFinished);
+    if (!superseded.isEmpty()) {
+      log.warn("대사하는 사이 조회 기록이 지워진 주문이 있어 찾은 승인만 남기고 대사를 다시 합니다. orderIds={}", superseded);
+    }
+    return superseded.isEmpty();
+  }
+
+  private boolean isCancelledInFull(String orderId, Seen seen) {
+    return seen.fullyCancelled().contains(orderId) && heldOrders.isReleased(orderId);
+  }
+
+  private boolean isInquiryGone(String orderId, Seen seen) {
+    return seen.latest().stream()
+        .filter(inquiry -> inquiry.orderId().equals(orderId))
+        .anyMatch(inquiry -> !heldOrders.isUnfinished(inquiry));
+  }
+
+  private boolean isSettledOrHeld(String orderId) {
+    return heldOrders.isSettledAsPaid(orderId) || heldOrders.hasOpenApproval(orderId);
+  }
+
+  private List<Entry> askedAgainWhereInquiryGone(List<Entry> entries, Seen seen) {
+    List<Entry> confirmed = new java.util.ArrayList<>(entries);
+    entries.stream()
+        .filter(BillingReconciliationService::isApprovalOfFailedCharge)
+        .map(Entry::orderId)
+        .distinct()
+        .filter(orderId -> isInquiryGone(orderId, seen) && !isSettledOrHeld(orderId))
+        .forEach(orderId -> askAgain(orderId, confirmed, seen));
+    return confirmed;
+  }
+
+  private void askAgain(String orderId, List<Entry> entries, Seen seen) {
+    ChargeRow charge = chargeByOrder(orderId);
+    if (charge == null || "SUCCESS".equals(charge.result())) {
+      return;
+    }
+    log.warn("대사하는 사이 조회 기록이 지워져 전액 취소됐는지 다시 확인합니다. orderId={}", orderId);
+    seen.latest().removeIf(inquiry -> inquiry.orderId().equals(orderId));
+    TransactionSnapshot snapshot = lookup(charge, seen, true);
+    if (snapshot.status() != PaymentStatus.SUCCEEDED || pgBalance(snapshot) == null) {
+      return;
+    }
+    entries.removeIf(entry -> isApprovalOfFailedCharge(entry) && entry.orderId().equals(orderId));
+    if (!cancelledInFull(charge, snapshot)) {
+      entries.add(chargeEntry(charge, snapshot));
     }
   }
 
@@ -206,7 +275,11 @@ public class BillingReconciliationService {
   }
 
   private static boolean closesFailedCharge(Entry entry) {
-    return "MATCHED".equals(entry.status())
+    return "MATCHED".equals(entry.status()) && isFailedChargeUnapproved(entry);
+  }
+
+  private static boolean isFailedChargeUnapproved(Entry entry) {
+    return !"PG_ONLY".equals(entry.status())
         && entry.invoiceId() != null
         && entry.refundId() == null
         && entry.internalAmount() == null;
@@ -257,22 +330,23 @@ public class BillingReconciliationService {
       if (!"SUCCESS".equals(charge.result()) || charge.refundedTotal() >= charge.amount()) {
         continue;
       }
-      Entry entry = externalCancelEntry(charge, lookup(charge.orderId(), charge.provenance()));
+      Entry entry =
+          externalCancelEntry(charge, lookup(charge.orderId(), charge.provenance(), seen));
       if (entry != null && !alreadyReported(entry)) {
         entries.add(entry);
       }
     }
     entries.addAll(recheckReleasedOrders(seen));
     entries.addAll(recheckVerifyingEntries(businessDate, seen));
-    entries.addAll(recheckVerifyingRefundEntries(businessDate));
+    entries.addAll(recheckVerifyingRefundEntries(businessDate, seen));
     for (RefundRow refund : refunds(from, to)) {
       TransactionSnapshot snapshot =
           refund.orderId() == null
               ? new TransactionSnapshot(PaymentStatus.FAILED, null, null)
-              : lookup(refund.orderId(), refund.provenance());
+              : lookup(refund.orderId(), refund.provenance(), seen);
       entries.add(refundEntry(refund, snapshot));
     }
-    return withoutClosingApproved(distinct(entries));
+    return askedAgainWhereInquiryGone(withoutClosingApproved(distinct(entries)), seen);
   }
 
   /** 한 대사 안에서 같은 주문·환불·상태·금액의 항목은 한 번만 남긴다. 31일 재조회와 확인 중 재조회가 같은 차이를 함께 찾을 수 있다. */
@@ -447,7 +521,7 @@ public class BillingReconciliationService {
   }
 
   /** 조회 실패로 확인 중이 된 지난 환불 항목을 다시 조회해 확정된 것은 새 항목으로 남긴다. */
-  private List<Entry> recheckVerifyingRefundEntries(LocalDate businessDate) {
+  private List<Entry> recheckVerifyingRefundEntries(LocalDate businessDate, Seen seen) {
     List<Long> refundIds =
         jdbcClient
             .sql(
@@ -469,7 +543,7 @@ public class BillingReconciliationService {
       TransactionSnapshot snapshot =
           refund.orderId() == null
               ? new TransactionSnapshot(PaymentStatus.FAILED, null, null)
-              : lookup(refund.orderId(), refund.provenance());
+              : lookup(refund.orderId(), refund.provenance(), seen);
       Entry entry = refundEntry(refund, snapshot);
       if (!"VERIFYING".equals(entry.status())) {
         confirmed.add(entry);
@@ -618,13 +692,19 @@ public class BillingReconciliationService {
 
   private TransactionSnapshot lookup(ChargeRow charge, Seen seen, boolean approvalListed) {
     if ("SUCCESS".equals(charge.result())) {
-      return lookup(charge.orderId(), charge.provenance());
+      return lookup(charge.orderId(), charge.provenance(), seen);
     }
-    HeldChargeOrders.Inquiry inquiry = heldOrders.inquiryStarted(charge.orderId());
-    TransactionSnapshot snapshot = lookup(charge.orderId(), charge.provenance());
+    HeldChargeOrders.Inquiry inquiry =
+        transactionTemplate.execute(
+            status -> {
+              lockSubscriptions(List.of(charge.invoiceId()));
+              return heldOrders.inquiryStarted(charge.orderId());
+            });
+    TransactionSnapshot snapshot = lookup(charge.orderId(), charge.provenance(), seen);
     boolean approved = snapshot.status() == PaymentStatus.SUCCEEDED;
     if (approved || approvalListed) {
       seen.inquiries().add(inquiry);
+      seen.latest().add(inquiry);
     } else {
       heldOrders.inquiryFinished(inquiry);
     }
@@ -634,7 +714,12 @@ public class BillingReconciliationService {
     return snapshot;
   }
 
-  private TransactionSnapshot lookup(String orderId, PgProvenance provenance) {
+  private TransactionSnapshot lookup(String orderId, PgProvenance provenance, Seen seen) {
+    Instant now = clock.instant();
+    if (!now.isBefore(seen.refreshedAt().get().plus(INQUIRIES_REFRESHED_EVERY))) {
+      heldOrders.stillInquiring(seen.inquiries());
+      seen.refreshedAt().set(now);
+    }
     try {
       return paymentGatewayRouter.lookup(orderId, provenance);
     } catch (RuntimeException e) {
