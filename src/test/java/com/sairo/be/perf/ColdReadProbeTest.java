@@ -99,8 +99,11 @@ class ColdReadProbeTest {
 
     Thread disks = Thread.ofPlatform().daemon().start(this::watchDisks);
     try {
-      taskViews();
-      writeCosts();
+      try {
+        taskViews();
+      } finally {
+        writeCosts();
+      }
     } finally {
       disks.interrupt();
       disks.join();
@@ -769,7 +772,7 @@ class ColdReadProbeTest {
           List<Double> first = new ArrayList<>();
           for (int round = 0; round < 5; round++) {
             cold();
-            viewPage(http, new String[] {"list", "", "TODO"}, viewer.getValue(), 1);
+            open(http, viewer.getValue());
             first.add(viewPage(http, call, viewer.getValue()));
           }
           List<Double> warm = new ArrayList<>();
@@ -803,13 +806,24 @@ class ColdReadProbeTest {
   private final StringBuilder viewRows =
       new StringBuilder("data,viewer,path,view,status,first_ms,p50_ms,p95_ms,max_ms\n");
 
-  private double viewPage(java.net.http.HttpClient http, String[] call, Cookie cookie)
-      throws Exception {
-    return viewPage(http, call, cookie, 25);
+  private void open(java.net.http.HttpClient http, Cookie cookie) throws Exception {
+    var request =
+        java.net.http.HttpRequest.newBuilder(
+                java.net.URI.create(
+                    "http://127.0.0.1:"
+                        + context.getEnvironment().getProperty("local.server.port")
+                        + "/api/property-categories"))
+            .timeout(java.time.Duration.ofSeconds(60))
+            .header("Cookie", cookie.getName() + "=" + cookie.getValue())
+            .build();
+    assertThat(
+            http.send(request, java.net.http.HttpResponse.BodyHandlers.discarding()).statusCode())
+        .isEqualTo(200);
   }
 
-  private double viewPage(java.net.http.HttpClient http, String[] call, Cookie cookie, int size)
+  private double viewPage(java.net.http.HttpClient http, String[] call, Cookie cookie)
       throws Exception {
+    int size = 25;
     String base =
         "http://127.0.0.1:"
             + context.getEnvironment().getProperty("local.server.port")
