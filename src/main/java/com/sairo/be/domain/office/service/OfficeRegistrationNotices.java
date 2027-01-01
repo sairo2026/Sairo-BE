@@ -6,6 +6,7 @@ import com.sairo.be.global.support.TimeRules;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -17,9 +18,13 @@ public class OfficeRegistrationNotices {
       DateTimeFormatter.ofPattern("yyyy년 M월 d일 HH:mm", Locale.KOREAN);
 
   private final NotificationPublisher publisher;
+  private final boolean enabled;
 
-  public OfficeRegistrationNotices(NotificationPublisher publisher) {
+  public OfficeRegistrationNotices(
+      NotificationPublisher publisher,
+      @Value("${sairo.office.registration-result-notice.enabled:false}") boolean enabled) {
     this.publisher = publisher;
+    this.enabled = enabled;
   }
 
   public void approved(long applicantUserId, long officeId, long registrationId) {
@@ -61,6 +66,9 @@ public class OfficeRegistrationNotices {
       String message,
       String eventCode,
       String emailSubject) {
+    if (!enabled) {
+      return;
+    }
     publisher.publishWithoutFailingCaller(
         new Notice(
             officeId,
