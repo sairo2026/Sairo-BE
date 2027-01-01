@@ -51,6 +51,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.http.MediaType;
@@ -58,6 +60,7 @@ import org.springframework.test.context.TestPropertySource;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
+@AutoConfigureMockMvc(print = MockMvcPrint.NONE)
 @TestPropertySource(properties = "sairo.migration.import-executor=async")
 @Tag("perf")
 @EnabledIfEnvironmentVariable(named = "PERF_LARGE_IMPORT", matches = "true")
@@ -139,7 +142,10 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
         (notification, handback) -> collected(notification.getUserData());
     private final Thread sampler = new Thread(this::sample, "heap-watch");
 
-    private HeapWatch() {
+    private final boolean live;
+
+    private HeapWatch(boolean live) {
+      this.live = live;
       for (GarbageCollectorMXBean collector : ManagementFactory.getGarbageCollectorMXBeans()) {
         ((NotificationEmitter) collector).addNotificationListener(listener, null, null);
       }
@@ -161,9 +167,12 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
 
     private void sample() {
       while (running.get()) {
+        if (live) {
+          System.gc();
+        }
         peak.accumulateAndGet(used(), Math::max);
         try {
-          Thread.sleep(10);
+          Thread.sleep(live ? 250 : 10);
         } catch (InterruptedException exception) {
           return;
         }
@@ -185,10 +194,14 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
   }
 
   private <T> T measured(String name, Callable<T> work) throws Exception {
+    return measured(name, false, work);
+  }
+
+  private <T> T measured(String name, boolean live, Callable<T> work) throws Exception {
     System.gc();
     long before = HeapWatch.used();
     long started = System.nanoTime();
-    try (var watch = new HeapWatch()) {
+    try (var watch = new HeapWatch(live)) {
       T result = work.call();
       long millis = Duration.ofNanos(System.nanoTime() - started).toMillis();
       PerfReport.line(
@@ -448,7 +461,6 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
     long heap = Runtime.getRuntime().maxMemory();
     assertThat(heap).isLessThanOrEqualTo(640L * MIB);
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
-    Cookie other = cookieOf(newStaff(OfficeMembershipRole.OWNER));
     PerfReport.section("큰 파일 가져오기 힙");
     PerfReport.line(
         "- 최대 힙 %dMB, 프로세서 %d개.".formatted(heap / MIB, Runtime.getRuntime().availableProcessors()));
@@ -475,11 +487,48 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
           preview(cookie, pieces.getFirst());
           return null;
         });
+    AtomicLong previews = new AtomicLong();
+    together("XLSX 나누기와 미리보기 2건을 함께", false, xlsx, cookie, pieces, workbookPieces, previews);
+    Cookie third = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long liveCsv = send(third, csv);
+    measured("CSV 50MB 나누기, 실제로 쓰는 양", true, () -> split(third, liveCsv));
+    long liveXlsx = send(third, xlsx);
+    measured("XLSX 나누기, 실제로 쓰는 양", true, () -> split(third, liveXlsx));
+    together(
+        "XLSX 나누기와 미리보기 2건을 함께, 실제로 쓰는 양",
+        true,
+        xlsx,
+        third,
+        files(liveCsv),
+        files(liveXlsx),
+        previews);
+    PerfReport.line("");
+    PerfReport.line(
+        "- 함께 잰 동안 끝난 미리보기 %d건, 만든 파일 CSV %d개, XLSX %d개."
+            .formatted(previews.get(), pieces.size(), workbookPieces.size()));
+    assertThat(previews.get()).isGreaterThan(3);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM import_upload WHERE created_rows <> total_rows",
+                Integer.class))
+        .isZero();
+  }
+
+  private void together(
+      String name,
+      boolean live,
+      Path xlsx,
+      Cookie cookie,
+      List<Long> pieces,
+      List<Long> workbookPieces,
+      AtomicLong previews)
+      throws Exception {
+    Cookie other = cookieOf(newStaff(OfficeMembershipRole.OWNER));
     long otherXlsx = send(other, xlsx);
     AtomicBoolean splitting = new AtomicBoolean(true);
-    AtomicLong previews = new AtomicLong();
     measured(
-        "XLSX 나누기와 미리보기 2건을 함께",
+        name,
+        live,
         () ->
             all(
                 List.of(
@@ -492,16 +541,6 @@ class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
                     },
                     () -> previewWhile(cookie, pieces.subList(1, 20), splitting, previews),
                     () -> previewWhile(cookie, workbookPieces, splitting, previews))));
-    PerfReport.line("");
-    PerfReport.line(
-        "- 함께 잰 동안 끝난 미리보기 %d건, 만든 파일 CSV %d개, XLSX %d개."
-            .formatted(previews.get(), pieces.size(), workbookPieces.size()));
-    assertThat(previews.get()).isGreaterThan(1);
-    assertThat(
-            jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM import_upload WHERE created_rows <> total_rows",
-                Integer.class))
-        .isZero();
   }
 
   private Void previewWhile(
