@@ -439,6 +439,71 @@ class ImportPropertyActivationIntegrationTest extends ImportIntegrationTestBase 
   }
 
   @Test
+  void 주소를_채운_50건에서_사람이_고친_주소는_화면이_옛_버전이든_새_버전이든_되돌리지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long batch =
+        readyPropertyBatch(
+            cookie,
+            IntStream.rangeClosed(1, 50)
+                .mapToObj(i -> "E-" + i + ",직접수정합성" + i + ",,,,,,")
+                .toArray(String[]::new));
+    executeBatch(cookie, batch);
+    List<String> fills = new ArrayList<>();
+    List<Long> ids = new ArrayList<>();
+    for (int page = 0; page < 2; page++) {
+      for (JsonNode item : activationPage(cookie, batch, page).get("items")) {
+        long id = item.get("propertyId").longValue();
+        ids.add(id);
+        fills.add(fillItem(id, item.get("version").longValue(), "가상로 " + id, null));
+      }
+    }
+    assertThat(statuses(activate(cookie, batch, true, fills)))
+        .hasSize(50)
+        .containsOnly("ACTIVATED");
+    List<String> seenBeforeEdit = new ArrayList<>();
+    for (long id : ids) {
+      seenBeforeEdit.add(undoItem(id, propertyVersion(id)));
+    }
+    List<Long> corrected = ids.subList(0, 10);
+    for (long id : corrected) {
+      mockMvc
+          .perform(
+              jsonPatchAs(
+                  "/api/properties/" + id,
+                  "{\"address\":\"직접 고친 주소 " + id + "\"}",
+                  cookie,
+                  propertyVersion(id)))
+          .andExpect(status().isOk());
+    }
+
+    assertThat(statuses(undo(cookie, batch, false, seenBeforeEdit)).subList(0, 10))
+        .containsOnly("VERSION_CONFLICT");
+    List<String> result = statuses(undo(cookie, batch, true, seenBeforeEdit));
+    assertThat(result.subList(0, 10)).containsOnly("VERSION_CONFLICT");
+    assertThat(result.subList(10, 50)).containsOnly("RESTORED");
+    List<String> seenAfterEdit =
+        corrected.stream().map(id -> undoItem(id, propertyVersion(id))).toList();
+    assertThat(statuses(undo(cookie, batch, true, seenAfterEdit)))
+        .hasSize(10)
+        .containsOnly("FOLLOW_UP_EDIT");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM property WHERE office_id = ? AND registration_stage ="
+                    + " 'ACTIVE' AND address = '직접 고친 주소 ' || id",
+                Long.class,
+                owner.office().getId()))
+        .isEqualTo(10L);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM property WHERE office_id = ? AND registration_stage = 'DRAFT'"
+                    + " AND address IS NULL",
+                Long.class,
+                owner.office().getId()))
+        .isEqualTo(40L);
+  }
+
+  @Test
   void 고른_매물끼리_주소가_같으면_미리보기에서_알리고_사유를_보내면_채우고_되돌린다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);

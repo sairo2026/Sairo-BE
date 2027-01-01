@@ -92,6 +92,7 @@ public class ImportUploadSplitter implements DisposableBean {
   private final OfficeMembershipLock officeLock;
   private final ImportUploadService uploadService;
   private final ObjectStorage objectStorage;
+  private final ImportStoredFiles storedFiles;
   private final TransactionTemplate transaction;
   private final Clock clock;
   private final StaffWorkQueue queue;
@@ -106,6 +107,7 @@ public class ImportUploadSplitter implements DisposableBean {
       OfficeMembershipLock officeLock,
       ImportUploadService uploadService,
       ObjectStorage objectStorage,
+      ImportStoredFiles storedFiles,
       PlatformTransactionManager transactionManager,
       Clock clock,
       ImportJobExecutor importExecutor) {
@@ -118,6 +120,7 @@ public class ImportUploadSplitter implements DisposableBean {
     this.officeLock = officeLock;
     this.uploadService = uploadService;
     this.objectStorage = objectStorage;
+    this.storedFiles = storedFiles;
     this.transaction = new TransactionTemplate(transactionManager);
     this.transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     this.clock = clock;
@@ -279,7 +282,7 @@ public class ImportUploadSplitter implements DisposableBean {
     var prepared =
         uploadService.prepareBatch(
             principal, upload.targetType(), piece.bytes(), pieceName(upload.fileName(), piece));
-    try (var file = new PendingImportFile(() -> objectStorage.delete(prepared.key()))) {
+    try (var file = storedFiles.pending(prepared.key())) {
       transaction.executeWithoutResult(
           status -> {
             file.bind();

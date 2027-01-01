@@ -52,6 +52,7 @@ public class ImportUploadService {
   private final ImportBatchJdbcRepository jdbcRepository;
   private final ImportGuard guard;
   private final ObjectStorage objectStorage;
+  private final ImportStoredFiles storedFiles;
   private final IdempotentRequests idempotentRequests;
 
   private final OfficeConsentRestriction consentRestriction;
@@ -65,6 +66,7 @@ public class ImportUploadService {
       ImportBatchJdbcRepository jdbcRepository,
       ImportGuard guard,
       ObjectStorage objectStorage,
+      ImportStoredFiles storedFiles,
       IdempotentRequests idempotentRequests,
       OfficeConsentRestriction consentRestriction,
       ImportSessionService sessionService,
@@ -80,6 +82,7 @@ public class ImportUploadService {
     this.jdbcRepository = jdbcRepository;
     this.guard = guard;
     this.objectStorage = objectStorage;
+    this.storedFiles = storedFiles;
     this.idempotentRequests = idempotentRequests;
   }
 
@@ -250,7 +253,7 @@ public class ImportUploadService {
       throw new IllegalStateException("가져오기 파일을 등록하려면 트랜잭션이 필요합니다.");
     }
     PreparedBatch prepared = prepareBatch(principal, targetType, content, fileName);
-    try (var file = new PendingImportFile(() -> objectStorage.delete(prepared.key()))) {
+    try (var file = storedFiles.pending(prepared.key())) {
       file.bind();
       return registerBatch(principal, targetType, sessionId, prepared);
     }

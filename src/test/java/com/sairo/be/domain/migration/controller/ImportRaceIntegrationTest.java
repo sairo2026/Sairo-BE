@@ -748,6 +748,58 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
     assertThat(view.get("summary").get("succeededRows").asInt()).isEqualTo(1);
   }
 
+  @Test
+  void 사람이_주소를_고치는_중에_되돌리기를_눌러도_고친_주소를_덮지_않는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long batch = readyPropertyBatch(cookie, "P-1,겹침확인,,,,,,");
+    executeBatch(cookie, batch);
+    long property = jdbcTemplate.queryForObject("SELECT id FROM property", Long.class);
+    String url = "/api/import-batches/" + batch + "/property-activation";
+    mockMvc
+        .perform(
+            jsonPostAs(
+                url,
+                "{\"confirm\":true,\"items\":[{\"propertyId\":"
+                    + property
+                    + ",\"version\":"
+                    + propertyVersion(property)
+                    + ",\"address\":\"가상로 1\"}]}",
+                cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].status").value("ACTIVATED"));
+    String undo =
+        "{\"confirm\":true,\"items\":[{\"propertyId\":"
+            + property
+            + ",\"version\":"
+            + propertyVersion(property)
+            + "}]}";
+    try (ExecutorService pool = Executors.newSingleThreadExecutor()) {
+      Future<ResultActions> undone =
+          transactions.execute(
+              tx -> {
+                jdbcTemplate.update(
+                    "UPDATE property SET address = '직접 고친 주소', version = version + 1"
+                        + " WHERE id = ?",
+                    property);
+                Future<ResultActions> started =
+                    pool.submit(() -> mockMvc.perform(jsonPostAs(url + "/undo", undo, cookie)));
+                Awaitility.await()
+                    .atMost(Duration.ofSeconds(20))
+                    .until(() -> started.isDone() || waitingForLock("%property%"));
+                assertThat(started.isDone()).isFalse();
+                return started;
+              });
+      undone
+          .get(60, TimeUnit.SECONDS)
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.items[0].status").value("VERSION_CONFLICT"));
+    }
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT registration_stage || ':' || address FROM property", String.class))
+        .isEqualTo("ACTIVE:직접 고친 주소");
+  }
+
   private String startUpload(Cookie cookie, byte[] content) throws Exception {
     return "/api/import-uploads/"
         + AuthFlowSupport.json(
@@ -816,7 +868,7 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 확정하는_순간_연결이_끊기면_만든_파일을_지우지_않고_다시_시작하면_한_번만_등록한다() throws Exception {
+  void 확정하는_순간_연결이_끊기면_결과를_확인한_뒤에만_파일을_지우고_다시_시작하면_한_번만_등록한다() throws Exception {
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
     byte[] content = customerCsv("C-1,가람,,,");
     String url = startUpload(cookie, content);
@@ -863,6 +915,9 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
     assertThat(staged).hasSize(1);
     assertThat(storage.find(staged.getFirst())).isPresent();
     assertThat(count("import_batch")).isZero();
+    Awaitility.await()
+        .atMost(Duration.ofSeconds(60))
+        .untilAsserted(() -> assertThat(storage.find(staged.getFirst())).isEmpty());
     mockMvc.perform(jsonPostAs(url + "/complete", "", cookie)).andExpect(status().isOk());
     mockMvc.perform(authedGet(url, cookie)).andExpect(jsonPath("$.status").value("COMPLETED"));
     assertThat(count("import_batch")).isOne();
