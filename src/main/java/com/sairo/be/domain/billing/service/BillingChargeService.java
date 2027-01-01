@@ -666,13 +666,14 @@ public class BillingChargeService {
 
   private boolean confirmsNoApproval(InFlight order, PaymentResult result, Instant askedAt) {
     String code = result.failureCode();
-    if (result.status() != PaymentStatus.FAILED || code == null) {
+    if (result.status() != PaymentStatus.FAILED
+        || code == null
+        || !isFromCurrentSource(paymentGatewayRouter, order.provenance())) {
       return false;
     }
     if (PaymentGateway.ORDER_NOT_FOUND.equals(code)) {
       return !askedAt.isBefore(
-              order.attemptedAt().plus(SEND_WITHIN).plus(ORDER_NOT_FOUND_CONFIRM_AFTER))
-          && isFromCurrentSource(paymentGatewayRouter, order.provenance());
+          order.attemptedAt().plus(SEND_WITHIN).plus(ORDER_NOT_FOUND_CONFIRM_AFTER));
     }
     return FAILED_ORDER_STATUSES.contains(code) || FailureCategories.isConfirmedDecline(code);
   }
