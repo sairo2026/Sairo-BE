@@ -27,17 +27,6 @@ public class HomeSummaryRepository {
       String propertyName,
       String customerName) {}
 
-  public record VisitKey(
-      long itemId,
-      long coordinationId,
-      Instant startAt,
-      Instant endAt,
-      String status,
-      long propertyId,
-      long customerId) {}
-
-  public record PropertyLabel(String address, String name) {}
-
   public record FollowupRow(Long id, Long contractId, LocalDate dueDate) {}
 
   public record OpenTaskRow(
@@ -73,22 +62,27 @@ public class HomeSummaryRepository {
   }
 
   public List<VisitRow> scheduledVisits(Long officeId, Long manager, Instant from, Instant to) {
-    return jdbcClient
-        .sql(
-            "SELECT si.id, si.coordination_id, si.scheduled_start_at, p.address, p.name AS"
-                + " property_name, c.name AS customer_name FROM visit_schedule_item si JOIN"
-                + " visit_coordination vc ON vc.id = si.coordination_id AND vc.office_id ="
-                + " si.office_id JOIN visit_candidate_property vcp ON vcp.id ="
-                + " si.candidate_property_id AND vcp.coordination_id = vc.id LEFT JOIN property p"
-                + " ON p.id = vcp.property_id AND p.office_id = si.office_id JOIN customer c ON"
-                + " c.id = vc.customer_id AND c.office_id = si.office_id WHERE si.office_id ="
-                + " :office AND si.result = 'SCHEDULED' AND vc.status <> 'CANCELLED' AND"
-                + " si.scheduled_start_at >= :from AND si.scheduled_start_at < :to"
-                + managerClause(manager)
-                + " ORDER BY si.scheduled_start_at, si.id")
-        .params(scope(officeId, manager))
-        .param("from", Timestamp.from(from))
-        .param("to", Timestamp.from(to))
+    return scheduledVisits(officeId, manager, from, to, null);
+  }
+
+  public List<VisitRow> scheduledVisits(
+      Long officeId, Long manager, Instant from, Instant to, Integer limit) {
+    return visits(
+            """
+            SELECT v.id, v.coordination_id, v.scheduled_start_at, p.address,
+                   p.name AS property_name, c.name AS customer_name
+            FROM (%s) v
+            LEFT JOIN property p ON p.id = v.property_id AND p.office_id = v.office_id
+            JOIN customer c ON c.id = v.customer_id AND c.office_id = v.office_id
+            ORDER BY v.scheduled_start_at, v.id
+            """,
+            " AND si.result = 'SCHEDULED' AND vc.status <> 'CANCELLED'",
+            officeId,
+            manager,
+            from,
+            to,
+            limit,
+            0)
         .query(
             (rs, rowNum) ->
                 new VisitRow(
@@ -101,94 +95,39 @@ public class HomeSummaryRepository {
         .list();
   }
 
-  public List<VisitKey> scheduledVisitKeys(
-      Long officeId, Long manager, Instant from, Instant to, int limit) {
-    return visitKeys(
-        officeId,
-        manager,
-        from,
-        to,
-        " AND si.result = 'SCHEDULED' AND vc.status <> 'CANCELLED'",
-        limit,
-        0);
-  }
-
-  public List<VisitKey> calendarVisitKeys(
-      Long officeId, Long manager, Instant from, Instant to, int limit, int offset) {
-    return visitKeys(officeId, manager, from, to, " AND si.result <> 'CANCELLED'", limit, offset);
-  }
-
-  private List<VisitKey> visitKeys(
+  private JdbcClient.StatementSpec visits(
+      String labeled,
+      String condition,
       Long officeId,
       Long manager,
       Instant from,
       Instant to,
-      String condition,
-      int limit,
+      Integer limit,
       int offset) {
-    return jdbcClient
-        .sql(
-            """
-            SELECT si.id, si.coordination_id, si.scheduled_start_at, si.scheduled_end_at,
-                   si.result, vcp.property_id, vc.customer_id
-            FROM visit_schedule_item si
-            JOIN visit_coordination vc ON vc.id = si.coordination_id AND vc.office_id = si.office_id
-            JOIN visit_candidate_property vcp ON vcp.id = si.candidate_property_id
-                 AND vcp.coordination_id = vc.id
-            WHERE si.office_id = :office
-              AND si.scheduled_start_at >= :from AND si.scheduled_start_at < :to
-            """
-                + condition
-                + managerClause(manager)
-                + " ORDER BY si.scheduled_start_at, si.id LIMIT :limit OFFSET :offset")
-        .params(scope(officeId, manager))
-        .param("from", Timestamp.from(from))
-        .param("to", Timestamp.from(to))
-        .param("limit", limit)
-        .param("offset", offset)
-        .query(
-            (rs, rowNum) ->
-                new VisitKey(
-                    rs.getLong("id"),
-                    rs.getLong("coordination_id"),
-                    TaskRepository.instant(rs, "scheduled_start_at"),
-                    TaskRepository.instant(rs, "scheduled_end_at"),
-                    rs.getString("result"),
-                    rs.getLong("property_id"),
-                    rs.getLong("customer_id")))
-        .list();
-  }
-
-  public Map<Long, PropertyLabel> propertyLabels(Long officeId, List<VisitKey> visits) {
-    Map<Long, PropertyLabel> labels = new HashMap<>();
-    if (visits.isEmpty()) {
-      return labels;
+    Map<String, Object> params = scope(officeId, manager);
+    params.put("from", Timestamp.from(from));
+    params.put("to", Timestamp.from(to));
+    String page = "";
+    if (limit != null) {
+      page = " ORDER BY si.scheduled_start_at, si.id LIMIT :limit OFFSET :offset";
+      params.put("limit", limit);
+      params.put("offset", offset);
     }
-    jdbcClient
-        .sql("SELECT id, address, name FROM property WHERE id IN (:ids) AND office_id = :office")
-        .param("ids", visits.stream().map(VisitKey::propertyId).distinct().toList())
-        .param("office", officeId)
-        .query(
-            (rs, rowNum) ->
-                labels.put(
-                    rs.getLong("id"),
-                    new PropertyLabel(rs.getString("address"), rs.getString("name"))))
-        .list();
-    return labels;
-  }
-
-  public Map<Long, String> customerNames(Long officeId, List<VisitKey> visits) {
-    Map<Long, String> names = new HashMap<>();
-    if (visits.isEmpty()) {
-      return names;
-    }
-    jdbcClient
-        .sql("SELECT id, name FROM customer WHERE id IN (:ids) AND office_id = :office")
-        .param("ids", visits.stream().map(VisitKey::customerId).distinct().toList())
-        .param("office", officeId)
-        .query((rs, rowNum) -> names.put(rs.getLong("id"), rs.getString("name")))
-        .list();
-    return names;
+    String chosen =
+        """
+        SELECT si.id, si.office_id, si.coordination_id, si.scheduled_start_at, si.scheduled_end_at,
+               si.result, vcp.property_id, vc.customer_id
+        FROM visit_schedule_item si
+        JOIN visit_coordination vc ON vc.id = si.coordination_id AND vc.office_id = si.office_id
+        JOIN visit_candidate_property vcp ON vcp.id = si.candidate_property_id
+             AND vcp.coordination_id = vc.id
+        WHERE si.office_id = :office
+          AND si.scheduled_start_at >= :from AND si.scheduled_start_at < :to
+        """
+            + condition
+            + managerClause(manager)
+            + page;
+    return jdbcClient.sql(labeled.formatted(chosen)).params(params);
   }
 
   public long scheduledVisitCount(Long officeId, Long manager, Instant from, Instant to) {
@@ -217,24 +156,20 @@ public class HomeSummaryRepository {
 
   public List<CalendarVisitRow> calendarVisits(
       Long officeId, Long manager, Instant from, Instant to) {
-    return jdbcClient
-        .sql(
+    return calendarVisits(officeId, manager, from, to, null, 0);
+  }
+
+  public List<CalendarVisitRow> calendarVisits(
+      Long officeId, Long manager, Instant from, Instant to, Integer limit, int offset) {
+    return visits(
             """
-            SELECT si.id, si.coordination_id, si.scheduled_start_at, si.scheduled_end_at,
-                   p.name AS property_name, si.result
-            FROM visit_schedule_item si
-            JOIN visit_coordination vc ON vc.id = si.coordination_id AND vc.office_id = si.office_id
-            JOIN visit_candidate_property vcp ON vcp.id = si.candidate_property_id
-                 AND vcp.coordination_id = vc.id
-            LEFT JOIN property p ON p.id = vcp.property_id AND p.office_id = si.office_id
-            WHERE si.office_id = :office AND si.result <> 'CANCELLED'
-              AND si.scheduled_start_at >= :from AND si.scheduled_start_at < :to
-            """
-                + managerClause(manager)
-                + " ORDER BY si.scheduled_start_at, si.id")
-        .params(scope(officeId, manager))
-        .param("from", Timestamp.from(from))
-        .param("to", Timestamp.from(to))
+            SELECT v.id, v.coordination_id, v.scheduled_start_at, v.scheduled_end_at,
+                   p.name AS property_name, v.result
+            FROM (%s) v
+            LEFT JOIN property p ON p.id = v.property_id AND p.office_id = v.office_id
+            ORDER BY v.scheduled_start_at, v.id
+            """,
+            " AND si.result <> 'CANCELLED'", officeId, manager, from, to, limit, offset)
         .query(
             (rs, rowNum) ->
                 new CalendarVisitRow(

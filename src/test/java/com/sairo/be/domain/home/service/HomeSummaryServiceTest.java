@@ -7,7 +7,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.sairo.be.domain.home.repository.HomeSummaryRepository;
-import com.sairo.be.domain.home.repository.HomeSummaryRepository.VisitKey;
+import com.sairo.be.domain.home.repository.HomeSummaryRepository.CalendarVisitRow;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.SideReads;
@@ -32,8 +32,8 @@ class HomeSummaryServiceTest {
     var date = LocalDate.of(2026, 12, 18);
     var from = TimeRules.startOfDisplayDay(date);
     var to = TimeRules.endOfDisplayDayExclusive(date);
-    when(repository.calendarVisitKeys(3L, null, from, to, 2, Integer.MAX_VALUE))
-        .thenReturn(List.of(new VisitKey(4L, 5L, from, to, "SCHEDULED", 6L, 7L)));
+    when(repository.calendarVisits(3L, null, from, to, 2, Integer.MAX_VALUE))
+        .thenReturn(List.of(new CalendarVisitRow(4L, 5L, from, to, "매물", "SCHEDULED")));
 
     var result = service.dailyCalendar(principal, date, 2, Integer.MAX_VALUE);
 
