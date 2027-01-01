@@ -186,14 +186,6 @@ public class PropertyQueryService {
     List<Long> ids = rows.stream().map(PropertyReadRepository.ListRow::propertyId).toList();
     LocalDate today = TimeRules.displayDate(clock.instant());
     boolean beside = reading != SideReads.INLINE;
-    Supplier<Map<Long, List<String>>> occupantNames =
-        reading.beside(
-            () -> {
-              if (beside) {
-                readRepository.useCustomPlans();
-              }
-              return readRepository.findCurrentPartyNames(ids, "OCCUPANT", today);
-            });
     Supplier<Terms> termRows =
         reading.beside(
             () -> {
@@ -207,19 +199,26 @@ public class PropertyQueryService {
                   readRepository.findContractLeaseEnds(ids),
                   readRepository.findCoverPhotos(ids));
             });
-    Map<Long, List<String>> owners = readRepository.findCurrentPartyNames(ids, "OWNER", today);
-    Map<Long, List<String>> occupants = occupantNames.get();
+    Map<Long, PropertyReadRepository.PartyNames> parties =
+        SideReads.inHalves(
+            reading,
+            ids,
+            readRepository::useCustomPlans,
+            part -> readRepository.findCurrentPartyNames(officeId, part, today));
     Terms terms = termRows.get();
     return rows.stream()
         .map(
-            row ->
-                PropertyMapper.toListItem(
-                    row,
-                    owners.getOrDefault(row.propertyId(), List.of()),
-                    occupants.getOrDefault(row.propertyId(), List.of()),
-                    terms.offers().getOrDefault(row.propertyId(), List.of()),
-                    terms.leaseEnds().get(row.propertyId()),
-                    terms.covers().get(row.propertyId())))
+            row -> {
+              var names =
+                  parties.getOrDefault(row.propertyId(), PropertyReadRepository.PartyNames.NONE);
+              return PropertyMapper.toListItem(
+                  row,
+                  names.owners(),
+                  names.occupants(),
+                  terms.offers().getOrDefault(row.propertyId(), List.of()),
+                  terms.leaseEnds().get(row.propertyId()),
+                  terms.covers().get(row.propertyId()));
+            })
         .toList();
   }
 

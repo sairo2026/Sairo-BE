@@ -21,6 +21,7 @@ import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageTotals;
+import com.sairo.be.global.support.SideReads;
 import com.sairo.be.global.support.SliceNavigation;
 import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.VersionedId;
@@ -30,6 +31,7 @@ import java.util.Map;
 import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Profile("!migrate")
@@ -43,6 +45,7 @@ public class CustomerQueryService {
   private final CustomerReadRepository readRepository;
   private final CustomerDetailAssembler assembler;
   private final AssistantAssignments assistantAssignments;
+  private final SideReads reads;
   private final Clock clock;
 
   public CustomerQueryService(
@@ -50,11 +53,13 @@ public class CustomerQueryService {
       CustomerReadRepository readRepository,
       CustomerDetailAssembler assembler,
       AssistantAssignments assistantAssignments,
+      SideReads reads,
       Clock clock) {
     this.guard = guard;
     this.readRepository = readRepository;
     this.assembler = assembler;
     this.assistantAssignments = assistantAssignments;
+    this.reads = reads;
     this.clock = clock;
   }
 
@@ -86,9 +91,11 @@ public class CustomerQueryService {
     }
     var totals = PageTotals.resolve(result.total(), result.rows().size(), page.size(), offset);
     var rows = result.rows().subList(0, Math.min(result.rows().size(), page.size()));
-    return CappedPageResponse.of(listItems(officeId, rows), page.page(), page.size(), totals);
+    return CappedPageResponse.of(
+        listItems(officeId, rows, SideReads.INLINE), page.page(), page.size(), totals);
   }
 
+  @Transactional(propagation = Propagation.SUPPORTS, readOnly = true)
   public CustomerListSliceResponse slice(
       StaffPrincipal principal,
       String keyword,
@@ -99,6 +106,32 @@ public class CustomerQueryService {
       String cursor,
       String edge,
       Integer requestedPage) {
+    return reads.run(
+        reading ->
+            slice(
+                principal,
+                keyword,
+                role,
+                archived,
+                sort,
+                page,
+                cursor,
+                edge,
+                requestedPage,
+                reading));
+  }
+
+  private CustomerListSliceResponse slice(
+      StaffPrincipal principal,
+      String keyword,
+      String role,
+      Boolean archived,
+      String sort,
+      PageQuery page,
+      String cursor,
+      String edge,
+      Integer requestedPage,
+      SideReads.Scope reading) {
     var filter = listFilter(keyword, role, archived, sort);
     long officeId = principal.officeId();
     long offset = (long) page.page() * page.size();
@@ -136,7 +169,7 @@ public class CustomerQueryService {
             CustomerReadRepository.ListRow::customerId,
             page.page());
     return new CustomerListSliceResponse(
-        listItems(officeId, result.rows()),
+        listItems(officeId, result.rows(), navigation.seekMode() ? reading : SideReads.INLINE),
         page.page(),
         page.size(),
         result.hasNext(),
@@ -198,10 +231,13 @@ public class CustomerQueryService {
   }
 
   private List<CustomerListItemResponse> listItems(
-      long officeId, List<CustomerReadRepository.ListRow> rows) {
+      long officeId, List<CustomerReadRepository.ListRow> rows, SideReads.Scope reading) {
     Map<Long, CustomerReadRepository.RoleFlags> roles =
-        readRepository.findRoles(
-            officeId, rows.stream().map(CustomerReadRepository.ListRow::customerId).toList());
+        SideReads.inHalves(
+            reading,
+            rows.stream().map(CustomerReadRepository.ListRow::customerId).toList(),
+            readRepository::useCustomPlans,
+            part -> readRepository.findRoles(officeId, part));
     return rows.stream()
         .map(
             row ->
