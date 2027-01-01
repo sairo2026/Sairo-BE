@@ -149,6 +149,10 @@ class ContractSupport {
 
   ContractRow lock(Long officeId, Long contractId) {
     lockOffice(officeId);
+    return lockRow(officeId, contractId);
+  }
+
+  ContractRow lockRow(Long officeId, Long contractId) {
     return contracts
         .lock(officeId, contractId)
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));

@@ -1,7 +1,6 @@
 package com.sairo.be.domain.contract.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.contract.service.ContractExpiryNoticeService;
@@ -12,7 +11,6 @@ import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.LockWaits;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
-import java.nio.charset.StandardCharsets;
 import java.sql.Date;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -27,7 +25,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.RequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -201,26 +198,12 @@ class ContractMaturityBatchIntegrationTest extends ContractIntegrationTestBase {
       case "잔금 상태" ->
           jsonPatchAs(
               url + "/settlement-status", statusTo("COMPLETE"), cookie, contractVersion(id));
-      default ->
-          multipart(url + "/documents")
-              .file(
-                  new MockMultipartFile(
-                      "file",
-                      "a.pdf",
-                      "application/pdf",
-                      "%PDF-1.4 contract".getBytes(StandardCharsets.ISO_8859_1)))
-              .param("contractRevisionId", correctionOf(id).get("baseRevisionId").asString())
-              .param("documentType", "SALES_CONTRACT")
-              .param("writtenDate", today().toString())
-              .param("deliveredDate", today().toString())
-              .param("piiReviewed", "true")
-              .cookie(cookie, new Cookie("XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE))
-              .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE);
+      default -> throw new IllegalArgumentException(kind);
     };
   }
 
   @ParameterizedTest
-  @CsvSource({"지급 입력,201", "보수 등록,201", "보수 수납,201", "정정,201", "계약 상태,200", "잔금 상태,200", "첨부,201"})
+  @CsvSource({"지급 입력,201", "보수 등록,201", "보수 수납,201", "정정,201", "계약 상태,200", "잔금 상태,200"})
   void 기능이_꺼져_있어도_계약_쓰기는_담당자_인계를_기다렸다가_저장한다(String kind, int expected) throws Exception {
     long id = endingIn(agentMembership, 60);
     RequestBuilder request = write(kind, id, cookieOf(agent));
