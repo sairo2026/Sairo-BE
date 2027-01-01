@@ -52,20 +52,23 @@ jobs:
         env:
           TARGETED_TESTS: |
             com.sairo.be.architecture.*
-            com.sairo.be.schema.DatabaseRuntimePolicyTest
-            com.sairo.be.domain.visit.service.GuestEmail*
-            com.sairo.be.domain.visit.controller.CustomerVisitPortal*
-            com.sairo.be.domain.visit.controller.*Consent*
-            com.sairo.be.domain.visit.controller.PublicCustomer*
-            com.sairo.be.domain.customer.controller.CustomerMerge*
-            com.sairo.be.domain.auth.controller.EmailDelivery*
-            com.sairo.be.domain.auth.controller.PasswordReset*
-            com.sairo.be.domain.auth.service.PasswordReset*
-            com.sairo.be.domain.home.service.ApplicationMail*
-            com.sairo.be.domain.home.service.NotificationDelivery*
-            com.sairo.be.domain.ops.controller.OpsSystem*
-            com.sairo.be.global.port.*
+            com.sairo.be.schema.*
+            com.sairo.be.support.*
             com.sairo.be.demo.*
+            com.sairo.be.domain.home.*
+            com.sairo.be.domain.customer.*
+            com.sairo.be.domain.task.*
+            com.sairo.be.domain.legal.service.*
+            com.sairo.be.domain.legal.seed.TermsNoticeGuard*
+            com.sairo.be.domain.contract.repository.*
+            com.sairo.be.domain.contract.controller.*Draft*
+            com.sairo.be.domain.property.controller.*Archive*
+            com.sairo.be.domain.property.controller.*Delete*
+            com.sairo.be.domain.migration.service.ImportRuntimeRole*
+            com.sairo.be.domain.migration.*Revert*
+            com.sairo.be.domain.migration.*Rollback*
+            com.sairo.be.global.config.OpenApi*
+            com.sairo.be.global.security.access.*
         run: |
           set -euo pipefail
           args=()
