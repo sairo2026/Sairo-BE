@@ -70,6 +70,16 @@ public class BillingChargeService {
 
   static final Duration SEND_WITHIN = Duration.ofSeconds(30);
 
+  private static final Duration CLOSE_UNSENT_WITHIN = Duration.ofSeconds(10);
+
+  private static final List<Duration> CLOSE_UNSENT_AGAIN_AFTER =
+      List.of(
+          Duration.ofMillis(200),
+          Duration.ofMillis(500),
+          Duration.ofSeconds(1),
+          Duration.ofSeconds(2),
+          Duration.ofSeconds(4));
+
   private final BillingInvoiceRepository invoiceRepository;
   private final BillingChargeAttemptRepository attemptRepository;
   private final SubscriptionRepository subscriptionRepository;
@@ -346,19 +356,51 @@ public class BillingChargeService {
   }
 
   private boolean closeUnsent(Long invoiceId, Prepared prepared) {
+    Instant giveUpAt = Instant.now().plus(CLOSE_UNSENT_WITHIN);
+    for (int failures = 0; ; failures++) {
+      boolean again = failures > 0;
+      try {
+        return Boolean.TRUE.equals(
+            transactionTemplate.execute(status -> markUnsent(invoiceId, prepared, again)));
+      } catch (RuntimeException e) {
+        if (!waitToCloseAgain(failures, giveUpAt)) {
+          log.error("보내지 않은 결제 시도를 끝내지 못해 처리 중으로 둡니다. invoiceId={}", invoiceId, e);
+          return false;
+        }
+        log.warn(
+            "보내지 않은 결제 시도를 끝내지 못해 다시 시도합니다. invoiceId={} reason={}",
+            invoiceId,
+            e.getClass().getSimpleName());
+      }
+    }
+  }
+
+  private static boolean waitToCloseAgain(int failures, Instant giveUpAt) {
+    if (failures >= CLOSE_UNSENT_AGAIN_AFTER.size()) {
+      return false;
+    }
+    Duration wait = CLOSE_UNSENT_AGAIN_AFTER.get(failures);
+    if (Instant.now().plus(wait).isAfter(giveUpAt)) {
+      return false;
+    }
     try {
-      return Boolean.TRUE.equals(
-          transactionTemplate.execute(status -> markUnsent(invoiceId, prepared)));
-    } catch (RuntimeException e) {
-      log.error("보내지 않은 결제 시도를 끝내지 못해 처리 중으로 둡니다. invoiceId={}", invoiceId, e);
+      Thread.sleep(wait);
+      return true;
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
       return false;
     }
   }
 
-  private boolean markUnsent(Long invoiceId, Prepared prepared) {
+  private boolean markUnsent(Long invoiceId, Prepared prepared, boolean again) {
     Long subscriptionId = lockSubscriptionOf(invoiceId);
     BillingChargeAttempt attempt = attemptRepository.findById(prepared.attemptId()).orElseThrow();
     BillingInvoice invoice = invoiceRepository.findById(invoiceId).orElseThrow();
+    if (again
+        && attempt.getResult() == AttemptResult.FAILED
+        && FailureCategories.NOT_SENT.equals(attempt.getFailureReason())) {
+      return true;
+    }
     if (attempt.getResult() != AttemptResult.PROCESSING
         || invoice.getStatus() != InvoiceStatus.PROCESSING) {
       return false;
@@ -496,6 +538,7 @@ public class BillingChargeService {
   private boolean isMarkedNeverSent(long attemptId) {
     return attemptRepository
         .findById(attemptId)
+        .filter(BillingChargeAttempt::isInFlight)
         .map(BillingChargeAttempt::getFailureReason)
         .flatMap(BeforeSend::read)
         .isPresent();

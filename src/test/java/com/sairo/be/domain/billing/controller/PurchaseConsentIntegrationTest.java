@@ -10,12 +10,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.support.IdempotentRequests;
+import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.BillingFixtures;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.time.Instant;
+import java.time.YearMonth;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
@@ -169,12 +171,17 @@ class PurchaseConsentIntegrationTest extends BillingIntegrationTestBase {
 
   @Test
   void 회차_기준일이_없는_달은_말일을_쓰고_다음_달에는_원래_일자로_돌아간다() throws Exception {
-    Instant firstBilling = Instant.parse("2027-01-31T09:00:00+09:00");
-    TestData.Staff owner = trialOwner(firstBilling);
+    YearMonth month = YearMonth.now(TimeRules.DISPLAY_ZONE).plusMonths(1);
+    while (month.lengthOfMonth() != 31 || month.plusMonths(1).lengthOfMonth() == 31) {
+      month = month.plusMonths(1);
+    }
+    String start = month.atEndOfMonth() + "T09:00:00+09:00";
+    String end = month.plusMonths(1).atEndOfMonth() + "T09:00:00+09:00";
+    TestData.Staff owner = trialOwner(Instant.parse(start));
     mockMvc
         .perform(getRequest(PREVIEW_URL).apply(cookieOf(owner)))
-        .andExpect(jsonPath("$.periodStart").value("2027-01-31T09:00:00+09:00"))
-        .andExpect(jsonPath("$.periodEnd").value("2027-02-28T09:00:00+09:00"));
+        .andExpect(jsonPath("$.periodStart").value(start))
+        .andExpect(jsonPath("$.periodEnd").value(end));
   }
 
   @Test
