@@ -46,7 +46,7 @@ public class PhoneVerificationService {
   public static final Duration TICKET_VALIDITY = Duration.ofMinutes(10);
   public static final int MAX_ATTEMPTS = 5;
   private static final Duration RETENTION = Duration.ofMinutes(15);
-  private static final Duration RETENTION_WHILE_WAITING = Duration.ofHours(1);
+  static final Duration RETENTION_WHILE_WAITING = Duration.ofHours(1);
   private static final String KEY_PREFIX = "sairo:phone-code:";
   private static final String FIELD_CODE_HASH = "codeHash";
   private static final String FIELD_ATTEMPTS = "attempts";
@@ -150,17 +150,18 @@ public class PhoneVerificationService {
   private record Code(String key, String value, Instant issuedAt) {}
 
   private void sendSignupCode(String phone, Code code, boolean membersOnly) {
+    boolean deliver =
+        !membersOnly
+            || appUserRepository.existsByPhoneAndPhoneVerifiedAtIsNotNullAndAccountStatus(
+                phone, AccountStatus.ACTIVE);
     Instant issuedAt = clock.instant().truncatedTo(ChronoUnit.SECONDS);
     if (!startValidity(phone, code, issuedAt)) {
       log.info("AUTH_BACKGROUND_STALE task=signup-phone-code");
       return;
     }
-    if (membersOnly
-        && !appUserRepository.existsByPhoneAndPhoneVerifiedAtIsNotNullAndAccountStatus(
-            phone, AccountStatus.ACTIVE)) {
-      return;
+    if (deliver) {
+      sendCode(phone, code.value(), issuedAt);
     }
-    sendCode(phone, code.value(), issuedAt);
   }
 
   private boolean startValidity(String phone, Code code, Instant issuedAt) {

@@ -1,6 +1,7 @@
 package com.sairo.be.domain.auth.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
@@ -19,12 +20,15 @@ import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
+import java.sql.Connection;
+import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -34,9 +38,11 @@ import org.springframework.test.context.DynamicPropertySource;
 @IntegrationTest
 class AccountDisclosureIntegrationTest extends AccountDisclosureTestBase {
 
+  private static final String PHONE_VERIFICATION = "/api/auth/phone-verification";
   private static final Duration LOGIN_FLOOR = Duration.ofMillis(1500);
   private static final String RESET_REQUEST = "/api/auth/password/reset-request";
 
+  @Autowired private DataSource dataSource;
   @Autowired private PasswordResetTokenIssuer resetIssuer;
   @Autowired private PasswordResetTokenRepository resetTokens;
   @Autowired private EmailVerificationTokenIssuer emailIssuer;
@@ -229,6 +235,39 @@ class AccountDisclosureIntegrationTest extends AccountDisclosureTestBase {
   }
 
   @Test
+  void 회원_조회를_기다리는_사이_다시_받으면_앞_인증번호는_보내지_않는다() throws Exception {
+    saveEmailUser(REGISTERED, REGISTERED_PHONE);
+    try (Connection blocker = dataSource.getConnection();
+        Statement statement = blocker.createStatement()) {
+      blocker.setAutoCommit(false);
+      statement.execute("LOCK TABLE app_user IN ACCESS EXCLUSIVE MODE");
+      assertThat(perform(PHONE_VERIFICATION, phoneBody(REGISTERED_PHONE)).getStatus())
+          .isEqualTo(202);
+      await().atMost(Duration.ofSeconds(10)).until(() -> waitingForUsers() == 1);
+      rateLimiter.reset(AuthRateLimits.PHONE_SEND_INTERVAL, REGISTERED_PHONE);
+      assertThat(perform(PHONE_VERIFICATION, phoneBody(REGISTERED_PHONE)).getStatus())
+          .isEqualTo(202);
+      blocker.rollback();
+      blocker.setAutoCommit(true);
+    }
+    awaitQueuedTasks();
+
+    assertThat(smsSender.sent()).hasSize(1);
+    assertThat(
+            perform(
+                    PHONE_VERIFICATION + "/verify",
+                    verifyBody(REGISTERED_PHONE, flow.lastSmsCode(REGISTERED_PHONE)))
+                .getStatus())
+        .isEqualTo(200);
+  }
+
+  private int waitingForUsers() {
+    return jdbcTemplate.queryForObject(
+        "SELECT count(*) FROM pg_locks WHERE NOT granted AND relation = 'app_user'::regclass",
+        Integer.class);
+  }
+
+  @Test
   void 대기열에서_5분_넘게_기다린_인증번호도_보내고_유효시간은_보낼_때부터_센다() throws Exception {
     CountDownLatch release = occupySenders();
     for (String phone : List.of(REGISTERED_PHONE, UNKNOWN_PHONE)) {
@@ -273,11 +312,12 @@ class AccountDisclosureIntegrationTest extends AccountDisclosureTestBase {
     saveEmailUser(REGISTERED, REGISTERED_PHONE);
     CountDownLatch release = new CountDownLatch(1);
     doAnswer(blockedUntil(release)).when(sms).send(any());
-    for (String phone : List.of("010-1111-2222", "010-3333-4444")) {
+    for (int i = 1; i <= SENDERS; i++) {
+      String phone = "010-1111-000" + i;
       saveEmailUser(phone + "@example.com", phone);
       perform("/api/auth/phone-verification", phoneBody(phone));
     }
-    verify(sms, timeout(10_000).times(2)).send(any());
+    verify(sms, timeout(10_000).times(SENDERS)).send(any());
     return release;
   }
 }

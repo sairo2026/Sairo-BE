@@ -10,7 +10,6 @@ import static org.mockito.Mockito.verify;
 
 import com.sairo.be.domain.auth.service.AuthRateLimits;
 import com.sairo.be.support.IntegrationTest;
-import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -91,10 +90,10 @@ class AccountDisclosureOpenSignupIntegrationTest extends AccountDisclosureTestBa
       requests
           .submit(
               () -> {
-                for (String email : List.of("first@example.com", "second@example.com")) {
-                  perform(EMAIL_VERIFICATION, emailBody(email));
+                for (int i = 1; i <= SENDERS; i++) {
+                  perform(EMAIL_VERIFICATION, emailBody("busy" + i + "@example.com"));
                 }
-                verify(mail, timeout(10_000).times(2)).send(any());
+                verify(mail, timeout(10_000).times(SENDERS)).send(any());
                 perform(EMAIL_VERIFICATION, emailBody("late@example.com"));
                 jdbcTemplate.update(
                     "UPDATE email_verification_token SET issued_at = now() - interval '31"

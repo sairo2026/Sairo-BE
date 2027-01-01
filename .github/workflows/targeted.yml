@@ -55,6 +55,7 @@ jobs:
             *domain.auth.*
             *domain.office.*
             *domain.legal.*
+            *global.port.*
             *OpsLaunch*
             *V13UpgradeTest
             *OpenApiDocumentationTest
