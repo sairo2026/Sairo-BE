@@ -54,4 +54,17 @@ public class ImportPropertyActivationController {
       @AuthenticationPrincipal StaffPrincipal principal) {
     return service.activate(principal, batchId, body);
   }
+
+  @Operation(
+      summary = "가져온 매물 1~100건의 보완과 활성화 되돌리기",
+      description =
+          "confirm=false로 미리 보고 true로 확정한다. 이 묶음에서 활성화한 뒤 고치거나 쓰지 않은 매물만" + " 채운 값을 비우고 초안으로 돌린다.")
+  @PostMapping("/undo")
+  @RequiresAccess(AccessPermission.STAFF)
+  public Result undo(
+      @PathVariable Long batchId,
+      @RequestBody JsonNode body,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    return service.undo(principal, batchId, body);
+  }
 }

@@ -812,6 +812,7 @@ class OpenApiDocumentationTest {
           Map.entry("POST /api/import-batches/{batchId}/stop", Set.of("200")),
           Map.entry("GET /api/import-batches/{batchId}/property-activation", Set.of("200")),
           Map.entry("POST /api/import-batches/{batchId}/property-activation", Set.of("200")),
+          Map.entry("POST /api/import-batches/{batchId}/property-activation/undo", Set.of("200")),
           Map.entry("GET /api/import-batches/{batchId}/rows", Set.of("200")),
           Map.entry("PUT /api/import-batches/{batchId}/rows/{rowNumber}/correction", Set.of("200")),
           Map.entry("POST /api/import-batches/{batchId}/rows/contract-end-dates", Set.of("200")),

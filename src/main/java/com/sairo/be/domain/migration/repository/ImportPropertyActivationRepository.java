@@ -2,6 +2,7 @@ package com.sairo.be.domain.migration.repository;
 
 import com.sairo.be.global.support.PageQuery;
 import java.util.List;
+import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -34,7 +35,8 @@ public class ImportPropertyActivationRepository {
       String address,
       Long managingMembershipId,
       String registrationStage,
-      String reason) {
+      String reason,
+      boolean undoable) {
     @Override
     public String toString() {
       return "Row[redacted]";
@@ -44,9 +46,9 @@ public class ImportPropertyActivationRepository {
   public Counts counts(long office, long batch) {
     return jdbc.sql(
             """
-        SELECT count(*) FILTER (WHERE p.registration_stage = 'ACTIVE'),
-               count(*) FILTER (WHERE p.registration_stage = 'DRAFT')
-        """
+            SELECT count(*) FILTER (WHERE p.registration_stage = 'ACTIVE'),
+                   count(*) FILTER (WHERE p.registration_stage = 'DRAFT')
+            """
                 + LINKED)
         .param("office", office)
         .param("batch", batch)
@@ -57,15 +59,18 @@ public class ImportPropertyActivationRepository {
   public List<Row> list(long office, long batch, PageQuery page) {
     return jdbc.sql(
             """
-        SELECT p.id, p.version, p.name, p.address, p.managing_membership_id, p.registration_stage,
-               CASE WHEN p.registration_stage = 'ACTIVE' THEN NULL
-                    WHEN nullif(btrim(p.address), '') IS NULL THEN 'ADDRESS_REQUIRED'
-                    WHEN NOT EXISTS (SELECT 1 FROM office_membership m JOIN app_user u ON u.id = m.user_id
-                        WHERE m.office_id = p.office_id AND m.id = p.managing_membership_id
-                          AND m.status = 'APPROVED' AND m.role IN ('OWNER','AGENT')
-                          AND u.account_status = 'ACTIVE') THEN 'MANAGER_UNAVAILABLE'
-                    ELSE 'READY' END
-        """
+            SELECT p.id, p.version, p.name, p.address, p.managing_membership_id, p.registration_stage,
+                   CASE WHEN p.registration_stage = 'ACTIVE' THEN NULL
+                        WHEN nullif(btrim(p.address), '') IS NULL THEN 'ADDRESS_REQUIRED'
+                        WHEN NOT EXISTS (SELECT 1 FROM office_membership m JOIN app_user u ON u.id = m.user_id
+                            WHERE m.office_id = p.office_id AND m.id = p.managing_membership_id
+                              AND m.status = 'APPROVED' AND m.role IN ('OWNER','AGENT')
+                              AND u.account_status = 'ACTIVE') THEN 'MANAGER_UNAVAILABLE'
+                        ELSE 'READY' END,
+                   p.registration_stage = 'ACTIVE'
+                     AND coalesce(CAST(l.saved_values->'activation'->>'version' AS bigint) = p.version,
+                                  false)
+            """
                 + LINKED
                 + " ORDER BY l.id LIMIT :size OFFSET :offset")
         .param("office", office)
@@ -81,8 +86,62 @@ public class ImportPropertyActivationRepository {
                     rs.getString(4),
                     (Long) rs.getObject(5),
                     rs.getString(6),
-                    rs.getString(7)))
+                    rs.getString(7),
+                    rs.getBoolean(8)))
         .list();
+  }
+
+  public record Filled(long version, List<String> fields) {}
+
+  public void recordActivation(
+      long office, long batch, long property, long version, List<String> fields) {
+    jdbc.sql(
+            """
+            UPDATE import_record_link
+               SET saved_values = coalesce(saved_values, CAST('{}' AS jsonb)) || jsonb_build_object(
+                     'activation', jsonb_build_object('version', CAST(:version AS bigint),
+                       'fields', to_jsonb(string_to_array(:fields, ','))))
+             WHERE office_id = :office AND batch_id = :batch AND source_type = 'PROPERTY'
+               AND target_entity_type = 'PROPERTY' AND target_entity_id = :property
+            """)
+        .param("version", version)
+        .param("fields", String.join(",", fields))
+        .param("office", office)
+        .param("batch", batch)
+        .param("property", property)
+        .update();
+  }
+
+  public void clearActivation(long office, long batch, long property) {
+    jdbc.sql(
+            """
+            UPDATE import_record_link
+               SET saved_values = nullif(saved_values - 'activation', CAST('{}' AS jsonb))
+             WHERE office_id = :office AND batch_id = :batch AND source_type = 'PROPERTY'
+               AND target_entity_type = 'PROPERTY' AND target_entity_id = :property
+            """)
+        .param("office", office)
+        .param("batch", batch)
+        .param("property", property)
+        .update();
+  }
+
+  public Optional<Filled> findActivation(long office, long batch, long property) {
+    return jdbc.sql(
+            """
+            SELECT CAST(l.saved_values->'activation'->>'version' AS bigint),
+                   ARRAY(SELECT jsonb_array_elements_text(l.saved_values->'activation'->'fields'))
+              FROM import_record_link l
+             WHERE l.office_id = :office AND l.batch_id = :batch AND l.source_type = 'PROPERTY'
+               AND l.target_entity_type = 'PROPERTY' AND l.target_entity_id = :property
+               AND l.saved_values->'activation' IS NOT NULL
+            """)
+        .param("office", office)
+        .param("batch", batch)
+        .param("property", property)
+        .query(
+            (rs, pos) -> new Filled(rs.getLong(1), List.of((String[]) rs.getArray(2).getArray())))
+        .optional();
   }
 
   public boolean contains(long office, long batch, long property) {

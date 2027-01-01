@@ -22,9 +22,11 @@ import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.WorkAssignmentEvents;
 import java.time.Clock;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -259,18 +261,44 @@ public class PropertyCommandService {
     return changes;
   }
 
-  public record Activation(String status, Long version, Long assignedMembershipId) {
+  public record Activation(
+      String status, Long version, Long assignedMembershipId, String reason, List<String> filled) {
 
     public Activation(String status, Long version) {
-      this(status, version, null);
+      this(status, version, null, null, List.of());
     }
   }
 
   /** Caller has verified and locked the import batch and the office membership set. */
   @Transactional
   public Activation activateImported(
-      StaffPrincipal principal, Long propertyId, JsonNode row, boolean confirm) {
-    return activate(principal, propertyId, row, confirm, true);
+      StaffPrincipal principal,
+      Long propertyId,
+      JsonNode row,
+      boolean confirm,
+      Set<String> selectedAddresses) {
+    return activate(principal, propertyId, row, confirm, true, selectedAddresses);
+  }
+
+  @Transactional
+  public Activation undoImportedActivation(
+      StaffPrincipal principal, Property property, List<String> filled) {
+    PropertyAttributes before = property.attributes();
+    Map<String, Object> cleared = new HashMap<>();
+    filled.forEach(field -> cleared.put(field, null));
+    PropertyAttributes after = PropertyInputParser.merge(before, cleared);
+    property.applyAttributes(after);
+    property.returnToDraft();
+    Property saved = propertyRepository.saveAndFlush(property);
+    recordStageChange(principal, saved, before, false);
+    return new Activation("RESTORED", saved.getVersion());
+  }
+
+  private void recordStageChange(
+      StaffPrincipal principal, Property saved, PropertyAttributes before, boolean active) {
+    var changes = changedFields(before, saved.attributes());
+    changes.compare("registrationStage", !active, active);
+    edits.record(principal, "PROPERTY", saved.getId(), saved.getVersion(), changes);
   }
 
   @Transactional
@@ -281,7 +309,7 @@ public class PropertyCommandService {
     if (property.getManagingMembershipId() == null && emptyManagerFill != null) {
       row.put("managingMembershipId", emptyManagerFill);
     }
-    return activate(principal, propertyId, row, true, false);
+    return activate(principal, propertyId, row, true, false, null);
   }
 
   private Activation activate(
@@ -289,7 +317,8 @@ public class PropertyCommandService {
       Long propertyId,
       JsonNode row,
       boolean confirm,
-      boolean notifyManager) {
+      boolean imported,
+      Set<String> selectedAddresses) {
     Long officeId = principal.officeId();
     Property property = guard.lockProperty(officeId, propertyId);
     guard.requireNotArchived(property);
@@ -301,13 +330,17 @@ public class PropertyCommandService {
       return new Activation("VERSION_CONFLICT", version);
     }
     var patch = JsonNodeFactory.instance.objectNode().put("registrationStage", "ACTIVE");
+    boolean addressMissing = property.getAddress() == null || property.getAddress().isBlank();
     if (row.hasNonNull("address")) {
-      if (property.getAddress() != null
-          && !property.getAddress().equals(row.get("address").asString())) {
+      if (!addressMissing && !property.getAddress().equals(row.get("address").asString())) {
         return new Activation("ADDRESS_ALREADY_SET", version);
       }
-      if (property.getAddress() == null) {
+      if (addressMissing) {
         patch.put("address", row.get("address").asString());
+        if (row.hasNonNull("duplicateOverrideReason")
+            && property.getDuplicateOverrideReason() == null) {
+          patch.put("duplicateOverrideReason", row.get("duplicateOverrideReason").asString());
+        }
       }
     }
     Long current = property.getManagingMembershipId();
@@ -334,16 +367,35 @@ public class PropertyCommandService {
       return new Activation("MANAGER_UNAVAILABLE", version);
     }
     if (patch.has("address")) {
-      requireDuplicateReason(officeId, attributes, propertyId);
+      boolean repeated =
+          selectedAddresses != null && !selectedAddresses.add(addressKey(attributes));
+      if (attributes.duplicateOverrideReason() == null
+          && (repeated || duplicated(officeId, attributes, propertyId))) {
+        return new Activation("INVALID_REQUEST", version, null, "DUPLICATE_ADDRESS", List.of());
+      }
     }
     if (!confirm) {
       return new Activation("READY", version);
     }
-    applyPatch(principal, propertyId, version, patch, notifyManager, false);
+    PropertyAttributes before = property.attributes();
+    applyPatch(principal, propertyId, version, patch, imported, false);
+    if (imported) {
+      recordStageChange(principal, property, before, true);
+    }
     return new Activation(
         "ACTIVATED",
         property.getVersion(),
-        current == null ? attributes.managingMembershipId() : null);
+        current == null ? attributes.managingMembershipId() : null,
+        null,
+        patch.propertyNames().stream()
+            .filter(field -> !"registrationStage".equals(field))
+            .toList());
+  }
+
+  private static String addressKey(PropertyAttributes attributes) {
+    return PropertyReadRepository.normalize(attributes.address())
+        + '\n'
+        + PropertyReadRepository.normalize(attributes.addressDetail());
   }
 
   private Long defaultManager(StaffPrincipal principal) {
@@ -378,12 +430,7 @@ public class PropertyCommandService {
     if (attributes.address() == null || attributes.duplicateOverrideReason() != null) {
       return;
     }
-    boolean duplicated =
-        !readRepository
-            .findDuplicates(
-                officeId, attributes.address(), attributes.addressDetail(), excludePropertyId, true)
-            .isEmpty();
-    if (duplicated) {
+    if (duplicated(officeId, attributes, excludePropertyId)) {
       throw BusinessException.withFieldErrors(
           ErrorCode.INVALID_REQUEST,
           List.of(
@@ -392,5 +439,12 @@ public class PropertyCommandService {
                   FieldErrorCode.REQUIRED,
                   "같은 주소의 매물이 있어 별도 등록 사유가 필요합니다.")));
     }
+  }
+
+  private boolean duplicated(Long officeId, PropertyAttributes attributes, Long excludePropertyId) {
+    return !readRepository
+        .findDuplicates(
+            officeId, attributes.address(), attributes.addressDetail(), excludePropertyId, true)
+        .isEmpty();
   }
 }
