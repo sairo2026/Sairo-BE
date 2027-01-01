@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.transaction.annotation.Transactional;
 
 @ExtendWith(OutputCaptureExtension.class)
@@ -50,9 +51,40 @@ class AuthBackgroundTasksTest {
     Duration containerStop = setting("deploy/docker-compose.prod.yml", "stop_grace_period");
 
     assertThat(worst).isLessThanOrEqualTo(AuthBackgroundTasks.STOP_WAIT);
+    assertThat(new AuthBackgroundTasks("async").getPhase())
+        .isEqualTo(WebServerApplicationContext.GRACEFUL_SHUTDOWN_PHASE);
     assertThat(AuthBackgroundTasks.STOP_WAIT).isLessThan(webServerStop);
-    assertThat(webServerStop.plus(AuthBackgroundTasks.STOP_WAIT)).isLessThan(containerStop);
+    assertThat(webServerStop.plusSeconds(30)).isLessThan(containerStop);
     assertThat(worst.plusSeconds(10)).isLessThan(AuthRateLimits.RESEND_INTERVAL);
+  }
+
+  @Test
+  void 발송이_모두_DB를_잡아도_회원_서버의_연결_절반은_남는다() throws Exception {
+    Matcher matcher =
+        Pattern.compile("(?m)^\\s*write_runtime_env .* MEMBER .* (\\d+) \\d+$")
+            .matcher(Files.readString(Path.of("deploy/deploy.sh")));
+    assertThat(matcher.find()).isTrue();
+
+    assertThat(AuthBackgroundTasks.CAPACITY * 2)
+        .isLessThanOrEqualTo(Integer.parseInt(matcher.group(1)));
+  }
+
+  @Test
+  void 종료는_웹_서버와_나란히_기다리고_접수한_일이_끝난_뒤에만_끝났다고_알린다() throws Exception {
+    var tasks = new AuthBackgroundTasks("async");
+    CountDownLatch release = new CountDownLatch(1);
+    CountDownLatch stopped = new CountDownLatch(1);
+    try {
+      run(tasks, () -> awaitQuietly(release));
+      tasks.stop(stopped::countDown);
+
+      assertThat(tasks.isRunning()).isFalse();
+      assertRateLimited(tasks::reserve);
+      assertThat(stopped.await(300, TimeUnit.MILLISECONDS)).isFalse();
+    } finally {
+      release.countDown();
+    }
+    assertThat(stopped.await(10, TimeUnit.SECONDS)).isTrue();
   }
 
   private static int transactionLimit(Class<?> type, String method) {

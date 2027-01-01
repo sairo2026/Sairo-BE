@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
@@ -20,14 +21,13 @@ import org.springframework.stereotype.Component;
 @Component
 public class AuthBackgroundTasks implements SmartLifecycle {
 
-  public static final int CAPACITY = 20;
+  public static final int CAPACITY = 5;
   static final Duration TASK_LIMIT = Duration.ofSeconds(25);
   static final int DATABASE_LIMIT_SECONDS = 5;
   static final Duration STOP_WAIT = Duration.ofSeconds(48);
   static final long RETRY_AFTER_SECONDS = 30;
-  private static final int ROOM_AFTER_EXHAUSTION = 5;
+  private static final int ROOM_AFTER_EXHAUSTION = 2;
   private static final Duration EXHAUSTED_AFTER = Duration.ofSeconds(30);
-  private static final int STOP_BEFORE_REDIS = 1;
 
   private final boolean async;
   private final Duration taskLimit;
@@ -145,6 +145,21 @@ public class AuthBackgroundTasks implements SmartLifecycle {
   }
 
   @Override
+  public void stop(Runnable callback) {
+    stopping = true;
+    Thread.ofPlatform()
+        .name("auth-background-stop")
+        .start(
+            () -> {
+              try {
+                stop();
+              } finally {
+                callback.run();
+              }
+            });
+  }
+
+  @Override
   public void stop() {
     stopping = true;
     try {
@@ -166,6 +181,6 @@ public class AuthBackgroundTasks implements SmartLifecycle {
 
   @Override
   public int getPhase() {
-    return STOP_BEFORE_REDIS;
+    return WebServerApplicationContext.GRACEFUL_SHUTDOWN_PHASE;
   }
 }
