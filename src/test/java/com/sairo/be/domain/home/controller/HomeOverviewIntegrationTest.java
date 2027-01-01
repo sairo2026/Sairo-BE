@@ -26,9 +26,11 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -755,5 +757,203 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
         today,
         item);
     return item;
+  }
+
+  private void recontact(TestData.Staff staff, long customer, String title, LocalDate due) {
+    jdbcTemplate.update(
+        "INSERT INTO task (office_id, title, assignee_membership_id, due_date, related_customer_id,"
+            + " task_kind) VALUES (?, ?, ?, ?, ?, 'RECONTACT')",
+        staff.office().getId(),
+        title,
+        staff.membership().getId(),
+        due,
+        customer);
+  }
+
+  @Test
+  void 오늘까지_연락할_업무를_오래된_것부터_따로_모으고_보조원에게는_고객_이름을_가린다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    long office = owner.office().getId();
+    long theirs = insertCustomer(office, owner.membership().getId(), "대표 고객");
+    long own = insertCustomer(office, agent.membership().getId(), "담당 고객");
+    recontact(owner, theirs, "오늘 전화", today);
+    recontact(owner, theirs, "내일 전화", today.plusDays(1));
+    recontact(agent, own, "지난 전화", today.minusDays(2));
+    recontact(agent, theirs, "다른 고객 전화", today);
+    recontact(deputy, theirs, "보조원 전화", today);
+    task(owner, "일반 업무", today);
+
+    JsonNode all = overview(cookieOf(owner), "").get("recontact");
+    assertThat(values(all.get("items"), "title"))
+        .startsWith("지난 전화")
+        .containsExactlyInAnyOrder("지난 전화", "오늘 전화", "다른 고객 전화", "보조원 전화");
+    assertThat(all.get("items").get(0).get("subtitle").asString()).isEqualTo("담당 고객");
+    assertThat(all.get("items").get(0).get("reason").asString()).isEqualTo("OVERDUE");
+    assertThat(all.get("items").get(1).get("reason").asString()).isEqualTo("DUE_TODAY");
+    assertThat(all.get("hasMore").booleanValue()).isFalse();
+    assertThat(values(overview(cookieOf(owner), "?mine=true").at("/recontact/items"), "title"))
+        .containsExactly("오늘 전화");
+    JsonNode assisted = overview(cookieOf(deputy), "").at("/recontact/items");
+    assertThat(values(assisted, "title")).containsExactly("보조원 전화");
+    assertThat(assisted.get(0).get("subtitle").isNull()).isTrue();
+  }
+
+  @Test
+  void 시각이_있는_업무가_많아도_연락과_중요_업무에서_종일_업무가_먼저_남는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long customer = insertCustomer(owner.office().getId(), owner.membership().getId(), "연락할 고객");
+    for (int i = 0; i < 21; i++) {
+      recontact(owner, customer, "시각 업무", today);
+    }
+    jdbcTemplate.update("UPDATE task SET due_time = '09:00', importance = 1");
+    recontact(owner, customer, "종일 업무", today);
+    jdbcTemplate.update("UPDATE task SET importance = 1");
+
+    JsonNode body = overview(cookieOf(owner), "");
+
+    assertThat(body.at("/recontact/items")).hasSize(20);
+    assertThat(body.at("/recontact/items/0/title").asString()).isEqualTo("종일 업무");
+    assertThat(body.at("/recontact/hasMore").booleanValue()).isTrue();
+    assertThat(body.get("priority")).hasSize(10);
+    assertThat(body.at("/priority/0/title").asString()).isEqualTo("종일 업무");
+  }
+
+  private static final List<String> MARKED =
+      List.of(
+          "ix_task_office_marked_todo",
+          "ix_task_office_recontact_todo",
+          "ix_task_assignee_marked_todo",
+          "ix_task_office_high_todo");
+
+  private Map<String, Long> reads() {
+    return MARKED.stream()
+        .collect(
+            Collectors.toMap(
+                index -> index,
+                index ->
+                    jdbcTemplate.queryForObject(
+                        "SELECT pg_stat_get_xact_tuples_returned(CAST(? AS regclass))",
+                        Long.class,
+                        index)));
+  }
+
+  private Map<String, Long> readsSince(Map<String, Long> before) {
+    Map<String, Long> after = reads();
+    after.replaceAll((index, count) -> count - before.get(index));
+    return after;
+  }
+
+  @Test
+  void 남이_맡은_중요_업무와_재연락이_많아도_내_담당_보기는_내_것만_찾는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long office = owner.office().getId();
+    long customer = insertCustomer(office, owner.membership().getId(), "고객");
+    jdbcTemplate.update(
+        "INSERT INTO task (office_id, title, assignee_membership_id, due_date, related_customer_id,"
+            + " task_kind, importance) SELECT ?, '남의 업무', ?, CAST(? AS date) - n % 300, ?,"
+            + " CASE WHEN n % 2 = 0 THEN 'RECONTACT' END, 1 + n % 2 FROM generate_series(1, 6000)"
+            + " n",
+        office, owner.membership().getId(), today, customer);
+    recontact(agent, customer, "내 전화", today);
+    task(agent, "내 중요 업무", today);
+    jdbcTemplate.update("UPDATE task SET importance = 1 WHERE title = '내 중요 업무'");
+    long me = agent.membership().getId();
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              jdbcTemplate.execute("ANALYZE task");
+              Map<String, Long> before = reads();
+              List<String> titles =
+                  overviews
+                      .rows(
+                          office,
+                          me,
+                          me,
+                          false,
+                          me,
+                          today,
+                          TimeRules.startOfDisplayDay(today),
+                          TimeRules.endOfDisplayDayExclusive(today),
+                          Instant.now(),
+                          new HomeOverviewRepository.Limits(21, 11, 11, 11))
+                      .stream()
+                      .filter(
+                          row ->
+                              row.section() == HomeOverviewRepository.Section.RECONTACT
+                                  || row.section() == HomeOverviewRepository.Section.HIGH)
+                      .map(HomeOverviewRepository.Row::title)
+                      .toList();
+              assertThat(titles).containsExactlyInAnyOrder("내 전화", "내 중요 업무");
+              Map<String, Long> read = readsSince(before);
+              assertThat(read.get("ix_task_office_marked_todo")).isZero();
+              assertThat(read.get("ix_task_office_recontact_todo")).isZero();
+              assertThat(read.get("ix_task_assignee_marked_todo")).isBetween(2L, 10L);
+            });
+  }
+
+  @Test
+  void 하루에_중요_업무가_몰려도_종일_업무부터_한_쪽만큼만_읽는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long me = owner.membership().getId();
+    jdbcTemplate.update(
+        "INSERT INTO task (office_id, title, assignee_membership_id, due_date, due_time,"
+            + " importance) SELECT ?, '시각 중요 업무', ?, ?, TIME '09:00' + n % 60 * interval '1"
+            + " minute', 1 FROM generate_series(1, 5000) n",
+        office, me, today);
+    task(owner, "종일 중요 업무", today);
+    jdbcTemplate.update("UPDATE task SET importance = 1 WHERE title = '종일 중요 업무'");
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              jdbcTemplate.execute("ANALYZE task");
+              Map<String, Long> before = reads();
+              List<String> titles =
+                  overviews
+                      .rows(
+                          office,
+                          me,
+                          null,
+                          false,
+                          null,
+                          today,
+                          TimeRules.startOfDisplayDay(today),
+                          TimeRules.endOfDisplayDayExclusive(today),
+                          Instant.now(),
+                          new HomeOverviewRepository.Limits(21, 11, 11, 11))
+                      .stream()
+                      .filter(row -> row.section() == HomeOverviewRepository.Section.HIGH)
+                      .map(HomeOverviewRepository.Row::title)
+                      .toList();
+              assertThat(titles).hasSize(11).startsWith("종일 중요 업무");
+              Map<String, Long> read = readsSince(before);
+              assertThat(read.get("ix_task_office_marked_todo")).isZero();
+              assertThat(read.get("ix_task_office_high_todo")).isBetween(11L, 20L);
+            });
+  }
+
+  @Test
+  void 중요한_업무는_지난_업무보다_먼저_나오고_한_번만_보인다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    task(owner, "오래된 업무", today.minusDays(9));
+    task(owner, "중요한 지난 업무", today.minusDays(1));
+    task(owner, "오늘 업무", today);
+    task(owner, "중요한 오늘 업무", today);
+    task(owner, "중요한 내일 업무", today.plusDays(1));
+    jdbcTemplate.update("UPDATE task SET importance = 1 WHERE title LIKE '중요한%'");
+
+    JsonNode body = overview(cookieOf(owner), "");
+
+    assertThat(values(body.get("priority"), "title"))
+        .containsExactly("중요한 지난 업무", "중요한 오늘 업무", "오래된 업무", "오늘 업무");
+    assertThat(values(body.get("priority"), "importance"))
+        .containsExactly("HIGH", "HIGH", "NORMAL", "NORMAL");
+    assertThat(values(body.get("overdue").get("items"), "title"))
+        .containsExactly("오래된 업무", "중요한 지난 업무");
   }
 }

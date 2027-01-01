@@ -41,5 +41,10 @@ public final class CalendarResponses {
       String status,
       boolean done,
       Long assigneeMembershipId,
-      String assigneeName) {}
+      String assigneeName,
+      @Schema(
+              nullable = true,
+              allowableValues = {"RECONTACT", "SITE_VISIT"},
+              description = "TASK에서 업무의 종류. SITE_VISIT은 기능이 켜진 때만")
+          String taskKind) {}
 }

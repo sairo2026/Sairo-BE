@@ -10,6 +10,7 @@ import com.sairo.be.global.support.VersionedId;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -298,7 +299,8 @@ public class CustomerReadRepository {
       int revisionCount,
       Instant createdAt,
       Instant updatedAt,
-      long version) {}
+      long version,
+      String contactMethod) {}
 
   public record VisitRow(
       long coordinationId,
@@ -307,7 +309,8 @@ public class CustomerReadRepository {
       LocalDate periodEndDate,
       int candidatePropertyCount) {}
 
-  public record TaskRow(long taskId, String title, LocalDate dueDate, String status) {}
+  public record TaskRow(
+      long taskId, String title, LocalDate dueDate, String status, String taskKind) {}
 
   public record DuplicateRow(
       long customerId,
@@ -1715,6 +1718,47 @@ public class CustomerReadRepository {
         .single();
   }
 
+  public record ContactDates(Instant lastContactAt, LocalDate nextContactOn) {}
+
+  public Map<Long, ContactDates> findContactDates(
+      long officeId, Collection<Long> customerIds, Long sharedViewer) {
+    Map<Long, ContactDates> dates = new LinkedHashMap<>();
+    customerIds.forEach(id -> dates.put(id, new ContactDates(null, null)));
+    if (customerIds.isEmpty()) {
+      return dates;
+    }
+    Map<String, Object> params = new HashMap<>(Map.of("officeId", officeId, "ids", customerIds));
+    if (sharedViewer != null) {
+      params.put("taskViewer", sharedViewer);
+    }
+    jdbcClient
+        .sql(
+            CLOSURE_OF_IDS
+                + "SELECT c.id, (SELECT max(k.occurred_at) FROM closure cl CROSS JOIN LATERAL"
+                + " (SELECT x.occurred_at FROM customer_consultation x WHERE x.customer_id ="
+                + " cl.member_id ORDER BY x.occurred_at DESC, x.id DESC LIMIT 1) k WHERE"
+                + " cl.root_id = c.id) AS last_contact, (SELECT min(n.due_date) FROM closure cl"
+                + " CROSS JOIN LATERAL (SELECT t.due_date FROM task t WHERE t.related_customer_id ="
+                + " cl.member_id AND t.office_id = :officeId AND t.task_kind = 'RECONTACT' AND"
+                + " t.status = 'TODO'"
+                + SharedTaskVisibility.condition(sharedViewer)
+                + " ORDER BY t.due_date LIMIT 1) n WHERE cl.root_id = c.id) AS next_contact FROM"
+                + " customer c WHERE c.id IN (:ids)")
+        .params(params)
+        .query(
+            (rs, rowNum) -> {
+              Timestamp last = rs.getTimestamp("last_contact");
+              return Map.entry(
+                  rs.getLong("id"),
+                  new ContactDates(
+                      last == null ? null : last.toInstant(),
+                      rs.getObject("next_contact", LocalDate.class)));
+            })
+        .list()
+        .forEach(entry -> dates.put(entry.getKey(), entry.getValue()));
+    return dates;
+  }
+
   public List<RelatedProperty> findRelatedProperties(Collection<Long> customerIds) {
     List<RelatedProperty> rows = new ArrayList<>();
     rows.addAll(
@@ -1873,8 +1917,9 @@ public class CustomerReadRepository {
             "SELECT cc.id, cc.customer_id, cc.consultation_type, cc.occurred_at, cc.content,"
                 + " cc.author_membership_id, u.name, (u.account_status = 'WITHDRAWN'),"
                 + " m.withdrawn_alias_no, (SELECT count(*) FROM customer_consultation_revision r"
-                + " WHERE r.consultation_id = cc.id), cc.created_at, cc.updated_at, cc.version"
-                + " FROM customer_consultation cc JOIN office_membership m ON m.id ="
+                + " WHERE r.consultation_id = cc.id), cc.created_at, cc.updated_at, cc.version,"
+                + " cc.contact_method FROM customer_consultation cc JOIN office_membership m ON"
+                + " m.id ="
                 + " cc.author_membership_id JOIN app_user u ON u.id = m.user_id WHERE"
                 + " cc.customer_id IN (:ids) ORDER BY cc.occurred_at DESC, cc.id DESC")
         .param("ids", customerIds)
@@ -1896,7 +1941,8 @@ public class CustomerReadRepository {
         rs.getInt(10),
         instant(rs, 11),
         instant(rs, 12),
-        rs.getLong(13));
+        rs.getLong(13),
+        rs.getString(14));
   }
 
   public List<VisitRow> findVisits(long officeId, Collection<Long> customerIds) {
@@ -1926,8 +1972,9 @@ public class CustomerReadRepository {
     }
     return jdbcClient
         .sql(
-            "SELECT t.id, t.title, t.due_date, t.status FROM task t WHERE t.related_customer_id IN"
-                + " (:ids) AND t.office_id = :officeId AND t.status <> 'CANCELLED'"
+            "SELECT t.id, t.title, t.due_date, t.status, t.task_kind FROM task t WHERE"
+                + " t.related_customer_id IN (:ids) AND t.office_id = :officeId AND t.status <>"
+                + " 'CANCELLED'"
                 + SharedTaskVisibility.condition(sharedViewer)
                 + " ORDER BY t.due_date, t.id")
         .params(params)
@@ -1937,7 +1984,8 @@ public class CustomerReadRepository {
                     rs.getLong(1),
                     rs.getString(2),
                     rs.getObject(3, LocalDate.class),
-                    rs.getString(4)))
+                    rs.getString(4),
+                    rs.getString(5)))
         .list();
   }
 
@@ -2103,7 +2151,8 @@ public class CustomerReadRepository {
       boolean correctorWithdrawn,
       Integer correctorAliasNo,
       Instant correctedAt,
-      String correctionReason) {}
+      String correctionReason,
+      String previousContactMethod) {}
 
   public List<Long> firstInquiryIds(Collection<Long> customerIds) {
     return jdbcClient
@@ -2150,7 +2199,8 @@ public class CustomerReadRepository {
         .sql(
             "SELECT r.previous_occurred_at, r.previous_content, r.previous_consultation_type,"
                 + " u.name, (u.account_status = 'WITHDRAWN'), m.withdrawn_alias_no,"
-                + " r.corrected_at, r.correction_reason FROM customer_consultation_revision r"
+                + " r.corrected_at, r.correction_reason, r.previous_contact_method"
+                + " FROM customer_consultation_revision r"
                 + " JOIN office_membership m ON m.id = r.corrected_by_membership_id JOIN app_user u"
                 + " ON u.id = m.user_id WHERE r.consultation_id = :id ORDER BY r.id")
         .param("id", consultationId)
@@ -2164,7 +2214,8 @@ public class CustomerReadRepository {
                     rs.getBoolean(5),
                     (Integer) rs.getObject(6),
                     instant(rs, 7),
-                    rs.getString(8)))
+                    rs.getString(8),
+                    rs.getString(9)))
         .list();
   }
 
