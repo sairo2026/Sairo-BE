@@ -122,7 +122,7 @@ class HomeVisitPageIntegrationTest extends VisitOutcomeTestBase {
               assertThat(explained.scheduledVisits(office, null, from, to, PAGE)).hasSize(PAGE);
               assertThat(scannedVisits(explaining.plan))
                   .as(scans(explaining.plan))
-                  .isBetween((double) EXCLUDED, (double) EXCLUDED + 2 * PAGE);
+                  .isBetween((double) PAGE, 2.0 * PAGE);
 
               jdbcTemplate.update(
                   "UPDATE visit_schedule_item SET result = 'CANCELLED'" + leading, chosen);
