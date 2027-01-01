@@ -10,6 +10,7 @@ import static org.mockito.Mockito.reset;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.customer.service.GuestEmailSendLock;
 import com.sairo.be.domain.legal.service.OfficeSubprocessingGate;
 import com.sairo.be.domain.legal.service.SubprocessingConsentCopy;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
@@ -18,6 +19,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.MailDeliveryException;
 import com.sairo.be.global.port.MailSender.MailMessage;
 import com.sairo.be.global.port.stub.StubMailSender;
+import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.VisitIntegrationTestBase;
 import com.sairo.be.support.fixture.TestData;
@@ -30,6 +32,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -45,9 +48,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
 @TestPropertySource(
@@ -83,12 +89,22 @@ class GuestEmailSendOrderIntegrationTest extends VisitIntegrationTestBase {
     }
   }
 
+  private enum Busy {
+    사무소_동의,
+    발송,
+    고객_동의
+  }
+
   @MockitoSpyBean private GuestEmailFeedbackStore store;
   @MockitoSpyBean private StubMailSender stubMail;
   @MockitoSpyBean private OfficeSubprocessingGate officeGate;
+  @MockitoSpyBean private GuestConsentLedger ledger;
+  @Autowired private GuestEmailSendLock sendLock;
+  @Autowired private AdvisoryLock advisoryLock;
+  @Autowired private PlatformTransactionManager transactions;
   @Autowired private DataSource dataSource;
 
-  private final ExecutorService pool = Executors.newFixedThreadPool(2);
+  private final ExecutorService pool = Executors.newCachedThreadPool();
 
   private record Subject(TestData.Staff staff, Cookie cookie, long customer, String token) {}
 
@@ -445,6 +461,161 @@ class GuestEmailSendOrderIntegrationTest extends VisitIntegrationTestBase {
     assertThat(merge(kept, merged)).isEqualTo(200);
 
     assertThat(request(kept)).isEqualTo(200);
+  }
+
+  @Test
+  void 동의를_저장하는_중에_다른_고객이_철회하면_나중에_합쳐도_철회가_이긴다() throws Exception {
+    var staff = newStaff(OfficeMembershipRole.OWNER);
+    Subject kept = subject(staff, ADDRESS);
+    Subject merged = subject(staff, OTHER_ADDRESS);
+    assertThat(withdraw(kept)).isEqualTo(200);
+    var withdrawal = new AtomicReference<Future<Integer>>();
+    doAnswer(
+            invocation -> {
+              withdrawal.set(pool.submit(() -> withdraw(merged)));
+              awaitAdvisoryWaiterOr(withdrawal.get());
+              return invocation.callRealMethod();
+            })
+        .when(ledger)
+        .appendConsent(any(), any(), any(), any(), any());
+
+    consent(kept);
+
+    assertThat(withdrawal.get().get(20, TimeUnit.SECONDS)).isEqualTo(200);
+    assertThat(merge(kept, merged)).isEqualTo(200);
+    assertError(
+        mockMvc.perform(jsonPostAs(link(kept) + "/portal/otp", "{}", null)),
+        ErrorCode.GUEST_CONSENT_REQUIRED);
+    assertThat(mailsTo(ADDRESS)).isZero();
+  }
+
+  private Future<?> hold(CountDownLatch release, Runnable lock) throws Exception {
+    var held = new CountDownLatch(1);
+    Future<?> holder =
+        pool.submit(
+            () ->
+                new TransactionTemplate(transactions)
+                    .executeWithoutResult(
+                        status -> {
+                          lock.run();
+                          held.countDown();
+                          try {
+                            release.await(60, TimeUnit.SECONDS);
+                          } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                          }
+                        }));
+    assertThat(held.await(20, TimeUnit.SECONDS)).isTrue();
+    return holder;
+  }
+
+  private Runnable lockOf(Busy busy, Subject subject) {
+    Long office = subject.staff().office().getId();
+    return switch (busy) {
+      case 사무소_동의 ->
+          () ->
+              advisoryLock.lockForTransaction(
+                  "privacy:subprocessing-consent:" + office + ":SERVICE_INFRA");
+      case 발송 -> () -> sendLock.holdToChangeRefusal(office);
+      case 고객_동의 ->
+          () ->
+              ledger.lock(
+                  office,
+                  ledger.subject(office, subject.customer()),
+                  List.of(GuestConsentPurpose.CUSTOMER_EMAIL_VERIFICATION));
+    };
+  }
+
+  private MockHttpServletResponse requestWithin(Subject subject, int seconds) throws Exception {
+    return pool.submit(
+            () ->
+                mockMvc
+                    .perform(jsonPostAs(link(subject) + "/portal/otp", "{}", null))
+                    .andReturn()
+                    .getResponse())
+        .get(seconds, TimeUnit.SECONDS);
+  }
+
+  private static void assertBusy(MockHttpServletResponse response) throws Exception {
+    assertThat(response.getStatus()).isEqualTo(429);
+    assertThat(response.getHeader("Retry-After")).isEqualTo("3");
+    assertThat(response.getContentAsString()).contains("RATE_LIMITED");
+  }
+
+  @ParameterizedTest
+  @EnumSource(Busy.class)
+  void 잠금을_얻지_못한_발송은_기다리지_않고_물러나며_횟수도_쓰지_않아_곧바로_다시_보낼_수_있다(Busy busy) throws Exception {
+    Subject subject = subject(newStaff(OfficeMembershipRole.OWNER), ADDRESS);
+    var connections = dataSource.unwrap(HikariDataSource.class).getHikariPoolMXBean();
+    var release = new CountDownLatch(1);
+    Future<?> holder = hold(release, lockOf(busy, subject));
+    try {
+      for (int attempt = 0; attempt < 5; attempt++) {
+        assertBusy(requestWithin(subject, 5));
+      }
+      assertThat(connections.getActiveConnections()).isEqualTo(1);
+      assertThat(startedAt(subject)).isEmpty();
+    } finally {
+      release.countDown();
+    }
+    holder.get(20, TimeUnit.SECONDS);
+
+    assertThat(request(subject)).isEqualTo(200);
+    assertThat(mailsTo(ADDRESS)).isEqualTo(1);
+  }
+
+  @Test
+  void 고객_행이_잠겨_있으면_발송은_오래_기다리지_않고_물러난다() throws Exception {
+    Subject subject = subject(newStaff(OfficeMembershipRole.OWNER), ADDRESS);
+    var release = new CountDownLatch(1);
+    Future<?> holder = hold(release, () -> lockRow(subject));
+    try {
+      assertBusy(requestWithin(subject, 10));
+    } finally {
+      release.countDown();
+    }
+    holder.get(20, TimeUnit.SECONDS);
+    assertThat(startedAt(subject)).isEmpty();
+    assertThat(mailsTo(ADDRESS)).isZero();
+  }
+
+  private void lockRow(Subject subject) {
+    jdbcTemplate.queryForList(
+        "SELECT id FROM customer WHERE id = ? FOR UPDATE", subject.customer());
+  }
+
+  @Test
+  void 병합이_고객_행을_기다리는_동안_온_발송은_물러나_사무소_철회를_막지_않는다() throws Exception {
+    var staff = newStaff(OfficeMembershipRole.OWNER);
+    Subject kept = subject(staff, ADDRESS);
+    Subject other = subject(staff, OTHER_ADDRESS);
+    Callable<Integer> officeWithdrawal = refusal(Refusal.사무소_철회, kept, other);
+    var release = new CountDownLatch(1);
+    Future<?> holder = hold(release, () -> lockRow(kept));
+    Future<Integer> merged = pool.submit(() -> merge(kept, other));
+    try {
+      awaitRowWaiter();
+      assertBusy(requestWithin(kept, 5));
+      assertThat(pool.submit(officeWithdrawal).get(5, TimeUnit.SECONDS)).isEqualTo(200);
+      assertThat(merged.isDone()).isFalse();
+    } finally {
+      release.countDown();
+    }
+    holder.get(20, TimeUnit.SECONDS);
+    assertThat(merged.get(20, TimeUnit.SECONDS)).isEqualTo(200);
+    assertThat(startedAt(kept)).isEmpty();
+  }
+
+  private void awaitRowWaiter() throws Exception {
+    Instant limit = Instant.now().plus(Duration.ofSeconds(20));
+    while (jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM pg_locks WHERE locktype IN ('transactionid', 'tuple')"
+                + " AND NOT granted",
+            Long.class)
+        == 0) {
+      assertThat(Instant.now()).isBefore(limit);
+      Thread.sleep(20);
+    }
   }
 
   @Test

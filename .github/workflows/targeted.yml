@@ -51,24 +51,9 @@ jobs:
       - name: Run formatting checks and selected tests
         env:
           TARGETED_TESTS: |
-            com.sairo.be.architecture.*
-            com.sairo.be.schema.DatabaseRuntimePolicyTest
-            com.sairo.be.domain.visit.service.*Guest*
-            com.sairo.be.domain.visit.controller.CustomerVisitPortal*
-            com.sairo.be.domain.visit.controller.*Consent*
-            com.sairo.be.domain.visit.controller.PublicCustomer*
-            com.sairo.be.domain.customer.controller.CustomerMerge*
-            com.sairo.be.domain.customer.*Merge*
-            com.sairo.be.domain.legal.*Subprocessing*
+            com.sairo.be.domain.visit.service.GuestEmailSendOrder*
+            com.sairo.be.domain.visit.service.GuestEmailFeedbackStore*
             com.sairo.be.domain.auth.controller.EmailDelivery*
-            com.sairo.be.domain.auth.controller.PasswordReset*
-            com.sairo.be.domain.auth.service.PasswordReset*
-            com.sairo.be.domain.home.service.ApplicationMail*
-            com.sairo.be.domain.home.service.NotificationDelivery*
-            com.sairo.be.domain.ops.controller.OpsSystem*
-            com.sairo.be.domain.ops.controller.OpsConsent*
-            com.sairo.be.global.port.*
-            com.sairo.be.demo.*
         run: |
           set -euo pipefail
           args=()
