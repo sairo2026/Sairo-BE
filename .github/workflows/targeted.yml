@@ -76,6 +76,8 @@ jobs:
               com.sairo.be.domain.legal.seed.TermsNoticeGuardCoverageTest
               com.sairo.be.domain.office.controller.MembershipIntegrationTest
               com.sairo.be.domain.visit.controller.ApproverAccountIntegrationTest
+              com.sairo.be.domain.visit.controller.ApproverConditionBulkDefaultIntegrationTest
+              com.sairo.be.domain.visit.controller.ApproverConditionBulkExtendedIntegrationTest
               com.sairo.be.domain.visit.controller.CustomerEmailLaunchGuardIntegrationTest
               com.sairo.be.domain.visit.controller.GuestConsentFailClosedIntegrationTest
               com.sairo.be.domain.visit.controller.GuestConsentMissingSecretIntegrationTest
