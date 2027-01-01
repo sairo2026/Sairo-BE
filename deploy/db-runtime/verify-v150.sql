@@ -47,7 +47,8 @@ AND NOT EXISTS (
         ('contract_status_history', ARRAY['change_origin'], ARRAY[
             'ck_contract_status_history_change_origin CHECK (((change_origin)::text = ''AUTO''::text))'])
     ) AS want(relation, columns, definitions)
-    WHERE (SELECT array_agg(c.conname::text || ' ' || regexp_replace(pg_get_constraintdef(c.oid), ' NOT VALID$', '')
+    WHERE (SELECT array_agg(c.conname::text || ' ' || CASE WHEN c.conname = 'task_check' THEN pg_get_constraintdef(c.oid)
+                                ELSE regexp_replace(pg_get_constraintdef(c.oid), ' NOT VALID$', '') END
                             ORDER BY c.conname::text COLLATE "C")
            FROM pg_constraint c
            WHERE c.conrelid = to_regclass('public.' || want.relation) AND c.contype <> 'n'
@@ -79,7 +80,10 @@ AND NOT EXISTS (
 )
 AND NOT EXISTS (
     SELECT FROM pg_attribute a CROSS JOIN LATERAL aclexplode(a.attacl) AS acl
-    WHERE acl.grantee = 0 AND a.attrelid = to_regclass('public.contract_notice_timing')
+    WHERE acl.grantee = 0
+      AND (a.attrelid = to_regclass('public.contract_notice_timing')
+           OR (a.attrelid = to_regclass('public.task') AND a.attname = 'auto_completed_at')
+           OR (a.attrelid = to_regclass('public.contract_status_history') AND a.attname = 'change_origin'))
 )
 AND NOT EXISTS (
     SELECT FROM (VALUES

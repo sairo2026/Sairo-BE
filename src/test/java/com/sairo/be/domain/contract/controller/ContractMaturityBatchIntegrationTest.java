@@ -12,8 +12,8 @@ import com.sairo.be.support.LockWaits;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.sql.Date;
-import java.time.Instant;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
@@ -21,16 +21,29 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.RequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
+@ExtendWith(OutputCaptureExtension.class)
+@TestPropertySource(
+    properties = {
+      "sairo.contract.expiry-notice.lock-wait=PT1S",
+      "sairo.contract.expiry-notice.retry-pause=PT0.1S"
+    })
 class ContractMaturityBatchIntegrationTest extends ContractIntegrationTestBase {
+
+  private static final String HAND_OVER =
+      "UPDATE contract SET managing_membership_id = ?, version = version + 1 WHERE id = ?";
 
   @Autowired private ContractFollowupService followupService;
   @Autowired private ContractExpiryNoticeService noticeService;
@@ -119,12 +132,7 @@ class ContractMaturityBatchIntegrationTest extends ContractIntegrationTestBase {
   void 담당자_인계와_겹친_만기_업무_배치는_인계를_기다렸다가_새_담당자로_만든다() throws Exception {
     long id = endingIn(agentMembership, 60);
 
-    int done =
-        whileHandingOver(
-            followupService::createDue,
-            "UPDATE contract SET managing_membership_id = ? WHERE id = ?",
-            ownerMembership,
-            id);
+    int done = whileHandingOver(followupService::createDue, HAND_OVER, ownerMembership, id);
 
     assertThat(done).isEqualTo(1);
     assertThat(maturityTask(id))
@@ -151,7 +159,7 @@ class ContractMaturityBatchIntegrationTest extends ContractIntegrationTestBase {
     return "{\"toStatus\":\""
         + status
         + "\",\"reason\":\"상태 변경\",\"effectiveAt\":\""
-        + Instant.now().minusSeconds(60).atZone(KST).toOffsetDateTime()
+        + today().atStartOfDay(KST).toOffsetDateTime()
         + "\"}";
   }
 
@@ -203,15 +211,15 @@ class ContractMaturityBatchIntegrationTest extends ContractIntegrationTestBase {
   }
 
   @ParameterizedTest
-  @CsvSource({"지급 입력,201", "보수 등록,201", "보수 수납,201", "정정,201", "계약 상태,200", "잔금 상태,200"})
-  void 기능이_꺼져_있어도_계약_쓰기는_담당자_인계를_기다렸다가_저장한다(String kind, int expected) throws Exception {
+  @CsvSource({"지급 입력,201", "보수 등록,201", "보수 수납,201", "정정,409", "계약 상태,409", "잔금 상태,409"})
+  void 기능이_꺼져_있어도_계약_쓰기는_담당자_인계를_기다렸다가_바뀐_계약에_처리한다(String kind, int expected) throws Exception {
     long id = endingIn(agentMembership, 60);
     RequestBuilder request = write(kind, id, cookieOf(agent));
 
     int result =
         whileHandingOver(
             () -> mockMvc.perform(request).andReturn().getResponse().getStatus(),
-            "UPDATE contract SET managing_membership_id = ? WHERE id = ?",
+            HAND_OVER,
             ownerMembership,
             id);
 
@@ -288,11 +296,7 @@ class ContractMaturityBatchIntegrationTest extends ContractIntegrationTestBase {
     long id = endingIn(agentMembership, 7);
 
     int sent =
-        whileHandingOver(
-            noticeService::publishDue,
-            "UPDATE contract SET managing_membership_id = ? WHERE id = ?",
-            successor.membership().getId(),
-            id);
+        whileHandingOver(noticeService::publishDue, HAND_OVER, successor.membership().getId(), id);
 
     assertThat(sent).isEqualTo(1);
     assertThat(noticesOf(id, agent)).isZero();
@@ -341,7 +345,7 @@ class ContractMaturityBatchIntegrationTest extends ContractIntegrationTestBase {
   }
 
   @Test
-  void 잠긴_계약이_있어도_다른_계약의_만기_알림은_기다리지_않고_보낸다() throws Exception {
+  void 잠긴_계약이_있어도_다른_계약의_만기_알림은_보내고_못_보낸_수를_남긴다(CapturedOutput output) throws Exception {
     long held = endingIn(ownerMembership, 7);
     long next = endingIn(ownerMembership, 7);
     var pool = Executors.newSingleThreadExecutor();
@@ -364,8 +368,63 @@ class ContractMaturityBatchIntegrationTest extends ContractIntegrationTestBase {
     assertThat(noticesOf(held, owner)).isZero();
     assertThat(noticesOf(next, owner)).isEqualTo(1);
     assertThat(noticeJob(held, "error_code")).isEqualTo("TARGET_LOCKED");
+    assertThat(output).contains("만기 알림을 보내지 못했습니다. count=1");
 
     assertThat(noticeService.publishDue()).isEqualTo(1);
     assertThat(noticesOf(held, owner)).isEqualTo(1);
+  }
+
+  @Test
+  void 만기_당일에_잠겼던_계약도_풀리면_같은_실행에서_알림을_보낸다() throws Exception {
+    long id = endingIn(ownerMembership, 0);
+    LockWaits.Lock contract = LockWaits.Lock.row("contract", id);
+    var pool = Executors.newSingleThreadExecutor();
+    try {
+      Future<Integer> running =
+          new TransactionTemplate(transactionManager)
+              .execute(
+                  tx -> {
+                    contract.hold(jdbcTemplate);
+                    Future<Integer> submitted = pool.submit(noticeService::publishDue);
+                    LockWaits.awaitWaiter(jdbcTemplate, submitted, contract);
+                    return submitted;
+                  });
+      assertThat(running.get(60, TimeUnit.SECONDS)).isEqualTo(1);
+    } finally {
+      pool.shutdownNow();
+    }
+    assertThat(noticesOf(id, owner)).isEqualTo(1);
+    assertThat(noticeJob(id, "status")).isEqualTo("SUCCESS");
+  }
+
+  @Test
+  void 오래된_보수를_입력해도_사무소가_생기기_전_달의_결산은_기다리지_않는다() throws Exception {
+    long id = endingIn(ownerMembership, 60);
+    LocalDate billed = today().minusYears(20);
+    RequestBuilder request =
+        jsonPostAs(
+            "/api/contracts/" + id + "/fees",
+            feeOf(id).replace(today() + "T00", billed + "T00"),
+            ownerCookie);
+    var pool = Executors.newSingleThreadExecutor();
+    try {
+      int result =
+          new TransactionTemplate(transactionManager)
+              .execute(
+                  tx -> {
+                    LockWaits.Lock.advisory("settlement:" + officeId + ":" + YearMonth.from(billed))
+                        .hold(jdbcTemplate);
+                    try {
+                      return pool.submit(
+                              () -> mockMvc.perform(request).andReturn().getResponse().getStatus())
+                          .get(60, TimeUnit.SECONDS);
+                    } catch (Exception e) {
+                      throw new IllegalStateException(e);
+                    }
+                  });
+      assertThat(result).isEqualTo(201);
+    } finally {
+      pool.shutdownNow();
+    }
   }
 }

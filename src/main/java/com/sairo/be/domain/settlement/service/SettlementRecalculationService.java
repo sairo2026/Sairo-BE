@@ -35,7 +35,12 @@ public class SettlementRecalculationService implements SettlementRecalculator {
   @Transactional(propagation = Propagation.REQUIRED)
   public void recalculate(Long officeId, Collection<Instant> effectiveTimes) {
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
-    for (YearMonth month : months(effectiveTimes)) {
+    YearMonth earliest =
+        sourceRepository
+            .officeCreatedAt(officeId)
+            .map(SettlementPeriods::of)
+            .orElseGet(() -> SettlementPeriods.current(now));
+    for (YearMonth month : months(effectiveTimes).tailSet(earliest)) {
       calculator.recalculateIfStored(officeId, month, now);
     }
   }
@@ -54,8 +59,8 @@ public class SettlementRecalculationService implements SettlementRecalculator {
     }
   }
 
-  private static Set<YearMonth> months(Collection<Instant> times) {
-    Set<YearMonth> months = new TreeSet<>();
+  private static TreeSet<YearMonth> months(Collection<Instant> times) {
+    TreeSet<YearMonth> months = new TreeSet<>();
     times.stream().filter(Objects::nonNull).map(SettlementPeriods::of).forEach(months::add);
     return months;
   }

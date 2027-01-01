@@ -27,6 +27,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Profile("!migrate")
@@ -49,7 +50,7 @@ public class ContractFollowupPlanService {
     this.dues = dues;
   }
 
-  @Transactional(readOnly = true)
+  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public ContractFollowupPlanResponse plan(StaffPrincipal principal, Long contractId) {
     ContractRow row =
         contracts

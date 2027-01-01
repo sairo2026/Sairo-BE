@@ -3,6 +3,7 @@ package com.sairo.be.domain.contract.repository;
 import java.sql.Array;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.util.Arrays;
 import java.util.List;
@@ -47,13 +48,20 @@ public class ContractExpiryNoticeRepository {
         .list();
   }
 
-  public boolean tryLock(Long contractId) {
-    return jdbcClient
-        .sql("SELECT id FROM contract WHERE id = :contract FOR UPDATE SKIP LOCKED")
+  public void limitLockWait(Duration limit) {
+    jdbcClient
+        .sql("SELECT set_config('lock_timeout', :limit, true)")
+        .param("limit", limit.toMillis() + "ms")
+        .query(String.class)
+        .single();
+  }
+
+  public void lock(Long contractId, boolean waiting) {
+    jdbcClient
+        .sql("SELECT id FROM contract WHERE id = :contract FOR UPDATE" + (waiting ? "" : " NOWAIT"))
         .param("contract", contractId)
         .query(Long.class)
-        .optional()
-        .isPresent();
+        .optional();
   }
 
   public Optional<Target> find(Long contractId, LocalDate leaseEndDate) {
