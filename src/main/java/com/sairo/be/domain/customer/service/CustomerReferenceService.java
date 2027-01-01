@@ -5,7 +5,9 @@ import com.sairo.be.domain.customer.repository.CustomerReadRepository;
 import com.sairo.be.domain.customer.repository.CustomerRepository;
 import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -37,6 +39,14 @@ public class CustomerReferenceService {
         guard.find(officeId, readRepository.finalCustomerId(officeId, customerId));
     return new CustomerSummary(
         finalCustomer.getId(), finalCustomer.getName(), finalCustomer.isArchived());
+  }
+
+  public Long finalId(Long officeId, Long customerId) {
+    return readRepository.finalCustomerId(officeId, customerId);
+  }
+
+  public Set<Long> mergedIds(Long officeId, Long customerId) {
+    return new LinkedHashSet<>(readRepository.mergedSet(officeId, finalId(officeId, customerId)));
   }
 
   /** 연결 작업이 끝날 때까지 최종 고객의 보관·삭제·병합과 직렬화한다. */

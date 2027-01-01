@@ -1,5 +1,6 @@
 package com.sairo.be.domain.visit.service;
 
+import com.sairo.be.domain.customer.service.CustomerReferenceService;
 import com.sairo.be.domain.visit.entity.PropertyAccessApproval;
 import com.sairo.be.domain.visit.entity.VisitApproverCondition;
 import com.sairo.be.domain.visit.entity.VisitCandidateProperty;
@@ -34,6 +35,7 @@ public class FeasibilityContextFactory {
   private final ApproverConditionRowRepository rowRepository;
   private final ConfirmedVisitRepository confirmedVisits;
   private final ScheduleBusyRepository busyRepository;
+  private final CustomerReferenceService customerReferences;
   private final VisitCustomerLinkRepository linkRepository;
   private final VisitCustomerTimeSlotRepository slotRepository;
   private final VisitCandidatePropertyRepository candidateRepository;
@@ -43,6 +45,7 @@ public class FeasibilityContextFactory {
       ApproverConditionRowRepository rowRepository,
       ConfirmedVisitRepository confirmedVisits,
       ScheduleBusyRepository busyRepository,
+      CustomerReferenceService customerReferences,
       VisitCustomerLinkRepository linkRepository,
       VisitCustomerTimeSlotRepository slotRepository,
       VisitCandidatePropertyRepository candidateRepository,
@@ -50,6 +53,7 @@ public class FeasibilityContextFactory {
     this.rowRepository = rowRepository;
     this.confirmedVisits = confirmedVisits;
     this.busyRepository = busyRepository;
+    this.customerReferences = customerReferences;
     this.linkRepository = linkRepository;
     this.slotRepository = slotRepository;
     this.candidateRepository = candidateRepository;
@@ -85,7 +89,9 @@ public class FeasibilityContextFactory {
   }
 
   public Set<Long> customerGroup(VisitCoordination coordination) {
-    return busyRepository.customerGroup(busyRepository.rootCustomer(coordination.getCustomerId()));
+    return coordination.getCustomerId() == null
+        ? Set.of()
+        : customerReferences.mergedIds(coordination.getOfficeId(), coordination.getCustomerId());
   }
 
   public Context build(

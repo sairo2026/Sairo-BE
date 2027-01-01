@@ -219,6 +219,35 @@ class VisitLockOrderIntegrationTest extends VisitOutcomeTestBase {
   }
 
   @Test
+  void 쉰_번_넘게_이어진_병합도_최종_고객의_겹침을_본다() throws Exception {
+    RequestFixture f = requestFixture();
+    long request = submit(f);
+    long last = duplicateVisitingAtTheSameTime(f);
+    long owner = f.owner().membership().getId();
+    long merged = f.customer();
+    for (int i = 0; i < 50; i++) {
+      long next = insertCustomer(f.owner().office().getId(), owner, "이수요 " + i);
+      recordMerge(next, merged, owner);
+      merged = next;
+    }
+    recordMerge(last, merged, owner);
+    String token = issueApproverToken(f.cookie(), f.propertyId(), f.approvalId());
+
+    selectNow(token, request)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.requestStatus").value("REVALIDATION_FAILED"));
+  }
+
+  private void recordMerge(long primary, long merged, long membershipId) {
+    jdbcTemplate.update(
+        "INSERT INTO customer_merge_log (primary_customer_id, merged_customer_id,"
+            + " executed_by_membership_id) VALUES (?, ?, ?)",
+        primary,
+        merged,
+        membershipId);
+  }
+
+  @Test
   void 잠금을_기다리는_사이_담당자가_바뀌면_철회는_충돌로_응답한다() throws Exception {
     RequestFixture f = confirmed().base();
     long office = f.owner().office().getId();

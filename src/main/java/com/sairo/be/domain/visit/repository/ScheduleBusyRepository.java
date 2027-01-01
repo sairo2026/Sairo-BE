@@ -1,11 +1,8 @@
 package com.sairo.be.domain.visit.repository;
 
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Collection;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -64,34 +61,6 @@ public class ScheduleBusyRepository {
         .param("property", propertyId)
         .query((rs, rowNum) -> row(rs))
         .list();
-  }
-
-  public Long rootCustomer(Long customerId) {
-    List<Long> chain =
-        jdbcClient
-            .sql(
-                "WITH RECURSIVE up(id, depth) AS (SELECT CAST(:c AS BIGINT), 0 UNION ALL SELECT"
-                    + " l.primary_customer_id, up.depth + 1 FROM customer_merge_log l JOIN up ON"
-                    + " l.merged_customer_id = up.id WHERE up.depth < 50) SELECT id FROM up ORDER"
-                    + " BY depth DESC LIMIT 1")
-            .param("c", customerId)
-            .query(Long.class)
-            .list();
-    return chain.isEmpty() ? customerId : chain.get(0);
-  }
-
-  public Set<Long> customerGroup(Long rootCustomerId) {
-    List<Long> ids =
-        jdbcClient
-            .sql(
-                "WITH RECURSIVE down(id, depth) AS (SELECT CAST(:c AS BIGINT), 0 UNION ALL SELECT"
-                    + " l.merged_customer_id, down.depth + 1 FROM customer_merge_log l JOIN down"
-                    + " ON l.primary_customer_id = down.id WHERE down.depth < 50) SELECT id FROM"
-                    + " down")
-            .param("c", rootCustomerId)
-            .query(Long.class)
-            .list();
-    return new LinkedHashSet<>(new ArrayList<>(ids));
   }
 
   private static BusyVisit row(java.sql.ResultSet rs) throws java.sql.SQLException {

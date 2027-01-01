@@ -1,6 +1,6 @@
 package com.sairo.be.domain.visit.service;
 
-import com.sairo.be.domain.visit.repository.ScheduleBusyRepository;
+import com.sairo.be.domain.customer.service.CustomerReferenceService;
 import com.sairo.be.domain.visit.repository.VisitLockRepository;
 import com.sairo.be.domain.visit.repository.VisitLockRepository.Head;
 import com.sairo.be.global.support.AdvisoryLock;
@@ -25,7 +25,7 @@ public class VisitScheduleLocks {
   private final OfficeMembershipLock officeLock;
   private final AdvisoryLock advisoryLock;
   private final VisitLockRepository repository;
-  private final ScheduleBusyRepository busyRepository;
+  private final CustomerReferenceService customerReferences;
   private final EntityManager entityManager;
 
   public VisitScheduleLocks(
@@ -33,13 +33,13 @@ public class VisitScheduleLocks {
       OfficeMembershipLock officeLock,
       AdvisoryLock advisoryLock,
       VisitLockRepository repository,
-      ScheduleBusyRepository busyRepository,
+      CustomerReferenceService customerReferences,
       EntityManager entityManager) {
     this.waitLimit = waitLimit;
     this.officeLock = officeLock;
     this.advisoryLock = advisoryLock;
     this.repository = repository;
-    this.busyRepository = busyRepository;
+    this.customerReferences = customerReferences;
     this.entityManager = entityManager;
   }
 
@@ -109,7 +109,7 @@ public class VisitScheduleLocks {
       if (head.id().equals(customerCoordinationId) && head.customerId() != null) {
         keys.add(
             ScheduleLockKeys.customer(
-                head.officeId(), busyRepository.rootCustomer(head.customerId())));
+                head.officeId(), customerReferences.finalId(head.officeId(), head.customerId())));
       }
     }
     return keys;
