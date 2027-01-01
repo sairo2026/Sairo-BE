@@ -1,0 +1,21 @@
+name: Connection limit tool
+on:
+  push:
+    branches: ['check-0103/limit-tool']
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the tool against an isolated database
+        shell: bash
+        env:
+          PYTHONUTF8: '1'
+        run: python limit/test_limit_apply.py

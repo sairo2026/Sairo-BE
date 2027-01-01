@@ -1,0 +1,255 @@
+import contextlib, hashlib, io, json, os, pathlib, secrets, shutil, signal, socket, subprocess, sys, tempfile, unittest
+here = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(here))
+import kst_window, limit_apply as tool
+
+BIN = pathlib.Path(tool.LIBPQ).parent if os.name == 'nt' else pathlib.Path(sorted(pathlib.Path('/usr/lib/postgresql').iterdir())[-1]) / 'bin'
+PASSWORD = 'pw-' + secrets.token_hex(12)
+HOST = 'db.limit.test'
+SHA = 'a' * 40
+CHANGE = ['--run-id', 'run-1', '--sha', SHA]
+
+
+def sh(*args, **kw):
+    done = subprocess.run([str(a) for a in args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120, **kw)
+    if done.returncode:
+        raise RuntimeError(done.stdout.decode('utf-8', 'replace'))
+    return done.stdout.decode('utf-8', 'replace')
+
+
+def setUpModule():
+    global work, data, port, originals
+    work = pathlib.Path(tempfile.mkdtemp())
+    data = work / 'data'
+    (work / 'pw').write_text(PASSWORD)
+    conf = work / 'openssl.cnf'
+    conf.write_text('[req]\ndistinguished_name=dn\n[dn]\n[ca]\nbasicConstraints=critical,CA:TRUE\n')
+    for name in ('ca', 'otherca'):
+        sh('openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', f'/CN={name}', '-config', conf,
+           '-extensions', 'ca', '-keyout', work / f'{name}.key', '-out', work / f'{name}.pem')
+    sh('openssl', 'req', '-newkey', 'rsa:2048', '-nodes', '-subj', f'/CN={HOST}', '-config', conf, '-keyout', work / 'server.key', '-out', work / 'server.csr')
+    (work / 'ext').write_text(f'subjectAltName=DNS:{HOST}\n')
+    sh('openssl', 'x509', '-req', '-in', work / 'server.csr', '-CA', work / 'ca.pem', '-CAkey', work / 'ca.key', '-CAcreateserial',
+       '-days', '2', '-extfile', work / 'ext', '-out', work / 'server.pem')
+    sh(BIN / 'initdb', '-D', data, '-U', 'boss', '-A', 'scram-sha-256', f'--pwfile={work / "pw"}', '-E', 'UTF8', '--no-locale')
+    shutil.copy(work / 'server.pem', data / 'server.crt')
+    shutil.copy(work / 'server.key', data / 'server.key')
+    os.chmod(data / 'server.key', 0o600)
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        port = probe.getsockname()[1]
+    with open(data / 'postgresql.conf', 'a') as f:
+        f.write(f"\nport={port}\nssl=on\nlisten_addresses='127.0.0.1'\nlog_statement='all'\nlog_connections=on\n")
+        if os.name != 'nt':
+            f.write(f"unix_socket_directories='{work}'\n")
+    with open(data / 'pg_hba.conf', 'w') as f:
+        f.write('hostssl all all 127.0.0.1/32 scram-sha-256\n')
+    start = subprocess.run([str(BIN / 'pg_ctl'), '-D', str(data), '-l', str(work / 'server.log'), '-w', 'start'],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+    assert start.returncode == 0
+    admin('CREATE DATABASE sairo', db='postgres')
+    admin('CREATE ROLE sairo_member_runtime LOGIN CONNECTION LIMIT 25')
+    admin('CREATE ROLE sairo_operator_runtime LOGIN CONNECTION LIMIT 10')
+    tool.AWS = [sys.executable, str(here / 'fake_aws.py')]
+    tool.GATE = [sys.executable, str(here / 'fake_gate.py')]
+    tool.CA_FILE = work / 'ca.pem'
+    tool.CA_SHA256 = hashlib.sha256((work / 'ca.pem').read_bytes()).hexdigest()
+    originals = {name: getattr(tool, name) for name in ('CA_FILE', 'CA_SHA256', 'USAGE', 'DB_NAME')}
+
+
+def tearDownModule():
+    sh(BIN / 'pg_ctl', '-D', data, '-m', 'immediate', '-w', 'stop')
+
+
+def admin(sql, db='sairo'):
+    env = dict(os.environ, PGPASSWORD=PASSWORD)
+    return sh(BIN / 'psql', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '-c', sql, f'host=127.0.0.1 port={port} user=boss dbname={db} sslmode=require', env=env).strip()
+
+
+class LimitTest(unittest.TestCase):
+    def setUp(self):
+        for name in ('children.log', 'terminated', 'gate', 'tunnel.pid'):
+            (here / name).unlink(missing_ok=True)
+        for name, value in originals.items():
+            setattr(tool, name, value)
+        kst_window.left = 99
+        self.query = tool.Database.query
+        self.addCleanup(setattr, tool.Database, 'query', self.query)
+        self.limits(25, 10)
+        self.state()
+
+    def state(self, **changes):
+        db = {'DbiResourceId': tool.DB_RESOURCE, 'DBName': 'sairo',
+              'DBInstanceArn': f'arn:aws:rds:{tool.REGION}:{tool.ACCOUNT}:db:{tool.DB_ID}',
+              'Endpoint': {'Address': HOST, 'Port': 5432}, 'MasterUserSecret': {'SecretArn': 'arn:secret'}}
+        db.update(changes.pop('db', {}))
+        (here / 'state.json').write_text(json.dumps({'account': tool.ACCOUNT, 'db': db, 'password': PASSWORD, 'pg_port': port, **changes}))
+
+    def limits(self, member, operator):
+        admin(f'ALTER ROLE sairo_member_runtime CONNECTION LIMIT {member}')
+        admin(f'ALTER ROLE sairo_operator_runtime CONNECTION LIMIT {operator}')
+
+    def now(self):
+        return admin("SELECT string_agg(rolconnlimit::text, '/' ORDER BY rolname) FROM pg_roles WHERE rolname LIKE 'sairo%runtime'")
+
+    def go(self, *argv, code, left, says=''):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            got = tool.main(list(argv))
+        text = out.getvalue()
+        self.assertEqual((got, self.now()), (code, left), text)
+        self.assertIn(says, text)
+        self.assertNotIn(PASSWORD, text)
+        children = (here / 'children.log').read_text() if (here / 'children.log').exists() else ''
+        self.assertNotIn(PASSWORD, children)
+        for line in children.splitlines():
+            self.assertEqual([k for k in json.loads(line)['env'] if k.upper().startswith('PG')], [])
+        return text
+
+    def test_check_accepts_only_the_two_known_pairs_and_never_writes(self):
+        self.go('check', code=0, left='25/10', says='회원 25, 운영 10')
+        self.limits(35, 25)
+        self.go('check', code=0, left='35/25')
+        for pair in ((35, 10), (25, 25), (-1, 10), (0, 0)):
+            self.limits(*pair)
+            self.go('check', code=1, left='%d/%d' % pair, says='아는 값이 아님')
+        self.assertFalse((here / 'gate').exists())
+        self.assertEqual(set(kst_window.calls), {5})
+
+    def test_forward_and_back_change_both_and_a_repeat_changes_nothing(self):
+        os.environ['PGPASSWORD'] = 'other'
+        os.environ['PGHOST'] = '203.0.113.1'
+        before = admin("SELECT md5(string_agg(r::text, ',' ORDER BY rolname)) FROM pg_roles r")
+        text = self.go('forward', *CHANGE, code=0, left='35/25', says='바꾼 뒤 한도: 회원 35, 운영 25')
+        self.assertIn('연결: 전체', text)
+        self.assertEqual((here / 'terminated').read_text(), 'tester-0abc')
+        self.go('forward', *CHANGE, code=1, left='35/25', says='시작값이 다름')
+        self.go('back', *CHANGE, code=0, left='25/10')
+        self.go('back', *CHANGE, code=1, left='25/10', says='시작값이 다름')
+        self.assertEqual(admin("SELECT md5(string_agg(r::text, ',' ORDER BY rolname)) FROM pg_roles r"), before)
+
+    def test_wrong_usage_is_refused_before_anything_runs(self):
+        for argv in ((), ('now',), ('forward',), ('forward', '--run-id', 'x', '--sha', 'abc'), ('check', 'x')):
+            self.go(*argv, code=1, left='25/10', says='사용법')
+            self.assertFalse((here / 'children.log').exists())
+
+    def test_other_account_database_or_name_is_refused(self):
+        for change in ({'account': '999999999999'}, {'db': {'DbiResourceId': 'db-X'}}, {'db': {'DBName': 'other'}},
+                       {'db': {'DBInstanceArn': 'arn:aws:rds:us-east-1:1:db:sairo-db'}}):
+            self.state(**change)
+            self.go('forward', *CHANGE, code=1, left='25/10', says='다름')
+            self.assertFalse((here / 'tunnel.pid').exists())
+        self.state()
+        real = tool.Database.query
+        tool.Database.query = lambda db, text, *a: (['other'], '') if 'current_database' in text else real(db, text, *a)
+        self.go('forward', *CHANGE, code=1, left='25/10', says='DB 이름이 다름')
+
+    def test_server_certificate_is_verified(self):
+        tool.CA_SHA256 = '0' * 64
+        self.go('check', code=1, left='25/10', says='인증서 묶음 파일이 다름')
+        tool.CA_FILE = work / 'otherca.pem'
+        tool.CA_SHA256 = hashlib.sha256(tool.CA_FILE.read_bytes()).hexdigest()
+        self.go('forward', *CHANGE, code=1, left='25/10', says='서버 인증서가 맞지 않음')
+        tool.CA_FILE, tool.CA_SHA256 = originals['CA_FILE'], originals['CA_SHA256']
+        self.state(db={'Endpoint': {'Address': 'elsewhere.limit.test', 'Port': 5432}})
+        self.go('forward', *CHANGE, code=1, left='25/10', says='서버 인증서가 맞지 않음')
+
+    def test_window_and_lock_are_checked_again_right_before_the_change(self):
+        for left in (0, 1, 2, 3):
+            kst_window.left = left
+            self.go('forward', *CHANGE, code=1, left='25/10', says='window is closed')
+        kst_window.left = 99
+        for passes in (0, 1):
+            (here / 'gate').write_text(str(passes))
+            self.go('forward', *CHANGE, code=1, left='25/10', says='공동 잠금 확인')
+        kst_window.left = 0
+        self.go('check', code=1, left='25/10', says='window is closed')
+
+    def test_capacity_and_current_connections_stop_the_change(self):
+        for usage, ok in (('SELECT 70, 3, 0, 0, 7', True), ('SELECT 70, 3, 0, 0, 8', False)):
+            tool.USAGE = usage
+            self.go('forward', *CHANGE, code=0 if ok else 1, left='35/25' if ok else '25/10', says='' if ok else '여유가 없음')
+            self.limits(25, 10)
+        self.limits(35, 25)
+        for usage in ('SELECT 200, 3, 26, 0, 1', 'SELECT 200, 3, 0, 11, 1'):
+            tool.USAGE = usage
+            self.go('back', *CHANGE, code=1, left='35/25', says='되돌릴 한도보다 많음')
+
+    def test_lost_commit_answer_is_reported_as_unknown_and_never_retried(self):
+        real = self.query
+        for sent, left in ((False, '25/10'), (True, '35/25')):
+            self.limits(25, 10)
+            asked = []
+            def lost(db, text, *a):
+                if text != 'COMMIT':
+                    return real(db, text, *a)
+                asked.append(text)
+                if sent:
+                    real(db, text, *a)
+                os.kill(int((here / 'tunnel.pid').read_text()), signal.SIGTERM)
+                return real(db, 'SELECT 1' if sent else text, *a)
+            tool.Database.query = lost
+            self.go('forward', *CHANGE, code=4, left=left, says='결과 미확정')
+            self.assertEqual(asked, ['COMMIT'])
+            tool.Database.query = real
+            self.go('check', code=0, left=left)
+
+    def test_interrupt_after_the_commit_is_unknown(self):
+        real = self.query
+        def stop(db, text, *a):
+            if text == 'COMMIT':
+                real(db, text, *a)
+                raise KeyboardInterrupt
+            return real(db, text, *a)
+        tool.Database.query = stop
+        self.go('forward', *CHANGE, code=4, left='35/25', says='결과 미확정: KeyboardInterrupt')
+
+    def test_failure_between_the_two_changes_leaves_the_old_pair(self):
+        real = self.query
+        def broken(db, text, *a):
+            return real(db, text.replace('sairo_operator_runtime CONNECTION', 'missing_role CONNECTION'), *a)
+        tool.Database.query = broken
+        self.go('forward', *CHANGE, code=1, left='25/10', says='SQLSTATE 42704')
+
+    def test_start_value_is_read_again_inside_the_transaction(self):
+        real = self.query
+        def moved(db, text, *a):
+            if text.startswith('BEGIN'):
+                self.limits(30, 10)
+            return real(db, text, *a)
+        tool.Database.query = moved
+        self.go('forward', *CHANGE, code=1, left='30/10', says='시작값이 다름')
+
+    def test_waiting_has_a_limit(self):
+        real = self.query
+        def slow(db, text, *a):
+            return real(db, 'SELECT pg_sleep(6)', 1) if text.startswith('BEGIN') else real(db, text, *a)
+        tool.Database.query = slow
+        self.go('forward', *CHANGE, code=1, left='25/10', says='1초 안에 답하지 않음')
+
+    def test_errors_show_only_allowed_information(self):
+        self.state(password='wrong-' + PASSWORD[3:])
+        self.go('check', code=1, left='25/10', says='인증 거절')
+        for what in ('sts get-caller-identity', 'rds describe-db-instances', 'secretsmanager get-secret-value'):
+            self.state(fail=what)
+            text = self.go('check', code=1, left='25/10', says=f'aws {what}: 실패(종료 코드 3)')
+            self.assertNotIn('secret-looking', text)
+
+    def test_tunnel_end_is_confirmed(self):
+        real_sleep = tool.time.sleep
+        tool.time.sleep = lambda s: None
+        self.addCleanup(setattr, tool.time, 'sleep', real_sleep)
+        self.state(never_ends=True)
+        self.go('forward', *CHANGE, code=5, left='35/25', says='터널 종료 미확인: 세션이 끝난 기록이 없음')
+        self.state(fail='ssm terminate-session')
+        self.go('check', code=5, left='35/25', says='터널 종료 미확인: aws ssm terminate-session')
+        self.state(fail='ssm start-session')
+        self.go('check', code=1, left='35/25', says='터널이 열리지 않음')
+
+    def test_password_is_not_in_the_database_log_or_the_work_files(self):
+        self.go('forward', *CHANGE, code=0, left='35/25')
+        self.assertNotIn(PASSWORD, (work / 'server.log').read_text(encoding='utf-8', errors='replace'))
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)
