@@ -29,7 +29,6 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
-import java.util.UUID;
 import java.util.regex.Pattern;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -112,11 +111,8 @@ public class ImportLargeUploadService {
           "size", FieldErrorCode.OUT_OF_RANGE, "파일 크기는 1바이트 이상이어야 합니다.");
     }
     long size = request.size();
-    long maxBytes =
-        fileName.toLowerCase(Locale.ROOT).endsWith(".xls")
-            ? com.sairo.be.domain.migration.service.parser.SpreadsheetParser.MAX_BYTES
-            : ImportLargeUploadPolicy.MAX_BYTES;
-    if (size > maxBytes) {
+    String extension = fileName.substring(fileName.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
+    if (size > policy.maxBytes(extension)) {
       throw new BusinessException(ErrorCode.FILE_TOO_LARGE);
     }
     String sha256 = request.sha256();
@@ -230,8 +226,7 @@ public class ImportLargeUploadService {
     if (alreadyReceived(upload, index, sha256)) {
       return;
     }
-    String key =
-        "import-batches/" + upload.officeId() + "/uploads/" + uploadId + "/" + UUID.randomUUID();
+    String key = upload.newObjectKey();
     cleaner.storeUploadPart(
         uploadId,
         key,

@@ -50,6 +50,7 @@ public class ImportUploadSplitter implements DisposableBean {
   private static final int FILE_NAME_MAX = 255;
   private static final Duration DELETE_TIMEOUT = Duration.ofSeconds(10);
   private static final String TEMP_PREFIX = "sairo-import-";
+  private static final String XLSX_TOO_LARGE = "XLSX_TOO_LARGE";
 
   private static final class Abandoned extends RuntimeException {
     private Abandoned() {
@@ -97,7 +98,6 @@ public class ImportUploadSplitter implements DisposableBean {
   private final OfficeMembershipLock officeLock;
   private final ImportUploadService uploadService;
   private final ObjectStorage objectStorage;
-  private final ImportStoredFiles storedFiles;
   private final PendingFileCleaner cleaner;
   private final TransactionTemplate transaction;
   private final Clock clock;
@@ -113,7 +113,6 @@ public class ImportUploadSplitter implements DisposableBean {
       OfficeMembershipLock officeLock,
       ImportUploadService uploadService,
       ObjectStorage objectStorage,
-      ImportStoredFiles storedFiles,
       PendingFiles pendingFiles,
       PlatformTransactionManager transactionManager,
       Clock clock,
@@ -127,7 +126,6 @@ public class ImportUploadSplitter implements DisposableBean {
     this.officeLock = officeLock;
     this.uploadService = uploadService;
     this.objectStorage = objectStorage;
-    this.storedFiles = storedFiles;
     this.cleaner = new PendingFileCleaner(pendingFiles, objectStorage);
     this.transaction = new TransactionTemplate(transactionManager);
     this.transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -212,7 +210,8 @@ public class ImportUploadSplitter implements DisposableBean {
     } catch (Rejected rejected) {
       failure = rejected.code;
     } catch (BusinessException exception) {
-      failure = code(exception.getErrorCode());
+      failure =
+          exceedsWorkbook(upload, exception) ? XLSX_TOO_LARGE : code(exception.getErrorCode());
     } catch (IOException | RuntimeException exception) {
       log.error(
           "큰 파일을 나누지 못했습니다. uploadId={} failureType={} sqlState={}",
@@ -326,29 +325,34 @@ public class ImportUploadSplitter implements DisposableBean {
 
   private void store(StaffPrincipal principal, Upload upload, int token, Piece piece) {
     requireAllowed(principal, upload);
+    byte[] content = piece.bytes();
     var prepared =
-        uploadService.prepareBatch(
-            principal, upload.targetType(), piece.bytes(), pieceName(upload.fileName(), piece));
-    try (var file = storedFiles.pending(prepared.key())) {
-      transaction.executeWithoutResult(
-          status -> {
-            file.bind();
-            officeLock.lockShared(upload.officeId());
-            requireAllowed(principal, upload);
-            if (!uploads.advance(
-                upload.id(), token, piece.number(), piece.rowCount(), clock.instant())) {
-              throw new Abandoned();
-            }
-            sessionService.requireRoom(principal, upload.sessionId());
-            uploadService.registerBatch(
-                principal, upload.targetType(), upload.sessionId(), prepared);
-          });
-    }
+        uploadService.inspectBatch(
+            upload.targetType(),
+            content,
+            pieceName(upload.fileName(), piece),
+            upload.newObjectKey());
+    cleaner.storeUploadPart(
+        upload.id(),
+        prepared.key(),
+        content,
+        transaction,
+        () -> {
+          officeLock.lockShared(upload.officeId());
+          requireAllowed(principal, upload);
+          if (!uploads.advance(
+              upload.id(), token, piece.number(), piece.rowCount(), clock.instant())) {
+            throw new Abandoned();
+          }
+          sessionService.requireRoom(principal, upload.sessionId());
+          uploadService.registerBatch(principal, upload.targetType(), upload.sessionId(), prepared);
+          return true;
+        });
   }
 
   static String pieceName(String fileName, Piece piece) {
     int dot = fileName.lastIndexOf('.');
-    boolean workbook = fileName.toLowerCase(Locale.ROOT).endsWith(".xlsx");
+    boolean workbook = isWorkbook(fileName);
     String suffix =
         (workbook ? " " + piece.sheetName() : "")
             + " "
@@ -359,6 +363,17 @@ public class ImportUploadSplitter implements DisposableBean {
     String base = dot < 0 ? fileName : fileName.substring(0, dot);
     int room = Math.max(1, FILE_NAME_MAX - suffix.length());
     return base.substring(0, Math.min(base.length(), room)) + suffix;
+  }
+
+  private static boolean exceedsWorkbook(Upload upload, BusinessException exception) {
+    return exception.getErrorCode() == ErrorCode.IMPORT_LIMIT_EXCEEDED
+        && isWorkbook(upload.fileName())
+        && exception.getFieldErrors().stream()
+            .anyMatch(item -> SpreadsheetParser.CONTENT_FIELD.equals(item.field()));
+  }
+
+  private static boolean isWorkbook(String fileName) {
+    return fileName.toLowerCase(Locale.ROOT).endsWith(".xlsx");
   }
 
   private static String code(ErrorCode code) {

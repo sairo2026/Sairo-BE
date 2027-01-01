@@ -28,6 +28,7 @@ public final class SpreadsheetParser {
   public static final long MAX_ZIP_TOTAL_BYTES = 128L * 1024 * 1024;
   public static final long MAX_ZIP_ENTRIES = 1_000;
   public static final double MIN_INFLATE_RATIO = 0.01d;
+  public static final String CONTENT_FIELD = "content";
 
   private static final int NUL_SCAN_LIMIT = 64 * 1024;
   private static final int[] OLE = {0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1};
