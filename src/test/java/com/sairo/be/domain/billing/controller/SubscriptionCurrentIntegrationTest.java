@@ -312,7 +312,7 @@ class SubscriptionCurrentIntegrationTest extends BillingIntegrationTestBase {
         .andExpect(jsonPath("$.planBasis").value("STORED"))
         .andExpect(jsonPath("$.isInReturnPeriod").value(true))
         .andExpect(jsonPath("$.returnPeriodEndsAt").exists())
-        .andExpect(jsonPath("$.canRetryPayment").value(true))
+        .andExpect(jsonPath("$.canRetryPayment").value(false))
         .andExpect(jsonPath("$.nextChargeAt").value(nullValue()));
   }
 
