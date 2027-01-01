@@ -253,9 +253,16 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     return Stream.of(
         Arguments.of(PlanCode.PERSONAL, 39000L, 19500L, null),
         // 1월 31일 첫 결제: 유료 끝 2월 28일, 무료 끝 5월 31일(말일 보정)
-        Arguments.of(PlanCode.PRO, 59000L, 29500L, "2027-01-31T00:30:00+09:00"),
+        Arguments.of(PlanCode.PRO, 59000L, 29500L, "01-31T00:30:00+09:00"),
         // 10월 31일 첫 결제: 유료 끝 11월 30일, 무료 끝 2028년 2월 29일(윤년)
-        Arguments.of(PlanCode.BUSINESS, 79000L, 39500L, "2027-10-31T09:00:00+09:00"));
+        Arguments.of(PlanCode.BUSINESS, 79000L, 39500L, "10-31T09:00:00+09:00"));
+  }
+
+  private static Instant upcoming(String monthDayAndTime) {
+    Instant now = Instant.now();
+    OffsetDateTime thisYear =
+        OffsetDateTime.parse(now.atZone(ZoneId.of("Asia/Seoul")).getYear() + "-" + monthDayAndTime);
+    return (thisYear.toInstant().isAfter(now) ? thisYear : thisYear.plusYears(1)).toInstant();
   }
 
   @ParameterizedTest
@@ -266,7 +273,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
     publishPrices();
     if (firstPaymentAt != null) {
-      offsetClock.advanceTo(OffsetDateTime.parse(firstPaymentAt).toInstant());
+      offsetClock.advanceTo(upcoming(firstPaymentAt));
     }
     Owner office = office();
     StaffPrincipal principal = office.principal();
@@ -382,7 +389,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     firstPayment(principal);
     Cookie activeSession =
         sessions.cookie(
-            sessions.createMemberSession(principal, offsetClock.instant(), offsetClock.instant()));
+            sessions.createMemberSession(principal, offsetClock.instant(), Instant.now()));
     mockMvc
         .perform(get("/api/subscriptions/seat-capacity").cookie(activeSession))
         .andExpect(status().isOk())
@@ -444,15 +451,16 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(currentPeriodEnd(office.subscriptionId())).isEqualTo(schedule.freePeriodEndsAt());
     // 첫 결제는 시계를 옮긴 뒤 몇 초 지나 승인되므로 KST 날짜로 말일 보정을 확인한다.
     ZoneId seoul = ZoneId.of("Asia/Seoul");
+    int firstPaymentYear = schedule.paidPeriodStartsAt().atZone(seoul).getYear();
     if (firstPaymentAt != null && plan == PlanCode.PRO) {
       assertThat(schedule.paidPeriodEndsAt().atZone(seoul).toLocalDate())
-          .isEqualTo(java.time.LocalDate.of(2027, 2, 28));
+          .isEqualTo(java.time.YearMonth.of(firstPaymentYear, 2).atEndOfMonth());
       assertThat(schedule.freePeriodEndsAt().atZone(seoul).toLocalDate())
-          .isEqualTo(java.time.LocalDate.of(2027, 5, 31));
+          .isEqualTo(java.time.LocalDate.of(firstPaymentYear, 5, 31));
     }
     if (firstPaymentAt != null && plan == PlanCode.BUSINESS) {
       assertThat(schedule.freePeriodEndsAt().atZone(seoul).toLocalDate())
-          .isEqualTo(java.time.LocalDate.of(2028, 2, 29));
+          .isEqualTo(java.time.YearMonth.of(firstPaymentYear + 1, 2).atEndOfMonth());
     }
     PromotionStatus paid = promotions.status(principal, null);
     assertThat(paid.state()).isEqualTo(State.PAID_PERIOD);
@@ -1403,8 +1411,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     if (throughApi) {
       Cookie activeSession =
           sessions.cookie(
-              sessions.createMemberSession(
-                  principal, offsetClock.instant(), offsetClock.instant()));
+              sessions.createMemberSession(principal, offsetClock.instant(), Instant.now()));
       var current = subscriptionCurrent.current(principal);
       assertThat(current.canRetryPayment()).isTrue();
       assertThat(current.latestInvoice().invoiceId()).isEqualTo(invoiceId);

@@ -153,7 +153,8 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
   }
 
   private Due renewalDue() {
-    return due(seed -> seed.status("ACTIVE").period(daysFromNow(-31), daysFromNow(-1)));
+    Instant end = daysFromNow(-1);
+    return due(seed -> seed.status("ACTIVE").period(BillingPeriods.boundary(end, -1), end));
   }
 
   private Due pastDue(int days) {

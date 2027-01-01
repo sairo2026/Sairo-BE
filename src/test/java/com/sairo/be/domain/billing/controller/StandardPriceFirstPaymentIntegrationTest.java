@@ -270,7 +270,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     open(office);
     StaffPrincipal principal = office.principal();
     Cookie session =
-        sessions.cookie(sessions.createMemberSession(principal, clock.instant(), clock.instant()));
+        sessions.cookie(sessions.createMemberSession(principal, clock.instant(), Instant.now()));
 
     mockMvc
         .perform(get(CONTRACT).cookie(session))
@@ -1310,7 +1310,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     approvedAfter(office, stopped ? Duration.ofDays(20) : Duration.ofHours(1));
     Cookie session =
         sessions.cookie(
-            sessions.createMemberSession(office.principal(), clock.instant(), clock.instant()));
+            sessions.createMemberSession(office.principal(), clock.instant(), Instant.now()));
     setSessionAttribute(
         session, StepUpState.STEP_UP_UNTIL_ATTRIBUTE, clock.instant().plusSeconds(300));
 
@@ -2894,7 +2894,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     Quote quote = quotes.create(office.principal(), new QuoteRequest(PlanCode.PERSONAL), null);
     Cookie session =
         sessions.cookie(
-            sessions.createMemberSession(office.principal(), clock.instant(), clock.instant()));
+            sessions.createMemberSession(office.principal(), clock.instant(), Instant.now()));
     assertError(
             post(
                 "/api/subscriptions/flat-rate-quotes/" + quote.quoteId() + "/accept",
