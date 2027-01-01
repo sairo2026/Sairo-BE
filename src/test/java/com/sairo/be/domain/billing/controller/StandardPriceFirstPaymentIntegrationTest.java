@@ -3,6 +3,8 @@ package com.sairo.be.domain.billing.controller;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.startsWith;
+import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -62,6 +64,7 @@ import com.sairo.be.global.port.stub.StubPaymentGateway;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StepUpState;
+import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PaymentSendLock;
 import com.sairo.be.global.support.TextCipher;
@@ -84,12 +87,15 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -108,6 +114,7 @@ import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
@@ -209,6 +216,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   @Autowired private JdbcClient jdbcClient;
   @Autowired private StubPaymentGateway paymentGateway;
   @Autowired private PaymentSendLock paymentSendLock;
+  @MockitoSpyBean private AdvisoryLock advisoryLock;
   @Autowired private BillingReconciliationService reconciliation;
   @Autowired private ReconciliationAlertService reconciliationAlerts;
   @Autowired private SystemJobRunService jobRuns;
@@ -671,6 +679,326 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     conversions.consent(principal, consent(conversions.status(principal)), null);
     pay(principal);
     assertThat(paymentGateway.charges()).singleElement().returns(39_000L, c -> c.amount());
+  }
+
+  private enum Change {
+    NONE,
+    CLOSE,
+    CLASSIFY
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "false,NONE,false",
+    "false,CLOSE,false",
+    "false,CLOSE,true",
+    "false,CLASSIFY,false",
+    "true,NONE,false",
+    "true,CLOSE,false",
+    "true,CLOSE,true",
+    "true,CLASSIFY,false"
+  })
+  void aFirstPaymentIsSentOnlyWhenItIsStillAllowedAfterTheFinalCheckWaited(
+      boolean promotion, Change change, boolean allowedByEnvironment) {
+    Office office = promotion ? promotionConsentedBeforeMidnight() : readyToPay();
+    if (allowedByEnvironment) {
+      ReflectionTestUtils.setField(guard, "testOfficeIds", Set.of(office.id()));
+    }
+    StaffPrincipal principal = office.principal();
+    long amount = promotion ? 19_500 : 39_000;
+    AtomicBoolean waited = whileTheFinalCheckWaits(office, change);
+
+    boolean refused = change == Change.CLOSE || (!promotion && change == Change.CLASSIFY);
+    if (refused) {
+      if (!promotion && (allowedByEnvironment || change == Change.CLASSIFY)) {
+        assertRefused(
+            () -> pay(principal, amount),
+            ErrorCode.FEATURE_NOT_OPEN,
+            change == Change.CLOSE ? Reason.OFFICE_NOT_OPENED : Reason.INTERNAL_TEST_OFFICE);
+      } else {
+        assertBusiness(() -> pay(principal, amount), ErrorCode.FEATURE_NOT_OPEN);
+      }
+      assertThat(waited).isTrue();
+      assertThat(paymentGateway.charges()).isEmpty();
+      assertThat(attemptResults()).containsExactly("FAILED:" + FailureCategories.NOT_SENT);
+      assertThat(count("SELECT count(*) FROM billing_invoice WHERE status = 'UNBILLED'"))
+          .isEqualTo(1);
+      assertThat(subscriptionStatus(office)).isEqualTo("PRE_PAYMENT");
+      assertThat(count(UNRESOLVED_ENTRIES)).isZero();
+      undo(office, change);
+    }
+    pay(principal, amount);
+
+    assertThat(waited).isTrue();
+    assertThat(paymentGateway.charges()).singleElement().returns(amount, c -> c.amount());
+    assertThat(attemptResults())
+        .isEqualTo(
+            refused
+                ? List.of("FAILED:" + FailureCategories.NOT_SENT, "SUCCESS")
+                : List.of("SUCCESS"));
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "false,NONE",
+    "false,CLOSE",
+    "false,CLASSIFY",
+    "true,NONE",
+    "true,CLOSE",
+    "true,CLASSIFY"
+  })
+  void anAutomaticChargeIsSentOnlyWhenItIsStillAllowedAfterTheFinalCheckWaited(
+      boolean retry, Change change) {
+    Office office = readyToPay();
+    pay(office.principal());
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    if (retry) {
+      paymentGateway.respondWith(PaymentStatus.FAILED);
+      billingJob.runRenewals(clock.instant());
+      paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+      clock.runFrom(clock.instant().plus(Duration.ofHours(2)));
+    }
+    int sent = paymentGateway.charges().size();
+    String status = subscriptionStatus(office);
+    String retryAt = latestRetryAt();
+    String notices = noticesTo(office);
+    AtomicBoolean waited = whileTheFinalCheckWaits(office, change);
+
+    runAutomatically(retry);
+
+    assertThat(waited).isTrue();
+    if (change != Change.NONE) {
+      assertThat(paymentGateway.charges()).hasSize(sent);
+      assertThat(attemptResults()).contains("FAILED:" + FailureCategories.NOT_SENT);
+      assertThat(subscriptionStatus(office)).isEqualTo(status);
+      assertThat(latestRetryAt()).isEqualTo(retryAt);
+      assertThat(noticesTo(office)).isEqualTo(notices);
+      assertThat(count(UNRESOLVED_ENTRIES)).isZero();
+      billingJob.runDelinquency(clock.instant());
+      assertThat(subscriptionStatus(office)).isEqualTo(status);
+      undo(office, change);
+      runAutomatically(retry);
+    }
+    runAutomatically(retry);
+    assertThat(paymentGateway.charges()).hasSize(sent + 1);
+    assertThat(paymentGateway.charges().getLast().amount()).isEqualTo(39_000);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+  }
+
+  private void runAutomatically(boolean retry) {
+    if (retry) {
+      billingJob.runRetries(clock.instant());
+    } else {
+      billingJob.runRenewals(clock.instant());
+    }
+  }
+
+  private String latestRetryAt() {
+    return jdbcTemplate.queryForObject(
+        "SELECT (SELECT next_retry_at::text FROM billing_invoice WHERE status = 'FAILED'"
+            + " ORDER BY id DESC LIMIT 1)",
+        String.class);
+  }
+
+  @Test
+  void aPastDueOwnerPaysByHandThroughTheSameFinalCheck() {
+    Office office = readyToPay();
+    pay(office.principal());
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    paymentGateway.respondWith(PaymentStatus.FAILED);
+    billingJob.runRenewals(clock.instant());
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    int sent = paymentGateway.charges().size();
+    AtomicBoolean waited = whileTheFinalCheckWaits(office, Change.NONE);
+
+    directPayment.retryPayment(office.principal());
+
+    assertThat(waited).isTrue();
+    assertThat(paymentGateway.charges()).hasSize(sent + 1);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aCloseDuringTheWaitForTheCardTakesEffectOnlyAfterTheSend(boolean promotion) {
+    Office office = promotion ? promotionConsentedBeforeMidnight() : readyToPay();
+    String cardLock = "billing:customer:" + office.id();
+    AtomicReference<CompletableFuture<Void>> closing = new AtomicReference<>();
+    AtomicBoolean waited = new AtomicBoolean();
+    doAnswer(
+            call -> {
+              if (attemptIsPrepared() && waited.compareAndSet(false, true)) {
+                heldByAnother(
+                    cardLock,
+                    () -> {},
+                    () -> {
+                      closing.set(inAnotherThread(() -> close(office)));
+                      awaitWaiterOrResult(openingLock(office), closing.get());
+                      assertThat(closing.get()).isNotDone();
+                    });
+              }
+              return call.callRealMethod();
+            })
+        .when(advisoryLock)
+        .lockForTransaction(cardLock);
+
+    pay(office.principal(), promotion ? 19_500 : 39_000);
+
+    assertThat(waited).isTrue();
+    closing.get().join();
+    assertThat(guard.officeAllowed(office.id())).isFalse();
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(attemptResults()).containsExactly("SUCCESS");
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+  }
+
+  @Test
+  void aConsentGivenBeforeTheFinalCheckNeverPaysTheInvoiceOfTheEarlierConsent() {
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    AtomicBoolean changed =
+        beforeTheFinalCheck(
+            () -> {
+              new BillingFixtures(jdbcTemplate)
+                  .purchaseTermsRevision("v-reconsent", clock.instant().minusSeconds(5), true);
+              conversions.consent(principal, consent(conversions.status(principal)), null);
+            });
+
+    assertBusiness(() -> pay(principal), ErrorCode.QUOTE_SUPERSEDED);
+
+    assertThat(changed).isTrue();
+    assertThat(paymentGateway.charges()).isEmpty();
+    assertThat(attemptResults()).containsExactly("FAILED:" + FailureCategories.NOT_SENT);
+    Instant paidFrom = clock.instant().minusSeconds(1);
+    pay(principal);
+    assertPaidOnceAsOf(office, paidFrom, 1);
+    assertThat(paymentGateway.charges()).hasSize(1);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aFirstPaymentCheckedAfterMidnightIsPaidAgainAsOfTheNewDay(boolean promotion) {
+    Office office = promotion ? promotionConsentedBeforeMidnight() : readyToPay();
+    StaffPrincipal principal = office.principal();
+    long amount = promotion ? 19_500 : 39_000;
+    Instant midnight = promotion ? CUTOFF : CUTOFF.plus(Duration.ofDays(1));
+    clock.runFrom(midnight.minusSeconds(30));
+    AtomicBoolean changed =
+        beforeTheFinalCheck(() -> clock.runFrom(midnight.plus(Duration.ofMillis(1))));
+
+    assertBusiness(() -> pay(principal, amount), ErrorCode.QUOTE_SUPERSEDED);
+
+    assertThat(changed).isTrue();
+    assertThat(paymentGateway.charges()).isEmpty();
+    pay(principal, amount);
+    assertPaidOnceAsOf(office, midnight, 1);
+    assertThat(paymentGateway.charges()).singleElement().returns(amount, c -> c.amount());
+  }
+
+  @Test
+  void aPromotionPastItsFirstPaymentDeadlineAtTheFinalCheckIsRefusedLikeAnyLaterRequest() {
+    Office office = promotionConsentedBeforeMidnight();
+    AtomicBoolean changed =
+        beforeTheFinalCheck(
+            () -> {
+              expireFirstPaymentDeadline("billing_launch_paid_promotion_policy_revision", "");
+              expireFirstPaymentDeadline("billing_flat_rate_contract", "promotion_");
+            });
+
+    assertBusiness(() -> payPromotion(office.principal()), ErrorCode.FEATURE_NOT_OPEN);
+
+    assertThat(changed).isTrue();
+    assertThat(attemptResults()).containsExactly("FAILED:" + FailureCategories.NOT_SENT);
+    assertBusiness(() -> payPromotion(office.principal()), ErrorCode.FEATURE_NOT_OPEN);
+    assertThat(paymentGateway.charges()).isEmpty();
+    assertThat(subscriptionStatus(office)).isEqualTo("PRE_PAYMENT");
+  }
+
+  private void expireFirstPaymentDeadline(String table, String prefix) {
+    withoutTrigger(
+        table,
+        "USER",
+        () ->
+            jdbcTemplate.update(
+                "UPDATE "
+                    + table
+                    + " SET "
+                    + prefix
+                    + "first_payment_deadline_at = now() - interval '1 second'"));
+  }
+
+  private boolean attemptIsPrepared() {
+    return count("SELECT count(*) FROM billing_charge_attempt WHERE result = 'PROCESSING'") == 1;
+  }
+
+  private AtomicBoolean beforeTheFinalCheck(Runnable change) {
+    AtomicBoolean changed = new AtomicBoolean();
+    doAnswer(
+            call -> {
+              if (attemptIsPrepared() && changed.compareAndSet(false, true)) {
+                inAnotherThread(change).join();
+              }
+              return call.callRealMethod();
+            })
+        .when(advisoryLock)
+        .lockForTransaction(startsWith("billing:subscription:"));
+    return changed;
+  }
+
+  private AtomicBoolean whileTheFinalCheckWaits(Office office, Change change) {
+    String lock =
+        change == Change.CLASSIFY
+            ? "billing:internal-test-office:" + office.id()
+            : openingLock(office);
+    AtomicBoolean waited = new AtomicBoolean();
+    doAnswer(
+            call -> {
+              if (attemptIsPrepared() && waited.compareAndSet(false, true)) {
+                heldByAnother(
+                    lock,
+                    () -> {
+                      if (change == Change.CLOSE) {
+                        close(office);
+                      } else if (change == Change.CLASSIFY) {
+                        classify(office, "CLASSIFY");
+                      }
+                    },
+                    () -> {});
+              }
+              return call.callRealMethod();
+            })
+        .when(advisoryLock)
+        .lockSharedForTransaction(lock);
+    return waited;
+  }
+
+  private void undo(Office office, Change change) {
+    if (change == Change.CLOSE) {
+      open(office);
+    } else {
+      classify(office, "RELEASE");
+    }
+  }
+
+  private void heldByAnother(String lock, Runnable change, Runnable whileWaiting)
+      throws InterruptedException {
+    CountDownLatch held = new CountDownLatch(1);
+    inAnotherThread(
+        () ->
+            transactionTemplate.executeWithoutResult(
+                tx -> {
+                  hold(lock);
+                  change.run();
+                  held.countDown();
+                  awaitWaiterOrResult(lock, new CompletableFuture<>());
+                  whileWaiting.run();
+                }));
+    assertThat(held.await(20, TimeUnit.SECONDS)).isTrue();
+  }
+
+  private static CompletableFuture<Void> inAnotherThread(Runnable work) {
+    return CompletableFuture.runAsync(work, task -> new Thread(task).start());
   }
 
   private void assertInvoicedWithoutAnyCharge(Office office) {

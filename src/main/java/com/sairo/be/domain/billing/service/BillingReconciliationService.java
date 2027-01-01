@@ -181,10 +181,11 @@ public class BillingReconciliationService {
         && entry.refundId() == null;
   }
 
-  private boolean cancelledAndReleased(Entry entry) {
+  private boolean cancelledAndReleased(
+      Entry entry, ChargeRow charge, TransactionSnapshot snapshot) {
     return isApprovalOfFailedCharge(entry)
-        && entry.pgAmount() != null
-        && entry.pgAmount() == 0
+        && Long.valueOf(charge.amount()).equals(snapshot.approvedAmount())
+        && Long.valueOf(charge.amount()).equals(snapshot.cancelledAmount())
         && heldOrders.isReleased(entry.orderId());
   }
 
@@ -199,7 +200,9 @@ public class BillingReconciliationService {
     for (ChargeRow charge : charges(from, to)) {
       TransactionSnapshot snapshot = lookup(charge.orderId(), charge.provenance());
       Entry entry = chargeEntry(charge, snapshot);
-      if (entry != null && !cancelledAndReleased(entry) && !unknownButUnsent(entry)) {
+      if (entry != null
+          && !cancelledAndReleased(entry, charge, snapshot)
+          && !unknownButUnsent(entry)) {
         entries.add(entry);
       }
     }
@@ -307,7 +310,8 @@ public class BillingReconciliationService {
                   null,
                   approvedByOrder.get(charge.orderId()),
                   "PG_ONLY");
-      if (snapshot.status() != PaymentStatus.SUCCEEDED || !cancelledAndReleased(entry)) {
+      if (snapshot.status() != PaymentStatus.SUCCEEDED
+          || !cancelledAndReleased(entry, charge, snapshot)) {
         entries.add(entry);
       }
     }
@@ -321,9 +325,10 @@ public class BillingReconciliationService {
       if (charge == null) {
         continue;
       }
-      Entry entry = chargeEntry(charge, lookup(order.orderId(), order.provenance()));
+      TransactionSnapshot snapshot = lookup(order.orderId(), order.provenance());
+      Entry entry = chargeEntry(charge, snapshot);
       if (entry == null
-          || cancelledAndReleased(entry)
+          || cancelledAndReleased(entry, charge, snapshot)
           || ("VERIFYING".equals(entry.status()) && order.entryId() != null)) {
         continue;
       }
