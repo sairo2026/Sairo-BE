@@ -208,23 +208,31 @@ public class BillingChargeService {
   }
 
   private ChargeOutcome sendAndApply(PaymentSendLock.Held held, Long invoiceId, Prepared prepared) {
-    FinalCheck check = transactionTemplate.execute(status -> finalCheck(invoiceId, prepared));
+    try {
+      held.requireStillHeld();
+    } catch (BusinessException e) {
+      throw unsent(invoiceId, prepared, ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
+    }
+    FinalCheck check;
+    try {
+      check = transactionTemplate.execute(status -> finalCheck(invoiceId, prepared));
+    } catch (BusinessException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      closeUnsent(invoiceId, prepared);
+      throw e;
+    }
     if (check.refusal() != null) {
-      throw new BusinessException(
-          closeUnsent(invoiceId, prepared) ? check.refusal() : ErrorCode.PAYMENT_VERIFYING);
+      throw unsent(invoiceId, prepared, check.refusal());
     }
-    held.requireStillHeld();
-    if (!clock.instant().isBefore(check.attemptedAt().plus(SEND_WITHIN))) {
+    Instant sendingAt = clock.instant();
+    if (!sendingAt.isBefore(check.attemptedAt().plus(SEND_WITHIN))) {
       log.warn("만든 지 오래된 결제 시도라 승인 요청을 보내지 않습니다. invoiceId={} reason=stale_attempt", invoiceId);
-      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+      throw unsent(invoiceId, prepared, ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
     }
-    if (check.reconsentRequiredAt() != null
-        && !clock.instant().isBefore(check.reconsentRequiredAt())) {
+    if (check.reconsentRequiredAt() != null && !sendingAt.isBefore(check.reconsentRequiredAt())) {
       log.warn("최종 검사 뒤 재동의가 필요한 약관이 시행돼 승인 요청을 보내지 않습니다. invoiceId={}", invoiceId);
-      throw new BusinessException(
-          closeUnsent(invoiceId, prepared)
-              ? ErrorCode.PAYMENT_METHOD_REQUIRED
-              : ErrorCode.PAYMENT_VERIFYING);
+      throw unsent(invoiceId, prepared, ErrorCode.PAYMENT_METHOD_REQUIRED);
     }
     PaymentResult result;
     try {
@@ -317,6 +325,11 @@ public class BillingChargeService {
           prepared.scheduled() ? ErrorCode.PAYMENT_VERIFYING : ErrorCode.PAYMENT_METHOD_REQUIRED);
     }
     return new FinalCheck(attempt.getAttemptedAt(), reconsentRequiredAt, null);
+  }
+
+  private BusinessException unsent(Long invoiceId, Prepared prepared, ErrorCode reason) {
+    return new BusinessException(
+        closeUnsent(invoiceId, prepared) ? reason : ErrorCode.PAYMENT_VERIFYING);
   }
 
   private boolean closeUnsent(Long invoiceId, Prepared prepared) {
@@ -970,6 +983,25 @@ public class BillingChargeService {
                 paymentGatewayRouter
                     .forRecorded(customer.billingKeyProvenance(), PgAccess.CHARGE)
                     .needsNewPaymentMethod())
+        .orElse(false);
+  }
+
+  boolean canChargeRegisteredCard(Subscription subscription) {
+    Long officeId = subscription.getOfficeId();
+    try {
+      liveChargingGuard.requireChargeAllowed(officeId);
+      context.requirePaidRouteAvailable(subscription);
+    } catch (BusinessException e) {
+      return false;
+    }
+    return customerRepository
+        .findByOfficeId(officeId)
+        .filter(BillingCustomer::hasBillingKey)
+        .map(
+            customer ->
+                paymentGatewayRouter
+                    .forRecorded(customer.billingKeyProvenance(), PgAccess.CHARGE)
+                    .isUsable())
         .orElse(false);
   }
 
