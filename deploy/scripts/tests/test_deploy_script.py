@@ -5707,6 +5707,20 @@ class DeployScriptTests(unittest.TestCase):
             "docker ps -q", "docker stop -t",
         ]))
 
+    def test_unreadable_operator_route_stops_no_instance(self):
+        self.split_ready()
+        (self.stub / "running-api-ops-alt").write_text(NEW_TAG + "\n", encoding="utf-8")
+        self.hook(
+            '[[ "$*" == *" paused -q api-ops-alt" ]] && grep -q "^NGINX reload" "${STUB_DIR}/docker.log"',
+            ': > "${SAIRO_NGINX_DIR}/conf.d/sairo-api-route.conf"')
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("the live operator port could not be read from nginx", result.stderr)
+        self.assertIn("api-ops-alt is left running", result.stderr)
+        self.assertEqual((self.started(), self.stopped()), ([], []))
+
     def test_name_lookup_that_never_answers_stops_no_instance(self):
         self.split_ready()
         (self.stub / "running-api-alt").write_text(NEW_TAG + "\n", encoding="utf-8")

@@ -2078,6 +2078,10 @@ route_serves_without() {
   member="$(nginx_open_port sairo_api "${NGINX_UPSTREAM_CONF}" || true)"
   if [ -f "${NGINX_ROUTE_CONF}" ]; then
     operator="$(nginx_open_port sairo_ops "${NGINX_ROUTE_CONF}" || true)"
+    if [ -z "$(nginx_current_ops_port || true)" ]; then
+      echo "[deploy] the live operator port could not be read from nginx" >&2
+      return 1
+    fi
   fi
   if [ "${member}" = "${stopping}" ] || [ "${operator}" = "${stopping}" ]; then
     echo "[deploy] nginx still routes to port ${stopping}" >&2
