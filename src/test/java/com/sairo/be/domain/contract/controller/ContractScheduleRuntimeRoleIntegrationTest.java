@@ -24,6 +24,8 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.TestPropertySource;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -143,6 +145,94 @@ class ContractScheduleRuntimeRoleIntegrationTest extends ContractIntegrationTest
 
     admin("GRANT INSERT ON public.contract_notice_timing TO " + OPERATOR);
     assertThat(verified()).isFalse();
+  }
+
+  private record Constraint(String name, String definition) {}
+
+  private List<Constraint> constraints(String table) {
+    return jdbcTemplate.query(
+        "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid ="
+            + " CAST(? AS regclass) AND contype <> 'n' ORDER BY conname",
+        (rs, i) -> new Constraint(rs.getString(1), rs.getString(2)),
+        table);
+  }
+
+  private static String replacing(String table, String name, String definition) {
+    return "ALTER TABLE public."
+        + table
+        + " DROP CONSTRAINT "
+        + name
+        + ", ADD CONSTRAINT "
+        + name
+        + " "
+        + definition;
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      quoteCharacter = '"',
+      value = {
+        "contract_notice_timing|PRIMARY KEY (office_id, notice_kind)"
+            + "|PRIMARY KEY (notice_kind, office_id)",
+        "contract_notice_timing|REFERENCES office(id) ON DELETE CASCADE|REFERENCES office(id)",
+        "contract_notice_timing|REFERENCES office_membership(id, office_id)"
+            + "|REFERENCES office_membership(id, office_id) ON DELETE CASCADE",
+        "contract_notice_timing|'MOVE_IN'::character varying"
+            + "|'MOVE_IN'::character varying, 'OTHER'::character varying",
+        "contract_notice_timing|<> 'LEASE_EXPIRY'|<> 'INTERIM'",
+        "contract_notice_timing|<= 6|<= 7",
+        "contract_notice_timing|90 >=|91 >=",
+        "task|'MANUAL'::character varying, 'VISIT'|'VISIT'",
+        "contract_status_history|= 'AUTO'|= 'MANUAL'"
+      })
+  void 검증_SQL은_제약_정의가_하나라도_다르면_통과하지_않는다(String table, String part, String changed)
+      throws Exception {
+    List<Constraint> before = constraints(table);
+    assertThat(verified()).as("%s", before).isTrue();
+    List<Constraint> matching =
+        before.stream().filter(constraint -> constraint.definition().contains(part)).toList();
+    assertThat(matching).hasSize(1);
+    Constraint original = matching.getFirst();
+    admin(replacing(table, original.name(), original.definition().replace(part, changed)));
+    try {
+      assertThat(verified()).isFalse();
+    } finally {
+      admin(replacing(table, original.name(), original.definition()));
+    }
+    assertThat(constraints(table)).isEqualTo(before);
+    assertThat(verified()).isTrue();
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "ALTER TABLE public.contract_notice_timing ALTER COLUMN changed_at SET DEFAULT now()"
+            + "|ALTER TABLE public.contract_notice_timing ALTER COLUMN changed_at DROP DEFAULT",
+        "ALTER TABLE public.task ALTER COLUMN auto_completed_at SET DEFAULT now()"
+            + "|ALTER TABLE public.task ALTER COLUMN auto_completed_at DROP DEFAULT",
+        "ALTER TABLE public.contract_notice_timing ADD CONSTRAINT extra_check CHECK (office_id > 0)"
+            + "|ALTER TABLE public.contract_notice_timing DROP CONSTRAINT extra_check",
+        "GRANT SELECT ON public.contract_notice_timing TO sairo_member_runtime WITH GRANT OPTION"
+            + "|REVOKE GRANT OPTION FOR SELECT ON public.contract_notice_timing FROM"
+            + " sairo_member_runtime",
+        "GRANT SELECT ON public.contract_notice_timing TO sairo_operator_runtime WITH GRANT OPTION"
+            + "|REVOKE GRANT OPTION FOR SELECT ON public.contract_notice_timing FROM"
+            + " sairo_operator_runtime",
+        "GRANT UPDATE (lead_days) ON public.contract_notice_timing TO sairo_member_runtime WITH"
+            + " GRANT OPTION|REVOKE UPDATE (lead_days) ON public.contract_notice_timing FROM"
+            + " sairo_member_runtime"
+      })
+  void 검증_SQL은_기본값이나_권한_위임이_더해지면_통과하지_않는다(String change, String restore) throws Exception {
+    assertThat(verified()).isTrue();
+    admin(change);
+    try {
+      assertThat(verified()).isFalse();
+    } finally {
+      admin(restore);
+    }
+    assertThat(verified()).isTrue();
   }
 
   @Test

@@ -12,10 +12,22 @@ AND (SELECT array_agg(attname::text || ':' || format_type(atttypid, atttypmod) |
                     'changed_by_membership_id:bigint:true']
      FROM pg_attribute
      WHERE attrelid = to_regclass('public.contract_notice_timing') AND attnum > 0 AND NOT attisdropped)
-AND (SELECT count(*) FILTER (WHERE contype = 'p') = 1 AND count(*) FILTER (WHERE contype = 'f') = 2
-            AND count(*) FILTER (WHERE contype = 'c') = 3 AND bool_and(convalidated)
+AND NOT EXISTS (
+    SELECT FROM pg_attribute
+    WHERE attrelid = to_regclass('public.contract_notice_timing') AND attnum > 0 AND NOT attisdropped
+      AND (atthasdef OR attidentity <> '' OR attgenerated <> '')
+)
+AND (SELECT array_agg(pg_get_constraintdef(oid) ORDER BY pg_get_constraintdef(oid) COLLATE "C")
+            = (SELECT array_agg(definition ORDER BY definition COLLATE "C") FROM (VALUES
+                ('PRIMARY KEY (office_id, notice_kind)'),
+                ('FOREIGN KEY (office_id) REFERENCES office(id) ON DELETE CASCADE'),
+                ('FOREIGN KEY (changed_by_membership_id, office_id) REFERENCES office_membership(id, office_id)'),
+                ('CHECK (((notice_kind)::text = ANY ((ARRAY[''LEASE_EXPIRY''::character varying, ''INTERIM''::character varying, ''BALANCE''::character varying, ''MOVE_IN''::character varying])::text[])))'),
+                ('CHECK ((((notice_kind)::text <> ''LEASE_EXPIRY''::text) OR (lead_days IS NULL)))'),
+                ('CHECK (((lead_days IS NULL) OR ((cardinality(lead_days) <= 6) AND (array_position(lead_days, NULL::smallint) IS NULL) AND (1 <= ALL (lead_days)) AND (90 >= ALL (lead_days)))))')
+            ) AS want(definition))
      FROM pg_constraint
-     WHERE conrelid = to_regclass('public.contract_notice_timing') AND contype IN ('p', 'f', 'c'))
+     WHERE conrelid = to_regclass('public.contract_notice_timing') AND contype <> 'n')
 AND NOT EXISTS (
     SELECT FROM (VALUES
         ('task', 'auto_completed_at', 'timestamp with time zone'),
@@ -27,16 +39,17 @@ AND NOT EXISTS (
           AND NOT a.attisdropped AND NOT a.attnotnull AND NOT a.atthasdef
           AND format_type(a.atttypid, a.atttypmod) = want.type)
 )
-AND EXISTS (
-    SELECT FROM pg_constraint
-    WHERE conrelid = to_regclass('public.task') AND conname = 'task_source_type_check' AND contype = 'c'
-      AND position('CONTRACT_INTERIM' IN pg_get_constraintdef(oid)) > 0
-      AND position('CONTRACT_MOVE_IN' IN pg_get_constraintdef(oid)) > 0
-)
-AND EXISTS (
-    SELECT FROM pg_constraint
-    WHERE conrelid = to_regclass('public.contract_status_history')
-      AND conname = 'ck_contract_status_history_change_origin' AND contype = 'c'
+AND NOT EXISTS (
+    SELECT FROM (VALUES
+        ('task', 'task_source_type_check',
+         'CHECK (((source_type)::text = ANY ((ARRAY[''MANUAL''::character varying, ''VISIT''::character varying, ''CONTRACT_BALANCE''::character varying, ''CONTRACT_MATURITY''::character varying, ''CONTRACT_INTERIM''::character varying, ''CONTRACT_MOVE_IN''::character varying])::text[])))'),
+        ('contract_status_history', 'ck_contract_status_history_change_origin',
+         'CHECK (((change_origin)::text = ''AUTO''::text))')
+    ) AS want(relation, name, definition)
+    WHERE NOT EXISTS (
+        SELECT FROM pg_constraint c
+        WHERE c.conrelid = to_regclass('public.' || want.relation) AND c.conname = want.name
+          AND regexp_replace(pg_get_constraintdef(c.oid), ' NOT VALID$', '') = want.definition)
 )
 AND NOT EXISTS (
     SELECT FROM (VALUES
@@ -48,7 +61,12 @@ AND NOT EXISTS (
               IS DISTINCT FROM (privilege = ANY (want.allowed))
        OR CASE WHEN privilege IN ('SELECT','INSERT','UPDATE','REFERENCES') THEN
               has_any_column_privilege(want.role_name, to_regclass('public.contract_notice_timing'), privilege)
-              IS DISTINCT FROM (privilege = ANY (want.allowed)) ELSE false END
+              IS DISTINCT FROM (privilege = ANY (want.allowed))
+              OR has_any_column_privilege(want.role_name, to_regclass('public.contract_notice_timing'),
+                                          privilege || ' WITH GRANT OPTION') IS DISTINCT FROM false
+              ELSE false END
+       OR has_table_privilege(want.role_name, to_regclass('public.contract_notice_timing'),
+                              privilege || ' WITH GRANT OPTION') IS DISTINCT FROM false
 )
 AND NOT EXISTS (
     SELECT FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) AS acl
