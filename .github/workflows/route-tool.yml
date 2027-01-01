@@ -1,0 +1,34 @@
+name: Manual restore tool
+on:
+  push:
+    branches: ['check-0103/route-tool']
+permissions:
+  contents: read
+jobs:
+  cases:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run one tenth of the cases
+        run: PART=${{ matrix.part }}/10 bash route/test_route.sh route/deploy.sh
+  runner:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the sender tests
+        shell: bash
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then export TEST_BASH="C:/Program Files/Git/usr/bin/bash.exe"; fi
+          python route/test_route_run.py
