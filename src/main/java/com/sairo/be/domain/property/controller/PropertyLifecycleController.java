@@ -92,8 +92,9 @@ public class PropertyLifecycleController {
       summary = "매물 보관 또는 삭제",
       description =
           "참조 없는 임시저장은 물리 삭제하고 그 밖에는 보관한다. If-Match는 보내면 검사한다. "
-              + "expectedEffect에 삭제 안내의 effect(DELETE 또는 ARCHIVE)를 보내면 지금의 결과와 비교한다. DELETE와"
+              + "expectedEffect에 삭제 안내의 effect(DELETE 또는 ARCHIVE)를 보내면 버전이 맞을 때만 지금의 결과와 비교한다. DELETE와"
               + " ARCHIVE가 서로 바뀌었으면 아무것도 바꾸지 않고 409(VERSION_CONFLICT)와 currentEffect를 돌려준다."
+              + " 버전이 다르면 결과를 비교하지 않고 409(VERSION_CONFLICT)와 currentVersion만 돌려준다."
               + " 진행 중인 방문이나 체결된 계약이 생겨 삭제도 보관도 할 수 없는 상태면 currentEffect 없이 기존 오류를 돌려준다.")
   @DeleteMapping("/{propertyId}")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)

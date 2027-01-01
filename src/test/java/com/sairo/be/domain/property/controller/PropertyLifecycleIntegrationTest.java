@@ -200,7 +200,10 @@ class PropertyLifecycleIntegrationTest extends PropertyIntegrationTestBase {
     mockMvc
         .perform(deleteAs("/api/properties/" + neighbor, cookie))
         .andExpect(status().isNoContent());
-    jdbcTemplate.update("UPDATE visit_schedule_item SET result = 'CANCELLED' WHERE id = ?", item);
+    jdbcTemplate.update(
+        "UPDATE visit_schedule_item SET result = 'COMPLETED', actual_visited_at = now() WHERE id ="
+            + " ?",
+        item);
     mockMvc
         .perform(deleteAs("/api/properties/" + scheduled, cookie))
         .andExpect(status().isNoContent());
