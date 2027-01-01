@@ -13,6 +13,7 @@ import com.sairo.be.domain.visit.repository.VisitRequestReadRepository.OverdueRo
 import com.sairo.be.domain.visit.repository.VisitRequestRepository;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
@@ -26,6 +27,7 @@ public class VisitRequestExpiryProcessor {
   private final VisitCoordinationRepository coordinationRepository;
   private final VisitRequestRepository requestRepository;
   private final VisitRequestReadRepository readRepository;
+  private final VisitScheduleLocks locks;
   private final VisitRequestNoticeRepository noticeRepository;
   private final VisitRequestStatusService statusService;
   private final Clock clock;
@@ -34,12 +36,14 @@ public class VisitRequestExpiryProcessor {
       VisitCoordinationRepository coordinationRepository,
       VisitRequestRepository requestRepository,
       VisitRequestReadRepository readRepository,
+      VisitScheduleLocks locks,
       VisitRequestNoticeRepository noticeRepository,
       VisitRequestStatusService statusService,
       Clock clock) {
     this.coordinationRepository = coordinationRepository;
     this.requestRepository = requestRepository;
     this.readRepository = readRepository;
+    this.locks = locks;
     this.noticeRepository = noticeRepository;
     this.statusService = statusService;
     this.clock = clock;
@@ -47,6 +51,7 @@ public class VisitRequestExpiryProcessor {
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public boolean expire(Long requestId, Long coordinationId) {
+    locks.offices(List.of(coordinationId));
     Optional<VisitCoordination> coordination =
         coordinationRepository.findForUpdateById(coordinationId);
     Optional<VisitRequest> request = requestRepository.findForUpdate(requestId);

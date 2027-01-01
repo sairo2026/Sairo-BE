@@ -2,13 +2,16 @@ package com.sairo.be.domain.visit.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.visit.service.ScheduleLockKeys;
+import com.sairo.be.domain.visit.service.VisitRequestExpiryProcessor;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.LockConflicts;
 import com.sairo.be.global.support.LockWaitLimit;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.support.IntegrationTest;
@@ -32,6 +35,7 @@ class VisitLockOrderIntegrationTest extends VisitOutcomeTestBase {
   @Autowired private AdvisoryLock advisoryLock;
   @Autowired private OfficeMembershipLock officeLock;
   @Autowired private LockWaitLimit waitLimit;
+  @Autowired private VisitRequestExpiryProcessor expiryProcessor;
 
   private LockProbe probe;
 
@@ -324,6 +328,21 @@ class VisitLockOrderIntegrationTest extends VisitOutcomeTestBase {
         ErrorCode.VERSION_CONFLICT);
 
     assertThat(count("SELECT count(*) FROM visit_customer_time_slot")).isEqualTo(slots);
+  }
+
+  @Test
+  void 신청_만료도_조율을_정한_시간까지만_기다린다() throws Exception {
+    RequestFixture f = requestFixture();
+    long request = submit(f);
+
+    assertThatThrownBy(
+            () ->
+                probe.holding(
+                    () -> probe.lockRow(COORDINATION, f.coordinationId()),
+                    () -> expiryProcessor.expire(request, f.coordinationId())))
+        .matches(LockConflicts::isLockConflict);
+
+    assertThat(requestStatus(request)).isEqualTo("PENDING");
   }
 
   @Test
