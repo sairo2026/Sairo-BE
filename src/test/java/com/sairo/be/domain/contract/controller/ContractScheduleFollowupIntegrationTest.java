@@ -768,6 +768,22 @@ class ContractScheduleFollowupIntegrationTest extends ContractIntegrationTestBas
   }
 
   @Test
+  void 잔금_회차가_둘_이상이면_업무_제목에_차수를_넣는다() throws Exception {
+    long id =
+        create(property, sale(ownerMembership, today(), ""), ownerCookie)
+            .get("contractId")
+            .longValue();
+    long first = schedule(id, "BALANCE", 1, today().plusDays(5), 60_000_000);
+    assertThat((String) task("CONTRACT_BALANCE", id).get("title")).startsWith("잔금 예정 · ");
+
+    schedule(id, "BALANCE", 2, today().plusDays(35), 40_000_000);
+    assertThat((String) task("CONTRACT_BALANCE", id).get("title")).startsWith("잔금 1차 예정 · ");
+
+    pay(first, 60_000_000, "");
+    assertThat((String) task("CONTRACT_BALANCE", id).get("title")).startsWith("잔금 2차 예정 · ");
+  }
+
+  @Test
   void 앞_회차를_내면_끝낸_잔금_업무도_다음_회차로_다시_열린다() throws Exception {
     long id =
         create(property, sale(ownerMembership, today(), ""), ownerCookie)

@@ -70,7 +70,12 @@ public class ContractDues {
   }
 
   public record Due(
-      boolean balanceOpen, LocalDate balanceDate, Step balance, Step interim, Step moveIn) {}
+      boolean balanceOpen,
+      LocalDate balanceDate,
+      long balances,
+      Step balance,
+      Step interim,
+      Step moveIn) {}
 
   public static final String ACTIVE =
       " c.contract_status = 'SIGNED' AND c.duplicate_excluded_at IS NULL";
@@ -200,7 +205,7 @@ public class ContractDues {
 
   public static final String COLUMNS =
       "step.balance_open, step.shown_balance_date, step.balance_state, step.balance_date,"
-          + " pay.balance_sequence, pay.balance_created_at,"
+          + " pay.balances, pay.balance_sequence, pay.balance_created_at,"
           + " step.interim_state, step.interim_date, step.interim_sequence, pay.interim_created_at,"
           + " step.move_in_state, step.move_in_date, step.move_in_creatable";
 
@@ -226,6 +231,7 @@ public class ContractDues {
     return new Due(
         rs.getBoolean("balance_open"),
         rs.getObject("shown_balance_date", LocalDate.class),
+        rs.getLong("balances"),
         step(
             rs,
             "balance",

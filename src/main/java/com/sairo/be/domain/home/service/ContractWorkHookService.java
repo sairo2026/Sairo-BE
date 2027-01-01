@@ -113,7 +113,8 @@ public class ContractWorkHookService implements ContractWorkHooks {
       }
     }
     boolean expiredBeforeStart =
-        maturity != null
+        settings.extended()
+            && maturity != null
             && maturity.isBefore(settings.from())
             && taskRepository
                 .lockBySource(
@@ -131,7 +132,7 @@ public class ContractWorkHookService implements ContractWorkHooks {
     follow(
         source,
         TaskSourceType.CONTRACT_BALANCE,
-        BALANCE_PREFIX,
+        balancePrefix(due),
         due.balance(),
         before == null ? null : before.balance(),
         now);
@@ -185,6 +186,11 @@ public class ContractWorkHookService implements ContractWorkHooks {
         row.dueDate(),
         row.completedAt(),
         taskRepository.completedAutomatically(row.id()));
+  }
+
+  static String balancePrefix(Due due) {
+    Integer sequence = due.balance().sequence();
+    return due.balances() > 1 && sequence != null ? "잔금 " + sequence + "차 예정 · " : BALANCE_PREFIX;
   }
 
   static String interimPrefix(Integer sequence) {
