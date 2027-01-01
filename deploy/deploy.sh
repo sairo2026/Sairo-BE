@@ -1236,8 +1236,8 @@ SQL
   if [ "${planned}" -gt "${current}" ]; then
     SCHEMA_RISES=true
   fi
-  if [ "${SCHEMA_RISES}" = "true" ] && [ "${NOTHING_SERVES}" = "true" ] && [ ! -f "${API_DISABLED_FILE}" ]; then
-    echo "[deploy] no routed instance runs, start the earlier pair again before the database is changed" >&2
+  if [ "${SCHEMA_RISES}" = "true" ] && [ "${ROUTE_BROKEN}" = "true" ] && [ ! -f "${API_DISABLED_FILE}" ]; then
+    echo "[deploy] the routed instances do not answer or run different images, repair them before the database is changed" >&2
     return 1
   fi
   if [ "${SCHEMA_RISES}" = "true" ] && [ "${current}" -ge 66 ]; then
@@ -2410,9 +2410,11 @@ container_image() {
 record_earlier_pair() {
   local member operator temp
   member="$(slot_container "${ACTIVE_SERVICE}")" && operator="$(slot_container "${OPS_ACTIVE_SERVICE}")" \
-    && [ -n "${member}" ] && [ -n "${operator}" ] && temp="$(mktemp "${EARLIER_PAIR_FILE}.XXXXXX")" || return 1
-  printf '%s %s\n' "${member}" "${operator}" > "${temp}" && sync_path "${temp}" \
-    && mv -f "${temp}" "${EARLIER_PAIR_FILE}" && sync_path "${COMPOSE_DIR}"
+    && [ -n "${member}" ] && [ -n "${operator}" ] && temp="$(mktemp "${EARLIER_PAIR_FILE}.XXXXXX")" \
+    && printf '%s %s\n' "${member}" "${operator}" > "${temp}" && sync_path "${temp}" \
+    && mv -f "${temp}" "${EARLIER_PAIR_FILE}" && sync_path "${COMPOSE_DIR}" && return 0
+  echo "[deploy] the serving pair could not be recorded before the switch, ${OPS_ACTIVE_SERVICE} and ${ACTIVE_SERVICE} keep serving" >&2
+  return 1
 }
 
 recorded_slot() {
@@ -2433,7 +2435,7 @@ recorded_slot() {
   return 1
 }
 
-NOTHING_SERVES=false
+ROUTE_BROKEN=false
 split_preflight() {
   local available needed member_port ops_port idle_member="" idle_ops="" idle_ops_port="" leftover good_member="" good_ops=""
   local answering=true member_container operator_container member_image operator_image
@@ -2496,11 +2498,8 @@ split_preflight() {
       idle_member="$(service_for_port "$(other_port "${member_port}")")"
       idle_ops_port="$((OPS_PORT + OPS_ALT_PORT - ops_port))"
       idle_ops="$(operator_for_port "${idle_ops_port}")"
-    elif [ -n "${member_container}${operator_container}" ]; then
-      echo "[deploy] the routed instances do not answer or run different images, nothing is changed before they are repaired" >&2
-      return 1
     else
-      NOTHING_SERVES=true
+      ROUTE_BROKEN=true
     fi
   fi
   OPS_ROUTE_PORT="${ops_port}"
@@ -2704,13 +2703,9 @@ split_flow() {
         exit 1
       fi
       if ! verify_split_slot "${OPS_TARGET_SERVICE}" operator-ready \
+        || ! record_earlier_pair \
         || ! require_change_window $((HEALTH_WAIT_SECONDS + 3200)) "operator switch" \
         || ! payment_switch_ready; then
-        retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" recovery || true
-        exit 1
-      fi
-      if ! record_earlier_pair; then
-        echo "[deploy] the serving pair could not be recorded before the switch, ${OPS_ACTIVE_SERVICE} and ${ACTIVE_SERVICE} keep serving" >&2
         retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" recovery || true
         exit 1
       fi

@@ -51,6 +51,8 @@ MAINTENANCE_PORT="$2"
 test_args=(-p "$3" -c "$NGINX_UPSTREAM_CONF" -e stderr)
 nginx() { "$NGINX_BIN" "${test_args[@]}" "$@"; }
 nginx_reload() { nginx -s reload; }
+nginx_time_left() { :; }
+timeout() { shift 3; "$@"; }
 """ + validate + "nginx_validate_and_reload\n"
     subprocess.run([shutil.which("bash"), "-s", "--", str(conf),str(maintenance),str(work)],
                    input=code.encode(),check=True,timeout=12)

@@ -3222,7 +3222,7 @@ class DeployScriptTests(unittest.TestCase):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
-        self.set_healthy(NEW_TAG)
+        self.set_healthy(NEW_TAG, OLD_TAG)
         (self.stub / f"runtime-schema-{NEW_TAG}").write_text("69\n", encoding="utf-8")
         (self.stub / "flyway-version").write_text("68\n", encoding="utf-8")
         (self.stub / "db-check-fail-after-migrate").touch()
@@ -3475,7 +3475,7 @@ class DeployScriptTests(unittest.TestCase):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
-        self.set_healthy(NEW_TAG)
+        self.set_healthy(NEW_TAG, OLD_TAG)
         (self.stub / f"runtime-schema-{NEW_TAG}").write_text("69\n", encoding="utf-8")
         (self.stub / "flyway-version").write_text("69\n", encoding="utf-8")
         (self.deploy_dir / "minimum-runtime-schema").write_text("69\n", encoding="utf-8")
@@ -3549,7 +3549,7 @@ class DeployScriptTests(unittest.TestCase):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
-        self.set_healthy(NEW_TAG)
+        self.set_healthy(NEW_TAG, OLD_TAG)
         (self.stub / f"runtime-schema-{NEW_TAG}").write_text("103\n", encoding="utf-8")
         (self.stub / "flyway-version").write_text("103\n", encoding="utf-8")
         (self.deploy_dir / "minimum-runtime-schema").write_text("103\n", encoding="utf-8")
@@ -3563,7 +3563,7 @@ class DeployScriptTests(unittest.TestCase):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
-        self.set_healthy(NEW_TAG)
+        self.set_healthy(NEW_TAG, OLD_TAG)
         (self.stub / f"runtime-schema-{NEW_TAG}").write_text("101\n", encoding="utf-8")
         (self.stub / "flyway-version").write_text("101\n", encoding="utf-8")
         (self.deploy_dir / "minimum-runtime-schema").write_text("103\n", encoding="utf-8")
@@ -3584,7 +3584,7 @@ class DeployScriptTests(unittest.TestCase):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
-        self.set_healthy(NEW_TAG)
+        self.set_healthy(NEW_TAG, OLD_TAG)
         (self.stub / f"runtime-schema-{NEW_TAG}").write_text("70\n", encoding="utf-8")
         (self.stub / "flyway-version").write_text("69\n", encoding="utf-8")
         (self.stub / "db-check-fail-after-migrate").touch()
@@ -3603,7 +3603,7 @@ class DeployScriptTests(unittest.TestCase):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
-        self.set_healthy(NEW_TAG)
+        self.set_healthy(NEW_TAG, OLD_TAG)
         (self.stub / f"runtime-schema-{NEW_TAG}").write_text("70\n", encoding="utf-8")
         (self.stub / "flyway-version").write_text("70\n", encoding="utf-8")
         (self.deploy_dir / "minimum-runtime-schema").write_text("70\n", encoding="utf-8")
@@ -3649,7 +3649,7 @@ class DeployScriptTests(unittest.TestCase):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
-        self.set_healthy(NEW_TAG)
+        self.set_healthy(NEW_TAG, OLD_TAG)
         (self.stub / f"runtime-schema-{NEW_TAG}").write_text("73\n", encoding="utf-8")
         (self.stub / "flyway-version").write_text("70\n", encoding="utf-8")
         (self.stub / "db-check-fail-after-migrate").touch()
@@ -3668,7 +3668,7 @@ class DeployScriptTests(unittest.TestCase):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
-        self.set_healthy(NEW_TAG)
+        self.set_healthy(NEW_TAG, OLD_TAG)
         (self.stub / f"runtime-schema-{NEW_TAG}").write_text("73\n", encoding="utf-8")
         (self.stub / "flyway-version").write_text("73\n", encoding="utf-8")
         (self.deploy_dir / "minimum-runtime-schema").write_text("73\n", encoding="utf-8")
@@ -3714,7 +3714,7 @@ class DeployScriptTests(unittest.TestCase):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
-        self.set_healthy(NEW_TAG)
+        self.set_healthy(NEW_TAG, OLD_TAG)
         (self.stub / f"runtime-schema-{NEW_TAG}").write_text("74\n", encoding="utf-8")
         (self.stub / "flyway-version").write_text("73\n", encoding="utf-8")
         (self.stub / "db-check-fail-after-migrate").touch()
@@ -3733,7 +3733,7 @@ class DeployScriptTests(unittest.TestCase):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
-        self.set_healthy(NEW_TAG)
+        self.set_healthy(NEW_TAG, OLD_TAG)
         (self.stub / f"runtime-schema-{NEW_TAG}").write_text("74\n", encoding="utf-8")
         (self.stub / "flyway-version").write_text("74\n", encoding="utf-8")
         (self.deploy_dir / "minimum-runtime-schema").write_text("74\n", encoding="utf-8")
@@ -3779,7 +3779,7 @@ class DeployScriptTests(unittest.TestCase):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
-        self.set_healthy(NEW_TAG)
+        self.set_healthy(NEW_TAG, OLD_TAG)
         (self.stub / f"runtime-schema-{NEW_TAG}").write_text("76\n", encoding="utf-8")
         (self.stub / "flyway-version").write_text("74\n", encoding="utf-8")
         (self.stub / "db-check-fail-after-migrate").touch()
@@ -3798,7 +3798,7 @@ class DeployScriptTests(unittest.TestCase):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
-        self.set_healthy(NEW_TAG)
+        self.set_healthy(NEW_TAG, OLD_TAG)
         (self.stub / f"runtime-schema-{NEW_TAG}").write_text("76\n", encoding="utf-8")
         (self.stub / "flyway-version").write_text("76\n", encoding="utf-8")
         (self.deploy_dir / "minimum-runtime-schema").write_text("76\n", encoding="utf-8")
@@ -3844,7 +3844,7 @@ class DeployScriptTests(unittest.TestCase):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
-        self.set_healthy(NEW_TAG)
+        self.set_healthy(NEW_TAG, OLD_TAG)
         (self.stub / f"runtime-schema-{NEW_TAG}").write_text("77\n", encoding="utf-8")
         (self.stub / "flyway-version").write_text("76\n", encoding="utf-8")
         (self.stub / "db-check-fail-after-migrate").touch()
@@ -3863,7 +3863,7 @@ class DeployScriptTests(unittest.TestCase):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
-        self.set_healthy(NEW_TAG)
+        self.set_healthy(NEW_TAG, OLD_TAG)
         (self.stub / f"runtime-schema-{NEW_TAG}").write_text("77\n", encoding="utf-8")
         (self.stub / "flyway-version").write_text("77\n", encoding="utf-8")
         (self.deploy_dir / "minimum-runtime-schema").write_text("77\n", encoding="utf-8")
@@ -3909,7 +3909,7 @@ class DeployScriptTests(unittest.TestCase):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
-        self.set_healthy(NEW_TAG)
+        self.set_healthy(NEW_TAG, OLD_TAG)
         (self.stub / f"runtime-schema-{NEW_TAG}").write_text("78\n", encoding="utf-8")
         (self.stub / "flyway-version").write_text("77\n", encoding="utf-8")
         (self.stub / "db-check-fail-after-migrate").touch()
@@ -3928,7 +3928,7 @@ class DeployScriptTests(unittest.TestCase):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
-        self.set_healthy(NEW_TAG)
+        self.set_healthy(NEW_TAG, OLD_TAG)
         (self.stub / f"runtime-schema-{NEW_TAG}").write_text("78\n", encoding="utf-8")
         (self.stub / "flyway-version").write_text("78\n", encoding="utf-8")
         (self.deploy_dir / "minimum-runtime-schema").write_text("78\n", encoding="utf-8")
@@ -3974,7 +3974,7 @@ class DeployScriptTests(unittest.TestCase):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
-        self.set_healthy(NEW_TAG)
+        self.set_healthy(NEW_TAG, OLD_TAG)
         (self.stub / f"runtime-schema-{NEW_TAG}").write_text("85\n", encoding="utf-8")
         (self.stub / "flyway-version").write_text("80\n", encoding="utf-8")
         (self.stub / "db-check-fail-after-migrate").touch()
@@ -3993,7 +3993,7 @@ class DeployScriptTests(unittest.TestCase):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
-        self.set_healthy(NEW_TAG)
+        self.set_healthy(NEW_TAG, OLD_TAG)
         (self.stub / f"runtime-schema-{NEW_TAG}").write_text("85\n", encoding="utf-8")
         (self.stub / "flyway-version").write_text("85\n", encoding="utf-8")
         (self.deploy_dir / "minimum-runtime-schema").write_text("85\n", encoding="utf-8")
@@ -4039,7 +4039,7 @@ class DeployScriptTests(unittest.TestCase):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
-        self.set_healthy(NEW_TAG)
+        self.set_healthy(NEW_TAG, OLD_TAG)
         (self.stub / f"runtime-schema-{NEW_TAG}").write_text("94\n", encoding="utf-8")
         (self.stub / f"runtime-schema-{OLD_TAG}").write_text("93\n", encoding="utf-8")
         (self.stub / "flyway-version").write_text("93\n", encoding="utf-8")
@@ -4063,7 +4063,7 @@ class DeployScriptTests(unittest.TestCase):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
-        self.set_healthy(NEW_TAG)
+        self.set_healthy(NEW_TAG, OLD_TAG)
         (self.stub / f"runtime-schema-{NEW_TAG}").write_text("100\n", encoding="utf-8")
         (self.stub / f"runtime-schema-{OLD_TAG}").write_text("80\n", encoding="utf-8")
         (self.stub / "flyway-version").write_text("80\n", encoding="utf-8")
@@ -4078,7 +4078,7 @@ class DeployScriptTests(unittest.TestCase):
         self.prepare_split_nginx(port="8080")
         self.enable_split()
         self.mark_verified()
-        self.set_healthy(NEW_TAG)
+        self.set_healthy(NEW_TAG, OLD_TAG)
         (self.stub / f"runtime-schema-{NEW_TAG}").write_text("101\n", encoding="utf-8")
         (self.stub / f"runtime-schema-{OLD_TAG}").write_text("100\n", encoding="utf-8")
         (self.stub / "flyway-version").write_text("100\n", encoding="utf-8")
@@ -4260,7 +4260,7 @@ class DeployScriptTests(unittest.TestCase):
     def test_failed_first_member_stops_the_operator_and_restores_the_legacy_env(self):
         self.prepare_managed_nginx(port="8080")
         self.set_healthy(OLD_TAG)
-        (self.stub / "healthy-ops-tags").write_text(NEW_TAG + "\n", encoding="utf-8")
+        (self.stub / "healthy-ops-tags").write_text(f"{NEW_TAG}\n{OLD_TAG}\n", encoding="utf-8")
         self.mark_verified()
         self.enable_split()
 
@@ -4277,7 +4277,7 @@ class DeployScriptTests(unittest.TestCase):
     def test_failed_first_in_place_member_rolls_back_with_the_legacy_env(self):
         self.prepare_managed_nginx(port="8080", memory_mb=500)
         self.set_healthy(OLD_TAG)
-        (self.stub / "healthy-ops-tags").write_text(NEW_TAG + "\n", encoding="utf-8")
+        (self.stub / "healthy-ops-tags").write_text(f"{NEW_TAG}\n{OLD_TAG}\n", encoding="utf-8")
         self.mark_verified()
         self.enable_split()
         seen = self.stub / "env-at-rollback"
@@ -4451,7 +4451,7 @@ class DeployScriptTests(unittest.TestCase):
 
     def test_split_deploy_refuses_before_migration_when_both_runtimes_cannot_overlap(self):
         self.prepare_split_nginx(port="8080", memory_mb=2100)
-        self.set_healthy(NEW_TAG)
+        self.set_healthy(NEW_TAG, OLD_TAG)
         self.enable_split()
 
         result = self.run_deploy()
@@ -4986,36 +4986,31 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(self.read("earlier-good-pair"), "stub-api-alt stub-api-ops-alt")
         self.assertEqual(self.upstream_port(), "8080")
 
-    def test_broken_or_mixed_serving_pair_without_an_idle_one_changes_nothing(self):
-        for name in ("member not ready", "operator not ready", "mixed"):
+    def test_broken_or_mixed_serving_pair_stops_a_schema_change(self):
+        for name in ("member not ready", "operator not ready", "mixed", "nothing runs"):
             with self.subTest(name=name):
                 self.reset_run_state()
                 self.split_ready()
+                for service in ("api", "api-alt", "api-ops", "api-ops-alt"):
+                    (self.stub / f"terms-guard-stub-{service}").touch()
+                (self.stub / f"runtime-schema-{NEW_TAG}").write_text("168\n", encoding="utf-8")
+                (self.stub / "flyway-version").write_text("132\n", encoding="utf-8")
                 if name == "mixed":
                     (self.stub / "running-api-ops").write_text(NEW_TAG + "\n", encoding="utf-8")
+                elif name == "nothing runs":
+                    (self.stub / "running-api").unlink()
+                    (self.stub / "running-api-ops").unlink()
                 else:
                     (self.stub / "not-ready").write_text("8080" if name.startswith("member") else "8082", encoding="utf-8")
 
-                result = self.run_deploy()
+                result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
 
                 self.assertEqual(result.returncode, 1)
-                self.assertIn("nothing is changed before they are repaired", result.stderr)
-                self.assertNotIn("run --rm", self.docker_log().split("FENCE")[0].replace("run --rm -i", ""))
-                self.assertEqual((self.reloads(), self.started(), self.stopped()), ([], [], []))
-
-    def test_nothing_serving_refuses_a_schema_change(self):
-        self.split_ready()
-        for service in ("api", "api-ops"):
-            (self.stub / f"running-{service}").unlink()
-        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("168\n", encoding="utf-8")
-        (self.stub / "flyway-version").write_text("132\n", encoding="utf-8")
-
-        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
-
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("start the earlier pair again before the database is changed", result.stderr)
-        self.assertNotIn("SPRING_FLYWAY_INIT_SQLS", self.docker_log())
-        self.assertFalse((self.deploy_dir / "minimum-runtime-schema").exists())
+                self.assertIn("repair them before the database is changed", result.stderr)
+                self.assertNotIn("SPRING_FLYWAY_INIT_SQLS", self.docker_log())
+                self.assertFalse((self.deploy_dir / "minimum-runtime-schema").exists())
+                self.assertEqual((self.started(), self.stopped()), ([], []))
+                self.assertEqual(self.upstream_port(), "8080")
 
     def test_slow_nginx_check_never_reloads_after_the_window(self):
         self.split_ready()
@@ -5266,7 +5261,7 @@ class DeployScriptTests(unittest.TestCase):
             self.reset_run_state()
             self.split_ready()
             self.set_healthy(OLD_TAG)
-            (self.stub / "healthy-ops-tags").write_text(NEW_TAG + "\n", encoding="utf-8")
+            (self.stub / "healthy-ops-tags").write_text(f"{NEW_TAG}\n{OLD_TAG}\n", encoding="utf-8")
             (self.stub / "running-imports").write_text("imports:1;locks:0;charges:0\n", encoding="utf-8")
             (self.stub / "work-checks").unlink(missing_ok=True)
 
@@ -5342,7 +5337,7 @@ class DeployScriptTests(unittest.TestCase):
     def test_reverted_operator_with_running_work_is_left_running(self):
         self.split_ready()
         self.set_healthy(OLD_TAG)
-        (self.stub / "healthy-ops-tags").write_text(NEW_TAG + "\n", encoding="utf-8")
+        (self.stub / "healthy-ops-tags").write_text(f"{NEW_TAG}\n{OLD_TAG}\n", encoding="utf-8")
         (self.stub / "running-imports").write_text("imports:1;locks:0;charges:0\n", encoding="utf-8")
 
         result = self.run_deploy(extra_env={"WORK_DRAIN_SECONDS": "10"})
@@ -5358,7 +5353,7 @@ class DeployScriptTests(unittest.TestCase):
     def test_idle_member_can_stop_when_only_the_reverted_operator_is_busy(self):
         self.split_ready()
         self.set_healthy(OLD_TAG)
-        (self.stub / "healthy-ops-tags").write_text(NEW_TAG + "\n", encoding="utf-8")
+        (self.stub / "healthy-ops-tags").write_text(f"{NEW_TAG}\n{OLD_TAG}\n", encoding="utf-8")
         (self.stub / "running-imports").write_text(
             "imports:0;locks:0;charges:0\nimports:0;locks:1;charges:0\n", encoding="utf-8")
         result = self.run_deploy(extra_env={"WORK_DRAIN_SECONDS": "10"})

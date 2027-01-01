@@ -2238,6 +2238,11 @@ SELECT (SELECT string_agg(version, ',' ORDER BY installed_rank) FROM public.flyw
        (SELECT status FROM public.platform_announcement WHERE title = 'boundary scheduler announcement')"
 [[ $(restore_sql -c "$restore_inventory") == "$(migrator -c "$restore_inventory")" ]]
 [[ $(restore_sql < "$workdir/verify-split.sql") == t ]]
+core_grants="$workdir/../scripts/tests/core_grants.sql"
+[[ -z $(restore_sql < "$core_grants") ]]
+restore_sql -c 'REVOKE UPDATE ON public.office FROM sairo_member_runtime'
+[[ $(restore_sql < "$core_grants") == 'sairo_member_runtime|office|UPDATE' ]]
+restore_sql -c 'GRANT UPDATE ON public.office TO sairo_member_runtime'
 if [[ "$v107_installed" == 1 ]]; then
     [[ $(restore_sql < "$workdir/verify-v107.sql") == t ]]
 fi
