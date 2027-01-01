@@ -652,6 +652,55 @@ class BillingJobIntegrationTest extends AuthIntegrationTestBase {
         .isEqualTo("BILLING_AMOUNT_UNSUPPORTED");
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void 동의나_카드가_없는_동안의_재시도는_작업을_남기지_않아_다시_갖추면_같은_예정일로_한_번만_결제한다(boolean cardMissing) {
+    Instant periodEnd = daysFromNow(-1);
+    Ready ready = activeDue(periodEnd.minus(30, ChronoUnit.DAYS), periodEnd);
+    gateway.respondWith(PaymentStatus.FAILED);
+    jobService.runRenewals(Instant.now());
+    gateway.respondWith(PaymentStatus.SUCCEEDED);
+    jdbcTemplate.update("UPDATE billing_invoice SET next_retry_at = now() - interval '1 minute'");
+    long officeId = ready.owner().office().getId();
+    if (cardMissing) {
+      jdbcTemplate.update("DELETE FROM billing_customer WHERE office_id = ?", officeId);
+    } else {
+      long withdrawn =
+          fixtures.consent(
+              ready.subscriptionId(),
+              ready.owner().user().getId(),
+              officeId,
+              39_900,
+              3_627,
+              39_900);
+      jdbcTemplate.update(
+          "UPDATE subscription_purchase_consent SET agreed = false WHERE id = ?", withdrawn);
+    }
+
+    jobService.runRetries(Instant.now());
+
+    assertThat(gateway.charges()).hasSize(1);
+    assertThat(count("SELECT count(*) FROM system_job_run WHERE job_name = 'billing-retry'"))
+        .isZero();
+
+    if (cardMissing) {
+      fixtures.billingCustomerWithKey(
+          officeId, "customer-again-" + officeId, cipher.encrypt("billing-key"));
+    } else {
+      fixtures.consent(
+          ready.subscriptionId(), ready.owner().user().getId(), officeId, 39_900, 3_627, 39_900);
+    }
+    jobService.runRetries(Instant.now());
+    jobService.runRetries(Instant.now());
+
+    assertThat(gateway.charges()).hasSize(2);
+    assertThat(subscription(ready).get("status")).isEqualTo("ACTIVE");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM system_job_run WHERE job_name = 'billing-retry'", String.class))
+        .isEqualTo("SUCCESS");
+  }
+
   @Test
   void 이전에_실패한_무료_청구서의_재시도도_PG에_보내지_않고_실패로_표시한다() {
     Instant periodEnd = daysFromNow(-1);
