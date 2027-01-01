@@ -47,6 +47,10 @@ public class VisitLockRepository {
     return tryLock("property", "NO KEY UPDATE", propertyId);
   }
 
+  public boolean tryShareProperty(Long propertyId) {
+    return tryLock("property", "SHARE", propertyId);
+  }
+
   private boolean tryLock(String table, String strength, Long id) {
     return jdbcClient
         .sql(

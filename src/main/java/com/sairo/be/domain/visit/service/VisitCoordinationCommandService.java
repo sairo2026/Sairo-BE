@@ -55,6 +55,7 @@ public class VisitCoordinationCommandService {
   private final VisitCandidatePropertyRepository candidateRepository;
   private final CoordinationStatusService statusService;
   private final CandidateAdmission candidateAdmission;
+  private final VisitScheduleLocks locks;
   private final CustomerReferenceService customerReferences;
   private final ManagingMemberDirectory memberDirectory;
   private final DeputyQuotaService deputyQuotaService;
@@ -70,6 +71,7 @@ public class VisitCoordinationCommandService {
       VisitCandidatePropertyRepository candidateRepository,
       CoordinationStatusService statusService,
       CandidateAdmission candidateAdmission,
+      VisitScheduleLocks locks,
       CustomerReferenceService customerReferences,
       ManagingMemberDirectory memberDirectory,
       DeputyQuotaService deputyQuotaService,
@@ -84,6 +86,7 @@ public class VisitCoordinationCommandService {
     this.candidateRepository = candidateRepository;
     this.statusService = statusService;
     this.candidateAdmission = candidateAdmission;
+    this.locks = locks;
     this.customerReferences = customerReferences;
     this.memberDirectory = memberDirectory;
     this.deputyQuotaService = deputyQuotaService;
@@ -121,6 +124,7 @@ public class VisitCoordinationCommandService {
     }
     Long finalCustomerId = resolveCustomer(principal, customerId);
     requireAssignableManager(principal.officeId(), managerId);
+    locks.candidates(propertyIds);
     List<PropertySummary> properties = new ArrayList<>();
     for (Long propertyId : propertyIds) {
       properties.add(candidateAdmission.admit(principal, propertyId));
@@ -187,10 +191,12 @@ public class VisitCoordinationCommandService {
     requireDeputyAllowed(principal, managerId);
     Long finalCustomerId = resolveCustomer(principal, source.getCustomerId());
     requireAssignableManager(principal.officeId(), managerId);
+    List<VisitCandidateProperty> cancelled =
+        candidateRepository.findByCoordinationIdOrderBySortOrderAscIdAsc(coordinationId);
+    locks.candidates(cancelled.stream().map(VisitCandidateProperty::getPropertyId).toList());
     List<VisitCandidateProperty> sourceCandidates = new ArrayList<>();
     List<PropertySummary> properties = new ArrayList<>();
-    for (VisitCandidateProperty candidate :
-        candidateRepository.findByCoordinationIdOrderBySortOrderAscIdAsc(coordinationId)) {
+    for (VisitCandidateProperty candidate : cancelled) {
       try {
         properties.add(candidateAdmission.admit(principal, candidate.getPropertyId()));
         sourceCandidates.add(candidate);

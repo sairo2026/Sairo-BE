@@ -17,6 +17,7 @@ import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.LockProbe;
 import com.sairo.be.support.VisitOutcomeTestBase;
+import java.util.List;
 import java.util.concurrent.Callable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -343,6 +344,67 @@ class VisitLockOrderIntegrationTest extends VisitOutcomeTestBase {
         .matches(LockConflicts::isLockConflict);
 
     assertThat(requestStatus(request)).isEqualTo("PENDING");
+  }
+
+  private ResultActions create(RequestFixture f, Long... properties) throws Exception {
+    return mockMvc.perform(
+        jsonPostAs(
+            "/api/visit-coordinations",
+            createBody(f.customer(), null, today(), today().plusDays(10), List.of(properties)),
+            f.cookie()));
+  }
+
+  @Test
+  void 방문_생성은_후보_매물을_번호_순서로_잡고_보낸_순서대로_저장한다() throws Exception {
+    RequestFixture f = requestFixture();
+    long low = newProperty(f.cookie());
+    long high = newProperty(f.cookie());
+
+    probe
+        .waiting(
+            () -> probe.lockRow("property", low),
+            () -> create(f, high, low),
+            () -> probe.requireFree("property", high))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.candidateProperties[0].propertyId").value(high))
+        .andExpect(jsonPath("$.candidateProperties[1].propertyId").value(low));
+  }
+
+  @Test
+  void 방문_생성과_후보_추가는_기다리는_사이_보관된_매물을_담지_않는다() throws Exception {
+    RequestFixture f = requestFixture();
+    long created = newProperty(f.cookie());
+    long added = newProperty(f.cookie());
+    long before = count("SELECT count(*) FROM visit_coordination");
+
+    assertError(
+        probe.waiting(
+            () -> archive(f, created).andExpect(status().isNoContent()),
+            () -> create(f, created),
+            () -> {}),
+        ErrorCode.CANDIDATE_NOT_ALLOWED);
+    assertThat(count("SELECT count(*) FROM visit_coordination")).isEqualTo(before);
+
+    long coordination =
+        createCoordination(
+                f.cookie(), f.customer(), null, today(), today().plusDays(10), f.propertyId())
+            .get("coordinationId")
+            .longValue();
+    assertError(
+        probe.waiting(
+            () -> archive(f, added).andExpect(status().isNoContent()),
+            () ->
+                mockMvc.perform(
+                    jsonPostAs(
+                        coordinationUrl(coordination) + "/candidate-properties",
+                        "{\"propertyId\":" + added + "}",
+                        f.cookie())),
+            () -> {}),
+        ErrorCode.CANDIDATE_NOT_ALLOWED);
+  }
+
+  private ResultActions archive(RequestFixture f, long propertyId) throws Exception {
+    return mockMvc.perform(deleteAs("/api/properties/" + propertyId, f.cookie()));
   }
 
   @Test

@@ -71,6 +71,14 @@ public class VisitScheduleLocks {
   }
 
   @Transactional(propagation = Propagation.MANDATORY)
+  public void candidates(Collection<Long> propertyIds) {
+    LockWaitLimit.Attempts attempts = waitLimit.attempts();
+    for (Long propertyId : new TreeSet<>(propertyIds)) {
+      attempts.until(() -> repository.tryShareProperty(propertyId));
+    }
+  }
+
+  @Transactional(propagation = Propagation.MANDATORY)
   public boolean coordinations(
       Set<Long> offices,
       Collection<Long> coordinationIds,
