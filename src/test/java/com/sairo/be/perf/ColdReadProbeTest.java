@@ -58,14 +58,9 @@ class ColdReadProbeTest {
                   + " deposit_amount, monthly_rent_amount, premium_amount)"
                   + " WHERE status IN ('AVAILABLE','NEGOTIATING')"));
   private static final Map<String, String> EXTRA =
-      new TreeMap<>(
-          Map.of(
-              "probe_customer_name",
-              "customer (id, office_id) INCLUDE (name)",
-              "probe_property_name",
-              "property (id) INCLUDE (office_id, name, address)",
-              "probe_visit_customer",
-              "visit_coordination (id) INCLUDE (office_id, status, customer_id)"));
+      Map.of(
+          "probe_visit_customer",
+          "visit_coordination (id) INCLUDE (office_id, status, customer_id)");
 
   @Autowired MockMvc mockMvc;
   @Autowired JdbcTemplate jdbc;
@@ -165,7 +160,7 @@ class ColdReadProbeTest {
 
   private void requests() throws Exception {
     List<String> variants =
-        new ArrayList<>(List.of("none", "index", "index+extra", "beside", "index+beside", "all"));
+        new ArrayList<>(List.of("serial", "serial+index", "beside", "beside+index", "all"));
     String today = LocalDate.now(SEOUL).toString();
     for (String target : List.of("home", "calendar", "property-last")) {
       for (int i = 0; i < 300; i++) {
@@ -175,18 +170,14 @@ class ColdReadProbeTest {
     for (int round = 1; round <= 7; round++) {
       Collections.rotate(variants, 1);
       for (String variant : variants) {
-        boolean extra = variant.contains("extra") || variant.equals("all");
         boolean index = variant.contains("index") || variant.equals("all");
         enable(SHIPPED.keySet(), index);
-        enable(EXTRA.keySet(), extra);
+        enable(EXTRA.keySet(), variant.equals("all"));
         for (String target : List.of("home", "calendar", "property-last")) {
           boolean beside = variant.contains("beside") || variant.equals("all");
-          if (beside && target.equals("property-last")) {
-            continue;
-          }
           Semaphore readers =
               (Semaphore)
-                  ReflectionTestUtils.getField(context.getBean("homeReads"), "extraReaders");
+                  ReflectionTestUtils.getField(context.getBean("sideReads"), "extraReaders");
           int drained = beside ? 0 : readers.drainPermits();
           try {
             cold();
@@ -361,7 +352,10 @@ class ColdReadProbeTest {
 
   private List<Object> counts(String sql, long viewer) {
     return bind(sql, viewer)
-        .query((rs, row) -> (Object) (rs.getObject("day") + "=" + rs.getLong("task_count")))
+        .query(
+            (rs, row) ->
+                (Object)
+                    (rs.getObject("day") + "=" + rs.getLong(rs.getMetaData().getColumnCount())))
         .list()
         .stream()
         .sorted(java.util.Comparator.comparing(Object::toString))
@@ -374,7 +368,7 @@ class ColdReadProbeTest {
             + " FROM (SELECT office_id, (scheduled_start_at AT TIME ZONE 'Asia/Seoul')::date AS day,"
             + " 1 AS v, 0 AS t FROM visit_schedule_item WHERE result <> 'CANCELLED' UNION ALL"
             + " SELECT office_id, due_date, 0, 1 FROM task WHERE status = 'TODO') s"
-            + " GROUP BY office_id, day");
+            + " GROUP BY office_id, day ORDER BY office_id, day");
     unlimited("ALTER TABLE probe_day_count ADD PRIMARY KEY (office_id, day)");
     unlimited(
         "CREATE TABLE probe_visit_card AS SELECT si.office_id, si.scheduled_start_at, si.id,"
@@ -382,7 +376,8 @@ class ColdReadProbeTest {
             + " FROM visit_schedule_item si JOIN visit_coordination vc ON vc.id = si.coordination_id"
             + " JOIN visit_candidate_property vcp ON vcp.id = si.candidate_property_id"
             + " LEFT JOIN property p ON p.id = vcp.property_id JOIN customer c"
-            + " ON c.id = vc.customer_id WHERE si.result = 'SCHEDULED' AND vc.status <> 'CANCELLED'");
+            + " ON c.id = vc.customer_id WHERE si.result = 'SCHEDULED' AND vc.status <> 'CANCELLED'"
+            + " ORDER BY si.office_id, si.scheduled_start_at, si.id");
     unlimited("CREATE INDEX ON probe_visit_card (office_id, scheduled_start_at, id)");
     unlimited("VACUUM (ANALYZE) probe_day_count, probe_visit_card");
     StringBuilder rows = new StringBuilder("read,round,ms\n");
