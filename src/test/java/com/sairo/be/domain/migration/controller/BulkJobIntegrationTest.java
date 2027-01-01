@@ -819,6 +819,60 @@ class BulkJobIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 중개보조원의_일괄_활성화도_본인이_올렸고_담당자가_없는_초안만_바꾼다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie deputy = importingDeputy(owner);
+    Cookie colleague = importingDeputy(owner);
+    long mine = importDraftsNamed(deputy, "M", 2);
+    long ranByOwner = readyPropertyBatch(deputy, "S-1,대표가저장,,,,,,");
+    executeBatch(cookieOf(owner), ranByOwner);
+    long others = importDraftsNamed(colleague, "O", 1);
+    jdbcTemplate.update(
+        "UPDATE property SET address = '시험로 ' || id, managing_membership_id = NULL");
+    jdbcTemplate.update(
+        "UPDATE property SET managing_membership_id = ? WHERE id = (SELECT min(target_entity_id)"
+            + " FROM import_record_link WHERE batch_id = ?)",
+        agent.membership().getId(),
+        mine);
+
+    for (long[] expected : new long[][] {{mine, 1, 1}, {ranByOwner, 0, 1}}) {
+      JsonNode breakdown =
+          AuthFlowSupport.json(
+                  mockMvc
+                      .perform(jsonPostAs(JOBS + "/preview", batchBody(expected[0]), deputy))
+                      .andExpect(status().isOk())
+                      .andReturn())
+              .get("breakdown");
+      assertThat(breakdown.get(0).get("reason").asString()).isEqualTo("MANAGER_UNAVAILABLE");
+      assertThat(breakdown.get(0).get("count").longValue()).isEqualTo(expected[2]);
+      long id = create(deputy, batchBody(expected[0])).get("jobId").longValue();
+      JsonNode done = job(deputy, id);
+      assertThat(done.get("succeeded").longValue()).isEqualTo(expected[1]);
+      assertThat(done.get("failed").longValue()).isEqualTo(expected[2]);
+    }
+    assertError(
+        mockMvc.perform(jsonPostAs(JOBS, batchBody(others), deputy)), ErrorCode.RESOURCE_NOT_FOUND);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM property WHERE registration_stage = 'ACTIVE'", Long.class))
+        .isEqualTo(1);
+  }
+
+  private Cookie importingDeputy(TestData.Staff owner) throws Exception {
+    var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    mockMvc
+        .perform(
+            jsonPutAs(
+                "/api/import-permissions/" + deputy.membership().getId(),
+                "{\"allowed\":true}",
+                cookieOf(owner),
+                null))
+        .andExpect(status().isOk());
+    return cookieOf(deputy);
+  }
+
+  @Test
   void 정리하는_동안_다시_연_작업은_지우지_않는다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
