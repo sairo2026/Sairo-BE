@@ -31,6 +31,7 @@ import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -55,6 +56,7 @@ public class ImportSessionService {
   public static final int MAX_FILES = 200;
   private static final int NAME_MAX = 100;
   private static final int UPLOAD_LIMIT = 20;
+  private static final Duration RESTART_GUARD = Duration.ofSeconds(10);
 
   private final ImportGuard guard;
   private final ImportSessionRepository sessions;
@@ -400,7 +402,7 @@ public class ImportSessionService {
     }
   }
 
-  public ImportSessionResponse stop(StaffPrincipal principal, long sessionId) {
+  public ImportSessionResponse stop(StaffPrincipal principal, long sessionId, Long runGeneration) {
     transaction.executeWithoutResult(
         status -> {
           guard.requirePermission(principal, null);
@@ -408,9 +410,19 @@ public class ImportSessionService {
           if (!session.running()) {
             throw new BusinessException(ErrorCode.INVALID_TRANSITION);
           }
+          if (runGeneration == null
+              ? justRestarted(session)
+              : runGeneration != session.runGeneration()) {
+            throw new BusinessException(ErrorCode.VERSION_CONFLICT);
+          }
           sessions.stop(session, ImportSessionRunner.STOPPED, null, clock.instant());
         });
     return get(principal, sessionId);
+  }
+
+  private boolean justRestarted(Session session) {
+    return session.runGeneration() > 1
+        && session.runRequestedAt().isAfter(clock.instant().minus(RESTART_GUARD));
   }
 
   @Transactional
@@ -496,6 +508,7 @@ public class ImportSessionService {
         hidden ? null : session.name(),
         session.status(),
         session.runMode(),
+        session.runGeneration(),
         hidden ? null : session.stoppedReason(),
         hidden ? null : session.stoppedBatchId(),
         session.createdByMembershipId() == principal.membershipId() && totals.files() < MAX_FILES,

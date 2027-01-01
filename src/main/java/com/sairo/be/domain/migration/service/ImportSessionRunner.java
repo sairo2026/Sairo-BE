@@ -4,6 +4,7 @@ import com.sairo.be.domain.migration.entity.ImportTargetType;
 import com.sairo.be.domain.migration.repository.ImportSessionRepository;
 import com.sairo.be.domain.migration.repository.ImportSessionRepository.Next;
 import com.sairo.be.domain.migration.repository.ImportSessionRepository.Session;
+import com.sairo.be.domain.migration.repository.ImportSessionRepository.StoppedFile;
 import com.sairo.be.domain.migration.repository.ImportSupportJdbcRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -11,6 +12,7 @@ import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.LogMasking;
 import java.time.Clock;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.DisposableBean;
@@ -31,6 +33,19 @@ public class ImportSessionRunner implements DisposableBean {
   static final String FILE_CHANGED = "FILE_CHANGED";
   static final String CANNOT_START = "CANNOT_START";
   static final String STOPPED = "STOPPED";
+  static final String INTERRUPTED = "INTERRUPTED";
+  private static final Map<String, String> FILE_REASONS =
+      Map.of(
+          ImportRunTransactions.PERMISSION_REVOKED,
+          PERMISSION_REVOKED,
+          ImportRunTransactions.WRITE_RESTRICTED,
+          ErrorCode.OFFICE_WRITE_RESTRICTED.name(),
+          ImportRunTransactions.CONSENT_REQUIRED,
+          ErrorCode.SUBPROCESSING_CONSENT_REQUIRED.name(),
+          ImportRunTransactions.STOPPED,
+          STOPPED,
+          ImportRunTransactions.INTERRUPTED,
+          INTERRUPTED);
   private static final int OFFICE_LIMIT = 10;
 
   private static final class CannotStart extends RuntimeException {
@@ -133,8 +148,7 @@ public class ImportSessionRunner implements DisposableBean {
     Session session = found.get();
     Optional<Next> next = sessions.next(sessionId);
     if (next.isEmpty()) {
-      boolean finished = session.runFiles() > 0 && session.runPosition() >= session.runFiles();
-      sessions.stop(session, finished ? null : CANNOT_START, null, clock.instant());
+      finish(session);
       return;
     }
     long batchId = next.get().batchId();
@@ -160,6 +174,21 @@ public class ImportSessionRunner implements DisposableBean {
     } catch (BusinessException exception) {
       throw new CannotStart(session, batchId, exception.getErrorCode());
     }
+  }
+
+  private void finish(Session session) {
+    if (session.runFiles() == 0 || session.runPosition() < session.runFiles()) {
+      sessions.stop(session, CANNOT_START, null, clock.instant());
+      return;
+    }
+    Optional<StoppedFile> stopped = sessions.stoppedFile(session.id(), FILE_REASONS.keySet());
+    sessions.stop(
+        session,
+        stopped
+            .map(file -> file.last() ? FILE_REASONS.get(file.failureReason()) : INTERRUPTED)
+            .orElse(null),
+        stopped.map(StoppedFile::batchId).orElse(null),
+        clock.instant());
   }
 
   private static String reason(ErrorCode code) {

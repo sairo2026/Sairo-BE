@@ -1,5 +1,6 @@
 package com.sairo.be.domain.migration.service.parser;
 
+import com.sairo.be.global.error.BusinessException;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -107,7 +108,7 @@ final class XlsxSheetReader {
     try (ZipInputStream zip = new ZipInputStream(content)) {
       for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
         if (++entries > SpreadsheetParser.MAX_ZIP_ENTRIES) {
-          throw SpreadsheetParser.limitExceeded("content", "파일 내용이 너무 큽니다.");
+          throw tooLarge();
         }
         long size = 0;
         for (int read = zip.read(buffer); read > 0; read = zip.read(buffer)) {
@@ -115,11 +116,17 @@ final class XlsxSheetReader {
           total += read;
           if (size > SpreadsheetParser.MAX_ZIP_ENTRY_BYTES
               || total > SpreadsheetParser.MAX_ZIP_TOTAL_BYTES) {
-            throw SpreadsheetParser.limitExceeded("content", "파일 내용이 너무 큽니다.");
+            throw tooLarge();
           }
         }
       }
     }
+  }
+
+  private static BusinessException tooLarge() {
+    return SpreadsheetParser.limitExceeded(
+        SpreadsheetParser.CONTENT_FIELD,
+        "XLSX의 압축을 푼 내용이 너무 큽니다. 엑셀에서 시트를 CSV로 저장한 뒤 그 파일을 올려 주세요.");
   }
 
   private static final class BoundedSharedStrings extends ReadOnlySharedStringsTable {
@@ -135,7 +142,7 @@ final class XlsxSheetReader {
     public void startElement(String uri, String localName, String qName, Attributes attributes)
         throws SAXException {
       if ("si".equals(localName) && ++items > SpreadsheetParser.MAX_SHARED_STRINGS) {
-        throw SpreadsheetParser.limitExceeded("content", "파일 내용이 너무 큽니다.");
+        throw tooLarge();
       }
       super.startElement(uri, localName, qName, attributes);
     }
@@ -144,7 +151,7 @@ final class XlsxSheetReader {
     public void characters(char[] ch, int start, int length) throws SAXException {
       textLength += length;
       if (textLength > SpreadsheetParser.MAX_SHARED_STRING_CHARACTERS) {
-        throw SpreadsheetParser.limitExceeded("content", "파일 내용이 너무 큽니다.");
+        throw tooLarge();
       }
       super.characters(ch, start, length);
     }

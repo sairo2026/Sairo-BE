@@ -14,6 +14,7 @@ public record ImportSessionResponse(
             nullable = true,
             allowableValues = {"EXECUTE", "RETRY"})
         String runMode,
+    @Schema(description = "실행할 때마다 1씩 커지는 번호. 아직 실행하지 않았으면 0이다. 멈출 때 그대로 보낸다.") long runGeneration,
     @Schema(
             nullable = true,
             allowableValues = {
@@ -22,11 +23,12 @@ public record ImportSessionResponse(
               "FILE_CHANGED",
               "CANNOT_START",
               "STOPPED",
+              "INTERRUPTED",
               "OFFICE_WRITE_RESTRICTED",
               "SUBPROCESSING_CONSENT_REQUIRED"
             })
         String stoppedReason,
-    @Schema(nullable = true) Long stoppedBatchId,
+    @Schema(nullable = true, description = "멈춘 파일. 파일과 상관없이 멈췄으면 null") Long stoppedBatchId,
     @Schema(description = "지금 조회한 사람이 이 묶음에 파일을 더 올릴 수 있으면 true") boolean canAddFiles,
     OffsetDateTime createdAt,
     OffsetDateTime updatedAt,
