@@ -17,6 +17,202 @@ jobs:
   targeted:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: 1
+            tests: |
+              com.sairo.be.demo.service.DemoLoginTokensTest
+              com.sairo.be.domain.contract.controller.ContractAccessRevocationIntegrationTest
+              com.sairo.be.domain.home.controller.NotificationEmailRecipientIntegrationTest
+              com.sairo.be.domain.home.controller.TaskKeywordSearchIntegrationTest
+              com.sairo.be.domain.home.service.NotificationEmailFreshnessTest
+              com.sairo.be.domain.home.service.NotificationPublisherEmailContentTest
+              com.sairo.be.domain.legal.controller.OfficeSubprocessingRestrictionFlagOffIntegrationTest
+              com.sairo.be.domain.legal.seed.TermsCatalog11ContentHashCorrectionMigrationTest
+              com.sairo.be.domain.legal.seed.TermsCatalogLaunchEffectiveMigrationTest
+              com.sairo.be.domain.legal.seed.TermsCatalogPrivacy111MigrationTest
+              com.sairo.be.domain.legal.seed.TermsCatalogSubscriptionPurchase11MigrationTest
+              com.sairo.be.domain.legal.service.OfficeSubprocessingGateProviderTest
+              com.sairo.be.domain.legal.service.PrivacyRetentionExtendedOffIntegrationTest
+              com.sairo.be.domain.migration.controller.CustomerDemandImportIntegrationTest
+              com.sairo.be.domain.migration.controller.ExportScheduleIntegrationTest
+              com.sairo.be.domain.migration.controller.GoogleSheetImportIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportDuplicateQueryPlanIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportRelationDisabledIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportSupportCreateIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportSupportOperatorFlowIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportSupportPaymentLockIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportSupportQuoteAndPaymentIntegrationTest
+              com.sairo.be.domain.office.controller.MembershipIntegrationTest
+              com.sairo.be.domain.office.controller.MembershipNotificationIntegrationTest
+              com.sairo.be.domain.office.controller.OfficeInfoIntegrationTest
+              com.sairo.be.domain.office.controller.OfficeMemberSearchIntegrationTest
+              com.sairo.be.domain.office.controller.StaffOwnerOnlyBoundaryIntegrationTest
+              com.sairo.be.domain.task.controller.WorkHandoverIntegrationTest
+              com.sairo.be.domain.task.repository.WorkRepositoryPatternTest
+              com.sairo.be.global.config.ContractFollowupSettingsTest
+              com.sairo.be.global.security.access.OfficeWriteRestrictionIntegrationTest
+              com.sairo.be.schema.RateLimitCounterTest
+              com.sairo.be.schema.RollbackV126ScriptTest
+          - group: 2
+            tests: |
+              com.sairo.be.domain.billing.controller.FlatRateQuoteIntegrationTest
+              com.sairo.be.domain.billing.controller.LaunchPaidPromotionIntegrationTest
+              com.sairo.be.domain.contract.controller.ContractDocumentUploadIntegrationTest
+              com.sairo.be.domain.contract.controller.ContractNoticeTimingDisabledIntegrationTest
+              com.sairo.be.domain.contract.controller.ContractNoticeTimingIntegrationTest
+              com.sairo.be.domain.legal.controller.OfficeSubprocessingRestrictionGraceEndedIntegrationTest
+              com.sairo.be.domain.legal.controller.PolicyDocumentIntegrationTest
+              com.sairo.be.domain.legal.controller.PrivacyRequestIntegrationTest
+              com.sairo.be.domain.legal.seed.TermsCatalogPrivacy112MigrationTest
+              com.sairo.be.domain.legal.seed.TermsCatalogTos12MigrationTest
+              com.sairo.be.domain.legal.seed.TermsNoticeGuardCoverageTest
+              com.sairo.be.domain.legal.service.LegalRetentionBatchIntegrationTest
+              com.sairo.be.domain.legal.service.OfficeDataPurgerIntegrationTest
+              com.sairo.be.domain.legal.service.OfficeSubprocessingGraceExposureTest
+              com.sairo.be.domain.legal.service.SubprocessingConsentPolicyConfigTest
+              com.sairo.be.domain.migration.controller.BulkJobIntegrationTest
+              com.sairo.be.domain.migration.controller.ContractImportIntegrationTest
+              com.sairo.be.domain.migration.controller.ContractImportScheduleIntegrationTest
+              com.sairo.be.domain.migration.controller.GoogleSheetsDisabledIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportFollowUpIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportMappingIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportSessionBurstIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportUploadIntegrationTest
+              com.sairo.be.domain.migration.controller.StandardReimportIntegrationTest
+              com.sairo.be.domain.migration.service.ImportRuntimeRoleIntegrationTest
+              com.sairo.be.domain.office.controller.OfficeRegistrationIntegrationTest
+              com.sairo.be.domain.office.entity.OfficeEntityPersistenceTest
+              com.sairo.be.domain.office.service.MembershipRulesTest
+              com.sairo.be.domain.task.controller.WorkClaimConcurrencyIntegrationTest
+              com.sairo.be.schema.ChecksumMismatchTest
+              com.sairo.be.schema.EnterpriseLeadRetentionNotesMigrationTest
+              com.sairo.be.schema.V10UpgradeTest
+              com.sairo.be.schema.V62RepresentativeUpgradeTest
+          - group: 3
+            tests: |
+              com.sairo.be.architecture.ArchitectureConventionTest
+              com.sairo.be.demo.DemoProfileIsolationTest
+              com.sairo.be.domain.auth.service.WithdrawalLockOrderTest
+              com.sairo.be.domain.billing.controller.FlatRateContractIntegrationTest
+              com.sairo.be.domain.billing.controller.GeneralFirstPaidAndRequoteIntegrationTest
+              com.sairo.be.domain.contract.controller.ContractListCountQueryPlanIntegrationTest
+              com.sairo.be.domain.contract.controller.ContractRegistrationIntegrationTest
+              com.sairo.be.domain.contract.controller.LaunchScenarioContractIntegrationTest
+              com.sairo.be.domain.contract.service.ContractFeeCapServiceTest
+              com.sairo.be.domain.home.controller.SharedTaskScopeIntegrationTest
+              com.sairo.be.domain.home.service.NotificationDeliveryServiceTest
+              com.sairo.be.domain.home.service.TaskServiceTest
+              com.sairo.be.domain.legal.controller.LegalNoticeEnforcedIntegrationTest
+              com.sairo.be.domain.legal.controller.LegalNoticeIntegrationTest
+              com.sairo.be.domain.legal.controller.OfficeSubprocessingRestrictionPolicyUndecidedIntegrationTest
+              com.sairo.be.domain.legal.controller.PublicCompanyInfoIntegrationTest
+              com.sairo.be.domain.legal.service.GuestLinkConsentCatalogTest
+              com.sairo.be.domain.legal.service.KakaoUnlinkDispatchIntegrationTest
+              com.sairo.be.domain.legal.service.PrivacyRetentionExtendedIntegrationTest
+              com.sairo.be.domain.legal.service.PublicCompanyInfoServiceTest
+              com.sairo.be.domain.legal.service.StoredFileRetentionIntegrationTest
+              com.sairo.be.domain.migration.controller.ExportControlIntegrationTest
+              com.sairo.be.domain.migration.controller.ExportCoverageIntegrationTest
+              com.sairo.be.domain.migration.controller.ExportDownloadIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportCancelIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportDuplicateIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportPermissionIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportPreservationLegacyIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportRaceIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportSessionsDisabledIntegrationTest
+              com.sairo.be.domain.office.controller.OfficeMemberIntegrationTest
+              com.sairo.be.domain.settlement.service.SettlementPeriodsTest
+              com.sairo.be.global.config.OpenApiDocumentationTest
+              com.sairo.be.global.support.IdempotentRegistrationIntegrationTest
+              com.sairo.be.schema.ConstraintViolationTest
+              com.sairo.be.schema.CustomerReferenceIndexTest
+              com.sairo.be.schema.CustomerSummaryTest
+              com.sairo.be.schema.PgProvenanceSchemaTest
+              com.sairo.be.schema.V6UpgradeTest
+              com.sairo.be.schema.V9UpgradeTest
+          - group: 4
+            tests: |
+              com.sairo.be.architecture.ApiAccessDeclarationTest
+              com.sairo.be.demo.DemoEnvironmentIntegrationTest
+              com.sairo.be.demo.service.DemoIdentitySeederDatabaseGuardTest
+              com.sairo.be.domain.contract.controller.ContractChangeIntegrationTest
+              com.sairo.be.domain.contract.controller.ContractExpiryNoticeIntegrationTest
+              com.sairo.be.domain.contract.controller.ContractPartyPhoneIntegrationTest
+              com.sairo.be.domain.contract.controller.ContractScheduleActivationIntegrationTest
+              com.sairo.be.domain.home.repository.TaskListPageEquivalenceIntegrationTest
+              com.sairo.be.domain.legal.controller.OfficeSubprocessingConsentIntegrationTest
+              com.sairo.be.domain.legal.controller.PublicCompanyInfoUnpublishedIntegrationTest
+              com.sairo.be.domain.legal.seed.LegalSeedMigrationTest
+              com.sairo.be.domain.legal.seed.TermsCatalogTosPrivacy11MigrationTest
+              com.sairo.be.domain.legal.service.LegalNoticeCatalogTest
+              com.sairo.be.domain.legal.service.OfficeSubprocessingRestrictionTest
+              com.sairo.be.domain.migration.controller.ExportGenerationIntegrationTest
+              com.sairo.be.domain.migration.controller.ExportScheduleDisabledIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportExecuteIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportLargeUploadIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportNewFieldsDisabledIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportPreviewConcurrencyIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportPropertyActivationIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportQueryIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportSessionTargetIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportSupportReviewIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportXlsUploadIntegrationTest
+              com.sairo.be.domain.migration.controller.PropertyDealImportIntegrationTest
+              com.sairo.be.domain.office.controller.InternalTestOfficeApplicationIntegrationTest
+              com.sairo.be.domain.office.controller.MemberLegalIdentityIntegrationTest
+              com.sairo.be.domain.office.controller.OfficeSearchIntegrationTest
+              com.sairo.be.domain.office.service.MembershipNoticesTest
+              com.sairo.be.domain.office.service.OfficeMembershipLockOrderTest
+              com.sairo.be.domain.office.service.OfficeSearchFormatsTest
+              com.sairo.be.domain.task.service.WorkLockOrderTest
+              com.sairo.be.global.error.ErrorCodeTest
+              com.sairo.be.schema.AuthPolicyConstraintTest
+              com.sairo.be.schema.ConcurrencyTest
+              com.sairo.be.schema.LateMigrationNumberTest
+              com.sairo.be.schema.V13ConstraintTest
+              com.sairo.be.schema.V13UpgradeTest
+              com.sairo.be.schema.V66FieldNameScopeTest
+              com.sairo.be.schema.V8UpgradeTest
+          - group: 5
+            tests: |
+              com.sairo.be.SairoBeApplicationTests
+              com.sairo.be.architecture.ScheduledLockDeclarationTest
+              com.sairo.be.demo.service.DemoLoginServiceTest
+              com.sairo.be.domain.auth.controller.WithdrawalHandoverIntegrationTest
+              com.sairo.be.domain.auth.controller.WithdrawalIntegrationTest
+              com.sairo.be.domain.billing.service.BillingJobIntegrationTest
+              com.sairo.be.domain.contract.controller.ContractFollowupIntegrationTest
+              com.sairo.be.domain.contract.controller.ContractRecordIntegrationTest
+              com.sairo.be.domain.contract.controller.ContractScheduleConsistencyIntegrationTest
+              com.sairo.be.domain.contract.controller.ContractScheduleFollowupIntegrationTest
+              com.sairo.be.domain.contract.controller.ContractScheduleRuntimeRoleIntegrationTest
+              com.sairo.be.domain.home.controller.HomeTaskNotificationIntegrationTest
+              com.sairo.be.domain.home.service.ApplicationMailFeedbackStoreIntegrationTest
+              com.sairo.be.domain.home.service.HomeSummaryServiceTest
+              com.sairo.be.domain.legal.controller.OfficeSubprocessingRestrictionIntegrationTest
+              com.sairo.be.domain.legal.seed.TermsCatalogPrivacy113MigrationTest
+              com.sairo.be.domain.legal.service.OfficeDataPurgerScopeIntegrationTest
+              com.sairo.be.domain.legal.service.OfficeDataPurgerSummaryIntegrationTest
+              com.sairo.be.domain.legal.service.RetentionGroupPurgerIntegrationTest
+              com.sairo.be.domain.legal.service.SubprocessingConsentCopyTest
+              com.sairo.be.domain.migration.controller.ExportIntegrationTest
+              com.sairo.be.domain.migration.controller.GoogleSheetsIncompleteIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportExtraInfoIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportPreviewIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportRelationIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportRowResultIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportRunRecoveryIntegrationTest
+              com.sairo.be.domain.migration.controller.ImportSessionIntegrationTest
+              com.sairo.be.domain.office.controller.OfficeEvidenceUploadIntegrationTest
+              com.sairo.be.domain.office.service.LegalIdentityRulesTest
+              com.sairo.be.domain.settlement.controller.SettlementIntegrationTest
+              com.sairo.be.domain.task.service.WorkInputTest
+              com.sairo.be.schema.DatabaseRuntimePolicyTest
+              com.sairo.be.schema.V12UpgradeTest
+              com.sairo.be.schema.V7UpgradeTest
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -50,34 +246,7 @@ jobs:
 
       - name: Run formatting checks and selected tests
         env:
-          TARGETED_TESTS: |
-            com.sairo.be.architecture.*
-            com.sairo.be.SairoBeApplicationTests
-            com.sairo.be.domain.contract.*
-            com.sairo.be.domain.home.*
-            com.sairo.be.domain.task.*
-            com.sairo.be.domain.settlement.*
-            com.sairo.be.domain.legal.*
-            com.sairo.be.domain.office.*
-            com.sairo.be.demo.*
-            com.sairo.be.schema.*
-            com.sairo.be.domain.migration.controller.*
-            com.sairo.be.domain.migration.service.ImportRuntimeRoleIntegrationTest
-            *WithdrawalHandoverIntegrationTest
-            *WithdrawalIntegrationTest
-            *WithdrawalLockOrderTest
-            *ContractFollowupSettingsTest
-            *IdempotentRegistrationIntegrationTest
-            *BillingJobIntegrationTest
-            *FlatRateContractIntegrationTest
-            *FlatRateQuoteIntegrationTest
-            *GeneralFirstPaidAndRequoteIntegrationTest
-            *LaunchPaidPromotionIntegrationTest
-            *OpenApiDocumentationTest
-            *OfficeWriteRestriction*
-            *ApiAccessDeclarationTest
-            *ErrorCodeTest
-            *CompatibilityTest
+          TARGETED_TESTS: ${{ matrix.tests }}
         run: |
           set -euo pipefail
           args=()
