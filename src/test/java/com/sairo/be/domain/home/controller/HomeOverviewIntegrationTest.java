@@ -516,6 +516,50 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
             });
   }
 
+  @Test
+  void 다른_직원의_방문과_요청이_앞에_많아도_담당한_것은_빠지지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    var idle = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    long customer = insertCustomer(owner.office().getId(), owner.membership().getId(), "섞인 고객");
+    long property = createProperty(cookieOf(owner), "섞인 매물", categoryIdOf("APARTMENT"));
+    Instant start = TimeRules.startOfDisplayDay(today);
+    for (int i = 0; i < 40; i++) {
+      visitAt(owner, customer, property, start.plusSeconds(i));
+      coordination(owner, customer, "TIME_COLLECTING");
+    }
+    for (int i = 0; i < 3; i++) {
+      visitAt(deputy, customer, property, start.plus(Duration.ofHours(23)).plusSeconds(i));
+      coordination(deputy, customer, "TIME_COLLECTING");
+    }
+    assertThat(assigned(deputy, start, HomeOverviewRepository.Section.TODAY)).hasSize(3);
+    assertThat(assigned(deputy, start, HomeOverviewRepository.Section.WAITING)).hasSize(3);
+    assertThat(assigned(idle, start, HomeOverviewRepository.Section.TODAY)).isEmpty();
+    assertThat(assigned(idle, start, HomeOverviewRepository.Section.WAITING)).isEmpty();
+  }
+
+  private List<Long> assigned(
+      TestData.Staff staff, Instant start, HomeOverviewRepository.Section section) {
+    long member = staff.membership().getId();
+    return overviews
+        .rows(
+            staff.office().getId(),
+            member,
+            member,
+            true,
+            null,
+            today,
+            start,
+            TimeRules.endOfDisplayDayExclusive(today),
+            start,
+            new HomeOverviewRepository.Limits(21, 11, 11, 11))
+        .stream()
+        .filter(row -> row.section() == section)
+        .peek(row -> assertThat(row.memberId()).isEqualTo(member))
+        .map(HomeOverviewRepository.Row::id)
+        .toList();
+  }
+
   private List<Long> waiting(long office, long member, Long assignee, Instant start) {
     return overviews
         .rows(

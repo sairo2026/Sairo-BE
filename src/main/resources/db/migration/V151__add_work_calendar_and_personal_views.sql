@@ -263,6 +263,17 @@ BEGIN
         ) THEN
             RAISE EXCEPTION 'ix_visit_schedule_item_office_start_scheduled index is not valid';
         END IF;
+        IF to_regclass('public.ix_visit_schedule_item_office_start_open') IS NULL THEN
+            CREATE INDEX ix_visit_schedule_item_office_start_open ON visit_schedule_item (office_id, scheduled_start_at, id)
+                INCLUDE (coordination_id) WHERE result <> 'CANCELLED';
+        ELSIF NOT EXISTS (
+            SELECT 1 FROM pg_index
+            WHERE indexrelid = 'public.ix_visit_schedule_item_office_start_open'::regclass
+              AND indrelid = 'public.visit_schedule_item'::regclass
+              AND indisvalid
+        ) THEN
+            RAISE EXCEPTION 'ix_visit_schedule_item_office_start_open index is not valid';
+        END IF;
         IF to_regclass('public.ix_visit_request_office_pending') IS NULL THEN
             CREATE INDEX ix_visit_request_office_pending ON visit_request (applicant_office_id, submitted_at, id)
                 WHERE status = 'PENDING';

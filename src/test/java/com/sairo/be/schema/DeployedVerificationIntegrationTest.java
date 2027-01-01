@@ -64,11 +64,19 @@ class DeployedVerificationIntegrationTest extends CustomerIntegrationTestBase {
           "DROP TRIGGER customer_merge_log_recent_record_cleanup ON customer_merge_log",
           "ALTER FUNCTION sairo_recent_record_merge_cleanup() SECURITY INVOKER",
           "GRANT EXECUTE ON FUNCTION sairo_recent_record_merge_cleanup() TO PUBLIC",
+          "ALTER FUNCTION sairo_recent_record_cleanup() STABLE",
+          "ALTER FUNCTION sairo_recent_record_merge_cleanup() STABLE",
+          "CREATE TRIGGER extra_cleanup AFTER DELETE ON property REFERENCING OLD TABLE AS old_rows"
+              + " FOR EACH STATEMENT EXECUTE FUNCTION sairo_recent_record_cleanup('CUSTOMER')",
+          "CREATE TRIGGER extra_merge_cleanup AFTER INSERT ON customer_merge_log REFERENCING NEW"
+              + " TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION"
+              + " sairo_recent_record_merge_cleanup()",
           narrowed("sairo_recent_record_cleanup"),
           narrowed("sairo_recent_record_merge_cleanup"),
           "CREATE UNIQUE INDEX one_preference_per_member ON view_preference (membership_id)",
           "CREATE INDEX extra_recent_record ON recent_record (office_id)",
           "DROP INDEX ix_visit_schedule_item_office_start_scheduled",
+          "DROP INDEX ix_visit_schedule_item_office_start_open",
           "DROP INDEX ix_visit_request_office_pending",
           "DROP INDEX ix_recent_record_target",
           "DROP INDEX ix_customer_office_manager_created_archived");

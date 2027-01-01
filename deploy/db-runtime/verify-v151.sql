@@ -80,7 +80,7 @@ AND NOT EXISTS (
     ) AS want(name, body)
     WHERE NOT EXISTS (
         SELECT FROM pg_proc p
-        WHERE p.oid = to_regprocedure(want.name) AND p.prosecdef AND p.proacl IS NOT NULL
+        WHERE p.oid = to_regprocedure(want.name) AND p.prosecdef AND p.provolatile = 'v' AND p.proacl IS NOT NULL
           AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp']
           AND btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g')) = want.body
           AND NOT EXISTS (SELECT FROM aclexplode(p.proacl) AS acl WHERE acl.grantee = 0))
@@ -93,10 +93,11 @@ AND NOT EXISTS (
         ('CREATE TRIGGER visit_coordination_recent_record_cleanup AFTER DELETE ON public.visit_coordination REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION sairo_recent_record_cleanup(''VISIT'')'),
         ('CREATE TRIGGER customer_merge_log_recent_record_cleanup AFTER INSERT ON public.customer_merge_log REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION sairo_recent_record_merge_cleanup()')
     ) AS want(definition)
-    WHERE NOT EXISTS (
-        SELECT FROM pg_trigger t
-        WHERE t.tgfoid IN (to_regprocedure('public.sairo_recent_record_cleanup()'), to_regprocedure('public.sairo_recent_record_merge_cleanup()')) AND t.tgenabled = 'O'
-          AND pg_get_triggerdef(t.oid) = want.definition)
+    FULL JOIN (
+        SELECT pg_get_triggerdef(t.oid) AS definition, t.tgenabled FROM pg_trigger t
+        WHERE t.tgfoid IN (to_regprocedure('public.sairo_recent_record_cleanup()'), to_regprocedure('public.sairo_recent_record_merge_cleanup()'))
+    ) AS have ON have.definition = want.definition
+    WHERE want.definition IS NULL OR have.definition IS NULL OR have.tgenabled <> 'O'
 )
 AND NOT EXISTS (
     SELECT FROM (VALUES
@@ -114,6 +115,7 @@ AND NOT EXISTS (
         ('ix_customer_office_manager_created', 'CREATE INDEX ix_customer_office_manager_created ON public.customer USING btree (office_id, managing_membership_id, created_at DESC, id DESC) WHERE (deleted_at IS NULL)'),
         ('ix_customer_office_manager_created_archived', 'CREATE INDEX ix_customer_office_manager_created_archived ON public.customer USING btree (office_id, managing_membership_id, created_at DESC, id DESC) WHERE (deleted_at IS NOT NULL)'),
         ('ix_visit_schedule_item_office_start_scheduled', 'CREATE INDEX ix_visit_schedule_item_office_start_scheduled ON public.visit_schedule_item USING btree (office_id, scheduled_start_at, id) INCLUDE (coordination_id) WHERE ((result)::text = ''SCHEDULED''::text)'),
+        ('ix_visit_schedule_item_office_start_open', 'CREATE INDEX ix_visit_schedule_item_office_start_open ON public.visit_schedule_item USING btree (office_id, scheduled_start_at, id) INCLUDE (coordination_id) WHERE ((result)::text <> ''CANCELLED''::text)'),
         ('ix_visit_request_office_pending', 'CREATE INDEX ix_visit_request_office_pending ON public.visit_request USING btree (applicant_office_id, submitted_at, id) WHERE ((status)::text = ''PENDING''::text)'),
         ('ix_recent_record_target', 'CREATE INDEX ix_recent_record_target ON public.recent_record USING btree (target_type, target_id)'),
         ('ix_recent_record_member_viewed', 'CREATE INDEX ix_recent_record_member_viewed ON public.recent_record USING btree (membership_id, viewed_at DESC)')

@@ -648,6 +648,118 @@ class CalendarIntegrationTest extends CustomerIntegrationTestBase {
             });
   }
 
+  @Test
+  void 취소한_방문이_앞에_많아도_남은_방문만_읽는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    long property = createProperty(cookie, "취소 방문 매물", categoryIdOf("APARTMENT"));
+    long customer = insertCustomer(office, member, "취소 방문 고객");
+    long cancelled = visit(owner, customer, property, "2027-01-01T00:00:00Z");
+    jdbcTemplate.update(
+        "UPDATE visit_schedule_item SET result = 'CANCELLED' WHERE id = ?", cancelled);
+    crowd(cancelled, 5000, "CANCELLED");
+    List<Long> left = new ArrayList<>();
+    for (int i = 10; i < 40; i++) {
+      left.add(visit(owner, customer, property, "2027-01-25T01:" + i + ":00Z"));
+    }
+    jdbcTemplate.update(
+        "UPDATE visit_schedule_item SET result = 'NO_SHOW' WHERE id = ?", left.get(3));
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              analyzeVisits();
+              for (Long assignee : Arrays.asList(null, member)) {
+                var filter = january(office, assignee, true);
+                var reads =
+                    TableReads.of(
+                        jdbcTemplate,
+                        () -> assertThat(visitIds(filter)).isEqualTo(left.subList(0, 26)));
+                assertThat(reads.scans().get("visit_schedule_item")).as("%s", reads).isZero();
+                assertThat(reads.rows().get("visit_schedule_item"))
+                    .as("%s", reads)
+                    .isLessThanOrEqualTo(50);
+              }
+              jdbcTemplate.execute("DROP INDEX ix_visit_schedule_item_office_start_open");
+              assertThat(visitIds(january(office, null, true))).isEqualTo(left.subList(0, 26));
+            });
+  }
+
+  @Test
+  void 다른_직원의_방문이_앞에_많아도_담당한_방문만_빠짐없이_보인다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    var idle = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie cookie = cookieOf(owner);
+    long office = owner.office().getId();
+    long property = createProperty(cookie, "섞인 방문 매물", categoryIdOf("APARTMENT"));
+    long customer = insertCustomer(office, owner.membership().getId(), "섞인 방문 고객");
+    crowd(visit(owner, customer, property, "2027-01-01T00:00:00Z"), 5000, "NO_SHOW");
+    List<Long> own = new ArrayList<>();
+    for (int i = 10; i < 40; i++) {
+      own.add(visit(deputy, customer, property, "2027-01-25T01:" + i + ":00Z"));
+      visit(owner, customer, property, "2027-01-25T01:" + i + ":00Z");
+    }
+    long viewer = deputy.membership().getId();
+    for (boolean includeDone : List.of(true, false)) {
+      assertThat(visitIds(january(office, viewer, includeDone))).isEqualTo(own.subList(0, 26));
+      assertThat(visitIds(january(office, idle.membership().getId(), includeDone))).isEmpty();
+      assertThat(calendar.counts(january(office, viewer, includeDone)))
+          .containsExactly(
+              new CalendarRepository.CountRow(
+                  CalendarRepository.Kind.VISIT, LocalDate.parse("2027-01-25"), 30));
+      assertThat(calendar.counts(january(office, idle.membership().getId(), includeDone)))
+          .isEmpty();
+    }
+    JsonNode first =
+        get("/api/calendar/items?" + RANGE + "&includeDone=true&size=26", cookieOf(deputy));
+    JsonNode second =
+        get(
+            "/api/calendar/items?"
+                + RANGE
+                + "&includeDone=true&size=26&cursor="
+                + first.get("nextCursor").asString(),
+            cookieOf(deputy));
+    List<Long> seen = new ArrayList<>();
+    first.get("items").forEach(item -> seen.add(item.get("id").longValue()));
+    second.get("items").forEach(item -> seen.add(item.get("id").longValue()));
+    assertThat(seen).isEqualTo(own);
+    assertThat(second.get("hasNext").booleanValue()).isFalse();
+  }
+
+  private void crowd(long item, int count, String result) {
+    jdbcTemplate.update(
+        "INSERT INTO visit_schedule_item (coordination_id, office_id, candidate_property_id,"
+            + " scheduled_start_at, scheduled_end_at, sort_order, result) SELECT"
+            + " si.coordination_id, si.office_id, si.candidate_property_id, si.scheduled_start_at +"
+            + " n * interval '5 minutes', si.scheduled_end_at + n * interval '5 minutes', 1, ?"
+            + " FROM visit_schedule_item si, generate_series(1, ?) n WHERE si.id = ?",
+        result,
+        count,
+        item);
+  }
+
+  private void analyzeVisits() {
+    jdbcTemplate.execute("ANALYZE visit_schedule_item");
+    jdbcTemplate.execute("ANALYZE visit_coordination");
+    jdbcTemplate.execute("ANALYZE visit_candidate_property");
+  }
+
+  private static CalendarRepository.Filter january(
+      long office, Long assignee, boolean includeDone) {
+    return new CalendarRepository.Filter(
+        office,
+        assignee,
+        LocalDate.parse("2027-01-01"),
+        LocalDate.parse("2027-01-31"),
+        Set.of(CalendarRepository.Kind.VISIT),
+        includeDone,
+        LocalDate.parse("2027-01-01"),
+        null);
+  }
+
   private List<Long> visitIds(CalendarRepository.Filter filter) {
     return calendar.items(filter, null, 26).stream().map(CalendarRepository.ItemRow::id).toList();
   }
