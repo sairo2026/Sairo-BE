@@ -4,6 +4,7 @@ import com.sairo.be.global.support.TimeRules;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -52,7 +53,7 @@ public class CalendarRepository {
       LocalDate today,
       Long sharedViewer) {}
 
-  public record Cursor(LocalDate date, int minute, int kind, long id) {}
+  public record Cursor(LocalDate date, long timeMicros, int kind, long id) {}
 
   public record CountRow(Kind kind, LocalDate date, long count) {}
 
@@ -61,7 +62,7 @@ public class CalendarRepository {
       long id,
       Long parentId,
       LocalDate date,
-      int minute,
+      long timeMicros,
       Instant startAt,
       Instant endAt,
       String title,
@@ -140,7 +141,12 @@ public class CalendarRepository {
     params.put("limit", limit);
     if (after != null) {
       params.put("afterDay", after.date());
-      params.put("afterMinute", after.minute());
+      params.put("afterTime", after.timeMicros());
+      params.put(
+          "afterAt",
+          Timestamp.from(
+              TimeRules.startOfDisplayDay(after.date())
+                  .plus(after.timeMicros(), ChronoUnit.MICROS)));
       params.put("afterKind", after.kind());
       params.put("afterId", after.id());
     }
@@ -150,7 +156,9 @@ public class CalendarRepository {
             .collect(Collectors.joining(" UNION ALL "));
     return jdbcClient
         .sql(
-            "SELECT e.* FROM (" + union + ") e ORDER BY e.day, e.minute, e.kind, e.id LIMIT :limit")
+            "SELECT e.* FROM ("
+                + union
+                + ") e ORDER BY e.day, e.time_micros, e.kind, e.id LIMIT :limit")
         .params(params)
         .query(
             (rs, rowNum) ->
@@ -159,7 +167,7 @@ public class CalendarRepository {
                     rs.getLong("id"),
                     rs.getObject("parent_id", Long.class),
                     rs.getObject("day", LocalDate.class),
-                    rs.getInt("minute"),
+                    rs.getLong("time_micros"),
                     TaskRepository.instant(rs, "start_at"),
                     TaskRepository.instant(rs, "end_at"),
                     rs.getString("title"),
@@ -171,17 +179,22 @@ public class CalendarRepository {
 
   private static String branch(Kind kind, Filter filter, boolean after) {
     Source source = source(kind, filter);
+    boolean visit = kind == Kind.VISIT;
     String seek =
         after
-            ? " AND ("
-                + source.day()
-                + ", "
-                + source.minute()
-                + ", "
-                + kind.ordinal()
-                + ", "
-                + source.id()
-                + ") > (CAST(:afterDay AS date), :afterMinute, :afterKind, :afterId)"
+            ? visit
+                ? " AND si.scheduled_start_at >= :afterAt AND (si.scheduled_start_at, "
+                    + kind.ordinal()
+                    + ", si.id) > (:afterAt, :afterKind, :afterId)"
+                : " AND ("
+                    + source.day()
+                    + ", "
+                    + source.timeMicros()
+                    + ", "
+                    + kind.ordinal()
+                    + ", "
+                    + source.id()
+                    + ") > (CAST(:afterDay AS date), :afterTime, :afterKind, :afterId)"
             : "";
     return "(SELECT "
         + kind.ordinal()
@@ -192,8 +205,8 @@ public class CalendarRepository {
         + " AS parent_id, "
         + source.day()
         + " AS day, "
-        + source.minute()
-        + " AS minute, "
+        + source.timeMicros()
+        + " AS time_micros, "
         + source.startEnd()
         + ", "
         + source.title()
@@ -207,14 +220,16 @@ public class CalendarRepository {
         + source.from()
         + source.where()
         + seek
-        + " ORDER BY 4, 5, 2 LIMIT :limit)";
+        + " ORDER BY "
+        + (visit ? "si.scheduled_start_at, si.id" : "4, 5, 2")
+        + " LIMIT :limit)";
   }
 
   private record Source(
       String id,
       String parent,
       String day,
-      String minute,
+      String timeMicros,
       String startEnd,
       String title,
       String status,
@@ -231,7 +246,7 @@ public class CalendarRepository {
               id,
               parent,
               day,
-              minute,
+              timeMicros,
               startEnd,
               title,
               status,
@@ -255,8 +270,7 @@ public class CalendarRepository {
               "t.id",
               "NULL::bigint",
               "t.due_date",
-              "coalesce(extract(hour FROM t.due_time) * 60 + extract(minute FROM t.due_time),"
-                  + " -1)::int",
+              "coalesce(extract(epoch FROM t.due_time) * 1000000, -1)::bigint",
               "NULL::timestamptz AS start_at, NULL::timestamptz AS end_at",
               "t.title",
               "t.status",
@@ -279,8 +293,7 @@ public class CalendarRepository {
             "si.id",
             "si.coordination_id",
             "(si.scheduled_start_at" + SEOUL + "::date",
-            "(extract(hour FROM si.scheduled_start_at AT TIME ZONE 'Asia/Seoul') * 60 +"
-                + " extract(minute FROM si.scheduled_start_at AT TIME ZONE 'Asia/Seoul'))::int",
+            "(extract(epoch FROM (si.scheduled_start_at" + SEOUL + "::time) * 1000000)::bigint",
             "si.scheduled_start_at AS start_at, si.scheduled_end_at AS end_at",
             "coalesce(p.name, '방문')",
             "si.result",
@@ -363,7 +376,7 @@ public class CalendarRepository {
         id,
         "c.id",
         day,
-        "-1",
+        "-1::bigint",
         "NULL::timestamptz AS start_at, NULL::timestamptz AS end_at",
         "p.name",
         status,

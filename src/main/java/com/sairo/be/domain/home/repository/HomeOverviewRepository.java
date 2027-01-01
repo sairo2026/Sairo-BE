@@ -41,10 +41,11 @@ public class HomeOverviewRepository {
       Long sourceId) {}
 
   private static final String VISIT_FROM =
-      " FROM visit_coordination vc JOIN customer c ON c.id = vc.customer_id AND c.office_id ="
+      " FROM visit_coordination vc LEFT JOIN customer c ON c.id = vc.customer_id AND c.office_id ="
           + " vc.office_id";
   private static final String NO_SOURCE = ", NULL::text AS source_type, NULL::bigint AS source_id";
   private static final String NO_DAY = "NULL::date";
+  private static final String UNLINKED_CUSTOMER = "고객 미지정";
 
   private final JdbcClient jdbcClient;
 
@@ -80,7 +81,7 @@ public class HomeOverviewRepository {
     if (sharedViewer != null) {
       params.put("taskViewer", sharedViewer);
     }
-    String customer = "c.name";
+    String customer = "coalesce(c.name, '" + UNLINKED_CUSTOMER + "')";
     String manager = assignee == null ? "" : " AND vc.manager_membership_id = :assignee";
     String taskScope =
         (assignee == null ? "" : " AND t.assignee_membership_id = :assignee")
@@ -210,7 +211,7 @@ public class HomeOverviewRepository {
             "vc.manager_membership_id")
         + NO_SOURCE
         + " FROM visit_schedule_item si JOIN visit_coordination vc ON vc.id = si.coordination_id"
-        + " AND vc.office_id = si.office_id JOIN customer c ON c.id = vc.customer_id AND"
+        + " AND vc.office_id = si.office_id LEFT JOIN customer c ON c.id = vc.customer_id AND"
         + " c.office_id = si.office_id JOIN visit_candidate_property vcp ON vcp.id ="
         + " si.candidate_property_id AND vcp.coordination_id = vc.id LEFT JOIN property p ON"
         + " p.id = vcp.property_id AND"
@@ -284,11 +285,15 @@ public class HomeOverviewRepository {
   }
 
   private static String recent(boolean deputy) {
+    String visit =
+        "CASE WHEN rv.id IS NOT NULL THEN coalesce(vcu.name, '" + UNLINKED_CUSTOMER + "') END";
     String title =
         deputy
-            ? "vcu.name"
+            ? visit
             : "CASE x.target_type WHEN 'CUSTOMER' THEN cu.name WHEN 'PROPERTY' THEN pr.name WHEN"
-                + " 'CONTRACT' THEN cp.name ELSE vcu.name END";
+                + " 'CONTRACT' THEN cp.name ELSE "
+                + visit
+                + " END";
     String staffJoins =
         deputy
             ? ""
@@ -334,12 +339,22 @@ public class HomeOverviewRepository {
     if (manager != null) {
       params.put("manager", manager);
     }
+    boolean found =
+        jdbcClient
+            .sql(sql + " FOR KEY SHARE")
+            .params(params)
+            .query(Integer.class)
+            .optional()
+            .isPresent();
+    return found && !("CUSTOMER".equals(targetType) && merged(targetId));
+  }
+
+  private boolean merged(long customerId) {
     return jdbcClient
-        .sql(sql + " FOR KEY SHARE")
-        .params(params)
-        .query(Integer.class)
-        .optional()
-        .isPresent();
+        .sql("SELECT EXISTS (SELECT 1 FROM customer_merge_log WHERE merged_customer_id = :id)")
+        .param("id", customerId)
+        .query(Boolean.class)
+        .single();
   }
 
   public void opened(

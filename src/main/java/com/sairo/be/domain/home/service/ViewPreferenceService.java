@@ -79,7 +79,7 @@ public class ViewPreferenceService {
     if (json.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES) {
       throw CustomerInput.invalid("value", FieldErrorCode.OUT_OF_RANGE, "설정은 16KB 이하여야 합니다.");
     }
-    if (json.contains("\\u0000")) {
+    if (hasNul(value)) {
       throw CustomerInput.invalid("value", FieldErrorCode.INVALID_FORMAT, "저장할 수 없는 문자가 있습니다.");
     }
     long member = principal.membershipId();
@@ -125,6 +125,23 @@ public class ViewPreferenceService {
         value.isNull() ? null : value,
         row.version(),
         TimeRules.toDisplayOffset(row.updatedAt()));
+  }
+
+  private static boolean hasNul(JsonNode node) {
+    if (node.isString()) {
+      return node.stringValue().indexOf('\0') >= 0;
+    }
+    for (var field : node.properties()) {
+      if (field.getKey().indexOf('\0') >= 0) {
+        return true;
+      }
+    }
+    for (JsonNode child : node) {
+      if (hasNul(child)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private static void requireKey(String key) {

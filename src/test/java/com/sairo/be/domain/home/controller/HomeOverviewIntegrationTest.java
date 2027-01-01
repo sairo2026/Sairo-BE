@@ -3,6 +3,7 @@ package com.sairo.be.domain.home.controller;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.contract.service.ContractImportService;
@@ -17,12 +18,18 @@ import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
@@ -33,6 +40,7 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
   @Autowired private ContractImportService contractImports;
   @Autowired private CustomerImportService customerImports;
   @Autowired private PropertyImportService propertyImports;
+  @Autowired private PlatformTransactionManager transactions;
 
   private void task(TestData.Staff staff, String title, LocalDate due) {
     jdbcTemplate.update(
@@ -304,6 +312,117 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
     JsonNode recent = overview(cookie, "").get("recent").get("items");
 
     assertThat(values(recent, "title")).containsExactly("남은 고객");
+  }
+
+  @Test
+  void 고객을_정하지_않은_방문도_기다리는_일과_최근_목록에_나온다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    for (var staff : List.of(owner, deputy)) {
+      Cookie cookie = cookieOf(staff);
+      long visit =
+          jdbcTemplate.queryForObject(
+              "INSERT INTO visit_coordination (office_id, manager_membership_id, status,"
+                  + " period_start_date, period_end_date) VALUES (?, ?, 'TIME_COLLECTING',"
+                  + " '2026-12-01', '2026-12-05') RETURNING id",
+              Long.class,
+              staff.office().getId(),
+              staff.membership().getId());
+      open(cookie, "VISIT", visit);
+
+      JsonNode body = overview(cookie, "?mine=true");
+
+      JsonNode waiting = body.get("waiting").get("items");
+      assertThat(numbers(waiting, "id")).containsExactly(visit);
+      assertThat(values(waiting, "title")).containsExactly("고객 미지정");
+      JsonNode recent = body.get("recent").get("items");
+      assertThat(numbers(recent, "id")).containsExactly(visit);
+      assertThat(values(recent, "title")).containsExactly("고객 미지정");
+    }
+  }
+
+  private String mergeBody(long primary, long merged) {
+    return "{\"primaryCustomerId\":"
+        + primary
+        + ",\"mergedCustomerId\":"
+        + merged
+        + ",\"mergedCustomerVersion\":1,\"conflictResolutionNote\":\"같은 사람\"}";
+  }
+
+  private void refuseOpen(Cookie cookie, long customer) throws Exception {
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(
+                "/api/home/recent",
+                "{\"targetType\":\"CUSTOMER\",\"targetId\":" + customer + "}",
+                cookie)),
+        ErrorCode.RESOURCE_NOT_FOUND);
+  }
+
+  @Test
+  void 고객을_합치면_합쳐진_고객의_최근_기록은_모두_지우고_다시_남기지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    long kept = insertCustomer(office, member, "남은 고객");
+    long merged = insertCustomer(office, member, "합쳐진 고객");
+    for (Cookie staff : List.of(cookieOf(owner), cookieOf(agent))) {
+      open(staff, "CUSTOMER", kept);
+      open(staff, "CUSTOMER", merged);
+    }
+
+    mockMvc
+        .perform(
+            jsonPostAs("/api/customers/merge", mergeBody(kept, merged), cookieOf(owner))
+                .header("If-Match", "1"))
+        .andExpect(status().isOk());
+
+    assertThat(recentOf("CUSTOMER", merged)).isZero();
+    assertThat(recentOf("CUSTOMER", kept)).isEqualTo(2);
+    refuseOpen(cookieOf(agent), merged);
+    assertThat(recentOf("CUSTOMER", merged)).isZero();
+  }
+
+  @Test
+  void 합치는_중에_연_고객은_합치기가_끝난_뒤에_거절한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    long kept = insertCustomer(office, member, "남은 고객");
+    long merged = insertCustomer(office, member, "합쳐지는 고객");
+    Cookie cookie = cookieOf(owner);
+    try (var executor = Executors.newSingleThreadExecutor()) {
+      Future<?> opened =
+          new TransactionTemplate(transactions)
+              .execute(
+                  status -> {
+                    jdbcTemplate.queryForList(
+                        "SELECT id FROM customer WHERE id IN (?, ?) ORDER BY id FOR UPDATE",
+                        kept,
+                        merged);
+                    jdbcTemplate.update(
+                        "UPDATE customer SET updated_at = now() WHERE id = ?", merged);
+                    Future<?> waiting =
+                        executor.submit(
+                            () -> {
+                              refuseOpen(cookie, merged);
+                              return null;
+                            });
+                    await()
+                        .atMost(Duration.ofSeconds(20))
+                        .until(
+                            () ->
+                                Boolean.TRUE.equals(
+                                    jdbcTemplate.queryForObject(
+                                        "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted)",
+                                        Boolean.class)));
+                    mergeRow(kept, merged, member);
+                    return waiting;
+                  });
+      opened.get(20, TimeUnit.SECONDS);
+    }
+    assertThat(recentOf("CUSTOMER", merged)).isZero();
   }
 
   private long recentOf(String type, long id) {

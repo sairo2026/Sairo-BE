@@ -5,15 +5,20 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.home.repository.CalendarRepository;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.TableReads;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -26,6 +31,7 @@ class CalendarIntegrationTest extends CustomerIntegrationTestBase {
   private static final String RANGE = "from=2027-01-01&to=2027-01-31";
 
   @Autowired private PlatformTransactionManager transactions;
+  @Autowired private CalendarRepository calendar;
 
   private long task(TestData.Staff staff, String title, String date, String time, String status) {
     return jdbcTemplate.queryForObject(
@@ -481,6 +487,97 @@ class CalendarIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(february).hasSize(1);
     assertThat(february.get(0).get("id").longValue()).isEqualTo(next);
     assertThat(february.get(0).get("time").asString()).isEqualTo("00:00");
+  }
+
+  @Test
+  void 방문은_초까지_시작_순서로_이어지고_같은_시각이면_업무_다음에_번호순으로_나온다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long property = createProperty(cookie, "순서 매물", categoryIdOf("APARTMENT"));
+    long customer = insertCustomer(owner.office().getId(), owner.membership().getId(), "순서 고객");
+    long late = visit(owner, customer, property, "2027-01-11T01:00:30.000002Z");
+    long early = visit(owner, customer, property, "2027-01-11T01:00:30.000001Z");
+    long first = visit(owner, customer, property, "2027-01-11T01:00:00Z");
+    long second = visit(owner, customer, property, "2027-01-11T01:00:00Z");
+    long midnight = visit(owner, customer, property, "2027-01-10T15:00:00Z");
+    long allDay = task(owner, "종일 업무", "2027-01-11", null, "TODO");
+    long timed = task(owner, "시각 업무", "2027-01-11", "10:00", "TODO");
+
+    var filter =
+        new CalendarRepository.Filter(
+            owner.office().getId(),
+            null,
+            LocalDate.parse("2027-01-01"),
+            LocalDate.parse("2027-01-31"),
+            EnumSet.allOf(CalendarRepository.Kind.class),
+            false,
+            LocalDate.parse("2027-01-01"),
+            null);
+    List<Long> seen = new ArrayList<>();
+    CalendarRepository.Cursor after = null;
+    for (var rows = calendar.items(filter, after, 1);
+        !rows.isEmpty();
+        rows = calendar.items(filter, after, 1)) {
+      var row = rows.getFirst();
+      seen.add(row.id());
+      after =
+          new CalendarRepository.Cursor(
+              row.date(), row.timeMicros(), row.kind().ordinal(), row.id());
+    }
+
+    assertThat(seen).containsExactly(allDay, midnight, timed, first, second, early, late);
+    JsonNode items = get("/api/calendar/items?" + RANGE, cookie).get("items");
+    assertThat(items.get(5).get("time").asString()).isEqualTo("10:00");
+  }
+
+  @Test
+  void 한_달_방문이_많아도_한_쪽만큼만_읽는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    long property = createProperty(cookie, "많은 방문 매물", categoryIdOf("APARTMENT"));
+    visit(owner, insertCustomer(office, member, "많은 방문 고객"), property, "2027-01-01T00:00:00Z");
+    jdbcTemplate.update(
+        "INSERT INTO visit_schedule_item (coordination_id, office_id, candidate_property_id,"
+            + " scheduled_start_at, scheduled_end_at, sort_order, result) SELECT"
+            + " si.coordination_id, si.office_id, si.candidate_property_id, si.scheduled_start_at +"
+            + " n * interval '5 minutes', si.scheduled_end_at + n * interval '5 minutes', 1,"
+            + " 'NO_SHOW' FROM visit_schedule_item si, generate_series(1, 5000) n WHERE"
+            + " si.office_id = ?",
+        office);
+    var filter =
+        new CalendarRepository.Filter(
+            office,
+            null,
+            LocalDate.parse("2027-01-01"),
+            LocalDate.parse("2027-01-31"),
+            Set.of(CalendarRepository.Kind.VISIT),
+            true,
+            LocalDate.parse("2027-01-01"),
+            null);
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              jdbcTemplate.execute("ANALYZE visit_schedule_item");
+              jdbcTemplate.execute("ANALYZE visit_coordination");
+              jdbcTemplate.execute("ANALYZE visit_candidate_property");
+              for (var after :
+                  Arrays.asList(
+                      null,
+                      new CalendarRepository.Cursor(
+                          LocalDate.parse("2027-01-10"), 36_000_000_000L, 1, 1L))) {
+                var reads =
+                    TableReads.of(
+                        jdbcTemplate,
+                        () -> assertThat(calendar.items(filter, after, 26)).hasSize(26));
+                assertThat(reads.scans().get("visit_schedule_item")).as("%s", reads).isZero();
+                assertThat(reads.rows().get("visit_schedule_item"))
+                    .as("%s", reads)
+                    .isLessThanOrEqualTo(100);
+              }
+            });
   }
 
   @Test

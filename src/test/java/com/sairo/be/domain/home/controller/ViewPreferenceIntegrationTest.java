@@ -2,6 +2,7 @@ package com.sairo.be.domain.home.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -10,6 +11,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 @IntegrationTest
@@ -51,6 +53,27 @@ class ViewPreferenceIntegrationTest extends CustomerIntegrationTestBase {
         .perform(authedGet(BASE, pc))
         .andExpect(jsonPath("$.items.length()").value(1))
         .andExpect(jsonPath("$.items[0].version").value(3));
+  }
+
+  @Test
+  void 역슬래시가_든_글자는_그대로_저장하고_저장할_수_없는_글자만_거절한다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    String literal = "{\"value\":{\"a\\\\u0000\":[\"b\\\\u0000c\"]}}";
+    String saved =
+        mockMvc
+            .perform(jsonPutAs(URL, literal, cookie, null))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    assertThat(saved).contains("{\"a\\\\u0000\":[\"b\\\\u0000c\"]}");
+    for (String value :
+        List.of("{\"a\":\"b\\u0000\"}", "{\"a\\u0000\":1}", "{\"a\":[{\"b\":[\"\\u0000\"]}]}")) {
+      assertFieldError(
+          mockMvc.perform(jsonPutAs(BASE + "/menu", "{\"value\":" + value + "}", cookie, null)),
+          "value",
+          "INVALID_FORMAT");
+    }
   }
 
   @Test

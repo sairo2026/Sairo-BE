@@ -37,6 +37,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class CalendarService {
 
   static final int MAX_DAYS = 42;
+  private static final long DAY_MICROS = 86_400_000_000L;
 
   private final CalendarRepository repository;
   private final MemberDisplayNames displayNames;
@@ -114,7 +115,9 @@ public class CalendarService {
         row.id(),
         row.parentId(),
         row.date(),
-        row.minute() < 0 ? null : LocalTime.of(row.minute() / 60, row.minute() % 60),
+        row.timeMicros() < 0
+            ? null
+            : LocalTime.ofSecondOfDay(row.timeMicros() / 1_000_000).truncatedTo(ChronoUnit.MINUTES),
         row.startAt() == null ? null : TimeRules.toDisplayOffset(row.startAt()),
         row.endAt() == null ? null : TimeRules.toDisplayOffset(row.endAt()),
         row.title(),
@@ -183,7 +186,7 @@ public class CalendarService {
   }
 
   private static String encode(ItemRow row) {
-    return row.date() + "." + row.minute() + "." + row.kind().ordinal() + "." + row.id();
+    return row.date() + "." + row.timeMicros() + "." + row.kind().ordinal() + "." + row.id();
   }
 
   private static Cursor decode(String raw) {
@@ -195,14 +198,18 @@ public class CalendarService {
       throw invalidCursor();
     }
     try {
-      int minute = Integer.parseInt(parts[1]);
+      long timeMicros = Long.parseLong(parts[1]);
       int kind = Integer.parseInt(parts[2]);
       long id = Long.parseLong(parts[3]);
       LocalDate date = LocalDate.parse(parts[0]);
-      if (minute < -1 || minute >= 1440 || kind < 0 || kind >= Kind.values().length || id < 1) {
+      if (timeMicros < -1
+          || timeMicros >= DAY_MICROS
+          || kind < 0
+          || kind >= Kind.values().length
+          || id < 1) {
         throw invalidCursor();
       }
-      return new Cursor(date, minute, kind, id);
+      return new Cursor(date, timeMicros, kind, id);
     } catch (NumberFormatException | DateTimeException e) {
       throw invalidCursor();
     }
