@@ -1333,6 +1333,8 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("SAIRO_PROPERTY_PHOTO_DELETION_RETRY_ENABLED=false", lines)
         self.assertIn("SAIRO_MIGRATION_SESSIONS_ENABLED=false", lines)
         self.assertIn("SAIRO_IMPORT_LARGE_UPLOAD_ENABLED=false", lines)
+        self.assertIn("SAIRO_IMPORT_XLS_CHUNKS_ENABLED=false", lines)
+        self.assertIn("SAIRO_IMPORT_LARGE_UPLOAD_MAX_BYTES=52428800", lines)
         self.assertIn("SAIRO_MIGRATION_PREVIEW_SLOTS=2", lines)
 
     def test_photo_deletion_retry_opens_alone(self):
@@ -1356,6 +1358,8 @@ class DeployScriptTests(unittest.TestCase):
                 **APP_SECRETS,
                 "migrationSessionsEnabled": True,
                 "importLargeUploadEnabled": True,
+                "importXlsChunksEnabled": True,
+                "importLargeUploadMaxBytes": 209715200,
                 "migrationPreviewSlots": 1,
             },
         )
@@ -1366,7 +1370,39 @@ class DeployScriptTests(unittest.TestCase):
         lines = self.read_env_lines()
         self.assertIn("SAIRO_MIGRATION_SESSIONS_ENABLED=true", lines)
         self.assertIn("SAIRO_IMPORT_LARGE_UPLOAD_ENABLED=true", lines)
+        self.assertIn("SAIRO_IMPORT_XLS_CHUNKS_ENABLED=true", lines)
+        self.assertIn("SAIRO_IMPORT_LARGE_UPLOAD_MAX_BYTES=209715200", lines)
         self.assertIn("SAIRO_MIGRATION_PREVIEW_SLOTS=1", lines)
+
+    IMPORT_SWITCHES = {
+        "SAIRO_MIGRATION_SESSIONS_ENABLED": ("false", "true"),
+        "SAIRO_IMPORT_LARGE_UPLOAD_ENABLED": ("false", "true"),
+        "SAIRO_IMPORT_XLS_CHUNKS_ENABLED": ("false", "true"),
+        "SAIRO_IMPORT_LARGE_UPLOAD_MAX_BYTES": ("52428800", "104857600"),
+        "SAIRO_MIGRATION_PREVIEW_SLOTS": ("2", "1"),
+    }
+
+    def deploy_split_imports(self, **fields):
+        self.prepare_managed_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.mark_verified()
+        self.enable_split(**fields)
+        result = self.run_deploy()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return [sorted(line for line in self.env_lines(name) if line.split("=")[0] in self.IMPORT_SWITCHES)
+                for name in ("app.env", "ops.env")]
+
+    def test_import_defaults_reach_both_runtimes(self):
+        member, operator = self.deploy_split_imports()
+        self.assertEqual(member, sorted(f"{name}={off}" for name, (off, _) in self.IMPORT_SWITCHES.items()))
+        self.assertEqual(operator, member)
+
+    def test_import_values_reach_both_runtimes(self):
+        member, operator = self.deploy_split_imports(
+            migrationSessionsEnabled=True, importLargeUploadEnabled=True, importXlsChunksEnabled=True,
+            importLargeUploadMaxBytes=104857600, migrationPreviewSlots=1)
+        self.assertEqual(member, sorted(f"{name}={on}" for name, (_, on) in self.IMPORT_SWITCHES.items()))
+        self.assertEqual(operator, member)
 
     def test_photo_and_import_controls_reject_invalid_secret_fields(self):
         cases = (
@@ -1374,6 +1410,16 @@ class DeployScriptTests(unittest.TestCase):
             ("propertyPhotoDeletionRetryEnabled", 1, "propertyPhotoDeletionRetryEnabled must be a boolean"),
             ("migrationSessionsEnabled", "true", "migrationSessionsEnabled must be a boolean"),
             ("importLargeUploadEnabled", True, "importLargeUploadEnabled requires migrationSessionsEnabled"),
+            ("importXlsChunksEnabled", "true", "importXlsChunksEnabled must be a boolean"),
+            ("migrationSessionsEnabled", "", "migrationSessionsEnabled must be a boolean"),
+            ("importLargeUploadEnabled", "", "importLargeUploadEnabled must be a boolean"),
+            ("importXlsChunksEnabled", "", "importXlsChunksEnabled must be a boolean"),
+            ("importLargeUploadMaxBytes", "", "importLargeUploadMaxBytes must be an integer"),
+            ("importLargeUploadMaxBytes", "52428800", "importLargeUploadMaxBytes must be an integer"),
+            ("importLargeUploadMaxBytes", 0, "importLargeUploadMaxBytes must be an integer"),
+            ("importLargeUploadMaxBytes", 1.5, "importLargeUploadMaxBytes must be an integer"),
+            ("importLargeUploadMaxBytes", 209715201, "importLargeUploadMaxBytes must be an integer"),
+            ("migrationPreviewSlots", "", "migrationPreviewSlots must be 1 or 2"),
             ("migrationPreviewSlots", 3, "migrationPreviewSlots must be 1 or 2"),
             ("migrationPreviewSlots", "1", "migrationPreviewSlots must be 1 or 2"),
         )
@@ -1470,6 +1516,7 @@ class DeployScriptTests(unittest.TestCase):
             ("SAIRO_CONTRACT_FOLLOWUP_EXTENDED_ENABLED", "true"),
             ("SAIRO_CONTRACT_FOLLOWUP_EXTENDED_FROM", "2027-02-01"),
             ("SAIRO_CONTRACT_NOTICE_TIMING_ENABLED", "true"),
+            *((name, on) for name, (_, on) in self.IMPORT_SWITCHES.items()),
         ):
             for left, right, same in ((value, value, True), (value, "", False), ("", value, False), ("", "", True)):
                 with self.subTest(name=name, left=left, right=right):

@@ -620,6 +620,12 @@ LAUNCH_ENV_LINES=$(jq -er --arg routing "${TOSS_LIVE_ROUTING_ENABLED}" --arg cha
     if .migrationPreviewSlots == null then 2
     elif .migrationPreviewSlots == 1 or .migrationPreviewSlots == 2 then .migrationPreviewSlots
     else error("migrationPreviewSlots must be 1 or 2") end;
+  def large_upload_max_bytes:
+    if .importLargeUploadMaxBytes == null then 52428800
+    elif (.importLargeUploadMaxBytes | type) == "number"
+         and (.importLargeUploadMaxBytes | . == floor and . >= 1 and . <= 209715200)
+    then .importLargeUploadMaxBytes | floor
+    else error("importLargeUploadMaxBytes must be an integer from 1 to 209715200") end;
   if allowed("contractFollowupExtendedEnabled") and followup_from == ""
   then error("contractFollowupExtendedEnabled requires contractFollowupExtendedFrom")
   else . end |
@@ -670,6 +676,8 @@ LAUNCH_ENV_LINES=$(jq -er --arg routing "${TOSS_LIVE_ROUTING_ENABLED}" --arg cha
   "SAIRO_PROPERTY_PHOTO_DELETION_RETRY_ENABLED=\(allowed("propertyPhotoDeletionRetryEnabled"))",
   "SAIRO_MIGRATION_SESSIONS_ENABLED=\(allowed("migrationSessionsEnabled"))",
   "SAIRO_IMPORT_LARGE_UPLOAD_ENABLED=\(allowed("importLargeUploadEnabled"))",
+  "SAIRO_IMPORT_XLS_CHUNKS_ENABLED=\(allowed("importXlsChunksEnabled"))",
+  "SAIRO_IMPORT_LARGE_UPLOAD_MAX_BYTES=\(large_upload_max_bytes)",
   "SAIRO_MIGRATION_PREVIEW_SLOTS=\(preview_slots)",
   "SAIRO_CONTRACT_FOLLOWUP_EXTENDED_ENABLED=\(allowed("contractFollowupExtendedEnabled"))",
   "SAIRO_CONTRACT_FOLLOWUP_EXTENDED_FROM=\(followup_from)",
@@ -919,11 +927,15 @@ OPERATOR_ONLY_SWITCHES='SAIRO_PROPERTY_PHOTO_DELETION_RETRY_ENABLED|SAIRO_OFFICE
 shared_switches_match() {
   local name default member operator
   for name in SAIRO_OFFICE_CO_OWNER_ENABLED SAIRO_CONTRACT_FOLLOWUP_EXTENDED_ENABLED \
-    SAIRO_CONTRACT_FOLLOWUP_EXTENDED_FROM SAIRO_CONTRACT_NOTICE_TIMING_ENABLED; do
-    default="${name}=false"
-    if [ "${name}" = "SAIRO_CONTRACT_FOLLOWUP_EXTENDED_FROM" ]; then
-      default="${name}="
-    fi
+    SAIRO_CONTRACT_FOLLOWUP_EXTENDED_FROM SAIRO_CONTRACT_NOTICE_TIMING_ENABLED \
+    SAIRO_MIGRATION_SESSIONS_ENABLED SAIRO_IMPORT_LARGE_UPLOAD_ENABLED SAIRO_IMPORT_XLS_CHUNKS_ENABLED \
+    SAIRO_IMPORT_LARGE_UPLOAD_MAX_BYTES SAIRO_MIGRATION_PREVIEW_SLOTS; do
+    case "${name}" in
+      SAIRO_CONTRACT_FOLLOWUP_EXTENDED_FROM) default="${name}=" ;;
+      SAIRO_IMPORT_LARGE_UPLOAD_MAX_BYTES) default="${name}=52428800" ;;
+      SAIRO_MIGRATION_PREVIEW_SLOTS) default="${name}=2" ;;
+      *) default="${name}=false" ;;
+    esac
     member="$(grep "^${name}=" "$1")" || member="${default}"
     operator="$(grep "^${name}=" "$2")" || operator="${default}"
     if [ "${member}" != "${operator}" ]; then
