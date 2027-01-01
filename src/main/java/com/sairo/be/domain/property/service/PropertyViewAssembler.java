@@ -16,6 +16,8 @@ import com.sairo.be.domain.property.repository.PropertyReadRepository;
 import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.port.OfficeReturnPeriod;
 import com.sairo.be.global.port.OfficeReturnPeriod.DownloadWindow;
+import com.sairo.be.global.security.scope.RecordScope;
+import com.sairo.be.global.security.scope.RecordScope.Target;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
@@ -47,6 +49,7 @@ public class PropertyViewAssembler {
   private final ManagingMemberDirectory managingMemberDirectory;
   private final ObjectStorage objectStorage;
   private final OfficeReturnPeriod returnPeriod;
+  private final RecordScope recordScope;
   private final Clock clock;
 
   public PropertyViewAssembler(
@@ -58,6 +61,7 @@ public class PropertyViewAssembler {
       ManagingMemberDirectory managingMemberDirectory,
       ObjectStorage objectStorage,
       OfficeReturnPeriod returnPeriod,
+      RecordScope recordScope,
       Clock clock) {
     this.categoryRepository = categoryRepository;
     this.definitionRepository = definitionRepository;
@@ -67,6 +71,7 @@ public class PropertyViewAssembler {
     this.managingMemberDirectory = managingMemberDirectory;
     this.objectStorage = objectStorage;
     this.returnPeriod = returnPeriod;
+    this.recordScope = recordScope;
     this.clock = clock;
   }
 
@@ -136,9 +141,15 @@ public class PropertyViewAssembler {
     PropertyView.Linked linked =
         detail
             ? new PropertyView.Linked(
-                readRepository.findActiveCoordinations(officeId, propertyId),
+                recordScope.readable(
+                    Target.VISIT,
+                    readRepository.findActiveCoordinations(officeId, propertyId),
+                    PropertyReadRepository.CoordinationRow::coordinationId),
                 readRepository.findOwnerOccupants(propertyId),
-                readRepository.findVisits(officeId, propertyId),
+                recordScope.readable(
+                    Target.VISIT,
+                    readRepository.findVisits(officeId, propertyId),
+                    PropertyReadRepository.VisitRow::coordinationId),
                 readRepository.findContracts(officeId, propertyId))
             : null;
     return new PropertyView(

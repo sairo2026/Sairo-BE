@@ -1,5 +1,6 @@
 package com.sairo.be.domain.home.repository;
 
+import com.sairo.be.global.security.scope.RecordScopeSql;
 import com.sairo.be.global.support.TimeRules;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -50,7 +51,8 @@ public class CalendarRepository {
       Set<Kind> kinds,
       boolean includeDone,
       LocalDate today,
-      Long sharedViewer) {}
+      Long sharedViewer,
+      Long visibleTo) {}
 
   public record Cursor(LocalDate date, int minute, int kind, long id) {}
 
@@ -262,7 +264,7 @@ public class CalendarRepository {
               "coalesce(extract(hour FROM t.due_time) * 60 + extract(minute FROM t.due_time),"
                   + " -1)::int",
               "NULL::timestamptz AS start_at, NULL::timestamptz AS end_at",
-              "t.title",
+              RecordScopeSql.taskTitle(filter.visibleTo()),
               "t.status",
               "t.assignee_membership_id",
               "task t",
@@ -286,7 +288,7 @@ public class CalendarRepository {
             "(extract(hour FROM si.scheduled_start_at AT TIME ZONE 'Asia/Seoul') * 60 +"
                 + " extract(minute FROM si.scheduled_start_at AT TIME ZONE 'Asia/Seoul'))::int",
             "si.scheduled_start_at AS start_at, si.scheduled_end_at AS end_at",
-            "coalesce(p.name, '방문')",
+            RecordScopeSql.propertyName("coalesce(p.name, '방문')", "p.id", filter.visibleTo()),
             "si.result",
             "vc.manager_membership_id",
             member ? base : "visit_schedule_item si",
@@ -369,7 +371,7 @@ public class CalendarRepository {
         day,
         "-1",
         "NULL::timestamptz AS start_at, NULL::timestamptz AS end_at",
-        "p.name",
+        RecordScopeSql.propertyName("p.name", "p.id", filter.visibleTo()),
         status,
         "c.managing_membership_id",
         from,
@@ -396,6 +398,9 @@ public class CalendarRepository {
     }
     if (filter.sharedViewer() != null) {
       params.put("taskViewer", filter.sharedViewer());
+    }
+    if (filter.visibleTo() != null) {
+      RecordScopeSql.bind(params, filter.officeId(), filter.visibleTo());
     }
     return params;
   }

@@ -15,6 +15,7 @@ import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
+import com.sairo.be.global.security.scope.RecordScope;
 import com.sairo.be.global.support.MemberDisplayNames;
 import com.sairo.be.global.support.TaskKinds;
 import com.sairo.be.global.support.TimeRules;
@@ -40,16 +41,19 @@ public class CalendarService {
   static final int MAX_DAYS = 42;
 
   private final CalendarRepository repository;
+  private final RecordScope recordScope;
   private final MemberDisplayNames displayNames;
   private final TaskKinds taskKinds;
   private final Clock clock;
 
   public CalendarService(
       CalendarRepository repository,
+      RecordScope recordScope,
       MemberDisplayNames displayNames,
       TaskKinds taskKinds,
       Clock clock) {
     this.repository = repository;
+    this.recordScope = recordScope;
     this.displayNames = displayNames;
     this.taskKinds = taskKinds;
     this.clock = clock;
@@ -146,19 +150,21 @@ public class CalendarService {
       throw invalid("to", FieldErrorCode.OUT_OF_RANGE, "시작일부터 최대 " + MAX_DAYS + "일까지 볼 수 있습니다.");
     }
     boolean deputy = principal.role() == StaffRole.DEPUTY;
+    Long visibleTo = recordScope.member(principal);
     Set<Kind> kinds = kinds(types);
     if (deputy) {
       kinds.removeIf(Kind::contractSide);
     }
     return new Filter(
         principal.officeId(),
-        deputy ? principal.membershipId() : memberId,
+        deputy || visibleTo != null ? principal.membershipId() : memberId,
         from,
         to,
         kinds,
         includeDone,
         TimeRules.displayDate(clock.instant()),
-        principal.role() == StaffRole.AGENT ? principal.membershipId() : null);
+        principal.role() == StaffRole.AGENT ? principal.membershipId() : null,
+        visibleTo);
   }
 
   private static Set<Kind> kinds(List<String> types) {

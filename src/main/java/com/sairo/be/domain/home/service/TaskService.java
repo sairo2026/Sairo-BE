@@ -28,6 +28,10 @@ import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
+import com.sairo.be.global.security.scope.RecordScope;
+import com.sairo.be.global.security.scope.RecordScope.Level;
+import com.sairo.be.global.security.scope.RecordScope.Target;
+import com.sairo.be.global.security.scope.RecordScopeSql;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.ListSort;
@@ -100,6 +104,7 @@ public class TaskService {
   private final OfficeMembershipLock officeLock;
   private final WorkAssignmentEvents assignmentEvents;
   private final MemberDisplayNames displayNames;
+  private final RecordScope recordScope;
   private final IdempotentRequests idempotentRequests;
   private final TaskKinds taskKinds;
   private final WorkHandoffSwitch handoff;
@@ -113,6 +118,7 @@ public class TaskService {
       OfficeMembershipLock officeLock,
       WorkAssignmentEvents assignmentEvents,
       MemberDisplayNames displayNames,
+      RecordScope recordScope,
       IdempotentRequests idempotentRequests,
       TaskKinds taskKinds,
       WorkHandoffSwitch handoff,
@@ -124,6 +130,7 @@ public class TaskService {
     this.officeLock = officeLock;
     this.assignmentEvents = assignmentEvents;
     this.displayNames = displayNames;
+    this.recordScope = recordScope;
     this.idempotentRequests = idempotentRequests;
     this.taskKinds = taskKinds;
     this.handoff = handoff;
@@ -188,6 +195,7 @@ public class TaskService {
 
   @Transactional(readOnly = true)
   public TaskListItem get(StaffPrincipal principal, Long taskId) {
+    recordScope.require(principal, Target.TASK, taskId, Level.VIEW);
     ListFilter filter = filter(principal, null, null, null, null, null, null, null, null);
     TaskListRow row =
         repository
@@ -348,7 +356,8 @@ public class TaskService {
         keyword,
         viewName,
         participantMembershipId,
-        principal.role() == StaffRole.AGENT ? principal.membershipId() : null);
+        principal.role() == StaffRole.AGENT ? principal.membershipId() : null,
+        recordScope.member(principal));
   }
 
   private List<TaskListItem> items(StaffPrincipal principal, List<TaskListRow> rows) {
@@ -400,7 +409,7 @@ public class TaskService {
     if (row.version() > 1) {
       get(principal, taskId);
     }
-    return response(row);
+    return response(principal, row);
   }
 
   @Transactional
@@ -451,7 +460,7 @@ public class TaskService {
           now);
     }
     notifyAssignee(principal, assignee, ASSIGNED_MESSAGE);
-    return response(repository.find(principal.officeId(), id).orElseThrow());
+    return response(principal, repository.find(principal.officeId(), id).orElseThrow());
   }
 
   @Transactional
@@ -539,7 +548,7 @@ public class TaskService {
           now);
       notifyAssignee(principal, assignee, REASSIGNED_MESSAGE);
     }
-    return response(repository.find(principal.officeId(), taskId).orElseThrow());
+    return response(principal, repository.find(principal.officeId(), taskId).orElseThrow());
   }
 
   @Transactional
@@ -660,11 +669,16 @@ public class TaskService {
     return time == null ? null : time.format(HH_MM);
   }
 
-  private TaskResponse response(TaskRow row) {
+  private TaskResponse response(StaffPrincipal principal, TaskRow row) {
+    boolean hidden =
+        recordScope.member(principal) != null
+            && !TaskSourceType.MANUAL.name().equals(row.sourceType())
+            && row.relatedPropertyId() != null
+            && !recordScope.allows(principal, Target.PROPERTY, row.relatedPropertyId(), Level.VIEW);
     return new TaskResponse(
         row.id(),
         row.officeId(),
-        row.title(),
+        hidden ? RecordScopeSql.hiddenTaskTitle(row.sourceType()) : row.title(),
         row.assigneeMembershipId(),
         row.dueDate(),
         formatTime(row.dueTime()),

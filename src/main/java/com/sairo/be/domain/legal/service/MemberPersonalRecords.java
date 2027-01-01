@@ -6,7 +6,8 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 
 final class MemberPersonalRecords {
 
-  private static final List<String> TABLES = List.of("recent_record", "view_preference");
+  private static final List<String> TABLES =
+      List.of("recent_record", "view_preference", "office_record_scope_member");
 
   static final String REMAINING =
       TABLES.stream()

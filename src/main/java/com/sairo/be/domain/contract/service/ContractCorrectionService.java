@@ -54,13 +54,16 @@ public class ContractCorrectionService {
   private final ContractHistoryRepository histories;
   private final ContractSupport support;
   private final OfficeConsentRestriction consentRestriction;
+  private final ContractHiddenPhones hiddenPhones;
 
   public ContractCorrectionService(
       ContractRepository contracts,
       ContractPartyRepository parties,
       ContractHistoryRepository histories,
       ContractSupport support,
-      OfficeConsentRestriction consentRestriction) {
+      OfficeConsentRestriction consentRestriction,
+      ContractHiddenPhones hiddenPhones) {
+    this.hiddenPhones = hiddenPhones;
     this.contracts = contracts;
     this.parties = parties;
     this.histories = histories;
@@ -102,6 +105,7 @@ public class ContractCorrectionService {
     List<PartyRow> current = parties.current(contractId);
     Map<Long, PartyRow> byId = new HashMap<>();
     current.forEach(party -> byId.put(party.id(), party));
+    parsed = hiddenPhones.keep(principal, parsed, current);
     ContractInput.requirePartyPhones(parsed, current);
     Set<Long> kept = new HashSet<>();
     checkParties(PartySide.SELLER_LANDLORD, parsed.sellers(), byId, kept);

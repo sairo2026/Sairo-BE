@@ -23,6 +23,8 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.scope.RecordScope;
+import com.sairo.be.global.security.scope.RecordScope.Target;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.MemberDisplayNames;
@@ -51,6 +53,7 @@ public class QuickRecordService {
   static final String UNKNOWN_NAME = "이름 미확인";
   static final Duration PENDING_WINDOW = Duration.ofDays(90);
   static final int SAME_PHONE_LIMIT = 5;
+  static final int SAME_PHONE_SCAN = 100;
   static final int RETENTION_MONTHS_MAX = 120;
   private static final Set<String> DEFAULT_KEYS =
       Set.of("dataSource", "processingBasis", "dataPurpose", "retentionMonths");
@@ -72,6 +75,7 @@ public class QuickRecordService {
   private final IdempotentRequests idempotentRequests;
   private final OfficeMembershipLock officeLock;
   private final MemberDisplayNames displayNames;
+  private final RecordScope recordScope;
   private final Clock clock;
   private final boolean enabled;
   private final boolean unclassifiedPropertyEnabled;
@@ -84,6 +88,7 @@ public class QuickRecordService {
       IdempotentRequests idempotentRequests,
       OfficeMembershipLock officeLock,
       MemberDisplayNames displayNames,
+      RecordScope recordScope,
       Clock clock,
       @Value("${sairo.quick-record.enabled:false}") boolean enabled,
       @Value("${sairo.quick-record.unclassified-property-enabled:false}")
@@ -95,6 +100,7 @@ public class QuickRecordService {
     this.idempotentRequests = idempotentRequests;
     this.officeLock = officeLock;
     this.displayNames = displayNames;
+    this.recordScope = recordScope;
     this.clock = clock;
     this.enabled = enabled;
     this.unclassifiedPropertyEnabled = unclassifiedPropertyEnabled;
@@ -162,6 +168,7 @@ public class QuickRecordService {
       StaffPrincipal principal, String idempotencyKey, JsonNode body) {
     requireEnabled();
     CustomerInput.requireObject(body, CUSTOMER_KEYS);
+    recordScope.countDuplicateCheck(principal);
     return customer(
         principal,
         idempotentRequests.execute(
@@ -201,20 +208,28 @@ public class QuickRecordService {
   }
 
   private QuickCustomer customer(StaffPrincipal principal, long customerId) {
+    requireVisible(principal, Target.CUSTOMER, customerId);
     SavedCustomer saved =
         repository
             .customer(principal.officeId(), customerId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    boolean narrowed = recordScope.member(principal) != null;
     String digits = saved.phone() == null ? "" : saved.phone().replaceAll("\\D", "");
+    int limit = (narrowed ? SAME_PHONE_SCAN : SAME_PHONE_LIMIT) + 1;
     List<CustomerRef> matched =
         digits.isEmpty()
             ? List.of()
-            : repository.samePhone(principal.officeId(), digits, customerId, SAME_PHONE_LIMIT + 1);
+            : repository.samePhone(principal.officeId(), digits, customerId, limit);
+    Set<Long> visible =
+        recordScope.visible(
+            principal, Target.CUSTOMER, matched.stream().map(CustomerRef::customerId).toList());
     List<SamePhoneCustomer> samePhone =
         matched.stream()
+            .filter(row -> visible.contains(row.customerId()))
             .limit(SAME_PHONE_LIMIT)
             .map(row -> new SamePhoneCustomer(row.customerId(), row.name()))
             .toList();
+    Boolean overlap = narrowed ? visible.size() < matched.size() : null;
     return new QuickCustomer(
         customerId,
         saved.version(),
@@ -226,7 +241,15 @@ public class QuickRecordService {
         saved.dataPurpose(),
         saved.retentionUntil(),
         samePhone,
-        matched.size() > SAME_PHONE_LIMIT);
+        visible.size() > SAME_PHONE_LIMIT || (narrowed && matched.size() == limit),
+        overlap,
+        Boolean.TRUE.equals(overlap) ? RecordScope.OVERLAP_MESSAGE : null);
+  }
+
+  private void requireVisible(StaffPrincipal principal, Target target, long id) {
+    if (!recordScope.visible(principal, target, List.of(id)).contains(id)) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
   }
 
   private void fillCollection(long officeId, JsonNode body, ObjectNode create) {
@@ -286,6 +309,7 @@ public class QuickRecordService {
   }
 
   private QuickProperty property(StaffPrincipal principal, long propertyId) {
+    requireVisible(principal, Target.PROPERTY, propertyId);
     SavedProperty saved =
         repository
             .property(principal.officeId(), propertyId)
@@ -308,7 +332,8 @@ public class QuickRecordService {
             mine ? principal.membershipId() : null,
             clock.instant().minus(PENDING_WINDOW),
             WorkInput.idCursor(cursor),
-            size + 1);
+            size + 1,
+            recordScope.member(principal));
     boolean hasNext = rows.size() > size;
     List<PendingRow> shown = hasNext ? rows.subList(0, size) : rows;
     Map<Long, String> names =

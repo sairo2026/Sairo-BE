@@ -100,7 +100,8 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "POST /api/customers/filter",
           "POST /api/tasks/slice",
           "POST /api/contracts/search",
-          "POST /api/bulk-jobs/preview");
+          "POST /api/bulk-jobs/preview",
+          "POST /api/offices/current/record-scope/preview");
 
   // 승인된 구성원이 가드 밖에서 호출하는 기존 변경 경로를 명시한다.
   private static final Set<String> MEMBERSHIP_WRITE_EXEMPTIONS =
@@ -172,7 +173,8 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "POST /api/visit-request-notices/{noticeId}/read",
           "PUT /api/billing/tax-recipient",
           "PUT /api/offices/{officeId}/memberships/{membershipId}/legal-identity",
-          "PUT /api/offices/current/export-policy");
+          "PUT /api/offices/current/export-policy",
+          "PUT /api/offices/current/record-scope");
 
   private static final Map<String, String> PREVIOUSLY_UNGUARDED =
       Map.of(

@@ -33,6 +33,7 @@ import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.port.OfficeDirectory;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.scope.RecordScope;
 import com.sairo.be.global.support.PageQuery;
 import java.time.Clock;
 import java.time.Instant;
@@ -54,6 +55,7 @@ public class VisitCoordinationQueryService {
 
   private final CoordinationAccess access;
   private final VisitCoordinationReadRepository readRepository;
+  private final RecordScope recordScope;
   private final VisitCandidatePropertyRepository candidateRepository;
   private final VisitCustomerLinkRepository linkRepository;
   private final VisitCustomerTimeSlotRepository slotRepository;
@@ -74,6 +76,7 @@ public class VisitCoordinationQueryService {
   public VisitCoordinationQueryService(
       CoordinationAccess access,
       VisitCoordinationReadRepository readRepository,
+      RecordScope recordScope,
       VisitCandidatePropertyRepository candidateRepository,
       VisitCustomerLinkRepository linkRepository,
       VisitCustomerTimeSlotRepository slotRepository,
@@ -93,6 +96,7 @@ public class VisitCoordinationQueryService {
     this.deferredCustomer = deferredCustomer;
     this.access = access;
     this.readRepository = readRepository;
+    this.recordScope = recordScope;
     this.candidateRepository = candidateRepository;
     this.linkRepository = linkRepository;
     this.slotRepository = slotRepository;
@@ -136,7 +140,8 @@ public class VisitCoordinationQueryService {
         rows.stream().map(VisitCoordinationReadRepository.ListRow::id).toList();
     Map<Long, List<VisitCoordinationListResponse.Candidate>> candidatesByCoordination =
         new LinkedHashMap<>();
-    for (var candidate : readRepository.findCandidates(officeId, coordinationIds)) {
+    for (var candidate :
+        readRepository.findCandidates(officeId, coordinationIds, recordScope.member(principal))) {
       candidatesByCoordination
           .computeIfAbsent(candidate.coordinationId(), key -> new ArrayList<>())
           .add(

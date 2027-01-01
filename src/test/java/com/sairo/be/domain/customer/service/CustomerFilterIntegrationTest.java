@@ -13,6 +13,7 @@ import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
+import com.sairo.be.global.security.scope.RecordScope;
 import com.sairo.be.global.support.MemberDisplayNames;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.CustomerIntegrationTestBase;
@@ -35,6 +36,7 @@ class CustomerFilterIntegrationTest extends CustomerIntegrationTestBase {
   @Autowired private CustomerFilterRepository filterRepository;
   @Autowired private CustomerReadRepository readRepository;
   @Autowired private MemberDisplayNames displayNames;
+  @Autowired private RecordScope recordScope;
   @Autowired private PlatformTransactionManager transactionManager;
 
   private void demand(long customer, String dealType, Long min, Long max, String region) {
@@ -174,7 +176,8 @@ class CustomerFilterIntegrationTest extends CustomerIntegrationTestBase {
       }
     }
     jdbcTemplate.update("UPDATE customer SET updated_at = '2026-12-01T00:00:00Z'");
-    var service = new CustomerFilterService(filterRepository, readRepository, displayNames, 4);
+    var service =
+        new CustomerFilterService(filterRepository, readRepository, displayNames, recordScope, 4);
     var principal = new StaffPrincipal(owner.user().getId(), member, office, "대표", StaffRole.OWNER);
     var criteria =
         new CustomerFilterService.Criteria(null, null, "SALE", null, null, null, null, null, false);
@@ -241,7 +244,8 @@ class CustomerFilterIntegrationTest extends CustomerIntegrationTestBase {
           i,
           id);
     }
-    var service = new CustomerFilterService(filterRepository, readRepository, displayNames, 4);
+    var service =
+        new CustomerFilterService(filterRepository, readRepository, displayNames, recordScope, 4);
     var principal = new StaffPrincipal(owner.user().getId(), member, office, "대표", StaffRole.OWNER);
     var criteria =
         new CustomerFilterService.Criteria(null, null, "SALE", null, null, null, null, null, false);

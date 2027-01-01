@@ -25,6 +25,7 @@ import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
+import com.sairo.be.global.security.scope.RecordScope;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.MemberDisplayNames;
 import com.sairo.be.global.support.OfficeMembershipLock;
@@ -58,6 +59,7 @@ class TaskServiceTest {
   private final AssistantAssignments assignments = mock(AssistantAssignments.class);
   private final NotificationPublisher publisher = mock(NotificationPublisher.class);
   private final OfficeMembershipLock officeLock = mock(OfficeMembershipLock.class);
+  private final RecordScope recordScope = mock(RecordScope.class);
   private final TaskService service =
       new TaskService(
           repository,
@@ -66,6 +68,7 @@ class TaskServiceTest {
           officeLock,
           mock(WorkAssignmentEvents.class),
           mock(MemberDisplayNames.class),
+          recordScope,
           mock(IdempotentRequests.class),
           new TaskKinds(false),
           new WorkHandoffSwitch(true),
@@ -78,6 +81,7 @@ class TaskServiceTest {
 
   @BeforeEach
   void setUp() {
+    when(recordScope.member(any())).thenReturn(null);
     when(repository.isApprovedMember(eq(OFFICE), anyLong())).thenReturn(true);
     when(repository.isApprovedMemberWithRole(eq(OFFICE), anyLong(), anyString())).thenReturn(true);
     when(repository.isActiveCustomer(OFFICE, CUSTOMER)).thenReturn(true);

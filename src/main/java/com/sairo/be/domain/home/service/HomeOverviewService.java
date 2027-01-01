@@ -14,6 +14,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
+import com.sairo.be.global.security.scope.RecordScope;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.MemberDisplayNames;
 import com.sairo.be.global.support.TimeRules;
@@ -50,16 +51,19 @@ public class HomeOverviewService {
           .thenComparingLong(Row::id);
 
   private final HomeOverviewRepository repository;
+  private final RecordScope recordScope;
   private final MemberDisplayNames displayNames;
   private final AdvisoryLock advisoryLock;
   private final Clock clock;
 
   public HomeOverviewService(
       HomeOverviewRepository repository,
+      RecordScope recordScope,
       MemberDisplayNames displayNames,
       AdvisoryLock advisoryLock,
       Clock clock) {
     this.repository = repository;
+    this.recordScope = recordScope;
     this.displayNames = displayNames;
     this.advisoryLock = advisoryLock;
     this.clock = clock;
@@ -68,15 +72,17 @@ public class HomeOverviewService {
   @Transactional(readOnly = true)
   public HomeOverviewResponse overview(StaffPrincipal principal, boolean mine) {
     boolean deputy = principal.role() == StaffRole.DEPUTY;
+    Long visibleTo = recordScope.member(principal);
     Instant now = clock.instant();
     LocalDate today = TimeRules.displayDate(now);
     List<Row> rows =
         repository.rows(
             principal.officeId(),
             principal.membershipId(),
-            deputy || mine ? principal.membershipId() : null,
+            deputy || mine || visibleTo != null ? principal.membershipId() : null,
             deputy,
             principal.role() == StaffRole.AGENT ? principal.membershipId() : null,
+            visibleTo,
             today,
             TimeRules.startOfDisplayDay(today),
             TimeRules.endOfDisplayDayExclusive(today),

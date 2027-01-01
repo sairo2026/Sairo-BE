@@ -21,6 +21,8 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.scope.RecordScope;
+import com.sairo.be.global.security.scope.RecordScope.Target;
 import com.sairo.be.global.support.BoundedCount;
 import com.sairo.be.global.support.CappedPageResponse;
 import com.sairo.be.global.support.InputRules;
@@ -34,6 +36,7 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -46,16 +49,19 @@ public class PropertyQueryService {
   private final PropertyRepository propertyRepository;
   private final PropertyReadRepository readRepository;
   private final PropertyViewAssembler assembler;
+  private final RecordScope recordScope;
   private final Clock clock;
 
   public PropertyQueryService(
       PropertyRepository propertyRepository,
       PropertyReadRepository readRepository,
       PropertyViewAssembler assembler,
+      RecordScope recordScope,
       Clock clock) {
     this.propertyRepository = propertyRepository;
     this.readRepository = readRepository;
     this.assembler = assembler;
+    this.recordScope = recordScope;
     this.clock = clock;
   }
 
@@ -66,9 +72,16 @@ public class PropertyQueryService {
     long officeId = principal.officeId();
     long offset = (long) pageQuery.page() * pageQuery.size();
     int fetch = pageQuery.size() + 1;
-    boolean exactTotal = filter.keyword() == null && filter.unfiltered() && !filter.archived();
+    Long member = recordScope.member(principal);
+    boolean exactTotal =
+        member == null && filter.keyword() == null && filter.unfiltered() && !filter.archived();
     PropertyReadRepository.PropertyPage page;
-    if (filter.keyword() != null) {
+    if (member != null) {
+      page =
+          new PropertyReadRepository.PropertyPage(
+              readRepository.findVisibleRows(officeId, member, filter, null, fetch, offset),
+              readRepository.countVisible(officeId, member, filter, BoundedCount.MAX_LIMIT));
+    } else if (filter.keyword() != null) {
       page = readRepository.findKeywordPageBounded(officeId, filter, fetch, offset);
     } else {
       page =
@@ -84,7 +97,7 @@ public class PropertyQueryService {
             ? new PageTotals.Resolved(page.total(), false, page.rows().size() > pageQuery.size())
             : PageTotals.resolve(page.total(), page.rows().size(), pageQuery.size(), offset);
     return CappedPageResponse.of(
-        listItems(officeId, filter, rows), pageQuery.page(), pageQuery.size(), totals);
+        listItems(officeId, member, filter, rows), pageQuery.page(), pageQuery.size(), totals);
   }
 
   public PropertyListSliceResponse slice(
@@ -99,8 +112,18 @@ public class PropertyQueryService {
     long officeId = principal.officeId();
     long offset = (long) page.page() * page.size();
     var navigation = SliceNavigation.of(requestedPage, cursor, edge, filter.sort(), "p.updated_at");
+    Long member = recordScope.member(principal);
     List<PropertyReadRepository.ListRow> rows;
-    if (navigation.seekMode()) {
+    if (member != null) {
+      rows =
+          readRepository.findVisibleRows(
+              officeId,
+              member,
+              filter,
+              navigation.seekMode() ? navigation.seek() : null,
+              page.size() + 1,
+              navigation.seekMode() ? 0 : offset);
+    } else if (navigation.seekMode()) {
       rows = readRepository.findSeekRows(officeId, filter, page.size() + 1, navigation.seek());
     } else {
       rows =
@@ -118,7 +141,7 @@ public class PropertyQueryService {
             PropertyReadRepository.ListRow::propertyId,
             page.page());
     return new PropertyListSliceResponse(
-        listItems(officeId, filter, result.rows()),
+        listItems(officeId, member, filter, result.rows()),
         page.page(),
         page.size(),
         result.hasNext(),
@@ -137,6 +160,11 @@ public class PropertyQueryService {
       StaffPrincipal principal, PropertyListRequest request, int limit) {
     var filter = toFilter(request);
     readRepository.useCustomPlans();
+    Long member = recordScope.member(principal);
+    if (member != null) {
+      return BoundedCount.ofProbe(
+          readRepository.countVisible(principal.officeId(), member, filter, limit), limit);
+    }
     if (filter.unfiltered() && !filter.archived()) {
       return BoundedCount.exact(readRepository.countList(principal.officeId(), filter));
     }
@@ -152,13 +180,15 @@ public class PropertyQueryService {
 
   private List<PropertyListItemResponse> listItems(
       long officeId,
+      Long member,
       PropertyReadRepository.ListFilter filter,
       List<PropertyReadRepository.ListRow> rows) {
     List<Long> ids = rows.stream().map(PropertyReadRepository.ListRow::propertyId).toList();
     LocalDate today = TimeRules.displayDate(clock.instant());
-    Map<Long, List<String>> owners = readRepository.findCurrentPartyNames(ids, "OWNER", today);
+    Map<Long, List<String>> owners =
+        readRepository.findCurrentPartyNames(ids, "OWNER", today, officeId, member);
     Map<Long, List<String>> occupants =
-        readRepository.findCurrentPartyNames(ids, "OCCUPANT", today);
+        readRepository.findCurrentPartyNames(ids, "OCCUPANT", today, officeId, member);
     Map<Long, List<PropertyReadRepository.OfferRow>> offers =
         filter.manualSearch() == null
             ? readRepository.findActiveOffers(ids)
@@ -190,11 +220,19 @@ public class PropertyQueryService {
       StaffPrincipal principal, String address, String addressDetail, Long excludePropertyId) {
     String normalizedAddress = InputRules.requireText("address", address, 1, 300);
     String normalizedDetail = InputRules.optionalText("addressDetail", addressDetail, 100);
+    recordScope.countDuplicateCheck(principal);
+    List<PropertyReadRepository.DuplicateRow> found =
+        readRepository.findDuplicates(
+            principal.officeId(), normalizedAddress, normalizedDetail, excludePropertyId, false);
+    Set<Long> visible =
+        recordScope.visible(
+            principal,
+            Target.PROPERTY,
+            found.stream().map(PropertyReadRepository.DuplicateRow::propertyId).toList());
+    Boolean overlap = recordScope.member(principal) == null ? null : visible.size() < found.size();
     return new PropertyDuplicateCheckResponse(
-        readRepository
-            .findDuplicates(
-                principal.officeId(), normalizedAddress, normalizedDetail, excludePropertyId, false)
-            .stream()
+        found.stream()
+            .filter(row -> visible.contains(row.propertyId()))
             .map(
                 row ->
                     new PropertyDuplicateCheckResponse.Match(
@@ -203,7 +241,9 @@ public class PropertyQueryService {
                         row.addressDetail(),
                         row.categoryName(),
                         row.registrationStage()))
-            .toList());
+            .toList(),
+        overlap,
+        Boolean.TRUE.equals(overlap) ? RecordScope.OVERLAP_MESSAGE : null);
   }
 
   private static final Map<String, String> SORT_COLUMNS =

@@ -1,5 +1,6 @@
 package com.sairo.be.domain.task.repository;
 
+import com.sairo.be.global.security.scope.RecordScopeSql;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -202,8 +203,11 @@ public class QuickRecordRepository {
   }
 
   public List<PendingRow> pending(
-      long officeId, Long createdBy, Instant since, Long beforeId, int limit) {
+      long officeId, Long createdBy, Instant since, Long beforeId, int limit, Long visibleTo) {
     Map<String, Object> params = new HashMap<>();
+    if (visibleTo != null) {
+      RecordScopeSql.bind(params, officeId, visibleTo);
+    }
     params.put("office", officeId);
     params.put("since", Timestamp.from(since));
     params.put("limit", limit);
@@ -224,6 +228,13 @@ public class QuickRecordRepository {
                 + " AND q.completed_at IS NULL AND q.created_at >= :since"
                 + (createdBy == null ? "" : " AND q.created_by_membership_id = :member")
                 + (beforeId == null ? "" : " AND q.id < :before")
+                + (visibleTo == null
+                    ? ""
+                    : " AND (q.customer_id IN "
+                        + RecordScopeSql.visibleCustomers()
+                        + " OR q.property_id IN "
+                        + RecordScopeSql.visibleProperties()
+                        + ")")
                 + " AND ((c.id IS NOT NULL AND c.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM"
                 + " customer_merge_log l WHERE l.merged_customer_id = c.id)) OR (p.id IS NOT NULL"
                 + " AND p.deleted_at IS NULL AND p.registration_stage = 'DRAFT'))"

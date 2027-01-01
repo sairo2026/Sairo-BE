@@ -62,6 +62,7 @@ class WorkTablePermissionIntegrationTest extends CustomerIntegrationTestBase {
                 inquiries(cookie, customer);
                 openTasks(cookie, agentCookie);
                 delegations(cookie, customer, me, other);
+                scopeSettings(cookie, other);
               } catch (Exception e) {
                 throw new IllegalStateException(e);
               }
@@ -144,5 +145,19 @@ class WorkTablePermissionIntegrationTest extends CustomerIntegrationTestBase {
             "{\"targetType\":\"CUSTOMER\",\"targetId\":" + customer + "}",
             cookie));
     assertThat(done(authedGet("/api/home/overview", cookie)).at("/recent/items")).hasSize(1);
+  }
+
+  private void scopeSettings(Cookie cookie, long agent) throws Exception {
+    String url = "/api/offices/current/record-scope";
+    done(
+        jsonPutAs(
+            url,
+            "{\"staffScope\":\"ASSIGNED_AND_SHARED\",\"members\":[{\"membershipId\":"
+                + agent
+                + ",\"staffScope\":\"ALL\"}]}",
+            cookie,
+            1));
+    done(jsonPutAs(url, "{\"staffScope\":\"ALL\",\"members\":[]}", cookie, 2));
+    done(authedGet(url, cookie));
   }
 }

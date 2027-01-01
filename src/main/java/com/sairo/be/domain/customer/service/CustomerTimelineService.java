@@ -10,6 +10,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
+import com.sairo.be.global.security.scope.RecordScope;
 import com.sairo.be.global.support.MemberDisplayNames;
 import com.sairo.be.global.support.TaskKinds;
 import com.sairo.be.global.support.TimeRules;
@@ -33,6 +34,7 @@ public class CustomerTimelineService {
   private final CustomerReadRepository readRepository;
   private final CustomerTimelineRepository repository;
   private final MemberDisplayNames displayNames;
+  private final RecordScope recordScope;
   private final TaskKinds taskKinds;
 
   public CustomerTimelineService(
@@ -40,11 +42,13 @@ public class CustomerTimelineService {
       CustomerReadRepository readRepository,
       CustomerTimelineRepository repository,
       MemberDisplayNames displayNames,
+      RecordScope recordScope,
       TaskKinds taskKinds) {
     this.guard = guard;
     this.readRepository = readRepository;
     this.repository = repository;
     this.displayNames = displayNames;
+    this.recordScope = recordScope;
     this.taskKinds = taskKinds;
   }
 
@@ -63,7 +67,8 @@ public class CustomerTimelineService {
             kinds,
             after,
             size + 1,
-            principal.role() == StaffRole.AGENT ? principal.membershipId() : null);
+            principal.role() == StaffRole.AGENT ? principal.membershipId() : null,
+            recordScope.member(principal));
     boolean hasNext = rows.size() > size;
     List<EventRow> shown = hasNext ? rows.subList(0, size) : rows;
     Set<Long> members = new HashSet<>();

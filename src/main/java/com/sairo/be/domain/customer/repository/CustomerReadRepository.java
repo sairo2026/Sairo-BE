@@ -1,5 +1,6 @@
 package com.sairo.be.domain.customer.repository;
 
+import com.sairo.be.global.security.scope.RecordScopeSql;
 import com.sairo.be.global.support.BoundedCount;
 import com.sairo.be.global.support.KeywordPageProbe;
 import com.sairo.be.global.support.ListSort;
@@ -1700,13 +1701,16 @@ public class CustomerReadRepository {
   public record ContactDates(Instant lastContactAt, LocalDate nextContactOn) {}
 
   public Map<Long, ContactDates> findContactDates(
-      long officeId, Collection<Long> customerIds, Long sharedViewer) {
+      long officeId, Collection<Long> customerIds, Long sharedViewer, Long visibleTo) {
     Map<Long, ContactDates> dates = new LinkedHashMap<>();
     customerIds.forEach(id -> dates.put(id, new ContactDates(null, null)));
     if (customerIds.isEmpty()) {
       return dates;
     }
     Map<String, Object> params = new HashMap<>(Map.of("officeId", officeId, "ids", customerIds));
+    if (visibleTo != null) {
+      RecordScopeSql.bind(params, officeId, visibleTo);
+    }
     if (sharedViewer != null) {
       params.put("taskViewer", sharedViewer);
     }
@@ -1721,6 +1725,7 @@ public class CustomerReadRepository {
                 + " :officeId WHERE cl.root_id = c.id AND t.task_kind = 'RECONTACT' AND t.status ="
                 + " 'TODO'"
                 + SharedTaskVisibility.condition(sharedViewer)
+                + RecordScopeSql.visibleTask(visibleTo)
                 + ") AS next_contact FROM customer c WHERE c.id IN (:ids)")
         .params(params)
         .query(
@@ -1943,16 +1948,23 @@ public class CustomerReadRepository {
         .list();
   }
 
-  public List<TaskRow> findTasks(long officeId, Collection<Long> customerIds, Long sharedViewer) {
+  public List<TaskRow> findTasks(
+      long officeId, Collection<Long> customerIds, Long sharedViewer, Long visibleTo) {
     Map<String, Object> params = new HashMap<>(Map.of("ids", customerIds, "officeId", officeId));
     if (sharedViewer != null) {
       params.put("taskViewer", sharedViewer);
     }
+    if (visibleTo != null) {
+      RecordScopeSql.bind(params, officeId, visibleTo);
+    }
     return jdbcClient
         .sql(
-            "SELECT t.id, t.title, t.due_date, t.status FROM task t WHERE t.related_customer_id IN"
+            "SELECT t.id, "
+                + RecordScopeSql.taskTitle(visibleTo)
+                + " AS title, t.due_date, t.status FROM task t WHERE t.related_customer_id IN"
                 + " (:ids) AND t.office_id = :officeId AND t.status <> 'CANCELLED'"
                 + SharedTaskVisibility.condition(sharedViewer)
+                + RecordScopeSql.visibleTask(visibleTo)
                 + " ORDER BY t.due_date, t.id")
         .params(params)
         .query(
@@ -2046,6 +2058,11 @@ public class CustomerReadRepository {
 
   public List<CandidateRow> findCandidateProperties(
       long officeId, ConditionRow condition, List<String> regions) {
+    return findCandidateProperties(officeId, condition, regions, null);
+  }
+
+  public List<CandidateRow> findCandidateProperties(
+      long officeId, ConditionRow condition, List<String> regions, Long visibleTo) {
     Map<String, Object> params = new HashMap<>();
     params.put("officeId", officeId);
     params.put("dealType", condition.dealType());
@@ -2055,6 +2072,10 @@ public class CustomerReadRepository {
                 + " o.monthly_rent_amount FROM property p JOIN property_offer o ON o.property_id"
                 + " = p.id WHERE p.office_id = :officeId AND p.deleted_at IS NULL AND o.status IN"
                 + " ('AVAILABLE','NEGOTIATING') AND o.deal_type = :dealType");
+    if (visibleTo != null) {
+      RecordScopeSql.bind(params, officeId, visibleTo);
+      sql.append(" AND p.id IN ").append(RecordScopeSql.visibleProperties());
+    }
     if (condition.categoryId() != null) {
       params.put("categoryId", condition.categoryId());
       sql.append(" AND p.category_id = :categoryId");

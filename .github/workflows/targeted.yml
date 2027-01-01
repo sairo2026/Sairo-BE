@@ -52,39 +52,21 @@ jobs:
         env:
           TARGETED_TESTS: |
             com.sairo.be.architecture.*
+            com.sairo.be.SairoBeApplicationTests
+            com.sairo.be.global.config.*
+            com.sairo.be.global.error.*
+            com.sairo.be.global.security.*
+            com.sairo.be.demo.*
             com.sairo.be.schema.*
             com.sairo.be.support.*
-            com.sairo.be.demo.*
-            com.sairo.be.domain.home.*
             com.sairo.be.domain.customer.*
+            com.sairo.be.domain.property.*
+            com.sairo.be.domain.home.*
             com.sairo.be.domain.task.*
-            com.sairo.be.domain.property.controller.*Categor*
-            com.sairo.be.domain.property.controller.PropertyLifecycle*
-            com.sairo.be.domain.property.controller.PropertyRegistration*
-            com.sairo.be.domain.property.controller.PropertyQuery*
-            com.sairo.be.domain.property.entity.*
-            com.sairo.be.domain.property.service.*
-            com.sairo.be.domain.legal.service.*
-            com.sairo.be.domain.legal.seed.TermsNoticeGuard*
+            com.sairo.be.domain.contract.*
+            com.sairo.be.domain.visit.*
+            com.sairo.be.domain.legal.*
             com.sairo.be.domain.migration.service.ImportRuntimeRole*
-            com.sairo.be.domain.migration.controller.BulkJob*
-            com.sairo.be.domain.migration.controller.ImportPropertyActivation*
-            com.sairo.be.domain.migration.controller.ImportCancel*
-            com.sairo.be.domain.migration.*Revert*
-            com.sairo.be.domain.migration.*Rollback*
-            com.sairo.be.global.config.OpenApi*
-            com.sairo.be.global.config.MigrateProfile*
-            com.sairo.be.global.error.ErrorCode*
-            com.sairo.be.domain.office.controller.Membership*
-            com.sairo.be.domain.office.controller.OfficeMember*
-            com.sairo.be.domain.office.service.*
-            com.sairo.be.domain.visit.controller.VisitCoordination*
-            com.sairo.be.domain.visit.service.*Manager*
-            com.sairo.be.domain.visit.service.*Handover*
-            com.sairo.be.domain.contract.controller.ContractRe*
-            com.sairo.be.domain.contract.controller.ContractChange*
-            com.sairo.be.domain.contract.controller.ContractAccess*
-            com.sairo.be.global.security.access.*
         run: |
           set -euo pipefail
           args=()

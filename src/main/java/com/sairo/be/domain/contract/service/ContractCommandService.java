@@ -47,6 +47,7 @@ public class ContractCommandService {
   private final IdempotentRequests idempotentRequests;
   private final OfficeMembershipLock officeLock;
   private final WorkAssignmentEvents assignmentEvents;
+  private final ContractHiddenPhones hiddenPhones;
 
   public ContractCommandService(
       ContractRepository contracts,
@@ -55,7 +56,9 @@ public class ContractCommandService {
       OfficeConsentRestriction consentRestriction,
       IdempotentRequests idempotentRequests,
       OfficeMembershipLock officeLock,
-      WorkAssignmentEvents assignmentEvents) {
+      WorkAssignmentEvents assignmentEvents,
+      ContractHiddenPhones hiddenPhones) {
+    this.hiddenPhones = hiddenPhones;
     this.idempotentRequests = idempotentRequests;
     this.officeLock = officeLock;
     this.assignmentEvents = assignmentEvents;
@@ -121,6 +124,7 @@ public class ContractCommandService {
       support.requireManager(principal.officeId(), parsed.values().managingMembershipId());
     }
     List<PartyRow> current = parties.current(contractId);
+    parsed = hiddenPhones.keep(principal, parsed, current);
     ContractInput.requirePartyPhones(parsed, current);
     boolean addsSellerData =
         ContractPartyConsent.hasDraftAdditions(
@@ -242,6 +246,7 @@ public class ContractCommandService {
     if (!parsed.values().dealType().isLease()) {
       throw CustomerInput.invalid("dealType", FieldErrorCode.NOT_ALLOWED, "재계약은 전세·월세만 할 수 있습니다.");
     }
+    parsed = hiddenPhones.keep(principal, parsed, parties.current(previous.id()));
     ContractRow row = createSigned(principal, previous.propertyId(), previous.id(), parsed, now);
     return new ContractRenewResponse(
         row.id(),

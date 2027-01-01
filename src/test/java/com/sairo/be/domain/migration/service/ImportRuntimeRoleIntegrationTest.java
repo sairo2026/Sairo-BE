@@ -157,7 +157,8 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
             "151",
             "152",
             "153",
-            "154")) {
+            "154",
+            "156")) {
       assertThat(verified(DEPLOYED.resolve("verify-v" + name + ".sql"))).as(name).isTrue();
     }
     admin("GRANT UPDATE (status) ON public.bulk_job TO " + OPERATOR);
@@ -170,6 +171,8 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     assertThat(verified(DEPLOYED.resolve("verify-v152.sql"))).isFalse();
     admin("GRANT UPDATE (office_id) ON public.open_task TO " + MEMBER);
     assertThat(verified(DEPLOYED.resolve("verify-v153.sql"))).isFalse();
+    admin("GRANT UPDATE ON public.office_record_scope_member TO " + MEMBER);
+    assertThat(verified(DEPLOYED.resolve("verify-v156.sql"))).isFalse();
   }
 
   @Test

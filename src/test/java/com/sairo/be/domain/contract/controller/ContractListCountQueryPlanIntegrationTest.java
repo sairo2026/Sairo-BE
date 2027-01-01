@@ -98,7 +98,7 @@ class ContractListCountQueryPlanIntegrationTest extends ContractIntegrationTestB
   }
 
   private ListFilter filter(String status, boolean includeExcluded) {
-    return new ListFilter(officeId, status, null, null, includeExcluded, null, today());
+    return new ListFilter(officeId, status, null, null, includeExcluded, null, today(), null);
   }
 
   private void seed(long office, long manager, long propertyId) {

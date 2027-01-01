@@ -1,6 +1,7 @@
 package com.sairo.be.domain.customer.repository;
 
 import com.sairo.be.global.support.SharedTaskVisibility;
+import com.sairo.be.global.security.scope.RecordScopeSql;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Collection;
@@ -98,8 +99,12 @@ public class CustomerTimelineRepository {
       Collection<Kind> kinds,
       Cursor after,
       int limit,
-      Long sharedViewer) {
+      Long sharedViewer,
+      Long visibleTo) {
     Map<String, Object> params = new HashMap<>();
+    if (visibleTo != null) {
+      RecordScopeSql.bind(params, officeId, visibleTo);
+    }
     params.put("office", officeId);
     params.put("ids", customerIds);
     params.put("limit", limit);
@@ -113,7 +118,7 @@ public class CustomerTimelineRepository {
     }
     String union =
         kinds.stream()
-            .map(kind -> branch(kind, after != null, sharedViewer))
+            .map(kind -> branch(kind, after != null, sharedViewer, visibleTo))
             .collect(Collectors.joining(" UNION ALL "));
     return jdbcClient
         .sql(
@@ -138,8 +143,8 @@ public class CustomerTimelineRepository {
         .list();
   }
 
-  private static String branch(Kind kind, boolean after, Long sharedViewer) {
-    Source source = source(kind, sharedViewer);
+  private static String branch(Kind kind, boolean after, Long sharedViewer, Long visibleTo) {
+    Source source = source(kind, sharedViewer, visibleTo);
     int code = kind.ordinal();
     return "(SELECT "
         + code
@@ -179,7 +184,7 @@ public class CustomerTimelineRepository {
         + " ORDER BY 3 DESC, 2 DESC LIMIT :limit)";
   }
 
-  private static Source source(Kind kind, Long sharedViewer) {
+  private static Source source(Kind kind, Long sharedViewer, Long visibleTo) {
     return switch (kind) {
       case CONSULTATION ->
           new Source(
@@ -207,6 +212,7 @@ public class CustomerTimelineRepository {
               NO_ID,
               "visit_coordination vc JOIN visit_coordination_status_history h ON h.coordination_id"
                   + " = vc.id WHERE vc.customer_id IN (:ids) AND vc.office_id = :office"
+                  + visibleVisit(visibleTo)
                   + " AND NOT EXISTS (SELECT 1 FROM visit_coordination_status_history x WHERE"
                   + " x.supersedes_history_id = h.id)");
       case CONTRACT_STATUS ->
@@ -214,7 +220,7 @@ public class CustomerTimelineRepository {
               "h.id",
               "h.effective_at",
               "h.contract_id",
-              "p.name::text",
+              RecordScopeSql.propertyName("p.name::text", "p.id", visibleTo),
               NO_TEXT,
               "h.from_status::text",
               "h.to_status::text",
@@ -224,11 +230,17 @@ public class CustomerTimelineRepository {
                   + " p.id = c.property_id WHERE h.track = 'CONTRACT' AND c.office_id = :office AND"
                   + " c.id IN (SELECT cp.contract_id FROM contract_party cp WHERE cp.customer_id IN"
                   + " (:ids) AND cp.removed_at IS NULL)"
+                  + (visibleTo == null ? "" : " AND c.managing_membership_id = :scopeMember")
                   + " AND NOT EXISTS (SELECT 1 FROM"
                   + " contract_status_history x WHERE x.supersedes_history_id = h.id)");
-      case TASK_CREATED -> task("t.created_at", "t.status <> 'CANCELLED'", sharedViewer);
+      case TASK_CREATED ->
+          task("t.created_at", "t.status <> 'CANCELLED'", sharedViewer, visibleTo);
       case TASK_DONE ->
-          task("t.completed_at", "t.status = 'DONE' AND t.completed_at IS NOT NULL", sharedViewer);
+          task(
+              "t.completed_at",
+              "t.status = 'DONE' AND t.completed_at IS NOT NULL",
+              sharedViewer,
+              visibleTo);
       case ASSIGNMENT ->
           new Source(
               "w.id",
@@ -271,7 +283,7 @@ public class CustomerTimelineRepository {
               "si.id",
               "si.scheduled_start_at",
               "si.coordination_id",
-              "p.name::text",
+              RecordScopeSql.propertyName("p.name::text", "p.id", visibleTo),
               NO_TEXT,
               NO_TEXT,
               "si.result::text",
@@ -284,16 +296,17 @@ public class CustomerTimelineRepository {
                   + " :office AND si.scheduled_start_at IS NOT NULL AND NOT (si.result ="
                   + " 'CANCELLED' AND EXISTS (SELECT 1 FROM visit_schedule_item n WHERE"
                   + " n.coordination_id = si.coordination_id AND n.candidate_property_id ="
-                  + " si.candidate_property_id AND n.id > si.id))");
+                  + " si.candidate_property_id AND n.id > si.id))"
+                  + visibleVisit(visibleTo));
     };
   }
 
-  private static Source task(String at, String condition, Long sharedViewer) {
+  private static Source task(String at, String condition, Long sharedViewer, Long visibleTo) {
     return new Source(
         "t.id",
         at,
         "t.id",
-        "t.title::text",
+        "(" + RecordScopeSql.taskTitle(visibleTo) + ")::text",
         NO_TEXT,
         NO_TEXT,
         NO_TEXT,
@@ -302,6 +315,11 @@ public class CustomerTimelineRepository {
         "t.task_kind::text",
         "task t WHERE t.related_customer_id IN (:ids) AND t.office_id = :office AND "
             + condition
-            + SharedTaskVisibility.condition(sharedViewer));
+            + SharedTaskVisibility.condition(sharedViewer)
+            + RecordScopeSql.visibleTask(visibleTo));
+  }
+
+  private static String visibleVisit(Long visibleTo) {
+    return visibleTo == null ? "" : " AND vc.manager_membership_id = :scopeMember";
   }
 }

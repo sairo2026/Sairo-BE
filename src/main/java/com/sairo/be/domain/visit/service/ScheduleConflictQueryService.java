@@ -16,6 +16,8 @@ import com.sairo.be.domain.visit.repository.VisitRequestRepository;
 import com.sairo.be.domain.visit.service.VisitFeasibility.Hit;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
+import com.sairo.be.global.security.scope.RecordScope;
+import com.sairo.be.global.security.scope.RecordScopeSql;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -41,6 +43,7 @@ public class ScheduleConflictQueryService {
   private final ScheduleBusyRepository busyRepository;
   private final FeasibilityContextFactory contextFactory;
   private final VisitCoordinationRepository coordinationRepository;
+  private final RecordScope recordScope;
   private final PropertyReferenceService propertyReferences;
 
   public ScheduleConflictQueryService(
@@ -51,6 +54,7 @@ public class ScheduleConflictQueryService {
       ScheduleBusyRepository busyRepository,
       FeasibilityContextFactory contextFactory,
       VisitCoordinationRepository coordinationRepository,
+      RecordScope recordScope,
       PropertyReferenceService propertyReferences) {
     this.access = access;
     this.candidateRepository = candidateRepository;
@@ -59,6 +63,7 @@ public class ScheduleConflictQueryService {
     this.busyRepository = busyRepository;
     this.contextFactory = contextFactory;
     this.coordinationRepository = coordinationRepository;
+    this.recordScope = recordScope;
     this.propertyReferences = propertyReferences;
   }
 
@@ -134,6 +139,7 @@ public class ScheduleConflictQueryService {
     // 볼 수 있는 조율 건은 협력 사무소의 매물도 후보로 포함할 수 있다.
     Map<Long, String> propertyNames =
         propertyReferences.findNamesOfVisibleProperties(visiblePropertyIds);
+    Set<Long> readable = recordScope.readableProperties(principal, visiblePropertyIds);
     return new ScheduleConflictResponse(
         conflicts.stream()
             .map(
@@ -146,7 +152,11 @@ public class ScheduleConflictQueryService {
                       conflict.visible() ? hit.busy().coordinationId() : null,
                       TimeRules.toDisplayOffset(hit.busy().startAt()),
                       TimeRules.toDisplayOffset(hit.busy().endAt()),
-                      conflict.visible() ? propertyNames.get(hit.busy().propertyId()) : null);
+                      !conflict.visible()
+                          ? null
+                          : readable.contains(hit.busy().propertyId())
+                              ? propertyNames.get(hit.busy().propertyId())
+                              : RecordScopeSql.HIDDEN_PROPERTY);
                 })
             .toList());
   }
@@ -156,7 +166,7 @@ public class ScheduleConflictQueryService {
     if (!busy.officeId().equals(principal.officeId())) {
       return false;
     }
-    if (principal.role() != StaffRole.DEPUTY) {
+    if (principal.role() != StaffRole.DEPUTY && recordScope.member(principal) == null) {
       return true;
     }
     return cache

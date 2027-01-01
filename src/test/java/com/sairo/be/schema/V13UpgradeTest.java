@@ -134,7 +134,7 @@ class V13UpgradeTest {
 
     try (Connection conn = connect()) {
       TreeSet<String> tables = publicTables(conn);
-      assertThat(tables).hasSize(226);
+      assertThat(tables).hasSize(229);
       assertThat(tables)
           .contains(
               "visit_request",
@@ -216,8 +216,8 @@ class V13UpgradeTest {
                       + " AND table_name='import_batch' AND column_name='run_generation'"
                       + " AND data_type='timestamp with time zone'"))
           .isOne();
-      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(225);
-      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(554);
+      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(228);
+      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(560);
       assertThat(
               count(
                   conn,
@@ -440,7 +440,7 @@ class V13UpgradeTest {
     flyway("latest").migrate();
 
     try (Connection conn = connect()) {
-      assertThat(publicTables(conn)).hasSize(226);
+      assertThat(publicTables(conn)).hasSize(229);
 
       assertThat(count(conn, "SELECT count(*) FROM terms_agreement")).isEqualTo(1);
       assertThat(text(conn, "SELECT consent_path FROM terms_agreement")).isEqualTo("UNKNOWN");
