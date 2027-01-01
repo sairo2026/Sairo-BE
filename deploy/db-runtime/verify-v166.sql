@@ -1,3 +1,7 @@
+-- split-migration: V166__allow_property_photo_part_upload.sql
+-- split-steps: none
+-- split-rollback: yes
+
 SET search_path = pg_catalog, public;
 
 SELECT EXISTS (
