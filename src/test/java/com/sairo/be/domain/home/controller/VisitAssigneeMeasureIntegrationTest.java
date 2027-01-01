@@ -26,7 +26,6 @@ import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
-import org.postgresql.PGStatement;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
@@ -49,7 +48,8 @@ class VisitAssigneeMeasureIntegrationTest extends CustomerIntegrationTestBase {
     @Override
     protected void handleWarnings(Statement stmt) throws SQLException {
       if (stmt instanceof PreparedStatement) {
-        last = stmt.unwrap(PGStatement.class).toString();
+        last =
+            stmt.unwrap(PreparedStatement.class).toString().replaceFirst("(?s)^.*? wrapping ", "");
       }
       super.handleWarnings(stmt);
     }
@@ -295,6 +295,13 @@ class VisitAssigneeMeasureIntegrationTest extends CustomerIntegrationTestBase {
               + " '1 second', vc.office_id FROM visit_coordination vc WHERE vc.status ="
               + " 'COORDINATABLE' ORDER BY vc.id LIMIT 6000");
       sql.accept("SET session_replication_role = origin");
+      sql.accept(
+          "CREATE INDEX IF NOT EXISTS ix_visit_schedule_item_office_start_active ON"
+              + " visit_schedule_item (office_id, scheduled_start_at) WHERE result <>"
+              + " 'CANCELLED'");
+      sql.accept(
+          "CREATE INDEX IF NOT EXISTS ix_visit_coordination_visit_cover ON visit_coordination (id)"
+              + " INCLUDE (office_id, status, customer_id)");
       for (String table :
           List.of(
               "visit_coordination",
@@ -364,12 +371,11 @@ class VisitAssigneeMeasureIntegrationTest extends CustomerIntegrationTestBase {
                     .size(),
             plan);
       }
-      for (String index : List.of("v151", "v169")) {
-        if (index.equals("v169")) {
-          sql.accept("DROP INDEX ix_visit_schedule_item_office_start_open");
+      for (String index : List.of("v169", "extra")) {
+        if (index.equals("extra")) {
           sql.accept(
-              "CREATE INDEX ix_visit_schedule_item_office_start_active ON visit_schedule_item"
-                  + " (office_id, scheduled_start_at) WHERE result <> 'CANCELLED'");
+              "CREATE INDEX tmp_open ON visit_schedule_item (office_id, scheduled_start_at, id)"
+                  + " INCLUDE (coordination_id) WHERE result <> 'CANCELLED'");
           sql.accept("VACUUM ANALYZE visit_schedule_item");
         }
         for (Long viewer : Arrays.asList(null, boss)) {
@@ -390,6 +396,7 @@ class VisitAssigneeMeasureIntegrationTest extends CustomerIntegrationTestBase {
             () -> calendar.items(busy, null, 51).size(),
             true);
       }
+      sql.accept("DROP INDEX tmp_open");
       for (boolean managerIndex : List.of(false, true)) {
         if (managerIndex) {
           sql.accept("CREATE INDEX tmp_manager ON visit_coordination (manager_membership_id, id)");
