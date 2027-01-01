@@ -22,6 +22,7 @@ import com.sairo.be.domain.billing.dto.WithdrawalOriginals.Source;
 import com.sairo.be.domain.billing.dto.request.FirstPaymentRequest;
 import com.sairo.be.domain.billing.dto.request.RefundRequestCreateRequest;
 import com.sairo.be.domain.billing.dto.request.SubscriptionPurchaseConsentRequest;
+import com.sairo.be.domain.billing.entity.BillingInvoice;
 import com.sairo.be.domain.billing.entity.RefundReasonCode;
 import com.sairo.be.domain.billing.entity.Subscription;
 import com.sairo.be.domain.billing.entity.SubscriptionPlan;
@@ -105,6 +106,7 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -1768,15 +1770,15 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   }
 
   private void issueTheNormalPrice(Owner office, Instant freeEnd) {
-    assertThat(
-            transactionTemplate.execute(
-                tx ->
-                    invoiceIssuer.issue(
-                        subscriptionRepository.findById(office.subscriptionId()).orElseThrow(),
-                        freeEnd,
-                        BillingPeriods.boundary(freeEnd, 1),
-                        freeEnd)))
-        .isPresent();
+    Optional<BillingInvoice> issued =
+        transactionTemplate.execute(
+            tx ->
+                invoiceIssuer.issue(
+                    subscriptionRepository.findById(office.subscriptionId()).orElseThrow(),
+                    freeEnd,
+                    BillingPeriods.boundary(freeEnd, 1),
+                    freeEnd));
+    assertThat(issued).isPresent();
   }
 
   private void replaceCard(Owner office) {
