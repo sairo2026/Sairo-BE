@@ -1,0 +1,57 @@
+name: Earlier sources on the new schema
+on:
+  push:
+    branches: ["check-0103/two-step-runtime"]
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: first-step
+            server: 2833be961d156e07a15eb580633f1f573deffb6d
+            runtime: 12cf1470ca9eca00287b5393b9e20c7a40139456
+          - name: production
+            server: c5d3b4d84199eb1ed2e3afc37f32a50d40fecb22
+            runtime: 94a566e14b1e6bf736963e52733a6e6aa881bb00
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.runtime }}
+          path: runtime-app
+          persist-credentials: false
+      - env:
+          SERVER: ${{ matrix.server }}
+          RUNTIME: ${{ matrix.runtime }}
+        run: |
+          set -euo pipefail
+          [[ "$(git -C runtime-app rev-parse HEAD)" == "$RUNTIME" ]]
+          python3 -B deploy/scripts/compat_runtime.py verify --server "$SERVER" --candidate "$GITHUB_SHA^" --runtime "$RUNTIME"
+          python3 -B deploy/scripts/compat_runtime.py purge --server "$SERVER" --candidate "$GITHUB_SHA^"
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78
+        with:
+          distribution: temurin
+          java-version: "21.0.13.1+2"
+          cache: gradle
+      - run: |
+          set -euo pipefail
+          for entry in ".:ci" "runtime-app:runtime"; do
+            (
+              cd "${entry%:*}"
+              bash deploy/scripts/run-ci-gradle.sh bootJar --no-daemon
+              mkdir -p build/image-context/app/build/libs
+              cp build/libs/*.jar build/image-context/app/build/libs/
+              docker build --pull --build-context build=./build/image-context -t "sairo-be:${entry##*:}" .
+            )
+          done
+      - env:
+          SAIRO_DB_SMOKE_RUNTIME_IMAGE: sairo-be:runtime
+        run: bash deploy/db-runtime/smoke.sh
