@@ -244,18 +244,32 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
   }
 
   @Test
-  void 보내지_않은_시도를_끝내지_못하면_처리_중으로_두고_보류로_넘긴다() {
+  void 보내지_않은_시도를_끝내지_못하면_처리_중으로_두고_회수_작업이_닫아_다시_승인된_뒤_한_번만_청구한다() {
     Ready ready = renewalDue(-1);
-    revokeAtFinalCheckWithoutClosing(ready);
+    AtomicBoolean closingFails = revokeAtFinalCheckWithoutClosing(ready);
 
     jobs.runRenewals(Instant.now());
 
     assertNothingSentTo(ready, "ACTIVE");
     assertThat(invoiceStatus(ready)).isEqualTo("PROCESSING");
+    closingFails.set(false);
     age(ready);
-    jobs.runAll(Instant.now());
-    assertThat(invoiceStatus(ready)).isEqualTo("VERIFYING");
-    assertNothingSentTo(ready, "ACTIVE");
+    for (int run = 0; run < 2; run++) {
+      jobs.runAll(Instant.now());
+      assertThat(invoiceStatus(ready)).isEqualTo("UNBILLED");
+      assertThat(lastAttempt(ready)).isEqualTo("FAILED NOT_SENT_BY_FINAL_CHECK");
+      assertThat(heldOrders.onSubscription(ready.subscriptionId())).isFalse();
+      assertNothingSentTo(ready, "ACTIVE");
+    }
+
+    revokedAt(ready, daysFromNow(-10));
+    approveAgain(ready, daysFromNow(-5));
+    jobs.runRenewals(Instant.now());
+    jobs.runRenewals(Instant.now());
+
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(attempts(ready)).isEqualTo(2);
+    assertThat(invoiceStatus(ready)).isEqualTo("PAID");
   }
 
   @Test
@@ -511,8 +525,9 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
   @Test
   void 인증이_취소된_동안_갱신_보류를_해소하면_절차만_끝내고_미납_전환과_실패_안내를_하지_않는다() {
     Ready renewal = renewalDue(-1);
-    revokeAtFinalCheckWithoutClosing(renewal);
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
     jobs.runRenewals(Instant.now());
+    revoke(renewal);
 
     assertReleasedWithoutChange(renewal, "ACTIVE");
   }
@@ -521,8 +536,9 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
   void 인증이_취소된_동안_첫_결제_보류를_해소하면_절차만_끝내고_체험을_끝내지_않는다() {
     live(true);
     Ready trial = trialDue(trialEvent());
-    revokeAtFinalCheckWithoutClosing(trial);
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
     jobs.runFirstCharges(Instant.now());
+    revoke(trial);
 
     assertReleasedWithoutChange(trial, "TRIAL");
   }
@@ -762,7 +778,8 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
         .lockForTransaction("billing:subscription:" + ready.subscriptionId());
   }
 
-  private void revokeAtFinalCheckWithoutClosing(Ready ready) {
+  private AtomicBoolean revokeAtFinalCheckWithoutClosing(Ready ready) {
+    AtomicBoolean closingFails = new AtomicBoolean(true);
     Thread sender = Thread.currentThread();
     AtomicInteger calls = new AtomicInteger();
     doAnswer(
@@ -771,7 +788,7 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
                 int order = calls.incrementAndGet();
                 if (order == 1) {
                   CompletableFuture.runAsync(() -> revoke(ready)).join();
-                } else if (order == 2) {
+                } else if (closingFails.get()) {
                   throw new IllegalStateException("시험 오류");
                 }
               }
@@ -779,6 +796,7 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
             })
         .when(locks)
         .lockForTransaction("billing:subscription:" + ready.subscriptionId());
+    return closingFails;
   }
 
   private AtomicInteger losePaymentMethodThen(Ready ready, Runnable action) {
@@ -905,7 +923,9 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
 
   private void assertReleasedWithoutChange(Ready ready, String status) {
     assertThat(attempts(ready)).isEqualTo(1);
-    assertThat(paymentGateway.charges()).isEmpty();
+    assertThat(paymentGateway.charges()).hasSize(1);
+    paymentGateway.forgetOrder(orderOf(ready));
+    long noticesBefore = paymentNotices(ready);
     age(ready);
     charges.recoverStaleProcessing(Instant.now());
     assertThat(invoiceStatus(ready)).isEqualTo("VERIFYING");
@@ -916,9 +936,10 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
     assertThat(heldOrders.onSubscription(ready.subscriptionId())).isFalse();
     assertThat(invoiceStatus(ready)).isEqualTo("FAILED");
     assertThat(status(ready)).isEqualTo(status);
-    assertThat(paymentNotices(ready)).isZero();
+    assertThat(paymentNotices(ready)).isEqualTo(noticesBefore);
     jobs.runAll(Instant.now());
-    assertThat(paymentGateway.charges()).isEmpty();
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(attempts(ready)).isEqualTo(1);
     assertThat(status(ready)).isEqualTo(status);
   }
 
