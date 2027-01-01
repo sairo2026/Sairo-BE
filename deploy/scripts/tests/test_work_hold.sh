@@ -26,6 +26,8 @@ CREATE TABLE public.billing_invoice (status text);
 CREATE TABLE public.billing_charge_attempt (result text, attempted_at timestamptz);
 CREATE TABLE public.refund_request (status text, pg_requested_at timestamptz);
 CREATE TABLE public.system_job_run (job_name text, status text, started_at timestamptz);
+CREATE TABLE public.export_job (status text, created_at timestamptz);
+ALTER TABLE public.export_job OWNER TO boundary_hold_owner;
 ALTER TABLE public.shedlock OWNER TO boundary_hold_owner;
 ALTER TABLE public.import_batch OWNER TO boundary_hold_owner;
 ALTER TABLE public.import_row_result OWNER TO boundary_hold_owner;
@@ -135,7 +137,6 @@ sleep 3
 expect_settled
 wait "$sender"
 
-change "CREATE TABLE public.export_job (status text, created_at timestamptz)"
 wait_for_exports
 change "INSERT INTO public.export_job VALUES ('COMPLETED', now()), ('FAILED', now())"
 wait_for_exports
