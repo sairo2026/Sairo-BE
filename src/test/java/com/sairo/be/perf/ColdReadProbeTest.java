@@ -233,9 +233,16 @@ class ColdReadProbeTest {
   }
 
   private void ahead(int pages) throws InterruptedException {
-    unlimited("ALTER SYSTEM SET effective_io_concurrency = " + pages);
-    jdbc.queryForObject("SELECT pg_reload_conf()", Boolean.class);
-    Thread.sleep(300);
+    unlimited("ALTER DATABASE sairo_trial_1 SET effective_io_concurrency = " + pages);
+    try {
+      jdbc.getDataSource()
+          .unwrap(com.zaxxer.hikari.HikariDataSource.class)
+          .getHikariPoolMXBean()
+          .softEvictConnections();
+    } catch (java.sql.SQLException e) {
+      throw new IllegalStateException(e);
+    }
+    Thread.sleep(1_000);
     assertThat(jdbc.queryForObject("SHOW effective_io_concurrency", String.class))
         .isEqualTo(String.valueOf(pages));
   }
