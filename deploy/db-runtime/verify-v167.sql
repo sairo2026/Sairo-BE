@@ -8,8 +8,10 @@ SELECT EXISTS (SELECT FROM public.flyway_schema_history WHERE success AND versio
 AND to_regclass('public.demand_match_exclusion') IS NOT NULL
 AND to_regclass('public.demand_match_exclusion_id_seq') IS NOT NULL
 AND (SELECT array_agg(attname::text || ':' || format_type(atttypid, atttypmod)
-                      || CASE WHEN attnotnull THEN '' ELSE ':null' END ORDER BY attnum)
-           = ARRAY['id:bigint', 'office_id:bigint', 'demand_condition_id:bigint', 'property_id:bigint',
+                      || CASE WHEN attnotnull THEN '' ELSE ':null' END
+                      || CASE WHEN atthasdef THEN ':default' ELSE '' END
+                      || CASE WHEN attidentity = '' THEN '' ELSE ':identity-' || attidentity::text END ORDER BY attnum)
+           = ARRAY['id:bigint:identity-d', 'office_id:bigint', 'demand_condition_id:bigint', 'property_id:bigint',
                    'reason:character varying(20):null', 'excluded_at:timestamp with time zone',
                    'excluded_by_membership_id:bigint', 'restored_at:timestamp with time zone:null',
                    'restored_by_membership_id:bigint:null']
@@ -28,6 +30,7 @@ AND NOT EXISTS (
 )
 AND NOT EXISTS (
     SELECT FROM (VALUES
+        ('demand_match_exclusion', 'demand_match_exclusion_pkey', $d$PRIMARY KEY (id)$d$),
         ('demand_match_exclusion', 'demand_match_exclusion_reason_check', $d$CHECK (((reason)::text = ANY (ARRAY['CUSTOMER_DECLINED'::character varying, 'CONDITION_MISMATCH'::character varying, 'ALREADY_SHOWN'::character varying, 'DUPLICATE'::character varying, 'OTHER'::character varying])))$d$),
         ('demand_match_exclusion', 'demand_match_exclusion_check', $d$CHECK (((restored_at IS NULL) = (restored_by_membership_id IS NULL)))$d$)
     ) AS want(relation, name, definition)
