@@ -191,26 +191,34 @@ write_pair() {
     rendered upstream "${@:2}" > "$1/upstream" && rendered route "${@:2}" > "$1/route" \
         && whole "$1/upstream" "$1/route" "route-${2:0:12}-$3-$4-$5"
 }
+changed_at() {
+    local text status=0
+    text=$(LC_ALL=C quick stat -L -c '%Y %Z' "$1" 2>&1) || status=$?
+    if [ "$status" = 0 ] && [[ "$text" =~ ^([0-9]{1,10})\ ([0-9]{1,10})$ ]]; then
+        echo $((BASH_REMATCH[1] > BASH_REMATCH[2] ? BASH_REMATCH[1] : BASH_REMATCH[2]))
+    elif [ "$status" = 1 ] && { [ "$text" = "stat: cannot statx '$1': No such file or directory" ] || [ "$text" = "stat: cannot stat '$1': No such file or directory" ]; }; then
+        return 1
+    else
+        return 2
+    fi
+}
 too_recent() { route_recent=true; echo "[route] $1" >&2; return 1; }
 quiet_disk() {
-    local file times now status rest=0
+    local file at now status rest=0
     now=$(date -u +%s) || now=0
     for file in "$UPSTREAM" "$ROUTE"; do
         status=0
-        quick test -e "$file" || status=$?
+        at=$(changed_at "$file") || status=$?
         if [ "$status" = 1 ]; then
             [[ "$route_gone " != *" $file "* ]] || continue
-            route_gone="$route_gone $file" file=$CONF
-        elif [ "$status" != 0 ]; then
-            too_recent "whether $file exists cannot be read, run check and let a person decide" || return 1
+            route_gone="$route_gone $file" file=$CONF status=0
+            at=$(changed_at "$file") || status=$?
         fi
-        times=$(quick stat -c '%Y %Z' "$file" 2>/dev/null) && [[ "$times" =~ ^([0-9]{1,10})\ ([0-9]{1,10})$ ]] \
-            || too_recent "the time of the last change of $file cannot be read, run check and let a person decide" || return 1
-        times=$((BASH_REMATCH[1] > BASH_REMATCH[2] ? BASH_REMATCH[1] : BASH_REMATCH[2]))
-        [ "$times" -le "$now" ] || too_recent "the last change of $file is in the future, run check and let a person decide" || return 1
-        if [ $((times + 120 - now)) -gt "$rest" ]; then rest=$((times + 120 - now)); fi
+        [ "$status" = 0 ] || too_recent "$file or the time of its last change cannot be read, run check and let a person decide" || return 1
+        [ "$at" -le "$now" ] || too_recent "the last change of $file is in the future, run check and let a person decide" || return 1
+        if [ $((at + 121 - now)) -gt "$rest" ]; then rest=$((at + 121 - now)); fi
     done
-    [ "$rest" = 0 ] || too_recent "the files on disk changed less than 120s ago, nginx may still read them. Wait ${rest}s, then run check first"
+    [ "$rest" = 0 ] || too_recent "the files on disk changed less than 121s ago, nginx may still read them. Wait ${rest}s, then run check first"
 }
 same_pair() { quick bash -c 'cmp -s "$1/upstream" "$2" && cmp -s "$1/route" "$3"' compare "$@"; }
 on_disk() { same_pair "$1" "$UPSTREAM" "$ROUTE"; }
@@ -219,7 +227,7 @@ install_pair() {
     if [ "$route_exit_code" = 1 ]; then
         for file in "$UPSTREAM.new" "$ROUTE.new"; do
             status=0
-            quick test -e "$file" || status=$?
+            changed_at "$file" >/dev/null || status=$?
             case "$status" in 0) ;; 1) route_new+=("$file") ;; *) return 1 ;; esac
         done
     fi

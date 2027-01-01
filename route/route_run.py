@@ -63,7 +63,12 @@ def main():
         comment='SAIRO route restore %s %s %s run %s release %s before %s'%(*a.route[:2],a.route[2][:8],a.run_id[:8],a.sha[:8],(a.rollback_sha or 'none')[:8])
     try: return follow(a,words,comment,limit)
     except (Exception,KeyboardInterrupt) as e: print('RESULT UNKNOWN: the command may have been sent, look at the command list and run check before anything else:',ascii(e)); return 4
-def advise(a):
+def advise(a,code):
+    if code==1:
+        print('ACTION REQUIRED: the server refused and changed nothing, and it does not answer 401 from outside. First run: route_run.py check')
+        print('Then remove the reason of the refusal printed above and repeat the same request:')
+        print('route_run.py restore %s %s %s --run-id %s --sha %s%s'%(*a.route,a.run_id,a.sha,' --rollback-sha '+a.rollback_sha if a.rollback_sha else ''))
+        return 2
     member,ops='8081' if a.route[0]=='8080' else '8080','8083' if a.route[1]=='8082' else '8082'
     print('ACTION REQUIRED: it does not answer 401 from outside, nothing is put back by itself. First run: route_run.py check')
     print('Then a person decides. The pair this command did not ask for is put in place with:')
@@ -83,7 +88,7 @@ def follow(a,words,comment,limit):
     if a.mode=='restore':
         seen=[(outside('/api/me'),outside('/api/ops/me')) for _ in range(3)]
         print('from outside (member, operator):',seen)
-        if any(s!=(401,401) for s in seen): return advise(a)
+        if any(s!=(401,401) for s in seen): return advise(a,r['ResponseCode'])
         if done: print('CONFIRMED: both answer 401 from outside')
     return r['ResponseCode']
 if __name__=='__main__': sys.exit(main())

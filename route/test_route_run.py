@@ -67,10 +67,17 @@ class Run(unittest.TestCase):
         self.codes=[404]; self.assertEqual(self.run_tool(*self.restore),2); self.assertNotIn('CONFIRMED',self.out)
         self.codes=[401]; self.answers=[('Failed',2)]; self.assertEqual(self.run_tool(*self.restore),2); self.assertNotIn('CONFIRMED',self.out); self.assertIn('from outside',self.out)
         self.codes=[502]
-        for answer in (('Success',0),('Failed',1),('Failed',2),('Failed',3)):
+        for answer in (('Success',0),('Failed',2),('Failed',3)):
             with self.subTest(answer=answer):
                 sent=len(self.sent); self.answers=[answer]; self.assertEqual(self.run_tool(*self.restore),2); self.assertIn('ACTION REQUIRED',self.out)
                 self.assertIn('route_run.py check',self.out); self.assertIn('route_run.py restore 8080 8082 <full image SHA',self.out); self.assertEqual(len(self.sent),sent+1)
+    def test_refusal_asks_for_the_same_request_again(self):
+        self.codes=[502]; self.answers=[('Failed',1)]
+        for extra in ((),('--rollback-sha',OLD)):
+            with self.subTest(extra=extra):
+                self.sent.clear(); self.assertEqual(self.run_tool(*self.restore,*extra),2); self.assertEqual(len(self.sent),1)
+                self.assertIn('ACTION REQUIRED',self.out); self.assertLess(self.out.index('route_run.py check'),self.out.index('route_run.py restore'))
+                self.assertIn('\nroute_run.py '+' '.join(self.restore+extra)+'\n',self.out); self.assertEqual(self.out.count('route_run.py restore'),1); self.assertNotIn('restore 8080 8082',self.out)
     def test_a_call_that_does_not_end_is_unknown(self):
         self.answers=[None,('Success',0)]; self.assertEqual(self.run_tool(*self.restore),0)
         self.assertEqual(self.limits[0],('send-command',120)); self.assertTrue(all(0<t<=60 for _,t in self.limits[1:]))
