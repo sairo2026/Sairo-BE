@@ -412,6 +412,7 @@ exit 0
 
 SYSTEMCTL_STUB = """#!/usr/bin/env bash
 echo "NGINX reload" >> "${STUB_DIR}/docker.log"
+if [ -f "${STUB_DIR}/reload-hook" ]; then . "${STUB_DIR}/reload-hook"; fi
 exit 0
 """
 
@@ -3049,6 +3050,13 @@ class DeployScriptTests(unittest.TestCase):
         """nginx already routes operator paths to api-ops, as after the first split deploy."""
         self.prepare_managed_nginx(port=port, running=running, memory_mb=memory_mb)
         self.write_app_conf(self.split_app_conf())
+        with self.upstream_conf().open("a", encoding="utf-8") as upstream:
+            upstream.write(
+                "server {\n"
+                "    listen 127.0.0.1:8099;\n"
+                f'        return 200 "route-{OLD_TAG[:12]}-{port}-{ops_port}-1";\n'
+                "}\n"
+            )
         self.route_conf().write_text(
             'map "$request_method:$uri" $sairo_upstream {\n'
             "    default  sairo_api;\n"
@@ -5112,7 +5120,7 @@ class DeployScriptTests(unittest.TestCase):
         return step
 
     def test_next_release_never_returns_to_a_pair_older_than_the_database(self):
-        for name in ("older", "label unreadable", "last good missing", "last good empty", "floor missing"):
+        for name in ("older", "label unreadable", "last good missing", "floor missing"):
             with self.subTest(name=name):
                 self.reset_run_state()
                 self.first_step_cut_with_the_oldest_pair_running()
@@ -5120,8 +5128,6 @@ class DeployScriptTests(unittest.TestCase):
                     (self.stub / "runtime-schema-oldest-build").unlink()
                 elif name == "last good missing":
                     (self.deploy_dir / "last-good-tag").unlink()
-                elif name == "last good empty":
-                    (self.deploy_dir / "last-good-tag").write_text("", encoding="utf-8")
                 elif name == "floor missing":
                     (self.deploy_dir / "minimum-runtime-schema").unlink()
 
@@ -5638,6 +5644,7 @@ class DeployScriptTests(unittest.TestCase):
             ("operator file", 'rm -f "${SAIRO_NGINX_DIR}/conf.d/sairo-api-route.conf"'),
             ("member port", ': > "${SAIRO_NGINX_DIR}/conf.d/sairo-api-upstream.conf"'),
             ("running route", "exit 28"),
+            ("marker", 'sed -i "/return 200/d" "${SAIRO_NGINX_DIR}/conf.d/sairo-api-upstream.conf"'),
         ):
             with self.subTest(name=name):
                 self.reset_run_state()
@@ -5665,23 +5672,38 @@ class DeployScriptTests(unittest.TestCase):
                 self.reset_run_state()
                 self.split_ready()
                 if not split:
-                    (self.nginx_dir / "app.conf").chmod(0)
+                    self.fail_reading("grep", self.nginx_dir, 2)
                 self.route_conf().unlink()
 
                 result = self.run_deploy()
-                (self.nginx_dir / "app.conf").chmod(0o644)
 
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn("is missing without a kept copy", result.stderr)
                 self.assertEqual((self.reloads(), self.started(), self.stopped()), ([], [], []))
                 self.assertNotIn("run --rm migrate", self.docker_log())
 
+    def fail_reading(self, tool, path, status):
+        wrapper = self.bin / tool
+        wrapper.write_text(
+            "#!/usr/bin/env bash\n"
+            f'if [ "${{*: -1}}" = "{path.as_posix()}" ]; then exit {status}; fi\n'
+            f'exec /bin/{tool} "$@"\n',
+            encoding="utf-8", newline="\n")
+        wrapper.chmod(0o755)
+        self.addCleanup(wrapper.unlink, missing_ok=True)
+
     def test_first_split_without_a_memory_reading_keeps_the_legacy_member(self):
+        for reading in ("MemTotal: 1 kB\n", "MemAvailable:", "MemAvailable: 12", "MemAvailable: 12 k"):
+            with self.subTest(reading=reading):
+                self.reset_run_state()
+                self.assert_unread_memory_keeps_the_legacy_member(reading)
+
+    def assert_unread_memory_keeps_the_legacy_member(self, reading):
         self.prepare_managed_nginx(port="8080")
         self.set_healthy(NEW_TAG, OLD_TAG)
         self.mark_verified()
         self.enable_split()
-        (self.stub / "meminfo").write_text("MemTotal: 1 kB\n", encoding="utf-8")
+        (self.stub / "meminfo").write_text(reading, encoding="utf-8")
 
         result = self.run_deploy()
 
@@ -5693,12 +5715,134 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(self.upstream_port(), "8080")
         self.assertIn("DB_APP_USERNAME=user", self.env_lines("app.env"))
 
-    def test_verified_tag_that_cannot_be_read_is_refused_before_migration(self):
-        self.split_ready()
-        (self.deploy_dir / "last-good-verified").chmod(0)
+    def test_marker_that_cannot_be_read_never_confirms_the_member_switch(self):
+        for name, condition, stopped, port in (
+            ("new configuration", 'grep -q "127.0.0.1:8081 max_fails=0;" "${upstream}"', [["api-alt"], ["api-ops-alt"]], "8082"),
+            ("restored configuration too", '[ -f "${STUB_DIR}/running-api-alt" ]', [], "8083"),
+        ):
+            with self.subTest(name=name):
+                self.reset_run_state()
+                self.split_ready()
+                (self.stub / "reload-hook").write_text(
+                    'upstream="${SAIRO_NGINX_DIR}/conf.d/sairo-api-upstream.conf"\n'
+                    f'if {condition}; then sed -i "/return 200/d" "${{upstream}}"; fi\n',
+                    encoding="utf-8", newline="\n")
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("the route marker could not be read from the nginx configuration", result.stderr)
+                self.assertEqual(self.started(), ["api-ops-alt", "api-alt"])
+                self.assertEqual(self.stopped(), stopped)
+                self.assertEqual(self.upstream_port(), "8080")
+                self.assertIn(f"127.0.0.1:{port} max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+                self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+
+    def test_missing_nginx_sites_are_refused_before_migration_on_a_server_with_releases(self):
+        for folder in ("missing", "empty"):
+            for record in ("last-good-tag", "minimum-runtime-schema", "container"):
+                with self.subTest(folder=folder, record=record):
+                    self.reset_run_state()
+                    self.split_ready()
+                    shutil.rmtree(self.nginx_dir)
+                    if folder == "empty":
+                        (self.nginx_dir / "conf.d").mkdir(parents=True)
+                    for name in ("last-good-tag", "last-good-verified"):
+                        (self.deploy_dir / name).unlink()
+                    if record == "container":
+                        self.hook('[ "$*" = "ps -q" ]', "echo stub-api; exit 0")
+                    else:
+                        (self.deploy_dir / record).write_text("132\n", encoding="utf-8")
+
+                    result = self.run_deploy()
+
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn("could not be found on a server that already runs releases", result.stderr)
+                    self.assertNotIn("run --rm migrate", self.docker_log())
+                    self.assertEqual((self.started(), self.stopped()), ([], []))
+
+    def test_first_migration_of_a_new_server_needs_no_nginx(self):
+        self.enable_split()
+        (self.deploy_dir / "api-deploy-disabled").touch()
+        shutil.rmtree(self.nginx_dir)
 
         result = self.run_deploy()
-        (self.deploy_dir / "last-good-verified").chmod(0o644)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("run --rm migrate", self.docker_log())
+
+    def test_damaged_state_files_are_refused_before_anything_changes(self):
+        for name in ("last-good-tag", "last-good-verified", "minimum-runtime-schema"):
+            for content in ("", "\n", "13", "132\n13"):
+                with self.subTest(name=name, content=content):
+                    self.reset_run_state()
+                    self.split_ready()
+                    (self.deploy_dir / name).write_text(content, encoding="utf-8")
+
+                    result = self.run_deploy()
+
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(f"{name} could not be read, current containers untouched", result.stderr)
+                    self.assertEqual((self.reloads(), self.started(), self.stopped()), ([], [], []))
+                    self.assertNotIn("run --rm migrate", self.docker_log())
+
+    def test_empty_identity_of_a_running_instance_is_not_a_different_image(self):
+        for answer in ("", "echo sairo-be:cut"):
+            with self.subTest(answer=answer):
+                self.reset_run_state()
+                self.split_ready()
+                self.hook('[ "$*" = "inspect --format {{.Config.Image}} {{.Image}} stub-api-alt" ]', f"{answer or ':'}\nexit 0")
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn("could not be read, refusing route change and leaving both running", result.stderr)
+                self.assertEqual(self.stopped(), [])
+                self.assertEqual(self.upstream_port(), "8080")
+
+    def test_empty_list_of_instances_never_reaches_the_migration(self):
+        for disabled, message in (
+            (False, "the existing API slots could not be listed"),
+            (True, "exists while a healthy pair serves"),
+        ):
+            with self.subTest(disabled=disabled):
+                self.reset_run_state()
+                self.split_ready()
+                (self.stub / f"runtime-schema-{NEW_TAG}").write_text("149\n", encoding="utf-8")
+                (self.stub / "flyway-version").write_text("132\n", encoding="utf-8")
+                self.hook('[[ "$*" == *" ps --all --status "* ]]', "exit 0")
+                if disabled:
+                    (self.deploy_dir / "api-deploy-disabled").touch()
+
+                result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("run --rm migrate", self.docker_log())
+                self.assertEqual((self.started(), self.stopped()), ([], []))
+
+    def test_live_port_that_cannot_be_read_replaces_no_instance(self):
+        for split in (True, False):
+            with self.subTest(split=split):
+                self.reset_run_state()
+                self.prepare_managed_nginx(port="8081")
+                self.set_healthy(NEW_TAG, OLD_TAG)
+                self.mark_verified()
+                if split:
+                    self.enable_split()
+                self.upstream_conf().write_text("upstream sairo_api {\n}\n", encoding="utf-8")
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("port could not be read from nginx, current containers untouched", result.stderr)
+                self.assertEqual((self.reloads(), self.started(), self.stopped()), ([], [], []))
+
+    def test_verified_tag_that_cannot_be_read_is_refused_before_migration(self):
+        self.split_ready()
+        self.fail_reading("cat", self.deploy_dir / "last-good-verified", 1)
+
+        result = self.run_deploy()
 
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("last-good-verified could not be read, current containers untouched", result.stderr)
