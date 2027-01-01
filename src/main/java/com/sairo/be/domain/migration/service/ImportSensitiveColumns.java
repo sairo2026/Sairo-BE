@@ -170,7 +170,7 @@ public final class ImportSensitiveColumns {
   }
 
   public static boolean holdsCardNumber(String text) {
-    if (text.length() < 13) {
+    if (!hasDigits(text, 13)) {
       return false;
     }
     String cleaned = text.indexOf(',') < 0 ? text : DIGIT_COMMA.matcher(text).replaceAll("");
@@ -206,7 +206,12 @@ public final class ImportSensitiveColumns {
   public static boolean holdsLabeledSecret(String text) {
     // 이 분기는 모두 문자로 된 표지가 필요하다. 카드·계좌·주민번호 자체 검사는 별도다.
     return text != null
-        && !NUMBER_PUNCTUATION.matcher(text).matches()
+        && (holdsSecretLabel(text) || hasDigits(text, 9))
+        && labeledSecretMatches(text);
+  }
+
+  static boolean labeledSecretMatches(String text) {
+    return !NUMBER_PUNCTUATION.matcher(text).matches()
         && (SECRET_WORD.matcher(text).find()
             || DOOR_CODE.matcher(text).find()
             || LABELED_SECRET.matcher(text).find()
@@ -216,9 +221,54 @@ public final class ImportSensitiveColumns {
             || holdsBankAccount(text));
   }
 
+  static boolean holdsSecretLabel(String text) {
+    for (int i = 1; i < text.length(); i++) {
+      char next = lower(text.charAt(i));
+      boolean label =
+          switch (lower(text.charAt(i - 1))) {
+            case '비' -> next == '밀' || next == '번';
+            case '암' -> next == '호';
+            case '여' -> next == '권';
+            case '도' -> next == '어';
+            case '현' -> next == '관';
+            case '출' -> next == '입';
+            case '대' -> next == '문';
+            case '게' -> next == '이';
+            case '인' -> next == '터';
+            case '키' -> next == '패';
+            case '자' -> next == '동';
+            case '박' -> next == '스';
+            case '열' -> next == '쇠';
+            case '패' -> next == '스';
+            case '카' -> next == '드';
+            case '계' -> next == '좌';
+            case '주' -> next == '민';
+            case 'p' -> next == 'a' || next == 'w' || next == 'i';
+            case 'c' -> next == 'v' || next == 'c' || next == 'k';
+            case 'g' -> next == 'a';
+            case 'r' -> next == 'c' || next == 'y';
+            case 'k' -> next == 'e';
+            case 't' -> next == 'p';
+            case 'o' -> next == 'o';
+            default -> false;
+          };
+      if (label) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static char lower(char value) {
+    return value >= 'A' && value <= 'Z' ? (char) (value + 32) : value;
+  }
+
   public static boolean looksSensitiveText(String field, String text) {
     if (holdsCardNumber(text) || holdsLabeledSecret(text)) {
       return true;
+    }
+    if (!hasDigits(text, 10) && !text.contains(": ")) {
+      return false;
     }
     String cleaned = SensitiveDataDetector.withoutLabeledBusinessNumbers(text);
     for (String line : LINE_BREAK.split(cleaned)) {
@@ -246,13 +296,20 @@ public final class ImportSensitiveColumns {
   }
 
   public static boolean statusHoldsValue(String column, String value) {
+    return statusHoldsValue(column, value, null);
+  }
+
+  static boolean statusHoldsValue(String column, String value, PreviewHeaders headers) {
     return column != null
             && value != null
             && !value.isBlank()
-            && SENSITIVE_HEADER.matcher(column).find()
-            && STATUS_HEADER.matcher(core(column)).find()
+            && (headers == null ? isSensitiveStatus(column) : headers.sensitiveStatus(column))
             && !STATUS_VALUE.matcher(value.strip()).matches()
-        || secretContextHoldsCode(column, value);
+        || secretContextHoldsCode(column, value, headers);
+  }
+
+  private static boolean isSensitiveStatus(String column) {
+    return SENSITIVE_HEADER.matcher(column).find() && STATUS_HEADER.matcher(core(column)).find();
   }
 
   private static String core(String column) {
@@ -269,6 +326,9 @@ public final class ImportSensitiveColumns {
   static final class PreviewHeaders {
     private final Map<String, Boolean> sensitive = new HashMap<>();
     private final Map<String, Boolean> amount = new HashMap<>();
+    private final Map<String, Boolean> sensitiveStatus = new HashMap<>();
+    private final Map<String, Boolean> secretContext = new HashMap<>();
+    private final Map<String, Boolean> account = new HashMap<>();
 
     private boolean sensitive(String column) {
       return sensitive.computeIfAbsent(column, ImportSensitiveColumns::isSensitiveHeader);
@@ -277,6 +337,18 @@ public final class ImportSensitiveColumns {
     private boolean amount(String column) {
       return amount.computeIfAbsent(column, ImportSensitiveColumns::isAmountLike);
     }
+
+    private boolean sensitiveStatus(String column) {
+      return sensitiveStatus.computeIfAbsent(column, ImportSensitiveColumns::isSensitiveStatus);
+    }
+
+    private boolean secretContext(String column) {
+      return secretContext.computeIfAbsent(column, ImportSensitiveColumns::isSecretContext);
+    }
+
+    private boolean account(String column) {
+      return account.computeIfAbsent(column, ImportSensitiveColumns::isAccountNumberHeader);
+    }
   }
 
   public static boolean headerHoldsCode(String column, String value) {
@@ -284,16 +356,23 @@ public final class ImportSensitiveColumns {
   }
 
   static boolean headerHoldsCode(String column, String value, PreviewHeaders headers) {
-    return secretContextHoldsCode(column, value)
-        || accountColumnHoldsNumber(column, value)
+    return secretContextHoldsCode(column, value, headers)
+        || accountColumnHoldsNumber(column, value, headers)
         || (column != null
             && value != null
             && (headers == null ? isSensitiveHeader(column) : headers.sensitive(column))
             && !value.isBlank());
   }
 
-  private static boolean secretContextHoldsCode(String column, String value) {
-    if (column == null || value == null || !SECRET_CONTEXT_HEADER.matcher(column).find()) {
+  private static boolean isSecretContext(String column) {
+    return SECRET_CONTEXT_HEADER.matcher(column).find();
+  }
+
+  private static boolean secretContextHoldsCode(
+      String column, String value, PreviewHeaders headers) {
+    if (column == null
+        || value == null
+        || !(headers == null ? isSecretContext(column) : headers.secretContext(column))) {
       return false;
     }
     if (MODEL_HEADER.matcher(core(column)).find() && !SECRET_WORD_HEADER.matcher(column).find()) {
@@ -418,22 +497,19 @@ public final class ImportSensitiveColumns {
         || holdsLabeledSecret(value)) {
       return true;
     }
-    if (value != null && DATE_BASED_ID.matcher(value.strip()).matches()) {
+    if (value == null || !hasDigits(value, 10) || DATE_BASED_ID.matcher(value.strip()).matches()) {
       return false;
     }
-    if (value != null
-        && CARD_DIGITS.matcher(value.strip()).matches()
-        && passesLuhn(value.strip())) {
+    if (CARD_DIGITS.matcher(value.strip()).matches() && passesLuhn(value.strip())) {
       return true;
     }
-    if (value != null && SEPARATED_DIGITS.matcher(value.strip()).matches()) {
+    if (SEPARATED_DIGITS.matcher(value.strip()).matches()) {
       String digits = DIGIT_SEPARATOR.matcher(value).replaceAll("");
       if (CARD_DIGITS.matcher(digits).matches() && passesLuhn(digits)) {
         return true;
       }
     }
-    boolean separated =
-        value != null && (value.indexOf('-') >= 0 || CONTAINS_WHITESPACE.matcher(value).matches());
+    boolean separated = value.indexOf('-') >= 0 || CONTAINS_WHITESPACE.matcher(value).matches();
     return separated
         && (!ImportTargetFields.isMoney(field)
             || (holdsStrayNumber(value) && !THOUSANDS_GROUPED.matcher(value.strip()).matches()))
@@ -463,6 +539,9 @@ public final class ImportSensitiveColumns {
   }
 
   private static boolean prefixedBusinessId(String value) {
+    if (!hasDigits(value, 8)) {
+      return false;
+    }
     Matcher matcher = PREFIXED_ID.matcher(value);
     if (!matcher.matches()) {
       return false;
@@ -481,10 +560,19 @@ public final class ImportSensitiveColumns {
   }
 
   public static boolean accountColumnHoldsNumber(String column, String value) {
+    return accountColumnHoldsNumber(column, value, null);
+  }
+
+  private static boolean isAccountNumberHeader(String column) {
+    return ACCOUNT_HEADER.matcher(column).find()
+        && !NON_ACCOUNT_NUMBER_HEADER.matcher(core(column)).find();
+  }
+
+  private static boolean accountColumnHoldsNumber(
+      String column, String value, PreviewHeaders headers) {
     return column != null
         && value != null
-        && ACCOUNT_HEADER.matcher(column).find()
-        && !NON_ACCOUNT_NUMBER_HEADER.matcher(core(column)).find()
+        && (headers == null ? isAccountNumberHeader(column) : headers.account(column))
         && !DATE_BASED_ID.matcher(value.strip()).matches()
         && (ACCOUNT_DIGITS.matcher(value.strip()).matches()
             || (value.replaceAll("\\D", "").length() >= 9 && !value.contains("원")));
@@ -535,7 +623,7 @@ public final class ImportSensitiveColumns {
 
   public static boolean looksLikeIdentityNumber(String value) {
     return value != null
-        && value.length() >= 13
+        && hasDigits(value, 13)
         && (SensitiveDataDetector.detectIdentityNumber(value)
             || (value.indexOf('.') >= 0
                 && SensitiveDataDetector.detectIdentityNumber(value.replace('.', '-'))));
@@ -543,11 +631,14 @@ public final class ImportSensitiveColumns {
 
   // SensitiveDataDetector의 숫자 판정은 계좌 10자리, 주민번호 13자리부터다.
   // 아래 치환은 숫자를 늘리지 않는다. 짧은 비밀 값과 표지 검사는 이 조건을 적용하지 않는다.
-  private static boolean hasTenDigits(String value) {
+  private static boolean hasDigits(String value, int required) {
+    if (value.length() < required) {
+      return false;
+    }
     int digits = 0;
     for (int i = 0; i < value.length(); i++) {
       char c = value.charAt(i);
-      if (c >= '0' && c <= '9' && ++digits == 10) {
+      if (c >= '0' && c <= '9' && ++digits == required) {
         return true;
       }
     }
@@ -555,7 +646,7 @@ public final class ImportSensitiveColumns {
   }
 
   public static boolean looksSensitive(String column, String value) {
-    if (value == null || value.length() < 10 || !hasTenDigits(value)) {
+    if (value == null || !hasDigits(value, 10) || SensitiveDataDetector.isDomesticPhone(value)) {
       return false;
     }
     if (looksLikeIdentityNumber(value)) {
