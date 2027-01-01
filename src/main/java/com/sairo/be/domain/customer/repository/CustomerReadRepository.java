@@ -309,7 +309,8 @@ public class CustomerReadRepository {
       LocalDate periodEndDate,
       int candidatePropertyCount) {}
 
-  public record TaskRow(long taskId, String title, LocalDate dueDate, String status) {}
+  public record TaskRow(
+      long taskId, String title, LocalDate dueDate, String status, String taskKind) {}
 
   public record DuplicateRow(
       long customerId,
@@ -1967,8 +1968,9 @@ public class CustomerReadRepository {
     }
     return jdbcClient
         .sql(
-            "SELECT t.id, t.title, t.due_date, t.status FROM task t WHERE t.related_customer_id IN"
-                + " (:ids) AND t.office_id = :officeId AND t.status <> 'CANCELLED'"
+            "SELECT t.id, t.title, t.due_date, t.status, t.task_kind FROM task t WHERE"
+                + " t.related_customer_id IN (:ids) AND t.office_id = :officeId AND t.status <>"
+                + " 'CANCELLED'"
                 + SharedTaskVisibility.condition(sharedViewer)
                 + " ORDER BY t.due_date, t.id")
         .params(params)
@@ -1978,7 +1980,8 @@ public class CustomerReadRepository {
                     rs.getLong(1),
                     rs.getString(2),
                     rs.getObject(3, LocalDate.class),
-                    rs.getString(4)))
+                    rs.getString(4),
+                    rs.getString(5)))
         .list();
   }
 
