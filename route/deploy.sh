@@ -166,6 +166,7 @@ OPEN_TRANSACTION_SECONDS=3
 NGINX_RELOAD_SECONDS=35
 NGINX_CHANGE_SECONDS=210
 STOP_COMMAND_SECONDS="${STOP_COMMAND_SECONDS:-160}"
+START_COMMAND_SECONDS="${START_COMMAND_SECONDS:-300}"
 STOP_CONFIRM_SECONDS=180
 MIGRATION_LIMIT_SECONDS=1200
 WAIT_QUERY_LIMIT_SECONDS=30
@@ -243,7 +244,7 @@ fi
 prune_old_images() {
   local keep=" $* "
   local in_use tag
-  in_use=$(docker ps -a --format '{{.Image}}' 2>/dev/null || true)
+  in_use=$(timeout -k 5 30 docker ps -a --format '{{.Image}}' 2>/dev/null || true)
   while IFS= read -r tag; do
     [[ "${tag}" =~ ^[0-9a-f]{40}$ ]] || continue
     [[ "${keep}" == *" ${tag} "* ]] && continue
@@ -251,10 +252,10 @@ prune_old_images() {
       continue
     fi
     echo "[deploy] removing old image ${tag}"
-    docker rmi "${ECR_REPOSITORY_URI}:${tag}" >/dev/null 2>&1 \
+    timeout -k 5 120 docker rmi "${ECR_REPOSITORY_URI}:${tag}" >/dev/null 2>&1 \
       || echo "[deploy] could not remove image ${tag}, skipping" >&2
-  done < <(docker image ls "${ECR_REPOSITORY_URI}" --format '{{.Tag}}' 2>/dev/null || true)
-  docker image prune -f >/dev/null 2>&1 || true
+  done < <(timeout -k 5 30 docker image ls "${ECR_REPOSITORY_URI}" --format '{{.Tag}}' 2>/dev/null || true)
+  timeout -k 5 120 docker image prune -f >/dev/null 2>&1 || true
   return 0
 }
 
@@ -1060,8 +1061,8 @@ pull_migrate_image() {
 
 image_has_consent_rule() {
   local label
-  label="$(docker image inspect --format "{{index .Config.Labels \"${CONSENT_RULE_LABEL}\"}}" \
-    "${ECR_REPOSITORY_URI}:$1" 2>/dev/null || true)"
+  label="$(timeout -k 2 10 docker image inspect --format "{{index .Config.Labels \"${CONSENT_RULE_LABEL}\"}}" \
+    "${ECR_REPOSITORY_URI}:$1" 2>/dev/null)" || return 1
   [ "${label}" = "${CONSENT_RULE_VALUE}" ]
 }
 
@@ -1117,8 +1118,8 @@ contract_switches_allow() {
 
 launch_gate_allows() {
   local tag="$1" label
-  label="$(docker image inspect --format "{{index .Config.Labels \"${LAUNCH_GATE_LABEL}\"}}" \
-    "${ECR_REPOSITORY_URI}:${tag}" 2>/dev/null || true)"
+  label="$(timeout -k 2 10 docker image inspect --format "{{index .Config.Labels \"${LAUNCH_GATE_LABEL}\"}}" \
+    "${ECR_REPOSITORY_URI}:${tag}" 2>/dev/null)" || label=""
   if [ "${label}" != "${LAUNCH_GATE_VALUE}" ]; then
     echo "[deploy] ${tag} cannot enforce the external launch gates" >&2
     return 1
@@ -1127,8 +1128,8 @@ launch_gate_allows() {
 
 db_split_allows() {
   local tag="$1" label
-  label="$(docker image inspect --format "{{index .Config.Labels \"${DB_SPLIT_LABEL}\"}}" \
-    "${ECR_REPOSITORY_URI}:${tag}" 2>/dev/null || true)"
+  label="$(timeout -k 2 10 docker image inspect --format "{{index .Config.Labels \"${DB_SPLIT_LABEL}\"}}" \
+    "${ECR_REPOSITORY_URI}:${tag}" 2>/dev/null)" || label=""
   if [ "${label}" != "${DB_SPLIT_VALUE}" ]; then
     echo "[deploy] ${tag} cannot run the separated member and operator database runtimes" >&2
     return 1
@@ -1137,7 +1138,7 @@ db_split_allows() {
 
 runtime_schema_through() {
   local label
-  if ! label="$(docker image inspect --format '{{index .Config.Labels "agency.sairo.runtime-schema-through"}}' \
+  if ! label="$(timeout -k 2 10 docker image inspect --format '{{index .Config.Labels "agency.sairo.runtime-schema-through"}}' \
     "${ECR_REPOSITORY_URI}:$1" 2>/dev/null)"; then
     echo "[deploy] the runtime schema version of $1 could not be read" >&2
     return 1
@@ -1474,12 +1475,12 @@ run_migration() {
 
 compose_run() {
   IMAGE_TAG="${IMAGE_TAG}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
-    docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" "$@"
+    timeout -k 5 30 docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" "$@"
 }
 
 deploy_tag() {
   local tag="$1"
-  local service="$2"
+  local service="$2" status=0
   echo "[deploy] pulling ${tag} for ${service}"
   IMAGE_TAG="${tag}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
     timeout -k 5s 600s docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" pull "${service}"
@@ -1488,7 +1489,13 @@ deploy_tag() {
   fi
   echo "[deploy] starting ${tag} as ${service}"
   IMAGE_TAG="${tag}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
-    docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" up -d "${service}"
+    timeout -k 5 "${START_COMMAND_SECONDS}" docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" up -d "${service}" \
+    || status=$?
+  if { [ "${status}" -eq 124 ] || [ "${status}" -eq 137 ]; } && split_overlap_requested; then
+    PAIR_UNREAD=true
+    echo "[deploy] ACTION REQUIRED: the start of ${service} was not confirmed in ${START_COMMAND_SECONDS}s and may still finish, no instance is stopped" >&2
+  fi
+  return "${status}"
 }
 
 SPLIT_RELEASE_DIGEST=""
@@ -1570,7 +1577,7 @@ check_slot_health() {
     -w '\n%{response_code}' "http://127.0.0.1:${port}${path}" 2>/dev/null)" || return 1
   [[ "${result}" == *$'\n200' ]] || return 1
   jq -se 'length == 1 and .[0].status == "UP"' \
-    >/dev/null 2>&1 <<<"${result%$'\n200'}"
+    >/dev/null 2>&1 <<<"${result%$'\n200'}" || return 1
 }
 
 wait_for_healthy() {
@@ -2701,7 +2708,12 @@ split_preflight() {
     echo "[deploy] the routed instances could not be read, no waiting instance is stopped" >&2
     return 1
   fi
-  [ "${status}" -eq 0 ] || CONFIRMED_PAIR=""
+  if [ "${status}" -ne 0 ]; then
+    CONFIRMED_PAIR=""
+  elif [ "${ROUTE_BROKEN}" = "true" ]; then
+    ROUTE_BROKEN=false
+    echo "[deploy] the routed pair is complete again, the runtimes are replaced one after the other"
+  fi
   retire_service "$(other_port "${member_port}")" "${idle_member}" || return $?
   retire_service "${idle_ops_port}" "${idle_ops}" || return $?
   needed=$((OPS_OVERLAP_MIN_AVAILABLE_MB + SPLIT_OVERLAP_MIN_AVAILABLE_MB))
@@ -2913,6 +2925,7 @@ split_flow() {
         echo "[deploy] ACTION REQUIRED: ${ACTIVE_SERVICE} and ${OPS_ACTIVE_SERVICE} could not be read, the route is unchanged and ${OPS_TARGET_SERVICE} is left running without traffic" >&2
         exit 3
       fi
+      ROUTE_BROKEN=false
       [ "${status}" -eq 0 ] || ROUTE_BROKEN=true
       if ! verify_split_slot "${OPS_TARGET_SERVICE}" operator-ready \
         || { [ "${ROUTE_BROKEN}" != "true" ] && ! record_earlier_pair "${pair}"; } \
@@ -3093,6 +3106,9 @@ split_flow() {
     exit 0
   fi
 
+  if [ "${PAIR_UNREAD}" = "true" ]; then
+    exit 3
+  fi
   echo "[deploy] health check failed for ${IMAGE_TAG}"
   if [ "${USE_BLUE_GREEN}" = "true" ]; then
     echo "[deploy] ${IMAGE_TAG} never became ready, ${ACTIVE_SERVICE} keeps serving the previous version" >&2
