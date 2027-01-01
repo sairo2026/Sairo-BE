@@ -35,6 +35,7 @@ public final class AuthMapper {
         rejection(judgement),
         display(judgement.graceUntil()),
         display(judgement.returnPeriodEndsAt()),
+        overdueReason(judgement),
         judgement.restrictionReason(),
         judgement.removalReason());
   }
@@ -57,6 +58,7 @@ public final class AuthMapper {
         rejection(judgement),
         display(judgement.graceUntil()),
         display(judgement.returnPeriodEndsAt()),
+        overdueReason(judgement),
         judgement.restrictionReason(),
         judgement.removalReason(),
         reconsentRequired,
@@ -122,6 +124,10 @@ public final class AuthMapper {
         ? null
         : new UnresolvedRejectionResponse(
             judgement.unresolvedRejection().type(), judgement.unresolvedRejection().reason());
+  }
+
+  private static String overdueReason(AccessJudgement judgement) {
+    return judgement.overdueReason() == null ? null : judgement.overdueReason().name();
   }
 
   private static OffsetDateTime display(Instant instant) {

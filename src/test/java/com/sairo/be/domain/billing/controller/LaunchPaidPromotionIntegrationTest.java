@@ -13,7 +13,10 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.auth.mapper.AuthMapper;
 import com.sairo.be.domain.auth.repository.TermsAgreementRepository;
+import com.sairo.be.domain.auth.service.AccessContextService;
+import com.sairo.be.domain.auth.service.AccessJudgement;
 import com.sairo.be.domain.billing.dto.WithdrawalOriginals.RetentionClass;
 import com.sairo.be.domain.billing.dto.WithdrawalOriginals.Source;
 import com.sairo.be.domain.billing.dto.request.FirstPaymentRequest;
@@ -228,6 +231,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   @Autowired private OperatorRegistrationReviewService registrations;
   @Autowired private OfficeRevocationService revocations;
   @Autowired private AuthSuspensionService suspensions;
+  @Autowired private AccessContextService accessContext;
   @MockitoSpyBean private RefundSubscriptionEndService subscriptionEnds;
 
   @Autowired
@@ -3105,6 +3109,49 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
                     + " ('UNBILLED', 'FAILED', 'PROCESSING', 'VERIFYING')",
                 office.officeId()))
         .isZero();
+  }
+
+  @Test
+  void aSubscriptionEndedByAFullRefundIsNotShownAsUnpaid() throws Exception {
+    Owner office = paidOffice();
+    long refundId =
+        requestRefund(office, firstInvoiceId(office), RefundReasonCode.FIRST_PAYMENT_FULL_REFUND);
+    approveRefund(refundId, null, null);
+    executeRefund(refundId);
+
+    mockMvc
+        .perform(get("/api/auth/context").cookie(office.session()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.accessCondition").value("PAYMENT_OVERDUE"))
+        .andExpect(jsonPath("$.overdueReason").value("SUBSCRIPTION_ENDED"));
+    assertEndedWithoutAnythingToPay(office);
+  }
+
+  @Test
+  void aSubscriptionEndedByItsCancellationIsNotShownAsUnpaid() throws Exception {
+    Owner office = paidOffice();
+    MockHttpSession session = new MockHttpSession();
+    stepUpState.grant(session);
+    var cancellation = cancellationService.cancel(office.principal(), session);
+    offsetClock.advanceTo(cancellation.effectiveAt().toInstant().plusSeconds(30));
+    billingJob.runRenewals(offsetClock.instant());
+
+    assertEndedWithoutAnythingToPay(office);
+  }
+
+  private void assertEndedWithoutAnythingToPay(Owner office) {
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
+    assertThat(billingQueries.outstandingAmount(office.officeId())).isZero();
+    AccessJudgement judged = accessContext.judge(office.owner().user().getId());
+    for (Object response :
+        List.of(
+            AuthMapper.toAccessCondition(judged),
+            AuthMapper.toAuthContext(judged, null, false, false))) {
+      JsonNode body = objectMapper.valueToTree(response);
+      assertThat(body.path("accessCondition").asString()).isEqualTo("PAYMENT_OVERDUE");
+      assertThat(body.path("overdueReason").asString()).isEqualTo("SUBSCRIPTION_ENDED");
+      assertThat(body.path("returnPeriodEndsAt").asString()).isNotBlank();
+    }
   }
 
   @Test

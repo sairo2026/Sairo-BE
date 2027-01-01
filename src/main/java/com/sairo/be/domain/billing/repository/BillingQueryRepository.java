@@ -863,6 +863,68 @@ public class BillingQueryRepository {
     return sum;
   }
 
+  public static final String OVERDUE_STATE =
+      """
+      SELECT CASE
+               WHEN s.status NOT IN ('PAST_DUE_RESTRICTED', 'ENDED') THEN 'UNDETERMINED'
+               WHEN EXISTS (
+                        SELECT 1 FROM billing_invoice i
+                         WHERE i.subscription_id = s.id AND i.invoice_kind = 'SUBSCRIPTION'
+                           AND i.status IN ('PROCESSING', 'VERIFYING'))
+                 THEN 'UNDETERMINED'
+               WHEN EXISTS (
+                        SELECT 1 FROM billing_invoice i
+                          JOIN billing_charge_attempt a ON a.invoice_id = i.id
+                         WHERE i.subscription_id = s.id AND i.invoice_kind = 'SUBSCRIPTION'
+                           AND a.result <> 'SUCCESS'
+                           AND (a.result = 'VERIFYING'
+                                OR (a.result = 'FAILED' AND i.status IN ('FAILED', 'CANCELLED')
+                                    AND COALESCE(a.failure_reason, '') NOT IN (:closed))))
+                 THEN 'UNDETERMINED'
+               WHEN EXISTS (
+                        SELECT 1 FROM billing_invoice i
+                          JOIN billing_charge_attempt a ON a.invoice_id = i.id
+                         WHERE i.subscription_id = s.id AND i.invoice_kind = 'SUBSCRIPTION'
+                           AND a.result <> 'SUCCESS')
+                    AND EXISTS (
+                        SELECT 1 FROM billing_reconciliation_entry e
+                         WHERE e.status = 'PG_ONLY' AND e.resolved_at IS NULL
+                           AND e.refund_request_id IS NULL
+                           AND e.pg_order_id = ANY (ARRAY(
+                               SELECT a.pg_order_id FROM billing_invoice i
+                                 JOIN billing_charge_attempt a ON a.invoice_id = i.id
+                                WHERE i.subscription_id = s.id
+                                  AND i.invoice_kind = 'SUBSCRIPTION'
+                                  AND a.result <> 'SUCCESS')))
+                 THEN 'UNDETERMINED'
+               WHEN EXISTS (
+                        SELECT 1 FROM billing_invoice i
+                         WHERE i.subscription_id = s.id AND i.invoice_kind = 'SUBSCRIPTION'
+                           AND i.amount > 0 AND i.status IN ('UNBILLED', 'FAILED')
+                           AND i.due_at <= :now)
+                 THEN 'UNPAID'
+               WHEN s.status = 'ENDED' THEN 'ENDED'
+               ELSE 'UNDETERMINED'
+             END
+        FROM subscription s
+       WHERE s.office_id = :officeId
+      """;
+
+  public String overdueState(long officeId, Instant now) {
+    jdbcClient
+        .sql("SELECT set_config('statement_timeout', '1000', true)")
+        .query(String.class)
+        .single();
+    return jdbcClient
+        .sql(OVERDUE_STATE)
+        .param("officeId", officeId)
+        .param("now", Timestamp.from(now))
+        .param("closed", FailureCategories.confirmedDeclineCodes())
+        .query(String.class)
+        .optional()
+        .orElse("UNDETERMINED");
+  }
+
   public boolean hasInProgressPayment(long officeId) {
     return hasInProgressInvoice(officeId) || new HeldChargeOrders(jdbcClient).onOffice(officeId);
   }
