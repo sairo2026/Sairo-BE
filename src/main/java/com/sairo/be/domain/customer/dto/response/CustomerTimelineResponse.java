@@ -35,8 +35,8 @@ public record CustomerTimelineResponse(
       @Schema(nullable = true) String subjectName,
       @Schema(
               nullable = true,
-              allowableValues = {"RECONTACT"},
-              description = "TASK_CREATED, TASK_DONE에서 업무의 종류")
+              allowableValues = {"RECONTACT", "SITE_VISIT"},
+              description = "TASK_CREATED, TASK_DONE에서 업무의 종류. SITE_VISIT은 기능이 켜진 때만")
           String taskKind,
       @Schema(
               nullable = true,

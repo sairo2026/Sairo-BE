@@ -18,8 +18,12 @@ BEGIN
         RAISE EXCEPTION 'V154 records exist, preserve the schema';
     END IF;
 END $$;
-DROP INDEX public.ix_task_office_importance_todo;
+DROP TRIGGER customer_consultation_revision_contact_method ON public.customer_consultation_revision;
+DROP FUNCTION public.sairo_consultation_revision_contact_method();
+DROP INDEX public.ix_task_office_marked_todo;
 DROP INDEX public.ix_task_office_recontact_todo;
+DROP INDEX public.ix_task_assignee_marked_todo;
+DROP INDEX public.ix_task_customer_recontact_todo;
 ALTER TABLE public.task DROP COLUMN task_kind, DROP COLUMN importance;
 ALTER TABLE public.customer_consultation DROP COLUMN contact_method;
 ALTER TABLE public.customer_consultation_revision DROP COLUMN previous_contact_method;

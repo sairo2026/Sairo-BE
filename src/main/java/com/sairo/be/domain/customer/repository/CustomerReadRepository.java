@@ -1720,12 +1720,13 @@ public class CustomerReadRepository {
                 + "SELECT c.id, (SELECT max(k.occurred_at) FROM closure cl CROSS JOIN LATERAL"
                 + " (SELECT x.occurred_at FROM customer_consultation x WHERE x.customer_id ="
                 + " cl.member_id ORDER BY x.occurred_at DESC, x.id DESC LIMIT 1) k WHERE"
-                + " cl.root_id = c.id) AS last_contact, (SELECT min(t.due_date) FROM closure cl"
-                + " JOIN task t ON t.related_customer_id = cl.member_id AND t.office_id ="
-                + " :officeId WHERE cl.root_id = c.id AND t.task_kind = 'RECONTACT' AND t.status ="
-                + " 'TODO'"
+                + " cl.root_id = c.id) AS last_contact, (SELECT min(n.due_date) FROM closure cl"
+                + " CROSS JOIN LATERAL (SELECT t.due_date FROM task t WHERE t.related_customer_id ="
+                + " cl.member_id AND t.office_id = :officeId AND t.task_kind = 'RECONTACT' AND"
+                + " t.status = 'TODO'"
                 + SharedTaskVisibility.condition(sharedViewer)
-                + ") AS next_contact FROM customer c WHERE c.id IN (:ids)")
+                + " ORDER BY t.due_date LIMIT 1) n WHERE cl.root_id = c.id) AS next_contact FROM"
+                + " customer c WHERE c.id IN (:ids)")
         .params(params)
         .query(
             (rs, rowNum) -> {

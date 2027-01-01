@@ -776,6 +776,59 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(body.at("/priority/0/title").asString()).isEqualTo("종일 업무");
   }
 
+  private long read(String index) {
+    return jdbcTemplate.queryForObject(
+        "SELECT pg_stat_get_xact_tuples_returned(CAST(? AS regclass))", Long.class, index);
+  }
+
+  @Test
+  void 남이_맡은_중요_업무와_재연락이_많아도_내_담당_보기는_내_것만_찾는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long office = owner.office().getId();
+    long customer = insertCustomer(office, owner.membership().getId(), "고객");
+    jdbcTemplate.update(
+        "INSERT INTO task (office_id, title, assignee_membership_id, due_date, related_customer_id,"
+            + " task_kind, importance) SELECT ?, '남의 업무', ?, CAST(? AS date) - n % 300, ?,"
+            + " CASE WHEN n % 2 = 0 THEN 'RECONTACT' END, 1 + n % 2 FROM generate_series(1, 6000)"
+            + " n",
+        office, owner.membership().getId(), today, customer);
+    recontact(agent, customer, "내 전화", today);
+    task(agent, "내 중요 업무", today);
+    jdbcTemplate.update("UPDATE task SET importance = 1 WHERE title = '내 중요 업무'");
+    long me = agent.membership().getId();
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              jdbcTemplate.execute("ANALYZE task");
+              List<String> titles =
+                  overviews
+                      .rows(
+                          office,
+                          me,
+                          me,
+                          false,
+                          me,
+                          today,
+                          TimeRules.startOfDisplayDay(today),
+                          TimeRules.endOfDisplayDayExclusive(today),
+                          Instant.now(),
+                          new HomeOverviewRepository.Limits(21, 11, 11, 11))
+                      .stream()
+                      .filter(
+                          row ->
+                              row.section() == HomeOverviewRepository.Section.RECONTACT
+                                  || row.section() == HomeOverviewRepository.Section.HIGH)
+                      .map(HomeOverviewRepository.Row::title)
+                      .toList();
+              assertThat(titles).containsExactlyInAnyOrder("내 전화", "내 중요 업무");
+              assertThat(read("ix_task_office_marked_todo")).isZero();
+              assertThat(read("ix_task_office_recontact_todo")).isZero();
+              assertThat(read("ix_task_assignee_marked_todo")).isBetween(2L, 10L);
+            });
+  }
+
   @Test
   void 중요한_업무는_지난_업무보다_먼저_나오고_한_번만_보인다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);

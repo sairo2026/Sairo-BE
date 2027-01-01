@@ -9,17 +9,24 @@ import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.TableReads;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
 class TaskSliceIntegrationTest extends CustomerIntegrationTestBase {
 
   private static final String URL = "/api/tasks/slice";
+
+  @Autowired private PlatformTransactionManager transactions;
 
   private void tasks(TestData.Staff staff, int count) {
     jdbcTemplate.update(
@@ -132,8 +139,8 @@ class TaskSliceIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(all("importance,desc", cookie)).hasSize(60).containsExactlyElementsOf(expected);
     for (String body :
         List.of(
-            "{\"criteria\":{},\"sort\":\"importance,asc\"}",
-            "{\"criteria\":{},\"sort\":\"importance\"}")) {
+            "{\"criteria\":{\"status\":\"TODO\"},\"sort\":\"importance,asc\"}",
+            "{\"criteria\":{\"status\":\"TODO\"},\"sort\":\"importance\"}")) {
       assertFieldError(mockMvc.perform(jsonPostAs(URL, body, cookie)), "sort", "NOT_ALLOWED");
     }
     for (String cursor : List.of("A.2027-01-01.0.1", "I4.2027-01-01.0.1", "I.2027-01-01.0.1")) {
@@ -141,10 +148,63 @@ class TaskSliceIntegrationTest extends CustomerIntegrationTestBase {
           mockMvc.perform(
               jsonPostAs(
                   URL,
-                  "{\"criteria\":{},\"sort\":\"importance,desc\",\"cursor\":\"" + cursor + "\"}",
+                  "{\"criteria\":{\"status\":\"TODO\"},\"sort\":\"importance,desc\",\"cursor\":\""
+                      + cursor
+                      + "\"}",
                   cookie)),
           "cursor",
           "INVALID_FORMAT");
+    }
+  }
+
+  @Test
+  void 끝난_업무와_보통_업무가_많아도_중요도_순서는_한_쪽만큼만_읽는다() {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    tasks(owner, 20_000);
+    jdbcTemplate.update(
+        "UPDATE task SET status = 'DONE', completed_at = now(), importance = 1 + id % 3 WHERE"
+            + " id % 2 = 0");
+    jdbcTemplate.update("UPDATE task SET importance = 1 WHERE id % 1000 = 1");
+    jdbcTemplate.update("UPDATE task SET importance = 3 WHERE id % 1000 = 3");
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              jdbcTemplate.execute("ANALYZE task");
+              for (var page :
+                  Map.of("null", 25, "\"I2.2027-06-01.0.1\"", 25, "\"I3.2027-01-01.0.1\"", 20)
+                      .entrySet()) {
+                var reads =
+                    TableReads.of(
+                        jdbcTemplate,
+                        () ->
+                            assertThat(important(page.getKey(), cookie)).hasSize(page.getValue()));
+                assertThat(reads.scans().get("task")).as("%s %s", page, reads).isZero();
+                assertThat(reads.rows().get("task"))
+                    .as("%s %s", page, reads)
+                    .isLessThanOrEqualTo(200);
+              }
+            });
+  }
+
+  private JsonNode important(String cursor, Cookie cookie) {
+    try {
+      return AuthFlowSupport.json(
+              mockMvc
+                  .perform(
+                      jsonPostAs(
+                          URL,
+                          "{\"criteria\":{\"status\":\"TODO\"},\"sort\":\"importance,desc\","
+                              + "\"size\":25,\"cursor\":"
+                              + cursor
+                              + "}",
+                          cookie))
+                  .andExpect(status().isOk())
+                  .andReturn())
+          .get("items");
+    } catch (Exception e) {
+      throw new IllegalStateException(e);
     }
   }
 
