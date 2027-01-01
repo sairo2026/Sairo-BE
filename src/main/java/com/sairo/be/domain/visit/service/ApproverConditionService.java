@@ -347,6 +347,7 @@ public class ApproverConditionService {
       Long approvalId,
       Parsed parsed,
       boolean impactAcknowledged,
+      boolean keepSameContent,
       ApproverLinkNoticeProvider.Notice notice,
       GuestLinkConsentService.Verified consent) {
     if (!profileRepository.isLinked(profileId, approvalId)) {
@@ -379,6 +380,7 @@ public class ApproverConditionService {
     Optional<VisitApproverCondition> saved =
         conditionRepository
             .findFirstByApprovalIdAndStatus(approvalId, ConditionStatus.ACTIVE)
+            .filter(current -> keepSameContent)
             .filter(current -> profileId.equals(current.getEnteredByProfileId()))
             .filter(current -> sameContent(current, parsed.spec()))
             .filter(current -> acknowledged(approval, current, notice, consent));

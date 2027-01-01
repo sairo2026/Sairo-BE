@@ -65,6 +65,11 @@ public final class LockProbe {
     lock(table, id, "");
   }
 
+  public void lockRowReferable(String table, long id) {
+    jdbcTemplate.queryForObject(
+        "SELECT id FROM " + table + " WHERE id = ? FOR NO KEY UPDATE", Long.class, id);
+  }
+
   public void requireReferable(String table, long id) {
     jdbcTemplate.queryForObject(
         "SELECT id FROM " + table + " WHERE id = ? FOR KEY SHARE NOWAIT", Long.class, id);
