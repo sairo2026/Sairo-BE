@@ -293,7 +293,7 @@ jobs:
       - name: Stop a diagnostic early on a CPU that is not requested
         if: ${{ !inputs.enforce_overlap_slo }}
         env:
-          WANTED_CPUS: "6975P-C|7763"
+          WANTED_CPUS: "."
         run: |
           model="$(lscpu | sed -n 's/^Model name: *//p')"
           mkdir -p publish
