@@ -76,6 +76,10 @@ public class BillingInvoice {
   @Column(name = "paid_at")
   private Instant paidAt;
 
+  @Getter(AccessLevel.NONE)
+  @Column(name = "service_period_end", insertable = false, updatable = false)
+  private Instant servicePeriodEnd;
+
   @Column(name = "next_retry_at")
   private Instant nextRetryAt;
 
@@ -138,6 +142,14 @@ public class BillingInvoice {
     this.status = InvoiceStatus.PAID;
     this.paidAt = now;
     this.nextRetryAt = null;
+  }
+
+  public Instant paidPeriodStart() {
+    return servicePeriodEnd == null ? billingPeriodStart : paidAt;
+  }
+
+  public Instant paidPeriodEnd() {
+    return servicePeriodEnd == null ? billingPeriodEnd : servicePeriodEnd;
   }
 
   public void markFailed(Instant retryAt) {

@@ -158,12 +158,10 @@ public class LateApprovalRefunds {
   }
 
   private static Long periodSeconds(BillingInvoice invoice) {
-    if (invoice.getBillingPeriodStart() == null) {
+    if (invoice.paidPeriodStart() == null) {
       return null;
     }
-    long seconds =
-        Duration.between(invoice.getBillingPeriodStart(), invoice.getBillingPeriodEnd())
-            .toSeconds();
+    long seconds = Duration.between(invoice.paidPeriodStart(), invoice.paidPeriodEnd()).toSeconds();
     return seconds > 0 ? seconds : null;
   }
 }

@@ -13,10 +13,12 @@ import com.sairo.be.domain.auth.entity.AccessCondition;
 import com.sairo.be.domain.auth.service.AccessContextService;
 import com.sairo.be.domain.auth.service.OfficeWriteRestrictionJudge;
 import com.sairo.be.domain.billing.dto.request.FirstPaymentRequest;
+import com.sairo.be.domain.billing.entity.RefundReasonCode;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionRepository;
 import com.sairo.be.domain.billing.service.BillingChargeService;
 import com.sairo.be.domain.billing.service.BillingJobService;
+import com.sairo.be.domain.billing.service.BillingPeriods;
 import com.sairo.be.domain.billing.service.BillingReconciliationService;
 import com.sairo.be.domain.billing.service.ConsentWithdrawals;
 import com.sairo.be.domain.billing.service.DirectPaymentService;
@@ -45,6 +47,7 @@ import com.sairo.be.domain.billing.service.LaunchPromotionPolicy;
 import com.sairo.be.domain.billing.service.LiveChargingGuard;
 import com.sairo.be.domain.billing.service.PlanNoticeJobService;
 import com.sairo.be.domain.billing.service.ReconciliationAlertService;
+import com.sairo.be.domain.billing.service.RemainingPeriodRefunds;
 import com.sairo.be.domain.billing.service.SubscriptionAllocationService;
 import com.sairo.be.domain.billing.service.SubscriptionAllocationService.VerificationFacts;
 import com.sairo.be.domain.billing.service.SubscriptionCurrentService;
@@ -81,6 +84,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -226,6 +230,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   @Autowired private AccessContextService accessContext;
   @Autowired private OfficeWriteRestrictionJudge writeRestriction;
   @Autowired private TransactionTemplate transactionTemplate;
+  @Autowired private RemainingPeriodRefunds remainingPeriodRefunds;
 
   @Autowired
   @Qualifier("billingKeyCipher") private TextCipher billingKeyCipher;
@@ -1961,6 +1966,102 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
                 "SELECT count(*) FROM incident_log WHERE title LIKE ? AND status = 'DETECTED'",
                 "%LATE_FIRST_PAYMENT_RENEWAL_STOPPED:subscription:" + office.subscriptionId()))
         .isEqualTo(open ? 1 : 0);
+  }
+
+  @ParameterizedTest
+  @CsvSource({"true,38991", "false,38676"})
+  void theRefundUsesTheRecordedServicePeriodAndOtherwiseTheInvoicePeriod(
+      boolean recorded, long expected) {
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    Instant issued = Instant.parse("2027-03-03T09:00:00+09:00");
+    clock.pin(issued);
+    decline(() -> pay(principal), "REJECT_CARD_COMPANY");
+    Instant approved = issued.plus(Duration.ofHours(6));
+    clock.pin(approved);
+    pay(principal);
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
+    assertThat(count("SELECT count(*) FROM billing_invoice WHERE service_period_end IS NULL"))
+        .isEqualTo(1);
+    if (recorded) {
+      recordServicePeriodFrom(office, approved);
+    }
+    Instant endedAt = approved.plus(Duration.ofMinutes(10));
+    clock.pin(endedAt);
+
+    transactionTemplate.executeWithoutResult(
+        status ->
+            remainingPeriodRefunds.request(
+                subscriptionRepository.findById(office.subscriptionId()).orElseThrow(),
+                endedAt,
+                RefundReasonCode.CANCELLATION));
+
+    assertThat(count("SELECT refund_amount FROM refund_request")).isEqualTo(expected);
+  }
+
+  @Test
+  void aRenewalStoppedByARecordedLateApprovalStaysStoppedAndKeepsItsAlert() {
+    Office office = readyToPay();
+    Instant approved = clock.instant().truncatedTo(ChronoUnit.MICROS).plusSeconds(5);
+    approvedAfter(office, Duration.ofDays(2));
+    recordServicePeriodFrom(office, approved);
+    List<MailMessage> mails = new ArrayList<>();
+    ReconciliationAlertService alerts = alertsMailing(mails::add);
+
+    alerts.scan(clock.instant());
+    long incident = onlyStoppedIncident(office, "DETECTED");
+    alerts.scan(clock.instant().plus(Duration.ofHours(1)));
+    assertThat(onlyStoppedIncident(office, "DETECTED")).isEqualTo(incident);
+    assertThat(mails).noneMatch(mail -> mail.subject().contains("복구"));
+
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(60));
+    billingJob.runRenewals(clock.instant());
+    alerts.scan(clock.instant());
+
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(onlyStoppedIncident(office, "DETECTED")).isEqualTo(incident);
+  }
+
+  @Test
+  void aRecordedServicePeriodRenewsOnceAtItsEndWithoutALateAlert() {
+    Office office = readyToPay();
+    pay(office.principal());
+    Instant approved = clock.instant().truncatedTo(ChronoUnit.MICROS).plusSeconds(5);
+    recordServicePeriodFrom(office, approved);
+    Instant recordedEnd = currentPeriodEnd(office);
+    assertThat(recordedEnd).isEqualTo(BillingPeriods.boundary(approved, 1));
+
+    clock.runFrom(recordedEnd.minusSeconds(60));
+    billingJob.runRenewals(clock.instant());
+    assertRenewalStoppedAlert(office, false);
+    assertThat(paymentGateway.charges()).hasSize(1);
+    clock.runFrom(recordedEnd.plusSeconds(60));
+    billingJob.runRenewals(clock.instant());
+    billingJob.runRenewals(clock.instant());
+
+    assertThat(paymentGateway.charges()).hasSize(2);
+    assertThat(currentPeriodEnd(office)).isEqualTo(BillingPeriods.boundary(approved, 2));
+    assertRenewalStoppedAlert(office, false);
+  }
+
+  private void recordServicePeriodFrom(Office office, Instant approved) {
+    Timestamp start = Timestamp.from(approved);
+    Timestamp end = Timestamp.from(BillingPeriods.boundary(approved, 1));
+    withoutTrigger(
+        "billing_invoice",
+        "USER",
+        () ->
+            jdbcTemplate.update(
+                "UPDATE billing_invoice SET paid_at = ?, service_period_end = ? WHERE status = 'PAID'",
+                start,
+                end));
+    jdbcTemplate.update(
+        "UPDATE subscription SET current_period_start = ?, current_period_end = ?,"
+            + " cycle_anchor_at = ? WHERE id = ?",
+        start,
+        end,
+        start,
+        office.subscriptionId());
   }
 
   @Test
