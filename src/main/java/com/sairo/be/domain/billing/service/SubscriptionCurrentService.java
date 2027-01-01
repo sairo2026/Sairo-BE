@@ -261,9 +261,7 @@ public class SubscriptionCurrentService {
             blockedReason == null,
             blockedReason == null ? null : blockedReason.name(),
             reapprovalRestart(officeId, usableCard, validConsent),
-            (pastDue || inReturnPeriod) && !refundClosed
-                ? invoiceIssuer.retryBlockedReason(subscription, now).orElse(null)
-                : null),
+            invoiceIssuer.retryBlockedReasonShownToOwner(subscription, now).orElse(null)),
         inReturnPeriod,
         inReturnPeriod
             ? toDisplayOffset(BillingPeriods.returnPeriodEnd(subscription.getEndedAt()))

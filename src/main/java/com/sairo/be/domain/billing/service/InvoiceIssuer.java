@@ -155,7 +155,24 @@ public class InvoiceIssuer {
     SEAT_LIMIT_EXCEEDED
   }
 
-  public Optional<RetryBlockedReason> retryBlockedReason(Subscription subscription, Instant now) {
+  public Optional<RetryBlockedReason> retryBlockedReasonShownToOwner(
+      Subscription subscription, Instant now) {
+    boolean payable =
+        switch (subscription.getStatus()) {
+          case PAST_DUE_GRACE, PAST_DUE_RESTRICTED -> true;
+          case ENDED -> BillingPeriods.isInReturnPeriod(subscription.getEndedAt(), now);
+          default -> false;
+        };
+    if (!payable
+        || (!queryRepository.hasFlatRateContract(subscription.getOfficeId())
+            && context.legacyAccess(subscription)
+                == BillingContextService.LegacyAccess.REFUND_CLOSED)) {
+      return Optional.empty();
+    }
+    return retryBlockedReason(subscription, now);
+  }
+
+  private Optional<RetryBlockedReason> retryBlockedReason(Subscription subscription, Instant now) {
     if (!retryRefused(subscription, now)) {
       return Optional.empty();
     }
