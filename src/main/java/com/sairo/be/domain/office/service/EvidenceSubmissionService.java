@@ -22,6 +22,7 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -102,6 +103,7 @@ public class EvidenceSubmissionService {
     }
 
     Map<EvidenceType, String> uploaded = new EnumMap<>(EvidenceType.class);
+    AtomicBoolean committing = new AtomicBoolean();
     OfficeRegistrationEvidenceResponse response;
     try {
       validated.forEach(
@@ -112,9 +114,16 @@ public class EvidenceSubmissionService {
             objectStorage.put(key, file.content(), file.contentType());
             uploaded.put(type, key);
           });
-      response = commitService.commit(userId, registrationId, uploaded, legalNotice);
+      response = commitService.commit(userId, registrationId, uploaded, legalNotice, committing);
     } catch (RuntimeException e) {
-      uploaded.values().forEach(objectStorage::delete);
+      if (committing.get()) {
+        log.error(
+            "증빙 제출의 커밋 여부를 확인할 수 없어 파일을 남깁니다. registrationId={} failureType={}",
+            registrationId,
+            e.getClass().getSimpleName());
+      } else {
+        uploaded.values().forEach(objectStorage::delete);
+      }
       throw e;
     }
     if (parted) {

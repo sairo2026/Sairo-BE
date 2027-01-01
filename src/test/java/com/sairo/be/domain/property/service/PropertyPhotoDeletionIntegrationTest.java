@@ -15,6 +15,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.legal.service.DeletionTargetService;
 import com.sairo.be.domain.migration.repository.ImportUploadRepository;
 import com.sairo.be.domain.migration.service.ImportUploadScheduler;
 import com.sairo.be.domain.migration.service.ImportUploadSplitter;
@@ -48,6 +49,7 @@ class PropertyPhotoDeletionIntegrationTest extends PropertyIntegrationTestBase {
   @Autowired private PendingFiles deletions;
   @Autowired private ImportUploadRepository uploads;
   @Autowired private ImportUploadSplitter splitter;
+  @Autowired private DeletionTargetService retention;
 
   private TestData.Staff owner;
   private Cookie cookie;
@@ -197,6 +199,29 @@ class PropertyPhotoDeletionIntegrationTest extends PropertyIntegrationTestBase {
     assertThat(storage.find(keys.get(0))).isPresent();
     assertThat(storage.find(keys.get(1))).isEmpty();
     assertThat(pending()).isZero();
+  }
+
+  @Test
+  void 보존_기간이_끝난_계약서_사본의_파일은_사진이_쓰면_남기고_이름만_같은_사본이_있으면_지운다() throws Exception {
+    upload();
+    String shared = photoKeys().getFirst();
+    String own = "provider/old/contract.pdf";
+    storage.put(own, FILE, "application/pdf");
+    contractCopy("provider/new/contract.pdf");
+    for (String key : List.of(shared, own)) {
+      jdbcTemplate.update(
+          "INSERT INTO deletion_pending_object (target_type, target_id, object_key)"
+              + " VALUES ('PROVIDER_CONTRACT_COPY', 0, ?)",
+          key);
+    }
+
+    retention.deleteFiles("PROVIDER_CONTRACT_COPY", 0);
+
+    assertThat(storage.find(shared)).isPresent();
+    assertThat(storage.find(own)).isEmpty();
+    assertThat(retention.hasPendingFiles("PROVIDER_CONTRACT_COPY", 0)).isFalse();
+    deletePhoto(photoIds().getFirst());
+    assertThat(storage.find(shared)).isEmpty();
   }
 
   @Test

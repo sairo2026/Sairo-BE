@@ -35,7 +35,7 @@ AND EXISTS (
       AND p.prosecdef AND p.provolatile = 's' AND p.prorettype = 'boolean'::regtype
       AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp']
       AND p.proowner = (SELECT relowner FROM pg_class WHERE oid = to_regclass('public.property_photo'))
-      AND md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = '2584bf7664b26928bbdf38c068dd200b'
+      AND md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = 'f21d38f1e672ec93a4d8f9db7b7bf5b9'
       AND NOT EXISTS (
           SELECT FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) AS acl
           WHERE acl.grantee = 0)

@@ -14,11 +14,14 @@ import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.port.stub.InMemoryObjectStorage;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.PendingFiles;
+import com.sairo.be.global.support.PendingFiles.PendingFile;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.PropertyIntegrationTestBase;
 import jakarta.persistence.EntityManagerFactory;
 import java.time.Clock;
+import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
@@ -110,6 +113,72 @@ class PropertyPhotoStorageIntegrationTest extends PropertyIntegrationTestBase {
     assertThat(objectStorage.find(key.get())).isEmpty();
     assertThat(photos.countByPropertyId(id)).isZero();
     assertThat(propertyVersion(id)).isEqualTo(1);
+
+    objectStorage.put(key.get(), new byte[] {1}, "image/png");
+    makeDue();
+    new PropertyPhotoDeletionScheduler(deletions, objectStorage).deletePending();
+    assertThat(objectStorage.find(key.get())).isEmpty();
+    assertThat(pendingDeletions(key.get())).isZero();
+  }
+
+  private void makeDue() {
+    jdbcTemplate.update("UPDATE deletion_pending_object SET next_attempt_at = now()");
+  }
+
+  private PendingFile reserved() {
+    var file =
+        new PendingFile(
+            PendingFiles.Kind.PROPERTY_PHOTO, 0, "properties/1/" + UUID.randomUUID() + ".png");
+    deletions.reserve(file);
+    objectStorage.put(file.objectKey(), new byte[] {1}, "image/png");
+    makeDue();
+    return file;
+  }
+
+  @Test
+  void 등록을_커밋하는_동안_정리할_때가_되어도_파일을_지우지_않는다() {
+    var file = reserved();
+    var scheduler = new PropertyPhotoDeletionScheduler(deletions, objectStorage);
+
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              deletions.register(file);
+              CompletableFuture.runAsync(scheduler::deletePending)
+                  .orTimeout(20, TimeUnit.SECONDS)
+                  .join();
+              assertThat(objectStorage.find(file.objectKey())).isPresent();
+            });
+    scheduler.deletePending();
+
+    assertThat(objectStorage.find(file.objectKey())).isPresent();
+    assertThat(pendingDeletions(file.objectKey())).isZero();
+  }
+
+  @Test
+  void 정리가_파일을_지운_뒤_결과를_남기지_못하면_늦은_등록을_거절한다() {
+    var file = reserved();
+    var interrupted =
+        new InMemoryObjectStorage() {
+          @Override
+          public void delete(String key) {
+            objectStorage.delete(key);
+            throw new IllegalStateException("DELETE response lost");
+          }
+        };
+    new PropertyPhotoDeletionScheduler(deletions, interrupted).deletePending();
+    assertThat(pendingDeletions(file.objectKey())).isOne();
+
+    assertThatThrownBy(
+            () ->
+                new TransactionTemplate(transactions)
+                    .executeWithoutResult(status -> deletions.register(file)))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.INVALID_TRANSITION));
+    makeDue();
+    new PropertyPhotoDeletionScheduler(deletions, objectStorage).deletePending();
+    assertThat(pendingDeletions(file.objectKey())).isZero();
   }
 
   @Test
@@ -464,6 +533,7 @@ class PropertyPhotoStorageIntegrationTest extends PropertyIntegrationTestBase {
             stored -> {
               key.set(stored);
               jdbcTemplate.update("UPDATE deletion_pending_object SET next_attempt_at = now()");
+              new PropertyPhotoDeletionScheduler(deletions, objectStorage).deletePending();
             });
 
     assertThatThrownBy(() -> slow.upload(owner.principal(), id, png(), null, null))

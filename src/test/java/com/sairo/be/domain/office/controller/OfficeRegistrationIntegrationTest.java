@@ -3,32 +3,57 @@ package com.sairo.be.domain.office.controller;
 import static com.sairo.be.support.AuthFlowSupport.jsonPost;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.auth.entity.AppUser;
+import com.sairo.be.domain.legal.service.LegalNoticeCatalog.LegalNotice;
+import com.sairo.be.domain.legal.service.LegalNoticeService;
+import com.sairo.be.domain.office.dto.response.OfficeRegistrationEvidenceResponse;
+import com.sairo.be.domain.office.entity.EvidenceType;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.repository.OfficeMembershipRepository;
+import com.sairo.be.domain.office.repository.OfficeRegistrationRecordRepository;
+import com.sairo.be.domain.office.repository.OfficeRegistrationRepository;
 import com.sairo.be.domain.office.repository.OfficeRepository;
+import com.sairo.be.domain.office.service.EvidenceCommitService;
+import com.sairo.be.domain.office.service.EvidenceFileValidator;
+import com.sairo.be.domain.office.service.EvidenceSubmissionService;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.PartUploads;
 import com.sairo.be.global.port.stub.InMemoryObjectStorage;
+import com.sairo.be.global.support.TokenGenerator;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
+import jakarta.persistence.EntityManagerFactory;
 import jakarta.servlet.http.Cookie;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.orm.jpa.JpaTransactionManager;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockMultipartHttpServletRequestBuilder;
+import org.springframework.transaction.support.DefaultTransactionStatus;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.multipart.MultipartFile;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
@@ -42,6 +67,14 @@ class OfficeRegistrationIntegrationTest extends AuthIntegrationTestBase {
   @Autowired private OfficeRepository officeRepository;
   @Autowired private OfficeMembershipRepository officeMembershipRepository;
   @Autowired private InMemoryObjectStorage objectStorage;
+  @Autowired private OfficeRegistrationRepository registrations;
+  @Autowired private OfficeRegistrationRecordRepository records;
+  @Autowired private EvidenceFileValidator validator;
+  @Autowired private TokenGenerator tokens;
+  @Autowired private LegalNoticeService notices;
+  @Autowired private PartUploads partUploads;
+  @Autowired private Clock clock;
+  @Autowired private EntityManagerFactory entityManagers;
 
   private AppUser user;
   private Cookie session;
@@ -350,6 +383,83 @@ class OfficeRegistrationIntegrationTest extends AuthIntegrationTestBase {
         jdbcTemplate.queryForObject(
             "SELECT object_key FROM office_registration_evidence LIMIT 1", String.class);
     assertThat(objectStorage.find(key)).isPresent();
+  }
+
+  private TransactionTemplate losingCommitResponse(boolean applied) {
+    return new TransactionTemplate(
+        new JpaTransactionManager(entityManagers) {
+          @Override
+          protected void doCommit(DefaultTransactionStatus status) {
+            if (applied) {
+              super.doCommit(status);
+            } else {
+              super.doRollback(status);
+            }
+            throw new DataAccessResourceFailureException("COMMIT response lost");
+          }
+        });
+  }
+
+  @ParameterizedTest
+  @CsvSource({"true,false", "false,false", "false,true"})
+  void 증빙_제출의_커밋_응답이_끊기면_파일을_남기고_커밋_전에_실패하면_지운다(boolean applied, boolean refused) throws Exception {
+    long id = createRegistration(session, "F-9", "6666666669");
+    TransactionTemplate transaction = losingCommitResponse(applied);
+    var commits =
+        new EvidenceCommitService(registrations, records, notices, clock) {
+          @Override
+          public OfficeRegistrationEvidenceResponse commit(
+              Long userId,
+              Long registrationId,
+              Map<EvidenceType, String> uploaded,
+              LegalNotice notice,
+              AtomicBoolean committing) {
+            return transaction.execute(
+                status -> {
+                  if (refused) {
+                    throw new IllegalStateException("refused");
+                  }
+                  return super.commit(userId, registrationId, uploaded, notice, committing);
+                });
+          }
+        };
+    var keys = new ArrayList<String>();
+    var storage =
+        new InMemoryObjectStorage() {
+          @Override
+          public void put(String key, byte[] content, String contentType) {
+            objectStorage.put(key, content, contentType);
+            keys.add(key);
+          }
+
+          @Override
+          public void delete(String key) {
+            objectStorage.delete(key);
+          }
+        };
+    var service =
+        new EvidenceSubmissionService(
+            registrations, records, validator, commits, storage, tokens, notices, partUploads);
+    List<MultipartFile> files =
+        Arrays.stream(REQUIRED)
+            .<MultipartFile>map(
+                type -> new MockMultipartFile("file", type + ".pdf", "application/pdf", PDF))
+            .toList();
+
+    assertThatThrownBy(
+            () ->
+                service.submit(user.getId(), id, List.of(REQUIRED), files, null, null, null, null))
+        .isInstanceOf(
+            refused ? IllegalStateException.class : DataAccessResourceFailureException.class);
+
+    assertThat(keys).hasSize(3);
+    assertThat(keys)
+        .allSatisfy(key -> assertThat(objectStorage.find(key).isPresent()).isEqualTo(!refused));
+    assertThat(statusOf(id)).isEqualTo(applied ? "PENDING_REVIEW" : "DRAFT");
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT object_key FROM office_registration_evidence", String.class))
+        .containsExactlyInAnyOrderElementsOf(applied ? keys : List.of());
   }
 
   @Test
