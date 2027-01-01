@@ -47,7 +47,8 @@ public class ConfirmedVisitRepository {
             "INSERT INTO visit_request_notice (request_id, recipient_membership_id, notice_type)"
                 + " SELECT :request, :recipient, 'CONDITION_CHANGE_IMPACT' WHERE NOT EXISTS"
                 + " (SELECT 1 FROM visit_request_notice WHERE request_id = :request AND"
-                + " notice_type = 'CONDITION_CHANGE_IMPACT' AND read_at IS NULL)")
+                + " recipient_membership_id = :recipient AND notice_type ="
+                + " 'CONDITION_CHANGE_IMPACT' AND read_at IS NULL)")
         .param("request", requestId)
         .param("recipient", recipientMembershipId)
         .update();
@@ -61,7 +62,7 @@ public class ConfirmedVisitRepository {
                 + " SELECT :request, :recipient, 'CONDITION_CHANGE_IMPACT' WHERE NOT EXISTS"
                 + " (SELECT 1 FROM visit_request_notice WHERE request_id = :request AND"
                 + " recipient_membership_id = :recipient AND notice_type ="
-                + " 'CONDITION_CHANGE_IMPACT' AND (read_at IS NULL OR created_at >= :raised))")
+                + " 'CONDITION_CHANGE_IMPACT' AND (read_at IS NULL OR read_at >= :raised))")
         .param("request", requestId)
         .param("recipient", recipientMembershipId)
         .param("raised", Timestamp.from(raisedAt))

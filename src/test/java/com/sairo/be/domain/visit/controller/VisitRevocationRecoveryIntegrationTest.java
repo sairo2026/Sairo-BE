@@ -354,6 +354,51 @@ class VisitRevocationRecoveryIntegrationTest extends VisitOutcomeTestBase {
     assertThat(coordinationStatus(f.coordinationId())).isEqualTo("CONFIRMED");
   }
 
+  @Test
+  void 지금_담당자에게_복구_실패를_알린_뒤에도_조건_변경은_신청자에게_알린다() throws Exception {
+    confirm(third);
+    revokeFirst();
+    passed(first);
+    long agent = collide(Conflict.MANAGER_OVERLAP);
+    long applicant = f.owner().membership().getId();
+    assertThat(expiryService.recoverPassedReschedules()).isZero();
+    assertThat(noticesOf(second, agent)).isEqualTo(1);
+    assertThat(noticesOf(second, applicant)).isZero();
+
+    conditionOfSecond(Map.of("windows", MORNINGS, "impactAcknowledged", "true"));
+
+    assertThat(noticesOf(second, applicant)).isEqualTo(1);
+    assertThat(noticesOf(second, agent)).isEqualTo(1);
+  }
+
+  @Test
+  void 재조율을_알린_알림을_읽은_뒤에는_같은_재조율의_복구_실패를_다시_알리지_않는다() throws Exception {
+    confirm(third);
+    conditionOfSecond(Map.of("windows", MORNINGS, "impactAcknowledged", "true"));
+    passed(first);
+    long applicant = f.owner().membership().getId();
+    assertThat(
+            jdbcTemplate.update(
+                "UPDATE visit_request_notice SET created_at = now() - interval '181 minutes',"
+                    + " read_at = now() - interval '170 minutes' WHERE request_id = ? AND"
+                    + " notice_type = 'CONDITION_CHANGE_IMPACT'",
+                second.requestId()))
+        .isEqualTo(1);
+
+    assertThat(expiryService.recoverPassedReschedules()).isZero();
+
+    assertThat(coordinationStatus(f.coordinationId())).isEqualTo("RESCHEDULE_REQUIRED");
+    assertThat(noticesOf(second, applicant)).isEqualTo(1);
+  }
+
+  private long noticesOf(Visit visit, long membershipId) {
+    return count(
+        "SELECT count(*) FROM visit_request_notice WHERE request_id = ? AND recipient_membership_id"
+            + " = ? AND notice_type = 'CONDITION_CHANGE_IMPACT'",
+        visit.requestId(),
+        membershipId);
+  }
+
   private void recover(Recovery recovery) throws Exception {
     if (recovery == Recovery.TIME_PASSED) {
       expiryService.recoverPassedReschedules();
