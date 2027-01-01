@@ -29,10 +29,13 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.LongStream;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
@@ -748,15 +751,20 @@ class BulkJobIntegrationTest extends ImportIntegrationTestBase {
     assertThat(expected).isEqualTo(actual);
   }
 
-  @Test
-  void 가져온_묶음을_일괄_활성화한_매물도_되돌릴_수_있다() throws Exception {
+  @ParameterizedTest
+  @ValueSource(strings = {"IMPORT_BATCH", "ITEMS", "FILTER"})
+  void 가져온_매물은_어떤_선택으로_일괄_활성화해도_되돌릴_수_있다(String selection) throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
     long batch = importDrafts(cookie, 2);
     jdbcTemplate.update(
         "UPDATE property SET address = '시험로 ' || id, managing_membership_id = NULL");
     assertCounts(
-        job(cookie, create(cookie, batchBody(batch)).get("jobId").longValue()),
+        job(
+            cookie,
+            create(cookie, activateBody(selection, batch, owner.office().getId()))
+                .get("jobId")
+                .longValue()),
         "COMPLETED",
         2,
         0,
@@ -779,6 +787,25 @@ class BulkJobIntegrationTest extends ImportIntegrationTestBase {
                     + " AND managing_membership_id IS NULL AND address = '시험로 ' || id",
                 Long.class))
         .isEqualTo(2);
+  }
+
+  private String activateBody(String selection, long batch, long office) {
+    String detail =
+        switch (selection) {
+          case "IMPORT_BATCH" -> "\"batchId\":" + batch;
+          case "FILTER" -> "\"property\":{\"registrationStage\":\"DRAFT\"}";
+          default ->
+              "\"items\":["
+                  + drafts(office).stream()
+                      .map(draft -> item(draft.id(), draft.version()))
+                      .collect(Collectors.joining(","))
+                  + "]";
+        };
+    return "{\"kind\":\"PROPERTY_ACTIVATE\",\"selection\":{\"type\":\""
+        + selection
+        + "\","
+        + detail
+        + "}}";
   }
 
   private String undo(long property) {
