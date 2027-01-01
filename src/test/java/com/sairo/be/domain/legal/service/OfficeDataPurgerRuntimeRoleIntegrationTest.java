@@ -20,7 +20,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 @IntegrationTest
 class OfficeDataPurgerRuntimeRoleIntegrationTest extends VisitOutcomeTestBase {
 
-  private static final List<String> ADDED = List.of("recent_record", "view_preference");
+  private static final List<String> ADDED =
+      List.of("recent_record", "view_preference", "contract_notice_timing");
 
   @Autowired private OfficeDataPurger purger;
   @Autowired private PlatformTransactionManager transactions;
@@ -46,6 +47,11 @@ class OfficeDataPurgerRuntimeRoleIntegrationTest extends VisitOutcomeTestBase {
     jdbcTemplate.update(
         "INSERT INTO view_preference (office_id, membership_id, view_key, value, updated_at)"
             + " VALUES (?, ?, 'menu', '{}', now())",
+        office,
+        member);
+    jdbcTemplate.update(
+        "INSERT INTO contract_notice_timing (office_id, notice_kind, lead_days, changed_at,"
+            + " changed_by_membership_id) VALUES (?, 'BALANCE', '{7}', now(), ?)",
         office,
         member);
     jdbcTemplate.update(
@@ -89,7 +95,8 @@ class OfficeDataPurgerRuntimeRoleIntegrationTest extends VisitOutcomeTestBase {
                   "apply-v141.sql",
                   "apply-v142.sql",
                   "apply-v144.sql",
-                  "apply-v146.sql");
+                  "apply-v146.sql",
+                  "apply-v150.sql");
               roles.applyWork();
               if (withheld != null) {
                 jdbcTemplate.execute(

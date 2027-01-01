@@ -120,6 +120,7 @@ public class BillingInvoice {
     invoice.vatAmount = command.vatAmount();
     invoice.vatRateBpSnapshot = command.vatRateBp();
     invoice.supplierInfoVersion = command.supplierInfoVersion();
+    invoice.createdAt = command.issuedAt();
     return invoice;
   }
 
@@ -211,10 +212,13 @@ public class BillingInvoice {
       long supplyAmount,
       long vatAmount,
       int vatRateBp,
-      Integer supplierInfoVersion) {}
+      Integer supplierInfoVersion,
+      Instant issuedAt) {}
 
   @PrePersist
   void onCreate() {
-    createdAt = Instant.now();
+    if (createdAt == null) {
+      createdAt = Instant.now();
+    }
   }
 }

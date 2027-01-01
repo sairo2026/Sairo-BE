@@ -284,6 +284,7 @@ class AuthContextIntegrationTest extends AuthIntegrationTestBase {
 
     context()
         .andExpect(jsonPath("$.accessCondition").value("ACTIVE"))
+        .andExpect(jsonPath("$.overdueReason").doesNotExist())
         .andExpect(jsonPath("$.graceUntil").isNotEmpty());
   }
 
@@ -293,12 +294,16 @@ class AuthContextIntegrationTest extends AuthIntegrationTestBase {
     insertMembership(officeId, "OWNER", "APPROVED", null, null);
     insertSubscription(
         officeId, "PAST_DUE_RESTRICTED", Instant.now().minus(9, ChronoUnit.DAYS), null);
-    context().andExpect(jsonPath("$.accessCondition").value("PAYMENT_OVERDUE"));
+    context()
+        .andExpect(jsonPath("$.accessCondition").value("PAYMENT_OVERDUE"))
+        .andExpect(jsonPath("$.overdueReason").doesNotExist())
+        .andExpect(jsonPath("$.returnPeriodEndsAt").doesNotExist());
 
     jdbcTemplate.update("DELETE FROM subscription");
     insertSubscription(officeId, "ENDED", null, Instant.now().minus(3, ChronoUnit.DAYS));
     context()
         .andExpect(jsonPath("$.accessCondition").value("PAYMENT_OVERDUE"))
+        .andExpect(jsonPath("$.overdueReason").value("SUBSCRIPTION_ENDED"))
         .andExpect(jsonPath("$.returnPeriodEndsAt").isNotEmpty());
   }
 
@@ -310,6 +315,7 @@ class AuthContextIntegrationTest extends AuthIntegrationTestBase {
 
     context()
         .andExpect(jsonPath("$.accessCondition").value("RETURN_EXPIRED"))
+        .andExpect(jsonPath("$.overdueReason").doesNotExist())
         .andExpect(jsonPath("$.returnPeriodEndsAt").doesNotExist());
   }
 

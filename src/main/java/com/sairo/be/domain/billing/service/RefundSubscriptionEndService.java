@@ -19,7 +19,6 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
-import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -136,20 +135,10 @@ public class RefundSubscriptionEndService {
     if (!enabled) {
       return;
     }
-    if (TransactionSynchronizationManager.isSynchronizationActive()) {
-      TransactionSynchronizationManager.registerSynchronization(
-          new TransactionSynchronization() {
-            @Override
-            public void afterCommit() {
-              endQuietly(invoiceId);
-            }
-          });
+    if (TransactionSynchronizationManager.isActualTransactionActive()) {
+      log.warn("환불 트랜잭션이 끝나지 않아 구독 종료를 주기 작업에 맡깁니다. invoiceId={}", invoiceId);
       return;
     }
-    endQuietly(invoiceId);
-  }
-
-  private void endQuietly(long invoiceId) {
     try {
       endForInvoice(invoiceId, true);
     } catch (RuntimeException e) {
@@ -162,6 +151,8 @@ public class RefundSubscriptionEndService {
     if (!enabled) {
       return 0;
     }
+    jobRunService.reclaimStale(
+        List.of(JOB_NAME), clock.instant().minus(BillingJobService.STALE_JOB_AFTER));
     int ended = 0;
     for (Candidate candidate : candidates(null)) {
       boolean[] done = {false};
