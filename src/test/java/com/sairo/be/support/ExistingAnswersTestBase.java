@@ -57,6 +57,7 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
           "route GET /api/tasks/{taskId}",
           "route GET /api/view-preferences",
           "route GET /api/view-preferences/{key}",
+          "route GET /api/work/features",
           "route POST /api/customers/filter",
           "route POST /api/tasks/slice");
   private static final long NONE = 999_999_999L;
