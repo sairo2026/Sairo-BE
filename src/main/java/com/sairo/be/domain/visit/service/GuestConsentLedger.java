@@ -11,7 +11,6 @@ import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.RequestRateLimiter;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
@@ -148,11 +147,16 @@ public class GuestConsentLedger {
   }
 
   public void lock(Long officeId, String subject, List<GuestConsentPurpose> purposes) {
-    List<String> keys = new ArrayList<>();
-    for (GuestConsentPurpose purpose : purposes) {
-      keys.add("privacy:guest-consent:" + officeId + ":" + subject + ":" + purpose.name());
-    }
-    advisoryLock.lockAllForTransaction(keys);
+    advisoryLock.lockAllForTransaction(
+        purposes.stream().map(purpose -> lockKey(officeId, subject, purpose)).toList());
+  }
+
+  public boolean tryLock(Long officeId, String subject, GuestConsentPurpose purpose) {
+    return advisoryLock.tryLockForTransaction(lockKey(officeId, subject, purpose));
+  }
+
+  private static String lockKey(Long officeId, String subject, GuestConsentPurpose purpose) {
+    return "privacy:guest-consent:" + officeId + ":" + subject + ":" + purpose.name();
   }
 
   public void appendConsent(

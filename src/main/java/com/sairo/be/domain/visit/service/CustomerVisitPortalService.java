@@ -269,13 +269,15 @@ public class CustomerVisitPortalService {
     if (scope.email() == null) throw new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND);
     subprocessingGate.requireCustomerEmail(scope.officeId());
     guestConsentGate.requireCustomerEmail(scope.officeId(), scope.customerId());
+    if (!subprocessingGate.tryHoldConsent(scope.officeId())
+        || !sendLock.tryHoldToStartSending(scope.officeId())
+        || !tryLockEmailConsent(scope)) {
+      throw BusinessException.rateLimited(GuestEmailFeedbackStore.BUSY_RETRY_SECONDS);
+    }
     rateLimiter.hit(SEND_IP, clientIp);
     String recipientKey = scope.officeId() + ":" + scope.customerId();
     rateLimiter.hit(SEND_INTERVAL, recipientKey);
     var linkHit = rateLimiter.hitAndCount(SEND_LINK, recipientKey);
-    subprocessingGate.holdConsent(scope.officeId());
-    sendLock.holdToStartSending(scope.officeId());
-    lockEmailConsent(scope);
     List<Long> people = recipientGroup.people(scope.officeId(), scope.customerId());
     subprocessingGate.requireCustomerEmail(scope.officeId());
     guestConsentGate.requireCustomerEmail(scope.officeId(), scope.customerId(), people);
@@ -428,6 +430,14 @@ public class CustomerVisitPortalService {
       throw e;
     }
     return sessionToken;
+  }
+
+  private boolean tryLockEmailConsent(Scope scope) {
+    return !guestConsentLedger.subjectKeyConfigured()
+        || guestConsentLedger.tryLock(
+            scope.officeId(),
+            guestConsentLedger.subject(scope.officeId(), scope.customerId()),
+            GuestConsentPurpose.CUSTOMER_EMAIL_VERIFICATION);
   }
 
   private void lockEmailConsent(Scope scope) {
