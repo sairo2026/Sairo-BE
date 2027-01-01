@@ -2,6 +2,7 @@ package com.sairo.be.support;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.sairo.be.global.support.IndependentTransactions;
 import com.zaxxer.hikari.HikariDataSource;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -9,19 +10,25 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.sql.DataSource;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
-public final class RuntimeRoles {
+public final class DeployedRoles {
 
   public static final String MEMBER = "sairo_member_runtime";
   public static final String OPERATOR = "sairo_operator_runtime";
 
+  private static final List<String> TABLE_PRIVILEGES =
+      List.of(
+          "SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "MAINTAIN");
   private static final Path DEPLOYED = Path.of("deploy/db-runtime");
   private static final Pattern VERSION = Pattern.compile("^apply-v(\\d+)");
 
@@ -32,10 +39,13 @@ public final class RuntimeRoles {
 
   private final PostgreSQLContainer postgres;
   private final DataSource dataSource;
+  private final HikariDataSource independent;
 
-  public RuntimeRoles(PostgreSQLContainer postgres, DataSource dataSource) {
+  public DeployedRoles(
+      PostgreSQLContainer postgres, DataSource dataSource, IndependentTransactions independent) {
     this.postgres = postgres;
     this.dataSource = dataSource;
+    this.independent = (HikariDataSource) ReflectionTestUtils.getField(independent, "dataSource");
   }
 
   public void apply() throws Exception {
@@ -95,6 +105,25 @@ public final class RuntimeRoles {
     }
   }
 
+  public static List<String> privilegeDrift(
+      String table, List<String> member, List<String> operator) {
+    List<String> changes = new ArrayList<>();
+    Map<String, List<String>> allowed = Map.of(MEMBER, member, OPERATOR, operator);
+    allowed.forEach(
+        (role, privileges) -> {
+          for (String privilege : TABLE_PRIVILEGES) {
+            changes.add(
+                privileges.contains(privilege)
+                    ? "REVOKE " + privilege + " ON " + table + " FROM " + role
+                    : "GRANT " + privilege + " ON " + table + " TO " + role);
+          }
+          changes.add("GRANT SELECT ON " + table + " TO " + role + " WITH GRANT OPTION");
+          changes.add("GRANT UPDATE (id) ON " + table + " TO " + role);
+        });
+    changes.add("GRANT SELECT ON " + table + " TO PUBLIC");
+    return changes;
+  }
+
   public void rehearseRollback(int version) throws Exception {
     admin(
         Files.readString(DEPLOYED.resolve("rollback-v" + version + ".sql"))
@@ -117,6 +146,9 @@ public final class RuntimeRoles {
 
   private void reconnect() throws SQLException {
     dataSource.unwrap(HikariDataSource.class).getHikariPoolMXBean().softEvictConnections();
+    if (independent.getHikariPoolMXBean() != null) {
+      independent.getHikariPoolMXBean().softEvictConnections();
+    }
   }
 
   private Connection connect() throws SQLException {
@@ -133,7 +165,7 @@ public final class RuntimeRoles {
     try (var deployed = Files.list(DEPLOYED)) {
       return deployed
           .filter(path -> version(path) > 0)
-          .sorted(Comparator.comparingInt(RuntimeRoles::version))
+          .sorted(Comparator.comparingInt(DeployedRoles::version))
           .toList();
     }
   }

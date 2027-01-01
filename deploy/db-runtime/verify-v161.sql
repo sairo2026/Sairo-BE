@@ -1,7 +1,6 @@
 -- split-migration: V161__add_office_business_contact_phone.sql
 -- split-steps: none
 -- split-rollback: yes
--- office keeps its V52 table grants, so the new column needs no grant.
 SET search_path = pg_catalog, public;
 
 SELECT EXISTS (
