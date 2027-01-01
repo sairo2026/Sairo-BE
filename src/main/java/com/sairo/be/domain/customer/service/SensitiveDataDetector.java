@@ -35,7 +35,13 @@ public final class SensitiveDataDetector {
   }
 
   public static String withoutLabeledBusinessNumbers(String text) {
-    return text == null ? null : BUSINESS_NUMBER.matcher(text).replaceAll("사업자번호");
+    return text == null || !text.contains("사업자")
+        ? text
+        : BUSINESS_NUMBER.matcher(text).replaceAll("사업자번호");
+  }
+
+  public static boolean isDomesticPhone(String text) {
+    return PHONE_LIKE.matcher(text).matches();
   }
 
   public static boolean detect(String text) {
@@ -45,9 +51,12 @@ public final class SensitiveDataDetector {
     if (RESIDENT_NUMBER.matcher(text).find()) {
       return true;
     }
+    String unlabeled = withoutLabeledBusinessNumbers(text);
     Matcher matcher =
         DIGIT_RUN.matcher(
-            INTERNATIONAL_PHONE.matcher(withoutLabeledBusinessNumbers(text)).replaceAll("국제전화"));
+            unlabeled.indexOf('+') < 0
+                ? unlabeled
+                : INTERNATIONAL_PHONE.matcher(unlabeled).replaceAll("국제전화"));
     while (matcher.find()) {
       String token = matcher.group();
       if (PHONE_LIKE.matcher(token).matches()) {

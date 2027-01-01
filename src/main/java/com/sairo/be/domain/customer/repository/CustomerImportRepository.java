@@ -15,7 +15,7 @@ public class CustomerImportRepository {
   private static final int MAX_OFFICE_PREVIEW_CUSTOMERS = 20_000;
 
   public record MatchRow(
-      long customerId, String normalizedName, String phoneDigits, String secondaryPhoneDigits) {}
+      long customerId, String normalizedName, String phone, String secondaryPhone) {}
 
   public record ExistingMatchRow(
       long customerId,
@@ -75,14 +75,11 @@ public class CustomerImportRepository {
                   JOIN (SELECT DISTINCT unnest(CAST(:names AS text[])) AS name_key) wanted
                     USING (name_key)
                 )
-                SELECT id, name_key, regexp_replace(coalesce(phone, ''), '\\D', '', 'g'),
-                       regexp_replace(coalesce(secondary_phone, ''), '\\D', '', 'g')
+                SELECT id, name_key, phone, secondary_phone
                 FROM ranked WHERE position <= :perNameLimit ORDER BY id
                 """
                 : """
-                SELECT matched.id, wanted.name_key,
-                       regexp_replace(coalesce(matched.phone, ''), '\\D', '', 'g'),
-                       regexp_replace(coalesce(matched.secondary_phone, ''), '\\D', '', 'g')
+                SELECT matched.id, wanted.name_key, matched.phone, matched.secondary_phone
                 FROM (
                     SELECT DISTINCT unnest(CAST(:names AS text[])) AS name_key ORDER BY name_key
                 ) wanted
@@ -163,13 +160,14 @@ public class CustomerImportRepository {
         .sql(
             """
             WITH RECURSIVE keys AS MATERIALIZED (
-                SELECT DISTINCT name_key, phone_digits
+                SELECT name_key, phone_digits
                 FROM unnest(CAST(:keyNames AS text[]), CAST(:keyPhones AS text[]))
                      AS k(name_key, phone_digits)
                 JOIN (SELECT DISTINCT unnest(CAST(:names AS text[])) AS allowed_name) n
                   ON n.allowed_name = k.name_key
+                GROUP BY name_key, phone_digits
             """
-                + (scanOffice ? "" : " ORDER BY name_key, phone_digits")
+                + (scanOffice ? "" : " ORDER BY name_key COLLATE \"C\", phone_digits COLLATE \"C\"")
                 + matches
                 + """
                 ), up(start_id, current_id) AS (

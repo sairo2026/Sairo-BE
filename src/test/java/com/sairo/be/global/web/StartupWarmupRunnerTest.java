@@ -2,7 +2,11 @@ package com.sairo.be.global.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.intThat;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -34,7 +38,7 @@ class StartupWarmupRunnerTest {
     when(sessions.createSession()).thenThrow(new RedisConnectionFailureException("끊김"));
     var runner =
         new StartupWarmupRunner(
-            webContext(), sessions, Clock.systemUTC(), "LEGACY", 2, Duration.ofSeconds(5));
+            webContext(), sessions, Clock.systemUTC(), null, "LEGACY", 2, Duration.ofSeconds(5));
     assertThatCode(() -> runner.run(null)).doesNotThrowAnyException();
     assertThat(runner.lastResult()).isNull();
   }
@@ -44,10 +48,35 @@ class StartupWarmupRunnerTest {
     SessionRepository sessions = mock(SessionRepository.class);
     var runner =
         new StartupWarmupRunner(
-            webContext(), sessions, Clock.systemUTC(), "OPERATOR", 2, Duration.ofSeconds(5));
+            webContext(), sessions, Clock.systemUTC(), null, "OPERATOR", 2, Duration.ofSeconds(5));
     runner.run(null);
     verify(sessions, never()).createSession();
     assertThat(runner.lastResult()).isNull();
+  }
+
+  @Test
+  void 결과_읽기가_멈춰도_예산이_지나면_기동을_이어_간다() {
+    SessionRepository sessions = mock(SessionRepository.class);
+    Session session = mock(Session.class);
+    when(session.getId()).thenReturn("임시");
+    when(sessions.createSession()).thenReturn(session);
+    ResultReadWarmup stuck = mock(ResultReadWarmup.class);
+    doAnswer(
+            call -> {
+              Thread.sleep(Duration.ofMinutes(1));
+              return null;
+            })
+        .when(stuck)
+        .round(anyInt(), anyInt());
+    var runner =
+        new StartupWarmupRunner(
+            webContext(), sessions, Clock.systemUTC(), stuck, "MEMBER", 40, Duration.ofSeconds(2));
+    long started = System.nanoTime();
+    runner.run(null);
+    assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(8));
+    assertThat(runner.lastResult().failed()).isPositive();
+    verify(stuck).round(eq(0), intThat(seconds -> seconds > 0 && seconds <= 3));
+    verify(sessions).deleteById(anyString());
   }
 
   @Test
@@ -58,7 +87,7 @@ class StartupWarmupRunnerTest {
     when(sessions.createSession()).thenReturn(session);
     var runner =
         new StartupWarmupRunner(
-            webContext(), sessions, Clock.systemUTC(), "LEGACY", 40, Duration.ZERO);
+            webContext(), sessions, Clock.systemUTC(), null, "LEGACY", 40, Duration.ZERO);
     runner.run(null);
     assertThat(runner.lastResult().rounds()).isZero();
     assertThat(runner.lastResult().ok()).isZero();
