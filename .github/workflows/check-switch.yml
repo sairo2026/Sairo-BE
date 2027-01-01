@@ -1,7 +1,7 @@
 name: Isolated APP and OPS cutover tests
 on:
   push:
-    branches: ["work-1229/verify-switch-1231", "work-0103/be-expanded", "work-0101/deploy-port"]
+    branches: ["work-1229/verify-switch-1231", "work-0103/be-expanded", "work-0101/deploy-port", "check-0103/integ-deploy"]
 permissions:
   contents: read
 jobs:
