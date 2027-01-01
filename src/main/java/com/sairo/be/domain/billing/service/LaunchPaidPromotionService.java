@@ -697,6 +697,29 @@ public class LaunchPaidPromotionService {
     if (!open(officeId)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
+    Optional<PaidConsent> existing = latestConsent(contract.contractId());
+    boolean existingCurrent =
+        existing.filter(c -> current(subscription, c, contract.confirmedAt())).isPresent()
+            && !BillingQueryRepository.repaymentNeedsNewConsent(jdbc, subscription.getId(), now)
+            && (!renewalConsentWindow
+                || BillingQueryRepository.hasLaunchRenewalConsent(jdbc, contract.contractId()));
+    boolean renewalV2 = renewalConsentWindow && statementV2;
+    boolean firstPurchaseV2 = !reconsent && statementV2;
+    boolean v2Checks = renewalV2 || firstPurchaseV2;
+    if (existingCurrent
+        && existing.get().termsVersion().equals(request.termsVersion())
+        && existing.get().statementHash().equals(request.statementHash())
+        && request.monthlyAmountWon() == contract.monthlyAmountWon()
+        && request.firstPaymentAmountWon() == contract.firstPaymentAmountWon()
+        && (!v2Checks || acknowledged(request.refundTermsAcknowledged()))
+        && customers
+            .findByOfficeId(officeId)
+            .filter(BillingCustomer::hasBillingKey)
+            .filter(this::chargeable)
+            .filter(card -> readForThisCard(request, card))
+            .isPresent()) {
+      return status(owner, null);
+    }
     TermsVersionView inForce =
         terms
             .findInForceByCode(PurchaseConsentService.PURCHASE_TERMS_CODE)
@@ -713,12 +736,9 @@ public class LaunchPaidPromotionService {
     if (!chargeable(customer)) {
       throw new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED);
     }
-    boolean renewalV2 = renewalConsentWindow && statementV2;
-    boolean firstPurchaseV2 = !reconsent && statementV2;
     if (firstPurchaseV2 && !firstPurchaseFreeMonthsSupported(contract)) {
       throw new BusinessException(ErrorCode.CONSENT_TERMS_MISMATCH);
     }
-    boolean v2Checks = renewalV2 || firstPurchaseV2;
     if (v2Checks && !acknowledged(request.refundTermsAcknowledged())) {
       throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }
@@ -753,16 +773,11 @@ public class LaunchPaidPromotionService {
         || !readForThisCard(request, customer)) {
       throw new BusinessException(ErrorCode.CONSENT_TERMS_MISMATCH);
     }
-    Optional<PaidConsent> existing = latestConsent(contract.contractId());
-    if (existing.isPresent()
-        && !BillingQueryRepository.repaymentNeedsNewConsent(jdbc, subscription.getId(), now)
-        && current(subscription, existing.get(), contract.confirmedAt())
+    if (existingCurrent
         && (existing.get().termsVersion().equals(request.termsVersion())
             || (!renewalConsentWindow
                 && BillingQueryRepository.hasUnsettledLaunchRenewalConsent(
-                    jdbc, contract.contractId())))
-        && (!renewalConsentWindow
-            || BillingQueryRepository.hasLaunchRenewalConsent(jdbc, contract.contractId()))) {
+                    jdbc, contract.contractId())))) {
       return status(owner, null);
     }
     VerifiedEmailRequirement.require(jdbc, owner.userId());
@@ -927,20 +942,19 @@ public class LaunchPaidPromotionService {
     } else {
       statement = consentStatement(contract, termsVersion, reconsent);
     }
-    PaidConsent kept = reconsent && consentCurrent ? consent.orElseThrow() : null;
+    PaidConsent kept = consentCurrent && (reconsent || cardReady) ? consent.orElseThrow() : null;
+    String shownVersion = consentStatementVersion(reconsent, renewalStatement);
     ConsentView consentView =
         new ConsentView(
             kept == null ? termsVersion : kept.termsVersion(),
-            kept == null
-                ? consentStatementVersion(reconsent, renewalStatement)
-                : kept.statementVersion(),
+            kept == null ? shownVersion : kept.statementVersion(),
             kept == null ? statement : kept.statement(),
             kept != null
                 ? kept.statementHash()
                 : statement == null ? null : FlatRateContractService.sha256(statement),
             consentCurrent,
             consent.map(PaidConsent::recordedAt).map(r -> toDisplayOffset(r)).orElse(null),
-            checkItems,
+            kept == null || kept.statementVersion().equals(shownVersion) ? checkItems : null,
             readyCard
                 .map(BillingCustomer::getBillingKeyRegisteredAt)
                 .map(registered -> toDisplayOffset(registered))

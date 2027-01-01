@@ -99,6 +99,15 @@ public class TermsCatalogService {
         .noneMatch(TermsCatalog::isReconsentRequired);
   }
 
+  public Optional<Instant> nextReconsentRequiredAt(String termsCode) {
+    Instant now = clock.instant();
+    return termsCatalogRepository.findByTermsCodeOrderByEffectiveAtAsc(termsCode).stream()
+        .filter(TermsCatalog::isReconsentRequired)
+        .map(TermsCatalog::getEffectiveAt)
+        .filter(effectiveAt -> effectiveAt.isAfter(now))
+        .findFirst();
+  }
+
   public List<TermsVersionView> findReconsentCandidates() {
     return findInForce(TermsDisplayContext.SIGNUP).stream()
         .filter(TermsVersionView::reconsentRequired)

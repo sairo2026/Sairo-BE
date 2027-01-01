@@ -16,6 +16,7 @@ import com.sairo.be.domain.billing.repository.UnapprovedOfficeCharges.StoppedSub
 import com.sairo.be.domain.billing.service.PriceScheduleSelector.PriceSelection;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.support.AdvisoryLock;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -36,6 +37,7 @@ public class InvoiceIssuer {
   private final BillingInvoiceRepository invoiceRepository;
   private final BillingQueryRepository queryRepository;
   private final PromotionRepository promotionRepository;
+  private final AdvisoryLock advisoryLock;
   private final Clock clock;
 
   public InvoiceIssuer(
@@ -46,6 +48,7 @@ public class InvoiceIssuer {
       BillingInvoiceRepository invoiceRepository,
       BillingQueryRepository queryRepository,
       PromotionRepository promotionRepository,
+      AdvisoryLock advisoryLock,
       Clock clock) {
     this.priceSelector = priceSelector;
     this.context = context;
@@ -54,6 +57,7 @@ public class InvoiceIssuer {
     this.invoiceRepository = invoiceRepository;
     this.queryRepository = queryRepository;
     this.promotionRepository = promotionRepository;
+    this.advisoryLock = advisoryLock;
     this.clock = clock;
   }
 
@@ -130,10 +134,7 @@ public class InvoiceIssuer {
   public boolean retryRefused(Subscription subscription, Instant now) {
     return newestUnpaid(subscription)
         .map(invoice -> chargeRefused(subscription, invoice))
-        .orElseGet(
-            () ->
-                queryRepository.hasFlatRateContract(subscription.getOfficeId())
-                    && check(subscription, now).gate() != IssueGate.READY);
+        .orElseGet(() -> check(subscription, now).gate() != IssueGate.READY);
   }
 
   public enum RetryBlockedReason {
@@ -233,6 +234,7 @@ public class InvoiceIssuer {
 
   public Optional<BillingInvoice> issue(
       Subscription subscription, Instant periodStart, Instant periodEnd, Instant dueAt) {
+    advisoryLock.lockForTransaction(BillingKeyService.lockKey(subscription.getOfficeId()));
     IssueCheck check = prepare(subscription, periodStart, periodEnd, dueAt);
     if (check.gate() != IssueGate.READY) {
       return Optional.empty();

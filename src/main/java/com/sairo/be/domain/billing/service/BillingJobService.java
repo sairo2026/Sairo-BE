@@ -743,11 +743,13 @@ public class BillingJobService {
             BillingInvoice invoice = invoiceRepository.findById(start.invoiceId()).orElseThrow();
             boolean newPaymentMethod =
                 chargeService.requiresNewPaymentMethod(subscription.getOfficeId());
-            if (subscription.getStatus() != SubscriptionStatus.TRIAL
-                || !(newPaymentMethod
-                    || !hasBillingKey(subscription)
-                    || invoiceIssuer.chargeRefused(subscription, invoice))) {
+            if (subscription.getStatus() != SubscriptionStatus.TRIAL) {
               return ChargeRun.NOT_CHARGED;
+            }
+            if (!newPaymentMethod
+                && hasBillingKey(subscription)
+                && !invoiceIssuer.chargeRefused(subscription, invoice)) {
+              return leaveDue(invoice, e);
             }
             logInvoiceNotIssued("첫 청구", subscription);
             startPrePayment(subscription, now);
@@ -761,7 +763,17 @@ public class BillingJobService {
         || e.getErrorCode() == ErrorCode.CONSENT_TERMS_MISMATCH;
   }
 
+  private static ChargeRun leaveDue(BillingInvoice invoice, BusinessException refusal) {
+    if (invoice.getStatus() == InvoiceStatus.UNBILLED) {
+      throw refusal;
+    }
+    return ChargeRun.NOT_CHARGED;
+  }
+
   private void startPrePayment(Subscription subscription, Instant now) {
+    invoiceRepository
+        .findBySubscriptionIdAndStatusIn(subscription.getId(), List.of(InvoiceStatus.UNBILLED))
+        .forEach(BillingInvoice::markCancelled);
     subscription.enterPrePayment(now);
     subscriptionRepository.save(subscription);
     noticeDispatcher.prePaymentStarted(
@@ -898,9 +910,10 @@ public class BillingJobService {
               return ChargeRun.NOT_CHARGED;
             }
             if (!chargeService.requiresNewPaymentMethod(subscription.getOfficeId())) {
-              if (!hasBillingKey(subscription)) {
-                pastDueWithoutConsent(subscription, subscription.getCurrentPeriodEnd());
+              if (hasBillingKey(subscription)) {
+                return leaveDue(invoice, e);
               }
+              pastDueWithoutConsent(subscription, subscription.getCurrentPeriodEnd());
               return ChargeRun.NOT_CHARGED;
             }
             pastDueForNewPaymentMethod(subscription, invoice, now);
