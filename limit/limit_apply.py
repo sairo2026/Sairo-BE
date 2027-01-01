@@ -204,9 +204,9 @@ def tunnel(host, port, problems):
 def settled_limits(db):
     try:
         db.query(f'BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY; SELECT pg_advisory_xact_lock_shared({ROLE_KEY})')
+        return db.numbers(LIMITS)
     except Refused as error:
         raise Unsettled(f'다른 변경이 끝난 것을 확인하지 못함({error})') from None
-    return db.numbers(LIMITS)
 
 
 def change(db, start, want, checked, sent, keep):
@@ -228,7 +228,7 @@ def change(db, start, want, checked, sent, keep):
     if db.numbers(LIMITS) != want:
         raise Refused('바꾼 값이 다름')
     if not keep:
-        if db.query('ROLLBACK')[1] != 'ROLLBACK' or db.numbers(LIMITS) != start:
+        if db.query('ROLLBACK')[1] != 'ROLLBACK':
             raise Refused('되돌린 것을 확인하지 못함')
         say('예행: 두 역할을 바꿀 수 있음, ROLLBACK 함')
         return
@@ -288,7 +288,7 @@ def run(argv, problems, sent):
         with connect() as db:
             now = settled_limits(db)
         if now != (start if mode == 'rehearse' else want):
-            raise Refused('다시 읽은 값이 다름')
+            raise Unsettled('다시 읽은 값이 다름')
         say(f'다시 읽은 한도: 회원 {now[0]}, 운영 {now[1]}')
 
 
@@ -300,7 +300,7 @@ def main(argv, sent):
         run(argv, problems, sent)
         say('완료')
     except BaseException as error:
-        code = 4 if sent or isinstance(error, Unsettled) else 20
+        code = 4 if sent or argv == ['check'] or isinstance(error, Unsettled) else 20
         reason = error if isinstance(error, (Refused, SystemExit)) else type(error).__name__
         say(f'결과 미확정: {reason}. check로 다시 읽기 전에는 이어 가지 않는다' if code == 4 else f'멈춤: {reason}. 바꾼 것 없음')
     for problem in problems:
@@ -313,7 +313,7 @@ def finish(argv):
     try:
         code = main(argv, sent)
     finally:
-        os._exit(code if code is not None else 4 if sent else 20)
+        os._exit(code if code is not None else 4 if sent or argv == ['check'] else 20)
 
 
 if __name__ == '__main__':

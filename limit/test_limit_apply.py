@@ -115,7 +115,7 @@ class LimitTest(unittest.TestCase):
         self.go('check', code=0, left='35/25')
         for pair in ((35, 10), (25, 25), (-1, 10), (0, 0)):
             self.limits(*pair)
-            self.go('check', code=20, left='%d/%d' % pair, says='아는 값이 아님')
+            self.go('check', code=4, left='%d/%d' % pair, says='아는 값이 아님')
         self.assertFalse((here / 'gate').exists())
         self.assertEqual(set(kst_window.calls), {5})
 
@@ -149,7 +149,7 @@ class LimitTest(unittest.TestCase):
 
     def test_server_certificate_is_verified(self):
         tool.CA_SHA256 = '0' * 64
-        self.go('check', code=20, left='25/10', says='인증서 묶음 파일이 다름')
+        self.go('check', code=4, left='25/10', says='인증서 묶음 파일이 다름')
         tool.CA_FILE = work / 'otherca.pem'
         tool.CA_SHA256 = hashlib.sha256(tool.CA_FILE.read_bytes()).hexdigest()
         self.go('forward', *CHANGE, code=20, left='25/10', says='서버 인증서가 맞지 않음')
@@ -171,7 +171,7 @@ class LimitTest(unittest.TestCase):
             (here / 'gate').write_text(str(passes))
             self.go('forward', *CHANGE, code=20, left='25/10', says='공동 잠금 확인')
         kst_window.left = 0
-        self.go('check', code=20, left='25/10', says='window is closed')
+        self.go('check', code=4, left='25/10', says='window is closed')
 
     def test_capacity_and_current_connections_stop_the_change(self):
         for usage, ok in (('SELECT 70, 3, 0, 0, 7', True), ('SELECT 70, 3, 0, 0, 8', False)):
@@ -268,10 +268,21 @@ class LimitTest(unittest.TestCase):
         log = (work / 'server.log').read_text(encoding='utf-8', errors='replace')[self.logged:]
         self.assertEqual(log.count('terminating connection due to transaction timeout'), 3)
 
+    def test_a_read_cut_off_after_the_lock_is_unknown(self):
+        real = self.query
+        tool.Database.query = lambda db, text, *a: real(db, 'SELECT 1/0' if text == tool.LIMITS else text, *a)
+        for argv in (('check',), ('rehearse', *CHANGE), ('forward', *CHANGE)):
+            text = self.go(*argv, code=4, left='25/10', says='결과 미확정: 다른 변경이 끝난 것을 확인하지 못함(DB 오류 SQLSTATE 22012)')
+            self.assertNotIn('바꾼 것 없음', text)
+
+    def test_rehearsal_that_finds_another_value_afterwards_is_unknown(self):
+        self.after('ROLLBACK', lambda: self.limits(30, 10))
+        self.go('rehearse', *CHANGE, code=4, left='30/10', says='결과 미확정: 다시 읽은 값이 다름')
+
     def test_expired_wait_stops_at_once(self):
         self.addCleanup(setattr, tool, 'select', tool.select)
         tool.select = types.SimpleNamespace(select=lambda *a: ([], [], []))
-        self.go('check', code=20, left='25/10', says='안에 답하지 않음')
+        self.go('check', code=4, left='25/10', says='안에 답하지 않음')
 
     def test_tunnel_is_cleaned_when_its_reader_cannot_start(self):
         real = tool.threading.Thread
@@ -281,7 +292,7 @@ class LimitTest(unittest.TestCase):
                 raise RuntimeError('no thread')
             return real(*args, **kw)
         tool.threading.Thread = thread
-        self.go('check', code=20, left='25/10', says='터널 종료 미확인: 세션 ID를 받지 못함')
+        self.go('check', code=4, left='25/10', says='터널 종료 미확인: 세션 ID를 받지 못함')
 
     def test_sending_has_the_same_limit(self):
         real, took = self.query, []
@@ -304,7 +315,7 @@ class LimitTest(unittest.TestCase):
         tool.Database.close = lambda db: (closed.append(bool(db.conn)), close(db))[1]
         real = self.query
         tool.Database.query = lambda db, text, *a: real(db, 'SELECT 1/0' if 'current_database' in text else text, *a)
-        self.go('check', code=20, left='25/10', says='SQLSTATE 22012')
+        self.go('check', code=4, left='25/10', says='SQLSTATE 22012')
         self.assertEqual(closed, [True])
 
     def test_secret_is_not_read_when_the_cli_keeps_history(self):
@@ -355,7 +366,7 @@ class LimitTest(unittest.TestCase):
         runner = ('import sys; sys.path.insert(0, sys.argv[1]); import limit_apply as tool\n'
                   'def broken(argv, sent):\n    sent.extend(argv)\n    raise MemoryError\n'
                   'tool.main = broken; tool.finish(sys.argv[2:])')
-        for argv, code in (([], 20), (['x'], 4)):
+        for argv, code in (([], 20), (['x'], 4), (['check'], 4)):
             self.assertEqual(subprocess.run([sys.executable, '-c', runner, str(here), *argv], capture_output=True, timeout=60).returncode, code)
 
     def test_lost_commit_answer_is_reported_as_unknown_and_never_retried(self):
@@ -412,10 +423,10 @@ class LimitTest(unittest.TestCase):
 
     def test_errors_show_only_allowed_information(self):
         self.state(password='wrong-' + PASSWORD[3:])
-        self.go('check', code=20, left='25/10', says='인증 거절')
+        self.go('check', code=4, left='25/10', says='인증 거절')
         for what in ('sts get-caller-identity', 'rds describe-db-instances', 'secretsmanager get-secret-value'):
             self.state(fail=what)
-            text = self.go('check', code=20, left='25/10', says=f'aws {what}: 실패(종료 코드 3)')
+            text = self.go('check', code=4, left='25/10', says=f'aws {what}: 실패(종료 코드 3)')
             self.assertNotIn('secret-looking', text)
 
     def test_tunnel_end_is_confirmed(self):
@@ -427,7 +438,7 @@ class LimitTest(unittest.TestCase):
         self.state(fail='ssm terminate-session')
         self.go('check', code=5, left='35/25', says='터널 종료 미확인: aws ssm terminate-session')
         self.state(fail='ssm start-session')
-        self.go('check', code=20, left='35/25', says='터널이 열리지 않음')
+        self.go('check', code=4, left='35/25', says='터널이 열리지 않음')
 
     def test_owner_without_superuser_can_change_only_what_it_manages(self):
         admin(f"CREATE ROLE owner LOGIN CREATEROLE PASSWORD '{PASSWORD}'", quiet=True)
@@ -459,7 +470,7 @@ class LimitTest(unittest.TestCase):
 
     def test_tunnel_that_never_opens_is_given_up(self):
         self.state(tunnel='silent')
-        self.go('check', code=20, left='25/10', says='터널 종료 미확인: 세션 ID를 받지 못함')
+        self.go('check', code=4, left='25/10', says='터널 종료 미확인: 세션 ID를 받지 못함')
 
     def test_password_is_not_in_the_database_log_or_the_work_files(self):
         self.go('forward', *CHANGE, code=0, left='35/25')
