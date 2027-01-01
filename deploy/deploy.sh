@@ -290,6 +290,14 @@ ensure_free_disk() {
   fi
 }
 
+for state_file in "${LAST_GOOD_FILE}" "${VERIFIED_GOOD_FILE}" "${RUNTIME_SCHEMA_FLOOR_FILE}"; do
+  [ -e "${state_file}" ] || continue
+  if ! state_line="$(cat "${state_file}" && echo .)" || ! [[ "${state_line}" =~ ^[A-Za-z0-9._-]+$'\n.'$ ]]; then
+    echo "[deploy] ${state_file} could not be read, current containers untouched" >&2
+    exit 1
+  fi
+done
+
 ensure_free_disk
 
 echo "[deploy] logging in to ECR"
@@ -1219,7 +1227,7 @@ sync_path() {
 
 SCHEMA_RISES=false
 prepare_runtime_schema_transition() {
-  local planned current running pending status container guard
+  local planned current running pending status container guard listed="" member operator
   runtime_schema_allows "${IMAGE_TAG}" || return 1
   planned="${TARGET_SCHEMA}"
   if [ "${planned}" -gt 0 ] && [ "${SAIRO_SSM_RUNTIME_SCHEMA_GUARD:-}" != "1" ]; then
@@ -1265,6 +1273,7 @@ SQL
     for status in running paused restarting; do
       running="$(compose_run ps --all --status "${status}" -q \
         "${SLOT_PRIMARY_SERVICE}" "${SLOT_ALT_SERVICE}" "${OPS_SERVICE}" "${OPS_ALT_SERVICE}")" || return 1
+      listed="${listed} ${running//$'\n'/ } "
       while IFS= read -r container; do
         [ -n "${container}" ] || continue
         guard="$(timeout -k 2 10 docker inspect --format '{{index .Config.Labels "agency.sairo.tos-1-2-notice-guard"}}' \
@@ -1275,6 +1284,11 @@ SQL
         fi
       done <<<"${running}"
     done
+    read -r member operator _ <<<"${CONFIRMED_PAIR}"
+    if [ -n "${CONFIRMED_PAIR}" ] && { [[ "${listed}" != *" ${member} "* ]] || [[ "${listed}" != *" ${operator} "* ]]; }; then
+      echo "[deploy] the existing API slots could not be listed, their terms 1.2 notice guard is unknown" >&2
+      return 1
+    fi
   fi
   if [ "${planned}" -gt "${current}" ]; then
     SCHEMA_RISES=true
@@ -1993,7 +2007,10 @@ other_port() {
 }
 
 available_memory_mb() {
-  awk '/^MemAvailable:/ {print int($2 / 1024)}' "${MEMINFO_FILE}" 2>/dev/null || true
+  local available
+  available="$(awk '/^MemAvailable:/ && $2 ~ /^[0-9]+$/ && $3 == "kB" {print int($2 / 1024)}' "${MEMINFO_FILE}" 2>/dev/null)" \
+    || available=""
+  echo "${available}"
 }
 
 # ---- nginx upstream management ------------------------------------------------
@@ -2072,6 +2089,9 @@ route_serves_without() {
       echo "[deploy] the running nginx route differs from its configuration" >&2
       return 1
     fi
+  elif [ "${SPLIT_ACTIVE}" = "true" ] || [ "${FIRST_SPLIT_COMMITTED}" = "true" ]; then
+    echo "[deploy] the route marker could not be read from the nginx configuration" >&2
+    return 2
   fi
   if [ -z "$(nginx_current_port || true)" ]; then
     echo "[deploy] the live member port could not be read from nginx" >&2
@@ -2188,6 +2208,10 @@ nginx_validate_and_reload() {
   # old route. A single hit on the new marker is not a settled handoff.
   local code expected stable=0
   expected="$(nginx_route_marker)"
+  if [ -z "${expected}" ] && [ "${SPLIT_ACTIVE}" = "true" ]; then
+    echo "[deploy] the route marker could not be read from the nginx configuration" >&2
+    return 1
+  fi
   for _ in 1 2 3 4 5; do
     code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 \
       "http://127.0.0.1:${MAINTENANCE_PORT}/" 2>/dev/null || true)
@@ -2481,6 +2505,13 @@ elif [ -d "${NGINX_DIR}" ]; then
     exit 1
   fi
 fi
+if [ "${SAIRO_DB_RUNTIME_SPLIT}" = "true" ] && [ "${SPLIT_ACTIVE}" != "true" ] \
+  && ! grep -rqE 'proxy_pass[[:space:]]+http://(sairo_api|127\.0\.0\.1:8080|localhost:8080)' "${NGINX_DIR}" 2>/dev/null \
+  && { [ -e "${LAST_GOOD_FILE}" ] || [ -e "${RUNTIME_SCHEMA_FLOOR_FILE}" ] \
+    || [ -n "$(timeout -k 2 10 docker ps -q 2>/dev/null || echo unread)" ]; }; then
+  echo "[deploy] refusing ${IMAGE_TAG} before migration: the nginx sites in ${NGINX_DIR} could not be found on a server that already runs releases" >&2
+  exit 1
+fi
 SPLIT_FLOW="none"
 if [ "${SAIRO_DB_RUNTIME_SPLIT}" = "true" ]; then
   SPLIT_FLOW="split"
@@ -2521,7 +2552,10 @@ slot_container() {
 }
 
 container_image() {
-  [ -z "$1" ] || timeout -k 2 10 docker inspect --format '{{.Config.Image}} {{.Image}}' "$1" 2>/dev/null
+  local image
+  [ -n "$1" ] || return 0
+  image="$(timeout -k 2 10 docker inspect --format '{{.Config.Image}} {{.Image}}' "$1" 2>/dev/null)" || return 1
+  [[ "${image}" =~ ^[^[:space:]]+\ sha256:[^[:space:]]+$ ]] && echo "${image}"
 }
 
 serving_pair() {
@@ -2908,7 +2942,8 @@ split_flow() {
       exit 1
     fi
   elif [ "${ACTIVE_PORT}" != "${SLOT_PRIMARY_PORT}" ] && [ "${ACTIVE_PORT}" != "${SLOT_ALT_PORT}" ]; then
-    ACTIVE_PORT="${SLOT_PRIMARY_PORT}"
+    echo "[deploy] the live member port could not be read from nginx, current containers untouched" >&2
+    exit 1
   fi
   ACTIVE_SERVICE=$(service_for_port "${ACTIVE_PORT}")
   trap restore_split_routing EXIT
@@ -3268,6 +3303,10 @@ if [ "${preflight}" -ne 0 ]; then
   fi
   exit 1
 fi
+if [ -f "${API_DISABLED_FILE}" ] && [ -n "${CONFIRMED_PAIR}" ]; then
+  echo "[deploy] refusing ${IMAGE_TAG} before migration: ${API_DISABLED_FILE} exists while a healthy pair serves" >&2
+  exit 1
+fi
 if split_overlap_requested && ! payment_switch_ready; then
   echo "[deploy] refusing ${IMAGE_TAG} before migration, current database unchanged" >&2
   exit 1
@@ -3334,7 +3373,8 @@ ACTIVE_PORT="${SLOT_PRIMARY_PORT}"
 if [ "${NGINX_MANAGED}" = "true" ]; then
   ACTIVE_PORT=$(nginx_current_port || true)
   if [ "${ACTIVE_PORT}" != "${SLOT_PRIMARY_PORT}" ] && [ "${ACTIVE_PORT}" != "${SLOT_ALT_PORT}" ]; then
-    ACTIVE_PORT="${SLOT_PRIMARY_PORT}"
+    echo "[deploy] the live api port could not be read from nginx, current containers untouched" >&2
+    exit 1
   fi
 fi
 ACTIVE_SERVICE=$(service_for_port "${ACTIVE_PORT}")
