@@ -278,8 +278,8 @@ public class HomeOverviewRepository {
             "t.assignee_membership_id")
         + ", t.source_type::text AS source_type, "
         + source
-        + " AS source_id, t.importance FROM task t WHERE t.office_id = :office AND t.status ="
-        + " 'TODO' AND t.due_date "
+        + " AS source_id, (SELECT i.importance FROM task i WHERE i.id = t.id) AS importance FROM"
+        + " task t WHERE t.office_id = :office AND t.status = 'TODO' AND t.due_date "
         + due
         + scope
         + " ORDER BY t.due_date, t.due_time NULLS FIRST, t.id LIMIT :limit)";

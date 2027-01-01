@@ -288,7 +288,7 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     rebuild("build-v143.sql", 7, "verify-v143-index.sql");
     rebuild("build-v145.sql", 2, "verify-v145.sql");
     rebuild("build-v151.sql", 16, "verify-v151.sql");
-    rebuild("build-v154.sql", 2, "verify-v154.sql");
+    rebuild("build-v154.sql", 4, "verify-v154.sql");
   }
 
   private void rebuild(String script, int expected, String verification) throws Exception {

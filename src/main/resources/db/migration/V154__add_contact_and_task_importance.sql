@@ -44,6 +44,25 @@ ALTER TABLE customer_consultation_revision
     ADD CONSTRAINT customer_consultation_revision_previous_contact_method_check
         CHECK (previous_contact_method IN ('PHONE', 'SMS', 'MESSENGER', 'IN_PERSON')) NOT VALID;
 
+CREATE FUNCTION public.sairo_consultation_revision_contact_method() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    IF NEW.previous_contact_method IS NULL THEN
+        SELECT c.contact_method INTO NEW.previous_contact_method
+        FROM public.customer_consultation c WHERE c.id = NEW.consultation_id;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.sairo_consultation_revision_contact_method() FROM PUBLIC;
+
+CREATE TRIGGER customer_consultation_revision_contact_method
+    BEFORE INSERT ON public.customer_consultation_revision
+    FOR EACH ROW EXECUTE FUNCTION public.sairo_consultation_revision_contact_method();
+
 DO $$
 BEGIN
     IF current_setting('sairo.defer_customer_phone_pair_backfill', true) IS DISTINCT FROM 'on' THEN
@@ -53,16 +72,16 @@ BEGIN
             VALIDATE CONSTRAINT customer_consultation_contact_method_check;
         ALTER TABLE customer_consultation_revision
             VALIDATE CONSTRAINT customer_consultation_revision_previous_contact_method_check;
-        IF to_regclass('public.ix_task_office_importance_todo') IS NULL THEN
-            CREATE INDEX ix_task_office_importance_todo ON task (office_id, importance, due_date, due_time NULLS FIRST, id)
-                WHERE status = 'TODO';
+        IF to_regclass('public.ix_task_office_marked_todo') IS NULL THEN
+            CREATE INDEX ix_task_office_marked_todo ON task (office_id, importance, due_date, due_time, id)
+                WHERE status = 'TODO' AND importance <> 2;
         ELSIF NOT EXISTS (
             SELECT 1 FROM pg_index
-            WHERE indexrelid = 'public.ix_task_office_importance_todo'::regclass
+            WHERE indexrelid = 'public.ix_task_office_marked_todo'::regclass
               AND indrelid = 'public.task'::regclass
               AND indisvalid
         ) THEN
-            RAISE EXCEPTION 'ix_task_office_importance_todo index is not valid';
+            RAISE EXCEPTION 'ix_task_office_marked_todo index is not valid';
         END IF;
         IF to_regclass('public.ix_task_office_recontact_todo') IS NULL THEN
             CREATE INDEX ix_task_office_recontact_todo ON task (office_id, due_date, due_time NULLS FIRST, id)
@@ -74,6 +93,28 @@ BEGIN
               AND indisvalid
         ) THEN
             RAISE EXCEPTION 'ix_task_office_recontact_todo index is not valid';
+        END IF;
+        IF to_regclass('public.ix_task_assignee_marked_todo') IS NULL THEN
+            CREATE INDEX ix_task_assignee_marked_todo ON task (assignee_membership_id, due_date, due_time NULLS FIRST, id)
+                WHERE status = 'TODO' AND (importance = 1 OR task_kind = 'RECONTACT');
+        ELSIF NOT EXISTS (
+            SELECT 1 FROM pg_index
+            WHERE indexrelid = 'public.ix_task_assignee_marked_todo'::regclass
+              AND indrelid = 'public.task'::regclass
+              AND indisvalid
+        ) THEN
+            RAISE EXCEPTION 'ix_task_assignee_marked_todo index is not valid';
+        END IF;
+        IF to_regclass('public.ix_task_customer_recontact_todo') IS NULL THEN
+            CREATE INDEX ix_task_customer_recontact_todo ON task (related_customer_id, due_date)
+                WHERE task_kind = 'RECONTACT' AND status = 'TODO';
+        ELSIF NOT EXISTS (
+            SELECT 1 FROM pg_index
+            WHERE indexrelid = 'public.ix_task_customer_recontact_todo'::regclass
+              AND indrelid = 'public.task'::regclass
+              AND indisvalid
+        ) THEN
+            RAISE EXCEPTION 'ix_task_customer_recontact_todo index is not valid';
         END IF;
     END IF;
 END;
