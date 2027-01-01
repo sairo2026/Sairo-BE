@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.service.BillingJobService;
+import com.sairo.be.domain.billing.service.BillingPeriods;
 import com.sairo.be.domain.billing.service.CancellationService;
 import com.sairo.be.domain.billing.service.DirectPaymentService;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
@@ -76,8 +77,15 @@ class CancelledBeforeApprovalIntegrationTest extends PaymentTestBase {
 
   @Test
   void 기간_끝_해지_예약의_효력이_지난_뒤_승인되면_기간을_늘리지_않고_전액_환불을_접수한다() {
-    Ready ready = unresolved(Payment.RENEWAL);
-    cancellation(ready, Instant.now().minusSeconds(120), Instant.now().minusSeconds(60));
+    Ready ready = unresolved(Payment.PAST_DUE);
+    Instant periodEnd = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MICROS);
+    jdbcTemplate.update(
+        "UPDATE subscription SET status = 'ACTIVE', past_due_since = NULL,"
+            + " current_period_start = ?, current_period_end = ? WHERE id = ?",
+        Timestamp.from(monthBefore(periodEnd)),
+        Timestamp.from(periodEnd),
+        ready.subscriptionId());
+    cancellation(ready, periodEnd.minusSeconds(60), periodEnd);
     Map<String, Object> before = subscription(ready);
 
     approveLate();
@@ -88,6 +96,31 @@ class CancelledBeforeApprovalIntegrationTest extends PaymentTestBase {
     assertThat(status(ready)).isEqualTo("ENDED");
     assertThat(paymentGateway.charges()).hasSize(1);
     assertThat(count("refund_request")).isEqualTo(1);
+  }
+
+  @Test
+  void 기간이_남았을_때_해지하면_기간_끝에_청구하지_않고_끝난다() {
+    Instant periodEnd = daysFromNow(1);
+    Ready ready =
+        ready(seed -> seed.status("ACTIVE").period(monthBefore(periodEnd), periodEnd), true, true);
+    cancel(ready);
+    assertThat(status(ready)).isEqualTo("ACTIVE");
+    Instant passed = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MICROS);
+    jdbcTemplate.update(
+        "UPDATE subscription SET current_period_end = ? WHERE id = ?",
+        Timestamp.from(passed),
+        ready.subscriptionId());
+    jdbcTemplate.update(
+        "UPDATE subscription_cancellation SET requested_at = ?, effective_at = ?",
+        Timestamp.from(passed.minusSeconds(60)),
+        Timestamp.from(passed));
+
+    jobs.runRenewals(Instant.now());
+
+    assertThat(status(ready)).isEqualTo("ENDED");
+    assertThat(paymentGateway.charges()).isEmpty();
+    assertThat(count("billing_invoice")).isZero();
+    assertThat(count("refund_request")).isZero();
   }
 
   @Test
@@ -142,7 +175,13 @@ class CancelledBeforeApprovalIntegrationTest extends PaymentTestBase {
 
     payments.retryPayment(ready.owner().principal());
 
-    assertStartedWithoutRefund(ready);
+    assertActiveWithoutRefund(ready);
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT status FROM billing_invoice WHERE office_id = ? ORDER BY id",
+                String.class,
+                officeId(ready)))
+        .containsExactly("CANCELLED", "PAID");
   }
 
   @Test
@@ -166,12 +205,12 @@ class CancelledBeforeApprovalIntegrationTest extends PaymentTestBase {
 
   private Ready prepared(Payment payment) {
     Instant due = daysFromNow(-2);
+    Instant ended = daysFromNow(-1);
     return switch (payment) {
       case FIRST ->
           ready(seed -> seed.status("PRE_PAYMENT").prePaymentSince(daysFromNow(-2)), true, true);
       case RENEWAL ->
-          ready(
-              seed -> seed.status("ACTIVE").period(daysFromNow(-31), daysFromNow(-1)), true, true);
+          ready(seed -> seed.status("ACTIVE").period(monthBefore(ended), ended), true, true);
       case PAST_DUE -> {
         Ready ready =
             ready(
@@ -246,6 +285,11 @@ class CancelledBeforeApprovalIntegrationTest extends PaymentTestBase {
   }
 
   private void assertStartedWithoutRefund(Ready ready) {
+    assertActiveWithoutRefund(ready);
+    assertThat(invoiceStatus(ready)).isEqualTo("PAID");
+  }
+
+  private void assertActiveWithoutRefund(Ready ready) {
     assertThat(status(ready)).isEqualTo("ACTIVE");
     assertThat(
             jdbcTemplate.queryForObject(
@@ -253,7 +297,13 @@ class CancelledBeforeApprovalIntegrationTest extends PaymentTestBase {
                 Boolean.class,
                 ready.subscriptionId()))
         .isTrue();
-    assertThat(invoiceStatus(ready)).isEqualTo("PAID");
+    assertThat(subscription(ready).get("current_period_end"))
+        .isEqualTo(
+            jdbcTemplate.queryForObject(
+                "SELECT billing_period_end FROM billing_invoice"
+                    + " WHERE office_id = ? AND status = 'PAID'",
+                Timestamp.class,
+                officeId(ready)));
     assertThat(count("refund_request")).isZero();
   }
 
@@ -294,6 +344,10 @@ class CancelledBeforeApprovalIntegrationTest extends PaymentTestBase {
 
   private long count(String table) {
     return jdbcTemplate.queryForObject("SELECT count(*) FROM " + table, Long.class);
+  }
+
+  private static Instant monthBefore(Instant end) {
+    return BillingPeriods.boundary(end, -1);
   }
 
   private static long officeId(Ready ready) {
