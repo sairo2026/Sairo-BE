@@ -98,9 +98,9 @@ class ColdReadProbeTest {
             ((Number) other.get("first_member_id")).longValue());
     jdbc.execute("CREATE EXTENSION IF NOT EXISTS pg_buffercache");
 
+    requests();
     visits();
     roles();
-    requests();
     contractSlices();
   }
 
@@ -199,7 +199,72 @@ class ColdReadProbeTest {
             return rest + first.get().size();
           }
         };
-    compare("probe-roles.csv", Map.of("single", single, "halves", halves));
+    String flags =
+        " SELECT root.id, EXISTS (SELECT 1 FROM closure cl JOIN customer_demand_condition d"
+            + " ON d.customer_id = cl.member_id AND d.deleted_at IS NULL"
+            + " WHERE cl.root_id = root.id), EXISTS (SELECT 1 FROM closure cl"
+            + " JOIN property_owner_occupant oo ON oo.customer_id = cl.member_id"
+            + " WHERE cl.root_id = root.id AND oo.role = 'OWNER'), EXISTS (SELECT 1"
+            + " FROM closure cl JOIN property_owner_occupant oo ON oo.customer_id = cl.member_id"
+            + " WHERE cl.root_id = root.id AND oo.role = 'OCCUPANT')";
+    String merged =
+        " UNION ALL SELECT cl.root_id, l.merged_customer_id FROM closure cl"
+            + " JOIN customer_merge_log l ON l.primary_customer_id = cl.member_id"
+            + " JOIN customer member ON member.id = l.merged_customer_id"
+            + " AND member.office_id = :office)";
+    String roots =
+        "WITH RECURSIVE closure(root_id, member_id) AS (SELECT c.id, c.id FROM customer c"
+            + " WHERE c.id IN (:ids) AND c.office_id = :office AND NOT EXISTS (SELECT 1"
+            + " FROM customer_merge_log l WHERE l.merged_customer_id = c.id)";
+    String given =
+        "WITH RECURSIVE closure(root_id, member_id) AS (SELECT r.id, r.id"
+            + " FROM unnest(ARRAY[:ids]::bigint[]) r(id) WHERE NOT EXISTS (SELECT 1"
+            + " FROM customer_merge_log l WHERE l.merged_customer_id = r.id)";
+    String shipped = roots + merged + flags + " FROM customer root WHERE root.id IN (:ids)";
+    String lean = given + merged + flags + " FROM unnest(ARRAY[:ids]::bigint[]) root(id)";
+    String checked = roots + merged + flags + " FROM unnest(ARRAY[:ids]::bigint[]) root(id)";
+    Map<String, Reading> forms = new TreeMap<>();
+    forms.put("single", single);
+    forms.put("halves", halves);
+    forms.put("lean", () -> roleRows(lean, ids).size());
+    forms.put("checked", () -> roleRows(checked, ids).size());
+    assertThat(roleRows(lean, ids)).containsExactlyInAnyOrderElementsOf(roleRows(shipped, ids));
+    compare("probe-roles.csv", forms);
+    for (var form : Map.of("single", shipped, "lean", lean, "checked", checked).entrySet()) {
+      cold();
+      PerfReport.write(
+          "plans/roles-" + form.getKey() + ".txt",
+          String.join("\n", roleRows("EXPLAIN (ANALYZE, BUFFERS) " + form.getValue(), ids)));
+    }
+    unlimited(
+        "CREATE INDEX CONCURRENTLY probe_demand_active ON customer_demand_condition (customer_id)"
+            + " WHERE deleted_at IS NULL");
+    unlimited("VACUUM (ANALYZE) customer_demand_condition");
+    compare("probe-roles-demand-index.csv", forms);
+    for (var form : Map.of("single", shipped, "lean", lean).entrySet()) {
+      cold();
+      PerfReport.write(
+          "plans/roles-demand-index-" + form.getKey() + ".txt",
+          String.join("\n", roleRows("EXPLAIN (ANALYZE, BUFFERS) " + form.getValue(), ids)));
+    }
+    unlimited("DROP INDEX CONCURRENTLY probe_demand_active");
+  }
+
+  private List<String> roleRows(String sql, List<Long> ids) {
+    return client
+        .sql(sql)
+        .param("ids", ids)
+        .param("office", office)
+        .query((rs, row) -> rs.getString(1) + tail(rs))
+        .list();
+  }
+
+  private static String tail(java.sql.ResultSet rs) throws java.sql.SQLException {
+    StringBuilder rest = new StringBuilder();
+    for (int i = 2; i <= rs.getMetaData().getColumnCount(); i++) {
+      rest.append(',').append(rs.getString(i));
+    }
+    return rest.toString();
   }
 
   private void contractSlices() throws Exception {
