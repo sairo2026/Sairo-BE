@@ -52,6 +52,7 @@ public class ApproverConditionBulkService {
           GuestLinkConsentInput.FIELD);
 
   private static final String TEMPORARY_CONFLICT = "TEMPORARY_CONFLICT";
+  private static final String BULK_APPLIED = "BULK_APPLIED";
 
   private final ApproverConditionService conditionService;
   private final ApproverAccountService accountService;
@@ -145,6 +146,7 @@ public class ApproverConditionBulkService {
     GuestLinkConsentService.Verified consent = guestConsent.verify(Purpose.APPROVER, claim);
     accountService.activeProfile(profileId);
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+    String ipHmac = accountService.ipHmac(clientIp);
     long startedAt = System.nanoTime();
     Long batchId = profileRepository.insertBatch(profileId, approvalIds.size(), now);
     int applied = 0;
@@ -167,15 +169,19 @@ public class ApproverConditionBulkService {
         case "NEEDS_IMPACT_ACK" -> needsAck++;
         default -> failed++;
       }
-      if (!TEMPORARY_CONFLICT.equals(outcome.failureCode())
-          && approvalRepository.existsById(approvalId)) {
-        profileRepository.insertBatchItem(
-            batchId,
-            approvalId,
-            outcome.result(),
-            outcome.conditionId(),
-            outcome.failureCode(),
-            outcome.affectedItemCount());
+      if (approvalRepository.existsById(approvalId)) {
+        if (TEMPORARY_CONFLICT.equals(outcome.failureCode())) {
+          profileRepository.recordEvent(
+              profileId, approvalId, batchId, BULK_APPLIED, TEMPORARY_CONFLICT, ipHmac, now);
+        } else {
+          profileRepository.insertBatchItem(
+              batchId,
+              approvalId,
+              outcome.result(),
+              outcome.conditionId(),
+              outcome.failureCode(),
+              outcome.affectedItemCount());
+        }
       }
       items.add(
           new BulkApplyItem(
@@ -187,8 +193,7 @@ public class ApproverConditionBulkService {
               outcome.affectedItemCount()));
     }
     profileRepository.completeBatch(batchId, applied, needsAck, failed, now);
-    profileRepository.recordEvent(
-        profileId, null, batchId, "BULK_APPLIED", null, accountService.ipHmac(clientIp), now);
+    profileRepository.recordEvent(profileId, null, batchId, BULK_APPLIED, null, ipHmac, now);
     return new ApproverConditionBulkApplyResponse(
         batchId, approvalIds.size(), applied, needsAck, failed, items);
   }

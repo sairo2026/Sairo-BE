@@ -462,6 +462,13 @@ class ApproverAccountIntegrationTest extends ApproverAccountTestBase {
                 "SELECT count(*) FROM approver_condition_bulk_batch WHERE applied_count = 1 AND"
                     + " failed_count = 1 AND completed_at IS NOT NULL"))
         .isEqualTo(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM approver_auth_event e JOIN approver_condition_bulk_batch b ON"
+                    + " b.id = e.batch_id WHERE e.event_type = 'BULK_APPLIED' AND e.reason ="
+                    + " 'TEMPORARY_CONFLICT' AND e.approval_id = ? AND b.failed_count = 1",
+                second))
+        .isEqualTo(1);
     long saved = activeConditionId(f.approvalId());
 
     applyBulk(cookie, bulkCondition(), f.approvalId(), second)
