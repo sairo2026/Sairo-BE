@@ -99,9 +99,8 @@ class ColdReadProbeTest {
 
     Thread disks = Thread.ofPlatform().daemon().start(this::watchDisks);
     try {
-      requests();
-      bundles();
       taskViews();
+      writeCosts();
     } finally {
       disks.interrupt();
       disks.join();
@@ -711,7 +710,6 @@ class ColdReadProbeTest {
         "CREATE INDEX probe_assignment_office ON work_assignment_event"
             + " (office_id, target_type, target_id, id DESC)"
             + " INCLUDE (action, to_membership_id, actor_membership_id)");
-    unlimited("CREATE INDEX probe_share_office ON work_share (office_id, target_type, target_id)");
     unlimited("VACUUM (ANALYZE) work_share, work_assignment_event");
     viewCounts("index", false);
     unlimited("ALTER TABLE task ADD COLUMN probe_view varchar(10)");
@@ -726,6 +724,8 @@ class ColdReadProbeTest {
             + " (office_id, probe_view, status, due_date, due_time, id)");
     unlimited("VACUUM (ANALYZE) task");
     viewCounts("column", true);
+    unlimited("DROP INDEX probe_task_view, probe_assignment_office");
+    unlimited("ALTER TABLE task DROP COLUMN probe_view");
   }
 
   private static final String TASK_SHARED =
@@ -968,119 +968,281 @@ class ColdReadProbeTest {
   private final Map<String, Long> viewTotals = new TreeMap<>();
   private final StringBuilder viewPlans = new StringBuilder();
 
-  private void taskWrites() {
+  private static final List<String> V154 =
+      List.of(
+          "ix_task_office_marked_todo",
+          "ix_task_office_recontact_todo",
+          "ix_task_assignee_marked_todo",
+          "ix_task_office_high_todo",
+          "ix_task_assignee_todo",
+          "ix_task_customer_recontact_todo");
+  private static final List<String> MANAGER_CUSTOMERS =
+      List.of(
+          "ix_customer_office_manager_updated",
+          "ix_customer_office_manager_archived",
+          "ix_customer_office_manager_created",
+          "ix_customer_office_manager_created_archived");
+
+  private void writeCosts() {
     unlimited(
-        "ALTER TABLE task ADD COLUMN task_kind varchar(20),"
-            + " ADD COLUMN importance smallint NOT NULL DEFAULT 2");
-    unlimited("UPDATE task SET importance = 1 WHERE id % 20 = 0");
-    unlimited("UPDATE task SET task_kind = 'RECONTACT' WHERE id % 7 = 0");
-    unlimited("VACUUM (ANALYZE) task");
-    for (String always :
+        "UPDATE task SET importance = CASE WHEN id % 20 = 0 THEN 1 ELSE 2 END,"
+            + " task_kind = CASE WHEN id % 7 = 0 THEN 'RECONTACT' END");
+    unlimited("VACUUM (FULL, ANALYZE) task");
+    long firstCustomer =
+        jdbc.queryForObject(
+            "SELECT first_customer_id FROM perf_seed_office WHERE office_id = ?",
+            Long.class,
+            office);
+    List<String> built = new ArrayList<>(V154);
+    built.addAll(MANAGER_CUSTOMERS);
+    built.addAll(
         List.of(
-            "ix_task_office_marked_todo ON task (office_id, importance, due_date, due_time, id)"
-                + " WHERE status = 'TODO' AND importance <> 2",
-            "ix_task_office_recontact_todo ON task (office_id, due_date, due_time NULLS FIRST, id)"
-                + " WHERE task_kind = 'RECONTACT' AND status = 'TODO'",
-            "ix_task_assignee_marked_todo ON task (assignee_membership_id, due_date,"
-                + " due_time NULLS FIRST, id) WHERE status = 'TODO'"
-                + " AND (importance = 1 OR task_kind = 'RECONTACT')",
-            "ix_task_customer_recontact_todo ON task (related_customer_id, due_date)"
-                + " WHERE task_kind = 'RECONTACT' AND status = 'TODO'")) {
-      unlimited("CREATE INDEX " + always);
-    }
-    Map<String, String> added =
-        new TreeMap<>(
-            Map.of(
-                "ix_task_assignee_todo",
-                "task (assignee_membership_id, importance, due_date, due_time, id)"
-                    + " WHERE status = 'TODO'",
-                "ix_task_office_high_todo",
-                "task (office_id, due_date, due_time NULLS FIRST, id)"
-                    + " WHERE status = 'TODO' AND importance = 1"));
-    StringBuilder builds = new StringBuilder("index,build_ms,bytes\n");
-    for (var entry : added.entrySet()) {
+            "ix_work_share_office_task",
+            "ix_visit_coordination_manager_status",
+            "ix_visit_coordination_visit_cover",
+            "ix_task_related_property"));
+    StringBuilder builds = new StringBuilder("step,ms,bytes\n");
+    for (String index : built) {
+      String definition =
+          jdbc.queryForObject(
+              "SELECT pg_get_indexdef(to_regclass(?))", String.class, "public." + index);
       cold();
       long start = System.nanoTime();
-      unlimited("CREATE INDEX CONCURRENTLY " + entry.getKey() + " ON " + entry.getValue());
+      unlimited(
+          definition.replaceFirst("CREATE INDEX \\w+", "CREATE INDEX CONCURRENTLY probe_build"));
       builds.append(
           String.format(
-              "%s,%.0f,%d%n",
-              entry.getKey(), (System.nanoTime() - start) / 1e6, size(entry.getKey())));
+              "%s,%.0f,%d%n", index, (System.nanoTime() - start) / 1e6, size("probe_build")));
+      unlimited("DROP INDEX CONCURRENTLY probe_build");
     }
-    PerfReport.write("probe-task-builds.csv", builds.toString());
+    for (String check : List.of("task_task_kind_check", "task_importance_check")) {
+      String definition =
+          jdbc.queryForObject(
+                  "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = ?"
+                      + " AND conrelid = 'public.task'::regclass",
+                  String.class,
+                  check)
+              .replace(" NOT VALID", "");
+      unlimited("ALTER TABLE task DROP CONSTRAINT " + check);
+      unlimited("ALTER TABLE task ADD CONSTRAINT " + check + " " + definition + " NOT VALID");
+      cold();
+      long start = System.nanoTime();
+      unlimited("ALTER TABLE task VALIDATE CONSTRAINT " + check);
+      builds.append(String.format("%s,%.0f,0%n", check, (System.nanoTime() - start) / 1e6));
+    }
+    PerfReport.write("probe-write-builds.csv", builds.toString());
 
-    List<String> all =
-        List.of("ix_task_assignee_todo", "ix_task_office_high_todo", "ix_task_related_property");
-    Map<String, List<String>> variants = new java.util.LinkedHashMap<>();
-    variants.put("none", List.of());
-    all.forEach(index -> variants.put(index, List.of(index)));
-    variants.put("all", all);
-    List<String> order = new ArrayList<>(variants.keySet());
+    Map<String, List<String>> tasks = new java.util.LinkedHashMap<>();
+    tasks.put("before", List.of());
+    tasks.put("v154", V154);
+    List<String> both = new ArrayList<>(V154);
+    both.add("ix_task_related_property");
+    tasks.put("v154+v169", both);
+    Map<String, List<String>> visits = new java.util.LinkedHashMap<>();
+    visits.put("before", List.of());
+    visits.put("v151", List.of("ix_visit_coordination_manager_status"));
+    visits.put("v169", List.of("ix_visit_coordination_visit_cover"));
+    visits.put(
+        "v151+v169",
+        List.of("ix_visit_coordination_manager_status", "ix_visit_coordination_visit_cover"));
     Long[] properties =
         jdbc.queryForList(
                 "SELECT id FROM property WHERE office_id = ? ORDER BY hashint8(id) LIMIT 200",
                 Long.class,
                 office)
             .toArray(Long[]::new);
+    Long[] plainTasks =
+        jdbc.queryForList(
+                "SELECT t.id FROM task t WHERE t.office_id = ? AND NOT EXISTS (SELECT FROM"
+                    + " work_share w WHERE w.target_type = 'TASK' AND w.target_id = t.id)"
+                    + " ORDER BY hashint8(t.id) LIMIT 2000",
+                Long.class,
+                office)
+            .toArray(Long[]::new);
     StringBuilder rows =
         new StringBuilder("operation,variant,block,rows,avg_ms,p50_ms,p95_ms,wal_bytes\n");
-    String insert =
-        "INSERT INTO task (office_id, title, assignee_membership_id, due_date,"
-            + " related_property_id, status, importance, created_at, updated_at)"
-            + " VALUES (?, ?, ?, current_date + ?::int, ?, 'TODO', ?, now(), now()) RETURNING id";
-    for (int block = 1; block <= 10; block++) {
-      if (block == 6) {
+    alternate("task", tasks, (variant, block) -> taskCosts(rows, variant, block, properties));
+    alternate(
+        "visit_coordination",
+        visits,
+        (variant, block) -> visitCosts(rows, variant, block, firstCustomer));
+    alternate(
+        "customer",
+        new java.util.LinkedHashMap<>(Map.of("before", List.of(), "v151", MANAGER_CUSTOMERS)),
+        (variant, block) -> customerCosts(rows, variant, block));
+    alternate(
+        "work_share",
+        new java.util.LinkedHashMap<>(
+            Map.of("before", List.of(), "v154", List.of("ix_work_share_office_task"))),
+        (variant, block) -> {
+          timed(
+              rows,
+              "share-insert",
+              variant,
+              block,
+              i ->
+                  jdbc.update(
+                      "INSERT INTO work_share (office_id, target_type, target_id, membership_id,"
+                          + " shared_by_membership_id, created_at)"
+                          + " VALUES (?, 'TASK', ?, ?, ?, now())",
+                      office,
+                      plainTasks[i],
+                      firstMember + 1,
+                      firstMember));
+          timed(
+              rows,
+              "share-delete",
+              variant,
+              block,
+              i ->
+                  jdbc.update(
+                      "DELETE FROM work_share WHERE target_type = 'TASK' AND target_id = ?"
+                          + " AND membership_id = ?",
+                      plainTasks[i],
+                      firstMember + 1));
+        });
+  }
+
+  private interface Costs {
+    void run(String variant, int block);
+  }
+
+  private void alternate(String table, Map<String, List<String>> variants, Costs costs) {
+    List<String> order = new ArrayList<>(variants.keySet());
+    Collections.sort(order);
+    List<String> all =
+        variants.values().stream().flatMap(List::stream).distinct().collect(Collectors.toList());
+    for (int block = 1; block <= 8; block++) {
+      if (block == 5) {
         Collections.reverse(order);
       }
       Collections.rotate(order, 1);
       for (String variant : order) {
         for (String index : all) {
           boolean on = variants.get(variant).contains(index);
-          jdbc.update(
-              "UPDATE pg_catalog.pg_index SET indisvalid = ?, indisready = ?"
-                  + " WHERE indexrelid = to_regclass(?)",
-              on,
-              on,
-              "public." + index);
+          assertThat(
+                  jdbc.update(
+                      "UPDATE pg_catalog.pg_index SET indisvalid = ?, indisready = ?,"
+                          + " indislive = ? WHERE indexrelid = to_regclass(?)",
+                      on,
+                      on,
+                      on,
+                      "public." + index))
+              .isEqualTo(1);
         }
-        jdbc.execute("ALTER TABLE task SET (autovacuum_enabled = false)");
+        jdbc.execute("ALTER TABLE " + table + " SET (autovacuum_enabled = false)");
         jdbc.execute("CHECKPOINT");
-        List<Long> plain = new ArrayList<>();
-        List<Long> linked = new ArrayList<>();
-        timed(rows, "insert", variant, block, i -> plain.add(addTask(insert, i, null, 2)));
-        timed(rows, "insert-high", variant, block, i -> addTask(insert, i, null, 1));
-        timed(
-            rows,
-            "insert-property",
-            variant,
-            block,
-            i -> linked.add(addTask(insert, i, properties[i % properties.length], 2)));
-        String edit =
-            "UPDATE task SET due_date = due_date + 1, updated_at = now(), version = version + 1"
-                + " WHERE id = ?";
-        String done =
-            "UPDATE task SET status = 'DONE', completed_at = now(), updated_at = now(),"
-                + " version = version + 1 WHERE id = ?";
-        timed(rows, "edit", variant, block, i -> jdbc.update(edit, plain.get(i)));
-        timed(rows, "edit-property", variant, block, i -> jdbc.update(edit, linked.get(i)));
-        timed(rows, "complete", variant, block, i -> jdbc.update(done, plain.get(i)));
-        timed(rows, "complete-property", variant, block, i -> jdbc.update(done, linked.get(i)));
-        timed(
-            rows,
-            "insert-100-rows",
-            variant,
-            block,
-            20,
-            i ->
-                jdbc.update(
-                    "INSERT INTO task (office_id, title, assignee_membership_id, due_date,"
-                        + " status, importance, created_at, updated_at) SELECT ?, '묶음 ' || g,"
-                        + " ? + g % 6, current_date + g % 60, 'TODO', 2, now(), now()"
-                        + " FROM generate_series(1, 100) g",
-                    office, firstMember));
-        PerfReport.write("probe-task-writes.csv", rows.toString());
+        costs.run(variant, block);
       }
     }
+  }
+
+  private void taskCosts(StringBuilder rows, String variant, int block, Long[] properties) {
+    String insert =
+        "INSERT INTO task (office_id, title, assignee_membership_id, due_date,"
+            + " related_property_id, status, importance, created_at, updated_at)"
+            + " VALUES (?, ?, ?, current_date + ?::int, ?, 'TODO', ?, now(), now()) RETURNING id";
+    String edit =
+        "UPDATE task SET due_date = due_date + 1, updated_at = now(), version = version + 1"
+            + " WHERE id = ?";
+    String done =
+        "UPDATE task SET status = 'DONE', completed_at = now(), updated_at = now(),"
+            + " version = version + 1 WHERE id = ?";
+    List<Long> plain = new ArrayList<>();
+    List<Long> linked = new ArrayList<>();
+    timed(rows, "task-insert", variant, block, i -> plain.add(addTask(insert, i, null, 2)));
+    timed(rows, "task-insert-high", variant, block, i -> addTask(insert, i, null, 1));
+    timed(
+        rows,
+        "task-insert-property",
+        variant,
+        block,
+        i -> linked.add(addTask(insert, i, properties[i % properties.length], 2)));
+    timed(rows, "task-edit", variant, block, i -> jdbc.update(edit, plain.get(i)));
+    timed(
+        rows,
+        "task-recontact",
+        variant,
+        block,
+        i ->
+            jdbc.update(
+                "UPDATE task SET task_kind = 'RECONTACT', importance = 1, updated_at = now(),"
+                    + " version = version + 1 WHERE id = ?",
+                plain.get(i)));
+    timed(rows, "task-complete", variant, block, i -> jdbc.update(done, plain.get(i)));
+    timed(rows, "task-complete-property", variant, block, i -> jdbc.update(done, linked.get(i)));
+    timed(
+        rows,
+        "task-insert-100-rows",
+        variant,
+        block,
+        20,
+        i ->
+            jdbc.update(
+                "INSERT INTO task (office_id, title, assignee_membership_id, due_date,"
+                    + " status, importance, created_at, updated_at) SELECT ?, '묶음 ' || g,"
+                    + " ? + g % 6, current_date + g % 60, 'TODO', 2, now(), now()"
+                    + " FROM generate_series(1, 100) g",
+                office, firstMember));
+    PerfReport.write("probe-write-costs.csv", rows.toString());
+  }
+
+  private void visitCosts(StringBuilder rows, String variant, int block, long firstCustomer) {
+    List<Long> ids = new ArrayList<>();
+    timed(
+        rows,
+        "visit-insert",
+        variant,
+        block,
+        i ->
+            ids.add(
+                jdbc.queryForObject(
+                    "INSERT INTO visit_coordination (office_id, customer_id,"
+                        + " manager_membership_id, status, period_start_date, period_end_date)"
+                        + " VALUES (?, ?, ?, 'TIME_COLLECTING', current_date, current_date + 7)"
+                        + " RETURNING id",
+                    Long.class,
+                    office,
+                    firstCustomer + i * 997L,
+                    firstMember + i % 4)));
+    timed(
+        rows,
+        "visit-status",
+        variant,
+        block,
+        i ->
+            jdbc.update(
+                "UPDATE visit_coordination SET status = 'COORDINATABLE', updated_at = now()"
+                    + " WHERE id = ?",
+                ids.get(i)));
+    PerfReport.write("probe-write-costs.csv", rows.toString());
+  }
+
+  private void customerCosts(StringBuilder rows, String variant, int block) {
+    List<Long> ids = new ArrayList<>();
+    timed(
+        rows,
+        "customer-insert",
+        variant,
+        block,
+        i ->
+            ids.add(
+                jdbc.queryForObject(
+                    "INSERT INTO customer (office_id, name, managing_membership_id, data_source,"
+                        + " data_purpose, retention_until, phone) VALUES (?, ?, ?, '직접 입력',"
+                        + " '상담', now() + interval '1 year', ?) RETURNING id",
+                    Long.class,
+                    office,
+                    "쓰기 측정 " + i,
+                    firstMember + i % 4,
+                    String.format("010-7%03d-%04d", block, i))));
+    timed(
+        rows,
+        "customer-edit",
+        variant,
+        block,
+        i -> jdbc.update("UPDATE customer SET updated_at = now() WHERE id = ?", ids.get(i)));
+    PerfReport.write("probe-write-costs.csv", rows.toString());
   }
 
   private long addTask(String insert, int i, Long property, int importance) {
