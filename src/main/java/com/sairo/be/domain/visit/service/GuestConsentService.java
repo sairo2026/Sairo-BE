@@ -1,6 +1,7 @@
 package com.sairo.be.domain.visit.service;
 
 import com.sairo.be.domain.customer.service.CustomerInput;
+import com.sairo.be.domain.customer.service.GuestEmailSendLock;
 import com.sairo.be.domain.visit.dto.response.GuestConsentResponses.Change;
 import com.sairo.be.domain.visit.dto.response.GuestConsentResponses.Copy;
 import com.sairo.be.domain.visit.dto.response.GuestConsentResponses.PurposeState;
@@ -49,6 +50,7 @@ public class GuestConsentService {
   private final PublicLinkResolver resolver;
   private final GuestConsentRepository repository;
   private final GuestConsentLedger ledger;
+  private final GuestEmailSendLock sendLock;
   private final GuestConsentSettings settings;
   private final CustomerLinkNoticeProvider noticeProvider;
   private final CustomerVisitPreferenceRepository preferences;
@@ -59,6 +61,7 @@ public class GuestConsentService {
       PublicLinkResolver resolver,
       GuestConsentRepository repository,
       GuestConsentLedger ledger,
+      GuestEmailSendLock sendLock,
       GuestConsentSettings settings,
       CustomerLinkNoticeProvider noticeProvider,
       CustomerVisitPreferenceRepository preferences,
@@ -67,6 +70,7 @@ public class GuestConsentService {
     this.resolver = resolver;
     this.repository = repository;
     this.ledger = ledger;
+    this.sendLock = sendLock;
     this.settings = settings;
     this.noticeProvider = noticeProvider;
     this.preferences = preferences;
@@ -111,7 +115,8 @@ public class GuestConsentService {
         throw new BusinessException(ErrorCode.NOTICE_VERSION_CHANGED);
       }
       State state =
-          ledger.state(ledger.latest(subject.officeId(), subject.subject(), purpose), definition);
+          ledger.state(
+              ledger.effective(subject.officeId(), subject.customerId(), purpose), definition);
       if (state != State.CONSENTED) {
         ledger.appendConsent(
             subject.officeId(), subject.subject(), subject.linkId(), definition, now);
@@ -131,6 +136,9 @@ public class GuestConsentService {
     Subject subject = subject(token, clientIp, false, false);
     boolean evidence = subject.subject() != null;
     if (evidence) {
+      if (purposes.contains(GuestConsentPurpose.CUSTOMER_EMAIL_VERIFICATION)) {
+        sendLock.holdToChangeRefusal(subject.officeId());
+      }
       ledger.lock(subject.officeId(), subject.subject(), purposes);
     }
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
@@ -206,7 +214,7 @@ public class GuestConsentService {
     List<PurposeState> states = new ArrayList<>();
     for (GuestConsentPurpose purpose : GuestConsentPurpose.values()) {
       Definition definition = ledger.definition(purpose);
-      Optional<Event> latest = ledger.latest(subject.officeId(), subject.subject(), purpose);
+      Optional<Event> latest = ledger.effective(subject.officeId(), subject.customerId(), purpose);
       State state = ledger.state(latest, definition);
       states.add(
           new PurposeState(

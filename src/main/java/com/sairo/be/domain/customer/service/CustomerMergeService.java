@@ -48,6 +48,7 @@ public class CustomerMergeService {
   private final CustomerConsultationRevisionRepository revisionRepository;
   private final CustomerReadRepository readRepository;
   private final CustomerGuard guard;
+  private final GuestEmailSendLock sendLock;
 
   public CustomerMergeService(
       CustomerRepository customerRepository,
@@ -55,13 +56,15 @@ public class CustomerMergeService {
       CustomerConsultationRepository consultationRepository,
       CustomerConsultationRevisionRepository revisionRepository,
       CustomerReadRepository readRepository,
-      CustomerGuard guard) {
+      CustomerGuard guard,
+      GuestEmailSendLock sendLock) {
     this.customerRepository = customerRepository;
     this.mergeLogRepository = mergeLogRepository;
     this.consultationRepository = consultationRepository;
     this.revisionRepository = revisionRepository;
     this.readRepository = readRepository;
     this.guard = guard;
+    this.sendLock = sendLock;
   }
 
   @Transactional
@@ -81,6 +84,7 @@ public class CustomerMergeService {
     if (primaryId.equals(mergedId)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
+    sendLock.holdToChangeRefusal(principal.officeId());
     guard.find(principal.officeId(), primaryId);
     guard.find(principal.officeId(), mergedId);
     Customer primary;

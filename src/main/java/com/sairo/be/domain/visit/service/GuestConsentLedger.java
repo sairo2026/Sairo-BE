@@ -4,6 +4,7 @@ import com.sairo.be.domain.legal.service.SubprocessingConsentPolicy;
 import com.sairo.be.domain.visit.repository.GuestConsentRepository;
 import com.sairo.be.domain.visit.repository.GuestConsentRepository.Event;
 import com.sairo.be.domain.visit.repository.GuestConsentRepository.NewEvent;
+import com.sairo.be.domain.visit.repository.GuestRecipientGroupRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.support.AdvisoryLock;
@@ -41,6 +42,7 @@ public class GuestConsentLedger {
   public static final String LINK_KIND = "CUSTOMER";
 
   private final GuestConsentRepository repository;
+  private final GuestRecipientGroupRepository recipientGroup;
   private final SubprocessingConsentPolicy subprocessingPolicy;
   private final CustomerLinkNoticeProvider noticeProvider;
   private final AdvisoryLock advisoryLock;
@@ -49,12 +51,14 @@ public class GuestConsentLedger {
 
   public GuestConsentLedger(
       GuestConsentRepository repository,
+      GuestRecipientGroupRepository recipientGroup,
       SubprocessingConsentPolicy subprocessingPolicy,
       CustomerLinkNoticeProvider noticeProvider,
       AdvisoryLock advisoryLock,
       GuestConsentSettings settings,
       RequestRateLimiter rateLimiter) {
     this.repository = repository;
+    this.recipientGroup = recipientGroup;
     this.subprocessingPolicy = subprocessingPolicy;
     this.noticeProvider = noticeProvider;
     this.advisoryLock = advisoryLock;
@@ -110,7 +114,37 @@ public class GuestConsentLedger {
   }
 
   public State state(Long officeId, Long customerId, GuestConsentPurpose purpose) {
-    return state(latest(officeId, subject(officeId, customerId), purpose), definition(purpose));
+    return state(effective(officeId, customerId, purpose), definition(purpose));
+  }
+
+  public State emailState(Long officeId, Long customerId, List<Long> people) {
+    GuestConsentPurpose purpose = GuestConsentPurpose.CUSTOMER_EMAIL_VERIFICATION;
+    Optional<Event> own = latest(officeId, subject(officeId, customerId), purpose);
+    return state(withdrawnByAnyone(officeId, own, people), definition(purpose));
+  }
+
+  public Optional<Event> effective(Long officeId, Long customerId, GuestConsentPurpose purpose) {
+    Optional<Event> own = latest(officeId, subject(officeId, customerId), purpose);
+    return purpose == GuestConsentPurpose.CUSTOMER_EMAIL_VERIFICATION && isConsent(own)
+        ? withdrawnByAnyone(officeId, own, recipientGroup.people(officeId, customerId))
+        : own;
+  }
+
+  private Optional<Event> withdrawnByAnyone(Long officeId, Optional<Event> own, List<Long> people) {
+    if (!isConsent(own) || people.size() == 1) {
+      return own;
+    }
+    return repository
+        .latestWithdrawal(
+            officeId,
+            people.stream().map(person -> subject(officeId, person)).toList(),
+            GuestConsentPurpose.CUSTOMER_EMAIL_VERIFICATION.name())
+        .filter(withdrawal -> withdrawal.id() > own.get().id())
+        .or(() -> own);
+  }
+
+  private static boolean isConsent(Optional<Event> event) {
+    return event.isPresent() && "CONSENT".equals(event.get().eventType());
   }
 
   public void lock(Long officeId, String subject, List<GuestConsentPurpose> purposes) {

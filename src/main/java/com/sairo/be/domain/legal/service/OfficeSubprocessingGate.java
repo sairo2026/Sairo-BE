@@ -4,6 +4,7 @@ import com.sairo.be.domain.legal.repository.OfficeSubprocessingConsentRepository
 import com.sairo.be.domain.legal.service.SubprocessingConsentPolicy.Requirement;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.support.AdvisoryLock;
 import java.util.Optional;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
@@ -19,14 +20,17 @@ public class OfficeSubprocessingGate {
 
   private final OfficeSubprocessingConsentRepository repository;
   private final SubprocessingConsentPolicy policy;
+  private final AdvisoryLock advisoryLock;
   private final String mailProvider;
 
   public OfficeSubprocessingGate(
       OfficeSubprocessingConsentRepository repository,
       SubprocessingConsentPolicy policy,
+      AdvisoryLock advisoryLock,
       @Value("${sairo.delivery.mail.provider:ses}") String mailProvider) {
     this.repository = repository;
     this.policy = policy;
+    this.advisoryLock = advisoryLock;
     this.mailProvider = mailProvider;
   }
 
@@ -47,6 +51,12 @@ public class OfficeSubprocessingGate {
     }
     return effective(officeId, SubprocessingPurpose.SERVICE_INFRA, requirement.get())
         && effective(officeId, SubprocessingPurpose.CUSTOMER_EMAIL_VERIFICATION, requirement.get());
+  }
+
+  public void holdConsent(Long officeId) {
+    advisoryLock.lockSharedForTransaction(
+        OfficeSubprocessingConsentService.consentLockKey(
+            officeId, SubprocessingPurpose.SERVICE_INFRA));
   }
 
   public void requireCustomerEmail(Long officeId) {
