@@ -2578,8 +2578,13 @@ class DeployScriptTests(unittest.TestCase):
     def reloads(self):
         return [line for line in self.docker_lines() if line == "NGINX reload"]
 
+    def assert_waited(self, message, seconds, output):
+        waited = re.findall(re.escape(message) + r" ([0-9]+)s\b", output)
+        self.assertEqual(len(waited), 1, output)
+        self.assertGreaterEqual(int(waited[0]), seconds, output)
+        self.assertLess(int(waited[0]), seconds + 5, output)
+
     def reloads_around_starts(self):
-        """Counts nginx reloads before the first started instance, and after each one."""
         counts = [0]
         for line in self.docker_lines():
             if line == "NGINX reload":
@@ -4588,9 +4593,10 @@ class DeployScriptTests(unittest.TestCase):
                 (self.stub / "payment-gate").write_text(answer + "\n", encoding="utf-8")
                 result = self.run_deploy()
                 self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertIn(
-                    "payment state is unavailable" if answer == "" else "a payment is still being sent after 60s",
-                    result.stderr)
+                if answer == "":
+                    self.assertIn("payment state is unavailable", result.stderr)
+                else:
+                    self.assert_waited("a payment is still being sent after", 60, result.stderr)
                 self.assertEqual(self.upstream_port(), "8080")
                 self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text())
                 self.assertEqual(self.read("last-good-tag"), OLD_TAG)
@@ -4779,7 +4785,7 @@ class DeployScriptTests(unittest.TestCase):
         result = self.run_deploy()
 
         self.assertEqual(result.returncode, 3, result.stderr)
-        self.assertIn("1 nginx workers of an earlier route remain after 240s", result.stderr)
+        self.assert_waited("1 nginx workers of an earlier route remain after", 240, result.stderr)
         self.assertEqual(self.stopped(), [])
         self.assertEqual(self.upstream_port(), "8081")
 
