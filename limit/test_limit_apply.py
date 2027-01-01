@@ -121,7 +121,7 @@ class LimitTest(unittest.TestCase):
         os.environ['PGPASSWORD'] = 'other'
         os.environ['PGHOST'] = '203.0.113.1'
         before = admin("SELECT md5(string_agg(r::text, ',' ORDER BY rolname)) FROM pg_roles r")
-        text = self.go('forward', *CHANGE, code=0, left='35/25', says='바꾼 뒤 한도: 회원 35, 운영 25')
+        text = self.go('forward', *CHANGE, code=0, left='35/25', says='다시 읽은 한도: 회원 35, 운영 25')
         self.assertIn('연결: 전체', text)
         self.assertEqual((here / 'terminated').read_text(), 'tester-0abc')
         self.go('forward', *CHANGE, code=1, left='35/25', says='시작값이 다름')
@@ -253,10 +253,27 @@ class LimitTest(unittest.TestCase):
         self.addCleanup(admin, 'DROP ROLE owner')
         admin('GRANT pg_monitor TO owner')
         self.state(username='owner')
-        self.go('forward', *CHANGE, code=1, left='25/10', says='SQLSTATE 42501')
+        for mode in ('rehearse', 'forward'):
+            self.go(mode, *CHANGE, code=1, left='25/10', says='SQLSTATE 42501')
         admin('GRANT sairo_member_runtime, sairo_operator_runtime TO owner WITH ADMIN OPTION')
         self.addCleanup(admin, 'REVOKE sairo_member_runtime, sairo_operator_runtime FROM owner')
         self.go('forward', *CHANGE, code=0, left='35/25')
+
+    def test_rehearsal_tries_both_changes_and_keeps_nothing(self):
+        before = admin("SELECT md5(string_agg(r::text, ',' ORDER BY rolname)) FROM pg_roles r")
+        asked, real = [], self.query
+        tool.Database.query = lambda db, text, *a: (asked.append(text), real(db, text, *a))[1]
+        text = self.go('rehearse', *CHANGE, code=0, left='25/10', says='예행: 두 역할을 바꿀 수 있음')
+        self.assertIn('다시 읽은 한도: 회원 25, 운영 10', text)
+        self.assertEqual(sum('ALTER ROLE sairo_member_runtime CONNECTION LIMIT 35; ALTER ROLE sairo_operator_runtime CONNECTION LIMIT 25' in t for t in asked), 1)
+        self.assertIn('ROLLBACK', asked)
+        self.assertNotIn('COMMIT', asked)
+        tool.Database.query = real
+        self.assertEqual(admin("SELECT md5(string_agg(r::text, ',' ORDER BY rolname)) FROM pg_roles r"), before)
+        (here / 'gate').write_text('1')
+        self.go('rehearse', *CHANGE, code=1, left='25/10', says='공동 잠금 확인')
+        self.limits(35, 25)
+        self.go('rehearse', *CHANGE, code=1, left='35/25', says='시작값이 다름')
 
     def test_tunnel_that_never_opens_is_given_up(self):
         self.state(tunnel='silent')

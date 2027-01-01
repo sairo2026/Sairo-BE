@@ -11,7 +11,7 @@ AWS = ['aws']
 GATE = [sys.executable, '-X', 'utf8', os.path.join(os.environ.get('TEMP', ''), 'gate', 'release_gate.py')]
 LIBPQ = r'C:\Program Files\PostgreSQL\17\bin\libpq.dll'
 OLD, NEW = (25, 10), (35, 25)
-STEPS = {'forward': (OLD, NEW), 'back': (NEW, OLD)}
+STEPS = {'rehearse': (OLD, NEW), 'forward': (OLD, NEW), 'back': (NEW, OLD)}
 LIMITS = ("SELECT max(rolconnlimit) FILTER (WHERE rolname = 'sairo_member_runtime'),"
           " max(rolconnlimit) FILTER (WHERE rolname = 'sairo_operator_runtime') FROM pg_roles")
 USAGE = ("SELECT current_setting('max_connections')::int,"
@@ -164,7 +164,7 @@ def tunnel(host, port, problems):
             problems.append(type(error).__name__)
 
 
-def change(db, start, want, guard, sent):
+def change(db, start, want, guard, sent, keep):
     limit, reserved, member, operator, others = db.numbers(USAGE)
     print(f'연결: 전체 {limit}, 예약 {reserved}, 회원 {member}, 운영 {operator}, 그 밖 {others}', flush=True)
     if want == NEW and sum(want) + reserved + others > limit:
@@ -179,6 +179,11 @@ def change(db, start, want, guard, sent):
              f' ALTER ROLE sairo_operator_runtime CONNECTION LIMIT {want[1]}')
     if db.numbers(LIMITS) != want:
         raise Refused('바꾼 값이 다름')
+    if not keep:
+        if db.query('ROLLBACK')[1] != 'ROLLBACK' or db.numbers(LIMITS) != start:
+            raise Refused('되돌린 것을 확인하지 못함')
+        print('예행: 두 역할을 바꿀 수 있음, ROLLBACK 함', flush=True)
+        return
     sent.append(True)
     if db.query('COMMIT')[1] != 'COMMIT':
         raise Refused('커밋되지 않음')
@@ -196,7 +201,7 @@ def run(argv, problems, sent):
                     450, '공동 잠금 확인')
             kst_window.require(40)
     else:
-        raise Refused('사용법: check | forward --run-id ID --sha SHA40 | back --run-id ID --sha SHA40')
+        raise Refused('사용법: check | rehearse, forward, back 중 하나와 --run-id ID --sha SHA40')
     guard()
     if hashlib.sha256(CA_FILE.read_bytes()).hexdigest() != CA_SHA256:
         raise Refused('인증서 묶음 파일이 다름')
@@ -225,12 +230,12 @@ def run(argv, problems, sent):
         if now != start:
             raise Refused('시작값이 다름')
         with connect(write=True) as db:
-            change(db, start, want, guard, sent)
+            change(db, start, want, guard, sent, mode != 'rehearse')
         with connect() as db:
             now = db.numbers(LIMITS)
-        if now != want:
+        if now != (start if mode == 'rehearse' else want):
             raise Refused('다시 읽은 값이 다름')
-        print(f'바꾼 뒤 한도: 회원 {now[0]}, 운영 {now[1]}', flush=True)
+        print(f'다시 읽은 한도: 회원 {now[0]}, 운영 {now[1]}', flush=True)
 
 
 def main(argv):
