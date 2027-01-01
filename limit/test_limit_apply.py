@@ -272,6 +272,7 @@ class LimitTest(unittest.TestCase):
         self.assertEqual(admin("SELECT md5(string_agg(r::text, ',' ORDER BY rolname)) FROM pg_roles r"), before)
         (here / 'gate').write_text('1')
         self.go('rehearse', *CHANGE, code=1, left='25/10', says='공동 잠금 확인')
+        (here / 'gate').unlink()
         self.limits(35, 25)
         self.go('rehearse', *CHANGE, code=1, left='35/25', says='시작값이 다름')
 
