@@ -7,15 +7,20 @@ import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import jakarta.servlet.http.Cookie;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
+import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
 class WorkFeatureIntegrationTest extends CustomerIntegrationTestBase {
@@ -77,6 +82,83 @@ class WorkFeatureIntegrationTest extends CustomerIntegrationTestBase {
                   "GET /api/deletion-effects/properties/{propertyId}",
                   "GET /api/deletion-effects/customers/{customerId}")));
 
+  private interface Shown {
+    boolean in(Cookie cookie, long member, long customer) throws Exception;
+  }
+
+  private final Map<String, Shown> responses =
+      Map.of(
+          "contactDetails",
+              (cookie, member, customer) ->
+                  created(
+                              "/api/customers/" + customer + "/consultations",
+                              "{\"occurredAt\":\"2026-02-01T10:00:00+09:00\","
+                                  + "\"consultationType\":\"FOLLOWUP\","
+                                  + "\"content\":\"기능 확인\",\"contactMethod\":\"SMS\"}",
+                              cookie)
+                          .has("contactMethod")
+                      && task(member, ",\"taskKind\":\"RECONTACT\"", cookie).has("taskKind"),
+          "contactDates",
+              (cookie, member, customer) -> {
+                JsonNode found = read("/api/customers/" + customer, cookie);
+                return found.has("lastContactAt") && found.has("nextContactOn");
+              },
+          "homeRecontact",
+              (cookie, member, customer) -> read("/api/home/overview", cookie).has("recontact"),
+          "siteVisitTask",
+              (cookie, member, customer) ->
+                  mockMvc
+                          .perform(
+                              jsonPostAs(
+                                  "/api/tasks",
+                                  taskBody(member, ",\"taskKind\":\"SITE_VISIT\""),
+                                  cookie))
+                          .andReturn()
+                          .getResponse()
+                          .getStatus()
+                      == 201,
+          "taskImportance",
+              (cookie, member, customer) -> task(member, "", cookie).has("importance"),
+          "taskCreateRetry",
+              (cookie, member, customer) -> {
+                String key = UUID.randomUUID().toString();
+                List<Long> made = new ArrayList<>();
+                for (int attempt = 0; attempt < 2; attempt++) {
+                  made.add(
+                      AuthFlowSupport.json(
+                              mockMvc
+                                  .perform(
+                                      jsonPostAs("/api/tasks", taskBody(member, ""), cookie)
+                                          .header("Idempotency-Key", key))
+                                  .andExpect(status().isCreated())
+                                  .andReturn())
+                          .get("taskId")
+                          .longValue());
+                }
+                return made.getFirst().equals(made.getLast());
+              });
+
+  private static String taskBody(long member, String more) {
+    return "{\"title\":\"기능 확인\",\"dueDate\":\"2027-02-01\",\"assigneeMembershipId\":"
+        + member
+        + more
+        + "}";
+  }
+
+  private JsonNode task(long member, String more, Cookie cookie) throws Exception {
+    return created("/api/tasks", taskBody(member, more), cookie);
+  }
+
+  private JsonNode created(String url, String body, Cookie cookie) throws Exception {
+    return AuthFlowSupport.json(
+        mockMvc.perform(jsonPostAs(url, body, cookie)).andExpect(status().isCreated()).andReturn());
+  }
+
+  private JsonNode read(String url, Cookie cookie) throws Exception {
+    return AuthFlowSupport.json(
+        mockMvc.perform(authedGet(url, cookie)).andExpect(status().isOk()).andReturn());
+  }
+
   @Autowired
   @Qualifier("requestMappingHandlerMapping") private RequestMappingHandlerMapping mappings;
 
@@ -92,13 +174,7 @@ class WorkFeatureIntegrationTest extends CustomerIntegrationTestBase {
                                 info.getPatternValues().stream()
                                     .map(path -> method.name() + " " + path)))
             .collect(Collectors.toSet());
-    var features =
-        AuthFlowSupport.json(
-            mockMvc
-                .perform(
-                    authedGet("/api/work/features", cookieOf(newStaff(OfficeMembershipRole.OWNER))))
-                .andExpect(status().isOk())
-                .andReturn());
+    var features = read("/api/work/features", cookieOf(newStaff(OfficeMembershipRole.OWNER)));
     ROUTES.forEach(
         (feature, paths) -> {
           if (features.get(feature).booleanValue()) {
@@ -107,6 +183,28 @@ class WorkFeatureIntegrationTest extends CustomerIntegrationTestBase {
             assertThat(routes).as(feature).doesNotContainAnyElementsOf(paths);
           }
         });
+  }
+
+  @Test
+  void 경로가_없는_기능은_응답에_나오는지로_확인하고_두_목록이_모든_기능을_덮는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long member = owner.membership().getId();
+    long customer = insertCustomer(owner.office().getId(), member, "기능 고객");
+    JsonNode features = read("/api/work/features", cookie);
+    Set<String> all =
+        features.properties().stream()
+            .filter(field -> field.getValue().isBoolean())
+            .map(Map.Entry::getKey)
+            .collect(Collectors.toSet());
+    assertThat(responses.keySet()).doesNotContainAnyElementsOf(ROUTES.keySet());
+    assertThat(Stream.concat(ROUTES.keySet().stream(), responses.keySet().stream()))
+        .containsExactlyInAnyOrderElementsOf(all);
+    for (var feature : responses.entrySet()) {
+      assertThat(feature.getValue().in(cookie, member, customer))
+          .as(feature.getKey())
+          .isEqualTo(features.get(feature.getKey()).booleanValue());
+    }
   }
 
   @Test
