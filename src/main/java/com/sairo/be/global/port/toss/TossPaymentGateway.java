@@ -343,7 +343,12 @@ public class TossPaymentGateway implements PaymentGateway {
     if (FAILED_PAYMENT_STATUSES.contains(status)) {
       return new PaymentResult(PaymentStatus.FAILED, paymentKey, status, null, merchantId);
     }
-    return new PaymentResult(PaymentStatus.VERIFYING, paymentKey, null, null, merchantId);
+    return new PaymentResult(
+        PaymentStatus.VERIFYING,
+        paymentKey,
+        PARTIAL_CANCELED.equals(status) ? status : null,
+        null,
+        merchantId);
   }
 
   @Override

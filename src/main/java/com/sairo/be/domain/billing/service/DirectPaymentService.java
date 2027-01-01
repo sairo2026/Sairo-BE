@@ -132,7 +132,7 @@ public class DirectPaymentService {
     BillingInvoice invoice = unpaid.get(0);
     if (!officeId.equals(invoice.getOfficeId())
         || !"SUBSCRIPTION".equals(invoice.getInvoiceKind())
-        || invoiceIssuer.isExpiredFirstAfterTrial(subscription, invoice, clock.instant())
+        || invoiceIssuer.isReplaced(subscription, invoice, clock.instant())
         || invoice.getId() != request.invoiceId()
         || invoice.getAmount() != request.amount()) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
@@ -205,9 +205,15 @@ public class DirectPaymentService {
       cancelSupersededFirstPaymentInvoices(unpaid, confirmed.get());
     }
     Instant now = clock.instant();
-    unpaid.stream()
-        .filter(invoice -> invoiceIssuer.isExpiredFirstAfterTrial(subscription, invoice, now))
-        .forEach(BillingInvoice::markCancelled);
+    List<BillingInvoice> replaced =
+        unpaid.stream()
+            .filter(BillingInvoice::isUnpaid)
+            .filter(invoice -> invoiceIssuer.isReplaced(subscription, invoice, now))
+            .toList();
+    if (!replaced.isEmpty() && heldOrders.onSubscription(subscription.getId())) {
+      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+    }
+    replaced.forEach(BillingInvoice::markCancelled);
     Optional<BillingInvoice> reusable =
         unpaid.stream()
             .filter(BillingInvoice::isUnpaid)

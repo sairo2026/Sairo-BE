@@ -782,8 +782,8 @@ public class BillingQueryRepository {
   public static boolean repaymentNeedsNewConsent(
       JdbcClient jdbc, long subscriptionId, Instant now) {
     return Boolean.TRUE.equals(
-        jdbc.sql(
-                """
+            jdbc.sql(
+                    """
                 SELECT EXISTS (
                     SELECT FROM subscription s
                     JOIN billing_launch_paid_promotion_benefit b ON b.subscription_id = s.id
@@ -799,7 +799,17 @@ public class BillingQueryRepository {
                        AND NOT EXISTS (
                            SELECT FROM billing_invoice i
                             WHERE i.subscription_id = s.id
-                              AND i.status IN ('UNBILLED', 'PROCESSING', 'VERIFYING', 'FAILED'))
+                              AND (i.status IN ('PROCESSING', 'VERIFYING')
+                                   OR (i.status IN ('UNBILLED', 'FAILED')
+                                       AND NOT (i.billing_period_start > s.current_period_end
+                                                AND %s
+                                                AND EXISTS (
+                                                    SELECT FROM billing_flat_rate_paid_consent ic
+                                                     WHERE ic.purchase_consent_id
+                                                           = i.purchase_consent_id
+                                                       AND ic.contract_id = b.contract_id
+                                                       AND ic.statement_version
+                                                           = 'LAUNCH_RENEWAL_CONSENT_V2')))))
                        AND EXISTS (
                            SELECT FROM billing_invoice i
                             WHERE i.subscription_id = s.id
@@ -807,11 +817,14 @@ public class BillingQueryRepository {
                               AND i.billing_period_start >= b.free_period_ends_at
                               AND i.status IN ('PAID', 'PARTIALLY_REFUNDED', 'FULLY_REFUNDED')))
                 """
-                    .formatted(NOT_ON_THE_AGREED_DAY.formatted(":now")))
-            .param("subscription", subscriptionId)
-            .param("now", java.sql.Timestamp.from(now))
-            .query(Boolean.class)
-            .single());
+                        .formatted(
+                            NOT_ON_THE_AGREED_DAY.formatted(":now"),
+                            NOT_ON_THE_AGREED_DAY.formatted("i.billing_period_start")))
+                .param("subscription", subscriptionId)
+                .param("now", java.sql.Timestamp.from(now))
+                .query(Boolean.class)
+                .single())
+        && !new HeldChargeOrders(jdbc).onSubscription(subscriptionId);
   }
 
   public boolean repaymentNeedsNewConsent(long subscriptionId, Instant now) {

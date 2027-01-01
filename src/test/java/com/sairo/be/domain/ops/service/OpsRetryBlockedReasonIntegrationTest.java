@@ -53,6 +53,7 @@ class OpsRetryBlockedReasonIntegrationTest extends OpsConsoleTestBase {
             .approvedStaff(OfficeMembershipRole.OWNER);
     long officeId = owner.office().getId();
     BillingFixtures fixtures = new BillingFixtures(jdbcTemplate);
+    fixtures.purchaseTerms(BillingFixtures.PURCHASE_TERMS_VERSION);
     Instant due = Instant.now().minus(2, ChronoUnit.DAYS).truncatedTo(ChronoUnit.MICROS);
     long subscriptionId =
         fixtures

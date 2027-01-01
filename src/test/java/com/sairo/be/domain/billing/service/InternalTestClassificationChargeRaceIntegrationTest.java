@@ -21,6 +21,7 @@ import com.sairo.be.domain.ops.service.OpsBillingService;
 import com.sairo.be.domain.ops.service.OpsInternalTestService;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.PaymentGateway;
 import com.sairo.be.global.port.PaymentGateway.ChargeCommand;
 import com.sairo.be.global.port.PaymentGateway.PaymentResult;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
@@ -49,6 +50,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -549,7 +551,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
   }
 
   @Test
-  void 늦게_도착한_이전_시도의_실패_결과는_새_시도를_실패로_바꾸지_않는다() {
+  void 조회가_끝나지_않은_주문은_해소도_새_결제도_하지_않고_조회가_끝난_뒤_한_번만_다시_보낸다() {
     Due due = renewalDue();
     gateway.respondWith(PaymentStatus.VERIFYING);
     jobService.runRenewals(Instant.now());
@@ -557,16 +559,22 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     String firstOrder = orderOf(invoiceId);
     gateway.forgetOrder(firstOrder);
     AtomicBoolean once = new AtomicBoolean();
+    List<String> releaseRefusals = new CopyOnWriteArrayList<>();
+    List<String> statusWhileInquiring = new CopyOnWriteArrayList<>();
+    List<Integer> chargesWhileInquiring = new CopyOnWriteArrayList<>();
     doAnswer(
             invocation -> {
               Object late = invocation.callRealMethod();
               if (once.compareAndSet(false, true)) {
-                releaseOrder();
-                assertThat(invoiceStatus(invoiceId)).isEqualTo("FAILED");
-                jdbcTemplate.update(
-                    "UPDATE billing_invoice SET next_retry_at = now() - interval '1 minute'");
+                try {
+                  releaseOrder();
+                } catch (BusinessException e) {
+                  releaseRefusals.add(String.valueOf(e.getDetails().get("reason")));
+                }
+                makeRetryDue();
                 jobService.runRetries(Instant.now());
-                assertThat(invoiceStatus(invoiceId)).isEqualTo("VERIFYING");
+                statusWhileInquiring.add(invoiceStatus(invoiceId));
+                chargesWhileInquiring.add(gateway.charges().size());
               }
               return late;
             })
@@ -576,6 +584,16 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     ageAttempts(Duration.ofHours(2));
     chargeService.reconcile(invoiceId);
 
+    assertThat(releaseRefusals).containsExactly("INQUIRY_UNFINISHED");
+    assertThat(statusWhileInquiring).containsExactly("VERIFYING");
+    assertThat(chargesWhileInquiring).containsExactly(1);
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("FAILED");
+    assertThat(gateway.charges()).hasSize(1);
+
+    makeRetryDue();
+    jobService.runRetries(Instant.now());
+    jobService.runRetries(Instant.now());
+    assertThat(gateway.charges()).hasSize(2);
     String secondOrder = orderOf(invoiceId);
     assertThat(secondOrder).isNotEqualTo(firstOrder);
     assertThat(invoiceStatus(invoiceId)).isEqualTo("VERIFYING");
@@ -1111,13 +1129,14 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
   void 회수를_기다리는_예약_청구는_작업을_성공으로_끝내지_않고_회수된_뒤_한_번만_청구한다(boolean seenByPreviousServer) {
     renewalDue();
     AtomicInteger reads = new AtomicInteger();
+    AtomicBoolean closable = new AtomicBoolean();
     doAnswer(
             invocation -> {
               int read = reads.incrementAndGet();
               if (read == 2) {
                 afterCommitOfCurrentTransaction(() -> loseSendLock(onlyInvoice()));
               }
-              if (read == 3) {
+              if (read >= 3 && !closable.get()) {
                 throw new IllegalStateException("닫는 기록 실패");
               }
               return invocation.callRealMethod();
@@ -1126,6 +1145,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
         .findInvoiceSubscriptionId(anyLong());
 
     jobService.runRenewals(Instant.now());
+    closable.set(true);
     if (seenByPreviousServer) {
       jdbcTemplate.update("UPDATE billing_charge_attempt SET result = 'VERIFYING'");
       jdbcTemplate.update("UPDATE billing_invoice SET status = 'VERIFYING'");
@@ -1582,6 +1602,33 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     jobService.runReconciliation();
     assertClosedByInquiry(due, invoiceId);
     assertPaidByANewOrder(due, invoiceId);
+  }
+
+  @Test
+  void 일부만_취소됐다는_조회도_남은_금액을_기록하고_보류를_유지한다() {
+    Due due = renewalDue();
+    long invoiceId = heldAfterCrash(due);
+    String order = orderOf(invoiceId);
+    recordEntry(due, invoiceId, "PG_ONLY", 39_900L);
+    gateway.recordCanceledApproval(order, 39_900);
+    doReturn(new PaymentResult(PaymentStatus.VERIFYING, null, PaymentGateway.PARTIAL_CANCELED))
+        .when(gateway)
+        .inquire(any(), anyLong());
+    doReturn(new TransactionSnapshot(PaymentStatus.SUCCEEDED, 39_900L, 10_000L))
+        .when(gateway)
+        .lookup(any());
+
+    jobService.runReconciliation();
+    jobService.runReconciliation();
+
+    assertThat(openApprovalAmounts()).containsExactly(39_900L, 29_900L);
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("VERIFYING");
+    doThrow(new IllegalStateException("조회 실패")).when(gateway).lookup(any());
+    jobService.runReconciliation();
+    assertThat(openApprovalAmounts()).containsExactly(39_900L, 29_900L);
+    assertThat(errorOf(() -> chargeService.charge(invoiceId)))
+        .isEqualTo(ErrorCode.PAYMENT_VERIFYING);
+    assertThat(gateway.charges()).isEmpty();
   }
 
   @Test
@@ -2540,18 +2587,27 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"PRE_PAYMENT", "ENDED"})
+  @ValueSource(strings = {"PRE_PAYMENT", "ENDED", "TRIAL"})
   void 결제_전이거나_종료된_구독의_보류는_해소해도_자동으로_결제하지_않고_대표가_누를_때_한_번만_결제한다(String status) {
     ReflectionTestUtils.setField(opsBilling, "heldAutoChargeReleaseEnabled", false);
-    boolean ended = status.equals("ENDED");
+    boolean trial = status.equals("TRIAL");
+    boolean ended = trial || status.equals("ENDED");
     Due due =
-        ended
-            ? due(
-                seed ->
-                    seed.status(status)
-                        .period(daysFromNow(-60), daysFromNow(-30))
-                        .endedAt(daysFromNow(-1)))
-            : due(seed -> seed.status(status).prePaymentSince(daysFromNow(-2)));
+        switch (status) {
+          case "PRE_PAYMENT" -> due(seed -> seed.status(status).prePaymentSince(daysFromNow(-2)));
+          case "ENDED" ->
+              due(
+                  seed ->
+                      seed.status(status)
+                          .period(daysFromNow(-60), daysFromNow(-30))
+                          .endedAt(daysFromNow(-1)));
+          default -> {
+            long event =
+                fixtures.trialEvent(
+                    "GENERAL", "DURATION", daysFromNow(-90), daysFromNow(30), null, "ACTIVE");
+            yield due(seed -> seed.status(status).trial(event, daysFromNow(-61), daysFromNow(-1)));
+          }
+        };
     Runnable pay =
         () -> {
           if (ended) {
@@ -2561,10 +2617,15 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
           }
         };
     gateway.respondWith(PaymentStatus.VERIFYING);
-    pay.run();
+    if (trial) {
+      runChargeJobs(Instant.now());
+    } else {
+      pay.run();
+    }
     gateway.respondWith(PaymentStatus.SUCCEEDED);
     gateway.forgetOrder(orderOf(onlyInvoice()));
     ageAttempts(Duration.ofHours(2));
+    assertThat(subscriptionStatus(due)).isEqualTo(ended ? "ENDED" : status);
     assertThat(errorOf(pay)).isEqualTo(ErrorCode.PAYMENT_VERIFYING);
 
     releaseOrder();
@@ -2573,7 +2634,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     }
 
     assertThat(gateway.charges()).hasSize(1);
-    assertThat(subscriptionStatus(due)).isEqualTo(status);
+    assertThat(subscriptionStatus(due)).isEqualTo(ended ? "ENDED" : status);
     pay.run();
     assertThat(gateway.charges()).hasSize(2);
     assertThat(sentOrders()).isEqualTo(2);
@@ -2581,20 +2642,10 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"ACTIVE", "PAST_DUE_GRACE", "TRIAL"})
+  @ValueSource(strings = {"ACTIVE", "PAST_DUE_GRACE"})
   void 자동_결제로_이어질_수_있는_구독의_보류는_이유를_알려_해소를_거절하고_보류를_그대로_둔다(String status) {
     ReflectionTestUtils.setField(opsBilling, "heldAutoChargeReleaseEnabled", false);
-    Due due =
-        switch (status) {
-          case "ACTIVE" -> renewalDue();
-          case "PAST_DUE_GRACE" -> pastDue(1);
-          default -> {
-            long event =
-                fixtures.trialEvent(
-                    "GENERAL", "DURATION", daysFromNow(-90), daysFromNow(30), null, "ACTIVE");
-            yield due(seed -> seed.status(status).trial(event, daysFromNow(-61), daysFromNow(-1)));
-          }
-        };
+    Due due = status.equals("ACTIVE") ? renewalDue() : pastDue(1);
     if (status.equals("PAST_DUE_GRACE")) {
       invoice(due, "FAILED");
       makeRetryDue();

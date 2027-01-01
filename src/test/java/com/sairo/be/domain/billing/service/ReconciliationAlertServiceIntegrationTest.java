@@ -481,6 +481,33 @@ class ReconciliationAlertServiceIntegrationTest extends AuthIntegrationTestBase 
   }
 
   @Test
+  void 남은_금액이_달라져_기록이_더해져도_장기_미해결은_처음_기록부터_세고_최신_금액을_보인다() {
+    Instant first = NOW.minus(Duration.ofDays(4));
+    long id = entry("PG_ONLY", "ORDER-L2", null, 0, 39_900);
+    jdbcTemplate.update(
+        "UPDATE billing_reconciliation_entry SET created_at = ? WHERE id = ?",
+        Timestamp.from(first),
+        id);
+    service.scan(NOW);
+    assertThat(openIncidents()).isEqualTo(2);
+
+    entry("PG_ONLY", "ORDER-L2", null, 0, 29_900);
+
+    assertThat(detect(NOW))
+        .filteredOn(alert -> alert.type() == Type.LONG_UNRESOLVED)
+        .singleElement()
+        .satisfies(alert -> assertThat(alert.toString()).contains("29900").doesNotContain("39900"));
+    service.scan(NOW.plus(Duration.ofMinutes(10)));
+    assertThat(openIncidents()).isEqualTo(2);
+
+    jdbcTemplate.update(
+        "UPDATE billing_reconciliation_entry SET resolved_at = ? WHERE id = ?",
+        Timestamp.from(NOW),
+        id);
+    assertThat(detect(NOW)).extracting(Alert::type).containsExactly(Type.PG_ONLY_TRANSACTION);
+  }
+
+  @Test
   void 조건이_사라지면_열린_장애_건을_복구로_닫는다() {
     long id = entry("AMOUNT_MISMATCH", "ORDER-C1", null, 33_000, 30_000);
     service.scan(NOW);

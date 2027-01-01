@@ -323,7 +323,8 @@ public class BillingChargeService {
       Instant attemptedAt,
       Instant reconsentRequiredAt,
       Instant invoiceDayEndsAt,
-      Instant firstPaymentDeadlineAt) {}
+      Instant firstPaymentDeadlineAt,
+      Instant restartDayEndsAt) {}
 
   private Optional<ErrorCode> tooLateToSend(Long invoiceId, SendLimits limits) {
     Instant now = clock.instant();
@@ -334,6 +335,10 @@ public class BillingChargeService {
     if (reached(limits.invoiceDayEndsAt(), now)) {
       log.warn("첫 결제 청구서를 만든 날이 지나 승인 요청을 보내지 않습니다. invoiceId={}", invoiceId);
       return Optional.of(ErrorCode.QUOTE_SUPERSEDED);
+    }
+    if (reached(limits.restartDayEndsAt(), now)) {
+      log.warn("다시 시작하는 청구서를 만든 날이 지나 승인 요청을 보내지 않습니다. invoiceId={}", invoiceId);
+      return Optional.of(ErrorCode.CONSENT_TERMS_MISMATCH);
     }
     if (reached(limits.attemptedAt().plus(SEND_WITHIN), now)) {
       log.warn("만든 지 오래된 결제 시도라 승인 요청을 보내지 않습니다. invoiceId={} reason=stale_attempt", invoiceId);
@@ -351,6 +356,7 @@ public class BillingChargeService {
   }
 
   private SendLimits sendLimits(
+      Subscription subscription,
       BillingChargeAttempt attempt,
       BillingInvoice invoice,
       Optional<ConfirmedFirstPayment> firstPayment) {
@@ -369,7 +375,8 @@ public class BillingChargeService {
             .flatMap(
                 terms ->
                     queryRepository.launchPaidPromotionFirstPaymentDeadline(terms.contractId()))
-            .orElse(null));
+            .orElse(null),
+        consentChecker.restartDayEndsAt(subscription, invoice).orElse(null));
   }
 
   private FinalCheck finalCheck(Long invoiceId, Prepared prepared) {
@@ -405,7 +412,7 @@ public class BillingChargeService {
             ? requireFirstPaymentAllowed(subscriptionId, invoice, prepared.request(), true)
             : Optional.empty();
     requireConsentAfterLaunchTrial(subscriptionId, invoice);
-    SendLimits limits = sendLimits(attempt, invoice, firstPayment);
+    SendLimits limits = sendLimits(subscription, attempt, invoice, firstPayment);
     Optional<ErrorCode> refusal = consentChecker.chargeRefusal(subscription, invoice);
     if (refusal.isPresent()) {
       log.warn(
@@ -566,9 +573,12 @@ public class BillingChargeService {
     return subscription.getStatus() == SubscriptionStatus.ENDED ? subscription.getEndedAt() : null;
   }
 
-  private boolean hasEnded(Long subscriptionId) {
-    return subscriptionRepository.findById(subscriptionId).orElseThrow().getStatus()
-        == SubscriptionStatus.ENDED;
+  private boolean startsNewCycle(Long subscriptionId, Long invoiceId) {
+    Subscription subscription = subscriptionRepository.findById(subscriptionId).orElseThrow();
+    Instant periodStart =
+        invoiceRepository.findById(invoiceId).orElseThrow().getBillingPeriodStart();
+    return subscription.getStatus() == SubscriptionStatus.ENDED
+        || (periodStart != null && ConsentChecker.startsNewCycle(subscription, periodStart));
   }
 
   private boolean refusedByUnapprovedOffice(Long subscriptionId, boolean scheduled) {
@@ -778,7 +788,13 @@ public class BillingChargeService {
     if (result.status() != PaymentStatus.SUCCEEDED) {
       heldOrders.inquiryFinished(inquiry, result);
       ChargeOutcome closed = null;
-      if (sendingDone && confirmsNoApproval(order, result, askedAt)) {
+      if (sendingDone && PaymentGateway.PARTIAL_CANCELED.equals(result.failureCode())) {
+        long amountLeft = cancellationOf(order, result.failureCode()).amountLeft();
+        if (amountLeft > 0) {
+          transactionTemplate.executeWithoutResult(
+              status -> keepForApprovalLeft(invoiceId, order.attemptId(), amountLeft));
+        }
+      } else if (sendingDone && confirmsNoApproval(order, result, askedAt)) {
         String code = result.failureCode();
         Cancellation cancellation = cancellationOf(order, code);
         closed =
@@ -833,7 +849,7 @@ public class BillingChargeService {
   }
 
   private Cancellation cancellationOf(InFlight order, String code) {
-    if (!"CANCELED".equals(code)) {
+    if (!"CANCELED".equals(code) && !PaymentGateway.PARTIAL_CANCELED.equals(code)) {
       return Cancellation.UNCONFIRMED;
     }
     try {
@@ -1057,7 +1073,7 @@ public class BillingChargeService {
             .findInvoiceSubscriptionId(invoiceId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     List<HeldChargeOrders.Order> released =
-        firstPayment || hasEnded(subscriptionId)
+        firstPayment || startsNewCycle(subscriptionId, invoiceId)
             ? heldOrders.releasedOnSubscription(subscriptionId)
             : heldOrders.releasedOnInvoice(invoiceId);
     boolean approved = false;

@@ -134,7 +134,13 @@ public class InvoiceIssuer {
             });
   }
 
-  boolean isExpiredFirstAfterTrial(Subscription subscription, BillingInvoice invoice, Instant now) {
+  boolean isReplaced(Subscription subscription, BillingInvoice invoice, Instant now) {
+    return isExpiredFirstAfterTrial(subscription, invoice, now)
+        || consentChecker.replacedOnTheAgreedBillingDay(subscription, invoice, now);
+  }
+
+  private static boolean isExpiredFirstAfterTrial(
+      Subscription subscription, BillingInvoice invoice, Instant now) {
     return subscription.getStatus() == SubscriptionStatus.ENDED
         && "SUBSCRIPTION".equals(invoice.getInvoiceKind())
         && invoice.getBillingPeriodStart().equals(subscription.getTrialEndsAt())
@@ -146,7 +152,7 @@ public class InvoiceIssuer {
         .findBySubscriptionIdAndStatusIn(
             subscription.getId(), List.of(InvoiceStatus.UNBILLED, InvoiceStatus.FAILED))
         .stream()
-        .filter(invoice -> !isExpiredFirstAfterTrial(subscription, invoice, now))
+        .filter(invoice -> !isReplaced(subscription, invoice, now))
         .max(Comparator.comparing(BillingInvoice::getBillingPeriodEnd));
   }
 

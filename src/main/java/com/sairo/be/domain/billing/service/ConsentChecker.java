@@ -91,6 +91,27 @@ public class ConsentChecker {
             && queryRepository.agreedBillingDay(purchaseConsentId).isPresent());
   }
 
+  boolean replacedOnTheAgreedBillingDay(
+      Subscription subscription, BillingInvoice invoice, Instant now) {
+    return "SUBSCRIPTION".equals(invoice.getInvoiceKind())
+        && changesAgreedBillingDay(
+            subscription, invoice.getPurchaseConsentId(), invoice.getBillingPeriodStart())
+        && latest(subscription.getId())
+            .filter(consent -> !changesAgreedBillingDay(subscription, consent.getId(), now))
+            .isPresent();
+  }
+
+  Optional<Instant> restartDayEndsAt(Subscription subscription, BillingInvoice invoice) {
+    return subscription.getStatus() == SubscriptionStatus.ENDED
+            && "SUBSCRIPTION".equals(invoice.getInvoiceKind())
+            && invoice.getPurchaseConsentId() != null
+            && queryRepository.agreedBillingDay(invoice.getPurchaseConsentId()).isPresent()
+        ? Optional.of(
+            TimeRules.endOfDisplayDayExclusive(
+                TimeRules.displayDate(invoice.getBillingPeriodStart())))
+        : Optional.empty();
+  }
+
   Instant periodEnd(
       Subscription subscription, Long purchaseConsentId, Instant periodStart, Instant periodEnd) {
     return startsNewCycle(subscription, periodStart) && purchaseConsentId != null
@@ -101,7 +122,7 @@ public class ConsentChecker {
         : periodEnd;
   }
 
-  private static boolean startsNewCycle(Subscription subscription, Instant periodStart) {
+  static boolean startsNewCycle(Subscription subscription, Instant periodStart) {
     return switch (subscription.getStatus()) {
       case ENDED -> true;
       case PAST_DUE_GRACE, PAST_DUE_RESTRICTED ->

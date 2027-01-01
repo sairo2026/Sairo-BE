@@ -548,19 +548,20 @@ class DirectPaymentIntegrationTest extends PaymentTestBase {
 
   @Test
   void 미납_유예_상태의_재결제는_원청구_기간을_유지하고_구독중으로_돌린다() throws Exception {
+    Instant unpaidFrom = daysFromNow(-1);
     Ready ready =
         ready(
             seed ->
                 seed.status("PAST_DUE_GRACE")
-                    .period(daysFromNow(-31), daysFromNow(-1))
-                    .pastDueSince(daysFromNow(-1)),
+                    .period(daysFromNow(-31), unpaidFrom)
+                    .pastDueSince(unpaidFrom),
             true,
             true);
     long invoiceId =
         fixtures
             .invoice(ready.owner().office().getId(), ready.subscriptionId(), ready.consentId())
             .status("FAILED")
-            .period(daysFromNow(-1), daysFromNow(29))
+            .period(unpaidFrom, daysFromNow(29))
             .insert();
     Map<String, Object> before =
         jdbcTemplate.queryForMap(

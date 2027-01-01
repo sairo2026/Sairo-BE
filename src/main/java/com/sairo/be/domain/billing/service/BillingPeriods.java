@@ -24,9 +24,13 @@ public final class BillingPeriods {
   }
 
   static Instant restartAnchor(Instant start, Instant end) {
-    return TimeRules.toDisplay(end).getDayOfMonth() > TimeRules.toDisplay(start).getDayOfMonth()
-        ? boundary(end, -2)
-        : start;
+    ZonedDateTime startsAt = TimeRules.toDisplay(start);
+    int day = TimeRules.toDisplay(end).getDayOfMonth();
+    boolean standsInForALaterDay =
+        day > startsAt.getDayOfMonth()
+            && startsAt.getDayOfMonth() == startsAt.toLocalDate().lengthOfMonth()
+            && boundaryOnDay(start, day).equals(end);
+    return standsInForALaterDay ? boundary(end, -2) : start;
   }
 
   public static Instant returnPeriodEnd(Instant endedAt) {

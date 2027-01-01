@@ -3328,17 +3328,23 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     decline(() -> payPromotion(principal), "REJECT_CARD_COMPANY");
     Instant paidFrom = CUTOFF.plus(Duration.ofHours(9));
     clock.runFrom(paidFrom);
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
 
     payPromotion(principal);
+    Instant approvedAt = clock.instant().truncatedTo(ChronoUnit.MICROS);
+    clock.runFrom(approvedAt.plus(Duration.ofMinutes(5)));
+    paymentGateway.resolve(
+        paymentGateway.charges().getLast().orderId(), PaymentStatus.SUCCEEDED, approvedAt);
+    assertThat(chargeService.reconcile(onlyInvoice())).isPresent();
 
     assertThat(paymentGateway.charges()).hasSize(2);
     assertThat(
             count(
                 "SELECT count(*) FROM billing_launch_paid_promotion_benefit"
-                    + " WHERE paid_period_starts_at >= ? AND paid_period_ends_at ="
+                    + " WHERE paid_period_starts_at = ? AND paid_period_ends_at ="
                     + " ((paid_period_starts_at AT TIME ZONE 'Asia/Seoul') + interval '1 month')"
                     + " AT TIME ZONE 'Asia/Seoul'",
-                Timestamp.from(paidFrom)))
+                Timestamp.from(approvedAt)))
         .isEqualTo(1);
   }
 

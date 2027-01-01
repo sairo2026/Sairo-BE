@@ -587,11 +587,12 @@ public class ReconciliationAlertService {
     List<EntryRow> rows =
         jdbcClient
             .sql(
-                "SELECT e.id, e.status, e.pg_order_id, e.refund_request_id, e.business_date,"
-                    + " e.internal_amount, e.pg_amount, e.created_at"
-                    + " FROM billing_reconciliation_entry e"
-                    + " WHERE e.status IN ('AMOUNT_MISMATCH','PG_ONLY','INTERNAL_ONLY')"
-                    + " AND e.resolved_at IS NULL AND e.id = (SELECT max(l.id) FROM"
+                "SELECT e.* FROM (SELECT id, status, pg_order_id, refund_request_id,"
+                    + " business_date, internal_amount, pg_amount, min(created_at) OVER"
+                    + " (PARTITION BY pg_order_id, refund_request_id) AS unresolved_since"
+                    + " FROM billing_reconciliation_entry"
+                    + " WHERE status IN ('AMOUNT_MISMATCH','PG_ONLY','INTERNAL_ONLY')"
+                    + " AND resolved_at IS NULL) e WHERE e.id = (SELECT max(l.id) FROM"
                     + " billing_reconciliation_entry l WHERE l.pg_order_id IS NOT DISTINCT FROM"
                     + " e.pg_order_id AND l.refund_request_id IS NOT DISTINCT FROM"
                     + " e.refund_request_id) ORDER BY e.id")
@@ -605,7 +606,7 @@ public class ReconciliationAlertService {
                         rs.getDate("business_date").toLocalDate(),
                         (Long) rs.getObject("internal_amount"),
                         (Long) rs.getObject("pg_amount"),
-                        rs.getTimestamp("created_at").toInstant()))
+                        rs.getTimestamp("unresolved_since").toInstant()))
             .list();
     for (EntryRow row : rows) {
       String subject = subject(row.orderId(), row.refundId());
@@ -627,7 +628,7 @@ public class ReconciliationAlertService {
                 new Alert(Type.INTERNAL_ONLY_TRANSACTION, Severity.HIGH, subject, detail);
             default -> new Alert(Type.AMOUNT_MISMATCH, Severity.HIGH, subject, detail);
           });
-      if (Duration.between(row.createdAt(), now).compareTo(LONG_UNRESOLVED_AFTER) >= 0) {
+      if (Duration.between(row.unresolvedSince(), now).compareTo(LONG_UNRESOLVED_AFTER) >= 0) {
         alerts.add(
             new Alert(
                 Type.LONG_UNRESOLVED,
@@ -1036,5 +1037,5 @@ public class ReconciliationAlertService {
       LocalDate businessDate,
       Long internalAmount,
       Long pgAmount,
-      Instant createdAt) {}
+      Instant unresolvedSince) {}
 }

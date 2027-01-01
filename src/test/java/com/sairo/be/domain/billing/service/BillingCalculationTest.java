@@ -165,6 +165,19 @@ class BillingCalculationTest {
     assertThat(BillingJobService.nextBoundary(anchor, until)).isEqualTo(Instant.parse(nextEnd));
   }
 
+  @ParameterizedTest
+  @CsvSource({
+    "2027-01-01T09:00:00+09:00, 2027-01-31T09:00:00+09:00",
+    "2027-04-30T09:00:00+09:00, 2027-05-31T10:00:00+09:00",
+    "2027-04-30T09:00:00+09:00, 2027-07-31T09:00:00+09:00",
+    "2027-04-29T09:00:00+09:00, 2027-05-30T09:00:00+09:00",
+    "2027-04-15T09:00:00+09:00, 2027-05-15T09:00:00+09:00"
+  })
+  void 말일에_시작한_한_달이_아니면_시작한_날을_기준일로_쓴다(String start, String end) {
+    Instant from = Instant.parse(start);
+    assertThat(BillingPeriods.restartAnchor(from, Instant.parse(end))).isEqualTo(from);
+  }
+
   @Test
   void PG가_지원하지_않는_0원과_최소금액_미만은_승인_요청_전에_차단한다() {
     for (long amount : new long[] {0, 99}) {
