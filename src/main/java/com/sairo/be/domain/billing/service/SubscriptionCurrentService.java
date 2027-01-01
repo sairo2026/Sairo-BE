@@ -51,6 +51,7 @@ public class SubscriptionCurrentService {
   private final BillingKeyService billingKeyService;
   private final HeldChargeOrders heldOrders;
   private final InvoiceIssuer invoiceIssuer;
+  private final BillingChargeService chargeService;
 
   public SubscriptionCurrentService(
       BillingContextService context,
@@ -65,7 +66,8 @@ public class SubscriptionCurrentService {
       VatCalculator vatCalculator,
       BillingKeyService billingKeyService,
       HeldChargeOrders heldOrders,
-      InvoiceIssuer invoiceIssuer) {
+      InvoiceIssuer invoiceIssuer,
+      BillingChargeService chargeService) {
     this.context = context;
     this.priceSelector = priceSelector;
     this.purchaseQuote = purchaseQuote;
@@ -79,6 +81,7 @@ public class SubscriptionCurrentService {
     this.billingKeyService = billingKeyService;
     this.heldOrders = heldOrders;
     this.invoiceIssuer = invoiceIssuer;
+    this.chargeService = chargeService;
   }
 
   public SubscriptionCurrentResponse current(StaffPrincipal principal) {
@@ -191,7 +194,9 @@ public class SubscriptionCurrentService {
         status == SubscriptionStatus.ENDED
             && BillingPeriods.isInReturnPeriod(subscription.getEndedAt(), now);
     boolean retryTarget =
-        (pastDue || inReturnPeriod) && !invoiceIssuer.retryRefused(subscription, now);
+        (pastDue || inReturnPeriod)
+            && chargeService.canChargeRegisteredCard(subscription)
+            && !invoiceIssuer.retryRefused(subscription, now);
 
     Optional<BillingCustomer> customer = customerRepository.findByOfficeId(officeId);
     boolean hasBillingKey = customer.map(BillingCustomer::hasBillingKey).orElse(false);
