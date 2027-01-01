@@ -21,6 +21,7 @@ import jakarta.servlet.http.Cookie;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -538,5 +539,125 @@ class ImportSessionTargetIntegrationTest extends ImportIntegrationTestBase {
   private String updatedAt(long batchId) {
     return jdbcTemplate.queryForObject(
         "SELECT updated_at::text FROM import_batch WHERE id = ?", String.class, batchId);
+  }
+
+  private long generation(long sessionId) {
+    return jdbcTemplate.queryForObject(
+        "SELECT run_generation FROM import_session WHERE id = ?", Long.class, sessionId);
+  }
+
+  private static String ofRun(long generation) {
+    return "{\"runGeneration\":" + generation + "}";
+  }
+
+  @Test
+  void 앞_실행을_멈추려던_요청이_늦게_와도_새_실행은_멈추지_않는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    fillSlots(cookie);
+    long id = session(cookie);
+    long file = ready(cookie, id, "C-1,가람,,,");
+    run(cookie, id, "execute", sessionFiles(file)).andExpect(status().isOk());
+    long first = generation(id);
+    run(cookie, id, "stop", ofRun(first)).andExpect(status().isOk());
+    run(cookie, id, "execute", sessionFiles(file))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.runGeneration").value(first + 1));
+
+    assertError(run(cookie, id, "stop", ofRun(first)), ErrorCode.VERSION_CONFLICT);
+
+    JsonNode running = view(cookie, id);
+    assertThat(running.get("status").asString()).isEqualTo("RUNNING");
+    assertThat(running.get("runGeneration").longValue()).isEqualTo(first + 1);
+    run(cookie, id, "stop", ofRun(first + 1))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.stoppedReason").value("STOPPED"));
+    assertError(run(cookie, id, "stop", ofRun(first + 1)), ErrorCode.INVALID_TRANSITION);
+  }
+
+  @Test
+  void 실행_번호가_없는_멈춤_요청은_다시_시작한_직후에만_받지_않는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    fillSlots(cookie);
+    long id = session(cookie);
+    long file = ready(cookie, id, "C-1,가람,,,");
+    run(cookie, id, "execute", sessionFiles(file)).andExpect(status().isOk());
+    run(cookie, id, "stop", "").andExpect(status().isOk());
+    run(cookie, id, "execute", sessionFiles(file)).andExpect(status().isOk());
+
+    assertError(run(cookie, id, "stop", ""), ErrorCode.VERSION_CONFLICT);
+    assertError(run(cookie, id, "stop", "{}"), ErrorCode.VERSION_CONFLICT);
+    assertThat(view(cookie, id).get("status").asString()).isEqualTo("RUNNING");
+
+    jdbcTemplate.update(
+        "UPDATE import_session SET run_requested_at = now() - interval '11 seconds' WHERE id = ?",
+        id);
+    run(cookie, id, "stop", "").andExpect(status().isOk());
+    assertThat(view(cookie, id).get("status").asString()).isEqualTo("IDLE");
+  }
+
+  private void loseFile(long batchId) {
+    objectStorage.delete(
+        jdbcTemplate.queryForObject(
+            "SELECT file_object_key FROM import_batch WHERE id = ?", String.class, batchId));
+  }
+
+  @Test
+  void 마지막_파일을_읽지_못해_멈추면_묶음에_이유와_파일을_남긴다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long id = session(cookie);
+    long first = ready(cookie, id, "C-1,가람,,,");
+    long last = ready(cookie, id, "C-2,나래,,,");
+    loseFile(last);
+
+    run(cookie, id, "execute", sessionFiles(first, last)).andExpect(status().isOk());
+    runner.advanceAll(List.of(id));
+
+    assertThat(batchStatus(first)).isEqualTo("COMPLETED");
+    assertThat(batchStatus(last)).isEqualTo("FAILED");
+    assertIdle(view(cookie, id), "INTERRUPTED", last);
+  }
+
+  @Test
+  void 가운데_파일이_멈추고_나머지가_끝나도_멈춘_파일을_묶음에_남긴다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long id = session(cookie);
+    long first = ready(cookie, id, "C-1,가람,,,");
+    long last = ready(cookie, id, "C-2,나래,,,");
+    loseFile(first);
+
+    run(cookie, id, "execute", sessionFiles(first, last)).andExpect(status().isOk());
+    runner.advanceAll(List.of(id));
+
+    assertThat(batchStatus(first)).isEqualTo("FAILED");
+    assertThat(batchStatus(last)).isEqualTo("COMPLETED");
+    assertIdle(view(cookie, id), "INTERRUPTED", first);
+  }
+
+  @Test
+  void 마지막_파일이_멈춘_이유를_구분하고_줄만_실패했으면_멈췄다고_하지_않는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long id = session(cookie);
+    long file = ready(cookie, id, "C-1,,,,");
+    run(cookie, id, "execute", sessionFiles(file)).andExpect(status().isOk());
+    runner.advanceAll(List.of(id));
+    assertThat(batchStatus(file)).isEqualTo("FAILED");
+    assertIdle(view(cookie, id), null, null);
+
+    Map<String, String> reasons =
+        Map.of(
+            "가져오기 권한이 없어 멈췄습니다. 저장한 줄은 그대로 있습니다.", "PERMISSION_REVOKED",
+            "사무소가 읽기만 가능한 상태라 멈췄습니다. 저장한 줄은 그대로 있습니다.", "OFFICE_WRITE_RESTRICTED",
+            "필수 동의가 없어 멈췄습니다. 저장한 줄은 그대로 있습니다.", "SUBPROCESSING_CONSENT_REQUIRED",
+            "실행을 멈췄습니다. 저장한 줄은 그대로 있습니다.", "STOPPED",
+            "실행 중 오류가 발생해 일부 줄을 처리하지 못했습니다.", "INTERRUPTED");
+    for (Map.Entry<String, String> reason : reasons.entrySet()) {
+      jdbcTemplate.update(
+          "UPDATE import_batch SET failure_reason = ? WHERE id = ?", reason.getKey(), file);
+      jdbcTemplate.update("UPDATE import_session SET status = 'RUNNING' WHERE id = ?", id);
+
+      runner.advanceAll(List.of(id));
+
+      assertIdle(view(cookie, id), reason.getValue(), file);
+    }
   }
 }
