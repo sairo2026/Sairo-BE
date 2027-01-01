@@ -1453,7 +1453,7 @@ class ScalePerformanceTest {
                             if (firstWaitingUser)
                               recordImportProgress("first_post_import_wait", "BEGIN");
                             try {
-                              importResult.get(3L * batches, TimeUnit.MINUTES);
+                              importResult.get(importWaitSeconds(180L * batches), TimeUnit.SECONDS);
                               if (firstWaitingUser)
                                 recordImportProgress("first_post_import_wait", "COMPLETE");
                             } catch (java.util.concurrent.TimeoutException timeout) {
@@ -1500,7 +1500,7 @@ class ScalePerformanceTest {
             pgStatStatementsDump("post-import-remainder");
             if (importResult != null) {
               int batches = Math.ceilDiv(IMPORT_ROWS, SpreadsheetParser.MAX_ROWS);
-              importTiming = importResult.get(3L * batches, TimeUnit.MINUTES);
+              importTiming = importResult.get(importWaitSeconds(180L * batches), TimeUnit.SECONDS);
               double importSeconds =
                   (importTiming.finishedNanos() - importTiming.startedNanos()) / 1e9;
               PerfReport.line(
@@ -2734,8 +2734,14 @@ class ScalePerformanceTest {
             HttpResponse.BodyHandlers.ofByteArray()));
   }
 
+  private static long importWaitSeconds(long usual) {
+    return Math.max(usual, intEnv("PERF_IMPORT_WAIT_SECONDS", 0));
+  }
+
   private void awaitImport(Cookie cookie, long batchId) throws Exception {
-    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(IMPORT_EXPORT_LIMIT_SECONDS);
+    long deadline =
+        System.nanoTime()
+            + TimeUnit.SECONDS.toNanos(importWaitSeconds(IMPORT_EXPORT_LIMIT_SECONDS));
     while (true) {
       ApiReply reply = importCall(as("/api/import-batches/" + batchId, cookie));
       require(reply, 200);
