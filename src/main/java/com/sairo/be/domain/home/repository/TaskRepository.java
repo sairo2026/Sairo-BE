@@ -1,5 +1,6 @@
 package com.sairo.be.domain.home.repository;
 
+import com.sairo.be.domain.home.entity.TaskImportance;
 import com.sairo.be.global.support.WithdrawnMemberDisplay;
 import com.sairo.be.global.support.WorkAssignmentEvents;
 import java.sql.ResultSet;
@@ -9,6 +10,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -40,7 +42,9 @@ public class TaskRepository {
       Instant completedAt,
       Instant createdAt,
       Instant updatedAt,
-      long version) {}
+      long version,
+      String taskKind,
+      int importance) {}
 
   public record TaskListRow(
       TaskRow task, String assigneeName, String relatedCustomerName, String relatedPropertyName) {}
@@ -54,7 +58,34 @@ public class TaskRepository {
       Long relatedPropertyId,
       String memo,
       String status,
-      Instant completedAt) {}
+      Instant completedAt,
+      String taskKind,
+      Integer importance) {
+
+    public TaskValues(
+        String title,
+        Long assigneeMembershipId,
+        LocalDate dueDate,
+        LocalTime dueTime,
+        Long relatedCustomerId,
+        Long relatedPropertyId,
+        String memo,
+        String status,
+        Instant completedAt) {
+      this(
+          title,
+          assigneeMembershipId,
+          dueDate,
+          dueTime,
+          relatedCustomerId,
+          relatedPropertyId,
+          memo,
+          status,
+          completedAt,
+          null,
+          null);
+    }
+  }
 
   public record TaskAttribution(
       boolean shared,
@@ -126,7 +157,8 @@ public class TaskRepository {
   private static final String COLUMNS =
       "t.id, t.office_id, t.title, t.assignee_membership_id, t.due_date, t.due_time,"
           + " t.related_customer_id, t.related_property_id, t.memo, t.status, t.source_type,"
-          + " t.source_id, t.completed_at, t.created_at, t.updated_at, t.version";
+          + " t.source_id, t.completed_at, t.created_at, t.updated_at, t.version, t.task_kind,"
+          + " t.importance";
 
   private final JdbcClient jdbcClient;
 
@@ -140,9 +172,11 @@ public class TaskRepository {
         .sql(
             "INSERT INTO task (office_id, title, assignee_membership_id, due_date, due_time,"
                 + " related_customer_id, related_property_id, memo, status, source_type,"
-                + " source_id, completed_at, created_at, updated_at, version) VALUES (:office,"
+                + " source_id, completed_at, task_kind, importance, created_at, updated_at, version)"
+                + " VALUES (:office,"
                 + " :title, :assignee, :dueDate, :dueTime, :customer, :property, :memo, :status,"
-                + " :sourceType, :sourceId, :completedAt, :now, :now, 1) RETURNING id")
+                + " :sourceType, :sourceId, :completedAt, :kind,"
+                + " coalesce(CAST(:importance AS smallint), 2), :now, :now, 1) RETURNING id")
         .param("office", officeId)
         .param("title", values.title())
         .param("assignee", values.assigneeMembershipId())
@@ -152,6 +186,8 @@ public class TaskRepository {
         .param("property", values.relatedPropertyId())
         .param("memo", values.memo())
         .param("status", values.status())
+        .param("kind", values.taskKind())
+        .param("importance", values.importance())
         .param("sourceType", sourceType)
         .param("sourceId", sourceId)
         .param("completedAt", timestamp(values.completedAt()))
@@ -214,8 +250,9 @@ public class TaskRepository {
             "UPDATE task SET title = :title, assignee_membership_id = :assignee, due_date ="
                 + " :dueDate, due_time = :dueTime, related_customer_id = :customer,"
                 + " related_property_id = :property, memo = :memo, status = :status,"
-                + " completed_at = :completedAt, updated_at = :now, version = version + 1"
-                + " WHERE id = :id")
+                + " completed_at = :completedAt, task_kind = :kind, importance ="
+                + " coalesce(CAST(:importance AS smallint), importance), updated_at = :now,"
+                + " version = version + 1 WHERE id = :id")
         .param("title", values.title())
         .param("assignee", values.assigneeMembershipId())
         .param("dueDate", values.dueDate())
@@ -225,6 +262,8 @@ public class TaskRepository {
         .param("memo", values.memo())
         .param("status", values.status())
         .param("completedAt", timestamp(values.completedAt()))
+        .param("kind", values.taskKind())
+        .param("importance", values.importance())
         .param("now", Timestamp.from(now))
         .param("id", taskId)
         .update();
@@ -266,11 +305,12 @@ public class TaskRepository {
 
   public record DueRange(LocalDate from, LocalDate to) {}
 
-  public record DuePosition(LocalDate dueDate, int second, long id) {}
+  public record DuePosition(int importance, LocalDate dueDate, int second, long id) {}
 
   public enum SliceOrder {
     DUE_ASC("A"),
-    DUE_DESC("D");
+    DUE_DESC("D"),
+    IMPORTANCE("I");
 
     private final String code;
 
@@ -284,28 +324,56 @@ public class TaskRepository {
   }
 
   public static final int NO_TIME = 86_400;
+  private static final int MOST_IMPORTANT = TaskImportance.HIGH.level();
+  private static final int LEAST_IMPORTANT = TaskImportance.LOW.level();
   private static final String DUE_ORDER = "t.due_date, t.due_time NULLS LAST, t.id";
   private static final String DUE_ORDER_DESC =
       "t.due_date DESC, t.due_time DESC NULLS FIRST, t.id DESC";
 
   public List<TaskListRow> slice(
       ListFilter filter, DueRange due, SliceOrder order, DuePosition after, int limit) {
-    boolean descending = order == SliceOrder.DUE_DESC;
+    if (order != SliceOrder.IMPORTANCE) {
+      return dueSlice(filter, due, order == SliceOrder.DUE_DESC, after, where(filter), limit);
+    }
+    String open = filter.statuses().equals(Set.of("TODO")) ? " AND t.status = 'TODO'" : "";
+    String where = where(filter, "SHARED".equals(filter.view()) ? sharedFirst(filter) : null);
+    List<TaskListRow> found = new ArrayList<>();
+    int first = after == null ? MOST_IMPORTANT : after.importance();
+    for (int level = first; level <= LEAST_IMPORTANT && found.size() < limit; level++) {
+      found.addAll(
+          dueSlice(
+              filter,
+              due,
+              false,
+              after != null && level == first ? after : null,
+              where + open + " AND t.importance = " + level,
+              limit - found.size()));
+    }
+    return found;
+  }
+
+  private List<TaskListRow> dueSlice(
+      ListFilter filter,
+      DueRange due,
+      boolean descending,
+      DuePosition after,
+      String condition,
+      int limit) {
     Map<String, Object> params = filterParams(filter);
-    StringBuilder extra = new StringBuilder();
+    StringBuilder where = new StringBuilder(condition);
     if (due.from() != null) {
       params.put("dueFrom", due.from());
-      extra.append(" AND t.due_date >= :dueFrom");
+      where.append(" AND t.due_date >= :dueFrom");
     }
     if (due.to() != null) {
       params.put("dueTo", due.to());
-      extra.append(" AND t.due_date <= :dueTo");
+      where.append(" AND t.due_date <= :dueTo");
     }
     if (after != null) {
       params.put("afterDate", after.dueDate());
       params.put("afterSecond", after.second());
       params.put("afterId", after.id());
-      extra
+      where
           .append(" AND t.due_date ")
           .append(descending ? "<=" : ">=")
           .append(" :afterDate AND (t.due_date, coalesce(extract(epoch FROM t.due_time), ")
@@ -315,7 +383,7 @@ public class TaskRepository {
           .append(" (CAST(:afterDate AS date), :afterSecond, :afterId)");
     }
     return rows(
-        filter, params, where(filter) + extra, descending ? DUE_ORDER_DESC : DUE_ORDER, limit, 0);
+        filter, params, where.toString(), descending ? DUE_ORDER_DESC : DUE_ORDER, limit, 0);
   }
 
   public List<TaskListRow> list(ListFilter filter, int limit, long offset) {
@@ -473,6 +541,10 @@ public class TaskRepository {
   }
 
   private static String where(ListFilter filter) {
+    return where(filter, null);
+  }
+
+  private static String where(ListFilter filter, String view) {
     StringBuilder where = new StringBuilder(" WHERE t.office_id = :office");
     if (filter.assigneeMembershipId() != null) {
       where.append(" AND t.assignee_membership_id = :assignee");
@@ -500,7 +572,7 @@ public class TaskRepository {
               + " :keyword ESCAPE '\\')");
     }
     where.append(SharedTaskScope.condition(filter.sharedViewer()));
-    where.append(viewCondition(filter));
+    where.append(view == null ? viewCondition(filter) : view);
     return where.toString();
   }
 
@@ -513,6 +585,13 @@ public class TaskRepository {
           + " t.office_id AND x.target_type = 'TASK' AND x.target_id = t.id AND x.action IN "
           + WorkAssignmentEvents.ASSIGNMENT_ACTIONS
           + " ORDER BY x.id DESC LIMIT 1) IS TRUE";
+
+  private static String sharedFirst(ListFilter filter) {
+    return " AND t.id = ANY (ARRAY(SELECT s.target_id FROM work_share s WHERE s.office_id ="
+        + " :office AND s.target_type = 'TASK'"
+        + (filter.participantMembershipId() == null ? "" : " AND s.membership_id = :participant")
+        + "))";
+  }
 
   private static String viewCondition(ListFilter filter) {
     if (filter.view() == null) {
@@ -594,7 +673,9 @@ public class TaskRepository {
         instant(rs, "completed_at"),
         instant(rs, "created_at"),
         instant(rs, "updated_at"),
-        rs.getLong("version"));
+        rs.getLong("version"),
+        rs.getString("task_kind"),
+        rs.getInt("importance"));
   }
 
   static Instant instant(ResultSet rs, String column) throws SQLException {

@@ -3,23 +3,34 @@ package com.sairo.be.domain.customer.controller;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static com.sairo.be.support.ErrorResponseAssertions.assertFieldError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.customer.repository.CustomerReadRepository;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.TableReads;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
 class CustomerTimelineIntegrationTest extends CustomerIntegrationTestBase {
+
+  @Autowired private PlatformTransactionManager transactions;
+  @Autowired private CustomerReadRepository customers;
 
   private JsonNode timeline(long customer, String query, Cookie cookie) throws Exception {
     return AuthFlowSupport.json(
@@ -233,6 +244,84 @@ class CustomerTimelineIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(items.get(1).get("detailTruncated").booleanValue()).isFalse();
   }
 
+  @Test
+  void 재연락_업무와_문자_상담을_이력에서_구분한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long member = owner.membership().getId();
+    long customer = insertCustomer(owner.office().getId(), member, "고객");
+    String task =
+        "{\"title\":\"%s\",\"assigneeMembershipId\":"
+            + member
+            + ",\"dueDate\":\"2027-01-10\",\"relatedCustomerId\":"
+            + customer
+            + "%s}";
+    long recontact =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(
+                        jsonPostAs(
+                            "/api/tasks",
+                            task.formatted("다시 전화", ",\"taskKind\":\"RECONTACT\""),
+                            cookie))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.taskKind").value("RECONTACT"))
+                    .andReturn())
+            .get("taskId")
+            .longValue();
+    mockMvc
+        .perform(jsonPostAs("/api/tasks", task.formatted("보통 업무", ""), cookie))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.taskKind").doesNotExist());
+    String consultation =
+        "{\"occurredAt\":\"2026-02-01T10:00:00+09:00\",\"content\":\"문의\","
+            + "\"consultationType\":\"FOLLOWUP\"%s}";
+    String url = "/api/customers/" + customer + "/consultations";
+    long sms =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(
+                        jsonPostAs(
+                            url, consultation.formatted(",\"contactMethod\":\"SMS\""), cookie))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.contactMethod").value("SMS"))
+                    .andReturn())
+            .get("consultationId")
+            .longValue();
+
+    JsonNode items = timeline(customer, "?types=TASK,CONSULTATION", cookie).get("items");
+    assertThat(items).hasSize(3);
+    for (JsonNode item : items) {
+      boolean marked = item.get("sourceId").longValue() == recontact;
+      if ("TASK_CREATED".equals(item.get("kind").asString())) {
+        assertThat(item.get("taskKind").isNull()).isEqualTo(!marked);
+        assertThat(item.get("contactMethod").isNull()).isTrue();
+      } else {
+        assertThat(item.get("contactMethod").asString()).isEqualTo("SMS");
+        assertThat(item.get("taskKind").isNull()).isTrue();
+      }
+    }
+
+    mockMvc
+        .perform(
+            jsonPatchAs(
+                "/api/customer-consultations/" + sms,
+                "{\"contactMethod\":\"PHONE\",\"correctionReason\":\"전화였음\"}",
+                cookie,
+                1))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.contactMethod").value("PHONE"))
+        .andExpect(jsonPath("$.content").value("문의"));
+    mockMvc
+        .perform(authedGet("/api/customer-consultations/" + sms + "/revisions", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].previousContactMethod").value("SMS"));
+    mockMvc
+        .perform(jsonPatchAs("/api/tasks/" + recontact, "{\"taskKind\":null}", cookie, 1))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.taskKind").doesNotExist());
+  }
+
   private long appointment(TestData.Staff staff, long customer, long property, String at) {
     long office = staff.office().getId();
     long coordination =
@@ -343,6 +432,53 @@ class CustomerTimelineIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(seen.getLast()).startsWith("CONSULTATION");
   }
 
+  private void task(TestData.Staff staff, long customer, String kind, String due, String status) {
+    jdbcTemplate.update(
+        "INSERT INTO task (office_id, title, assignee_membership_id, due_date, related_customer_id,"
+            + " task_kind, status, completed_at) VALUES (?, '전화', ?, CAST(? AS date), ?, ?, ?,"
+            + " CASE WHEN ? = 'DONE' THEN now() END)",
+        staff.office().getId(),
+        staff.membership().getId(),
+        due,
+        customer,
+        kind,
+        status,
+        status);
+  }
+
+  @Test
+  void 최근_연락일과_다음_연락일은_병합된_고객까지_모으고_없으면_비운다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    long primary = insertCustomer(office, member, "연락 고객");
+    long merged = insertCustomer(office, member, "합친 고객");
+    long quiet = insertCustomer(office, member, "조용한 고객");
+    consultation(owner, primary, "먼저", "2026-02-01T00:00:00Z");
+    consultation(owner, merged, "나중", "2026-02-03T00:00:00Z");
+    task(owner, primary, "RECONTACT", "2026-05-02", "TODO");
+    task(owner, merged, "RECONTACT", "2026-05-01", "TODO");
+    task(owner, primary, "RECONTACT", "2026-04-01", "DONE");
+    task(owner, primary, null, "2026-04-02", "TODO");
+    mergeRow(primary, merged, member);
+
+    for (JsonNode items :
+        List.of(
+            read(authedGet("/api/customers", cookie)).get("items"),
+            read(jsonPostAs("/api/customers/search", "{\"criteria\":{}}", cookie)).get("items"),
+            read(jsonPostAs("/api/customers/slice", "{\"criteria\":{}}", cookie)).get("items"),
+            read(jsonPostAs("/api/customers/filter", "{\"criteria\":{}}", cookie)).get("items"))) {
+      assertContact(itemOf(items, primary), "2026-02-03T09:00:00+09:00", "2026-05-01");
+      assertContact(itemOf(items, quiet), null, null);
+    }
+    assertContact(
+        read(authedGet("/api/customers/" + primary, cookie)),
+        "2026-02-03T09:00:00+09:00",
+        "2026-05-01");
+    assertContact(read(authedGet("/api/customers/" + merged, cookie)), null, null);
+  }
+
   private JsonNode read(MockHttpServletRequestBuilder request) throws Exception {
     return AuthFlowSupport.json(mockMvc.perform(request).andExpect(status().isOk()).andReturn());
   }
@@ -354,5 +490,165 @@ class CustomerTimelineIntegrationTest extends CustomerIntegrationTestBase {
       }
     }
     throw new AssertionError(customer);
+  }
+
+  @Test
+  void 볼_수_없는_공유_업무의_예정일은_다음_연락일에_넣지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var outsider = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var participant = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long office = owner.office().getId();
+    long customer = insertCustomer(office, outsider.membership().getId(), "연락 고객");
+    consultation(owner, customer, "상담", "2026-02-03T00:00:00Z");
+    task(owner, customer, "RECONTACT", "2026-05-01", "TODO");
+    jdbcTemplate.update(
+        "INSERT INTO work_share (office_id, target_type, target_id, membership_id,"
+            + " shared_by_membership_id, created_at) SELECT office_id, 'TASK', id, ?, ?, now() FROM"
+            + " task WHERE related_customer_id = ?",
+        participant.membership().getId(),
+        owner.membership().getId(),
+        customer);
+    task(owner, customer, "RECONTACT", "2026-05-02", "TODO");
+
+    for (var viewer : List.of(owner, participant, outsider)) {
+      Cookie cookie = cookieOf(viewer);
+      String next = viewer == outsider ? "2026-05-02" : "2026-05-01";
+      for (JsonNode item :
+          List.of(
+              itemOf(read(authedGet("/api/customers", cookie)).get("items"), customer),
+              itemOf(
+                  read(jsonPostAs("/api/customers/filter", "{\"criteria\":{}}", cookie))
+                      .get("items"),
+                  customer),
+              read(authedGet("/api/customers/" + customer, cookie)))) {
+        assertContact(item, "2026-02-03T09:00:00+09:00", next);
+      }
+    }
+  }
+
+  @Test
+  void 한_고객에_재연락이_몰려도_다음_연락일은_한_건만_읽는다() {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    long busy = insertCustomer(office, member, "재연락이 많은 고객");
+    long quiet = insertCustomer(office, member, "조용한 고객");
+    jdbcTemplate.update(
+        "INSERT INTO task (office_id, title, assignee_membership_id, due_date, related_customer_id,"
+            + " task_kind) SELECT ?, '전화', ?, DATE '2027-01-01' + n, ?, 'RECONTACT' FROM"
+            + " generate_series(1, 3000) n",
+        office,
+        member,
+        busy);
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              jdbcTemplate.execute("ANALYZE task");
+              jdbcTemplate.execute("ANALYZE customer");
+              var reads =
+                  TableReads.of(
+                      jdbcTemplate,
+                      () -> {
+                        var dates = customers.findContactDates(office, List.of(busy, quiet), null);
+                        assertThat(dates.get(busy).nextContactOn()).isEqualTo("2027-01-02");
+                        assertThat(dates.get(quiet).nextContactOn()).isNull();
+                      });
+              assertThat(reads.scans().get("task")).as("%s", reads).isZero();
+              assertThat(reads.rows().get("task")).as("%s", reads).isLessThanOrEqualTo(5);
+            });
+  }
+
+  @Test
+  void 볼_수_없는_공유_재연락이_오백_건이면_그_고객의_재연락만_읽고_볼_수_있는_날을_찾는다() {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var outsider = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var participant = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    long busy = insertCustomer(office, member, "숨은 재연락이 많은 고객");
+    long crowded = insertCustomer(office, member, "다른 고객");
+    String tasks =
+        "INSERT INTO task (office_id, title, assignee_membership_id, due_date, related_customer_id,"
+            + " task_kind) SELECT ?, '전화', ?, DATE '2027-01-01' + n, ?, 'RECONTACT' FROM"
+            + " generate_series(1, ?) n";
+    jdbcTemplate.update(tasks, office, member, busy, 500);
+    jdbcTemplate.update(tasks, office, member, crowded, 5000);
+    jdbcTemplate.update(
+        "INSERT INTO work_share (office_id, target_type, target_id, membership_id,"
+            + " shared_by_membership_id, created_at) SELECT office_id, 'TASK', id, ?, ?, now() FROM"
+            + " task WHERE related_customer_id = ?",
+        participant.membership().getId(),
+        member,
+        busy);
+    task(owner, busy, "RECONTACT", "2029-01-01", "TODO");
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              jdbcTemplate.execute("ANALYZE task");
+              jdbcTemplate.execute("ANALYZE work_share");
+              var reads =
+                  TableReads.of(
+                      jdbcTemplate,
+                      () ->
+                          assertThat(
+                                  customers
+                                      .findContactDates(
+                                          office, List.of(busy), outsider.membership().getId())
+                                      .get(busy)
+                                      .nextContactOn())
+                              .isEqualTo("2029-01-01"));
+              assertThat(reads.scans().get("task")).as("%s", reads).isZero();
+              assertThat(reads.rows().get("task")).as("%s", reads).isLessThanOrEqualTo(510);
+            });
+  }
+
+  @Test
+  void 상담_방법을_모르는_서버가_정정해도_정정_전_상담_방법이_이력에_남는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long member = owner.membership().getId();
+    long customer = insertCustomer(owner.office().getId(), member, "고객");
+    for (String method : Arrays.asList("SMS", null)) {
+      long consultation =
+          jdbcTemplate.queryForObject(
+              "INSERT INTO customer_consultation (customer_id, occurred_at, author_membership_id,"
+                  + " content, consultation_type, contact_method) VALUES (?, now(), ?, '문의',"
+                  + " 'FOLLOWUP', ?) RETURNING id",
+              Long.class,
+              customer,
+              member,
+              method);
+      jdbcTemplate.update(
+          "INSERT INTO customer_consultation_revision (consultation_id, previous_occurred_at,"
+              + " previous_content, previous_consultation_type, correction_reason,"
+              + " corrected_by_membership_id, corrected_at) SELECT id, occurred_at, content,"
+              + " consultation_type, '오타', ?, now() FROM customer_consultation WHERE id = ?",
+          member,
+          consultation);
+      jdbcTemplate.update(
+          "UPDATE customer_consultation SET content = '정정' WHERE id = ?", consultation);
+
+      JsonNode item =
+          read(authedGet("/api/customer-consultations/" + consultation + "/revisions", cookie))
+              .at("/items/0");
+
+      assertThat(item.get("previousContent").asString()).isEqualTo("문의");
+      JsonNode previous = item.get("previousContactMethod");
+      assertThat(previous == null || previous.isNull() ? null : previous.asString())
+          .isEqualTo(method);
+    }
+  }
+
+  private static void assertContact(JsonNode item, String last, String next) {
+    if (last == null) {
+      assertThat(item.get("lastContactAt").isNull()).isTrue();
+      assertThat(item.get("nextContactOn").isNull()).isTrue();
+      return;
+    }
+    assertThat(OffsetDateTime.parse(item.get("lastContactAt").asString()))
+        .isEqualTo(OffsetDateTime.parse(last));
+    assertThat(item.get("nextContactOn").asString()).isEqualTo(next);
   }
 }

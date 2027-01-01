@@ -9,6 +9,7 @@ import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.WithdrawnMemberDisplay;
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
@@ -69,22 +70,22 @@ public class CustomerDetailAssembler {
         (open ? upcoming : past).add(item);
       }
     }
+    List<CustomerReadRepository.ConsultationRow> consultationRows =
+        merged ? List.of() : readRepository.findConsultations(ids);
     List<CustomerDetailResponse.ConsultationItem> consultations =
-        merged
-            ? List.of()
-            : readRepository.findConsultations(ids).stream()
-                .map(
-                    row ->
-                        new CustomerDetailResponse.ConsultationItem(
-                            row.consultationId(),
-                            row.consultationType(),
-                            TimeRules.toDisplayOffset(row.occurredAt()),
-                            row.content(),
-                            row.authorMembershipId(),
-                            WithdrawnMemberDisplay.name(
-                                row.authorWithdrawn(), row.authorName(), row.authorAliasNo()),
-                            row.revisionCount()))
-                .toList();
+        consultationRows.stream()
+            .map(
+                row ->
+                    new CustomerDetailResponse.ConsultationItem(
+                        row.consultationId(),
+                        row.consultationType(),
+                        TimeRules.toDisplayOffset(row.occurredAt()),
+                        row.content(),
+                        row.authorMembershipId(),
+                        WithdrawnMemberDisplay.name(
+                            row.authorWithdrawn(), row.authorName(), row.authorAliasNo()),
+                        row.revisionCount()))
+            .toList();
     List<CustomerDetailResponse.VisitItem> visits =
         merged
             ? List.of()
@@ -99,15 +100,23 @@ public class CustomerDetailAssembler {
                             row.candidatePropertyCount()))
                 .toList();
     Long sharedViewer = principal.role() == StaffRole.OWNER ? null : principal.membershipId();
+    List<CustomerReadRepository.TaskRow> taskRows =
+        merged ? List.of() : readRepository.findTasks(customer.getOfficeId(), ids, sharedViewer);
     List<CustomerDetailResponse.TaskItem> tasks =
-        merged
-            ? List.of()
-            : readRepository.findTasks(customer.getOfficeId(), ids, sharedViewer).stream()
-                .map(
-                    row ->
-                        new CustomerDetailResponse.TaskItem(
-                            row.taskId(), row.title(), row.dueDate(), row.status()))
-                .toList();
+        taskRows.stream()
+            .map(
+                row ->
+                    new CustomerDetailResponse.TaskItem(
+                        row.taskId(), row.title(), row.dueDate(), row.status()))
+            .toList();
+    Instant lastContactAt =
+        consultationRows.isEmpty() ? null : consultationRows.getFirst().occurredAt();
+    LocalDate nextContactOn =
+        taskRows.stream()
+            .filter(row -> "RECONTACT".equals(row.taskKind()) && "TODO".equals(row.status()))
+            .map(CustomerReadRepository.TaskRow::dueDate)
+            .findFirst()
+            .orElse(null);
     String status = merged ? "MERGED" : customer.isArchived() ? "ARCHIVED" : "ACTIVE";
     return new CustomerDetailResponse(
         id,
@@ -138,7 +147,9 @@ public class CustomerDetailAssembler {
         visits,
         tasks,
         customer.getOfficeId(),
-        customer.getVersion());
+        customer.getVersion(),
+        TimeRules.toDisplayOffset(lastContactAt),
+        nextContactOn);
   }
 
   public static List<String> rolesOf(CustomerReadRepository.RoleFlags flags) {

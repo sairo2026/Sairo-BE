@@ -32,5 +32,14 @@ public record CustomerTimelineResponse(
       @Schema(nullable = true) String fromStatus,
       @Schema(nullable = true) String toStatus,
       @Schema(nullable = true) String actorName,
-      @Schema(nullable = true) String subjectName) {}
+      @Schema(nullable = true) String subjectName,
+      @Schema(
+              nullable = true,
+              allowableValues = {"RECONTACT", "SITE_VISIT"},
+              description = "TASK_CREATED, TASK_DONE에서 업무의 종류. SITE_VISIT은 기능이 켜진 때만")
+          String taskKind,
+      @Schema(
+              nullable = true,
+              allowableValues = {"PHONE", "SMS", "MESSENGER", "IN_PERSON"})
+          String contactMethod) {}
 }

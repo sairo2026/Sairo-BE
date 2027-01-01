@@ -35,6 +35,7 @@ import org.springframework.test.context.TestPropertySource;
       "sairo.support.scan-dispatch=manual",
       "sairo.auth.background-dispatch=sync",
       "sairo.auth.login-failure-floor=0ms",
-      "sairo.count-job.office-interval-seconds=0"
+      "sairo.count-job.office-interval-seconds=0",
+      "sairo.task.site-visit-kind-enabled=true"
     })
 public @interface IntegrationTest {}
