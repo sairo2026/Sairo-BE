@@ -2,18 +2,28 @@ SET LOCAL lock_timeout = '3s';
 
 DO $$
 DECLARE
-    attempt integer := 0;
+    relations text[] := ARRAY[
+        'office', 'office_membership', 'customer', 'property', 'contract', 'visit_coordination'];
+    lead_no integer := 1;
+    try_no integer;
+    deadline timestamptz := clock_timestamp() + interval '20 seconds';
 BEGIN
     LOOP
         BEGIN
-            LOCK TABLE office, office_membership, customer, property, contract, visit_coordination
-                IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+            try_no := lead_no;
+            EXECUTE format('LOCK TABLE public.%I IN SHARE ROW EXCLUSIVE MODE', relations[lead_no]);
+            FOR i IN 1..array_length(relations, 1) LOOP
+                CONTINUE WHEN i = lead_no;
+                try_no := i;
+                EXECUTE format('LOCK TABLE public.%I IN SHARE ROW EXCLUSIVE MODE NOWAIT',
+                    relations[i]);
+            END LOOP;
             EXIT;
         EXCEPTION WHEN lock_not_available THEN
-            attempt := attempt + 1;
-            IF attempt >= 100 THEN
+            IF clock_timestamp() > deadline THEN
                 RAISE;
             END IF;
+            lead_no := try_no;
             PERFORM pg_sleep(0.1);
         END;
     END LOOP;
