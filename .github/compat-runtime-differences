@@ -1,1 +1,2 @@
 src/test/java/com/sairo/be/schema/V13UpgradeTest.java	candidate	정본 DDL의 표·컬럼·외래키 개수는 적용한 마이그레이션 번호에 따라 달라진다
+src/test/java/com/sairo/be/domain/property/repository/V126IndexSqlConsistencyTest.java	candidate	권한 표시 파일의 잠금 시간이 3초로 바뀌어 그 값을 확인하는 줄이 다르다

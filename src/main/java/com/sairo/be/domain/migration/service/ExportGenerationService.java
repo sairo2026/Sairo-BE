@@ -216,7 +216,8 @@ public class ExportGenerationService {
       Progress progress = new Progress(job.id(), token);
       boolean everyTask =
           Boolean.TRUE.equals(snapshot.execute(status -> write(job, target, progress)));
-      if (!stillAllowed(job, everyTask, false)) {
+      boolean partial = job.scope().equals("FULL") && !everyTask;
+      if (partial || !stillAllowed(job, everyTask, false)) {
         finishFailed(job, token, REVOKED_REASON, "PERMISSION_REVOKED");
         return;
       }
@@ -424,8 +425,10 @@ public class ExportGenerationService {
   }
 
   private boolean returnGranted(Row job, boolean lock) {
-    return jobRepository.returnGranted(
-        job.officeId(), job.createdByMembershipId(), clock.instant(), lock);
+    return jobRepository
+        .returnGrantExpiry(job.officeId(), job.createdByMembershipId(), lock)
+        .filter(expiresAt -> clock.instant().isBefore(expiresAt))
+        .isPresent();
   }
 
   private static ExportTables.Source visibleTo(Long taskViewer, ExportTables.Source source) {
