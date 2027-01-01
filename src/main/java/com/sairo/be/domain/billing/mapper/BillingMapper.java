@@ -9,6 +9,7 @@ import com.sairo.be.domain.billing.dto.response.RefundRequestStatusResponse;
 import com.sairo.be.domain.billing.entity.AttemptResult;
 import com.sairo.be.domain.billing.entity.BillingChargeAttempt;
 import com.sairo.be.domain.billing.entity.BillingInvoice;
+import com.sairo.be.domain.billing.entity.InvoiceStatus;
 import com.sairo.be.domain.billing.entity.RefundRequest;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository.PriceScheduleRow;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository.RefundSums;
@@ -22,6 +23,7 @@ import com.sairo.be.domain.billing.service.PriceScheduleSelector.PriceSelection;
 import com.sairo.be.global.support.TimeRules;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 public final class BillingMapper {
 
@@ -144,7 +146,8 @@ public final class BillingMapper {
         selection.version(), selection.kind(), true, memberCount, List.of(solo, team, enterprise));
   }
 
-  public static BillingInvoiceItemResponse toInvoiceItem(BillingInvoice invoice, RefundSums sums) {
+  public static BillingInvoiceItemResponse toInvoiceItem(
+      BillingInvoice invoice, RefundSums sums, boolean onHold) {
     long refunded = sums == null ? 0 : sums.refunded();
     long reserved = sums == null ? 0 : sums.reserved();
     return new BillingInvoiceItemResponse(
@@ -154,10 +157,18 @@ public final class BillingMapper {
         invoice.getAmount(),
         invoice.getMemberCountSnapshot(),
         invoice.getConsentAmountLimit(),
-        invoice.getStatus().name(),
+        displayStatus(invoice, onHold),
         refunded,
         refundableAmount(invoice, refunded, reserved),
         storedBreakdown(invoice));
+  }
+
+  private static String displayStatus(BillingInvoice invoice, boolean onHold) {
+    boolean unpaidOnHold =
+        onHold
+            && (invoice.getStatus() == InvoiceStatus.FAILED
+                || invoice.getStatus() == InvoiceStatus.CANCELLED);
+    return (unpaidOnHold ? InvoiceStatus.VERIFYING : invoice.getStatus()).name();
   }
 
   private static AmountBreakdown storedBreakdown(BillingInvoice invoice) {
@@ -180,7 +191,9 @@ public final class BillingMapper {
       RefundSums sums,
       List<BillingChargeAttempt> attempts,
       SupplierRow supplier,
-      List<TaxDocumentRow> taxDocuments) {
+      List<TaxDocumentRow> taxDocuments,
+      Set<String> heldOrderIds) {
+    boolean onHold = !heldOrderIds.isEmpty();
     long refunded = sums == null ? 0 : sums.refunded();
     long reserved = sums == null ? 0 : sums.reserved();
     return new BillingInvoiceDetailResponse(
@@ -193,17 +206,20 @@ public final class BillingMapper {
         invoice.getVatRateBpSnapshot(),
         invoice.getMemberCountSnapshot(),
         invoice.getConsentAmountLimit(),
-        invoice.getStatus().name(),
+        displayStatus(invoice, onHold),
         refunded,
         refundableAmount(invoice, refunded, reserved),
-        TimeRules.toDisplayOffset(invoice.getNextRetryAt()),
+        onHold ? null : TimeRules.toDisplayOffset(invoice.getNextRetryAt()),
         attempts.stream()
             .map(
                 attempt ->
                     new BillingInvoiceDetailResponse.Attempt(
                         attempt.getPgOrderId(),
-                        attempt.getResult().name(),
+                        heldOrderIds.contains(attempt.getPgOrderId())
+                            ? AttemptResult.VERIFYING.name()
+                            : attempt.getResult().name(),
                         attempt.getFailureCategory() == null
+                                || heldOrderIds.contains(attempt.getPgOrderId())
                             ? null
                             : attempt.getFailureCategory().name(),
                         TimeRules.toDisplayOffset(attempt.getAttemptedAt()),

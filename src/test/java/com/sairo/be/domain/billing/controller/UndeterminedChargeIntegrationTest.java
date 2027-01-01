@@ -80,6 +80,8 @@ class UndeterminedChargeIntegrationTest extends PaymentTestBase {
 
     // 토스가 늦게 승인했다. 다음 결과 확인이 같은 주문으로 확정한다.
     paymentGateway.recordApproval(orderId, "late-payment-key", 39_900);
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = attempted_at - interval '5 minutes'");
     jobService.runReconciliation();
 
     assertThat(invoiceStatus()).isEqualTo("PAID");
@@ -94,7 +96,7 @@ class UndeterminedChargeIntegrationTest extends PaymentTestBase {
   }
 
   @Test
-  void 주문_조회_404가_기다림_시간_뒤에도_이어지면_실패로_확정하고_새_주문으로_다시_결제할_수_있다() throws Exception {
+  void 주문_조회_404가_한_시간_넘게_이어지면_실패로_확정하고_새_주문으로_다시_결제할_수_있다() throws Exception {
     Ready ready = pastDueWithFailedInvoice();
     String orderId = undeterminedRetry(ready);
     jdbcTemplate.update(
@@ -103,8 +105,8 @@ class UndeterminedChargeIntegrationTest extends PaymentTestBase {
         orderId);
 
     jobService.runReconciliation();
-    assertThat(invoiceStatus()).isEqualTo("FAILED");
 
+    assertThat(invoiceStatus()).isEqualTo("FAILED");
     mockMvc
         .perform(postRequest(RETRY, "").apply(cookieOf(ready.owner())))
         .andExpect(status().isOk())
@@ -112,5 +114,12 @@ class UndeterminedChargeIntegrationTest extends PaymentTestBase {
     assertThat(paymentGateway.charges()).hasSize(2);
     assertThat(paymentGateway.charges().get(1).orderId()).isNotEqualTo(orderId);
     assertThat(approvedAttempts()).isEqualTo(1L);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM billing_reconciliation_entry WHERE pg_order_id = ?"
+                    + " AND resolved_at IS NULL",
+                Long.class,
+                orderId))
+        .isZero();
   }
 }

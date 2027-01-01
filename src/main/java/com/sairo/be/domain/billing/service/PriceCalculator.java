@@ -15,12 +15,13 @@ public final class PriceCalculator {
 
   public static SubscriptionPlan displayPlan(
       SubscriptionStatus status, SubscriptionPlan stored, int memberCount) {
-    if (status == SubscriptionStatus.ENDED
+    return displaysStoredPlan(status, stored) ? stored : planFor(memberCount);
+  }
+
+  public static boolean displaysStoredPlan(SubscriptionStatus status, SubscriptionPlan stored) {
+    return status == SubscriptionStatus.ENDED
         || status == SubscriptionStatus.SUSPENDED
-        || stored == SubscriptionPlan.ENTERPRISE) {
-      return stored;
-    }
-    return planFor(memberCount);
+        || stored == SubscriptionPlan.ENTERPRISE;
   }
 
   public static long monthlyAmount(PriceTable table, int memberCount) {

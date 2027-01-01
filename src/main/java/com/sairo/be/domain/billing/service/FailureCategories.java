@@ -5,6 +5,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 public final class FailureCategories {
 
@@ -29,6 +30,62 @@ public final class FailureCategories {
   private static final List<String> FUNDS_CODES =
       List.of("REJECT_CARD_PAYMENT", "REJECT_ACCOUNT_PAYMENT");
 
+  public static final String RELEASED_BY_OPERATOR = "RELEASED_BY_OPERATOR";
+
+  public static final String NOT_SENT = "NOT_SENT_BY_FINAL_CHECK";
+
+  public static final String CLOSED_BY_INQUIRY = "CLOSED_BY_ORDER_INQUIRY";
+
+  private static final Set<String> RECHECKED_AFTER_CLOSING =
+      Set.of(RELEASED_BY_OPERATOR, CLOSED_BY_INQUIRY);
+
+  private static final Set<String> CONFIRMED_DECLINE_CODES =
+      Set.of(
+          RELEASED_BY_OPERATOR,
+          NOT_SENT,
+          CLOSED_BY_INQUIRY,
+          "INVALID_STOPPED_CARD",
+          "INVALID_REJECT_CARD",
+          "INVALID_CARD",
+          "INVALID_CARD_EXPIRATION",
+          "INVALID_CARD_NUMBER",
+          "INVALID_CARD_COMPANY",
+          "INVALID_CARD_PASSWORD",
+          "INVALID_CARD_IDENTITY",
+          "INVALID_CARD_LOST_OR_STOLEN",
+          "INVALID_PASSWORD",
+          "NOT_SUPPORTED_CARD_TYPE",
+          "NOT_REGISTERED_CARD_COMPANY",
+          "NOT_SUPPORTED_METHOD",
+          "NOT_SUPPORTED_INSTALLMENT_PLAN_CARD_OR_MERCHANT",
+          "NOT_SUPPORTED_MONTHLY_INSTALLMENT_PLAN",
+          "INVALID_CARD_INSTALLMENT_PLAN",
+          "EXCEED_MAX_CARD_INSTALLMENT_PLAN",
+          "INVALID_BILL_KEY_REQUEST",
+          "NOT_FOUND_BILLING",
+          "NOT_MATCHES_CUSTOMER_KEY",
+          "BELOW_MINIMUM_AMOUNT",
+          "NOT_ALLOWED_POINT_USE",
+          "RESTRICTED_TRANSFER_ACCOUNT",
+          "INVALID_ACCOUNT_INFO_RE_REGISTER",
+          "REJECT_TOSSPAY_INVALID_ACCOUNT",
+          "NOT_AVAILABLE_PAYMENT",
+          "NOT_AVAILABLE_BANK",
+          "MAINTAINED_METHOD",
+          "REJECT_CARD_PAYMENT",
+          "REJECT_ACCOUNT_PAYMENT",
+          "REJECT_CARD_COMPANY",
+          "EXCEED_MAX_AUTH_COUNT",
+          "EXCEED_MAX_AMOUNT",
+          "EXCEED_MAX_PAYMENT_AMOUNT",
+          "EXCEED_MAX_DAILY_PAYMENT_COUNT",
+          "EXCEED_MAX_ONE_DAY_AMOUNT",
+          "EXCEED_MAX_MONTHLY_PAYMENT_AMOUNT",
+          "EXCEED_MAX_ONE_DAY_WITHDRAW_AMOUNT",
+          "EXCEED_MAX_ONE_TIME_WITHDRAW_AMOUNT",
+          "KYC_BLOCKED",
+          "STUB_DECLINED");
+
   private static final List<Duration> RETRY_OFFSETS =
       List.of(Duration.ofHours(1), Duration.ofDays(3), Duration.ofDays(7));
 
@@ -36,6 +93,18 @@ public final class FailureCategories {
   public static final String PAYMENT_METHOD_REREGISTRATION_LABEL = "카드 재등록 필요";
 
   private FailureCategories() {}
+
+  public static boolean isConfirmedDecline(String failureCode) {
+    return failureCode != null && CONFIRMED_DECLINE_CODES.contains(failureCode);
+  }
+
+  public static Set<String> recheckedAfterClosing() {
+    return RECHECKED_AFTER_CLOSING;
+  }
+
+  public static Set<String> confirmedDeclineCodes() {
+    return CONFIRMED_DECLINE_CODES;
+  }
 
   public static FailureCategory from(String failureCode) {
     if (failureCode == null || failureCode.isBlank()) {

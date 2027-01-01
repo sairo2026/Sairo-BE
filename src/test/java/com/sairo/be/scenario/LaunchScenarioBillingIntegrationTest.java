@@ -318,6 +318,8 @@ class LaunchScenarioBillingIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).hasSize(chargesBefore + 1);
 
     paymentGateway.resolve((String) verifying.get("pg_order_id"), PaymentStatus.SUCCEEDED);
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = attempted_at - interval '5 minutes'");
     jobService.runReconciliation();
     jobService.runReconciliation();
 
@@ -350,6 +352,8 @@ class LaunchScenarioBillingIntegrationTest extends OpsConsoleTestBase {
     Map<String, Object> verifying = renewalInvoice(owner);
 
     paymentGateway.resolve((String) verifying.get("pg_order_id"), PaymentStatus.FAILED);
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET attempted_at = attempted_at - interval '5 minutes'");
     jobService.runReconciliation();
 
     Map<String, Object> failed = renewalInvoice(owner);

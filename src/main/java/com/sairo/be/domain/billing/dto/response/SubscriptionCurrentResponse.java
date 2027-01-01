@@ -39,14 +39,27 @@ public record SubscriptionCurrentResponse(
                 "다음 결제 금액(nextChargeAmount)의 공급가액·부가세·합계 분해. 계약·청구서에 저장된 부가세를 쓰고, nextChargeAmount가"
                     + " null이면 null. totalAmount는 nextChargeAmount와 같다",
             nullable = true)
-        AmountBreakdown nextChargeBreakdown) {
+        AmountBreakdown nextChargeBreakdown,
+    @Schema(description = "plan 값의 근거. MEMBER_COUNT는 현재 이용 인원으로 계산한 값이고, STORED는 구독에 저장된 값이다")
+        PlanBasis planBasis,
+    @Schema(description = "정액제 계약으로 확정한 요금제 코드. 정액제 계약이 없으면 null", nullable = true)
+        String contractPlan) {
+
+  public enum PlanBasis {
+    MEMBER_COUNT,
+    STORED
+  }
 
   public record StartCustomer(Long agreementId, String priceVersion, OffsetDateTime priceEndsAt) {}
 
   public record LatestInvoice(
       Long invoiceId, String status, OffsetDateTime nextRetryAt, String lastFailureCategory) {}
 
-  public record PaymentMethod(String cardIssuer, String cardLast4, OffsetDateTime registeredAt) {}
+  public record PaymentMethod(
+      String cardIssuer,
+      @Schema(description = "카드 끝 네 자리. 결제대행사가 일부를 가려 실제 번호를 모르면 null", nullable = true)
+          String cardLast4,
+      OffsetDateTime registeredAt) {}
 
   public record Readiness(
       boolean hasValidConsent,

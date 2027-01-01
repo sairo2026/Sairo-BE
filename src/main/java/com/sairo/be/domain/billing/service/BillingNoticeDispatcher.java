@@ -1,5 +1,6 @@
 package com.sairo.be.domain.billing.service;
 
+import com.sairo.be.domain.billing.entity.BillingCustomer;
 import com.sairo.be.domain.billing.service.BillingNoticeComposer.BillingNotice;
 import com.sairo.be.domain.billing.service.BillingNoticeFacts.PaymentContext;
 import com.sairo.be.domain.legal.service.CompanyMailIdentity;
@@ -118,8 +119,10 @@ public class BillingNoticeDispatcher {
     boolean promotion = context.freeEndsAt() != null;
     if (promotion) {
       values.put("무료 종료 일시", format(context.freeEndsAt()));
-      values.put("정상 금액", String.format("%,d", context.normalMonthlyAmount()));
-    } else if (!context.cancellationScheduled()) {
+      if (!context.renewalStopped()) {
+        values.put("정상 금액", String.format("%,d", context.normalMonthlyAmount()));
+      }
+    } else if (!context.cancellationScheduled() && !context.renewalStopped()) {
       values.put("다음 결제일", format(periodEnd));
     }
     return send(
@@ -361,9 +364,14 @@ public class BillingNoticeDispatcher {
   }
 
   /** 해지 예약 취소 안내(PLAN_CHANGED)다. */
-  public List<Long> cancellationRevoked(Long officeId) {
+  public List<Long> cancellationRevoked(Long officeId, Long subscriptionId) {
     return send(
-        officeId, "PLAN_CHANGED", BillingNoticeTemplate.CANCELLATION_REVOKED, base(officeId));
+        officeId,
+        "PLAN_CHANGED",
+        facts.renewalStopped(subscriptionId)
+            ? BillingNoticeTemplate.CANCELLATION_REVOKED_RENEWAL_STOPPED
+            : BillingNoticeTemplate.CANCELLATION_REVOKED,
+        base(officeId));
   }
 
   /** 갱신 7일 전에 유효한 구매 동의가 없을 때 일반 갱신 안내 대신 보내는 동의 요청(PLAN_CHANGED)이다. */
@@ -411,7 +419,7 @@ public class BillingNoticeDispatcher {
     values.put("금액", String.format("%,d", amount));
     values.put(
         "결제수단",
-        cardLast4 != null && cardLast4.matches("[0-9]{4}")
+        BillingCustomer.fullLastFour(cardLast4) != null
             ? "등록된 카드(끝 4자리 " + cardLast4 + ")"
             : "구독 화면에서 확인할 수 있습니다");
     return send(officeId, "PLAN_CHANGED", BillingNoticeTemplate.LAUNCH_RENEWAL_CONSENT, values);
