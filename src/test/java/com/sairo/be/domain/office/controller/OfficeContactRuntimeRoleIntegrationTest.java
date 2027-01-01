@@ -12,10 +12,10 @@ import com.sairo.be.domain.office.repository.OfficeMembershipRepository;
 import com.sairo.be.domain.office.repository.OfficeRepository;
 import com.sairo.be.domain.office.service.OfficeRegistrationNotices;
 import com.sairo.be.global.port.OfficeDirectory;
-import com.sairo.be.global.support.IndependentTransactions;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.DeployedRoles;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.RuntimeRoleDataSource;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.time.Instant;
@@ -26,11 +26,13 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @IntegrationTest
+@Import(RuntimeRoleDataSource.Config.class)
 @TestPropertySource(properties = "sairo.office.registration-result-notice.enabled=true")
 class OfficeContactRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
 
@@ -38,7 +40,6 @@ class OfficeContactRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
 
   @Autowired private PostgreSQLContainer postgres;
   @Autowired private DataSource dataSource;
-  @Autowired private IndependentTransactions independent;
   @Autowired private OfficeRepository officeRepository;
   @Autowired private OfficeMembershipRepository officeMembershipRepository;
   @Autowired private OfficeDirectory officeDirectory;
@@ -51,7 +52,7 @@ class OfficeContactRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
 
   @BeforeEach
   void applyRoles() throws Exception {
-    roles = new DeployedRoles(postgres, dataSource, independent);
+    roles = new DeployedRoles(postgres);
     roles.apply();
     owner =
         new TestData(appUserRepository, officeRepository, officeMembershipRepository)
@@ -109,7 +110,8 @@ class OfficeContactRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
     assertThat(roles.verified(MIGRATION)).isTrue();
     roles.rehearseRollback(MIGRATION);
 
-    roles.as(
+    RuntimeRoleDataSource.as(
+        dataSource,
         DeployedRoles.MEMBER,
         () ->
             mockMvc
@@ -120,7 +122,8 @@ class OfficeContactRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
                             ownerCookie)
                         .header("If-Match", "1"))
                 .andExpect(status().isOk()));
-    roles.as(
+    RuntimeRoleDataSource.as(
+        dataSource,
         DeployedRoles.OPERATOR,
         () ->
             assertThat(officeDirectory.find(owner.office().getId()).orElseThrow().contactPhone())
@@ -134,12 +137,14 @@ class OfficeContactRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
 
   @Test
   void 운영_서버가_남긴_심사_결과를_신청자가_회원_서버의_계정_알림에서_본다() throws Exception {
-    roles.as(
+    RuntimeRoleDataSource.as(
+        dataSource,
         DeployedRoles.OPERATOR,
         () ->
             transaction.executeWithoutResult(
                 status -> registrationNotices.rejected(owner.user().getId(), 1L)));
-    roles.as(
+    RuntimeRoleDataSource.as(
+        dataSource,
         DeployedRoles.MEMBER,
         () ->
             mockMvc

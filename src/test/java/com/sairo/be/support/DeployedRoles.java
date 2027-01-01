@@ -2,8 +2,6 @@ package com.sairo.be.support;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.sairo.be.global.support.IndependentTransactions;
-import com.zaxxer.hikari.HikariDataSource;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -16,9 +14,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import javax.sql.DataSource;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.util.ReflectionTestUtils;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 public final class DeployedRoles {
@@ -32,20 +27,10 @@ public final class DeployedRoles {
   private static final Path DEPLOYED = Path.of("deploy/db-runtime");
   private static final Pattern VERSION = Pattern.compile("^apply-v(\\d+)");
 
-  @FunctionalInterface
-  public interface Work {
-    void run() throws Exception;
-  }
-
   private final PostgreSQLContainer postgres;
-  private final DataSource dataSource;
-  private final HikariDataSource independent;
 
-  public DeployedRoles(
-      PostgreSQLContainer postgres, DataSource dataSource, IndependentTransactions independent) {
+  public DeployedRoles(PostgreSQLContainer postgres) {
     this.postgres = postgres;
-    this.dataSource = dataSource;
-    this.independent = (HikariDataSource) ReflectionTestUtils.getField(independent, "dataSource");
   }
 
   public void apply() throws Exception {
@@ -129,26 +114,6 @@ public final class DeployedRoles {
         Files.readString(DEPLOYED.resolve("rollback-v" + version + ".sql"))
             .replace("'boundary_test'", "'" + postgres.getDatabaseName() + "'")
             .replace("COMMIT;", "ROLLBACK;"));
-  }
-
-  public void as(String role, Work work) throws Exception {
-    admin("ALTER ROLE " + postgres.getUsername() + " SET role = '" + role + "'");
-    reconnect();
-    try {
-      assertThat(new JdbcTemplate(dataSource).queryForObject("SELECT current_user", String.class))
-          .isEqualTo(role);
-      work.run();
-    } finally {
-      admin("ALTER ROLE " + postgres.getUsername() + " RESET role");
-      reconnect();
-    }
-  }
-
-  private void reconnect() throws SQLException {
-    dataSource.unwrap(HikariDataSource.class).getHikariPoolMXBean().softEvictConnections();
-    if (independent.getHikariPoolMXBean() != null) {
-      independent.getHikariPoolMXBean().softEvictConnections();
-    }
   }
 
   private Connection connect() throws SQLException {
