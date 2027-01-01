@@ -15,6 +15,7 @@ import com.sairo.be.domain.office.repository.OfficeRepository;
 import com.sairo.be.domain.office.service.MembershipInvitationProcessor;
 import com.sairo.be.domain.office.service.MembershipInvitationRunner;
 import com.sairo.be.domain.office.service.OfficeWithdrawalService;
+import com.sairo.be.global.support.IndependentTransactions;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.RuntimeRoles;
@@ -48,6 +49,7 @@ class InvitationRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
 
   @Autowired private PostgreSQLContainer postgres;
   @Autowired private DataSource dataSource;
+  @Autowired private IndependentTransactions independent;
   @Autowired private OfficeRepository officeRepository;
   @Autowired private OfficeMembershipRepository officeMembershipRepository;
   @Autowired private MembershipInvitationRepository invitations;
@@ -62,7 +64,7 @@ class InvitationRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
 
   @BeforeEach
   void applyRoles() throws Exception {
-    roles = new RuntimeRoles(postgres, dataSource);
+    roles = new RuntimeRoles(postgres, dataSource, independent);
     roles.apply();
     owner =
         new TestData(appUserRepository, officeRepository, officeMembershipRepository)
@@ -169,6 +171,9 @@ class InvitationRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
         });
     assertThatThrownBy(() -> roles.rehearseRollback(MIGRATION))
         .hasMessageContaining("preserve the schema");
+    roles.remove();
+    invite("after-roles@example.com");
+    roles.apply();
   }
 
   @Test

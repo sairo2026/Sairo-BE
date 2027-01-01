@@ -7,6 +7,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.auth.entity.AppUser;
+import com.sairo.be.global.support.IndependentTransactions;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.RuntimeRoles;
@@ -30,11 +31,12 @@ class LoginLinkRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
 
   @Autowired private PostgreSQLContainer postgres;
   @Autowired private DataSource dataSource;
+  @Autowired private IndependentTransactions independent;
   private RuntimeRoles roles;
 
   @BeforeEach
   void applyRoles() throws Exception {
-    roles = new RuntimeRoles(postgres, dataSource);
+    roles = new RuntimeRoles(postgres, dataSource, independent);
     roles.apply();
   }
 

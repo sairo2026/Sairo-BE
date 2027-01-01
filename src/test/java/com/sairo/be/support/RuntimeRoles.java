@@ -2,6 +2,7 @@ package com.sairo.be.support;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.sairo.be.global.support.IndependentTransactions;
 import com.zaxxer.hikari.HikariDataSource;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -17,6 +18,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.sql.DataSource;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 public final class RuntimeRoles {
@@ -37,10 +39,13 @@ public final class RuntimeRoles {
 
   private final PostgreSQLContainer postgres;
   private final DataSource dataSource;
+  private final HikariDataSource independent;
 
-  public RuntimeRoles(PostgreSQLContainer postgres, DataSource dataSource) {
+  public RuntimeRoles(
+      PostgreSQLContainer postgres, DataSource dataSource, IndependentTransactions independent) {
     this.postgres = postgres;
     this.dataSource = dataSource;
+    this.independent = (HikariDataSource) ReflectionTestUtils.getField(independent, "dataSource");
   }
 
   public void apply() throws Exception {
@@ -152,6 +157,9 @@ public final class RuntimeRoles {
 
   private void reconnect() throws SQLException {
     dataSource.unwrap(HikariDataSource.class).getHikariPoolMXBean().softEvictConnections();
+    if (independent.getHikariPoolMXBean() != null) {
+      independent.getHikariPoolMXBean().softEvictConnections();
+    }
   }
 
   private Connection connect() throws SQLException {
