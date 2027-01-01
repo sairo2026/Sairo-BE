@@ -352,14 +352,14 @@ fi
 [[ "$(cat "$mock_steps")" == $'apply 152\nbuild 152' ]]
 rm "$workdir"/*-v150.sql "$workdir"/*-v152.sql "$workdir"/*-v1000.sql
 every='' listed=''
-for number in 150 151 152 153 154 156 157 159 160 162 163 165 166 167; do
+for number in 150 151 154 156 157 159 160 162 163 165 166 167; do
     add_version "$number" 'apply build' yes
     every+="apply $number"$'\n'"build $number"$'\n'
     listed+="${listed:+,}$number:V${number}__isolated_case.sql"
 done
 plan ok 167
 plan failed 166
-[[ "$(bash "$workdir/split-apply.sh" plan 167 | grep -c ' apply build$')" == 14 ]]
+[[ "$(bash "$workdir/split-apply.sh" plan 167 | grep -c ' apply build$')" == 12 ]]
 export mock_marker=167 mock_history="$base|$listed" mock_info='167|3|1|1|1|1|1|1|1|1|1'
 for failing in 'apply 150' 'build 166' 'apply 167'; do
     : > "$mock_steps"

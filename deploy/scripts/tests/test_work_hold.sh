@@ -42,7 +42,7 @@ start_job="SET lock_timeout = '2s'; INSERT INTO public.shedlock (name, lock_unti
     VALUES ('hold-probe', timezone('utc', now()) + interval '1 minute', timezone('utc', now()), 'hold-host')"
 
 for name in sending_payments work_query running_work longer_wait port_can_stop stop_without_new_jobs billing_cycle_state \
-    payment_switch_ready wait_for_connections wait_for_exports; do
+    payment_switch_ready wait_for_connections wait_for_exports connection_limits_allow; do
     definition=$(sed -n "/^${name}() {\$/,/^}\$/p" "$deploy_script" | tr -d '\r')
     [[ -n $definition ]]
     eval "$definition"
@@ -216,4 +216,14 @@ fi
 wait "$reader"
 [[ $(psql_as boundary_migrator isolated-migrator <<<"SHOW lock_timeout") == 3s ]]
 [[ $(psql_as boundary_migrator isolated-migrator -v covered=149 <<<"SELECT :covered") == 149 ]]
+MEMBER_PAIR_CONNECTIONS=$(sed -n 's/^MEMBER_PAIR_CONNECTIONS=//p' "$deploy_script")
+OPERATOR_PAIR_CONNECTIONS=$(sed -n 's/^OPERATOR_PAIR_CONNECTIONS=//p' "$deploy_script")
+for limits in "35 25 yes" "30 20 yes" "-1 -1 yes" "25 25 no" "35 10 no" "0 20 no"; do
+    read -r member operator allowed <<<"$limits"
+    as_role boundary_admin isolated-admin -c "ALTER ROLE sairo_member_runtime CONNECTION LIMIT $member" \
+        -c "ALTER ROLE sairo_operator_runtime CONNECTION LIMIT $operator"
+    answer=no
+    if connection_limits_allow 2>/dev/null; then answer=yes; fi
+    [[ $answer == "$allowed" ]]
+done
 echo "JOB_HOLD_PASS no job, import, charge or refund can start while an instance is being stopped"

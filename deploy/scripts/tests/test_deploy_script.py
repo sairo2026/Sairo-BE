@@ -1478,8 +1478,10 @@ class DeployScriptTests(unittest.TestCase):
     FOLLOWUP_CLASS = "BOOT-INF/classes/com/sairo/be/global/config/ContractFollowupSettings.class"
     TIMING_CLASS = "BOOT-INF/classes/com/sairo/be/domain/contract/service/ContractNoticeTimings.class"
 
-    def contract_split(self, images, **switches):
+    def contract_split(self, images, *, unreadable=False, **switches):
         self.reset_run_state()
+        if unreadable:
+            (self.stub / "jar-copy-fails").touch()
         self.prepare_managed_nginx(port="8080")
         self.set_healthy(NEW_TAG, OLD_TAG)
         self.mark_verified()
@@ -1542,9 +1544,10 @@ class DeployScriptTests(unittest.TestCase):
                 result = self.contract_split({NEW_TAG: [], OLD_TAG: [known]}, **switches)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("the switch has no effect on it", result.stderr)
-        (self.stub / "jar-copy-fails").touch()
-        result = self.contract_split({NEW_TAG: [self.TIMING_CLASS], OLD_TAG: [self.TIMING_CLASS]}, **timing)
+        result = self.contract_split(
+            {NEW_TAG: [self.TIMING_CLASS], OLD_TAG: [self.TIMING_CLASS]}, unreadable=True, **timing)
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("SAIRO_CONTRACT_NOTICE_TIMING_ENABLED must stay off", result.stderr)
         self.assertEqual(self.started(), [])
 
     def test_new_billing_launch_controls_default_to_closed(self):
@@ -5224,13 +5227,13 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
 
     def test_unanswering_live_instance_is_replaced_only_when_the_route_is_clear(self):
-        for leftover in (False, True):
+        for leftover in (None, "c" * 40):
             with self.subTest(leftover=leftover):
                 self.reset_run_state()
                 self.split_ready()
                 (self.stub / "probe-fail").write_text("8080", encoding="utf-8")
                 if leftover:
-                    (self.stub / "running-api-alt").write_text(OLD_TAG + "\n", encoding="utf-8")
+                    (self.stub / "running-api-alt").write_text(leftover + "\n", encoding="utf-8")
 
                 result = self.run_deploy()
 
