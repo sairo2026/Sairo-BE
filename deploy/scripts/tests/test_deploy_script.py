@@ -61,6 +61,7 @@ case "$*" in
     elif [ -f "${STUB_DIR}/wrong-runtime-image" ]; then echo example.invalid/other:tag
     else echo "${STUB_EXPECTED_IMAGE}"; fi ;;
   *" ps --status running --status restarting --status paused -q "*)
+    if [ -f "${STUB_DIR}/ps-fails" ]; then exit 1; fi
     for word in "$@"; do
       if [ -f "${STUB_DIR}/running-${word}" ]; then echo "stub-${word}"; fi
     done ;;
@@ -184,6 +185,7 @@ RULE
     esac
     if [ -n "${gate}" ]; then
       echo "GATE ${gate}" >> "${STUB_DIR}/docker.log"
+      if [ -f "${STUB_DIR}/${gate}-changes" ]; then . "${STUB_DIR}/${gate}-changes"; fi
       if [ -f "${STUB_DIR}/${gate}" ]; then
         head -n 1 "${STUB_DIR}/${gate}"
         if [ "$(wc -l < "${STUB_DIR}/${gate}")" -gt 1 ]; then sed -i 1d "${STUB_DIR}/${gate}"; fi
@@ -205,6 +207,7 @@ RULE
         echo "payment-gate:idle"
       fi
       echo "GATE payment" >> "${STUB_DIR}/docker.log"
+      if [ -f "${STUB_DIR}/payment-changes" ]; then . "${STUB_DIR}/payment-changes"; fi
       if [ -f "${STUB_DIR}/payment-gate-client-fails" ]; then exit 2; fi
     elif grep -q "WHERE l.name = 'billing-cycle'" "${STUB_DIR}/psql-last-input"; then
       echo "BILLING CYCLE checked" >> "${STUB_DIR}/docker.log"
@@ -257,6 +260,11 @@ RULE
     echo "${IMAGE_TAG}" > "${STUB_DIR}/current-tag"
     echo "${IMAGE_TAG}" > "${STUB_DIR}/running-api" ;;
   *" stop "*)
+    if [ -f "${STUB_DIR}/stop-fails" ]; then
+      if [ "$(cat "${STUB_DIR}/stop-fails")" = ended ]; then rm -f "${STUB_DIR}/running-${*: -1}"; fi
+      if [ "$(cat "${STUB_DIR}/stop-fails")" = unreadable ]; then touch "${STUB_DIR}/ps-fails"; fi
+      exit 1
+    fi
     if [ -f "${STUB_DIR}/break-fence" ]; then touch "${STUB_DIR}/fence-broken"; /bin/sleep 2; fi
     for word in "$@"; do
       case "${word}" in api|api-alt|api-ops|api-ops-alt) rm -f "${STUB_DIR}/running-${word}" ;; esac
@@ -313,23 +321,25 @@ fi
 ready=true
 grep -qx "${current}" "${healthy}" 2>/dev/null || ready=false
 if [ -f "${STUB_DIR}/not-ready" ] && [[ "${url}" == *":$(cat "${STUB_DIR}/not-ready")/"* ]]; then ready=false; fi
+failing=false
+if [ -f "${STUB_DIR}/fail-after-member-switch" ] && grep -q '127.0.0.1:8081 max_fails=0;' "${SAIRO_NGINX_DIR}/conf.d/sairo-api-upstream.conf"; then
+  touch "${STUB_DIR}/member-switched"
+fi
+if [ -f "${STUB_DIR}/member-switched" ] && grep -qF ":$(printf '%s' "${url}" | sed 's/.*:\\([0-9]*\\)\\/.*/\\1/')" "${STUB_DIR}/fail-after-member-switch"; then
+  failing=true
+elif [ -f "${STUB_DIR}/probe-fail-once" ] && [[ "${url}" == *":$(cat "${STUB_DIR}/probe-fail-once")/"* ]]; then
+  rm -f "${STUB_DIR}/probe-fail-once"
+  failing=true
+elif [ -f "${STUB_DIR}/probe-fail" ] && [[ "${url}" == *":$(cat "${STUB_DIR}/probe-fail")/"* ]]; then
+  failing=true
+fi
 case "$* " in
   *"%{http_code}"*)
     if [ -f "${STUB_DIR}/abort-probe" ] && [[ "${url}" == *":$(cat "${STUB_DIR}/abort-probe")/"* ]]; then
       printf 401
       exit 28
     fi
-    if [ -f "${STUB_DIR}/fail-after-member-switch" ] && grep -q '127.0.0.1:8081 max_fails=0;' "${SAIRO_NGINX_DIR}/conf.d/sairo-api-upstream.conf"; then
-      touch "${STUB_DIR}/member-switched"
-    fi
-    if [ -f "${STUB_DIR}/member-switched" ] && grep -qF ":$(printf '%s' "${url}" | sed 's/.*:\\([0-9]*\\)\\/.*/\\1/')" "${STUB_DIR}/fail-after-member-switch"; then
-      printf 500
-      exit 0
-    fi
-    if [ -f "${STUB_DIR}/probe-fail-once" ] && [[ "${url}" == *":$(cat "${STUB_DIR}/probe-fail-once")/"* ]]; then
-      rm -f "${STUB_DIR}/probe-fail-once"
-      printf 500
-    elif [ -f "${STUB_DIR}/probe-fail" ] && [[ "${url}" == *":$(cat "${STUB_DIR}/probe-fail")/"* ]]; then
+    if [ "${failing}" = true ]; then
       printf 500
     elif [ "${current}" = none ]; then
       printf 000
@@ -343,7 +353,7 @@ esac
 count=$(cat "${STUB_DIR}/curl-count" 2>/dev/null || echo 0)
 echo $((count + 1)) > "${STUB_DIR}/curl-count"
 if grep -qx "$((count + 1))" "${STUB_DIR}/curl-fail-calls" 2>/dev/null; then exit 1; fi
-[ "${ready}" = true ] || exit 1
+[ "${ready}" = true ] && [ "${failing}" = false ] || exit 1
 if [ -f "${STUB_DIR}/invalid-url" ] && [[ "${url}" == *"$(cat "${STUB_DIR}/invalid-url")" ]]; then
   cat "${STUB_DIR}/health-reply"
 else
@@ -5058,6 +5068,119 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertFalse((self.deploy_dir / "minimum-runtime-schema").exists())
                 self.assertEqual((self.started(), self.stopped()), ([], []))
                 self.assertEqual(self.upstream_port(), "8080")
+
+    def test_missing_routed_instance_switches_both_new_ones_together(self):
+        for missing in ("api", "api-ops"):
+            with self.subTest(missing=missing):
+                self.reset_run_state()
+                self.split_ready()
+                (self.stub / f"running-{missing}").unlink()
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("both are switched together", result.stdout)
+                self.assertEqual(self.started(), ["api-ops-alt", "api-alt"])
+                self.assertEqual(len(self.reloads()), 1)
+                self.assertEqual(self.upstream_port(), "8081")
+                self.assertIn("127.0.0.1:8083 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+                self.assertFalse((self.deploy_dir / "earlier-good-pair").exists())
+                self.assertEqual(self.read("last-good-tag"), NEW_TAG)
+
+    def test_missing_routed_instance_keeps_the_route_when_the_new_member_fails(self):
+        self.split_ready()
+        (self.stub / "running-api").unlink()
+        (self.stub / "not-ready").write_text("8081", encoding="utf-8")
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(self.reloads(), [])
+        self.assertEqual(self.stopped(), [["api-alt"], ["api-ops-alt"]])
+        self.assertTrue((self.stub / "running-api-ops").is_file())
+        self.assertEqual(self.upstream_port(), "8080")
+        self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+        self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+
+    def test_routed_pair_is_checked_again_after_the_waits_before_migration(self):
+        changes = {
+            "gone": 'rm -f "${STUB_DIR}/running-api"',
+            "other image": f'echo {NEW_TAG} > "${{STUB_DIR}}/running-api-ops"',
+            "not ready": 'echo 8082 > "${STUB_DIR}/not-ready"',
+        }
+        for name, change in changes.items():
+            with self.subTest(name=name):
+                self.reset_run_state()
+                self.split_ready()
+                for service in ("api", "api-alt", "api-ops", "api-ops-alt"):
+                    (self.stub / f"terms-guard-stub-{service}").touch()
+                (self.stub / f"runtime-schema-{NEW_TAG}").write_text("168\n", encoding="utf-8")
+                (self.stub / "flyway-version").write_text("132\n", encoding="utf-8")
+                (self.stub / "exports-changes").write_text(change + "\n", encoding="utf-8", newline="\n")
+
+                result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("changed or are not healthy after the waits", result.stderr)
+                self.assertNotIn("SPRING_FLYWAY_INIT_SQLS", self.docker_log())
+                self.assertFalse((self.deploy_dir / "minimum-runtime-schema").exists())
+                self.assertFalse((self.deploy_dir / "pending-split-schema").exists())
+                self.assertEqual((self.started(), self.stopped()), ([], []))
+
+    def test_recorded_pair_of_two_images_is_never_returned_to(self):
+        self.cut_after_switch()
+        (self.deploy_dir / "earlier-good-pair").write_text("stub-api stub-api-ops\n", encoding="utf-8")
+        (self.deploy_dir / "last-good-verified").unlink()
+        (self.stub / "running-api-ops").write_text("c" * 40 + "\n", encoding="utf-8")
+        self.set_healthy(OLD_TAG, NEW_TAG, "c" * 40)
+        (self.stub / "probe-fail").write_text("8081", encoding="utf-8")
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("the live route is ambiguous", result.stderr)
+        self.assertEqual((self.reloads(), self.started(), self.stopped()), ([], [], []))
+        self.assertEqual(self.upstream_port(), "8081")
+
+    def test_failed_stop_command_is_judged_by_the_container_and_the_hold(self):
+        for state, lost, code, message in (
+            ("ended", False, 0, ""),
+            ("running", False, 3, "ACTION REQUIRED: api is left running"),
+            ("unreadable", False, 3, "could not be confirmed"),
+            ("ended", True, 3, "api is stopped but was not protected until it ended"),
+            ("running", True, 3, "api was asked to stop and may still end without protection"),
+        ):
+            with self.subTest(state=state, lost=lost):
+                self.reset_run_state()
+                self.split_ready()
+                (self.stub / "stop-fails").write_text(state, encoding="utf-8")
+                if lost:
+                    (self.stub / "hold-lost").write_text("1", encoding="utf-8")
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertEqual(self.upstream_port(), "8081")
+
+    def test_nginx_is_not_changed_without_time_to_change_it_back(self):
+        end = kst_epoch(2026, 12, 30, 7, 0, 0)
+        for left, skew in ((209, 0), (265, 60)):
+            with self.subTest(left=left, skew=skew):
+                self.reset_run_state()
+                self.split_ready()
+                (self.stub / "clock-skew").write_text(str(skew), encoding="utf-8")
+                (self.stub / "payment-changes").write_text(
+                    f'if [ -f "${{STUB_DIR}}/running-api-ops-alt" ]; then echo {end - left} > "${{STUB_DIR}}/clock-epoch"; fi\n',
+                    encoding="utf-8", newline="\n")
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("less than 210s left in the production change window", result.stderr)
+                self.assertEqual(self.reloads(), [])
+                self.assertEqual(self.upstream_port(), "8080")
+                self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
 
     def test_slow_nginx_check_never_reloads_after_the_window(self):
         self.split_ready()

@@ -80,12 +80,14 @@ change_window_now() {
   printf '%s %s\n' "${remote}" "${current}"
 }
 
+CLOCK_AHEAD_SECONDS=0
 require_change_window() {
   local need="$1" step="$2" clocks now left
   if ! clocks="$(change_window_now)"; then
     echo "[deploy] refusing ${step}: the production change window clock is unavailable or disagrees" >&2
     return 1
   fi
+  CLOCK_AHEAD_SECONDS=$((${clocks% *} > ${clocks#* } ? ${clocks% *} - ${clocks#* } : 0))
   for now in ${clocks}; do
     # This release expires at 07:00 KST on January 3, independently of the daily window.
     if [ "${now}" -ge 1798927200 ]; then
@@ -141,6 +143,9 @@ WORK_DRAIN_SECONDS="${WORK_DRAIN_SECONDS:-390}"
 BILLING_CYCLE_WAIT_SECONDS="${BILLING_CYCLE_WAIT_SECONDS:-60}"
 REQUEST_SETTLE_SECONDS=70
 OPEN_TRANSACTION_SECONDS=3
+NGINX_RELOAD_SECONDS=35
+NGINX_CHANGE_SECONDS=210
+STOP_CONFIRM_SECONDS=165
 MIGRATION_LIMIT_SECONDS=1200
 WAIT_QUERY_LIMIT_SECONDS=30
 PAYMENT_SWITCH_WAIT_SECONDS=60
@@ -1258,6 +1263,10 @@ SQL
       return 1
     fi
   fi
+  if [ "${SCHEMA_RISES}" = "true" ] && split_overlap_requested && [ ! -f "${API_DISABLED_FILE}" ] && ! confirmed_pair_unchanged; then
+    echo "[deploy] the routed instances changed or are not healthy after the waits, repair them before the database is changed" >&2
+    return 1
+  fi
   if [ "${planned}" -ge 115 ] && [ "${current}" -lt "${planned}" ] &&
       [ "${RESUME_V115_GRANTS:-false}" = "false" ]; then
     pending="$(mktemp "${PENDING_SPLIT_SCHEMA_FILE}.XXXXXX")" || return 1
@@ -1518,7 +1527,6 @@ verify_split_slot() {
 }
 
 verify_switch_pair() {
-  [ "${OPS_SWITCHED}" = "true" ] || return 0
   verify_split_slot "${TARGET_SERVICE}" member-ready \
     && verify_split_slot "${OPS_TARGET_SERVICE}" operator-live \
     && check_slot_health "${OPS_TARGET_PORT}" /actuator/health/readiness \
@@ -1773,6 +1781,16 @@ running_work() {
   work_query "$1" | DB_QUERY_LIMIT_SECONDS="${WAIT_QUERY_LIMIT_SECONDS}" db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}"
 }
 
+wait_until_stopped() {
+  local started="${SECONDS}" left
+  for _ in $(seq 1 "$((STOP_CONFIRM_SECONDS / 3))"); do
+    left="$(slot_container "$1")" || return 1
+    [ -n "${left}" ] && [ $((SECONDS - started)) -lt "${STOP_CONFIRM_SECONDS}" ] || break
+    sleep 3
+  done
+  echo "${left}"
+}
+
 # Scheduled jobs, imports, charges and refunds each commit a row before their
 # work starts. Holding these tables from the last idle check until the container
 # is gone leaves no moment in which the instance being stopped can start one.
@@ -1780,7 +1798,7 @@ running_work() {
 # hold is released and tried again. No row changes, and the hold ends with this
 # connection if the script dies.
 stop_without_new_jobs() {
-  local service="$1" hosts="$2" port="${3:-}" answer="" opened="" remaining="" held="" status=1 fence_pid fence_in fence_out
+  local service="$1" hosts="$2" port="${3:-}" answer="" opened="" remaining="" held="" left="" status=1 fence_pid fence_in fence_out
   trap '' PIPE
   coproc WORK_FENCE { DB_QUERY_LIMIT_SECONDS=300 db_split_query "${DB_MIGRATOR_USERNAME}" "${SPLIT_MIGRATOR_PASSWORD}"; }
   fence_pid="${WORK_FENCE_PID}"
@@ -1802,16 +1820,20 @@ stop_without_new_jobs() {
     { echo "SELECT 'held';" >&"${fence_in}"; } 2>/dev/null || true
     read -r -t 15 held <&"${fence_out}" || held=""
   fi
-  if [ "${held}" = "held" ]; then
-    if stop_service "${service}"; then
-      status=0
-      { echo "SELECT 'held';" >&"${fence_in}"; } 2>/dev/null || true
-      read -r -t 15 held <&"${fence_out}" || held=""
-      if [ "${held}" != "held" ]; then
-        status=3
-        echo "[deploy] ACTION REQUIRED: the scheduled job hold ended before ${service} stopped, check its last jobs" >&2
-      fi
-    else
+  if [ "${held}" = "held" ] && [ "${NGINX_UNCERTAIN}" = "true" ]; then
+    stop_service "${service}" || status=2
+  elif [ "${held}" = "held" ]; then
+    stop_service "${service}" || left="$(wait_until_stopped "${service}")" || left=unknown
+    { echo "SELECT 'held';" >&"${fence_in}"; } 2>/dev/null || true
+    read -r -t 15 held <&"${fence_out}" || held=""
+    status=0
+    if [ "${left}" = "unknown" ]; then
+      status=3
+      echo "[deploy] ACTION REQUIRED: the stop of ${service} could not be confirmed, check its state and its last jobs" >&2
+    elif [ "${held}" != "held" ]; then
+      status=3
+      echo "[deploy] ACTION REQUIRED: the scheduled job hold ended before ${service} stopped, check its last jobs" >&2
+    elif [ -n "${left}" ]; then
       status=2
     fi
   fi
@@ -1876,7 +1898,11 @@ retire_service() {
       fi
       if [ "${outcome}" -eq 3 ]; then
         STOPPED_UNPROTECTED=true
-        echo "[deploy] ACTION REQUIRED: ${service} is stopped but was not protected until it ended" >&2
+        if containers="$(slot_container "${service}")" && [ -z "${containers}" ]; then
+          echo "[deploy] ACTION REQUIRED: ${service} is stopped but was not protected until it ended" >&2
+        else
+          echo "[deploy] ACTION REQUIRED: ${service} was asked to stop and may still end without protection" >&2
+        fi
         return 3
       fi
     fi
@@ -2006,9 +2032,12 @@ route_serves_without() {
     echo "[deploy] nginx still routes to port ${stopping}" >&2
     return 1
   fi
+  if [ "${ROUTE_BROKEN}" = "true" ]; then
+    return 0
+  fi
   while :; do
-    if { [ -z "${member}" ] || { probe_slot "${member}" /actuator/health/readiness 200 && probe_slot "${member}" /api/me 401; }; } \
-      && { [ -z "${operator}" ] || { probe_slot "${operator}" /actuator/health/readiness 200 && probe_slot "${operator}" /api/ops/me 401; }; }; then
+    if { [ -z "${member}" ] || { check_slot_health "${member}" /actuator/health/readiness && probe_slot "${member}" /api/me 401; }; } \
+      && { [ -z "${operator}" ] || { check_slot_health "${operator}" /actuator/health/readiness && probe_slot "${operator}" /api/ops/me 401; }; }; then
       return 0
     fi
     attempts=$((attempts - 1))
@@ -2081,6 +2110,7 @@ nginx_time_left() {
   local now
   [ "${MAINTENANCE_ACTIVE}" != "true" ] || return 0
   now="$(date -u +%s)" || return 1
+  now=$((now + CLOCK_AHEAD_SECONDS))
   if [ "$((25200 - (now + 32400) % 86400))" -lt "$1" ] || [ "$((1798927200 - now))" -lt "$1" ]; then
     echo "[deploy] less than $1s left in the production change window, nginx is not changed" >&2
     return 1
@@ -2088,9 +2118,10 @@ nginx_time_left() {
 }
 
 NGINX_RELOADED=false
+ROUTE_BROKEN=false
 nginx_validate_and_reload() {
   timeout -k 5s 20s nginx -t >/dev/null 2>&1 || return 1
-  nginx_time_left 10 || return 1
+  nginx_time_left "${NGINX_RELOAD_SECONDS}" || return 1
   NGINX_RELOADED=true
   nginx_reload >/dev/null 2>&1 || return 1
   # During a graceful reload different workers can still answer on the
@@ -2215,7 +2246,7 @@ nginx_apply() {
       && nginx_file_complete "${saved}/next-route" "${OPS_ROUTE_PORT}" \
       && chmod 644 "${saved}/next-route"; } || applied=false
   fi
-  if [ "${applied}" = "true" ] && ! nginx_time_left 40; then
+  if [ "${applied}" = "true" ] && ! nginx_time_left "${NGINX_CHANGE_SECONDS}"; then
     rm -rf "${saved}"
     return 1
   fi
@@ -2260,7 +2291,7 @@ nginx_apply() {
     return 1
   fi
   rm -rf "${saved}"
-  if [ "${NGINX_RELOADED}" != "true" ] && ! nginx_time_left 40; then
+  if [ "${NGINX_RELOADED}" != "true" ] && ! nginx_time_left $((NGINX_RELOAD_SECONDS + 25)); then
     echo "[deploy] nginx was not reloaded and its files are the previous ones again" >&2
   elif ! nginx_validate_and_reload; then
     NGINX_UNCERTAIN=true
@@ -2397,6 +2428,7 @@ if [ "${SPLIT_FLOW}" = "split" ] && [ "${SPLIT_ACTIVE}" != "true" ]; then
 fi
 OPS_SWITCHED=false
 CONFIRMED_ROUTE=""
+CONFIRMED_PAIR=""
 OPS_ACTIVE_PORT="${OPS_PORT}"
 OPS_ACTIVE_SERVICE="${OPS_SERVICE}"
 OPS_TARGET_PORT="${OPS_PORT}"
@@ -2419,10 +2451,27 @@ container_image() {
   [ -z "$1" ] || docker inspect --format '{{.Config.Image}} {{.Image}}' "$1" 2>/dev/null
 }
 
+serving_pair() {
+  local member operator member_image operator_image
+  member="$(slot_container "$(service_for_port "$1")")" && operator="$(slot_container "$(operator_for_port "$2")")" \
+    && member_image="$(container_image "${member}")" && operator_image="$(container_image "${operator}")" \
+    && [ -n "${member_image}" ] && [ "${member_image}" = "${operator_image}" ] \
+    && [[ "${member} ${operator}" =~ ^[A-Za-z0-9_-]+\ [A-Za-z0-9_-]+$ ]] \
+    && slot_answers "$1" /api/me && slot_answers "$2" /api/ops/me && echo "${member} ${operator} ${member_image}"
+}
+
+confirmed_pair_unchanged() {
+  local serving
+  [ -n "${CONFIRMED_PAIR}" ] && serving="$(serving_pair "${CONFIRMED_ROUTE%:*}" "${CONFIRMED_ROUTE#*:}")" \
+    && [ "${serving}" = "${CONFIRMED_PAIR}" ] \
+    && check_slot_health "${CONFIRMED_ROUTE%:*}" /actuator/health \
+    && check_slot_health "${CONFIRMED_ROUTE#*:}" /actuator/health
+}
+
 record_earlier_pair() {
-  local member operator temp
-  member="$(slot_container "${ACTIVE_SERVICE}")" && operator="$(slot_container "${OPS_ACTIVE_SERVICE}")" \
-    && [ -n "${member}" ] && [ -n "${operator}" ] && temp="$(mktemp "${EARLIER_PAIR_FILE}.XXXXXX")" \
+  local pair="$1" member operator temp
+  read -r member operator _ <<<"${pair}"
+  temp="$(mktemp "${EARLIER_PAIR_FILE}.XXXXXX")" \
     && printf '%s %s\n' "${member}" "${operator}" > "${temp}" && sync_path "${temp}" \
     && mv -f "${temp}" "${EARLIER_PAIR_FILE}" && sync_path "${COMPOSE_DIR}" && return 0
   echo "[deploy] the serving pair could not be recorded before the switch, ${OPS_ACTIVE_SERVICE} and ${ACTIVE_SERVICE} keep serving" >&2
@@ -2447,11 +2496,10 @@ recorded_slot() {
   return 1
 }
 
-ROUTE_BROKEN=false
 split_preflight() {
   local available needed member_port ops_port idle_member="" idle_ops="" idle_ops_port="" leftover good_member="" good_ops=""
   local answering=true member_container operator_container member_image operator_image
-  local recorded="" earlier_member="" earlier_operator="" wanted
+  local recorded="" recorded_pair="" earlier_member="" earlier_operator="" wanted
   if [ "${SPLIT_FLOW}" != "split" ] || [ "${SPLIT_ACTIVE}" != "true" ]; then
     return 0
   fi
@@ -2489,13 +2537,19 @@ split_preflight() {
         recorded="${recorded:+${ECR_REPOSITORY_URI}:${ROLLBACK_TAG} ${recorded}}"
       fi
       if [ -f "${EARLIER_PAIR_FILE}" ]; then
-        read -r earlier_member earlier_operator < "${EARLIER_PAIR_FILE}" || true
+        recorded_pair="$(cat "${EARLIER_PAIR_FILE}")" || recorded_pair=""
+        if [[ "${recorded_pair}" =~ ^([A-Za-z0-9_-]+)\ ([A-Za-z0-9_-]+)$ ]]; then
+          earlier_member="${BASH_REMATCH[1]}" earlier_operator="${BASH_REMATCH[2]}"
+        else
+          echo "[deploy] ${EARLIER_PAIR_FILE} does not name one pair and is not used" >&2
+        fi
       fi
       for wanted in "${recorded}|${recorded}" "${earlier_member}|${earlier_operator}"; do
         if good_member="$(recorded_slot "${wanted%%|*}" /api/me "${member_port}" "$(service_for_port "${member_port}")" \
             "$(other_port "${member_port}")" "${idle_member}")" \
           && good_ops="$(recorded_slot "${wanted##*|}" /api/ops/me "${ops_port}" "$(operator_for_port "${ops_port}")" \
-            "${idle_ops_port}" "${idle_ops}")"; then
+            "${idle_ops_port}" "${idle_ops}")" \
+          && serving_pair "${good_member}" "${good_ops}" >/dev/null; then
           break
         fi
         good_member="" good_ops=""
@@ -2520,6 +2574,7 @@ split_preflight() {
     return 1
   fi
   CONFIRMED_ROUTE="${member_port}:${ops_port}"
+  CONFIRMED_PAIR="$(serving_pair "${member_port}" "${ops_port}")" || CONFIRMED_PAIR=""
   retire_service "$(other_port "${member_port}")" "${idle_member}" || return $?
   retire_service "${idle_ops_port}" "${idle_ops}" || return $?
   needed=$((OPS_OVERLAP_MIN_AVAILABLE_MB + SPLIT_OVERLAP_MIN_AVAILABLE_MB))
@@ -2550,7 +2605,7 @@ restore_operator_route() {
     return 0
   fi
   for _ in 1 2 3; do
-    if ! require_change_window 60 "operator route recovery"; then
+    if ! require_change_window $((NGINX_CHANGE_SECONDS + 30)) "operator route recovery"; then
       echo "[deploy] ACTION REQUIRED: the operator paths stay on ${OPS_TARGET_SERVICE}, both operator instances are left running" >&2
       return 0
     fi
@@ -2590,7 +2645,7 @@ return_to_previous_pair() {
     echo "[deploy] ACTION REQUIRED: the new instances failed after the switch and the previous ones do not answer, all of them are left running" >&2
     return 1
   fi
-  if ! require_change_window 60 "return to the previous pair"; then
+  if ! require_change_window $((NGINX_CHANGE_SECONDS + 30)) "return to the previous pair"; then
     echo "[deploy] ACTION REQUIRED: the new instances failed after the switch, the change window is over and all of them are left running" >&2
     return 1
   fi
@@ -2646,7 +2701,7 @@ split_rollback_allows() {
 }
 
 split_flow() {
-  local routing="legacy" threshold="${OVERLAP_MIN_AVAILABLE_MB}"
+  local routing="legacy" threshold="${OVERLAP_MIN_AVAILABLE_MB}" pair="" both=false
   if [ "${SPLIT_FLOW}" = "split" ]; then
     routing="split"
     threshold="${SPLIT_OVERLAP_MIN_AVAILABLE_MB}"
@@ -2714,22 +2769,29 @@ split_flow() {
         retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" recovery || true
         exit 1
       fi
+      pair="$(serving_pair "${ACTIVE_PORT}" "${OPS_ACTIVE_PORT}")" || ROUTE_BROKEN=true
       if ! verify_split_slot "${OPS_TARGET_SERVICE}" operator-ready \
-        || ! record_earlier_pair \
+        || { [ "${ROUTE_BROKEN}" != "true" ] && ! record_earlier_pair "${pair}"; } \
         || ! require_change_window $((HEALTH_WAIT_SECONDS + 3200)) "operator switch" \
         || ! payment_switch_ready; then
         retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" recovery || true
         exit 1
       fi
-      OPS_ROUTE_PORT="${OPS_TARGET_PORT}"
-      if ! nginx_apply "${ACTIVE_PORT}" "" "" split; then
-        OPS_ROUTE_PORT="${OPS_ACTIVE_PORT}"
-        echo "[deploy] nginx kept the operator paths on ${OPS_ACTIVE_SERVICE}, stopping ${OPS_TARGET_SERVICE}" >&2
-        retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" recovery || true
-        exit 1
+      both=true
+      if [ "${ROUTE_BROKEN}" = "true" ]; then
+        OPERATOR_REVERTED=true
+        echo "[deploy] the serving pair is not complete, ${OPS_TARGET_SERVICE} waits for the new member instance and both are switched together"
+      else
+        OPS_ROUTE_PORT="${OPS_TARGET_PORT}"
+        if ! nginx_apply "${ACTIVE_PORT}" "" "" split; then
+          OPS_ROUTE_PORT="${OPS_ACTIVE_PORT}"
+          echo "[deploy] nginx kept the operator paths on ${OPS_ACTIVE_SERVICE}, stopping ${OPS_TARGET_SERVICE}" >&2
+          retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" recovery || true
+          exit 1
+        fi
+        OPS_SWITCHED=true
+        echo "[deploy] ${OPS_TARGET_SERVICE} serves the operator paths, ${OPS_ACTIVE_SERVICE} stays until the member switch succeeds"
       fi
-      OPS_SWITCHED=true
-      echo "[deploy] ${OPS_TARGET_SERVICE} serves the operator paths, ${OPS_ACTIVE_SERVICE} stays until the member switch succeeds"
     else
       deploy_tag "${IMAGE_TAG}" "${OPS_TARGET_SERVICE}"
       echo "[deploy] waiting up to ${HEALTH_WAIT_SECONDS}s for the ${OPS_TARGET_SERVICE} health check"
@@ -2761,7 +2823,7 @@ split_flow() {
   fi
   TARGET_SERVICE=$(service_for_port "${TARGET_PORT}")
 
-  if [ "${USE_BLUE_GREEN}" != "true" ] && [ "${OPS_SWITCHED}" = "true" ]; then
+  if [ "${USE_BLUE_GREEN}" != "true" ] && [ "${both}" = "true" ]; then
     echo "[deploy] the member runtime cannot be replaced without interruption, keeping ${ACTIVE_SERVICE} and ${OPS_ACTIVE_SERVICE}" >&2
     exit 1
   fi
@@ -2769,7 +2831,7 @@ split_flow() {
     abandon_first_split
     exit 1
   fi
-  if [ "${OPS_SWITCHED}" = "true" ] \
+  if [ "${both}" = "true" ] \
     && ! wait_for_connections sairo_member_runtime "${MEMBER_START_CONNECTIONS}"; then
     echo "[deploy] the new member instance was not started, ${ACTIVE_SERVICE} keeps serving" >&2
     exit 1
@@ -2801,10 +2863,16 @@ split_flow() {
     exit 1
   fi
   echo "[deploy] waiting up to ${HEALTH_WAIT_SECONDS}s for health check"
-  if member_slot_ready "${TARGET_PORT}" && verify_switch_pair && { [ "${USE_BLUE_GREEN}" != "true" ] || require_change_window 2600 "member switch"; } \
-    && { [ "${OPS_SWITCHED}" != "true" ] || payment_switch_ready; }; then
+  if member_slot_ready "${TARGET_PORT}" && { [ "${both}" != "true" ] || verify_switch_pair; } && { [ "${USE_BLUE_GREEN}" != "true" ] || require_change_window 2600 "member switch"; } \
+    && { [ "${both}" != "true" ] || payment_switch_ready; }; then
     echo "[deploy] ${TARGET_SERVICE} is ready, applying the ${routing} routing on port ${TARGET_PORT}"
+    if [ "${both}" = "true" ]; then
+      OPS_ROUTE_PORT="${OPS_TARGET_PORT}"
+    fi
     if ! nginx_apply "${TARGET_PORT}" "" "" "${routing}"; then
+      if [ "${ROUTE_BROKEN}" = "true" ]; then
+        OPS_ROUTE_PORT="${OPS_ACTIVE_PORT}"
+      fi
       if [ "${USE_BLUE_GREEN}" = "true" ]; then
         echo "[deploy] nginx switch failed, stopping ${TARGET_SERVICE}; ${ACTIVE_SERVICE} keeps serving the previous version" >&2
         restore_operator_route
@@ -2817,8 +2885,10 @@ split_flow() {
     fi
     FIRST_SPLIT_COMMITTED=true
     MAINTENANCE_ACTIVE=false
-    local operator_replaced="${OPS_SWITCHED}" unfinished=false
+    local operator_replaced="${both}" unfinished=false
     OPS_SWITCHED=false
+    OPERATOR_REVERTED=false
+    ROUTE_BROKEN=false
     if [ "${operator_replaced}" = "true" ] && ! confirm_live_pair; then
       if ! return_to_previous_pair; then
         exit 3
