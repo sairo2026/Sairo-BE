@@ -28,7 +28,9 @@ import jakarta.servlet.http.Cookie;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -41,18 +43,24 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.data.redis.connection.DataType;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.util.AopTestUtils;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -162,19 +170,20 @@ class GuestEmailSendOrderIntegrationTest extends VisitIntegrationTestBase {
   }
 
   private void consent(Subject subject) throws Exception {
-    mockMvc
-        .perform(
-            jsonPostAs(
-                link(subject) + "/consents",
-                "{\"noticeVersion\":\""
-                    + NOTICE_VERSION
-                    + "\",\"copyVersion\":\""
-                    + GuestConsentCopy.EMAIL_VERSION
-                    + "\",\"purposeCodes\":[\""
-                    + PURPOSE
-                    + "\"]}",
-                null))
-        .andExpect(status().isOk());
+    mockMvc.perform(consentRequest(subject)).andExpect(status().isOk());
+  }
+
+  private MockHttpServletRequestBuilder consentRequest(Subject subject) {
+    return jsonPostAs(
+        link(subject) + "/consents",
+        "{\"noticeVersion\":\""
+            + NOTICE_VERSION
+            + "\",\"copyVersion\":\""
+            + GuestConsentCopy.EMAIL_VERSION
+            + "\",\"purposeCodes\":[\""
+            + PURPOSE
+            + "\"]}",
+        null);
   }
 
   private static String link(Subject subject) {
@@ -566,16 +575,123 @@ class GuestEmailSendOrderIntegrationTest extends VisitIntegrationTestBase {
   }
 
   @Test
-  void 고객_행이_잠겨_있으면_발송은_오래_기다리지_않고_물러난다() throws Exception {
+  void 고객_행이_잠겨_있으면_발송은_횟수를_쓰지_않고_물러나_풀리면_곧바로_보낼_수_있다() throws Exception {
     Subject subject = subject(newStaff(OfficeMembershipRole.OWNER), ADDRESS);
     var release = new CountDownLatch(1);
     Future<?> holder = hold(release, () -> lockRow(subject));
     try {
-      assertBusy(requestWithin(subject, 10));
+      for (int attempt = 0; attempt < 5; attempt++) {
+        assertBusy(requestWithin(subject, 10));
+      }
+      assertThat(startedAt(subject)).isEmpty();
+      assertThat(mailsTo(ADDRESS)).isZero();
     } finally {
       release.countDown();
     }
     holder.get(20, TimeUnit.SECONDS);
+
+    assertThat(request(subject)).isEqualTo(200);
+    assertThat(mailsTo(ADDRESS)).isEqualTo(1);
+  }
+
+  private MockHttpServletResponse withdrawal(Subject subject) throws Exception {
+    return mockMvc
+        .perform(
+            jsonPostAs(
+                link(subject) + "/consents/withdrawals",
+                "{\"purposeCodes\":[\"" + PURPOSE + "\"]}",
+                null))
+        .andReturn()
+        .getResponse();
+  }
+
+  private long consentEvents(String type) {
+    return jdbcTemplate.queryForObject(
+        "SELECT count(*) FROM guest_privacy_consent_event WHERE event_type = ?", Long.class, type);
+  }
+
+  private static void assertNotSaved(MockHttpServletResponse response) throws Exception {
+    assertBusy(response);
+    assertThat(response.getContentAsString()).contains("CONSENT_NOT_SAVED");
+  }
+
+  @Test
+  void 병합이_오래_걸려도_동의와_철회는_연결을_붙잡지_않고_저장하지_못했다고_답하며_다시_하면_저장된다() throws Exception {
+    var staff = newStaff(OfficeMembershipRole.OWNER);
+    Subject kept = subject(staff, ADDRESS);
+    Subject other = subject(staff, OTHER_ADDRESS);
+    Subject third = subject(staff, "send-order-third@example.invalid");
+    assertThat(withdraw(third)).isEqualTo(200);
+    var connections = dataSource.unwrap(HikariDataSource.class).getHikariPoolMXBean();
+    var release = new CountDownLatch(1);
+    Future<?> holder = hold(release, () -> lockRow(kept));
+    Future<Integer> merged = pool.submit(() -> merge(kept, other));
+    try {
+      awaitRowWaiter();
+      List<Future<MockHttpServletResponse>> waiting = new ArrayList<>();
+      for (int i = 0; i < 9; i++) {
+        waiting.add(pool.submit(() -> withdrawal(kept)));
+      }
+      for (Future<MockHttpServletResponse> response : waiting) {
+        assertNotSaved(response.get(20, TimeUnit.SECONDS));
+      }
+      assertNotSaved(
+          pool.submit(() -> mockMvc.perform(consentRequest(third)).andReturn().getResponse())
+              .get(10, TimeUnit.SECONDS));
+      assertThat(merged.isDone()).isFalse();
+      assertThat(connections.getActiveConnections()).isEqualTo(2);
+      assertThat(consentEvents("WITHDRAWAL")).isEqualTo(1);
+      assertThat(consentEvents("CONSENT")).isEqualTo(3);
+    } finally {
+      release.countDown();
+    }
+    holder.get(20, TimeUnit.SECONDS);
+    assertThat(merged.get(20, TimeUnit.SECONDS)).isEqualTo(200);
+
+    assertThat(withdrawal(kept).getStatus()).isEqualTo(200);
+    consent(third);
+    assertThat(consentEvents("WITHDRAWAL")).isEqualTo(2);
+    assertThat(consentEvents("CONSENT")).isEqualTo(4);
+  }
+
+  private Set<String> codeKeys() {
+    return redisTemplate.keys("sairo:customer-portal-otp:*").stream()
+        .filter(key -> redisTemplate.type(key) == DataType.HASH)
+        .collect(Collectors.toSet());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void 시작_기록이_저장되지_않으면_그_발급의_번호만_지운다(boolean replaced) throws Exception {
+    Subject subject = subject(newStaff(OfficeMembershipRole.OWNER), ADDRESS);
+    Set<String> before = codeKeys();
+    var stored = new AtomicReference<Set<String>>();
+    doAnswer(
+            invocation -> {
+              Object started = invocation.callRealMethod();
+              TransactionSynchronizationManager.registerSynchronization(
+                  new TransactionSynchronization() {
+                    @Override
+                    public void beforeCommit(boolean readOnly) {
+                      Set<String> added = codeKeys();
+                      added.removeAll(before);
+                      stored.set(added);
+                      if (replaced) {
+                        added.forEach(
+                            key -> redisTemplate.opsForHash().put(key, "codeHash", "other"));
+                      }
+                      throw new DataAccessResourceFailureException("저장 실패");
+                    }
+                  });
+              return started;
+            })
+        .when(AopTestUtils.<GuestEmailFeedbackStore>getUltimateTargetObject(store))
+        .startSending(any(), any(), any(), any(), any());
+
+    assertThat(request(subject)).isGreaterThanOrEqualTo(500);
+
+    assertThat(stored.get()).hasSize(1);
+    assertThat(codeKeys().containsAll(stored.get())).isEqualTo(replaced);
     assertThat(startedAt(subject)).isEmpty();
     assertThat(mailsTo(ADDRESS)).isZero();
   }

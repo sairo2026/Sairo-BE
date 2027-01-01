@@ -103,7 +103,14 @@ public class PasswordResetService {
   }
 
   @PreDestroy
-  void recordBlockedMails() {
+  void recordBlockedMailsBeforeStopping() {
+    recordBlockedMails();
+    if (!uncounted.isEmpty()) {
+      log.warn("서버를 끄면서 막힌 비밀번호 재설정 메일 {}건을 세지 못했습니다.", uncounted.size());
+    }
+  }
+
+  private void recordBlockedMails() {
     for (BlockedMail blocked = uncounted.poll(); blocked != null; blocked = uncounted.poll()) {
       try {
         blockedMails.count(blocked.tokenHash(), blocked.at());

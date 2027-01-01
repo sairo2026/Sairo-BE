@@ -4,8 +4,8 @@ import com.sairo.be.domain.customer.service.GuestEmailSendLock;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.SecurityProperties;
+import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.HmacSupport;
-import com.sairo.be.global.support.LogMasking;
 import com.sairo.be.global.support.TimeRules;
 import java.sql.Timestamp;
 import java.sql.Types;
@@ -57,7 +57,6 @@ public class GuestEmailFeedbackStore {
 
   static final long BUSY_RETRY_SECONDS = 3;
 
-  private static final String LOCK_TIMEOUT = "55P03";
   private static final Duration RETENTION = Duration.ofDays(90);
   private static final Duration UNCONFIRMED_RETRY_INTERVAL = Duration.ofMinutes(5);
 
@@ -117,6 +116,23 @@ public class GuestEmailFeedbackStore {
   }
 
   @Transactional(propagation = Propagation.MANDATORY)
+  public void holdCustomer(Long office, Long customer) {
+    if (!enabled) {
+      return;
+    }
+    try {
+      sendLock.limitWait();
+      jdbc.sql("SELECT id FROM customer WHERE id = :customer AND office_id = :office FOR KEY SHARE")
+          .param("customer", customer)
+          .param("office", office)
+          .query()
+          .listOfRows();
+    } catch (DataAccessException e) {
+      throw AdvisoryLock.waitedTooLong(e) ? BusinessException.rateLimited(BUSY_RETRY_SECONDS) : e;
+    }
+  }
+
+  @Transactional(propagation = Propagation.MANDATORY)
   public Optional<UUID> startSending(
       Long office, Long customer, Long link, String recipient, List<Long> people) {
     if (!enabled) {
@@ -126,17 +142,7 @@ public class GuestEmailFeedbackStore {
       return Optional.empty();
     }
     UUID id = UUID.randomUUID();
-    int started;
-    try {
-      jdbc.sql("SET LOCAL lock_timeout = '1s'").update();
-      started = insertStart(id, office, customer, link, recipient, people);
-    } catch (DataAccessException e) {
-      if (LOCK_TIMEOUT.equals(LogMasking.sqlState(e))) {
-        throw BusinessException.rateLimited(BUSY_RETRY_SECONDS);
-      }
-      throw e;
-    }
-    if (started != 1) {
+    if (insertStart(id, office, customer, link, recipient, people) != 1) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
     }
     return Optional.of(id);

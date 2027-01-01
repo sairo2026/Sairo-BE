@@ -1,5 +1,6 @@
 package com.sairo.be.global.support;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -11,10 +12,24 @@ import org.springframework.stereotype.Component;
 @Component
 public class AdvisoryLock {
 
+  private static final String LOCK_TIMEOUT = "55P03";
+
   private final JdbcClient jdbcClient;
 
   public AdvisoryLock(JdbcClient jdbcClient) {
     this.jdbcClient = jdbcClient;
+  }
+
+  public void limitWaitForTransaction(Duration limit) {
+    jdbcClient
+        .sql("SELECT set_config('lock_timeout', :limit, true)")
+        .param("limit", limit.toMillis() + "ms")
+        .query()
+        .listOfRows();
+  }
+
+  public static boolean waitedTooLong(Throwable failure) {
+    return LOCK_TIMEOUT.equals(LogMasking.sqlState(failure));
   }
 
   public void lockForTransaction(String key) {

@@ -17,6 +17,7 @@ import com.sairo.be.domain.visit.service.GuestConsentLedger.State;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Instant;
@@ -25,9 +26,12 @@ import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 import org.springframework.context.annotation.Profile;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.JsonNode;
@@ -44,6 +48,7 @@ public class GuestConsentService {
       Set.of("noticeVersion", "copyVersion", "purposeCodes");
   private static final Set<String> WITHDRAW_KEYS = Set.of("purposeCodes");
   private static final String LINK_SCREEN = "LINK_SCREEN";
+  private static final String NOT_SAVED = "CONSENT_NOT_SAVED";
 
   private record Subject(Long officeId, Long customerId, Long linkId, String subject) {}
 
@@ -86,6 +91,10 @@ public class GuestConsentService {
 
   @Transactional
   public Change record(String token, JsonNode body, String clientIp) {
+    return savedOrRetry(() -> recordNow(token, body, clientIp));
+  }
+
+  private Change recordNow(String token, JsonNode body, String clientIp) {
     if (!settings.enabled()) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
     }
@@ -132,6 +141,28 @@ public class GuestConsentService {
 
   @Transactional
   public Change withdraw(String token, JsonNode body, String clientIp) {
+    return savedOrRetry(() -> withdrawNow(token, body, clientIp));
+  }
+
+  private Change savedOrRetry(Supplier<Change> change) {
+    try {
+      sendLock.limitWait();
+      return change.get();
+    } catch (DataAccessException e) {
+      if (AdvisoryLock.waitedTooLong(e)) {
+        throw BusinessException.withDetails(
+            ErrorCode.RATE_LIMITED,
+            Map.of(
+                "retryAfterSeconds",
+                GuestEmailFeedbackStore.BUSY_RETRY_SECONDS,
+                "reason",
+                NOT_SAVED));
+      }
+      throw e;
+    }
+  }
+
+  private Change withdrawNow(String token, JsonNode body, String clientIp) {
     CustomerInput.requireObject(body, WITHDRAW_KEYS);
     List<GuestConsentPurpose> purposes = parsePurposes(body);
     Subject subject = subject(token, clientIp, false, false);
