@@ -63,21 +63,21 @@ case "$*" in
       [ "${left}" -gt 0 ] || exit 1
       echo $((left - 1)) > "${counter}"
     fi
-    echo "632154834220.dkr.ecr.ap-northeast-2.amazonaws.com/sairo-be:$(cat "${STUB_DIR}/running-${last#stub-}") $(cat "${STUB_DIR}/image-id-${last}" 2>/dev/null || echo sha256:stub-image)" ;;
-  "inspect --format {{.Config.Image}} "*)
+    echo "632154834220.dkr.ecr.ap-northeast-2.amazonaws.com/sairo-be:$(cat "${STUB_DIR}/running-${last#stub-}") $(cat "${STUB_DIR}/image-id-${last}" 2>/dev/null || echo sha256:5555555555555555555555555555555555555555555555555555555555555555)" ;;
+  "inspect --format {{.Config.Image}}| "*)
     if [ -f "${STUB_DIR}/wrong-member-only" ] && [ "${*: -1}" = stub-container-api-alt ]; then
-      echo example.invalid/other:tag
-    elif [ -f "${STUB_DIR}/wrong-runtime-image" ]; then echo example.invalid/other:tag
-    else echo "${STUB_EXPECTED_IMAGE}"; fi ;;
+      echo "example.invalid/other:tag|"
+    elif [ -f "${STUB_DIR}/wrong-runtime-image" ]; then echo "example.invalid/other:tag|"
+    else echo "${STUB_EXPECTED_IMAGE}|"; fi ;;
   *" ps --status running --status restarting --status paused -q "*)
     if [ -f "${STUB_DIR}/ps-fails" ]; then exit 1; fi
     for word in "$@"; do
       if [ -f "${STUB_DIR}/running-${word}" ]; then echo "stub-${word}"; fi
     done ;;
-  "inspect --format {{.Config.Hostname}} "*) echo "host-${*: -1}" ;;
+  "inspect --format {{.Config.Hostname}}| "*) echo "host-${*: -1}|" ;;
   "inspect --format {{.Image}} "*)
-    if [ -f "${STUB_DIR}/wrong-image-id" ]; then echo sha256:other-image
-    else echo sha256:stub-image; fi ;;
+    if [ -f "${STUB_DIR}/wrong-image-id" ]; then echo sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+    else echo sha256:5555555555555555555555555555555555555555555555555555555555555555; fi ;;
   "inspect --format {{index .Config.Labels "*agency.sairo.tos-1-2-notice-guard*)
     last="${*: -1}"
     if [ -f "${STUB_DIR}/terms-guard-${last}" ]; then echo true; fi ;;
@@ -96,7 +96,7 @@ case "$*" in
     esac ;;
   "image inspect --format {{.Id}} "*)
     if [ -f "${STUB_DIR}/image-id-changes" ]; then . "${STUB_DIR}/image-id-changes"; fi
-    if [ ! -f "${STUB_DIR}/image-id-unreadable" ]; then echo sha256:stub-image; fi ;;
+    if [ ! -f "${STUB_DIR}/image-id-unreadable" ]; then echo sha256:5555555555555555555555555555555555555555555555555555555555555555; fi ;;
   "image inspect --format {{range .RepoDigests}}{{println .}}{{end}} "*)
     echo 'example.invalid/other@sha256:foreign-digest'
     if [ ! -f "${STUB_DIR}/no-ecr-digest" ]; then
@@ -4695,7 +4695,7 @@ class DeployScriptTests(unittest.TestCase):
 
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn(message, result.stderr)
-                self.assertEqual("run --rm migrate" in self.docker_log(), migrated)
+                self.assertEqual((self.stub / "migrated").exists(), migrated)
                 self.assertEqual(self.started(), [])
                 self.assertEqual(self.stopped(), [])
         with self.subTest(gate="running work"):
@@ -5108,13 +5108,13 @@ class DeployScriptTests(unittest.TestCase):
         self.enable_split()
         for service in ("api", "api-ops"):
             (self.stub / f"running-{service}").write_text(oldest + "\n", encoding="utf-8")
-            (self.stub / f"image-id-stub-{service}").write_text("sha256:oldest-build\n", encoding="utf-8")
+            (self.stub / f"image-id-stub-{service}").write_text("sha256:0000000000000000000000000000000000000000000000000000000000000000\n", encoding="utf-8")
         for service in ("api", "api-alt", "api-ops", "api-ops-alt"):
             (self.stub / f"terms-guard-stub-{service}").touch()
         (self.deploy_dir / "earlier-good-pair").write_text("stub-api stub-api-ops\n", encoding="utf-8")
         (self.deploy_dir / "minimum-runtime-schema").write_text("168\n", encoding="utf-8")
         (self.stub / "flyway-version").write_text("168\n", encoding="utf-8")
-        for image, through in (("oldest-build", "132"), ("stub-image", "168"), (step, "168"), (NEW_TAG, "168")):
+        for image, through in (("0" * 64, "132"), ("5" * 64, "168"), (step, "168"), (NEW_TAG, "168")):
             (self.stub / f"runtime-schema-{image}").write_text(through + "\n", encoding="utf-8")
         (self.stub / "running-api-alt").unlink()
         return step
@@ -5125,7 +5125,7 @@ class DeployScriptTests(unittest.TestCase):
                 self.reset_run_state()
                 self.first_step_cut_with_the_oldest_pair_running()
                 if name == "label unreadable":
-                    (self.stub / "runtime-schema-oldest-build").unlink()
+                    (self.stub / f"runtime-schema-{'0' * 64}").unlink()
                 elif name == "last good missing":
                     (self.deploy_dir / "last-good-tag").unlink()
                 elif name == "floor missing":
@@ -5290,7 +5290,7 @@ class DeployScriptTests(unittest.TestCase):
                         'case "${last:-$*}" in *' + NEW_TAG + ') echo 1 > "${STUB_DIR}/inspect-answers-stub-api-ops-alt" ;; esac\n',
                         encoding="utf-8", newline="\n")
                 elif name == "other image id":
-                    (self.stub / "image-id-stub-api-ops-alt").write_text("sha256:another-build\n", encoding="utf-8")
+                    (self.stub / "image-id-stub-api-ops-alt").write_text("sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", encoding="utf-8")
                 else:
                     self.hook(f'[ "$*" = "image inspect --format {{{{.Id}}}} {REPO}:{NEW_TAG}" ]',
                               "exit 0" if name == "release id empty" else "exit 1")
@@ -5532,8 +5532,8 @@ class DeployScriptTests(unittest.TestCase):
         (self.stub / "running-api-ops-alt").write_text(OLD_TAG + "\n", encoding="utf-8")
         for service in ("api", "api-ops"):
             (self.stub / f"running-{service}").write_text(oldest + "\n", encoding="utf-8")
-            (self.stub / f"image-id-stub-{service}").write_text("sha256:oldest-build\n", encoding="utf-8")
-        for image in ("oldest-build", "stub-image", OLD_TAG, NEW_TAG):
+            (self.stub / f"image-id-stub-{service}").write_text("sha256:0000000000000000000000000000000000000000000000000000000000000000\n", encoding="utf-8")
+        for image in ("0" * 64, "5" * 64, OLD_TAG, NEW_TAG):
             (self.stub / f"runtime-schema-{image}").write_text("132\n", encoding="utf-8")
         (self.deploy_dir / "earlier-good-pair").write_text("stub-api stub-api-ops\n", encoding="utf-8")
         (self.deploy_dir / "minimum-runtime-schema").write_text("132\n", encoding="utf-8")
@@ -5566,7 +5566,7 @@ class DeployScriptTests(unittest.TestCase):
                     else:
                         (self.stub / "image-id-changes").write_text("exit 1\n", encoding="utf-8", newline="\n")
                     if name == "identity fails at once":
-                        (self.stub / "images").write_text("sha256:stub-image\n", encoding="utf-8")
+                        (self.stub / "images").write_text("sha256:5555555555555555555555555555555555555555555555555555555555555555\n", encoding="utf-8")
                     elif name == "identity and list fail":
                         self.hook('[[ "$*" == "image ls -q "* ]]', "exit 1")
                 elif name == "identity of the release":
@@ -5708,7 +5708,7 @@ class DeployScriptTests(unittest.TestCase):
         result = self.run_deploy()
 
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("available memory could not be read, api is not replaced in place for the first split", result.stderr)
+        self.assertIn("available memory could not be read, api is not replaced in place", result.stderr)
         self.assertNotIn(["api"], self.stopped())
         self.assertNotIn("api", self.started())
         self.assertFalse(self.route_conf().exists())
@@ -5740,7 +5740,7 @@ class DeployScriptTests(unittest.TestCase):
 
     def test_missing_nginx_sites_are_refused_before_migration_on_a_server_with_releases(self):
         for folder in ("missing", "empty"):
-            for record in ("last-good-tag", "minimum-runtime-schema", "container"):
+            for record in ("last-good-tag", "last-good-verified", "minimum-runtime-schema", "container"):
                 with self.subTest(folder=folder, record=record):
                     self.reset_run_state()
                     self.split_ready()
@@ -5788,7 +5788,7 @@ class DeployScriptTests(unittest.TestCase):
                     self.assertNotIn("run --rm migrate", self.docker_log())
 
     def test_empty_identity_of_a_running_instance_is_not_a_different_image(self):
-        for answer in ("", "echo sairo-be:cut"):
+        for answer in ("", "echo sairo-be:cut", "echo sairo-be:cut sha256:a"):
             with self.subTest(answer=answer):
                 self.reset_run_state()
                 self.split_ready()
@@ -5804,7 +5804,7 @@ class DeployScriptTests(unittest.TestCase):
     def test_empty_list_of_instances_never_reaches_the_migration(self):
         for disabled, message in (
             (False, "the existing API slots could not be listed"),
-            (True, "exists while a healthy pair serves"),
+            (True, "port 8080 still answers while"),
         ):
             with self.subTest(disabled=disabled):
                 self.reset_run_state()
@@ -5813,14 +5813,93 @@ class DeployScriptTests(unittest.TestCase):
                 (self.stub / "flyway-version").write_text("132\n", encoding="utf-8")
                 self.hook('[[ "$*" == *" ps --all --status "* ]]', "exit 0")
                 if disabled:
+                    self.hook('[[ "$*" == *" ps --"*" -q "* ]]', "exit 0")
                     (self.deploy_dir / "api-deploy-disabled").touch()
 
                 result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
 
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn(message, result.stderr)
-                self.assertNotIn("run --rm migrate", self.docker_log())
+                self.assertFalse((self.stub / "migrated").exists())
                 self.assertEqual((self.started(), self.stopped()), ([], []))
+
+    def test_cut_host_name_stops_no_instance(self):
+        for answer in ("echo host-stub", ":"):
+            with self.subTest(answer=answer):
+                self.reset_run_state()
+                self.split_ready()
+                self.hook('[[ "$*" == "inspect --format {{.Config.Hostname}}"* ]]', f"{answer}\nexit 0")
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn("the host name of api could not be read", result.stderr)
+                self.assertEqual(self.stopped(), [])
+                self.assertEqual(self.upstream_port(), "8081")
+
+    def test_cut_identity_of_the_new_instance_stops_nothing(self):
+        for query, answer in (
+            ("{{.Config.Image}}|", "echo example.invalid/oth"), ("{{.Image}}", "echo sha256:5"), ("{{.Image}}", ":"),
+        ):
+            with self.subTest(query=query, answer=answer):
+                self.reset_run_state()
+                self.split_ready()
+                self.hook(f'[[ "$*" == "inspect --format {query} "* ]]', f"{answer}\nexit 0")
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn("api-ops-alt could not be read for operator-ready, no instance is stopped", result.stderr)
+                self.assertEqual(self.stopped(), [])
+                self.assertEqual(self.upstream_port(), "8080")
+
+    def test_memory_that_cannot_be_read_never_stops_the_live_member(self):
+        for state in ("split off", "never split"):
+            with self.subTest(state=state):
+                self.reset_run_state()
+                if state == "split off":
+                    self.prepare_split_nginx(port="8080")
+                else:
+                    self.prepare_managed_nginx(port="8080")
+                self.set_healthy(NEW_TAG, OLD_TAG)
+                self.mark_verified()
+                (self.stub / "meminfo").write_text("MemAvailable: 4194304", encoding="utf-8")
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("available memory could not be read, api is not replaced in place", result.stderr)
+                self.assertEqual((self.reloads(), self.started(), self.stopped()), ([], [], []))
+
+    def test_two_step_release_and_the_way_back_run_from_start_to_end(self):
+        first, step, last = OLD_TAG, "e" * 40, NEW_TAG
+        self.prepare_split_nginx(port="8081", ops_port="8083", running=first)
+        self.set_healthy(first, step, last)
+        self.mark_verified(first)
+        self.enable_split()
+        for service in ("api", "api-alt", "api-ops", "api-ops-alt"):
+            (self.stub / f"terms-guard-stub-{service}").touch()
+        (self.deploy_dir / "minimum-runtime-schema").write_text("132\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("132\n", encoding="utf-8")
+        for tag, through in ((first, "132"), (step, "169"), (last, "169")):
+            (self.stub / f"runtime-schema-{tag}").write_text(through + "\n", encoding="utf-8")
+        for tag, ports, started, stopped in (
+            (step, ("8080", "8082"), ["api-ops", "api"], [["api-alt"], ["api-ops-alt"]]),
+            (last, ("8081", "8083"), ["api-ops-alt", "api-alt"], [["api"], ["api-ops"]]),
+            (step, ("8080", "8082"), ["api-ops", "api"], [["api-alt"], ["api-ops-alt"]]),
+        ):
+            with self.subTest(tag=tag, ports=ports):
+                (self.stub / "docker.log").unlink(missing_ok=True)
+                result = self.run_deploy(tag=tag, extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+                (self.stub / "flyway-version").write_text("169\n", encoding="utf-8")
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("ACTION REQUIRED", result.stderr)
+                self.assertEqual((self.started(), self.stopped()), (started, stopped))
+                self.assertEqual(self.upstream_port(), ports[0])
+                self.assertIn(f"127.0.0.1:{ports[1]} max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+                self.assertEqual((self.read("last-good-tag"), self.read("last-good-verified")), (tag, tag))
+                self.assertEqual(self.read("minimum-runtime-schema"), "169")
 
     def test_live_port_that_cannot_be_read_replaces_no_instance(self):
         for split in (True, False):
