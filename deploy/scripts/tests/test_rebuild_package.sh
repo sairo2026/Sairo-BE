@@ -56,4 +56,37 @@ expect_denied bash "$rebuild" "$sha" "$(printf '%064d' 0)"
 printf 'run\n' | cmp - "$TRACE"
 bash "$rebuild" "$sha" "$digest"
 printf 'run\nrun\nbuild\nimage\n' | cmp - "$TRACE"
+clone="$temp/clone"
+git clone -q --no-checkout "$root" "$clone"
+git -C "$clone" checkout -q --detach "$sha"
+git -C "$clone" config user.name rehearsal
+git -C "$clone" config user.email rehearsal@invalid.example
+schema="$(sed -nE 's/^LABEL agency\.sairo\.runtime-schema-through="([0-9]+)"$/\1/p' "$clone/Dockerfile")"
+next=$((schema + 1))
+case "$next" in 155 | 164) next=$((next + 1)) ;; esac
+change() {
+  git -C "$clone" add -A
+  git -C "$clone" commit -qm change
+  changed="$(git -C "$clone" rev-parse HEAD)"
+}
+rebuild_clone() { (cd "$clone" && bash "$rebuild" "$changed" "$digest"); }
+: > "$TRACE"
+sed -i "s/runtime-schema-through=\"$schema\"/runtime-schema-through=\"$next\"/" "$clone/Dockerfile"
+change
+expect_denied rebuild_clone
+echo 'SELECT 1;' > "$clone/src/main/resources/db/migration/V${next}__isolated_case.sql"
+change
+expect_denied rebuild_clone
+grants="$clone/deploy/db-runtime"
+printf -- '-- split-migration: V%s__isolated_case.sql\n-- split-steps: none\n-- split-rollback: yes\nSELECT true;\n' \
+  "$next" > "$grants/verify-v$next.sql"
+change
+expect_denied rebuild_clone
+echo 'SELECT 1;' > "$grants/rollback-v$next.sql"
+change
+rebuild_clone
+echo 'RUN true' >> "$clone/Dockerfile"
+change
+expect_denied rebuild_clone
+printf 'run\nbuild\nimage\n' | cmp - "$TRACE"
 echo 'Package and source checks passed'

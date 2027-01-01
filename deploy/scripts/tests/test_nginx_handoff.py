@@ -40,8 +40,10 @@ def render(app, ops, maintenance, revision):
 
 def validate_and_reload(work, conf, maintenance):
     text = SOURCE.read_text(encoding="utf-8")
-    start = text.index("nginx_validate_and_reload() {")
-    validate = text[start:text.index("\n}\n",start)+3]
+    validate = ""
+    for name in ("nginx_route_marker() {", "nginx_validate_and_reload() {"):
+        start = text.index(name)
+        validate += text[start:text.index("\n}\n", start) + 3]
     code = """
 set -eu
 NGINX_UPSTREAM_CONF="$1"
@@ -49,6 +51,8 @@ MAINTENANCE_PORT="$2"
 test_args=(-p "$3" -c "$NGINX_UPSTREAM_CONF" -e stderr)
 nginx() { "$NGINX_BIN" "${test_args[@]}" "$@"; }
 nginx_reload() { nginx -s reload; }
+nginx_time_left() { :; }
+timeout() { shift 3; "$@"; }
 """ + validate + "nginx_validate_and_reload\n"
     subprocess.run([shutil.which("bash"), "-s", "--", str(conf),str(maintenance),str(work)],
                    input=code.encode(),check=True,timeout=12)

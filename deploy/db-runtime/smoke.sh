@@ -936,6 +936,86 @@ if [[ "$service_version" == 149 ]]; then
     expect_sql t migrator < "$workdir/verify-v149.sql"
     echo "SQL_PASS V149 service period column, trigger and inherited runtime privileges"
 fi
+schema_through=$(migrator -c "SELECT max(version::int) FROM public.flyway_schema_history WHERE success AND version ~ '^[0-9]+$'")
+added_versions=""
+declare -A added_migration=() added_steps=()
+if (( schema_through >= 149 )); then
+    added_plan=$(PGHOST=plan.invalid PGDATABASE=plan bash "$workdir/split-apply.sh" plan "$schema_through")
+    while read -r _ kind version script steps; do
+        [[ "$kind" == plan ]] || continue
+        added_versions+="${added_versions:+ }$version"
+        added_migration[$version]=$script
+        added_steps[$version]=$steps
+    done <<<"$added_plan"
+    [[ "$(migrator -c "SELECT coalesce(string_agg(version, ' ' ORDER BY installed_rank), '')
+        FROM public.flyway_schema_history WHERE success AND version ~ '^[0-9]+$' AND version::int > 149")" == "$added_versions" ]]
+fi
+added_rollback() {
+    [[ "$(sed -n 3p "$workdir/verify-v$1.sql")" == '-- split-rollback: yes' ]]
+}
+run_added_steps() {
+    local step
+    for step in ${added_steps[$1]}; do
+        [[ "$step" == none ]] || migrator < "$workdir/$step-v$1.sql" || return 1
+    done
+}
+state_files=$(mktemp -d)
+database_state() {
+    "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db pg_dump \
+        -h 127.0.0.1 -U boundary_admin -d boundary_test \
+        --exclude-table-data=public.shedlock --exclude-table-data=public.system_job_run |
+        grep -vE '^\\(un)?restrict ' | awk '/^COPY /{table = $2} {print table "\t" $0} /^\\\.$/{table = ""}' |
+        LC_ALL=C sort > "$state_files/$1"
+}
+same_when_repeated() {
+    local attempt settled=false
+    for ((attempt = 0; attempt < 5; attempt++)); do
+        database_state earlier && database_state before || return 1
+        if cmp -s "$state_files/earlier" "$state_files/before"; then settled=true; break; fi
+    done
+    if [[ $settled != true ]]; then
+        echo "The database keeps changing without any step" >&2
+        return 1
+    fi
+    "$@" || return 1
+    database_state after || return 1
+    cmp -s "$state_files/before" "$state_files/after" && return 0
+    diff "$state_files/before" "$state_files/after" | head -n 20 | cut -c1-200 >&2 || true
+    return 1
+}
+run_step() {
+    migrator < "$workdir/$1"
+}
+if [[ -n "$added_versions" ]]; then
+    migrator -c 'CREATE TABLE public.boundary_repeat_probe (id int)'
+    migrator -c 'INSERT INTO public.boundary_repeat_probe VALUES (1)'
+    if same_when_repeated migrator -c 'UPDATE public.boundary_repeat_probe SET id = 2'; then
+        echo "A first repetition that changes the result was not noticed" >&2
+        exit 1
+    fi
+    migrator -c 'DELETE FROM public.boundary_repeat_probe'
+    same_when_repeated migrator -c 'DELETE FROM public.boundary_repeat_probe WHERE id = 1'
+    if same_when_repeated migrator -c 'INSERT INTO public.boundary_repeat_probe VALUES (1)'; then
+        echo "A step that changes the result when repeated was not noticed" >&2
+        exit 1
+    fi
+    migrator -c 'DROP TABLE public.boundary_repeat_probe'
+fi
+for version in $added_versions; do
+    expect_sql t migrator < "$workdir/verify-v$version.sql"
+    if ! same_when_repeated run_added_steps "$version"; then
+        echo "The steps of V$version do not give the same result when repeated" >&2
+        exit 1
+    fi
+    for step in ${added_steps[$version]}; do
+        [[ "$step" != none ]] || continue
+        if ! same_when_repeated run_step "$step-v$version.sql"; then
+            echo "The $step step of V$version does not give the same result when repeated alone" >&2
+            exit 1
+        fi
+    done
+    expect_sql t migrator < "$workdir/verify-v$version.sql"
+done
 import_bundle_items=8
 expect_import_bundle() {
     local broken=${1:-} rows
@@ -1824,6 +1904,15 @@ import_absent="SELECT NOT EXISTS (
     AND NOT EXISTS (SELECT FROM pg_constraint
         WHERE conname IN ('export_job_status_check', 'notification_notification_type_check')
           AND pg_get_constraintdef(oid) ~ 'CANCELLED|EXPORT_SCHEDULE')"
+for version in $(tr ' ' '\n' <<<"$added_versions" | sort -rn); do
+    if added_rollback "$version"; then
+        migrator < "$workdir/rollback-v$version.sql"
+        expect_sql f migrator < "$workdir/verify-v$version.sql"
+    fi
+done
+if [[ -n "$added_versions" && "$import_tail" == *145 ]]; then
+    expect_sql t migrator < "$workdir/verify-v145.sql"
+fi
 for version in $(tr ' ' '\n' <<<"$import_tail" | sort -rn); do
     if [[ "$version" != 143 ]]; then
         expect_tail_refusal "$version" "${import_guard[$version]}" < <(import_probe "$version")
@@ -2125,6 +2214,41 @@ done
 if [[ "$import_tail" == *145 ]]; then
     expect_import_bundle
 fi
+for version in $added_versions; do
+    if ! added_rollback "$version"; then
+        expect_sql t migrator < "$workdir/verify-v$version.sql"
+        echo "ROLLBACK_SKIP V$version states that it has no reversal"
+        continue
+    fi
+    added_sql="$workdir/../../src/main/resources/db/migration/${added_migration[$version]}"
+    if { echo 'BEGIN;'; cat "$added_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
+        echo "V$version unexpected success with injected migration error" >&2
+        exit 1
+    fi
+    expect_sql f migrator < "$workdir/verify-v$version.sql"
+    {
+        echo 'BEGIN;'
+        echo "SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on';"
+        cat "$added_sql"
+        echo 'COMMIT;'
+    } | migrator
+    for step in ${added_steps[$version]}; do
+        [[ "$step" != none ]] || continue
+        run_step "$step-v$version.sql"
+        if ! same_when_repeated run_step "$step-v$version.sql"; then
+            echo "The $step step of V$version does not give the same result when repeated after the reversal" >&2
+            exit 1
+        fi
+    done
+    run_added_steps "$version"
+    expect_sql t migrator < "$workdir/verify-v$version.sql"
+    echo "ROLLBACK_PASS V$version isolated reversal and reapplication"
+done
+if [[ -n "$added_versions" && "$import_tail" == *145 ]]; then
+    expect_sql t migrator < "$workdir/verify-v145.sql"
+    expect_import_bundle
+    echo "ROLLBACK_PASS V145 matches again after every later version returned"
+fi
 
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
@@ -2145,6 +2269,11 @@ SELECT (SELECT string_agg(version, ',' ORDER BY installed_rank) FROM public.flyw
        (SELECT status FROM public.platform_announcement WHERE title = 'boundary scheduler announcement')"
 [[ $(restore_sql -c "$restore_inventory") == "$(migrator -c "$restore_inventory")" ]]
 [[ $(restore_sql < "$workdir/verify-split.sql") == t ]]
+core_grants="$workdir/../scripts/tests/core_grants.sql"
+[[ -z $(restore_sql < "$core_grants") ]]
+restore_sql -c 'REVOKE UPDATE ON public.office FROM sairo_member_runtime'
+[[ $(restore_sql < "$core_grants") == 'sairo_member_runtime|office|UPDATE' ]]
+restore_sql -c 'GRANT UPDATE ON public.office TO sairo_member_runtime'
 if [[ "$v107_installed" == 1 ]]; then
     [[ $(restore_sql < "$workdir/verify-v107.sql") == t ]]
 fi
@@ -2211,7 +2340,7 @@ fi
 if [[ "$v132_installed" == 1 ]]; then
     expect_sql t restore_sql < "$workdir/verify-v132.sql"
 fi
-for version in $property_tail $import_tail $edit_version $period_version $count_version $service_version; do
+for version in $property_tail $import_tail $edit_version $period_version $count_version $service_version $added_versions; do
     expect_sql t restore_sql < "$workdir/verify-v$version.sql"
 done
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"

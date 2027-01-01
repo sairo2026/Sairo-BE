@@ -66,6 +66,27 @@ class RollbackVerification(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     target.verify(self.response, target.REVISION, wrong)
 
+    def test_lookup_separates_first_publication_reuse_and_a_lost_image(self):
+        missing = {"images": [], "failures": [
+            {"failureCode": "ImageNotFound", "imageId": {"imageTag": target.REVISION}}]}
+        self.assertEqual(target.lookup(self.response, target.REVISION), "pinned")
+        with self.assertRaises(ValueError):
+            target.lookup(missing, target.REVISION)
+        with patch.multiple(target, CONFIG="", MANIFEST=""):
+            self.assertEqual(target.lookup(missing, target.REVISION), "missing")
+            self.assertEqual(
+                target.lookup(self.response, target.REVISION), self.image["imageId"]["imageDigest"])
+            for broken in (
+                {"images": [], "failures": []},
+                {"images": [], "failures": [{"failureCode": "AccessDenied", "imageId": {"imageTag": target.REVISION}}]},
+                {"images": [], "failures": [{"failureCode": "ImageNotFound", "imageId": {"imageTag": "0" * 40}}]},
+                {"images": [self.image] * 2, "failures": []},
+            ):
+                with self.subTest(broken=broken), self.assertRaises(ValueError):
+                    target.lookup(broken, target.REVISION)
+            with self.assertRaises(ValueError):
+                target.lookup(missing, "0" * 40)
+
     def test_partial_or_conflicting_pins(self):
         with patch.object(target, "MANIFEST", ""), self.assertRaises(ValueError):
             target.verify(self.response, target.REVISION)

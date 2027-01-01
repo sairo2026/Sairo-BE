@@ -1,0 +1,1 @@
+src/test/java/com/sairo/be/schema/V13UpgradeTest.java	candidate	정본 DDL의 표·컬럼·외래키 개수는 적용한 마이그레이션 번호에 따라 달라진다
