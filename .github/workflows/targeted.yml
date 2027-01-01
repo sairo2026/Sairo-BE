@@ -136,6 +136,7 @@ jobs:
               com.sairo.be.schema.V9UpgradeTest
           - group: 4
             tests: |
+              com.sairo.be.domain.contract.controller.ContractSliceIntegrationTest
               com.sairo.be.architecture.ApiAccessDeclarationTest
               com.sairo.be.demo.DemoEnvironmentIntegrationTest
               com.sairo.be.demo.service.DemoIdentitySeederDatabaseGuardTest
