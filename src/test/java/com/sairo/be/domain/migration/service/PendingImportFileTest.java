@@ -20,6 +20,31 @@ class PendingImportFileTest {
     assertThat(calls.get()).isOne();
   }
 
+  @Test
+  void aFailureAfterCommitStartedDoesNotProveRollback() {
+    var calls = new AtomicInteger();
+    var file = new PendingImportFile(calls::incrementAndGet);
+    file.beforeCommit(false);
+    file.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
+    assertThat(calls.get()).isZero();
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      ints = {
+        TransactionSynchronization.STATUS_ROLLED_BACK,
+        TransactionSynchronization.STATUS_COMMITTED,
+        TransactionSynchronization.STATUS_UNKNOWN
+      })
+  void aDiscardedObjectIsAlwaysRemoved(int result) {
+    var calls = new AtomicInteger();
+    var file = new PendingImportFile(calls::incrementAndGet);
+    file.discard();
+    file.beforeCommit(false);
+    file.afterCompletion(result);
+    assertThat(calls.get()).isOne();
+  }
+
   @ParameterizedTest
   @ValueSource(
       ints = {
