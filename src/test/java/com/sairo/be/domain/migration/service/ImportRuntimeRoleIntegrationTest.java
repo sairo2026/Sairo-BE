@@ -287,7 +287,7 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
   void 배포하는_색인_SQL은_없는_색인을_모두_다시_만든다() throws Exception {
     rebuild("build-v143.sql", 7, "verify-v143-index.sql");
     rebuild("build-v145.sql", 2, "verify-v145.sql");
-    rebuild("build-v151.sql", 11, "verify-v151.sql");
+    rebuild("build-v151.sql", 15, "verify-v151.sql");
   }
 
   private void rebuild(String script, int expected, String verification) throws Exception {

@@ -73,24 +73,29 @@ AND NOT EXISTS (
 AND has_sequence_privilege('sairo_member_runtime', to_regclass('public.view_preference_id_seq'), 'USAGE')
 AND NOT has_sequence_privilege('sairo_member_runtime', to_regclass('public.view_preference_id_seq'), 'SELECT,UPDATE')
 AND NOT has_sequence_privilege('sairo_operator_runtime', to_regclass('public.view_preference_id_seq'), 'SELECT,UPDATE,USAGE')
-AND EXISTS (
-    SELECT FROM pg_proc p
-    WHERE p.oid = to_regprocedure('public.sairo_recent_record_cleanup()') AND p.prosecdef AND p.proacl IS NOT NULL
-      AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp']
-      AND position('DELETE FROM public.recent_record r' IN p.prosrc) > 0
-      AND position('r.target_type = TG_ARGV[0] AND r.target_id = o.id AND r.office_id = o.office_id' IN p.prosrc) > 0
-      AND NOT EXISTS (SELECT FROM aclexplode(p.proacl) AS acl WHERE acl.grantee = 0)
+AND NOT EXISTS (
+    SELECT FROM (VALUES
+        ('public.sairo_recent_record_cleanup()', 'BEGIN DELETE FROM public.recent_record r USING old_rows o WHERE r.target_type = TG_ARGV[0] AND r.target_id = o.id AND r.office_id = o.office_id; RETURN NULL; END;'),
+        ('public.sairo_recent_record_merge_cleanup()', 'BEGIN DELETE FROM public.recent_record r USING new_rows n WHERE r.target_type = ''CUSTOMER'' AND r.target_id = n.merged_customer_id AND r.office_id = n.office_id; RETURN NULL; END;')
+    ) AS want(name, body)
+    WHERE NOT EXISTS (
+        SELECT FROM pg_proc p
+        WHERE p.oid = to_regprocedure(want.name) AND p.prosecdef AND p.proacl IS NOT NULL
+          AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp']
+          AND btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g')) = want.body
+          AND NOT EXISTS (SELECT FROM aclexplode(p.proacl) AS acl WHERE acl.grantee = 0))
 )
 AND NOT EXISTS (
     SELECT FROM (VALUES
         ('CREATE TRIGGER customer_recent_record_cleanup AFTER DELETE ON public.customer REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION sairo_recent_record_cleanup(''CUSTOMER'')'),
         ('CREATE TRIGGER property_recent_record_cleanup AFTER DELETE ON public.property REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION sairo_recent_record_cleanup(''PROPERTY'')'),
         ('CREATE TRIGGER contract_recent_record_cleanup AFTER DELETE ON public.contract REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION sairo_recent_record_cleanup(''CONTRACT'')'),
-        ('CREATE TRIGGER visit_coordination_recent_record_cleanup AFTER DELETE ON public.visit_coordination REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION sairo_recent_record_cleanup(''VISIT'')')
+        ('CREATE TRIGGER visit_coordination_recent_record_cleanup AFTER DELETE ON public.visit_coordination REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION sairo_recent_record_cleanup(''VISIT'')'),
+        ('CREATE TRIGGER customer_merge_log_recent_record_cleanup AFTER INSERT ON public.customer_merge_log REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION sairo_recent_record_merge_cleanup()')
     ) AS want(definition)
     WHERE NOT EXISTS (
         SELECT FROM pg_trigger t
-        WHERE t.tgfoid = to_regprocedure('public.sairo_recent_record_cleanup()') AND t.tgenabled = 'O'
+        WHERE t.tgfoid IN (to_regprocedure('public.sairo_recent_record_cleanup()'), to_regprocedure('public.sairo_recent_record_merge_cleanup()')) AND t.tgenabled = 'O'
           AND pg_get_triggerdef(t.oid) = want.definition)
 )
 AND NOT EXISTS (
@@ -108,6 +113,8 @@ AND NOT EXISTS (
         ('ix_customer_office_manager_archived', 'CREATE INDEX ix_customer_office_manager_archived ON public.customer USING btree (office_id, managing_membership_id, updated_at DESC, id DESC) WHERE (deleted_at IS NOT NULL)'),
         ('ix_customer_office_manager_created', 'CREATE INDEX ix_customer_office_manager_created ON public.customer USING btree (office_id, managing_membership_id, created_at DESC, id DESC) WHERE (deleted_at IS NULL)'),
         ('ix_customer_office_manager_created_archived', 'CREATE INDEX ix_customer_office_manager_created_archived ON public.customer USING btree (office_id, managing_membership_id, created_at DESC, id DESC) WHERE (deleted_at IS NOT NULL)'),
+        ('ix_visit_schedule_item_office_start_scheduled', 'CREATE INDEX ix_visit_schedule_item_office_start_scheduled ON public.visit_schedule_item USING btree (office_id, scheduled_start_at, id) INCLUDE (coordination_id) WHERE ((result)::text = ''SCHEDULED''::text)'),
+        ('ix_visit_request_office_pending', 'CREATE INDEX ix_visit_request_office_pending ON public.visit_request USING btree (applicant_office_id, submitted_at, id) WHERE ((status)::text = ''PENDING''::text)'),
         ('ix_recent_record_target', 'CREATE INDEX ix_recent_record_target ON public.recent_record USING btree (target_type, target_id)'),
         ('ix_recent_record_member_viewed', 'CREATE INDEX ix_recent_record_member_viewed ON public.recent_record USING btree (membership_id, viewed_at DESC)')
     ) AS want(name, definition)
@@ -115,4 +122,12 @@ AND NOT EXISTS (
         SELECT FROM pg_index i
         WHERE i.indexrelid = to_regclass('public.' || want.name) AND i.indisvalid AND i.indisready
           AND pg_get_indexdef(i.indexrelid) = want.definition)
-);
+)
+AND (SELECT array_agg(pg_get_indexdef(i.indexrelid) ORDER BY pg_get_indexdef(i.indexrelid) COLLATE "C") FROM pg_index i
+     WHERE i.indrelid IN (to_regclass('public.recent_record'), to_regclass('public.view_preference'))) = ARRAY[
+    'CREATE INDEX ix_recent_record_member_viewed ON public.recent_record USING btree (membership_id, viewed_at DESC)',
+    'CREATE INDEX ix_recent_record_target ON public.recent_record USING btree (target_type, target_id)',
+    'CREATE UNIQUE INDEX recent_record_pkey ON public.recent_record USING btree (membership_id, target_type, target_id)',
+    'CREATE UNIQUE INDEX view_preference_membership_id_view_key_key ON public.view_preference USING btree (membership_id, view_key)',
+    'CREATE UNIQUE INDEX view_preference_pkey ON public.view_preference USING btree (id)'
+];

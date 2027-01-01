@@ -1,11 +1,13 @@
 package com.sairo.be.schema;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.RuntimeRoles;
+import jakarta.servlet.http.Cookie;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -59,10 +61,26 @@ class DeployedVerificationIntegrationTest extends CustomerIntegrationTestBase {
           "ALTER TABLE contract DISABLE TRIGGER contract_recent_record_cleanup",
           "ALTER FUNCTION sairo_recent_record_cleanup() SECURITY INVOKER",
           "GRANT EXECUTE ON FUNCTION sairo_recent_record_cleanup() TO PUBLIC",
+          "DROP TRIGGER customer_merge_log_recent_record_cleanup ON customer_merge_log",
+          "ALTER FUNCTION sairo_recent_record_merge_cleanup() SECURITY INVOKER",
+          "GRANT EXECUTE ON FUNCTION sairo_recent_record_merge_cleanup() TO PUBLIC",
+          narrowed("sairo_recent_record_cleanup"),
+          narrowed("sairo_recent_record_merge_cleanup"),
+          "CREATE UNIQUE INDEX one_preference_per_member ON view_preference (membership_id)",
+          "CREATE INDEX extra_recent_record ON recent_record (office_id)",
+          "DROP INDEX ix_visit_schedule_item_office_start_scheduled",
+          "DROP INDEX ix_visit_request_office_pending",
           "DROP INDEX ix_recent_record_target",
           "DROP INDEX ix_customer_office_manager_created_archived");
 
   @Autowired private PlatformTransactionManager transactions;
+
+  private static String narrowed(String function) {
+    return "DO $do$ BEGIN EXECUTE replace(pg_get_functiondef('"
+        + function
+        + "()'::regprocedure), '    RETURN NULL;', '    DELETE FROM public.recent_record WHERE"
+        + " target_id < 0; RETURN NULL;'); END $do$";
+  }
 
   private static String verification() {
     try {
@@ -137,7 +155,9 @@ class DeployedVerificationIntegrationTest extends CustomerIntegrationTestBase {
     long member = owner.membership().getId();
     long customer = insertCustomer(office, member, "지울 고객");
     long left = insertCustomer(office, member, "남는 고객");
+    createProperty(cookieOf(owner), "고객과 번호가 같은 매물", categoryIdOf("APARTMENT"));
     long property = createProperty(cookieOf(owner), "지울 매물", categoryIdOf("APARTMENT"));
+    assertThat(property).isNotEqualTo(customer);
     long contract =
         jdbcTemplate.queryForObject(
             "INSERT INTO contract (office_id, property_id, managing_membership_id, deal_type,"
@@ -185,6 +205,62 @@ class DeployedVerificationIntegrationTest extends CustomerIntegrationTestBase {
                   office + " PROPERTY " + property,
                   other.office().getId() + " CUSTOMER " + customer);
         });
+  }
+
+  @Test
+  void 최근_기록_권한이_없는_서버가_합쳐도_합쳐진_고객의_최근_기록만_모두_지운다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie cookie = cookieOf(owner);
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    long colleague = agent.membership().getId();
+    long kept = insertCustomer(office, member, "남은 고객");
+    long merged = insertCustomer(office, member, "합쳐질 고객");
+    for (long viewer : List.of(member, colleague)) {
+      recent(viewer, office, "CUSTOMER", kept);
+      recent(viewer, office, "CUSTOMER", merged);
+      recent(viewer, office, "PROPERTY", merged);
+    }
+
+    inDeployedSchema(
+        () -> {
+          var roles = new RuntimeRoles(jdbcTemplate);
+          roles.allowEverythingExceptWork(RuntimeRoles.MEMBER);
+          jdbcTemplate.execute("REVOKE ALL ON recent_record FROM " + RuntimeRoles.MEMBER);
+          roles.act(RuntimeRoles.MEMBER);
+          merge(kept, merged, cookie);
+          roles.restore();
+          assertThat(
+                  jdbcTemplate.queryForList(
+                      "SELECT membership_id || ' ' || target_type || ' ' || target_id FROM"
+                          + " recent_record",
+                      String.class))
+              .containsExactlyInAnyOrder(
+                  member + " CUSTOMER " + kept,
+                  member + " PROPERTY " + merged,
+                  colleague + " CUSTOMER " + kept,
+                  colleague + " PROPERTY " + merged);
+        });
+  }
+
+  private void merge(long kept, long merged, Cookie cookie) {
+    try {
+      mockMvc
+          .perform(
+              jsonPostAs(
+                      "/api/customers/merge",
+                      "{\"primaryCustomerId\":"
+                          + kept
+                          + ",\"mergedCustomerId\":"
+                          + merged
+                          + ",\"mergedCustomerVersion\":1,\"conflictResolutionNote\":\"같은 사람\"}",
+                      cookie)
+                  .header("If-Match", "1"))
+          .andExpect(status().isOk());
+    } catch (Exception e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   private void recent(long member, long office, String type, long id) {

@@ -1958,11 +1958,7 @@ public class CustomerReadRepository {
         .param("id", customerId)
         .query(Long.class)
         .optional()
-        .ifPresent(office -> forgetRecent(office, customerId));
-  }
-
-  public void forgetRecent(long officeId, long customerId) {
-    RecentRecords.forget(jdbcClient, "CUSTOMER", officeId, customerId);
+        .ifPresent(office -> RecentRecords.forget(jdbcClient, "CUSTOMER", office, customerId));
   }
 
   public List<DuplicateRow> findDuplicates(long officeId, String name, String phone) {

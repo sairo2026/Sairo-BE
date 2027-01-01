@@ -324,6 +324,7 @@ public class HomeOverviewRepository {
   }
 
   public boolean lockTarget(long officeId, String targetType, long targetId, Long manager) {
+    boolean customer = "CUSTOMER".equals(targetType);
     String sql =
         switch (targetType) {
           case "CUSTOMER" -> "SELECT 1 FROM customer WHERE id = :id AND office_id = :office";
@@ -341,12 +342,12 @@ public class HomeOverviewRepository {
     }
     boolean found =
         jdbcClient
-            .sql(sql + " FOR KEY SHARE")
+            .sql(sql + (customer ? " FOR SHARE" : " FOR KEY SHARE"))
             .params(params)
             .query(Integer.class)
             .optional()
             .isPresent();
-    return found && !("CUSTOMER".equals(targetType) && merged(targetId));
+    return found && !(customer && merged(targetId));
   }
 
   private boolean merged(long customerId) {

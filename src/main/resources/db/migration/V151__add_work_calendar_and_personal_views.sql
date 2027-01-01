@@ -3,7 +3,8 @@ SET LOCAL lock_timeout = '3s';
 DO $$
 DECLARE
     relations text[] := ARRAY[
-        'office', 'office_membership', 'customer', 'property', 'contract', 'visit_coordination'];
+        'office', 'office_membership', 'customer', 'property', 'contract', 'visit_coordination',
+        'customer_merge_log'];
     lead_no integer := 1;
     try_no integer;
     deadline timestamptz := clock_timestamp() + interval '20 seconds';
@@ -88,6 +89,25 @@ CREATE TRIGGER visit_coordination_recent_record_cleanup
     AFTER DELETE ON public.visit_coordination
     REFERENCING OLD TABLE AS old_rows
     FOR EACH STATEMENT EXECUTE FUNCTION public.sairo_recent_record_cleanup('VISIT');
+
+CREATE FUNCTION public.sairo_recent_record_merge_cleanup() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    DELETE FROM public.recent_record r
+    USING new_rows n
+    WHERE r.target_type = 'CUSTOMER' AND r.target_id = n.merged_customer_id AND r.office_id = n.office_id;
+    RETURN NULL;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.sairo_recent_record_merge_cleanup() FROM PUBLIC;
+
+CREATE TRIGGER customer_merge_log_recent_record_cleanup
+    AFTER INSERT ON public.customer_merge_log
+    REFERENCING NEW TABLE AS new_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION public.sairo_recent_record_merge_cleanup();
 
 DO $$
 BEGIN
@@ -231,6 +251,28 @@ BEGIN
               AND indisvalid
         ) THEN
             RAISE EXCEPTION 'ix_customer_office_manager_created_archived index is not valid';
+        END IF;
+        IF to_regclass('public.ix_visit_schedule_item_office_start_scheduled') IS NULL THEN
+            CREATE INDEX ix_visit_schedule_item_office_start_scheduled ON visit_schedule_item (office_id, scheduled_start_at, id)
+                INCLUDE (coordination_id) WHERE result = 'SCHEDULED';
+        ELSIF NOT EXISTS (
+            SELECT 1 FROM pg_index
+            WHERE indexrelid = 'public.ix_visit_schedule_item_office_start_scheduled'::regclass
+              AND indrelid = 'public.visit_schedule_item'::regclass
+              AND indisvalid
+        ) THEN
+            RAISE EXCEPTION 'ix_visit_schedule_item_office_start_scheduled index is not valid';
+        END IF;
+        IF to_regclass('public.ix_visit_request_office_pending') IS NULL THEN
+            CREATE INDEX ix_visit_request_office_pending ON visit_request (applicant_office_id, submitted_at, id)
+                WHERE status = 'PENDING';
+        ELSIF NOT EXISTS (
+            SELECT 1 FROM pg_index
+            WHERE indexrelid = 'public.ix_visit_request_office_pending'::regclass
+              AND indrelid = 'public.visit_request'::regclass
+              AND indisvalid
+        ) THEN
+            RAISE EXCEPTION 'ix_visit_request_office_pending index is not valid';
         END IF;
     END IF;
 END;

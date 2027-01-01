@@ -116,7 +116,6 @@ public class CustomerMergeService {
     CustomerMergeLog log =
         mergeLogRepository.saveAndFlush(
             CustomerMergeLog.record(primaryId, mergedId, principal.membershipId(), note));
-    readRepository.forgetRecent(principal.officeId(), mergedId);
     return new CustomerMergeResponse(
         primaryId,
         mergedId,
