@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Profile("!migrate")
@@ -44,7 +45,7 @@ public class CustomerTimelineService {
     this.displayNames = displayNames;
   }
 
-  @Transactional(readOnly = true)
+  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public CustomerTimelineResponse timeline(
       StaffPrincipal principal, Long customerId, List<String> types, String cursor, int size) {
     long officeId = principal.officeId();
