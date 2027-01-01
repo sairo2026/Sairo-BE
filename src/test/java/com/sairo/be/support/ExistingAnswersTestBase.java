@@ -59,6 +59,7 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
           "route GET /api/home/overview",
           "route GET /api/quick-records",
           "route GET /api/quick-records/customer-defaults",
+          "route GET /api/tasks/open",
           "route GET /api/tasks/{taskId}",
           "route GET /api/view-preferences",
           "route GET /api/view-preferences/{key}",

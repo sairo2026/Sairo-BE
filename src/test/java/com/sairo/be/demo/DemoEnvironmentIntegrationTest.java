@@ -400,10 +400,20 @@ class DemoEnvironmentIntegrationTest {
             + " '전화', 'CONSENT', '상담', 12, ?, now())",
         gaonBefore,
         member);
+    jdbcTemplate.update(
+        "INSERT INTO work_delegation (office_id, from_membership_id, to_membership_id, return_on,"
+            + " created_by_membership_id, created_at) SELECT office_id, min(id), max(id),"
+            + " current_date + 7, min(id), now() FROM office_membership WHERE office_id = ? GROUP"
+            + " BY office_id",
+        gaonBefore);
 
     assertThat(seedService.run(true)).isEqualTo(DemoSeedService.Outcome.RESET_AND_SEEDED);
     for (String table :
-        List.of("recent_record", "view_preference", "office_customer_intake_default")) {
+        List.of(
+            "recent_record",
+            "view_preference",
+            "office_customer_intake_default",
+            "work_delegation")) {
       assertThat(
               jdbcTemplate.queryForObject(
                   "SELECT count(*) FROM " + table + " WHERE office_id = ?", Long.class, gaonBefore))

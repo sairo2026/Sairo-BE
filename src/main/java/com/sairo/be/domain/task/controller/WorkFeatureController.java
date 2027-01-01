@@ -3,6 +3,7 @@ package com.sairo.be.domain.task.controller;
 import com.sairo.be.domain.task.dto.response.WorkFeaturesResponse;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
+import com.sairo.be.global.support.WorkHandoffSwitch;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Value;
@@ -19,15 +20,21 @@ public class WorkFeatureController {
   private final boolean quickRecordEnabled;
   private final boolean unclassifiedPropertyEnabled;
   private final boolean inquiryEnabled;
+  private final boolean taskCreateRetry;
+  private final WorkHandoffSwitch handoff;
 
   public WorkFeatureController(
       @Value("${sairo.quick-record.enabled:false}") boolean quickRecordEnabled,
       @Value("${sairo.quick-record.unclassified-property-enabled:false}")
           boolean unclassifiedPropertyEnabled,
-      @Value("${sairo.customer.inquiry-enabled:false}") boolean inquiryEnabled) {
+      @Value("${sairo.customer.inquiry-enabled:false}") boolean inquiryEnabled,
+      @Value("${sairo.task.create-retry-enabled:false}") boolean taskCreateRetry,
+      WorkHandoffSwitch handoff) {
     this.quickRecordEnabled = quickRecordEnabled;
     this.unclassifiedPropertyEnabled = unclassifiedPropertyEnabled;
     this.inquiryEnabled = inquiryEnabled;
+    this.taskCreateRetry = taskCreateRetry;
+    this.handoff = handoff;
   }
 
   @Operation(summary = "업무 기능 제공 여부", description = "true인 기능만 화면에 보인다. 권한은 각 API가 따로 검사한다.")
@@ -40,8 +47,8 @@ public class WorkFeatureController {
         true,
         true,
         true,
-        false,
-        false,
+        true,
+        handoff.enabled(),
         inquiryEnabled,
         false,
         quickRecordEnabled && unclassifiedPropertyEnabled,
@@ -58,8 +65,8 @@ public class WorkFeatureController {
         false,
         false,
         false,
-        false,
-        false,
+        handoff.enabled(),
+        taskCreateRetry,
         "ALL");
   }
 }

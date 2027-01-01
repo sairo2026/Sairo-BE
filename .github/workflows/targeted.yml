@@ -73,6 +73,17 @@ jobs:
             com.sairo.be.domain.migration.*Revert*
             com.sairo.be.domain.migration.*Rollback*
             com.sairo.be.global.config.OpenApi*
+            com.sairo.be.global.config.MigrateProfile*
+            com.sairo.be.global.error.ErrorCode*
+            com.sairo.be.domain.office.controller.Membership*
+            com.sairo.be.domain.office.controller.OfficeMember*
+            com.sairo.be.domain.office.service.*
+            com.sairo.be.domain.visit.controller.VisitCoordination*
+            com.sairo.be.domain.visit.service.*Manager*
+            com.sairo.be.domain.visit.service.*Handover*
+            com.sairo.be.domain.contract.controller.ContractRe*
+            com.sairo.be.domain.contract.controller.ContractChange*
+            com.sairo.be.domain.contract.controller.ContractAccess*
             com.sairo.be.global.security.access.*
         run: |
           set -euo pipefail

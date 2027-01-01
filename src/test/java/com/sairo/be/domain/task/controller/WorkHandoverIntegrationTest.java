@@ -388,6 +388,134 @@ class WorkHandoverIntegrationTest extends PropertyIntegrationTestBase {
   }
 
   @Test
+  void 구성원_상세의_직접_만든_업무_건수는_인계_미리보기와_같고_상한에서_끊긴다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff from = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long officeId = owner.office().getId();
+    long fromId = from.membership().getId();
+    insertTask(officeId, fromId, "TODO", "MANUAL");
+    insertTask(officeId, fromId, "TODO", "MANUAL");
+    insertTask(officeId, fromId, "DONE", "MANUAL");
+    insertTask(officeId, fromId, "TODO", "VISIT");
+    insertTask(officeId, owner.membership().getId(), "TODO", "MANUAL");
+
+    mockMvc
+        .perform(authedGet("/api/memberships/" + fromId, cookieOf(owner)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.assignedCounts.tasks").value(3))
+        .andExpect(jsonPath("$.assignedCounts.manualTasks").value(2))
+        .andExpect(jsonPath("$.assignedCounts.manualTasksCapped").value(false));
+    mockMvc
+        .perform(
+            authedGet("/api/work/handover/preview?fromMembershipId=" + fromId, cookieOf(owner)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.kinds[2].targetType").value("TASK"))
+        .andExpect(jsonPath("$.kinds[2].count").value(2));
+
+    jdbcTemplate.update(
+        "INSERT INTO task (office_id, title, assignee_membership_id, due_date) SELECT ?, '전화',"
+            + " ?, current_date FROM generate_series(1, 999)",
+        officeId,
+        fromId);
+    mockMvc
+        .perform(authedGet("/api/memberships/" + fromId, cookieOf(owner)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.assignedCounts.manualTasks").value(1000))
+        .andExpect(jsonPath("$.assignedCounts.manualTasksCapped").value(true));
+  }
+
+  @Test
+  void 재배정이_409면_막힌_항목의_종류와_번호를_모두_알리고_아무것도_바꾸지_않는다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff b = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long officeId = owner.office().getId();
+    long ownerId = owner.membership().getId();
+    long task = insertTask(officeId, ownerId, "TODO", "MANUAL");
+    long stale = insertCustomer(officeId, ownerId, "비공개 이름");
+    long archived = insertCustomer(officeId, ownerId, "보관 이름");
+    long archivedVersion = version("customer", archived);
+    jdbcTemplate.update("UPDATE customer SET deleted_at = now() WHERE id = ?", archived);
+    String items =
+        "{\"toMembershipId\":%d,\"items\":[{\"targetType\":\"TASK\",\"targetId\":%d,\"version\":%d},"
+            + "{\"targetType\":\"CUSTOMER\",\"targetId\":%d,\"version\":%d},"
+            + "{\"targetType\":\"CUSTOMER\",\"targetId\":%d,\"version\":%d}]}";
+
+    JsonNode refused =
+        AuthFlowSupport.json(
+            post(
+                    "/api/work/reassign",
+                    items.formatted(
+                        b.membership().getId(),
+                        task,
+                        version("task", task),
+                        stale,
+                        version("customer", stale) + 5,
+                        archived,
+                        archivedVersion),
+                    cookieOf(owner),
+                    "conflicts")
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("VERSION_CONFLICT"))
+                .andExpect(jsonPath("$.currentVersion").value(version("customer", stale)))
+                .andExpect(jsonPath("$.conflicts.length()").value(2))
+                .andExpect(jsonPath("$.conflicts[0].targetType").value("CUSTOMER"))
+                .andExpect(jsonPath("$.conflicts[0].targetId").value(stale))
+                .andExpect(jsonPath("$.conflicts[0].code").value("VERSION_CONFLICT"))
+                .andExpect(jsonPath("$.conflicts[1].targetId").value(archived))
+                .andExpect(jsonPath("$.conflicts[1].code").value("CUSTOMER_ARCHIVED"))
+                .andExpect(jsonPath("$.hiddenConflictCount").value(0))
+                .andReturn());
+
+    assertThat(refused.toString()).doesNotContain("이름", "전화");
+    assertThat(managerOf("task", "assignee_membership_id", task)).isEqualTo(ownerId);
+  }
+
+  @Test
+  void 재배정할_권한이_없는_항목의_충돌은_번호_없이_건수로만_알린다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff caller = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long officeId = owner.office().getId();
+    long own = insertCustomer(officeId, caller.membership().getId(), "내 고객");
+    long hidden = insertCustomer(officeId, owner.membership().getId(), "남의 고객");
+
+    post(
+            "/api/work/reassign",
+            "{\"toMembershipId\":%d,\"items\":[{\"targetType\":\"CUSTOMER\",\"targetId\":%d,\"version\":%d},{\"targetType\":\"CUSTOMER\",\"targetId\":%d,\"version\":%d}]}"
+                .formatted(
+                    owner.membership().getId(),
+                    own,
+                    version("customer", own) + 5,
+                    hidden,
+                    version("customer", hidden) + 5),
+            cookieOf(caller),
+            null)
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.conflicts.length()").value(1))
+        .andExpect(jsonPath("$.conflicts[0].targetId").value(own))
+        .andExpect(jsonPath("$.hiddenConflictCount").value(1));
+  }
+
+  @Test
+  void 공유한_업무의_담당_이력은_참여하지_않은_직원에게_없는_업무로_답한다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff participant = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    TestData.Staff outsider = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long task = insertTask(owner.office().getId(), owner.membership().getId(), "TODO", "MANUAL");
+    String history = "/api/work/history?targetType=TASK&targetId=" + task;
+    mockMvc.perform(authedGet(history, cookieOf(outsider))).andExpect(status().isOk());
+    putShares(
+            "/api/work/shares/TASK/" + task,
+            cookieOf(owner),
+            List.of(),
+            List.of(participant.membership().getId()))
+        .andExpect(status().isOk());
+
+    mockMvc.perform(authedGet(history, cookieOf(outsider))).andExpect(status().isNotFound());
+    mockMvc.perform(authedGet(history, cookieOf(participant))).andExpect(status().isOk());
+    mockMvc.perform(authedGet(history, cookieOf(owner))).andExpect(status().isOk());
+  }
+
+  @Test
   void 자동_생성_업무와_보관_고객은_재배정할_수_없다() throws Exception {
     TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
     TestData.Staff b = staffIn(owner.office(), OfficeMembershipRole.AGENT);

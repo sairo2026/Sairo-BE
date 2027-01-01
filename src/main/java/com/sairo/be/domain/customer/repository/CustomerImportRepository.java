@@ -238,6 +238,9 @@ public class CustomerImportRepository {
                 + " OR EXISTS (SELECT 1 FROM quick_record WHERE customer_id = c.id)"
                 + " OR EXISTS (SELECT 1 FROM work_share w WHERE w.office_id = c.office_id"
                 + " AND w.target_type = 'CUSTOMER' AND w.target_id = c.id)"
+                + " OR EXISTS (SELECT 1 FROM work_delegation d JOIN work_delegation_item i"
+                + " ON i.delegation_id = d.id WHERE d.office_id = c.office_id"
+                + " AND i.target_type = 'CUSTOMER' AND i.target_id = c.id)"
                 + " FROM customer c WHERE c.id = :id AND c.office_id = :officeId")
         .param("id", customerId)
         .param("officeId", officeId)

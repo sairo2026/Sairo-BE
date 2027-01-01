@@ -24,7 +24,9 @@ import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.IdempotentRequests;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.TimeRules;
+import com.sairo.be.global.support.WorkAssignmentEvents;
 import java.time.Instant;
 import java.util.List;
 import org.springframework.context.annotation.Profile;
@@ -43,14 +45,20 @@ public class ContractCommandService {
   private final OfficeConsentRestriction consentRestriction;
 
   private final IdempotentRequests idempotentRequests;
+  private final OfficeMembershipLock officeLock;
+  private final WorkAssignmentEvents assignmentEvents;
 
   public ContractCommandService(
       ContractRepository contracts,
       ContractPartyRepository parties,
       ContractSupport support,
       OfficeConsentRestriction consentRestriction,
-      IdempotentRequests idempotentRequests) {
+      IdempotentRequests idempotentRequests,
+      OfficeMembershipLock officeLock,
+      WorkAssignmentEvents assignmentEvents) {
     this.idempotentRequests = idempotentRequests;
+    this.officeLock = officeLock;
+    this.assignmentEvents = assignmentEvents;
     this.contracts = contracts;
     this.parties = parties;
     this.support = support;
@@ -133,12 +141,24 @@ public class ContractCommandService {
           principal.officeId(), contractId, PartySide.BUYER_TENANT, parsed.buyers(), now);
     }
     contracts.updateValues(contractId, parsed.values(), null, now);
+    if (!parsed.values().managingMembershipId().equals(row.values().managingMembershipId())) {
+      assignmentEvents.recordAssignment(
+          principal.officeId(),
+          "CONTRACT",
+          contractId,
+          "ASSIGN",
+          row.values().managingMembershipId(),
+          parsed.values().managingMembershipId(),
+          principal.membershipId(),
+          now);
+    }
     contracts.refreshPartySnapshot(contractId);
     return state(reload(principal, contractId));
   }
 
   @Transactional
   public void deleteDraft(StaffPrincipal principal, Long contractId) {
+    officeLock.lockShared(principal.officeId());
     ContractRow row = support.lock(principal.officeId(), contractId);
     ContractSupport.requireDraft(row);
     contracts.delete(contractId);

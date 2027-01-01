@@ -14,7 +14,8 @@ public final class RuntimeRoles {
 
   public static final String MEMBER = "sairo_member_runtime";
   public static final String OPERATOR = "sairo_operator_runtime";
-  private static final List<String> WORK = List.of("apply-v151.sql", "apply-v152.sql");
+  private static final List<String> WORK =
+      List.of("apply-v151.sql", "apply-v152.sql", "apply-v153.sql");
   private static final Path DEPLOYED = Path.of("deploy/db-runtime");
 
   private final JdbcTemplate jdbcTemplate;

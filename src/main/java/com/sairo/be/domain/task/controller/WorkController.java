@@ -57,7 +57,8 @@ public class WorkController {
       summary = "고객·매물·업무 일괄 재배정",
       description =
           "items(targetType CUSTOMER·PROPERTY·TASK, targetId, version) 최대 100건을 toMembershipId에게 한"
-              + " 번에 배정한다. 한 건이라도 실패하면 아무것도 바뀌지 않는다. version이 다르면 409(VERSION_CONFLICT), 고객·매물은 승인된"
+              + " 번에 배정한다. 한 건이라도 실패하면 아무것도 바뀌지 않는다. version이 다르면 409(VERSION_CONFLICT)다."
+              + " 409에는 막힌 항목의 종류·번호·코드(conflicts)와 볼 수 없어 뺀 항목 수(hiddenConflictCount)가 붙는다. 고객·매물은 승인된"
               + " 대표·중개사에게만 배정할 수 있다. 자동 생성 업무는 403(AUTO_TASK_IMMUTABLE)이다. Idempotency-Key를 보내면 같은"
               + " 키의 재요청은 첫 응답을 돌려준다.")
   @PostMapping("/work/reassign")

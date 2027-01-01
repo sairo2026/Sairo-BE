@@ -8,7 +8,9 @@ import org.springframework.test.context.TestPropertySource;
     properties = {
       "sairo.customer.inquiry-enabled=false",
       "sairo.quick-record.enabled=false",
-      "sairo.quick-record.unclassified-property-enabled=false"
+      "sairo.quick-record.unclassified-property-enabled=false",
+      "sairo.task.create-retry-enabled=false",
+      "sairo.work.handoff-enabled=false"
     })
 class ExistingAnswersClosedIntegrationTest extends ExistingAnswersTestBase {
 

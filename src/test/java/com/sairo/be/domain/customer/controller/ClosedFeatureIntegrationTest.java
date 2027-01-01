@@ -12,6 +12,7 @@ import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -27,6 +28,8 @@ class ClosedFeatureIntegrationTest extends CustomerIntegrationTestBase {
   static void closeFeatures(DynamicPropertyRegistry registry) {
     registry.add("sairo.customer.inquiry-enabled", () -> "false");
     registry.add("sairo.quick-record.unclassified-property-enabled", () -> "false");
+    registry.add("sairo.task.create-retry-enabled", () -> "false");
+    registry.add("sairo.work.handoff-enabled", () -> "false");
   }
 
   @BeforeEach
@@ -62,7 +65,7 @@ class ClosedFeatureIntegrationTest extends CustomerIntegrationTestBase {
         .andExpect(jsonPath("$.openTasks").value(false))
         .andExpect(jsonPath("$.workDelegation").value(false))
         .andExpect(jsonPath("$.taskCreateRetry").value(false))
-        .andExpect(jsonPath("$.handoverPreview").value(false))
+        .andExpect(jsonPath("$.handoverPreview").value(true))
         .andExpect(jsonPath("$.quickRecords").value(true));
     assertError(
         mockMvc.perform(jsonPostAs(url + "/inquiries", "{\"role\":\"DEMAND\"}", cookie)),
@@ -106,5 +109,95 @@ class ClosedFeatureIntegrationTest extends CustomerIntegrationTestBase {
                 cookie))
         .andExpect(status().isCreated())
         .andExpect(jsonPath("$.unclassified").value(false));
+  }
+
+  private long openTask(long assignee) {
+    long task =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO task (office_id, title, assignee_membership_id, due_date) VALUES (?,"
+                + " '맡을 업무', ?, '2027-01-05') RETURNING id",
+            Long.class,
+            owner.office().getId(),
+            assignee);
+    jdbcTemplate.update(
+        "INSERT INTO open_task (task_id, office_id, opened_by_membership_id, opened_at) VALUES"
+            + " (?, ?, ?, now())",
+        task,
+        owner.office().getId(),
+        assignee);
+    return task;
+  }
+
+  @Test
+  void 업무_넘기기가_닫혀_있으면_나눠_맡기와_휴가_위임을_막고_올린_업무는_내릴_수_있다() throws Exception {
+    long member = owner.membership().getId();
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long waiting = openTask(member);
+    long customer = insertCustomer(owner.office().getId(), member, "넘길 고객");
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(
+                "/api/tasks/open", "{\"title\":\"새 업무\",\"dueDate\":\"2027-01-05\"}", cookie)),
+        ErrorCode.FEATURE_NOT_OPEN);
+    for (String action : List.of("open", "take", "put-back")) {
+      assertError(
+          mockMvc.perform(
+              jsonPostAs("/api/tasks/" + waiting + "/" + action, "", cookie)
+                  .header("If-Match", "1")),
+          ErrorCode.FEATURE_NOT_OPEN);
+    }
+    mockMvc
+        .perform(authedGet("/api/tasks/open", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items").isEmpty());
+    mockMvc
+        .perform(authedGet("/api/tasks/" + waiting, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.openTask").doesNotExist());
+    mockMvc
+        .perform(deleteAs("/api/tasks/" + waiting + "/open", cookie).header("If-Match", "1"))
+        .andExpect(status().isOk());
+
+    String transfer =
+        "{\"fromMembershipId\":"
+            + member
+            + ",\"toMembershipId\":"
+            + agent.membership().getId()
+            + ",\"mode\":\"%s\"%s,\"items\":[{\"targetType\":\"CUSTOMER\",\"targetId\":"
+            + customer
+            + ",\"version\":1}]}";
+    String url = "/api/work/handover/transfer";
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(url, transfer.formatted("LEAVE", ",\"returnOn\":\"2099-01-01\""), cookie)),
+        ErrorCode.FEATURE_NOT_OPEN);
+    assertError(
+        mockMvc.perform(jsonPostAs("/api/work/handover/delegations/1/return", "", cookie)),
+        ErrorCode.FEATURE_NOT_OPEN);
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM work_delegation", Long.class))
+        .isZero();
+    mockMvc
+        .perform(jsonPostAs(url, transfer.formatted("TRANSFER", ""), cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.moved").value(1));
+  }
+
+  @Test
+  void 업무_등록_재전송이_닫혀_있으면_같은_키를_다시_보내도_지금처럼_새_업무를_만든다() throws Exception {
+    for (int i = 0; i < 2; i++) {
+      mockMvc
+          .perform(
+              jsonPostAs(
+                      "/api/tasks",
+                      "{\"title\":\"전화하기\",\"dueDate\":\"2027-01-10\",\"assigneeMembershipId\":"
+                          + owner.membership().getId()
+                          + "}",
+                      cookie)
+                  .header("Idempotency-Key", "task-1"))
+          .andExpect(status().isCreated());
+    }
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM task", Long.class)).isEqualTo(2);
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM idempotency_record", Long.class))
+        .isZero();
   }
 }

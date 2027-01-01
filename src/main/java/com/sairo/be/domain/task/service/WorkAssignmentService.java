@@ -3,6 +3,7 @@ package com.sairo.be.domain.task.service;
 import com.sairo.be.domain.customer.service.CustomerInput;
 import com.sairo.be.domain.task.dto.response.WorkResponses.ChangeItem;
 import com.sairo.be.domain.task.dto.response.WorkResponses.ChangeResult;
+import com.sairo.be.domain.task.dto.response.WorkResponses.ConflictItem;
 import com.sairo.be.domain.task.repository.WorkRepository;
 import com.sairo.be.domain.task.repository.WorkRepository.Member;
 import com.sairo.be.domain.task.repository.WorkRepository.Target;
@@ -20,10 +21,13 @@ import com.sairo.be.global.support.WorkAssignmentEvents.Attribution;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.springframework.context.annotation.Profile;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.JsonNode;
@@ -143,13 +147,17 @@ public class WorkAssignmentService {
 
   private void requireAssignmentAuthority(
       StaffPrincipal principal, Member caller, String type, long id, Target target) {
-    if ("OWNER".equals(caller.role()) || principal.membershipId().equals(target.assignee())) {
-      return;
-    }
-    if (!"TASK".equals(type)
-        || repository.sharedTaskDenied(principal.officeId(), id, caller.id())) {
+    if (!mayAssign(principal, caller, type, id, target)) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
+  }
+
+  private boolean mayAssign(
+      StaffPrincipal principal, Member caller, String type, long id, Target target) {
+    return "OWNER".equals(caller.role())
+        || principal.membershipId().equals(target.assignee())
+        || ("TASK".equals(type)
+            && !repository.sharedTaskDenied(principal.officeId(), id, caller.id()));
   }
 
   private ChangeResult doReassign(
@@ -166,14 +174,21 @@ public class WorkAssignmentService {
     Instant now = clock.instant();
     List<ChangeItem> result = new ArrayList<>();
     int changed = 0;
-    for (Ref ref : items) {
-      Target target = lockUsable(principal, ref);
+    for (int i = 0; i < items.size(); i++) {
+      Ref ref = items.get(i);
+      Target target;
+      try {
+        target = lockUsable(principal, ref);
+      } catch (BusinessException e) {
+        throw withConflicts(principal, caller, items.subList(i, items.size()), e);
+      }
       requireAssignmentAuthority(principal, caller, ref.type(), ref.id(), target);
       if (to.equals(target.assignee())) {
         result.add(item(ref, target.assignee(), to, target.version(), false));
         continue;
       }
       repository.setAssignee(principal.officeId(), ref.type(), ref.id(), to, now);
+      repository.endOpen(ref.type(), ref.id());
       events.recordAssignment(
           principal.officeId(),
           ref.type(),
@@ -190,6 +205,44 @@ public class WorkAssignmentService {
       notify(principal, to, ASSIGNED_MESSAGE);
     }
     return new ChangeResult(changed, items.size() - changed, result);
+  }
+
+  private BusinessException withConflicts(
+      StaffPrincipal principal, Member caller, List<Ref> items, BusinessException first) {
+    if (!isConflict(first)) {
+      return first;
+    }
+    List<ConflictItem> found = new ArrayList<>();
+    int hidden = 0;
+    for (Ref ref : items) {
+      try {
+        lockUsable(principal, ref);
+      } catch (BusinessException e) {
+        if (!isConflict(e)) {
+          continue;
+        }
+        if (repository
+            .lock(principal.officeId(), ref.type(), ref.id())
+            .filter(target -> mayAssign(principal, caller, ref.type(), ref.id(), target))
+            .isPresent()) {
+          found.add(conflict(ref, e));
+        } else {
+          hidden++;
+        }
+      }
+    }
+    Map<String, Object> details = new LinkedHashMap<>(first.getDetails());
+    details.put("conflicts", found);
+    details.put("hiddenConflictCount", hidden);
+    return BusinessException.withDetails(first.getErrorCode(), details);
+  }
+
+  private static boolean isConflict(BusinessException e) {
+    return e.getErrorCode().getStatus() == HttpStatus.CONFLICT;
+  }
+
+  private static ConflictItem conflict(Ref ref, BusinessException e) {
+    return new ConflictItem(ref.type(), ref.id(), e.getErrorCode().name());
   }
 
   private ChangeResult doRecall(StaffPrincipal principal, Member caller, List<Ref> items) {
@@ -212,6 +265,7 @@ public class WorkAssignmentService {
       }
       Long destination = recallDestination(principal, ref, attribution, target);
       repository.setAssignee(principal.officeId(), ref.type(), ref.id(), destination, now);
+      repository.endOpen(ref.type(), ref.id());
       events.recordAssignment(
           principal.officeId(),
           ref.type(),
@@ -266,6 +320,7 @@ public class WorkAssignmentService {
     }
     Instant now = clock.instant();
     repository.setAssignee(principal.officeId(), "TASK", taskId, principal.membershipId(), now);
+    repository.endOpen("TASK", taskId);
     events.recordAssignment(
         principal.officeId(),
         "TASK",

@@ -15,18 +15,29 @@ final class WorkInput {
   static final int ITEM_LIMIT = 100;
   static final int MEMBER_LIMIT = 20;
   static final List<String> TYPES = List.of("CUSTOMER", "PROPERTY", "TASK");
-  static final List<String> LOCK_ORDER = List.of("TASK", "CUSTOMER", "PROPERTY");
+  static final List<String> HANDOVER_TYPES =
+      List.of("CUSTOMER", "PROPERTY", "TASK", "CONTRACT", "VISIT");
+  static final List<String> LOCK_ORDER =
+      List.of("VISIT", "TASK", "CUSTOMER", "PROPERTY", "CONTRACT");
   private static final Set<String> ITEM_KEYS = Set.of("targetType", "targetId", "version");
 
   record Ref(String type, long id, Long version) {}
 
+  static final Comparator<Ref> LOCKING =
+      Comparator.comparingInt((Ref ref) -> LOCK_ORDER.indexOf(ref.type()))
+          .thenComparingLong(Ref::id);
+
   private WorkInput() {}
 
   static String type(String raw) {
+    return type(raw, TYPES);
+  }
+
+  static String type(String raw, List<String> allowed) {
     String value = raw == null ? "" : raw.strip().toUpperCase(java.util.Locale.ROOT);
-    if (!TYPES.contains(value)) {
+    if (!allowed.contains(value)) {
       throw CustomerInput.invalid(
-          "targetType", FieldErrorCode.NOT_ALLOWED, "CUSTOMER, PROPERTY, TASK 중 하나여야 합니다.");
+          "targetType", FieldErrorCode.NOT_ALLOWED, String.join(", ", allowed) + " 중 하나여야 합니다.");
     }
     return value;
   }
@@ -51,6 +62,10 @@ final class WorkInput {
   }
 
   static List<Ref> items(JsonNode body, boolean withVersion) {
+    return items(body, withVersion, TYPES);
+  }
+
+  static List<Ref> items(JsonNode body, boolean withVersion, List<String> allowed) {
     if (CustomerInput.isNull(body, "items")) {
       throw CustomerInput.invalid("items", FieldErrorCode.REQUIRED, "필수 입력입니다.");
     }
@@ -68,7 +83,7 @@ final class WorkInput {
       if (typeNode == null || !typeNode.isString()) {
         throw CustomerInput.invalid("items.targetType", FieldErrorCode.REQUIRED, "문자열이어야 합니다.");
       }
-      String type = type(typeNode.asString());
+      String type = type(typeNode.asString(), allowed);
       Long id = CustomerInput.requiredLong(item, "targetId");
       Long version = withVersion ? CustomerInput.requiredLong(item, "version") : null;
       if (!seen.add(type + ":" + id)) {
@@ -76,9 +91,7 @@ final class WorkInput {
       }
       refs.add(new Ref(type, id, version));
     }
-    refs.sort(
-        Comparator.comparingInt((Ref ref) -> LOCK_ORDER.indexOf(ref.type()))
-            .thenComparingLong(Ref::id));
+    refs.sort(LOCKING);
     return refs;
   }
 
