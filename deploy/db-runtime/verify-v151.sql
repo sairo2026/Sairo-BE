@@ -31,7 +31,8 @@ AND NOT EXISTS (
         ('view_preference', 'FOREIGN KEY (membership_id, office_id) REFERENCES office_membership(id, office_id)')
     ) AS want(relation, definition)
     FULL JOIN (
-        SELECT c.conrelid::regclass::text AS relation, pg_get_constraintdef(c.oid) AS definition
+        SELECT c.conrelid::regclass::text AS relation, regexp_replace(regexp_replace(pg_get_constraintdef(c.oid), '\((''[^'']*''::character varying)\)::text', '\1', 'g'),
+    'ANY \(ARRAY\[([^]]*)\]\)', 'ANY ((ARRAY[\1])::text[])', 'g') AS definition
         FROM pg_constraint c
         WHERE c.conrelid IN (to_regclass('public.recent_record'), to_regclass('public.view_preference'))
           AND c.contype IN ('p', 'u', 'f', 'c', 'x') AND c.convalidated

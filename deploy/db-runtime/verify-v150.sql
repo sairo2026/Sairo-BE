@@ -17,7 +17,7 @@ AND NOT EXISTS (
     WHERE attrelid = to_regclass('public.contract_notice_timing') AND attnum > 0 AND NOT attisdropped
       AND (atthasdef OR attidentity <> '' OR attgenerated <> '')
 )
-AND (SELECT array_agg(pg_get_constraintdef(oid) ORDER BY pg_get_constraintdef(oid) COLLATE "C")
+AND (SELECT array_agg(found.definition ORDER BY found.definition COLLATE "C")
             = (SELECT array_agg(definition ORDER BY definition COLLATE "C") FROM (VALUES
                 ('PRIMARY KEY (office_id, notice_kind)'),
                 ('FOREIGN KEY (office_id) REFERENCES office(id) ON DELETE CASCADE'),
@@ -26,8 +26,10 @@ AND (SELECT array_agg(pg_get_constraintdef(oid) ORDER BY pg_get_constraintdef(oi
                 ('CHECK ((((notice_kind)::text <> ''LEASE_EXPIRY''::text) OR (lead_days IS NULL)))'),
                 ('CHECK (((lead_days IS NULL) OR ((cardinality(lead_days) <= 6) AND (array_position(lead_days, NULL::smallint) IS NULL) AND (1 <= ALL (lead_days)) AND (90 >= ALL (lead_days)))))')
             ) AS want(definition))
-     FROM pg_constraint
-     WHERE conrelid = to_regclass('public.contract_notice_timing') AND contype <> 'n')
+     FROM (SELECT regexp_replace(regexp_replace(pg_get_constraintdef(oid), '\((''[^'']*''::character varying)\)::text', '\1', 'g'),
+    'ANY \(ARRAY\[([^]]*)\]\)', 'ANY ((ARRAY[\1])::text[])', 'g') AS definition
+           FROM pg_constraint
+           WHERE conrelid = to_regclass('public.contract_notice_timing') AND contype <> 'n') AS found)
 AND NOT EXISTS (
     SELECT FROM (VALUES
         ('task', 'auto_completed_at', 'timestamp with time zone'),
@@ -48,7 +50,8 @@ AND NOT EXISTS (
             'ck_contract_status_history_change_origin CHECK (((change_origin)::text = ''AUTO''::text))'])
     ) AS want(relation, columns, definitions)
     WHERE (SELECT array_agg(c.conname::text || ' ' || CASE WHEN c.conname = 'task_check' THEN pg_get_constraintdef(c.oid)
-                                ELSE regexp_replace(pg_get_constraintdef(c.oid), ' NOT VALID$', '') END
+                                ELSE regexp_replace(regexp_replace(regexp_replace(pg_get_constraintdef(c.oid), ' NOT VALID$', ''), '\((''[^'']*''::character varying)\)::text', '\1', 'g'),
+    'ANY \(ARRAY\[([^]]*)\]\)', 'ANY ((ARRAY[\1])::text[])', 'g') END
                             ORDER BY c.conname::text COLLATE "C")
            FROM pg_constraint c
            WHERE c.conrelid = to_regclass('public.' || want.relation) AND c.contype <> 'n'
