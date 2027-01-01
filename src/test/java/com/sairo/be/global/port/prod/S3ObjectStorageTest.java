@@ -75,7 +75,7 @@ class S3ObjectStorageTest {
   }
 
   @Test
-  void 파일_저장은_정리_예약_시간보다_짧게_끝낸다() {
+  void 파일_저장은_잠금을_오래_잡지_않게_60초에서_끊는다() {
     S3Client client = mock(S3Client.class);
     new S3ObjectStorage(client, mock(S3Presigner.class), "synthetic")
         .put("a", new byte[] {1}, "image/png");
@@ -83,7 +83,7 @@ class S3ObjectStorageTest {
     var request = ArgumentCaptor.forClass(PutObjectRequest.class);
     verify(client).putObject(request.capture(), any(RequestBody.class));
     assertThat(request.getValue().overrideConfiguration().orElseThrow().apiCallTimeout())
-        .hasValue(Duration.ofMinutes(10));
+        .hasValue(Duration.ofSeconds(60));
   }
 
   @Test
