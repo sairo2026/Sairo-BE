@@ -114,4 +114,106 @@ class TaskSliceIntegrationTest extends CustomerIntegrationTestBase {
         "cursor",
         "INVALID_FORMAT");
   }
+
+  @Test
+  void 중요도_순서는_높은_것부터_기한순으로_쪽을_넘겨_한_번씩_읽는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    tasks(owner, 60);
+    List<Long> due = all("dueDate,asc", cookie);
+    jdbcTemplate.update("UPDATE task SET importance = 1 + id % 3");
+    List<Long> expected = new ArrayList<>();
+    for (int level = 1; level <= 3; level++) {
+      List<Long> same =
+          jdbcTemplate.queryForList("SELECT id FROM task WHERE importance = ?", Long.class, level);
+      due.stream().filter(same::contains).forEach(expected::add);
+    }
+
+    assertThat(all("importance,desc", cookie)).hasSize(60).containsExactlyElementsOf(expected);
+    for (String body :
+        List.of(
+            "{\"criteria\":{},\"sort\":\"importance,asc\"}",
+            "{\"criteria\":{},\"sort\":\"importance\"}")) {
+      assertFieldError(mockMvc.perform(jsonPostAs(URL, body, cookie)), "sort", "NOT_ALLOWED");
+    }
+    for (String cursor : List.of("A.2027-01-01.0.1", "I4.2027-01-01.0.1", "I.2027-01-01.0.1")) {
+      assertFieldError(
+          mockMvc.perform(
+              jsonPostAs(
+                  URL,
+                  "{\"criteria\":{},\"sort\":\"importance,desc\",\"cursor\":\"" + cursor + "\"}",
+                  cookie)),
+          "cursor",
+          "INVALID_FORMAT");
+    }
+  }
+
+  @Test
+  void 중요도는_보통이_기본이고_자동_업무도_바꿀_수_있으며_보내지_않으면_그대로다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    String body =
+        "{\"title\":\"업무\",\"dueDate\":\"2027-01-05\",\"assigneeMembershipId\":"
+            + owner.membership().getId()
+            + "%s}";
+    mockMvc
+        .perform(jsonPostAs("/api/tasks", body.formatted(""), cookie))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.importance").value("NORMAL"));
+    mockMvc
+        .perform(jsonPostAs("/api/tasks", body.formatted(",\"importance\":\"LOW\""), cookie))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.importance").value("LOW"));
+    assertFieldError(
+        mockMvc.perform(
+            jsonPostAs("/api/tasks", body.formatted(",\"importance\":\"URGENT\""), cookie)),
+        "importance",
+        "NOT_ALLOWED");
+    long automatic =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO task (office_id, title, assignee_membership_id, due_date, source_type,"
+                + " source_id) VALUES (?, '자동', ?, '2027-01-05', 'CONTRACT_BALANCE', 1) RETURNING"
+                + " id",
+            Long.class,
+            owner.office().getId(),
+            owner.membership().getId());
+    String url = "/api/tasks/" + automatic;
+    mockMvc
+        .perform(jsonPatchAs(url, "{\"importance\":\"HIGH\"}", cookie, 1))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.importance").value("HIGH"));
+    mockMvc
+        .perform(jsonPatchAs(url, "{\"memo\":\"확인\"}", cookie, 2))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.importance").value("HIGH"));
+    assertFieldError(
+        mockMvc.perform(jsonPatchAs(url, "{\"importance\":null}", cookie, 3)),
+        "importance",
+        "REQUIRED");
+    mockMvc
+        .perform(authedGet(url, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.importance").value("HIGH"));
+  }
+
+  @Test
+  void 공유_업무_만들기는_중요도를_받지_않고_응답도_그대로다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    String body =
+        "{\"title\":\"공유\",\"dueDate\":\"2027-01-05\",\"participantMembershipIds\":["
+            + agent.membership().getId()
+            + "]%s}";
+    mockMvc
+        .perform(jsonPostAs("/api/tasks/shared", body.formatted(""), cookieOf(owner)))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.task.taskId").isNumber())
+        .andExpect(jsonPath("$.task.importance").doesNotExist());
+    assertFieldError(
+        mockMvc.perform(
+            jsonPostAs(
+                "/api/tasks/shared", body.formatted(",\"importance\":\"HIGH\""), cookieOf(owner))),
+        "importance",
+        "NOT_ALLOWED");
+  }
 }

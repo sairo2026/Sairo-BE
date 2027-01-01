@@ -42,6 +42,10 @@ public class CustomerConsultation {
   @Column(name = "consultation_type", nullable = false, length = 16)
   private ConsultationType consultationType;
 
+  @Enumerated(EnumType.STRING)
+  @Column(name = "contact_method", length = 20)
+  private ContactMethod contactMethod;
+
   @Column(name = "created_at", nullable = false, updatable = false)
   private Instant createdAt;
 
@@ -57,13 +61,15 @@ public class CustomerConsultation {
       Instant occurredAt,
       Long authorMembershipId,
       String content,
-      ConsultationType type) {
+      ConsultationType type,
+      ContactMethod contactMethod) {
     CustomerConsultation consultation = new CustomerConsultation();
     consultation.customerId = customerId;
     consultation.occurredAt = occurredAt;
     consultation.authorMembershipId = authorMembershipId;
     consultation.content = content;
     consultation.consultationType = type;
+    consultation.contactMethod = contactMethod;
     return consultation;
   }
 
@@ -71,6 +77,10 @@ public class CustomerConsultation {
     this.occurredAt = occurredAt;
     this.content = content;
     this.consultationType = type;
+  }
+
+  public void changeContactMethod(ContactMethod contactMethod) {
+    this.contactMethod = contactMethod;
   }
 
   @PrePersist

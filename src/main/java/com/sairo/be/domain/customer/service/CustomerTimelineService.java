@@ -11,6 +11,7 @@ import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.MemberDisplayNames;
+import com.sairo.be.global.support.TaskKinds;
 import com.sairo.be.global.support.TimeRules;
 import java.time.DateTimeException;
 import java.time.Instant;
@@ -33,16 +34,19 @@ public class CustomerTimelineService {
   private final CustomerReadRepository readRepository;
   private final CustomerTimelineRepository repository;
   private final MemberDisplayNames displayNames;
+  private final TaskKinds taskKinds;
 
   public CustomerTimelineService(
       CustomerGuard guard,
       CustomerReadRepository readRepository,
       CustomerTimelineRepository repository,
-      MemberDisplayNames displayNames) {
+      MemberDisplayNames displayNames,
+      TaskKinds taskKinds) {
     this.guard = guard;
     this.readRepository = readRepository;
     this.repository = repository;
     this.displayNames = displayNames;
+    this.taskKinds = taskKinds;
   }
 
   @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -95,7 +99,9 @@ public class CustomerTimelineService {
         row.fromStatus(),
         row.toStatus(),
         row.actorId() == null ? null : names.get(row.actorId()),
-        row.subjectId() == null ? null : names.get(row.subjectId()));
+        row.subjectId() == null ? null : names.get(row.subjectId()),
+        "TASK".equals(row.kind().group()) ? taskKinds.shown(row.label()) : null,
+        row.kind() == Kind.CONSULTATION ? row.label() : null);
   }
 
   private static Set<Kind> kinds(List<String> types) {

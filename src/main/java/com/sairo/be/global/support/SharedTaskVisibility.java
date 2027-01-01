@@ -1,5 +1,8 @@
 package com.sairo.be.global.support;
 
+import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StaffRole;
+
 public final class SharedTaskVisibility {
 
   private SharedTaskVisibility() {}
@@ -25,6 +28,10 @@ public final class SharedTaskVisibility {
               ORDER BY e.id DESC LIMIT 1) IS TRUE)
       """
           .formatted(WorkAssignmentEvents.ASSIGNMENT_ACTIONS);
+
+  public static Long viewer(StaffPrincipal principal) {
+    return principal.role() == StaffRole.OWNER ? null : principal.membershipId();
+  }
 
   public static String condition(Long viewer) {
     return viewer == null ? "" : VISIBLE;
