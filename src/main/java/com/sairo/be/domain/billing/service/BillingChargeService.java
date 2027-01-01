@@ -295,7 +295,8 @@ public class BillingChargeService {
     try {
       return transactionTemplate.execute(status -> finalCheck(invoiceId, prepared));
     } catch (BusinessException e) {
-      throw e;
+      log.warn("최종 확인에서 거절돼 승인 요청을 보내지 않습니다. invoiceId={} reason={}", invoiceId, e.getErrorCode());
+      throw unsent(invoiceId, prepared, e);
     } catch (RuntimeException e) {
       log.error("최종 확인이 오류로 끝나 승인 요청을 보내지 않습니다. invoiceId={}", invoiceId, e);
       throw unsent(invoiceId, prepared, ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
@@ -359,7 +360,12 @@ public class BillingChargeService {
       return FinalCheck.refused(ErrorCode.FEATURE_NOT_OPEN);
     }
     BillingInvoice invoice = invoiceRepository.findById(invoiceId).orElseThrow();
+    requireOfficeAllowed(invoice.getOfficeId(), prepared.mode());
     advisoryLock.lockForTransaction(BillingKeyService.lockKey(invoice.getOfficeId()));
+    if (prepared.firstPayment()) {
+      requireFirstPaymentAllowed(subscriptionId, invoice, prepared.request(), true);
+    }
+    requireConsentAfterLaunchTrial(subscriptionId, invoice);
     Instant reconsentRequiredAt = consentChecker.nextReconsentRequiredAt(invoice).orElse(null);
     Optional<ErrorCode> refusal = consentChecker.chargeRefusal(subscription, invoice);
     if (refusal.isPresent()) {
@@ -368,10 +374,6 @@ public class BillingChargeService {
           invoiceId,
           refusal.get());
       return FinalCheck.refused(refusal.get());
-    }
-    if (prepared.reissuable() && !isOnTheLatestConsent(invoice)) {
-      log.warn("결제 시도를 만든 뒤 새 동의가 생겨 이전 동의의 청구서를 보내지 않습니다. invoiceId={}", invoiceId);
-      return FinalCheck.refused(ErrorCode.QUOTE_SUPERSEDED);
     }
     boolean sameCard =
         customerRepository
@@ -394,8 +396,13 @@ public class BillingChargeService {
   }
 
   private BusinessException unsent(Long invoiceId, Prepared prepared, ErrorCode reason) {
-    return new BusinessException(
-        closeUnsent(invoiceId, prepared) ? reason : ErrorCode.PAYMENT_VERIFYING);
+    return unsent(invoiceId, prepared, new BusinessException(reason));
+  }
+
+  private BusinessException unsent(Long invoiceId, Prepared prepared, BusinessException reason) {
+    return closeUnsent(invoiceId, prepared)
+        ? reason
+        : new BusinessException(ErrorCode.PAYMENT_VERIFYING);
   }
 
   private boolean closeUnsent(Long invoiceId, Prepared prepared) {
@@ -735,11 +742,15 @@ public class BillingChargeService {
       ChargeOutcome closed = null;
       if (sendingDone && confirmsNoApproval(order, result, askedAt)) {
         String code = result.failureCode();
-        boolean cancelledInFull = isCancelledInFull(order, code);
+        Cancellation cancellation = cancellationOf(order, code);
         closed =
             transactionTemplate.execute(
                 status ->
-                    closeByInquiry(invoiceId, order.attemptId(), inquiry, code, cancelledInFull));
+                    cancellation.amountLeft() > 0
+                        ? keepForApprovalLeft(
+                            invoiceId, order.attemptId(), cancellation.amountLeft())
+                        : closeByInquiry(
+                            invoiceId, order.attemptId(), inquiry, code, cancellation.inFull()));
       }
       if (closed == null) {
         log.warn(
@@ -778,20 +789,43 @@ public class BillingChargeService {
     return FAILED_ORDER_STATUSES.contains(code) || FailureCategories.isConfirmedDecline(code);
   }
 
-  private boolean isCancelledInFull(InFlight order, String code) {
+  private record Cancellation(boolean inFull, long amountLeft) {
+
+    static final Cancellation UNCONFIRMED = new Cancellation(false, 0);
+  }
+
+  private Cancellation cancellationOf(InFlight order, String code) {
     if (!"CANCELED".equals(code)) {
-      return false;
+      return Cancellation.UNCONFIRMED;
     }
     try {
       TransactionSnapshot found = paymentGatewayRouter.lookup(order.orderId(), order.provenance());
-      return found.status() == PaymentStatus.SUCCEEDED
-          && order.expectedAmount() != null
-          && order.expectedAmount().equals(found.approvedAmount())
-          && order.expectedAmount().equals(found.cancelledAmount());
+      if (found.approvedAmount() == null || found.cancelledAmount() == null) {
+        return Cancellation.UNCONFIRMED;
+      }
+      return new Cancellation(
+          found.status() == PaymentStatus.SUCCEEDED
+              && found.approvedAmount().equals(order.expectedAmount())
+              && found.cancelledAmount().equals(order.expectedAmount()),
+          found.approvedAmount() - found.cancelledAmount());
     } catch (RuntimeException e) {
       log.warn("취소된 주문의 금액을 조회하지 못했습니다. reason={}", e.getClass().getSimpleName());
-      return false;
+      return Cancellation.UNCONFIRMED;
     }
+  }
+
+  private ChargeOutcome keepForApprovalLeft(Long invoiceId, Long attemptId, long amountLeft) {
+    lockSubscriptionOf(invoiceId);
+    BillingInvoice invoice = invoiceRepository.findById(invoiceId).orElseThrow();
+    BillingChargeAttempt attempt = attemptRepository.findById(attemptId).orElseThrow();
+    log.warn("취소된 주문에 승인액이 남아 있어 승인 기록을 남기고 보류합니다. invoiceId={}", invoiceId);
+    heldOrders.approvalFound(
+        attempt.getPgOrderId(),
+        invoiceId,
+        invoice.getOfficeId(),
+        amountLeft,
+        TimeRules.displayDate(clock.instant()));
+    return null;
   }
 
   private ChargeOutcome closeByInquiry(
@@ -1166,6 +1200,40 @@ public class BillingChargeService {
     }
   }
 
+  private void requireOfficeAllowed(Long officeId, ScheduledMode mode) {
+    advisoryLock.lockSharedForTransaction(LiveBillingOpenings.LOCK_PREFIX + officeId);
+    advisoryLock.lockSharedForTransaction(InternalTestOffices.LOCK_PREFIX + officeId);
+    if (mode == ScheduledMode.NONE) {
+      liveChargingGuard.requireOfficeAllowed(officeId);
+      context.requireOfficeNotRevoked(officeId);
+    } else {
+      liveChargingGuard.requireScheduledChargeAllowed(officeId, mode == ScheduledMode.FIRST);
+      internalTestOffices.requireAutomaticBillingAllowed(officeId);
+    }
+  }
+
+  private void requireFirstPaymentAllowed(
+      Long subscriptionId, BillingInvoice invoice, FirstPaymentRequest request, boolean payable) {
+    if (queryRepository.hasFlatRateContract(invoice.getOfficeId())
+        && !queryRepository.flatRateChargeOpen(invoice.getOfficeId())) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
+    var confirmed = confirmFirstPaymentTerms(invoice.getOfficeId(), request);
+    requireFirstPaymentStillAllowed(subscriptionId, invoice, confirmed);
+    if (confirmed
+        .filter(terms -> payable && replacesFirstPaymentInvoice(terms, invoice))
+        .isPresent()) {
+      throw new BusinessException(ErrorCode.QUOTE_SUPERSEDED);
+    }
+  }
+
+  private void requireConsentAfterLaunchTrial(Long subscriptionId, BillingInvoice invoice) {
+    if (queryRepository.hasLaunchTrialEntitlement(subscriptionId)
+        && !queryRepository.isFlatRatePaidConsent(invoice.getPurchaseConsentId())) {
+      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
+    }
+  }
+
   private Prepared prepare(
       Long invoiceId,
       boolean firstPayment,
@@ -1177,16 +1245,7 @@ public class BillingChargeService {
         invoiceRepository
             .findById(invoiceId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    advisoryLock.lockSharedForTransaction(LiveBillingOpenings.LOCK_PREFIX + invoice.getOfficeId());
-    advisoryLock.lockSharedForTransaction(InternalTestOffices.LOCK_PREFIX + invoice.getOfficeId());
-    if (mode == ScheduledMode.NONE) {
-      liveChargingGuard.requireOfficeAllowed(invoice.getOfficeId());
-      context.requireOfficeNotRevoked(invoice.getOfficeId());
-    } else {
-      liveChargingGuard.requireScheduledChargeAllowed(
-          invoice.getOfficeId(), mode == ScheduledMode.FIRST);
-      internalTestOffices.requireAutomaticBillingAllowed(invoice.getOfficeId());
-    }
+    requireOfficeAllowed(invoice.getOfficeId(), mode);
     if (refusedByUnapprovedOffice(subscriptionId, mode != ScheduledMode.NONE)) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
     }
@@ -1202,25 +1261,10 @@ public class BillingChargeService {
     if (hasHeldOrder(invoiceId, subscriptionId, wholeSubscription)) {
       throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
     }
-    boolean reissuable = false;
     if (firstPayment) {
-      if (queryRepository.hasFlatRateContract(invoice.getOfficeId())
-          && !queryRepository.flatRateChargeOpen(invoice.getOfficeId())) {
-        throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
-      }
-      var confirmed = confirmFirstPaymentTerms(invoice.getOfficeId(), request);
-      requireFirstPaymentStillAllowed(subscriptionId, invoice, confirmed);
-      if (confirmed
-          .filter(terms -> invoice.isUnpaid() && replacesFirstPaymentInvoice(terms, invoice))
-          .isPresent()) {
-        throw new BusinessException(ErrorCode.QUOTE_SUPERSEDED);
-      }
-      reissuable = confirmed.filter(ConfirmedFirstPayment::reissuable).isPresent();
+      requireFirstPaymentAllowed(subscriptionId, invoice, request, invoice.isUnpaid());
     }
-    if (queryRepository.hasLaunchTrialEntitlement(subscriptionId)
-        && !queryRepository.isFlatRatePaidConsent(invoice.getPurchaseConsentId())) {
-      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
-    }
+    requireConsentAfterLaunchTrial(subscriptionId, invoice);
     if ("SUBSCRIPTION".equals(invoice.getInvoiceKind())
         && queryRepository.hasFlatRateContract(invoice.getOfficeId())
         && invoice.isUnpaid()
@@ -1266,8 +1310,9 @@ public class BillingChargeService {
             ORDER_NAME,
             attempt.getIdempotencyKey()),
         wholeSubscription,
-        mode != ScheduledMode.NONE,
-        reissuable,
+        mode,
+        firstPayment,
+        request,
         before,
         customer.getBillingKeyEncrypted());
   }
@@ -1536,10 +1581,16 @@ public class BillingChargeService {
       PgRoute route,
       ChargeCommand command,
       boolean wholeSubscription,
-      boolean scheduled,
-      boolean reissuable,
+      ScheduledMode mode,
+      boolean firstPayment,
+      FirstPaymentRequest request,
       BeforeSend before,
-      String billingKeyEncrypted) {}
+      String billingKeyEncrypted) {
+
+    boolean scheduled() {
+      return mode != ScheduledMode.NONE;
+    }
+  }
 
   private record InFlight(
       Long attemptId,
