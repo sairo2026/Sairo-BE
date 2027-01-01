@@ -9,6 +9,7 @@ import com.sairo.be.domain.auth.service.AccessContextService;
 import com.sairo.be.domain.billing.repository.HeldChargeOrders;
 import com.sairo.be.domain.billing.service.BillingChargeService;
 import com.sairo.be.domain.billing.service.BillingJobService;
+import com.sairo.be.domain.billing.service.BillingPeriods;
 import com.sairo.be.domain.billing.service.DirectPaymentService;
 import com.sairo.be.domain.billing.service.LiveChargingGuard;
 import com.sairo.be.domain.billing.service.ReconciliationAlertService;
@@ -1015,10 +1016,9 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
   }
 
   private Ready activeDue(long dueInDays) {
+    Instant due = daysFromNow(dueInDays);
     return ready(
-        seed -> seed.status("ACTIVE").period(daysFromNow(dueInDays - 30), daysFromNow(dueInDays)),
-        true,
-        true);
+        seed -> seed.status("ACTIVE").period(BillingPeriods.boundary(due, -1), due), true, true);
   }
 
   private Ready renewalDue(long dueInDays) {
