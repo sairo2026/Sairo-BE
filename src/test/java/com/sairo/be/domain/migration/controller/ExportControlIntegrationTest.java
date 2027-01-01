@@ -44,6 +44,7 @@ class ExportControlIntegrationTest extends ExportIntegrationTestBase {
               "contract",
               Set.of("office_id", "version", "duplicate_excluded_by_membership_id", "imported")),
           Map.entry("contract_document", Set.of("object_key")),
+          Map.entry("contract_checklist_record", Set.of("office_id")),
           Map.entry(
               "task",
               Set.of("office_id", "version", "source_type", "source_id", "auto_completed_at")),
