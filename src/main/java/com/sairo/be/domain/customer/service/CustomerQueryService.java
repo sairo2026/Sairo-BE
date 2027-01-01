@@ -31,6 +31,7 @@ import java.util.Map;
 import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Profile("!migrate")
@@ -224,6 +225,7 @@ public class CustomerQueryService {
         .toList();
   }
 
+  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public CustomerDetailResponse detail(StaffPrincipal principal, Long customerId) {
     Customer customer = guard.find(principal.officeId(), customerId);
     return assembler.assemble(principal, customer);

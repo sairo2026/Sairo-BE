@@ -145,6 +145,10 @@ class DeployedVerificationIntegrationTest extends CustomerIntegrationTestBase {
           "CREATE OR REPLACE FUNCTION sairo_consultation_revision_contact_method() RETURNS trigger"
               + " LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$ BEGIN RETURN NEW;"
               + " END; $$",
+          "GRANT EXECUTE ON FUNCTION sairo_consultation_revision_contact_method() TO"
+              + " sairo_member_runtime",
+          "GRANT EXECUTE ON FUNCTION sairo_consultation_revision_contact_method() TO"
+              + " sairo_operator_runtime",
           "DROP INDEX ix_task_office_marked_todo",
           "DROP INDEX ix_task_office_recontact_todo",
           "DROP INDEX ix_task_assignee_marked_todo",
@@ -199,7 +203,7 @@ class DeployedVerificationIntegrationTest extends CustomerIntegrationTestBase {
               List.of("sairo_recent_record_cleanup", "sairo_recent_record_merge_cleanup")) {
             jdbcTemplate.execute("ALTER FUNCTION " + function + "() OWNER TO cleanup_owner");
           }
-          assertThat(failing()).as("%s", actual()).isEmpty();
+          assertThat(failing(151)).as("%s", actual()).isEmpty();
         });
   }
 

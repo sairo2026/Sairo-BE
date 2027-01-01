@@ -215,14 +215,70 @@ class TaskSliceIntegrationTest extends CustomerIntegrationTestBase {
                   TableReads.of(
                       jdbcTemplate,
                       () -> {
-                        List<Long> found = new ArrayList<>();
-                        important(criteria, "null", cookie)
-                            .forEach(item -> found.add(item.get("taskId").longValue()));
-                        assertThat(found).isEqualTo(own);
+                        assertThat(ids(important(criteria, "null", cookie))).isEqualTo(own);
                       });
               assertThat(reads.scans().get("task")).as("%s", reads).isZero();
               assertThat(reads.rows().get("task")).as("%s", reads).isLessThanOrEqualTo(30);
             });
+  }
+
+  @Test
+  void 매물을_지정하면_사무소에_업무가_많아도_그_매물의_업무만_읽는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long busy = createProperty(cookie, "업무 매물", categoryIdOf("APARTMENT"));
+    long quiet = createProperty(cookie, "빈 매물", categoryIdOf("APARTMENT"));
+    tasks(owner, 20_000);
+    jdbcTemplate.update(
+        "UPDATE task SET related_property_id = ? WHERE id IN (SELECT id FROM task ORDER BY id DESC"
+            + " LIMIT 5)",
+        busy);
+    List<Long> own =
+        jdbcTemplate.queryForList(
+            "SELECT id FROM task WHERE related_property_id = ? ORDER BY due_date, due_time NULLS"
+                + " LAST, id",
+            Long.class,
+            busy);
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              jdbcTemplate.execute(
+                  "CREATE INDEX IF NOT EXISTS ix_task_related_property ON task"
+                      + " (related_property_id) WHERE related_property_id IS NOT NULL");
+              jdbcTemplate.execute("ANALYZE task");
+              for (String sort : List.of("importance,desc", "dueDate,asc", "dueDate,desc")) {
+                for (long property : List.of(busy, quiet)) {
+                  List<Long> expected =
+                      property == quiet
+                          ? List.of()
+                          : sort.equals("dueDate,desc") ? own.reversed() : own;
+                  var reads =
+                      TableReads.of(
+                          jdbcTemplate,
+                          () ->
+                              assertThat(
+                                      ids(
+                                          slice(
+                                              "\"status\":\"TODO\",\"relatedPropertyId\":"
+                                                  + property,
+                                              sort,
+                                              "null",
+                                              cookie)))
+                                  .isEqualTo(expected));
+                  assertThat(reads.scans().get("task")).as("%s %s", sort, reads).isZero();
+                  assertThat(reads.rows().get("task"))
+                      .as("%s %s", sort, reads)
+                      .isLessThanOrEqualTo(15);
+                }
+              }
+            });
+  }
+
+  private static List<Long> ids(JsonNode items) {
+    List<Long> found = new ArrayList<>();
+    items.forEach(item -> found.add(item.get("taskId").longValue()));
+    return found;
   }
 
   private JsonNode important(String cursor, Cookie cookie) {
@@ -230,6 +286,10 @@ class TaskSliceIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   private JsonNode important(String criteria, String cursor, Cookie cookie) {
+    return slice(criteria, "importance,desc", cursor, cookie);
+  }
+
+  private JsonNode slice(String criteria, String sort, String cursor, Cookie cookie) {
     try {
       return AuthFlowSupport.json(
               mockMvc
@@ -238,8 +298,9 @@ class TaskSliceIntegrationTest extends CustomerIntegrationTestBase {
                           URL,
                           "{\"criteria\":{"
                               + criteria
-                              + "},\"sort\":\"importance,desc\","
-                              + "\"size\":25,\"cursor\":"
+                              + "},\"sort\":\""
+                              + sort
+                              + "\",\"size\":25,\"cursor\":"
                               + cursor
                               + "}",
                           cookie))

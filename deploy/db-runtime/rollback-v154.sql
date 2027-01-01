@@ -1,4 +1,3 @@
--- Isolated reversal drill only. Flyway history and the coverage marker are left intact.
 BEGIN;
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '30s';

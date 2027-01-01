@@ -93,6 +93,8 @@ AND EXISTS (
       AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp']
       AND btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g')) = 'BEGIN IF NEW.previous_contact_method IS NULL THEN SELECT c.contact_method INTO NEW.previous_contact_method FROM public.customer_consultation c WHERE c.id = NEW.consultation_id; END IF; RETURN NEW; END;'
       AND NOT EXISTS (SELECT FROM aclexplode(p.proacl) AS acl WHERE acl.grantee = 0)
+      AND NOT has_function_privilege('sairo_member_runtime', p.oid, 'EXECUTE')
+      AND NOT has_function_privilege('sairo_operator_runtime', p.oid, 'EXECUTE')
 )
 AND EXISTS (
     SELECT FROM pg_trigger t

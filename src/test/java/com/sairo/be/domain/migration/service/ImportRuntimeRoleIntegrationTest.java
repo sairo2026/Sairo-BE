@@ -110,6 +110,9 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     for (Path script : scripts()) {
       admin(Files.readString(script));
     }
+    for (String validation : validations("build-v154.sql")) {
+      admin(validation);
+    }
   }
 
   @AfterEach
@@ -308,9 +311,6 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
             .filter(Matcher::matches)
             .toList();
     assertThat(builds).hasSize(expected);
-    for (String validation : validations(script)) {
-      admin(validation);
-    }
     for (Matcher build : builds) {
       admin("DROP INDEX public." + build.group(1));
     }
