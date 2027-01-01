@@ -5,6 +5,7 @@ import com.sairo.be.domain.billing.entity.BillingInvoice.IssueCommand;
 import com.sairo.be.domain.billing.entity.InvoiceStatus;
 import com.sairo.be.domain.billing.entity.Subscription;
 import com.sairo.be.domain.billing.entity.SubscriptionPurchaseConsent;
+import com.sairo.be.domain.billing.entity.SubscriptionStatus;
 import com.sairo.be.domain.billing.repository.BillingInvoiceRepository;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository.FlatRateTerms;
@@ -133,6 +134,66 @@ public class InvoiceIssuer {
             () ->
                 queryRepository.hasFlatRateContract(subscription.getOfficeId())
                     && check(subscription, now).gate() != IssueGate.READY);
+  }
+
+  public enum RetryBlockedReason {
+    NEW_CONSENT_REQUIRED,
+    BILLING_DAY_CHANGED,
+    CONSENT_NOT_RENEWABLE,
+    SEAT_LIMIT_EXCEEDED
+  }
+
+  public Optional<RetryBlockedReason> retryBlockedReason(Subscription subscription, Instant now) {
+    if (!retryRefused(subscription, now)) {
+      return Optional.empty();
+    }
+    Long officeId = subscription.getOfficeId();
+    Optional<BillingInvoice> invoice = newestUnpaid(subscription);
+    Instant periodStart = invoice.map(BillingInvoice::getBillingPeriodStart).orElse(now);
+    Long consentId =
+        invoice
+            .map(BillingInvoice::getPurchaseConsentId)
+            .or(
+                () ->
+                    consentChecker
+                        .latest(subscription.getId())
+                        .map(SubscriptionPurchaseConsent::getId))
+            .orElse(null);
+    boolean flatRate = queryRepository.hasFlatRateContract(officeId);
+    boolean ended = subscription.getStatus() == SubscriptionStatus.ENDED;
+    boolean unsettled = queryRepository.launchRenewalUnsettled(officeId, periodStart);
+    if (unsettled
+        && (queryRepository.launchRenewalInvoiceProofMissing(
+                officeId,
+                periodStart,
+                consentId,
+                invoice.map(BillingInvoice::getCreatedAt).orElse(null))
+            || !consentChecker.matchesCurrentTerms(consentId))) {
+      return Optional.of(RetryBlockedReason.CONSENT_NOT_RENEWABLE);
+    }
+    if (consentChecker.changesAgreedBillingDay(subscription, consentId, periodStart)) {
+      return Optional.of(
+          ended || unsettled
+              ? RetryBlockedReason.BILLING_DAY_CHANGED
+              : RetryBlockedReason.NEW_CONSENT_REQUIRED);
+    }
+    Optional<FlatRateTerms> terms = queryRepository.findFlatRateTerms(officeId);
+    long amount =
+        invoice
+            .map(BillingInvoice::getAmount)
+            .or(() -> terms.map(FlatRateTerms::monthlyAmountWon))
+            .orElse(0L);
+    if (consentChecker.findValid(subscription.getId(), amount).isEmpty()
+        || (flatRate && !queryRepository.latestConsentIsFlatRatePaid(subscription.getId()))) {
+      return Optional.of(
+          ended && flatRate
+              ? RetryBlockedReason.CONSENT_NOT_RENEWABLE
+              : RetryBlockedReason.NEW_CONSENT_REQUIRED);
+    }
+    return terms
+        .filter(found -> invoice.isEmpty())
+        .filter(found -> context.billableMembers(officeId) > found.memberLimit())
+        .map(found -> RetryBlockedReason.SEAT_LIMIT_EXCEEDED);
   }
 
   boolean subscriptionChargeRouteExists(Subscription subscription) {

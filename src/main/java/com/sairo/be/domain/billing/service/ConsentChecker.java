@@ -60,11 +60,18 @@ public class ConsentChecker {
     if (queryRepository.launchRenewalInvoiceProofMissing(
             officeId, periodStart, consentId, invoice.getCreatedAt())
         || (queryRepository.launchRenewalUnsettled(officeId, periodStart)
-            && consentRepository.findById(consentId).filter(this::matchesCurrentTerms).isEmpty())
+            && !matchesCurrentTerms(consentId))
         || changesAgreedBillingDay(subscription, consentId, periodStart)) {
       return Optional.of(ErrorCode.CONSENT_TERMS_MISMATCH);
     }
     return Optional.empty();
+  }
+
+  boolean matchesCurrentTerms(Long purchaseConsentId) {
+    return consentRepository
+        .findById(purchaseConsentId)
+        .filter(this::matchesCurrentTerms)
+        .isPresent();
   }
 
   boolean changesAgreedBillingDay(

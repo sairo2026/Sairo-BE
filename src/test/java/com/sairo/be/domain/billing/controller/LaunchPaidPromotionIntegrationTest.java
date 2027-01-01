@@ -1686,34 +1686,19 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     billingJob.runRenewals(offsetClock.instant());
     assertThat(paymentGateway.charges()).hasSize(2);
     Instant unpaidFrom = currentPeriodEnd(office.subscriptionId());
-    Map<String, Object> card =
-        jdbcTemplate.queryForMap(
-            "SELECT billing_key_encrypted, billing_key_pg_environment,"
-                + " billing_key_pg_credential_ref FROM billing_customer WHERE office_id = ?",
-            office.officeId());
-    jdbcTemplate.update(
-        "UPDATE billing_customer SET billing_key_encrypted = NULL,"
-            + " billing_key_pg_environment = 'UNKNOWN', billing_key_pg_credential_ref = NULL"
-            + " WHERE office_id = ?",
-        office.officeId());
+    Map<String, Object> card = removeCard(office);
     offsetClock.advanceTo(unpaidFrom.plusSeconds(30));
     billingJob.runRenewals(offsetClock.instant());
     assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("PAST_DUE_GRACE");
     offsetClock.advanceTo(unpaidFrom.plus(5, ChronoUnit.DAYS));
-    jdbcTemplate.update(
-        "UPDATE billing_customer SET billing_key_encrypted = ?, billing_key_pg_environment = ?,"
-            + " billing_key_pg_credential_ref = ?, billing_key_registered_at = ?"
-            + " WHERE office_id = ?",
-        card.get("billing_key_encrypted"),
-        card.get("billing_key_pg_environment"),
-        card.get("billing_key_pg_credential_ref"),
-        Timestamp.from(offsetClock.instant()),
-        office.officeId());
+    restoreCard(office, card, offsetClock.instant());
 
     var before = subscriptionCurrent.current(principal);
     assertThat(before.canRetryPayment()).isFalse();
     assertThat(before.retryPeriod()).isNull();
     assertThat(before.readiness().hasValidConsent()).isFalse();
+    assertThat(before.readiness().retryBlockedReason())
+        .isEqualTo(InvoiceIssuer.RetryBlockedReason.NEW_CONSENT_REQUIRED);
     assertBusiness(() -> directPayment.retryPayment(principal), ErrorCode.PAYMENT_METHOD_REQUIRED);
     PromotionStatus asked = promotions.status(principal, null);
     assertThat(asked.reconsentRequired()).isTrue();
@@ -1723,6 +1708,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
 
     var shown = subscriptionCurrent.current(principal);
     assertThat(shown.canRetryPayment()).isTrue();
+    assertThat(shown.readiness().retryBlockedReason()).isNull();
     directPayment.retryPayment(principal);
     assertThat(paymentGateway.charges()).hasSize(3);
     Instant paidThrough = currentPeriodEnd(office.subscriptionId());
@@ -1735,6 +1721,76 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).hasSize(4);
     assertThat(currentPeriodEnd(office.subscriptionId()))
         .isEqualTo(BillingPeriods.boundary(paidThrough, 1));
+  }
+
+  @Test
+  void anUnpaidFirstNormalPriceWithoutAnInvoiceIsRefusedWithAReasonOnAnotherDay() throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    offsetClock.advanceTo(upcoming("01-15T09:00:00+09:00"));
+    LaunchPaidPromotionService v2 = serviceWithStatementVersion("V2");
+    Owner office = office();
+    StaffPrincipal principal = office.principal();
+    contractAndConsent(office, PlanCode.PRO);
+    firstPayment(principal);
+    Instant freeEnd = currentPeriodEnd(office.subscriptionId());
+    offsetClock.advanceTo(freeEnd.minus(7, ChronoUnit.DAYS));
+    txConsent(v2, principal, consentRequest(v2.status(principal, null), true), "lpp-other-day");
+    Map<String, Object> card = removeCard(office);
+    transactionTemplate.executeWithoutResult(
+        tx -> {
+          Subscription subscription =
+              subscriptionRepository.findById(office.subscriptionId()).orElseThrow();
+          subscription.startPastDue(freeEnd);
+          subscriptionRepository.save(subscription);
+        });
+    restoreCard(office, card, ((Timestamp) card.get("billing_key_registered_at")).toInstant());
+
+    offsetClock.advanceTo(freeEnd.plusSeconds(60));
+    var sameDay = subscriptionCurrent.current(principal);
+    assertThat(sameDay.canRetryPayment()).isTrue();
+    assertThat(sameDay.readiness().retryBlockedReason()).isNull();
+
+    offsetClock.advanceTo(freeEnd.plus(1, ChronoUnit.DAYS));
+    var nextDay = subscriptionCurrent.current(principal);
+    assertThat(nextDay.canRetryPayment()).isFalse();
+    assertThat(nextDay.retryPeriod()).isNull();
+    assertThat(nextDay.readiness().retryBlockedReason())
+        .isEqualTo(InvoiceIssuer.RetryBlockedReason.BILLING_DAY_CHANGED);
+    assertBusiness(() -> directPayment.retryPayment(principal), ErrorCode.PAYMENT_METHOD_REQUIRED);
+    assertThat(paymentGateway.charges()).hasSize(1);
+
+    withdrawPurchaseConsent(office);
+    assertThat(subscriptionCurrent.current(principal).readiness().retryBlockedReason())
+        .isEqualTo(InvoiceIssuer.RetryBlockedReason.CONSENT_NOT_RENEWABLE);
+  }
+
+  private Map<String, Object> removeCard(Owner office) {
+    Map<String, Object> card =
+        jdbcTemplate.queryForMap(
+            "SELECT billing_key_encrypted, billing_key_pg_environment,"
+                + " billing_key_pg_credential_ref, billing_key_registered_at"
+                + " FROM billing_customer WHERE office_id = ?",
+            office.officeId());
+    jdbcTemplate.update(
+        "UPDATE billing_customer SET billing_key_encrypted = NULL,"
+            + " billing_key_pg_environment = 'UNKNOWN', billing_key_pg_credential_ref = NULL"
+            + " WHERE office_id = ?",
+        office.officeId());
+    return card;
+  }
+
+  private void restoreCard(Owner office, Map<String, Object> card, Instant registeredAt) {
+    jdbcTemplate.update(
+        "UPDATE billing_customer SET billing_key_encrypted = ?, billing_key_pg_environment = ?,"
+            + " billing_key_pg_credential_ref = ?, billing_key_registered_at = ?"
+            + " WHERE office_id = ?",
+        card.get("billing_key_encrypted"),
+        card.get("billing_key_pg_environment"),
+        card.get("billing_key_pg_credential_ref"),
+        Timestamp.from(registeredAt),
+        office.officeId());
   }
 
   private AtomicBoolean beforeTheFinalCheck(Owner office, Runnable action) {
