@@ -9,6 +9,7 @@ import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionPurchaseConsentRepository;
 import com.sairo.be.domain.legal.service.TermsCatalogService;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Optional;
@@ -81,19 +82,32 @@ public class ConsentChecker {
 
   boolean changesAgreedBillingDay(
       Subscription subscription, Long purchaseConsentId, Instant periodStart) {
-    boolean startsNewCycle =
-        switch (subscription.getStatus()) {
-          case ENDED -> true;
-          case PAST_DUE_GRACE, PAST_DUE_RESTRICTED ->
-              periodStart.isAfter(subscription.getCurrentPeriodEnd());
-          default -> false;
-        };
-    return startsNewCycle
-        && purchaseConsentId != null
-        && (queryRepository.consentNamesAnotherBillingDay(purchaseConsentId, periodStart)
-            || (subscription.getStatus() == SubscriptionStatus.ENDED
-                && queryRepository.consentNamesAnotherBillingDay(
-                    purchaseConsentId, clock.instant())));
+    if (!startsNewCycle(subscription, periodStart) || purchaseConsentId == null) {
+      return false;
+    }
+    return queryRepository.consentNamesAnotherBillingDay(purchaseConsentId, periodStart)
+        || (subscription.getStatus() == SubscriptionStatus.ENDED
+            && !TimeRules.displayDate(periodStart).equals(TimeRules.displayDate(clock.instant()))
+            && queryRepository.agreedBillingDay(purchaseConsentId).isPresent());
+  }
+
+  Instant periodEnd(
+      Subscription subscription, Long purchaseConsentId, Instant periodStart, Instant periodEnd) {
+    return startsNewCycle(subscription, periodStart) && purchaseConsentId != null
+        ? queryRepository
+            .agreedBillingDay(purchaseConsentId)
+            .map(day -> BillingPeriods.boundaryOnDay(periodStart, day))
+            .orElse(periodEnd)
+        : periodEnd;
+  }
+
+  private static boolean startsNewCycle(Subscription subscription, Instant periodStart) {
+    return switch (subscription.getStatus()) {
+      case ENDED -> true;
+      case PAST_DUE_GRACE, PAST_DUE_RESTRICTED ->
+          periodStart.isAfter(subscription.getCurrentPeriodEnd());
+      default -> false;
+    };
   }
 
   Optional<Instant> nextReconsentRequiredAt(BillingInvoice invoice) {

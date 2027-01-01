@@ -738,6 +738,29 @@ public class BillingQueryRepository {
     return findUnsettledLaunchRenewal(officeId, periodStart).isPresent();
   }
 
+  private static final String NOT_ON_THE_AGREED_DAY =
+      """
+      extract(day FROM CAST(%1$s AS timestamptz) AT TIME ZONE 'Asia/Seoul') <> least(
+          extract(day FROM b.paid_period_starts_at AT TIME ZONE 'Asia/Seoul'),
+          extract(day FROM date_trunc('month', CAST(%1$s AS timestamptz) AT TIME ZONE 'Asia/Seoul')
+                           + interval '1 month -1 day'))
+      """;
+
+  public Optional<Integer> agreedBillingDay(Long purchaseConsentId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT CAST(extract(day FROM b.paid_period_starts_at AT TIME ZONE 'Asia/Seoul') AS int)
+              FROM billing_flat_rate_paid_consent c
+              JOIN billing_launch_paid_promotion_benefit b ON b.contract_id = c.contract_id
+             WHERE c.purchase_consent_id = :consent
+               AND c.statement_version = 'LAUNCH_RENEWAL_CONSENT_V2'
+            """)
+        .param("consent", purchaseConsentId)
+        .query(Integer.class)
+        .optional();
+  }
+
   public boolean consentNamesAnotherBillingDay(Long purchaseConsentId, Instant anchor) {
     return jdbcClient
         .sql(
@@ -747,9 +770,9 @@ public class BillingQueryRepository {
                 JOIN billing_launch_paid_promotion_benefit b ON b.contract_id = c.contract_id
                  WHERE c.purchase_consent_id = :consent
                    AND c.statement_version = 'LAUNCH_RENEWAL_CONSENT_V2'
-                   AND extract(day FROM b.paid_period_starts_at AT TIME ZONE 'Asia/Seoul')
-                       <> extract(day FROM CAST(:anchor AS timestamptz) AT TIME ZONE 'Asia/Seoul'))
-            """)
+                   AND %s)
+            """
+                .formatted(NOT_ON_THE_AGREED_DAY.formatted(":anchor")))
         .param("consent", purchaseConsentId)
         .param("anchor", java.sql.Timestamp.from(anchor))
         .query(Boolean.class)
@@ -772,8 +795,7 @@ public class BillingQueryRepository {
                            SELECT max(x.id) FROM subscription_purchase_consent x
                             WHERE x.subscription_id = s.id)
                        AND c.statement_version = 'LAUNCH_RENEWAL_CONSENT_V2'
-                       AND extract(day FROM b.paid_period_starts_at AT TIME ZONE 'Asia/Seoul')
-                           <> extract(day FROM CAST(:now AS timestamptz) AT TIME ZONE 'Asia/Seoul')
+                       AND %s
                        AND NOT EXISTS (
                            SELECT FROM billing_invoice i
                             WHERE i.subscription_id = s.id
@@ -784,7 +806,8 @@ public class BillingQueryRepository {
                               AND i.invoice_kind = 'SUBSCRIPTION'
                               AND i.billing_period_start >= b.free_period_ends_at
                               AND i.status IN ('PAID', 'PARTIALLY_REFUNDED', 'FULLY_REFUNDED')))
-                """)
+                """
+                    .formatted(NOT_ON_THE_AGREED_DAY.formatted(":now")))
             .param("subscription", subscriptionId)
             .param("now", java.sql.Timestamp.from(now))
             .query(Boolean.class)
@@ -793,6 +816,15 @@ public class BillingQueryRepository {
 
   public boolean repaymentNeedsNewConsent(long subscriptionId, Instant now) {
     return repaymentNeedsNewConsent(jdbcClient, subscriptionId, now);
+  }
+
+  public Optional<Instant> launchPaidPromotionFirstPaymentDeadline(java.util.UUID contractId) {
+    return jdbcClient
+        .sql("SELECT billing_launch_paid_promotion_first_payment_deadline(:contract) AS deadline")
+        .param("contract", contractId)
+        .query((row, n) -> Optional.ofNullable(row.getTimestamp("deadline")))
+        .single()
+        .map(java.sql.Timestamp::toInstant);
   }
 
   public boolean launchRenewalInvoiceProofMissing(

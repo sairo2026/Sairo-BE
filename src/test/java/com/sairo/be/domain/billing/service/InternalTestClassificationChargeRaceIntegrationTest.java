@@ -11,6 +11,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
+import com.sairo.be.domain.billing.repository.HeldChargeOrders;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.repository.OfficeMembershipRepository;
 import com.sairo.be.domain.office.repository.OfficeRepository;
@@ -84,6 +85,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
   @Autowired private DirectPaymentService directPayments;
   @Autowired private OpsBillingService opsBilling;
   @Autowired private BillingReconciliationService dailyReconciliation;
+  @Autowired private HeldChargeOrders heldChargeOrders;
   @Autowired private PaymentSendLock paymentSendLock;
   @Autowired private ReconciliationAlertService alerts;
   @Autowired private RefundProcessingService refunds;
@@ -1540,10 +1542,64 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     jobService.runReconciliation();
 
     assertThat(invoiceStatus(invoiceId)).isEqualTo("VERIFYING");
-    assertThat(openApprovals()).isEqualTo(1);
+    assertThat(openApprovalAmounts())
+        .isEqualTo("PARTLY_CANCELED".equals(found) ? List.of(39_900L, 29_900L) : List.of(39_900L));
     assertThat(errorOf(() -> chargeService.charge(invoiceId)))
         .isEqualTo(ErrorCode.PAYMENT_VERIFYING);
     assertThat(gateway.charges()).isEmpty();
+  }
+
+  @Test
+  void 승인_기록의_남은_금액이_달라지면_앞_기록은_두고_최신_금액을_한_번만_더_남긴다() {
+    Due due = renewalDue();
+    long invoiceId = heldAfterCrash(due);
+    String order = orderOf(invoiceId);
+    recordEntry(due, invoiceId, "PG_ONLY", 39_900L);
+    gateway.recordCanceledApproval(order, 39_900);
+    doReturn(new TransactionSnapshot(PaymentStatus.SUCCEEDED, 39_900L, 10_000L))
+        .when(gateway)
+        .lookup(any());
+
+    jobService.runReconciliation();
+    jobService.runReconciliation();
+    assertThat(dailyReconciliation.run(TimeRules.displayDate(Instant.now()))).isTrue();
+
+    assertThat(openApprovalAmounts()).containsExactly(39_900L, 29_900L);
+    assertThat(ordersOnHold()).containsExactly("CHARGE_ORDER_ON_HOLD:invoice:" + invoiceId);
+    assertThat(heldChargeOrders.byOrder(order).orElseThrow().entryId())
+        .isEqualTo(count("SELECT max(id) FROM billing_reconciliation_entry"));
+
+    doReturn(new TransactionSnapshot(PaymentStatus.SUCCEEDED, 39_900L, 20_000L))
+        .when(gateway)
+        .lookup(any());
+    jobService.runReconciliation();
+    assertThat(openApprovalAmounts()).containsExactly(39_900L, 29_900L, 19_900L);
+    assertThat(errorOf(() -> chargeService.charge(invoiceId)))
+        .isEqualTo(ErrorCode.PAYMENT_VERIFYING);
+    assertThat(gateway.charges()).isEmpty();
+
+    doCallRealMethod().when(gateway).lookup(any());
+    jobService.runReconciliation();
+    assertClosedByInquiry(due, invoiceId);
+    assertPaidByANewOrder(due, invoiceId);
+  }
+
+  @Test
+  void 조회로_확인하지_못한_목록_금액은_이미_있는_승인_기록의_금액을_바꾸지_않는다() {
+    Due due = renewalDue();
+    long invoiceId = heldAfterCrash(due);
+    String order = orderOf(invoiceId);
+    recordEntry(due, invoiceId, "PG_ONLY", 39_900L);
+    gateway.recordCanceledApproval(order, 39_900);
+    Instant tomorrow = Instant.now().plus(Duration.ofDays(1));
+    gateway.recordListedTransaction(order, "CANCELED", 39_900, tomorrow);
+    doThrow(new IllegalStateException("조회 실패")).when(gateway).lookup(any());
+
+    assertThat(dailyReconciliation.run(TimeRules.displayDate(tomorrow))).isTrue();
+
+    assertThat(openApprovalAmounts()).containsExactly(39_900L);
+    assertThat(errorOf(() -> chargeService.charge(invoiceId)))
+        .isEqualTo(ErrorCode.PAYMENT_VERIFYING);
   }
 
   @ParameterizedTest
@@ -2300,6 +2356,13 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
           throw new AssertionError("프로세스 중단");
         },
         null);
+  }
+
+  private List<Long> openApprovalAmounts() {
+    return jdbcTemplate.queryForList(
+        "SELECT pg_amount FROM billing_reconciliation_entry WHERE status = 'PG_ONLY'"
+            + " AND resolved_at IS NULL ORDER BY id",
+        Long.class);
   }
 
   private long openApprovals() {

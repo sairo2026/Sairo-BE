@@ -124,6 +124,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -1696,6 +1697,161 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).hasSize(4);
     assertThat(currentPeriodEnd(office.subscriptionId()).atZone(seoul).getDayOfMonth())
         .isEqualTo(31);
+  }
+
+  private Owner agreedToTheNormalPriceAfterPayingOn(String firstPaidAt) throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2030-01-01T00:00:00Z"), null);
+    publishPrices();
+    offsetClock.advanceTo(Instant.parse(firstPaidAt));
+    LaunchPaidPromotionService v2 = serviceWithStatementVersion("V2");
+    Owner office = office();
+    StaffPrincipal principal = office.principal();
+    contractAndConsent(office, PlanCode.PRO);
+    firstPayment(principal);
+    offsetClock.advanceTo(currentPeriodEnd(office.subscriptionId()).minus(7, ChronoUnit.DAYS));
+    txConsent(v2, principal, consentRequest(v2.status(principal, null), true), "lpp-agreed-day");
+    return office;
+  }
+
+  private Instant endedAfterTheFirstNormalPriceFailed(Owner office) {
+    Instant freeEnd = currentPeriodEnd(office.subscriptionId());
+    offsetClock.advanceTo(freeEnd.plusSeconds(30));
+    paymentGateway.respondWith(PaymentStatus.FAILED);
+    billingJob.runRenewals(offsetClock.instant());
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    offsetClock.advanceTo(freeEnd.plus(30, ChronoUnit.DAYS).plusSeconds(60));
+    billingJob.runDelinquency(offsetClock.instant());
+    billingJob.runDelinquency(offsetClock.instant());
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
+    return freeEnd;
+  }
+
+  private void assertRestartedOnceAndRenewedOn(
+      Owner office, Instant restartedAt, String periodEnd, String nextPeriodEnd) {
+    ZoneId seoul = ZoneId.of("Asia/Seoul");
+    int charged = paymentGateway.charges().size();
+    Instant paidThrough = currentPeriodEnd(office.subscriptionId());
+    assertThat(paidThrough.atZone(seoul).toLocalDate()).isEqualTo(periodEnd);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_invoice WHERE status = 'PAID'"
+                    + " AND billing_period_start >= ? AND billing_period_end = ?",
+                Timestamp.from(restartedAt),
+                Timestamp.from(paidThrough)))
+        .isEqualTo(1);
+    offsetClock.advanceTo(paidThrough.minusSeconds(60));
+    billingJob.runAll(offsetClock.instant());
+    assertThat(paymentGateway.charges()).hasSize(charged);
+    offsetClock.advanceTo(paidThrough.plusSeconds(30));
+    billingJob.runRenewals(offsetClock.instant());
+    billingJob.runRenewals(offsetClock.instant());
+    assertThat(paymentGateway.charges()).hasSize(charged + 1);
+    assertThat(currentPeriodEnd(office.subscriptionId()).atZone(seoul).toLocalDate())
+        .isEqualTo(nextPeriodEnd);
+  }
+
+  @Test
+  void anOfficeThatAgreedToThe31stReturnsOnTheLastDayOfAShorterMonthAndKeepsIts31st()
+      throws Exception {
+    Owner office = agreedToTheNormalPriceAfterPayingOn("2028-01-31T09:00:00+09:00");
+    StaffPrincipal principal = office.principal();
+    Instant freeEnd = endedAfterTheFirstNormalPriceFailed(office);
+    assertThat(freeEnd).isEqualTo(Instant.parse("2028-05-31T09:00:00+09:00"));
+    int charged = paymentGateway.charges().size();
+
+    offsetClock.advanceTo(Instant.parse("2028-07-01T09:00:00+09:00"));
+    assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isFalse();
+    assertBusiness(() -> directPayment.retryPayment(principal), ErrorCode.PAYMENT_METHOD_REQUIRED);
+    assertThat(paymentGateway.charges()).hasSize(charged);
+
+    Instant restartedAt = Instant.parse("2028-06-30T10:00:00+09:00");
+    offsetClock.advanceTo(restartedAt);
+    var shown = subscriptionCurrent.current(principal);
+    assertThat(shown.canRetryPayment()).isTrue();
+    directPayment.retryPayment(principal);
+
+    assertThat(paymentGateway.charges()).hasSize(charged + 1);
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ACTIVE");
+    ZoneId seoul = ZoneId.of("Asia/Seoul");
+    assertThat(shown.retryPeriod().endsAt().toInstant().atZone(seoul).toLocalDate())
+        .isEqualTo("2028-07-31");
+    assertRestartedOnceAndRenewedOn(office, restartedAt, "2028-07-31", "2028-08-31");
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "2027-09-30,2028-02-28,2028-02-29,2028-03-30,2028-04-30",
+    "2028-09-29,2029-02-27,2029-02-28,2029-03-29,2029-04-29"
+  })
+  void anUnpaidOfficeWithoutAnInvoiceRestartsOnTheLastDayOfFebruaryAndKeepsItsAgreedDay(
+      String firstPaidAt, String dayBefore, String lastDay, String periodEnd, String nextPeriodEnd)
+      throws Exception {
+    Owner office = agreedToTheNormalPriceAfterPayingOn(firstPaidAt + "T09:00:00+09:00");
+    StaffPrincipal principal = office.principal();
+    Instant freeEnd = currentPeriodEnd(office.subscriptionId());
+    transactionTemplate.executeWithoutResult(
+        tx -> {
+          Subscription subscription =
+              subscriptionRepository.findById(office.subscriptionId()).orElseThrow();
+          subscription.startPastDue(freeEnd);
+          subscriptionRepository.save(subscription);
+        });
+
+    offsetClock.advanceTo(Instant.parse(dayBefore + "T00:10:00+09:00"));
+    assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isFalse();
+    assertBusiness(() -> directPayment.retryPayment(principal), ErrorCode.PAYMENT_METHOD_REQUIRED);
+    assertThat(paymentGateway.charges()).hasSize(1);
+
+    Instant restartedAt = Instant.parse(lastDay + "T00:10:00+09:00");
+    offsetClock.advanceTo(restartedAt);
+    assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isTrue();
+    directPayment.retryPayment(principal);
+
+    assertThat(paymentGateway.charges()).hasSize(2);
+    assertRestartedOnceAndRenewedOn(office, restartedAt, periodEnd, nextPeriodEnd);
+  }
+
+  @Test
+  void anEndedOfficeNeverPaysOnTheLastDayForAPeriodThatIsAlmostOver() throws Exception {
+    Owner office = agreedToTheNormalPriceAfterPayingOn("2027-08-31T09:00:00+09:00");
+    StaffPrincipal principal = office.principal();
+    endedAfterTheFirstNormalPriceFailed(office);
+    offsetClock.advanceTo(Instant.parse("2028-01-31T09:10:00+09:00"));
+    paymentGateway.respondWith(PaymentStatus.FAILED);
+    assertBusiness(() -> directPayment.retryPayment(principal), ErrorCode.PAYMENT_FAILED);
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    int charged = paymentGateway.charges().size();
+
+    offsetClock.advanceTo(Instant.parse("2028-02-29T08:00:00+09:00"));
+
+    assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isFalse();
+    assertBusiness(() -> directPayment.retryPayment(principal), ErrorCode.CONSENT_TERMS_MISMATCH);
+    assertThat(paymentGateway.charges()).hasSize(charged);
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "2027-08-31T09:00:00+09:00,31",
+    "2027-08-30T09:00:00+09:00,30",
+    "2027-08-29T09:00:00+09:00,29",
+    "2027-08-28T09:00:00+09:00,28"
+  })
+  void theLastDayStandsInForTheAgreedDayOnlyInAMonthWithoutIt(String firstPaidAt, int agreedDay)
+      throws Exception {
+    Owner office = agreedToTheNormalPriceAfterPayingOn(firstPaidAt);
+    long consentId = latestPurchaseConsent(office);
+    assertThat(billingQueries.agreedBillingDay(consentId)).contains(agreedDay);
+    for (String month : List.of("2028-02", "2028-06", "2028-07", "2029-02")) {
+      java.time.YearMonth yearMonth = java.time.YearMonth.parse(month);
+      for (int day = 1; day <= yearMonth.lengthOfMonth(); day++) {
+        Instant anchor =
+            yearMonth.atDay(day).atTime(0, 30).atZone(ZoneId.of("Asia/Seoul")).toInstant();
+        assertThat(billingQueries.consentNamesAnotherBillingDay(consentId, anchor))
+            .as(month + "-" + day)
+            .isEqualTo(day != Math.min(agreedDay, yearMonth.lengthOfMonth()));
+      }
+    }
   }
 
   @Test

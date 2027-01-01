@@ -120,7 +120,18 @@ public class InvoiceIssuer {
         .map(
             invoice ->
                 new RetryPeriod(invoice.getBillingPeriodStart(), invoice.getBillingPeriodEnd()))
-        .orElseGet(() -> new RetryPeriod(now, BillingPeriods.boundary(now, 1)));
+        .orElseGet(
+            () -> {
+              Instant endsAt = BillingPeriods.boundary(now, 1);
+              return new RetryPeriod(
+                  now,
+                  consentChecker
+                      .latest(subscription.getId())
+                      .map(
+                          consent ->
+                              consentChecker.periodEnd(subscription, consent.getId(), now, endsAt))
+                      .orElse(endsAt));
+            });
   }
 
   boolean isExpiredFirstAfterTrial(Subscription subscription, BillingInvoice invoice, Instant now) {
@@ -385,7 +396,7 @@ public class InvoiceIssuer {
             officeId,
             subscription.getId(),
             periodStart,
-            periodEnd,
+            consentChecker.periodEnd(subscription, consent.get().getId(), periodStart, periodEnd),
             amount,
             terms.memberLimit(),
             priceVersion,

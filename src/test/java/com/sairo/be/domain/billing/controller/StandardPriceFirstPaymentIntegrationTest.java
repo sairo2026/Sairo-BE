@@ -10,6 +10,7 @@ import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -97,6 +98,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -104,6 +106,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -250,6 +253,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   @Autowired
   @Qualifier("billingKeyCipher") private TextCipher billingKeyCipher;
 
+  private final List<CompletableFuture<Void>> holders = new CopyOnWriteArrayList<>();
   private final Object[] originalGuard = new Object[4];
   private Object originalConversionEnabled;
   private long operatorId;
@@ -758,6 +762,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
                 ? List.of("FAILED:" + FailureCategories.NOT_SENT, "SUCCESS")
                 : List.of("SUCCESS"));
     assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    holdersFinished();
   }
 
   @ParameterizedTest
@@ -805,6 +810,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).hasSize(sent + 1);
     assertThat(paymentGateway.charges().getLast().amount()).isEqualTo(39_000);
     assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    holdersFinished();
   }
 
   private void runAutomatically(boolean retry) {
@@ -838,6 +844,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertThat(waited).isTrue();
     assertThat(paymentGateway.charges()).hasSize(sent + 1);
     assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    holdersFinished();
   }
 
   @ParameterizedTest
@@ -867,6 +874,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     pay(office.principal(), promotion ? 19_500 : 39_000);
 
     assertThat(waited).isTrue();
+    holdersFinished();
     closing.get().join();
     assertThat(guard.officeAllowed(office.id())).isFalse();
     assertThat(paymentGateway.charges()).hasSize(1);
@@ -900,8 +908,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     AtomicBoolean changed =
         beforeTheFinalCheck(
             () -> {
-              expireFirstPaymentDeadline("billing_launch_paid_promotion_policy_revision", "");
-              expireFirstPaymentDeadline("billing_flat_rate_contract", "promotion_");
+              firstPaymentDeadline(Instant.now().minusSeconds(1));
             });
 
     assertBusiness(() -> payPromotion(office.principal()), ErrorCode.FEATURE_NOT_OPEN);
@@ -913,17 +920,91 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertThat(subscriptionStatus(office)).isEqualTo("PRE_PAYMENT");
   }
 
-  private void expireFirstPaymentDeadline(String table, String prefix) {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aFirstPaymentThatReachesMidnightRightBeforeTheRequestIsNotSent(boolean promotion) {
+    Office office = promotion ? promotionConsentedBeforeMidnight() : readyToPay();
+    StaffPrincipal principal = office.principal();
+    long amount = promotion ? 19_500 : 39_000;
+    Instant midnight = promotion ? CUTOFF : CUTOFF.plus(Duration.ofDays(1));
+    clock.runFrom(midnight.minusSeconds(10));
+    rightBeforeTheRequest(() -> clock.runFrom(midnight.plus(Duration.ofMillis(1))));
+
+    assertBusiness(() -> pay(principal, amount), ErrorCode.QUOTE_SUPERSEDED);
+
+    assertThat(paymentGateway.charges()).isEmpty();
+    assertThat(attemptResults()).containsExactly("FAILED:" + FailureCategories.NOT_SENT);
+    assertThat(count(UNRESOLVED_ENTRIES)).isZero();
+    pay(principal, amount);
+    assertPaidOnceAsOf(office, midnight, 1);
+    assertThat(paymentGateway.charges()).singleElement().returns(amount, c -> c.amount());
+  }
+
+  @Test
+  void aPromotionThatReachesItsDeadlineRightBeforeTheRequestIsNotSent() {
+    Office office = promotionConsentedBeforeMidnight();
+    StaffPrincipal principal = office.principal();
+    Instant deadline = Instant.now().plus(Duration.ofHours(1)).truncatedTo(ChronoUnit.SECONDS);
+    firstPaymentDeadline(deadline);
+    clock.runFrom(deadline.minusSeconds(10));
+    rightBeforeTheRequest(() -> clock.runFrom(deadline));
+
+    assertBusiness(() -> payPromotion(principal), ErrorCode.FEATURE_NOT_OPEN);
+
+    assertThat(paymentGateway.charges()).isEmpty();
+    assertThat(attemptResults()).containsExactly("FAILED:" + FailureCategories.NOT_SENT);
+    assertBusiness(() -> payPromotion(principal), ErrorCode.FEATURE_NOT_OPEN);
+    assertThat(attemptResults())
+        .containsExactly(
+            "FAILED:" + FailureCategories.NOT_SENT, "FAILED:" + FailureCategories.NOT_SENT);
+    verify(paymentGateway).charge(any(), any());
+    assertThat(subscriptionStatus(office)).isEqualTo("PRE_PAYMENT");
+  }
+
+  @Test
+  void anUnsentInvoiceOlderThanAMinuteAtTheFinalCheckIsIssuedAgain() {
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    Instant issued = clock.instant();
+    beforeTheFinalCheck(() -> clock.runFrom(issued.plusSeconds(40)));
+    assertBusiness(() -> pay(principal), ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
+    clock.runFrom(issued.plusSeconds(50));
+    AtomicBoolean waited = beforeTheFinalCheck(() -> clock.runFrom(issued.plusSeconds(70)));
+
+    assertBusiness(() -> pay(principal), ErrorCode.QUOTE_SUPERSEDED);
+
+    assertThat(waited).isTrue();
+    assertThat(paymentGateway.charges()).isEmpty();
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
+    pay(principal);
+    assertPaidOnceAsOf(office, issued.plusSeconds(70), 2);
+    assertThat(paymentGateway.charges()).hasSize(1);
+  }
+
+  private void rightBeforeTheRequest(Runnable change) {
+    doAnswer(
+            call -> {
+              change.run();
+              return call.callRealMethod();
+            })
+        .doCallRealMethod()
+        .when(paymentGateway)
+        .charge(any(), any());
+  }
+
+  private void firstPaymentDeadline(Instant deadline) {
+    firstPaymentDeadline("billing_launch_paid_promotion_policy_revision", "", deadline);
+    firstPaymentDeadline("billing_flat_rate_contract", "promotion_", deadline);
+  }
+
+  private void firstPaymentDeadline(String table, String prefix, Instant deadline) {
     withoutTrigger(
         table,
         "USER",
         () ->
             jdbcTemplate.update(
-                "UPDATE "
-                    + table
-                    + " SET "
-                    + prefix
-                    + "first_payment_deadline_at = now() - interval '1 second'"));
+                "UPDATE " + table + " SET " + prefix + "first_payment_deadline_at = ?",
+                Timestamp.from(deadline)));
   }
 
   private boolean attemptIsPrepared() {
@@ -979,19 +1060,25 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     }
   }
 
+  private void holdersFinished() {
+    assertThat(holders).isNotEmpty();
+    holders.forEach(CompletableFuture::join);
+  }
+
   private void heldByAnother(String lock, Runnable change, Runnable whileWaiting)
       throws InterruptedException {
     CountDownLatch held = new CountDownLatch(1);
-    inAnotherThread(
-        () ->
-            transactionTemplate.executeWithoutResult(
-                tx -> {
-                  hold(lock);
-                  change.run();
-                  held.countDown();
-                  awaitWaiterOrResult(lock, new CompletableFuture<>());
-                  whileWaiting.run();
-                }));
+    holders.add(
+        inAnotherThread(
+            () ->
+                transactionTemplate.executeWithoutResult(
+                    tx -> {
+                      hold(lock);
+                      change.run();
+                      held.countDown();
+                      awaitWaiterOrResult(lock, new CompletableFuture<>());
+                      whileWaiting.run();
+                    })));
     assertThat(held.await(20, TimeUnit.SECONDS)).isTrue();
   }
 

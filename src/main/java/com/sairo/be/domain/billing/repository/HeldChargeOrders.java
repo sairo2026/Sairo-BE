@@ -62,6 +62,7 @@ public class HeldChargeOrders {
 
   static final String HELD_SUBSCRIPTIONS =
       "SELECT held.subscription_id FROM (" + ORDER_COLUMNS + HELD + ") held";
+  private static final String RECONCILIATION_PAGE = " 이동 /ops/billing/reconciliation?businessDate=";
   private static final String INQUIRY_JOB = "billing-charge-inquiry";
   private static final String INQUIRY_KEY = "charge-inquiry:";
   private static final Set<String> SETTLED_AT_PG = Set.of("CANCELED", "ABORTED", "EXPIRED");
@@ -342,7 +343,44 @@ public class HeldChargeOrders {
     if (isSettledAsPaid(orderId)) {
       return;
     }
+    if (approvedAmount != null && openApprovalShowsAnotherAmount(orderId, approvedAmount)) {
+      insert("PG_ONLY", orderId, invoiceId, officeId, null, approvedAmount, date);
+      recordIncident(
+          invoiceId,
+          "승인액에서 취소액을 뺀 금액이 "
+              + approvedAmount
+              + "원으로 달라짐. 새 결제를 계속 보류함. 주문 "
+              + orderId
+              + RECONCILIATION_PAGE
+              + date);
+      return;
+    }
     insertUnlessOpen("PG_ONLY", orderId, invoiceId, officeId, null, approvedAmount, date);
+  }
+
+  public void approvalListed(
+      String orderId, long invoiceId, long officeId, Long listedAmount, LocalDate date) {
+    if (!isSettledAsPaid(orderId)) {
+      insertUnlessOpen("PG_ONLY", orderId, invoiceId, officeId, null, listedAmount, date);
+    }
+  }
+
+  private boolean openApprovalShowsAnotherAmount(String orderId, long amount) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM (
+                    SELECT pg_amount FROM billing_reconciliation_entry
+                     WHERE pg_order_id = :order AND refund_request_id IS NULL
+                       AND status = 'PG_ONLY' AND resolved_at IS NULL
+                     ORDER BY id DESC LIMIT 1) latest
+                 WHERE latest.pg_amount IS DISTINCT FROM :amount)
+            """)
+        .param("order", orderId)
+        .param("amount", amount)
+        .query(Boolean.class)
+        .single();
   }
 
   public boolean hasOpenApproval(String orderId) {
@@ -393,6 +431,25 @@ public class HeldChargeOrders {
     if (open) {
       return;
     }
+    insert(status, orderId, invoiceId, officeId, internalAmount, approvedAmount, date);
+    recordIncident(
+        invoiceId,
+        ("PG_ONLY".equals(status) ? "승인이 확인됐지만 성공으로 처리하지 않은 결제가 있음." : "결과를 모르는 결제가 있음.")
+            + (anotherSucceeded(orderId) ? " " + REFUND_NOT_RECEIVED : "")
+            + " 새 결제를 보류함. 주문 "
+            + orderId
+            + RECONCILIATION_PAGE
+            + date);
+  }
+
+  private void insert(
+      String status,
+      String orderId,
+      long invoiceId,
+      long officeId,
+      Long internalAmount,
+      Long approvedAmount,
+      LocalDate date) {
     int inserted =
         jdbcClient
             .sql(
@@ -412,14 +469,6 @@ public class HeldChargeOrders {
     if (inserted != 1) {
       throw new IllegalStateException("charge order hold was not recorded");
     }
-    recordIncident(
-        invoiceId,
-        ("PG_ONLY".equals(status) ? "승인이 확인됐지만 성공으로 처리하지 않은 결제가 있음." : "결과를 모르는 결제가 있음.")
-            + (anotherSucceeded(orderId) ? " " + REFUND_NOT_RECEIVED : "")
-            + " 새 결제를 보류함. 주문 "
-            + orderId
-            + " 이동 /ops/billing/reconciliation?businessDate="
-            + date);
   }
 
   private boolean anotherSucceeded(String orderId) {

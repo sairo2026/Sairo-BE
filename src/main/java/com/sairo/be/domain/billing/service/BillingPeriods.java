@@ -3,6 +3,7 @@ package com.sairo.be.domain.billing.service;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZonedDateTime;
 
 public final class BillingPeriods {
 
@@ -15,6 +16,17 @@ public final class BillingPeriods {
 
   public static Instant boundary(Instant anchor, long monthsAfterAnchor) {
     return TimeRules.toDisplay(anchor).plusMonths(monthsAfterAnchor).toInstant();
+  }
+
+  static Instant boundaryOnDay(Instant start, int day) {
+    ZonedDateTime next = TimeRules.toDisplay(start).plusMonths(1);
+    return next.withDayOfMonth(Math.min(day, next.toLocalDate().lengthOfMonth())).toInstant();
+  }
+
+  static Instant restartAnchor(Instant start, Instant end) {
+    return TimeRules.toDisplay(end).getDayOfMonth() > TimeRules.toDisplay(start).getDayOfMonth()
+        ? boundary(end, -2)
+        : start;
   }
 
   public static Instant returnPeriodEnd(Instant endedAt) {

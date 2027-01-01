@@ -140,6 +140,31 @@ class BillingCalculationTest {
         .isEqualTo(Instant.parse("2032-02-29T00:00:00+09:00"));
   }
 
+  @ParameterizedTest
+  @CsvSource({
+    "2027-06-30T09:00:00+09:00, 31, 2027-07-31T09:00:00+09:00, 2027-08-31T09:00:00+09:00",
+    "2027-05-31T09:00:00+09:00, 31, 2027-06-30T09:00:00+09:00, 2027-07-31T09:00:00+09:00",
+    "2027-02-28T09:00:00+09:00, 31, 2027-03-31T09:00:00+09:00, 2027-04-30T09:00:00+09:00",
+    "2027-02-28T09:00:00+09:00, 30, 2027-03-30T09:00:00+09:00, 2027-04-30T09:00:00+09:00",
+    "2027-02-28T09:00:00+09:00, 29, 2027-03-29T09:00:00+09:00, 2027-04-29T09:00:00+09:00",
+    "2027-02-28T09:00:00+09:00, 28, 2027-03-28T09:00:00+09:00, 2027-04-28T09:00:00+09:00",
+    "2028-02-29T00:00:00+09:00, 31, 2028-03-31T00:00:00+09:00, 2028-04-30T00:00:00+09:00",
+    "2028-02-29T00:00:00+09:00, 30, 2028-03-30T00:00:00+09:00, 2028-04-30T00:00:00+09:00",
+    "2028-02-29T00:00:00+09:00, 29, 2028-03-29T00:00:00+09:00, 2028-04-29T00:00:00+09:00",
+    "2028-01-31T00:00:00+09:00, 31, 2028-02-29T00:00:00+09:00, 2028-03-31T00:00:00+09:00"
+  })
+  void 말일에_다시_시작해도_다음_회차부터_약정한_날로_돌아간다(String start, int agreedDay, String end, String nextEnd) {
+    Instant from = Instant.parse(start);
+    Instant until = BillingPeriods.boundaryOnDay(from, agreedDay);
+    assertThat(until).isEqualTo(Instant.parse(end));
+    Instant anchor = BillingPeriods.restartAnchor(from, until);
+    assertThat(anchor).isBeforeOrEqualTo(from);
+    assertThat(anchor.atZone(java.time.ZoneId.of("Asia/Seoul")).getDayOfMonth())
+        .isEqualTo(agreedDay);
+    assertThat(BillingJobService.nextBoundary(anchor, from)).isEqualTo(until);
+    assertThat(BillingJobService.nextBoundary(anchor, until)).isEqualTo(Instant.parse(nextEnd));
+  }
+
   @Test
   void PG가_지원하지_않는_0원과_최소금액_미만은_승인_요청_전에_차단한다() {
     for (long amount : new long[] {0, 99}) {

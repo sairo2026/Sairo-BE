@@ -141,7 +141,11 @@ public class BillingReconciliationService {
         TimeRules.endOfDisplayDayExclusive(businessDate),
         transactionTemplate,
         () -> {
-          Seen seen = new Seen(new java.util.ArrayList<>(), new java.util.HashSet<>());
+          Seen seen =
+              new Seen(
+                  new java.util.ArrayList<>(),
+                  new java.util.HashSet<>(),
+                  new java.util.HashSet<>());
           List<Entry> entries = collectEntries(businessDate, seen);
           return () -> {
             recordEntries(businessDate, entries, seen);
@@ -150,7 +154,10 @@ public class BillingReconciliationService {
         });
   }
 
-  private record Seen(List<HeldChargeOrders.Inquiry> inquiries, Set<String> fullyCancelled) {}
+  private record Seen(
+      List<HeldChargeOrders.Inquiry> inquiries,
+      Set<String> fullyCancelled,
+      Set<Entry> listedOnly) {}
 
   private void recordEntries(LocalDate businessDate, List<Entry> entries, Seen seen) {
     lockSubscriptions(
@@ -165,8 +172,13 @@ public class BillingReconciliationService {
             && heldOrders.isReleased(entry.orderId())) {
           continue;
         }
-        heldOrders.approvalFound(
-            entry.orderId(), entry.invoiceId(), entry.officeId(), entry.pgAmount(), businessDate);
+        if (seen.listedOnly().contains(entry)) {
+          heldOrders.approvalListed(
+              entry.orderId(), entry.invoiceId(), entry.officeId(), entry.pgAmount(), businessDate);
+        } else {
+          heldOrders.approvalFound(
+              entry.orderId(), entry.invoiceId(), entry.officeId(), entry.pgAmount(), businessDate);
+        }
       } else if (!closesFailedCharge(entry) || !heldOrders.hasOpenApproval(entry.orderId())) {
         insert(businessDate, entry);
       }
@@ -345,8 +357,10 @@ public class BillingReconciliationService {
                   null,
                   approvedByOrder.get(charge.orderId()),
                   "PG_ONLY");
-      if (snapshot.status() != PaymentStatus.SUCCEEDED
-          || !cancelledAndReleased(entry, charge, snapshot)) {
+      if (snapshot.status() != PaymentStatus.SUCCEEDED) {
+        seen.listedOnly().add(entry);
+        entries.add(entry);
+      } else if (!cancelledAndReleased(entry, charge, snapshot)) {
         entries.add(entry);
       }
     }

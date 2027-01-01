@@ -237,8 +237,7 @@ public class BillingChargeService {
     if (check.refusal() != null) {
       throw unsent(invoiceId, prepared, check.refusal());
     }
-    Optional<ErrorCode> tooLate =
-        tooLateToSend(invoiceId, check.attemptedAt(), check.reconsentRequiredAt());
+    Optional<ErrorCode> tooLate = tooLateToSend(invoiceId, check.limits());
     if (tooLate.isPresent()) {
       throw unsent(invoiceId, prepared, tooLate.get());
     }
@@ -251,7 +250,7 @@ public class BillingChargeService {
               .charge(
                   prepared.command(),
                   () ->
-                      tooLateToSend(invoiceId, check.attemptedAt(), check.reconsentRequiredAt())
+                      tooLateToSend(invoiceId, check.limits())
                           .ifPresent(
                               reason -> {
                                 throw new NotSentInTime(reason);
@@ -313,25 +312,64 @@ public class BillingChargeService {
     }
   }
 
-  private record FinalCheck(Instant attemptedAt, Instant reconsentRequiredAt, ErrorCode refusal) {
+  private record FinalCheck(SendLimits limits, ErrorCode refusal) {
 
     static FinalCheck refused(ErrorCode refusal) {
-      return new FinalCheck(null, null, refusal);
+      return new FinalCheck(null, refusal);
     }
   }
 
-  private Optional<ErrorCode> tooLateToSend(
-      Long invoiceId, Instant attemptedAt, Instant reconsentRequiredAt) {
+  private record SendLimits(
+      Instant attemptedAt,
+      Instant reconsentRequiredAt,
+      Instant invoiceDayEndsAt,
+      Instant firstPaymentDeadlineAt) {}
+
+  private Optional<ErrorCode> tooLateToSend(Long invoiceId, SendLimits limits) {
     Instant now = clock.instant();
-    if (!now.isBefore(attemptedAt.plus(SEND_WITHIN))) {
+    if (reached(limits.firstPaymentDeadlineAt(), now)) {
+      log.warn("첫 할인 결제 기한이 지나 승인 요청을 보내지 않습니다. invoiceId={}", invoiceId);
+      return Optional.of(ErrorCode.FEATURE_NOT_OPEN);
+    }
+    if (reached(limits.invoiceDayEndsAt(), now)) {
+      log.warn("첫 결제 청구서를 만든 날이 지나 승인 요청을 보내지 않습니다. invoiceId={}", invoiceId);
+      return Optional.of(ErrorCode.QUOTE_SUPERSEDED);
+    }
+    if (reached(limits.attemptedAt().plus(SEND_WITHIN), now)) {
       log.warn("만든 지 오래된 결제 시도라 승인 요청을 보내지 않습니다. invoiceId={} reason=stale_attempt", invoiceId);
       return Optional.of(ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
     }
-    if (reconsentRequiredAt != null && !now.isBefore(reconsentRequiredAt)) {
+    if (reached(limits.reconsentRequiredAt(), now)) {
       log.warn("재동의가 필요한 약관이 시행돼 승인 요청을 보내지 않습니다. invoiceId={}", invoiceId);
       return Optional.of(ErrorCode.PAYMENT_METHOD_REQUIRED);
     }
     return Optional.empty();
+  }
+
+  private static boolean reached(Instant limit, Instant now) {
+    return limit != null && !now.isBefore(limit);
+  }
+
+  private SendLimits sendLimits(
+      BillingChargeAttempt attempt,
+      BillingInvoice invoice,
+      Optional<ConfirmedFirstPayment> firstPayment) {
+    return new SendLimits(
+        attempt.getAttemptedAt(),
+        consentChecker.nextReconsentRequiredAt(invoice).orElse(null),
+        firstPayment
+            .filter(ConfirmedFirstPayment::reissuable)
+            .map(
+                terms ->
+                    TimeRules.endOfDisplayDayExclusive(
+                        TimeRules.displayDate(invoice.getBillingPeriodStart())))
+            .orElse(null),
+        firstPayment
+            .filter(ConfirmedFirstPayment::promotion)
+            .flatMap(
+                terms ->
+                    queryRepository.launchPaidPromotionFirstPaymentDeadline(terms.contractId()))
+            .orElse(null));
   }
 
   private FinalCheck finalCheck(Long invoiceId, Prepared prepared) {
@@ -362,11 +400,12 @@ public class BillingChargeService {
     BillingInvoice invoice = invoiceRepository.findById(invoiceId).orElseThrow();
     requireOfficeAllowed(invoice.getOfficeId(), prepared.mode());
     advisoryLock.lockForTransaction(BillingKeyService.lockKey(invoice.getOfficeId()));
-    if (prepared.firstPayment()) {
-      requireFirstPaymentAllowed(subscriptionId, invoice, prepared.request(), true);
-    }
+    Optional<ConfirmedFirstPayment> firstPayment =
+        prepared.firstPayment()
+            ? requireFirstPaymentAllowed(subscriptionId, invoice, prepared.request(), true)
+            : Optional.empty();
     requireConsentAfterLaunchTrial(subscriptionId, invoice);
-    Instant reconsentRequiredAt = consentChecker.nextReconsentRequiredAt(invoice).orElse(null);
+    SendLimits limits = sendLimits(attempt, invoice, firstPayment);
     Optional<ErrorCode> refusal = consentChecker.chargeRefusal(subscription, invoice);
     if (refusal.isPresent()) {
       log.warn(
@@ -386,13 +425,12 @@ public class BillingChargeService {
       return FinalCheck.refused(
           prepared.scheduled() ? ErrorCode.PAYMENT_VERIFYING : ErrorCode.PAYMENT_METHOD_REQUIRED);
     }
-    Optional<ErrorCode> tooLate =
-        tooLateToSend(invoiceId, attempt.getAttemptedAt(), reconsentRequiredAt);
+    Optional<ErrorCode> tooLate = tooLateToSend(invoiceId, limits);
     if (tooLate.isPresent()) {
       return FinalCheck.refused(tooLate.get());
     }
     attempt.allowSending();
-    return new FinalCheck(attempt.getAttemptedAt(), reconsentRequiredAt, null);
+    return new FinalCheck(limits, null);
   }
 
   private BusinessException unsent(Long invoiceId, Prepared prepared, ErrorCode reason) {
@@ -985,7 +1023,11 @@ public class BillingChargeService {
     Instant start = invoice.getBillingPeriodStart();
     boolean sent =
         attemptRepository.findByInvoiceIdOrderByAttemptNoAsc(invoice.getId()).stream()
-            .anyMatch(attempt -> !FailureCategories.NOT_SENT.equals(attempt.getFailureReason()));
+            .map(BillingChargeAttempt::getFailureReason)
+            .anyMatch(
+                reason ->
+                    !FailureCategories.NOT_SENT.equals(reason)
+                        && BeforeSend.read(reason).isEmpty());
     return TimeRules.displayDate(start).equals(TimeRules.displayDate(now))
         && (sent || start.isAfter(now.minus(UNSENT_INVOICE_REUSE)));
   }
@@ -1212,7 +1254,7 @@ public class BillingChargeService {
     }
   }
 
-  private void requireFirstPaymentAllowed(
+  private Optional<ConfirmedFirstPayment> requireFirstPaymentAllowed(
       Long subscriptionId, BillingInvoice invoice, FirstPaymentRequest request, boolean payable) {
     if (queryRepository.hasFlatRateContract(invoice.getOfficeId())
         && !queryRepository.flatRateChargeOpen(invoice.getOfficeId())) {
@@ -1225,6 +1267,7 @@ public class BillingChargeService {
         .isPresent()) {
       throw new BusinessException(ErrorCode.QUOTE_SUPERSEDED);
     }
+    return confirmed;
   }
 
   private void requireConsentAfterLaunchTrial(Long subscriptionId, BillingInvoice invoice) {
