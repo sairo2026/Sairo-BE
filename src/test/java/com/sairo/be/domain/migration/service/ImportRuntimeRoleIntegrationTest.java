@@ -147,13 +147,16 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
 
   @Test
   void 배포하는_검증_SQL은_권한과_열과_색인이_맞을_때만_통과한다() throws Exception {
-    for (String name : List.of("139", "140", "141", "142", "143-index", "143", "144", "145")) {
+    for (String name :
+        List.of("139", "140", "141", "142", "143-index", "143", "144", "145", "151")) {
       assertThat(verified(DEPLOYED.resolve("verify-v" + name + ".sql"))).as(name).isTrue();
     }
     admin("GRANT UPDATE (status) ON public.bulk_job TO " + OPERATOR);
     assertThat(verified(DEPLOYED.resolve("verify-v139.sql"))).isFalse();
     admin("REVOKE INSERT ON public.import_session FROM " + MEMBER);
     assertThat(verified(DEPLOYED.resolve("verify-v142.sql"))).isFalse();
+    admin("GRANT UPDATE (membership_id) ON public.recent_record TO " + MEMBER);
+    assertThat(verified(DEPLOYED.resolve("verify-v151.sql"))).isFalse();
   }
 
   @Test
@@ -477,6 +480,7 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
   void 배포하는_색인_SQL은_없는_색인을_모두_다시_만든다() throws Exception {
     rebuild("build-v143.sql", 7, "verify-v143-index.sql");
     rebuild("build-v145.sql", 2, "verify-v145.sql");
+    rebuild("build-v151.sql", 16, "verify-v151.sql");
     rebuild("build-v166.sql", 1, "verify-v166.sql");
   }
 

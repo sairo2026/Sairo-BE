@@ -62,7 +62,8 @@ public class CustomerConsultationService {
   @Transactional(readOnly = true)
   public CustomerConsultationListResponse list(StaffPrincipal principal, Long customerId) {
     guard.find(principal.officeId(), customerId);
-    if (readRepository.isMerged(customerId)) {
+    if (readRepository.isMerged(customerId)
+        && readRepository.finalCustomerId(principal.officeId(), customerId) != customerId) {
       return new CustomerConsultationListResponse(List.of());
     }
     return new CustomerConsultationListResponse(

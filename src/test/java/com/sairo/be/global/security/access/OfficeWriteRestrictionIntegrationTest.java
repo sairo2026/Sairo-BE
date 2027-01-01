@@ -97,6 +97,8 @@ class OfficeWriteRestrictionIntegrationTest extends VisitOutcomeTestBase {
           "POST /api/customers/search",
           "POST /api/customers/slice",
           "POST /api/customers/count",
+          "POST /api/customers/filter",
+          "POST /api/tasks/slice",
           "POST /api/contracts/search",
           "POST /api/bulk-jobs/preview");
 

@@ -1,5 +1,6 @@
 package com.sairo.be.domain.property.repository;
 
+import com.sairo.be.global.support.RecentRecords;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -88,9 +89,11 @@ public class PropertyArchiveRepository {
           .update();
     }
     jdbcClient
-        .sql("DELETE FROM property WHERE id = :propertyId")
+        .sql("DELETE FROM property WHERE id = :propertyId RETURNING office_id")
         .param("propertyId", propertyId)
-        .update();
+        .query(Long.class)
+        .optional()
+        .ifPresent(office -> RecentRecords.forget(jdbcClient, "PROPERTY", office, propertyId));
   }
 
   private boolean exists(String sql, long officeId, long propertyId) {

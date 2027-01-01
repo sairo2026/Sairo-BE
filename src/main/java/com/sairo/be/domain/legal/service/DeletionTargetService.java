@@ -124,7 +124,9 @@ public class DeletionTargetService {
                         + " u.phone IS NOT NULL OR u.kakao_reference_email IS NOT NULL OR"
                         + " u.kakao_provider_key NOT LIKE 'deleted-%' OR EXISTS (SELECT 1 FROM"
                         + " office_membership m WHERE m.user_id = u.id AND m.qualification_number"
-                        + " IS NOT NULL))")
+                        + " IS NOT NULL) OR "
+                        + MemberPersonalRecords.REMAINING
+                        + ")")
                 .param("id", targetId)
                 .query(Long.class)
                 .single()
@@ -198,6 +200,7 @@ public class DeletionTargetService {
           .sql("DELETE FROM app_user_notification_preference WHERE user_id = :id")
           .param("id", targetId)
           .update();
+      MemberPersonalRecords.delete(jdbcClient, targetId);
       jdbcClient
           .sql(
               "UPDATE office_membership SET qualification_number = NULL WHERE user_id = :id AND"

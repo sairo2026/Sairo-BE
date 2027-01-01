@@ -3,6 +3,7 @@ package com.sairo.be.domain.customer.repository;
 import com.sairo.be.global.support.BoundedCount;
 import com.sairo.be.global.support.KeywordPageProbe;
 import com.sairo.be.global.support.ListSort;
+import com.sairo.be.global.support.RecentRecords;
 import com.sairo.be.global.support.Seek;
 import com.sairo.be.global.support.SharedTaskVisibility;
 import com.sairo.be.global.support.VersionedId;
@@ -343,7 +344,10 @@ public class CustomerReadRepository {
             )
             SELECT id FROM chain
             WHERE NOT EXISTS (
-                SELECT 1 FROM customer_merge_log edge WHERE edge.merged_customer_id = chain.id)
+                SELECT 1 FROM customer_merge_log edge
+                JOIN customer target ON target.id = edge.primary_customer_id
+                    AND target.office_id = :officeId
+                WHERE edge.merged_customer_id = chain.id)
             """)
         .param("officeId", officeId)
         .param("id", customerId)
@@ -360,20 +364,21 @@ public class CustomerReadRepository {
             .single());
   }
 
+  static final String MERGED_SET =
+      """
+      WITH RECURSIVE members(id) AS (
+          SELECT c.id FROM customer c WHERE c.id = :id AND c.office_id = :officeId
+          UNION
+          SELECT child.id FROM members
+          JOIN customer_merge_log edge ON edge.primary_customer_id = members.id
+          JOIN customer child ON child.id = edge.merged_customer_id
+              AND child.office_id = :officeId
+      )
+      """;
+
   public List<Long> mergedSet(long officeId, long finalCustomerId) {
     return jdbcClient
-        .sql(
-            """
-            WITH RECURSIVE members(id) AS (
-                SELECT c.id FROM customer c WHERE c.id = :id AND c.office_id = :officeId
-                UNION
-                SELECT child.id FROM members
-                JOIN customer_merge_log edge ON edge.primary_customer_id = members.id
-                JOIN customer child ON child.id = edge.merged_customer_id
-                    AND child.office_id = :officeId
-            )
-            SELECT id FROM members ORDER BY id
-            """)
+        .sql(MERGED_SET + "SELECT id FROM members ORDER BY id")
         .param("officeId", officeId)
         .param("id", finalCustomerId)
         .query(Long.class)
@@ -1698,6 +1703,18 @@ public class CustomerReadRepository {
     return roles;
   }
 
+  public RoleFlags findRoles(Collection<Long> memberIds) {
+    return jdbcClient
+        .sql(
+            "SELECT EXISTS (SELECT 1 FROM customer_demand_condition WHERE customer_id IN (:ids) AND"
+                + " deleted_at IS NULL), EXISTS (SELECT 1 FROM property_owner_occupant WHERE"
+                + " customer_id IN (:ids) AND role = 'OWNER'), EXISTS (SELECT 1 FROM"
+                + " property_owner_occupant WHERE customer_id IN (:ids) AND role = 'OCCUPANT')")
+        .param("ids", memberIds)
+        .query((rs, rowNum) -> new RoleFlags(rs.getBoolean(1), rs.getBoolean(2), rs.getBoolean(3)))
+        .single();
+  }
+
   public List<RelatedProperty> findRelatedProperties(Collection<Long> customerIds) {
     List<RelatedProperty> rows = new ArrayList<>();
     rows.addAll(
@@ -1961,7 +1978,12 @@ public class CustomerReadRepository {
         .sql("DELETE FROM entity_lifecycle_event WHERE customer_id = :id")
         .param("id", customerId)
         .update();
-    jdbcClient.sql("DELETE FROM customer WHERE id = :id").param("id", customerId).update();
+    jdbcClient
+        .sql("DELETE FROM customer WHERE id = :id RETURNING office_id")
+        .param("id", customerId)
+        .query(Long.class)
+        .optional()
+        .ifPresent(office -> RecentRecords.forget(jdbcClient, "CUSTOMER", office, customerId));
   }
 
   public List<DuplicateRow> findDuplicates(long officeId, String name, String phone) {

@@ -2,6 +2,7 @@ package com.sairo.be.domain.home.controller;
 
 import com.sairo.be.domain.home.dto.response.TaskListItem;
 import com.sairo.be.domain.home.dto.response.TaskResponse;
+import com.sairo.be.domain.home.dto.response.TaskSliceResponse;
 import com.sairo.be.domain.home.service.TaskService;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
@@ -10,9 +11,15 @@ import com.sairo.be.global.support.IfMatchVersion;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
+import java.time.LocalDate;
 import org.springframework.context.annotation.Profile;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -75,12 +82,74 @@ public class TaskController {
         PageQuery.of(page, size));
   }
 
+  @Schema(name = "TaskSliceCriteria")
+  public record TaskSliceCriteria(
+      String status,
+      Long assigneeMembershipId,
+      String sourceType,
+      Long relatedCustomerId,
+      Long relatedPropertyId,
+      String q,
+      String view,
+      Long participantMembershipId,
+      LocalDate dueFrom,
+      LocalDate dueTo) {
+    @Override
+    public String toString() {
+      return "TaskSliceCriteria[redacted]";
+    }
+  }
+
+  @Schema(name = "TaskSliceRequest")
+  public record TaskSliceRequest(
+      @NotNull TaskSliceCriteria criteria, String sort, String cursor, Integer size) {}
+
+  @Operation(
+      summary = "전체 건수를 세지 않는 업무 목록",
+      description =
+          "criteria는 업무 목록과 같은 조건에 dueFrom, dueTo(양 끝 포함)를 더한다. sort는 dueDate,asc(기본),"
+              + " dueDate,desc다. nextCursor로 이어 읽는다.")
+  @PostMapping("/slice")
+  public ResponseEntity<TaskSliceResponse> slice(
+      @Valid @RequestBody TaskSliceRequest request,
+      @AuthenticationPrincipal StaffPrincipal principal) {
+    TaskSliceCriteria criteria = request.criteria();
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .body(
+            taskService.slice(
+                principal,
+                new TaskService.SliceCriteria(
+                    criteria.status(),
+                    criteria.assigneeMembershipId(),
+                    criteria.sourceType(),
+                    criteria.relatedCustomerId(),
+                    criteria.relatedPropertyId(),
+                    criteria.q(),
+                    criteria.view(),
+                    criteria.participantMembershipId(),
+                    criteria.dueFrom(),
+                    criteria.dueTo()),
+                request.sort(),
+                request.cursor(),
+                PageQuery.of(null, request.size()).size()));
+  }
+
   @Operation(summary = "업무 생성", description = "수동 업무를 만든다. 제한 권한 직원은 본인만 담당자로 지정한다.")
   @PostMapping
   @ResponseStatus(HttpStatus.CREATED)
   public TaskResponse create(
       @RequestBody JsonNode body, @AuthenticationPrincipal StaffPrincipal principal) {
     return taskService.create(principal, body);
+  }
+
+  @Operation(
+      summary = "업무 한 건",
+      description = "업무 목록의 한 항목과 같은 필드를 준다. 목록에서 볼 수 없는 업무와 다른 사무소의 업무, 없는 번호는 모두 404다.")
+  @GetMapping("/{taskId}")
+  public TaskListItem get(
+      @PathVariable Long taskId, @AuthenticationPrincipal StaffPrincipal principal) {
+    return taskService.get(principal, taskId);
   }
 
   @Operation(

@@ -2,6 +2,7 @@ package com.sairo.be.domain.contract.repository;
 
 import com.sairo.be.global.support.ImportedRecordBlocker;
 import com.sairo.be.global.support.ImportedRecordState;
+import com.sairo.be.global.support.RecentRecords;
 import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
@@ -127,5 +128,6 @@ public class ContractImportRepository {
             "DELETE FROM contract WHERE id = :id")) {
       jdbcClient.sql(sql).param("id", contractId).update();
     }
+    RecentRecords.forget(jdbcClient, "CONTRACT", officeId, contractId);
   }
 }

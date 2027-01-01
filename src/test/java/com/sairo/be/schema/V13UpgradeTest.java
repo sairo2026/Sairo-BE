@@ -134,7 +134,7 @@ class V13UpgradeTest {
 
     try (Connection conn = connect()) {
       TreeSet<String> tables = publicTables(conn);
-      assertThat(tables).hasSize(218);
+      assertThat(tables).hasSize(220);
       assertThat(tables)
           .contains(
               "visit_request",
@@ -182,6 +182,8 @@ class V13UpgradeTest {
               "internal_test_office_application",
               "import_permission_event",
               "work_edit_event",
+              "recent_record",
+              "view_preference",
               "bulk_job",
               "bulk_job_item",
               "export_audit_event",
@@ -193,7 +195,7 @@ class V13UpgradeTest {
               "demand_match_exclusion")
           .doesNotContain("coordination", "property_contract", "spring_session", "expiry_task");
 
-      assertThat(count(conn, columns)).isEqualTo(beforeApprovalPeriod + 1 + 3 + 7 + 2 + 9);
+      assertThat(count(conn, columns)).isEqualTo(beforeApprovalPeriod + 1 + 3 + 7 + 2 + 9 + 12);
       assertThat(
               count(
                   conn,
@@ -208,8 +210,8 @@ class V13UpgradeTest {
                       + " AND table_name='import_batch' AND column_name='run_generation'"
                       + " AND data_type='timestamp with time zone'"))
           .isOne();
-      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(217);
-      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(531);
+      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(219);
+      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(535);
       assertThat(
               count(
                   conn,
@@ -432,7 +434,7 @@ class V13UpgradeTest {
     flyway("latest").migrate();
 
     try (Connection conn = connect()) {
-      assertThat(publicTables(conn)).hasSize(218);
+      assertThat(publicTables(conn)).hasSize(220);
 
       assertThat(count(conn, "SELECT count(*) FROM terms_agreement")).isEqualTo(1);
       assertThat(text(conn, "SELECT consent_path FROM terms_agreement")).isEqualTo("UNKNOWN");
