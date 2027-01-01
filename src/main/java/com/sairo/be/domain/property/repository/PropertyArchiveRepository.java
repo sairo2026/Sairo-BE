@@ -1,8 +1,8 @@
 package com.sairo.be.domain.property.repository;
 
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.springframework.context.annotation.Profile;
@@ -13,14 +13,17 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class PropertyArchiveRepository {
 
-  private static final String[] REFERENCE_TABLES = {
-    "property_owner_occupant",
-    "customer_property_interest",
-    "visit_candidate_property",
-    "contract",
-    "property_access_approval",
-    "visit_property_apply_grant"
-  };
+  private static final Map<String, String> REFERENCES =
+      Map.of(
+          "property_owner_occupant", "property_id",
+          "customer_property_interest", "property_id",
+          "visit_candidate_property", "property_id",
+          "contract", "property_id",
+          "property_access_approval", "property_id",
+          "visit_property_apply_grant", "property_id",
+          "visit_request", "property_id",
+          "visit_contact_record", "office_id = :officeId AND property_id",
+          "task", "office_id = :officeId AND related_property_id");
 
   private final JdbcClient jdbcClient;
 
@@ -48,30 +51,31 @@ public class PropertyArchiveRepository {
         propertyId);
   }
 
-  public boolean hasReferences(long propertyId) {
-    for (String table : REFERENCE_TABLES) {
-      Boolean found =
-          jdbcClient
-              .sql("SELECT EXISTS (SELECT 1 FROM " + table + " WHERE property_id = :propertyId)")
-              .param("propertyId", propertyId)
-              .query(Boolean.class)
-              .single();
-      if (Boolean.TRUE.equals(found)) {
-        return true;
-      }
-    }
-    return false;
+  public boolean hasReferences(long officeId, long propertyId) {
+    return !findReferenced(officeId, List.of(propertyId)).isEmpty();
   }
 
-  public Set<Long> findReferenced(Collection<Long> propertyIds) {
+  public Set<Long> findReferenced(long officeId, Collection<Long> propertyIds) {
     if (propertyIds.isEmpty()) {
       return Set.of();
     }
     String sql =
-        Arrays.stream(REFERENCE_TABLES)
-            .map(table -> "SELECT property_id FROM " + table + " WHERE property_id IN (:ids)")
+        REFERENCES.entrySet().stream()
+            .map(
+                reference ->
+                    "SELECT p.id FROM property p WHERE p.id IN (:ids) AND EXISTS (SELECT 1 FROM "
+                        + reference.getKey()
+                        + " WHERE "
+                        + reference.getValue()
+                        + " = p.id)")
             .collect(Collectors.joining(" UNION "));
-    return Set.copyOf(jdbcClient.sql(sql).param("ids", propertyIds).query(Long.class).list());
+    return Set.copyOf(
+        jdbcClient
+            .sql(sql)
+            .param("officeId", officeId)
+            .param("ids", propertyIds)
+            .query(Long.class)
+            .list());
   }
 
   public void deleteDraftRows(long propertyId) {

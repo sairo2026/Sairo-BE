@@ -36,7 +36,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class BulkJobProcessor {
 
   static final String PERMISSION_REVOKED = "PERMISSION_REVOKED";
-  static final String IMPORT_CANCELLED = "IMPORT_CANCELLED";
   static final String INTERNAL_ERROR = "INTERNAL_ERROR";
 
   private static final class Stopped extends RuntimeException {
@@ -98,9 +97,13 @@ public class BulkJobProcessor {
       return owned(
           job,
           token,
+          item.importBatchId(),
           () -> {
             requireStillAllowed(job, actor);
-            Outcome outcome = perform(job, actor, item);
+            Outcome outcome =
+                cancelledWhileWaiting(job, item)
+                    ? new Outcome(BulkItemResult.FAILED, BulkJobRepository.IMPORT_CANCELLED)
+                    : perform(job, actor, item);
             repository.record(
                 job.id(),
                 token,
@@ -126,11 +129,11 @@ public class BulkJobProcessor {
   }
 
   void complete(Job job, int token) {
-    owned(job, token, () -> close(job.id(), BulkJobStatus.COMPLETED, null));
+    owned(job, token, null, () -> close(job.id(), BulkJobStatus.COMPLETED, null));
   }
 
   void fail(Job job, int token, String reason) {
-    owned(job, token, () -> close(job.id(), BulkJobStatus.FAILED, reason));
+    owned(job, token, null, () -> close(job.id(), BulkJobStatus.FAILED, reason));
   }
 
   @Transactional(propagation = Propagation.MANDATORY)
@@ -154,6 +157,7 @@ public class BulkJobProcessor {
       return owned(
           job,
           token,
+          item.importBatchId(),
           () -> {
             requireStillAllowed(job, actor);
             repository.record(
@@ -171,12 +175,13 @@ public class BulkJobProcessor {
     }
   }
 
-  private boolean owned(Job job, int token, Runnable action) {
+  private boolean owned(Job job, int token, Long itemBatchId, Runnable action) {
+    Long batchId = job.sourceBatchId() != null ? job.sourceBatchId() : itemBatchId;
     return Boolean.TRUE.equals(
         transactions.execute(
             tx -> {
-              if (job.sourceBatchId() != null) {
-                repository.lockImportBatch(job.officeId(), job.sourceBatchId());
+              if (batchId != null) {
+                repository.lockImportBatch(job.officeId(), batchId);
               }
               officeLock.lockShared(job.officeId());
               Optional<Job> current = repository.lock(job.id());
@@ -203,13 +208,18 @@ public class BulkJobProcessor {
     }
     if (job.sourceBatchId() != null
         && repository.importCancelled(job.officeId(), job.sourceBatchId())) {
-      throw new Stopped(IMPORT_CANCELLED);
+      throw new Stopped(BulkJobRepository.IMPORT_CANCELLED);
     }
     try {
       gate.requireOfficeWritable(job.officeId());
     } catch (BusinessException exception) {
       throw new Stopped(exception.getErrorCode().name());
     }
+  }
+
+  private boolean cancelledWhileWaiting(Job job, Item item) {
+    return item.importBatchId() != null
+        && repository.importCancelledSince(job.officeId(), item.importBatchId(), job.createdAt());
   }
 
   private Outcome perform(Job job, StaffPrincipal actor, Item item) {

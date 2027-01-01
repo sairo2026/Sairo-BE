@@ -51,7 +51,7 @@ public class BulkJobRepository {
     }
 
     public boolean hasRetryableItems() {
-      return total > succeeded + unchanged + conflicts;
+      return total > succeeded + unchanged + conflicts && !IMPORT_CANCELLED.equals(failureReason);
     }
   }
 
@@ -85,8 +85,11 @@ public class BulkJobRepository {
 
   public record ReasonCount(String reason, long count) {}
 
+  public static final String IMPORT_CANCELLED = "IMPORT_CANCELLED";
+
   private static final String CONFLICT = "VERSION_CONFLICT";
   private static final String MISSING = "RESOURCE_NOT_FOUND";
+  private static final List<String> FINAL_REASONS = List.of(CONFLICT, MISSING, IMPORT_CANCELLED);
   private static final String COLUMNS =
       "id, office_id, kind, status, managing_membership_id, category_id, only_unassigned,"
           + " source_batch_id, created_by_membership_id, run_by_membership_id, run_by_role,"
@@ -319,6 +322,17 @@ public class BulkJobRepository {
         .single();
   }
 
+  public boolean importCancelledSince(long officeId, long batchId, Instant since) {
+    return jdbc.sql(
+            "SELECT EXISTS (SELECT FROM import_batch WHERE id = :batch AND office_id = :office"
+                + " AND status = 'CANCELLED' AND cancelled_at >= :since)")
+        .param("batch", batchId)
+        .param("office", officeId)
+        .param("since", Timestamp.from(since))
+        .query(Boolean.class)
+        .single();
+  }
+
   public void record(
       long jobId,
       int token,
@@ -357,7 +371,7 @@ public class BulkJobRepository {
                 + column
                 + " + 1, conflict_count = conflict_count + :conflict, updated_at = :now"
                 + " WHERE id = :job")
-        .param("conflict", CONFLICT.equals(reason) || MISSING.equals(reason) ? 1 : 0)
+        .param("conflict", reason != null && FINAL_REASONS.contains(reason) ? 1 : 0)
         .param("now", Timestamp.from(now))
         .param("job", jobId)
         .update();
@@ -395,10 +409,9 @@ public class BulkJobRepository {
     jdbc.sql(
             "UPDATE bulk_job_item SET result = 'PENDING', reason = NULL, processed_at = NULL"
                 + " WHERE job_id = :job AND result = 'FAILED'"
-                + " AND reason NOT IN (:conflict, :missing)")
+                + " AND reason NOT IN (:finals)")
         .param("job", job.id())
-        .param("conflict", CONFLICT)
-        .param("missing", MISSING)
+        .param("finals", FINAL_REASONS)
         .update();
     jdbc.sql(
             """

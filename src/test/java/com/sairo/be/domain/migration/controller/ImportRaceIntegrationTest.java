@@ -511,7 +511,7 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
       }
     }
 
-    assertThat(started).hasValue(3);
+    assertThat(started).hasValue(4);
     assertThat(batchStatus(earlier)).isEqualTo("CANCELLED");
     assertThat(rowResults(batch)).containsExactly("SUCCEEDED", "SUCCEEDED");
     assertThat(jdbcTemplate.queryForList("SELECT name FROM customer ORDER BY name", String.class))
