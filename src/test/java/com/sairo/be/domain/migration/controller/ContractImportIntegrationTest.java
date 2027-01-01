@@ -50,7 +50,7 @@ class ContractImportIntegrationTest extends ImportIntegrationTestBase {
 
   private final LocalDate today = TimeRules.displayDate(Instant.now());
 
-  private long upload(Cookie cookie, String... rows) throws Exception {
+  long upload(Cookie cookie, String... rows) throws Exception {
     List<String> header = new ArrayList<>();
     List<String> mappings = new ArrayList<>();
     for (String[] column : COLUMNS) {
@@ -67,7 +67,7 @@ class ContractImportIntegrationTest extends ImportIntegrationTestBase {
     return batchId;
   }
 
-  private void importBase(Cookie cookie) throws Exception {
+  void importBase(Cookie cookie) throws Exception {
     executeBatch(cookie, readyCustomerBatch(cookie, "C-1,홍길동,010-1111-2222,,"));
     executeBatch(
         cookie,
@@ -78,7 +78,7 @@ class ContractImportIntegrationTest extends ImportIntegrationTestBase {
             "P3,셋째,서울 합성로 2,202호,,,,"));
   }
 
-  private String current(String id) {
+  String current(String id) {
     return id
         + ",P1,,,월세,"
         + today.minusDays(100)
@@ -223,6 +223,48 @@ class ContractImportIntegrationTest extends ImportIntegrationTestBase {
     }
     assertThat(count("property")).isEqualTo(3);
     assertThat(count("customer")).isEqualTo(1);
+  }
+
+  String upcoming(String id) {
+    return id
+        + ",P2,,,월세,"
+        + today.minusDays(10)
+        + ",,1000,50,"
+        + today.plusDays(20)
+        + ","
+        + today.plusDays(20)
+        + ","
+        + today.plusDays(700)
+        + ",홍길동,,C-1,박임차,010-5555-6666,,";
+  }
+
+  List<String> contractTasks() {
+    return jdbcTemplate.queryForList(
+        "SELECT t.source_type || ' ' || t.status || ' ' || (t.due_date - CAST(? AS date)) FROM"
+            + " task t ORDER BY t.source_type",
+        String.class,
+        java.sql.Date.valueOf(today));
+  }
+
+  List<String> upcomingTasks() {
+    return List.of("CONTRACT_BALANCE TODO 20");
+  }
+
+  @Test
+  void 가져올_때_이미_지난_잔금은_업무로_만들지_않고_취소하면_만든_업무도_지운다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    importBase(cookie);
+    long batchId = upload(cookie, current("K-1"), upcoming("K-2"));
+    executeBatch(cookie, batchId);
+    assertThat(count("contract")).isEqualTo(2);
+    assertThat(contractTasks()).isEqualTo(upcomingTasks());
+
+    mockMvc
+        .perform(jsonPostAs("/api/import-batches/" + batchId + "/cancel", "", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.cancelledCount").value(2));
+    assertThat(count("contract")).isZero();
+    assertThat(contractTasks()).isEmpty();
   }
 
   @Test

@@ -14,6 +14,7 @@ import com.sairo.be.support.fixture.BillingFixtures;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.util.List;
+import java.util.concurrent.Callable;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.ResultActions;
 import tools.jackson.databind.JsonNode;
@@ -914,5 +915,57 @@ class WorkHandoverIntegrationTest extends PropertyIntegrationTestBase {
     } finally {
       pool.shutdownNow();
     }
+  }
+
+  private JsonNode replayed(Callable<ResultActions> request, int expected) throws Exception {
+    JsonNode first =
+        AuthFlowSupport.json(request.call().andExpect(status().is(expected)).andReturn());
+    assertThat(AuthFlowSupport.json(request.call().andExpect(status().is(expected)).andReturn()))
+        .isEqualTo(first);
+    return first;
+  }
+
+  @Test
+  void 재배정과_회수와_공유_업무와_인계의_재전송은_첫_응답을_그대로_돌려준다() throws Exception {
+    TestData.Staff owner = newStaff(OfficeMembershipRole.OWNER);
+    TestData.Staff from = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    TestData.Staff to = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie cookie = cookieOf(owner);
+    long customer = insertCustomer(owner.office().getId(), from.membership().getId(), "재전송 고객");
+
+    String reassign =
+        reassignBody(to.membership().getId(), "CUSTOMER", customer, version("customer", customer));
+    replayed(() -> post("/api/work/reassign", reassign, cookie, "replay-1"), 200);
+    String recall =
+        "{\"items\":[{\"targetType\":\"CUSTOMER\",\"targetId\":"
+            + customer
+            + ",\"version\":"
+            + version("customer", customer)
+            + "}]}";
+    replayed(() -> post("/api/work/recall", recall, cookie, "replay-1"), 200);
+    String shared =
+        "{\"title\":\"계약서 준비\",\"dueDate\":\""
+            + java.time.LocalDate.now().plusDays(3)
+            + "\",\"participantMembershipIds\":["
+            + to.membership().getId()
+            + "]}";
+    long taskId =
+        replayed(() -> post("/api/tasks/shared", shared, cookie, "replay-1"), 201)
+            .get("task")
+            .get("taskId")
+            .longValue();
+    long taskVersion = version("task", taskId);
+    Cookie participant = cookieOf(to);
+    replayed(() -> mockMvc.perform(claim(taskId, taskVersion, participant, "replay-1")), 200);
+    replayed(
+        () ->
+            post(
+                HANDOVER.formatted(from.membership().getId()),
+                "{\"toMembershipId\":" + to.membership().getId() + "}",
+                cookie,
+                "replay-1"),
+        200);
+    assertThat(managerOf("customer", "managing_membership_id", customer))
+        .isEqualTo(to.membership().getId());
   }
 }

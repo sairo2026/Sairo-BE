@@ -221,10 +221,14 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
                 .andExpect(jsonPath("$.statementHash").value(offer.get("statementHash").asString()))
                 .andReturn());
     String contractId = first.get("contractId").asString();
-    mockMvc
-        .perform(jsonPost(CONTRACT, body, session).header("Idempotency-Key", "qa-contract"))
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.contractId").value(contractId));
+    assertThat(
+            json(
+                mockMvc
+                    .perform(
+                        jsonPost(CONTRACT, body, session).header("Idempotency-Key", "qa-contract"))
+                    .andExpect(status().isOk())
+                    .andReturn()))
+        .isEqualTo(first);
     post(CONTRACT, body, session)
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.contractId").value(contractId));

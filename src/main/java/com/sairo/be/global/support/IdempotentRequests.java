@@ -23,6 +23,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.cfg.DateTimeFeature;
 
 @Profile("!migrate")
 @Component
@@ -148,7 +149,10 @@ public class IdempotentRequests {
               new FieldErrorItem(
                   HEADER, FieldErrorCode.NOT_ALLOWED, "같은 멱등 키로 다른 내용의 요청을 보낼 수 없습니다.")));
     }
-    return objectMapper.readValue(stored.responseBody(), responseType);
+    return objectMapper
+        .readerFor(responseType)
+        .without(DateTimeFeature.ADJUST_DATES_TO_CONTEXT_TIME_ZONE)
+        .readValue(stored.responseBody());
   }
 
   private record StoredRecord(String requestHash, String responseBody, Instant createdAt) {}

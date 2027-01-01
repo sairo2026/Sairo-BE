@@ -14,6 +14,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.ContractDues.Due;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Instant;
@@ -55,18 +56,20 @@ public class ContractPaymentService {
   private final ContractRepository contracts;
   private final ContractPaymentRepository payments;
   private final ContractSupport support;
-
+  private final ContractSettlementFollower settlements;
   private final IdempotentRequests idempotentRequests;
 
   public ContractPaymentService(
       ContractRepository contracts,
       ContractPaymentRepository payments,
       ContractSupport support,
+      ContractSettlementFollower settlements,
       IdempotentRequests idempotentRequests) {
     this.idempotentRequests = idempotentRequests;
     this.contracts = contracts;
     this.payments = payments;
     this.support = support;
+    this.settlements = settlements;
   }
 
   @Transactional
@@ -105,6 +108,7 @@ public class ContractPaymentService {
     if (payments.scheduleExists(contractId, type.name(), (int) sequenceNo)) {
       throw new BusinessException(ErrorCode.CONTRACT_ACTION_NOT_ALLOWED);
     }
+    Due before = support.schedule(contractId, now);
     Long scheduleId =
         payments.insertSchedule(
             contractId, type.name(), (int) sequenceNo, scheduledDate, amount, now);
@@ -118,6 +122,13 @@ public class ContractPaymentService {
       contracts.updatePaymentMismatchReason(contractId, reason);
     }
     contracts.bumpVersion(contractId, now);
+    if (support.extendedFollowups()) {
+      if (type == InstallmentType.BALANCE) {
+        settlements.follow(
+            reload(principal, contractId), false, true, principal.membershipId(), now);
+      }
+      support.paymentChanged(contractId, before);
+    }
     ContractRow updated = reload(principal, contractId);
     return new ContractPaymentScheduleResponse(
         scheduleId,
@@ -151,6 +162,7 @@ public class ContractPaymentService {
   private ContractPaymentScheduleResponse.PaymentResult payOnce(
       StaffPrincipal principal, Long scheduleId, JsonNode body) {
     Instant now = support.now();
+    support.lockOffice(principal.officeId());
     Long contractId =
         payments
             .lockScheduleContract(principal.officeId(), scheduleId)
@@ -184,10 +196,20 @@ public class ContractPaymentService {
       throw CustomerInput.invalid(
           "correctionReason", FieldErrorCode.NOT_ALLOWED, "정정 거래에만 사유를 받습니다.");
     }
+    Due before = support.schedule(contractId, now);
     Long id =
         payments.insertPayment(
             scheduleId, amount, actualDate, supersedes, principal.membershipId(), reason, now);
     contracts.bumpVersion(contractId, now);
+    if (before != null) {
+      if (InstallmentType.BALANCE
+          .name()
+          .equals(schedule(contractId, scheduleId).installmentType())) {
+        settlements.follow(
+            reload(principal, contractId), true, supersedes != null, principal.membershipId(), now);
+      }
+      support.paymentChanged(contractId, before);
+    }
     ContractRow row = reload(principal, contractId);
     return new ContractPaymentScheduleResponse.PaymentResult(
         id,
@@ -197,6 +219,13 @@ public class ContractPaymentService {
         TimeRules.toDisplayOffset(now),
         row.officeId(),
         row.version());
+  }
+
+  private ScheduleRow schedule(Long contractId, Long scheduleId) {
+    return payments.schedules(contractId).stream()
+        .filter(row -> row.id().equals(scheduleId))
+        .findFirst()
+        .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 
   @Transactional(readOnly = true)

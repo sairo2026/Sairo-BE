@@ -62,7 +62,8 @@ public class ContractImportRepository {
             """
             SELECT id FROM task
              WHERE office_id = :officeId
-               AND source_type IN ('CONTRACT_BALANCE', 'CONTRACT_MATURITY')
+               AND source_type IN ('CONTRACT_BALANCE', 'CONTRACT_MATURITY',
+                                   'CONTRACT_INTERIM', 'CONTRACT_MOVE_IN')
                AND source_id = ANY(CAST(:contractIds AS bigint[]))
              ORDER BY id FOR UPDATE
             """)
@@ -88,7 +89,8 @@ public class ContractImportRepository {
                    OR EXISTS (SELECT 1 FROM contract WHERE duplicate_of_contract_id = c.id)
                    OR EXISTS (SELECT 1 FROM task t WHERE t.office_id = c.office_id
                                AND t.source_id = c.id
-                               AND t.source_type IN ('CONTRACT_BALANCE', 'CONTRACT_MATURITY')
+                               AND t.source_type IN ('CONTRACT_BALANCE', 'CONTRACT_MATURITY',
+                                                     'CONTRACT_INTERIM', 'CONTRACT_MOVE_IN')
                                AND (t.status <> 'TODO' OR t.version > 1))
               FROM contract c WHERE c.id = :id AND c.office_id = :officeId
             """)
@@ -111,7 +113,8 @@ public class ContractImportRepository {
     jdbcClient
         .sql(
             "DELETE FROM task WHERE office_id = :officeId AND source_id = :id"
-                + " AND source_type IN ('CONTRACT_BALANCE', 'CONTRACT_MATURITY')")
+                + " AND source_type IN ('CONTRACT_BALANCE', 'CONTRACT_MATURITY',"
+                + " 'CONTRACT_INTERIM', 'CONTRACT_MOVE_IN')")
         .param("officeId", officeId)
         .param("id", contractId)
         .update();

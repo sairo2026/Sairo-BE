@@ -2,12 +2,14 @@ package com.sairo.be.domain.contract.controller;
 
 import com.sairo.be.domain.contract.dto.response.ContractDocumentResponse;
 import com.sairo.be.domain.contract.dto.response.ContractFeeResponse;
+import com.sairo.be.domain.contract.dto.response.ContractFollowupPlanResponse;
 import com.sairo.be.domain.contract.dto.response.ContractFollowupTaskResponse;
 import com.sairo.be.domain.contract.dto.response.ContractPaymentScheduleResponse;
 import com.sairo.be.domain.contract.service.ContractDocumentService;
 import com.sairo.be.domain.contract.service.ContractFeeCapService;
 import com.sairo.be.domain.contract.service.ContractFeeCapService.AssetKind;
 import com.sairo.be.domain.contract.service.ContractFeeService;
+import com.sairo.be.domain.contract.service.ContractFollowupPlanService;
 import com.sairo.be.domain.contract.service.ContractFollowupService;
 import com.sairo.be.domain.contract.service.ContractPaymentService;
 import com.sairo.be.global.error.BusinessException;
@@ -56,18 +58,21 @@ public class ContractRecordController {
   private final ContractFeeCapService feeCapService;
   private final ContractPaymentService paymentService;
   private final ContractFollowupService followupService;
+  private final ContractFollowupPlanService followupPlanService;
 
   public ContractRecordController(
       ContractDocumentService documentService,
       ContractFeeService feeService,
       ContractFeeCapService feeCapService,
       ContractPaymentService paymentService,
-      ContractFollowupService followupService) {
+      ContractFollowupService followupService,
+      ContractFollowupPlanService followupPlanService) {
     this.documentService = documentService;
     this.feeService = feeService;
     this.feeCapService = feeCapService;
     this.paymentService = paymentService;
     this.followupService = followupService;
+    this.followupPlanService = followupPlanService;
   }
 
   @Operation(
@@ -260,6 +265,15 @@ public class ContractRecordController {
   public ContractFollowupTaskResponse.FollowupList followups(
       @PathVariable Long contractId, @AuthenticationPrincipal StaffPrincipal principal) {
     return followupService.list(principal, contractId);
+  }
+
+  @Operation(
+      summary = "계약 일정과 월말결산 연결",
+      description = "중도금·잔금·입주·임대 만기 일정과 이 계약이 잡히는 결산의 달이다. 업무 안내이며 법정 기한이 아니다.")
+  @GetMapping("/api/contracts/{contractId}/followup-plan")
+  public ContractFollowupPlanResponse followupPlan(
+      @PathVariable Long contractId, @AuthenticationPrincipal StaffPrincipal principal) {
+    return followupPlanService.plan(principal, contractId);
   }
 
   @Operation(
