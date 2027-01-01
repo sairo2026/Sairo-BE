@@ -76,7 +76,9 @@ AND NOT EXISTS (
 )
 AND NOT EXISTS (
     SELECT FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) AS acl
-    WHERE acl.grantee = 0 AND c.oid = to_regclass('public.contract_notice_timing')
+    WHERE acl.grantee = 0
+      AND c.oid IN (to_regclass('public.contract_notice_timing'), to_regclass('public.task'),
+                    to_regclass('public.contract_status_history'))
 )
 AND NOT EXISTS (
     SELECT FROM pg_attribute a CROSS JOIN LATERAL aclexplode(a.attacl) AS acl

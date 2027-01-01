@@ -28,18 +28,12 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
-import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.RequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
 @ExtendWith(OutputCaptureExtension.class)
-@TestPropertySource(
-    properties = {
-      "sairo.contract.expiry-notice.lock-wait=PT1S",
-      "sairo.contract.expiry-notice.retry-pause=PT0.1S"
-    })
 class ContractMaturityBatchIntegrationTest extends ContractIntegrationTestBase {
 
   private static final String HAND_OVER =
@@ -344,29 +338,59 @@ class ContractMaturityBatchIntegrationTest extends ContractIntegrationTestBase {
     assertThat(noticeJob(id, "error_code")).isEqualTo("TARGET_CHANGED");
   }
 
-  @Test
-  void 잠긴_계약이_있어도_다른_계약의_만기_알림은_보내고_못_보낸_수를_남긴다(CapturedOutput output) throws Exception {
-    long held = endingIn(ownerMembership, 7);
-    long next = endingIn(ownerMembership, 7);
+  private int publishWhile(LockWaits.Lock held) throws Exception {
     var pool = Executors.newSingleThreadExecutor();
     try {
-      int sent =
-          new TransactionTemplate(transactionManager)
-              .execute(
-                  tx -> {
-                    LockWaits.Lock.row("contract", held).hold(jdbcTemplate);
-                    try {
-                      return pool.submit(noticeService::publishDue).get(60, TimeUnit.SECONDS);
-                    } catch (Exception e) {
-                      throw new IllegalStateException(e);
-                    }
-                  });
-      assertThat(sent).isEqualTo(1);
+      return new TransactionTemplate(transactionManager)
+          .execute(
+              tx -> {
+                held.hold(jdbcTemplate);
+                try {
+                  return pool.submit(noticeService::publishDue).get(60, TimeUnit.SECONDS);
+                } catch (Exception e) {
+                  throw new IllegalStateException(e);
+                }
+              });
     } finally {
       pool.shutdownNow();
     }
+  }
+
+  @ParameterizedTest
+  @ValueSource(longs = {0, 7})
+  void 다른_작업이_계약을_잠그고_있어도_만기_알림은_기다리지_않고_보낸다(long daysLeft) throws Exception {
+    long id = endingIn(ownerMembership, daysLeft);
+
+    assertThat(publishWhile(LockWaits.Lock.row("contract", id))).isEqualTo(1);
+
+    assertThat(noticesOf(id, owner)).isEqualTo(1);
+    assertThat(noticeJob(id, "status")).isEqualTo("SUCCESS");
+  }
+
+  @Test
+  void 구성원_잠금이_끝까지_풀리지_않은_사무소만_실패로_남기고_다음_실행에서_보낸다(CapturedOutput output) throws Exception {
+    long held = endingIn(ownerMembership, 7);
+    TestData.Staff other = newStaff(OfficeMembershipRole.OWNER);
+    Cookie otherCookie = cookieOf(other);
+    long next =
+        create(
+                addressedProperty(otherCookie, "다른 사무소 매물", "서울시 마포구 합정동 900"),
+                jeonse(
+                    other.membership().getId(),
+                    today(),
+                    today().minusDays(5),
+                    today().plusDays(7),
+                    ""),
+                otherCookie)
+            .get("contractId")
+            .longValue();
+
+    int sent = publishWhile(LockWaits.Lock.advisory("office-members:" + officeId));
+
+    assertThat(sent).isEqualTo(1);
     assertThat(noticesOf(held, owner)).isZero();
-    assertThat(noticesOf(next, owner)).isEqualTo(1);
+    assertThat(noticesOf(next, other)).isEqualTo(1);
+    assertThat(noticeJob(held, "status")).isEqualTo("FAILED");
     assertThat(noticeJob(held, "error_code")).isEqualTo("TARGET_LOCKED");
     assertThat(output).contains("만기 알림을 보내지 못했습니다. count=1");
 
@@ -375,26 +399,44 @@ class ContractMaturityBatchIntegrationTest extends ContractIntegrationTestBase {
   }
 
   @Test
-  void 만기_당일에_잠겼던_계약도_풀리면_같은_실행에서_알림을_보낸다() throws Exception {
-    long id = endingIn(ownerMembership, 0);
-    LockWaits.Lock contract = LockWaits.Lock.row("contract", id);
-    var pool = Executors.newSingleThreadExecutor();
+  void 만기_알림을_보내는_중에_알림_기간이_바뀌면_바뀐_기간을_따른다() throws Exception {
+    long id = endingIn(ownerMembership, 4);
+
+    int sent =
+        whileHandingOver(
+            noticeService::publishDue,
+            "UPDATE office SET expiry_notice_lead_days = '{1}' WHERE id = ?",
+            officeId);
+
+    assertThat(sent).isZero();
+    assertThat(noticesOf(id, owner)).isZero();
+    assertThat(noticeJob(id, "error_code")).isEqualTo("SETTING_CHANGED");
+  }
+
+  @ParameterizedTest
+  @CsvSource({"INSERT,NEW.status = 'RUNNING'", "UPDATE,NEW.status <> 'RUNNING'"})
+  void 한_계약의_실행_기록을_남기지_못해도_나머지_만기_알림은_보낸다(String event, String condition) throws Exception {
+    long broken = endingIn(ownerMembership, 7);
+    long next = endingIn(ownerMembership, 7);
+    jdbcTemplate.execute(
+        "CREATE FUNCTION reject_notice_job() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF"
+            + " NEW.idempotency_key = 'contract-expiry-notice:"
+            + broken
+            + ":D7' AND "
+            + condition
+            + " THEN RAISE EXCEPTION 'rejected'; END IF; RETURN NEW; END $$");
+    jdbcTemplate.execute(
+        "CREATE TRIGGER reject_notice_job BEFORE "
+            + event
+            + " ON system_job_run FOR EACH ROW EXECUTE FUNCTION reject_notice_job()");
     try {
-      Future<Integer> running =
-          new TransactionTemplate(transactionManager)
-              .execute(
-                  tx -> {
-                    contract.hold(jdbcTemplate);
-                    Future<Integer> submitted = pool.submit(noticeService::publishDue);
-                    LockWaits.awaitWaiter(jdbcTemplate, submitted, contract);
-                    return submitted;
-                  });
-      assertThat(running.get(60, TimeUnit.SECONDS)).isEqualTo(1);
+      assertThat(noticeService.publishDue()).isEqualTo(1);
     } finally {
-      pool.shutdownNow();
+      jdbcTemplate.execute("DROP TRIGGER reject_notice_job ON system_job_run");
+      jdbcTemplate.execute("DROP FUNCTION reject_notice_job()");
     }
-    assertThat(noticesOf(id, owner)).isEqualTo(1);
-    assertThat(noticeJob(id, "status")).isEqualTo("SUCCESS");
+    assertThat(noticesOf(broken, owner)).isZero();
+    assertThat(noticesOf(next, owner)).isEqualTo(1);
   }
 
   @Test

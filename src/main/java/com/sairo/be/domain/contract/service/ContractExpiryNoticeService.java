@@ -20,7 +20,6 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -45,7 +44,9 @@ public class ContractExpiryNoticeService {
 
   private static final Duration STALE_JOB_AFTER = ContractScheduleNoticeService.STALE_JOB_AFTER;
 
-  private static final int RETRY_ROUNDS = 5;
+  private static final String TARGET_LOCKED = "TARGET_LOCKED";
+  private static final Duration RETRY_LIMIT = Duration.ofSeconds(10);
+  private static final Duration ROW_WAIT = Duration.ofMillis(100);
 
   private final ContractExpiryNoticeRepository repository;
   private final NotificationPublisher publisher;
@@ -53,9 +54,6 @@ public class ContractExpiryNoticeService {
   private final ContractSupport support;
   private final TransactionTemplate transactionTemplate;
   private final ContractNoticeTimings timings;
-  private final Duration lockWait;
-  private final Duration retryPause;
-  private final Duration waitLimit;
 
   private record Due(Target target, long daysLeft, int stage) {}
 
@@ -65,14 +63,8 @@ public class ContractExpiryNoticeService {
       SystemJobRunService jobRunService,
       ContractSupport support,
       TransactionTemplate transactionTemplate,
-      ContractNoticeTimings timings,
-      @Value("${sairo.contract.expiry-notice.lock-wait:PT5S}") Duration lockWait,
-      @Value("${sairo.contract.expiry-notice.retry-pause:PT15S}") Duration retryPause,
-      @Value("${sairo.contract.expiry-notice.wait-limit:PT5M}") Duration waitLimit) {
+      ContractNoticeTimings timings) {
     this.timings = timings;
-    this.lockWait = lockWait;
-    this.retryPause = retryPause;
-    this.waitLimit = waitLimit;
     this.repository = repository;
     this.publisher = publisher;
     this.jobRunService = jobRunService;
@@ -101,97 +93,78 @@ public class ContractExpiryNoticeService {
         publish(
             timings.plan(offices).withoutPassed(candidates, ContractExpiryNoticeService::stage),
             now,
-            false,
-            deadline(),
+            System.nanoTime(),
             locked);
-    long deadline = deadline();
-    for (int round = 0; round < RETRY_ROUNDS && !locked.isEmpty(); round++) {
-      if (round > 0 && !pause(deadline)) {
-        break;
-      }
-      List<Due> retried = List.copyOf(locked);
-      locked.clear();
-      done += publish(retried, now, true, deadline, locked);
+    if (locked.isEmpty()) {
+      return done;
     }
-    if (!locked.isEmpty()) {
-      log.error("계약이 잠겨 있어 만기 알림을 보내지 못했습니다. count={}", locked.size());
+    List<Due> missed = new ArrayList<>();
+    done += publish(locked, now, System.nanoTime() + RETRY_LIMIT.toNanos(), missed);
+    if (!missed.isEmpty()) {
+      log.error("잠금이 풀리지 않아 만기 알림을 보내지 못했습니다. count={}", missed.size());
     }
     return done;
   }
 
-  private long deadline() {
-    return System.nanoTime() + waitLimit.toNanos();
-  }
-
-  private Duration lockWait(long deadline) {
-    Duration left = Duration.ofNanos(Math.max(deadline - System.nanoTime(), 1_000_000));
-    return left.compareTo(lockWait) < 0 ? left : lockWait;
-  }
-
-  private boolean pause(long deadline) {
-    if (deadline - System.nanoTime() <= retryPause.toNanos()) {
-      return false;
-    }
-    try {
-      Thread.sleep(retryPause);
-      return true;
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      return false;
-    }
-  }
-
-  private int publish(
-      List<Due> dues, Instant now, boolean waiting, long deadline, List<Due> locked) {
+  private int publish(List<Due> dues, Instant now, long waitUntil, List<Due> locked) {
     int done = 0;
     for (Due due : dues) {
-      Target target = due.target();
-      boolean started =
-          jobRunService.runOnceAtomically(
-              JOB_NAME,
-              target.officeId(),
-              "contract-expiry-notice:" + target.contractId() + ":D" + due.stage(),
-              now,
-              transactionTemplate,
-              () -> {
-                try {
-                  repository.limitLockWait(lockWait(deadline));
-                  publish(due, waiting);
-                } catch (RuntimeException e) {
-                  if (!LockConflicts.isLockConflict(e)) {
-                    throw e;
-                  }
-                  locked.add(due);
-                  throw new SystemJobFailure("TARGET_LOCKED");
-                }
-              });
-      if (started) {
-        done++;
+      String key = "contract-expiry-notice:" + due.target().contractId() + ":D" + due.stage();
+      try {
+        if (jobRunService.runOnceAtomically(
+            JOB_NAME,
+            due.target().officeId(),
+            key,
+            now,
+            transactionTemplate,
+            () -> send(due, waitUntil, locked))) {
+          done++;
+        }
+      } catch (RuntimeException e) {
+        log.error("만기 알림의 실행 기록을 남기지 못했습니다. key={}", key, e);
       }
     }
     return done;
   }
 
-  private void publish(Due due, boolean waiting) {
-    Target target = due.target();
-    support.lockOffice(target.officeId());
-    repository.lock(target.contractId(), waiting);
-    requireCurrentStage(due);
-    notify(
-        repository
-            .find(target.contractId(), target.leaseEndDate())
-            .orElseThrow(() -> new SystemJobFailure("TARGET_CHANGED")),
-        due.daysLeft());
+  private void send(Due due, long waitUntil, List<Due> locked) {
+    try {
+      lockOffice(due.target().officeId(), waitUntil);
+      repository.limitLockWait(ROW_WAIT);
+      notify(current(due), due.daysLeft());
+    } catch (RuntimeException e) {
+      if (!LockConflicts.isLockConflict(e) && !isOfficeLocked(e)) {
+        throw e;
+      }
+      locked.add(due);
+      throw new SystemJobFailure(TARGET_LOCKED);
+    }
   }
 
-  private void requireCurrentStage(Due due) {
-    if (!timings.enabled()) {
-      return;
+  private void lockOffice(Long officeId, long waitUntil) {
+    Duration left = Duration.ofNanos(waitUntil - System.nanoTime());
+    if (left.toMillis() > 0) {
+      repository.limitLockWait(left);
+      support.lockOffice(officeId);
+    } else if (!support.tryLockOffice(officeId)) {
+      throw new SystemJobFailure(TARGET_LOCKED);
     }
-    List<Integer> stages = stagesOf(repository.findLeadDays(due.target().officeId()));
+  }
+
+  private static boolean isOfficeLocked(RuntimeException e) {
+    return e instanceof SystemJobFailure failure && TARGET_LOCKED.equals(failure.code());
+  }
+
+  private Target current(Due due) {
+    Target target =
+        repository
+            .find(due.target().contractId(), due.target().leaseEndDate())
+            .orElseThrow(() -> new SystemJobFailure("TARGET_CHANGED"));
+    List<Integer> stages = stagesOf(target.leadDays());
     if (due.daysLeft() > stages.getLast() || stageOf(stages, due.daysLeft()) != due.stage()) {
       throw new SystemJobFailure(ContractNoticeTimings.SETTING_CHANGED);
     }
+    return target;
   }
 
   private static ContractNoticeTimings.Stage stage(Due due) {

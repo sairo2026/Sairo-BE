@@ -233,6 +233,8 @@ class ContractScheduleRuntimeRoleIntegrationTest extends ContractIntegrationTest
         "ALTER TABLE public.task DROP CONSTRAINT task_check, ADD CONSTRAINT task_check CHECK"
             + " ((source_type <> 'MANUAL') = (source_id IS NOT NULL)) NOT VALID",
         "GRANT SELECT (lead_days) ON public.contract_notice_timing TO PUBLIC",
+        "GRANT SELECT ON public.task TO PUBLIC",
+        "GRANT INSERT ON public.contract_status_history TO PUBLIC",
         "GRANT SELECT (auto_completed_at) ON public.task TO PUBLIC",
         "GRANT UPDATE (change_origin) ON public.contract_status_history TO PUBLIC",
         "GRANT SELECT ON public.contract_notice_timing TO sairo_member_runtime WITH"

@@ -56,14 +56,6 @@ public class ContractExpiryNoticeRepository {
         .single();
   }
 
-  public void lock(Long contractId, boolean waiting) {
-    jdbcClient
-        .sql("SELECT id FROM contract WHERE id = :contract FOR UPDATE" + (waiting ? "" : " NOWAIT"))
-        .param("contract", contractId)
-        .query(Long.class)
-        .optional();
-  }
-
   public Optional<Target> find(Long contractId, LocalDate leaseEndDate) {
     return jdbcClient
         .sql(TARGETS + " AND c.id = :contract AND c.lease_end_date = :leaseEnd")
