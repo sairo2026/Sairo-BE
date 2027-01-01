@@ -232,15 +232,7 @@ public class BillingChargeService {
     } catch (BusinessException e) {
       throw unsent(invoiceId, prepared, ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
     }
-    FinalCheck check;
-    try {
-      check = transactionTemplate.execute(status -> finalCheck(invoiceId, prepared));
-    } catch (BusinessException e) {
-      throw e;
-    } catch (RuntimeException e) {
-      log.error("최종 확인이 오류로 끝나 승인 요청을 보내지 않습니다. invoiceId={}", invoiceId, e);
-      throw unsent(invoiceId, prepared, ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
-    }
+    FinalCheck check = checkedBeforeSending(invoiceId, prepared);
     if (check.refusal() != null) {
       throw unsent(invoiceId, prepared, check.refusal());
     }
@@ -251,7 +243,18 @@ public class BillingChargeService {
     }
     PaymentResult result;
     try {
-      result = prepared.route().gateway().charge(prepared.command());
+      result =
+          prepared
+              .route()
+              .gateway()
+              .charge(
+                  prepared.command(),
+                  () ->
+                      tooLateToSend(invoiceId, check.attemptedAt(), check.reconsentRequiredAt())
+                          .ifPresent(
+                              reason -> {
+                                throw new NotSentInTime(reason);
+                              }));
       if (prepared.route().provenance().conflictsWithReportedMerchant(result.merchantId())) {
         log.error(
             "결제 승인 응답의 상점이 청구 출처와 달라 확인 중으로 둡니다. invoiceId={} reason=merchant_mismatch", invoiceId);
@@ -269,6 +272,8 @@ public class BillingChargeService {
       if (result.status() == PaymentStatus.VERIFYING) {
         log.warn("결제 승인 결과가 확정되지 않아 확인 중으로 둡니다. invoiceId={} reason=pg_undetermined", invoiceId);
       }
+    } catch (NotSentInTime e) {
+      throw unsent(invoiceId, prepared, e.reason);
     } catch (RuntimeException e) {
       log.warn(
           "결제 승인 응답을 받지 못해 확인 중으로 둡니다. invoiceId={} reason={}",
@@ -283,6 +288,27 @@ public class BillingChargeService {
         () ->
             transactionTemplate.execute(
                 status -> apply(invoiceId, prepared.attemptId(), finalResult)));
+  }
+
+  private FinalCheck checkedBeforeSending(Long invoiceId, Prepared prepared) {
+    try {
+      return transactionTemplate.execute(status -> finalCheck(invoiceId, prepared));
+    } catch (BusinessException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      log.error("최종 확인이 오류로 끝나 승인 요청을 보내지 않습니다. invoiceId={}", invoiceId, e);
+      throw unsent(invoiceId, prepared, ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
+    }
+  }
+
+  private static final class NotSentInTime extends RuntimeException {
+
+    private final ErrorCode reason;
+
+    private NotSentInTime(ErrorCode reason) {
+      super(reason.name());
+      this.reason = reason;
+    }
   }
 
   private record FinalCheck(Instant attemptedAt, Instant reconsentRequiredAt, ErrorCode refusal) {

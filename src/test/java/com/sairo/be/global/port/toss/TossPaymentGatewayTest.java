@@ -566,6 +566,31 @@ class TossPaymentGatewayTest {
   }
 
   @Test
+  void 전송_직전_확인이_거절하면_승인_요청을_보내지_않는다() {
+    ChargeCommand command = new ChargeCommand("bk", "ck", "order-000001", 100, "상품", "idem-3");
+    respond(
+        200,
+        "{\"paymentKey\":\"pk_1\",\"status\":\"DONE\",\"orderId\":\"order-000001\",\"totalAmount\":100}");
+    IllegalStateException refused = new IllegalStateException("기한이 지남");
+
+    assertThatThrownBy(
+            () ->
+                gateway.charge(
+                    command,
+                    () -> {
+                      throw refused;
+                    }))
+        .isSameAs(refused);
+    assertThat(captured).isEmpty();
+
+    java.util.List<Integer> sentWhenChecked = new java.util.ArrayList<>();
+    assertThat(gateway.charge(command, () -> sentWhenChecked.add(captured.size())).status())
+        .isEqualTo(PaymentStatus.SUCCEEDED);
+    assertThat(sentWhenChecked).containsExactly(0);
+    assertThat(captured).hasSize(1);
+  }
+
+  @Test
   void 연결할_수_없으면_예외를_던져_호출자가_확인_중으로_처리하게_한다() {
     TossPaymentGateway unreachable = gatewayFor("http://127.0.0.1:1/");
 

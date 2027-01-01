@@ -4,6 +4,7 @@ import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.doAnswer;
@@ -229,7 +230,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   @Autowired private LaunchPromotionEnrollmentService enrollments;
   @Autowired private OpsLaunchPromotionTargetService targets;
   @Autowired private JdbcClient jdbcClient;
-  @Autowired private StubPaymentGateway paymentGateway;
+  @MockitoSpyBean private StubPaymentGateway paymentGateway;
   @Autowired private PaymentSendLock paymentSendLock;
   @MockitoSpyBean private AdvisoryLock advisoryLock;
   @Autowired private BillingReconciliationService reconciliation;
@@ -2883,6 +2884,55 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     pay(principal);
     assertPaidOnceAsOf(office, paidFrom, 1);
     assertThat(paymentGateway.charges()).hasSize(1);
+  }
+
+  @ParameterizedTest
+  @CsvSource({"false,40", "true,40", "false,15", "true,15"})
+  void aPaymentStoppedJustBeforeTheRequestIsSentOnlyWithinItsTime(boolean renewal, int seconds) {
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    if (renewal) {
+      pay(principal);
+      clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    }
+    int paid = paymentGateway.charges().size();
+    doAnswer(
+            call -> {
+              clock.runFrom(clock.instant().plusSeconds(seconds));
+              return call.callRealMethod();
+            })
+        .doCallRealMethod()
+        .when(paymentGateway)
+        .charge(any(), any());
+    boolean late = seconds >= 30;
+
+    if (renewal) {
+      billingJob.runRenewals(clock.instant());
+    } else if (late) {
+      assertBusiness(() -> pay(principal), ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
+    } else {
+      pay(principal);
+    }
+
+    assertThat(paymentGateway.charges()).hasSize(late ? paid : paid + 1);
+    if (late) {
+      assertThat(attemptResults()).contains("FAILED:" + FailureCategories.NOT_SENT);
+      assertThat(count(UNRESOLVED_ENTRIES)).isZero();
+      if (renewal) {
+        billingJob.runRenewals(clock.instant());
+      } else {
+        pay(principal);
+      }
+    }
+    assertThat(paymentGateway.charges()).hasSize(paid + 1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_invoice WHERE status <> 'PAID'"
+                    + " AND status <> 'CANCELLED'"))
+        .isZero();
+    assertThat(count("SELECT count(*) FROM billing_charge_attempt WHERE result = 'SUCCESS'"))
+        .isEqualTo(paid + 1);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
   }
 
   @Test

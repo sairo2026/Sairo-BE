@@ -16,6 +16,11 @@ public interface PaymentGateway {
 
   PaymentResult charge(ChargeCommand command);
 
+  default PaymentResult charge(ChargeCommand command, Runnable beforeSending) {
+    beforeSending.run();
+    return charge(command);
+  }
+
   PaymentResult confirm(ConfirmCommand command);
 
   PaymentResult cancel(String paymentKey, String reason);
