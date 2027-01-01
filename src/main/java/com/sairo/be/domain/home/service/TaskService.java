@@ -229,13 +229,14 @@ public class TaskService {
     if (order == SliceOrder.IMPORTANCE
         && ("PERSONAL".equals(filter.view())
             || "ASSIGNED".equals(filter.view())
+            || (criteria.participantMembershipId() != null && !"SHARED".equals(filter.view()))
             || filter.relatedCustomerId() != null
             || filter.relatedPropertyId() != null
             || (filter.sourceTypes() != null && filter.sourceTypes().size() > 1))) {
       throw CustomerInput.invalid(
           "sort",
           FieldErrorCode.NOT_ALLOWED,
-          "중요도 정렬은 개인·배정 업무 보기, 고객이나 매물 지정, 여러 구분과 함께 쓸 수 없습니다.");
+          "중요도 정렬은 개인·배정 업무 보기, 공유 보기가 아닌 참여자 지정, 고객·매물 지정, 여러 구분과 함께 쓸 수 없습니다.");
     }
     List<TaskListRow> rows =
         repository.slice(

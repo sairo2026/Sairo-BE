@@ -147,6 +147,8 @@ class TaskSliceIntegrationTest extends CustomerIntegrationTestBase {
                 + "\"sort\":\"importance,desc\"}",
             "{\"criteria\":{\"status\":\"TODO\",\"view\":\"ASSIGNED\"},"
                 + "\"sort\":\"importance,desc\"}",
+            "{\"criteria\":{\"status\":\"TODO\",\"participantMembershipId\":1},"
+                + "\"sort\":\"importance,desc\"}",
             "{\"criteria\":{\"status\":\"TODO\",\"relatedCustomerId\":1},"
                 + "\"sort\":\"importance,desc\"}",
             "{\"criteria\":{\"status\":\"TODO\",\"relatedPropertyId\":1},"
@@ -155,6 +157,14 @@ class TaskSliceIntegrationTest extends CustomerIntegrationTestBase {
                 + "\"sort\":\"importance,desc\"}")) {
       assertFieldError(mockMvc.perform(jsonPostAs(URL, body, cookie)), "sort", "NOT_ALLOWED");
     }
+    mockMvc
+        .perform(
+            jsonPostAs(
+                URL,
+                "{\"criteria\":{\"status\":\"TODO\",\"participantMembershipId\":1},"
+                    + "\"sort\":\"dueDate,asc\"}",
+                cookie))
+        .andExpect(status().isOk());
     for (String cursor : List.of("A.2027-01-01.0.1", "I4.2027-01-01.0.1", "I.2027-01-01.0.1")) {
       assertFieldError(
           mockMvc.perform(
