@@ -105,7 +105,7 @@ public class ImportStoredFiles implements DisposableBean {
     worker.shutdownNow();
     int left = uncertain.isEmpty() ? 0 : recheck();
     if (left > 0) {
-      log.error("저장 결과를 확인하지 못한 가져오기 파일이 남았습니다. count={}", left);
+      log.error("저장 결과를 확인하지 못한 파일이 남았습니다. count={}", left);
     }
   }
 }
