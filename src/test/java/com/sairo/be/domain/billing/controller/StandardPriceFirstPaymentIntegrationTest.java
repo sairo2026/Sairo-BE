@@ -428,6 +428,66 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertThat(subscriptionStatus(unopened)).isEqualTo("PRE_PAYMENT");
   }
 
+  @ParameterizedTest
+  @CsvSource({"PERSONAL,39000", "PRO,59000", "BUSINESS,79000"})
+  void aContractConfirmedInFebruaryPaysTheRegularPriceWithoutAnyFreeMonth(
+      PlanCode plan, long monthly) {
+    publishPrices();
+    pauseGeneralWindow();
+    Office office = office();
+    open(office);
+    StaffPrincipal principal = office.principal();
+    clock.runFrom(Instant.parse("2027-02-01T00:00:05+09:00"));
+    PromotionStatus promotion = promotions.status(principal, plan);
+    assertThat(promotion.offer()).isNull();
+    assertThat(promotion.contract()).isNull();
+    Quote quote = quotes.create(principal, new QuoteRequest(plan), null);
+    quotes.accept(principal, quote.quoteId(), acceptance(quote));
+    Contract contract =
+        contracts.confirm(
+            principal, confirmation(contracts.status(principal, quote.quoteId())), null);
+    Map<String, Object> confirmed =
+        jdbcTemplate.queryForMap(
+            "SELECT * FROM billing_flat_rate_contract WHERE id = ?", contract.contractId());
+
+    clock.runFrom(Instant.parse("2027-02-15T11:00:00+09:00"));
+    registerCard(office);
+    conversions.consent(principal, consent(conversions.status(principal)), null);
+    assertThat(paymentGateway.charges()).isEmpty();
+    pay(principal, monthly);
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(paymentGateway.charges().getFirst().amount()).isEqualTo(monthly);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    assertThat(TimeRules.displayDate(currentPeriodEnd(office))).isEqualTo("2027-03-15");
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_launch_paid_promotion_claim WHERE office_id = ?",
+                office.id()))
+        .isZero();
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_launch_paid_promotion_benefit WHERE office_id = ?",
+                office.id()))
+        .isZero();
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_invoice WHERE subscription_id = ?"
+                    + " AND status = 'PAID' AND amount = ?",
+                office.subscriptionId(),
+                monthly))
+        .isEqualTo(1);
+    assertBusiness(() -> pay(principal, monthly), ErrorCode.INVALID_TRANSITION);
+
+    clock.runFrom(currentPeriodEnd(office).plusSeconds(30));
+    billingJob.runRenewals(clock.instant());
+    assertThat(paymentGateway.charges()).hasSize(2);
+    assertThat(paymentGateway.charges().getLast().amount()).isEqualTo(monthly);
+    assertThat(
+            jdbcTemplate.queryForMap(
+                "SELECT * FROM billing_flat_rate_contract WHERE id = ?", contract.contractId()))
+        .isEqualTo(confirmed);
+  }
+
   private static void assertNotOpened(ThrowingCallable operation) {
     assertRefused(operation, ErrorCode.FEATURE_NOT_OPEN, Reason.OFFICE_NOT_OPENED);
   }

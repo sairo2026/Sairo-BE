@@ -2691,6 +2691,106 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
 
   @ParameterizedTest
   @MethodSource("plansAndFirstPaymentTimes")
+  void aClosedPromotionChargesNothingUntilTheNextPolicyIsApprovedAndThenTheSameOfficePaysOnce(
+      PlanCode plan, long monthly, long first, String unusedPaymentTime) throws Exception {
+    Instant now = databaseNow().truncatedTo(ChronoUnit.SECONDS);
+    Instant closed = now.plusSeconds(40);
+    Instant reopened = closed.plusSeconds(60);
+    seedPolicy(now.minus(20, ChronoUnit.DAYS), closed, null);
+    publishPrices();
+    Owner office = office();
+    StaffPrincipal principal = office.principal();
+    LaunchPaidPromotionService v2 = serviceWithStatementVersion("V2");
+    Offer ended = v2.status(principal, plan).offer();
+    assertThat(ended.freeMonths()).isEqualTo(3);
+
+    offsetClock.advanceTo(closed.plusSeconds(1));
+    assertThat(policies.snapshot(offsetClock.instant()).status())
+        .isEqualTo(LaunchPaidPromotionPolicyService.Status.CLOSED);
+    assertClosedWithoutAnyRecord(v2, office, plan, ended);
+
+    Cookie proposer =
+        sessionOf(operator("January proposer", OperatorRole.OPS, OperatorRole.BILLING));
+    Cookie approver = sessionOf(operator("January approver", OperatorRole.BILLING));
+    stepUp(proposer);
+    stepUp(approver);
+    String body =
+        policyBody(
+                "SCHEDULE",
+                reopened,
+                reopened,
+                reopened.plus(31, ChronoUnit.DAYS),
+                "TEST-JANUARY-REOPENING")
+            .replace("\"freeMonthsAfterFirstPayment\":3", "\"freeMonthsAfterFirstPayment\":1");
+    long id =
+        json(post(OPS_POLICIES, body, proposer).andExpect(status().isCreated()).andReturn())
+            .get("id")
+            .asLong();
+    offsetClock.advanceTo(reopened.plusSeconds(1));
+    assertClosedWithoutAnyRecord(v2, office, plan, ended);
+
+    post(OPS_POLICIES + "/" + id + "/approve", body, approver).andExpect(status().isOk());
+    offsetClock.advanceTo(reopened.plusSeconds(90));
+    assertBusiness(
+        () -> txContract(v2, principal, contractRequest(ended, true), "ended-offer"),
+        ErrorCode.INVALID_TRANSITION);
+    Offer offer = v2.status(principal, plan).offer();
+    assertThat(offer.freeMonths()).isOne();
+    assertThat(offer.firstPaymentAmountWon()).isEqualTo(first);
+    assertThat(offer.freeBenefitAmountWon()).isEqualTo(monthly);
+    PromotionStatus contracted =
+        txContract(v2, principal, contractRequest(offer, true), "january-contract");
+    txConsent(v2, principal, consentRequest(contracted, true), "january-consent");
+    assertThat(paymentGateway.charges()).isEmpty();
+    firstPayment(principal);
+
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(paymentGateway.charges().getFirst().amount()).isEqualTo(first);
+    assertThat(v2.status(principal, null).state()).isEqualTo(State.PAID_PERIOD);
+    assertBusiness(() -> firstPayment(principal), ErrorCode.INVALID_TRANSITION);
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_launch_paid_promotion_benefit WHERE office_id = ?"
+                    + " AND first_payment_amount_won = ? AND free_benefit_amount_won = ?",
+                office.officeId(),
+                first,
+                monthly))
+        .isOne();
+    Instant paidStart =
+        jdbcTemplate
+            .queryForObject(
+                "SELECT billing_period_start FROM billing_invoice WHERE subscription_id = ?",
+                Timestamp.class,
+                office.subscriptionId())
+            .toInstant();
+    assertThat(currentPeriodEnd(office.subscriptionId()))
+        .isEqualTo(LaunchPaidPromotionSchedule.schedule(paidStart, 1).freePeriodEndsAt());
+  }
+
+  private void assertClosedWithoutAnyRecord(
+      LaunchPaidPromotionService service, Owner office, PlanCode plan, Offer ended) {
+    StaffPrincipal principal = office.principal();
+    PromotionStatus status = service.status(principal, plan);
+    assertThat(status.state()).isEqualTo(State.NOT_AVAILABLE);
+    assertThat(status.unavailableReason()).isEqualTo("APPLICATION_CLOSED");
+    assertBusiness(
+        () -> txContract(service, principal, contractRequest(ended, true), "closed-contract"),
+        ErrorCode.INVALID_TRANSITION);
+    assertThatThrownBy(() -> firstPayment(principal)).isInstanceOf(BusinessException.class);
+    assertThat(paymentGateway.charges()).isEmpty();
+    assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_claim")).isZero();
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isZero();
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_invoice WHERE subscription_id = ?",
+                office.subscriptionId()))
+        .isZero();
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("PRE_PAYMENT");
+  }
+
+  @ParameterizedTest
+  @MethodSource("plansAndFirstPaymentTimes")
   void pausingApplicationsPreservesBothV2ContractsAndAnUnresolvedCharge(
       PlanCode plan, long monthly, long first, String unusedPaymentTime) throws Exception {
     Instant start = databaseNow().minus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
