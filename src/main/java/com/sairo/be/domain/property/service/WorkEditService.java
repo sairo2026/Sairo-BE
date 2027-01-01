@@ -46,7 +46,8 @@ public class WorkEditService {
 
   public boolean canUndoActivation(
       StaffPrincipal actor, long propertyId, Long manager, boolean managerFilled) {
-    return canEdit(actor, "PROPERTY", propertyId, manager, managerFilled, true, true);
+    boolean sharesIgnored = managerFilled || !policy.assignedOnly();
+    return canEdit(actor, "PROPERTY", propertyId, manager, sharesIgnored, true, true);
   }
 
   private boolean canEdit(

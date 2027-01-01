@@ -94,7 +94,7 @@ public class ImportPropertyActivationRepository {
                     .formatted(
                         PropertyEditorSql.editable("true", "true"),
                         PropertyEditorSql.editableByAssigned(
-                            "NOT (l.saved_values->'activation'->'fields'"
+                            ":assignedOnly AND NOT (l.saved_values->'activation'->'fields'"
                                 + " @> CAST('[\"managingMembershipId\"]' AS jsonb))",
                             "true"))
                 + LINKED

@@ -204,7 +204,7 @@ class UnassignedEditIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 가져온_매물은_올린_직원이_담당이_아니어도_활성화하지만_되돌리기는_담당자와_공유받은_직원만_한다() throws Exception {
+  void 가져온_매물은_올린_직원이_담당이_아니어도_활성화하지만_되돌리기는_대표와_담당자만_한다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var uploader = staffIn(owner.office(), OfficeMembershipRole.AGENT);
     var manager = staffIn(owner.office(), OfficeMembershipRole.AGENT);
@@ -243,16 +243,29 @@ class UnassignedEditIntegrationTest extends ImportIntegrationTestBase {
             List.of(),
             List.of(uploader.membership().getId()))
         .andExpect(status().isOk());
-    assertThat(page(url, member).get("undoable").booleanValue()).isTrue();
-    assertThat(send(undo, member, item(id, activated, null))).isEqualTo("RESTORED");
+    assertThat(page(url, member).get("undoable").booleanValue()).isFalse();
+    assertThat(send(undo, member, item(id, activated, null))).isEqualTo("EDIT_NOT_ALLOWED");
+    assertThat(propertyVersion(id)).isEqualTo(activated);
+    assertThat(send(undo, boss, item(id, activated, null))).isEqualTo("RESTORED");
 
     assertThat(send(url, member, item(id, propertyVersion(id), "가상로 1"))).isEqualTo("ACTIVATED");
     mockMvc
         .perform(
             jsonPatchAs("/api/properties/" + id, "{\"memo\":\"확인\"}", member, propertyVersion(id)))
         .andExpect(status().isOk());
-    assertThat(page(url, member).get("undoable").booleanValue()).isFalse();
-    assertThat(send(undo, member, item(id, propertyVersion(id), null))).isEqualTo("FOLLOW_UP_EDIT");
+    assertThat(page(url, boss).get("undoable").booleanValue()).isFalse();
+    assertThat(send(undo, boss, item(id, propertyVersion(id), null))).isEqualTo("FOLLOW_UP_EDIT");
+
+    long own = readyPropertyBatch(member, "G-2,본인담당,,,,,,");
+    executeBatch(member, own);
+    String mine = "/api/import-batches/" + own + "/property-activation";
+    long assigned = page(mine, member).get("propertyId").longValue();
+    assertThat(send(mine, member, item(assigned, propertyVersion(assigned), "가상로 2")))
+        .isEqualTo("ACTIVATED");
+    assertThat(manager("property", assigned)).isEqualTo(uploader.membership().getId());
+    assertThat(page(mine, member).get("undoable").booleanValue()).isTrue();
+    assertThat(send(mine + "/undo", member, item(assigned, propertyVersion(assigned), null)))
+        .isEqualTo("RESTORED");
   }
 
   @Test
@@ -317,18 +330,37 @@ class UnassignedEditIntegrationTest extends ImportIntegrationTestBase {
         owner.office().getId());
     Cookie boss = cookieOf(owner);
 
-    assertSameReason(cookieOf(agent), byAgent, "READY");
-    assertSameReason(boss, byAgent, "READY");
-    assertSameReason(cookieOf(deputy), byDeputy, "READY");
-    jdbcTemplate.update(
-        "UPDATE office_membership SET status = 'SUSPENDED' WHERE id = ?",
-        owner.membership().getId());
-    assertSameReason(cookieOf(agent), byAgent, "READY");
-    assertSameReason(cookieOf(deputy), byDeputy, "MANAGER_UNAVAILABLE");
+    Long ownerId = owner.membership().getId();
+    Long agentId = agent.membership().getId();
+    assertSameReason(cookieOf(agent), byAgent, "READY", agentId);
+    assertSameReason(boss, byAgent, "READY", ownerId);
+    assertSameReason(cookieOf(deputy), byDeputy, "READY", ownerId);
+    jdbcTemplate.update("UPDATE office_membership SET status = 'SUSPENDED' WHERE id = ?", ownerId);
+    assertSameReason(cookieOf(agent), byAgent, "READY", agentId);
+    assertSameReason(cookieOf(deputy), byDeputy, "MANAGER_UNAVAILABLE", null);
+
+    JsonNode draft = page(url(byAgent), cookieOf(agent));
+    assertThat(
+            send(
+                url(byAgent),
+                cookieOf(agent),
+                item(draft.get("propertyId").longValue(), draft.get("version").longValue(), null)))
+        .isEqualTo("ACTIVATED");
+    assertThat(manager("property", draft.get("propertyId").longValue())).isEqualTo(agentId);
   }
 
-  private void assertSameReason(Cookie cookie, long batch, String expected) throws Exception {
-    String url = "/api/import-batches/" + batch + "/property-activation";
+  private static String url(long batch) {
+    return "/api/import-batches/" + batch + "/property-activation";
+  }
+
+  private void assertSameReason(Cookie cookie, long batch, String expected, Long defaultManager)
+      throws Exception {
+    String url = url(batch);
+    JsonNode shown =
+        AuthFlowSupport.json(
+                mockMvc.perform(authedGet(url, cookie)).andExpect(status().isOk()).andReturn())
+            .path("defaultManagingMembershipId");
+    assertThat(shown.isNumber() ? shown.longValue() : null).isEqualTo(defaultManager);
     JsonNode row = page(url, cookie);
     assertThat(row.get("reason").asString()).isEqualTo(expected);
     assertThat(row.path("managingMembershipId").isNumber()).isFalse();

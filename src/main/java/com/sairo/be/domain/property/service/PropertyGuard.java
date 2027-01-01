@@ -8,6 +8,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
+import com.sairo.be.global.security.StaffPrincipal;
 import java.util.List;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
@@ -88,6 +89,12 @@ public class PropertyGuard {
 
   public Long approvedOwner(Long officeId) {
     return managingMemberDirectory.approvedOwner(officeId).orElse(null);
+  }
+
+  public Long defaultManager(StaffPrincipal principal) {
+    return canManage(principal.officeId(), principal.membershipId())
+        ? principal.membershipId()
+        : approvedOwner(principal.officeId());
   }
 
   public boolean canManage(Long officeId, Long membershipId) {

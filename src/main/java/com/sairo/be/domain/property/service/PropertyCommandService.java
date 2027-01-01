@@ -109,7 +109,7 @@ public class PropertyCommandService {
       Long requested = attributes.managingMembershipId();
       Long manager = requested;
       if (requested == null) {
-        manager = defaultManager(principal);
+        manager = guard.defaultManager(principal);
       }
       // An explicitly selected manager who became unavailable must never be replaced silently.
       if (requested != null && !guard.canManage(principal.officeId(), requested)) {
@@ -367,7 +367,7 @@ public class PropertyCommandService {
       return new Activation("MANAGER_ALREADY_SET", version);
     }
     if (current == null) {
-      Long manager = requested == null ? defaultManager(principal) : requested;
+      Long manager = requested == null ? guard.defaultManager(principal) : requested;
       if (manager == null) {
         return new Activation("MANAGER_UNAVAILABLE", version);
       }
@@ -412,12 +412,6 @@ public class PropertyCommandService {
     return PropertyReadRepository.normalize(attributes.address())
         + '\n'
         + PropertyReadRepository.normalize(attributes.addressDetail());
-  }
-
-  private Long defaultManager(StaffPrincipal principal) {
-    return guard.canManage(principal.officeId(), principal.membershipId())
-        ? principal.membershipId()
-        : guard.approvedOwner(principal.officeId());
   }
 
   private static boolean activationComplete(PropertyAttributes attributes) {
