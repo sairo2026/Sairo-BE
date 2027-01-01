@@ -26,7 +26,7 @@ public class ImportLargeUploadPolicy {
   }
 
   public ImportLargeUploadPolicy(
-      @Value("${sairo.import.large-upload-enabled:true}") boolean enabled,
+      @Value("${sairo.import.large-upload-enabled:false}") boolean enabled,
       @Value("${sairo.import.xls-chunks-enabled:false}") boolean xls,
       ImportSessionPolicy sessions) {
     this.xls = xls;
