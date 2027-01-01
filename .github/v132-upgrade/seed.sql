@@ -32,8 +32,8 @@ INSERT INTO office_membership (id, office_id, user_id, role, status, approved_at
     (14, 1, 14, 'AGENT', 'PENDING', NULL, NULL, NULL);
 
 INSERT INTO operator_account (id, kakao_provider_key, name, status, totp_secret_encrypted) VALUES
-    (1, 'test:upgrade-proposer', '합성 제안자', 'DISABLED', 'unused-fixture'),
-    (2, 'test:upgrade-reviewer', '합성 검토자', 'DISABLED', 'unused-fixture');
+    (901, 'test:upgrade-proposer', '합성 제안자', 'DISABLED', 'unused-fixture'),
+    (902, 'test:upgrade-reviewer', '합성 검토자', 'DISABLED', 'unused-fixture');
 
 INSERT INTO office_registration
     (applicant_user_id, entity_type, registration_authority, real_estate_license_number,
@@ -55,7 +55,7 @@ WHERE u.id <= 14;
 INSERT INTO promotion_campaign
     (id, name, code, application_starts_at, application_ends_at, free_months, status,
      created_by_operator_id, activated_by_operator_id)
-VALUES (1, '합성 무료 혜택', 'UPGRADE_TRIAL', now() - interval '40 days', now() + interval '40 days', 3, 'ACTIVE', 1, 2);
+VALUES (1, '합성 무료 혜택', 'UPGRADE_TRIAL', now() - interval '40 days', now() + interval '40 days', 3, 'ACTIVE', 901, 902);
 
 INSERT INTO subscription (id, office_id, plan, status, trial_started_at, trial_ends_at, current_period_start,
                           current_period_end, cycle_anchor_at, past_due_since, ended_at, pre_payment_since,
@@ -191,7 +191,7 @@ INSERT INTO refund_request
     (id, office_id, invoice_id, reason_code, reason_event_type, requested_at, status, reviewed_by_operator_id,
      reviewed_at, refund_amount, entitlement_amount, pg_idempotency_key, pg_refund_id, resolved_at,
      original_approved_amount)
-VALUES (1, 3, 3, 'FIRST_PAYMENT_FULL_REFUND', 'USER_REQUEST', now() - interval '3 days', 'COMPLETED', 1,
+VALUES (1, 3, 3, 'FIRST_PAYMENT_FULL_REFUND', 'USER_REQUEST', now() - interval '3 days', 'COMPLETED', 901,
         now() - interval '2 days', 19500, 19500, '00000000-0000-4000-8000-000000000401', 'synthetic-refund',
         now() - interval '2 days', 19500);
 INSERT INTO billing_launch_paid_promotion_refund_closure
@@ -272,13 +272,13 @@ SELECT i, CASE WHEN i % 40 = 0 THEN 'synthetic/shared.jpg' ELSE 'synthetic/' || 
        NULL, CASE WHEN i % 3 = 0 THEN 0 ELSE k END
 FROM generate_series(1, 900) i, generate_series(1, 4) k;
 INSERT INTO property_offer (property_id, deal_type, status, sale_price, deposit_amount, monthly_rent_amount, premium_amount)
-SELECT i, 'SALE', CASE WHEN i % 3 = 0 THEN 'NEGOTIATING' ELSE 'AVAILABLE' END, i * 1000000, NULL, NULL, NULL
+SELECT i, 'SALE', CASE WHEN i % 3 = 0 THEN 'NEGOTIATING' ELSE 'AVAILABLE' END, i * 1000000, NULL::bigint, NULL::bigint, NULL::bigint
 FROM generate_series(1, 2500, 2) i
 UNION ALL
 SELECT i, 'MONTHLY', CASE WHEN i % 2 = 0 THEN 'COMPLETED' ELSE 'AVAILABLE' END, NULL, 10000000, 500000, NULL
 FROM generate_series(1, 2500, 3) i
 UNION ALL
-SELECT i, 'JEONSE', 'WITHDRAWN', NULL, NULL, NULL, NULL FROM generate_series(1, 2500, 5) i, generate_series(1, 2);
+SELECT i, 'JEONSE', 'WITHDRAWN', NULL::bigint, NULL::bigint, NULL::bigint, NULL::bigint FROM generate_series(1, 2500, 5) i, generate_series(1, 2);
 INSERT INTO property_owner_occupant (office_id, property_id, customer_id, role, start_date, end_date)
 SELECT 1, i, i + 1000, 'OWNER', current_date - 400, CASE WHEN i % 10 = 0 THEN current_date - 10 END
 FROM generate_series(1, 1500) i

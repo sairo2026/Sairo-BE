@@ -8,6 +8,7 @@ env:
   PRODUCTION: c5d3b4d84199eb1ed2e3afc37f32a50d40fecb22
   FIRST: 4b053317ba104830b46d8e101f9ad20a5d9555dc
   NEXT: 874be453fed22beaffab32256d6230c9073591a6
+  IMAGES: "53212062046"
 jobs:
   seed:
     runs-on: ubuntu-24.04
@@ -41,46 +42,8 @@ jobs:
           psql -X -q -f each.sql > each.log 2>&1
           psql -X -c "SELECT relname, n_live_tup FROM pg_stat_user_tables WHERE n_live_tup > 0 ORDER BY 1"
           if grep -A4 ERROR each.log; then exit 1; fi
-  image:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      matrix:
-        tag: [prod, first, next]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - env:
-          TAG: ${{ matrix.tag }}
-        run: |
-          set -euo pipefail
-          case "$TAG" in prod) commit=$PRODUCTION ;; first) commit=$FIRST ;; next) commit=$NEXT ;; esac
-          git checkout --detach "$commit"
-          [[ "$(git rev-parse HEAD)" == "$commit" ]]
-      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78
-        with:
-          distribution: temurin
-          java-version: "21.0.13.1+2"
-          cache: gradle
-      - env:
-          TAG: ${{ matrix.tag }}
-        run: |
-          set -euo pipefail
-          bash deploy/scripts/run-ci-gradle.sh bootJar --no-daemon
-          mkdir -p build/image-context/app/build/libs
-          cp build/libs/*.jar build/image-context/app/build/libs/
-          docker build --pull --build-context build=./build/image-context -t "sairo-be:$TAG" .
-          docker save "sairo-be:$TAG" | gzip -1 > "image-$TAG.tar.gz"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: image-${{ matrix.tag }}
-          path: image-${{ matrix.tag }}.tar.gz
-          retention-days: 3
-          compression-level: 0
   upgrade:
-    needs: [seed, image]
+    needs: seed
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -100,7 +63,7 @@ jobs:
         run: |
           set -euo pipefail
           for tag in prod first next; do
-            gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "image-$tag" -D images
+            gh run download "$IMAGES" -R "$GITHUB_REPOSITORY" -n "image-$tag" -D images
             docker load -i "images/image-$tag.tar.gz"
           done
           rm -rf images
