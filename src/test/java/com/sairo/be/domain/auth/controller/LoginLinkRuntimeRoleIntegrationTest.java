@@ -8,8 +8,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.auth.entity.AppUser;
 import com.sairo.be.support.AuthIntegrationTestBase;
+import com.sairo.be.support.DeployedRoles;
 import com.sairo.be.support.IntegrationTest;
-import com.sairo.be.support.RuntimeRoles;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -30,11 +30,11 @@ class LoginLinkRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
 
   @Autowired private PostgreSQLContainer postgres;
   @Autowired private DataSource dataSource;
-  private RuntimeRoles roles;
+  private DeployedRoles roles;
 
   @BeforeEach
   void applyRoles() throws Exception {
-    roles = new RuntimeRoles(postgres, dataSource);
+    roles = new DeployedRoles(postgres, dataSource);
     roles.apply();
   }
 
@@ -46,7 +46,7 @@ class LoginLinkRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
   @Test
   void 검증_SQL은_열과_제약과_방아쇠와_함수와_권한이_하나라도_다르면_거절한다() throws Exception {
     List<String> changes = new ArrayList<>();
-    for (String role : List.of(RuntimeRoles.MEMBER, RuntimeRoles.OPERATOR)) {
+    for (String role : List.of(DeployedRoles.MEMBER, DeployedRoles.OPERATOR)) {
       for (String needed : List.of("SELECT", "INSERT", "UPDATE", "DELETE")) {
         changes.add("REVOKE " + needed + " ON public.app_user FROM " + role);
       }
@@ -126,7 +126,7 @@ class LoginLinkRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
   void 두_서버의_권한으로_연결_시각을_읽고_연결을_풀면_시각도_비운다() throws Exception {
     AppUser user = saveEmailUser("linked@example.com", "010-7400-0001");
     Instant linkedAt = Instant.parse("2026-12-30T01:00:00Z");
-    for (String role : new String[] {RuntimeRoles.MEMBER, RuntimeRoles.OPERATOR}) {
+    for (String role : new String[] {DeployedRoles.MEMBER, DeployedRoles.OPERATOR}) {
       roles.as(
           role,
           () -> {
