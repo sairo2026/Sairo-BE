@@ -101,6 +101,7 @@ class ColdReadProbeTest {
     try {
       requests();
       bundles();
+      taskViews();
     } finally {
       disks.interrupt();
       disks.join();
@@ -633,6 +634,339 @@ class ColdReadProbeTest {
         };
     assertThat(mockMvc.perform(request).andReturn().getResponse().getStatus()).isEqualTo(200);
   }
+
+  private void taskViews() throws Exception {
+    long emptyOffice =
+        jdbc.queryForObject(
+            "SELECT max(office_id) FROM perf_seed_office WHERE kind = 'MID'", Long.class);
+    long emptyFirst =
+        jdbc.queryForObject(
+            "SELECT first_member_id FROM perf_seed_office WHERE office_id = ?",
+            Long.class,
+            emptyOffice);
+    Map<String, Cookie> viewers = new java.util.LinkedHashMap<>();
+    viewers.put("large-owner", large);
+    viewers.put("large-agent", member(office, firstMember + 1, StaffRole.AGENT));
+    viewers.put("mid-owner", mid);
+    viewers.put("mid-owner-none", owner(emptyOffice, emptyFirst));
+    viewPages("empty", Map.of("large-owner", large));
+
+    unlimited(
+        "INSERT INTO work_assignment_event (office_id, target_type, target_id, action,"
+            + " from_membership_id, to_membership_id, actor_membership_id, created_at)"
+            + " SELECT t.office_id, 'TASK', t.id, 'CLAIM', NULL, t.assignee_membership_id,"
+            + " t.assignee_membership_id, t.created_at FROM task t"
+            + " WHERE t.office_id <> "
+            + emptyOffice
+            + " AND t.id % 10 IN (0, 1, 5) ORDER BY t.id");
+    unlimited(
+        "INSERT INTO work_assignment_event (office_id, target_type, target_id, action,"
+            + " from_membership_id, to_membership_id, actor_membership_id, created_at)"
+            + " SELECT t.office_id, 'TASK', t.id, 'ASSIGN', NULL, t.assignee_membership_id,"
+            + " CASE WHEN t.assignee_membership_id = s.first_member_id THEN s.first_member_id + 1"
+            + " ELSE s.first_member_id END, t.created_at FROM task t"
+            + " JOIN perf_seed_office s ON s.office_id = t.office_id WHERE t.office_id <> "
+            + emptyOffice
+            + " AND t.id % 10 IN (0, 1, 2) ORDER BY t.id");
+    unlimited(
+        "INSERT INTO work_share (office_id, target_type, target_id, membership_id,"
+            + " shared_by_membership_id, created_at) SELECT t.office_id, 'TASK', t.id,"
+            + " s.first_member_id + (t.assignee_membership_id - s.first_member_id + k) % 6,"
+            + " t.assignee_membership_id, t.created_at FROM task t"
+            + " JOIN perf_seed_office s ON s.office_id = t.office_id"
+            + " CROSS JOIN generate_series(1, 2) k WHERE t.office_id <> "
+            + emptyOffice
+            + " AND t.id % 10 IN (3, 4) ORDER BY t.id, k");
+    unlimited(
+        "INSERT INTO work_assignment_event (office_id, target_type, target_id, action,"
+            + " to_membership_id, actor_membership_id, created_at) SELECT w.office_id, 'TASK',"
+            + " w.target_id, 'SHARE', w.membership_id, w.shared_by_membership_id, w.created_at"
+            + " FROM work_share w WHERE w.target_type = 'TASK' ORDER BY w.target_id");
+    unlimited("VACUUM (ANALYZE) task, work_share, work_assignment_event");
+    StringBuilder seeded = new StringBuilder("table,action,large_rows,all_rows\n");
+    for (String table : List.of("task", "work_share", "work_assignment_event")) {
+      String kind =
+          switch (table) {
+            case "task" -> "status";
+            case "work_share" -> "target_type";
+            default -> "action";
+          };
+      for (var row :
+          jdbc.queryForList(
+              "SELECT "
+                  + kind
+                  + " AS kind, count(*) FILTER (WHERE office_id = ?) AS mine, count(*) AS n FROM "
+                  + table
+                  + " GROUP BY 1 ORDER BY 1",
+              office)) {
+        seeded.append(
+            String.format("%s,%s,%s,%s%n", table, row.get("kind"), row.get("mine"), row.get("n")));
+      }
+    }
+    PerfReport.write("probe-task-view-seed.csv", seeded.toString());
+
+    viewPages("filled", viewers);
+    viewCounts("now", false);
+    unlimited(
+        "CREATE INDEX probe_assignment_office ON work_assignment_event"
+            + " (office_id, target_type, target_id, id DESC)"
+            + " INCLUDE (action, to_membership_id, actor_membership_id)");
+    unlimited("CREATE INDEX probe_share_office ON work_share (office_id, target_type, target_id)");
+    unlimited("VACUUM (ANALYZE) work_share, work_assignment_event");
+    viewCounts("index", false);
+    unlimited("ALTER TABLE task ADD COLUMN probe_view varchar(10)");
+    unlimited(
+        "UPDATE task t SET probe_view = CASE WHEN "
+            + TASK_SHARED
+            + " THEN 'SHARED' WHEN "
+            + TASK_ASSIGNED
+            + " THEN 'ASSIGNED' ELSE 'PERSONAL' END");
+    unlimited(
+        "CREATE INDEX probe_task_view ON task"
+            + " (office_id, probe_view, status, due_date, due_time, id)");
+    unlimited("VACUUM (ANALYZE) task");
+    viewCounts("column", true);
+  }
+
+  private static final String TASK_SHARED =
+      "EXISTS (SELECT 1 FROM work_share s WHERE s.office_id = t.office_id"
+          + " AND s.target_type = 'TASK' AND s.target_id = t.id)";
+  private static final String TASK_ASSIGNED =
+      "(SELECT (x.to_membership_id = t.assignee_membership_id AND x.actor_membership_id <>"
+          + " t.assignee_membership_id) FROM work_assignment_event x WHERE x.office_id ="
+          + " t.office_id AND x.target_type = 'TASK' AND x.target_id = t.id AND x.action IN"
+          + " ('ASSIGN','HANDOVER','RECALL','CLAIM') ORDER BY x.id DESC LIMIT 1) IS TRUE";
+
+  private Cookie member(long officeId, long member, StaffRole role) {
+    long user =
+        jdbc.queryForObject(
+            "SELECT user_id FROM office_membership WHERE id = ? AND role = ?",
+            Long.class,
+            member,
+            role.name());
+    var sessions = new SessionTestSupport(sessionRepository);
+    var principal = new StaffPrincipal(user, member, officeId, "시험회원", role);
+    return sessions.cookie(sessions.createMemberSession(principal, Instant.now(), Instant.now()));
+  }
+
+  private void viewPages(String data, Map<String, Cookie> viewers) throws Exception {
+    List<String[]> calls = new ArrayList<>();
+    for (String path : List.of("list", "slice")) {
+      for (String view : List.of("ASSIGNED", "PERSONAL", "SHARED", "")) {
+        for (String status : List.of("TODO", "")) {
+          calls.add(new String[] {path, view, status});
+        }
+      }
+    }
+    try (var http = java.net.http.HttpClient.newHttpClient()) {
+      for (int i = 0; i < 30; i++) {
+        for (String[] call : calls) {
+          viewPage(http, call, mid);
+        }
+      }
+      for (var viewer : viewers.entrySet()) {
+        for (String[] call : calls) {
+          List<Double> first = new ArrayList<>();
+          for (int round = 0; round < 5; round++) {
+            cold();
+            viewPage(http, new String[] {"list", "", "TODO"}, viewer.getValue(), 1);
+            first.add(viewPage(http, call, viewer.getValue()));
+          }
+          List<Double> warm = new ArrayList<>();
+          for (int i = 0; i < 25; i++) {
+            double elapsed = viewPage(http, call, viewer.getValue());
+            if (i >= 5) {
+              warm.add(elapsed);
+            }
+          }
+          Collections.sort(warm);
+          viewRows.append(
+              String.format(
+                  "%s,%s,%s,%s,%s,%s,%.1f,%.1f,%.1f%n",
+                  data,
+                  viewer.getKey(),
+                  call[0],
+                  call[1].isEmpty() ? "NONE" : call[1],
+                  call[2].isEmpty() ? "ALL" : call[2],
+                  first.stream()
+                      .map(v -> String.format("%.1f", v))
+                      .collect(Collectors.joining("/")),
+                  warm.get(10),
+                  warm.get(18),
+                  warm.getLast()));
+          PerfReport.write("probe-task-view-http.csv", viewRows.toString());
+        }
+      }
+    }
+  }
+
+  private final StringBuilder viewRows =
+      new StringBuilder("data,viewer,path,view,status,first_ms,p50_ms,p95_ms,max_ms\n");
+
+  private double viewPage(java.net.http.HttpClient http, String[] call, Cookie cookie)
+      throws Exception {
+    return viewPage(http, call, cookie, 25);
+  }
+
+  private double viewPage(java.net.http.HttpClient http, String[] call, Cookie cookie, int size)
+      throws Exception {
+    String base =
+        "http://127.0.0.1:"
+            + context.getEnvironment().getProperty("local.server.port")
+            + "/api/tasks";
+    var request =
+        call[0].equals("list")
+            ? java.net.http.HttpRequest.newBuilder(
+                java.net.URI.create(
+                    base
+                        + "?size="
+                        + size
+                        + (call[1].isEmpty() ? "" : "&view=" + call[1])
+                        + (call[2].isEmpty() ? "" : "&status=" + call[2])))
+            : java.net.http.HttpRequest.newBuilder(java.net.URI.create(base + "/slice"))
+                .header("Content-Type", "application/json")
+                .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE)
+                .POST(
+                    java.net.http.HttpRequest.BodyPublishers.ofString(
+                        "{\"criteria\":{"
+                            + java.util.stream.Stream.of(
+                                    call[1].isEmpty() ? "" : "\"view\":\"" + call[1] + "\"",
+                                    call[2].isEmpty() ? "" : "\"status\":\"" + call[2] + "\"")
+                                .filter(field -> !field.isEmpty())
+                                .collect(Collectors.joining(","))
+                            + "},\"size\":"
+                            + size
+                            + "}"));
+    request
+        .timeout(java.time.Duration.ofSeconds(60))
+        .header(
+            "Cookie",
+            cookie.getName()
+                + "="
+                + cookie.getValue()
+                + "; XSRF-TOKEN="
+                + AuthFlowSupport.CSRF_VALUE);
+    long start = System.nanoTime();
+    var response =
+        http.send(request.build(), java.net.http.HttpResponse.BodyHandlers.ofByteArray());
+    double elapsed = (System.nanoTime() - start) / 1e6;
+    assertThat(response.statusCode()).as(String.join(" ", call)).isEqualTo(200);
+    return elapsed;
+  }
+
+  private final StringBuilder viewCountRows =
+      new StringBuilder("schema,form,view,status,found,first_ms,p50_ms,max_ms\n");
+
+  private void viewCounts(String schema, boolean column) {
+    for (String status : List.of(" AND t.status = 'TODO'", "")) {
+      String scope = " FROM task t WHERE t.office_id = " + office + status;
+      String latest =
+          "WITH latest AS MATERIALIZED (SELECT DISTINCT ON (x.target_id) x.target_id,"
+              + " x.to_membership_id AS member, x.actor_membership_id AS actor"
+              + " FROM work_assignment_event x WHERE x.office_id = "
+              + office
+              + " AND x.target_type = 'TASK' AND x.action IN"
+              + " ('ASSIGN','HANDOVER','RECALL','CLAIM') ORDER BY x.target_id, x.id DESC),"
+              + " shared AS MATERIALIZED (SELECT DISTINCT s.target_id FROM work_share s"
+              + " WHERE s.office_id = "
+              + office
+              + " AND s.target_type = 'TASK') ";
+      String assigned =
+          "SELECT count(*) FROM task t JOIN latest e ON e.target_id = t.id"
+              + " AND e.member = t.assignee_membership_id AND e.actor <> e.member"
+              + " WHERE t.office_id = "
+              + office
+              + status
+              + " AND NOT EXISTS (SELECT FROM shared s WHERE s.target_id = t.id)";
+      Map<String, Map<String, String>> forms = new java.util.LinkedHashMap<>();
+      forms.put(
+          "ASSIGNED",
+          new java.util.LinkedHashMap<>(
+              Map.of(
+                  "row",
+                  "SELECT count(*)" + scope + " AND NOT " + TASK_SHARED + " AND " + TASK_ASSIGNED,
+                  "set",
+                  latest + assigned)));
+      forms.put(
+          "PERSONAL",
+          new java.util.LinkedHashMap<>(
+              Map.of(
+                  "row",
+                  "SELECT count(*)"
+                      + scope
+                      + " AND NOT "
+                      + TASK_SHARED
+                      + " AND NOT ("
+                      + TASK_ASSIGNED
+                      + ")",
+                  "set",
+                  latest
+                      + "SELECT (SELECT count(*)"
+                      + scope
+                      + ") - (SELECT count(*) FROM task t JOIN shared s ON s.target_id = t.id"
+                      + " WHERE t.office_id = "
+                      + office
+                      + status
+                      + ") - ("
+                      + assigned
+                      + ")")));
+      if (column) {
+        for (var view : forms.entrySet()) {
+          view.getValue().clear();
+          view.getValue()
+              .put(
+                  "column",
+                  "SELECT count(*)" + scope + " AND t.probe_view = '" + view.getKey() + "'");
+        }
+      }
+      for (var view : forms.entrySet()) {
+        for (var form : view.getValue().entrySet()) {
+          cold();
+          long start = System.nanoTime();
+          long found = jdbc.queryForObject(form.getValue(), Long.class);
+          double first = (System.nanoTime() - start) / 1e6;
+          Long before =
+              viewTotals.putIfAbsent(view.getKey() + (status.isEmpty() ? "-ALL" : "-TODO"), found);
+          assertThat(before == null ? found : before).isEqualTo(found);
+          List<Double> times = new ArrayList<>();
+          for (int i = 0; i < 12; i++) {
+            start = System.nanoTime();
+            jdbc.queryForObject(form.getValue(), Long.class);
+            if (i >= 2) {
+              times.add((System.nanoTime() - start) / 1e6);
+            }
+          }
+          Collections.sort(times);
+          viewCountRows.append(
+              String.format(
+                  "%s,%s,%s,%s,%d,%.1f,%.1f,%.1f%n",
+                  schema,
+                  form.getKey(),
+                  view.getKey(),
+                  status.isEmpty() ? "ALL" : "TODO",
+                  found,
+                  first,
+                  times.get(5),
+                  times.getLast()));
+          viewPlans
+              .append("== ")
+              .append(String.join(" ", schema, form.getKey(), view.getKey(), status))
+              .append('\n')
+              .append(
+                  String.join(
+                      "\n",
+                      jdbc.queryForList(
+                          "EXPLAIN (ANALYZE, BUFFERS) " + form.getValue(), String.class)))
+              .append("\n\n");
+          PerfReport.write("probe-task-view-counts.csv", viewCountRows.toString());
+          PerfReport.write("probe-task-view-plans.txt", viewPlans.toString());
+        }
+      }
+    }
+  }
+
+  private final Map<String, Long> viewTotals = new TreeMap<>();
+  private final StringBuilder viewPlans = new StringBuilder();
 
   private void taskWrites() {
     unlimited(
