@@ -1,0 +1,218 @@
+package com.sairo.be.domain.legal.controller;
+
+import static com.sairo.be.support.ErrorResponseAssertions.assertError;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.support.CustomerIntegrationTestBase;
+import com.sairo.be.support.IntegrationTest;
+import jakarta.servlet.http.Cookie;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.web.servlet.ResultActions;
+
+@IntegrationTest
+class DeletionEffectIntegrationTest extends CustomerIntegrationTestBase {
+
+  private ResultActions property(Cookie cookie, long id) throws Exception {
+    return mockMvc.perform(authedGet("/api/deletion-effects/properties/" + id, cookie));
+  }
+
+  private ResultActions customer(Cookie cookie, long id) throws Exception {
+    return mockMvc.perform(authedGet("/api/deletion-effects/customers/" + id, cookie));
+  }
+
+  private long rows(String table, long id) {
+    return jdbcTemplate.queryForObject(
+        "SELECT count(*) FROM " + table + " WHERE id = ?", Long.class, id);
+  }
+
+  @Test
+  void 연결이_없으면_영구_삭제라고_답하고_실제로_지워진다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long draft = createProperty(cookie, "임시", categoryIdOf("OFFICETEL"));
+    long person = createCustomer(cookie, "고객", null, owner.membership().getId());
+
+    property(cookie, draft)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.effect").value("DELETE"))
+        .andExpect(jsonPath("$.restorable").value(false))
+        .andExpect(jsonPath("$.links.length()").value(0));
+    customer(cookie, person)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.effect").value("DELETE"))
+        .andExpect(jsonPath("$.restorable").value(false));
+
+    mockMvc.perform(deleteAs("/api/properties/" + draft, cookie)).andExpect(status().isNoContent());
+    mockMvc.perform(deleteAs("/api/customers/" + person, cookie)).andExpect(status().isNoContent());
+    assertThat(rows("property", draft)).isZero();
+    assertThat(rows("customer", person)).isZero();
+    assertError(property(cookie, draft), ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(customer(cookie, person), ErrorCode.RESOURCE_NOT_FOUND);
+  }
+
+  @Test
+  void 연결이_있으면_보관이라고_답하고_종류별_건수를_주며_복원까지_이어진다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long draft = createProperty(cookie, "연결", categoryIdOf("OFFICETEL"));
+    long person = createCustomer(cookie, "소유자", null, owner.membership().getId());
+    linkOwnerOccupant(owner.office().getId(), draft, person, "OWNER", "2024-01-01");
+
+    property(cookie, draft)
+        .andExpect(jsonPath("$.effect").value("ARCHIVE"))
+        .andExpect(jsonPath("$.restorable").value(true))
+        .andExpect(jsonPath("$.links.length()").value(1))
+        .andExpect(jsonPath("$.links[0].type").value("OWNER_OCCUPANT"))
+        .andExpect(jsonPath("$.links[0].count").value(1))
+        .andExpect(jsonPath("$.links[0].more").value(false));
+    customer(cookie, person)
+        .andExpect(jsonPath("$.effect").value("ARCHIVE"))
+        .andExpect(jsonPath("$.links[0].type").value("OWNER_OCCUPANT"));
+
+    mockMvc.perform(deleteAs("/api/properties/" + draft, cookie)).andExpect(status().isNoContent());
+    mockMvc.perform(deleteAs("/api/customers/" + person, cookie)).andExpect(status().isNoContent());
+    property(cookie, draft).andExpect(jsonPath("$.effect").value("ALREADY_ARCHIVED"));
+    customer(cookie, person)
+        .andExpect(jsonPath("$.effect").value("ALREADY_ARCHIVED"))
+        .andExpect(jsonPath("$.restorable").value(true));
+
+    mockMvc
+        .perform(jsonPostAs("/api/customers/" + person + "/restore", "{}", cookie))
+        .andExpect(status().isOk());
+    customer(cookie, person).andExpect(jsonPath("$.effect").value("ARCHIVE"));
+  }
+
+  @Test
+  void 할_일이나_방문_연락_기록이_연결된_임시_매물은_보관이라고_답하고_실제로_보관된다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long withTask = createProperty(cookie, "할일", categoryIdOf("OFFICETEL"));
+    jdbcTemplate.update(
+        "INSERT INTO task (office_id, title, assignee_membership_id, due_date,"
+            + " related_property_id) VALUES (?, '전화', ?, current_date, ?)",
+        owner.office().getId(),
+        owner.membership().getId(),
+        withTask);
+    long withRecord = createProperty(cookie, "연락", categoryIdOf("OFFICETEL"));
+    Long coordination =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO visit_coordination (office_id, customer_id, manager_membership_id,"
+                + " status, period_start_date, period_end_date) VALUES (?, ?, ?, 'VISIT_COMPLETED',"
+                + " current_date, current_date) RETURNING id",
+            Long.class,
+            owner.office().getId(),
+            createCustomer(cookie, "방문", null, owner.membership().getId()),
+            owner.membership().getId());
+    jdbcTemplate.update(
+        "INSERT INTO visit_contact_record (office_id, coordination_id, property_id, record_kind,"
+            + " contact_party, contact_method, visit_starts_at, outside_approved_time,"
+            + " recorded_by_membership_id, recorded_at) VALUES (?, ?, ?, 'WALK_IN', 'CUSTOMER',"
+            + " 'PHONE', now(), false, ?, now())",
+        owner.office().getId(),
+        coordination,
+        withRecord,
+        owner.membership().getId());
+
+    for (Map.Entry<Long, String> linked :
+        Map.of(withTask, "TASK", withRecord, "CONTACT_RECORD").entrySet()) {
+      property(cookie, linked.getKey())
+          .andExpect(jsonPath("$.effect").value("ARCHIVE"))
+          .andExpect(jsonPath("$.links.length()").value(1))
+          .andExpect(jsonPath("$.links[0].type").value(linked.getValue()))
+          .andExpect(jsonPath("$.links[0].count").value(1));
+      mockMvc
+          .perform(deleteAs("/api/properties/" + linked.getKey(), cookie))
+          .andExpect(status().isNoContent());
+      property(cookie, linked.getKey()).andExpect(jsonPath("$.effect").value("ALREADY_ARCHIVED"));
+    }
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM task WHERE related_property_id = ? AND title = '전화'",
+                Long.class,
+                withTask))
+        .isEqualTo(1);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM visit_contact_record WHERE property_id = ? AND"
+                    + " coordination_id = ?",
+                Long.class,
+                withRecord,
+                coordination))
+        .isEqualTo(1);
+  }
+
+  @Test
+  void 체결된_계약이_있는_매물과_합쳐진_고객은_막는_이유를_답하고_실제로도_막힌다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long signed = createProperty(cookie, "계약", categoryIdOf("APARTMENT"));
+    jdbcTemplate.update(
+        "INSERT INTO contract (office_id, property_id, deal_type, managing_membership_id,"
+            + " contract_status, seller_landlord_name, buyer_tenant_name, signed_date,"
+            + " balance_due_date, sale_price) VALUES (?, ?, 'SALE', ?, 'SIGNED', 'a', 'b',"
+            + " '2026-01-01', '2026-02-01', 1)",
+        owner.office().getId(),
+        signed,
+        owner.membership().getId());
+    property(cookie, signed)
+        .andExpect(jsonPath("$.effect").value("BLOCKED"))
+        .andExpect(jsonPath("$.restorable").value(false))
+        .andExpect(jsonPath("$.blockedBy[0].type").value("SIGNED_CONTRACT"));
+    assertError(
+        mockMvc.perform(deleteAs("/api/properties/" + signed, cookie)),
+        ErrorCode.PROPERTY_HAS_ACTIVE_CONTRACT);
+
+    long primary = createCustomer(cookie, "대표", null, owner.membership().getId());
+    long merged = createCustomer(cookie, "병합", null, owner.membership().getId());
+    mergeRow(primary, merged, owner.membership().getId());
+    customer(cookie, merged)
+        .andExpect(jsonPath("$.effect").value("BLOCKED"))
+        .andExpect(jsonPath("$.blockedBy[0].type").value("MERGED_INTO_OTHER"));
+    assertError(
+        mockMvc.perform(deleteAs("/api/customers/" + merged, cookie)),
+        ErrorCode.INVALID_TRANSITION);
+    customer(cookie, primary)
+        .andExpect(jsonPath("$.effect").value("ARCHIVE"))
+        .andExpect(jsonPath("$.links[0].type").value("MERGED_CUSTOMER"));
+  }
+
+  @Test
+  void 담당이_아니라_삭제할_수_없는_중개사에게는_미리보기도_같은_이유로_거절한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var manager = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var colleague = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long draft = createProperty(cookieOf(manager), "담당", categoryIdOf("OFFICETEL"));
+    long person = createCustomer(cookieOf(manager), "담당", null, manager.membership().getId());
+
+    assertError(property(cookieOf(colleague), draft), ErrorCode.FORBIDDEN);
+    assertError(customer(cookieOf(colleague), person), ErrorCode.FORBIDDEN);
+    assertError(
+        mockMvc.perform(deleteAs("/api/properties/" + draft, cookieOf(colleague))),
+        ErrorCode.FORBIDDEN);
+    assertError(
+        mockMvc.perform(deleteAs("/api/customers/" + person, cookieOf(colleague))),
+        ErrorCode.FORBIDDEN);
+    property(cookieOf(manager), draft).andExpect(jsonPath("$.effect").value("DELETE"));
+    customer(cookieOf(manager), person).andExpect(jsonPath("$.effect").value("DELETE"));
+  }
+
+  @Test
+  void 다른_사무소_자료는_없는_것으로_답하고_중개보조원과_비로그인은_막는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    long draft = createProperty(cookieOf(owner), "격리", categoryIdOf("OFFICETEL"));
+    long person = createCustomer(cookieOf(owner), "격리", null, owner.membership().getId());
+
+    assertError(property(cookieOf(other), draft), ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(customer(cookieOf(other), person), ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(property(cookieOf(deputy), draft), ErrorCode.FORBIDDEN);
+    assertError(customer(cookieOf(deputy), person), ErrorCode.FORBIDDEN);
+    assertError(property(null, draft), ErrorCode.UNAUTHENTICATED);
+  }
+}

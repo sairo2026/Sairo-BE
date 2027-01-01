@@ -52,16 +52,20 @@ jobs:
       - name: Run formatting checks and selected tests
         env:
           TARGETED_TESTS: |
-            *domain.auth.*
-            *domain.office.*
-            *domain.legal.*
+            *DeletionEffect*
+            *PropertyDraftReference*
+            *PropertyIntegrationTest
+            *PropertyArchive*
+            *PropertyLifecycle*
+            *WorkEdit*
+            *LaunchPaidPromotion*
+            *LaunchPromotion*
             *OpsLaunch*
-            *V13UpgradeTest
+            *ExportPermission*
             *OpenApiDocumentationTest
             *ArchitectureConventionTest
-            *global.security.*
-            *Migration*Test
             *ResponseCacheControlIntegrationTest
+            *global.security.access.*
         run: |
           set -euo pipefail
           args=()
