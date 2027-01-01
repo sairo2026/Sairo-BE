@@ -1679,7 +1679,12 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).hasSize(2);
 
     offsetClock.advanceTo(freeEnd.plus(31, ChronoUnit.DAYS).plusSeconds(60));
-    assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isFalse();
+    var shown = subscriptionCurrent.current(principal);
+    assertThat(shown.canRetryPayment()).isTrue();
+    assertThat(shown.readiness().retryBlockedReason()).isNull();
+    assertThat(shown.retryPeriod().startsAt().toInstant().atZone(seoul).toLocalDate())
+        .isEqualTo(offsetClock.instant().atZone(seoul).toLocalDate());
+    assertThat(shown.retryPeriod().nextChargeAt()).isEqualTo(shown.retryPeriod().endsAt());
     if (declinedFirst) {
       paymentGateway.respondWith(PaymentStatus.FAILED);
       assertBusiness(() -> directPayment.retryPayment(principal), ErrorCode.PAYMENT_FAILED);
@@ -1694,6 +1699,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     }
     directPayment.retryPayment(principal);
     assertThat(paymentGateway.charges()).hasSize(3);
+    assertThat(currentPeriodEnd(office.subscriptionId()).atZone(seoul).toLocalDate())
+        .isEqualTo(shown.retryPeriod().endsAt().toInstant().atZone(seoul).toLocalDate());
     offsetClock.advanceTo(currentPeriodEnd(office.subscriptionId()).plusSeconds(30));
     billingJob.runRenewals(offsetClock.instant());
     assertThat(paymentGateway.charges()).hasSize(4);

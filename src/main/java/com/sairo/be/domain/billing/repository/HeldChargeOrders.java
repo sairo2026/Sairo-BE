@@ -340,7 +340,8 @@ public class HeldChargeOrders {
 
   public void approvalFound(
       String orderId, long invoiceId, long officeId, Long approvedAmount, LocalDate date) {
-    if (isSettledAsPaid(orderId)) {
+    if (isSettledAsPaid(orderId)
+        || (approvedAmount != null && filledUnknownAmount(orderId, approvedAmount))) {
       return;
     }
     if (approvedAmount != null && openApprovalShowsAnotherAmount(orderId, approvedAmount)) {
@@ -363,6 +364,22 @@ public class HeldChargeOrders {
     if (!isSettledAsPaid(orderId)) {
       insertUnlessOpen("PG_ONLY", orderId, invoiceId, officeId, null, listedAmount, date);
     }
+  }
+
+  private boolean filledUnknownAmount(String orderId, long amount) {
+    return jdbcClient
+            .sql(
+                """
+                UPDATE billing_reconciliation_entry SET pg_amount = :amount
+                 WHERE pg_amount IS NULL
+                   AND id = (SELECT max(id) FROM billing_reconciliation_entry
+                              WHERE pg_order_id = :order AND refund_request_id IS NULL
+                                AND status = 'PG_ONLY' AND resolved_at IS NULL)
+                """)
+            .param("amount", amount)
+            .param("order", orderId)
+            .update()
+        == 1;
   }
 
   private boolean openApprovalShowsAnotherAmount(String orderId, long amount) {
