@@ -481,6 +481,45 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 삭제된_매물의_원본을_두_묶음이_동시에_다시_가져와도_하나만_만든다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    String row = "P-1,주소 없는 매물,,,,,,";
+    executeBatch(cookie, readyPropertyBatch(cookie, row));
+    long deleted = jdbcTemplate.queryForObject("SELECT id FROM property", Long.class);
+    mockMvc
+        .perform(deleteAs("/api/properties/" + deleted, cookie))
+        .andExpect(status().isNoContent());
+    long first = readyPropertyBatch(cookie, row);
+    long second = readyPropertyBatch(cookie, row);
+    AtomicInteger started = new AtomicInteger();
+    List<Future<?>> others = new ArrayList<>();
+    try (ExecutorService pool = Executors.newSingleThreadExecutor()) {
+      PropertyManagerLinker target = AopTestUtils.getUltimateTargetObject(linker);
+      doAnswer(
+              invocation -> {
+                if (started.incrementAndGet() == 1) {
+                  others.add(pool.submit(() -> execute(cookie, second)));
+                  awaitWaiting(backend(), "%DELETE FROM import_record_link%", 1);
+                }
+                return invocation.callRealMethod();
+              })
+          .when(target)
+          .requireUnchanged(anyLong(), any());
+
+      executeBatch(cookie, first);
+      for (Future<?> other : others) {
+        other.get(60, TimeUnit.SECONDS);
+      }
+    }
+
+    assertThat(others).hasSize(1);
+    assertThat(rowResults(first)).containsExactly("SUCCEEDED");
+    assertThat(rowResults(second)).containsExactly("SKIPPED ALREADY_IMPORTED");
+    assertThat(count("property")).isEqualTo(1);
+    assertThat(count("import_record_link")).isEqualTo(1);
+  }
+
+  @Test
   void 같은_고객을_찾은_직후_다른_묶음의_취소로_지워지면_건너뛰지_않고_저장한다() throws Exception {
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
     long earlier = readyCustomerBatch(cookie, ",가람,010-0000-2000,,");

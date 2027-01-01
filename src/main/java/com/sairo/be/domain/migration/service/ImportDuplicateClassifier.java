@@ -106,10 +106,20 @@ public class ImportDuplicateClassifier {
     List<String> idList = new ArrayList<>(ids);
     for (int start = 0; start < idList.size(); start += linkChunk) {
       List<String> chunk = idList.subList(start, Math.min(start + linkChunk, idList.size()));
-      for (ImportRecordLink link :
+      List<ImportRecordLink> links =
           linkRepository.findByOfficeIdAndSourceSystemAndSourceTypeAndSourceIdIn(
-              officeId, sourceSystem, type, chunk)) {
-        linked.put(link.getSourceId(), link.getTargetEntityId());
+              officeId, sourceSystem, type, chunk);
+      if (links.isEmpty()) {
+        continue;
+      }
+      Set<Long> withoutTarget =
+          Set.copyOf(
+              linkRepository.findIdsWithoutTarget(
+                  links.stream().map(ImportRecordLink::getId).toList()));
+      for (ImportRecordLink link : links) {
+        if (!withoutTarget.contains(link.getId())) {
+          linked.put(link.getSourceId(), link.getTargetEntityId());
+        }
       }
     }
     return linked;
