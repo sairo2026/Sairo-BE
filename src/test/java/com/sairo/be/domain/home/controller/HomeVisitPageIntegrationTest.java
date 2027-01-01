@@ -1,0 +1,255 @@
+package com.sairo.be.domain.home.controller;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.sairo.be.domain.home.repository.HomeSummaryRepository;
+import com.sairo.be.domain.home.repository.HomeSummaryRepository.CalendarVisitRow;
+import com.sairo.be.domain.home.repository.HomeSummaryRepository.VisitRow;
+import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.VisitOutcomeTestBase;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
+import java.sql.Connection;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import javax.sql.DataSource;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.PreparedStatementCreator;
+import org.springframework.jdbc.core.PreparedStatementSetter;
+import org.springframework.jdbc.core.ResultSetExtractor;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+@IntegrationTest
+class HomeVisitPageIntegrationTest extends VisitOutcomeTestBase {
+
+  private static final int VISITS = 2_000;
+  private static final int PAGE = 20;
+
+  @Autowired private DataSource dataSource;
+  @Autowired private PlatformTransactionManager transactions;
+  @Autowired private HomeSummaryRepository repository;
+  @Autowired private ObjectMapper objectMapper;
+
+  @Test
+  void 고객이_정해지지_않은_방문이_앞에_있어도_홈은_정상_방문으로_자리를_채운다() throws Exception {
+    SelectionFixture fixture = confirmed();
+    long office = fixture.base().owner().office().getId();
+    long known = scheduledItem(fixture.coordinationId());
+    jdbcTemplate.update(
+        "UPDATE visit_schedule_item SET scheduled_start_at = ?, scheduled_end_at = ? WHERE id = ?",
+        Timestamp.from(at(today(), "12:00")),
+        Timestamp.from(at(today(), "12:30")),
+        known);
+    long undecided = insertUndecided(fixture, at(today(), "08:00"));
+    Instant from = at(today(), "00:00");
+    Instant to = at(today().plusDays(1), "00:00");
+
+    assertThat(repository.scheduledVisits(office, null, from, to))
+        .extracting(VisitRow::itemId)
+        .containsExactly(known);
+    assertThat(repository.scheduledVisits(office, null, from, to, 1))
+        .extracting(VisitRow::itemId)
+        .containsExactly(known);
+    assertThat(repository.calendarVisits(office, null, from, to))
+        .extracting(CalendarVisitRow::itemId)
+        .containsExactly(undecided, known);
+    assertThat(repository.calendarVisits(office, null, from, to, 1, 0))
+        .extracting(CalendarVisitRow::itemId)
+        .containsExactly(undecided);
+    assertThat(repository.calendarVisits(office, null, from, to, 1, 1))
+        .extracting(CalendarVisitRow::itemId)
+        .containsExactly(known);
+  }
+
+  @Test
+  void 홈과_달력은_방문_한_쪽을_먼저_정한_뒤_그_수만큼만_매물과_고객을_읽는다() throws Exception {
+    SelectionFixture fixture = confirmed();
+    long office = fixture.base().owner().office().getId();
+    Instant from = at(today(), "00:00");
+    Instant to = at(today().plusDays(1), "00:00");
+    var explaining = new ExplainingJdbcTemplate(dataSource);
+    var explained = new HomeSummaryRepository(JdbcClient.create(explaining));
+
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              insertVisits(fixture);
+
+              for (String sequential : List.of("on", "off")) {
+                jdbcTemplate.execute("SET LOCAL enable_seqscan = " + sequential);
+                boolean indexed = sequential.equals("off");
+                assertThat(explained.scheduledVisits(office, null, from, to, PAGE)).hasSize(PAGE);
+                assertPage(
+                    explaining.plan,
+                    List.of("property", "customer"),
+                    indexed ? List.of("property", "customer") : List.of("customer"));
+                assertThat(explained.calendarVisits(office, null, from, to, PAGE, 0)).hasSize(PAGE);
+                assertPage(
+                    explaining.plan,
+                    List.of("property"),
+                    indexed ? List.of("property") : List.of());
+              }
+            });
+  }
+
+  private void assertPage(String json, List<String> named, List<String> counted) {
+    JsonNode root = objectMapper.readTree(json).get(0).get("Plan");
+    List<JsonNode> limits =
+        nodes(root).stream().filter(node -> text(node, "Node Type").equals("Limit")).toList();
+    assertThat(limits).as(json).hasSize(1);
+    JsonNode limit = limits.getFirst();
+    assertThat(rows(limit)).isEqualTo(PAGE);
+    List<JsonNode> chosen = nodes(limit);
+    assertThat(chosen)
+        .as(json)
+        .noneMatch(node -> named.contains(text(node, "Relation Name")))
+        .anyMatch(node -> text(node, "Relation Name").equals("visit_schedule_item"));
+    for (String table : counted) {
+      assertThat(nodes(root))
+          .as(json)
+          .filteredOn(node -> text(node, "Relation Name").equals(table))
+          .isNotEmpty()
+          .allSatisfy(node -> assertThat(rows(node)).isLessThanOrEqualTo(PAGE));
+    }
+    assertThat(chosen)
+        .as(json)
+        .filteredOn(node -> text(node, "Relation Name").equals("visit_schedule_item"))
+        .allSatisfy(node -> assertThat(rows(node)).isLessThanOrEqualTo(2 * PAGE));
+  }
+
+  private static List<JsonNode> nodes(JsonNode node) {
+    List<JsonNode> found = new ArrayList<>(List.of(node));
+    if (node.has("Plans")) {
+      node.get("Plans").forEach(child -> found.addAll(nodes(child)));
+    }
+    return found;
+  }
+
+  private static String text(JsonNode node, String field) {
+    return node.has(field) ? node.get(field).stringValue() : "";
+  }
+
+  private static double rows(JsonNode node) {
+    return node.get("Actual Rows").doubleValue() * node.get("Actual Loops").doubleValue();
+  }
+
+  private long insertUndecided(SelectionFixture fixture, Instant start) {
+    long coordination =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO visit_coordination (office_id, customer_id, manager_membership_id, status,"
+                + " period_start_date, period_end_date) SELECT office_id, NULL,"
+                + " manager_membership_id, 'TIME_COLLECTING', period_start_date, period_end_date"
+                + " FROM visit_coordination WHERE id = ? RETURNING id",
+            Long.class,
+            fixture.coordinationId());
+    long candidate =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO visit_candidate_property (coordination_id, office_id, property_id,"
+                + " property_office_id, sort_order) SELECT ?, office_id, property_id,"
+                + " property_office_id, 1 FROM visit_candidate_property WHERE coordination_id = ?"
+                + " LIMIT 1 RETURNING id",
+            Long.class,
+            coordination,
+            fixture.coordinationId());
+    return jdbcTemplate.queryForObject(
+        "INSERT INTO visit_schedule_item (coordination_id, office_id, candidate_property_id,"
+            + " scheduled_start_at, scheduled_end_at, sort_order) SELECT coordination_id,"
+            + " office_id, id, ?, ?, 1 FROM visit_candidate_property WHERE id = ? RETURNING id",
+        Long.class,
+        Timestamp.from(start),
+        Timestamp.from(start.plusSeconds(1800)),
+        candidate);
+  }
+
+  private void insertVisits(SelectionFixture fixture) {
+    jdbcTemplate.update(
+        "INSERT INTO customer (office_id, name, managing_membership_id, data_source, data_purpose,"
+            + " retention_until) SELECT vc.office_id, '계획 ' || g, vc.manager_membership_id,"
+            + " '직접 입력', '상담', now() + interval '1 year' FROM visit_coordination vc"
+            + " CROSS JOIN generate_series(1, ?) g WHERE vc.id = ?",
+        VISITS,
+        fixture.coordinationId());
+    jdbcTemplate.update(
+        "INSERT INTO visit_coordination (office_id, customer_id, manager_membership_id, status,"
+            + " period_start_date, period_end_date) SELECT vc.office_id, c.id,"
+            + " vc.manager_membership_id, 'COORDINATABLE', vc.period_start_date, vc.period_end_date"
+            + " FROM visit_coordination vc JOIN customer c ON c.office_id = vc.office_id"
+            + " AND c.name LIKE '계획 %' WHERE vc.id = ?",
+        fixture.coordinationId());
+    jdbcTemplate.update(
+        "INSERT INTO visit_candidate_property (coordination_id, office_id, property_id,"
+            + " property_office_id, sort_order) SELECT vc.id, vc.office_id, first.property_id,"
+            + " first.property_office_id, 1 FROM visit_coordination vc JOIN customer c"
+            + " ON c.id = vc.customer_id AND c.name LIKE '계획 %' CROSS JOIN (SELECT office_id,"
+            + " property_id, property_office_id FROM visit_candidate_property"
+            + " WHERE coordination_id = ? LIMIT 1) first WHERE vc.office_id = first.office_id",
+        fixture.coordinationId());
+    jdbcTemplate.update(
+        "INSERT INTO visit_schedule_item (coordination_id, office_id, candidate_property_id,"
+            + " scheduled_start_at, scheduled_end_at, sort_order) SELECT vcp.coordination_id,"
+            + " vcp.office_id, vcp.id, ?::timestamptz + (row_number() OVER (ORDER BY vcp.id))"
+            + " * interval '30 seconds', ?::timestamptz + (row_number() OVER (ORDER BY vcp.id))"
+            + " * interval '30 seconds' + interval '20 minutes', 1"
+            + " FROM visit_candidate_property vcp JOIN visit_coordination vc"
+            + " ON vc.id = vcp.coordination_id JOIN customer c ON c.id = vc.customer_id"
+            + " AND c.name LIKE '계획 %' WHERE vcp.office_id = (SELECT office_id"
+            + " FROM visit_coordination WHERE id = ?)",
+        Timestamp.from(at(today(), "00:10")),
+        Timestamp.from(at(today(), "00:10")),
+        fixture.coordinationId());
+    jdbcTemplate.execute(
+        "ANALYZE customer, property, visit_coordination, visit_candidate_property,"
+            + " visit_schedule_item");
+  }
+
+  private static final class ExplainingJdbcTemplate extends JdbcTemplate {
+
+    private String plan;
+
+    private ExplainingJdbcTemplate(DataSource dataSource) {
+      super(dataSource);
+    }
+
+    @Override
+    public <T> T query(
+        PreparedStatementCreator creator,
+        PreparedStatementSetter setter,
+        ResultSetExtractor<T> extractor) {
+      plan =
+          super.query(
+              connection -> creator.createPreparedStatement(explaining(connection)),
+              setter,
+              rs -> {
+                rs.next();
+                return rs.getString(1);
+              });
+      return super.query(creator, setter, extractor);
+    }
+
+    private static Connection explaining(Connection connection) {
+      return (Connection)
+          Proxy.newProxyInstance(
+              Connection.class.getClassLoader(),
+              new Class<?>[] {Connection.class},
+              (proxy, method, arguments) -> {
+                if (method.getName().equals("prepareStatement")) {
+                  arguments[0] = "EXPLAIN (ANALYZE, FORMAT JSON) " + arguments[0];
+                }
+                try {
+                  return method.invoke(connection, arguments);
+                } catch (InvocationTargetException e) {
+                  throw e.getCause();
+                }
+              });
+    }
+  }
+}

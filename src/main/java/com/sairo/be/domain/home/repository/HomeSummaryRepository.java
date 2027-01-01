@@ -76,7 +76,8 @@ public class HomeSummaryRepository {
             JOIN customer c ON c.id = v.customer_id AND c.office_id = v.office_id
             ORDER BY v.scheduled_start_at, v.id
             """,
-            " AND si.result = 'SCHEDULED' AND vc.status <> 'CANCELLED'",
+            " AND si.result = 'SCHEDULED' AND vc.status <> 'CANCELLED'"
+                + " AND vc.customer_id IS NOT NULL",
             officeId,
             manager,
             from,
