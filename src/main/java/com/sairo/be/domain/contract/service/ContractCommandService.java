@@ -208,12 +208,9 @@ public class ContractCommandService {
   @Transactional
   public ContractRenewResponse renew(StaffPrincipal principal, Long contractId, JsonNode body) {
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
-    Instant now = support.now();
     Parsed parsed = ContractInput.full(body);
-    ContractRow previous =
-        contracts
-            .find(principal.officeId(), contractId)
-            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    ContractRow previous = support.lock(principal.officeId(), contractId);
+    Instant now = support.now();
     if (!previous.dealType().isLease()
         || (previous.contractStatus() != ContractStatus.SIGNED
             && previous.contractStatus() != ContractStatus.ENDED)) {

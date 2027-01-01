@@ -10,6 +10,7 @@ import com.sairo.be.domain.contract.service.ContractFollowupService;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.LockProbe;
 import java.sql.Date;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -18,6 +19,7 @@ import java.time.YearMonth;
 import java.time.temporal.ChronoUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.PlatformTransactionManager;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -25,6 +27,7 @@ import tools.jackson.databind.node.ObjectNode;
 class ContractFollowupIntegrationTest extends ContractIntegrationTestBase {
 
   @Autowired private ContractFollowupService followupService;
+  @Autowired private PlatformTransactionManager transactionManager;
 
   private long followups(long contractId) {
     return longValue(
@@ -158,6 +161,48 @@ class ContractFollowupIntegrationTest extends ContractIntegrationTestBase {
             .longValue();
     assertThat(followups(renewed)).isZero();
     assertThat(followups(id)).isEqualTo(1);
+  }
+
+  @Test
+  void 재계약은_직전_계약을_먼저_잡아_정정과_교착되지_않고_바뀐_상태를_다시_본다() throws Exception {
+    long id = createJeonse(property, today().minusDays(5), today().plusDays(80));
+    String body = jeonse(ownerMembership, today(), today().plusDays(81), today().plusYears(2), "");
+    LockProbe probe = new LockProbe(jdbcTemplate, transactionManager);
+
+    probe
+        .waiting(
+            () -> probe.lockRow("contract", id),
+            () -> mockMvc.perform(jsonPostAs("/api/contracts/" + id + "/renew", body, ownerCookie)),
+            () -> probe.requireFree("property", property))
+        .andExpect(status().isCreated());
+
+    long cancelled =
+        createJeonse(
+            addressedProperty(ownerCookie, "다른 매물", "서울시 마포구 합정동 4"),
+            today().minusDays(5),
+            today().plusDays(80));
+    long version = contractVersion(cancelled);
+    assertError(
+        probe.waiting(
+            () ->
+                mockMvc
+                    .perform(
+                        jsonPatchAs(
+                            "/api/contracts/" + cancelled + "/status",
+                            "{\"toStatus\":\"CANCELLED\",\"reason\":\"계약 취소\",\"effectiveAt\":\""
+                                + Instant.now()
+                                    .minus(1, ChronoUnit.MINUTES)
+                                    .atZone(KST)
+                                    .toOffsetDateTime()
+                                + "\"}",
+                            ownerCookie,
+                            version))
+                    .andExpect(status().isOk()),
+            () ->
+                mockMvc.perform(
+                    jsonPostAs("/api/contracts/" + cancelled + "/renew", body, ownerCookie)),
+            () -> {}),
+        ErrorCode.CONTRACT_ACTION_NOT_ALLOWED);
   }
 
   @Test
