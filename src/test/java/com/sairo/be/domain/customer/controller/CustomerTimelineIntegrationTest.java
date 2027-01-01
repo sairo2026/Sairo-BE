@@ -560,6 +560,51 @@ class CustomerTimelineIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
+  void 볼_수_없는_공유_재연락이_오백_건이면_그_고객의_재연락만_읽고_볼_수_있는_날을_찾는다() {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var outsider = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var participant = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    long busy = insertCustomer(office, member, "숨은 재연락이 많은 고객");
+    long crowded = insertCustomer(office, member, "다른 고객");
+    String tasks =
+        "INSERT INTO task (office_id, title, assignee_membership_id, due_date, related_customer_id,"
+            + " task_kind) SELECT ?, '전화', ?, DATE '2027-01-01' + n, ?, 'RECONTACT' FROM"
+            + " generate_series(1, ?) n";
+    jdbcTemplate.update(tasks, office, member, busy, 500);
+    jdbcTemplate.update(tasks, office, member, crowded, 5000);
+    jdbcTemplate.update(
+        "INSERT INTO work_share (office_id, target_type, target_id, membership_id,"
+            + " shared_by_membership_id, created_at) SELECT office_id, 'TASK', id, ?, ?, now() FROM"
+            + " task WHERE related_customer_id = ?",
+        participant.membership().getId(),
+        member,
+        busy);
+    task(owner, busy, "RECONTACT", "2029-01-01", "TODO");
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              jdbcTemplate.execute("ANALYZE task");
+              jdbcTemplate.execute("ANALYZE work_share");
+              var reads =
+                  TableReads.of(
+                      jdbcTemplate,
+                      () ->
+                          assertThat(
+                                  customers
+                                      .findContactDates(
+                                          office, List.of(busy), outsider.membership().getId())
+                                      .get(busy)
+                                      .nextContactOn())
+                              .isEqualTo("2029-01-01"));
+              assertThat(reads.scans().get("task")).as("%s", reads).isZero();
+              assertThat(reads.rows().get("task")).as("%s", reads).isLessThanOrEqualTo(510);
+            });
+  }
+
+  @Test
   void 상담_방법을_모르는_서버가_정정해도_정정_전_상담_방법이_이력에_남는다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);

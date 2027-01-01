@@ -105,6 +105,28 @@ BEGIN
         ) THEN
             RAISE EXCEPTION 'ix_task_assignee_marked_todo index is not valid';
         END IF;
+        IF to_regclass('public.ix_task_office_high_todo') IS NULL THEN
+            CREATE INDEX ix_task_office_high_todo ON task (office_id, due_date, due_time NULLS FIRST, id)
+                WHERE status = 'TODO' AND importance = 1;
+        ELSIF NOT EXISTS (
+            SELECT 1 FROM pg_index
+            WHERE indexrelid = 'public.ix_task_office_high_todo'::regclass
+              AND indrelid = 'public.task'::regclass
+              AND indisvalid
+        ) THEN
+            RAISE EXCEPTION 'ix_task_office_high_todo index is not valid';
+        END IF;
+        IF to_regclass('public.ix_task_assignee_todo') IS NULL THEN
+            CREATE INDEX ix_task_assignee_todo ON task (assignee_membership_id, importance, due_date, due_time, id)
+                WHERE status = 'TODO';
+        ELSIF NOT EXISTS (
+            SELECT 1 FROM pg_index
+            WHERE indexrelid = 'public.ix_task_assignee_todo'::regclass
+              AND indrelid = 'public.task'::regclass
+              AND indisvalid
+        ) THEN
+            RAISE EXCEPTION 'ix_task_assignee_todo index is not valid';
+        END IF;
         IF to_regclass('public.ix_task_customer_recontact_todo') IS NULL THEN
             CREATE INDEX ix_task_customer_recontact_todo ON task (related_customer_id, due_date)
                 WHERE task_kind = 'RECONTACT' AND status = 'TODO';
