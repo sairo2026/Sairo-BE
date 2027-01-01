@@ -100,6 +100,7 @@ class ColdReadProbeTest {
     unlimited("VACUUM (ANALYZE) " + String.join(", ", TABLES));
     requests();
     partyNames();
+    dayCounts();
     buildIndexes();
   }
 
@@ -210,6 +211,91 @@ class ColdReadProbeTest {
                   .content("{\"criteria\":{},\"edge\":\"LAST\",\"size\":25}");
         };
     assertThat(mockMvc.perform(request).andReturn().getResponse().getStatus()).isEqualTo(200);
+  }
+
+  private void dayCounts() {
+    String index = "ix_visit_schedule_item_office_start_active";
+    StringBuilder rows = new StringBuilder("index,form,cache,round,ms,pages_read,days,bytes\n");
+    for (String state : List.of("seeded", "fresh-90", "fresh-100")) {
+      if (!state.equals("seeded")) {
+        if (state.endsWith("100")) {
+          jdbc.execute("ALTER INDEX " + index + " SET (fillfactor = 100)");
+        }
+        unlimited("REINDEX INDEX CONCURRENTLY " + index);
+        unlimited("VACUUM (ANALYZE) visit_schedule_item");
+      }
+      for (int round = 1; round <= 5; round++) {
+        for (String form : List.of("one", "parallel", "parallel-no-workers")) {
+          cold();
+          for (String cache : List.of("cold", "warm")) {
+            jdbc.execute("SELECT pg_stat_statements_reset()");
+            long start = System.nanoTime();
+            int days = days(form, "").size();
+            double elapsed = (System.nanoTime() - start) / 1e6;
+            long pages =
+                jdbc.queryForObject(
+                    "SELECT coalesce(sum(shared_blks_read), 0)::bigint FROM pg_stat_statements"
+                        + " WHERE query LIKE '%visit_schedule_item%'",
+                    Long.class);
+            rows.append(
+                String.format(
+                    "%s,%s,%s,%d,%.1f,%d,%d,%d%n",
+                    state, form, cache, round, elapsed, pages, days, size(index)));
+          }
+        }
+      }
+      for (String form : List.of("one", "parallel")) {
+        cold();
+        PerfReport.write(
+            "plans/days-" + state + "-" + form + ".txt",
+            String.join("\n", days(form, "EXPLAIN (ANALYZE, BUFFERS) ")));
+      }
+      PerfReport.write("probe-day-counts.csv", rows.toString());
+    }
+  }
+
+  private List<String> days(String form, String prefix) {
+    YearMonth month = YearMonth.now(SEOUL);
+    List<LocalDate> edges =
+        form.equals("one")
+            ? List.of(month.atDay(1), month.plusMonths(1).atDay(1))
+            : List.of(
+                month.atDay(1), month.atDay(11), month.atDay(21), month.plusMonths(1).atDay(1));
+    List<String> parts = new ArrayList<>();
+    for (int i = 1; i < edges.size(); i++) {
+      parts.add(
+          "(SELECT (scheduled_start_at AT TIME ZONE 'Asia/Seoul')::date AS day, count(*)"
+              + " FROM visit_schedule_item WHERE office_id = "
+              + office
+              + " AND result <> 'CANCELLED' AND scheduled_start_at >= '"
+              + edges.get(i - 1).atStartOfDay(SEOUL).toInstant()
+              + "' AND scheduled_start_at < '"
+              + edges.get(i).atStartOfDay(SEOUL).toInstant()
+              + "' GROUP BY day)");
+    }
+    return jdbc.execute(
+        (java.sql.Connection connection) -> {
+          List<String> found = new ArrayList<>();
+          connection.setAutoCommit(false);
+          try (var statement = connection.createStatement()) {
+            if (!form.equals("one")) {
+              statement.execute("SET LOCAL parallel_setup_cost = 100");
+              statement.execute("SET LOCAL min_parallel_index_scan_size = 0");
+            }
+            if (form.equals("parallel-no-workers")) {
+              statement.execute("SET LOCAL max_parallel_workers = 0");
+            }
+            try (var result = statement.executeQuery(prefix + String.join(" UNION ALL ", parts))) {
+              while (result.next()) {
+                found.add(result.getString(1));
+              }
+            }
+          } finally {
+            connection.rollback();
+            connection.setAutoCommit(true);
+          }
+          return found;
+        });
   }
 
   private void partyNames() {
