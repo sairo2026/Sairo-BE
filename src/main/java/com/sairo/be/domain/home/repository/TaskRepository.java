@@ -232,8 +232,78 @@ public class TaskRepository {
     return SharedTaskScope.denied(jdbcClient, office, task, viewer);
   }
 
-  public List<TaskListRow> list(ListFilter filter, int limit, long offset) {
+  public record DueRange(LocalDate from, LocalDate to) {}
+
+  public record DuePosition(LocalDate dueDate, int second, long id) {}
+
+  public enum SliceOrder {
+    DUE_ASC("A"),
+    DUE_DESC("D");
+
+    private final String code;
+
+    SliceOrder(String code) {
+      this.code = code;
+    }
+
+    public String code() {
+      return code;
+    }
+  }
+
+  public static final int NO_TIME = 86_400;
+  private static final String DUE_ORDER = "t.due_date, t.due_time NULLS LAST, t.id";
+  private static final String DUE_ORDER_DESC =
+      "t.due_date DESC, t.due_time DESC NULLS FIRST, t.id DESC";
+
+  public List<TaskListRow> slice(
+      ListFilter filter, DueRange due, SliceOrder order, DuePosition after, int limit) {
+    boolean descending = order == SliceOrder.DUE_DESC;
     Map<String, Object> params = filterParams(filter);
+    StringBuilder extra = new StringBuilder();
+    if (due.from() != null) {
+      params.put("dueFrom", due.from());
+      extra.append(" AND t.due_date >= :dueFrom");
+    }
+    if (due.to() != null) {
+      params.put("dueTo", due.to());
+      extra.append(" AND t.due_date <= :dueTo");
+    }
+    if (after != null) {
+      params.put("afterDate", after.dueDate());
+      params.put("afterSecond", after.second());
+      params.put("afterId", after.id());
+      extra
+          .append(" AND t.due_date ")
+          .append(descending ? "<=" : ">=")
+          .append(" :afterDate AND (t.due_date, coalesce(extract(epoch FROM t.due_time), ")
+          .append(NO_TIME)
+          .append(")::int, t.id) ")
+          .append(descending ? "<" : ">")
+          .append(" (CAST(:afterDate AS date), :afterSecond, :afterId)");
+    }
+    return rows(
+        filter, params, where(filter) + extra, descending ? DUE_ORDER_DESC : DUE_ORDER, limit, 0);
+  }
+
+  public List<TaskListRow> list(ListFilter filter, int limit, long offset) {
+    return rows(filter, filterParams(filter), where(filter), DUE_ORDER, limit, offset);
+  }
+
+  public Optional<TaskListRow> findReadable(ListFilter filter, long taskId) {
+    Map<String, Object> params = filterParams(filter);
+    params.put("taskId", taskId);
+    String where = where(filter) + " AND t.id = :taskId";
+    return rows(filter, params, where, DUE_ORDER, 1, 0).stream().findFirst();
+  }
+
+  private List<TaskListRow> rows(
+      ListFilter filter,
+      Map<String, Object> params,
+      String where,
+      String order,
+      int limit,
+      long offset) {
     if (filter.assistantMembershipId() != null) {
       params.put("assistant", filter.assistantMembershipId());
     }
@@ -248,12 +318,15 @@ public class TaskRepository {
                 + propertyName(filter)
                 + " AS property_name FROM"
                 + " (SELECT t.id FROM task t"
-                + where(filter)
-                + " ORDER BY t.due_date, t.due_time NULLS LAST, t.id LIMIT :limit OFFSET :offset)"
+                + where
+                + " ORDER BY "
+                + order
+                + " LIMIT :limit OFFSET :offset)"
                 + " page JOIN task t ON t.id = page.id JOIN office_membership m ON m.id ="
                 + " t.assignee_membership_id JOIN app_user u ON u.id = m.user_id LEFT JOIN"
                 + " customer c ON c.id = t.related_customer_id LEFT JOIN property p ON p.id ="
-                + " t.related_property_id ORDER BY t.due_date, t.due_time NULLS LAST, t.id")
+                + " t.related_property_id ORDER BY "
+                + order)
         .params(params)
         .param("limit", limit)
         .param("offset", offset)

@@ -70,6 +70,22 @@ class SharedTaskScopeIntegrationTest extends PropertyIntegrationTestBase {
     return mockMvc.perform(jsonPostAs("/api/work/reassign", body, actor));
   }
 
+  private JsonNode slice(Cookie viewer) throws Exception {
+    return ok(mockMvc.perform(jsonPostAs("/api/tasks/slice", "{\"criteria\":{}}", viewer)));
+  }
+
+  private String calendarDays() {
+    return "/api/calendar/days?from=" + day() + "&to=" + day();
+  }
+
+  private String calendarItems() {
+    return "/api/calendar/items?from=" + day() + "&to=" + day();
+  }
+
+  private String timeline(long customer) {
+    return "/api/customers/" + customer + "/timeline?types=TASK";
+  }
+
   private void visible(Cookie viewer, long task) throws Exception {
     var list = getPage("/api/tasks", viewer);
     assertThat(list.get("totalElements").asInt()).isOne();
@@ -81,6 +97,14 @@ class SharedTaskScopeIntegrationTest extends PropertyIntegrationTestBase {
     var calendar = getPage("/api/home/calendar?date=" + day(), viewer);
     assertThat(calendar.get("tasks")).hasSize(1);
     assertThat(calendar.get("monthDays").get(0).get("taskCount").asInt()).isOne();
+    assertThat(getPage("/api/tasks/" + task, viewer).get("taskId").longValue()).isEqualTo(task);
+    assertThat(slice(viewer).get("items")).hasSize(1);
+    var overview = getPage("/api/home/overview", viewer);
+    assertThat(overview.get("today").get("items")).hasSize(1);
+    assertThat(getPage(calendarDays(), viewer).get("days")).hasSize(1);
+    assertThat(getPage(calendarItems(), viewer).get("items")).hasSize(1);
+    long customer = item.get("relatedCustomerId").longValue();
+    assertThat(getPage(timeline(customer), viewer).get("items")).hasSize(1);
   }
 
   private void hidden(Cookie viewer, long customer, long participant) throws Exception {
@@ -101,10 +125,18 @@ class SharedTaskScopeIntegrationTest extends PropertyIntegrationTestBase {
     var calendar = getPage("/api/home/calendar?date=" + day(), viewer);
     assertThat(calendar.get("tasks")).isEmpty();
     assertThat(calendar.get("monthDays")).isEmpty();
+    assertThat(slice(viewer).get("items")).isEmpty();
+    var overview = getPage("/api/home/overview", viewer);
+    assertThat(overview.get("today").get("items")).isEmpty();
+    assertThat(overview.get("priority")).isEmpty();
+    assertThat(getPage(calendarDays(), viewer).get("days")).isEmpty();
+    assertThat(getPage(calendarItems(), viewer).get("items")).isEmpty();
+    assertThat(getPage(timeline(customer), viewer).get("items")).isEmpty();
   }
 
   private void denied(Cookie viewer, long id, long version, long self) throws Exception {
     String path = "/api/tasks/" + id;
+    assertError(mockMvc.perform(authedGet(path, viewer)), ErrorCode.RESOURCE_NOT_FOUND);
     String patch = "{\"assigneeMembershipId\":" + self + "}";
     assertError(mockMvc.perform(jsonPatchAs(path, patch, viewer, version)), ErrorCode.FORBIDDEN);
     assertError(mockMvc.perform(deleteAs(path, viewer)), ErrorCode.FORBIDDEN);
