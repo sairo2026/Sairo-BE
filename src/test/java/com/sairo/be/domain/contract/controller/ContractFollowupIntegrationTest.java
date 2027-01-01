@@ -176,6 +176,23 @@ class ContractFollowupIntegrationTest extends ContractIntegrationTestBase {
             () -> probe.requireFree("property", property))
         .andExpect(status().isCreated());
 
+    long referenced =
+        createJeonse(
+            addressedProperty(ownerCookie, "재계약 매물", "서울시 마포구 합정동 5"),
+            today().minusDays(5),
+            today().plusDays(80));
+    long leased =
+        jdbcTemplate.queryForObject(
+            "SELECT property_id FROM contract WHERE id = ?", Long.class, referenced);
+    probe
+        .waiting(
+            () -> probe.lockRow("property", leased),
+            () ->
+                mockMvc.perform(
+                    jsonPostAs("/api/contracts/" + referenced + "/renew", body, ownerCookie)),
+            () -> probe.requireReferable("contract", referenced))
+        .andExpect(status().isCreated());
+
     long cancelled =
         createJeonse(
             addressedProperty(ownerCookie, "다른 매물", "서울시 마포구 합정동 4"),

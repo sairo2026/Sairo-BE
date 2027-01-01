@@ -209,7 +209,7 @@ public class ContractCommandService {
   public ContractRenewResponse renew(StaffPrincipal principal, Long contractId, JsonNode body) {
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     Parsed parsed = ContractInput.full(body);
-    ContractRow previous = support.lock(principal.officeId(), contractId);
+    ContractRow previous = support.lockReferable(principal.officeId(), contractId);
     Instant now = support.now();
     if (!previous.dealType().isLease()
         || (previous.contractStatus() != ContractStatus.SIGNED

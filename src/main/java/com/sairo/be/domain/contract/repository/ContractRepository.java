@@ -104,6 +104,10 @@ public class ContractRepository {
     return select(officeId, contractId, " FOR UPDATE");
   }
 
+  public Optional<ContractRow> lockReferable(Long officeId, Long contractId) {
+    return select(officeId, contractId, " FOR NO KEY UPDATE");
+  }
+
   private Optional<ContractRow> select(Long officeId, Long contractId, String suffix) {
     return jdbcClient
         .sql(

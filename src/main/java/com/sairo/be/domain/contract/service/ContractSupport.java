@@ -110,6 +110,12 @@ class ContractSupport {
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 
+  ContractRow lockReferable(Long officeId, Long contractId) {
+    return contracts
+        .lockReferable(officeId, contractId)
+        .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+  }
+
   static void requireVersion(ContractRow row, long expected) {
     if (row.version() != expected) {
       throw BusinessException.versionConflict(row.version());
