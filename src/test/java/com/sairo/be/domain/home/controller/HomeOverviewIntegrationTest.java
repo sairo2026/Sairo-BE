@@ -143,6 +143,36 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
+  void 중개보조원의_홈에는_계약에서_생긴_업무가_나오지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    List<String> sources =
+        List.of("CONTRACT_BALANCE", "CONTRACT_MATURITY", "CONTRACT_INTERIM", "CONTRACT_MOVE_IN");
+    for (LocalDate due : List.of(today.minusDays(1), today)) {
+      task(deputy, "보조원 업무", due);
+      for (String source : sources) {
+        jdbcTemplate.update(
+            "INSERT INTO task (office_id, title, assignee_membership_id, due_date, source_type,"
+                + " source_id) VALUES (?, ?, ?, ?, ?, ?)",
+            owner.office().getId(),
+            source,
+            deputy.membership().getId(),
+            due,
+            source,
+            due.toEpochDay());
+      }
+    }
+
+    JsonNode mine = overview(cookieOf(deputy), "");
+    for (String section : List.of("overdue", "today")) {
+      assertThat(values(mine.get(section).get("items"), "title")).containsExactly("보조원 업무");
+      assertThat(values(overview(cookieOf(owner), "").get(section).get("items"), "title"))
+          .containsAll(sources);
+    }
+    assertThat(values(mine.get("priority"), "title")).containsOnly("보조원 업무");
+  }
+
+  @Test
   void 최근_연_항목은_새_순서로_남고_남의_것과_없는_것은_기록하지_않는다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);

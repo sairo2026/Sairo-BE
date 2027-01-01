@@ -20,6 +20,8 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -216,6 +218,33 @@ class CalendarIntegrationTest extends CustomerIntegrationTestBase {
                     .get("items")))
         .containsExactly("TASK");
     assertThat(get("/api/calendar/days?" + RANGE, cookieOf(other)).get("days")).isEmpty();
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"CONTRACT_BALANCE", "CONTRACT_MATURITY", "CONTRACT_INTERIM", "CONTRACT_MOVE_IN"})
+  void 계약에서_생긴_업무는_끝난_것까지_봐도_달력의_업무에_나오지_않는다(String source) throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    long own = task(deputy, "보조원 업무", "2027-01-11", null, "DONE");
+    for (String state : List.of("TODO", "DONE")) {
+      long contractTask = task(deputy, "계약 업무", "2027-01-12", null, state);
+      jdbcTemplate.update(
+          "UPDATE task SET source_type = ?, source_id = ? WHERE id = ?",
+          source,
+          contractTask,
+          contractTask);
+    }
+
+    for (TestData.Staff viewer : List.of(deputy, owner)) {
+      String query = "?" + RANGE + "&includeDone=true";
+      JsonNode items = get("/api/calendar/items" + query, cookieOf(viewer)).get("items");
+      assertThat(items).hasSize(1);
+      assertThat(items.get(0).get("id").longValue()).isEqualTo(own);
+      JsonNode days = get("/api/calendar/days" + query, cookieOf(viewer)).get("days");
+      assertThat(days).hasSize(1);
+      assertThat(days.get(0).get("date").asString()).isEqualTo("2027-01-11");
+    }
   }
 
   @Test

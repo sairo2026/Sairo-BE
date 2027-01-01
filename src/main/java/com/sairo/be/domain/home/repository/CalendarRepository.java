@@ -290,7 +290,8 @@ public class CalendarRepository {
               " WHERE t.office_id = :office AND t.status "
                   + (filter.includeDone() ? "IN ('TODO','DONE')" : "= 'TODO'")
                   + " AND t.due_date BETWEEN :from AND :to"
-                  + " AND t.source_type NOT IN ('CONTRACT_BALANCE','CONTRACT_MATURITY')"
+                  + " AND t.source_type NOT IN ('CONTRACT_BALANCE','CONTRACT_MATURITY',"
+                  + "'CONTRACT_INTERIM','CONTRACT_MOVE_IN')"
                   + (member ? " AND t.assignee_membership_id = :member" : "")
                   + SharedTaskScope.condition(filter.sharedViewer()),
               "t.status = 'DONE'");
