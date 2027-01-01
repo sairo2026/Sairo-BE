@@ -105,6 +105,10 @@ class OfficeContactRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
     roles.assertVerifyRejects(MIGRATION, changes);
   }
 
+  private void assertCurrentUser(String role) {
+    assertThat(jdbcTemplate.queryForObject("SELECT current_user", String.class)).isEqualTo(role);
+  }
+
   @Test
   void 업무_연락처는_회원_서버가_바꾸고_운영_서버가_읽으며_값이_있으면_되돌리지_않는다() throws Exception {
     assertThat(roles.verified(MIGRATION)).isTrue();
@@ -113,21 +117,28 @@ class OfficeContactRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
     RuntimeRoleDataSource.as(
         dataSource,
         DeployedRoles.MEMBER,
-        () ->
-            mockMvc
-                .perform(
-                    jsonPatch(
-                            "/api/offices/current",
-                            "{\"businessContactPhone\":\"02-700-0001\"}",
-                            ownerCookie)
-                        .header("If-Match", "1"))
-                .andExpect(status().isOk()));
+        () -> {
+          assertCurrentUser(DeployedRoles.MEMBER);
+          mockMvc
+              .perform(
+                  jsonPatch(
+                          "/api/offices/current",
+                          "{\"businessContactPhone\":\"02-700-0001\"}",
+                          ownerCookie)
+                      .header("If-Match", "1"))
+              .andExpect(status().isOk());
+        });
     RuntimeRoleDataSource.as(
         dataSource,
         DeployedRoles.OPERATOR,
         () ->
-            assertThat(officeDirectory.find(owner.office().getId()).orElseThrow().contactPhone())
-                .isEqualTo("02-700-0001"));
+            transaction.executeWithoutResult(
+                status -> {
+                  assertThat(
+                          officeDirectory.find(owner.office().getId()).orElseThrow().contactPhone())
+                      .isEqualTo("02-700-0001");
+                  assertCurrentUser(DeployedRoles.OPERATOR);
+                }));
 
     assertThatThrownBy(() -> roles.rehearseRollback(MIGRATION))
         .hasMessageContaining("preserve the schema");
@@ -142,15 +153,20 @@ class OfficeContactRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
         DeployedRoles.OPERATOR,
         () ->
             transaction.executeWithoutResult(
-                status -> registrationNotices.rejected(owner.user().getId(), 1L)));
+                status -> {
+                  registrationNotices.rejected(owner.user().getId(), 1L);
+                  assertCurrentUser(DeployedRoles.OPERATOR);
+                }));
     RuntimeRoleDataSource.as(
         dataSource,
         DeployedRoles.MEMBER,
-        () ->
-            mockMvc
-                .perform(get("/api/me/notifications").cookie(ownerCookie))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.items.length()").value(1))
-                .andExpect(jsonPath("$.items[0].type").value("OFFICE_REVIEW")));
+        () -> {
+          assertCurrentUser(DeployedRoles.MEMBER);
+          mockMvc
+              .perform(get("/api/me/notifications").cookie(ownerCookie))
+              .andExpect(status().isOk())
+              .andExpect(jsonPath("$.items.length()").value(1))
+              .andExpect(jsonPath("$.items[0].type").value("OFFICE_REVIEW"));
+        });
   }
 }

@@ -134,6 +134,8 @@ class LoginLinkRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
           dataSource,
           role,
           () -> {
+            assertThat(jdbcTemplate.queryForObject("SELECT current_user", String.class))
+                .isEqualTo(role);
             jdbcTemplate.update(
                 "UPDATE app_user SET kakao_provider_key = ?, kakao_unlinked_at = NULL,"
                     + " kakao_linked_at = ? WHERE id = ?",
