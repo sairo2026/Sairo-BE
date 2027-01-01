@@ -284,7 +284,7 @@ class VisitAssigneeMeasureIntegrationTest extends CustomerIntegrationTestBase {
               + " second', 1, 'CANCELLED' FROM (SELECT * FROM visit_schedule_item WHERE office_id ="
               + " "
               + other
-              + " ORDER BY id LIMIT 1) s, generate_series(1, 20000) n");
+              + " ORDER BY id LIMIT 1) s, generate_series(1, 85000) n");
       run(
           connection,
           "INSERT INTO visit_request (condition_id, approval_id, property_id, applicant_office_id,"
@@ -395,53 +395,6 @@ class VisitAssigneeMeasureIntegrationTest extends CustomerIntegrationTestBase {
             "items.none." + index,
             () -> calendar.items(busy, null, 51).size(),
             true);
-      }
-      sql.accept("DROP INDEX tmp_open");
-      for (boolean managerIndex : List.of(false, true)) {
-        if (managerIndex) {
-          sql.accept("CREATE INDEX tmp_manager ON visit_coordination (manager_membership_id, id)");
-          sql.accept("VACUUM ANALYZE visit_coordination");
-        }
-        for (var viewer : viewers.entrySet()) {
-          if (viewer.getValue() == null) {
-            continue;
-          }
-          for (boolean done : List.of(true, false)) {
-            var filter = filter(office, viewer.getValue(), done);
-            String name = "managerIndex=" + managerIndex + "." + viewer.getKey() + "." + done;
-            String first =
-                "SELECT s.*, p.name FROM (SELECT si.id, si.scheduled_start_at FROM"
-                    + " visit_schedule_item si JOIN visit_coordination vc ON vc.id ="
-                    + " si.coordination_id AND vc.office_id = si.office_id WHERE si.office_id = "
-                    + office
-                    + (done ? " AND si.result <> 'CANCELLED'" : " AND si.result = 'SCHEDULED'")
-                    + " AND si.scheduled_start_at >= now() - interval '12 days' AND"
-                    + " si.scheduled_start_at < now() + interval '30 days' AND"
-                    + " vc.manager_membership_id = "
-                    + viewer.getValue()
-                    + " ORDER BY si.scheduled_start_at, si.id LIMIT 51) k JOIN visit_schedule_item"
-                    + " s ON s.id = k.id JOIN visit_candidate_property c ON c.id ="
-                    + " s.candidate_property_id LEFT JOIN property p ON p.id = c.property_id ORDER"
-                    + " BY k.scheduled_start_at, k.id";
-            measure(
-                connection,
-                jdbc,
-                "idsFirst." + name,
-                () ->
-                    jdbc.query(connection1 -> connection1.prepareStatement(first), (rs, n) -> 1)
-                        .size(),
-                true);
-            if (managerIndex) {
-              measure(
-                  connection,
-                  jdbc,
-                  "items." + name,
-                  () -> calendar.items(filter, null, 51).size(),
-                  true);
-              measure(connection, jdbc, "days." + name, () -> calendar.counts(filter).size(), true);
-            }
-          }
-        }
       }
     } finally {
       Files.createDirectories(out.getParent());
