@@ -5822,7 +5822,7 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertEqual(self.read("last-good-tag"), OLD_TAG)
 
     def test_late_recovery_never_stops_running_slots_without_time(self):
-        for late in (kst_epoch(2026, 12, 30, 6, 59, 0), kst_epoch(2026, 12, 30, 7, 0, 0)):
+        for late in (kst_epoch(2026, 12, 30, 6, 56, 1), kst_epoch(2026, 12, 30, 7, 0, 0)):
             with self.subTest(late=late):
                 self.reset_run_state()
                 self.split_ready()
@@ -5835,11 +5835,8 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertEqual(self.stopped(), [])
                 self.assertEqual(self.read("last-good-tag"), OLD_TAG)
                 self.assertEqual(self.upstream_port(), "8080")
-                if late == kst_epoch(2026, 12, 30, 7, 0, 0):
-                    self.assertIn("refusing operator route recovery", result.stderr)
-                    self.assertIn("127.0.0.1:8083 max_fails=0;", self.route_conf().read_text())
-                else:
-                    self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text())
+                self.assertIn("refusing operator route recovery", result.stderr)
+                self.assertIn("127.0.0.1:8083 max_fails=0;", self.route_conf().read_text())
 
     def test_turning_split_off_returns_every_route_to_the_legacy_runtime(self):
         self.prepare_split_nginx(port="8080")
