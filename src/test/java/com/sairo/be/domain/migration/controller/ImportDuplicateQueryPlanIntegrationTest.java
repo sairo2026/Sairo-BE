@@ -1,6 +1,7 @@
 package com.sairo.be.domain.migration.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 
 import com.sairo.be.domain.customer.repository.CustomerImportRepository;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
@@ -145,19 +146,40 @@ class ImportDuplicateQueryPlanIntegrationTest extends ImportIntegrationTestBase 
     assertThat(
             rows.stream()
                 .filter(row -> row.normalizedName().equals("박민수"))
-                .map(CustomerImportRepository.MatchRow::phone)
+                .map(CustomerImportRepository.MatchRow::phoneDigits)
                 .toList())
-        .containsExactly("010-0000-0000", "010-0000-0001", "010-0000-0002", "010-0000-0003");
+        .containsExactly("01000000000", "01000000001", "01000000002", "01000000003");
   }
 
   @Test
-  void 전화번호에서_숫자만_남기는_결과가_질의와_자바에서_같다() {
-    for (String phone :
-        List.of("010-1234-5678", "+82 10.1234", "０１０-1234", "٠١٠-12", "①②3", "", "내선 7", "१२3")) {
+  void 관계_후보의_전화번호는_중복_판정과_같은_값이다() {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long officeId = owner.office().getId();
+    long manager = owner.membership().getId();
+    for (String phone : List.of("010-1234-5678６", "+82 10.1234", "٠١٠-12", "①②3", "내선 7")) {
+      insertCustomer(officeId, manager, "번호확인", phone, null);
+    }
+    List<CustomerImportRepository.ContactKey> keys =
+        jdbcTemplate.query(
+            "SELECT DISTINCT regexp_replace(phone, '\\D', '', 'g') FROM customer"
+                + " WHERE office_id = ? AND name = '번호확인'",
+            (rs, index) -> new CustomerImportRepository.ContactKey("번호확인", rs.getString(1)),
+            officeId);
+
+    for (boolean scanOffice : new boolean[] {false, true}) {
       assertThat(
-              jdbcTemplate.queryForObject(
-                  "SELECT regexp_replace(?, '\\D', '', 'g')", String.class, phone))
-          .isEqualTo(phone.replaceAll("\\D", ""));
+              customerImportRepository.findMatchCandidates(
+                  officeId, List.of("번호확인"), 10, scanOffice))
+          .extracting(
+              CustomerImportRepository.MatchRow::customerId,
+              CustomerImportRepository.MatchRow::phoneDigits)
+          .hasSize(5)
+          .containsExactlyInAnyOrderElementsOf(
+              customerImportRepository
+                  .findExistingMatches(officeId, List.of("번호확인"), keys, scanOffice)
+                  .stream()
+                  .map(row -> tuple(row.customerId(), row.phoneDigits()))
+                  .toList());
     }
   }
 
@@ -215,9 +237,11 @@ class ImportDuplicateQueryPlanIntegrationTest extends ImportIntegrationTestBase 
     for (int limit : new int[] {1, 2, 4, 50}) {
       List<CustomerImportRepository.MatchRow> expected =
           jdbcTemplate.query(
-              "SELECT ranked.id, ranked.name_key, ranked.phone, ranked.secondary_phone"
+              "SELECT ranked.id, ranked.name_key, ranked.phone_digits, ranked.secondary_digits"
                   + " FROM (SELECT c.id, lower(regexp_replace(c.name, '\\s+', '', 'g')) AS"
-                  + " name_key, c.phone, c.secondary_phone, row_number() OVER (PARTITION BY"
+                  + " name_key, regexp_replace(coalesce(c.phone, ''), '\\D', '', 'g') AS"
+                  + " phone_digits, regexp_replace(coalesce(c.secondary_phone, ''), '\\D', '',"
+                  + " 'g') AS secondary_digits, row_number() OVER (PARTITION BY"
                   + " lower(regexp_replace(c.name, '\\s+', '', 'g')) ORDER BY c.id) AS name_rank"
                   + " FROM customer c WHERE c.office_id = ? AND c.deleted_at IS NULL AND NOT"
                   + " EXISTS (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id ="

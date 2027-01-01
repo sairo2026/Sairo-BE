@@ -4,9 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.intThat;
+import static org.mockito.ArgumentMatchers.longThat;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -16,7 +17,6 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.sun.net.httpserver.HttpServer;
-import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.time.Clock;
 import java.time.Duration;
@@ -24,6 +24,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -83,7 +84,7 @@ class StartupWarmupRunnerTest {
               return null;
             })
         .when(stuck)
-        .round(anyInt(), anyInt());
+        .round(anyInt(), anyLong());
     var runner =
         new StartupWarmupRunner(
             webContext(), sessions, Clock.systemUTC(), stuck, "MEMBER", 40, Duration.ofSeconds(2));
@@ -91,7 +92,12 @@ class StartupWarmupRunnerTest {
     runner.run(null);
     assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(3));
     assertThat(runner.lastResult().failed()).isPositive();
-    verify(stuck).round(eq(0), intThat(seconds -> seconds > 0 && seconds <= 3));
+    verify(stuck)
+        .round(
+            eq(0),
+            longThat(
+                deadline ->
+                    deadline > started && deadline - started <= Duration.ofSeconds(2).toNanos()));
     verify(sessions).deleteById(anyString());
   }
 
@@ -159,8 +165,7 @@ class StartupWarmupRunnerTest {
     when(sessions.createSession()).thenReturn(session);
     var released = new CountDownLatch(1);
     var reached = new CountDownLatch(1);
-    HttpServer server =
-        HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+    HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     ExecutorService handlers = Executors.newVirtualThreadPerTaskExecutor();
     server.setExecutor(handlers);
     server.createContext(
@@ -230,6 +235,18 @@ class StartupWarmupRunnerTest {
             webContext(), sessions, Clock.systemUTC(), null, "LEGACY", 40, Duration.ZERO);
     runner.run(null);
     assertThat(runner.lastResult()).isNull();
+    verify(sessions, never()).createSession();
+  }
+
+  @Test
+  void 저장소_작업이_마감_뒤에_시작되면_임시_세션을_만들지_않는다() {
+    SessionRepository sessions = mock(SessionRepository.class);
+    var runner =
+        new StartupWarmupRunner(
+            webContext(), sessions, Clock.systemUTC(), null, "MEMBER", 1, Duration.ofSeconds(2));
+    var sessionId = new AtomicReference<String>();
+    runner.openSession(sessionId, System.nanoTime());
+    assertThat(sessionId.get()).isNull();
     verify(sessions, never()).createSession();
   }
 }

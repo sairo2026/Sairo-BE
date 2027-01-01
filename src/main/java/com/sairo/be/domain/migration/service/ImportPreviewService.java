@@ -564,8 +564,8 @@ public class ImportPreviewService {
         }
         double confidence;
         if (!phone.isEmpty()
-            && (phone.equals(ImportMatchKeys.digits(candidate.phone()))
-                || phone.equals(ImportMatchKeys.digits(candidate.secondaryPhone())))) {
+            && (phone.equals(candidate.phoneDigits())
+                || phone.equals(candidate.secondaryPhoneDigits()))) {
           confidence = 0.9;
         } else if (phone.isEmpty()) {
           confidence = 0.5;
