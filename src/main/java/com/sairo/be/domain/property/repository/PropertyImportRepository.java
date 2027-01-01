@@ -105,6 +105,7 @@ public class PropertyImportRepository {
                 + " AND property_id = p.id), EXISTS"
                 + " (SELECT 1 FROM property_owner_occupant WHERE property_id = p.id) OR EXISTS"
                 + " (SELECT 1 FROM customer_property_interest WHERE property_id = p.id) OR EXISTS"
+                + " (SELECT 1 FROM demand_match_exclusion WHERE property_id = p.id) OR EXISTS"
                 + " (SELECT 1 FROM property_offer WHERE property_id = p.id AND id IS DISTINCT FROM"
                 + " CAST(:importedOfferId AS bigint)) OR EXISTS (SELECT 1"
                 + " FROM property_field_value WHERE property_id = p.id) OR EXISTS (SELECT 1 FROM"

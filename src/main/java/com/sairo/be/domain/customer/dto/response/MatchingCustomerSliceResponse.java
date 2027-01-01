@@ -39,5 +39,7 @@ public record MatchingCustomerSliceResponse(
       @Schema(nullable = true) BigDecimal areaMax,
       @Schema(nullable = true) LocalDate moveInDate,
       List<String> regions,
-      List<DemandMatchReason> reasons) {}
+      List<DemandMatchReason> reasons,
+      @Schema(nullable = true, description = "conditionId가 null이면 null이다.") Boolean excluded,
+      @Schema(nullable = true) DemandMatchExclusionResponses.Exclusion exclusion) {}
 }

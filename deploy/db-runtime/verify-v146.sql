@@ -14,9 +14,24 @@ AND EXISTS (SELECT FROM pg_index
             WHERE indexrelid = to_regclass('public.uq_work_edit_version')
               AND indrelid = to_regclass('public.work_edit_event')
               AND indisvalid AND indisready AND indisunique)
-AND (SELECT count(*) = 3 FROM pg_constraint
-     WHERE conrelid = to_regclass('public.work_edit_event') AND convalidated
-       AND conname IN ('ck_work_edit_fields', 'uq_work_edit_version', 'fk_work_edit_actor'))
+AND NOT EXISTS (
+    SELECT FROM (VALUES
+        ('work_edit_event', 'work_edit_event_target_type_check', $d$CHECK (((target_type)::text = ANY (ARRAY['CUSTOMER'::character varying, 'PROPERTY'::character varying])))$d$),
+        ('work_edit_event', 'work_edit_event_target_id_check', $d$CHECK ((target_id > 0))$d$),
+        ('work_edit_event', 'work_edit_event_version_check', $d$CHECK ((version > 0))$d$),
+        ('work_edit_event', 'work_edit_event_office_id_fkey', $d$FOREIGN KEY (office_id) REFERENCES office(id)$d$),
+        ('work_edit_event', 'fk_work_edit_actor', $d$FOREIGN KEY (actor_membership_id, office_id) REFERENCES office_membership(id, office_id)$d$),
+        ('work_edit_event', 'uq_work_edit_version', $d$UNIQUE (office_id, target_type, target_id, version)$d$),
+        ('work_edit_event', 'ck_work_edit_fields', $d$CHECK (((array_ndims(changed_fields) = 1) AND ((cardinality(changed_fields) >= 1) AND (cardinality(changed_fields) <= 23)) AND (array_position(changed_fields, NULL::text) IS NULL) AND (changed_fields <@ CASE target_type WHEN 'CUSTOMER'::text THEN ARRAY['name'::text, 'managingMembershipId'::text, 'phone'::text, 'secondaryPhone'::text, 'email'::text, 'memo'::text, 'dataSource'::text, 'dataPurpose'::text, 'retentionUntil'::text, 'processingBasis'::text] WHEN 'PROPERTY'::text THEN ARRAY['name'::text, 'address'::text, 'addressDetail'::text, 'buildingName'::text, 'managingMembershipId'::text, 'exclusiveAreaSqm'::text, 'commonAreaSqm'::text, 'supplyAreaSqm'::text, 'landAreaSqm'::text, 'grossFloorAreaSqm'::text, 'areaSource'::text, 'areaSourceDate'::text, 'moveInDate'::text, 'moveInNegotiable'::text, 'maintenanceFeeAmount'::text, 'maintenanceFeeItems'::text, 'occupancyStatus'::text, 'description'::text, 'memo'::text, 'referenceLeaseEndDate'::text, 'referenceLeaseEndSource'::text, 'duplicateOverrideReason'::text, 'registrationStage'::text] ELSE NULL::text[] END)))$d$)
+    ) AS want(relation, name, definition)
+    WHERE NOT EXISTS (
+        SELECT FROM pg_constraint c
+        WHERE c.conrelid = to_regclass('public.' || want.relation) AND c.conname = want.name
+          AND c.convalidated
+          AND regexp_replace(regexp_replace(regexp_replace(pg_get_constraintdef(c.oid), '\s+', ' ', 'g'),
+                  '\(\(ARRAY\[([^]]*)\]\)::text\[\]\)', '(ARRAY[\1])', 'g'),
+                  '\((''[^'']*''::character varying)\)::text', '\1', 'g') = want.definition)
+)
 AND NOT EXISTS (
     SELECT FROM (VALUES
         ('sairo_member_runtime', ARRAY['SELECT','INSERT']),

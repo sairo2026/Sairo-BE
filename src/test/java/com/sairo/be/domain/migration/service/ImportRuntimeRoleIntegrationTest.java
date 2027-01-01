@@ -15,11 +15,16 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.migration.repository.ImportUploadRepository;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.domain.property.service.PropertyPhotoDeletionScheduler;
 import com.sairo.be.global.security.StepUpState;
 import com.sairo.be.global.support.HmacSupport;
+import com.sairo.be.global.support.PendingFileCleaner;
+import com.sairo.be.global.support.PendingFiles;
+import com.sairo.be.global.support.PendingFiles.PendingFile;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.RuntimeRoleDataSource;
 import com.zaxxer.hikari.HikariDataSource;
 import jakarta.servlet.http.Cookie;
 import java.io.IOException;
@@ -42,6 +47,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -54,6 +60,7 @@ import org.springframework.test.web.servlet.request.AbstractMockHttpServletReque
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @IntegrationTest
+@Import(RuntimeRoleDataSource.Config.class)
 @TestPropertySource(properties = "sairo.export.schedule-enabled=true")
 class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
 
@@ -69,11 +76,6 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     }
   }
 
-  @FunctionalInterface
-  private interface Work {
-    void run() throws Exception;
-  }
-
   @Autowired private PostgreSQLContainer postgres;
   @Autowired private DataSource dataSource;
   @Autowired private Clock clock;
@@ -83,6 +85,7 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
   @Autowired private ImportUploadRepository uploads;
   @Autowired private ImportUploadSplitter splitter;
   @Autowired private BulkJobPurger purger;
+  @Autowired private PendingFiles photos;
   @Autowired private ExportGenerationService exports;
   @Autowired private ExportScheduleRunner scheduleRunner;
 
@@ -209,6 +212,196 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 배포_검증은_이름이_같아도_내용이_다른_제약과_트리거를_거부한다() throws Exception {
+    for (int version : List.of(145, 146, 147, 149, 166, 167)) {
+      assertThat(verifiedAfter(version, "SELECT 1")).as("V" + version).isTrue();
+    }
+    for (var target :
+        List.of(
+            List.of("145", "export_job", "export_job_status_check", "status <> 'CANCELLED'"),
+            List.of("145", "export_job", "ck_export_job_period", "period_to IS NOT NULL OR true"),
+            List.of(
+                "145",
+                "notification",
+                "notification_notification_type_check",
+                "notification_type <> 'EXPORT_SCHEDULE'"),
+            List.of(
+                "145",
+                "export_audit_event",
+                "export_audit_event_action_check",
+                "action <> 'SCHEDULE_STOPPED'"),
+            List.of(
+                "145",
+                "export_audit_event",
+                "ck_export_audit_event_job",
+                "action <> 'SCHEDULE_STOPPED'"),
+            List.of("145", "import_upload", "import_upload_kind_check", "kind <> 'OTHER'"),
+            List.of("145", "import_upload", "ck_import_upload_owner", "kind <> 'OTHER'"),
+            List.of("146", "work_edit_event", "work_edit_event_target_type_check", "true"),
+            List.of(
+                "166", "import_upload", "import_upload_kind_check", "kind IN ('PROPERTY_PHOTO')"),
+            List.of("146", "work_edit_event", "work_edit_event_target_id_check", "true"),
+            List.of("146", "work_edit_event", "work_edit_event_version_check", "true"),
+            List.of("146", "work_edit_event", "ck_work_edit_fields", "true"),
+            List.of("167", "demand_match_exclusion", "demand_match_exclusion_reason_check", "true"),
+            List.of("167", "demand_match_exclusion", "demand_match_exclusion_check", "true"))) {
+      int version = Integer.parseInt(target.get(0));
+      String name = target.get(2);
+      String replace =
+          "ALTER TABLE public."
+              + target.get(1)
+              + " DROP CONSTRAINT "
+              + name
+              + ", ADD CONSTRAINT "
+              + name
+              + " ";
+      String definition =
+          jdbcTemplate.queryForObject(
+              "SELECT pg_get_constraintdef(oid) FROM pg_constraint"
+                  + " WHERE conrelid = to_regclass('public.' || ?) AND conname = ?",
+              String.class,
+              target.get(1),
+              name);
+      assertThat(verifiedAfter(version, replace + definition)).as(definition).isTrue();
+      assertThat(verifiedAfter(version, replace + "CHECK (" + target.get(3) + ")"))
+          .as(name)
+          .isFalse();
+    }
+    for (var guard :
+        List.of(
+            List.of(
+                "147",
+                "billing_guard_launch_paid_promotion_benefit",
+                "billing_launch_paid_promotion_benefit",
+                "i.paid_at = NEW.paid_period_starts_at"
+                    + " i.billing_period_end = NEW.paid_period_ends_at"
+                    + " i.paid_at <= NEW.recorded_at"),
+            List.of(
+                "149",
+                "billing_guard_first_paid_service_period",
+                "billing_invoice",
+                "service_period_end paid_at Asia/Seoul"))) {
+      int version = Integer.parseInt(guard.get(0));
+      String name = guard.get(1);
+      assertThat(
+              verifiedAfter(
+                  version,
+                  "CREATE OR REPLACE FUNCTION public."
+                      + name
+                      + "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN /* "
+                      + guard.get(3)
+                      + " */ RETURN NEW; END; $$"))
+          .as(name)
+          .isFalse();
+      assertThat(
+              verifiedAfter(
+                  version,
+                  "DROP TRIGGER "
+                      + name
+                      + " ON public."
+                      + guard.get(2)
+                      + "; CREATE TRIGGER "
+                      + name
+                      + " AFTER INSERT ON public."
+                      + guard.get(2)
+                      + " FOR EACH ROW EXECUTE FUNCTION public."
+                      + name
+                      + "()"))
+          .as(name)
+          .isFalse();
+    }
+  }
+
+  @Test
+  void 사진_나눠_올리기_검증은_기본값과_색인과_확인_함수의_내용과_권한이_다르면_거부한다() throws Exception {
+    String used = "public.sairo_stored_file_in_use(text)";
+    for (String change :
+        List.of(
+            "ALTER TABLE public.import_upload ALTER COLUMN kind DROP DEFAULT",
+            "ALTER TABLE public.deletion_pending_object ALTER COLUMN attempt_count SET DEFAULT 1",
+            "DROP INDEX public.ix_property_photo_object_key",
+            "DROP INDEX public.ix_property_photo_object_key; CREATE INDEX"
+                + " ix_property_photo_object_key ON public.property_photo (object_key, id)",
+            "GRANT EXECUTE ON FUNCTION " + used + " TO PUBLIC",
+            "REVOKE EXECUTE ON FUNCTION " + used + " FROM " + MEMBER,
+            "ALTER FUNCTION " + used + " SECURITY INVOKER",
+            "CREATE OR REPLACE FUNCTION public.sairo_stored_file_in_use(p_key text)"
+                + " RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER"
+                + " SET search_path = pg_catalog, pg_temp AS $$ SELECT false $$")) {
+      assertThat(verifiedAfter(166, change)).as(change).isFalse();
+    }
+  }
+
+  @Test
+  void 추천_제외_검증은_실제로_쓰는_열보다_넓은_권한을_거부한다() throws Exception {
+    String table = "public.demand_match_exclusion";
+    for (String change :
+        List.of(
+            "GRANT UPDATE ON TABLE " + table + " TO " + MEMBER,
+            "GRANT UPDATE (reason) ON TABLE " + table + " TO " + MEMBER,
+            "REVOKE UPDATE (restored_at) ON TABLE " + table + " FROM " + MEMBER,
+            "GRANT USAGE ON SEQUENCE " + table + "_id_seq TO " + MEMBER,
+            "GRANT SELECT ON TABLE " + table + " TO " + OPERATOR)) {
+      assertThat(verifiedAfter(167, change)).as(change).isFalse();
+    }
+  }
+
+  @Test
+  void 추천_제외_검증은_기본값과_번호_매기기와_기본_키가_다르면_거부한다() throws Exception {
+    String table = "ALTER TABLE public.demand_match_exclusion ";
+    String withoutKey = table + "DROP CONSTRAINT demand_match_exclusion_pkey";
+    for (String change :
+        List.of(
+            table + "ALTER COLUMN restored_at SET DEFAULT now()",
+            table + "ALTER COLUMN excluded_at SET DEFAULT now()",
+            table + "ALTER COLUMN reason SET DEFAULT 'OTHER'",
+            table + "ALTER COLUMN id SET GENERATED ALWAYS",
+            table + "ALTER COLUMN id DROP IDENTITY",
+            withoutKey,
+            withoutKey
+                + ", ADD CONSTRAINT demand_match_exclusion_pkey PRIMARY KEY (id, office_id)")) {
+      assertThat(verifiedAfter(167, change)).as(change).isFalse();
+    }
+  }
+
+  @Test
+  void 나눠_올리기_종류의_검증은_사진을_더하기_전과_뒤에_모두_통과하고_기본값이_없으면_모두_거부한다() throws Exception {
+    String withoutFunction = "DROP FUNCTION public.sairo_stored_file_in_use(text);";
+    String before =
+        withoutFunction
+            + " ALTER TABLE public.import_upload DROP CONSTRAINT import_upload_kind_check,"
+            + " ADD CONSTRAINT import_upload_kind_check CHECK"
+            + " (kind IN ('IMPORT', 'CONTRACT_DOCUMENT', 'REGISTRATION_EVIDENCE'));";
+    String withoutDefault = "ALTER TABLE public.import_upload ALTER COLUMN kind DROP DEFAULT";
+
+    assertThat(verifiedAfter(145, before)).as("V166 전").isTrue();
+    assertThat(verifiedAfter(145, "SELECT 1")).as("V166 뒤").isTrue();
+    assertThat(verifiedAfter(145, before + withoutDefault)).as("V166 전 기본값 없음").isFalse();
+    assertThat(verifiedAfter(145, withoutDefault)).as("V166 뒤 기본값 없음").isFalse();
+    assertThat(verifiedAfter(145, withoutFunction)).as("V166을 되돌렸는데 사진 종류가 남음").isFalse();
+  }
+
+  private boolean verifiedAfter(int version, String change) throws Exception {
+    try (Connection connection =
+            DriverManager.getConnection(
+                postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        var statement = connection.createStatement()) {
+      connection.setAutoCommit(false);
+      statement.execute("SET LOCAL ROLE NONE");
+      statement.execute("SET LOCAL lock_timeout = '3s'");
+      statement.execute(change);
+      String[] steps =
+          Files.readString(DEPLOYED.resolve("verify-v" + version + ".sql")).split(";\\s*\\n", 2);
+      statement.execute(steps[0]);
+      try (var result = statement.executeQuery(steps[1])) {
+        return result.next() && result.getBoolean(1);
+      } finally {
+        connection.rollback();
+      }
+    }
+  }
+
+  @Test
   void 검사_조건을_더하는_이전과_확인하는_이전은_나뉘어_있다() throws IOException {
     Pattern validated = Pattern.compile("VALIDATE CONSTRAINT (\\w+)");
     try (var migrations = Files.list(Path.of("src/main/resources/db/migration"))) {
@@ -284,6 +477,52 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
   void 배포하는_색인_SQL은_없는_색인을_모두_다시_만든다() throws Exception {
     rebuild("build-v143.sql", 7, "verify-v143-index.sql");
     rebuild("build-v145.sql", 2, "verify-v145.sql");
+    rebuild("build-v166.sql", 1, "verify-v166.sql");
+  }
+
+  @Test
+  void 만들다_만_사진_파일_색인은_배포_SQL이_지우고_다시_만든다() throws Exception {
+    Path verification = DEPLOYED.resolve("verify-v166.sql");
+    admin(
+        "UPDATE pg_index SET indisvalid = false"
+            + " WHERE indexrelid = 'public.ix_property_photo_object_key'::regclass");
+    assertThat(verified(verification)).isFalse();
+
+    runScript(DEPLOYED.resolve("build-v166.sql"));
+
+    assertThat(verified(verification)).isTrue();
+  }
+
+  private void runScript(Path script) throws Exception {
+    try (Connection connection =
+            DriverManager.getConnection(
+                postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        var statement = connection.createStatement()) {
+      StringBuilder sql = new StringBuilder();
+      boolean quoted = false;
+      for (String line : Files.readAllLines(script)) {
+        if (line.equals("\\gexec")) {
+          List<String> generated = new ArrayList<>();
+          try (var rows = statement.executeQuery(sql.toString())) {
+            while (rows.next()) {
+              generated.add(rows.getString(1));
+            }
+          }
+          for (String command : generated) {
+            statement.execute(command);
+          }
+          sql.setLength(0);
+        } else if (!line.startsWith("\\")) {
+          sql.append(line).append('\n');
+          quoted ^= line.contains("$$");
+          if (!quoted && line.endsWith(";")) {
+            statement.execute(sql.toString());
+            sql.setLength(0);
+          }
+        }
+      }
+      assertThat(sql.toString()).isBlank();
+    }
   }
 
   private void rebuild(String script, int expected, String verification) throws Exception {
@@ -408,6 +647,43 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     return file;
   }
 
+  @Test
+  void 역할을_쓰는_동안과_끝난_뒤에도_공용_연결은_원래_계정을_쓴다() throws Exception {
+    HikariDataSource shared = dataSource.unwrap(HikariDataSource.class);
+    as(
+        MEMBER,
+        () -> {
+          shared.getHikariPoolMXBean().softEvictConnections();
+          assertThat(users(shared, 2)).containsOnly(postgres.getUsername());
+          assertThat(jdbcTemplate.queryForObject("SELECT current_user", String.class))
+              .isEqualTo(MEMBER);
+        });
+    assertThat(users(shared, shared.getMaximumPoolSize())).containsOnly(postgres.getUsername());
+    assertThat(jdbcTemplate.queryForObject("SELECT current_user", String.class))
+        .isEqualTo(postgres.getUsername());
+  }
+
+  private static List<String> users(DataSource pool, int count) throws SQLException {
+    List<Connection> held = new ArrayList<>();
+    List<String> users = new ArrayList<>();
+    try {
+      for (int i = 0; i < count; i++) {
+        Connection connection = pool.getConnection();
+        held.add(connection);
+        try (var statement = connection.createStatement();
+            var result = statement.executeQuery("SELECT current_user")) {
+          result.next();
+          users.add(result.getString(1));
+        }
+      }
+    } finally {
+      for (Connection connection : held) {
+        connection.close();
+      }
+    }
+    return users;
+  }
+
   private static int version(Path path) {
     String name = path.getFileName().toString();
     if ("apply-trusted-devices.sql".equals(name)) {
@@ -417,20 +693,8 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     return matcher.find() ? Integer.parseInt(matcher.group(1)) : 0;
   }
 
-  private void as(String role, Work work) throws Exception {
-    admin("ALTER ROLE " + postgres.getUsername() + " SET role = '" + role + "'");
-    reconnect();
-    try {
-      assertThat(jdbcTemplate.queryForObject("SELECT current_user", String.class)).isEqualTo(role);
-      work.run();
-    } finally {
-      admin("ALTER ROLE " + postgres.getUsername() + " RESET role");
-      reconnect();
-    }
-  }
-
-  private void reconnect() throws SQLException {
-    dataSource.unwrap(HikariDataSource.class).getHikariPoolMXBean().softEvictConnections();
+  private void as(String role, RuntimeRoleDataSource.Work work) throws Exception {
+    RuntimeRoleDataSource.as(dataSource, role, work);
   }
 
   private static <T extends AbstractMockHttpServletRequestBuilder<T>> T signed(
@@ -611,6 +875,56 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     assertThat(count("import_upload_part")).isZero();
     assertThat(jdbcTemplate.queryForList("SELECT status FROM export_job ORDER BY id", String.class))
         .containsOnly("COMPLETED");
+  }
+
+  @Test
+  void 사진_삭제_재시도는_운영_서버_권한으로_다른_표를_확인하고_지운다() throws Exception {
+    String key = "properties/1/00000000-0000-0000-0000-000000000001.jpg";
+    objectStorage.put(key, new byte[] {1}, "image/jpeg");
+    jdbcTemplate.update(
+        "INSERT INTO deletion_pending_object (target_type, target_id, object_key)"
+            + " VALUES ('PROPERTY_PHOTO', 1, ?)",
+        key);
+
+    as(OPERATOR, () -> new PropertyPhotoDeletionScheduler(photos, objectStorage).deletePending());
+
+    assertThat(objectStorage.find(key)).isEmpty();
+    assertThat(count("deletion_pending_object WHERE target_type = 'PROPERTY_PHOTO'")).isZero();
+  }
+
+  @Test
+  void 회원_서버_권한으로_사진을_지워도_읽을_수_없는_계약서_사본의_파일은_남긴다() throws Exception {
+    String shared = "properties/1/00000000-0000-0000-0000-000000000001.jpg";
+    String unused = "properties/1/00000000-0000-0000-0000-000000000002.jpg";
+    jdbcTemplate.update(
+        "WITH integration AS (INSERT INTO integration_config (environment, provider, function_code,"
+            + " secret_reference_id, masked_connection, retention_policy, contract_status,"
+            + " consent_status) VALUES ('TEST', 'mail-provider', 'MAIL', 'secret-ref', 'm***',"
+            + " '30일', 'PENDING', 'NOT_REQUIRED') RETURNING id), uploader AS (INSERT INTO"
+            + " operator_account (kakao_provider_key, name, status, mfa_enabled,"
+            + " totp_secret_encrypted) VALUES ('photo-op', '운영자', 'ACTIVE', true, 'x')"
+            + " RETURNING id) INSERT INTO legal_provider_contract_copy (integration_id,"
+            + " document_kind, version_label, storage_key, content_sha256, uploaded_by_operator_id)"
+            + " SELECT integration.id, 'SERVICE_CONTRACT', 'v1', ?, ?, uploader.id"
+            + " FROM integration, uploader",
+        shared,
+        "a".repeat(64));
+    List<PendingFile> deleted = new ArrayList<>();
+    for (String key : List.of(shared, unused)) {
+      objectStorage.put(key, new byte[] {1}, "image/jpeg");
+      deleted.add(new PendingFile(PendingFiles.Kind.PROPERTY_PHOTO, 1, key));
+    }
+
+    as(
+        MEMBER,
+        () -> {
+          deleted.forEach(photos::enqueue);
+          new PendingFileCleaner(photos, objectStorage).deleteAfterCommit(deleted);
+        });
+
+    assertThat(objectStorage.find(shared)).isPresent();
+    assertThat(objectStorage.find(unused)).isEmpty();
+    assertThat(count("deletion_pending_object WHERE target_type = 'PROPERTY_PHOTO'")).isZero();
   }
 
   @Test

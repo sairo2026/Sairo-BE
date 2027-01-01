@@ -52,6 +52,18 @@ class S3ObjectStorage implements ObjectStorage {
   }
 
   @Override
+  public void put(String key, byte[] content, String contentType, Duration limit) {
+    client.putObject(
+        PutObjectRequest.builder()
+            .bucket(bucket)
+            .key(key)
+            .contentType(contentType)
+            .overrideConfiguration(config -> config.apiCallTimeout(limit))
+            .build(),
+        RequestBody.fromBytes(content));
+  }
+
+  @Override
   public void putFile(String key, Path file, String contentType) {
     client.putObject(
         PutObjectRequest.builder().bucket(bucket).key(key).contentType(contentType).build(),
@@ -178,6 +190,12 @@ class S3ObjectStorage implements ObjectStorage {
 
   @Override
   public void delete(String key) {
+    delete(key, Duration.ofSeconds(60));
+  }
+
+  @Override
+  public void delete(String key, Duration timeout) {
+    Duration attempt = Duration.ofSeconds(20);
     client.deleteObject(
         DeleteObjectRequest.builder()
             .bucket(bucket)
@@ -185,8 +203,8 @@ class S3ObjectStorage implements ObjectStorage {
             .overrideConfiguration(
                 config ->
                     config
-                        .apiCallTimeout(Duration.ofSeconds(60))
-                        .apiCallAttemptTimeout(Duration.ofSeconds(20)))
+                        .apiCallTimeout(timeout)
+                        .apiCallAttemptTimeout(timeout.compareTo(attempt) < 0 ? timeout : attempt))
             .build());
   }
 

@@ -25,9 +25,7 @@ AND EXISTS (
       AND NOT t.tgisinternal AND t.tgenabled IN ('O', 'A')
       -- ROW (1) + BEFORE (2) + INSERT (4) + UPDATE (16), without a WHEN or column filter.
       AND t.tgtype = 23 AND t.tgqual IS NULL AND cardinality(t.tgattr) = 0 AND t.tgnargs = 0
-      AND position('service_period_end' IN p.prosrc) > 0
-      AND position('paid_at' IN p.prosrc) > 0
-      AND position('Asia/Seoul' IN p.prosrc) > 0
+      AND md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g'))) = '001c5e5ecd1f90081ab6a16da21b83b3'
       AND NOT EXISTS (
           SELECT FROM pg_trigger other
           WHERE other.tgrelid = t.tgrelid AND other.tgfoid = t.tgfoid AND other.oid <> t.oid)

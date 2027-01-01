@@ -1225,7 +1225,7 @@ run_migration() {
   local status=0 leftover container
   local -a migration_env=()
   if [ "${SPLIT_FLOW}" = "split" ] && [ "$(runtime_schema_through "${tag}")" -ge 115 ]; then
-    migration_env=(-e "SPRING_FLYWAY_INIT_SQLS=SET statement_timeout = '900s'; SET sairo.defer_customer_phone_pair_backfill = 'on'")
+    migration_env=(-e "SPRING_FLYWAY_INIT_SQLS=SET lock_timeout = '3s'; SET statement_timeout = '900s'; SET sairo.defer_customer_phone_pair_backfill = 'on'")
   fi
   echo "[deploy] running migration for ${tag}"
   IMAGE_TAG="${tag}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \

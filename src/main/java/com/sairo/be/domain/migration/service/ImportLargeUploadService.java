@@ -18,6 +18,8 @@ import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.AfterCommit;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.IdempotentRequests;
+import com.sairo.be.global.support.PendingFileCleaner;
+import com.sairo.be.global.support.PendingFiles;
 import com.sairo.be.global.support.RateLimitRule;
 import com.sairo.be.global.support.RequestRateLimiter;
 import java.io.IOException;
@@ -53,8 +55,7 @@ public class ImportLargeUploadService {
   private final ImportSessionService sessionService;
   private final ImportUploadSplitter splitter;
   private final ImportWriteGate gate;
-  private final ObjectStorage objectStorage;
-  private final ImportStoredFiles storedFiles;
+  private final PendingFileCleaner cleaner;
   private final AdvisoryLock advisoryLock;
   private final IdempotentRequests idempotentRequests;
   private final RequestRateLimiter limits;
@@ -71,7 +72,7 @@ public class ImportLargeUploadService {
       ImportUploadSplitter splitter,
       ImportWriteGate gate,
       ObjectStorage objectStorage,
-      ImportStoredFiles storedFiles,
+      PendingFiles pendingFiles,
       AdvisoryLock advisoryLock,
       IdempotentRequests idempotentRequests,
       RequestRateLimiter limits,
@@ -86,8 +87,7 @@ public class ImportLargeUploadService {
     this.sessionService = sessionService;
     this.splitter = splitter;
     this.gate = gate;
-    this.objectStorage = objectStorage;
-    this.storedFiles = storedFiles;
+    this.cleaner = new PendingFileCleaner(pendingFiles, objectStorage);
     this.advisoryLock = advisoryLock;
     this.idempotentRequests = idempotentRequests;
     this.limits = limits;
@@ -232,24 +232,24 @@ public class ImportLargeUploadService {
     }
     String key =
         "import-batches/" + upload.officeId() + "/uploads/" + uploadId + "/" + UUID.randomUUID();
-    try (var file = storedFiles.pending(key)) {
-      objectStorage.put(key, content, "application/octet-stream");
-      transaction.executeWithoutResult(
-          status -> {
-            file.bind();
-            gate.require(principal, null);
-            Upload locked = own(principal, uploadId, true);
-            requireUploadType(principal, locked);
-            if (!locked.uploading()) {
-              throw new BusinessException(ErrorCode.INVALID_TRANSITION);
-            }
-            if (alreadyReceived(locked, index, sha256)) {
-              file.discard();
-              return;
-            }
-            uploads.insertPart(uploadId, new Part(index, key, sha256), clock.instant());
-          });
-    }
+    cleaner.storeUploadPart(
+        uploadId,
+        key,
+        content,
+        transaction,
+        () -> {
+          gate.require(principal, null);
+          Upload locked = own(principal, uploadId, true);
+          requireUploadType(principal, locked);
+          if (!locked.uploading()) {
+            throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+          }
+          if (alreadyReceived(locked, index, sha256)) {
+            return false;
+          }
+          uploads.insertPart(uploadId, new Part(index, key, sha256), clock.instant());
+          return true;
+        });
   }
 
   // 권한의 공유 잠금을 상태와 시트 이름을 모두 읽을 때까지 유지한다.
@@ -296,16 +296,18 @@ public class ImportLargeUploadService {
     return view(own(principal, uploadId, false));
   }
 
-  @Transactional
   public void cancel(StaffPrincipal principal, long uploadId) {
-    guard.requirePermission(principal, null);
-    Upload upload = own(principal, uploadId, true);
-    guard.requireTypeAllowed(principal, upload.targetType());
-    if ("COMPLETED".equals(upload.status())) {
-      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
-    }
-    uploads.cancel(uploadId, clock.instant());
-    AfterCommit.run(() -> splitter.deleteParts(uploadId));
+    transaction.executeWithoutResult(
+        status -> {
+          guard.requirePermission(principal, null);
+          Upload upload = own(principal, uploadId, true);
+          guard.requireTypeAllowed(principal, upload.targetType());
+          if ("COMPLETED".equals(upload.status())) {
+            throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+          }
+          uploads.cancel(uploadId, clock.instant());
+        });
+    splitter.clearParts(uploadId);
   }
 
   private static String sheetName(String input) {

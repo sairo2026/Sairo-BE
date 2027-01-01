@@ -35,9 +35,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
 /**
@@ -73,6 +75,7 @@ public class ContractDocumentService {
   private final ObjectStorage storage;
   private final OfficeReturnPeriod returnPeriod;
   private final PartUploads partUploads;
+  private final TransactionTemplate transaction;
 
   private final OfficeConsentRestriction consentRestriction;
 
@@ -84,6 +87,7 @@ public class ContractDocumentService {
       ObjectStorage storage,
       OfficeReturnPeriod returnPeriod,
       PartUploads partUploads,
+      TransactionTemplate transaction,
       OfficeConsentRestriction consentRestriction) {
     this.consentRestriction = consentRestriction;
     this.contracts = contracts;
@@ -93,11 +97,26 @@ public class ContractDocumentService {
     this.storage = storage;
     this.returnPeriod = returnPeriod;
     this.partUploads = partUploads;
+    this.transaction = transaction;
   }
 
-  @Transactional
   public ContractDocumentResponse upload(
       StaffPrincipal principal, Long contractId, Map<String, String> params, MultipartFile file) {
+    return save(params, () -> create(principal, contractId, params, file));
+  }
+
+  private ContractDocumentResponse save(
+      Map<String, String> params, Supplier<ContractDocumentResponse> work) {
+    ContractDocumentResponse response = transaction.execute(status -> work.get());
+    if (blankToNull(params.get("uploadId")) != null) {
+      partUploads.clearParts(requiredLong(params, "uploadId"));
+    }
+    return response;
+  }
+
+  private ContractDocumentResponse create(
+      StaffPrincipal principal, Long contractId, Map<String, String> params, MultipartFile file) {
+    requireAssembling(params);
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     ContractRow row = support.lockRow(principal.officeId(), contractId);
     Long uploadId = uploadId(params, file);
@@ -112,13 +131,22 @@ public class ContractDocumentService {
     return response;
   }
 
-  @Transactional
   public ContractDocumentResponse revise(
       StaffPrincipal principal,
       Long contractId,
       Long documentId,
       Map<String, String> params,
       MultipartFile file) {
+    return save(params, () -> replace(principal, contractId, documentId, params, file));
+  }
+
+  private ContractDocumentResponse replace(
+      StaffPrincipal principal,
+      Long contractId,
+      Long documentId,
+      Map<String, String> params,
+      MultipartFile file) {
+    requireAssembling(params);
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     ContractRow row = support.lockRow(principal.officeId(), contractId);
     DocumentRow previous =
@@ -140,6 +168,7 @@ public class ContractDocumentService {
 
   public PartUploads.Progress startUpload(
       StaffPrincipal principal, Long contractId, PartUploads.Start request) {
+    partUploads.requireReceiving(PartUploads.Kind.CONTRACT_DOCUMENT);
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
     return partUploads.start(visibleTarget(principal, contractId), request);
   }
@@ -156,6 +185,7 @@ public class ContractDocumentService {
       int index,
       InputStream body,
       long length) {
+    partUploads.requireReceiving(PartUploads.Kind.CONTRACT_DOCUMENT);
     partUploads.receive(visibleTarget(principal, contractId), uploadId, index, body, length);
   }
 
@@ -177,6 +207,12 @@ public class ContractDocumentService {
         principal.userId(),
         principal.officeId(),
         principal.membershipId());
+  }
+
+  private void requireAssembling(Map<String, String> params) {
+    if (blankToNull(params.get("uploadId")) != null) {
+      partUploads.requireAssembling(PartUploads.Kind.CONTRACT_DOCUMENT);
+    }
   }
 
   private static Long uploadId(Map<String, String> params, MultipartFile file) {
@@ -238,7 +274,7 @@ public class ContractDocumentService {
     LocalDate retentionEnd = retentionEnd(upload.writtenDate(), upload.deliveredDate(), years);
     String key =
         "contracts/" + row.id() + "/documents/" + UUID.randomUUID() + "." + upload.extension();
-    storage.put(key, upload.content(), upload.contentType());
+    storage.put(key, upload.content(), upload.contentType(), ObjectStorage.PUT_LIMIT);
     Long id =
         documents.insert(
             new NewDocument(

@@ -8,9 +8,11 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.sairo.be.global.port.ObjectStorage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -26,15 +28,18 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.ResponseInputStream;
+import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.http.AbortableInputStream;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
+import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignRequest;
 import software.amazon.awssdk.services.s3.presigner.model.PresignedGetObjectRequest;
@@ -69,6 +74,24 @@ class S3ObjectStorageTest {
                   throw new AssertionError();
                 }))
         .isFalse();
+  }
+
+  @Test
+  void 제한을_정한_저장만_그_시간에_끊고_나머지는_제한하지_않는다() {
+    S3Client client = mock(S3Client.class);
+    var storage = new S3ObjectStorage(client, mock(S3Presigner.class), "synthetic");
+    storage.put("limited", new byte[] {1}, "image/png", ObjectStorage.PUT_LIMIT);
+    storage.put("open", new byte[] {1}, "image/png");
+
+    var requests = ArgumentCaptor.forClass(PutObjectRequest.class);
+    verify(client, times(2)).putObject(requests.capture(), any(RequestBody.class));
+    var limited = requests.getAllValues().getFirst();
+    assertThat(limited.key()).isEqualTo("limited");
+    assertThat(limited.overrideConfiguration().orElseThrow().apiCallTimeout())
+        .hasValue(Duration.ofSeconds(60));
+    var open = requests.getAllValues().getLast();
+    assertThat(open.key()).isEqualTo("open");
+    assertThat(open.overrideConfiguration()).isEmpty();
   }
 
   @Test

@@ -325,6 +325,11 @@ public class CustomerReadRepository {
       Long monthlyRentAmount) {}
 
   public long finalCustomerId(long officeId, long customerId) {
+    return findFinalCustomerId(officeId, customerId)
+        .orElseThrow(() -> new IllegalStateException("사무소 내 최종 병합 고객을 확인할 수 없습니다."));
+  }
+
+  public Optional<Long> findFinalCustomerId(long officeId, long customerId) {
     return jdbcClient
         .sql(
             """
@@ -343,8 +348,7 @@ public class CustomerReadRepository {
         .param("officeId", officeId)
         .param("id", customerId)
         .query(Long.class)
-        .optional()
-        .orElseThrow(() -> new IllegalStateException("사무소 내 최종 병합 고객을 확인할 수 없습니다."));
+        .optional();
   }
 
   public boolean isMerged(long customerId) {
@@ -2032,6 +2036,10 @@ public class CustomerReadRepository {
       }
       sql.append(")");
     }
+    params.put("conditionId", condition.conditionId());
+    sql.append(
+        " AND NOT EXISTS (SELECT FROM demand_match_exclusion x WHERE x.demand_condition_id ="
+            + " :conditionId AND x.property_id = p.id AND x.restored_at IS NULL)");
     sql.append(" ORDER BY p.updated_at DESC, p.id DESC LIMIT 200");
     return jdbcClient
         .sql(sql.toString())

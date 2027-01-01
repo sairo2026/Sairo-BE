@@ -739,6 +739,13 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/demand-conditions/{conditionId}/candidate-properties", Set.of("200")),
           Map.entry("GET /api/demand-conditions/{conditionId}/matching-properties", Set.of("200")),
           Map.entry("GET /api/properties/{propertyId}/matching-customers", Set.of("200")),
+          Map.entry("GET /api/demand-conditions/{conditionId}/excluded-properties", Set.of("200")),
+          Map.entry(
+              "PUT /api/demand-conditions/{conditionId}/excluded-properties/{propertyId}",
+              Set.of("200")),
+          Map.entry(
+              "DELETE /api/demand-conditions/{conditionId}/excluded-properties/{propertyId}",
+              Set.of("200")),
           Map.entry("POST /api/field-search", Set.of("200")),
           Map.entry("POST /api/property-buildings/slice", Set.of("200")),
           Map.entry("POST /api/property-buildings/units", Set.of("200")),
@@ -762,6 +769,14 @@ class OpenApiDocumentationTest {
           Map.entry("POST /api/properties/{propertyId}/photos/uploads/complete", Set.of("201")),
           Map.entry("POST /api/properties/{propertyId}/photos/uploads/cancel", Set.of("204")),
           Map.entry("GET /api/properties/{propertyId}/photos/{photoId}/thumbnail", Set.of("200")),
+          Map.entry("POST /api/properties/{propertyId}/photo-uploads", Set.of("201")),
+          Map.entry(
+              "PUT /api/properties/{propertyId}/photo-uploads/{uploadId}/parts/{index}",
+              Set.of("204")),
+          Map.entry("GET /api/properties/{propertyId}/photo-uploads/{uploadId}", Set.of("200")),
+          Map.entry("DELETE /api/properties/{propertyId}/photo-uploads/{uploadId}", Set.of("204")),
+          Map.entry(
+              "POST /api/properties/{propertyId}/photo-uploads/{uploadId}/complete", Set.of("201")),
           Map.entry("PATCH /api/properties/{propertyId}/photos/{photoId}", Set.of("200")),
           Map.entry("PUT /api/properties/{propertyId}/cover-photo", Set.of("200")),
           Map.entry("DELETE /api/properties/{propertyId}/photos/{photoId}", Set.of("204")),

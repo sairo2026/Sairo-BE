@@ -5,7 +5,6 @@ import com.sairo.be.domain.property.entity.EntityLifecycleEvent;
 import com.sairo.be.domain.property.entity.Property;
 import com.sairo.be.domain.property.entity.PropertyCategory;
 import com.sairo.be.domain.property.entity.PropertyFieldValue;
-import com.sairo.be.domain.property.entity.PropertyPhoto;
 import com.sairo.be.domain.property.entity.RegistrationStage;
 import com.sairo.be.domain.property.mapper.PropertyMapper;
 import com.sairo.be.domain.property.repository.EntityLifecycleEventRepository;
@@ -21,14 +20,16 @@ import com.sairo.be.global.port.ApplyGrantPort;
 import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.OfficeMembershipLock;
+import com.sairo.be.global.support.PendingFileCleaner;
+import com.sairo.be.global.support.PendingFiles;
+import com.sairo.be.global.support.PendingFiles.PendingFile;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 
 @Profile("!migrate")
@@ -43,7 +44,9 @@ public class PropertyLifecycleService {
   private final PropertyGuard guard;
   private final PropertyViewAssembler assembler;
   private final ManagingMemberDirectory managingMemberDirectory;
-  private final ObjectStorage objectStorage;
+  private final PendingFiles pendingFiles;
+  private final PendingFileCleaner cleaner;
+  private final TransactionTemplate transaction;
   private final ApplyGrantPort applyGrants;
   private final OfficeMembershipLock officeLock;
   private final WorkEditService edits;
@@ -58,7 +61,9 @@ public class PropertyLifecycleService {
       PropertyGuard guard,
       PropertyViewAssembler assembler,
       ManagingMemberDirectory managingMemberDirectory,
+      PendingFiles pendingFiles,
       ObjectStorage objectStorage,
+      TransactionTemplate transaction,
       ApplyGrantPort applyGrants,
       OfficeMembershipLock officeLock,
       WorkEditService edits,
@@ -71,15 +76,22 @@ public class PropertyLifecycleService {
     this.guard = guard;
     this.assembler = assembler;
     this.managingMemberDirectory = managingMemberDirectory;
-    this.objectStorage = objectStorage;
+    this.pendingFiles = pendingFiles;
+    this.cleaner = new PendingFileCleaner(pendingFiles, objectStorage);
+    this.transaction = transaction;
     this.applyGrants = applyGrants;
     this.officeLock = officeLock;
     this.edits = edits;
     this.clock = clock;
   }
 
-  @Transactional
   public void delete(StaffPrincipal principal, Long propertyId, Long expectedVersion) {
+    cleaner.deleteAfterCommit(
+        transaction.execute(status -> deleteOrArchive(principal, propertyId, expectedVersion)));
+  }
+
+  private List<PendingFile> deleteOrArchive(
+      StaffPrincipal principal, Long propertyId, Long expectedVersion) {
     officeLock.lockShared(principal.officeId());
     Property property = guard.lockProperty(principal.officeId(), propertyId);
     edits.requireEditor(
@@ -96,13 +108,16 @@ public class PropertyLifecycleService {
     }
     if (property.getRegistrationStage() == RegistrationStage.DRAFT
         && !archiveRepository.hasReferences(principal.officeId(), propertyId)) {
-      List<String> keys =
+      List<PendingFile> photos =
           photoRepository.findByPropertyIdOrderBySortOrderAscIdAsc(propertyId).stream()
-              .map(PropertyPhoto::getObjectKey)
+              .map(
+                  photo ->
+                      new PendingFile(
+                          PendingFiles.Kind.PROPERTY_PHOTO, photo.getId(), photo.getObjectKey()))
               .toList();
       archiveRepository.deleteDraftRows(propertyId);
-      afterCommit(() -> keys.forEach(objectStorage::delete));
-      return;
+      photos.forEach(pendingFiles::enqueue);
+      return photos;
     }
     Instant now = clock.instant();
     property.archive(now);
@@ -111,6 +126,7 @@ public class PropertyLifecycleService {
         EntityLifecycleEvent.propertyArchived(
             principal.officeId(), propertyId, now, principal.membershipId()));
     propertyRepository.saveAndFlush(property);
+    return List.of();
   }
 
   @Transactional
@@ -208,16 +224,6 @@ public class PropertyLifecycleService {
       throw invalid("categoryId", FieldErrorCode.TYPE_MISMATCH, "정수여야 합니다.");
     }
     return node.longValue();
-  }
-
-  private static void afterCommit(Runnable action) {
-    TransactionSynchronizationManager.registerSynchronization(
-        new TransactionSynchronization() {
-          @Override
-          public void afterCommit() {
-            action.run();
-          }
-        });
   }
 
   private static BusinessException invalid(String field, FieldErrorCode code, String message) {

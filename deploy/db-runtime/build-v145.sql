@@ -3,12 +3,34 @@ SET lock_timeout = '3s';
 SET statement_timeout = '10min';
 SELECT pg_advisory_lock(hashtextextended('sairo.export_job_unique.v145', 0));
 
-SELECT 'DROP INDEX CONCURRENTLY public.' || c.relname
-FROM pg_index i
-JOIN pg_class c ON c.oid = i.indexrelid
-WHERE c.relnamespace = 'public'::regnamespace
-  AND c.relname IN ('uq_export_job_retry', 'uq_export_job_schedule')
-  AND NOT i.indisvalid
+DO $$
+DECLARE
+    misplaced text;
+BEGIN
+    SELECT string_agg(expected.name, ', ') INTO misplaced
+    FROM (VALUES
+            ('uq_export_job_retry', 'public.export_job'),
+            ('uq_export_job_schedule', 'public.export_job')
+         ) expected(name, relation)
+    WHERE to_regclass('public.' || expected.name) IS NOT NULL
+      AND NOT EXISTS (
+          SELECT FROM pg_index i
+          WHERE i.indexrelid = to_regclass('public.' || expected.name)
+            AND i.indrelid = to_regclass(expected.relation));
+    IF misplaced IS NOT NULL THEN
+        RAISE EXCEPTION 'V145 index name belongs to another table: %', misplaced;
+    END IF;
+END;
+$$;
+
+SELECT 'DROP INDEX CONCURRENTLY public.' || expected.name
+FROM (VALUES
+            ('uq_export_job_retry', 'public.export_job'),
+            ('uq_export_job_schedule', 'public.export_job')
+     ) expected(name, relation)
+JOIN pg_index i ON i.indexrelid = to_regclass('public.' || expected.name)
+               AND i.indrelid = to_regclass(expected.relation)
+WHERE NOT i.indisvalid
 \gexec
 
 CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS uq_export_job_retry ON public.export_job (retry_of_id) WHERE retry_of_id IS NOT NULL;

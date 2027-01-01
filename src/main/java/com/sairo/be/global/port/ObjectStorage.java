@@ -13,7 +13,13 @@ import java.util.Optional;
 
 public interface ObjectStorage {
 
+  Duration PUT_LIMIT = Duration.ofSeconds(60);
+
   void put(String key, byte[] content, String contentType);
+
+  default void put(String key, byte[] content, String contentType, Duration limit) {
+    put(key, content, contentType);
+  }
 
   default void putFile(String key, Path file, String contentType) {
     try {
@@ -68,6 +74,10 @@ public interface ObjectStorage {
   }
 
   void delete(String key);
+
+  default void delete(String key, Duration timeout) {
+    delete(key);
+  }
 
   default boolean exists(String key) {
     return find(key).isPresent();
