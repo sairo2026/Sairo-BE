@@ -144,13 +144,31 @@ class EmailDeliveryUnavailableIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
-  void 건수_기록이_실패해도_재설정_응답은_같다() throws Exception {
+  void 건수_기록이_실패해도_응답은_같고_다음_요청에서_빠짐없이_한_번씩만_센다() throws Exception {
     saveEmailUser("blocked@example.test", null);
     doThrow(new MailDeliveryException(true, false, true, MailDeliveryException.SUPPRESSED))
         .when(stubMail)
         .send(any());
-    doThrow(new QueryTimeoutException("시간 초과")).when(blockedMails).count(any());
+    doThrow(new QueryTimeoutException("시간 초과")).when(blockedMails).count(any(), any());
 
     requestReset("blocked@example.test");
+
+    assertThat(blockedCount()).isZero();
+    org.mockito.Mockito.reset(blockedMails);
+    requestReset("none@example.test");
+    assertThat(blockedCount()).isEqualTo(1);
+    String tokenHash =
+        jdbcTemplate.queryForObject(
+            "SELECT token_hash FROM password_reset_token WHERE superseded_at IS NOT NULL",
+            String.class);
+    blockedMails.count(tokenHash, java.time.Instant.now());
+    assertThat(blockedCount()).isEqualTo(1);
+  }
+
+  private long blockedCount() {
+    return jdbcTemplate.queryForObject(
+        "SELECT coalesce(sum(attempt_count), 0) FROM system_job_run"
+            + " WHERE job_name = 'password-reset-mail-blocked'",
+        Long.class);
   }
 }
