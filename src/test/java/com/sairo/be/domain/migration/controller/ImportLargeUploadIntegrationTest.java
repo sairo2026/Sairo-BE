@@ -7,9 +7,12 @@ import static com.sairo.be.support.SpreadsheetFixtures.xlsx;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsString;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.reset;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -30,11 +33,14 @@ import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
@@ -554,7 +560,7 @@ class ImportLargeUploadIntegrationTest extends ImportIntegrationTestBase {
         mockMvc.perform(
             jsonPostAs(
                 UPLOADS,
-                "{\"fileName\":\"고객.csv\",\"size\":209715201,\"sha256\":\""
+                "{\"fileName\":\"고객.csv\",\"size\":52428801,\"sha256\":\""
                     + "0".repeat(64)
                     + "\",\"targetType\":\"CUSTOMER\"}",
                 cookie)),
@@ -712,5 +718,120 @@ class ImportLargeUploadIntegrationTest extends ImportIntegrationTestBase {
     assertError(
         mockMvc.perform(jsonPostAs(UPLOADS + "/" + id + "/complete", "", cookie)),
         ErrorCode.INVALID_TRANSITION);
+  }
+
+  private ResultActions declare(Cookie cookie, String fileName, long size) throws Exception {
+    return mockMvc.perform(
+        jsonPostAs(
+            UPLOADS,
+            "{\"fileName\":\""
+                + fileName
+                + "\",\"size\":"
+                + size
+                + ",\"sha256\":\""
+                + "0".repeat(64)
+                + "\",\"targetType\":\"CUSTOMER\"}",
+            cookie));
+  }
+
+  @Test
+  void 설정이_없으면_CSV와_XLSX를_50MB까지_받는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    mockMvc
+        .perform(authedGet("/api/import-batches", cookie))
+        .andExpect(jsonPath("$.largeUpload.maxBytes").value(50 * 1024 * 1024));
+    for (String fileName : List.of("고객.csv", "고객.xlsx")) {
+      declare(cookie, fileName, 50L * 1024 * 1024).andExpect(status().isCreated());
+      assertError(declare(cookie, fileName, 50L * 1024 * 1024 + 1), ErrorCode.FILE_TOO_LARGE);
+    }
+  }
+
+  private static byte[] workbookOverTheLimit() throws Exception {
+    var output = new ByteArrayOutputStream();
+    try (var zip = new ZipOutputStream(output)) {
+      zip.putNextEntry(new ZipEntry("xl/worksheets/sheet1.xml"));
+      byte[] blank = new byte[1024 * 1024];
+      Arrays.fill(blank, (byte) ' ');
+      for (int written = 0; written < 64; written++) {
+        zip.write(blank);
+      }
+      zip.write(' ');
+      zip.closeEntry();
+    }
+    return output.toByteArray();
+  }
+
+  @Test
+  void 압축을_푼_XLSX가_너무_크면_CSV로_저장하라고_알린다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    byte[] content = workbookOverTheLimit();
+    long id =
+        AuthFlowSupport.json(
+                start(cookie, content, "고객.xlsx", HmacSupport.sha256Hex(content))
+                    .andExpect(status().isCreated())
+                    .andReturn())
+            .get("uploadId")
+            .longValue();
+    mockMvc.perform(part(cookie, id, 0, content)).andExpect(status().isNoContent());
+
+    JsonNode failed = complete(cookie, id);
+
+    assertThat(failed.get("status").asString()).isEqualTo("FAILED");
+    assertThat(failed.get("failureCode").asString()).isEqualTo("XLSX_TOO_LARGE");
+    assertThat(failed.get("retryable").asBoolean()).isFalse();
+    assertThat(count("import_batch")).isZero();
+    assertThat(count("import_upload_part")).isZero();
+    ResultActions direct = mockMvc.perform(uploadRequest(cookie, "고객.xlsx", content, "CUSTOMER"));
+    assertError(direct, ErrorCode.IMPORT_LIMIT_EXCEEDED);
+    direct
+        .andExpect(jsonPath("$.fieldErrors[0].field").value("content"))
+        .andExpect(jsonPath("$.fieldErrors[0].message").value(containsString("CSV로 저장")));
+  }
+
+  private long reservations() {
+    return count("deletion_pending_object WHERE target_type = 'UPLOAD_PART'");
+  }
+
+  @Test
+  void 나눈_파일을_저장한_뒤_응답이_끊기고_지우지도_못하면_기록이_남아_나중에_지운다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    byte[] content = customerCsv("C-1,가람,,,");
+    long id = started(cookie, content).get("uploadId").longValue();
+    mockMvc.perform(part(cookie, id, 0, content)).andExpect(status().isNoContent());
+    long before = reservations();
+    AtomicReference<String> lost = new AtomicReference<>();
+    doAnswer(
+            invocation -> {
+              invocation.callRealMethod();
+              lost.set(invocation.getArgument(0, String.class));
+              throw new IllegalStateException("응답을 받지 못함");
+            })
+        .when(storage)
+        .put(anyString(), any(), anyString());
+    doThrow(new IllegalStateException("삭제하지 못함")).when(storage).delete(anyString());
+
+    JsonNode failed = complete(cookie, id);
+
+    assertThat(failed.get("failureCode").asString()).isEqualTo("INTERNAL_ERROR");
+    assertThat(storage.find(lost.get())).isPresent();
+    assertThat(reservations()).isEqualTo(before + 1);
+
+    reset(storage);
+    jdbcTemplate.update(
+        "UPDATE deletion_pending_object SET next_attempt_at = now() WHERE object_key = ?",
+        lost.get());
+    new ImportUploadScheduler(uploads, splitter, Clock.systemUTC()).purge();
+    assertThat(storage.find(lost.get())).isEmpty();
+    assertThat(reservations()).isEqualTo(before);
+
+    assertThat(complete(cookie, id).get("status").asString()).isEqualTo("COMPLETED");
+    jdbcTemplate.update("UPDATE deletion_pending_object SET next_attempt_at = now()");
+    new ImportUploadScheduler(uploads, splitter, Clock.systemUTC()).purge();
+    assertThat(
+            storage.find(
+                jdbcTemplate.queryForObject(
+                    "SELECT file_object_key FROM import_batch", String.class)))
+        .isPresent();
+    assertThat(reservations()).isEqualTo(before);
   }
 }

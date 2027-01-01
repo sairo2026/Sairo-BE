@@ -1,0 +1,519 @@
+package com.sairo.be.perf;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sairo.be.domain.migration.service.ImportLargeUploadPolicy;
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.port.ObjectStorage;
+import com.sairo.be.support.AuthFlowSupport;
+import com.sairo.be.support.ImportIntegrationTestBase;
+import com.sairo.be.support.IntegrationTest;
+import com.sun.management.GarbageCollectionNotificationInfo;
+import jakarta.servlet.http.Cookie;
+import java.io.BufferedOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.io.RandomAccessFile;
+import java.io.UncheckedIOException;
+import java.lang.management.GarbageCollectorMXBean;
+import java.lang.management.ManagementFactory;
+import java.lang.management.MemoryType;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.time.Duration;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Random;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+import javax.management.NotificationEmitter;
+import javax.management.NotificationListener;
+import javax.management.openmbean.CompositeData;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.TestPropertySource;
+import tools.jackson.databind.JsonNode;
+
+@IntegrationTest
+@TestPropertySource(properties = "sairo.migration.import-executor=async")
+@Tag("perf")
+@EnabledIfEnvironmentVariable(named = "PERF_LARGE_IMPORT", matches = "true")
+class LargeImportHeapIntegrationTest extends ImportIntegrationTestBase {
+
+  private static final String UPLOADS = "/api/import-uploads";
+  private static final long MAX_BYTES = 50L * 1024 * 1024;
+  private static final long MAX_ENTRY_BYTES = 64L * 1024 * 1024;
+  private static final int MIB = 1024 * 1024;
+  private static final Map<String, MemoryType> POOLS =
+      ManagementFactory.getMemoryPoolMXBeans().stream()
+          .collect(Collectors.toMap(pool -> pool.getName(), pool -> pool.getType()));
+
+  @TempDir private Path directory;
+
+  @TestConfiguration(proxyBeanMethods = false)
+  static class DiskStorageConfiguration {
+
+    @Bean
+    @Primary
+    ObjectStorage diskStorage() throws IOException {
+      return new DiskStorage(Files.createTempDirectory("sairo-heap-"));
+    }
+  }
+
+  private record DiskStorage(Path root) implements ObjectStorage {
+
+    private Path path(String key) {
+      return root.resolve(key.replace('/', '_'));
+    }
+
+    @Override
+    public void put(String key, byte[] content, String contentType) {
+      try {
+        Files.write(path(key), content);
+      } catch (IOException exception) {
+        throw new UncheckedIOException(exception);
+      }
+    }
+
+    @Override
+    public Optional<byte[]> find(String key) {
+      try {
+        return Files.exists(path(key))
+            ? Optional.of(Files.readAllBytes(path(key)))
+            : Optional.empty();
+      } catch (IOException exception) {
+        throw new UncheckedIOException(exception);
+      }
+    }
+
+    @Override
+    public URI issueDownloadUrl(String key, Duration timeToLive) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public URI issueNoStoreDownloadUrl(String key, Duration timeToLive) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public void delete(String key) {
+      try {
+        Files.deleteIfExists(path(key));
+      } catch (IOException exception) {
+        throw new UncheckedIOException(exception);
+      }
+    }
+  }
+
+  private static final class HeapWatch implements AutoCloseable {
+    private final AtomicLong peak = new AtomicLong();
+    private final AtomicLong peakAfterCollection = new AtomicLong();
+    private final AtomicLong collections = new AtomicLong();
+    private final AtomicLong collectionMillis = new AtomicLong();
+    private final AtomicBoolean running = new AtomicBoolean(true);
+    private final NotificationListener listener =
+        (notification, handback) -> collected(notification.getUserData());
+    private final Thread sampler = new Thread(this::sample, "heap-watch");
+
+    private HeapWatch() {
+      for (GarbageCollectorMXBean collector : ManagementFactory.getGarbageCollectorMXBeans()) {
+        ((NotificationEmitter) collector).addNotificationListener(listener, null, null);
+      }
+      sampler.setDaemon(true);
+      sampler.start();
+    }
+
+    private void collected(Object data) {
+      var info = GarbageCollectionNotificationInfo.from((CompositeData) data).getGcInfo();
+      long used =
+          info.getMemoryUsageAfterGc().entrySet().stream()
+              .filter(pool -> POOLS.get(pool.getKey()) == MemoryType.HEAP)
+              .mapToLong(pool -> pool.getValue().getUsed())
+              .sum();
+      peakAfterCollection.accumulateAndGet(used, Math::max);
+      collections.incrementAndGet();
+      collectionMillis.addAndGet(info.getDuration());
+    }
+
+    private void sample() {
+      while (running.get()) {
+        peak.accumulateAndGet(used(), Math::max);
+        try {
+          Thread.sleep(10);
+        } catch (InterruptedException exception) {
+          return;
+        }
+      }
+    }
+
+    private static long used() {
+      return ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed();
+    }
+
+    @Override
+    public void close() throws Exception {
+      running.set(false);
+      sampler.join();
+      for (GarbageCollectorMXBean collector : ManagementFactory.getGarbageCollectorMXBeans()) {
+        ((NotificationEmitter) collector).removeNotificationListener(listener);
+      }
+    }
+  }
+
+  private <T> T measured(String name, Callable<T> work) throws Exception {
+    System.gc();
+    long before = HeapWatch.used();
+    long started = System.nanoTime();
+    try (var watch = new HeapWatch()) {
+      T result = work.call();
+      long millis = Duration.ofNanos(System.nanoTime() - started).toMillis();
+      PerfReport.line(
+          "| %s | %,d | %d | %d | %d | %d | %,d |"
+              .formatted(
+                  name,
+                  millis,
+                  before / MIB,
+                  watch.peak.get() / MIB,
+                  watch.peakAfterCollection.get() / MIB,
+                  watch.collections.get(),
+                  watch.collectionMillis.get()));
+      return result;
+    }
+  }
+
+  private Path csv() throws IOException {
+    Path file = directory.resolve("large.csv");
+    long written = 0;
+    try (OutputStream output = new BufferedOutputStream(Files.newOutputStream(file))) {
+      byte[] line = (CUSTOMER_HEADER + "\n").getBytes(StandardCharsets.UTF_8);
+      for (int row = 1; written + line.length <= MAX_BYTES; row++) {
+        output.write(line);
+        written += line.length;
+        line =
+            "C-%d,합성고객%d,,c%d@example.invalid,합성 메모 %d 방 두 개와 주차를 원함\n"
+                .formatted(row, row, row, row)
+                .getBytes(StandardCharsets.UTF_8);
+      }
+    }
+    return file;
+  }
+
+  private static long entry(ZipOutputStream zip, String name, Iterable<String> chunks)
+      throws IOException {
+    long size = 0;
+    zip.putNextEntry(new ZipEntry(name));
+    for (String chunk : chunks) {
+      byte[] bytes = chunk.getBytes(StandardCharsets.UTF_8);
+      size += bytes.length;
+      zip.write(bytes);
+    }
+    zip.closeEntry();
+    return size;
+  }
+
+  private static String hangul(Random random, int length) {
+    StringBuilder text = new StringBuilder(length);
+    for (int index = 0; index < length; index++) {
+      text.append((char) ('가' + random.nextInt(11_172)));
+    }
+    return text.toString();
+  }
+
+  private static String sheetRow(int row, int strings) {
+    StringBuilder text = new StringBuilder("<row r=\"").append(row).append("\">");
+    for (int column = 0; column < 5; column++) {
+      char name = (char) ('A' + column);
+      boolean number = column == 0 && row > 1;
+      text.append("<c r=\"").append(name).append(row);
+      text.append(number ? "\"><v>" : "\" t=\"s\"><v>");
+      text.append(
+          number ? row : row == 1 ? column : 5 + (int) ((row * 4L + column) % (strings - 5)));
+      text.append("</v></c>");
+    }
+    return text.append("</row>").toString();
+  }
+
+  private Path workbook(int rows, int strings, int length) throws IOException {
+    Path file = directory.resolve("large.xlsx");
+    String head = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>";
+    String spread = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    String relations = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    String packaged = "http://schemas.openxmlformats.org/package/2006/";
+    String type = "application/vnd.openxmlformats-officedocument.spreadsheetml.";
+    Random random = new Random(20270102);
+    String[] header = CUSTOMER_HEADER.split(",");
+    try (var zip = new ZipOutputStream(new BufferedOutputStream(Files.newOutputStream(file)))) {
+      entry(
+          zip,
+          "[Content_Types].xml",
+          List.of(
+              head,
+              "<Types xmlns=\"" + packaged + "content-types\">",
+              "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package"
+                  + ".relationships+xml\"/>",
+              "<Override PartName=\"/xl/workbook.xml\" ContentType=\""
+                  + type
+                  + "sheet.main+xml\"/>",
+              "<Override PartName=\"/xl/styles.xml\" ContentType=\"" + type + "styles+xml\"/>",
+              "<Override PartName=\"/xl/sharedStrings.xml\" ContentType=\""
+                  + type
+                  + "sharedStrings+xml\"/>",
+              "<Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\""
+                  + type
+                  + "worksheet+xml\"/></Types>"));
+      entry(
+          zip,
+          "_rels/.rels",
+          List.of(
+              head,
+              "<Relationships xmlns=\"" + packaged + "relationships\">",
+              "<Relationship Id=\"rId1\" Type=\"" + relations + "/officeDocument\"",
+              " Target=\"xl/workbook.xml\"/></Relationships>"));
+      entry(
+          zip,
+          "xl/_rels/workbook.xml.rels",
+          List.of(
+              head,
+              "<Relationships xmlns=\"" + packaged + "relationships\">",
+              "<Relationship Id=\"rId1\" Type=\"" + relations + "/worksheet\"",
+              " Target=\"worksheets/sheet1.xml\"/>",
+              "<Relationship Id=\"rId2\" Type=\"" + relations + "/sharedStrings\"",
+              " Target=\"sharedStrings.xml\"/>",
+              "<Relationship Id=\"rId3\" Type=\"" + relations + "/styles\"",
+              " Target=\"styles.xml\"/></Relationships>"));
+      entry(
+          zip,
+          "xl/workbook.xml",
+          List.of(
+              head,
+              "<workbook xmlns=\"" + spread + "\" xmlns:r=\"" + relations + "\"><sheets>",
+              "<sheet name=\"고객\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"));
+      entry(zip, "xl/styles.xml", List.of(head, "<styleSheet xmlns=\"" + spread + "\"/>"));
+      long shared =
+          entry(
+              zip,
+              "xl/sharedStrings.xml",
+              () ->
+                  IntStream.rangeClosed(-1, strings)
+                      .mapToObj(
+                          index ->
+                              index == -1
+                                  ? head + "<sst xmlns=\"" + spread + "\">"
+                                  : index == strings
+                                      ? "</sst>"
+                                      : "<si><t>"
+                                          + (index < 5 ? header[index] : hangul(random, length))
+                                          + "</t></si>")
+                      .iterator());
+      long sheet =
+          entry(
+              zip,
+              "xl/worksheets/sheet1.xml",
+              () ->
+                  IntStream.rangeClosed(0, rows + 2)
+                      .mapToObj(
+                          row ->
+                              row == 0
+                                  ? head + "<worksheet xmlns=\"" + spread + "\"><sheetData>"
+                                  : row == rows + 2
+                                      ? "</sheetData></worksheet>"
+                                      : sheetRow(row, strings))
+                      .iterator());
+      assertThat(shared).isBetween(MAX_ENTRY_BYTES * 9 / 10, MAX_ENTRY_BYTES);
+      assertThat(sheet).isBetween(MAX_ENTRY_BYTES * 9 / 10, MAX_ENTRY_BYTES);
+      PerfReport.line(
+          "- XLSX 줄 %,d, 공유 문자열 %,d개, 압축을 푼 시트 %,d바이트, 공유 문자열 %,d바이트."
+              .formatted(rows, strings, sheet, shared));
+    }
+    return file;
+  }
+
+  private static String sha256(Path file) throws Exception {
+    MessageDigest digest = MessageDigest.getInstance("SHA-256");
+    try (var input = new DigestInputStream(Files.newInputStream(file), digest)) {
+      input.transferTo(OutputStream.nullOutputStream());
+    }
+    return HexFormat.of().formatHex(digest.digest());
+  }
+
+  private long send(Cookie cookie, Path file) throws Exception {
+    JsonNode created =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(
+                    jsonPostAs(
+                        UPLOADS,
+                        "{\"fileName\":\""
+                            + file.getFileName()
+                            + "\",\"size\":"
+                            + Files.size(file)
+                            + ",\"sha256\":\""
+                            + sha256(file)
+                            + "\",\"targetType\":\"CUSTOMER\"}",
+                        cookie))
+                .andExpect(status().isCreated())
+                .andReturn());
+    long id = created.get("uploadId").longValue();
+    try (var source = new RandomAccessFile(file.toFile(), "r")) {
+      for (int part = 0; part < created.get("partCount").asInt(); part++) {
+        long left = source.length() - source.getFilePointer();
+        byte[] body = new byte[(int) Math.min(ImportLargeUploadPolicy.PART_BYTES, left)];
+        source.readFully(body);
+        mockMvc
+            .perform(
+                put(UPLOADS + "/" + id + "/parts/" + part)
+                    .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                    .content(body)
+                    .cookie(cookie)
+                    .cookie(new Cookie("XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE))
+                    .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE))
+            .andExpect(status().isNoContent());
+      }
+    }
+    return id;
+  }
+
+  private Void split(Cookie cookie, long id) throws Exception {
+    mockMvc
+        .perform(jsonPostAs(UPLOADS + "/" + id + "/complete", "", cookie))
+        .andExpect(status().isOk());
+    long deadline = System.nanoTime() + Duration.ofMinutes(15).toNanos();
+    String state;
+    do {
+      Thread.sleep(200);
+      state =
+          jdbcTemplate.queryForObject(
+              "SELECT status || ':' || coalesce(failure_code, '') FROM import_upload WHERE id = ?",
+              String.class,
+              id);
+    } while (state.startsWith("SPLITTING") && System.nanoTime() < deadline);
+    assertThat(state).isEqualTo("COMPLETED:");
+    return null;
+  }
+
+  private void preview(Cookie cookie, long batchId) throws Exception {
+    confirmMapping(cookie, batchId, CUSTOMER_MAPPING);
+    mockMvc
+        .perform(authedGet("/api/import-batches/" + batchId + "/preview", cookie))
+        .andExpect(status().isOk());
+  }
+
+  private List<Long> files(long uploadId) {
+    return jdbcTemplate.queryForList(
+        "SELECT b.id FROM import_batch b JOIN import_upload u ON u.session_id = b.session_id"
+            + " WHERE u.id = ? ORDER BY b.id",
+        Long.class,
+        uploadId);
+  }
+
+  private static Void all(List<Callable<Void>> jobs) throws Exception {
+    ExecutorService workers = Executors.newFixedThreadPool(jobs.size());
+    try {
+      List<Future<Void>> results = workers.invokeAll(jobs, 20, TimeUnit.MINUTES);
+      for (Future<Void> result : results) {
+        result.get();
+      }
+      return null;
+    } finally {
+      workers.shutdownNow();
+    }
+  }
+
+  @Test
+  void 운영_회원_서버와_같은_힙에서_한도_크기의_CSV와_XLSX를_나눈다() throws Exception {
+    long heap = Runtime.getRuntime().maxMemory();
+    assertThat(heap).isLessThanOrEqualTo(640L * MIB);
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    Cookie other = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    PerfReport.section("큰 파일 가져오기 힙");
+    PerfReport.line(
+        "- 최대 힙 %dMB, 프로세서 %d개.".formatted(heap / MIB, Runtime.getRuntime().availableProcessors()));
+    Path csv = csv();
+    Path xlsx = workbook(300_000, 480_000, 40);
+    assertThat(Files.size(csv)).isBetween(MAX_BYTES - 1024, MAX_BYTES);
+    assertThat(Files.size(xlsx)).isLessThanOrEqualTo(MAX_BYTES);
+    PerfReport.line("- CSV %,d바이트, XLSX %,d바이트.".formatted(Files.size(csv), Files.size(xlsx)));
+    PerfReport.line("");
+    PerfReport.line("| 작업 | 시간(ms) | 시작 전 MB | 최고 MB | 수거 뒤 최고 MB | 수거 횟수 | 수거 시간(ms) |");
+    PerfReport.line("|---|---|---|---|---|---|---|");
+
+    long csvUpload = measured("CSV 50MB 올리기", () -> send(cookie, csv));
+    measured("CSV 50MB 나누기", () -> split(cookie, csvUpload));
+    long xlsxUpload = measured("XLSX 올리기", () -> send(cookie, xlsx));
+    measured("XLSX 나누기", () -> split(cookie, xlsxUpload));
+    List<Long> pieces = files(csvUpload);
+    List<Long> workbookPieces = files(xlsxUpload);
+    assertThat(pieces).hasSizeGreaterThan(20);
+    assertThat(workbookPieces).hasSizeGreaterThan(20);
+    measured(
+        "1만 줄 미리보기 1건",
+        () -> {
+          preview(cookie, pieces.getFirst());
+          return null;
+        });
+    long otherXlsx = send(other, xlsx);
+    AtomicBoolean splitting = new AtomicBoolean(true);
+    AtomicLong previews = new AtomicLong();
+    measured(
+        "XLSX 나누기와 미리보기 2건을 함께",
+        () ->
+            all(
+                List.of(
+                    () -> {
+                      try {
+                        return split(other, otherXlsx);
+                      } finally {
+                        splitting.set(false);
+                      }
+                    },
+                    () -> previewWhile(cookie, pieces.subList(1, 20), splitting, previews),
+                    () -> previewWhile(cookie, workbookPieces, splitting, previews))));
+    PerfReport.line("");
+    PerfReport.line(
+        "- 함께 잰 동안 끝난 미리보기 %d건, 만든 파일 CSV %d개, XLSX %d개."
+            .formatted(previews.get(), pieces.size(), workbookPieces.size()));
+    assertThat(previews.get()).isGreaterThan(1);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM import_upload WHERE created_rows <> total_rows",
+                Integer.class))
+        .isZero();
+  }
+
+  private Void previewWhile(
+      Cookie cookie, List<Long> batches, AtomicBoolean splitting, AtomicLong done)
+      throws Exception {
+    for (long batchId : batches) {
+      if (!splitting.get()) {
+        break;
+      }
+      preview(cookie, batchId);
+      done.incrementAndGet();
+    }
+    return null;
+  }
+}
