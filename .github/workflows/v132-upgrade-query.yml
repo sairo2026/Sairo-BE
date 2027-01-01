@@ -34,6 +34,12 @@ jobs:
           psql -X -q -c "COMMENT ON TABLE public.flyway_schema_history IS 'sairo-split-grants-through=132'"
       - name: Empty V132 database
         run: psql -X -v ON_ERROR_STOP=1 -f .github/pre-v169-data-check.sql
+      - run: docker exec -e PGPASSWORD=synthetic pg pg_dump -U postgres -d sairo --schema-only --no-owner --no-privileges > v132.sql
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: v132-schema
+          path: v132.sql
+          retention-days: 3
       - name: Broken database
         run: |
           set -euo pipefail
