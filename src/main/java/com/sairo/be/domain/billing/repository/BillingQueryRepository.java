@@ -662,6 +662,24 @@ public class BillingQueryRepository {
     return hasLaunchRenewalConsent(jdbc, contractId, null);
   }
 
+  public static boolean hasUnsettledLaunchRenewalConsent(JdbcClient jdbc, UUID contractId) {
+    return hasLaunchRenewalConsent(jdbc, contractId)
+        && Boolean.TRUE.equals(
+            jdbc.sql(
+                    """
+                    SELECT NOT EXISTS (
+                        SELECT FROM billing_launch_paid_promotion_benefit b
+                        JOIN billing_invoice i ON i.subscription_id = b.subscription_id
+                         WHERE b.contract_id = :contract
+                           AND i.invoice_kind = 'SUBSCRIPTION'
+                           AND i.billing_period_start >= b.free_period_ends_at
+                           AND i.status IN ('PAID', 'PARTIALLY_REFUNDED', 'FULLY_REFUNDED'))
+                    """)
+                .param("contract", contractId)
+                .query(Boolean.class)
+                .single());
+  }
+
   private static boolean hasLaunchRenewalConsent(
       JdbcClient jdbc, UUID contractId, Long invoiceConsentId) {
     // 발행 전에는 철회를 포함한 최신 구매 동의를 보고, 발행 후에는 청구서에 고정한 전환 동의를 확인한다.
@@ -688,6 +706,11 @@ public class BillingQueryRepository {
                                    FROM subscription_purchase_consent x
                                   WHERE x.subscription_id = b.subscription_id
                                   ORDER BY x.id DESC LIMIT 1)))
+                      AND NOT EXISTS (
+                          SELECT FROM subscription_purchase_consent withdrawn
+                           WHERE withdrawn.subscription_id = b.subscription_id
+                             AND withdrawn.id > c.purchase_consent_id
+                             AND NOT withdrawn.agreed)
                       AND c.recorded_at >= b.free_period_ends_at - INTERVAL '720 hours'
                       AND c.recorded_at < b.free_period_ends_at
                       AND c.statement_version IN ('FLAT_RATE_PAID_RECONSENT_V1', 'LAUNCH_RENEWAL_CONSENT_V2')
@@ -715,6 +738,32 @@ public class BillingQueryRepository {
                     || !hasLaunchRenewalConsent(jdbcClient, terms.contractId(), purchaseConsentId))
         .isPresent();
   }
+
+  public boolean launchRenewalPaymentRefused(long officeId, Instant now) {
+    Optional<UnpaidInvoice> unpaid =
+        jdbcClient
+            .sql(
+                """
+                SELECT billing_period_start, purchase_consent_id
+                  FROM billing_invoice
+                 WHERE office_id = :office AND invoice_kind = 'SUBSCRIPTION'
+                   AND status IN ('UNBILLED', 'FAILED')
+                 ORDER BY billing_period_end DESC LIMIT 1
+                """)
+            .param("office", officeId)
+            .query(
+                (rs, n) ->
+                    new UnpaidInvoice(
+                        rs.getTimestamp("billing_period_start").toInstant(),
+                        rs.getObject("purchase_consent_id", Long.class)))
+            .optional();
+    return unpaid.isPresent()
+        ? launchRenewalInvoiceProofMissing(
+            officeId, unpaid.get().periodStart(), unpaid.get().purchaseConsentId())
+        : launchRenewalConsentMissing(officeId, now);
+  }
+
+  private record UnpaidInvoice(Instant periodStart, Long purchaseConsentId) {}
 
   private Optional<LaunchPaidPromotionTerms> findUnsettledLaunchRenewal(
       long officeId, Instant periodStart) {

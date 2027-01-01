@@ -756,7 +756,10 @@ public class LaunchPaidPromotionService {
     Optional<PaidConsent> existing = latestConsent(contract.contractId());
     if (existing.isPresent()
         && current(subscription, existing.get(), contract.confirmedAt())
-        && existing.get().termsVersion().equals(request.termsVersion())
+        && (existing.get().termsVersion().equals(request.termsVersion())
+            || (!renewalConsentWindow
+                && BillingQueryRepository.hasUnsettledLaunchRenewalConsent(
+                    jdbc, contract.contractId())))
         && (!renewalConsentWindow
             || BillingQueryRepository.hasLaunchRenewalConsent(jdbc, contract.contractId()))) {
       return status(owner, null);
@@ -1578,7 +1581,10 @@ public class LaunchPaidPromotionService {
             Map.entry("구독 종료 예정일", displayDay(contract.freePeriodEndsAt())),
             Map.entry(
                 "결제 기준일",
-                String.format(Locale.KOREA, "%d일(그 날짜가 없는 달은 그달 말일)", deadline.getDayOfMonth()))));
+                String.format(
+                    Locale.KOREA,
+                    "%d일(그 날짜가 없는 달은 그달 말일)",
+                    toDisplay(contract.paidPeriodStartsAt()).getDayOfMonth()))));
   }
 
   private static String renewalConsentStatementWithTail(
