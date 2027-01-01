@@ -115,7 +115,6 @@ AND NOT EXISTS (
         ('ix_customer_office_manager_created', 'CREATE INDEX ix_customer_office_manager_created ON public.customer USING btree (office_id, managing_membership_id, created_at DESC, id DESC) WHERE (deleted_at IS NULL)'),
         ('ix_customer_office_manager_created_archived', 'CREATE INDEX ix_customer_office_manager_created_archived ON public.customer USING btree (office_id, managing_membership_id, created_at DESC, id DESC) WHERE (deleted_at IS NOT NULL)'),
         ('ix_visit_schedule_item_office_start_scheduled', 'CREATE INDEX ix_visit_schedule_item_office_start_scheduled ON public.visit_schedule_item USING btree (office_id, scheduled_start_at, id) INCLUDE (coordination_id) WHERE ((result)::text = ''SCHEDULED''::text)'),
-        ('ix_visit_schedule_item_office_start_open', 'CREATE INDEX ix_visit_schedule_item_office_start_open ON public.visit_schedule_item USING btree (office_id, scheduled_start_at, id) INCLUDE (coordination_id) WHERE ((result)::text <> ''CANCELLED''::text)'),
         ('ix_visit_request_office_pending', 'CREATE INDEX ix_visit_request_office_pending ON public.visit_request USING btree (applicant_office_id, submitted_at, id) WHERE ((status)::text = ''PENDING''::text)'),
         ('ix_recent_record_target', 'CREATE INDEX ix_recent_record_target ON public.recent_record USING btree (target_type, target_id)'),
         ('ix_recent_record_member_viewed', 'CREATE INDEX ix_recent_record_member_viewed ON public.recent_record USING btree (membership_id, viewed_at DESC)')

@@ -39,6 +39,5 @@ DROP INDEX public.ix_customer_office_manager_archived;
 DROP INDEX public.ix_customer_office_manager_created;
 DROP INDEX public.ix_customer_office_manager_created_archived;
 DROP INDEX public.ix_visit_schedule_item_office_start_scheduled;
-DROP INDEX public.ix_visit_schedule_item_office_start_open;
 DROP INDEX public.ix_visit_request_office_pending;
 COMMIT;

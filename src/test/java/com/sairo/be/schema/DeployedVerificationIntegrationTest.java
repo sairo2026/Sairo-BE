@@ -76,7 +76,6 @@ class DeployedVerificationIntegrationTest extends CustomerIntegrationTestBase {
           "CREATE UNIQUE INDEX one_preference_per_member ON view_preference (membership_id)",
           "CREATE INDEX extra_recent_record ON recent_record (office_id)",
           "DROP INDEX ix_visit_schedule_item_office_start_scheduled",
-          "DROP INDEX ix_visit_schedule_item_office_start_open",
           "DROP INDEX ix_visit_request_office_pending",
           "DROP INDEX ix_recent_record_target",
           "DROP INDEX ix_customer_office_manager_created_archived");

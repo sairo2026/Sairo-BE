@@ -670,6 +670,10 @@ class CalendarIntegrationTest extends CustomerIntegrationTestBase {
         .executeWithoutResult(
             status -> {
               status.setRollbackOnly();
+              jdbcTemplate.execute(
+                  "CREATE INDEX IF NOT EXISTS ix_visit_schedule_item_office_start_active ON"
+                      + " visit_schedule_item (office_id, scheduled_start_at) WHERE result <>"
+                      + " 'CANCELLED'");
               analyzeVisits();
               for (Long assignee : Arrays.asList(null, member)) {
                 var filter = january(office, assignee, true);
@@ -682,7 +686,7 @@ class CalendarIntegrationTest extends CustomerIntegrationTestBase {
                     .as("%s", reads)
                     .isLessThanOrEqualTo(50);
               }
-              jdbcTemplate.execute("DROP INDEX ix_visit_schedule_item_office_start_open");
+              jdbcTemplate.execute("DROP INDEX ix_visit_schedule_item_office_start_active");
               assertThat(visitIds(january(office, null, true))).isEqualTo(left.subList(0, 26));
             });
   }
