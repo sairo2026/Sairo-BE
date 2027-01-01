@@ -4610,6 +4610,18 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stderr)
                 if answer == "":
                     self.assertIn("payment state is unavailable", result.stderr)
+                elif answer.count("\n") == 3:
+                    waited = re.findall(r"a payment is still being sent after ([0-9]+)s, refusing route change", result.stderr)
+                    self.assertEqual(len(waited), 2, result.stderr)
+                    self.assertLess(int(waited[0]), 5, result.stderr)
+                    self.assertGreaterEqual(int(waited[1]), 60, result.stderr)
+                    self.assertLess(int(waited[1]), 65, result.stderr)
+                    lines = self.docker_lines()
+                    checks = [index for index, line in enumerate(lines) if line == "GATE payment"]
+                    self.assertGreater(len(checks), 4)
+                    self.assertEqual([line for line in lines[checks[3]:checks[-1]] if line.startswith("NGINX")], [])
+                    self.assertEqual(lines[checks[-1]:].count("NGINX reload"), 1)
+                    self.assertIn("nginx routes the operator paths back to api-ops", result.stderr)
                 else:
                     self.assert_waited("a payment is still being sent after", 60, result.stderr)
                 self.assertEqual(self.upstream_port(), "8080")
