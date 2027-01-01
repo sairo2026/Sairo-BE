@@ -38,11 +38,16 @@ load() {
 }
 flock() { echo flock >> $B/log; [ ! -f $B/busy ]; }
 jq() { if [ "$1" = -se ]; then grep -q '"status":"UP"'; else echo x; fi; }
-aws() { echo '{}'; }
+aws() { [ ! -f $B/aws-fails ] || return 1; echo '{}'; }
 mv() {
   local to="${@: -1}" signal file nth
   if [ -f $B/mv-signal ] && read -r signal file < $B/mv-signal && [[ "$to" == *"$file" ]]; then
     rm $B/mv-signal; kill -$signal $$; [ $signal != KILL ] || return 1
+  fi
+  if [ -f $B/mv-at ]; then
+    file=${to##*/sairo-api-}; file=${file%.conf}
+    nth=$(($(cat "$B/moves-$file" 2>/dev/null || echo 0) + 1)); echo $nth > "$B/moves-$file"
+    if [[ " $(<"$B/mv-at") " == *" $file:$nth "* ]]; then echo "$file:$nth" >> $B/moves-failed; return 1; fi
   fi
   if [ -f $B/mv-never ] && [[ "$to" == *"$(<"$B/mv-never")" ]]; then return 1; fi
   if [ -f $B/mv-fails ] && read -r file nth < $B/mv-fails && [[ "$to" == *"$file" ]]; then
@@ -56,6 +61,7 @@ nginx() {
   local f port nth
   pass nginx
   if [ -f $B/reject ]; then rm $B/reject; return 1; fi
+  if [ -f $B/reject-at ]; then nth=$(<"$B/reject-at"); if [ "$nth" -le 1 ]; then rm $B/reject-at; return 1; else echo $((nth - 1)) > $B/reject-at; fi; fi
   if [ -f $B/dies-at-test ] && read -r port nth < $B/dies-at-test; then
     if [ "$nth" -le 1 ]; then : > "$B/dead-$port"; rm $B/dies-at-test; else echo "$port $((nth - 1))" > $B/dies-at-test; fi
   fi
@@ -364,8 +370,8 @@ cut_file() { : > "$B/nginx/conf.d/sairo-api-route.conf"; }
 unchanged() { [ "$rc" = 2 ] || bad "exit $rc"; grep -q 'nothing was changed, but the files' "$B/out" && grep -q 'do not reload or restart nginx' "$B/out" || bad "no warning"; [ ! -s "$B/nginx/conf.d/sairo-api-route.conf" ] || bad "written"; loads 0; }
 if case_ 'refused over a cut file, servers not ready'; then cut_file; touch "$B/warming-8083"; restore_old; unchanged; fi
 if case_ 'refused over a cut file, shared lock ended'; then cut_file; restore_old $((START + 599)); unchanged; fi
-if case_ 'time passes while the files are copied'; then echo 400 > "$B/pass-at-sync"; restore_old $((START + 899)); expect 1 "$NEWR" 'less than 500s'; loads 0; fi
-if case_ 'time passes while the files are copied over a cut file'; then cut_file; echo 400 > "$B/pass-at-sync"; restore_old $((START + 899)); unchanged; fi
+if case_ 'time passes while the files are copied'; then echo 400 > "$B/pass-at-sync"; restore_old $((START + 1019)); expect 1 "$NEWR" 'less than 620s'; loads 0; fi
+if case_ 'time passes while the files are copied over a cut file'; then cut_file; echo 400 > "$B/pass-at-sync"; restore_old $((START + 1019)); unchanged; fi
 if case_ 'nginx never answers 401 on this server'; then touch "$B/mtls"; restore_old; expect 2 "$OLDR" '401 400 400 route-'; untouched; loads 1; fi
 if case_ 'one 404 and then three clean answers'; then codes 404; restore_old; expect 0 "$OLDR" '401 404 401 route-'; [ "$(grep -c 'api.sairo' "$B/asked")" = 8 ] || bad "not three clean answers in a row"; fi
 if case_ 'one 502 and then three clean answers'; then codes '401 502'; restore_old; expect 0 "$OLDR" '401 502 401 route-'; [ "$(grep -c 'api.sairo' "$B/asked")" = 10 ] || bad "not three clean answers in a row"; fi
@@ -376,16 +382,16 @@ if case_ 'a deployment runs'; then touch "$B/busy"; restore_old; expect 1 "$NEWR
 if case_ 'wrong image'; then run restore 8081 8083 $N $LOCK_END $N none; expect 1 "$NEWR" 'not a running or stopped instance'; fi
 if case_ 'function missing from deploy.sh'; then sed -i s/^wait_for_billing_cycle/x/ "$B/sairo/deploy.sh"; restore_old; expect 1 "$NEWR" 'is missing'; fi
 at() { "$REAL_DATE" -u -d "$1" +%s; }
-if case_ 'outside the window'; then at 2027-01-02T05:00:00Z > "$B/now"; restore_old $(at 2027-01-03T22:00:00Z); expect 1 "$NEWR" 'less than 600s'; fi
-if case_ 'after the final end'; then at 2027-01-03T16:00:00Z > "$B/now"; restore_old $(at 2027-01-03T22:00:00Z); expect 1 "$NEWR" 'less than 600s'; fi
-if case_ 'shared lock ended'; then restore_old $((START + 599)); expect 1 "$NEWR" 'less than 600s'; fi
+if case_ 'outside the window'; then at 2027-01-02T05:00:00Z > "$B/now"; restore_old $(at 2027-01-03T22:00:00Z); expect 1 "$NEWR" 'less than 720s'; fi
+if case_ 'after the final end'; then at 2027-01-03T16:00:00Z > "$B/now"; restore_old $(at 2027-01-03T22:00:00Z); expect 1 "$NEWR" 'less than 720s'; fi
+if case_ 'shared lock ended'; then restore_old $((START + 599)); expect 1 "$NEWR" 'less than 720s'; fi
 if case_ 'lock too short to start servers'; then stopped; restore_old $((START + 1199)); expect 1 "$NEWR" 'not started again'; unlogged '^start'; fi
-if case_ 'time passes before the change'; then stopped; echo 660 > "$B/pass-at-start"; restore_old $((START + 1260)); expect 2 "$NEWR" 'less than 1050s'; loads 0; fi
-if case_ 'too little time for the change'; then echo 60 > "$B/skew"; restore_old $((START + 605)); expect 1 "$NEWR" 'less than 600s'; loads 0; fi
-if case_ 'clocks differ too much'; then echo 62 > "$B/skew"; restore_old; expect 1 "$NEWR" 'less than 600s'; loads 0; fi
-if case_ 'slower server clock does not lengthen the time'; then echo 60 > "$B/skew"; echo 50 > "$B/pass-at-sync"; restore_old $((START + 660)); expect 0 "$OLDR" serving; fresh; echo 60 > "$B/skew"; echo 110 > "$B/pass-at-sync"; restore_old $((START + 660)); expect 1 "$NEWR" 'less than 500s'; loads 0; fi
-if case_ 'time passes before the reload'; then echo 200 > "$B/pass-at-nginx"; restore_old $((START + 620)); expect 3 "$NEWR" 'less than 430s'; whole_disk; loads 0; fi
-if case_ 'time passes during the last comparison'; then echo 5 200 > "$B/pass-at-group"; restore_old $((START + 620)); [ ! -f "$B/pass-at-group" ] || bad "no comparison"; expect 3 "$NEWR" 'less than 430s'; whole_disk; loads 0; fi
+if case_ 'time passes before the change'; then stopped; echo 660 > "$B/pass-at-start"; restore_old $((START + 1380)); expect 2 "$NEWR" 'less than 1170s'; loads 0; fi
+if case_ 'too little time for the change'; then echo 60 > "$B/skew"; restore_old $((START + 725)); expect 1 "$NEWR" 'less than 720s'; loads 0; fi
+if case_ 'clocks differ too much'; then echo 62 > "$B/skew"; restore_old; expect 1 "$NEWR" 'less than 720s'; loads 0; fi
+if case_ 'slower server clock does not lengthen the time'; then echo 60 > "$B/skew"; echo 50 > "$B/pass-at-sync"; restore_old $((START + 780)); expect 0 "$OLDR" serving; fresh; echo 60 > "$B/skew"; echo 110 > "$B/pass-at-sync"; restore_old $((START + 780)); expect 1 "$NEWR" 'less than 620s'; loads 0; fi
+if case_ 'time passes before the reload'; then echo 200 > "$B/pass-at-nginx"; restore_old $((START + 740)); expect 3 "$NEWR" 'less than 550s'; whole_disk; loads 0; fi
+if case_ 'time passes during the last comparison'; then echo 5 200 > "$B/pass-at-group"; restore_old $((START + 740)); [ ! -f "$B/pass-at-group" ] || bad "no comparison"; expect 3 "$NEWR" 'less than 550s'; whole_disk; loads 0; fi
 if case_ 'time ends after the change'; then echo 8081 > "$B/dies"; echo 20000 > "$B/pass-at-reload"; restore_old; expect 3 "$NEWR" 'in place and serve'; loads 2; fi
 for image in old new; do
   if case_ "$image image is below the schema of the database"; then
@@ -430,7 +436,7 @@ for file in upstream route; do
 done
 if case_ 'marker is silent once just before the files are replaced'; then echo '1 none once' > "$B/marker-turn"; before=$(disk_now); restore_old; expect 1 "$NEWR" 'cannot be read, the files were not replaced'; [ "$before" = "$(disk_now)" ] || bad "files changed"; loads 0; fi
 if case_ 'marker stays silent just before the files are replaced'; then echo '1 none' > "$B/marker-turn"; before=$(disk_now); restore_old; expect 2 "$NEWR" 'nothing was changed, but the files'; [ "$before" = "$(disk_now)" ] || bad "files changed"; loads 0; fi
-if case_ 'marker is silent once before the running pair is written again'; then : > "$B/nginx/conf.d/sairo-api-route.conf"; echo '2 none once' > "$B/marker-turn"; echo sairo-api-upstream.conf > "$B/mv-fails"; restore_old; [ "$rc" = 2 ] || bad "exit $rc"; grep -q 'what nginx has read cannot be confirmed, do not reload or restart nginx' "$B/out" || bad "no warning"; [ ! -s "$B/nginx/conf.d/sairo-api-route.conf" ] || bad written; route $NEWR || bad route; loads 0; fi
+if case_ 'marker is silent once before the running pair is written again'; then : > "$B/nginx/conf.d/sairo-api-route.conf"; echo '2 none once' > "$B/marker-turn"; echo sairo-api-upstream.conf > "$B/mv-fails"; restore_old; [ ! -f "$B/marker-turn" ] || bad "not silent"; expect 3 "$NEWR" 'in place and serve'; whole_disk; loads 0; fi
 mixed() { grep -q "route-${O:0:12}-8081-8083" "$B/nginx/conf.d/sairo-api-upstream.conf" && grep -q '127.0.0.1:8082 ' "$B/nginx/conf.d/sairo-api-route.conf" || bad "the files were replaced again"; }
 half_fails() { echo sairo-api-route.conf > "$B/mv-fails"; echo "$1" > "$B/marker-turn"; restore_old; [ ! -f "$B/mv-fails" ] || bad "not reached"; }
 if case_ 'marker is silent once after only the first file was replaced'; then half_fails '2 none once'; [ ! -f "$B/marker-turn" ] || bad "not silent"; expect 3 "$NEWR" 'in place and serve'; whole_disk; untouched; loads 0; fi
@@ -439,6 +445,65 @@ if case_ 'another marker once after only the first file was replaced'; then half
 if case_ 'marker is silent once after only the first file was replaced on the way back'; then
   echo 8081 > "$B/dies"; echo 'sairo-api-route.conf 2' > "$B/mv-fails"; echo '8 none once' > "$B/marker-later"; restore_old
   [ ! -f "$B/mv-fails" ] && [ ! -f "$B/marker-turn" ] || bad "not reached"; expect 2 "$OLDR" 'is not confirmed to serve'; whole_disk; untouched; loads 1
+fi
+if case_ 'earlier files fail once more after the new server died'; then
+  echo '8083 1' > "$B/dies-at-test"; echo 'sairo-api-route.conf 2' > "$B/mv-fails"; restore_old
+  [ ! -f "$B/mv-fails" ] || bad "not reached"; expect 3 "$NEWR" 'in place and serve'; whole_disk; untouched; loads 0
+fi
+if case_ 'marker is silent once after the new server died'; then
+  echo '8083 1' > "$B/dies-at-test"; echo '2 none once' > "$B/marker-turn"; restore_old
+  [ ! -f "$B/marker-turn" ] || bad "not silent"; expect 3 "$NEWR" 'in place and serve'; whole_disk; untouched; loads 0
+fi
+for way in there back; do
+  for stop in half refused dead altered late; do
+    for fault in 'marker once' 'marker at the last look' 'upstream once' 'route once' 'route twice' 'route always' 'marker stays silent' 'another marker'; do
+      [ "$way $stop" != 'back late' ] || continue
+      if case_ "stopped on the way $way, $stop, then $fault"; then
+        if [ $way = there ]; then move=1 reads=2 turn=marker-turn now=$NEWR was=$N; else move=2 reads=8 turn=marker-later now=$OLDR was=$O; echo 8081 > "$B/dies"; fi
+        plan=""; lock=$LOCK_END; next=$((move + 1))
+        case "$way $stop" in
+          *half) plan="route:$move" ;;
+          *refused) echo $move > "$B/reject-at" ;;
+          'there dead') echo '8083 1' > "$B/dies-at-test" ;;
+          'back dead') echo '8082 2' > "$B/dies-at-test" ;;
+          'there altered') echo '8083 2' > "$B/spoil-at-ask" ;;
+          'back altered') echo '8082 1' > "$B/spoil-at-ask" ;;
+          *late) echo 200 > "$B/pass-at-nginx"; lock=$((START + 740)) ;;
+        esac
+        fixed=true
+        case "$fault" in
+          'marker once') echo "$reads none once" > "$B/$turn" ;;
+          'marker at the last look') echo "$((reads + 1)) none once" > "$B/$turn" ;;
+          'upstream once') plan="$plan upstream:$next" ;;
+          'route once') plan="$plan route:$next" ;;
+          'route twice') plan="$plan route:$next route:$((next + 1))" ;;
+          'route always') plan="$plan route:$next route:$((next + 1)) route:$((next + 2))"; fixed=false ;;
+          'marker stays silent') echo "$reads none" > "$B/$turn"; fixed=false ;;
+          'another marker') echo "$reads route-333333333333-8081-8083-7 once" > "$B/$turn"; fixed=false ;;
+        esac
+        echo "$plan" > "$B/mv-at"; restore_old $lock
+        [ "$(wc -w <<<"$plan")" = "$(cat "$B/moves-failed" 2>/dev/null | wc -l)" ] || bad "not every failure was reached"
+        case "$fault" in *once | *look | another*) [ ! -f "$B/marker-turn" ] || bad "the marker was not asked" ;; esac
+        for left in reject-at dies-at-test spoil-at-ask pass-at-nginx; do [ ! -f "$B/$left" ] || bad "$left was not reached"; done
+        untouched; loads $((move - 1))
+        if [ $fixed = true ]; then
+          if [ $way = there ]; then expect 3 "$now" 'in place and serve'; else expect 2 "$now" 'is not confirmed to serve'; fi
+          whole_disk; grep -q archive-grants "$B/nginx/conf.d/sairo-api-route.conf" || bad "the rule is missing"
+          ! grep -q 'do not reload or restart nginx' "$B/out" || bad "warned"
+        else
+          [ "$rc" = 2 ] || bad "exit $rc"; route $now || bad route
+          grep -q 'what nginx has read cannot be confirmed, do not reload or restart nginx' "$B/out" || bad "no warning"
+          ! ls "$B"/nginx/conf.d/*.new >/dev/null 2>&1 || bad "left a new file"
+        fi
+      fi
+    done
+  done
+done
+if case_ 'only the member server is stopped and the database secret cannot be read'; then
+  echo "exited - r.x/sairo-be:$O" > "$B/state-sairo-api-alt-1"; touch "$B/aws-fails"; restore_old; expect 0 "$OLDR" serving; logged 'start sairo-api-alt-1'; untouched; loads 1
+fi
+if case_ 'the operator server is stopped and the database secret cannot be read'; then
+  echo "exited - r.x/sairo-be:$O" > "$B/state-sairo-api-ops-alt-1"; touch "$B/aws-fails"; restore_old; expect 1 "$NEWR" 'no database address'; unlogged '^start'; loads 0
 fi
 if case_ 'schema floor breaks off while it is read'; then
   mkdir "$B/bin"; printf '#!/bin/bash\ncase "$*" in *minimum-runtime-schema*) echo 16; exit 1 ;; esac; exec %s "$@"\n' "$(command -v cat)" > "$B/bin/cat"; chmod +x "$B/bin/cat"
@@ -486,8 +551,8 @@ done
 if case_ 'state of a server that could not be started is printed and then fails'; then stopped; touch "$B/start-fails" "$B/slow-late"; echo 1 'State.Status*sairo-api-ops-alt-1' > "$B/slow"; restore_old; expect 2 "$NEWR" "sairo-api-ops-alt-1 is now 'unknown"; loads 0; fi
 if case_ 'state of a chosen server cannot be read'; then echo 0 'State.Status*sairo-api-ops-alt-1' > "$B/slow"; restore_old; expect 1 "$NEWR" "sairo-api-ops-alt-1 is 'unknown"; loads 0; fi
 if case_ 'complete files of another route'; then conf "$O" 8081 8083; run check; grep -q 'complete pair: yes' "$B/out" && grep -q 'running route: NO' "$B/out" || bad "not seen"; restore_old; expect 0 "$OLDR" serving; fi
-if case_ 'the run itself is about to end'; then echo 3010 > "$B/pass-at-sync"; restore_old; expect 1 "$NEWR" 'less than 500s'; loads 0; fresh; echo 2900 > "$B/pass-at-sync"; restore_old; expect 0 "$OLDR" serving; loads 1; fi
-if case_ 'the run itself is about to end just before the reload'; then echo 3080 > "$B/pass-at-nginx"; restore_old; expect 3 "$NEWR" 'less than 430s'; loads 0; fi
+if case_ 'the run itself is about to end'; then echo 2890 > "$B/pass-at-sync"; restore_old; expect 1 "$NEWR" 'less than 620s'; loads 0; fresh; echo 2780 > "$B/pass-at-sync"; restore_old; expect 0 "$OLDR" serving; loads 1; fi
+if case_ 'the run itself is about to end just before the reload'; then echo 2960 > "$B/pass-at-nginx"; restore_old; expect 3 "$NEWR" 'less than 550s'; loads 0; fi
 if case_ 'an earlier server comes from another repository'; then echo "running healthy q.y/sairo-be:$N" > "$B/state-sairo-api-1"; echo 8081 > "$B/dies"; restore_old; expect 2 "$OLDR" 'the earlier servers are not put back'; loads 1; fi
 if case_ 'nginx -t does not end during check'; then echo 0 'nginx -t' > "$B/slow"; run check; expect 0 "$NEWR" 'could not be tested by nginx -t'; fi
 if case_ 'marker with a zero byte from the start'; then echo "0 route-${N:0:12}-8080-8082-5~" > "$B/marker-turn"; restore_old; expect 2 "$NEWR" 'the running route unreadable is not understood'; loads 0; fi

@@ -43,6 +43,15 @@ marker() {
         echo unreadable
     fi
 }
+steady_marker() {
+    local seen try
+    for try in {1..5}; do
+        seen=$(marker)
+        case "$seen" in none | unreadable) ;; *) break ;; esac
+        [ "$try" = 5 ] || sleep 1
+    done
+    echo "$seen"
+}
 docker() {
     local text
     [ "${1:-} ${2:-}" = "image inspect" ] || { command docker "$@"; return; }
@@ -188,27 +197,31 @@ install_pair() {
     timeout -k 1 5 bash -c 'cp "$1/upstream" "$2" && cp "$1/route" "$3" && chmod 644 "$2" "$3"' copy "$1" "$UPSTREAM.new" "$ROUTE.new" \
         && timeout -k 1 10 sync "$UPSTREAM.new" "$ROUTE.new" && same_pair "$1" "$UPSTREAM.new" "$ROUTE.new" || return 1
     local seen
-    seen=$(marker)
-    if [ "$route_partial" = true ]; then
-        for _ in {1..5}; do
-            case "$seen" in none | unreadable) ;; *) break ;; esac
-            sleep 1
-            seen=$(marker)
-        done
-    fi
-    [ "$seen" = "$route_running" ] || { echo "[route] the running route is no longer $route_running or cannot be read, the files were not replaced" >&2; return 1; }
+    if [ "$route_open" = true ]; then seen=$(steady_marker); else seen=$(marker); fi
+    [ "$seen" = "$route_running" ] || { echo "[route] the running route is no longer $route_running or cannot be read, the files were not replaced" >&2; return 2; }
     if [ "$route_exit_code" = 1 ]; then
-        left 500 || { echo "[route] less than 500s left, the files were not replaced" >&2; return 1; }
+        left 620 || { echo "[route] less than 620s left, the files were not replaced" >&2; return 1; }
         trap '' INT TERM HUP
         route_exit_code=2
     fi
-    if ! quick mv -f "$UPSTREAM.new" "$UPSTREAM"; then
-        quick test -e "$UPSTREAM.new" || route_partial=true
-        return 1
-    fi
-    route_partial=true
-    quick mv -f "$ROUTE.new" "$ROUTE" && on_disk "$1" || return 1
-    route_partial=false
+    route_open=true
+    quick mv -f "$UPSTREAM.new" "$UPSTREAM" && quick mv -f "$ROUTE.new" "$ROUTE" && on_disk "$1" || return 1
+}
+put_back() {
+    local tries=0 status
+    if [ "$route_loaded" = true ]; then route_open=stuck; return 1; fi
+    route_open=true
+    until on_disk "$route_pair"; do
+        tries=$((tries + 1)) status=0
+        if [ "$tries" -le 3 ]; then install_pair "$route_pair" || status=$?; else status=2; fi
+        if [ "$status" = 2 ]; then
+            route_open=stuck
+            echo "[route] the files of $route_running could not be put back" >&2
+            return 1
+        fi
+    done
+    if [ "$(steady_marker)" != "$route_running" ]; then route_open=stuck; return 1; fi
+    route_open=false route_confirmed=true
 }
 direct() {
     echo "1 $(answer "$1" /actuator/health)" &
@@ -233,8 +246,9 @@ alive() {
 agreed() { [ "$(marker)" = "$route_running" ] && on_disk "$route_pair"; }
 settle() {
     route_confirmed=false
-    if agreed; then route_confirmed=true; return 0; fi
-    [ "$(marker)" != "$route_running" ] || install_pair "$route_pair" || true
+    if agreed; then route_confirmed=true route_open=false; return 0; fi
+    put_back || true
+    route_confirmed=false
     return 1
 }
 change_to() {
@@ -244,13 +258,13 @@ change_to() {
     timeout -k 1 20 nginx -t >/dev/null 2>&1 || { echo "[route] nginx refuses the files on disk, it was not reloaded" >&2; return 1; }
     alive "$3" "$4" || { echo "[route] the servers of $2 do not answer, nginx was not reloaded" >&2; return 1; }
     on_disk "$1" || { echo "[route] the files on disk changed after they were checked, nginx was not reloaded" >&2; return 1; }
-    [ "$route_running" != "$route_before" ] || left 430 || { echo "[route] less than 430s left, nginx was not reloaded" >&2; return 1; }
+    [ "$route_running" != "$route_before" ] || left 550 || { echo "[route] less than 550s left, nginx was not reloaded" >&2; return 1; }
     route_loaded=true
     timeout -k 1 30 systemctl reload nginx || echo "[route] the reload command failed" >&2
     for _ in {1..12}; do
         if [ "$(marker)" = "$2" ]; then same=$((same + 1)); else same=0; fi
         if [ "$same" = 3 ]; then
-            route_running=$2 route_pair=$1
+            route_running=$2 route_pair=$1 route_loaded=false
             settle
             return
         fi
@@ -298,9 +312,6 @@ may_return() {
         [ "$image" = "$ECR_REPOSITORY_URI:$tag" ] && same_build "$container" "$tag" && split_rollback_allows "$tag" || return 1
     done
 }
-keep_running_pair() {
-    [ "$route_loaded" = false ] && { on_disk "$route_pair" || install_pair "$route_pair"; } && settle
-}
 earlier_serves() {
     local verdict=0
     serves "$route_running" "$route_before_member" "$route_before_ops" || verdict=$?
@@ -328,6 +339,7 @@ close() {
         echo "[route] ACTION REQUIRED: nothing was changed, but the files on disk are not the complete pair of the running route, do not reload or restart nginx" >&2
     fi
     if [ "$route_exit_code" != 0 ]; then
+        if [ "$route_open" = true ]; then put_back; fi
         for container in $route_tried; do
             seen=$(state "$container")
             how="a start was tried by this run and not confirmed"
@@ -348,7 +360,7 @@ close() {
     fi
     exit "$route_exit_code"
 }
-route_exit_code=1 route_confirmed=false route_loaded=false route_partial=false route_saved="" route_kept="" route_tried="" route_woken="" route_running="" route_pair=""
+route_exit_code=1 route_confirmed=false route_loaded=false route_open=false route_saved="" route_kept="" route_tried="" route_woken="" route_running="" route_pair=""
 trap close EXIT
 trap close INT TERM HUP
 [[ "$MEMBER" =~ ^(8080|8081)$ && "$OPS" =~ ^(8082|8083)$ && "$TAG" =~ ^[0-9a-f]{40}$ && "$LOCK_UNTIL" =~ ^[0-9]{10}$ \
@@ -357,7 +369,7 @@ trap close INT TERM HUP
 [ "$TAG" = "$RELEASE" ] || [ "$TAG" = "$PREVIOUS" ] || refuse "$TAG is neither the released image nor the named image before it"
 exec 9<"$LOCK" || refuse "the deployment lock cannot be opened"
 flock -n 9 || refuse "a deployment is running"
-read_clocks && left 600 || refuse "less than 600s left in the change window or the shared lock"
+read_clocks && left 720 || refuse "less than 720s left in the change window or the shared lock"
 import split_rollback_allows runtime_schema_allows runtime_schema_through consent_rule_allows image_has_consent_rule \
     launch_gate_allows db_split_allows wait_for_healthy check_slot_health probe_slot member_slot_ready operator_slot_ready \
     db_split_query longer_wait billing_cycle_state wait_for_billing_cycle \
@@ -412,20 +424,22 @@ for container in $route_to_start; do
     fi
 done
 if [ -n "$route_to_start" ]; then
-    left 1200 || refuse "less than 1200s left, a stopped instance is not started again"
-    app=$(timeout -k 1 30 aws secretsmanager get-secret-value --secret-id sairo/db/app --query SecretString --output text) || refuse "no database address"
-    mig=$(timeout -k 1 30 aws secretsmanager get-secret-value --secret-id sairo/db/migrator --query SecretString --output text) || refuse "no database account"
-    DB_HOST=$(jq -er .host <<<"$app") && DB_PORT=$(jq -er .port <<<"$app") && DB_NAME=$(jq -er .dbname <<<"$app") \
-        && DB_MIGRATOR_USERNAME=$(jq -er .username <<<"$mig") && SPLIT_MIGRATOR_PASSWORD=$(jq -er .password <<<"$mig") || refuse "the database settings are incomplete"
-    unset app mig
+    left 1320 || refuse "less than 1320s left, a stopped instance is not started again"
+    if [[ "$route_to_start " == *" $route_ops "* ]]; then
+        app=$(timeout -k 1 30 aws secretsmanager get-secret-value --secret-id sairo/db/app --query SecretString --output text) || refuse "no database address"
+        mig=$(timeout -k 1 30 aws secretsmanager get-secret-value --secret-id sairo/db/migrator --query SecretString --output text) || refuse "no database account"
+        DB_HOST=$(jq -er .host <<<"$app") && DB_PORT=$(jq -er .port <<<"$app") && DB_NAME=$(jq -er .dbname <<<"$app") \
+            && DB_MIGRATOR_USERNAME=$(jq -er .username <<<"$mig") && SPLIT_MIGRATOR_PASSWORD=$(jq -er .password <<<"$mig") || refuse "the database settings are incomplete"
+        unset app mig
+    fi
     for container in $route_to_start; do
         if [ "$container" = "$route_ops" ]; then wait_for_billing_cycle || refuse "the running billing cycle has not ended"; fi
-        left 1050 || refuse "less than 1050s left, $container is not started again"
+        left 1170 || refuse "less than 1170s left, $container is not started again"
         if [ "$container" = "$route_ops" ]; then
             route_cycle=$(billing_cycle_state) && [ "$route_cycle" = billing-cycle:idle ] || refuse "the end of the billing cycle could not be confirmed just before the start"
         fi
         [ "$(marker)" = "$route_before" ] || refuse "the running route changed or cannot be read, $container was not started"
-        left 1050 || refuse "less than 1050s left, $container is not started again"
+        left 1170 || refuse "less than 1170s left, $container is not started again"
         say "starting $container again"
         route_tried="$route_tried $container"
         timeout -k 1 60 docker start "$container" >/dev/null || refuse "$container could not be started"
@@ -433,9 +447,9 @@ if [ -n "$route_to_start" ]; then
     done
 fi
 member_slot_ready "$MEMBER" && operator_slot_ready "$OPS" || refuse "the chosen instances are not ready, the route was not changed"
-left 550 || refuse "less than 550s left, the route was not changed"
+left 670 || refuse "less than 670s left, the route was not changed"
 if ! change_to "$route_saved/next" "$route_wanted" "$MEMBER" "$OPS"; then
-    if [ "$route_exit_code" != 1 ] && keep_running_pair; then earlier_serves; fi
+    if [ "$route_exit_code" != 1 ] && [ "$route_running" = "$route_before" ] && put_back; then earlier_serves; fi
     refuse "the route was not changed as asked"
 fi
 verdict=0
@@ -445,7 +459,7 @@ if [ "$verdict" = 1 ] && [ "$route_can_return" != true ]; then
     settle || true
 elif [ "$verdict" = 1 ]; then
     say "putting the earlier servers of $route_before back, once"
-    if change_to "$route_saved/return" "$route_returned" "$route_before_member" "$route_before_ops"; then earlier_serves; else keep_running_pair || true; fi
+    if change_to "$route_saved/return" "$route_returned" "$route_before_member" "$route_before_ops"; then earlier_serves; elif [ "$route_running" = "$route_wanted" ]; then put_back || true; fi
 elif [ "$verdict" = 2 ] && [ "$route_confirmed" = true ]; then
     settle || true
 fi
