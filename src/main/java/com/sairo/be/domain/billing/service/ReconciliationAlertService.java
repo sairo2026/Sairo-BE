@@ -238,7 +238,7 @@ public class ReconciliationAlertService {
         .alertType(alert.type())
         .log();
     if (alertEmail.isEmpty()) {
-      return;
+      throw new SystemJobSkipped(SystemJobSkipped.NOT_CONFIGURED);
     }
     send(
         "[사이로 대사경보] " + alert.severity() + " " + alert.type(),

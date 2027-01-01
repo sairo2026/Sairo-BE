@@ -930,13 +930,13 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
   }
 
   @Test
-  void 해소와_새_전송이_겹쳐도_그_사이_조회된_이전_주문의_승인은_미해소로_남긴다() {
+  void 승인을_조회한_작업이_기록하기_전에는_다른_운영자가_해소할_수_없다() {
     Due due = renewalDue();
     long invoiceId = heldAfterCrash(due);
     AtomicReference<PaymentSendLock.Held> nextSender = new AtomicReference<>();
     duringNextInquiry(
         () -> {
-          inAnotherWorker(this::releaseOrder);
+          inAnotherWorker(() -> assertReleaseRefused("INQUIRY_UNFINISHED"));
           nextSender.set(paymentSendLock.hold(PaymentSendLock.billingInvoice(invoiceId)));
         },
         new PaymentResult(PaymentStatus.SUCCEEDED, "late-payment-key", null));
@@ -944,10 +944,144 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     chargeService.reconcile(invoiceId);
     nextSender.get().close();
 
-    assertThat(unresolvedEntries()).hasSize(1);
+    assertThat(openApprovals()).isEqualTo(1);
+    assertThat(unfinishedInquiries()).isZero();
     makeRetryDue();
     jobService.runRetries(Instant.now());
     assertThat(gateway.charges()).isEmpty();
+  }
+
+  @Test
+  void 두_운영자가_함께_해소할_때_한쪽이_승인을_봤으면_둘_다_해소하지_못한다() {
+    Due due = renewalDue();
+    heldAfterCrash(due);
+    duringNextInquiry(
+        () -> inAnotherWorker(() -> assertReleaseRefused("INQUIRY_UNFINISHED")),
+        new PaymentResult(PaymentStatus.SUCCEEDED, "late-payment-key", null));
+
+    assertReleaseRefused("APPROVAL_FOUND");
+
+    assertThat(openApprovals()).isEqualTo(1);
+    assertThat(unfinishedInquiries()).isZero();
+  }
+
+  @Test
+  void 조회하다_꺼진_기록이_남으면_없음_응답으로는_해소하지_않고_전액_취소가_확인돼야_해소한다() {
+    Due due = renewalDue();
+    long invoiceId = heldAfterCrash(due);
+    String order = orderOf(invoiceId);
+    stopDuringNextInquiry();
+    assertThatThrownBy(this::releaseOrder).isInstanceOf(AssertionError.class);
+
+    assertReleaseRefused("INQUIRY_UNFINISHED");
+    chargeService.reconcileHeldOrders();
+    assertReleaseRefused("INQUIRY_UNFINISHED");
+    assertThat(unfinishedInquiries()).isEqualTo(1);
+
+    gateway.recordCanceledApproval(order, 39_900);
+    chargeService.reconcileHeldOrders();
+    assertThat(unfinishedInquiries()).isZero();
+    releaseOrder();
+    assertThat(unresolvedEntries()).isEmpty();
+  }
+
+  @Test
+  void 해소한_주문을_조회하다_꺼진_기록이_남으면_새_결제를_보내지_않는다() {
+    Due due = renewalDue();
+    long invoiceId = heldAfterCrash(due);
+    String order = orderOf(invoiceId);
+    releaseOrder();
+    stopDuringNextInquiry();
+    assertThatThrownBy(() -> chargeService.charge(invoiceId)).isInstanceOf(AssertionError.class);
+
+    assertThat(errorOf(() -> chargeService.charge(invoiceId)))
+        .isEqualTo(ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
+    assertThat(gateway.charges()).isEmpty();
+
+    gateway.recordCanceledApproval(order, 39_900);
+    chargeService.charge(invoiceId);
+    assertThat(gateway.charges()).hasSize(1);
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("PAID");
+  }
+
+  @Test
+  void 오래_쌓인_미완료_조회는_가장_처음_것만_남겨도_해소를_계속_막는다() {
+    Due due = renewalDue();
+    long invoiceId = heldAfterCrash(due);
+    for (int stopped = 0; stopped < 3; stopped++) {
+      stopDuringNextInquiry();
+      assertThatThrownBy(() -> chargeService.reconcile(invoiceId))
+          .isInstanceOf(AssertionError.class);
+    }
+    jdbcTemplate.update(
+        "UPDATE system_job_run SET started_at = now() - interval '2 hours'"
+            + " WHERE job_name = 'billing-charge-inquiry'");
+
+    chargeService.reconcile(invoiceId);
+
+    assertThat(unfinishedInquiries()).isEqualTo(1);
+    assertReleaseRefused("INQUIRY_UNFINISHED");
+  }
+
+  @Test
+  void 대사가_전액_취소를_읽은_뒤_해소된_주문은_옛_결과로_다시_보류하지_않는다() {
+    Due due = renewalDue();
+    long invoiceId = heldAfterCrash(due);
+    String order = orderOf(invoiceId);
+    jdbcTemplate.update(
+        "UPDATE billing_charge_attempt SET result = 'FAILED', failure_category = 'OTHER',"
+            + " failure_reason = 'NOT_FOUND', resolved_at = now()");
+    jdbcTemplate.update("UPDATE billing_invoice SET status = 'FAILED'");
+    gateway.recordCanceledApproval(order, 39_900);
+    gateway.recordListedTransaction(order, "DONE", 39_900, Instant.now());
+    AtomicInteger lookups = new AtomicInteger();
+    doAnswer(
+            invocation -> {
+              if (lookups.incrementAndGet() == 2) {
+                inAnotherWorker(() -> assertReleaseRefused("INQUIRY_UNFINISHED"));
+                jdbcTemplate.update(
+                    "UPDATE billing_charge_attempt SET failure_reason = ?",
+                    FailureCategories.RELEASED_BY_OPERATOR);
+                jdbcTemplate.update(
+                    "UPDATE billing_reconciliation_entry SET resolved_at = now(),"
+                        + " difference_reason = 'x', resolution_evidence = 'y'");
+              }
+              return invocation.callRealMethod();
+            })
+        .when(gateway)
+        .lookup(any());
+
+    assertThat(dailyReconciliation.run(TimeRules.displayDate(Instant.now()))).isTrue();
+
+    assertThat(lookups.get()).isGreaterThanOrEqualTo(2);
+    assertThat(openApprovals()).isZero();
+    assertThat(ordersOnHold()).isEmpty();
+    assertThat(unfinishedInquiries()).isZero();
+  }
+
+  private void assertReleaseRefused(String reason) {
+    assertThatThrownBy(this::releaseOrder)
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            refused -> assertThat(refused.getDetails()).containsEntry("reason", reason));
+  }
+
+  private void stopDuringNextInquiry() {
+    duringNextInquiry(
+        () -> {
+          throw new AssertionError("프로세스 중단");
+        },
+        null);
+  }
+
+  private long openApprovals() {
+    return count(
+        "SELECT count(*) FROM billing_reconciliation_entry WHERE status = 'PG_ONLY'"
+            + " AND resolved_at IS NULL");
+  }
+
+  private long unfinishedInquiries() {
+    return count("SELECT count(*) FROM system_job_run WHERE job_name = 'billing-charge-inquiry'");
   }
 
   @Test

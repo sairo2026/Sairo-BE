@@ -2,6 +2,8 @@ package com.sairo.be.domain.billing.repository;
 
 import com.sairo.be.domain.billing.service.FailureCategories;
 import com.sairo.be.domain.billing.service.ReconciliationAlertService;
+import com.sairo.be.global.port.PaymentGateway.PaymentResult;
+import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
 import com.sairo.be.global.port.PgEnvironment;
 import com.sairo.be.global.port.PgProvenance;
 import com.sairo.be.global.support.TimeRules;
@@ -14,6 +16,8 @@ import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -56,8 +60,13 @@ public class HeldChargeOrders {
 
   static final String HELD_SUBSCRIPTIONS =
       "SELECT held.subscription_id FROM (" + ORDER_COLUMNS + HELD + ") held";
+  private static final String INQUIRY_JOB = "billing-charge-inquiry";
+  private static final String INQUIRY_KEY = "charge-inquiry:";
+  private static final Set<String> SETTLED_AT_PG = Set.of("CANCELED", "ABORTED", "EXPIRED");
 
   private final JdbcClient jdbcClient;
+
+  public record Inquiry(long id, String orderId) {}
 
   public record Order(
       long attemptId,
@@ -175,6 +184,83 @@ public class HeldChargeOrders {
                 + " AND result = 'FAILED' AND failure_reason = :released)")
         .param("order", orderId)
         .param("released", FailureCategories.RELEASED_BY_OPERATOR)
+        .query(Boolean.class)
+        .single();
+  }
+
+  public Inquiry inquiryStarted(String orderId) {
+    return jdbcClient
+        .sql(
+            """
+            WITH repeated AS (
+                DELETE FROM system_job_run r
+                 WHERE r.job_name = :job AND starts_with(r.idempotency_key, :order)
+                   AND r.started_at < now() - interval '1 hour'
+                   AND EXISTS (SELECT 1 FROM system_job_run first
+                                WHERE first.job_name = :job AND first.id < r.id
+                                  AND starts_with(first.idempotency_key, :order)))
+            INSERT INTO system_job_run (job_name, idempotency_key, status)
+            VALUES (:job, :key, 'RUNNING') RETURNING id
+            """)
+        .param("job", INQUIRY_JOB)
+        .param("order", INQUIRY_KEY + orderId + ":")
+        .param("key", INQUIRY_KEY + orderId + ":" + UUID.randomUUID())
+        .query((row, n) -> new Inquiry(row.getLong("id"), orderId))
+        .single();
+  }
+
+  public void inquiryFinished(Inquiry inquiry) {
+    jdbcClient
+        .sql("DELETE FROM system_job_run WHERE id = :id AND job_name = :job")
+        .param("id", inquiry.id())
+        .param("job", INQUIRY_JOB)
+        .update();
+  }
+
+  public void inquiryFinished(Inquiry inquiry, PaymentResult found) {
+    if (found.status() == PaymentStatus.SUCCEEDED
+        || (found.status() == PaymentStatus.FAILED
+            && found.failureCode() != null
+            && SETTLED_AT_PG.contains(found.failureCode()))) {
+      jdbcClient
+          .sql(
+              """
+              DELETE FROM system_job_run
+               WHERE job_name = :job AND id <= :id AND starts_with(idempotency_key, :order)
+              """)
+          .param("job", INQUIRY_JOB)
+          .param("id", inquiry.id())
+          .param("order", INQUIRY_KEY + inquiry.orderId() + ":")
+          .update();
+      return;
+    }
+    inquiryFinished(inquiry);
+  }
+
+  public boolean hasUnfinishedInquiry(String orderId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM system_job_run
+                 WHERE job_name = :job AND starts_with(idempotency_key, :order))
+            """)
+        .param("job", INQUIRY_JOB)
+        .param("order", INQUIRY_KEY + orderId + ":")
+        .query(Boolean.class)
+        .single();
+  }
+
+  public boolean hasUnfinishedReconciliation() {
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM system_job_run
+                 WHERE job_name = 'billing-reconciliation'
+                   AND (status = 'RUNNING'
+                        OR (status = 'FAILED' AND error_code = 'STALE_RUNNING')))
+            """)
         .query(Boolean.class)
         .single();
   }

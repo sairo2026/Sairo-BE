@@ -1353,6 +1353,82 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void anApprovalSeenByTheOperatorLookupIsKeptEvenWhenTheOrderIsMissingAfterwards() {
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    pay(principal);
+    clock.runFrom(clock.instant().plus(Duration.ofHours(2)));
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    String orderId = paymentGateway.charges().getFirst().orderId();
+    paymentGateway.recordApproval(orderId, "stub-payment-" + orderId, 39_000);
+    assertReleaseRefused("APPROVAL_FOUND", 2);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_reconciliation_entry WHERE status = 'PG_ONLY'"
+                    + " AND pg_order_id = ? AND resolved_at IS NULL",
+                orderId))
+        .isEqualTo(1);
+
+    paymentGateway.forgetOrder(orderId);
+
+    assertReleaseRefused("LOOKUP_UNDETERMINED", 2);
+    assertBusiness(() -> pay(principal), ErrorCode.PAYMENT_VERIFYING);
+    assertThat(paymentGateway.charges()).hasSize(1);
+  }
+
+  @Test
+  void aReleaseWaitsAnHourFromTheLatestMomentTheOrderCouldHaveBeenSent() {
+    Office office = readyToPay();
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    pay(office.principal());
+    Instant attemptedAt =
+        jdbcTemplate
+            .queryForObject("SELECT attempted_at FROM billing_charge_attempt", Timestamp.class)
+            .toInstant();
+    clock.pin(attemptedAt.plus(Duration.ofHours(1)).plusSeconds(30).minusMillis(1));
+    orderMissing();
+    assertReleaseRefused("TOO_SOON");
+
+    clock.pin(attemptedAt.plus(Duration.ofHours(1)).plusSeconds(30));
+    releaseByOperator();
+  }
+
+  @Test
+  void aReleasedOrderCancelledInFullStaysReleasedAfterAFailedDailyLookup() {
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    String orderId = releasedOrder(principal);
+    Instant day = clock.instant();
+    paymentGateway.recordCanceledApproval(orderId, 39_000);
+    paymentGateway.resolve(orderId, PaymentStatus.VERIFYING);
+    clock.runFrom(day.plus(Duration.ofDays(1)));
+    assertThat(reconciliation.run(TimeRules.displayDate(day))).isTrue();
+    assertThat(count(UNRESOLVED_ENTRIES)).isEqualTo(1);
+
+    paymentGateway.recordCanceledApproval(orderId, 39_000);
+    clock.runFrom(day.plus(Duration.ofDays(2)));
+    assertThat(reconciliation.run(TimeRules.displayDate(day.plus(Duration.ofDays(1))))).isTrue();
+
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_reconciliation_entry WHERE status = 'PG_ONLY'"
+                    + " AND pg_order_id = ?",
+                orderId))
+        .isZero();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM billing_reconciliation_entry WHERE pg_order_id = ?"
+                    + " ORDER BY id DESC LIMIT 1",
+                String.class,
+                orderId))
+        .isEqualTo("MATCHED");
+    pay(principal);
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    assertThat(paymentGateway.charges()).hasSize(2);
+  }
+
+  @Test
   void anApprovalFoundAgainAfterItsEntryWasResolvedIsRecordedAgainAndBlocksTheNextOrder() {
     Office office = readyToPay();
     StaffPrincipal principal = office.principal();
@@ -1739,10 +1815,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
       assertThat(stoppedMails(mails)).hasSize(1);
       mails.clear();
     }
-    jdbcTemplate.update(
-        "UPDATE subscription SET status = 'ENDED', ended_at = ? WHERE id = ?",
-        Timestamp.from(clock.instant()),
-        office.subscriptionId());
+    end(office);
 
     alerts.scan(clock.instant());
     alerts.scan(clock.instant());
@@ -2088,7 +2161,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertStillHeld(principal, 1);
     String orderId = paymentGateway.charges().getFirst().orderId();
     paymentGateway.recordApproval(orderId, "stub-payment-" + orderId, 39_000);
-    assertReleaseRefused("APPROVAL_FOUND");
+    assertReleaseRefused("APPROVAL_FOUND", 2);
 
     assertThat(chargeService.reconcile(onlyInvoice())).isPresent();
     assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
@@ -2244,7 +2317,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
 
   private void releaseByOperator() {
     List<Long> open = jdbcTemplate.queryForList(UNRESOLVED_ENTRY_IDS, Long.class);
-    assertThat(open).hasSize(1);
+    assertThat(open).isNotEmpty();
     opsBilling.resolve(
         operatorId,
         open.getFirst(),
@@ -2253,6 +2326,10 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   }
 
   private void assertReleaseRefused(String reason) {
+    assertReleaseRefused(reason, 1);
+  }
+
+  private void assertReleaseRefused(String reason, int openEntries) {
     assertThatThrownBy(this::releaseByOperator)
         .isInstanceOfSatisfying(
             BusinessException.class,
@@ -2260,7 +2337,7 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
               assertThat(refused.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_VERIFYING);
               assertThat(refused.getDetails()).containsEntry("reason", reason);
             });
-    assertThat(count(UNRESOLVED_ENTRIES)).isEqualTo(1);
+    assertThat(count(UNRESOLVED_ENTRIES)).isEqualTo(openEntries);
   }
 
   private long onlyInvoice() {
