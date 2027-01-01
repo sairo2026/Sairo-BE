@@ -84,6 +84,11 @@ public class ContractDues {
       " "
           + """
           CROSS JOIN LATERAL (
+            SELECT CASE WHEN c.imported THEN GREATEST(CAST(:from AS date),
+                CAST(c.created_at AT TIME ZONE 'Asia/Seoul' AS date))
+              ELSE CAST(:from AS date) END AS since
+          ) opening
+          CROSS JOIN LATERAL (
            SELECT count(*) FILTER (WHERE i.kind = 'BALANCE') AS balances,
              count(*) FILTER (WHERE i.kind = 'BALANCE' AND i.unpaid) AS unpaid_balances,
              count(*) FILTER (WHERE i.kind = 'BALANCE' AND i.current) AS current_balances,
@@ -117,8 +122,8 @@ public class ContractDues {
            FROM (
              SELECT s.installment_type AS kind, s.sequence_no, s.scheduled_date, s.created_at,
                s.scheduled_date IS NOT NULL AS dated,
-               COALESCE(s.scheduled_date >= CAST(:from AS date), false) AS current,
-               COALESCE(s.scheduled_date < CAST(:from AS date), false) AS passed,
+               COALESCE(s.scheduled_date >= opening.since, false) AS current,
+               COALESCE(s.scheduled_date < opening.since, false) AS passed,
                s.scheduled_amount >\
           """
           + PAID
@@ -151,7 +156,7 @@ public class ContractDues {
                 CASE WHEN base.reopened THEN pay.last_balance_date END) AS balance_date,
               CASE WHEN pay.interims = 0 THEN 'NONE'
                 WHEN pay.due_interims > 0 THEN
-                  CASE WHEN pay.interim_date >= CAST(:from AS date) THEN 'OPEN' ELSE 'NONE' END
+                  CASE WHEN pay.interim_date >= opening.since THEN 'OPEN' ELSE 'NONE' END
                 WHEN pay.unpaid_interims = 0 OR pay.current_interims > 0 THEN 'DONE'
                 ELSE 'SKIPPED' END AS interim_state
           ) money
@@ -161,12 +166,9 @@ public class ContractDues {
                 WHEN pay.balance_date IS NULL AND pay.current_balances > 0
                   AND pay.due_balances = 0 AND NOT base.reopened THEN 'DONE'
                 WHEN money.balance_date IS NULL THEN 'NONE'
-                WHEN money.balance_date >= CAST(:from AS date) THEN 'OPEN'
+                WHEN money.balance_date >= opening.since THEN 'OPEN'
                 ELSE 'SKIPPED' END AS balance_state,
               money.balance_date,
-              c.imported IS NOT TRUE OR pay.balance_date IS NOT NULL OR COALESCE(
-                CAST(c.created_at AT TIME ZONE 'Asia/Seoul' AS date) <= money.balance_date, true)
-                AS balance_creatable,
               CASE WHEN base.active THEN money.interim_state ELSE 'NONE' END AS interim_state,
               pay.interim_date,
               pay.interim_sequence,
@@ -179,14 +181,17 @@ public class ContractDues {
                   AND CAST(c.created_at AT TIME ZONE 'Asia/Seoul' AS date) <= base.move_in_date),
                 false) AS move_in_creatable,
               money.balance_open,
-              COALESCE(pay.balance_date, pay.passed_balance_date, c.balance_due_date,
+              COALESCE(pay.balance_date,
+                CASE WHEN c.balance_due_date >= opening.since
+                    AND NOT (pay.current_balances > 0 AND pay.due_balances = 0)
+                  THEN c.balance_due_date END, pay.passed_balance_date, c.balance_due_date,
                 pay.last_balance_date) AS shown_balance_date
           ) step
           """;
 
   public static final String COLUMNS =
       "step.balance_open, step.shown_balance_date, step.balance_state, step.balance_date,"
-          + " step.balance_creatable, pay.balance_sequence, pay.balance_created_at,"
+          + " pay.balance_sequence, pay.balance_created_at,"
           + " step.interim_state, step.interim_date, step.interim_sequence, pay.interim_created_at,"
           + " step.move_in_state, step.move_in_date, step.move_in_creatable";
 
@@ -217,7 +222,7 @@ public class ContractDues {
             "balance",
             rs.getObject("balance_sequence", Integer.class),
             instant(rs, "balance_created_at"),
-            rs.getBoolean("balance_creatable")),
+            true),
         step(
             rs,
             "interim",

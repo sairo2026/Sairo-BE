@@ -170,4 +170,17 @@ class ContractScheduleActivationIntegrationTest extends ContractIntegrationTestB
         .containsEntry("status", "TODO")
         .containsEntry("due_date", Date.valueOf(passed));
   }
+
+  @Test
+  void 켜기_전_회차만_미지급이면_일정도_업무와_같은_계약_잔금일을_보여_준다() throws Exception {
+    long id = createJeonse(property, today().plusDays(10), today().plusYears(2));
+    schedule(id, "BALANCE", 1, today().minusDays(5), 50_000_000);
+
+    assertThat(task("CONTRACT_BALANCE", id))
+        .containsEntry("status", "TODO")
+        .containsEntry("due_date", Date.valueOf(today().plusDays(10)));
+    assertThat(planned(id, "BALANCE").get("dueDate").asString())
+        .isEqualTo(today().plusDays(10).toString());
+    assertThat(planned(id, "BALANCE").get("state").asString()).isEqualTo("UPCOMING");
+  }
 }

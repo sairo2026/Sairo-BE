@@ -892,4 +892,36 @@ class ContractScheduleFollowupIntegrationTest extends ContractIntegrationTestBas
     assertThat(task("CONTRACT_" + type, id)).containsEntry("status", "TODO");
     assertThat(taskDate("CONTRACT_" + type, id)).isEqualTo(today().plusDays(10));
   }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"INTERIM", "BALANCE"})
+  void 가져온_계약은_가져오기_전에_지난_회차로_업무를_만들지_않고_다음_회차를_따른다(String type) throws Exception {
+    long id =
+        create(property, sale(ownerMembership, today(), ""), ownerCookie)
+            .get("contractId")
+            .longValue();
+    jdbcTemplate.update("UPDATE contract SET imported = true WHERE id = ?", id);
+
+    schedule(id, type, 1, today().minusDays(3), 50_000_000);
+    followupService.createExtendedDue();
+    assertThat(task("CONTRACT_" + type, id)).isNull();
+
+    schedule(id, type, 2, today().plusDays(9), 40_000_000);
+    followupService.createExtendedDue();
+    assertThat(task("CONTRACT_" + type, id)).containsEntry("status", "TODO");
+    assertThat(taskDate("CONTRACT_" + type, id)).isEqualTo(today().plusDays(9));
+  }
+
+  @Test
+  void 직접_등록한_계약의_지난_회차는_업무로_남긴다() throws Exception {
+    long id =
+        create(property, sale(ownerMembership, today(), ""), ownerCookie)
+            .get("contractId")
+            .longValue();
+
+    schedule(id, "BALANCE", 1, today().minusDays(3), 50_000_000);
+
+    assertThat(task("CONTRACT_BALANCE", id)).containsEntry("status", "TODO");
+    assertThat(taskDate("CONTRACT_BALANCE", id)).isEqualTo(today().minusDays(3));
+  }
 }
