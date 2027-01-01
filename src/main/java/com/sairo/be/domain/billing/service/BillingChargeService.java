@@ -226,14 +226,10 @@ public class BillingChargeService {
     if (check.refusal() != null) {
       throw unsent(invoiceId, prepared, check.refusal());
     }
-    Instant sendingAt = clock.instant();
-    if (!sendingAt.isBefore(check.attemptedAt().plus(SEND_WITHIN))) {
-      log.warn("만든 지 오래된 결제 시도라 승인 요청을 보내지 않습니다. invoiceId={} reason=stale_attempt", invoiceId);
-      throw unsent(invoiceId, prepared, ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
-    }
-    if (check.reconsentRequiredAt() != null && !sendingAt.isBefore(check.reconsentRequiredAt())) {
-      log.warn("최종 검사 뒤 재동의가 필요한 약관이 시행돼 승인 요청을 보내지 않습니다. invoiceId={}", invoiceId);
-      throw unsent(invoiceId, prepared, ErrorCode.PAYMENT_METHOD_REQUIRED);
+    Optional<ErrorCode> tooLate =
+        tooLateToSend(invoiceId, check.attemptedAt(), check.reconsentRequiredAt());
+    if (tooLate.isPresent()) {
+      throw unsent(invoiceId, prepared, tooLate.get());
     }
     PaymentResult result;
     try {
@@ -278,6 +274,20 @@ public class BillingChargeService {
     }
   }
 
+  private Optional<ErrorCode> tooLateToSend(
+      Long invoiceId, Instant attemptedAt, Instant reconsentRequiredAt) {
+    Instant now = clock.instant();
+    if (!now.isBefore(attemptedAt.plus(SEND_WITHIN))) {
+      log.warn("만든 지 오래된 결제 시도라 승인 요청을 보내지 않습니다. invoiceId={} reason=stale_attempt", invoiceId);
+      return Optional.of(ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
+    }
+    if (reconsentRequiredAt != null && !now.isBefore(reconsentRequiredAt)) {
+      log.warn("재동의가 필요한 약관이 시행돼 승인 요청을 보내지 않습니다. invoiceId={}", invoiceId);
+      return Optional.of(ErrorCode.PAYMENT_METHOD_REQUIRED);
+    }
+    return Optional.empty();
+  }
+
   private FinalCheck finalCheck(Long invoiceId, Prepared prepared) {
     Long subscriptionId = lockSubscriptionOf(invoiceId);
     BillingChargeAttempt attempt = attemptRepository.findById(prepared.attemptId()).orElseThrow();
@@ -320,6 +330,11 @@ public class BillingChargeService {
       log.warn("결제 시도를 만든 뒤 카드가 바뀌거나 삭제돼 승인 요청을 보내지 않습니다. invoiceId={}", invoiceId);
       return FinalCheck.refused(
           prepared.scheduled() ? ErrorCode.PAYMENT_VERIFYING : ErrorCode.PAYMENT_METHOD_REQUIRED);
+    }
+    Optional<ErrorCode> tooLate =
+        tooLateToSend(invoiceId, attempt.getAttemptedAt(), reconsentRequiredAt);
+    if (tooLate.isPresent()) {
+      return FinalCheck.refused(tooLate.get());
     }
     attempt.allowSending();
     return new FinalCheck(attempt.getAttemptedAt(), reconsentRequiredAt, null);
@@ -377,10 +392,12 @@ public class BillingChargeService {
       BillingInvoice invoice,
       BillingChargeAttempt attempt,
       BeforeSend before) {
-    if (!heldOrders.openEntryIds(attempt.getPgOrderId()).isEmpty()) {
+    if (hasRecordedApproval(attempt)) {
       return false;
     }
-    attempt.markFailed(null, FailureCategories.NOT_SENT, clock.instant());
+    Instant now = clock.instant();
+    heldOrders.closeOpen(attempt.getPgOrderId(), "결과를 모르는 결제로 보류했음", "승인 요청을 보내지 않은 기록 확인", now);
+    attempt.markFailed(null, FailureCategories.NOT_SENT, now);
     Instant endedAt = endedAt(subscriptionRepository.findById(subscriptionId).orElseThrow());
     if (endedAt != null && !endedAt.equals(before.endedAt())) {
       invoice.markCancelled();
@@ -462,7 +479,8 @@ public class BillingChargeService {
         transactionTemplate.executeWithoutResult(
             status -> {
               advisoryLock.lockForTransaction("billing:subscription:" + order.subscriptionId());
-              if (heldOrders.byOrder(order.orderId()).isPresent()) {
+              if (heldOrders.byOrder(order.orderId()).isPresent()
+                  && !isMarkedNeverSent(order.attemptId())) {
                 heldOrders.open(
                     order.orderId(),
                     order.invoiceId(),
@@ -473,6 +491,14 @@ public class BillingChargeService {
             });
       }
     }
+  }
+
+  private boolean isMarkedNeverSent(long attemptId) {
+    return attemptRepository
+        .findById(attemptId)
+        .map(BillingChargeAttempt::getFailureReason)
+        .flatMap(BeforeSend::read)
+        .isPresent();
   }
 
   private void hold(BillingInvoice invoice, BillingChargeAttempt attempt) {
@@ -499,6 +525,7 @@ public class BillingChargeService {
     if (attempt == null
         || attempt.getResult() != AttemptResult.PROCESSING
         || attempt.getAttemptedAt().isAfter(threshold)
+        || BeforeSend.read(attempt.getFailureReason()).isPresent()
         || !senderFinished(invoiceId)) {
       return false;
     }

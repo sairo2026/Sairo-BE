@@ -946,6 +946,106 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     assertThat(subscriptionStatus(due)).isEqualTo("ACTIVE");
   }
 
+  private long savedButNeverSent(Due due, boolean seenByPreviousServer) {
+    long invoiceId = invoice(due, "UNBILLED");
+    stopRightAfterTheAttemptIsSaved();
+    assertThatThrownBy(() -> chargeService.chargeScheduledRenewal(invoiceId))
+        .isInstanceOf(AssertionError.class);
+    if (seenByPreviousServer) {
+      jdbcTemplate.update("UPDATE billing_charge_attempt SET result = 'VERIFYING'");
+      jdbcTemplate.update("UPDATE billing_invoice SET status = 'VERIFYING'");
+    }
+    ageAttempts(Duration.ofMinutes(20));
+    return invoiceId;
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void 회수하는_도중에_보내던_작업자의_잠금이_풀려도_보내지_않은_시도를_보류하지_않고_다음_회차에_닫는다(boolean seenByPreviousServer) {
+    Due due = renewalDue();
+    long invoiceId = savedButNeverSent(due, seenByPreviousServer);
+    AtomicReference<PaymentSendLock.Held> sender =
+        new AtomicReference<>(paymentSendLock.hold(PaymentSendLock.billingInvoice(invoiceId)));
+    AtomicInteger reads = new AtomicInteger();
+    doAnswer(
+            invocation -> {
+              if (reads.incrementAndGet() == 2) {
+                sender.getAndSet(null).close();
+              }
+              return invocation.callRealMethod();
+            })
+        .when(billingQueries)
+        .findInvoiceSubscriptionId(anyLong());
+
+    jobService.recoverInterruptedCharges(Instant.now());
+
+    assertThat(reads.get()).isEqualTo(seenByPreviousServer ? 1 : 2);
+    assertThat(invoiceStatus(invoiceId))
+        .isEqualTo(seenByPreviousServer ? "VERIFYING" : "PROCESSING");
+    assertThat(unresolvedEntries()).isEmpty();
+    if (sender.get() != null) {
+      sender.get().close();
+    }
+    jobService.recoverInterruptedCharges(Instant.now());
+    assertClosedUnsentAndChargedOnceLater(invoiceId);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void 이미_보류한_시도도_보내지_않은_기록이_있으면_풀되_승인_기록이_있으면_그대로_막는다(boolean approved) {
+    Due due = renewalDue();
+    long invoiceId = savedButNeverSent(due, true);
+    jdbcTemplate.update(
+        "INSERT INTO billing_reconciliation_entry (business_date, source_type, pg_order_id,"
+            + " invoice_id, office_id, internal_amount, pg_amount, status)"
+            + " VALUES (current_date, 'PG_QUERY', ?, ?, ?, 39900, ?, ?)",
+        orderOf(invoiceId),
+        invoiceId,
+        due.officeId(),
+        approved ? 39_900L : null,
+        approved ? "PG_ONLY" : "VERIFYING");
+
+    jobService.recoverInterruptedCharges(Instant.now());
+
+    if (!approved) {
+      assertClosedUnsentAndChargedOnceLater(invoiceId);
+      return;
+    }
+    assertThat(unresolvedEntries()).hasSize(1);
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("VERIFYING");
+    assertThat(errorOf(() -> chargeService.charge(invoiceId)))
+        .isEqualTo(ErrorCode.PAYMENT_VERIFYING);
+    assertThat(gateway.charges()).isEmpty();
+  }
+
+  @Test
+  void 마지막_확인_전에_전송_시간이_지나고_닫지도_못하면_보내지_않은_기록이_남아_회수_작업이_닫는다() {
+    Due due = renewalDue();
+    long invoiceId = invoice(due, "UNBILLED");
+    AtomicInteger reads = new AtomicInteger();
+    doAnswer(
+            invocation -> {
+              int read = reads.incrementAndGet();
+              if (read == 2) {
+                afterCommitOfCurrentTransaction(() -> ageAttempts(Duration.ofMinutes(1)));
+              }
+              if (read == 4) {
+                throw new IllegalStateException("닫는 기록 실패");
+              }
+              return invocation.callRealMethod();
+            })
+        .when(billingQueries)
+        .findInvoiceSubscriptionId(anyLong());
+
+    assertThat(errorOf(() -> chargeService.chargeScheduledRenewal(invoiceId)))
+        .isEqualTo(ErrorCode.PAYMENT_VERIFYING);
+
+    assertThat(text("SELECT result || ' ' || failure_reason FROM billing_charge_attempt"))
+        .startsWith("PROCESSING " + BeforeSend.MARK);
+    jobService.recoverInterruptedCharges(Instant.now().plus(Duration.ofMinutes(20)));
+    assertClosedUnsentAndChargedOnceLater(invoiceId);
+  }
+
   @Test
   void 첫_결제_시도를_저장한_직후_서버가_꺼져도_회수된_뒤_다시_결제할_수_있다() {
     Due due = due(seed -> seed.status("PRE_PAYMENT").prePaymentSince(daysFromNow(-2)));
