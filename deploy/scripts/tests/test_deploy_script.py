@@ -2578,6 +2578,16 @@ class DeployScriptTests(unittest.TestCase):
     def reloads(self):
         return [line for line in self.docker_lines() if line == "NGINX reload"]
 
+    def reloads_around_starts(self):
+        """Counts nginx reloads before the first started instance, and after each one."""
+        counts = [0]
+        for line in self.docker_lines():
+            if line == "NGINX reload":
+                counts[-1] += 1
+            elif " up -d " in line and not line.startswith("NGINX"):
+                counts.append(0)
+        return counts
+
     def test_first_deploy_points_nginx_at_the_managed_upstream_and_keeps_other_proxies(self):
         self.write_app_conf()
         self.set_healthy(NEW_TAG)
@@ -5081,26 +5091,29 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("both are switched together", result.stdout)
                 self.assertEqual(self.started(), ["api-ops-alt", "api-alt"])
-                self.assertEqual(len(self.reloads()), 1)
+                self.assertEqual(self.reloads_around_starts(), [1, 0, 1])
                 self.assertEqual(self.upstream_port(), "8081")
                 self.assertIn("127.0.0.1:8083 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
                 self.assertFalse((self.deploy_dir / "earlier-good-pair").exists())
                 self.assertEqual(self.read("last-good-tag"), NEW_TAG)
 
-    def test_missing_routed_instance_keeps_the_route_when_the_new_member_fails(self):
-        self.split_ready()
-        (self.stub / "running-api").unlink()
-        (self.stub / "not-ready").write_text("8081", encoding="utf-8")
+    def test_missing_routed_instance_keeps_the_route_when_the_joint_switch_fails(self):
+        for failure, value, reloads in (("not-ready", "8081", [1, 0, 0]), ("stale-route", "127.0.0.1:8081", [1, 0, 2])):
+            with self.subTest(failure=failure):
+                self.reset_run_state()
+                self.split_ready()
+                (self.stub / "running-api").unlink()
+                (self.stub / failure).write_text(value, encoding="utf-8")
 
-        result = self.run_deploy()
+                result = self.run_deploy()
 
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual(self.reloads(), [])
-        self.assertEqual(self.stopped(), [["api-alt"], ["api-ops-alt"]])
-        self.assertTrue((self.stub / "running-api-ops").is_file())
-        self.assertEqual(self.upstream_port(), "8080")
-        self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
-        self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(self.reloads_around_starts(), reloads)
+                self.assertEqual(self.stopped(), [["api-alt"], ["api-ops-alt"]])
+                self.assertTrue((self.stub / "running-api-ops").is_file())
+                self.assertEqual(self.upstream_port(), "8080")
+                self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+                self.assertEqual(self.read("last-good-tag"), OLD_TAG)
 
     def test_routed_pair_is_checked_again_after_the_waits_before_migration(self):
         changes = {
@@ -5178,7 +5191,7 @@ class DeployScriptTests(unittest.TestCase):
 
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("less than 210s left in the production change window", result.stderr)
-                self.assertEqual(self.reloads(), [])
+                self.assertEqual(self.reloads_around_starts(), [1, 0])
                 self.assertEqual(self.upstream_port(), "8080")
                 self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
 
@@ -5690,7 +5703,9 @@ class DeployScriptTests(unittest.TestCase):
 
     def test_silent_previous_operator_never_gets_the_route_back(self):
         self.split_ready()
-        (self.stub / "probe-fail").write_text("8082", encoding="utf-8")
+        (self.stub / "payment-changes").write_text(
+            'if grep -q 8083 "${SAIRO_NGINX_DIR}/conf.d/sairo-api-route.conf"; then echo 8082 > "${STUB_DIR}/probe-fail"; fi\n',
+            encoding="utf-8", newline="\n")
         (self.stub / "stale-route").write_text("127.0.0.1:8081", encoding="utf-8")
 
         result = self.run_deploy()
