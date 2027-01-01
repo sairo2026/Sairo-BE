@@ -22,6 +22,7 @@ import com.sairo.be.domain.migration.service.PropertyManagerLinker;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.settlement.repository.SettlementMetricRepository;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.stub.InMemoryObjectStorage;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.TimeRules;
@@ -52,6 +53,8 @@ import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.util.AopTestUtils;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
@@ -66,6 +69,7 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
   @MockitoSpyBean private SettlementMetricRepository metrics;
   @Autowired private OfficeMembershipLock officeLock;
   @Autowired private ImportPermissions permissions;
+  @Autowired private InMemoryObjectStorage storage;
   @Autowired private TransactionTemplate transactions;
 
   private List<Long> properties(Cookie cookie, int count) throws Exception {
@@ -742,5 +746,125 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
     assertThat(count("import_row_result")).isEqualTo(2);
     assertThat(view.get("files").get(0).get("batch").get("succeededCount").asInt()).isEqualTo(1);
     assertThat(view.get("summary").get("succeededRows").asInt()).isEqualTo(1);
+  }
+
+  private String startUpload(Cookie cookie, byte[] content) throws Exception {
+    return "/api/import-uploads/"
+        + AuthFlowSupport.json(
+                mockMvc
+                    .perform(
+                        jsonPostAs(
+                            "/api/import-uploads",
+                            "{\"fileName\":\"고객.csv\",\"size\":"
+                                + content.length
+                                + ",\"sha256\":\""
+                                + HmacSupport.sha256Hex(content)
+                                + "\",\"targetType\":\"CUSTOMER\"}",
+                            cookie))
+                    .andExpect(status().isCreated())
+                    .andReturn())
+            .get("uploadId")
+            .longValue();
+  }
+
+  private ResultActions sendPart(Cookie cookie, String url, byte[] content) throws Exception {
+    return mockMvc.perform(
+        put(url + "/parts/0")
+            .contentType(MediaType.APPLICATION_OCTET_STREAM)
+            .content(content)
+            .cookie(cookie)
+            .cookie(new Cookie("XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE))
+            .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE));
+  }
+
+  @Test
+  void 조각을_저장한_뒤_응답만_실패하면_파일을_지우지_않고_다시_보내면_이어서_끝낸다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    byte[] content = customerCsv("C-1,가람,,,");
+    String url = startUpload(cookie, content);
+    AtomicInteger saved = new AtomicInteger();
+    ImportUploadRepository target = AopTestUtils.getUltimateTargetObject(uploadRows);
+    doAnswer(
+            invocation -> {
+              Object result = invocation.callRealMethod();
+              if (saved.incrementAndGet() == 1) {
+                TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                      @Override
+                      public void afterCommit() {
+                        throw new IllegalStateException("response lost");
+                      }
+                    });
+              }
+              return result;
+            })
+        .when(target)
+        .insertPart(anyLong(), any(), any());
+
+    sendPart(cookie, url, content).andExpect(status().is5xxServerError());
+
+    String key =
+        jdbcTemplate.queryForObject("SELECT object_key FROM import_upload_part", String.class);
+    assertThat(storage.find(key)).isPresent();
+    sendPart(cookie, url, content).andExpect(status().isNoContent());
+    mockMvc.perform(jsonPostAs(url + "/complete", "", cookie)).andExpect(status().isOk());
+    mockMvc
+        .perform(authedGet(url, cookie))
+        .andExpect(jsonPath("$.status").value("COMPLETED"))
+        .andExpect(jsonPath("$.createdRows").value(1));
+    assertThat(saved).hasValue(1);
+  }
+
+  @Test
+  void 확정하는_순간_연결이_끊기면_만든_파일을_지우지_않고_다시_시작하면_한_번만_등록한다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    byte[] content = customerCsv("C-1,가람,,,");
+    String url = startUpload(cookie, content);
+    sendPart(cookie, url, content).andExpect(status().isNoContent());
+    List<String> staged = new ArrayList<>();
+    ImportUploadRepository target = AopTestUtils.getUltimateTargetObject(uploadRows);
+    doAnswer(
+            invocation -> {
+              Object result = invocation.callRealMethod();
+              if (staged.isEmpty()) {
+                TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                      @Override
+                      public void beforeCommit(boolean readOnly) {
+                        staged.add(
+                            jdbcTemplate.queryForObject(
+                                "SELECT file_object_key FROM import_batch", String.class));
+                        Integer backend =
+                            jdbcTemplate.queryForObject("SELECT pg_backend_pid()", Integer.class);
+                        assertThat(
+                                CompletableFuture.supplyAsync(
+                                        () ->
+                                            jdbcTemplate.queryForObject(
+                                                "SELECT pg_terminate_backend(?, 5000)",
+                                                Boolean.class,
+                                                backend))
+                                    .join())
+                            .isTrue();
+                      }
+                    });
+              }
+              return result;
+            })
+        .when(target)
+        .advance(anyLong(), anyInt(), anyInt(), anyInt(), any());
+
+    mockMvc.perform(jsonPostAs(url + "/complete", "", cookie)).andExpect(status().isOk());
+
+    mockMvc
+        .perform(authedGet(url, cookie))
+        .andExpect(jsonPath("$.status").value("FAILED"))
+        .andExpect(jsonPath("$.failureCode").value("INTERNAL_ERROR"))
+        .andExpect(jsonPath("$.retryable").value(true));
+    assertThat(staged).hasSize(1);
+    assertThat(storage.find(staged.getFirst())).isPresent();
+    assertThat(count("import_batch")).isZero();
+    mockMvc.perform(jsonPostAs(url + "/complete", "", cookie)).andExpect(status().isOk());
+    mockMvc.perform(authedGet(url, cookie)).andExpect(jsonPath("$.status").value("COMPLETED"));
+    assertThat(count("import_batch")).isOne();
   }
 }
