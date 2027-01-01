@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-deployed_sha=cbdd0097a399d8fe2ec36217a56aca17311d6646
+deployed_sha=2833be961d156e07a15eb580633f1f573deffb6d
 runtime_sha="$(git -C runtime-app rev-parse HEAD)"
 depth=()
 if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then depth=(--depth=2); fi
