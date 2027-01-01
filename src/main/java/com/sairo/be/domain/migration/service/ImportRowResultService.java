@@ -395,7 +395,6 @@ public class ImportRowResultService {
           linkRepository
               .findByOfficeIdAndSourceSystemAndSourceTypeAndSourceId(
                   batch.getOfficeId(), data.mapping().getSourceSystem(), type, linkSourceId)
-              .filter(link -> batch.getId().equals(link.getBatchId()))
               .map(link -> link.getTargetEntityId())
               .orElse(null);
     }
