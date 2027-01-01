@@ -65,6 +65,7 @@ public class MembershipDecisionService {
   private final String frontendBaseUrl;
   private final InternalTestOfficeMembers internalTestOffices;
   private final InvitationPrivacy invitationPrivacy;
+  private final CoOwnerAccess coOwners;
   private final boolean resultNoticeEnabled;
 
   public MembershipDecisionService(
@@ -84,6 +85,7 @@ public class MembershipDecisionService {
       OfficeWriteRestriction writeRestriction,
       InternalTestOfficeMembers internalTestOffices,
       InvitationPrivacy invitationPrivacy,
+      CoOwnerAccess coOwners,
       @Value("${app.frontend-base-url:http://localhost:3000}") String frontendBaseUrl,
       @Value("${sairo.membership.result-notice.enabled:false}") boolean resultNoticeEnabled) {
     this.resultNoticeEnabled = resultNoticeEnabled;
@@ -103,6 +105,7 @@ public class MembershipDecisionService {
     this.workHandoverService = workHandoverService;
     this.writeRestriction = writeRestriction;
     this.internalTestOffices = internalTestOffices;
+    this.coOwners = coOwners;
     this.frontendBaseUrl = frontendBaseUrl;
   }
 
@@ -125,7 +128,7 @@ public class MembershipDecisionService {
       LegalNoticeConfirmationInput legalNoticeConfirmation) {
     MemberLegalIdentity legalIdentity = LegalIdentityRules.parseApprovalStatus(legalStatus);
     boolean declaredAssistant = legalIdentity == MemberLegalIdentity.ASSISTANT;
-    lockForOwner(owner);
+    lockForManager(owner);
     advisoryLock.lockForTransaction("membership-quota:" + owner.officeId());
     advisoryLock.lockSharedForTransaction("billing:internal-test-office:" + owner.officeId());
     Row row = lockInOffice(owner, membershipId);
@@ -194,7 +197,7 @@ public class MembershipDecisionService {
 
   @Transactional
   public MembershipResultResponse reject(StaffPrincipal owner, Long membershipId, String reason) {
-    lockForOwner(owner);
+    lockForManager(owner);
     Row row = lockInOffice(owner, membershipId);
     Instant now = clock.instant();
     requireDecidable(row, now);
@@ -218,7 +221,7 @@ public class MembershipDecisionService {
   @Transactional
   public MembershipInvitationResponse invite(
       StaffPrincipal owner, MembershipInviteRequest request) {
-    lockForOwner(owner);
+    lockForManager(owner);
     requireWritable(owner);
     OfficeMembershipRole role = MembershipRules.invitedRole(request.role());
     advisoryLock.lockSharedForTransaction("billing:internal-test-office:" + owner.officeId());
@@ -286,9 +289,9 @@ public class MembershipDecisionService {
                     + "상대방에게 사무소를 검색해 참여를 요청해 달라고 알려 주세요.")));
   }
 
-  private void lockForOwner(StaffPrincipal owner) {
+  private void lockForManager(StaffPrincipal owner) {
     officeLock.lockExclusive(owner.officeId());
-    MembershipRules.requireApprovedOwner(owner, repository.find(owner.membershipId()).orElse(null));
+    coOwners.requireStaffManager(owner, repository.find(owner.membershipId()).orElse(null));
   }
 
   private void requireWritable(StaffPrincipal owner) {
@@ -299,7 +302,7 @@ public class MembershipDecisionService {
 
   @Transactional
   public MembershipResultResponse cancelInvitation(StaffPrincipal owner, Long membershipId) {
-    lockForOwner(owner);
+    lockForManager(owner);
     Row row = lockInOffice(owner, membershipId);
     requireInvitePending(row);
     cancelInvitation(owner, row, clock.instant());
@@ -322,7 +325,7 @@ public class MembershipDecisionService {
 
   @Transactional
   public MembershipInvitationResponse resendInvitation(StaffPrincipal owner, Long membershipId) {
-    lockForOwner(owner);
+    lockForManager(owner);
     requireWritable(owner);
     advisoryLock.lockSharedForTransaction("billing:internal-test-office:" + owner.officeId());
     Row row = lockInOffice(owner, membershipId);
@@ -450,11 +453,14 @@ public class MembershipDecisionService {
   }
 
   private Row lockInOffice(StaffPrincipal owner, Long membershipId) {
-    return repository
-        .lock(membershipId)
-        .filter(found -> found.officeId() == owner.officeId())
-        .filter(invitationPrivacy::visible)
-        .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    Row row =
+        repository
+            .lock(membershipId)
+            .filter(found -> found.officeId() == owner.officeId())
+            .filter(invitationPrivacy::visible)
+            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+    coOwners.requireManageable(owner, membershipId);
+    return row;
   }
 
   private void requireDecidable(Row row, Instant now) {

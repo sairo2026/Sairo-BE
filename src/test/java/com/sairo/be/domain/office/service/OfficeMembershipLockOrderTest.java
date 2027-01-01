@@ -15,6 +15,7 @@ import com.sairo.be.domain.legal.service.LegalNoticeService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.entity.OfficeMembershipStatus;
 import com.sairo.be.domain.office.repository.MembershipRecordRepository;
+import com.sairo.be.domain.office.repository.OfficeCoOwnerRepository;
 import com.sairo.be.domain.office.repository.OfficeMembershipHistoryRepository;
 import com.sairo.be.domain.office.repository.OwnerTransferRepository;
 import com.sairo.be.global.error.BusinessException;
@@ -122,7 +123,8 @@ class OfficeMembershipLockOrderTest {
         mock(MemberDevicePurge.class),
         new InvitationPrivacy(false),
         jdbcClient,
-        CLOCK);
+        CLOCK,
+        new CoOwnerAccess(mock(OfficeCoOwnerRepository.class), false));
   }
 
   @Test
@@ -194,6 +196,7 @@ class OfficeMembershipLockOrderTest {
             mock(OfficeWriteRestriction.class),
             mock(InternalTestOfficeMembers.class),
             new InvitationPrivacy(false),
+            new CoOwnerAccess(mock(OfficeCoOwnerRepository.class), false),
             "http://localhost",
             false);
     when(repository.lock(TARGET)).thenReturn(Optional.empty());
@@ -217,7 +220,8 @@ class OfficeMembershipLockOrderTest {
             jdbcClient,
             publisher,
             mock(OwnerTransferHooks.class),
-            CLOCK);
+            CLOCK,
+            new CoOwnerAccess(mock(OfficeCoOwnerRepository.class), false));
     catchThrowable(
         () ->
             service.create(
@@ -248,7 +252,8 @@ class OfficeMembershipLockOrderTest {
             jdbcClient,
             publisher,
             mock(OwnerTransferHooks.class),
-            CLOCK);
+            CLOCK,
+            new CoOwnerAccess(mock(OfficeCoOwnerRepository.class), false));
     catchThrowable(() -> service.complete(5L));
     InOrder order = inOrder(officeLock, advisoryLock, transfers);
     order.verify(officeLock).lockExclusive(OFFICE);
@@ -259,7 +264,12 @@ class OfficeMembershipLockOrderTest {
   @Test
   void 사무소_종료의_대표_확인은_사무소_락을_먼저_잡는다() {
     OfficeClosureMembershipService service =
-        new OfficeClosureMembershipService(jdbcClient, advisoryLock, officeLock, sessions);
+        new OfficeClosureMembershipService(
+            jdbcClient,
+            advisoryLock,
+            officeLock,
+            sessions,
+            new CoOwnerAccess(mock(OfficeCoOwnerRepository.class), false));
     catchThrowable(() -> service.lockAndCheckOwner(OFFICE, 20L));
     InOrder order = inOrder(officeLock, advisoryLock);
     order.verify(officeLock).lockExclusive(OFFICE);
@@ -286,6 +296,7 @@ class OfficeMembershipLockOrderTest {
             mock(OfficeWriteRestriction.class),
             mock(InternalTestOfficeMembers.class),
             new InvitationPrivacy(false),
+            new CoOwnerAccess(mock(OfficeCoOwnerRepository.class), false),
             "http://localhost",
             false);
     catchThrowable(

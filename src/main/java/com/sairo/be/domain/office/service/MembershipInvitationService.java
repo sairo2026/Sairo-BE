@@ -50,6 +50,8 @@ public class MembershipInvitationService {
   private final MembershipRecordRepository membershipRepository;
   private final MembershipDecisionService decisionService;
   private final MembershipInvitationDispatcher dispatcher;
+  private final MembershipInvitationProcessor processor;
+  private final CoOwnerAccess coOwners;
   private final OfficeMembershipLock officeLock;
   private final InvitationPrivacy invitationPrivacy;
   private final OfficeWriteRestriction writeRestriction;
@@ -61,6 +63,8 @@ public class MembershipInvitationService {
       MembershipRecordRepository membershipRepository,
       MembershipDecisionService decisionService,
       MembershipInvitationDispatcher dispatcher,
+      MembershipInvitationProcessor processor,
+      CoOwnerAccess coOwners,
       OfficeMembershipLock officeLock,
       InvitationPrivacy invitationPrivacy,
       OfficeWriteRestriction writeRestriction,
@@ -70,6 +74,8 @@ public class MembershipInvitationService {
     this.membershipRepository = membershipRepository;
     this.decisionService = decisionService;
     this.dispatcher = dispatcher;
+    this.processor = processor;
+    this.coOwners = coOwners;
     this.officeLock = officeLock;
     this.invitationPrivacy = invitationPrivacy;
     this.writeRestriction = writeRestriction;
@@ -81,8 +87,7 @@ public class MembershipInvitationService {
   public MembershipInvitationResponse invite(
       StaffPrincipal inviter, MembershipInviteRequest request) {
     invitationPrivacy.requireEnabled();
-    if (!MembershipInvitationProcessor.mayInvite(
-            membershipRepository, inviter.officeId(), inviter.membershipId())
+    if (!processor.mayInvite(inviter.officeId(), inviter.membershipId())
         || writeRestriction.restricted(inviter.officeId())) {
       throw new BusinessException(ErrorCode.FORBIDDEN);
     }
@@ -90,7 +95,7 @@ public class MembershipInvitationService {
     String email = request.email().strip().toLowerCase(Locale.ROOT);
     rateLimiter.hit(OfficeRateLimits.INVITE_OFFICE, String.valueOf(inviter.officeId()));
     rateLimiter.hit(OfficeRateLimits.INVITE_ADDRESS, inviter.officeId() + ":" + email);
-    lockForOwner(inviter);
+    lockForManager(inviter);
     Instant now = clock.instant().truncatedTo(ChronoUnit.MILLIS);
     Instant expiresAt = now.plus(MembershipRules.INVITATION_VALIDITY);
     Ref ref =
@@ -138,7 +143,7 @@ public class MembershipInvitationService {
   @Transactional
   public OfficeInvitationItem cancel(StaffPrincipal principal, long invitationId) {
     invitationPrivacy.requireEnabled();
-    lockForOwner(principal);
+    lockForManager(principal);
     Row row = lockInOffice(principal, invitationId);
     Instant now = clock.instant();
     Status status = statusOf(row, now);
@@ -157,9 +162,9 @@ public class MembershipInvitationService {
     return toItem(lockInOffice(principal, invitationId), now);
   }
 
-  private void lockForOwner(StaffPrincipal principal) {
+  private void lockForManager(StaffPrincipal principal) {
     officeLock.lockExclusive(principal.officeId());
-    MembershipRules.requireApprovedOwner(
+    coOwners.requireStaffManager(
         principal, membershipRepository.find(principal.membershipId()).orElse(null));
   }
 

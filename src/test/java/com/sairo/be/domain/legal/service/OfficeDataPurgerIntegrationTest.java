@@ -5,6 +5,7 @@ import static org.mockito.Mockito.doThrow;
 
 import com.sairo.be.domain.legal.service.DeletionTargetService.Outcome;
 import com.sairo.be.domain.legal.service.DeletionTargetService.Plan;
+import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.port.stub.InMemoryObjectStorage;
 import com.sairo.be.support.IntegrationTest;
@@ -115,6 +116,51 @@ class OfficeDataPurgerIntegrationTest extends VisitOutcomeTestBase {
     assertThat(count("contract", "id = " + contract)).isEqualTo(1);
     assertThat(count("office", "id = " + officeId)).isEqualTo(1);
     assertThat(count("office_membership", "office_id = " + officeId)).isPositive();
+  }
+
+  @Test
+  void 직원_초대와_공동_대표_행이_있어도_사무소와_회원_파기가_끝까지_성공한다() {
+    var owner = visit.base().owner();
+    var partner = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    jdbcTemplate.update(
+        "INSERT INTO office_co_owner (office_id, membership_id, status, can_manage_staff,"
+            + " can_manage_consent, granted_by_membership_id, granted_at, updated_at) VALUES"
+            + " (?, ?, 'ACTIVE', true, true, ?, now(), now())",
+        officeId,
+        partner.membership().getId(),
+        owner.membership().getId());
+    jdbcTemplate.update(
+        "INSERT INTO office_membership_invitation (office_id, email, role, generic_staff,"
+            + " invited_by_membership_id, membership_id, requested_at, expires_at,"
+            + " next_attempt_at) VALUES (?, 'invited@example.com', 'AGENT', false, ?, ?, now(),"
+            + " now() + interval '7 days', now())",
+        officeId,
+        owner.membership().getId(),
+        partner.membership().getId());
+    jdbcTemplate.update(
+        "UPDATE app_user SET account_status = 'WITHDRAWN', withdrawn_at = now() WHERE id = ?",
+        partner.user().getId());
+
+    long member = partner.user().getId();
+    assertThat(
+            purge()
+                .execute("MEMBER", member, targetService.plan("MEMBER", member, Instant.now()))
+                .storageResult())
+        .isEqualTo(DeletionTargetService.RESULT_SUCCESS);
+    assertThat(targetService.plan("MEMBER", member, Instant.now()).storageTargets()).isEmpty();
+
+    closeOffice();
+    assertThat(
+            purge()
+                .execute(
+                    "OFFICE_DATA",
+                    officeId,
+                    targetService.plan("OFFICE_DATA", officeId, Instant.now()))
+                .storageResult())
+        .isEqualTo(DeletionTargetService.RESULT_SUCCESS);
+    assertThat(count("office_co_owner", "office_id = " + officeId)).isZero();
+    assertThat(count("office_membership_invitation", "office_id = " + officeId)).isZero();
+    assertThat(count("office_membership", "id = " + partner.membership().getId())).isEqualTo(1);
   }
 
   @Test

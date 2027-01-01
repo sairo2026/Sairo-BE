@@ -9,7 +9,6 @@ import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.security.RoleGroup;
 import com.sairo.be.global.security.StaffPrincipal;
-import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
@@ -36,9 +35,12 @@ public class OfficeMemberListService {
 
   private final JdbcClient jdbcClient;
   private final InvitationPrivacy invitationPrivacy;
+  private final CoOwnerAccess coOwners;
 
-  public OfficeMemberListService(JdbcClient jdbcClient, InvitationPrivacy invitationPrivacy) {
+  public OfficeMemberListService(
+      JdbcClient jdbcClient, InvitationPrivacy invitationPrivacy, CoOwnerAccess coOwners) {
     this.jdbcClient = jdbcClient;
+    this.coOwners = coOwners;
     this.invitationPrivacy = invitationPrivacy;
   }
 
@@ -51,7 +53,7 @@ public class OfficeMemberListService {
   @Transactional(readOnly = true)
   public PageResponse<OfficeMembershipListItemResponse> list(
       StaffPrincipal principal, String statusParam, String keywordParam, PageQuery pageQuery) {
-    boolean owner = principal.role() == StaffRole.OWNER;
+    boolean owner = coOwners.managesStaff(principal);
     Set<OfficeMembershipStatus> statuses =
         StatusFilter.parse(
             statusParam, OfficeMembershipStatus.class, EnumSet.of(OfficeMembershipStatus.APPROVED));

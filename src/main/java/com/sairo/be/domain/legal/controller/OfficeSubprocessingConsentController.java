@@ -8,8 +8,10 @@ import com.sairo.be.domain.legal.dto.response.SubprocessingConsentResponses.Cons
 import com.sairo.be.domain.legal.dto.response.SubprocessingConsentResponses.Events;
 import com.sairo.be.domain.legal.dto.response.SubprocessingConsentResponses.Status;
 import com.sairo.be.domain.legal.service.OfficeSubprocessingConsentService;
+import com.sairo.be.global.port.CoOwnerAuthority;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
+import com.sairo.be.global.security.access.CoOwnerAllowed;
 import com.sairo.be.global.security.access.RequiresAccess;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -85,6 +87,7 @@ public class OfficeSubprocessingConsentController {
               + " 있으면 403 FEATURE_NOT_OPEN이다. 이미 같은 상태면 새 기록 없이 changed=false로 200을 돌려준다.")
   @PostMapping
   @RequiresAccess(AccessPermission.OWNER)
+  @CoOwnerAllowed(CoOwnerAuthority.Permission.CONSENT)
   @ApiResponse(
       responseCode = "200",
       description = "요청한 화면용 응답",
@@ -106,6 +109,7 @@ public class OfficeSubprocessingConsentController {
       description = "대표만 할 수 있다. 동의 상태가 아닌 목적은 건너뛰고 200으로 돌려준다. 철회 뒤 새 인증번호 메일 발송이 서버에서 막힌다.")
   @PostMapping("/withdrawals")
   @RequiresAccess(AccessPermission.OWNER)
+  @CoOwnerAllowed(CoOwnerAuthority.Permission.CONSENT)
   @ApiResponse(
       responseCode = "200",
       description = "요청한 화면용 응답",
@@ -125,6 +129,7 @@ public class OfficeSubprocessingConsentController {
   @Operation(summary = "사무소 재위탁 동의·철회 이력 조회", description = "대표만 볼 수 있다. 최신 200건을 최근 순으로 돌려준다.")
   @GetMapping("/events")
   @RequiresAccess(AccessPermission.OWNER)
+  @CoOwnerAllowed(CoOwnerAuthority.Permission.CONSENT)
   @ApiResponse(
       responseCode = "200",
       description = "요청한 화면용 응답",

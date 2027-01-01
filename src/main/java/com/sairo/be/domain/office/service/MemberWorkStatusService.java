@@ -2,6 +2,7 @@ package com.sairo.be.domain.office.service;
 
 import com.sairo.be.global.port.MemberWorkHandover.WorkKind;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.WithdrawnMemberDisplay;
 import java.sql.Date;
@@ -34,12 +35,17 @@ public class MemberWorkStatusService {
   private final JdbcClient jdbcClient;
   private final MemberWorkHandoverService workHandoverService;
   private final Clock clock;
+  private final CoOwnerAccess coOwners;
 
   public MemberWorkStatusService(
-      JdbcClient jdbcClient, MemberWorkHandoverService workHandoverService, Clock clock) {
+      JdbcClient jdbcClient,
+      MemberWorkHandoverService workHandoverService,
+      Clock clock,
+      CoOwnerAccess coOwners) {
     this.jdbcClient = jdbcClient;
     this.workHandoverService = workHandoverService;
     this.clock = clock;
+    this.coOwners = coOwners;
   }
 
   @Transactional(readOnly = true)
@@ -68,12 +74,14 @@ public class MemberWorkStatusService {
                     + " m.office_id = :office AND m.status = 'APPROVED' AND EXISTS ("
                     + " SELECT 1 FROM office_membership r JOIN office o ON o.id = r.office_id"
                     + " WHERE r.office_id = :office AND r.id = :caller AND r.user_id = :user"
-                    + " AND r.role = 'OWNER' AND r.status = 'APPROVED'"
+                    + " AND (r.role = 'OWNER' OR (:coOwner AND r.role = 'AGENT'))"
+                    + " AND r.status = 'APPROVED'"
                     + " AND o.internal_test_id IS NULL AND NOT billing_internal_test_office(o.id))"
                     + " ORDER BY m.id")
             .param("office", owner.officeId())
             .param("caller", owner.membershipId())
             .param("user", owner.userId())
+            .param("coOwner", owner.role() == StaffRole.AGENT && coOwners.managesStaff(owner))
             .param("today", today)
             .query(
                 (rs, rowNum) ->

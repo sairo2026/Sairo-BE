@@ -40,6 +40,7 @@ public class OfficeSubprocessingConsentRepository {
       String copySha256,
       Long userId,
       Long membershipId,
+      String recordedRole,
       Instant recordedAt) {}
 
   private static final String COLUMNS =
@@ -80,7 +81,7 @@ public class OfficeSubprocessingConsentRepository {
                 + " recorded_by_user_id, recorded_by_membership_id, recorded_role, recorded_at)"
                 + " VALUES (:office, :purpose, :requirement, :type, :noticeVersion,"
                 + " :providerVersion, :noticeSha, :providerSha, :copyVersion, :copySha, :user,"
-                + " :membership, 'OWNER', :recordedAt) RETURNING "
+                + " :membership, :recordedRole, :recordedAt) RETURNING "
                 + COLUMNS)
         .param("office", event.officeId())
         .param("purpose", event.purposeCode())
@@ -94,6 +95,7 @@ public class OfficeSubprocessingConsentRepository {
         .param("copySha", event.copySha256())
         .param("user", event.userId())
         .param("membership", event.membershipId())
+        .param("recordedRole", event.recordedRole())
         .param("recordedAt", Timestamp.from(event.recordedAt()))
         .query(this::map)
         .single();
