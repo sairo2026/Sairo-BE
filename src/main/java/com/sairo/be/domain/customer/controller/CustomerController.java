@@ -280,8 +280,9 @@ public class CustomerController {
       summary = "고객 삭제 또는 보관",
       description =
           "참조가 없으면 물리 삭제하고 있으면 보관한다. If-Match는 보내면 검사한다. "
-              + "expectedEffect에 삭제 안내의 effect(DELETE 또는 ARCHIVE)를 보내면 지금의 결과와 비교해, 다르면"
-              + " 아무것도 바꾸지 않고 409(VERSION_CONFLICT)와 currentEffect를 돌려준다.")
+              + "expectedEffect에 삭제 안내의 effect(DELETE 또는 ARCHIVE)를 보내면 지금의 결과와 비교한다. DELETE와"
+              + " ARCHIVE가 서로 바뀌었으면 아무것도 바꾸지 않고 409(VERSION_CONFLICT)와 currentEffect를 돌려준다."
+              + " 다른 고객으로 합쳐져 삭제도 보관도 할 수 없는 상태면 currentEffect 없이 기존 오류를 돌려준다.")
   @DeleteMapping("/{customerId}")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   @ResponseStatus(HttpStatus.NO_CONTENT)

@@ -220,7 +220,11 @@ class DeletionEffectIntegrationTest extends CustomerIntegrationTestBase {
     var other = staffIn(owner.office(), OfficeMembershipRole.AGENT);
     Cookie cookie = cookieOf(manager);
     long active = createProperty(cookie, "정식", categoryIdOf("OFFICETEL"));
-    jdbcTemplate.update("UPDATE property SET registration_stage = 'ACTIVE' WHERE id = ?", active);
+    jdbcTemplate.update(
+        "UPDATE property SET registration_stage = 'ACTIVE', address = '서울 어딘가 1',"
+            + " managing_membership_id = ? WHERE id = ?",
+        manager.membership().getId(),
+        active);
     property(cookie, active)
         .andExpect(jsonPath("$.effect").value("ARCHIVE"))
         .andExpect(jsonPath("$.message").value(startsWith("보관됩니다.")));

@@ -21,12 +21,20 @@ class PropertyLifecycleIntegrationTest extends PropertyIntegrationTestBase {
 
   private long activeProperty(Cookie cookie, long managerId, long categoryId, String name)
       throws Exception {
+    return activeProperty(cookie, managerId, categoryId, name, "서울 어딘가 1");
+  }
+
+  private long activeProperty(
+      Cookie cookie, long managerId, long categoryId, String name, String address)
+      throws Exception {
     long id = createProperty(cookie, name, categoryId);
     mockMvc
         .perform(
             jsonPatchAs(
                 "/api/properties/" + id,
-                "{\"registrationStage\":\"ACTIVE\",\"address\":\"서울 어딘가 1\",\"managingMembershipId\":"
+                "{\"registrationStage\":\"ACTIVE\",\"address\":\""
+                    + address
+                    + "\",\"managingMembershipId\":"
                     + managerId
                     + "}",
                 cookie,
@@ -140,7 +148,7 @@ class PropertyLifecycleIntegrationTest extends PropertyIntegrationTestBase {
     long office = owner.office().getId();
     long member = owner.membership().getId();
     long scheduled = activeProperty(cookie, member, categoryIdOf("APARTMENT"), "예정");
-    long neighbor = activeProperty(cookie, member, categoryIdOf("APARTMENT"), "같은 조율");
+    long neighbor = activeProperty(cookie, member, categoryIdOf("APARTMENT"), "같은 조율", "서울 어딘가 2");
     long customer = insertCustomer(office, member, "고객");
     Long item = null;
     for (String result : new String[] {"CANCELLED", "SCHEDULED"}) {
