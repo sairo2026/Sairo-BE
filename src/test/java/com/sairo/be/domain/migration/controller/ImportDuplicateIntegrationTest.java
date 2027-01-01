@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 @IntegrationTest
 class ImportDuplicateIntegrationTest extends ImportIntegrationTestBase {
@@ -328,6 +329,54 @@ class ImportDuplicateIntegrationTest extends ImportIntegrationTestBase {
     expectJudgement(cookie, third, "ALREADY_IMPORTED");
     executeBatch(cookie, third);
     assertThat(count(table)).isEqualTo(2);
+  }
+
+  private List<ObjectNode> resultRows(Cookie cookie, long batchId) throws Exception {
+    JsonNode body =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(authedGet("/api/import-batches/" + batchId + "/rows", cookie))
+                .andExpect(status().isOk())
+                .andReturn());
+    return body.get("rows").valueStream().map(ObjectNode.class::cast).toList();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"CUSTOMER", "PROPERTY"})
+  void 삭제한_자료를_다시_가져와도_옛_묶음의_줄은_새_번호를_가리키지_않는다(String type) throws Exception {
+    boolean customer = "CUSTOMER".equals(type);
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    String removed = customer ? "C-1,홍길동,01012345678,," : "P-1,주소 없는 매물,,,,,,";
+    String kept = customer ? "C-2,김철수,01087654321,," : "P-2,남는 매물,,,,,,";
+    long first =
+        customer
+            ? readyCustomerBatch(cookie, removed, kept)
+            : readyPropertyBatch(cookie, removed, kept);
+    executeBatch(cookie, first);
+    List<ObjectNode> before = resultRows(cookie, first);
+    long removedId = before.get(0).get("targetId").asLong();
+    long keptId = before.get(1).get("targetId").asLong();
+    assertThat(List.of(removedId, keptId)).doesNotHaveDuplicates().allMatch(id -> id > 0);
+    mockMvc
+        .perform(deleteAs((customer ? "/api/customers/" : "/api/properties/") + removedId, cookie))
+        .andExpect(status().isNoContent());
+
+    long again =
+        customer ? readyCustomerBatch(cookie, removed) : readyPropertyBatch(cookie, removed);
+    executeBatch(cookie, again);
+
+    List<ObjectNode> after = resultRows(cookie, first);
+    assertThat(after.get(0).get("targetId").isNull()).isTrue();
+    assertThat(after.get(1).get("targetId").asLong()).isEqualTo(keptId);
+    before.get(0).putNull("targetId");
+    assertThat(after).isEqualTo(before);
+    assertThat(resultRows(cookie, again))
+        .singleElement()
+        .satisfies(
+            row -> {
+              assertThat(row.get("outcome").asString()).isEqualTo("SUCCEEDED");
+              assertThat(row.get("targetId").asLong()).isPositive().isNotIn(removedId, keptId);
+            });
   }
 
   @ParameterizedTest
