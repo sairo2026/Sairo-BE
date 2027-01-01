@@ -55,16 +55,15 @@ jobs:
             *domain.auth.*
             *domain.office.*
             *domain.legal.*
-            *OpsLaunch*
-            *WorkLockOrderTest
-            *WorkHandover*
-            *MemberWorkStatus*
-            *domain.task.*
+            *domain.support.*
+            *DeletionSingleTransaction*
+            *OpsStepUp*
+            *LogMasking*
             *V13UpgradeTest
             *OpenApiDocumentationTest
             *ArchitectureConventionTest
             *global.security.*
-            *Migration*Test
+            *global.error.*
             *ResponseCacheControlIntegrationTest
         run: |
           set -euo pipefail

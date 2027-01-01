@@ -14,6 +14,7 @@ import com.sairo.be.global.port.MailSender.MailMessage;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.port.OfficeWriteRestriction;
+import com.sairo.be.global.support.AccountLock;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import java.time.Clock;
@@ -49,6 +50,7 @@ public class MembershipInvitationProcessor {
   private final OfficeWriteRestriction writeRestriction;
   private final NotificationPublisher notificationPublisher;
   private final JdbcClient jdbcClient;
+  private final AccountLock accountLock;
   private final CoOwnerAccess coOwners;
   private final Clock clock;
   private final String frontendBaseUrl;
@@ -63,6 +65,7 @@ public class MembershipInvitationProcessor {
       OfficeWriteRestriction writeRestriction,
       NotificationPublisher notificationPublisher,
       JdbcClient jdbcClient,
+      AccountLock accountLock,
       CoOwnerAccess coOwners,
       Clock clock,
       @Value("${app.frontend-base-url:http://localhost:3000}") String frontendBaseUrl) {
@@ -75,6 +78,7 @@ public class MembershipInvitationProcessor {
     this.writeRestriction = writeRestriction;
     this.notificationPublisher = notificationPublisher;
     this.jdbcClient = jdbcClient;
+    this.accountLock = accountLock;
     this.coOwners = coOwners;
     this.clock = clock;
     this.frontendBaseUrl = frontendBaseUrl;
@@ -105,13 +109,13 @@ public class MembershipInvitationProcessor {
         || row.nextAttemptAt().isAfter(now)) {
       return Optional.empty();
     }
-    Optional<MailMessage> mail = decide(row, now);
-    if (mail.isEmpty()) {
+    Decision decision = decide(row, now);
+    if (decision.mail() == null && !decision.retry()) {
       repository.settle(ref, now);
       return Optional.empty();
     }
     repository.postpone(ref, now.plus(RETRY_INTERVAL));
-    return Optional.of(new Prepared(ref, withKey(mail.get(), ref)));
+    return Optional.ofNullable(decision.mail()).map(mail -> new Prepared(ref, withKey(mail, ref)));
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -148,21 +152,34 @@ public class MembershipInvitationProcessor {
         .withEventCode(mail.eventCode());
   }
 
-  private Optional<MailMessage> decide(Row row, Instant now) {
+  private record Decision(MailMessage mail, boolean retry) {
+
+    static final Decision NOTHING = new Decision(null, false);
+    static final Decision RETRY = new Decision(null, true);
+
+    static Decision send(MailMessage mail) {
+      return new Decision(mail, true);
+    }
+  }
+
+  private Decision decide(Row row, Instant now) {
     long officeId = row.officeId();
     if (!mayInvite(officeId, row.invitedByMembershipId())
         || writeRestriction.restricted(officeId)
         || !row.expiresAt().isAfter(now)) {
-      return Optional.empty();
+      return Decision.NOTHING;
     }
     advisoryLock.lockSharedForTransaction("billing:internal-test-office:" + officeId);
     Long userId = repository.verifiedUser(row.email()).orElse(null);
     if (userId == null
         || (internalTestOffices.isInternalTest(officeId)
             && (!row.genericStaff() || !internalTestOffices.isDesignatedStaff(officeId, userId)))) {
-      return Optional.empty();
+      return Decision.NOTHING;
     }
     advisoryLock.lockForTransaction("membership:user:" + userId);
+    if (!accountLock.ownsVerifiedEmail(userId, row.email())) {
+      return Decision.RETRY;
+    }
     if (row.membershipId() != null) {
       MembershipRecordRepository.Row linked =
           membershipRepository.lock(row.membershipId()).orElseThrow();
@@ -173,10 +190,10 @@ public class MembershipInvitationProcessor {
     MembershipRecordRepository.Row open =
         repository.lockOpenMembership(userId).flatMap(membershipRepository::find).orElse(null);
     if (open == null) {
-      return Optional.of(create(row, userId, now));
+      return Decision.send(create(row, userId, now));
     }
     if (open.officeId() != officeId) {
-      return Optional.of(
+      return Decision.send(
           MembershipNotices.invitationBlockedMail(row.email(), officeName(officeId)));
     }
     if (MembershipRules.awaitsAcceptance(open)) {
@@ -221,10 +238,9 @@ public class MembershipInvitationProcessor {
     return invitationMail(row);
   }
 
-  private Optional<MailMessage> renew(
-      Row row, MembershipRecordRepository.Row membership, Instant now) {
+  private Decision renew(Row row, MembershipRecordRepository.Row membership, Instant now) {
     if (!MembershipRules.awaitsAcceptance(membership)) {
-      return Optional.empty();
+      return Decision.NOTHING;
     }
     if (membership.role() != row.role()) {
       membershipRepository.changeRole(membership.id(), row.role(), now);
@@ -232,7 +248,7 @@ public class MembershipInvitationProcessor {
     if (!row.expiresAt().equals(membership.invitationExpiresAt())) {
       membershipRepository.extendInvitation(membership.id(), row.expiresAt(), now);
     }
-    return Optional.of(invitationMail(row));
+    return Decision.send(invitationMail(row));
   }
 
   private MailMessage invitationMail(Row row) {

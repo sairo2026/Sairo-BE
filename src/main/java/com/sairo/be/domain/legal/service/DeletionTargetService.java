@@ -65,6 +65,8 @@ public class DeletionTargetService {
       String fileResult,
       String temporaryExportResult) {}
 
+  private static final String PURGED_MEMBER_NAME = "탈퇴한 구성원";
+
   private final JdbcClient jdbcClient;
   private final DeletionObjectCleanup cleanup;
   private final RetentionDeletionTargets retentionTargets;
@@ -122,10 +124,12 @@ public class DeletionTargetService {
                 .sql(
                     "SELECT count(*) FROM app_user u WHERE u.id = :id AND (u.email IS NOT NULL OR"
                         + " u.phone IS NOT NULL OR u.kakao_reference_email IS NOT NULL OR"
-                        + " u.kakao_provider_key NOT LIKE 'deleted-%' OR EXISTS (SELECT 1 FROM"
-                        + " office_membership m WHERE m.user_id = u.id AND m.qualification_number"
+                        + " u.kakao_provider_key NOT LIKE 'deleted-%' OR u.name <> :purged"
+                        + " OR EXISTS (SELECT 1 FROM app_user_notification_preference p WHERE"
+                        + " p.user_id = u.id) OR EXISTS (SELECT 1 FROM office_membership m WHERE m.user_id = u.id AND m.qualification_number"
                         + " IS NOT NULL))")
                 .param("id", targetId)
+                .param("purged", PURGED_MEMBER_NAME)
                 .query(Long.class)
                 .single()
             > 0;
@@ -185,11 +189,12 @@ public class DeletionTargetService {
               .sql(
                   "UPDATE app_user SET email = NULL, password_hash = NULL, email_verified_at ="
                       + " NULL, kakao_reference_email = NULL, phone = NULL, phone_verified_at ="
-                      + " NULL, kakao_provider_key = 'deleted-' || id, name = '탈퇴한 구성원',"
+                      + " NULL, kakao_provider_key = 'deleted-' || id, name = :purged,"
                       + " email_linked_at = NULL, kakao_linked_at = NULL,"
                       + " failed_login_locked_until = NULL WHERE id = :id AND account_status ="
                       + " 'WITHDRAWN'")
               .param("id", targetId)
+              .param("purged", PURGED_MEMBER_NAME)
               .update();
       if (updated != 1) {
         throw new IllegalStateException("회원 상태가 파기 중 변경됐습니다.");

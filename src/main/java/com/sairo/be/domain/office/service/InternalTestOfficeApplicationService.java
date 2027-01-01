@@ -18,6 +18,7 @@ import com.sairo.be.domain.office.repository.OfficeRegistrationRepository;
 import com.sairo.be.domain.office.repository.OfficeRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.support.AccountLock;
 import com.sairo.be.global.support.AdvisoryLock;
 import java.time.Clock;
 import java.time.Duration;
@@ -64,6 +65,7 @@ public class InternalTestOfficeApplicationService {
   private final LegalNoticeService notices;
   private final InternalTestOfficeAudit audit;
   private final AdvisoryLock lock;
+  private final AccountLock accountLock;
   private final Clock clock;
 
   public InternalTestOfficeApplicationService(
@@ -77,6 +79,7 @@ public class InternalTestOfficeApplicationService {
       LegalNoticeService notices,
       InternalTestOfficeAudit audit,
       AdvisoryLock lock,
+      AccountLock accountLock,
       Clock clock,
       InternalTestSubscriptionStart subscriptions) {
     this.applications = applications;
@@ -89,6 +92,7 @@ public class InternalTestOfficeApplicationService {
     this.notices = notices;
     this.audit = audit;
     this.lock = lock;
+    this.accountLock = accountLock;
     this.clock = clock;
     this.subscriptions = subscriptions;
   }
@@ -102,8 +106,7 @@ public class InternalTestOfficeApplicationService {
     if (existing.isPresent()) {
       return retryInvitation(existing.get(), staffId, officeName);
     }
-    requireAvailableAccount(applicantId);
-    requireOptionalStaff(staffId);
+    requireAvailableAccounts(applicantId, staffId);
     Instant now = clock.instant();
     var created =
         applications.insertInvitation(
@@ -143,7 +146,7 @@ public class InternalTestOfficeApplicationService {
     if (!now.isBefore(application.expiresAt())) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    requireAvailableAccount(userId);
+    requireAvailableAccounts(userId, null);
     notices.record(
         userId, notices.requireMatch(LegalNoticeRoute.OFFICE_REGISTER, confirmation), null);
     applications.submit(application.id(), now);
@@ -192,8 +195,7 @@ public class InternalTestOfficeApplicationService {
 
   private void approve(Application application, long operatorId, Instant now) {
     long userId = application.applicantUserId();
-    requireAvailableAccount(userId);
-    requireOptionalStaff(application.staffUserId());
+    requireAvailableAccounts(userId, application.staffUserId());
     long officeId =
         offices.saveAndFlush(Office.registerInternalTest(application.officeName())).getId();
     applications.review(application.id(), operatorId, "APPROVED", officeId, now);
@@ -226,10 +228,13 @@ public class InternalTestOfficeApplicationService {
     }
   }
 
-  private void requireOptionalStaff(Long staffUserId) {
-    if (staffUserId != null) {
-      requireAvailableAccount(staffUserId);
+  private void requireAvailableAccounts(long applicantUserId, Long staffUserId) {
+    List<Long> accounts =
+        staffUserId == null ? List.of(applicantUserId) : List.of(applicantUserId, staffUserId);
+    if (!accountLock.allActive(accounts)) {
+      throw notFound();
     }
+    accounts.forEach(this::requireAvailableAccount);
   }
 
   private Status retryInvitation(Application application, Long staffId, String name) {

@@ -16,6 +16,9 @@ class LogMaskingTest {
         .isEqualTo("{\"token\":\"***\",\"payload\":{\"previousToken\":\"***\"}}");
     assertThat(LogMasking.maskSensitive("truncated {\"linkToken\":\"long-secret"))
         .isEqualTo("truncated {\"linkToken\":\"***");
+    assertThat(
+            LogMasking.maskSensitive("{\"mergeTicket\":\"long-secret\"} mergeTicket=long-secret"))
+        .isEqualTo("{\"mergeTicket\":\"***\"} mergeTicket=***");
   }
 
   @ParameterizedTest

@@ -20,6 +20,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.security.RoleGroup;
+import com.sairo.be.global.support.AccountLock;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.RequestRateLimiter;
@@ -46,6 +47,7 @@ public class MembershipApplicationService {
   private final NotificationPublisher notificationPublisher;
   private final RequestRateLimiter rateLimiter;
   private final InternalTestOfficeMembers internalTestOffices;
+  private final AccountLock accountLock;
   private final Clock clock;
 
   public MembershipApplicationService(
@@ -58,6 +60,7 @@ public class MembershipApplicationService {
       NotificationPublisher notificationPublisher,
       RequestRateLimiter rateLimiter,
       InternalTestOfficeMembers internalTestOffices,
+      AccountLock accountLock,
       Clock clock) {
     this.repository = repository;
     this.historyRepository = historyRepository;
@@ -68,6 +71,7 @@ public class MembershipApplicationService {
     this.notificationPublisher = notificationPublisher;
     this.rateLimiter = rateLimiter;
     this.internalTestOffices = internalTestOffices;
+    this.accountLock = accountLock;
     this.clock = clock;
   }
 
@@ -234,6 +238,7 @@ public class MembershipApplicationService {
     advisoryLock.lockSharedForTransaction("billing:internal-test-office:" + officeId);
     requireVerifiedOffice(officeId);
     advisoryLock.lockForTransaction("membership:user:" + userId);
+    accountLock.requireActive(userId);
     List<String> open =
         jdbcClient
             .sql(

@@ -29,6 +29,7 @@ import com.sairo.be.global.port.NotificationPublisher.Notice;
 import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.security.RoleGroup;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.AccountLock;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.AfterCommit;
 import com.sairo.be.global.support.OfficeMembershipLock;
@@ -61,6 +62,7 @@ public class MembershipDecisionService {
   private final ContractAssignments contractAssignments;
   private final MemberWorkHandoverService workHandoverService;
   private final OfficeWriteRestriction writeRestriction;
+  private final AccountLock accountLock;
   private final Clock clock;
   private final String frontendBaseUrl;
   private final InternalTestOfficeMembers internalTestOffices;
@@ -79,6 +81,7 @@ public class MembershipDecisionService {
       LegalNoticeService legalNoticeService,
       MailSender mailSender,
       NotificationPublisher notificationPublisher,
+      AccountLock accountLock,
       Clock clock,
       ContractAssignments contractAssignments,
       MemberWorkHandoverService workHandoverService,
@@ -100,6 +103,7 @@ public class MembershipDecisionService {
     this.legalNoticeService = legalNoticeService;
     this.mailSender = mailSender;
     this.notificationPublisher = notificationPublisher;
+    this.accountLock = accountLock;
     this.clock = clock;
     this.contractAssignments = contractAssignments;
     this.workHandoverService = workHandoverService;
@@ -240,6 +244,9 @@ public class MembershipDecisionService {
       throw inviteeNotFound();
     }
     advisoryLock.lockForTransaction("membership:user:" + targetUserId);
+    if (!accountLock.ownsVerifiedEmail(targetUserId, request.email().strip())) {
+      throw inviteeNotFound();
+    }
     Long open =
         jdbcClient
             .sql(

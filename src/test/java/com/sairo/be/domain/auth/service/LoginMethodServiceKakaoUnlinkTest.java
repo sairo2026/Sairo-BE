@@ -37,6 +37,8 @@ class LoginMethodServiceKakaoUnlinkTest {
   private final LoginMethodService service =
       new LoginMethodService(
           users,
+          mock(UnusedAccountMergeService.class),
+          mock(AccountMergeTicketService.class),
           mock(PasswordResetTokenRepository.class),
           mock(AdvisoryLock.class),
           mock(SignedTicketService.class),
