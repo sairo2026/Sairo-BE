@@ -1,8 +1,8 @@
 import re
 import sys
-import xml.etree.ElementTree as et
 from collections import Counter
 from pathlib import Path
+from xml.parsers import expat
 
 CLASS_LIMIT = 10
 TOTAL_LIMIT = 60
@@ -41,26 +41,58 @@ def error_lines(output):
     return [" ".join([logger, *fields, *causes]) for logger, fields, causes in found]
 
 
-def failed(suite):
-    return any(
-        case.find("failure") is not None or case.find("error") is not None
-        for case in suite.iter("testcase")
-    )
+class Refused(ValueError):
+    pass
+
+
+class Report:
+    def __init__(self, content):
+        self.name = ""
+        self.failed = False
+        self.outputs = []
+        self.path = []
+        parser = expat.ParserCreate()
+        parser.buffer_text = True
+        parser.StartDoctypeDeclHandler = self.refuse
+        parser.EntityDeclHandler = self.refuse
+        parser.StartElementHandler = self.start
+        parser.EndElementHandler = self.end
+        parser.CharacterDataHandler = self.text
+        parser.Parse(content, True)
+
+    def refuse(self, *_):
+        raise Refused("a test report must not declare a document type")
+
+    def start(self, tag, attributes):
+        if not self.path:
+            self.name = attributes.get("name", "")
+        if tag in ("failure", "error") and self.path and self.path[-1] == "testcase":
+            self.failed = True
+        if tag == "system-out":
+            self.outputs.append([])
+        self.path.append(tag)
+
+    def end(self, _):
+        self.path.pop()
+
+    def text(self, data):
+        if self.path[-1] == "system-out":
+            self.outputs[-1].append(data)
 
 
 def summary(reports):
     lines = []
     for report in sorted(reports):
         try:
-            suite = et.parse(report).getroot()
-        except (et.ParseError, OSError):
+            suite = Report(report.read_bytes())
+        except (expat.ExpatError, Refused, OSError):
             continue
-        if not failed(suite):
+        if not suite.failed:
             continue
         counts = Counter()
-        for output in suite.iter("system-out"):
-            counts.update(error_lines(output.text or ""))
-        name = re.sub(r"[^\w.$]", "", suite.get("name", ""))[:200]
+        for output in suite.outputs:
+            counts.update(error_lines("".join(output)))
+        name = re.sub(r"[^\w.$]", "", suite.name)[:200]
         for text, count in list(counts.items())[:CLASS_LIMIT]:
             lines.append(f"ERROR {name} x{count} {text}")
         if len(counts) > CLASS_LIMIT:

@@ -99,6 +99,17 @@ class FailedTestErrorsTest(unittest.TestCase):
             (Path(folder) / "TEST-broken.xml").write_text("<testsuite", encoding="utf-8")
             self.assertEqual(summary(Path(folder).glob("TEST-*.xml")), [])
 
+    def test_refuses_reports_with_a_document_type(self):
+        body = '<testsuite name="a.B"><testcase><failure/></testcase><system-out>{}</system-out></testsuite>'
+        output = f"{STAMP}ERROR [] a.b.First : x"
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "TEST-a.B.xml"
+            target.write_text(body.format(output), encoding="utf-8")
+            self.assertEqual(summary([target]), ["ERROR a.B x1 a.b.First"])
+            for head in ("<!DOCTYPE testsuite>", '<!DOCTYPE testsuite [<!ENTITY x SYSTEM "file:///etc/hostname">]>'):
+                target.write_text(head + body.format(output), encoding="utf-8")
+                self.assertEqual(summary([target]), [])
+
 
 if __name__ == "__main__":
     unittest.main()
