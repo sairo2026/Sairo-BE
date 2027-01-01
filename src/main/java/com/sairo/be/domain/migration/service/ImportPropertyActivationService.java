@@ -100,7 +100,8 @@ public class ImportPropertyActivationService {
     long total = counts.active() + counts.drafts();
     List<Row> rows = repository.list(office, principal.membershipId(), batchId, page);
     Set<Long> inUse =
-        imported.referenced(rows.stream().filter(Row::undoable).map(Row::propertyId).toList());
+        imported.referenced(
+            office, rows.stream().filter(Row::undoable).map(Row::propertyId).toList());
     boolean undoBlocked =
         writeRestriction.businessDataWriteBlocked(office) || guard.managedBySupport(batchId);
     return new Page(

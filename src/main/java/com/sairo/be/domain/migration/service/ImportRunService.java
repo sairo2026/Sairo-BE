@@ -33,6 +33,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class ImportRunService {
 
   private static final int REASON_MAX = 1_000;
+  private static final int MATCH_ATTEMPTS = 3;
 
   private final ImportBatchRepository batchRepository;
   private final ImportRowResultRepository rowResultRepository;
@@ -224,7 +225,9 @@ public class ImportRunService {
     } catch (BusinessException e) {
       if (stopsRun(e)) throw e;
       return false;
-    } catch (ImportRowRejectedException | DataIntegrityViolationException e) {
+    } catch (ImportRowRejectedException
+        | DataIntegrityViolationException
+        | ImportRunTransactions.MatchChangedException e) {
       // 묶음이 롤백된 뒤 줄별로 다시 판정한다. 커밋 여부를 모르는 장애는 재시도하지 않는다.
       return false;
     } catch (ImportRunTransactions.StaleExecutionException e) {
@@ -272,12 +275,66 @@ public class ImportRunService {
     if (!transactions.alreadyFinished(batch.getId(), rowNumbers, generation)) {
       throw cause;
     }
+    logRecovered(batch, rowNumbers.size(), cause);
+  }
+
+  private static void logRecovered(ImportBatch batch, int rows, RuntimeException cause) {
     log.warn(
         "저장한 뒤 응답을 받지 못해 저장 결과를 확인하고 이어갑니다. batchId={} rows={} failureType={} sqlState={}",
         batch.getId(),
-        rowNumbers.size(),
+        rows,
         cause.getClass().getSimpleName(),
         LogMasking.sqlState(cause));
+  }
+
+  private ImportRowOutcome recordFailure(
+      StaffPrincipal principal,
+      ImportBatch batch,
+      int rowNumber,
+      String reason,
+      boolean resultRecorded,
+      Instant generation) {
+    try {
+      return transactions.recordFailure(
+          principal, batch, rowNumber, reason, resultRecorded, generation);
+    } catch (ImportRunTransactions.StaleExecutionException | BusinessException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      ImportRowOutcome saved =
+          transactions
+              .recordedOutcome(batch.getId(), rowNumber, reason, generation)
+              .orElseThrow(() -> e);
+      logRecovered(batch, 1, e);
+      return saved;
+    }
+  }
+
+  private ImportRunTransactions.RowDisposition writeRow(
+      StaffPrincipal principal,
+      ImportBatch batch,
+      String sourceSystem,
+      NormalizedRow normalized,
+      int rowNumber,
+      boolean resultRecorded,
+      Long managingMembershipId,
+      Instant generation) {
+    for (int attempt = 1; ; attempt++) {
+      try {
+        return transactions.writeRow(
+            principal,
+            batch,
+            sourceSystem,
+            normalized,
+            rowNumber,
+            resultRecorded,
+            managingMembershipId,
+            generation);
+      } catch (ImportRunTransactions.MatchChangedException e) {
+        if (attempt == MATCH_ATTEMPTS) {
+          throw e;
+        }
+      }
+    }
   }
 
   private static boolean stopsRun(BusinessException e) {
@@ -297,7 +354,7 @@ public class ImportRunService {
       Long managingMembershipId,
       Instant generation) {
     if (normalized.hasError()) {
-      transactions.recordFailure(
+      recordFailure(
           principal,
           batch,
           row.rowNumber(),
@@ -314,7 +371,7 @@ public class ImportRunService {
     }
     try {
       ImportRunTransactions.RowDisposition disposition =
-          transactions.writeRow(
+          writeRow(
               principal,
               batch,
               sourceSystem,
@@ -329,13 +386,13 @@ public class ImportRunService {
     } catch (ImportRunTransactions.StaleExecutionException e) {
       throw e;
     } catch (ImportRowRejectedException e) {
-      transactions.recordFailure(
+      recordFailure(
           principal, batch, row.rowNumber(), truncate(e.getMessage()), resultRecorded, generation);
     } catch (BusinessException e) {
       if (stopsRun(e)) {
         throw e;
       }
-      transactions.recordFailure(
+      recordFailure(
           principal, batch, row.rowNumber(), truncate(describe(e)), resultRecorded, generation);
     } catch (RuntimeException e) {
       log.warn(
@@ -345,7 +402,7 @@ public class ImportRunService {
           e.getClass().getSimpleName(),
           LogMasking.sqlState(e));
       ImportRowOutcome saved =
-          transactions.recordFailure(
+          recordFailure(
               principal,
               batch,
               row.rowNumber(),

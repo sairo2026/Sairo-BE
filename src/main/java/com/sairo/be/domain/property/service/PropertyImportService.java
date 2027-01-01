@@ -148,7 +148,7 @@ public class PropertyImportService {
       blocked = "VERSION_CONFLICT";
     } else if (!current.equals(activatedVersion)) {
       blocked = "FOLLOW_UP_EDIT";
-    } else if (archiveRepository.hasReferences(propertyId)) {
+    } else if (archiveRepository.hasReferences(principal.officeId(), propertyId)) {
       blocked = "IN_USE";
     }
     if (blocked != null || !confirm) {
@@ -158,8 +158,8 @@ public class PropertyImportService {
   }
 
   @Transactional(readOnly = true)
-  public Set<Long> referenced(Collection<Long> propertyIds) {
-    return archiveRepository.findReferenced(propertyIds);
+  public Set<Long> referenced(long officeId, Collection<Long> propertyIds) {
+    return archiveRepository.findReferenced(officeId, propertyIds);
   }
 
   @Transactional

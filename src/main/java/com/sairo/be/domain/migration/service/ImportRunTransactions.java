@@ -233,21 +233,16 @@ public class ImportRunTransactions {
                         + "|"
                         + key.phoneDigits())
             .toList());
-    while (true) {
-      List<Long> found = matchingCustomers(officeId, keys);
-      if (found.isEmpty()) {
-        return Optional.empty();
-      }
-      Set<Long> locked =
-          batches.lockCancellationTargets(officeId, ImportTargetType.CUSTOMER, found);
-      if (!locked.isEmpty()) {
-        Optional<Long> current =
-            matchingCustomers(officeId, keys).stream().filter(locked::contains).findFirst();
-        if (current.isPresent()) {
-          return current;
-        }
-      }
+    List<Long> found = matchingCustomers(officeId, keys);
+    if (found.isEmpty()) {
+      return Optional.empty();
     }
+    Set<Long> locked = batches.lockCancellationTargets(officeId, ImportTargetType.CUSTOMER, found);
+    return Optional.of(
+        matchingCustomers(officeId, keys).stream()
+            .filter(locked::contains)
+            .findFirst()
+            .orElseThrow(MatchChangedException::new));
   }
 
   private List<Long> matchingCustomers(
@@ -281,6 +276,19 @@ public class ImportRunTransactions {
   public boolean alreadyFinished(long batchId, List<Integer> rowNumbers, Instant generation) {
     requireOwnedExecution(batchId, generation);
     return rowResultRepository.findFinishedRowNumbers(batchId).containsAll(rowNumbers);
+  }
+
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public Optional<ImportRowOutcome> recordedOutcome(
+      long batchId, int rowNumber, String failureReason, Instant generation) {
+    requireOwnedExecution(batchId, generation);
+    return rowResultRepository
+        .findByBatchIdAndSourceRowNumber(batchId, rowNumber)
+        .filter(
+            row ->
+                row.getResult() != ImportRowOutcome.FAILED
+                    || failureReason.equals(row.getFailureReason()))
+        .map(ImportRowResult::getResult);
   }
 
   private RowDisposition createAndRecord(
@@ -318,6 +326,7 @@ public class ImportRunTransactions {
       boolean resultRecorded,
       Instant generation) {
     requireOwnedExecution(batch.getId(), generation);
+    officeLock.lockShared(batch.getOfficeId());
     requireWritable(principal, batch);
     if (matchedEntityId != null && !stillMatches(batch, normalized, reason, matchedEntityId)) {
       return false;
@@ -336,6 +345,7 @@ public class ImportRunTransactions {
       boolean resultRecorded,
       Instant generation) {
     requireOwnedExecution(batch.getId(), generation);
+    officeLock.lockShared(batch.getOfficeId());
     requireWritable(principal, batch);
     Optional<ImportRowOutcome> saved =
         rowResultRepository
@@ -447,6 +457,12 @@ public class ImportRunTransactions {
   public static class StaleExecutionException extends RuntimeException {
     public StaleExecutionException() {
       super("IMPORT_EXECUTION_NOT_OWNED");
+    }
+  }
+
+  public static class MatchChangedException extends RuntimeException {
+    public MatchChangedException() {
+      super("IMPORT_MATCH_CHANGED");
     }
   }
 
