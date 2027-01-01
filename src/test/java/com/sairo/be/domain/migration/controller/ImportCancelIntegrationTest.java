@@ -18,6 +18,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.web.servlet.MvcResult;
 import tools.jackson.databind.JsonNode;
 
@@ -40,6 +42,44 @@ class ImportCancelIntegrationTest extends ImportIntegrationTestBase {
             .andExpect(status().isOk())
             .andReturn();
     return AuthFlowSupport.json(result);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"CUSTOMER", "PROPERTY"})
+  void 공동_담당을_더한_자료는_가져오기를_취소해도_지우지_않는다(String type) throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie cookie = cookieOf(owner);
+    boolean customers = "CUSTOMER".equals(type);
+    long batchId =
+        customers
+            ? readyCustomerBatch(cookie, "S-1,가람,,,", "S-2,나래,,,")
+            : readyPropertyBatch(cookie, "S-1,공유매물,,,,,,", "S-2,혼자매물,,,,,,");
+    executeBatch(cookie, batchId);
+    long shared =
+        jdbcTemplate.queryForObject(
+            "SELECT target_entity_id FROM import_record_link WHERE source_id = 'S-1'", Long.class);
+    jdbcTemplate.update(
+        "INSERT INTO work_share (office_id, target_type, target_id, membership_id,"
+            + " shared_by_membership_id, created_at) VALUES (?, ?, ?, ?, ?, now())",
+        owner.office().getId(),
+        type,
+        shared,
+        agent.membership().getId(),
+        owner.membership().getId());
+
+    JsonNode body = cancel(cookie, batchId);
+
+    assertThat(body.get("cancelledCount").asInt()).isEqualTo(1);
+    assertThat(body.get("notCancelled")).hasSize(1);
+    assertThat(body.get("notCancelled").get(0).get("entityId").longValue()).isEqualTo(shared);
+    assertThat(body.get("notCancelled").get(0).get("reason").asString())
+        .isEqualTo("FOLLOW_UP_EDIT");
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT id FROM " + (customers ? "customer" : "property"), Long.class))
+        .containsExactly(shared);
+    assertThat(count("work_share")).isEqualTo(1);
   }
 
   private void cancelDuringWrite(Cookie cookie, long batchId, String sql, long id)

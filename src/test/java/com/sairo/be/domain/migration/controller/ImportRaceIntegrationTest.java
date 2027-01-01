@@ -18,6 +18,7 @@ import com.sairo.be.domain.migration.repository.ImportSessionRepository;
 import com.sairo.be.domain.migration.repository.ImportUploadRepository;
 import com.sairo.be.domain.migration.service.BulkJobRunner;
 import com.sairo.be.domain.migration.service.ImportPermissions;
+import com.sairo.be.domain.migration.service.ImportWriteGate;
 import com.sairo.be.domain.migration.service.PropertyManagerLinker;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.settlement.repository.SettlementMetricRepository;
@@ -69,6 +70,7 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
   @MockitoSpyBean private ImportSessionRepository sessionRows;
   @MockitoSpyBean private ImportUploadRepository uploadRows;
   @MockitoSpyBean private SettlementMetricRepository metrics;
+  @MockitoSpyBean private ImportWriteGate gate;
   @Autowired private OfficeMembershipLock officeLock;
   @Autowired private ImportPermissions permissions;
   @Autowired private InMemoryObjectStorage storage;
@@ -404,30 +406,296 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
   @ParameterizedTest
   @ValueSource(ints = {1, 8})
   void 원본_번호가_없는_같은_고객을_두_묶음이_동시에_가져와도_한_번만_만든다(int rows) throws Exception {
-    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
     String[] lines = new String[rows];
     for (int index = 0; index < rows; index++) {
       lines[index] = ",합성고객" + index + ",010-0000-100" + index + ",,";
     }
     long first = readyCustomerBatch(cookie, lines);
     long second = readyCustomerBatch(cookie, lines);
+    try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+      List<Future<?>> running =
+          transactions.execute(
+              tx -> {
+                for (int index = 0; index < rows; index++) {
+                  jdbcTemplate.queryForList(
+                      "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
+                      "import-customer:"
+                          + owner.office().getId()
+                          + ":합성고객"
+                          + index
+                          + "|0100000100"
+                          + index);
+                }
+                List<Future<?>> started =
+                    List.of(
+                        pool.submit(() -> execute(cookie, first)),
+                        pool.submit(() -> execute(cookie, second)));
+                awaitWaiting("%pg_advisory_xact_lock%", 2);
+                return started;
+              });
+      for (Future<?> each : running) {
+        each.get(60, TimeUnit.SECONDS);
+      }
+    }
+
+    assertThat(count("customer")).isEqualTo(rows);
+    List<String> results = new ArrayList<>(rowResults(first));
+    results.addAll(rowResults(second));
+    assertThat(results)
+        .hasSize(rows * 2)
+        .containsOnly("SUCCEEDED", "SKIPPED DUPLICATE_EXISTING")
+        .filteredOn("SUCCEEDED"::equals)
+        .hasSize(rows);
+  }
+
+  private void awaitWaiting(String query, int sessions) {
+    Awaitility.await()
+        .atMost(Duration.ofSeconds(20))
+        .until(
+            () ->
+                CompletableFuture.supplyAsync(
+                            () ->
+                                jdbcTemplate.queryForObject(
+                                    "SELECT count(*) FROM pg_stat_activity"
+                                        + " WHERE wait_event_type = 'Lock' AND query ILIKE ?",
+                                    Long.class,
+                                    query))
+                        .join()
+                    >= sessions);
+  }
+
+  @Test
+  void 같은_고객을_찾은_직후_다른_묶음의_취소로_지워지면_건너뛰지_않고_저장한다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long earlier = readyCustomerBatch(cookie, ",가람,010-0000-2000,,");
+    long batch = readyCustomerBatch(cookie, ",나래,010-0000-2001,,", ",가람,010-0000-2000,,");
+    AtomicInteger started = new AtomicInteger();
+    List<Future<?>> others = new ArrayList<>();
+    try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+      PropertyManagerLinker target = AopTestUtils.getUltimateTargetObject(linker);
+      doAnswer(
+              invocation -> {
+                int call = started.incrementAndGet();
+                if (call == 1) {
+                  pool.submit(() -> execute(cookie, earlier)).get(60, TimeUnit.SECONDS);
+                } else if (call == 3) {
+                  others.add(pool.submit(() -> cancelWhileImportWaits(cookie, earlier, pool)));
+                  awaitWaiting("%FROM customer%FOR UPDATE%", 1);
+                }
+                return invocation.callRealMethod();
+              })
+          .when(target)
+          .requireUnchanged(anyLong(), any());
+
+      executeBatch(cookie, batch);
+      for (Future<?> other : others) {
+        other.get(60, TimeUnit.SECONDS);
+      }
+    }
+
+    assertThat(started).hasValue(3);
+    assertThat(batchStatus(earlier)).isEqualTo("CANCELLED");
+    assertThat(rowResults(batch)).containsExactly("SUCCEEDED", "SUCCEEDED");
+    assertThat(jdbcTemplate.queryForList("SELECT name FROM customer ORDER BY name", String.class))
+        .containsExactly("가람", "나래");
+  }
+
+  private void cancelWhileImportWaits(Cookie cookie, long batch, ExecutorService pool) {
+    Future<?> cancelled =
+        transactions.execute(
+            tx -> {
+              jdbcTemplate.queryForList("SELECT id FROM customer WHERE name = '가람' FOR UPDATE");
+              Future<?> started = pool.submit(() -> cancel(cookie, batch));
+              awaitWaiting("%FROM customer%FOR UPDATE%", 2);
+              return started;
+            });
+    try {
+      cancelled.get(60, TimeUnit.SECONDS);
+    } catch (Exception exception) {
+      throw new IllegalStateException(exception);
+    }
+  }
+
+  @Test
+  void 중복으로_본_고객의_연락처가_그_사이_바뀌었으면_건너뛰지_않고_저장한다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    executeBatch(cookie, readyCustomerBatch(cookie, ",가람,010-0000-2000,,"));
+    long batch = readyCustomerBatch(cookie, ",나래,010-0000-2001,,", ",가람,010-0000-2000,,");
     AtomicInteger started = new AtomicInteger();
     PropertyManagerLinker target = AopTestUtils.getUltimateTargetObject(linker);
     doAnswer(
             invocation -> {
               if (started.incrementAndGet() == 1) {
-                CompletableFuture.runAsync(() -> execute(cookie, second)).join();
+                CompletableFuture.runAsync(
+                        () ->
+                            jdbcTemplate.update(
+                                "UPDATE customer SET phone = '010-0000-9999',"
+                                    + " version = version + 1 WHERE name = '가람'"))
+                    .join();
               }
               return invocation.callRealMethod();
             })
         .when(target)
         .requireUnchanged(anyLong(), any());
 
-    executeBatch(cookie, first);
+    executeBatch(cookie, batch);
 
-    assertThat(count("customer")).isEqualTo(rows);
-    assertThat(rowResults(second)).hasSize(rows).containsOnly("SUCCEEDED");
-    assertThat(rowResults(first)).hasSize(rows).containsOnly("SKIPPED DUPLICATE_EXISTING");
+    assertThat(rowResults(batch)).containsExactly("SUCCEEDED", "SUCCEEDED");
+    assertThat(count("customer")).isEqualTo(3);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void 저장이나_건너뜀이_끝난_뒤_응답만_실패하면_묶음을_실패로_남기지_않는다(boolean skipped) throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    String[] lines = new String[skipped ? 1 : 8];
+    for (int index = 0; index < lines.length; index++) {
+      lines[index] = "C-" + index + ",합성고객" + index + ",,,";
+    }
+    if (skipped) {
+      executeBatch(cookie, readyCustomerBatch(cookie, lines));
+    }
+    long batch = readyCustomerBatch(cookie, lines);
+    AtomicInteger lost = new AtomicInteger();
+    ImportWriteGate target = AopTestUtils.getUltimateTargetObject(gate);
+    doAnswer(
+            invocation -> {
+              if (TransactionSynchronizationManager.isSynchronizationActive()) {
+                TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                      @Override
+                      public void afterCommit() {
+                        if (!CompletableFuture.supplyAsync(() -> rowResults(batch)).join().isEmpty()
+                            && lost.incrementAndGet() == 1) {
+                          throw new DataAccessResourceFailureException("시험용 응답 유실");
+                        }
+                      }
+                    });
+              }
+              return invocation.callRealMethod();
+            })
+        .when(target)
+        .require(any(), any());
+
+    executeBatch(cookie, batch);
+
+    assertThat(lost.get()).isPositive();
+    assertThat(batchStatus(batch)).isEqualTo("COMPLETED");
+    assertThat(rowResults(batch))
+        .hasSize(lines.length)
+        .containsOnly(skipped ? "SKIPPED ALREADY_IMPORTED" : "SUCCEEDED");
+    assertThat(count("customer")).isEqualTo(lines.length);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void 대표가_직원을_바꾸는_동안_그_직원의_활성화와_되돌리기도_서로_기다리지_않는다(boolean undo) throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie member = cookieOf(agent);
+    long batch = readyPropertyBatch(member, "P-1,겹침확인,,,,,,");
+    executeBatch(member, batch);
+    long property = jdbcTemplate.queryForObject("SELECT id FROM property", Long.class);
+    String url = "/api/import-batches/" + batch + "/property-activation";
+    if (undo) {
+      mockMvc
+          .perform(jsonPostAs(url, activationBody(property, ",\"address\":\"가상로 1\""), member))
+          .andExpect(jsonPath("$.items[0].status").value("ACTIVATED"));
+    }
+    String body = activationBody(property, undo ? "" : ",\"address\":\"가상로 1\"");
+    try (ExecutorService pool = Executors.newSingleThreadExecutor()) {
+      Future<ResultActions> running =
+          transactions.execute(
+              tx -> {
+                officeLock.lockExclusive(owner.office().getId());
+                Future<ResultActions> started =
+                    pool.submit(
+                        () ->
+                            mockMvc.perform(jsonPostAs(undo ? url + "/undo" : url, body, member)));
+                Awaitility.await()
+                    .atMost(Duration.ofSeconds(20))
+                    .until(() -> started.isDone() || waitingForLock("%advisory%"));
+                assertThat(started.isDone()).isFalse();
+                jdbcTemplate.update(
+                    "UPDATE office_membership SET role = role WHERE id = ?",
+                    agent.membership().getId());
+                return started;
+              });
+      running
+          .get(60, TimeUnit.SECONDS)
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.items[0].status").value(undo ? "RESTORED" : "ACTIVATED"));
+    }
+  }
+
+  private String activationBody(long property, String fields) {
+    return "{\"confirm\":true,\"items\":[{\"propertyId\":"
+        + property
+        + ",\"version\":"
+        + propertyVersion(property)
+        + fields
+        + "}]}";
+  }
+
+  @Test
+  void 쓰기가_막힌_사무소의_목록은_되돌릴_수_없다고_보인다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long batch = readyPropertyBatch(cookie, "P-1,읽기만,,,,,,");
+    executeBatch(cookie, batch);
+    long property = jdbcTemplate.queryForObject("SELECT id FROM property", Long.class);
+    String url = "/api/import-batches/" + batch + "/property-activation";
+    mockMvc
+        .perform(jsonPostAs(url, activationBody(property, ",\"address\":\"가상로 1\""), cookie))
+        .andExpect(jsonPath("$.items[0].status").value("ACTIVATED"));
+    mockMvc.perform(authedGet(url, cookie)).andExpect(jsonPath("$.items[0].undoable").value(true));
+    subscribe(owner);
+    suspend(owner);
+
+    mockMvc
+        .perform(authedGet(url, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].undoable").value(false));
+    assertError(
+        mockMvc.perform(jsonPostAs(url + "/undo", activationBody(property, ""), cookie)),
+        ErrorCode.OFFICE_WRITE_RESTRICTED);
+  }
+
+  @Test
+  void 가져오기를_취소하면_기다리던_일괄_활성화는_남은_초안을_바꾸지_않고_멈춘다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long batch = readyPropertyBatch(cookie, "P-1,고친초안,,,,,,", "P-2,그대로,,,,,,");
+    executeBatch(cookie, batch);
+    jdbcTemplate.update("UPDATE property SET address = '시험로 ' || id");
+    jdbcTemplate.update("UPDATE property SET version = version + 1 WHERE name = '고친초안'");
+    doNothing().when(runner).dispatch(anyLong());
+    long job =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(
+                        jsonPostAs(
+                            "/api/bulk-jobs",
+                            "{\"kind\":\"PROPERTY_ACTIVATE\",\"selection\":"
+                                + "{\"type\":\"IMPORT_BATCH\",\"batchId\":"
+                                + batch
+                                + "}}",
+                            cookie))
+                    .andExpect(status().isCreated())
+                    .andReturn())
+            .get("jobId")
+            .longValue();
+    doCallRealMethod().when(runner).dispatch(anyLong());
+    cancel(cookie, batch);
+
+    runner.dispatch(job);
+
+    assertThat(jobState(job)).isEqualTo("FAILED IMPORT_CANCELLED 0 0 0");
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT name || ':' || registration_stage FROM property", String.class))
+        .containsExactly("고친초안:DRAFT");
   }
 
   @Test
