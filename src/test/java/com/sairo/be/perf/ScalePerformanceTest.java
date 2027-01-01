@@ -1155,7 +1155,9 @@ class ScalePerformanceTest {
     };
   }
 
-  private record MixedResult(int status, String traceId) {}
+  private record MixedResult(int status, String traceId, byte[] body) {}
+
+  private final MixedOfficeExposure exposure = new MixedOfficeExposure();
 
   private record MixedImportTiming(
       long startedNanos, long finishedNanos, Map<String, long[]> stages) {}
@@ -1581,6 +1583,7 @@ class ScalePerformanceTest {
           boolean passed =
               samples.size() == users * totalActions
                   && (samples.size() - success) < samples.size() * 0.001;
+          passed &= exposure.verify(jdbc).passed();
           var dbAfter = databaseLoad();
           PerfReport.line(
               String.format(
@@ -2385,14 +2388,20 @@ class ScalePerformanceTest {
                 .getResponse();
         result =
             new MixedResult(
-                response.getStatus(), response.getHeader(TraceIdFilter.RESPONSE_HEADER));
+                response.getStatus(),
+                response.getHeader(TraceIdFilter.RESPONSE_HEADER),
+                response.getContentAsByteArray());
+      }
+      double elapsed = (System.nanoTime() - started) / 1_000_000.0;
+      if (result.status() < 300) {
+        exposure.read(memberId, route, result.body());
       }
       return new MixedSample(
           kind,
           segment,
           result.status(),
           started,
-          (System.nanoTime() - started) / 1_000_000.0,
+          elapsed,
           route,
           result.status() >= 500 ? failures.describe(result.traceId()) : "");
     } catch (Exception e) {
@@ -2594,10 +2603,11 @@ class ScalePerformanceTest {
   private MixedResult mixedHttp(MockHttpServletRequestBuilder builder) throws Exception {
     var response =
         http.send(
-            httpRequest(builder, Duration.ofSeconds(25)), HttpResponse.BodyHandlers.discarding());
+            httpRequest(builder, Duration.ofSeconds(25)), HttpResponse.BodyHandlers.ofByteArray());
     return new MixedResult(
         response.statusCode(),
-        response.headers().firstValue(TraceIdFilter.RESPONSE_HEADER).orElse(null));
+        response.headers().firstValue(TraceIdFilter.RESPONSE_HEADER).orElse(null),
+        response.body());
   }
 
   private HttpRequest httpRequest(MockHttpServletRequestBuilder builder, Duration timeout) {
