@@ -18,6 +18,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
@@ -93,20 +94,24 @@ public class ContractExpiryNoticeService {
         publish(
             timings.plan(offices).withoutPassed(candidates, ContractExpiryNoticeService::stage),
             now,
-            System.nanoTime(),
+            officeId -> lockOffice(officeId, System.nanoTime()),
             locked);
     if (locked.isEmpty()) {
       return done;
     }
-    List<Due> missed = new ArrayList<>();
-    done += publish(locked, now, System.nanoTime() + RETRY_LIMIT.toNanos(), missed);
+    long retryUntil = System.nanoTime() + RETRY_LIMIT.toNanos();
+    List<Due> waiting = new ArrayList<>();
+    done += publish(locked, now, officeId -> lockOffice(officeId, retryUntil), waiting);
+    List<Due> missed = new ArrayList<>(waiting.stream().filter(due -> due.daysLeft() > 0).toList());
+    List<Due> lastDay = waiting.stream().filter(due -> due.daysLeft() == 0).toList();
+    done += publish(lastDay, now, officeId -> {}, missed);
     if (!missed.isEmpty()) {
       log.error("잠금이 풀리지 않아 만기 알림을 보내지 못했습니다. count={}", missed.size());
     }
     return done;
   }
 
-  private int publish(List<Due> dues, Instant now, long waitUntil, List<Due> locked) {
+  private int publish(List<Due> dues, Instant now, Consumer<Long> officeLock, List<Due> locked) {
     int done = 0;
     for (Due due : dues) {
       String key = "contract-expiry-notice:" + due.target().contractId() + ":D" + due.stage();
@@ -117,7 +122,7 @@ public class ContractExpiryNoticeService {
             key,
             now,
             transactionTemplate,
-            () -> send(due, waitUntil, locked))) {
+            () -> send(due, officeLock, locked))) {
           done++;
         }
       } catch (RuntimeException e) {
@@ -127,9 +132,9 @@ public class ContractExpiryNoticeService {
     return done;
   }
 
-  private void send(Due due, long waitUntil, List<Due> locked) {
+  private void send(Due due, Consumer<Long> officeLock, List<Due> locked) {
     try {
-      lockOffice(due.target().officeId(), waitUntil);
+      officeLock.accept(due.target().officeId());
       repository.limitLockWait(ROW_WAIT);
       notify(current(due), due.daysLeft());
     } catch (RuntimeException e) {

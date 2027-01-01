@@ -368,8 +368,9 @@ class ContractMaturityBatchIntegrationTest extends ContractIntegrationTestBase {
   }
 
   @Test
-  void 구성원_잠금이_끝까지_풀리지_않은_사무소만_실패로_남기고_다음_실행에서_보낸다(CapturedOutput output) throws Exception {
+  void 구성원_잠금이_끝까지_풀리지_않으면_만기_당일분만_보내고_나머지는_다음_실행에서_보낸다(CapturedOutput output) throws Exception {
     long held = endingIn(ownerMembership, 7);
+    long lastDay = endingIn(ownerMembership, 0);
     TestData.Staff other = newStaff(OfficeMembershipRole.OWNER);
     Cookie otherCookie = cookieOf(other);
     long next =
@@ -387,15 +388,18 @@ class ContractMaturityBatchIntegrationTest extends ContractIntegrationTestBase {
 
     int sent = publishWhile(LockWaits.Lock.advisory("office-members:" + officeId));
 
-    assertThat(sent).isEqualTo(1);
+    assertThat(sent).isEqualTo(2);
     assertThat(noticesOf(held, owner)).isZero();
     assertThat(noticesOf(next, other)).isEqualTo(1);
+    assertThat(noticesOf(lastDay, owner)).isEqualTo(1);
+    assertThat(noticeJob(lastDay, "status")).isEqualTo("SUCCESS");
     assertThat(noticeJob(held, "status")).isEqualTo("FAILED");
     assertThat(noticeJob(held, "error_code")).isEqualTo("TARGET_LOCKED");
     assertThat(output).contains("만기 알림을 보내지 못했습니다. count=1");
 
     assertThat(noticeService.publishDue()).isEqualTo(1);
     assertThat(noticesOf(held, owner)).isEqualTo(1);
+    assertThat(noticesOf(lastDay, owner)).isEqualTo(1);
   }
 
   @Test
