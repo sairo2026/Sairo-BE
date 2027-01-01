@@ -221,7 +221,7 @@ public class CustomerQueryService {
 
   public CustomerDetailResponse detail(StaffPrincipal principal, Long customerId) {
     Customer customer = guard.find(principal.officeId(), customerId);
-    return assembler.assemble(customer);
+    return assembler.assemble(principal, customer);
   }
 
   public DuplicateCustomerCheckResponse duplicateCandidates(

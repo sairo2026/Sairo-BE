@@ -210,6 +210,62 @@ class SharedTaskScopeIntegrationTest extends PropertyIntegrationTestBase {
     visible(boss, id);
   }
 
+  private List<String> taskTitles(JsonNode customer) {
+    return customer.get("tasks").valueStream().map(task -> task.get("title").asString()).toList();
+  }
+
+  private List<String> titlesInCustomer(Cookie viewer, long customer) throws Exception {
+    return taskTitles(getPage("/api/customers/" + customer, viewer));
+  }
+
+  @Test
+  void 고객_상세의_공유_업무는_대표와_담당자와_참여자와_배정자만_보고_참여하지_않은_직원에게는_없다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var creator = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var participant = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var assignee = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var outsider = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie boss = cookieOf(owner);
+    Cookie author = cookieOf(creator);
+    Cookie helper = cookieOf(participant);
+    Cookie holder = cookieOf(assignee);
+    Cookie outside = cookieOf(outsider);
+    long authorId = creator.membership().getId();
+    long helperId = participant.membership().getId();
+    long customer = insertCustomer(owner.office().getId(), outsider.membership().getId(), "합성고객");
+    jdbcTemplate.update(
+        "INSERT INTO task (office_id, title, assignee_membership_id, due_date,"
+            + " related_customer_id) VALUES (?, '일반 업무', ?, ?, ?)",
+        owner.office().getId(),
+        authorId,
+        day().plusDays(1),
+        customer);
+    var task = createShared(author, customer, helperId);
+    long id = task.get("taskId").longValue();
+
+    ok(assign(author, id, task.get("version").longValue(), assignee.membership().getId()));
+
+    for (Cookie viewer : List.of(boss, author, helper, holder)) {
+      assertThat(titlesInCustomer(viewer, customer)).containsExactly("합성제목", "일반 업무");
+    }
+    assertThat(titlesInCustomer(outside, customer)).containsExactly("일반 업무");
+    var edited =
+        ok(
+            mockMvc.perform(
+                jsonPatchAs(
+                    "/api/customers/" + customer,
+                    "{\"memo\":\"담당자 메모\"}",
+                    outside,
+                    getPage("/api/customers/" + customer, outside).get("version").longValue())));
+    assertThat(taskTitles(edited)).containsExactly("일반 업무");
+    assertThat(edited.toString()).doesNotContain("합성제목");
+
+    ok(shares(boss, id, authorId + "," + helperId, Long.toString(authorId)));
+    assertThat(titlesInCustomer(helper, customer)).containsExactly("일반 업무");
+    ok(shares(boss, id, Long.toString(authorId), ""));
+    assertThat(titlesInCustomer(outside, customer)).containsExactly("합성제목", "일반 업무");
+  }
+
   private void assertCalendarCounts(Cookie viewer, int expected) throws Exception {
     var calendar = getPage("/api/home/calendar?date=" + day(), viewer);
     assertThat(calendar.get("tasks")).hasSize(expected);

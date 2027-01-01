@@ -5,6 +5,7 @@ import com.sairo.be.global.support.KeywordPageProbe;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.RecentRecords;
 import com.sairo.be.global.support.Seek;
+import com.sairo.be.global.support.SharedTaskVisibility;
 import com.sairo.be.global.support.VersionedId;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
@@ -1898,13 +1899,18 @@ public class CustomerReadRepository {
         .list();
   }
 
-  public List<TaskRow> findTasks(long officeId, Collection<Long> customerIds) {
+  public List<TaskRow> findTasks(long officeId, Collection<Long> customerIds, Long sharedViewer) {
+    Map<String, Object> params = new HashMap<>(Map.of("ids", customerIds, "officeId", officeId));
+    if (sharedViewer != null) {
+      params.put("taskViewer", sharedViewer);
+    }
     return jdbcClient
         .sql(
-            "SELECT id, title, due_date, status FROM task WHERE related_customer_id IN (:ids) AND"
-                + " office_id = :officeId AND status <> 'CANCELLED' ORDER BY due_date, id")
-        .param("ids", customerIds)
-        .param("officeId", officeId)
+            "SELECT t.id, t.title, t.due_date, t.status FROM task t WHERE t.related_customer_id IN"
+                + " (:ids) AND t.office_id = :officeId AND t.status <> 'CANCELLED'"
+                + SharedTaskVisibility.condition(sharedViewer)
+                + " ORDER BY t.due_date, t.id")
+        .params(params)
         .query(
             (rs, rowNum) ->
                 new TaskRow(
