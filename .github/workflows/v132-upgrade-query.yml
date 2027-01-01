@@ -40,6 +40,7 @@ jobs:
           psql -X -q -v ON_ERROR_STOP=1 <<'SQL'
           SET session_replication_role = replica;
           ALTER TABLE export_job DROP CONSTRAINT export_job_status_check;
+          ALTER TABLE export_job DROP CONSTRAINT ck_export_job_file_expiry;
           INSERT INTO export_job (office_id, created_by_membership_id, scope, status, file_expires_at) VALUES (1, 1, 'FULL', 'EXPIRED', now());
           ALTER TABLE notification DROP CONSTRAINT notification_notification_type_check;
           INSERT INTO notification (recipient_user_id, notification_type, message, target_type) VALUES (1, 'OLD_KIND', 'x', 'NONE');
