@@ -5755,6 +5755,7 @@ class DeployScriptTests(unittest.TestCase):
                         (self.deploy_dir / record).write_text("132\n", encoding="utf-8")
 
                     result = self.run_deploy()
+                    self.nginx_dir.mkdir(exist_ok=True)
 
                     self.assertEqual(result.returncode, 1, result.stderr)
                     self.assertIn("could not be found on a server that already runs releases", result.stderr)
