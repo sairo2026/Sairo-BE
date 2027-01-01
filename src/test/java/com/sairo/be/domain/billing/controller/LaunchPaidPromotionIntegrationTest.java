@@ -1260,6 +1260,90 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void aReconsentAfterTheRenewalFailedForNewTermsNeverPaysAndEndsAfterThirtyDays()
+      throws Exception {
+    Owner office = paidOffice();
+    StaffPrincipal principal = office.principal();
+    Instant freeEnd = consentToTheNormalPrice(office);
+    new BillingFixtures(jdbcTemplate).purchaseTermsRevision("1.2", freeEnd.plusSeconds(5), true);
+
+    offsetClock.advanceTo(freeEnd.plusSeconds(20));
+    billingJob.runRenewals(offsetClock.instant());
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("PAST_DUE_GRACE");
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
+    PromotionStatus general = promotions.status(principal, null);
+    assertThat(general.reconsentRequired()).isTrue();
+    promotions.consent(principal, consentRequest(general), "lpp-general-after-past-due");
+
+    assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isFalse();
+    assertBusiness(() -> directPayment.retryPayment(principal), ErrorCode.PAYMENT_METHOD_REQUIRED);
+    offsetClock.advanceTo(freeEnd.plus(8, ChronoUnit.DAYS).plusSeconds(60));
+    billingJob.runDelinquency(offsetClock.instant());
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("PAST_DUE_RESTRICTED");
+    offsetClock.advanceTo(freeEnd.plus(30, ChronoUnit.DAYS).plusSeconds(60));
+    billingJob.runDelinquency(offsetClock.instant());
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
+    assertThat(paymentGateway.charges()).hasSize(1);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void theFirstNormalPriceFollowsTheVerifiedApprovalDay(boolean withdrawn) throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    offsetClock.advanceTo(OffsetDateTime.parse("2027-12-30T23:59:00+09:00").toInstant());
+    LaunchPaidPromotionService v2 = serviceWithStatementVersion("V2");
+    Owner office = office();
+    StaffPrincipal principal = office.principal();
+    contractAndConsent(office, PlanCode.PRO);
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    firstPayment(principal);
+    long first = count("SELECT id FROM billing_invoice");
+    Instant approved = OffsetDateTime.parse("2027-12-31T00:01:00+09:00").toInstant();
+    offsetClock.advanceTo(approved.plusSeconds(60));
+    paymentGateway.resolve(
+        paymentGateway.charges().getLast().orderId(), PaymentStatus.SUCCEEDED, approved);
+    assertThat(chargeService.reconcile(first)).isPresent();
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    Instant freeEnd = OffsetDateTime.parse("2028-04-30T00:01:00+09:00").toInstant();
+    assertThat(currentPeriodEnd(office.subscriptionId())).isEqualTo(freeEnd);
+
+    offsetClock.advanceTo(freeEnd.minus(7, ChronoUnit.DAYS));
+    PromotionStatus renewal = v2.status(principal, null);
+    assertThat(renewal.consent().statement()).contains("매월 31일(그 날짜가 없는 달은 그달 말일)에");
+    txConsent(v2, principal, consentRequest(renewal, true), "lpp-approval-day");
+    long conversionConsent = latestPurchaseConsent(office);
+    if (withdrawn) {
+      offsetClock.advanceTo(freeEnd.minus(1, ChronoUnit.DAYS));
+      withdrawPurchaseConsent(office);
+    }
+    offsetClock.advanceTo(freeEnd.plusSeconds(30));
+    billingJob.runRenewals(offsetClock.instant());
+
+    assertThat(subscriptionStatus(office.subscriptionId()))
+        .isEqualTo(withdrawn ? "ENDED" : "ACTIVE");
+    assertThat(paymentGateway.charges()).hasSize(withdrawn ? 1 : 2);
+    assertThat(
+            count(
+                """
+                SELECT count(*) FROM billing_invoice renewed
+                  JOIN subscription s ON s.id = renewed.subscription_id
+                 WHERE renewed.id <> ? AND renewed.status = 'PAID'
+                   AND renewed.service_period_end IS NULL AND renewed.purchase_consent_id = ?
+                   AND renewed.billing_period_start = ? AND renewed.billing_period_end = ?
+                   AND s.cycle_anchor_at = ? AND s.current_period_end = renewed.billing_period_end
+                """,
+                first,
+                conversionConsent,
+                Timestamp.from(freeEnd),
+                Timestamp.from(OffsetDateTime.parse("2028-05-31T00:01:00+09:00").toInstant()),
+                Timestamp.from(approved)))
+        .isEqualTo(withdrawn ? 0 : 1);
+  }
+
+  @Test
   void theConversionConsentNamesTheDayTheMonthEndSubscriptionIsActuallyRenewedOn()
       throws Exception {
     seedPolicy(
