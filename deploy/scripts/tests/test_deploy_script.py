@@ -155,14 +155,21 @@ RULE
         if [ -s "${STUB_DIR}/open-transactions" ]; then sed -i 1d "${STUB_DIR}/open-transactions"; fi
         if [ -f "${STUB_DIR}/late-connection" ]; then echo 1 > "${STUB_DIR}/open-connections"; fi
         if [ -f "${STUB_DIR}/break-fence" ]; then
+          IFS= read -r line
+          echo held
           for _ in $(seq 200); do
             if [ -f "${STUB_DIR}/fence-broken" ]; then rm -f "${STUB_DIR}/fence-broken"; exit 1; fi
             /bin/sleep 0.1
           done
         fi
       fi
+      answers="$(cat "${STUB_DIR}/hold-lost" 2>/dev/null || echo 9)"
       while IFS= read -r line; do
-        if [ "${line}" = "SELECT 'held';" ] && [ ! -f "${STUB_DIR}/hold-lost" ]; then echo held; fi
+        if [ "${line}" = "SELECT 'held';" ]; then
+          [ "${answers}" -gt 0 ] || break
+          answers=$((answers - 1))
+          echo held
+        fi
       done
       echo "FENCE released" >> "${STUB_DIR}/docker.log"
       exit 0
@@ -292,6 +299,20 @@ case "${url}" in
     printf '%s' "$(cat "${STUB_DIR}/maintenance-code" 2>/dev/null || echo 503)"
     exit 0 ;;
 esac
+case "${url}" in
+  *:8081/*) slot=running-api-alt ;;
+  *:8082/*) slot=running-api-ops ;;
+  *:8083/*) slot=running-api-ops-alt ;;
+  *) slot=running-api ;;
+esac
+current=$(cat "${STUB_DIR}/${slot}" 2>/dev/null || echo none)
+healthy="${STUB_DIR}/healthy-tags"
+if [[ "${slot}" == running-api-ops* ]] && [ -f "${STUB_DIR}/healthy-ops-tags" ]; then
+  healthy="${STUB_DIR}/healthy-ops-tags"
+fi
+ready=true
+grep -qx "${current}" "${healthy}" 2>/dev/null || ready=false
+if [ -f "${STUB_DIR}/not-ready" ] && [[ "${url}" == *":$(cat "${STUB_DIR}/not-ready")/"* ]]; then ready=false; fi
 case "$* " in
   *"%{http_code}"*)
     if [ -f "${STUB_DIR}/abort-probe" ] && [[ "${url}" == *":$(cat "${STUB_DIR}/abort-probe")/"* ]]; then
@@ -310,8 +331,10 @@ case "$* " in
       printf 500
     elif [ -f "${STUB_DIR}/probe-fail" ] && [[ "${url}" == *":$(cat "${STUB_DIR}/probe-fail")/"* ]]; then
       printf 500
+    elif [ "${current}" = none ]; then
+      printf 000
     elif [[ "${url}" == */actuator/health/readiness ]]; then
-      if [ -f "${STUB_DIR}/not-ready" ] && [[ "${url}" == *":$(cat "${STUB_DIR}/not-ready")/"* ]]; then printf 503; else printf 200; fi
+      if [ "${ready}" = true ]; then printf 200; else printf 503; fi
     else
       printf 401
     fi
@@ -320,18 +343,7 @@ esac
 count=$(cat "${STUB_DIR}/curl-count" 2>/dev/null || echo 0)
 echo $((count + 1)) > "${STUB_DIR}/curl-count"
 if grep -qx "$((count + 1))" "${STUB_DIR}/curl-fail-calls" 2>/dev/null; then exit 1; fi
-case "${url}" in
-  *:8081/*) slot=running-api-alt ;;
-  *:8082/*) slot=running-api-ops ;;
-  *:8083/*) slot=running-api-ops-alt ;;
-  *) slot=running-api ;;
-esac
-current=$(cat "${STUB_DIR}/${slot}" 2>/dev/null || echo none)
-healthy="${STUB_DIR}/healthy-tags"
-if [[ "${slot}" == running-api-ops* ]] && [ -f "${STUB_DIR}/healthy-ops-tags" ]; then
-  healthy="${STUB_DIR}/healthy-ops-tags"
-fi
-grep -qx "${current}" "${healthy}" 2>/dev/null || exit 1
+[ "${ready}" = true ] || exit 1
 if [ -f "${STUB_DIR}/invalid-url" ] && [[ "${url}" == *"$(cat "${STUB_DIR}/invalid-url")" ]]; then
   cat "${STUB_DIR}/health-reply"
 else
@@ -349,6 +361,7 @@ case "$1" in
       echo "nginx: configuration file test failed" >&2
       exit 1
     fi
+    if [ -f "${STUB_DIR}/slow-nginx" ]; then mv "${STUB_DIR}/slow-nginx" "${STUB_DIR}/clock-epoch"; fi
     echo "NGINX test" >> "${STUB_DIR}/docker.log" ;;
   -s) echo "NGINX reload" >> "${STUB_DIR}/docker.log" ;;
 esac
@@ -4718,7 +4731,7 @@ class DeployScriptTests(unittest.TestCase):
             with self.subTest(lost=lost):
                 self.reset_run_state()
                 self.split_ready()
-                (self.stub / lost).touch()
+                (self.stub / lost).write_text("1", encoding="utf-8")
 
                 result = self.run_deploy()
 
@@ -4726,9 +4739,41 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertIn("api is stopped but was not protected until it ended", result.stderr)
                 self.assertNotIn("ACTION REQUIRED: api is left running", result.stderr)
 
+    def test_hold_lost_before_the_stop_leaves_the_instance_running(self):
+        self.split_ready()
+        (self.stub / "hold-lost").write_text("0", encoding="utf-8")
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertEqual(self.stopped(), [])
+        self.assertIn("ACTION REQUIRED: api is left running", result.stderr)
+
+    def test_hold_lost_while_a_failed_instance_is_stopped_keeps_its_exit_code(self):
+        self.split_ready()
+        self.set_healthy(OLD_TAG)
+        (self.stub / "hold-lost").write_text("1", encoding="utf-8")
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("api-ops-alt is stopped but was not protected until it ended", result.stderr)
+        self.assertEqual(self.upstream_port(), "8080")
+
+    def test_limits_are_explained_before_the_runtime_logins(self):
+        self.split_ready()
+        (self.stub / "connection-limits").write_text("connection-limits:25:10\n", encoding="utf-8")
+        for user in ("sairo_member_runtime", "sairo_operator_runtime"):
+            (self.stub / f"db-check-fail-{user}").touch()
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ALTER ROLE sairo_member_runtime CONNECTION LIMIT 35", result.stderr)
+
     def test_hold_lost_before_the_release_keeps_its_exit_code(self):
         self.cut_after_switch()
-        (self.stub / "hold-lost").touch()
+        (self.stub / "hold-lost").write_text("1", encoding="utf-8")
 
         result = self.run_deploy()
 
@@ -4758,6 +4803,7 @@ class DeployScriptTests(unittest.TestCase):
         (self.stub / f"runtime-schema-{NEW_TAG}").write_text("168\n", encoding="utf-8")
         (self.stub / "flyway-version").write_text("168\n", encoding="utf-8")
         (self.stub / "split-verify-fails").touch()
+        (self.deploy_dir / "pending-split-schema").write_text(f"132 168 {NEW_TAG}\n", encoding="utf-8")
 
         result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
 
@@ -4876,7 +4922,7 @@ class DeployScriptTests(unittest.TestCase):
 
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("migration failed", result.stderr)
-                self.assertIn(f"returning to the recorded {OLD_TAG} on ports 8080 and 8082", result.stderr)
+                self.assertIn("returning to the recorded pair on ports 8080 and 8082", result.stderr)
                 self.assertEqual(self.upstream_port(), "8080")
                 self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
                 self.assertEqual(
@@ -4895,16 +4941,17 @@ class DeployScriptTests(unittest.TestCase):
                 result = self.run_deploy()
 
                 self.assertEqual(result.returncode, 1)
-                self.assertIn(f"returning to the recorded {OLD_TAG} on ports 8080 and 8082", result.stderr)
+                self.assertIn("returning to the recorded pair on ports 8080 and 8082", result.stderr)
                 self.assertEqual(self.upstream_port(), "8080")
                 self.assertEqual(self.stopped(), [["api-alt"], ["api-ops-alt"]])
 
     def test_previous_pair_stays_a_way_back_after_the_new_one_is_recorded(self):
-        for verified in (NEW_TAG, OLD_TAG):
-            with self.subTest(verified=verified):
+        for verified, pair in ((NEW_TAG, "stub-api stub-api-ops"), (OLD_TAG, "stub-api stub-api-ops"),
+                               (NEW_TAG, "stub-replaced-api stub-api-ops"), (NEW_TAG, "stub-api"), (NEW_TAG, "")):
+            with self.subTest(verified=verified, pair=pair):
                 self.reset_run_state()
                 self.cut_after_switch()
-                (self.deploy_dir / "earlier-good-tag").write_text(OLD_TAG + "\n", encoding="utf-8")
+                (self.deploy_dir / "earlier-good-pair").write_text(pair + "\n", encoding="utf-8")
                 (self.deploy_dir / "last-good-tag").write_text(NEW_TAG + "\n", encoding="utf-8")
                 (self.deploy_dir / "last-good-verified").write_text(verified + "\n", encoding="utf-8")
                 (self.stub / "probe-fail").write_text("8081", encoding="utf-8")
@@ -4913,7 +4960,11 @@ class DeployScriptTests(unittest.TestCase):
                 result = self.run_deploy()
 
                 self.assertEqual(result.returncode, 1)
-                self.assertIn(f"returning to the recorded {OLD_TAG} on ports 8080 and 8082", result.stderr)
+                if pair != "stub-api stub-api-ops":
+                    self.assertIn("the live route is ambiguous", result.stderr)
+                    self.assertEqual((self.reloads(), self.stopped()), ([], []))
+                    continue
+                self.assertIn("returning to the recorded pair on ports 8080 and 8082", result.stderr)
                 self.assertEqual(self.upstream_port(), "8080")
                 self.assertEqual(self.stopped(), [["api-alt"], ["api-ops-alt"]])
 
@@ -4923,8 +4974,59 @@ class DeployScriptTests(unittest.TestCase):
         result = self.run_deploy()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.read("earlier-good-tag"), OLD_TAG)
+        self.assertEqual(self.read("earlier-good-pair"), "stub-api stub-api-ops")
         self.assertEqual(self.read("last-good-tag"), NEW_TAG)
+
+    def test_release_records_the_serving_pair_even_when_it_was_never_recorded(self):
+        self.cut_after_switch()
+
+        result = self.run_deploy(tag=OLD_TAG)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read("earlier-good-pair"), "stub-api-alt stub-api-ops-alt")
+        self.assertEqual(self.upstream_port(), "8080")
+
+    def test_broken_or_mixed_serving_pair_without_an_idle_one_changes_nothing(self):
+        for name in ("member not ready", "operator not ready", "mixed"):
+            with self.subTest(name=name):
+                self.reset_run_state()
+                self.split_ready()
+                if name == "mixed":
+                    (self.stub / "running-api-ops").write_text(NEW_TAG + "\n", encoding="utf-8")
+                else:
+                    (self.stub / "not-ready").write_text("8080" if name.startswith("member") else "8082", encoding="utf-8")
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("nothing is changed before they are repaired", result.stderr)
+                self.assertNotIn("run --rm", self.docker_log().split("FENCE")[0].replace("run --rm -i", ""))
+                self.assertEqual((self.reloads(), self.started(), self.stopped()), ([], [], []))
+
+    def test_nothing_serving_refuses_a_schema_change(self):
+        self.split_ready()
+        for service in ("api", "api-ops"):
+            (self.stub / f"running-{service}").unlink()
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("168\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("132\n", encoding="utf-8")
+
+        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("start the earlier pair again before the database is changed", result.stderr)
+        self.assertNotIn("SPRING_FLYWAY_INIT_SQLS", self.docker_log())
+        self.assertFalse((self.deploy_dir / "minimum-runtime-schema").exists())
+
+    def test_slow_nginx_check_never_reloads_after_the_window(self):
+        self.split_ready()
+        (self.stub / "slow-nginx").write_text(f"{kst_epoch(2026, 12, 30, 7, 0, 1)}\n", encoding="utf-8")
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("nginx was not reloaded and its files are the previous ones again", result.stderr)
+        self.assertEqual((self.reloads(), self.started(), self.stopped()), ([], [], []))
+        self.assertEqual(self.upstream_port(), "8080")
 
     def test_half_switched_route_returns_to_the_complete_recorded_pair(self):
         self.cut_after_switch("8080", "8083")
@@ -4934,7 +5036,7 @@ class DeployScriptTests(unittest.TestCase):
         result = self.run_deploy()
 
         self.assertEqual(result.returncode, 1)
-        self.assertIn(f"returning to the recorded {OLD_TAG} on ports 8080 and 8082", result.stderr)
+        self.assertIn("returning to the recorded pair on ports 8080 and 8082", result.stderr)
         self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
         self.assertEqual(self.stopped(), [["api-ops-alt"]])
 

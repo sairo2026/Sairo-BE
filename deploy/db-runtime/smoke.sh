@@ -964,7 +964,8 @@ database_state() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db pg_dump \
         -h 127.0.0.1 -U boundary_admin -d boundary_test \
         --exclude-table-data=public.shedlock --exclude-table-data=public.system_job_run |
-        grep -vE '^\\(un)?restrict ' | LC_ALL=C sort > "$state_files/$1"
+        grep -vE '^\\(un)?restrict ' | awk '/^COPY /{table = $2} {print table "\t" $0} /^\\\.$/{table = ""}' |
+        LC_ALL=C sort > "$state_files/$1"
 }
 same_when_repeated() {
     local attempt settled=false
@@ -2203,7 +2204,10 @@ for version in $added_versions; do
     for step in ${added_steps[$version]}; do
         [[ "$step" != none ]] || continue
         run_step "$step-v$version.sql"
-        run_step "$step-v$version.sql"
+        if ! same_when_repeated run_step "$step-v$version.sql"; then
+            echo "The $step step of V$version does not give the same result when repeated after the reversal" >&2
+            exit 1
+        fi
     done
     run_added_steps "$version"
     expect_sql t migrator < "$workdir/verify-v$version.sql"

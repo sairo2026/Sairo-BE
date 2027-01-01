@@ -29,7 +29,7 @@ ENV_FILE="${ENV_DIR}/app.env"
 MIGRATE_ENV_FILE="${ENV_DIR}/migrate.env"
 LAST_GOOD_FILE="${COMPOSE_DIR}/last-good-tag"
 VERIFIED_GOOD_FILE="${COMPOSE_DIR}/last-good-verified"
-EARLIER_GOOD_FILE="${COMPOSE_DIR}/earlier-good-tag"
+EARLIER_PAIR_FILE="${COMPOSE_DIR}/earlier-good-pair"
 API_DISABLED_FILE="${COMPOSE_DIR}/api-deploy-disabled"
 RUNTIME_SCHEMA_FLOOR_FILE="${COMPOSE_DIR}/minimum-runtime-schema"
 PENDING_SPLIT_SCHEMA_FILE="${COMPOSE_DIR}/pending-split-schema"
@@ -1004,10 +1004,6 @@ if [[ ! "${HEALTH_WAIT_SECONDS}" =~ ^[0-9]+$ ]] \
 fi
 HEALTH_ATTEMPTS=$(( (HEALTH_WAIT_SECONDS + HEALTH_INTERVAL_SECONDS - 1) / HEALTH_INTERVAL_SECONDS ))
 
-EARLIER_TAG=""
-if [ -f "${EARLIER_GOOD_FILE}" ] && [[ "$(cat "${EARLIER_GOOD_FILE}")" =~ ^[0-9a-f]{40}$ ]]; then
-  EARLIER_TAG="$(cat "${EARLIER_GOOD_FILE}")"
-fi
 PREVIOUS_TAG=""
 if [ -f "${LAST_GOOD_FILE}" ]; then
   PREVIOUS_TAG=$(cat "${LAST_GOOD_FILE}")
@@ -1122,7 +1118,10 @@ runtime_schema_allows() {
     return 0
   fi
   floor="$(cat "${RUNTIME_SCHEMA_FLOOR_FILE}")" || return 1
-  through="$(runtime_schema_through "$1")" || return 1
+  through="${TARGET_SCHEMA}"
+  if [ "$1" != "${IMAGE_TAG}" ]; then
+    through="$(runtime_schema_through "$1")" || return 1
+  fi
   if ! [[ "${floor}" =~ ^[1-9][0-9]{0,3}$ ]] || [ "${through}" -lt "${floor}" ]; then
     echo "[deploy] $1 cannot serve the database runtime schema required by this deployment" >&2
     return 1
@@ -1171,6 +1170,11 @@ SQL
   done
 }
 
+sync_path() {
+  sync "$1" 2>/dev/null || sync
+}
+
+SCHEMA_RISES=false
 prepare_runtime_schema_transition() {
   local planned current running pending status container guard
   runtime_schema_allows "${IMAGE_TAG}" || return 1
@@ -1229,7 +1233,14 @@ SQL
       done <<<"${running}"
     done
   fi
-  if [ "${planned}" -gt "${current}" ] && [ "${current}" -ge 66 ]; then
+  if [ "${planned}" -gt "${current}" ]; then
+    SCHEMA_RISES=true
+  fi
+  if [ "${SCHEMA_RISES}" = "true" ] && [ "${NOTHING_SERVES}" = "true" ] && [ ! -f "${API_DISABLED_FILE}" ]; then
+    echo "[deploy] no routed instance runs, start the earlier pair again before the database is changed" >&2
+    return 1
+  fi
+  if [ "${SCHEMA_RISES}" = "true" ] && [ "${current}" -ge 66 ]; then
     wait_for_exports || return 1
     if split_overlap_requested && ! payment_switch_ready; then
       return 1
@@ -1238,12 +1249,12 @@ SQL
   if [ "${planned}" -ge 115 ] && [ "${current}" -lt "${planned}" ] &&
       [ "${RESUME_V115_GRANTS:-false}" = "false" ]; then
     pending="$(mktemp "${PENDING_SPLIT_SCHEMA_FILE}.XXXXXX")" || return 1
-    printf '%s %s %s\n' "${current}" "${planned}" "${IMAGE_TAG}" > "${pending}" && sync "${pending}" &&
+    printf '%s %s %s\n' "${current}" "${planned}" "${IMAGE_TAG}" > "${pending}" && sync_path "${pending}" &&
       mv -f "${pending}" "${PENDING_SPLIT_SCHEMA_FILE}" || return 1
   fi
   pending="$(mktemp "${RUNTIME_SCHEMA_FLOOR_FILE}.XXXXXX")" || return 1
-  printf '%s\n' "${planned}" > "${pending}" && sync "${pending}" && mv -f "${pending}" "${RUNTIME_SCHEMA_FLOOR_FILE}" \
-    && sync "${COMPOSE_DIR}"
+  printf '%s\n' "${planned}" > "${pending}" && sync_path "${pending}" && mv -f "${pending}" "${RUNTIME_SCHEMA_FLOOR_FILE}" \
+    && sync_path "${COMPOSE_DIR}"
 }
 
 db_split_query() {
@@ -1369,6 +1380,9 @@ db_split_preflight() {
   echo "[deploy] checking the database prerequisites of the separated runtimes"
   if ! timeout -k 5s 300s docker pull -q "${DB_CHECK_IMAGE}" >/dev/null 2>&1; then
     echo "[deploy] could not pull the database check image" >&2
+    return 1
+  fi
+  if [ "${SPLIT_ACTIVE}" = "true" ] && split_overlap_requested && ! connection_limits_allow; then
     return 1
   fi
   result=$(db_split_query "${DB_MEMBER_USERNAME}" "${DB_MEMBER_PASSWORD}" \
@@ -1772,8 +1786,11 @@ stop_without_new_jobs() {
     { echo "SELECT 'remaining:' || count(*) FROM pg_locks WHERE locktype = 'virtualxid' AND granted AND virtualtransaction IN (${BASH_REMATCH[1]});" >&"${fence_in}"; } 2>/dev/null || true
     read -r -t 15 remaining <&"${fence_out}" || remaining=""
   fi
-  if [ "${remaining}" = "remaining:0" ] && { [ -z "${port}" ] || port_can_stop "${port}"; } \
-    && kill -0 "${fence_pid}" 2>/dev/null; then
+  if [ "${remaining}" = "remaining:0" ] && { [ -z "${port}" ] || port_can_stop "${port}"; }; then
+    { echo "SELECT 'held';" >&"${fence_in}"; } 2>/dev/null || true
+    read -r -t 15 held <&"${fence_out}" || held=""
+  fi
+  if [ "${held}" = "held" ]; then
     if stop_service "${service}"; then
       status=0
       { echo "SELECT 'held';" >&"${fence_in}"; } 2>/dev/null || true
@@ -1831,6 +1848,7 @@ drain_work_and_stop() {
   done
 }
 
+STOPPED_UNPROTECTED=false
 retire_service() {
   local port="$1" service="$2" purpose="${3:-release}" containers outcome
   if [ "${NGINX_UNCERTAIN}" != "true" ] \
@@ -1845,6 +1863,7 @@ retire_service() {
         return 0
       fi
       if [ "${outcome}" -eq 3 ]; then
+        STOPPED_UNPROTECTED=true
         echo "[deploy] ACTION REQUIRED: ${service} is stopped but was not protected until it ended" >&2
         return 3
       fi
@@ -1898,9 +1917,9 @@ available_memory_mb() {
 
 nginx_reload() {
   if command -v systemctl >/dev/null 2>&1; then
-    systemctl reload nginx
+    timeout -k 5s 30s systemctl reload nginx
   else
-    nginx -s reload
+    timeout -k 5s 30s nginx -s reload
   fi
 }
 
@@ -2046,8 +2065,21 @@ nginx_routing_ready() {
 
 # Succeeds only when nginx accepts the config, reloads, and the backup
 # listener of the freshly loaded config answers 503.
+nginx_time_left() {
+  local now
+  [ "${MAINTENANCE_ACTIVE}" != "true" ] || return 0
+  now="$(date -u +%s)" || return 1
+  if [ "$((25200 - (now + 32400) % 86400))" -lt "$1" ] || [ "$((1798927200 - now))" -lt "$1" ]; then
+    echo "[deploy] less than $1s left in the production change window, nginx is not changed" >&2
+    return 1
+  fi
+}
+
+NGINX_RELOADED=false
 nginx_validate_and_reload() {
-  nginx -t >/dev/null 2>&1 || return 1
+  timeout -k 5s 20s nginx -t >/dev/null 2>&1 || return 1
+  nginx_time_left 10 || return 1
+  NGINX_RELOADED=true
   nginx_reload >/dev/null 2>&1 || return 1
   # During a graceful reload different workers can still answer on the
   # old route. A single hit on the new marker is not a settled handoff.
@@ -2145,6 +2177,7 @@ nginx_apply() {
     echo "[deploy] an nginx proxy_pass to the managed upstream carries a URI, path routing is refused" >&2
     return 1
   fi
+  NGINX_RELOADED=false
   saved=$(mktemp -d "${COMPOSE_DIR}/nginx-routing.XXXXXX") || return 1
   if ! cp -p "${NGINX_UPSTREAM_CONF}" "${saved}/upstream" || ! : > "${saved}/manifest"; then
     rm -rf "${saved}"
@@ -2169,6 +2202,10 @@ nginx_apply() {
     { render_route_conf "${ops_state}" > "${saved}/next-route" \
       && nginx_file_complete "${saved}/next-route" "${OPS_ROUTE_PORT}" \
       && chmod 644 "${saved}/next-route"; } || applied=false
+  fi
+  if [ "${applied}" = "true" ] && ! nginx_time_left 40; then
+    rm -rf "${saved}"
+    return 1
   fi
   if [ "${applied}" = "true" ]; then
     install_nginx_file "${saved}/next-upstream" "${NGINX_UPSTREAM_CONF}" || applied=false
@@ -2211,7 +2248,9 @@ nginx_apply() {
     return 1
   fi
   rm -rf "${saved}"
-  if ! nginx_validate_and_reload; then
+  if [ "${NGINX_RELOADED}" != "true" ] && ! nginx_time_left 40; then
+    echo "[deploy] nginx was not reloaded and its files are the previous ones again" >&2
+  elif ! nginx_validate_and_reload; then
     NGINX_UNCERTAIN=true
     echo "[deploy] ACTION REQUIRED: nginx could not be confirmed on the restored configuration, check it manually" >&2
   fi
@@ -2357,27 +2396,36 @@ split_overlap_requested() {
 }
 
 slot_answers() {
-  probe_slot "$1" /actuator/health/readiness 200 && probe_slot "$1" "$2" 401
+  check_slot_health "$1" /actuator/health/readiness && probe_slot "$1" "$2" 401
 }
 
-routed_image() {
-  local container
-  container="$(compose_run ps --status running --status restarting --status paused -q "$1")" || return 1
-  [ -n "${container}" ] || return 1
-  docker inspect --format '{{.Config.Image}} {{.Image}}' "${container}" 2>/dev/null
+slot_container() {
+  compose_run ps --status running --status restarting --status paused -q "$1"
+}
+
+container_image() {
+  [ -z "$1" ] || docker inspect --format '{{.Config.Image}} {{.Image}}' "$1" 2>/dev/null
+}
+
+record_earlier_pair() {
+  local member operator temp
+  member="$(slot_container "${ACTIVE_SERVICE}")" && operator="$(slot_container "${OPS_ACTIVE_SERVICE}")" \
+    && [ -n "${member}" ] && [ -n "${operator}" ] && temp="$(mktemp "${EARLIER_PAIR_FILE}.XXXXXX")" || return 1
+  printf '%s %s\n' "${member}" "${operator}" > "${temp}" && sync_path "${temp}" \
+    && mv -f "${temp}" "${EARLIER_PAIR_FILE}" && sync_path "${COMPOSE_DIR}"
 }
 
 recorded_slot() {
-  local tag="$1" path="$2" port service container image expected
+  local wanted="$1" path="$2" port service container image
   shift 2
-  expected="$(docker image inspect --format '{{.Id}}' "${ECR_REPOSITORY_URI}:${tag}" 2>/dev/null)" || return 1
+  [ -n "${wanted}" ] || return 1
   while [ "$#" -gt 0 ]; do
     port="$1" service="$2"
     shift 2
-    container="$(compose_run ps --status running --status restarting --status paused -q "${service}")" || return 1
+    container="$(slot_container "${service}")" || return 1
     [ -n "${container}" ] || continue
-    image="$(docker inspect --format '{{.Config.Image}} {{.Image}}' "${container}" 2>/dev/null)" || return 1
-    if [ "${image}" = "${ECR_REPOSITORY_URI}:${tag} ${expected}" ] && slot_answers "${port}" "${path}"; then
+    image="$(container_image "${container}")" || return 1
+    if { [ "${container}" = "${wanted}" ] || [ "${image}" = "${wanted}" ]; } && slot_answers "${port}" "${path}"; then
       echo "${port}"
       return 0
     fi
@@ -2385,9 +2433,11 @@ recorded_slot() {
   return 1
 }
 
+NOTHING_SERVES=false
 split_preflight() {
   local available needed member_port ops_port idle_member="" idle_ops="" idle_ops_port="" leftover good_member="" good_ops=""
-  local answering=true member_image operator_image tag
+  local answering=true member_container operator_container member_image operator_image
+  local recorded="" earlier_member="" earlier_operator="" wanted
   if [ "${SPLIT_FLOW}" != "split" ] || [ "${SPLIT_ACTIVE}" != "true" ]; then
     return 0
   fi
@@ -2395,7 +2445,6 @@ split_preflight() {
     echo "[deploy] an in-place replacement interrupts the live runtimes and is not allowed" >&2
     return 1
   fi
-  connection_limits_allow || return 1
   member_port="$(nginx_current_port || true)"
   ops_port="$(nginx_current_ops_port || true)"
   if [ "${member_port}" = "${SLOT_PRIMARY_PORT}" ] || [ "${member_port}" = "${SLOT_ALT_PORT}" ]; then
@@ -2410,21 +2459,28 @@ split_preflight() {
     return 1
   fi
   slot_answers "${member_port}" /api/me && slot_answers "${ops_port}" /api/ops/me || answering=false
-  if [ "${answering}" = "true" ]; then
-    if ! member_image="$(routed_image "$(service_for_port "${member_port}")")" \
-      || ! operator_image="$(routed_image "$(operator_for_port "${ops_port}")")"; then
-      echo "[deploy] the images of the routed instances could not be read" >&2
-      return 1
-    fi
+  if ! member_container="$(slot_container "$(service_for_port "${member_port}")")" \
+    || ! operator_container="$(slot_container "$(operator_for_port "${ops_port}")")" \
+    || ! member_image="$(container_image "${member_container}")" \
+    || ! operator_image="$(container_image "${operator_container}")"; then
+    echo "[deploy] the images of the routed instances could not be read" >&2
+    return 1
   fi
   if [ "${answering}" != "true" ] || [ "${member_image}" != "${operator_image}" ]; then
     leftover="$(compose_run ps --status running --status restarting --status paused -q "${idle_member}" "${idle_ops}")" \
       || return 1
     if [ -n "${leftover}" ]; then
-      for tag in ${ROLLBACK_TAG} ${EARLIER_TAG}; do
-        if good_member="$(recorded_slot "${tag}" /api/me "${member_port}" "$(service_for_port "${member_port}")" \
+      if [ -n "${ROLLBACK_TAG}" ]; then
+        recorded="$(docker image inspect --format '{{.Id}}' "${ECR_REPOSITORY_URI}:${ROLLBACK_TAG}" 2>/dev/null)" || recorded=""
+        recorded="${recorded:+${ECR_REPOSITORY_URI}:${ROLLBACK_TAG} ${recorded}}"
+      fi
+      if [ -f "${EARLIER_PAIR_FILE}" ]; then
+        read -r earlier_member earlier_operator < "${EARLIER_PAIR_FILE}" || true
+      fi
+      for wanted in "${recorded}|${recorded}" "${earlier_member}|${earlier_operator}"; do
+        if good_member="$(recorded_slot "${wanted%%|*}" /api/me "${member_port}" "$(service_for_port "${member_port}")" \
             "$(other_port "${member_port}")" "${idle_member}")" \
-          && good_ops="$(recorded_slot "${tag}" /api/ops/me "${ops_port}" "$(operator_for_port "${ops_port}")" \
+          && good_ops="$(recorded_slot "${wanted##*|}" /api/ops/me "${ops_port}" "$(operator_for_port "${ops_port}")" \
             "${idle_ops_port}" "${idle_ops}")"; then
           break
         fi
@@ -2434,12 +2490,17 @@ split_preflight() {
         echo "[deploy] a routed instance does not answer or the routed images differ while an idle instance runs, the live route is ambiguous" >&2
         return 1
       fi
-      echo "[deploy] the routed pair is not complete, returning to the recorded ${tag} on ports ${good_member} and ${good_ops}" >&2
+      echo "[deploy] the routed pair is not complete, returning to the recorded pair on ports ${good_member} and ${good_ops}" >&2
       member_port="${good_member}"
       ops_port="${good_ops}"
       idle_member="$(service_for_port "$(other_port "${member_port}")")"
       idle_ops_port="$((OPS_PORT + OPS_ALT_PORT - ops_port))"
       idle_ops="$(operator_for_port "${idle_ops_port}")"
+    elif [ -n "${member_container}${operator_container}" ]; then
+      echo "[deploy] the routed instances do not answer or run different images, nothing is changed before they are repaired" >&2
+      return 1
+    else
+      NOTHING_SERVES=true
     fi
   fi
   OPS_ROUTE_PORT="${ops_port}"
@@ -2533,10 +2594,6 @@ return_to_previous_pair() {
 
 record_last_good() {
   local target temp
-  if [ -n "${ROLLBACK_TAG}" ] && [ "${ROLLBACK_TAG}" != "${IMAGE_TAG}" ]; then
-    temp="$(mktemp "${EARLIER_GOOD_FILE}.XXXXXX")" || return 1
-    printf '%s\n' "${ROLLBACK_TAG}" > "${temp}" && mv -f "${temp}" "${EARLIER_GOOD_FILE}" || return 1
-  fi
   for target in "${VERIFIED_GOOD_FILE}" "${LAST_GOOD_FILE}"; do
     temp="$(mktemp "${target}.XXXXXX")" || return 1
     printf '%s\n' "${IMAGE_TAG}" > "${temp}" && mv -f "${temp}" "${target}" || return 1
@@ -2551,6 +2608,9 @@ restore_split_routing() {
     abandon_first_split
   fi
   leave_maintenance "${ACTIVE_PORT}"
+  if [ "${exit_code}" -ne 0 ] && [ "${STOPPED_UNPROTECTED}" = "true" ]; then
+    exit 3
+  fi
 }
 
 abandon_first_split() {
@@ -2646,6 +2706,11 @@ split_flow() {
       if ! verify_split_slot "${OPS_TARGET_SERVICE}" operator-ready \
         || ! require_change_window $((HEALTH_WAIT_SECONDS + 3200)) "operator switch" \
         || ! payment_switch_ready; then
+        retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" recovery || true
+        exit 1
+      fi
+      if ! record_earlier_pair; then
+        echo "[deploy] the serving pair could not be recorded before the switch, ${OPS_ACTIVE_SERVICE} and ${ACTIVE_SERVICE} keep serving" >&2
         retire_service "${OPS_TARGET_PORT}" "${OPS_TARGET_SERVICE}" recovery || true
         exit 1
       fi
@@ -2941,7 +3006,7 @@ if ! run_migration "${IMAGE_TAG}"; then
 fi
 if [ "${SPLIT_FLOW}" = "split" ]; then
   if ! { db_split_coverage quiet && run_reviewed_split verify; } && ! { sleep 5; db_split_coverage quiet && run_reviewed_split verify; }; then
-    if [ "${TARGET_SCHEMA}" -ge 115 ] && [ "${RESUME_V115_GRANTS}" != "true" ] && [ ! -e "${PENDING_SPLIT_SCHEMA_FILE}" ]; then
+    if [ "${TARGET_SCHEMA}" -ge 115 ] && [ "${RESUME_V115_GRANTS}" != "true" ] && [ "${SCHEMA_RISES}" != "true" ]; then
       echo "[deploy] no migration was pending, the grants are not applied again and the current containers are untouched" >&2
       exit 1
     fi
