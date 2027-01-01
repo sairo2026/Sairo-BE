@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - "work-1229/**"
+      - "work-0101/**"
 
 permissions:
   contents: read

@@ -184,7 +184,7 @@ class GoogleSheetImportIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 한도_초과는_재시도_가능하지만_기존_접근_권한은_반납한다() throws Exception {
+  void 구글이_한도나_장애로_답해도_기존_접근_권한은_반납한다() throws Exception {
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
     GOOGLE.metadata(Answer.error(429, "rateLimitExceeded"));
     assertError(send(cookie, body(""), null), ErrorCode.GOOGLE_SHEET_UNAVAILABLE);
@@ -192,11 +192,14 @@ class GoogleSheetImportIntegrationTest extends ImportIntegrationTestBase {
     GOOGLE.metadata(Answer.error(403, "quotaExceeded"));
     assertError(send(cookie, body(""), null), ErrorCode.GOOGLE_SHEET_UNAVAILABLE);
     assertThat(GOOGLE.revoked()).isEqualTo(2);
+    GOOGLE.metadata(Answer.error(503, "backendError"));
+    assertError(send(cookie, body(""), null), ErrorCode.GOOGLE_SHEET_UNAVAILABLE);
+    assertThat(GOOGLE.revoked()).isEqualTo(3);
     assertThat(count("import_batch")).isZero();
   }
 
   @Test
-  void 오류로_끝나면_아무것도_만들지_않고_다시_할_수_있는_장애일_때만_권한을_남긴다() throws Exception {
+  void 오류로_끝나면_아무것도_만들지_않고_권한을_철회한다() throws Exception {
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
     GOOGLE.metadata(Answer.error(404, "notFound"));
     assertError(send(cookie, body(""), null), ErrorCode.GOOGLE_SHEET_ACCESS_DENIED);
@@ -210,7 +213,7 @@ class GoogleSheetImportIntegrationTest extends ImportIntegrationTestBase {
     assertThat(GOOGLE.revoked()).isEqualTo(3);
     GOOGLE.metadata(Answer.error(503, "backendError"));
     assertError(send(cookie, body(""), null), ErrorCode.GOOGLE_SHEET_UNAVAILABLE);
-    assertThat(GOOGLE.revoked()).isEqualTo(3);
+    assertThat(GOOGLE.revoked()).isEqualTo(4);
 
     assertThat(count("import_batch")).isZero();
     GOOGLE.reset();

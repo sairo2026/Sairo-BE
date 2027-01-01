@@ -120,11 +120,7 @@ public class ImportSessionRunner implements DisposableBean {
         transaction.executeWithoutResult(
             status ->
                 sessions.stop(
-                    sessionId,
-                    reason(blocked.code),
-                    blocked.batchId,
-                    clock.instant(),
-                    blocked.session));
+                    blocked.session, reason(blocked.code), blocked.batchId, clock.instant()));
       }
     }
   }
@@ -137,7 +133,8 @@ public class ImportSessionRunner implements DisposableBean {
     Session session = found.get();
     Optional<Next> next = sessions.next(sessionId);
     if (next.isEmpty()) {
-      sessions.stop(sessionId, null, null, clock.instant());
+      boolean finished = session.runFiles() > 0 && session.runPosition() >= session.runFiles();
+      sessions.stop(session, finished ? null : CANNOT_START, null, clock.instant());
       return;
     }
     long batchId = next.get().batchId();
@@ -145,7 +142,7 @@ public class ImportSessionRunner implements DisposableBean {
     Optional<StaffPrincipal> principal =
         members.findMemberPrincipal(session.runMembershipId(), session.officeId());
     if (principal.isEmpty()) {
-      sessions.stop(sessionId, PERMISSION_REVOKED, batchId, clock.instant());
+      sessions.stop(session, PERMISSION_REVOKED, batchId, clock.instant());
       return;
     }
     Long managing =
@@ -153,7 +150,7 @@ public class ImportSessionRunner implements DisposableBean {
             ? null
             : session.runManagingMembershipId();
     try {
-      sessions.advance(sessionId);
+      sessions.advance(session);
       gate.require(principal.get(), batchId);
       if (ImportSessionRepository.RETRY.equals(session.runMode())) {
         executionService.retryConfirmed(principal.get(), batchId, version, managing);

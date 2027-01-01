@@ -2,6 +2,9 @@ package com.sairo.be.domain.migration.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -18,6 +21,7 @@ import jakarta.servlet.http.Cookie;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -26,6 +30,8 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.util.AopTestUtils;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import tools.jackson.databind.JsonNode;
@@ -36,7 +42,7 @@ class ImportSessionTargetIntegrationTest extends ImportIntegrationTestBase {
   private static final String SESSIONS = "/api/import-sessions";
 
   @Autowired private ImportSessionRunner runner;
-  @Autowired private ImportSessionRepository sessions;
+  @MockitoSpyBean private ImportSessionRepository sessions;
 
   @Test
   void 이전_실패는_재시작하거나_다음으로_넘어간_실행을_멈추지_않는다() throws Exception {
@@ -50,18 +56,109 @@ class ImportSessionTargetIntegrationTest extends ImportIntegrationTestBase {
     var targets = List.of(new ImportSessionRepository.Target(batch, 1L, true));
     sessions.start(id, ImportSessionRepository.EXECUTE, member, null, targets, now);
     var first = sessions.find(office, id, false).orElseThrow();
-    sessions.stop(id, null, null, now);
+    sessions.stop(first, null, null, now);
     sessions.start(id, ImportSessionRepository.EXECUTE, member, null, targets, now);
     var second = sessions.find(office, id, false).orElseThrow();
     assertThat(second.runGeneration()).isGreaterThan(first.runGeneration());
-    sessions.stop(id, "FILE_CHANGED", batch, now, first);
+    sessions.stop(first, "FILE_CHANGED", batch, now);
+    sessions.advance(first);
     assertThat(sessions.find(office, id, false).orElseThrow().running()).isTrue();
-    sessions.advance(id);
-    sessions.stop(id, "FILE_CHANGED", batch, now, second);
+    assertThat(sessions.find(office, id, false).orElseThrow().runPosition()).isZero();
+    sessions.advance(second);
+    sessions.stop(second, "FILE_CHANGED", batch, now);
     var advanced = sessions.find(office, id, false).orElseThrow();
     assertThat(advanced.running()).isTrue();
-    sessions.stop(id, "FILE_CHANGED", batch, now, advanced);
+    sessions.stop(advanced, "FILE_CHANGED", batch, now);
     assertThat(sessions.find(office, id, false).orElseThrow().running()).isFalse();
+  }
+
+  @Test
+  void 앞_실행의_실패를_적기_직전에_다른_탭이_다시_시작해도_새_실행은_끝까지_간다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long[] first = fillSlots(cookie);
+    long id = session(cookie);
+    long changed = ready(cookie, id, "C-1,가람,,,");
+    long chosen = ready(cookie, id, "C-2,나래,,,");
+    run(cookie, id, "execute", sessionFiles(changed)).andExpect(status().isOk());
+    confirmMapping(cookie, changed, CUSTOMER_MAPPING);
+    List<long[]> second = new ArrayList<>();
+    ImportSessionRepository target = AopTestUtils.getUltimateTargetObject(sessions);
+    doAnswer(
+            failure -> {
+              if (second.isEmpty()) {
+                CompletableFuture.runAsync(
+                        () -> {
+                          try {
+                            second.add(fillSlots(cookie));
+                            run(cookie, id, "stop", "").andExpect(status().isOk());
+                            run(cookie, id, "execute", sessionFiles(chosen))
+                                .andExpect(status().isOk());
+                          } catch (Exception exception) {
+                            throw new IllegalStateException(exception);
+                          }
+                        })
+                    .get(30, TimeUnit.SECONDS);
+              }
+              return failure.callRealMethod();
+            })
+        .when(target)
+        .stop(any(), eq("FILE_CHANGED"), eq(changed), any());
+
+    release(first, id);
+
+    assertThat(second).hasSize(1);
+    JsonNode running = view(cookie, id);
+    assertThat(running.get("status").asString()).isEqualTo("RUNNING");
+    assertThat(running.get("stoppedReason").isNull()).isTrue();
+    release(second.getFirst(), id);
+    assertThat(batchStatus(changed)).isEqualTo("MAPPING");
+    assertThat(batchStatus(chosen)).isEqualTo("COMPLETED");
+    assertThat(count("customer")).isEqualTo(1);
+    assertIdle(view(cookie, id), null, null);
+  }
+
+  @Test
+  void 목록이_없거나_비었거나_파일을_찾지_못하는_실행_중_묶음은_완료로_보지_않고_멈춘다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    String constraint =
+        jdbcTemplate.queryForObject(
+            "SELECT conname FROM pg_constraint WHERE conrelid = 'public.import_session'::regclass"
+                + " AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%cardinality%'",
+            String.class);
+    String definition =
+        jdbcTemplate.queryForObject(
+            "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = ?",
+            String.class,
+            constraint);
+    jdbcTemplate.execute("ALTER TABLE import_session DROP CONSTRAINT " + constraint);
+    try {
+      for (String list : List.of("NULL", "'{}'", "'{999999999}'")) {
+        long[] busy = fillSlots(cookie);
+        long id = session(cookie);
+        long file = ready(cookie, id, "C-1,가람,,,");
+        run(cookie, id, "execute", sessionFiles(file)).andExpect(status().isOk());
+        jdbcTemplate.update(
+            "UPDATE import_session SET run_batch_ids = "
+                + list
+                + ", run_batch_versions = "
+                + list
+                + " WHERE id = ?",
+            id);
+
+        release(busy, id);
+
+        JsonNode view = view(cookie, id);
+        assertThat(view.get("status").asString()).isEqualTo("IDLE");
+        assertThat(view.get("stoppedReason").asString()).isEqualTo("CANNOT_START");
+        assertThat(view.get("stoppedBatchId").isNull()).isTrue();
+        assertThat(batchStatus(file)).isEqualTo("MAPPING");
+      }
+    } finally {
+      jdbcTemplate.update("UPDATE import_session SET status = 'IDLE'");
+      jdbcTemplate.execute(
+          "ALTER TABLE import_session ADD CONSTRAINT " + constraint + " " + definition);
+    }
+    assertThat(count("customer")).isZero();
   }
 
   private long session(Cookie cookie) throws Exception {

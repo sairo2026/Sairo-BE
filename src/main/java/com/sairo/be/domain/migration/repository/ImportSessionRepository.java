@@ -32,6 +32,7 @@ public class ImportSessionRepository {
       Instant runRequestedAt,
       long runGeneration,
       int runPosition,
+      int runFiles,
       String stoppedReason,
       Long stoppedBatchId,
       Instant createdAt,
@@ -65,7 +66,8 @@ public class ImportSessionRepository {
   private static final String COLUMNS =
       "id, office_id, created_by_membership_id, name, status, run_mode, run_membership_id,"
           + " run_managing_membership_id, run_requested_at, run_generation, run_position,"
-          + " stopped_reason, stopped_batch_id, created_at, updated_at";
+          + " COALESCE(cardinality(run_batch_ids), 0) AS run_files, stopped_reason,"
+          + " stopped_batch_id, created_at, updated_at";
   private static final String READY = "b.status IN ('MAPPING', 'PREVIEW')";
   private static final String RETRYABLE =
       "b.status IN ('COMPLETED', 'FAILED')"
@@ -254,27 +256,21 @@ public class ImportSessionRepository {
         .update();
   }
 
-  public void stop(long id, String reason, Long batchId, Instant now) {
-    stop(id, reason, batchId, now, null);
-  }
-
-  /** 시작 트랜잭션을 되돌린 뒤에는 같은 실행의 같은 파일에서 멈춘 경우만 정지한다. */
-  public void stop(long id, String reason, Long batchId, Instant now, Session expected) {
+  public void stop(Session run, String reason, Long batchId, Instant now) {
     jdbc.sql(
             """
             UPDATE import_session
                SET status = 'IDLE', stopped_reason = :reason, stopped_batch_id = :batch,
                    updated_at = :now
-             WHERE id = :id AND status = 'RUNNING'
-               AND (CAST(:generation AS bigint) IS NULL
-                    OR (run_generation = :generation AND run_position = :position))
+             WHERE id = :id AND status = 'RUNNING' AND run_generation = :generation
+               AND run_position = :position
             """)
-        .param("generation", expected == null ? null : expected.runGeneration())
-        .param("position", expected == null ? null : expected.runPosition())
+        .param("generation", run.runGeneration())
+        .param("position", run.runPosition())
         .param("reason", reason)
         .param("batch", batchId)
         .param("now", Timestamp.from(now))
-        .param("id", id)
+        .param("id", run.id())
         .update();
   }
 
@@ -320,9 +316,16 @@ public class ImportSessionRepository {
         .optional();
   }
 
-  public void advance(long sessionId) {
-    jdbc.sql("UPDATE import_session SET run_position = run_position + 1 WHERE id = :id")
-        .param("id", sessionId)
+  public void advance(Session run) {
+    jdbc.sql(
+            """
+            UPDATE import_session SET run_position = run_position + 1
+             WHERE id = :id AND status = 'RUNNING' AND run_generation = :generation
+               AND run_position = :position
+            """)
+        .param("id", run.id())
+        .param("generation", run.runGeneration())
+        .param("position", run.runPosition())
         .update();
   }
 
@@ -380,6 +383,7 @@ public class ImportSessionRepository {
         instant(rs, "run_requested_at"),
         rs.getLong("run_generation"),
         rs.getInt("run_position"),
+        rs.getInt("run_files"),
         rs.getString("stopped_reason"),
         rs.getObject("stopped_batch_id", Long.class),
         instant(rs, "created_at"),

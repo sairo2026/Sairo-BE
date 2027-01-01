@@ -20,6 +20,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.support.FakeGoogle;
+import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -230,6 +231,7 @@ class GoogleSheetImportServiceTest {
     assertRefused(service(17_000), 1, ErrorCode.GOOGLE_SHEET_UNAVAILABLE);
 
     assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(12));
+    assertThat(google.revoked()).isEqualTo(1);
   }
 
   @ParameterizedTest
@@ -252,6 +254,20 @@ class GoogleSheetImportServiceTest {
     }
 
     assertThat(google.revoked()).isEqualTo(1);
+  }
+
+  @Test
+  void 구글_연결이_끊겨도_실행권이_있으면_철회를_한_번_시도하고_읽기_오류를_돌려준다() {
+    google.beforeExport(
+        () -> {
+          throw new IOException("dropped");
+        });
+    google.revoke(FakeGoogle.Answer.json(503, ""));
+
+    assertRefused(service(40_000), 1, ErrorCode.GOOGLE_SHEET_UNAVAILABLE);
+
+    assertThat(google.revoked()).isEqualTo(1);
+    assertThat(lanes).isEmpty();
   }
 
   private void save(Runnable whileSaving) {
@@ -302,7 +318,7 @@ class GoogleSheetImportServiceTest {
   }
 
   @Test
-  void 저장하는_동안_실행권을_잃었으면_커밋하기_전에_멈추고_다시_할_토큰을_남긴다() {
+  void 저장하는_동안_실행권을_잃었으면_커밋하기_전에_멈추고_다른_요청의_토큰을_철회하지_않는다() {
     GoogleSheetImportService service = service(40_000);
     save(() -> lanes.replaceAll((key, owner) -> "later-owner"));
 
@@ -313,11 +329,13 @@ class GoogleSheetImportServiceTest {
   }
 
   @Test
-  void 실행권을_확인하지_못하면_저장하지_않는다() {
+  void 실행권을_확인하지_못하면_저장하지도_철회하지도_않는다() {
     GoogleSheetImportService service = service(40_000);
     save(() -> redisDown = true);
 
     assertRefused(service, 1, ErrorCode.GOOGLE_SHEET_UNAVAILABLE);
+
+    assertThat(google.revoked()).isZero();
   }
 
   @Test

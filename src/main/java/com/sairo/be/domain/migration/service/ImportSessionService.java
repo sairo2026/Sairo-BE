@@ -404,10 +404,11 @@ public class ImportSessionService {
     transaction.executeWithoutResult(
         status -> {
           guard.requirePermission(principal, null);
-          if (!own(principal, sessionId, true).running()) {
+          Session session = own(principal, sessionId, true);
+          if (!session.running()) {
             throw new BusinessException(ErrorCode.INVALID_TRANSITION);
           }
-          sessions.stop(sessionId, ImportSessionRunner.STOPPED, null, clock.instant());
+          sessions.stop(session, ImportSessionRunner.STOPPED, null, clock.instant());
         });
     return get(principal, sessionId);
   }
