@@ -2251,6 +2251,7 @@ if [[ -n "$added_versions" && "$import_tail" == *145 ]]; then
     echo "ROLLBACK_PASS V145 matches again after every later version returned"
 fi
 
+set -x
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
         -X -qAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -d boundary_restore -U boundary_admin "$@"
