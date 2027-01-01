@@ -355,4 +355,32 @@ class ContractExpiryNoticeIntegrationTest extends ContractIntegrationTestBase {
         .isEqualTo(count);
     return count;
   }
+
+  @Test
+  void 성공_기록을_남기지_못하면_알림도_남기지_않고_다음_실행이_한_번만_보낸다() throws Exception {
+    long id = contractEndingIn(ownerMembership, 7);
+    jdbcTemplate.execute(
+        "CREATE FUNCTION reject_job_success() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF"
+            + " NEW.status = 'SUCCESS' AND NEW.job_name = 'contract-expiry-notice' THEN RAISE"
+            + " EXCEPTION 'rejected'; END IF; RETURN NEW; END $$");
+    jdbcTemplate.execute(
+        "CREATE TRIGGER reject_job_success BEFORE UPDATE ON system_job_run FOR EACH ROW EXECUTE"
+            + " FUNCTION reject_job_success()");
+    try {
+      assertThat(noticeService.publishDue()).isZero();
+    } finally {
+      jdbcTemplate.execute("DROP TRIGGER reject_job_success ON system_job_run");
+      jdbcTemplate.execute("DROP FUNCTION reject_job_success()");
+    }
+    assertThat(notices(id)).isZero();
+    assertThat(
+            text(
+                "SELECT status FROM system_job_run WHERE idempotency_key = ?",
+                "contract-expiry-notice:" + id + ":D7"))
+        .isEqualTo("FAILED");
+
+    assertThat(noticeService.publishDue()).isEqualTo(1);
+    assertThat(noticeService.publishDue()).isZero();
+    assertThat(notices(id)).isEqualTo(1);
+  }
 }

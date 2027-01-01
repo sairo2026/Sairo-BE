@@ -82,17 +82,16 @@ public class ContractExpiryNoticeService {
         timings.plan(offices).withoutPassed(candidates, ContractExpiryNoticeService::stage)) {
       Target target = due.target();
       boolean started =
-          jobRunService.runOnce(
+          jobRunService.runOnceAtomically(
               JOB_NAME,
               target.officeId(),
               "contract-expiry-notice:" + target.contractId() + ":D" + due.stage(),
               now,
-              () ->
-                  transactionTemplate.executeWithoutResult(
-                      status -> {
-                        requireCurrentStage(due);
-                        notify(target, due.daysLeft());
-                      }));
+              transactionTemplate,
+              () -> {
+                requireCurrentStage(due);
+                notify(target, due.daysLeft());
+              });
       if (started) {
         done++;
       }
