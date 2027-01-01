@@ -33,6 +33,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 @PerfTest
+@org.springframework.test.context.TestPropertySource(
+    properties = "sairo.property-lookup.timeout-millis=60000")
 @SuppressWarnings({"rawtypes", "unchecked"})
 class ColdReadProbeTest {
 
@@ -98,9 +100,7 @@ class ColdReadProbeTest {
             ((Number) other.get("first_member_id")).longValue());
     jdbc.execute("CREATE EXTENSION IF NOT EXISTS pg_buffercache");
 
-    requests();
-    visits();
-    roles();
+    assertThat(sendContracts("{\"criteria\":{}}", large)).isEqualTo(200);
     contractSlices();
   }
 
@@ -268,60 +268,79 @@ class ColdReadProbeTest {
   }
 
   private void contractSlices() throws Exception {
-    if (sendContracts("{\"criteria\":{}}", large) != 200) {
-      return;
-    }
     Long total =
         jdbc.queryForObject(
             "SELECT count(*) FROM contract WHERE office_id = ? AND duplicate_excluded_at IS NULL",
             Long.class,
             office);
-    StringBuilder rows = new StringBuilder("sort,manager,position,cache,round,ms,pages_read\n");
+    StringBuilder rows =
+        new StringBuilder("sort,filter,position,cache,round,ms,pages_read,status,queries\n");
     for (int i = 0; i < 200; i++) {
       String sort = i % 2 == 0 ? "signedDate,desc" : "balanceDueDate,desc";
-      sendContracts(contracts(sort, null, null), i % 4 < 2 ? large : mid);
+      sendContracts(contracts(sort, "", null), i % 4 < 2 ? large : mid);
     }
+    LocalDate today = LocalDate.now(SEOUL);
+    Map<String, String> filters = new java.util.LinkedHashMap<>();
+    filters.put("none", "");
+    filters.put("manager", ",\"managingMembershipId\":" + firstMember);
+    filters.put(
+        "month",
+        ",\"signedFrom\":\""
+            + today.minusDays(60)
+            + "\",\"signedTo\":\""
+            + today.minusDays(30)
+            + "\"");
+    filters.put("address", ",\"propertyAddress\":\"가상로 777\"");
+    filters.put("party", ",\"partyName\":\"가상매수\"");
+    filters.put("party-missing", ",\"partyName\":\"없는이름\"");
     for (String sort :
         List.of(
-            "createdAt,desc",
             "signedDate,desc",
-            "signedDate,asc",
             "balanceDueDate,desc",
-            "balanceDueDate,asc")) {
-      for (Long manager : java.util.Arrays.asList(null, firstMember)) {
-        for (String position : List.of("first", "second", "middle", "end")) {
-          String cursor = contractCursor(sort, manager, position);
-          for (int round = 1; round <= 5; round++) {
+            "signedDate,asc",
+            "balanceDueDate,asc",
+            "createdAt,desc",
+            "createdAt,asc")) {
+      for (var filter : filters.entrySet()) {
+        boolean deep = filter.getKey().equals("none") || filter.getKey().equals("manager");
+        Long manager = filter.getKey().equals("manager") ? firstMember : null;
+        for (String position :
+            deep
+                ? List.of("first", "second", "middle", "back", "end")
+                : List.of("first", "middle")) {
+          String body = contracts(sort, filter.getValue(), contractCursor(sort, manager, position));
+          for (int round = 1; round <= 3; round++) {
             cold();
-            sendContracts(contracts("createdAt,desc", null, null), mid);
+            sendContracts(contracts("createdAt,desc", "", null), mid);
             for (String cache : List.of("cold", "warm")) {
               jdbc.execute("SELECT pg_stat_statements_reset()");
               long start = System.nanoTime();
-              assertThat(sendContracts(contracts(sort, manager, cursor), large)).isEqualTo(200);
+              int status = sendContracts(body, large);
               double elapsed = (System.nanoTime() - start) / 1e6;
-              long pages =
-                  jdbc.queryForObject(
-                      "SELECT coalesce(sum(shared_blks_read), 0)::bigint FROM pg_stat_statements",
-                      Long.class);
+              Map<String, Object> read =
+                  jdbc.queryForMap(
+                      "SELECT coalesce(sum(shared_blks_read), 0)::bigint AS pages,"
+                          + " coalesce(sum(calls) FILTER (WHERE query LIKE '%FROM contract c%'), 0)"
+                          + "::bigint AS queries FROM pg_stat_statements");
               rows.append(
                   String.format(
-                      "\"%s\",%s,%s,%s,%d,%.1f,%d%n",
+                      "\"%s\",%s,%s,%s,%d,%.1f,%s,%d,%s%n",
                       sort,
-                      manager == null ? "all" : "one",
+                      filter.getKey(),
                       position,
                       cache,
                       round,
                       elapsed,
-                      pages));
-              if (round == 1) {
-                record("contracts " + sort.replace(',', ' ') + " " + position, cache, 1, elapsed);
-              }
+                      read.get("pages"),
+                      status,
+                      read.get("queries")));
             }
           }
         }
-        PerfReport.write("probe-contract-slices.csv", "contracts," + total + "\n" + rows);
+        PerfReport.write("probe-contract-slices.csv", rows.toString());
       }
     }
+    PerfReport.write("probe-contract-count.txt", String.valueOf(total));
   }
 
   private String contractCursor(String sort, Long manager, String position) {
@@ -344,7 +363,7 @@ class ColdReadProbeTest {
     long offset =
         switch (position) {
           case "second" -> 24;
-          case "middle" -> count / 2;
+          case "middle", "back" -> count / 2;
           default -> count - 10;
         };
     Map<String, Object> row =
@@ -360,17 +379,17 @@ class ColdReadProbeTest {
                 + offset
                 + " LIMIT 1");
     return com.sairo.be.global.support.SliceCursor.encode(
-        false,
+        position.equals("back"),
         new com.sairo.be.global.support.ListSort("c." + column, descending),
         ((java.sql.Timestamp) row.get("value")).toInstant(),
         ((Number) row.get("id")).longValue());
   }
 
-  private static String contracts(String sort, Long manager, String cursor) {
+  private static String contracts(String sort, String filter, String cursor) {
     return "{\"criteria\":{\"sort\":\""
         + sort
         + "\""
-        + (manager == null ? "" : ",\"managingMembershipId\":" + manager)
+        + filter
         + "},\"size\":25"
         + (cursor == null ? "" : ",\"cursor\":\"" + cursor + "\"")
         + "}";

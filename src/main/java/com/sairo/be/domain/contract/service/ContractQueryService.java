@@ -1,7 +1,9 @@
 package com.sairo.be.domain.contract.service;
 
+import com.sairo.be.domain.contract.dto.request.ContractSliceCriteria;
 import com.sairo.be.domain.contract.dto.response.ContractDetailResponse;
 import com.sairo.be.domain.contract.dto.response.ContractListItem;
+import com.sairo.be.domain.contract.dto.response.ContractListSliceResponse;
 import com.sairo.be.domain.contract.dto.response.ContractRevisionResponse;
 import com.sairo.be.domain.contract.dto.response.ContractStatusHistoryItem;
 import com.sairo.be.domain.contract.entity.ContractRow;
@@ -18,20 +20,28 @@ import com.sairo.be.domain.contract.repository.ContractReadRepository;
 import com.sairo.be.domain.contract.repository.ContractReadRepository.Header;
 import com.sairo.be.domain.contract.repository.ContractReadRepository.ListFilter;
 import com.sairo.be.domain.contract.repository.ContractReadRepository.ListRow;
+import com.sairo.be.domain.contract.repository.ContractReadRepository.SliceFilter;
 import com.sairo.be.domain.contract.repository.ContractRepository;
+import com.sairo.be.domain.contract.repository.ContractSliceSort;
 import com.sairo.be.domain.customer.service.CustomerInput;
+import com.sairo.be.domain.customer.service.TimedReads;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
+import com.sairo.be.global.support.Seek;
+import com.sairo.be.global.support.SliceNavigation;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /** 계약 목록·상세·버전 이력·상태 이력 조회다(CONTRACT-01·03). */
@@ -46,6 +56,7 @@ public class ContractQueryService {
   private final ContractPartyRepository parties;
   private final ContractHistoryRepository histories;
   private final ContractFollowupRepository followups;
+  private final TimedReads timedReads;
   private final Clock clock;
 
   public ContractQueryService(
@@ -54,12 +65,14 @@ public class ContractQueryService {
       ContractPartyRepository parties,
       ContractHistoryRepository histories,
       ContractFollowupRepository followups,
+      TimedReads timedReads,
       Clock clock) {
     this.contracts = contracts;
     this.reads = reads;
     this.parties = parties;
     this.histories = histories;
     this.followups = followups;
+    this.timedReads = timedReads;
     this.clock = clock;
   }
 
@@ -72,6 +85,104 @@ public class ContractQueryService {
       Boolean includeExcluded,
       Integer leaseEndWithinDays,
       PageQuery page) {
+    ListFilter filter =
+        filter(
+            principal,
+            contractStatus,
+            propertyAddress,
+            partyName,
+            includeExcluded,
+            leaseEndWithinDays);
+    long total = reads.count(filter);
+    List<ContractListItem> items =
+        reads.list(filter, page.size(), (long) page.page() * page.size()).stream()
+            .map(ContractQueryService::listItem)
+            .toList();
+    return PageResponse.of(items, page.page(), page.size(), total);
+  }
+
+  @Transactional(propagation = Propagation.NEVER)
+  public ContractListSliceResponse slice(
+      StaffPrincipal principal, ContractSliceCriteria criteria, PageQuery page, String cursor) {
+    ListFilter filter =
+        filter(
+            principal,
+            criteria.contractStatus(),
+            criteria.propertyAddress(),
+            criteria.partyName(),
+            criteria.includeExcluded(),
+            criteria.leaseEndWithinDays());
+    LocalDate signedFrom = date("signedFrom", criteria.signedFrom());
+    LocalDate signedTo = date("signedTo", criteria.signedTo());
+    requireOrdered("signedTo", signedFrom, signedTo);
+    LocalDate balanceDueFrom = date("balanceDueFrom", criteria.balanceDueFrom());
+    LocalDate balanceDueTo = date("balanceDueTo", criteria.balanceDueTo());
+    requireOrdered("balanceDueTo", balanceDueFrom, balanceDueTo);
+    SliceNavigation navigation =
+        SliceNavigation.of(
+            null,
+            cursor,
+            null,
+            ContractSliceSort.parse(criteria.sort()),
+            ContractSliceSort.CREATED_AT);
+    Seek seek =
+        navigation.seekMode() ? navigation.seek() : new Seek(navigation.effective(), false, null);
+    SliceFilter extra =
+        new SliceFilter(
+            criteria.managingMembershipId(), signedFrom, signedTo, balanceDueFrom, balanceDueTo);
+    SliceNavigation.Result<ListRow> result =
+        navigation.finish(
+            timedReads.require(
+                budget -> reads.slice(filter, extra, seek, page.size() + 1, budget::limitNext)),
+            page.size(),
+            row -> ContractSliceSort.key(navigation.effective(), row.contract()),
+            row -> row.contract().id(),
+            0);
+    return new ContractListSliceResponse(
+        result.rows().stream()
+            .map(
+                row ->
+                    ContractListSliceResponse.Item.of(
+                        listItem(row), row.contract().values().balanceDueDate()))
+            .toList(),
+        page.size(),
+        result.hasNext(),
+        result.hasPrevious(),
+        result.nextCursor(),
+        result.prevCursor());
+  }
+
+  private static LocalDate date(String field, String value) {
+    if (value == null) {
+      return null;
+    }
+    LocalDate parsed;
+    try {
+      parsed = LocalDate.parse(value);
+    } catch (DateTimeParseException e) {
+      throw CustomerInput.invalid(field, FieldErrorCode.INVALID_FORMAT, "날짜 형식이 아닙니다.");
+    }
+    if (parsed.isBefore(ContractSliceSort.FIRST_DATE)
+        || parsed.isAfter(ContractSliceSort.LAST_DATE)) {
+      throw CustomerInput.invalid(
+          field, FieldErrorCode.OUT_OF_RANGE, "0001-01-01부터 9999-12-31까지 보낼 수 있습니다.");
+    }
+    return parsed;
+  }
+
+  private static void requireOrdered(String field, LocalDate from, LocalDate to) {
+    if (from != null && to != null && from.isAfter(to)) {
+      throw CustomerInput.invalid(field, FieldErrorCode.OUT_OF_RANGE, "끝 날짜가 시작 날짜보다 빠릅니다.");
+    }
+  }
+
+  private ListFilter filter(
+      StaffPrincipal principal,
+      String contractStatus,
+      String propertyAddress,
+      String partyName,
+      Boolean includeExcluded,
+      Integer leaseEndWithinDays) {
     String status = null;
     if (contractStatus != null) {
       try {
@@ -84,21 +195,14 @@ public class ContractQueryService {
       throw CustomerInput.invalid(
           "leaseEndWithinDays", FieldErrorCode.OUT_OF_RANGE, "1 이상의 정수여야 합니다.");
     }
-    ListFilter filter =
-        new ListFilter(
-            principal.officeId(),
-            status,
-            keyword("propertyAddress", propertyAddress),
-            keyword("partyName", partyName),
-            Boolean.TRUE.equals(includeExcluded),
-            leaseEndWithinDays,
-            TimeRules.displayDate(clock.instant()));
-    long total = reads.count(filter);
-    List<ContractListItem> items =
-        reads.list(filter, page.size(), (long) page.page() * page.size()).stream()
-            .map(ContractQueryService::listItem)
-            .toList();
-    return PageResponse.of(items, page.page(), page.size(), total);
+    return new ListFilter(
+        principal.officeId(),
+        status,
+        keyword("propertyAddress", propertyAddress),
+        keyword("partyName", partyName),
+        Boolean.TRUE.equals(includeExcluded),
+        leaseEndWithinDays,
+        TimeRules.displayDate(clock.instant()));
   }
 
   private static String keyword(String field, String value) {

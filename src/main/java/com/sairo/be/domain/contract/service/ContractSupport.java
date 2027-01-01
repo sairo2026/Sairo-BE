@@ -14,11 +14,16 @@ import com.sairo.be.domain.contract.repository.ContractPartyRepository;
 import com.sairo.be.domain.contract.repository.ContractRepository;
 import com.sairo.be.domain.contract.repository.ContractRepository.PropertyRef;
 import com.sairo.be.domain.customer.service.CustomerInput;
+import com.sairo.be.global.config.ContractFollowupSettings;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.port.ContractWorkHooks;
 import com.sairo.be.global.port.SettlementRecalculator;
+import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.ContractDues;
+import com.sairo.be.global.support.ContractDues.Due;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Instant;
@@ -29,6 +34,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
@@ -54,6 +60,9 @@ class ContractSupport {
   private final SettlementRecalculator recalculator;
   private final ContractWorkHooks workHooks;
   private final Clock clock;
+  private final ContractFollowupSettings settings;
+  private final ContractDues dues;
+  private final OfficeMembershipLock officeLock;
 
   ContractSupport(
       ContractRepository contracts,
@@ -62,7 +71,10 @@ class ContractSupport {
       ContractFollowupRepository followups,
       SettlementRecalculator recalculator,
       ContractWorkHooks workHooks,
-      Clock clock) {
+      Clock clock,
+      ContractFollowupSettings settings,
+      ContractDues dues,
+      OfficeMembershipLock officeLock) {
     this.contracts = contracts;
     this.parties = parties;
     this.histories = histories;
@@ -70,6 +82,9 @@ class ContractSupport {
     this.recalculator = recalculator;
     this.workHooks = workHooks;
     this.clock = clock;
+    this.settings = settings;
+    this.dues = dues;
+    this.officeLock = officeLock;
   }
 
   static final long D90_WINDOW_DAYS = 90;
@@ -96,6 +111,34 @@ class ContractSupport {
     workHooks.contractChanged(contractId);
   }
 
+  boolean extendedFollowups() {
+    return settings.extended();
+  }
+
+  Optional<LocalDate> extendedFrom() {
+    return settings.extended() ? Optional.of(settings.from()) : Optional.empty();
+  }
+
+  Due schedule(Long contractId, Instant now) {
+    return settings.extended() ? dues.find(contractId, today(now)) : null;
+  }
+
+  void paymentChanged(Long contractId, Due before) {
+    workHooks.contractPaymentChanged(contractId, before);
+  }
+
+  void lockOffice(Long officeId) {
+    officeLock.lockShared(officeId);
+  }
+
+  void lockManager(StaffPrincipal principal) {
+    lockOffice(principal.officeId());
+    if (settings.extended()
+        && !contracts.isContractManager(principal.officeId(), principal.membershipId())) {
+      throw new BusinessException(ErrorCode.FORBIDDEN);
+    }
+  }
+
   Instant now() {
     return clock.instant().truncatedTo(ChronoUnit.MICROS);
   }
@@ -105,6 +148,11 @@ class ContractSupport {
   }
 
   ContractRow lock(Long officeId, Long contractId) {
+    lockOffice(officeId);
+    return lockRow(officeId, contractId);
+  }
+
+  ContractRow lockRow(Long officeId, Long contractId) {
     return contracts
         .lock(officeId, contractId)
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
@@ -130,6 +178,7 @@ class ContractSupport {
 
   /** 매물을 잠그고 보관 매물이면 409 PROPERTY_ARCHIVED다. 다른 사무소 매물은 404다. */
   PropertyRef lockProperty(Long officeId, Long propertyId) {
+    lockOffice(officeId);
     PropertyRef property =
         contracts
             .lockProperty(officeId, propertyId)

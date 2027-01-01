@@ -253,10 +253,10 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).isEmpty();
     assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isZero();
 
-    assertThat(conversions.consent(principal, consentRequest(ready), "general-consent").state())
-        .isEqualTo(State.CONSENTED);
-    assertThat(conversions.consent(principal, consentRequest(ready), "general-consent").state())
-        .isEqualTo(State.CONSENTED);
+    Conversion consented = conversions.consent(principal, consentRequest(ready), "general-consent");
+    assertThat(consented.state()).isEqualTo(State.CONSENTED);
+    assertThat(conversions.consent(principal, consentRequest(ready), "general-consent"))
+        .isEqualTo(consented);
     assertThat(count("SELECT count(*) FROM billing_flat_rate_paid_consent")).isEqualTo(1);
     assertThat(
             count(

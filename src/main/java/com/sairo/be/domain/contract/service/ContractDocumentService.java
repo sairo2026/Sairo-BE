@@ -99,7 +99,7 @@ public class ContractDocumentService {
   public ContractDocumentResponse upload(
       StaffPrincipal principal, Long contractId, Map<String, String> params, MultipartFile file) {
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
-    ContractRow row = support.lock(principal.officeId(), contractId);
+    ContractRow row = support.lockRow(principal.officeId(), contractId);
     Long uploadId = uploadId(params, file);
     Upload upload = parse(params, content(principal, contractId, uploadId, file), null);
     String type = upload.documentType();
@@ -120,7 +120,7 @@ public class ContractDocumentService {
       Map<String, String> params,
       MultipartFile file) {
     consentRestriction.requireWriteAllowed(principal.officeId(), CUSTOMER_DATA_SAVE);
-    ContractRow row = support.lock(principal.officeId(), contractId);
+    ContractRow row = support.lockRow(principal.officeId(), contractId);
     DocumentRow previous =
         documents
             .find(contractId, documentId)

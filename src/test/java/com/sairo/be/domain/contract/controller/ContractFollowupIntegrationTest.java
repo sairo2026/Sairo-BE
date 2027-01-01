@@ -161,6 +161,45 @@ class ContractFollowupIntegrationTest extends ContractIntegrationTestBase {
   }
 
   @Test
+  void 확장_후속업무를_열지_않으면_지급을_기록해도_새_업무와_잔금_상태_변경이_없다() throws Exception {
+    long id = createJeonse(property, today().plusDays(5), today().plusYears(2));
+    long scheduleId =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(
+                        jsonPostAs(
+                            "/api/contracts/" + id + "/payment-schedules",
+                            "{\"installmentType\":\"BALANCE\",\"sequenceNo\":1,"
+                                + "\"scheduledDate\":\""
+                                + today().plusDays(5)
+                                + "\",\"scheduledAmount\":1000000}",
+                            ownerCookie))
+                    .andExpect(status().isCreated())
+                    .andReturn())
+            .get("scheduleId")
+            .longValue();
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/payment-schedules/" + scheduleId + "/transactions",
+                "{\"actualAmount\":1000000,\"actualDate\":\"" + today() + "\"}",
+                ownerCookie))
+        .andExpect(status().isCreated());
+
+    assertThat(followupService.createExtendedDue()).isZero();
+    assertThat(taskStatus("CONTRACT_INTERIM", id)).isNull();
+    assertThat(taskStatus("CONTRACT_MOVE_IN", id)).isNull();
+    assertThat(taskStatus("CONTRACT_BALANCE", id)).isEqualTo("TODO");
+    assertThat(text("SELECT settlement_status FROM contract WHERE id = ?", id))
+        .isEqualTo("UNDECIDED");
+    mockMvc
+        .perform(authedGet("/api/contracts/" + id + "/followup-plan", ownerCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.extendedTasksEnabled").value(false))
+        .andExpect(jsonPath("$.items.length()").value(3));
+  }
+
+  @Test
   void 후속업무_제출은_계약_버전을_검사하고_다시_보내면_그대로_돌려준다() throws Exception {
     long id = createJeonse(property, today().minusDays(5), today().plusDays(40));
     long taskId = longValue("SELECT id FROM contract_followup_task WHERE contract_id = ?", id);
@@ -321,5 +360,37 @@ class ContractFollowupIntegrationTest extends ContractIntegrationTestBase {
     assertThat(((Number) row.get("actual_fee_received_total")).longValue()).isEqualTo(received);
     assertThat(((Number) row.get("outstanding_amount")).longValue()).isEqualTo(outstanding);
     assertThat(((Number) row.get("version")).longValue()).isEqualTo(version);
+  }
+
+  @Test
+  void 확장_후속업무를_꺼_두어도_계약을_취소하면_남은_중도금과_입주_업무를_취소한다() throws Exception {
+    long id = createJeonse(property, today().plusDays(5), today().plusYears(2));
+    for (String type : new String[] {"CONTRACT_INTERIM", "CONTRACT_MOVE_IN"}) {
+      jdbcTemplate.update(
+          "INSERT INTO task (office_id, title, assignee_membership_id, due_date, status,"
+              + " source_type, source_id, completed_at) VALUES (?, '계약 일정', ?, ?, ?, ?, ?,"
+              + " CASE WHEN ? = 'CONTRACT_INTERIM' THEN now() END)",
+          officeId,
+          ownerMembership,
+          Date.valueOf(today().plusDays(3)),
+          type.equals("CONTRACT_INTERIM") ? "DONE" : "TODO",
+          type,
+          id,
+          type);
+    }
+
+    mockMvc
+        .perform(
+            jsonPatchAs(
+                "/api/contracts/" + id + "/status",
+                "{\"toStatus\":\"CANCELLED\",\"reason\":\"계약 취소\",\"effectiveAt\":\""
+                    + Instant.now().minus(1, ChronoUnit.MINUTES).atZone(KST).toOffsetDateTime()
+                    + "\"}",
+                ownerCookie,
+                contractVersion(id)))
+        .andExpect(status().isOk());
+
+    assertThat(taskStatus("CONTRACT_INTERIM", id)).isEqualTo("DONE");
+    assertThat(taskStatus("CONTRACT_MOVE_IN", id)).isEqualTo("CANCELLED");
   }
 }

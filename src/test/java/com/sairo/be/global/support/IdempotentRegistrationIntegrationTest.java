@@ -5,18 +5,29 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
 class IdempotentRegistrationIntegrationTest extends CustomerIntegrationTestBase {
+
+  @Autowired private IdempotentRequests idempotentRequests;
+  @Autowired private PlatformTransactionManager transactionManager;
 
   private MockHttpServletRequestBuilder withKey(
       String url, String body, Cookie cookie, String key) {
@@ -146,5 +157,89 @@ class IdempotentRegistrationIntegrationTest extends CustomerIntegrationTestBase 
 
     assertThat(count("property")).isEqualTo(2);
     assertThat(count("idempotency_record")).isEqualTo(1);
+  }
+
+  public record Reply(OffsetDateTime at, LocalDate day) {}
+
+  @Test
+  void 재전송_응답의_시각은_월말과_연말에도_첫_응답과_같은_날짜와_시간대다() {
+    var staff = newStaff(OfficeMembershipRole.OWNER);
+    StaffPrincipal principal =
+        new StaffPrincipal(
+            staff.user().getId(),
+            staff.membership().getId(),
+            staff.office().getId(),
+            "시험",
+            StaffRole.OWNER);
+    for (String value :
+        List.of(
+            "2027-01-31T23:59:59+09:00",
+            "2027-02-01T00:00:00+09:00",
+            "2028-02-29T08:59:59+09:00",
+            "2027-12-31T23:30:00+09:00")) {
+      Reply first =
+          new Reply(OffsetDateTime.parse(value), OffsetDateTime.parse(value).toLocalDate());
+      for (int i = 0; i < 2; i++) {
+        Reply reply =
+            new TransactionTemplate(transactionManager)
+                .execute(
+                    tx ->
+                        idempotentRequests.execute(
+                            principal, "test-reply", value, null, Reply.class, () -> first));
+        assertThat(reply.at().toString()).isEqualTo(first.at().toString());
+        assertThat(reply.day()).isEqualTo(first.day());
+      }
+    }
+  }
+
+  @Test
+  void 이전_버전이_저장한_응답은_필드가_더_있거나_없거나_비어_있어도_그대로_돌려준다() {
+    var staff = newStaff(OfficeMembershipRole.OWNER);
+    StaffPrincipal principal =
+        new StaffPrincipal(
+            staff.user().getId(),
+            staff.membership().getId(),
+            staff.office().getId(),
+            "시험",
+            StaffRole.OWNER);
+    OffsetDateTime at = OffsetDateTime.parse("2027-01-31T23:59:59+09:00");
+    Reply first = new Reply(at, at.toLocalDate());
+    assertThat(replay(principal, first)).isEqualTo(first);
+
+    stored("{\"at\":\"2027-01-31T23:59:59+09:00\",\"day\":\"2027-01-31\",\"옛필드\":{\"값\":1}}");
+    assertThat(replay(principal, first)).isEqualTo(first);
+    stored("{\"at\":\"2027-01-31T23:59:59+09:00\"}");
+    assertThat(replay(principal, first)).isEqualTo(new Reply(at, null));
+    stored("{\"at\":null,\"day\":\"2027-01-31\"}");
+    assertThat(replay(principal, first)).isEqualTo(new Reply(null, at.toLocalDate()));
+  }
+
+  private void stored(String body) {
+    assertThat(
+            jdbcTemplate.update(
+                "UPDATE idempotency_record SET response_body = ?::jsonb WHERE operation ="
+                    + " 'test-old-reply'",
+                body))
+        .isEqualTo(1);
+  }
+
+  private Reply replay(StaffPrincipal principal, Reply first) {
+    return new TransactionTemplate(transactionManager)
+        .execute(
+            tx ->
+                idempotentRequests.execute(
+                    principal, "test-old-reply", "old-1", null, Reply.class, () -> first));
+  }
+
+  @Test
+  void 기존_등록_API도_재전송하면_시각의_시간대까지_첫_응답과_같다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    String customer = customerBody("김휴이", "01012345678", owner.membership().getId(), "");
+
+    assertThat(post("/api/properties", propertyBody("역삼 빌딩"), cookie, "key-1", 201))
+        .isEqualTo(post("/api/properties", propertyBody("역삼 빌딩"), cookie, "key-1", 201));
+    assertThat(post("/api/customers", customer, cookie, "key-1", 201))
+        .isEqualTo(post("/api/customers", customer, cookie, "key-1", 201));
   }
 }

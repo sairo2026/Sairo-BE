@@ -112,6 +112,7 @@ class ExportCoverageIntegrationTest extends ExportIntegrationTestBase {
           "bulk_job_item",
           "consent_notice_delivery",
           "contract_fee_revision",
+          "contract_notice_timing",
           "contract_revision",
           "contract_status_history",
           "customer_consultation_revision",

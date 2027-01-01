@@ -15,6 +15,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.ContractDues.Due;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -170,6 +171,7 @@ public class ContractStatusService {
     if (row.settlementStatus() == to) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
+    Due before = support.schedule(contractId, now);
     histories.insertStatus(
         contractId,
         ContractSupport.TRACK_SETTLEMENT,
@@ -181,6 +183,7 @@ public class ContractStatusService {
         null,
         now);
     contracts.updateStatus(contractId, row.contractStatus(), row.leasePeriodStatus(), to, now);
+    support.paymentChanged(contractId, before);
     ContractRow updated = reload(principal, contractId);
     return new ContractSettlementStatusResponse(
         updated.id(),
