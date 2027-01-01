@@ -3405,11 +3405,12 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   private void assertEndedWithoutAnythingToPay(Owner office) {
     assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
     assertThat(billingQueries.outstandingAmount(office.officeId())).isZero();
-    AccessJudgement judged = accessContext.judge(office.owner().user().getId());
+    Long userId = office.owner().user().getId();
+    AccessJudgement judged = accessContext.judge(userId);
     for (Object response :
         List.of(
-            AuthMapper.toAccessCondition(judged),
-            AuthMapper.toAuthContext(judged, null, false, false))) {
+            AuthMapper.toAccessCondition(userId, judged),
+            AuthMapper.toAuthContext(userId, judged, null, false, false))) {
       JsonNode body = objectMapper.valueToTree(response);
       assertThat(body.path("accessCondition").asString()).isEqualTo("PAYMENT_OVERDUE");
       assertThat(body.path("overdueReason").asString()).isEqualTo("SUBSCRIPTION_ENDED");
