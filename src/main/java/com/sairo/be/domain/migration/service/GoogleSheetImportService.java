@@ -109,14 +109,16 @@ public class GoogleSheetImportService {
               fingerprint,
               hold::requireHeld);
     } catch (RuntimeException e) {
-      revokeIfHeld(hold, token);
+      boolean keepForRetry =
+          e instanceof BusinessException known
+              && known.getErrorCode() == ErrorCode.GOOGLE_SHEET_UNAVAILABLE
+              && !(known instanceof GoogleDriveClient.QuotaRejected);
+      if (!keepForRetry && hold.renewForRevocation()) {
+        drive.revoke(token);
+      }
       throw e;
     }
-    return new GoogleSheetImportResponse(batch, revokeIfHeld(hold, token));
-  }
-
-  private boolean revokeIfHeld(GoogleSheetLane.Hold hold, String token) {
-    return hold.renewForRevocation() && drive.revoke(token);
+    return new GoogleSheetImportResponse(batch, hold.renewForRevocation() && drive.revoke(token));
   }
 
   static String fileName(String sheetName) {
