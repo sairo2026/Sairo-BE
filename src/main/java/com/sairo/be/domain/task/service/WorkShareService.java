@@ -19,6 +19,7 @@ import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.MemberDisplayNames;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.WorkAssignmentEvents;
+import com.sairo.be.global.support.WorkEditPolicy;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -55,6 +56,7 @@ public class WorkShareService {
   private final NotificationPublisher notificationPublisher;
   private final MemberDisplayNames displayNames;
   private final TaskService taskService;
+  private final WorkEditPolicy editPolicy;
   private final Clock clock;
 
   public WorkShareService(
@@ -65,6 +67,7 @@ public class WorkShareService {
       NotificationPublisher notificationPublisher,
       MemberDisplayNames displayNames,
       TaskService taskService,
+      WorkEditPolicy editPolicy,
       Clock clock) {
     this.repository = repository;
     this.events = events;
@@ -73,6 +76,7 @@ public class WorkShareService {
     this.notificationPublisher = notificationPublisher;
     this.displayNames = displayNames;
     this.taskService = taskService;
+    this.editPolicy = editPolicy;
     this.clock = clock;
   }
 
@@ -103,7 +107,9 @@ public class WorkShareService {
     }
     List<Long> current = repository.shareMembers(principal.officeId(), type, targetId);
     boolean delegated =
-        !"OWNER".equals(caller.role()) && !principal.membershipId().equals(target.assignee());
+        ("TASK".equals(type) || editPolicy.assignedOnly())
+            && !"OWNER".equals(caller.role())
+            && !principal.membershipId().equals(target.assignee());
     if (delegated && !current.contains(caller.id())) {
       if (!"TASK".equals(type)
           || repository.sharedTaskDenied(principal.officeId(), targetId, caller.id())) {

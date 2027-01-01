@@ -164,9 +164,7 @@ public class BulkJobService {
   }
 
   private boolean managerAvailable(StaffPrincipal principal, Long requested) {
-    return requested != null
-        || propertyGuard.canManage(principal.officeId(), principal.membershipId())
-        || propertyGuard.approvedOwner(principal.officeId()) != null;
+    return requested != null || propertyGuard.defaultManager(principal) != null;
   }
 
   @Transactional

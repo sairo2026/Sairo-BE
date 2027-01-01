@@ -16,10 +16,12 @@ import jakarta.servlet.http.Cookie;
 import java.util.List;
 import java.util.concurrent.Callable;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.ResultActions;
 import tools.jackson.databind.JsonNode;
 
 @IntegrationTest
+@TestPropertySource(properties = "sairo.work.assigned-edit-only=true")
 class WorkHandoverIntegrationTest extends PropertyIntegrationTestBase {
 
   private static final String HANDOVER = "/api/offices/current/memberships/%d/work-handover";

@@ -97,12 +97,21 @@ public class ImportPropertyActivationService {
     ImportBatch batch = guard.find(office, batchId);
     if (batch.getTargetType() == ImportTargetType.PROPERTY && batch.getStatus().isEditable()) {
       return new Page(
-          properties.approvedOwner(office), 0, 0, page.page(), page.size(), 0, false, List.of());
+          properties.defaultManager(principal),
+          0,
+          0,
+          page.page(),
+          page.size(),
+          0,
+          false,
+          List.of());
     }
     requireFinished(batch, true);
     var counts = repository.counts(office, batchId);
     long total = counts.active() + counts.drafts();
-    List<Row> rows = repository.list(office, principal.membershipId(), batchId, page);
+    Long defaultManager = properties.defaultManager(principal);
+    List<Row> rows =
+        repository.list(office, principal.membershipId(), batchId, defaultManager != null, page);
     boolean undoBlocked =
         !undoEnabled
             || writeRestriction.businessDataWriteBlocked(office)
@@ -113,7 +122,7 @@ public class ImportPropertyActivationService {
             : imported.referenced(
                 office, rows.stream().filter(Row::undoable).map(Row::propertyId).toList());
     return new Page(
-        properties.approvedOwner(office),
+        defaultManager,
         counts.active(),
         counts.drafts(),
         page.page(),

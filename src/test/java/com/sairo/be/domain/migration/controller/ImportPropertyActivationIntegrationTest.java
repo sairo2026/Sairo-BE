@@ -23,10 +23,12 @@ import java.util.List;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.context.TestPropertySource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 @IntegrationTest
+@TestPropertySource(properties = "sairo.work.assigned-edit-only=true")
 class ImportPropertyActivationIntegrationTest extends ImportIntegrationTestBase {
   @Autowired private ImportPropertyActivationService activation;
   @Autowired private ImportRunService runs;
@@ -928,12 +930,21 @@ class ImportPropertyActivationIntegrationTest extends ImportIntegrationTestBase 
                 mockMvc
                     .perform(authedGet(url, cookie))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.items[0].reason").value("MANAGER_UNAVAILABLE"))
+                    .andExpect(jsonPath("$.items[0].reason").value("READY"))
                     .andExpect(jsonPath("$.items[0].managingMembershipId").doesNotExist())
                     .andReturn())
             .get("items")
             .get(0);
     long id = row.get("propertyId").longValue();
+    String preview =
+        """
+        {"confirm":false,"items":[{"propertyId":%d,"version":%d}]}
+        """
+            .formatted(id, row.get("version").longValue());
+    mockMvc
+        .perform(jsonPostAs(url, preview, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].status").value("READY"));
     String apply =
         """
         {"confirm":true,"items":[{"propertyId":%d,"version":%d}]}

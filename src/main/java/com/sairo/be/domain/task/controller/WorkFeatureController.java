@@ -4,6 +4,7 @@ import com.sairo.be.domain.task.dto.response.WorkFeaturesResponse;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
 import com.sairo.be.global.support.TaskKinds;
+import com.sairo.be.global.support.WorkEditPolicy;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.context.annotation.Profile;
@@ -18,7 +19,7 @@ public class WorkFeatureController {
 
   private final WorkFeaturesResponse features;
 
-  public WorkFeatureController(TaskKinds taskKinds) {
+  public WorkFeatureController(TaskKinds taskKinds, WorkEditPolicy editPolicy) {
     this.features =
         new WorkFeaturesResponse(
             false,
@@ -47,6 +48,7 @@ public class WorkFeatureController {
             false,
             false,
             false,
+            editPolicy.assignedOnly(),
             "ALL");
   }
 

@@ -119,6 +119,26 @@ class WorkFeatureIntegrationTest extends CustomerIntegrationTestBase {
                       == 201,
           "taskImportance",
               (cookie, member, customer) -> task(member, "", cookie).has("importance"),
+          "assignedEditOnly",
+              (cookie, member, customer) -> {
+                var owner = newStaff(OfficeMembershipRole.OWNER);
+                long record =
+                    insertCustomer(owner.office().getId(), owner.membership().getId(), "담당 고객");
+                var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+                int answer =
+                    mockMvc
+                        .perform(
+                            jsonPatchAs(
+                                "/api/customers/" + record,
+                                "{\"memo\":\"기능 확인\"}",
+                                cookieOf(agent),
+                                customerVersion(record)))
+                        .andReturn()
+                        .getResponse()
+                        .getStatus();
+                assertThat(answer).isIn(200, 403);
+                return answer == 403;
+              },
           "taskCreateRetry",
               (cookie, member, customer) -> {
                 String key = UUID.randomUUID().toString();
@@ -257,7 +277,8 @@ class WorkFeatureIntegrationTest extends CustomerIntegrationTestBase {
               "unclassifiedProperty",
               "changeHistory",
               "workDelegation",
-              "taskCreateRetry");
+              "taskCreateRetry",
+              "assignedEditOnly");
       assertThat(features.get("myRecordScope").asString()).isEqualTo("ALL");
     }
   }

@@ -27,6 +27,7 @@ import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.WorkAssignmentEvents;
+import com.sairo.be.global.support.WorkEditPolicy;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Optional;
@@ -130,7 +131,13 @@ class WorkLockOrderTest {
         .thenReturn(Optional.of(new Member(CALLER, 1L, "OWNER", "APPROVED")));
     WorkAssignmentService service =
         new WorkAssignmentService(
-            work, mock(WorkAssignmentEvents.class), officeLock, idempotent, publisher, CLOCK);
+            work,
+            mock(WorkAssignmentEvents.class),
+            officeLock,
+            idempotent,
+            publisher,
+            new WorkEditPolicy(true),
+            CLOCK);
     String item = "{\"targetType\":\"TASK\",\"targetId\":3,\"version\":0}";
 
     catchThrowable(
@@ -161,7 +168,13 @@ class WorkLockOrderTest {
   void 선점은_로그인한_사용자나_역할이_현재_소속과_다르면_멱등_결과도_돌려주지_않는다() {
     WorkAssignmentService service =
         new WorkAssignmentService(
-            work, mock(WorkAssignmentEvents.class), officeLock, idempotent, publisher, CLOCK);
+            work,
+            mock(WorkAssignmentEvents.class),
+            officeLock,
+            idempotent,
+            publisher,
+            new WorkEditPolicy(true),
+            CLOCK);
     when(work.member(OFFICE, CALLER))
         .thenReturn(Optional.of(new Member(CALLER, 2L, "OWNER", "APPROVED")))
         .thenReturn(Optional.of(new Member(CALLER, 1L, "AGENT", "APPROVED")));
@@ -181,7 +194,13 @@ class WorkLockOrderTest {
         .thenReturn(Optional.of(new Member(CALLER, 1L, "AGENT", "SUSPENDED")));
     WorkAssignmentService service =
         new WorkAssignmentService(
-            work, mock(WorkAssignmentEvents.class), officeLock, idempotent, publisher, CLOCK);
+            work,
+            mock(WorkAssignmentEvents.class),
+            officeLock,
+            idempotent,
+            publisher,
+            new WorkEditPolicy(true),
+            CLOCK);
 
     Throwable thrown =
         catchThrowable(
@@ -215,7 +234,13 @@ class WorkLockOrderTest {
         .thenAnswer(call -> ((Supplier<?>) call.getArgument(6)).get());
     WorkAssignmentService service =
         new WorkAssignmentService(
-            work, mock(WorkAssignmentEvents.class), officeLock, idempotent, publisher, CLOCK);
+            work,
+            mock(WorkAssignmentEvents.class),
+            officeLock,
+            idempotent,
+            publisher,
+            new WorkEditPolicy(true),
+            CLOCK);
 
     service.reassign(
         owner,

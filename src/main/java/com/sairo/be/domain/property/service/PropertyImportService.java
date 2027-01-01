@@ -135,12 +135,11 @@ public class PropertyImportService {
     String blocked = null;
     if (!property.isActive()) {
       blocked = "ALREADY_DRAFT";
-    } else if (!edits.canEditProperty(
+    } else if (!edits.canUndoActivation(
         principal,
         propertyId,
         property.getManagingMembershipId(),
-        filled.contains("managingMembershipId"),
-        true)) {
+        filled.contains("managingMembershipId"))) {
       blocked = "EDIT_NOT_ALLOWED";
     } else if (activatedVersion == null) {
       blocked = "NOT_ACTIVATED_HERE";
