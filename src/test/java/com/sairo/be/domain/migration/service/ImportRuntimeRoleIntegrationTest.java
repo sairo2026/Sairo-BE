@@ -446,6 +446,51 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     rebuild("build-v166.sql", 1, "verify-v166.sql");
   }
 
+  @Test
+  void 만들다_만_사진_파일_색인은_배포_SQL이_지우고_다시_만든다() throws Exception {
+    Path verification = DEPLOYED.resolve("verify-v166.sql");
+    admin(
+        "UPDATE pg_index SET indisvalid = false"
+            + " WHERE indexrelid = 'public.ix_property_photo_object_key'::regclass");
+    assertThat(verified(verification)).isFalse();
+
+    runScript(DEPLOYED.resolve("build-v166.sql"));
+
+    assertThat(verified(verification)).isTrue();
+  }
+
+  private void runScript(Path script) throws Exception {
+    try (Connection connection =
+            DriverManager.getConnection(
+                postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        var statement = connection.createStatement()) {
+      StringBuilder sql = new StringBuilder();
+      boolean quoted = false;
+      for (String line : Files.readAllLines(script)) {
+        if (line.equals("\\gexec")) {
+          List<String> generated = new ArrayList<>();
+          try (var rows = statement.executeQuery(sql.toString())) {
+            while (rows.next()) {
+              generated.add(rows.getString(1));
+            }
+          }
+          for (String command : generated) {
+            statement.execute(command);
+          }
+          sql.setLength(0);
+        } else if (!line.startsWith("\\")) {
+          sql.append(line).append('\n');
+          quoted ^= line.contains("$$");
+          if (!quoted && line.endsWith(";")) {
+            statement.execute(sql.toString());
+            sql.setLength(0);
+          }
+        }
+      }
+      assertThat(sql.toString()).isBlank();
+    }
+  }
+
   private void rebuild(String script, int expected, String verification) throws Exception {
     Pattern create =
         Pattern.compile("^CREATE (?:UNIQUE )?INDEX CONCURRENTLY IF NOT EXISTS (\\w+) .*");

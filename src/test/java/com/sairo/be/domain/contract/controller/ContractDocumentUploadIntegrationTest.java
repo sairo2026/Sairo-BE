@@ -2,8 +2,11 @@ package com.sairo.be.domain.contract.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -16,6 +19,7 @@ import com.sairo.be.domain.migration.service.ImportUploadScheduler;
 import com.sairo.be.domain.migration.service.ImportUploadSplitter;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.port.stub.InMemoryObjectStorage;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.support.AuthFlowSupport;
@@ -154,6 +158,7 @@ class ContractDocumentUploadIntegrationTest extends ContractIntegrationTestBase 
         jdbcTemplate.queryForObject(
             "SELECT object_key FROM contract_document WHERE id = ?", String.class, documentId);
     assertThat(storage.find(key)).hasValueSatisfying(saved -> assertThat(saved).isEqualTo(content));
+    verify(storage).put(eq(key), any(), anyString(), eq(ObjectStorage.PUT_LIMIT));
     assertThat(longValue("SELECT count(*) FROM import_upload_part")).isZero();
     mockMvc
         .perform(authedGet(url + "/" + id, ownerCookie))

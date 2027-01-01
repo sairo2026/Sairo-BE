@@ -274,7 +274,7 @@ public class ContractDocumentService {
     LocalDate retentionEnd = retentionEnd(upload.writtenDate(), upload.deliveredDate(), years);
     String key =
         "contracts/" + row.id() + "/documents/" + UUID.randomUUID() + "." + upload.extension();
-    storage.put(key, upload.content(), upload.contentType());
+    storage.put(key, upload.content(), upload.contentType(), ObjectStorage.PUT_LIMIT);
     Long id =
         documents.insert(
             new NewDocument(
