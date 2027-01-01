@@ -3,6 +3,8 @@ package com.sairo.be.global.port;
 /** 공급자가 발송 요청을 거절했을 때의 예외다. 주소가 섞일 수 있는 공급자 메시지와 원인 예외는 담지 않고 분류와 코드만 남긴다. */
 public class MailDeliveryException extends IllegalStateException {
 
+  public static final String SUPPRESSED = "APPLICATION_MAIL_SUPPRESSED";
+
   private final boolean permanent;
   private final boolean providerResponded;
   private final boolean requestNotSent;

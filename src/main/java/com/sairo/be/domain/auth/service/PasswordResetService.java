@@ -4,6 +4,7 @@ import com.sairo.be.domain.auth.dto.response.PasswordResetLinkResponse;
 import com.sairo.be.domain.auth.entity.AppUser;
 import com.sairo.be.domain.auth.entity.PasswordResetToken;
 import com.sairo.be.domain.auth.repository.AppUserRepository;
+import com.sairo.be.domain.auth.repository.BlockedResetMailRepository;
 import com.sairo.be.domain.auth.repository.PasswordResetTokenRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -17,6 +18,7 @@ import java.time.Instant;
 import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -35,6 +37,7 @@ public class PasswordResetService {
   private final AuthMailComposer mailComposer;
   private final RequestRateLimiter rateLimiter;
   private final PasswordAttemptGuard attemptGuard;
+  private final BlockedResetMailRepository blockedMails;
   private final Clock clock;
 
   public PasswordResetService(
@@ -48,6 +51,7 @@ public class PasswordResetService {
       AuthMailComposer mailComposer,
       RequestRateLimiter rateLimiter,
       PasswordAttemptGuard attemptGuard,
+      BlockedResetMailRepository blockedMails,
       Clock clock) {
     this.appUserRepository = appUserRepository;
     this.tokenRepository = tokenRepository;
@@ -59,6 +63,7 @@ public class PasswordResetService {
     this.mailComposer = mailComposer;
     this.rateLimiter = rateLimiter;
     this.attemptGuard = attemptGuard;
+    this.blockedMails = blockedMails;
     this.clock = clock;
   }
 
@@ -74,9 +79,21 @@ public class PasswordResetService {
             mailComposer.sendPasswordResetLink(email, value);
           } catch (MailDeliveryException e) {
             log.warn("비밀번호 재설정 메일 발송 실패 permanent={} code={}", e.isPermanent(), e.code());
+            countBlocked(e);
           }
         });
     return new PasswordResetLinkResponse(true);
+  }
+
+  private void countBlocked(MailDeliveryException failure) {
+    if (!MailDeliveryException.SUPPRESSED.equals(failure.code())) {
+      return;
+    }
+    try {
+      blockedMails.count(clock.instant());
+    } catch (DataAccessException e) {
+      log.warn("막힌 비밀번호 재설정 메일 건수 기록 실패 reason={}", e.getClass().getSimpleName());
+    }
   }
 
   @Transactional

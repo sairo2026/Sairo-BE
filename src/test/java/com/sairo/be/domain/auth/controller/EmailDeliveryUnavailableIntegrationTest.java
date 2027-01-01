@@ -6,9 +6,11 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.auth.repository.BlockedResetMailRepository;
 import com.sairo.be.domain.auth.service.AuthRateLimits;
 import com.sairo.be.global.port.MailDeliveryException;
 import com.sairo.be.global.port.stub.StubMailSender;
@@ -18,12 +20,16 @@ import com.sairo.be.support.IntegrationTest;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.json.JsonCompareMode;
 
 @IntegrationTest
 class EmailDeliveryUnavailableIntegrationTest extends AuthIntegrationTestBase {
 
   @MockitoSpyBean private StubMailSender stubMail;
+
+  @MockitoSpyBean private BlockedResetMailRepository blockedMails;
 
   @Autowired private RequestRateLimiter rateLimiter;
 
@@ -86,5 +92,65 @@ class EmailDeliveryUnavailableIntegrationTest extends AuthIntegrationTestBase {
       rateLimiter.reset(AuthRateLimits.PASSWORD_RESET_INTERVAL, "agent@example.test");
       rateLimiter.reset(AuthRateLimits.PASSWORD_RESET_INTERVAL, "none@example.test");
     }
+  }
+
+  private void requestReset(String email) throws Exception {
+    mockMvc
+        .perform(jsonPost("/api/auth/password/reset-request", "{\"email\":\"" + email + "\"}"))
+        .andExpect(status().isOk())
+        .andExpect(content().json("{\"accepted\":true}", JsonCompareMode.STRICT));
+    rateLimiter.reset(AuthRateLimits.PASSWORD_RESET_INTERVAL, email);
+  }
+
+  @Test
+  void 막혀서_못_보낸_재설정_메일은_응답은_그대로_두고_주소_없이_하루_한_줄로_건수만_남긴다() throws Exception {
+    saveEmailUser("blocked@example.test", null);
+    doThrow(new MailDeliveryException(true, false, true, MailDeliveryException.SUPPRESSED))
+        .when(stubMail)
+        .send(any());
+
+    requestReset("blocked@example.test");
+    requestReset("none@example.test");
+    requestReset("blocked@example.test");
+
+    var rows =
+        jdbcTemplate.queryForList(
+            "SELECT * FROM system_job_run WHERE job_name = 'password-reset-mail-blocked'");
+    assertThat(rows).hasSize(1);
+    assertThat(rows.getFirst())
+        .containsEntry("status", "FAILED")
+        .containsEntry("attempt_count", 2)
+        .containsEntry("error_code", "APPLICATION_MAIL_SUPPRESSED")
+        .containsEntry("office_id", null);
+    assertThat(rows.getFirst().get("idempotency_key").toString())
+        .matches("password-reset-mail-blocked:\\d{4}-\\d{2}-\\d{2}");
+    assertThat(rows.toString()).doesNotContain("example.test");
+  }
+
+  @Test
+  void 다른_이유로_실패한_재설정_메일은_막힌_건수에_넣지_않는다() throws Exception {
+    saveEmailUser("agent@example.test", null);
+    for (MailDeliveryException failure : FAILURES) {
+      doThrow(failure).when(stubMail).send(any());
+      requestReset("agent@example.test");
+    }
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM system_job_run"
+                    + " WHERE job_name = 'password-reset-mail-blocked'",
+                Long.class))
+        .isZero();
+  }
+
+  @Test
+  void 건수_기록이_실패해도_재설정_응답은_같다() throws Exception {
+    saveEmailUser("blocked@example.test", null);
+    doThrow(new MailDeliveryException(true, false, true, MailDeliveryException.SUPPRESSED))
+        .when(stubMail)
+        .send(any());
+    doThrow(new QueryTimeoutException("시간 초과")).when(blockedMails).count(any());
+
+    requestReset("blocked@example.test");
   }
 }
