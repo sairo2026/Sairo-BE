@@ -133,8 +133,7 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
   @Autowired private StubPaymentGateway paymentGateway;
 
   @Autowired
-  @Qualifier("billingKeyCipher")
-  private TextCipher billingKeyCipher;
+  @Qualifier("billingKeyCipher") private TextCipher billingKeyCipher;
 
   @AfterEach
   void restoreClock() {
