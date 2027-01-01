@@ -54,7 +54,7 @@ def setUpModule():
     tool.GATE = [sys.executable, str(here / 'fake_gate.py')]
     tool.CA_FILE = work / 'ca.pem'
     tool.CA_SHA256 = hashlib.sha256((work / 'ca.pem').read_bytes()).hexdigest()
-    originals = {name: getattr(tool, name) for name in ('CA_FILE', 'CA_SHA256', 'USAGE', 'DB_NAME', 'FRESH_SECONDS')}
+    originals = {name: getattr(tool, name) for name in ('CA_FILE', 'CA_SHA256', 'USAGE', 'DB_NAME', 'TRANSACTION_SECONDS')}
 
 
 def tearDownModule():
@@ -197,7 +197,7 @@ class LimitTest(unittest.TestCase):
                                        ('back', (35, 25), 'SELECT 200, 3, 0, 11, 1', '되돌릴 한도보다 많음')):
             self.limits(*pair)
             tool.USAGE = 'SELECT 200, 3, 0, 0, 1'
-            self.after('BEGIN', lambda: setattr(tool, 'USAGE', full))
+            self.after('BEGIN;', lambda: setattr(tool, 'USAGE', full))
             self.go(mode, *CHANGE, code=20, left='%d/%d' % pair, says=says)
 
     def test_write_connection_opens_after_the_long_lock_check(self):
@@ -209,20 +209,54 @@ class LimitTest(unittest.TestCase):
         self.go('forward', *CHANGE, code=0, left='35/25')
         self.assertEqual([x for x in order if not x.startswith('aws')], ['공동 잠금 확인', 'read', '공동 잠금 확인', 'write', 'read'])
 
-    def test_change_starts_only_within_30_seconds_of_the_lock_check(self):
-        real, late = time.monotonic, []
+    def test_lock_check_may_be_slow_but_not_old(self):
+        self.assertLess(tool.LOCK_SECONDS + tool.TRANSACTION_SECONDS, tool.NEED_MINUTES * 60 / 2)
+        real, late, command = time.monotonic, [], tool.command
         self.addCleanup(setattr, time, 'monotonic', real)
+        self.addCleanup(setattr, tool, 'command', command)
         time.monotonic = lambda: real() + sum(late)
-        self.after('BEGIN', lambda: late.append(30))
-        self.go('forward', *CHANGE, code=20, left='25/10', says='잠금을 확인한 지 30초가 지남')
-        self.assertNotIn('ALTER ROLE sairo_member_runtime CONNECTION LIMIT 35;', (work / 'server.log').read_text(encoding='utf-8', errors='replace')[self.logged:])
+        def slow(args, seconds, what):
+            answer = command(args, seconds, what)
+            if what == '공동 잠금 확인':
+                self.assertEqual(args[-2:], ['--need-minutes', '40'])
+                late.append(wait)
+            return answer
+        tool.command = slow
+        wait = 445
+        self.go('forward', *CHANGE, code=0, left='35/25')
+        self.limits(25, 10)
+        self.logged = len((work / 'server.log').read_text(encoding='utf-8', errors='replace'))
+        wait = 600
+        self.go('forward', *CHANGE, code=20, left='25/10', says='잠금 확인을 시작한 지 600초가 지남')
+        wait = 0
+        self.after('BEGIN;', lambda: late.append(600))
+        self.go('forward', *CHANGE, code=20, left='25/10', says='잠금 확인을 시작한 지 600초가 지남')
+        self.assertNotIn('ALTER ROLE', (work / 'server.log').read_text(encoding='utf-8', errors='replace')[self.logged:])
+
+    def test_limits_are_not_reported_while_another_change_is_open(self):
+        def holder(*more):
+            db = tool.Database(HOST, port, 'boss', PASSWORD, True)
+            self.addCleanup(db.close)
+            self.query(db, '; '.join([f'BEGIN; SELECT pg_advisory_xact_lock({tool.ROLE_KEY})', *more]))
+            return db
+        tool.TRANSACTION_SECONDS = 120
+        other = holder('ALTER ROLE sairo_member_runtime CONNECTION LIMIT 35', 'ALTER ROLE sairo_operator_runtime CONNECTION LIMIT 25')
+        for argv in (('check',), ('forward', *CHANGE)):
+            text = self.go(*argv, code=4, left='25/10', says='결과 미확정: 다른 변경이 끝난 것을 확인하지 못함(DB 오류 SQLSTATE 55P03)')
+            self.assertNotIn('지금 한도', text)
+            self.assertNotIn('바꾼 것 없음', text)
+        self.query(other, 'COMMIT')
+        self.go('check', code=0, left='35/25', says='지금 한도: 회원 35, 운영 25')
+        self.after('COMMIT', holder)
+        text = self.go('back', *CHANGE, code=4, left='25/10', says='결과 미확정')
+        self.assertNotIn('다시 읽은 한도', text)
 
     def test_server_ends_a_change_that_takes_too_long(self):
         timeouts, real = [], self.query
-        tool.Database.query = lambda db, text, *a: (text.startswith('BEGIN') and timeouts.append(real(db, 'SHOW transaction_timeout')[0]), real(db, text, *a))[1]
+        tool.Database.query = lambda db, text, *a: (text.startswith('BEGIN;') and timeouts.append(real(db, 'SHOW transaction_timeout')[0]), real(db, text, *a))[1]
         self.go('rehearse', *CHANGE, code=0, left='25/10')
         self.assertEqual(timeouts, [['30s']])
-        tool.FRESH_SECONDS = 6
+        tool.TRANSACTION_SECONDS = 6
         for start, code in (('ALTER', 20), ('ROLLBACK', 20), ('COMMIT', 4)):
             def paused(db, text, *a):
                 if text.startswith(start):
@@ -252,7 +286,7 @@ class LimitTest(unittest.TestCase):
     def test_sending_has_the_same_limit(self):
         real, took = self.query, []
         def stalled(db, text, *a):
-            if not text.startswith('BEGIN'):
+            if not text.startswith('BEGIN;'):
                 return real(db, text, *a)
             (here / 'stall').touch()
             began = time.monotonic()
@@ -363,7 +397,7 @@ class LimitTest(unittest.TestCase):
     def test_start_value_is_read_again_inside_the_transaction(self):
         real = self.query
         def moved(db, text, *a):
-            if text.startswith('BEGIN'):
+            if text.startswith('BEGIN;'):
                 self.limits(30, 10)
             return real(db, text, *a)
         tool.Database.query = moved
@@ -372,7 +406,7 @@ class LimitTest(unittest.TestCase):
     def test_waiting_has_a_limit(self):
         real = self.query
         def slow(db, text, *a):
-            return real(db, 'SELECT pg_sleep(6)', 1) if text.startswith('BEGIN') else real(db, text, *a)
+            return real(db, 'SELECT pg_sleep(6)', 1) if text.startswith('BEGIN;') else real(db, text, *a)
         tool.Database.query = slow
         self.go('forward', *CHANGE, code=20, left='25/10', says='1초 안에 답하지 않음')
 

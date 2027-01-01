@@ -11,7 +11,8 @@ AWS = ['aws']
 GATE = [sys.executable, '-X', 'utf8', os.path.join(os.environ.get('TEMP', ''), 'gate', 'release_gate.py')]
 LIBPQ = r'C:\Program Files\PostgreSQL\17\bin\libpq.dll'
 OLD, NEW = (25, 10), (35, 25)
-FRESH_SECONDS = 30
+NEED_MINUTES, LOCK_SECONDS, TRANSACTION_SECONDS = 40, 600, 30
+ROLE_KEY = "hashtextextended('sairo.role_connection_limits', 0)"
 STEPS = {'rehearse': (OLD, NEW), 'forward': (OLD, NEW), 'back': (NEW, OLD)}
 LIMITS = ("SELECT max(rolconnlimit) FILTER (WHERE rolname = 'sairo_member_runtime'),"
           " max(rolconnlimit) FILTER (WHERE rolname = 'sairo_operator_runtime') FROM pg_roles")
@@ -26,6 +27,10 @@ USAGE = ("SELECT current_setting('max_connections')::int,"
 
 
 class Refused(Exception):
+    pass
+
+
+class Unsettled(Refused):
     pass
 
 
@@ -71,7 +76,7 @@ class Database:
         for name in ('PQresultErrorField', 'PQgetvalue', 'PQcmdStatus', 'PQerrorMessage'):
             getattr(pq, name).restype = ctypes.c_char_p
         options = '-c statement_timeout=10000 -c lock_timeout=3000 -c client_min_messages=error'
-        options += f' -c transaction_timeout={FRESH_SECONDS * 1000}' if write else ' -c default_transaction_read_only=on'
+        options += f' -c transaction_timeout={TRANSACTION_SECONDS * 1000}' if write else ' -c default_transaction_read_only=on'
         settings = {'host': host, 'hostaddr': '127.0.0.1', 'port': str(port), 'dbname': DB_NAME, 'user': user,
                     'password': password, 'sslmode': 'verify-full', 'sslrootcert': str(CA_FILE), 'gssencmode': 'disable',
                     'connect_timeout': '10', 'application_name': 'limit_apply',
@@ -196,11 +201,19 @@ def tunnel(host, port, problems):
             problems.append(type(error).__name__)
 
 
+def settled_limits(db):
+    try:
+        db.query(f'BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY; SELECT pg_advisory_xact_lock_shared({ROLE_KEY})')
+    except Refused as error:
+        raise Unsettled(f'다른 변경이 끝난 것을 확인하지 못함({error})') from None
+    return db.numbers(LIMITS)
+
+
 def change(db, start, want, checked, sent, keep):
-    db.query("BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('sairo.role_connection_limits', 0))")
-    if time.monotonic() - checked[0] >= FRESH_SECONDS:
-        raise Refused(f'잠금을 확인한 지 {FRESH_SECONDS}초가 지남')
-    kst_window.require(40)
+    db.query(f'BEGIN; SELECT pg_advisory_xact_lock({ROLE_KEY})')
+    if time.monotonic() - checked[0] >= LOCK_SECONDS:
+        raise Refused(f'잠금 확인을 시작한 지 {LOCK_SECONDS}초가 지남')
+    kst_window.require(NEED_MINUTES)
     if db.numbers(LIMITS) != start:
         raise Refused('시작값이 다름')
     limit, reserved, member, operator, others = db.numbers(USAGE)
@@ -219,7 +232,7 @@ def change(db, start, want, checked, sent, keep):
             raise Refused('되돌린 것을 확인하지 못함')
         say('예행: 두 역할을 바꿀 수 있음, ROLLBACK 함')
         return
-    kst_window.require(40)
+    kst_window.require(NEED_MINUTES)
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     sent.append(True)
     if db.query('COMMIT')[1] != 'COMMIT':
@@ -233,11 +246,12 @@ def run(argv, problems, sent):
     elif mode in STEPS and len(argv) == 5 and argv[1] == '--run-id' and argv[3] == '--sha' \
             and re.fullmatch(r'[0-9a-f]{40}', argv[4]):
         def guard():
-            kst_window.require(40)
-            command([*GATE, 'verify', '--target', 'be', '--run-id', argv[2], '--sha', argv[4], '--need-minutes', '40'],
-                    450, '공동 잠금 확인')
-            checked[:] = [time.monotonic()]
-            kst_window.require(40)
+            kst_window.require(NEED_MINUTES)
+            began = time.monotonic()
+            command([*GATE, 'verify', '--target', 'be', '--run-id', argv[2], '--sha', argv[4],
+                     '--need-minutes', str(NEED_MINUTES)], 450, '공동 잠금 확인')
+            checked[:] = [began]
+            kst_window.require(NEED_MINUTES)
     else:
         raise Refused('사용법: check | rehearse, forward, back 중 하나와 --run-id ID --sha SHA40')
     guard()
@@ -259,7 +273,7 @@ def run(argv, problems, sent):
                 raise Refused('터널이 끊김')
             return contextlib.closing(Database(host, local, secret['username'], secret['password'], write))
         with connect() as db:
-            now = db.numbers(LIMITS)
+            now = settled_limits(db)
         say(f'지금 한도: 회원 {now[0]}, 운영 {now[1]}')
         if now not in (OLD, NEW):
             raise Refused('아는 값이 아님')
@@ -272,7 +286,7 @@ def run(argv, problems, sent):
         with connect(write=True) as db:
             change(db, start, want, checked, sent, mode != 'rehearse')
         with connect() as db:
-            now = db.numbers(LIMITS)
+            now = settled_limits(db)
         if now != (start if mode == 'rehearse' else want):
             raise Refused('다시 읽은 값이 다름')
         say(f'다시 읽은 한도: 회원 {now[0]}, 운영 {now[1]}')
@@ -286,9 +300,9 @@ def main(argv, sent):
         run(argv, problems, sent)
         say('완료')
     except BaseException as error:
-        code = 4 if sent else 20
+        code = 4 if sent or isinstance(error, Unsettled) else 20
         reason = error if isinstance(error, (Refused, SystemExit)) else type(error).__name__
-        say(f'결과 미확정: {reason}. check로 다시 읽기 전에는 이어 가지 않는다' if sent else f'멈춤: {reason}. 바꾼 것 없음')
+        say(f'결과 미확정: {reason}. check로 다시 읽기 전에는 이어 가지 않는다' if code == 4 else f'멈춤: {reason}. 바꾼 것 없음')
     for problem in problems:
         say(f'터널 종료 미확인: {problem}')
     return code or (5 if problems else 0)
