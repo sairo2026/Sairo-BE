@@ -134,7 +134,7 @@ class V13UpgradeTest {
 
     try (Connection conn = connect()) {
       TreeSet<String> tables = publicTables(conn);
-      assertThat(tables).hasSize(217);
+      assertThat(tables).hasSize(219);
       assertThat(tables)
           .contains(
               "visit_request",
@@ -187,12 +187,14 @@ class V13UpgradeTest {
               "export_audit_event",
               "export_schedule",
               "contract_notice_timing",
+              "contract_checklist_setting",
+              "contract_checklist_record",
               "enterprise_lead_response",
               "billing_legal_withdrawal_case",
               "billing_legal_withdrawal_evidence")
           .doesNotContain("coordination", "property_contract", "spring_session", "expiry_task");
 
-      assertThat(count(conn, columns)).isEqualTo(beforeApprovalPeriod + 1 + 6);
+      assertThat(count(conn, columns)).isEqualTo(beforeApprovalPeriod + 1 + 6 + 12);
       assertThat(
               count(
                   conn,
@@ -207,8 +209,8 @@ class V13UpgradeTest {
                       + " AND table_name='import_batch' AND column_name='run_generation'"
                       + " AND data_type='timestamp with time zone'"))
           .isOne();
-      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(216);
-      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(527);
+      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(218);
+      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(531);
       assertThat(
               count(
                   conn,
@@ -431,7 +433,7 @@ class V13UpgradeTest {
     flyway("latest").migrate();
 
     try (Connection conn = connect()) {
-      assertThat(publicTables(conn)).hasSize(217);
+      assertThat(publicTables(conn)).hasSize(219);
 
       assertThat(count(conn, "SELECT count(*) FROM terms_agreement")).isEqualTo(1);
       assertThat(text(conn, "SELECT consent_path FROM terms_agreement")).isEqualTo("UNKNOWN");
