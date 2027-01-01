@@ -30,5 +30,6 @@ jobs:
         env:
           PYTHONUTF8: '1'
         run: |
+          export TEMP="${TEMP:-$RUNNER_TEMP}"
           if [ "$RUNNER_OS" = Windows ]; then export TEST_BASH="C:/Program Files/Git/usr/bin/bash.exe"; fi
           python route/test_route_run.py

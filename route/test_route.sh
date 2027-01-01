@@ -474,7 +474,8 @@ if case_ 'earlier server dies after it was judged, nothing was loaded'; then tou
 for label in runtime-schema-through purchase-consent-rule launch-access-gate db-runtime-split; do
   if case_ "label $label is printed and then the query fails"; then echo $label > "$B/image-fails"; restore_old; expect 1 "$NEWR" 'is not allowed on this database'; loads 0; fi
 done
-if case_ 'labels cannot be read in time'; then echo 0 'image inspect' > "$B/slow"; touch "$B/slow-late"; restore_old; expect 1 "$NEWR" 'is not allowed on this database'; loads 0; fi
+if case_ 'labels cannot be read in time'; then echo 0 'index .Config.Labels' > "$B/slow"; touch "$B/slow-late"; restore_old; expect 1 "$NEWR" 'is not allowed on this database'; loads 0; fi
+if case_ 'official build cannot be read in time'; then echo 0 '{{.Id}}' > "$B/slow"; touch "$B/slow-late"; restore_old; expect 1 "$NEWR" 'is not confirmed to run the same build'; loads 0; fi
 if case_ 'label of the earlier image fails before the way back'; then half 8081 8082; echo 8080 > "$B/dies"; echo "db-runtime-split*$O" > "$B/image-fails"; run restore 8080 8082 $N $LOCK_END $N $O; expect 2 "$NEWR" 'the earlier servers are not put back'; loads 1; fi
 if case_ 'released image and the image before it are required'; then run restore 8081 8083 "$O" "$LOCK_END"; expect 1 "$NEWR" 'are required'; loads 0; fi
 for server in 8081 8083; do
