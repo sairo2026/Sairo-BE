@@ -986,6 +986,7 @@ same_when_repeated() {
 run_step() {
     migrator < "$workdir/$1"
 }
+"${compose[@]}" stop -t 60 member operator
 if [[ -n "$added_versions" ]]; then
     migrator -c 'CREATE TABLE public.boundary_repeat_probe (id int)'
     migrator -c 'INSERT INTO public.boundary_repeat_probe VALUES (1)'
@@ -1014,6 +1015,33 @@ for version in $added_versions; do
             exit 1
         fi
     done
+    expect_sql t migrator < "$workdir/verify-v$version.sql"
+done
+"${compose[@]}" start member operator
+for target in '150 ix_task_source' '151 ix_contract_fee_due' '154 ix_task_office_high_todo'; do
+    read -r version index <<<"$target"
+    [[ " $added_versions " == *" $version "* ]] || continue
+    sql boundary_admin isolated-admin -c "UPDATE pg_catalog.pg_index SET indisvalid = false
+        WHERE indexrelid = 'public.$index'::regclass"
+    expect_sql f migrator < "$workdir/verify-v$version.sql"
+    migrator < "$workdir/build-v$version.sql"
+    expect_sql t migrator < "$workdir/verify-v$version.sql"
+    table=$(migrator -c "SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid WHERE i.indexrelid = 'public.$index'::regclass")
+    for other in office "$table"; do
+        migrator -c "DROP INDEX public.$index"
+        migrator -c "CREATE INDEX $index ON public.$other USING btree (id)"
+        sql boundary_admin isolated-admin -c "UPDATE pg_catalog.pg_index SET indisvalid = false
+            WHERE indexrelid = 'public.$index'::regclass"
+        if result=$(migrator < "$workdir/build-v$version.sql" 2>&1); then
+            echo "V$version build accepted another index with its name" >&2
+            exit 1
+        fi
+        [[ "$result" == *"V$version index name belongs to another index: $index"* ]]
+        expect_sql t migrator -c "SELECT indrelid = 'public.$other'::regclass AND NOT indisvalid FROM pg_index
+            WHERE indexrelid = 'public.$index'::regclass"
+    done
+    migrator -c "DROP INDEX public.$index"
+    migrator < "$workdir/build-v$version.sql"
     expect_sql t migrator < "$workdir/verify-v$version.sql"
 done
 import_bundle_items=8

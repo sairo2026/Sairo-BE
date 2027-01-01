@@ -113,7 +113,7 @@ class V126IndexSqlConsistencyTest {
         .isLessThan(rollback.indexOf("DROP INDEX"));
     String mark = read(RUNTIME.resolve("mark-split.sql"));
     assertThat(mark)
-        .startsWith("SET lock_timeout = '10s';\nSELECT pg_advisory_lock(" + LOCK_KEY + ");");
+        .startsWith("SET lock_timeout = '3s';\nSELECT pg_advisory_lock(" + LOCK_KEY + ");");
     assertThat(mark.indexOf("pg_advisory_lock")).isLessThan(mark.indexOf("max(version::int)"));
   }
 

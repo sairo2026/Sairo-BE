@@ -51,6 +51,7 @@ MAINTENANCE_PORT="$2"
 test_args=(-p "$3" -c "$NGINX_UPSTREAM_CONF" -e stderr)
 nginx() { "$NGINX_BIN" "${test_args[@]}" "$@"; }
 nginx_reload() { nginx -s reload; }
+NGINX_RELOAD_SECONDS=35
 nginx_time_left() { :; }
 timeout() { shift 3; "$@"; }
 """ + validate + "nginx_validate_and_reload\n"
