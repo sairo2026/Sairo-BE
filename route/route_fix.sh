@@ -191,38 +191,47 @@ write_pair() {
     rendered upstream "${@:2}" > "$1/upstream" && rendered route "${@:2}" > "$1/route" \
         && whole "$1/upstream" "$1/route" "route-${2:0:12}-$3-$4-$5"
 }
+too_recent() { route_recent=true; echo "[route] $1" >&2; return 1; }
 quiet_disk() {
-    local file times now rest=0
-    disk_matches "$route_running" && return 0
-    route_recent=true
+    local file times now status rest=0
     now=$(date -u +%s) || now=0
     for file in "$UPSTREAM" "$ROUTE"; do
-        if ! quick test -e "$file"; then
+        status=0
+        quick test -e "$file" || status=$?
+        if [ "$status" = 1 ]; then
             [[ "$route_gone " != *" $file "* ]] || continue
             route_gone="$route_gone $file" file=$CONF
+        elif [ "$status" != 0 ]; then
+            too_recent "whether $file exists cannot be read, run check and let a person decide" || return 1
         fi
         times=$(quick stat -c '%Y %Z' "$file" 2>/dev/null) && [[ "$times" =~ ^([0-9]{1,10})\ ([0-9]{1,10})$ ]] \
-            || { echo "[route] the time of the last change of $file cannot be read, run check and let a person decide" >&2; return 1; }
+            || too_recent "the time of the last change of $file cannot be read, run check and let a person decide" || return 1
         times=$((BASH_REMATCH[1] > BASH_REMATCH[2] ? BASH_REMATCH[1] : BASH_REMATCH[2]))
-        [ "$times" -le "$now" ] || { echo "[route] the last change of $file is in the future, run check and let a person decide" >&2; return 1; }
+        [ "$times" -le "$now" ] || too_recent "the last change of $file is in the future, run check and let a person decide" || return 1
         if [ $((times + 120 - now)) -gt "$rest" ]; then rest=$((times + 120 - now)); fi
     done
-    [ "$rest" = 0 ] || { echo "[route] the files on disk differ from $route_running and changed less than 120s ago, nginx may still read them. Wait ${rest}s, then run check first" >&2; return 1; }
-    route_recent=false
+    [ "$rest" = 0 ] || too_recent "the files on disk changed less than 120s ago, nginx may still read them. Wait ${rest}s, then run check first"
 }
 same_pair() { quick bash -c 'cmp -s "$1/upstream" "$2" && cmp -s "$1/route" "$3"' compare "$@"; }
 on_disk() { same_pair "$1" "$UPSTREAM" "$ROUTE"; }
 install_pair() {
+    local seen file status
+    if [ "$route_exit_code" = 1 ]; then
+        for file in "$UPSTREAM.new" "$ROUTE.new"; do
+            status=0
+            quick test -e "$file" || status=$?
+            case "$status" in 0) ;; 1) route_new+=("$file") ;; *) return 1 ;; esac
+        done
+    fi
     timeout -k 1 5 bash -c 'cp "$1/upstream" "$2" && cp "$1/route" "$3" && chmod 644 "$2" "$3"' copy "$1" "$UPSTREAM.new" "$ROUTE.new" \
         && timeout -k 1 10 sync "$UPSTREAM.new" "$ROUTE.new" && same_pair "$1" "$UPSTREAM.new" "$ROUTE.new" || return 1
-    local seen
     if [ "$route_open" = true ]; then seen=$(steady_marker); else seen=$(marker); fi
     [ "$seen" = "$route_running" ] || { echo "[route] the running route is no longer $route_running or cannot be read, the files were not replaced" >&2; return 2; }
     if [ "$route_exit_code" = 1 ]; then
         quiet_disk || return 1
         left 620 || { echo "[route] less than 620s left, the files were not replaced" >&2; return 1; }
         trap '' INT TERM HUP
-        route_exit_code=2
+        route_exit_code=2 route_new=("$UPSTREAM.new" "$ROUTE.new")
     fi
     route_open=true
     quick mv -f "$UPSTREAM.new" "$UPSTREAM" && quick mv -f "$ROUTE.new" "$ROUTE" && on_disk "$1" || return 1
@@ -367,7 +376,7 @@ close() {
             echo "[route] $how: $container is now '$seen'" >&2
             case "$seen" in "exited "*) ;; *) route_exit_code=2 ;; esac
         done
-        if [ -n "$route_saved" ]; then quick rm -f "$UPSTREAM.new" "$ROUTE.new"; fi
+        if [ "${#route_new[@]}" != 0 ]; then quick rm -f "${route_new[@]}"; fi
         if [ "$route_exit_code" = 3 ] && ! { alive "$route_before_member" "$route_before_ops" && settle; }; then
             route_exit_code=2
             echo "[route] ACTION REQUIRED: the earlier servers or their route changed just before the end" >&2
@@ -380,7 +389,7 @@ close() {
     fi
     exit "$route_exit_code"
 }
-route_exit_code=1 route_confirmed=false route_loaded=false route_open=false route_recent=false route_gone="" route_saved="" route_kept="" route_tried="" route_woken="" route_running="" route_pair=""
+route_exit_code=1 route_confirmed=false route_loaded=false route_open=false route_recent=false route_gone="" route_new=() route_saved="" route_kept="" route_tried="" route_woken="" route_running="" route_pair=""
 trap close EXIT
 trap close INT TERM HUP
 [[ "$MEMBER" =~ ^(8080|8081)$ && "$OPS" =~ ^(8082|8083)$ && "$TAG" =~ ^[0-9a-f]{40}$ && "$LOCK_UNTIL" =~ ^[0-9]{10}$ \
