@@ -902,6 +902,7 @@ class OpenApiDocumentationTest {
           Map.entry("GET /api/offices/current/contract-notice-timings", Set.of("200")),
           Map.entry("PUT /api/offices/current/contract-notice-timings/{kind}", Set.of("200")),
           Map.entry("GET /api/contracts/{contractId}/followup-plan", Set.of("200")),
+          Map.entry("POST /api/contracts/slice", Set.of("200")),
           Map.entry("GET /api/contracts/{contractId}/fees", Set.of("200")),
           Map.entry("GET /api/contracts/{contractId}/fees/preview", Set.of("200")),
           Map.entry("POST /api/contract-fees/{feeId}/revisions", Set.of("201")),
