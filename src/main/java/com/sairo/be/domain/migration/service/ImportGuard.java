@@ -7,6 +7,7 @@ import com.sairo.be.domain.migration.repository.ImportSupportLinkRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
+import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -47,9 +48,12 @@ public class ImportGuard {
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 
+  public Optional<ImportBatch> lockIfPresent(Long officeId, Long batchId) {
+    return batchRepository.findForUpdate(batchId, officeId);
+  }
+
   public ImportBatch lock(Long officeId, Long batchId) {
-    return batchRepository
-        .findForUpdate(batchId, officeId)
+    return lockIfPresent(officeId, batchId)
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 

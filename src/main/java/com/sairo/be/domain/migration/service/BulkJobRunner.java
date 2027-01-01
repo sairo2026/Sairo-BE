@@ -1,5 +1,6 @@
 package com.sairo.be.domain.migration.service;
 
+import com.sairo.be.domain.migration.entity.BulkJobKind;
 import com.sairo.be.domain.migration.repository.BulkJobRepository;
 import com.sairo.be.domain.migration.repository.BulkJobRepository.Item;
 import com.sairo.be.domain.migration.repository.BulkJobRepository.Job;
@@ -8,6 +9,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.BooleanSupplier;
 import lombok.extern.slf4j.Slf4j;
@@ -42,6 +44,7 @@ public class BulkJobRunner implements DisposableBean {
   private final class Run implements BooleanSupplier {
     private final long jobId;
     private Integer token;
+    private Map<Long, Long> importBatches;
 
     private Run(long jobId) {
       this.jobId = jobId;
@@ -53,7 +56,17 @@ public class BulkJobRunner implements DisposableBean {
         Instant now = clock.instant();
         token = repository.claim(jobId, now, now.minus(STALE)).orElse(null);
       }
-      return token != null && runChunk(jobId, token);
+      return token != null && runChunk(jobId, token, this);
+    }
+
+    private Item withImportBatch(Job job, Item item) {
+      if (job.kind() != BulkJobKind.PROPERTY_ACTIVATE || job.sourceBatchId() != null) {
+        return item;
+      }
+      if (importBatches == null) {
+        importBatches = repository.importBatches(job.officeId(), jobId);
+      }
+      return item.importedBy(importBatches.get(item.targetId()));
     }
   }
 
@@ -61,7 +74,7 @@ public class BulkJobRunner implements DisposableBean {
     queue.submit(jobId, new Run(jobId));
   }
 
-  private boolean runChunk(long jobId, int token) {
+  private boolean runChunk(long jobId, int token, Run run) {
     Optional<Job> found = repository.findById(jobId);
     if (found.isEmpty() || found.get().runToken() != token) {
       return false;
@@ -75,7 +88,7 @@ public class BulkJobRunner implements DisposableBean {
     List<Item> items = repository.pendingItems(jobId, CHUNK);
     try {
       for (Item item : items) {
-        if (!processor.processItem(job, actor.get(), token, item)) {
+        if (!processor.processItem(job, actor.get(), token, run.withImportBatch(job, item))) {
           return false;
         }
       }

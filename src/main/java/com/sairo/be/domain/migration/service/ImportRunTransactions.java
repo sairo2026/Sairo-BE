@@ -29,6 +29,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
@@ -232,6 +233,25 @@ public class ImportRunTransactions {
                         + "|"
                         + key.phoneDigits())
             .toList());
+    while (true) {
+      List<Long> found = matchingCustomers(officeId, keys);
+      if (found.isEmpty()) {
+        return Optional.empty();
+      }
+      Set<Long> locked =
+          batches.lockCancellationTargets(officeId, ImportTargetType.CUSTOMER, found);
+      if (!locked.isEmpty()) {
+        Optional<Long> current =
+            matchingCustomers(officeId, keys).stream().filter(locked::contains).findFirst();
+        if (current.isPresent()) {
+          return current;
+        }
+      }
+    }
+  }
+
+  private List<Long> matchingCustomers(
+      long officeId, List<CustomerImportRepository.ContactKey> keys) {
     return customerImportService
         .findExistingMatches(
             officeId,
@@ -242,7 +262,25 @@ public class ImportRunTransactions {
             keys)
         .stream()
         .map(CustomerImportService.ExistingMatch::customerId)
-        .findFirst();
+        .distinct()
+        .toList();
+  }
+
+  private boolean stillMatches(
+      ImportBatch batch, NormalizedRow normalized, ImportSkipReason reason, Long targetId) {
+    if (!targetExists(batch, targetId)) {
+      return false;
+    }
+    return batch.getTargetType() != ImportTargetType.CUSTOMER
+        || reason != ImportSkipReason.DUPLICATE_EXISTING
+        || matchingCustomers(batch.getOfficeId(), ImportDuplicateClassifier.contactKeys(normalized))
+            .contains(targetId);
+  }
+
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public boolean alreadyFinished(long batchId, List<Integer> rowNumbers, Instant generation) {
+    requireOwnedExecution(batchId, generation);
+    return rowResultRepository.findFinishedRowNumbers(batchId).containsAll(rowNumbers);
   }
 
   private RowDisposition createAndRecord(
@@ -273,6 +311,7 @@ public class ImportRunTransactions {
   public boolean recordSkipped(
       StaffPrincipal principal,
       ImportBatch batch,
+      NormalizedRow normalized,
       int rowNumber,
       ImportSkipReason reason,
       Long matchedEntityId,
@@ -280,7 +319,7 @@ public class ImportRunTransactions {
       Instant generation) {
     requireOwnedExecution(batch.getId(), generation);
     requireWritable(principal, batch);
-    if (matchedEntityId != null && !targetExists(batch, matchedEntityId)) {
+    if (matchedEntityId != null && !stillMatches(batch, normalized, reason, matchedEntityId)) {
       return false;
     }
     saveResult(

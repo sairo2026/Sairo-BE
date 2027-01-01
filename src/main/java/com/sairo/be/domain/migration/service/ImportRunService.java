@@ -227,10 +227,57 @@ public class ImportRunService {
     } catch (ImportRowRejectedException | DataIntegrityViolationException e) {
       // 묶음이 롤백된 뒤 줄별로 다시 판정한다. 커밋 여부를 모르는 장애는 재시도하지 않는다.
       return false;
+    } catch (ImportRunTransactions.StaleExecutionException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      requireAlreadyFinished(
+          batch,
+          group.stream().map(ImportRunTransactions.CustomerRow::number).toList(),
+          generation,
+          e);
     }
     // 트랜잭션이 커밋되기 전에는 중복 판정에 반영하지 않는다.
     normalized.forEach(session::markCreated);
     return true;
+  }
+
+  private boolean recordSkipped(
+      StaffPrincipal principal,
+      ImportBatch batch,
+      int rowNumber,
+      NormalizedRow normalized,
+      ImportDuplicateClassifier.Judgement judgement,
+      boolean resultRecorded,
+      Instant generation) {
+    try {
+      return transactions.recordSkipped(
+          principal,
+          batch,
+          normalized,
+          rowNumber,
+          judgement.reason(),
+          judgement.matchedEntityId(),
+          resultRecorded,
+          generation);
+    } catch (ImportRunTransactions.StaleExecutionException | BusinessException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      requireAlreadyFinished(batch, List.of(rowNumber), generation, e);
+      return true;
+    }
+  }
+
+  private void requireAlreadyFinished(
+      ImportBatch batch, List<Integer> rowNumbers, Instant generation, RuntimeException cause) {
+    if (!transactions.alreadyFinished(batch.getId(), rowNumbers, generation)) {
+      throw cause;
+    }
+    log.warn(
+        "저장한 뒤 응답을 받지 못해 저장 결과를 확인하고 이어갑니다. batchId={} rows={} failureType={} sqlState={}",
+        batch.getId(),
+        rowNumbers.size(),
+        cause.getClass().getSimpleName(),
+        LogMasking.sqlState(cause));
   }
 
   private static boolean stopsRun(BusinessException e) {
@@ -261,14 +308,8 @@ public class ImportRunService {
     }
     ImportDuplicateClassifier.Judgement judgement = session.judge(normalized);
     if (judgement.skipped()
-        && transactions.recordSkipped(
-            principal,
-            batch,
-            row.rowNumber(),
-            judgement.reason(),
-            judgement.matchedEntityId(),
-            resultRecorded,
-            generation)) {
+        && recordSkipped(
+            principal, batch, row.rowNumber(), normalized, judgement, resultRecorded, generation)) {
       return;
     }
     try {
