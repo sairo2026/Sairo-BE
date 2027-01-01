@@ -54,6 +54,7 @@ public class ImportLargeUploadService {
   private final ImportUploadSplitter splitter;
   private final ImportWriteGate gate;
   private final ObjectStorage objectStorage;
+  private final ImportStoredFiles storedFiles;
   private final AdvisoryLock advisoryLock;
   private final IdempotentRequests idempotentRequests;
   private final RequestRateLimiter limits;
@@ -70,6 +71,7 @@ public class ImportLargeUploadService {
       ImportUploadSplitter splitter,
       ImportWriteGate gate,
       ObjectStorage objectStorage,
+      ImportStoredFiles storedFiles,
       AdvisoryLock advisoryLock,
       IdempotentRequests idempotentRequests,
       RequestRateLimiter limits,
@@ -85,6 +87,7 @@ public class ImportLargeUploadService {
     this.splitter = splitter;
     this.gate = gate;
     this.objectStorage = objectStorage;
+    this.storedFiles = storedFiles;
     this.advisoryLock = advisoryLock;
     this.idempotentRequests = idempotentRequests;
     this.limits = limits;
@@ -229,7 +232,7 @@ public class ImportLargeUploadService {
     }
     String key =
         "import-batches/" + upload.officeId() + "/uploads/" + uploadId + "/" + UUID.randomUUID();
-    try (var file = new PendingImportFile(() -> objectStorage.delete(key))) {
+    try (var file = storedFiles.pending(key)) {
       objectStorage.put(key, content, "application/octet-stream");
       transaction.executeWithoutResult(
           status -> {

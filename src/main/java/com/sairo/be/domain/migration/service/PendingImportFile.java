@@ -1,19 +1,25 @@
 package com.sairo.be.domain.migration.service;
 
-import lombok.extern.slf4j.Slf4j;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
-/** 파일은 쓰지 않기로 했거나 커밋을 시작하기 전에 되돌린 때만 회수한다. 커밋을 시작했으면 파일을 참조하는 행이 남았을 수 있다. */
-@Slf4j
+/** 파일은 쓰지 않기로 했거나 커밋을 시작하기 전에 되돌린 때만 회수한다. 커밋을 시작했으면 결과를 확인한 뒤 정한다. */
 final class PendingImportFile implements TransactionSynchronization, AutoCloseable {
   private final Runnable delete;
+  private final Supplier<String> currentTransaction;
+  private final Consumer<String> keepUncertain;
+  private String transactionId;
   private boolean bound;
   private boolean unused;
   private boolean committing;
 
-  PendingImportFile(Runnable delete) {
+  PendingImportFile(
+      Runnable delete, Supplier<String> currentTransaction, Consumer<String> keepUncertain) {
     this.delete = delete;
+    this.currentTransaction = currentTransaction;
+    this.keepUncertain = keepUncertain;
   }
 
   void bind() {
@@ -22,6 +28,7 @@ final class PendingImportFile implements TransactionSynchronization, AutoCloseab
     }
     TransactionSynchronizationManager.registerSynchronization(this);
     bound = true;
+    transactionId = currentTransaction.get();
   }
 
   void discard() {
@@ -38,7 +45,7 @@ final class PendingImportFile implements TransactionSynchronization, AutoCloseab
     if (unused || (status == STATUS_ROLLED_BACK && !committing)) {
       delete.run();
     } else if (status != STATUS_COMMITTED) {
-      log.warn("저장 결과를 확인할 수 없어 올린 파일을 지우지 않고 남겼습니다.");
+      keepUncertain.accept(transactionId);
     }
   }
 

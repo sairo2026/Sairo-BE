@@ -48,6 +48,7 @@ public class DocumentPartUploadService implements PartUploads {
   private final ImportUploadRepository uploads;
   private final ImportUploadSplitter splitter;
   private final ObjectStorage storage;
+  private final ImportStoredFiles storedFiles;
   private final AdvisoryLock advisoryLock;
   private final RequestRateLimiter limits;
   private final TransactionTemplate transaction;
@@ -59,6 +60,7 @@ public class DocumentPartUploadService implements PartUploads {
       ImportUploadRepository uploads,
       ImportUploadSplitter splitter,
       ObjectStorage storage,
+      ImportStoredFiles storedFiles,
       AdvisoryLock advisoryLock,
       RequestRateLimiter limits,
       TransactionTemplate transaction,
@@ -68,6 +70,7 @@ public class DocumentPartUploadService implements PartUploads {
     this.uploads = uploads;
     this.splitter = splitter;
     this.storage = storage;
+    this.storedFiles = storedFiles;
     this.advisoryLock = advisoryLock;
     this.limits = limits;
     this.transaction = transaction;
@@ -144,7 +147,7 @@ public class DocumentPartUploadService implements PartUploads {
             + uploadId
             + "/"
             + UUID.randomUUID();
-    try (var file = new PendingImportFile(() -> storage.delete(key))) {
+    try (var file = storedFiles.pending(key)) {
       storage.put(key, content, "application/octet-stream");
       transaction.executeWithoutResult(
           status -> {
