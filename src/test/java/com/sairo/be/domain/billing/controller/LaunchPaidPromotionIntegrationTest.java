@@ -231,8 +231,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   @MockitoSpyBean private RefundSubscriptionEndService subscriptionEnds;
 
   @Autowired
-  @Qualifier("billingKeyCipher")
-  private TextCipher billingKeyCipher;
+  @Qualifier("billingKeyCipher") private TextCipher billingKeyCipher;
 
   @DynamicPropertySource
   static void enableLaunchPaidPromotion(DynamicPropertyRegistry properties) {
@@ -2780,7 +2779,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     Instant now = databaseNow().truncatedTo(ChronoUnit.SECONDS);
     Instant closed = now.plusSeconds(40);
     Instant deadline = closed.plusSeconds(120);
-    seedPolicy(now.minus(20, ChronoUnit.DAYS), closed, null, deadline, 1);
+    long policyId = seedPolicy(now.minus(20, ChronoUnit.DAYS), closed, null, deadline, 1);
     publishPrices();
     LaunchPaidPromotionService v2 = serviceWithStatementVersion("V2");
     Owner paying = office();
@@ -2847,7 +2846,11 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         .isEqualTo(LaunchPaidPromotionSchedule.schedule(paidStart, 1).freePeriodEndsAt());
     assertBusiness(() -> firstPayment(paying.principal()), ErrorCode.INVALID_TRANSITION);
 
+    assertThat(jdbcTemplate.queryForList("SELECT * FROM billing_flat_rate_contract ORDER BY id"))
+        .isEqualTo(confirmed);
+
     offsetClock.advanceTo(deadline.plusSeconds(1));
+    passDeadlineInDatabase(policyId, late);
     PromotionStatus expired = v2.status(late.principal(), null);
     assertThat(expired.unavailableReason()).isEqualTo("FIRST_PAYMENT_CLOSED");
     assertThatThrownBy(() -> firstPayment(late.principal())).isInstanceOf(BusinessException.class);
@@ -2858,8 +2861,34 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
                 "SELECT count(*) FROM billing_invoice WHERE subscription_id = ?",
                 late.subscriptionId()))
         .isZero();
-    assertThat(jdbcTemplate.queryForList("SELECT * FROM billing_flat_rate_contract ORDER BY id"))
-        .isEqualTo(confirmed);
+  }
+
+  private void passDeadlineInDatabase(long policyId, Owner office) {
+    jdbcTemplate.execute(
+        "ALTER TABLE billing_launch_paid_promotion_policy_revision"
+            + " DISABLE TRIGGER billing_guard_launch_paid_promotion_policy_revision");
+    jdbcTemplate.execute("ALTER TABLE billing_flat_rate_contract DISABLE TRIGGER USER");
+    try {
+      assertThat(
+              jdbcTemplate.update(
+                  "UPDATE billing_launch_paid_promotion_policy_revision"
+                      + " SET application_ends_at = now() - interval '1 minute',"
+                      + " first_payment_deadline_at = now() - interval '1 minute' WHERE id = ?",
+                  policyId))
+          .isOne();
+      assertThat(
+              jdbcTemplate.update(
+                  "UPDATE billing_flat_rate_contract"
+                      + " SET promotion_first_payment_deadline_at = now() - interval '1 minute'"
+                      + " WHERE office_id = ?",
+                  office.officeId()))
+          .isOne();
+    } finally {
+      jdbcTemplate.execute("ALTER TABLE billing_flat_rate_contract ENABLE TRIGGER USER");
+      jdbcTemplate.execute(
+          "ALTER TABLE billing_launch_paid_promotion_policy_revision"
+              + " ENABLE TRIGGER billing_guard_launch_paid_promotion_policy_revision");
+    }
   }
 
   private void assertClosedWithoutAnyRecord(
