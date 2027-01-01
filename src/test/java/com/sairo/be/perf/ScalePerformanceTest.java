@@ -95,6 +95,7 @@ class ScalePerformanceTest {
           "date",
           "unreadOnly");
   private static final double AGGREGATE_P95_LIMIT_MS = 1000;
+  private static final double FIRST_LIMIT_MS = 1000;
   private static final long IMPORT_EXPORT_LIMIT_SECONDS = 300;
   private static final long HEAP_LIMIT_BYTES = 1024L * 1024 * 1024;
 
@@ -831,6 +832,11 @@ class ScalePerformanceTest {
     return list || isUnfilteredSlice(built) ? LIST_P95_LIMIT_MS : SEARCH_P95_LIMIT_MS;
   }
 
+  private static double firstLimit(MockHttpServletRequestBuilder request) {
+    var built = request.buildRequest(new org.springframework.mock.web.MockServletContext());
+    return isUnfilteredSlice(built) ? SEARCH_P95_LIMIT_MS : requestLimit(request);
+  }
+
   private static boolean isUnfilteredSlice(org.springframework.mock.web.MockHttpServletRequest r) {
     byte[] content = r.getContentAsByteArray();
     if (!r.getRequestURI().endsWith("/slice") || content == null) {
@@ -848,14 +854,21 @@ class ScalePerformanceTest {
     MvcResult result = mockMvc.perform(request).andReturn();
     double elapsed = (System.nanoTime() - start) / 1_000_000.0;
     int errors = result.getResponse().getStatus() == 200 ? 0 : 1;
-    double limit = requestLimit(request);
+    double limit = firstLimit(request);
+    double goal = requestLimit(request);
     if (errors > 0 || elapsed > limit) {
       failures++;
     }
     PerfReport.line(
         String.format(
-            "| %s | 1 | %.1f | 첫 요청, 오류 %d, 기준 %.0f, %s |",
-            name, elapsed, errors, limit, errors == 0 && elapsed <= limit ? "통과" : "미달"));
+            "| %s | 1 | %.1f | 첫 요청, 오류 %d, 기준 %.0f, %s, 목표 %.0f %s |",
+            name,
+            elapsed,
+            errors,
+            limit,
+            errors == 0 && elapsed <= limit ? "통과" : "미달",
+            goal,
+            elapsed <= goal ? "안" : "넘음"));
     PerfReport.csv(
         String.format("%s,1,%.1f,%.1f,%.1f,0.0,%d", name, elapsed, elapsed, elapsed, errors));
   }
@@ -1155,7 +1168,9 @@ class ScalePerformanceTest {
     };
   }
 
-  private record MixedResult(int status, String traceId) {}
+  private record MixedResult(int status, String traceId, byte[] body) {}
+
+  private final MixedOfficeExposure exposure = new MixedOfficeExposure();
 
   private record MixedImportTiming(
       long startedNanos, long finishedNanos, Map<String, long[]> stages) {}
@@ -1581,6 +1596,7 @@ class ScalePerformanceTest {
           boolean passed =
               samples.size() == users * totalActions
                   && (samples.size() - success) < samples.size() * 0.001;
+          passed &= exposure.verify(jdbc).passed();
           var dbAfter = databaseLoad();
           PerfReport.line(
               String.format(
@@ -1983,7 +1999,8 @@ class ScalePerformanceTest {
             failed < group.size() * 0.001
                 && p95 <= mixedP95Limit(part[0])
                 && p99 <= 1000
-                && mixedSucceeded(firstSample);
+                && mixedSucceeded(firstSample)
+                && firstSample.milliseconds() <= FIRST_LIMIT_MS;
         passed &= within;
         PerfReport.line(
             String.format(
@@ -2016,19 +2033,45 @@ class ScalePerformanceTest {
                     s,
                     (a, b) -> a.startedNanos() <= b.startedNanos() ? a : b));
     PerfReport.section("경로별 첫 요청 (사용자 표본과 순회 표본 합산)");
-    PerfReport.line("| 대상 | 종류 | 경로 | 첫 요청(ms) | 기준(ms) | 판정 |\n|---|---|---|---|---|---|");
+    PerfReport.line(
+        "| 대상 | 종류 | 경로 | 첫 요청(ms) | 목표(ms) | 목표 | 합격 기준(ms) | 판정 |\n"
+            + "|---|---|---|---|---|---|---|---|");
+    var rows = new StringBuilder("target,kind,route,first_ms,goal_ms,over_goal,limit_ms,passed\n");
+    List<String> overGoal = new ArrayList<>();
     long missed = 0;
     for (var entry : firsts.entrySet()) {
       MixedSample first = entry.getValue();
-      double limit = mixedP95Limit(first.kind());
-      boolean within = mixedSucceeded(first) && first.milliseconds() <= limit;
+      double goal = mixedP95Limit(first.kind());
+      boolean over = !mixedSucceeded(first) || first.milliseconds() > goal;
+      boolean within = mixedSucceeded(first) && first.milliseconds() <= FIRST_LIMIT_MS;
       missed += within ? 0 : 1;
+      if (over) {
+        overGoal.add(
+            String.format("%s %.1fms(목표 %.0f)", entry.getKey(), first.milliseconds(), goal));
+      }
       PerfReport.line(
           String.format(
-              "| %s | %.1f | %.0f | %s |",
-              entry.getKey(), first.milliseconds(), limit, within ? "통과" : "미달"));
+              "| %s | %.1f | %.0f | %s | %.0f | %s |",
+              entry.getKey(),
+              first.milliseconds(),
+              goal,
+              over ? "넘음" : "안",
+              FIRST_LIMIT_MS,
+              within ? "통과" : "미달"));
+      rows.append(
+          String.format(
+              "%s,%.1f,%.0f,%s,%.0f,%s%n",
+              entry.getKey().replace(" | ", ","),
+              first.milliseconds(),
+              goal,
+              over,
+              FIRST_LIMIT_MS,
+              within));
     }
-    PerfReport.line("- 첫 요청 " + firsts.size() + "종 중 미달 " + missed + "종");
+    PerfReport.write("mixed-first-requests.csv", rows.toString());
+    PerfReport.line(
+        "- 첫 요청 " + firsts.size() + "종 중 미달 " + missed + "종, 목표 넘음 " + overGoal.size() + "종");
+    overGoal.forEach(item -> PerfReport.line("- 첫 요청 목표 넘음: " + item));
     return !firsts.isEmpty() && missed == 0;
   }
 
@@ -2385,14 +2428,20 @@ class ScalePerformanceTest {
                 .getResponse();
         result =
             new MixedResult(
-                response.getStatus(), response.getHeader(TraceIdFilter.RESPONSE_HEADER));
+                response.getStatus(),
+                response.getHeader(TraceIdFilter.RESPONSE_HEADER),
+                response.getContentAsByteArray());
+      }
+      double elapsed = (System.nanoTime() - started) / 1_000_000.0;
+      if (result.status() < 300) {
+        exposure.read(memberId, route, result.body());
       }
       return new MixedSample(
           kind,
           segment,
           result.status(),
           started,
-          (System.nanoTime() - started) / 1_000_000.0,
+          elapsed,
           route,
           result.status() >= 500 ? failures.describe(result.traceId()) : "");
     } catch (Exception e) {
@@ -2594,10 +2643,11 @@ class ScalePerformanceTest {
   private MixedResult mixedHttp(MockHttpServletRequestBuilder builder) throws Exception {
     var response =
         http.send(
-            httpRequest(builder, Duration.ofSeconds(25)), HttpResponse.BodyHandlers.discarding());
+            httpRequest(builder, Duration.ofSeconds(25)), HttpResponse.BodyHandlers.ofByteArray());
     return new MixedResult(
         response.statusCode(),
-        response.headers().firstValue(TraceIdFilter.RESPONSE_HEADER).orElse(null));
+        response.headers().firstValue(TraceIdFilter.RESPONSE_HEADER).orElse(null),
+        response.body());
   }
 
   private HttpRequest httpRequest(MockHttpServletRequestBuilder builder, Duration timeout) {

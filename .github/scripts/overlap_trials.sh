@@ -471,6 +471,7 @@ if [[ ! "$cpu_cap" =~ ^(0|[1-9][0-9]{0,2})$ ]]; then
   exit 1
 fi
 if (( cpu_cap > 0 )); then
+  source "$HEAD_DIR/.github/scripts/move_processes.sh"
   cap_root="/sys/fs/cgroup/sairo-perf-$$"
   app_group="$cap_root/app"
   db_group="$cap_root/db"
@@ -496,10 +497,7 @@ if (( cpu_cap > 0 )); then
     if [[ "$pid" == "$postgres_pid" ]]; then target="$db_group"; fi
     group="$(sed -n 's/^0:://p' "/proc/$pid/cgroup")"
     [[ -n "$group" && "$group" != / ]] || exit 1
-    readarray -t members < <(sudo cat "/sys/fs/cgroup${group}/cgroup.procs")
-    for member in "${members[@]}"; do
-      echo "$member" | sudo tee "$target/cgroup.procs" >/dev/null || exit 1
-    done
+    move_processes "/sys/fs/cgroup${group}" "$target" "PID $pid" "$PUBLISH/environment.txt" || exit 1
     grep -qxF "0::${target#/sys/fs/cgroup}" "/proc/$pid/cgroup" || exit 1
   done
   echo "$$" | sudo tee "$app_group/cgroup.procs" >/dev/null || exit 1
