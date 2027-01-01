@@ -6,6 +6,7 @@ import com.sairo.be.domain.home.repository.TaskRepository.SliceOrder;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.TableReads;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
@@ -15,6 +16,8 @@ import java.util.Set;
 import java.util.function.IntSupplier;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
 class SliceFilterMeasureIntegrationTest extends CustomerIntegrationTestBase {
@@ -23,6 +26,7 @@ class SliceFilterMeasureIntegrationTest extends CustomerIntegrationTestBase {
   private static final DueRange ALL = new DueRange(null, null);
 
   @Autowired private TaskRepository tasks;
+  @Autowired private PlatformTransactionManager transactions;
 
   private final StringBuilder report = new StringBuilder();
   private long office;
@@ -148,6 +152,12 @@ class SliceFilterMeasureIntegrationTest extends CustomerIntegrationTestBase {
             scope + " due",
             filter(who, null, null, null, null, null),
             new DueRange(LocalDate.of(2030, 1, 1), null));
+        slice(
+            scope + " q+due",
+            filter(who, null, null, null, "없는말", null),
+            new DueRange(LocalDate.of(2026, 1, 1), LocalDate.of(2029, 1, 1)));
+        slice(
+            scope + " source=MANUAL+ASSIGNED", filter(who, "MANUAL", "ASSIGNED", null, null, null));
       }
       for (String view : List.of("ASSIGNED", "SHARED")) {
         ListFilter filter = filter(null, null, view, null, null, null);
@@ -172,6 +182,10 @@ class SliceFilterMeasureIntegrationTest extends CustomerIntegrationTestBase {
         slice(
             "indexed " + scope + " source+SHARED",
             filter(who, "CONTRACT_BALANCE", "SHARED", null, null, null));
+        slice(
+            "indexed " + scope + " source+due",
+            filter(who, "CONTRACT_BALANCE", null, null, null, null),
+            new DueRange(LocalDate.of(2026, 1, 1), LocalDate.of(2029, 1, 1)));
         slice("indexed " + scope + " none", filter(who, null, null, null, null, null));
       }
 
@@ -228,6 +242,91 @@ class SliceFilterMeasureIntegrationTest extends CustomerIntegrationTestBase {
       Files.createDirectories(Path.of("build"));
       Files.writeString(Path.of("build/measure.txt"), report.toString());
     }
+  }
+
+  @Test
+  void 매물을_지정했을_때_단계별로_읽은_수를_적는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    office = owner.office().getId();
+    long property = createProperty(cookieOf(owner), "업무 매물", categoryIdOf("APARTMENT"));
+    insert(owner.membership().getId(), owner.membership().getId(), 20_000, "TODO");
+    jdbcTemplate.update(
+        "UPDATE task SET related_property_id = ? WHERE id IN (SELECT id FROM task ORDER BY id DESC"
+            + " LIMIT 5)",
+        property);
+    ListFilter filter =
+        new ListFilter(
+            office,
+            null,
+            Set.of("TODO"),
+            false,
+            null,
+            null,
+            null,
+            property,
+            null,
+            null,
+            null,
+            null);
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              jdbcTemplate.execute(
+                  "CREATE INDEX IF NOT EXISTS ix_task_related_property ON task"
+                      + " (related_property_id) WHERE related_property_id IS NOT NULL");
+              jdbcTemplate.execute("ANALYZE task");
+              for (SliceOrder order : SliceOrder.values()) {
+                List<Long> ids = new ArrayList<>();
+                var slice =
+                    TableReads.of(
+                        jdbcTemplate,
+                        () ->
+                            tasks.slice(filter, ALL, order, null, 26).stream()
+                                .map(row -> row.task().id())
+                                .forEach(ids::add));
+                var more = TableReads.of(jdbcTemplate, () -> tasks.attributions(office, ids));
+                report.append(
+                    "MEASURE property %s found=%d slice=%d attributions=%d scans=%d%n"
+                        .formatted(
+                            order,
+                            ids.size(),
+                            slice.rows().get("task"),
+                            more.rows().get("task"),
+                            slice.scans().get("task") + more.scans().get("task")));
+              }
+              for (int level = 1; level <= 3; level++) {
+                String sql =
+                    "SELECT t.id FROM task t WHERE t.office_id = "
+                        + office
+                        + " AND t.status IN ('TODO') AND t.related_property_id = "
+                        + property
+                        + " AND t.status = 'TODO' AND t.importance = "
+                        + level
+                        + " ORDER BY t.due_date, t.due_time NULLS LAST, t.id LIMIT 26";
+                report.append("MEASURE plan level ").append(level).append('\n');
+                jdbcTemplate
+                    .queryForList("EXPLAIN (ANALYZE, BUFFERS) " + sql, String.class)
+                    .forEach(line -> report.append("MEASURE   ").append(line).append('\n'));
+                var inner =
+                    TableReads.of(jdbcTemplate, () -> jdbcTemplate.queryForList(sql, Long.class));
+                var planned =
+                    TableReads.of(
+                        jdbcTemplate,
+                        () ->
+                            jdbcTemplate.queryForList(
+                                "EXPLAIN SELECT t.id FROM ("
+                                    + sql
+                                    + ") page JOIN task t ON t.id ="
+                                    + " page.id",
+                                String.class));
+                report.append(
+                    "MEASURE property level=%d inner=%d planning=%d%n"
+                        .formatted(level, inner.rows().get("task"), planned.rows().get("task")));
+              }
+            });
+    Files.createDirectories(Path.of("build"));
+    Files.writeString(Path.of("build/measure-property.txt"), report.toString());
   }
 
   private String size(String index) {

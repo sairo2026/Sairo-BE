@@ -92,4 +92,4 @@ jobs:
 
       - name: Print measurements
         if: always()
-        run: cat build/measure.txt
+        run: cat build/measure-property.txt build/measure.txt
