@@ -293,15 +293,16 @@ public class WorkRepository {
     }
     jdbcClient
         .sql(
-            "SELECT DISTINCT ON (target_id) target_id, action, from_membership_id,"
-                + " to_membership_id, origin_membership_id, actor_membership_id, created_at FROM"
-                + " work_assignment_event WHERE office_id = :office AND target_type = :type AND"
-                + " target_id IN (:ids) AND action IN "
+            "SELECT e.target_id, e.action, e.from_membership_id, e.to_membership_id,"
+                + " e.origin_membership_id, e.actor_membership_id, e.created_at FROM"
+                + " unnest(CAST(:ids AS bigint[])) AS wanted(id) CROSS JOIN LATERAL (SELECT w.*"
+                + " FROM work_assignment_event w WHERE w.office_id = :office AND w.target_type ="
+                + " :type AND w.target_id = wanted.id AND w.action IN "
                 + WorkAssignmentEvents.ASSIGNMENT_ACTIONS
-                + " ORDER BY target_id, id DESC")
+                + " ORDER BY w.id DESC LIMIT 1) e")
         .param("office", officeId)
         .param("type", type)
-        .param("ids", ids)
+        .param("ids", ids.toArray(Long[]::new))
         .query(
             (rs, rowNum) -> {
               found.put(
