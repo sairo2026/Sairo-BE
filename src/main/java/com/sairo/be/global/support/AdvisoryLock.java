@@ -4,13 +4,18 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.function.Supplier;
 import org.springframework.context.annotation.Profile;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 
 @Profile("!migrate")
 @Component
 public class AdvisoryLock {
+
+  public static final Duration SHORT_WAIT = Duration.ofSeconds(1);
+  public static final long SHORT_WAIT_RETRY_SECONDS = 3;
 
   private static final String LOCK_TIMEOUT = "55P03";
 
@@ -20,16 +25,21 @@ public class AdvisoryLock {
     this.jdbcClient = jdbcClient;
   }
 
-  public void limitWaitForTransaction(Duration limit) {
+  public <T> T withShortWait(Supplier<T> work, Supplier<? extends RuntimeException> waitedTooLong) {
+    try {
+      limitWait(jdbcClient, SHORT_WAIT);
+      return work.get();
+    } catch (DataAccessException e) {
+      throw LOCK_TIMEOUT.equals(LogMasking.sqlState(e)) ? waitedTooLong.get() : e;
+    }
+  }
+
+  static void limitWait(JdbcClient jdbcClient, Duration limit) {
     jdbcClient
         .sql("SELECT set_config('lock_timeout', :limit, true)")
         .param("limit", limit.toMillis() + "ms")
         .query()
         .listOfRows();
-  }
-
-  public static boolean waitedTooLong(Throwable failure) {
-    return LOCK_TIMEOUT.equals(LogMasking.sqlState(failure));
   }
 
   public void lockForTransaction(String key) {

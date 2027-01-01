@@ -55,7 +55,7 @@ public class GuestEmailFeedbackStore {
     }
   }
 
-  static final long BUSY_RETRY_SECONDS = 3;
+  static final long BUSY_RETRY_SECONDS = AdvisoryLock.SHORT_WAIT_RETRY_SECONDS;
 
   private static final Duration RETENTION = Duration.ofDays(90);
   private static final Duration UNCONFIRMED_RETRY_INTERVAL = Duration.ofMinutes(5);
@@ -120,16 +120,11 @@ public class GuestEmailFeedbackStore {
     if (!enabled) {
       return;
     }
-    try {
-      sendLock.limitWait();
-      jdbc.sql("SELECT id FROM customer WHERE id = :customer AND office_id = :office FOR KEY SHARE")
-          .param("customer", customer)
-          .param("office", office)
-          .query()
-          .listOfRows();
-    } catch (DataAccessException e) {
-      throw AdvisoryLock.waitedTooLong(e) ? BusinessException.rateLimited(BUSY_RETRY_SECONDS) : e;
-    }
+    jdbc.sql("SELECT id FROM customer WHERE id = :customer AND office_id = :office FOR KEY SHARE")
+        .param("customer", customer)
+        .param("office", office)
+        .query()
+        .listOfRows();
   }
 
   @Transactional(propagation = Propagation.MANDATORY)

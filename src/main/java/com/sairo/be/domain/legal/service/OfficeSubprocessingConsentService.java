@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -97,6 +98,10 @@ public class OfficeSubprocessingConsentService {
 
   @Transactional
   public Change record(StaffPrincipal principal, JsonNode body) {
+    return savedOrRetry(() -> recordNow(principal, body));
+  }
+
+  private Change recordNow(StaffPrincipal principal, JsonNode body) {
     requireOwner(principal);
     CustomerInput.requireObject(body, RECORD_KEYS);
     String noticeVersion = CustomerInput.requiredText(body, "noticeVersion", 20, false);
@@ -148,6 +153,15 @@ public class OfficeSubprocessingConsentService {
 
   @Transactional
   public Change withdraw(StaffPrincipal principal, JsonNode body) {
+    return savedOrRetry(() -> withdrawNow(principal, body));
+  }
+
+  private Change savedOrRetry(Supplier<Change> change) {
+    return advisoryLock.withShortWait(
+        change, () -> BusinessException.consentNotSaved(AdvisoryLock.SHORT_WAIT_RETRY_SECONDS));
+  }
+
+  private Change withdrawNow(StaffPrincipal principal, JsonNode body) {
     requireOwner(principal);
     CustomerInput.requireObject(body, WITHDRAW_KEYS);
     List<SubprocessingPurpose> purposes = parsePurposes(body);

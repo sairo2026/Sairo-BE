@@ -10,6 +10,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.RequestRateLimiter;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -162,6 +163,22 @@ public class GuestConsentLedger {
   public void appendConsent(
       Long officeId, String subject, Long linkId, Definition definition, Instant now) {
     rateLimiter.hit(VisitRateLimits.GUEST_CONSENT_WRITE_SUBJECT, subject);
+    insertConsent(officeId, subject, linkId, definition, now);
+  }
+
+  public void appendConsent(
+      Long officeId,
+      String subject,
+      Long linkId,
+      Definition definition,
+      Instant now,
+      Duration lockWait) {
+    rateLimiter.hit(VisitRateLimits.GUEST_CONSENT_WRITE_SUBJECT, subject, lockWait);
+    insertConsent(officeId, subject, linkId, definition, now);
+  }
+
+  private void insertConsent(
+      Long officeId, String subject, Long linkId, Definition definition, Instant now) {
     repository.insert(event(officeId, subject, linkId, definition, "CONSENT", null, now));
   }
 
