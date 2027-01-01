@@ -102,7 +102,7 @@ public class ContractExpiryNoticeService {
               now,
               transactionTemplate,
               () -> {
-                support.lockMembers(target.officeId());
+                support.lockOffice(target.officeId());
                 if (!repository.tryLock(target.contractId())) {
                   locked.add(due);
                   throw new SystemJobFailure("TARGET_LOCKED");

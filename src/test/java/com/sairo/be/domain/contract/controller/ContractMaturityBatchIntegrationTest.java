@@ -1,14 +1,20 @@
 package com.sairo.be.domain.contract.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.contract.service.ContractExpiryNoticeService;
 import com.sairo.be.domain.contract.service.ContractFollowupService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.LockWaits;
 import com.sairo.be.support.fixture.TestData;
+import jakarta.servlet.http.Cookie;
+import java.nio.charset.StandardCharsets;
 import java.sql.Date;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -21,6 +27,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.web.servlet.RequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -125,6 +133,108 @@ class ContractMaturityBatchIntegrationTest extends ContractIntegrationTestBase {
     assertThat(maturityTask(id))
         .containsEntry("status", "TODO")
         .containsEntry("assignee_membership_id", ownerMembership);
+  }
+
+  private long partyOf(long contractId) {
+    return longValue(
+        "SELECT min(id) FROM contract_party WHERE contract_id = ? AND side = 'SELLER_LANDLORD'",
+        contractId);
+  }
+
+  private String feeOf(long contractId) {
+    return "{\"payerType\":\"SELLER_LANDLORD\",\"payerPartyId\":"
+        + partyOf(contractId)
+        + ",\"agreedFeeAmount\":1000000,\"vatIncluded\":false,\"supplyAmount\":1000000,"
+        + "\"taxAmount\":0,\"totalAmount\":1000000,\"billedAt\":\""
+        + today()
+        + "T00:00:00+09:00\"}";
+  }
+
+  private static String statusTo(String status) {
+    return "{\"toStatus\":\""
+        + status
+        + "\",\"reason\":\"상태 변경\",\"effectiveAt\":\""
+        + Instant.now().minusSeconds(60).atZone(KST).toOffsetDateTime()
+        + "\"}";
+  }
+
+  private RequestBuilder write(String kind, long id, Cookie cookie) throws Exception {
+    String url = "/api/contracts/" + id;
+    String money = "\"actualDate\":\"" + today() + "\"}";
+    return switch (kind) {
+      case "지급 입력" -> {
+        long schedule =
+            longValue(
+                "INSERT INTO contract_payment_schedule (contract_id, installment_type,"
+                    + " sequence_no, scheduled_date, scheduled_amount) VALUES (?, 'INTERIM', 1, ?,"
+                    + " 50000000) RETURNING id",
+                id,
+                Date.valueOf(today()));
+        yield jsonPostAs(
+            "/api/payment-schedules/" + schedule + "/transactions",
+            "{\"actualAmount\":50000000," + money,
+            cookie);
+      }
+      case "보수 등록" -> jsonPostAs(url + "/fees", feeOf(id), cookie);
+      case "보수 수납" -> {
+        long fee =
+            AuthFlowSupport.json(
+                    mockMvc
+                        .perform(jsonPostAs(url + "/fees", feeOf(id), ownerCookie))
+                        .andExpect(status().isCreated())
+                        .andReturn())
+                .get("feeId")
+                .longValue();
+        yield jsonPostAs(
+            "/api/contract-fees/" + fee + "/transactions",
+            "{\"transactionType\":\"RECEIPT\",\"amount\":300000," + money,
+            cookie);
+      }
+      case "정정" -> {
+        var body = correctionOf(id);
+        body.put("depositAmount", 310_000_000);
+        yield jsonPostAs(url + "/corrections", body.toString(), cookie)
+            .header("If-Match", contractVersion(id));
+      }
+      case "계약 상태" ->
+          jsonPatchAs(url + "/status", statusTo("CANCELLED"), cookie, contractVersion(id));
+      case "잔금 상태" ->
+          jsonPatchAs(
+              url + "/settlement-status", statusTo("COMPLETE"), cookie, contractVersion(id));
+      default ->
+          multipart(url + "/documents")
+              .file(
+                  new MockMultipartFile(
+                      "file",
+                      "a.pdf",
+                      "application/pdf",
+                      "%PDF-1.4 contract".getBytes(StandardCharsets.ISO_8859_1)))
+              .param("contractRevisionId", correctionOf(id).get("baseRevisionId").asString())
+              .param("documentType", "SALES_CONTRACT")
+              .param("writtenDate", today().toString())
+              .param("deliveredDate", today().toString())
+              .param("piiReviewed", "true")
+              .cookie(cookie, new Cookie("XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE))
+              .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE);
+    };
+  }
+
+  @ParameterizedTest
+  @CsvSource({"지급 입력,201", "보수 등록,201", "보수 수납,201", "정정,201", "계약 상태,200", "잔금 상태,200", "첨부,201"})
+  void 기능이_꺼져_있어도_계약_쓰기는_담당자_인계를_기다렸다가_저장한다(String kind, int expected) throws Exception {
+    long id = endingIn(agentMembership, 60);
+    RequestBuilder request = write(kind, id, cookieOf(agent));
+
+    int result =
+        whileHandingOver(
+            () -> mockMvc.perform(request).andReturn().getResponse().getStatus(),
+            "UPDATE contract SET managing_membership_id = ? WHERE id = ?",
+            ownerMembership,
+            id);
+
+    assertThat(result).isEqualTo(expected);
+    assertThat(longValue("SELECT managing_membership_id FROM contract WHERE id = ?", id))
+        .isEqualTo(ownerMembership);
   }
 
   @Test

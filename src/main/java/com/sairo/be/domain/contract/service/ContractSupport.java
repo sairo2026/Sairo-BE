@@ -128,12 +128,6 @@ class ContractSupport {
   }
 
   void lockOffice(Long officeId) {
-    if (settings.extended()) {
-      lockMembers(officeId);
-    }
-  }
-
-  void lockMembers(Long officeId) {
     officeLock.lockShared(officeId);
   }
 

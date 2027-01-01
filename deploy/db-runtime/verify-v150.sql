@@ -41,15 +41,20 @@ AND NOT EXISTS (
 )
 AND NOT EXISTS (
     SELECT FROM (VALUES
-        ('task', 'task_source_type_check',
-         'CHECK (((source_type)::text = ANY ((ARRAY[''MANUAL''::character varying, ''VISIT''::character varying, ''CONTRACT_BALANCE''::character varying, ''CONTRACT_MATURITY''::character varying, ''CONTRACT_INTERIM''::character varying, ''CONTRACT_MOVE_IN''::character varying])::text[])))'),
-        ('contract_status_history', 'ck_contract_status_history_change_origin',
-         'CHECK (((change_origin)::text = ''AUTO''::text))')
-    ) AS want(relation, name, definition)
-    WHERE NOT EXISTS (
-        SELECT FROM pg_constraint c
-        WHERE c.conrelid = to_regclass('public.' || want.relation) AND c.conname = want.name
-          AND regexp_replace(pg_get_constraintdef(c.oid), ' NOT VALID$', '') = want.definition)
+        ('task', ARRAY['source_type', 'auto_completed_at'], ARRAY[
+            'task_check CHECK ((((source_type)::text <> ''MANUAL''::text) = (source_id IS NOT NULL)))',
+            'task_source_type_check CHECK (((source_type)::text = ANY ((ARRAY[''MANUAL''::character varying, ''VISIT''::character varying, ''CONTRACT_BALANCE''::character varying, ''CONTRACT_MATURITY''::character varying, ''CONTRACT_INTERIM''::character varying, ''CONTRACT_MOVE_IN''::character varying])::text[])))']),
+        ('contract_status_history', ARRAY['change_origin'], ARRAY[
+            'ck_contract_status_history_change_origin CHECK (((change_origin)::text = ''AUTO''::text))'])
+    ) AS want(relation, columns, definitions)
+    WHERE (SELECT array_agg(c.conname::text || ' ' || regexp_replace(pg_get_constraintdef(c.oid), ' NOT VALID$', '')
+                            ORDER BY c.conname::text COLLATE "C")
+           FROM pg_constraint c
+           WHERE c.conrelid = to_regclass('public.' || want.relation) AND c.contype <> 'n'
+             AND EXISTS (SELECT FROM pg_attribute a
+                         WHERE a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)
+                           AND a.attname::text = ANY (want.columns)))
+          IS DISTINCT FROM want.definitions
 )
 AND NOT EXISTS (
     SELECT FROM (VALUES
@@ -71,6 +76,10 @@ AND NOT EXISTS (
 AND NOT EXISTS (
     SELECT FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) AS acl
     WHERE acl.grantee = 0 AND c.oid = to_regclass('public.contract_notice_timing')
+)
+AND NOT EXISTS (
+    SELECT FROM pg_attribute a CROSS JOIN LATERAL aclexplode(a.attacl) AS acl
+    WHERE acl.grantee = 0 AND a.attrelid = to_regclass('public.contract_notice_timing')
 )
 AND NOT EXISTS (
     SELECT FROM (VALUES

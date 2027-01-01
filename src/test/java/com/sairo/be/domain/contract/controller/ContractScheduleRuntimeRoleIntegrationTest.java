@@ -184,6 +184,7 @@ class ContractScheduleRuntimeRoleIntegrationTest extends ContractIntegrationTest
         "contract_notice_timing|<= 6|<= 7",
         "contract_notice_timing|90 >=|91 >=",
         "task|'MANUAL'::character varying, 'VISIT'|'VISIT'",
+        "task|source_id IS NOT NULL|source_id IS NULL",
         "contract_status_history|= 'AUTO'|= 'MANUAL'"
       })
   void 검증_SQL은_제약_정의가_하나라도_다르면_통과하지_않는다(String table, String part, String changed)
@@ -207,6 +208,7 @@ class ContractScheduleRuntimeRoleIntegrationTest extends ContractIntegrationTest
   @ParameterizedTest
   @CsvSource(
       delimiter = '|',
+      quoteCharacter = '"',
       value = {
         "ALTER TABLE public.contract_notice_timing ALTER COLUMN changed_at SET DEFAULT now()"
             + "|ALTER TABLE public.contract_notice_timing ALTER COLUMN changed_at DROP DEFAULT",
@@ -214,6 +216,15 @@ class ContractScheduleRuntimeRoleIntegrationTest extends ContractIntegrationTest
             + "|ALTER TABLE public.task ALTER COLUMN auto_completed_at DROP DEFAULT",
         "ALTER TABLE public.contract_notice_timing ADD CONSTRAINT extra_check CHECK (office_id > 0)"
             + "|ALTER TABLE public.contract_notice_timing DROP CONSTRAINT extra_check",
+        "ALTER TABLE public.task ADD CONSTRAINT extra_check CHECK (source_type <>"
+            + " 'CONTRACT_MATURITY') NOT VALID|ALTER TABLE public.task DROP CONSTRAINT extra_check",
+        "ALTER TABLE public.task ADD CONSTRAINT extra_check CHECK (auto_completed_at IS NULL)"
+            + " NOT VALID|ALTER TABLE public.task DROP CONSTRAINT extra_check",
+        "ALTER TABLE public.contract_status_history ADD CONSTRAINT extra_check CHECK"
+            + " (change_origin IS NULL) NOT VALID|ALTER TABLE public.contract_status_history DROP"
+            + " CONSTRAINT extra_check",
+        "GRANT SELECT (lead_days) ON public.contract_notice_timing TO PUBLIC"
+            + "|REVOKE SELECT (lead_days) ON public.contract_notice_timing FROM PUBLIC",
         "GRANT SELECT ON public.contract_notice_timing TO sairo_member_runtime WITH GRANT OPTION"
             + "|REVOKE GRANT OPTION FOR SELECT ON public.contract_notice_timing FROM"
             + " sairo_member_runtime",
@@ -224,7 +235,7 @@ class ContractScheduleRuntimeRoleIntegrationTest extends ContractIntegrationTest
             + " GRANT OPTION|REVOKE UPDATE (lead_days) ON public.contract_notice_timing FROM"
             + " sairo_member_runtime"
       })
-  void 검증_SQL은_기본값이나_권한_위임이_더해지면_통과하지_않는다(String change, String restore) throws Exception {
+  void 검증_SQL은_기본값이나_제약이나_권한이_더해지면_통과하지_않는다(String change, String restore) throws Exception {
     assertThat(verified()).isTrue();
     admin(change);
     try {
