@@ -283,7 +283,7 @@ public class ExportGenerationService {
 
   private boolean stillAllowed(Row job, boolean everyTask, boolean lock) {
     if (!job.recheckPermission() && !job.scheduled()) {
-      return true;
+      return !job.scope().equals("FULL") || wholeOffice(job, lock);
     }
     Optional<String> role =
         jobRepository.activeRole(job.officeId(), job.createdByMembershipId(), lock);
@@ -382,12 +382,8 @@ public class ExportGenerationService {
         full
             ? List.of(ExportTables.values())
             : job.tableCodes().stream().map(ExportTables::valueOf).toList();
-    boolean owner =
-        jobRepository
-            .activeRole(job.officeId(), job.createdByMembershipId())
-            .filter("OWNER"::equals)
-            .isPresent();
-    Long taskViewer = owner ? null : job.createdByMembershipId();
+    boolean everyTask = wholeOffice(job, false);
+    Long taskViewer = everyTask ? null : job.createdByMembershipId();
     Map<String, Long> rowCounts = new LinkedHashMap<>();
     List<ExportTables.Source> used = new ArrayList<>();
     try (ZipOutputStream zip = open(file)) {
@@ -411,7 +407,25 @@ public class ExportGenerationService {
     } catch (IOException e) {
       throw new IllegalStateException("내보내기 압축 파일을 만들 수 없습니다.", e);
     }
-    return owner && tables.contains(ExportTables.TASK);
+    return everyTask && tables.contains(ExportTables.TASK);
+  }
+
+  private boolean wholeOffice(Row job, boolean lock) {
+    boolean owner =
+        jobRepository
+            .activeRole(job.officeId(), job.createdByMembershipId(), lock)
+            .filter("OWNER"::equals)
+            .isPresent();
+    return owner || returnExport(job) && returnGranted(job, lock);
+  }
+
+  private static boolean returnExport(Row job) {
+    return job.scope().equals("FULL") && !job.recheckPermission() && !job.scheduled();
+  }
+
+  private boolean returnGranted(Row job, boolean lock) {
+    return jobRepository.returnGranted(
+        job.officeId(), job.createdByMembershipId(), clock.instant(), lock);
   }
 
   private static ExportTables.Source visibleTo(Long taskViewer, ExportTables.Source source) {
