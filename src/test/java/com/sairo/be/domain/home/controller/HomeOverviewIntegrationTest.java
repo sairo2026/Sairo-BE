@@ -26,9 +26,11 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -818,9 +820,29 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(body.at("/priority/0/title").asString()).isEqualTo("종일 업무");
   }
 
-  private long read(String index) {
-    return jdbcTemplate.queryForObject(
-        "SELECT pg_stat_get_xact_tuples_returned(CAST(? AS regclass))", Long.class, index);
+  private static final List<String> MARKED =
+      List.of(
+          "ix_task_office_marked_todo",
+          "ix_task_office_recontact_todo",
+          "ix_task_assignee_marked_todo",
+          "ix_task_office_high_todo");
+
+  private Map<String, Long> reads() {
+    return MARKED.stream()
+        .collect(
+            Collectors.toMap(
+                index -> index,
+                index ->
+                    jdbcTemplate.queryForObject(
+                        "SELECT pg_stat_get_xact_tuples_returned(CAST(? AS regclass))",
+                        Long.class,
+                        index)));
+  }
+
+  private Map<String, Long> readsSince(Map<String, Long> before) {
+    Map<String, Long> after = reads();
+    after.replaceAll((index, count) -> count - before.get(index));
+    return after;
   }
 
   @Test
@@ -844,6 +866,7 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
             status -> {
               status.setRollbackOnly();
               jdbcTemplate.execute("ANALYZE task");
+              Map<String, Long> before = reads();
               List<String> titles =
                   overviews
                       .rows(
@@ -865,9 +888,10 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
                       .map(HomeOverviewRepository.Row::title)
                       .toList();
               assertThat(titles).containsExactlyInAnyOrder("내 전화", "내 중요 업무");
-              assertThat(read("ix_task_office_marked_todo")).isZero();
-              assertThat(read("ix_task_office_recontact_todo")).isZero();
-              assertThat(read("ix_task_assignee_marked_todo")).isBetween(2L, 10L);
+              Map<String, Long> read = readsSince(before);
+              assertThat(read.get("ix_task_office_marked_todo")).isZero();
+              assertThat(read.get("ix_task_office_recontact_todo")).isZero();
+              assertThat(read.get("ix_task_assignee_marked_todo")).isBetween(2L, 10L);
             });
   }
 
@@ -888,6 +912,7 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
             status -> {
               status.setRollbackOnly();
               jdbcTemplate.execute("ANALYZE task");
+              Map<String, Long> before = reads();
               List<String> titles =
                   overviews
                       .rows(
@@ -906,8 +931,9 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
                       .map(HomeOverviewRepository.Row::title)
                       .toList();
               assertThat(titles).hasSize(11).startsWith("종일 중요 업무");
-              assertThat(read("ix_task_office_marked_todo")).isZero();
-              assertThat(read("ix_task_office_high_todo")).isBetween(11L, 20L);
+              Map<String, Long> read = readsSince(before);
+              assertThat(read.get("ix_task_office_marked_todo")).isZero();
+              assertThat(read.get("ix_task_office_high_todo")).isBetween(11L, 20L);
             });
   }
 
