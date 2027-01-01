@@ -21,6 +21,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Component
 public class PasswordResetTokenIssuer {
 
+  private static final int LIMIT_SECONDS = 20;
+
   private final AppUserRepository appUserRepository;
   private final PasswordResetTokenRepository tokenRepository;
   private final AdvisoryLock advisoryLock;
@@ -40,7 +42,7 @@ public class PasswordResetTokenIssuer {
     this.clock = clock;
   }
 
-  @Transactional
+  @Transactional(timeout = LIMIT_SECONDS)
   public Optional<String> issueToken(String email, long latestIdWhenRequested) {
     Optional<AppUser> user =
         appUserRepository

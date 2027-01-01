@@ -7,10 +7,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -19,6 +22,8 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 
 @ExtendWith(OutputCaptureExtension.class)
 class AuthBackgroundTasksTest {
+
+  private static final Duration LONG = Duration.ofMinutes(5);
 
   @Test
   void 작업이_실패해도_요청한_쪽에는_알리지_않는다() {
@@ -130,8 +135,99 @@ class AuthBackgroundTasksTest {
   }
 
   @Test
+  void 오래_멈춘_발송은_끊어서_자리를_돌려받고_오류를_남긴다(CapturedOutput output) throws Exception {
+    var tasks =
+        new AuthBackgroundTasks(
+            "async", Duration.ofSeconds(5), Duration.ofMillis(300), Duration.ofMillis(100));
+    CountDownLatch never = new CountDownLatch(1);
+    for (int i = 0; i < 4; i++) {
+      run(
+          tasks,
+          () -> {
+            try {
+              never.await();
+            } catch (InterruptedException e) {
+              throw new IllegalStateException(e);
+            }
+          });
+    }
+    CountDownLatch later = new CountDownLatch(1);
+    run(tasks, later::countDown);
+
+    assertThat(later.await(10, TimeUnit.SECONDS)).isTrue();
+    tasks.stop();
+    assertThat(output)
+        .contains("AUTH_BACKGROUND_STUCK task=test", "AUTH_BACKGROUND_FAILED task=test")
+        .doesNotContain("AUTH_BACKGROUND_DROPPED");
+  }
+
+  @Test
+  void 끊을_수_없이_멈춘_발송이_있어도_다른_발송은_계속된다() throws Exception {
+    var tasks =
+        new AuthBackgroundTasks(
+            "async", Duration.ofSeconds(5), Duration.ofMillis(300), Duration.ofMillis(100));
+    AtomicBoolean release = new AtomicBoolean();
+    for (int i = 0; i < 4; i++) {
+      run(
+          tasks,
+          () -> {
+            while (!release.get()) {
+              LockSupport.parkNanos(1_000_000);
+            }
+          });
+    }
+    CountDownLatch later = new CountDownLatch(20);
+    for (int i = 0; i < 20; i++) {
+      run(tasks, later::countDown);
+    }
+
+    assertThat(later.await(10, TimeUnit.SECONDS)).isTrue();
+    release.set(true);
+    tasks.stop();
+    assertThat(tasks.isRunning()).isFalse();
+  }
+
+  @Test
+  void 자리가_계속_비지_않으면_오류를_남긴다(CapturedOutput output) throws Exception {
+    var tasks =
+        new AuthBackgroundTasks("async", Duration.ofSeconds(5), LONG, Duration.ofMillis(100));
+    List<AuthBackgroundTasks.Slot> slots = new ArrayList<>();
+    for (int i = 0; i < AuthBackgroundTasks.CAPACITY; i++) {
+      slots.add(tasks.reserve());
+    }
+    for (int i = 0; i < 100 && !output.getOut().contains("AUTH_BACKGROUND_EXHAUSTED"); i++) {
+      TimeUnit.MILLISECONDS.sleep(50);
+    }
+    slots.forEach(AuthBackgroundTasks.Slot::close);
+    slots.forEach(AuthBackgroundTasks.Slot::close);
+
+    assertThat(output).contains("AUTH_BACKGROUND_EXHAUSTED");
+    for (int i = 0; i < AuthBackgroundTasks.CAPACITY; i++) {
+      tasks.reserve();
+    }
+    assertRateLimited(tasks::reserve);
+  }
+
+  @Test
+  void 작업이_심각한_오류로_끝나도_자리는_돌아온다(CapturedOutput output) {
+    var tasks = new AuthBackgroundTasks("async");
+    for (int i = 0; i < AuthBackgroundTasks.CAPACITY; i++) {
+      run(
+          tasks,
+          () -> {
+            throw new NoClassDefFoundError("없는 클래스");
+          });
+    }
+    tasks.stop();
+
+    assertThat(output)
+        .contains("AUTH_BACKGROUND_FAILED task=test reason=NoClassDefFoundError")
+        .doesNotContain("AUTH_BACKGROUND_DROPPED");
+  }
+
+  @Test
   void 종료_제한시간이_지나면_하던_작업을_멈추고_버린_건수를_남기며_그_뒤_일은_접수하지_않는다(CapturedOutput output) throws Exception {
-    var tasks = new AuthBackgroundTasks("async", Duration.ofSeconds(1));
+    var tasks = new AuthBackgroundTasks("async", Duration.ofSeconds(1), LONG, LONG);
     CountDownLatch release = new CountDownLatch(1);
     CountDownLatch stopped = new CountDownLatch(8);
     AtomicInteger done = new AtomicInteger();

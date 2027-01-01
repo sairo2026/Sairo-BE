@@ -19,6 +19,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Component
 public class EmailVerificationTokenIssuer {
 
+  private static final int LIMIT_SECONDS = 20;
+
   private final EmailVerificationTokenRepository tokenRepository;
   private final AdvisoryLock advisoryLock;
   private final TokenGenerator tokenGenerator;
@@ -41,7 +43,7 @@ public class EmailVerificationTokenIssuer {
     return replace(userId, email, purpose);
   }
 
-  @Transactional
+  @Transactional(timeout = LIMIT_SECONDS)
   public Optional<String> issueRecovery(String email, long latestIdWhenRequested) {
     advisoryLock.lockForTransaction("email-verification:" + email);
     if (tokenRepository.existsByEmailAndIdGreaterThan(email, latestIdWhenRequested)) {

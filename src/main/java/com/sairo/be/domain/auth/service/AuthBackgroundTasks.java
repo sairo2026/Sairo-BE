@@ -2,11 +2,17 @@ package com.sairo.be.domain.auth.service;
 
 import com.sairo.be.global.error.BusinessException;
 import java.time.Duration;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -22,22 +28,29 @@ public class AuthBackgroundTasks implements SmartLifecycle {
   static final int CAPACITY = 202;
   static final long RETRY_AFTER_SECONDS = 30;
   private static final int THREADS = 2;
-  private static final int THREADS_WHILE_STOPPING = 8;
+  private static final int MAX_THREADS = 8;
+  private static final Duration TASK_LIMIT = Duration.ofSeconds(60);
+  private static final Duration WATCH_INTERVAL = Duration.ofSeconds(30);
   private static final Duration STOP_WAIT = Duration.ofSeconds(20);
   private static final int STOP_BEFORE_REDIS = 1;
 
   private final boolean async;
   private final Duration stopWait;
-  private volatile Workers workers = new Workers();
+  private final Duration taskLimit;
+  private final Duration watchInterval;
+  private volatile Workers workers;
 
   @Autowired
   public AuthBackgroundTasks(@Value("${sairo.auth.background-dispatch:async}") String mode) {
-    this(mode, STOP_WAIT);
+    this(mode, STOP_WAIT, TASK_LIMIT, WATCH_INTERVAL);
   }
 
-  AuthBackgroundTasks(String mode, Duration stopWait) {
+  AuthBackgroundTasks(String mode, Duration stopWait, Duration taskLimit, Duration watchInterval) {
     this.async = !"sync".equals(mode);
     this.stopWait = stopWait;
+    this.taskLimit = taskLimit;
+    this.watchInterval = watchInterval;
+    this.workers = new Workers();
   }
 
   public Slot reserve() {
@@ -53,27 +66,114 @@ public class AuthBackgroundTasks implements SmartLifecycle {
     return new Slot(current);
   }
 
-  private static final class Workers {
+  private final class Workers {
 
     private final Semaphore slots = new Semaphore(CAPACITY);
+    private final Set<Running> running = ConcurrentHashMap.newKeySet();
     private final ThreadPoolExecutor pool =
         new ThreadPoolExecutor(
             THREADS,
-            THREADS_WHILE_STOPPING,
+            MAX_THREADS,
             0,
             TimeUnit.SECONDS,
             new LinkedBlockingQueue<>(),
-            runnable -> {
-              Thread thread = new Thread(runnable, "auth-background");
-              thread.setDaemon(true);
-              return thread;
-            });
+            daemon("auth-background"));
+    private final ScheduledExecutorService watcher =
+        Executors.newSingleThreadScheduledExecutor(daemon("auth-background-watch"));
     private volatile boolean stopping;
+    private boolean wasFull;
+
+    private Workers() {
+      if (async) {
+        watcher.scheduleWithFixedDelay(
+            this::watch, watchInterval.toMillis(), watchInterval.toMillis(), TimeUnit.MILLISECONDS);
+      }
+    }
+
+    private void execute(String name, Runnable task) {
+      Running current = new Running(name);
+      running.add(current);
+      try {
+        runGuarded(name, task);
+      } finally {
+        current.finish();
+        running.remove(current);
+      }
+    }
+
+    private synchronized void watch() {
+      int overdue = 0;
+      for (Running task : running) {
+        if (task.interruptIfOlderThan(taskLimit)) {
+          overdue++;
+        }
+      }
+      boolean full = slots.availablePermits() == 0;
+      if (full && wasFull) {
+        log.error("AUTH_BACKGROUND_EXHAUSTED waiting={} overdue={}", waiting(), overdue);
+      }
+      wasFull = full;
+      if (!stopping) {
+        pool.setCorePoolSize(Math.min(MAX_THREADS, THREADS + overdue));
+      }
+    }
+
+    private int waiting() {
+      return pool.getQueue().size();
+    }
+
+    private synchronized void hurry() {
+      stopping = true;
+      pool.setCorePoolSize(MAX_THREADS);
+    }
+
+    private void drop() {
+      int active = pool.getActiveCount();
+      log.error("AUTH_BACKGROUND_DROPPED waiting={} running={}", pool.shutdownNow().size(), active);
+    }
+  }
+
+  private static final class Running {
+
+    private final String name;
+    private final Thread thread = Thread.currentThread();
+    private final long startedAt = System.nanoTime();
+    private boolean finished;
+
+    private Running(String name) {
+      this.name = name;
+    }
+
+    private synchronized boolean interruptIfOlderThan(Duration limit) {
+      long elapsed = System.nanoTime() - startedAt;
+      if (finished || elapsed < limit.toNanos()) {
+        return false;
+      }
+      log.error(
+          "AUTH_BACKGROUND_STUCK task={} seconds={}",
+          name,
+          TimeUnit.NANOSECONDS.toSeconds(elapsed));
+      thread.interrupt();
+      return true;
+    }
+
+    private synchronized void finish() {
+      finished = true;
+    }
+  }
+
+  private static ThreadFactory daemon(String name) {
+    return runnable -> {
+      Thread thread = new Thread(runnable, name);
+      thread.setDaemon(true);
+      return thread;
+    };
   }
 
   public final class Slot implements AutoCloseable {
 
     private final Workers owner;
+    private final AtomicBoolean returned = new AtomicBoolean();
     private boolean handedOver;
 
     private Slot(Workers owner) {
@@ -89,9 +189,9 @@ public class AuthBackgroundTasks implements SmartLifecycle {
         owner.pool.execute(
             () -> {
               try {
-                runGuarded(name, task);
+                owner.execute(name, task);
               } finally {
-                owner.slots.release();
+                giveBack();
               }
             });
         handedOver = true;
@@ -104,7 +204,12 @@ public class AuthBackgroundTasks implements SmartLifecycle {
     @Override
     public void close() {
       if (!handedOver) {
-        handedOver = true;
+        giveBack();
+      }
+    }
+
+    private void giveBack() {
+      if (returned.compareAndSet(false, true)) {
         owner.slots.release();
       }
     }
@@ -113,7 +218,7 @@ public class AuthBackgroundTasks implements SmartLifecycle {
   private static void runGuarded(String name, Runnable task) {
     try {
       task.run();
-    } catch (RuntimeException e) {
+    } catch (RuntimeException | Error e) {
       log.error("AUTH_BACKGROUND_FAILED task={} reason={}", name, e.getClass().getSimpleName());
     }
   }
@@ -131,23 +236,17 @@ public class AuthBackgroundTasks implements SmartLifecycle {
       return;
     }
     Workers current = workers;
-    current.stopping = true;
-    current.pool.setCorePoolSize(THREADS_WHILE_STOPPING);
+    current.hurry();
     try {
       if (!current.slots.tryAcquire(CAPACITY, stopWait.toMillis(), TimeUnit.MILLISECONDS)) {
-        drop(current.pool);
+        current.drop();
       }
     } catch (InterruptedException e) {
-      drop(current.pool);
+      current.drop();
       Thread.currentThread().interrupt();
     }
     current.pool.shutdown();
-  }
-
-  private static void drop(ThreadPoolExecutor pool) {
-    int running = pool.getActiveCount();
-    int waiting = pool.shutdownNow().size();
-    log.error("AUTH_BACKGROUND_DROPPED waiting={} running={}", waiting, running);
+    current.watcher.shutdownNow();
   }
 
   @Override
