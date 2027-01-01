@@ -1237,7 +1237,8 @@ public class BillingChargeService {
         attempt.markSuccess(result.paymentKey(), result.receiptUrl(), now);
         invoice.markPaid(now);
         // 사무소 종료도 같은 구독 잠금을 사용하므로 여기서 확정된 종료 여부를 읽는다.
-        if (queryRepository.isOfficeClosed(invoice.getOfficeId())) {
+        if (queryRepository.cancelledSince(subscriptionId, attempt.getAttemptedAt(), now)
+            || queryRepository.isOfficeClosed(invoice.getOfficeId())) {
           // 종료한 사무소는 되살리지 않고, 승인된 결제는 같은 트랜잭션에서 전액 환불 접수로 이어 붙인다.
           // 접수에 실패하면 승인 반영도 함께 되돌아가 시도가 확인 중으로 남고, 기존 결제 결과 확인이 다시 반영한다.
           lateApprovalRefunds.requestIfMissing(invoice, attempt.getId(), now);

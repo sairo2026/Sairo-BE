@@ -162,6 +162,36 @@ class ExportGenerationIntegrationTest extends ExportIntegrationTestBase {
     assertThat(generationService.generatePending()).isZero();
   }
 
+  @Test
+  void 권한을_다시_확인해야_하거나_예약된_내보내기는_집지_않고_대기로_남긴다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long officeId = owner.office().getId();
+    long membershipId = owner.membership().getId();
+    insertCustomer(officeId, membershipId, "내보낼고객");
+    long rechecked = insertPending(officeId, membershipId, "FULL", null);
+    long scheduled = insertPending(officeId, membershipId, "FULL", null);
+    long plain = insertPending(officeId, membershipId, "FULL", null);
+    long declined = insertPending(officeId, membershipId, "FULL", null);
+    jdbcTemplate.update(
+        "UPDATE export_job SET recheck_permission = true, period_from = CURRENT_DATE - 7,"
+            + " period_to = CURRENT_DATE WHERE id = ?",
+        rechecked);
+    jdbcTemplate.update("UPDATE export_job SET scheduled_for = now() WHERE id = ?", scheduled);
+    jdbcTemplate.update("UPDATE export_job SET recheck_permission = false WHERE id = ?", declined);
+
+    assertThat(generationService.generatePending()).isEqualTo(2);
+    generationService.generate(rechecked);
+    generationService.generate(scheduled);
+
+    assertThat(exportStatus(plain)).isEqualTo("COMPLETED");
+    assertThat(exportStatus(declined)).isEqualTo("COMPLETED");
+    for (long held : new long[] {rechecked, scheduled}) {
+      assertThat(exportStatus(held)).isEqualTo("PENDING");
+      assertThat(exportKey(held)).isNull();
+    }
+    assertThat(generationService.generatePending()).isZero();
+  }
+
   private long insertRetainedDocument(
       long contractId,
       long revisionId,
