@@ -6,6 +6,7 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.billing.service.BillingJobService;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.PaymentGateway.ChargeCommand;
@@ -20,6 +21,7 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.beans.factory.annotation.Autowired;
 
 @IntegrationTest
 class DirectPaymentIntegrationTest extends PaymentTestBase {
@@ -29,6 +31,8 @@ class DirectPaymentIntegrationTest extends PaymentTestBase {
   private static final String CURRENT = "/api/subscriptions/current";
   private static final Pattern UUID_V4 =
       Pattern.compile("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$");
+
+  @Autowired private BillingJobService jobs;
 
   private Ready preparing() {
     return ready(seed -> seed.status("PRE_PAYMENT").prePaymentSince(daysFromNow(-2)), true, true);
@@ -505,6 +509,46 @@ class DirectPaymentIntegrationTest extends PaymentTestBase {
         ErrorCode.PAYMENT_METHOD_REQUIRED);
 
     assertThat(count("billing_invoice")).isZero();
+    assertThat(paymentGateway.charges()).isEmpty();
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "PAST_DUE_GRACE,false,PAYMENT_METHOD_REQUIRED",
+    "PAST_DUE_GRACE,true,CONSENT_TERMS_MISMATCH",
+    "PAST_DUE_RESTRICTED,false,PAYMENT_METHOD_REQUIRED",
+    "PAST_DUE_RESTRICTED,true,CONSENT_TERMS_MISMATCH"
+  })
+  void 이용_기간_끝과_미납_시각이_빈_미납_구독은_현황이_열리고_결제는_보내지_않는다(
+      String subscriptionStatus, boolean unpaid, ErrorCode refusal) throws Exception {
+    Ready ready =
+        ready(seed -> seed.status(subscriptionStatus).period(daysFromNow(-31), null), true, true);
+    if (unpaid) {
+      fixtures
+          .invoice(ready.owner().office().getId(), ready.subscriptionId(), ready.consentId())
+          .status("FAILED")
+          .period(daysFromNow(-1), daysFromNow(29))
+          .insert();
+      jdbcTemplate.update("UPDATE billing_invoice SET next_retry_at = now()");
+    }
+    long invoices = count("billing_invoice");
+
+    mockMvc
+        .perform(getRequest(CURRENT).apply(cookieOf(ready.owner())))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value(subscriptionStatus))
+        .andExpect(jsonPath("$.pastDueSince").value(nullValue()))
+        .andExpect(jsonPath("$.canRetryPayment").value(false))
+        .andExpect(jsonPath("$.retryPeriod").value(nullValue()))
+        .andExpect(jsonPath("$.readiness.retryBlockedReason").value("BILLING_DAY_CHANGED"));
+    assertError(mockMvc.perform(postRequest(RETRY, "").apply(cookieOf(ready.owner()))), refusal);
+    jobs.runRetries(Instant.now());
+
+    assertThat(count("billing_invoice")).isEqualTo(invoices);
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT status FROM billing_invoice WHERE status <> 'FAILED'", String.class))
+        .isEmpty();
     assertThat(paymentGateway.charges()).isEmpty();
   }
 

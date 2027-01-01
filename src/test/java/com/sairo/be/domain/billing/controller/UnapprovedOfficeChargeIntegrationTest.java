@@ -273,6 +273,37 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
   }
 
   @Test
+  void 보내지_않은_첫_결제를_끝내지_못하면_처리_중으로_두고_회수_작업이_닫아_다시_승인된_뒤_한_번만_청구한다() {
+    live(true);
+    Ready ready = trialDue(trialEvent());
+    AtomicBoolean closingFails = revokeAtFinalCheckWithoutClosing(ready);
+
+    jobs.runFirstCharges(Instant.now());
+
+    assertNothingSentTo(ready, "TRIAL");
+    assertThat(invoiceStatus(ready)).isEqualTo("PROCESSING");
+    closingFails.set(false);
+    age(ready);
+    for (int run = 0; run < 2; run++) {
+      jobs.runAll(Instant.now());
+      assertThat(invoiceStatus(ready)).isEqualTo("UNBILLED");
+      assertThat(lastAttempt(ready)).isEqualTo("FAILED NOT_SENT_BY_FINAL_CHECK");
+      assertThat(heldOrders.onSubscription(ready.subscriptionId())).isFalse();
+      assertNothingSentTo(ready, "TRIAL");
+    }
+
+    revokedAt(ready, daysFromNow(-10));
+    approveAgain(ready, daysFromNow(-5));
+    jobs.runFirstCharges(Instant.now());
+    jobs.runFirstCharges(Instant.now());
+
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(attempts(ready)).isEqualTo(2);
+    assertThat(invoiceStatus(ready)).isEqualTo("PAID");
+    assertThat(status(ready)).isEqualTo("ACTIVE");
+  }
+
+  @Test
   void 반환_기간에_다시_결제하는_중에_철회하면_구독이_끝나_있어도_정리될_때까지_경보를_남긴다() {
     Ready paid = returningPayment();
     Ready released = returningPayment();
@@ -536,8 +567,11 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
   void 인증이_취소된_동안_첫_결제_보류를_해소하면_절차만_끝내고_체험을_끝내지_않는다() {
     live(true);
     Ready trial = trialDue(trialEvent());
-    paymentGateway.respondWith(PaymentStatus.VERIFYING);
-    jobs.runFirstCharges(Instant.now());
+    stopRightAfterSending(trial);
+    assertThatThrownBy(() -> jobs.runFirstCharges(Instant.now()))
+        .isInstanceOf(AssertionError.class)
+        .hasMessage("프로세스 중단");
+    assertThat(status(trial)).isEqualTo("TRIAL");
     revoke(trial);
 
     assertReleasedWithoutChange(trial, "TRIAL");
@@ -797,6 +831,22 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
         .when(locks)
         .lockForTransaction("billing:subscription:" + ready.subscriptionId());
     return closingFails;
+  }
+
+  private void stopRightAfterSending(Ready ready) {
+    Thread sender = Thread.currentThread();
+    AtomicBoolean stopped = new AtomicBoolean();
+    doAnswer(
+            call -> {
+              if (Thread.currentThread() == sender
+                  && !paymentGateway.charges().isEmpty()
+                  && stopped.compareAndSet(false, true)) {
+                throw new AssertionError("프로세스 중단");
+              }
+              return call.callRealMethod();
+            })
+        .when(locks)
+        .lockForTransaction("billing:subscription:" + ready.subscriptionId());
   }
 
   private AtomicInteger losePaymentMethodThen(Ready ready, Runnable action) {
