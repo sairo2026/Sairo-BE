@@ -21,7 +21,7 @@ BEGIN
     END IF;
 END $$;
 
-DROP INDEX public.ix_contract_payment_transaction_schedule;
+DROP INDEX IF EXISTS public.ix_contract_payment_transaction_schedule;
 DROP INDEX public.ix_task_source;
 DROP TABLE public.contract_notice_timing RESTRICT;
 ALTER TABLE public.contract_status_history
