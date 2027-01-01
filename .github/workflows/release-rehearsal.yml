@@ -170,6 +170,7 @@ jobs:
       - name: Run the rollback image on the candidate schema
         env:
           SAIRO_DB_SMOKE_RUNTIME_IMAGE: sairo-be:runtime
+          SAIRO_SMOKE_NEW_SWITCHES: "true"
         run: bash deploy/db-runtime/smoke.sh
 
   rollback-suite:
