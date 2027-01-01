@@ -159,6 +159,7 @@ class ExportCoverageIntegrationTest extends ExportIntegrationTestBase {
           "privacy_request_event",
           "property_active_count",
           "property_exact_search_row",
+          "recent_record",
           "stored_file_retention",
           "stored_file_retention_event",
           "support_inquiry",
@@ -166,6 +167,7 @@ class ExportCoverageIntegrationTest extends ExportIntegrationTestBase {
           "support_inquiry_message",
           "system_job_run",
           "terms_agreement",
+          "view_preference",
           "work_assignment_event",
           // 대표가 별도 이력 API로 조회하는 업무 절차 정보다. 고객·매물 원자료는 기존 반환 범위에 남는다.
           "work_edit_event",
