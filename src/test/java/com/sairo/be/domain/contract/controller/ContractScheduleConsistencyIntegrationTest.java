@@ -543,6 +543,51 @@ class ContractScheduleConsistencyIntegrationTest extends ContractIntegrationTest
     assertThat(completedAt("BALANCE")).isEqualTo(completed);
   }
 
+  private String settlement() {
+    return text("SELECT settlement_status FROM contract WHERE id = ?", contractId);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void 꺼진_동안_더한_회차가_있으면_자동으로_끝난_잔금을_다시_연다(boolean finishedByHand) throws Exception {
+    lease(30).run(this);
+    round("BALANCE", 1, 7).run(this);
+    if (finishedByHand) {
+      completeByHand("BALANCE");
+    }
+    pay("BALANCE1", 50_000_000).run(this);
+    assertThat(settlement()).isEqualTo("COMPLETE");
+    stored("BALANCE", 2, 9, 0).run(this);
+
+    assertThat(followupService.createExtendedDue()).isEqualTo(1);
+
+    assertThat(tasks()).isEqualTo("BALANCE=TODO+9 MOVE_IN=TODO+30");
+    assertThat(noticeTargets()).isEqualTo(openTasksFromToday());
+    assertThat(settlement()).isEqualTo("PARTIAL");
+    assertThat(
+            text(
+                "SELECT change_origin || ' ' || (changed_by_membership_id IS NULL) FROM"
+                    + " contract_status_history WHERE contract_id = ? AND track = 'SETTLEMENT'"
+                    + " ORDER BY id DESC LIMIT 1",
+                contractId))
+        .isEqualTo("AUTO true");
+    assertThat(followupService.createExtendedDue()).isZero();
+  }
+
+  @Test
+  void 꺼진_동안_회차를_더해도_직원이_끝낸_잔금은_그대로_둔다() throws Exception {
+    lease(30).run(this);
+    round("BALANCE", 1, 7).run(this);
+    pay("BALANCE1", 20_000_000).run(this);
+    settle("COMPLETE").run(this);
+    stored("BALANCE", 2, 9, 0).run(this);
+
+    assertThat(followupService.createExtendedDue()).isZero();
+
+    assertThat(tasks()).isEqualTo("BALANCE=DONE MOVE_IN=TODO+30");
+    assertThat(settlement()).isEqualTo("COMPLETE");
+  }
+
   @Test
   void 켜기_전에_사람이_끝낸_업무는_그때_있던_회차가_남아_있어도_다시_열지_않는다() throws Exception {
     lease(30).run(this);

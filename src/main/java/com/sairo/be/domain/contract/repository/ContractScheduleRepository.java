@@ -111,6 +111,7 @@ public class ContractScheduleRepository {
                 + taskColumns("b", "balance")
                 + taskColumns("i", "interim")
                 + taskColumns("m", "move_in")
+                + "settlement.outdated AS settlement_outdated, "
                 + ContractDues.COLUMNS
                 + " FROM contract c"
                 + ContractDues.LATERAL
@@ -128,7 +129,8 @@ public class ContractScheduleRepository {
             (rs, i) -> {
               Due due = ContractDues.due(rs);
               boolean target =
-                  differs(rs, "balance", due.balance(), today, dueOnly)
+                  rs.getBoolean("settlement_outdated")
+                      || differs(rs, "balance", due.balance(), today, dueOnly)
                       || differs(rs, "interim", due.interim(), today, dueOnly)
                       || differs(rs, "move_in", due.moveIn(), today, dueOnly);
               return Optional.of(rs.getLong("id")).filter(id -> target);

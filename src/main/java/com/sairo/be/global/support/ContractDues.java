@@ -135,8 +135,17 @@ public class ContractDues {
            ) i
           ) pay
           CROSS JOIN LATERAL (
+            SELECT CASE WHEN c.settlement_status = 'COMPLETE' AND pay.unpaid_balances > 0
+              THEN COALESCE((
+                SELECT h.change_origin = 'AUTO' FROM contract_status_history h
+                WHERE h.contract_id = c.id AND h.track = 'SETTLEMENT'
+                ORDER BY h.id DESC LIMIT 1), false)
+              ELSE false END AS outdated
+            OFFSET 0
+          ) settlement
+          CROSS JOIN LATERAL (
             SELECT c.contract_status = 'SIGNED' AND c.duplicate_excluded_at IS NULL AS active,
-              c.settlement_status NOT IN ('COMPLETE','NONE') AS unsettled,
+              c.settlement_status NOT IN ('COMPLETE','NONE') OR settlement.outdated AS unsettled,
               pay.balances > 0 AND pay.due_balances = 0
                 AND c.settlement_status NOT IN ('COMPLETE','NONE') AND COALESCE((
                   SELECT h.change_origin IS DISTINCT FROM 'AUTO'

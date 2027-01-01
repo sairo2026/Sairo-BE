@@ -43,6 +43,7 @@ public class ContractFollowupService {
   private final ContractFollowupRepository followups;
   private final ContractScheduleRepository schedules;
   private final ContractSupport support;
+  private final ContractSettlementFollower settlements;
   private final TransactionTemplate transactionTemplate;
 
   public ContractFollowupService(
@@ -50,11 +51,13 @@ public class ContractFollowupService {
       ContractFollowupRepository followups,
       ContractScheduleRepository schedules,
       ContractSupport support,
+      ContractSettlementFollower settlements,
       TransactionTemplate transactionTemplate) {
     this.contracts = contracts;
     this.followups = followups;
     this.schedules = schedules;
     this.support = support;
+    this.settlements = settlements;
     this.transactionTemplate = transactionTemplate;
   }
 
@@ -189,6 +192,9 @@ public class ContractFollowupService {
               Optional<ContractRow> locked = contracts.lockById(contractId);
               if (locked.isEmpty() || locked.get().contractStatus() != ContractStatus.SIGNED) {
                 return false;
+              }
+              if (support.extendedFollowups()) {
+                settlements.follow(locked.get(), false, true, null, now);
               }
               support.syncFollowups(locked.get().officeId(), contractId, now);
               return true;
