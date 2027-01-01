@@ -456,10 +456,10 @@ if case_ 'marker is silent once after the new server died'; then
 fi
 for way in there back; do
   for stop in half refused dead altered late; do
-    for fault in 'marker once' 'marker at the last look' 'upstream once' 'route once' 'route twice' 'route always' 'marker stays silent' 'another marker'; do
+    for fault in 'marker once' 'marker at the last look' 'upstream once' 'upstream twice' 'upstream always' 'route once' 'route twice' 'route always' 'marker stays silent' 'another marker'; do
       [ "$way $stop" != 'back late' ] || continue
       if case_ "stopped on the way $way, $stop, then $fault"; then
-        if [ $way = there ]; then move=1 reads=2 turn=marker-turn now=$NEWR was=$N; else move=2 reads=8 turn=marker-later now=$OLDR was=$O; echo 8081 > "$B/dies"; fi
+        if [ $way = there ]; then move=1 reads=2 turn=marker-turn now=$NEWR pair=earlier; else move=2 reads=8 turn=marker-later now=$OLDR pair=next; echo 8081 > "$B/dies"; fi
         plan=""; lock=$LOCK_END; next=$((move + 1))
         case "$way $stop" in
           *half) plan="route:$move" ;;
@@ -475,6 +475,8 @@ for way in there back; do
           'marker once') echo "$reads none once" > "$B/$turn" ;;
           'marker at the last look') echo "$((reads + 1)) none once" > "$B/$turn" ;;
           'upstream once') plan="$plan upstream:$next" ;;
+          'upstream twice') plan="$plan upstream:$next upstream:$((next + 1))" ;;
+          'upstream always') plan="$plan upstream:$next upstream:$((next + 1)) upstream:$((next + 2))"; fixed=false ;;
           'route once') plan="$plan route:$next" ;;
           'route twice') plan="$plan route:$next route:$((next + 1))" ;;
           'route always') plan="$plan route:$next route:$((next + 1)) route:$((next + 2))"; fixed=false ;;
@@ -482,7 +484,9 @@ for way in there back; do
           'another marker') echo "$reads route-333333333333-8081-8083-7 once" > "$B/$turn"; fixed=false ;;
         esac
         echo "$plan" > "$B/mv-at"; restore_old $lock
-        [ "$(wc -w <<<"$plan")" = "$(cat "$B/moves-failed" 2>/dev/null | wc -l)" ] || bad "not every failure was reached"
+        tried=$(wc -w <<<"$plan")
+        case "$stop $fault" in 'half route twice' | 'half route always') tried=2 fixed=true ;; esac
+        [ "$tried" = "$(cat "$B/moves-failed" 2>/dev/null | wc -l)" ] || bad "not every failure was reached"
         case "$fault" in *once | *look | another*) [ ! -f "$B/marker-turn" ] || bad "the marker was not asked" ;; esac
         for left in reject-at dies-at-test spoil-at-ask pass-at-nginx; do [ ! -f "$B/$left" ] || bad "$left was not reached"; done
         untouched; loads $((move - 1))
@@ -490,10 +494,13 @@ for way in there back; do
           if [ $way = there ]; then expect 3 "$now" 'in place and serve'; else expect 2 "$now" 'is not confirmed to serve'; fi
           whole_disk; grep -q archive-grants "$B/nginx/conf.d/sairo-api-route.conf" || bad "the rule is missing"
           ! grep -q 'do not reload or restart nginx' "$B/out" || bad "warned"
+          kept=$(sed -n 's/.*, earlier files in //p' "$B/out")
+          for file in upstream route; do cmp "$kept/$pair/$file" "$B/nginx/conf.d/sairo-api-$file.conf" || bad "the $file file is not the one of the running route"; done
         else
           [ "$rc" = 2 ] || bad "exit $rc"; route $now || bad route
           grep -q 'what nginx has read cannot be confirmed, do not reload or restart nginx' "$B/out" || bad "no warning"
           ! ls "$B"/nginx/conf.d/*.new >/dev/null 2>&1 || bad "left a new file"
+          case "$fault" in *always) run check; grep -q 'name the running route: NO' "$B/out" || bad "the other files were not there" ;; esac
         fi
       fi
     done
