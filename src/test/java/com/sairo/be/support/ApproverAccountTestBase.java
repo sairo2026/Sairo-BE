@@ -5,6 +5,11 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import jakarta.servlet.http.Cookie;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.LongStream;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
@@ -109,5 +114,74 @@ public abstract class ApproverAccountTestBase extends VisitReviewTestBase {
   protected long otherPropertyApproval(RequestFixture f, String role) throws Exception {
     long property = newProperty(f.cookie());
     return registerApproval(f.cookie(), property, role, -1, 30);
+  }
+
+  protected void accept(Cookie cookie, long approvalId) throws Exception {
+    mockMvc
+        .perform(
+            jsonPostAs(
+                portalApproval(approvalId) + "/link-decision", "{\"decision\":\"ACCEPT\"}", cookie))
+        .andExpect(status().isOk());
+  }
+
+  protected ResultActions continueBulk(
+      Cookie cookie, long batchId, String condition, long... approvals) throws Exception {
+    return sendBulk(cookie, "\"retryOfBatchId\":" + batchId + ",", condition, approvals);
+  }
+
+  protected long conditionCount(long approvalId) {
+    return count("SELECT count(*) FROM visit_approver_condition WHERE approval_id = ?", approvalId);
+  }
+
+  protected ResultActions applyBulk(Cookie cookie, String condition, long... approvals)
+      throws Exception {
+    return sendBulk(cookie, "", condition, approvals);
+  }
+
+  protected ResultActions sendBulk(Cookie cookie, String extra, String condition, long... approvals)
+      throws Exception {
+    return mockMvc.perform(
+        jsonPostAs(
+            PORTAL + "/condition-bulk",
+            "{"
+                + extra
+                + "\"approvalIds\":"
+                + LongStream.of(approvals)
+                    .mapToObj(String::valueOf)
+                    .collect(Collectors.joining(",", "[", "]"))
+                + ",\"condition\":"
+                + condition
+                + ",\"acknowledgedNoticeVersion\":\""
+                + NOTICE_VERSION
+                + "\","
+                + CONSENT_FIELD
+                + "}",
+            cookie));
+  }
+
+  protected String bulkCondition() {
+    return bulkCondition(null);
+  }
+
+  protected String bulkCondition(String windows) {
+    Map<String, String> overrides = new HashMap<>();
+    overrides.put("impactAcknowledged", null);
+    overrides.put("acknowledgedNoticeVersion", null);
+    overrides.put("privacyConsent", null);
+    if (windows != null) {
+      overrides.put("windows", windows);
+    }
+    return conditionJson(false, overrides);
+  }
+
+  protected static String earlyWindows() {
+    return IntStream.rangeClosed(1, 7)
+        .mapToObj(
+            day ->
+                "{\"windowType\":\"WEEKDAY\",\"weekday\":"
+                    + day
+                    + ",\"windowDate\":null,\"startsTime\":\"05:00\",\"endsTime\":\"06:00\","
+                    + "\"isException\":false}")
+        .collect(Collectors.joining(",", "[", "]"));
   }
 }

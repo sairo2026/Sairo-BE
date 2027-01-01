@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - "work-1229/**"
+      - "work-0101/**"
 
 permissions:
   contents: read
@@ -16,6 +17,15 @@ jobs:
   targeted:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: 1
+            tests: |
+              com.sairo.be.domain.visit.controller.ApproverAccountIntegrationTest
+              com.sairo.be.domain.visit.controller.ApproverConditionBulkDefaultIntegrationTest
+              com.sairo.be.domain.visit.controller.VisitRecoveryDisabledIntegrationTest
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,90 +59,7 @@ jobs:
 
       - name: Run formatting checks and selected tests
         env:
-          TARGETED_TESTS: |
-            *OpsConsentIntegrationTest
-            *OpsConsoleIntegrationTest
-            *OfficeSubprocessing*
-            *domain.auth.*
-            *ResponseCacheControlIntegrationTest
-            *OpenApiDocumentationTest
-            *SecurityHeadersTest
-            *ArchitectureConventionTest
-            *global.security.*
-            *LaunchScenarioSignupIntegrationTest
-            *LegalNotice*
-            *PolicyDocument*
-            *PublicPricing*
-            *PublicCompanyInfo*
-            *ExportColumnsIntegrationTest
-            *ExportGenerationIntegrationTest
-            *ExportIntegrationTest
-            *domain.property.*
-            *OfficeDataPurger*
-            *OpsPrivacyRecordIntegrationTest
-            *S3ObjectStorageTest
-            *ListSortTest
-            *DemandMatch*
-            *MatchScanTest
-            *V13UpgradeTest
-            *LateMigrationNumberTest
-            *OfficeWriteRestriction*
-            *RestrictedOfficeQueryIntegrationTest
-            *OfficeSubprocessingRestrictionIntegrationTest
-            *OperatorIndependentPoolIntegrationTest
-            *TermsNoticeGuardCoverageTest
-            *FieldSearch*
-            *PropertyBuildingUnits*
-            *UnitAddressTest
-            *CustomerRelationIntegrationTest
-            *CustomerAccessMatrixIntegrationTest
-            *ApiAccessDeclarationTest
-            *DatabaseRuntimePolicyTest
-            *SairoBeApplicationTests
-            *LaunchScenarioPropertyCustomerIntegrationTest
-            *ImportExecuteIntegrationTest
-            *ImportRowNormalizerTest
-            *JdbcPlanPolicyIntegrationTest
-            *CountJobConditionKeyTest
-            *MigrateProfileContextTest
-            *ImportPropertyActivationIntegrationTest
-            *OfficeDataPurger*IntegrationTest
-            *RetentionGroupPurgerIntegrationTest
-            *LegalRetentionBatchIntegrationTest
-            *StoredFileRetentionIntegrationTest
-            *OpsDeletionQueueIntegrationTest
-            *OfficeCloseIntegrationTest
-            *RequestRateLimiter*
-            *IndependentTransactions*
-            *DatabaseCleanerRedisIntegrationTest
-            *Redis*
-            *RateLimit*
-            *Session*
-            *.domain.auth.*
-            *GoogleSheet*
-            *GoogleDriveClientTest
-            com.sairo.be.architecture.*
-            com.sairo.be.SairoBeApplicationTests
-            com.sairo.be.domain.migration.*
-            com.sairo.be.schema.*
-            com.sairo.be.domain.property.controller.*
-            com.sairo.be.domain.task.*
-            com.sairo.be.domain.legal.*
-            com.sairo.be.global.security.access.*
-            *CustomerQuery*
-            com.sairo.be.domain.contract.*
-            com.sairo.be.domain.home.*
-            com.sairo.be.domain.settlement.*
-            *ArchiveGrant*
-            *ReturnGrant*
-            *OpsDeletionQueue*
-            *ObjectStorage*
-            *LogMasking*
-            *CustomerList*
-            *StaffOwnerOnlyBoundary*
-            *OfficeRegistrationIntegrationTest
-            *OfficeEvidenceUploadIntegrationTest
-            *ErrorCodeTest
+          TARGETED_TESTS: ${{ matrix.tests }}
         run: |
           set -euo pipefail
           args=()
