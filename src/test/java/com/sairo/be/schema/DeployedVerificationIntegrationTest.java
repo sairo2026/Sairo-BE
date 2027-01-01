@@ -16,6 +16,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -105,19 +107,76 @@ class DeployedVerificationIntegrationTest extends CustomerIntegrationTestBase {
         + " target_id < 0; RETURN NULL;'); END $do$";
   }
 
-  private static String verification() {
+  private static final List<String> CONTACT_BREAKS =
+      List.of(
+          "ALTER TABLE task ALTER COLUMN importance SET DEFAULT 1",
+          "ALTER TABLE task ALTER COLUMN importance DROP NOT NULL",
+          "ALTER TABLE task ALTER COLUMN task_kind TYPE varchar(30)",
+          "ALTER TABLE task DROP CONSTRAINT task_importance_check",
+          "ALTER TABLE task DROP CONSTRAINT task_importance_check, ADD CONSTRAINT"
+              + " task_importance_check CHECK (importance BETWEEN 1 AND 4)",
+          "ALTER TABLE task DROP CONSTRAINT task_task_kind_check, ADD CONSTRAINT"
+              + " task_task_kind_check CHECK (task_kind IN ('RECONTACT', 'SITE_VISIT')) NOT VALID",
+          "ALTER TABLE customer_consultation DROP CONSTRAINT"
+              + " customer_consultation_contact_method_check",
+          "ALTER TABLE customer_consultation_revision DROP COLUMN previous_contact_method",
+          "GRANT SELECT (importance) ON task TO PUBLIC",
+          "GRANT SELECT (title) ON task TO PUBLIC",
+          "GRANT UPDATE (content) ON customer_consultation TO PUBLIC",
+          "GRANT SELECT (id) ON customer_consultation_revision TO PUBLIC",
+          "GRANT SELECT (title) ON task TO sairo_member_runtime WITH GRANT OPTION",
+          "GRANT UPDATE (content) ON customer_consultation TO sairo_operator_runtime WITH GRANT"
+              + " OPTION",
+          "REVOKE UPDATE ON task FROM sairo_member_runtime",
+          "REVOKE INSERT ON customer_consultation_revision FROM sairo_member_runtime",
+          "GRANT SELECT ON task TO PUBLIC",
+          "GRANT SELECT ON customer_consultation TO sairo_member_runtime WITH GRANT OPTION",
+          "GRANT TRUNCATE ON task TO sairo_member_runtime",
+          "REVOKE SELECT ON task FROM sairo_operator_runtime",
+          "REVOKE DELETE ON customer_consultation FROM sairo_operator_runtime",
+          "ALTER TABLE task ADD CHECK (importance <> 2) NOT VALID",
+          "ALTER TABLE customer_consultation ADD CHECK (contact_method IS NOT NULL) NOT VALID",
+          "ALTER TABLE task DROP CONSTRAINT task_importance_check, ADD CONSTRAINT"
+              + " task_importance_check CHECK (importance BETWEEN 1 AND 3) NOT VALID",
+          "CREATE UNIQUE INDEX one_task_per_kind ON task (office_id, task_kind)",
+          "CREATE UNIQUE INDEX one_recontact ON task (related_customer_id) WHERE task_kind ="
+              + " 'RECONTACT'",
+          "CREATE UNIQUE INDEX one_importance ON task (office_id, (importance + 1))",
+          "ALTER TABLE task ADD CONSTRAINT customer_consultation_contact_method_check CHECK"
+              + " (importance <> 2) NOT VALID",
+          "DROP TRIGGER customer_consultation_revision_contact_method ON"
+              + " customer_consultation_revision",
+          "ALTER TABLE customer_consultation_revision DISABLE TRIGGER"
+              + " customer_consultation_revision_contact_method",
+          "CREATE OR REPLACE FUNCTION sairo_consultation_revision_contact_method() RETURNS trigger"
+              + " LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$ BEGIN RETURN NEW;"
+              + " END; $$",
+          "GRANT EXECUTE ON FUNCTION sairo_consultation_revision_contact_method() TO"
+              + " sairo_member_runtime",
+          "GRANT EXECUTE ON FUNCTION sairo_consultation_revision_contact_method() TO"
+              + " sairo_operator_runtime",
+          "DROP INDEX ix_task_office_marked_todo",
+          "DROP INDEX ix_task_office_recontact_todo",
+          "DROP INDEX ix_task_assignee_marked_todo",
+          "DROP INDEX ix_task_office_high_todo",
+          "DROP INDEX ix_task_assignee_todo",
+          "DROP INDEX ix_task_customer_recontact_todo",
+          "DROP INDEX ix_work_share_office_task");
+
+  private static String verification(int version) {
     try {
       String sql =
-          Files.readString(Path.of("deploy/db-runtime/verify-v151.sql")).replace("\r\n", "\n");
+          Files.readString(Path.of("deploy/db-runtime/verify-v" + version + ".sql"))
+              .replace("\r\n", "\n");
       return sql.substring(sql.indexOf("SELECT EXISTS") + "SELECT ".length(), sql.lastIndexOf(';'));
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     }
   }
 
-  private List<String> failing() {
+  private List<String> failing(int version) {
     List<String> failing = new ArrayList<>();
-    for (String clause : CLAUSE.split(verification())) {
+    for (String clause : CLAUSE.split(verification(version))) {
       if (!Boolean.TRUE.equals(
           jdbcTemplate.queryForObject("SELECT (" + clause + ")", Boolean.class))) {
         failing.add(clause);
@@ -133,7 +192,9 @@ class DeployedVerificationIntegrationTest extends CustomerIntegrationTestBase {
               status.setRollbackOnly();
               var roles = new RuntimeRoles(jdbcTemplate);
               roles.create();
+              roles.applyDeployed("apply-v52.sql");
               roles.applyWork();
+              roles.validateChecks("build-v154.sql");
               work.run();
             });
   }
@@ -149,7 +210,7 @@ class DeployedVerificationIntegrationTest extends CustomerIntegrationTestBase {
               List.of("sairo_recent_record_cleanup", "sairo_recent_record_merge_cleanup")) {
             jdbcTemplate.execute("ALTER FUNCTION " + function + "() OWNER TO cleanup_owner");
           }
-          assertThat(failing()).as("%s", actual()).isEmpty();
+          assertThat(failing(151)).as("%s", actual()).isEmpty();
         });
   }
 
@@ -157,30 +218,64 @@ class DeployedVerificationIntegrationTest extends CustomerIntegrationTestBase {
     return jdbcTemplate.queryForList(
         "SELECT conrelid::regclass || ' ' || conname || ' ' || pg_get_constraintdef(oid) FROM"
             + " pg_constraint WHERE conrelid IN ('recent_record'::regclass,"
-            + " 'view_preference'::regclass) UNION ALL SELECT pg_get_triggerdef(oid) FROM"
+            + " 'view_preference'::regclass) OR (conrelid IN ('task'::regclass,"
+            + " 'customer_consultation'::regclass, 'customer_consultation_revision'::regclass) AND"
+            + " contype = 'c') UNION ALL SELECT pg_get_triggerdef(oid) FROM"
             + " pg_trigger WHERE tgname LIKE '%recent_record_cleanup' UNION ALL SELECT"
             + " pg_get_indexdef(indexrelid) FROM pg_index WHERE indrelid ="
             + " 'recent_record'::regclass",
         String.class);
   }
 
-  @Test
-  void 배포한_그대로면_V151_확인이_통과한다() {
+  @ParameterizedTest
+  @ValueSource(ints = {151, 154})
+  void 배포한_그대로면_확인이_통과한다(int version) {
     inDeployedSchema(
         () -> {
-          assertThat(failing()).as("%s", actual()).isEmpty();
-          assertThat(jdbcTemplate.queryForObject("SELECT " + verification(), Boolean.class))
+          assertThat(failing(version)).as("%s", actual()).isEmpty();
+          assertThat(jdbcTemplate.queryForObject("SELECT " + verification(version), Boolean.class))
               .isTrue();
         });
   }
 
   @Test
   void 기본값이나_제약이나_권한이나_트리거가_하나라도_다르면_V151_확인이_실패한다() {
-    for (String change : BREAKS) {
+    assertBroken(151, BREAKS);
+  }
+
+  @Test
+  void 열이나_제약이나_권한이나_색인이_하나라도_다르면_V154_확인이_실패한다() {
+    assertBroken(154, CONTACT_BREAKS);
+  }
+
+  @Test
+  void 백업을_복원해_검사_조건의_표기가_달라도_V154_확인은_통과한다() {
+    String restored =
+        "ALTER TABLE %1$s DROP CONSTRAINT %1$s_%2$s_check, ADD CONSTRAINT %1$s_%2$s_check CHECK"
+            + " ((%2$s)::text = ANY (ARRAY[%3$s]))";
+    String kinds = "('RECONTACT'::varchar)::text, ('SITE_VISIT'::varchar)::text";
+    String methods =
+        "('PHONE'::varchar)::text, ('SMS'::varchar)::text, ('MESSENGER'::varchar)::text,"
+            + " ('IN_PERSON'::varchar)::text";
+    inDeployedSchema(
+        () -> {
+          jdbcTemplate.execute(restored.formatted("task", "task_kind", kinds));
+          jdbcTemplate.execute(
+              restored.formatted("customer_consultation", "contact_method", methods));
+          jdbcTemplate.execute(
+              restored.formatted(
+                  "customer_consultation_revision", "previous_contact_method", methods));
+          assertThat(actual()).anyMatch(row -> row.contains("ANY (ARRAY[('RECONTACT'"));
+          assertThat(failing(154)).as("%s", actual()).isEmpty();
+        });
+  }
+
+  private void assertBroken(int version, List<String> changes) {
+    for (String change : changes) {
       inDeployedSchema(
           () -> {
             jdbcTemplate.execute(change);
-            assertThat(failing()).as(change).isNotEmpty();
+            assertThat(failing(version)).as(change).isNotEmpty();
           });
     }
   }

@@ -54,7 +54,7 @@ public enum ExportTables {
       child(
           "customer_consultation",
           "id, customer_id, occurred_at, author_membership_id, content, consultation_type,"
-              + " created_at, updated_at",
+              + " created_at, updated_at, contact_method",
           " JOIN customer c ON c.id = t.customer_id",
           "c"),
       child(
@@ -129,7 +129,7 @@ public enum ExportTables {
           "task",
           "id, title, assignee_membership_id, due_date, due_time, related_customer_id,"
               + " related_property_id, memo, status, completed_at, created_at, updated_at,"
-              + " auto_completed_at"),
+              + " auto_completed_at, task_kind, importance"),
       ofContract(
           "contract_followup_task",
           "id, contract_id, task_type, report_target, report_basis, report_deadline, submitted,"

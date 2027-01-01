@@ -13,12 +13,14 @@ import org.junit.jupiter.api.Test;
 class LargeTableMigrationTest {
 
   private static final List<String> FILES =
-      List.of("V151__add_work_calendar_and_personal_views.sql");
+      List.of(
+          "V151__add_work_calendar_and_personal_views.sql",
+          "V154__add_contact_and_task_importance.sql");
   private static final Pattern EXISTING_TABLE_INDEX =
       Pattern.compile(
           "CREATE INDEX (\\w+)\\s+ON (?:public\\.)?(contract|contract_payment_schedule|contract_fee"
               + "|contract_fee_transaction|contract_payment_transaction|visit_schedule_item"
-              + "|customer|property|task|work_assignment_event|work_share)\\b");
+              + "|visit_request|customer|property|task|work_assignment_event|work_share)\\b");
 
   private static String sql(String file) throws IOException {
     return Files.readString(Path.of("src/main/resources/db/migration", file)).replace("\r\n", "\n");

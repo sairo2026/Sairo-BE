@@ -114,6 +114,9 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     for (Path script : scripts()) {
       admin(Files.readString(script));
     }
+    for (String validation : validations("build-v154.sql")) {
+      admin(validation);
+    }
   }
 
   @AfterEach
@@ -149,7 +152,8 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
   @Test
   void 배포하는_검증_SQL은_권한과_열과_색인이_맞을_때만_통과한다() throws Exception {
     for (String name :
-        List.of("139", "140", "141", "142", "143-index", "143", "144", "145", "151", "161")) {
+        List.of(
+            "139", "140", "141", "142", "143-index", "143", "144", "145", "151", "154", "161")) {
       assertThat(verified(DEPLOYED.resolve("verify-v" + name + ".sql"))).as(name).isTrue();
     }
     admin("GRANT UPDATE (status) ON public.bulk_job TO " + OPERATOR);
@@ -482,6 +486,7 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     rebuild("build-v143.sql", 7, "verify-v143-index.sql");
     rebuild("build-v145.sql", 2, "verify-v145.sql");
     rebuild("build-v151.sql", 16, "verify-v151.sql");
+    rebuild("build-v154.sql", 7, "verify-v154.sql");
     rebuild("build-v161.sql", 6, "verify-v161.sql");
     rebuild("build-v166.sql", 1, "verify-v166.sql");
   }
@@ -554,6 +559,13 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
       }
       assertThat(sql.toString()).isBlank();
     }
+  }
+
+  private static List<String> validations(String script) throws IOException {
+    return Files.readString(DEPLOYED.resolve(script))
+        .lines()
+        .filter(line -> line.matches("ALTER TABLE public\\.\\w+ VALIDATE CONSTRAINT \\w+;"))
+        .toList();
   }
 
   private void rebuild(String script, int expected, String verification) throws Exception {
