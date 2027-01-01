@@ -1180,7 +1180,7 @@ runtime_schema_allows() {
 }
 
 refuse_disabled_api_with_live_slots() {
-  local status running
+  local status running port answer
   if [ ! -f "${API_DISABLED_FILE}" ] || [ "${SPLIT_ACTIVE}" != "true" ]; then
     return 0
   fi
@@ -1189,6 +1189,15 @@ refuse_disabled_api_with_live_slots() {
       "${SLOT_PRIMARY_SERVICE}" "${SLOT_ALT_SERVICE}" "${OPS_SERVICE}" "${OPS_ALT_SERVICE}")" || return 1
     if [ -n "${running}" ]; then
       echo "[deploy] old API runtime slots are still running while ${API_DISABLED_FILE} exists; this deployment would stop every one of them" >&2
+      return 1
+    fi
+  done
+  for port in "${SLOT_PRIMARY_PORT}" "${SLOT_ALT_PORT}" "${OPS_PORT}" "${OPS_ALT_PORT}"; do
+    status=0
+    answer="$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 5 \
+      "http://127.0.0.1:${port}/actuator/health/readiness" 2>/dev/null)" || status=$?
+    if [ "${answer}" != "000" ] || { [ "${status}" -ne 0 ] && [ "${status}" -ne 7 ]; }; then
+      echo "[deploy] port ${port} still answers while ${API_DISABLED_FILE} exists; this deployment would stop every API instance" >&2
       return 1
     fi
   done
@@ -1535,9 +1544,13 @@ report_runtime() {
     echo "[deploy] runtime identity unavailable: no container ID for $1"
     return
   fi
-  actual_image="$(timeout -k 5s 15s docker inspect --format '{{.Config.Image}}' "${container_id}" 2>/dev/null)" || { RUNTIME_UNREAD=true; actual_image=""; }
+  actual_image="$(timeout -k 5s 15s docker inspect --format '{{.Config.Image}}|' "${container_id}" 2>/dev/null)" || { RUNTIME_UNREAD=true; actual_image=""; }
   image_id="$(timeout -k 5s 15s docker inspect --format '{{.Image}}' "${container_id}" 2>/dev/null)" || { RUNTIME_UNREAD=true; image_id=""; }
   expected_id="$(timeout -k 5s 15s docker image inspect --format '{{.Id}}' "${expected_image}" 2>/dev/null)" || { RUNTIME_UNREAD=true; expected_id=""; }
+  if ! [[ "${actual_image}" == *"|" && "${image_id}" =~ ^sha256:[0-9a-f]{64}$ && "${expected_id}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    RUNTIME_UNREAD=true
+  fi
+  actual_image="${actual_image%|}"
   image_digest="$(timeout -k 5s 15s docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "${expected_image}" 2>/dev/null)" \
     || { RUNTIME_UNREAD=true; image_digest=""; }
   image_digest="$(awk -v prefix="${ECR_REPOSITORY_URI}@sha256:" 'index($0, prefix) == 1 { print; exit }' <<<"${image_digest}")"
@@ -1910,9 +1923,12 @@ drain_work_and_stop() {
   local service="$1" containers="$2" purpose="$3" port="${4:-}" waited=0 started="${SECONDS}" outcome answer first=true container host hosts=""
   while IFS= read -r container; do
     [ -n "${container}" ] || continue
-    host="$(timeout -k 2 10 docker inspect --format '{{.Config.Hostname}}' "${container}")" || return 1
-    [[ "${host}" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
-    hosts="${hosts:+${hosts},}'${host}'"
+    host="$(timeout -k 2 10 docker inspect --format '{{.Config.Hostname}}|' "${container}")" || return 1
+    if ! [[ "${host}" =~ ^[A-Za-z0-9._-]+\|$ ]]; then
+      echo "[deploy] the host name of ${service} could not be read" >&2
+      return 1
+    fi
+    hosts="${hosts:+${hosts},}'${host%|}'"
   done <<<"${containers}"
   while :; do
     answer="$(running_work "${hosts}")" || answer=""
@@ -2507,7 +2523,7 @@ elif [ -d "${NGINX_DIR}" ]; then
 fi
 if [ "${SAIRO_DB_RUNTIME_SPLIT}" = "true" ] && [ "${SPLIT_ACTIVE}" != "true" ] \
   && ! grep -rqE 'proxy_pass[[:space:]]+http://(sairo_api|127\.0\.0\.1:8080|localhost:8080)' "${NGINX_DIR}" 2>/dev/null \
-  && { [ -e "${LAST_GOOD_FILE}" ] || [ -e "${RUNTIME_SCHEMA_FLOOR_FILE}" ] \
+  && { [ -e "${LAST_GOOD_FILE}" ] || [ -e "${VERIFIED_GOOD_FILE}" ] || [ -e "${RUNTIME_SCHEMA_FLOOR_FILE}" ] \
     || [ -n "$(timeout -k 2 10 docker ps -q 2>/dev/null || echo unread)" ]; }; then
   echo "[deploy] refusing ${IMAGE_TAG} before migration: the nginx sites in ${NGINX_DIR} could not be found on a server that already runs releases" >&2
   exit 1
@@ -2555,7 +2571,7 @@ container_image() {
   local image
   [ -n "$1" ] || return 0
   image="$(timeout -k 2 10 docker inspect --format '{{.Config.Image}} {{.Image}}' "$1" 2>/dev/null)" || return 1
-  [[ "${image}" =~ ^[^[:space:]]+\ sha256:[^[:space:]]+$ ]] && echo "${image}"
+  [[ "${image}" =~ ^[^[:space:]]+\ sha256:[0-9a-f]{64}$ ]] && echo "${image}"
 }
 
 serving_pair() {
@@ -2579,7 +2595,7 @@ confirmed_pair_unchanged() {
 only_this_release_waits() {
   local waiting="$1" release container image member operator status
   if ! release="$(timeout -k 2 10 docker image inspect --format '{{.Id}}' "${ECR_REPOSITORY_URI}:${IMAGE_TAG}" 2>/dev/null)" \
-    || [ -z "${release}" ]; then
+    || ! [[ "${release}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
     echo "[deploy] the identity of ${IMAGE_TAG} could not be read, no waiting instance is stopped" >&2
     return 1
   fi
@@ -2709,7 +2725,7 @@ split_preflight() {
         if [ "${status}" -ne 0 ] && [ "${status}" -ne 124 ] && [ "${status}" -ne 137 ]; then
           recorded="$(timeout -k 2 10 docker image ls -q --no-trunc "${ECR_REPOSITORY_URI}:${ROLLBACK_TAG}" 2>/dev/null)" \
             && [ -z "${recorded}" ] && status=0
-        elif [ -z "${recorded}" ]; then
+        elif ! [[ "${recorded}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
           status=1
         fi
         if [ "${status}" -ne 0 ]; then
@@ -3040,11 +3056,9 @@ split_flow() {
     echo "[deploy] deploy mode: in-place (requested)"
   else
     AVAILABLE_MB=$(available_memory_mb)
-    if [[ ! "${AVAILABLE_MB}" =~ ^[0-9]+$ ]] && [ "${FIRST_SPLIT}" = "true" ]; then
-      echo "[deploy] available memory could not be read, ${ACTIVE_SERVICE} is not replaced in place for the first split" >&2
+    if [[ ! "${AVAILABLE_MB}" =~ ^[0-9]+$ ]]; then
+      echo "[deploy] available memory could not be read, ${ACTIVE_SERVICE} is not replaced in place" >&2
       exit 1
-    elif [[ ! "${AVAILABLE_MB}" =~ ^[0-9]+$ ]]; then
-      echo "[deploy] deploy mode: in-place (available memory could not be read)"
     elif [ "${AVAILABLE_MB}" -lt "${threshold}" ]; then
       echo "[deploy] deploy mode: in-place (${AVAILABLE_MB}MB available, ${threshold}MB needed to run two member instances)"
     else
@@ -3303,10 +3317,6 @@ if [ "${preflight}" -ne 0 ]; then
   fi
   exit 1
 fi
-if [ -f "${API_DISABLED_FILE}" ] && [ -n "${CONFIRMED_PAIR}" ]; then
-  echo "[deploy] refusing ${IMAGE_TAG} before migration: ${API_DISABLED_FILE} exists while a healthy pair serves" >&2
-  exit 1
-fi
 if split_overlap_requested && ! payment_switch_ready; then
   echo "[deploy] refusing ${IMAGE_TAG} before migration, current database unchanged" >&2
   exit 1
@@ -3387,7 +3397,10 @@ elif [ "${DEPLOY_MODE}" = "in-place" ] || [ -f "${ZERO_DOWNTIME_DISABLED_FILE}" 
   echo "[deploy] deploy mode: in-place (requested)"
 else
   AVAILABLE_MB=$(available_memory_mb)
-  if [[ ! "${AVAILABLE_MB}" =~ ^[0-9]+$ ]]; then
+  if [[ ! "${AVAILABLE_MB}" =~ ^[0-9]+$ ]] && [ -e "${MEMINFO_FILE}" ]; then
+    echo "[deploy] available memory could not be read, ${ACTIVE_SERVICE} is not replaced in place" >&2
+    exit 1
+  elif [[ ! "${AVAILABLE_MB}" =~ ^[0-9]+$ ]]; then
     echo "[deploy] deploy mode: in-place (available memory could not be read)"
   elif [ "${AVAILABLE_MB}" -lt "${OVERLAP_MIN_AVAILABLE_MB}" ]; then
     echo "[deploy] deploy mode: in-place (${AVAILABLE_MB}MB available, ${OVERLAP_MIN_AVAILABLE_MB}MB needed to run two api instances)"
