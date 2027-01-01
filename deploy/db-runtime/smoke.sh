@@ -932,6 +932,32 @@ if [[ "$service_version" == 149 ]]; then
     expect_sql t migrator < "$workdir/verify-v149.sql"
     echo "SQL_PASS V149 service period column, trigger and inherited runtime privileges"
 fi
+schema_through=$(migrator -c "SELECT max(version::int) FROM public.flyway_schema_history WHERE success AND version ~ '^[0-9]+$'")
+added_versions=""
+declare -A added_migration=() added_steps=()
+if (( schema_through >= 149 )); then
+    added_plan=$(PGHOST=plan.invalid PGDATABASE=plan bash "$workdir/split-apply.sh" plan "$schema_through")
+    while read -r _ kind version script steps; do
+        [[ "$kind" == plan ]] || continue
+        added_versions+="${added_versions:+ }$version"
+        added_migration[$version]=$script
+        added_steps[$version]=$steps
+    done <<<"$added_plan"
+    [[ "$(migrator -c "SELECT coalesce(string_agg(version, ' ' ORDER BY installed_rank), '')
+        FROM public.flyway_schema_history WHERE success AND version ~ '^[0-9]+$' AND version::int > 149")" == "$added_versions" ]]
+fi
+added_rollback() {
+    [[ "$(sed -n 3p "$workdir/verify-v$1.sql")" == '-- split-rollback: yes' ]]
+}
+run_added_steps() {
+    local step
+    for step in ${added_steps[$1]}; do
+        [[ "$step" == none ]] || migrator < "$workdir/$step-v$1.sql"
+    done
+}
+for version in $added_versions; do
+    expect_sql t migrator < "$workdir/verify-v$version.sql"
+done
 import_bundle_items=8
 expect_import_bundle() {
     local broken=${1:-} rows
@@ -1789,6 +1815,12 @@ import_absent="SELECT NOT EXISTS (
     AND NOT EXISTS (SELECT FROM pg_constraint
         WHERE conname IN ('export_job_status_check', 'notification_notification_type_check')
           AND pg_get_constraintdef(oid) ~ 'CANCELLED|EXPORT_SCHEDULE')"
+for version in $(tr ' ' '\n' <<<"$added_versions" | sort -rn); do
+    if added_rollback "$version"; then
+        migrator < "$workdir/rollback-v$version.sql"
+        expect_sql f migrator < "$workdir/verify-v$version.sql"
+    fi
+done
 for version in $(tr ' ' '\n' <<<"$import_tail" | sort -rn); do
     if [[ "$version" != 143 ]]; then
         expect_tail_refusal "$version" "${import_guard[$version]}" < <(import_probe "$version")
@@ -2090,6 +2122,29 @@ done
 if [[ "$import_tail" == *145 ]]; then
     expect_import_bundle
 fi
+for version in $added_versions; do
+    if ! added_rollback "$version"; then
+        expect_sql t migrator < "$workdir/verify-v$version.sql"
+        echo "ROLLBACK_SKIP V$version states that it has no reversal"
+        continue
+    fi
+    added_sql="$workdir/../../src/main/resources/db/migration/${added_migration[$version]}"
+    if { echo 'BEGIN;'; cat "$added_sql"; echo 'SELECT 1 / 0;'; echo 'COMMIT;'; } | migrator; then
+        echo "V$version unexpected success with injected migration error" >&2
+        exit 1
+    fi
+    expect_sql f migrator < "$workdir/verify-v$version.sql"
+    {
+        echo 'BEGIN;'
+        echo "SET LOCAL sairo.defer_customer_phone_pair_backfill = 'on';"
+        cat "$added_sql"
+        echo 'COMMIT;'
+    } | migrator
+    run_added_steps "$version"
+    run_added_steps "$version"
+    expect_sql t migrator < "$workdir/verify-v$version.sql"
+    echo "ROLLBACK_PASS V$version isolated reversal and reapplication"
+done
 
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \
@@ -2176,7 +2231,7 @@ fi
 if [[ "$v132_installed" == 1 ]]; then
     expect_sql t restore_sql < "$workdir/verify-v132.sql"
 fi
-for version in $property_tail $import_tail $edit_version $count_version $service_version; do
+for version in $property_tail $import_tail $edit_version $count_version $service_version $added_versions; do
     expect_sql t restore_sql < "$workdir/verify-v$version.sql"
 done
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"

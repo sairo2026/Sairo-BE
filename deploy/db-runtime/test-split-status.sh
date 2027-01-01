@@ -1,13 +1,26 @@
 #!/usr/bin/env bash
 # Exercise failure handling without a database. Fail if apply gets as far as writing grants.
 set -euo pipefail
-workdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+workdir=$(mktemp -d)
+trap 'rm -rf -- "$workdir"' EXIT
+cp "$source_dir"/*.sql "$source_dir"/split-apply.sh "$workdir"/
+for file in "$workdir"/*-v*.sql; do
+    [[ "${file##*/}" =~ -v([0-9]+) ]]
+    if (( 10#${BASH_REMATCH[1]} > 149 )); then rm -- "$file"; fi
+done
 export PGHOST=invalid.invalid PGDATABASE=boundary_test SAIRO_PSQL=local
 export SAIRO_DB_MIGRATOR_USER=isolated SAIRO_DB_MIGRATOR_PASSWORD=isolated
 psql() {
     local statement
     IFS= read -r -d '' statement || :
     case "$statement" in
+        *'-- split-migration: V'*)
+            statement=${statement#*'-- split-migration: V'}
+            [[ "$mock_added_bad" == "${statement%%__*}" ]] && echo f || echo t ;;
+        *'-- step of added '*)
+            statement=${statement#*'-- step of added '}
+            echo "${statement%%$'\n'*}" >> "$mock_steps" ;;
         *'max(version::int)'*) echo "$mock_info"; return "$mock_info_rc" ;;
         *"version = '129'"*) echo "$mock_history"; return "$mock_history_rc" ;;
         *'internal_test_office_application'*) echo "$mock_acl"; return "$mock_acl_rc" ;;
@@ -35,6 +48,7 @@ export mock_property=t mock_property_rc=0 mock_import=t mock_import_rc=0
 export mock_edit=t mock_edit_rc=0 mock_period=t mock_period_rc=0
 export mock_count=t mock_count_rc=0
 export mock_service_end=t mock_service_end_rc=0
+export mock_added="" mock_added_bad="" mock_steps="$workdir/steps"
 trials=0
 trial() {
     local expected=$2 output actual
@@ -61,6 +75,11 @@ trial() {
     if [[ "$mock_history" =~ ^([0-9][|]){20}[0-9][|][0-9]+$ ]]; then
         local v148="${mock_history%|*|*}"
         mock_history="$v148|0|${mock_history#"$v148"|}"
+    fi
+    if [[ "$mock_history" == *$'\n'* ]]; then
+        mock_history="${mock_history/$'\n'/|$mock_added$'\n'}"
+    elif [[ -n "$mock_history" ]]; then
+        mock_history+="|$mock_added"
     fi
     trials=$((trials + 1))
     if output=$(bash "$workdir/split-apply.sh" "$mock_mode" 2>&1); then
@@ -227,4 +246,98 @@ for mode in apply verify rollback; do
     trial "$mode" failed "0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|0|150" 0 t 0
     trial "$mode" failed "$history" 3 t 0
 done
+base="$history"
+add_version() {
+    local number=$1 steps=$2 rollback=$3 step
+    printf -- '-- split-migration: V%s__isolated_case.sql\n-- split-steps: %s\n-- split-rollback: %s\nSELECT 1;\n' \
+        "$number" "$steps" "$rollback" > "$workdir/verify-v$number.sql"
+    for step in $steps; do
+        [[ "$step" == none ]] || printf -- '-- step of added %s %s\nSELECT 1;\n' "$step" "$number" > "$workdir/$step-v$number.sql"
+    done
+}
+plan() {
+    trials=$((trials + 1))
+    local expected=$1 actual=ok
+    shift
+    bash "$workdir/split-apply.sh" plan "$@" >/dev/null 2>&1 || actual=failed
+    if [[ "$actual" != "$expected" ]]; then
+        echo "Unexpected plan result for $*" >&2
+        exit 1
+    fi
+}
+plan ok 149
+plan failed 150
+plan failed
+add_version 150 none none
+add_version 152 'apply build' yes
+add_version 1000 'backfill reconcile' yes
+plan ok 1000
+plan failed 152
+v150='150:V150__isolated_case.sql' v152='152:V152__isolated_case.sql' v1000='1000:V1000__isolated_case.sql'
+for mock_added in "$v150" "$v150,$v152" "$v150,$v152,$v1000"; do
+    trial verify ok "$base" 0 t 0
+    trial rollback failed "$base" 0 t 0
+    mock_service_end=f trial verify failed "$base" 0 t 0
+    mock_added_bad=150 trial verify failed "$base" 0 t 0
+done
+mock_added_bad=1000 trial verify failed "$base" 0 t 0
+for mode in apply verify rollback; do
+    for mock_added in "$v152" "$v1000" "$v150,$v1000" "$v152,$v150" "$v150,$v150" "$v150,$v152,$v152" \
+        "150:V150__another_name.sql" "150:" "$v150,151:V151__isolated_case.sql" "$v150,$v152,$v1000,1001:V1001__x.sql" \
+        "$v150," "unexpected"; do
+        trial "$mode" failed "$base" 0 t 0
+    done
+    mock_added="$v150"
+    trial "$mode" failed "0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|0|0|148" 0 t 0
+    trial "$mode" failed "0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|149" 0 t 0
+    trial "$mode" failed "$base" 3 t 0
+done
+broken() {
+    local mode
+    plan failed 1000
+    for mode in apply verify; do
+        mock_added="$v150,$v152,$v1000" trial "$mode" failed "$base" 0 t 0
+    done
+    add_version 150 none none
+    add_version 152 'apply build' yes
+}
+mv "$workdir/apply-v152.sql" "$workdir/kept"; broken; rm "$workdir/kept"
+: > "$workdir/build-v152.sql"; broken
+mv "$workdir/verify-v152.sql" "$workdir/kept"; broken; rm "$workdir/kept"
+sed -i 1d "$workdir/verify-v152.sql"; broken
+sed -i 2d "$workdir/verify-v152.sql"; broken
+sed -i 3d "$workdir/verify-v152.sql"; broken
+sed -i '1s/V152/V151/' "$workdir/verify-v152.sql"; broken
+sed -i '2s/apply build/apply/' "$workdir/verify-v152.sql"; broken
+sed -i '2s/apply build/apply build apply/' "$workdir/verify-v152.sql"; broken
+sed -i '2s/apply build/apply build grant/' "$workdir/verify-v152.sql"; broken
+sed -i '3s/yes/later/' "$workdir/verify-v152.sql"; broken
+touch "$workdir/reconcile-v150.sql"; broken; rm "$workdir/reconcile-v150.sql"
+touch "$workdir/rollback-v150.sql"; broken; rm "$workdir/rollback-v150.sql"
+touch "$workdir/verify-v152-index.sql"; broken; rm "$workdir/verify-v152-index.sql"
+touch "$workdir/grant-v152.sql"; broken; rm "$workdir/grant-v152.sql"
+for unused in 155 164; do add_version "$unused" none none; broken; rm "$workdir/verify-v$unused.sql"; done
+plan ok 1000
+
+psql() {
+    local statement
+    IFS= read -r -d '' statement || :
+    case "$statement" in
+        *'-- step of added '*)
+            statement=${statement#*'-- step of added '}
+            echo "${statement%%$'\n'*}" >> "$mock_steps" ;;
+        *'-- split-migration: V'*) echo t ;;
+        *'max(version::int)'*) echo "$mock_info" ;;
+        *"version = '129'"*) echo "$mock_history" ;;
+        '') echo "sairo-split-grants-through=$mock_marker" ;;
+        *) echo t ;;
+    esac
+}
+export -f psql
+export mock_marker=152 mock_history="$base|$v150,$v152" mock_info='152|3|1|1|1|1|1|1|1|1|1'
+if ! output=$(bash "$workdir/split-apply.sh" apply 2>&1 </dev/null) || [[ "$output" != *'grants applied through V152'* ]]; then
+    echo "The added grant scripts were not applied: $output" >&2
+    exit 1
+fi
+[[ "$(cat "$mock_steps")" == $'apply 152\nbuild 152' ]]
 echo "SPLIT_PASS migration history and grant verification fail closed ($trials checks)"

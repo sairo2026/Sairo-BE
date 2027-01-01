@@ -1,11 +1,25 @@
 name: Isolated APP and OPS cutover tests
 on:
   push:
-    branches: ["work-1229/verify-switch-1231", "work-0103/be-expanded"]
+    branches: ["work-1229/verify-switch-1231", "work-0103/be-expanded", "work-0101/deploy-port"]
 permissions:
   contents: read
 jobs:
-  checks:
+  deploy-script:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - env:
+          DEPLOY_TEST_PART: ${{ matrix.part }}/6
+        run: python3 -B deploy/scripts/tests/test_deploy_script.py
+  units:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -13,9 +27,31 @@ jobs:
         with:
           persist-credentials: false
       - run: shellcheck deploy/deploy.sh
-      - run: python3 -B deploy/scripts/tests/test_change_window.py
-      - run: bash deploy/scripts/tests/test_rebuild_package.sh
-      - run: python3 -B deploy/scripts/tests/test_verify_candidate.py
+      - if: always()
+        run: shellcheck -S warning deploy/db-runtime/split-apply.sh deploy/scripts/*.sh
+      - if: always()
+        run: python3 -B deploy/scripts/tests/test_change_window.py
+      - if: always()
+        run: python3 -B deploy/scripts/tests/test_verify_candidate.py
+      - if: always()
+        run: python3 -B deploy/scripts/tests/test_verify_rollback.py
+      - if: always()
+        run: bash deploy/scripts/tests/test_rebuild_package.sh
+  grants:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: bash deploy/db-runtime/test-split-status.sh
+  handoff:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - name: Isolated nginx reload and rollback
         run: |
           set -euo pipefail
@@ -28,6 +64,5 @@ jobs:
           fi
           python3 -B deploy/scripts/tests/test_nginx_handoff.py
       - name: Isolated transaction and payment guard
+        if: always()
         run: bash deploy/scripts/tests/test_work_hold.sh
-      - if: always()
-        run: python3 -B deploy/scripts/tests/test_deploy_script.py

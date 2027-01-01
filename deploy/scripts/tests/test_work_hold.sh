@@ -39,7 +39,8 @@ SQL
 start_job="SET lock_timeout = '2s'; INSERT INTO public.shedlock (name, lock_until, locked_at, locked_by)
     VALUES ('hold-probe', timezone('utc', now()) + interval '1 minute', timezone('utc', now()), 'hold-host')"
 
-for name in work_query running_work stop_without_new_jobs billing_cycle_state payment_switch_ready; do
+for name in sending_payments work_query running_work longer_wait port_can_stop stop_without_new_jobs billing_cycle_state \
+    payment_switch_ready wait_for_connections wait_for_exports; do
     definition=$(sed -n "/^${name}() {\$/,/^}\$/p" "$deploy_script" | tr -d '\r')
     [[ -n $definition ]]
     eval "$definition"
@@ -49,6 +50,9 @@ SPLIT_MIGRATOR_PASSWORD=isolated-migrator
 db_split_query() { as_role "$1" "$2" -f -; }
 OPEN_TRANSACTION_SECONDS=3
 WAIT_QUERY_LIMIT_SECONDS=30
+PAYMENT_SWITCH_WAIT_SECONDS=0
+CONNECTION_WAIT_SECONDS=0
+EXPORT_WAIT_SECONDS=0
 IDLE_WORK="imports:0;locks:0;charges:0"
 stops=0
 blocked=0
@@ -87,21 +91,70 @@ stop_without_new_jobs paying-service "'hold-host'" || outcome=$?
 [[ $outcome == 1 && $stops == 1 ]]
 as_role boundary_migrator isolated-migrator -c "DELETE FROM public.system_job_run"
 payment_switch_ready
-for state in PROCESSING VERIFYING; do
-    as_role boundary_migrator isolated-migrator -c "INSERT INTO public.billing_invoice VALUES ('$state')"
-    if payment_switch_ready; then exit 1; fi
+expect_sending() {
+    if payment_switch_ready; then
+        echo "a payment being sent did not stop the switch: $1" >&2
+        exit 1
+    fi
     [[ $(running_work "'hold-host'") == "imports:0;locks:0;charges:1" ]]
-    as_role boundary_migrator isolated-migrator -c "DELETE FROM public.billing_invoice"
-    as_role boundary_migrator isolated-migrator -c "INSERT INTO public.billing_charge_attempt VALUES ('$state',now()-interval '1 day')"
-    if payment_switch_ready; then exit 1; fi
-    [[ $(running_work "'hold-host'") == "imports:0;locks:0;charges:1" ]]
-    as_role boundary_migrator isolated-migrator -c "DELETE FROM public.billing_charge_attempt"
-done
-as_role boundary_migrator isolated-migrator -c "INSERT INTO public.refund_request VALUES ('PROCESSING',now()-interval '3 hours')"
-if payment_switch_ready; then exit 1; fi
-[[ $(running_work "'hold-host'") == "imports:0;locks:0;charges:1" ]]
-as_role boundary_migrator isolated-migrator -c "DELETE FROM public.refund_request"
-payment_switch_ready
+    outcome=0
+    stop_without_new_jobs paying-service "'hold-host'" || outcome=$?
+    [[ $outcome == 1 && $stops == 1 ]]
+}
+expect_settled() {
+    payment_switch_ready
+    [[ $(running_work "'hold-host'") == "$IDLE_WORK" ]]
+}
+change() { as_role boundary_migrator isolated-migrator -c "$1"; }
+change "INSERT INTO public.billing_charge_attempt VALUES ('PROCESSING', now() - interval '4 minutes')"
+expect_sending 'charge attempt just recorded'
+change "UPDATE public.billing_charge_attempt SET attempted_at = now() - interval '6 minutes'"
+expect_settled
+change "UPDATE public.billing_charge_attempt SET result = 'VERIFYING', attempted_at = now()"
+expect_settled
+change "INSERT INTO public.billing_invoice VALUES ('VERIFYING'), ('PROCESSING')"
+expect_settled
+change "INSERT INTO public.refund_request VALUES ('VERIFYING', now())"
+expect_settled
+change "INSERT INTO public.refund_request VALUES ('PROCESSING', now() - interval '4 minutes')"
+expect_sending 'refund just requested'
+change "UPDATE public.refund_request SET pg_requested_at = now() - interval '3 hours'"
+expect_settled
+change "DELETE FROM public.refund_request; DELETE FROM public.billing_invoice; DELETE FROM public.billing_charge_attempt"
+docker --context default compose -p "$project" -f "$compose_file" exec -T -e PGPASSWORD=isolated-operator \
+    -e PGAPPNAME=sairo-payment-send-lock db psql -X -qAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -d boundary_test \
+    -U sairo_operator_runtime -c "SELECT pg_advisory_lock_shared(4242)" -c "SELECT pg_sleep(45)" >/dev/null &
+sender=$!
+sleep 4
+expect_sending 'payment send lock held by another role'
+wait "$sender"
+expect_settled
+as_role sairo_operator_runtime isolated-operator -c "SELECT pg_advisory_lock_shared(4242)" -c "SELECT pg_sleep(8)" >/dev/null &
+sender=$!
+sleep 3
+expect_settled
+wait "$sender"
+
+change "CREATE TABLE public.export_job (status text, created_at timestamptz)"
+wait_for_exports
+change "INSERT INTO public.export_job VALUES ('COMPLETED', now()), ('FAILED', now())"
+wait_for_exports
+change "INSERT INTO public.export_job VALUES ('PENDING', now() - interval '3 minutes')"
+if wait_for_exports; then exit 1; fi
+change "DROP TABLE public.export_job"
+if wait_for_exports; then exit 1; fi
+
+as_role boundary_admin isolated-admin -c "ALTER ROLE sairo_operator_runtime CONNECTION LIMIT 3"
+wait_for_connections sairo_operator_runtime 3
+as_role sairo_operator_runtime isolated-operator -c "SELECT pg_sleep(12)" >/dev/null &
+sender=$!
+sleep 3
+wait_for_connections sairo_operator_runtime 2
+if wait_for_connections sairo_operator_runtime 3; then exit 1; fi
+wait "$sender"
+as_role boundary_admin isolated-admin -c "ALTER ROLE sairo_operator_runtime CONNECTION LIMIT -1"
+wait_for_connections sairo_operator_runtime 4
+if wait_for_connections sairo_missing_runtime 1; then exit 1; fi
 [[ $(billing_cycle_state) == "billing-cycle:idle" ]]
 for sample in "10 minutes|20 minutes|billing-cycle:running:1200" "31 minutes|-1 minutes|billing-cycle:overrun" \
     "10 minutes|-9 minutes|billing-cycle:idle" "180 minutes|-150 minutes|billing-cycle:idle"; do
