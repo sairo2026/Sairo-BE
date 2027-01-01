@@ -231,7 +231,7 @@ class GoogleSheetImportServiceTest {
     assertRefused(service(17_000), 1, ErrorCode.GOOGLE_SHEET_UNAVAILABLE);
 
     assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(12));
-    assertThat(google.revoked()).isEqualTo(1);
+    assertThat(google.revoked()).isZero();
   }
 
   @ParameterizedTest
@@ -257,16 +257,15 @@ class GoogleSheetImportServiceTest {
   }
 
   @Test
-  void 구글_연결이_끊겨도_실행권이_있으면_철회를_한_번_시도하고_읽기_오류를_돌려준다() {
+  void 구글_연결이_끊기면_다시_할_수_있게_권한을_남기고_읽기_오류를_돌려준다() {
     google.beforeExport(
         () -> {
           throw new IOException("dropped");
         });
-    google.revoke(FakeGoogle.Answer.json(503, ""));
 
     assertRefused(service(40_000), 1, ErrorCode.GOOGLE_SHEET_UNAVAILABLE);
 
-    assertThat(google.revoked()).isEqualTo(1);
+    assertThat(google.revoked()).isZero();
     assertThat(lanes).isEmpty();
   }
 

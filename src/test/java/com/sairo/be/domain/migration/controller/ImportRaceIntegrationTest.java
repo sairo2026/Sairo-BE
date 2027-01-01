@@ -49,6 +49,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
@@ -309,6 +311,159 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
                 first,
                 second))
         .containsExactly("SKIPPED DUPLICATE_EXISTING", "SUCCEEDED");
+  }
+
+  @Test
+  void 실패한_줄을_다시_저장한_뒤_응답만_실패하면_성공을_실패로_덮어쓰지_않는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long batch = readyPropertyBatch(cookie, "R-1,다시처리,가상로 1,,,,,");
+    AtomicInteger started = new AtomicInteger();
+    PropertyManagerLinker target = AopTestUtils.getUltimateTargetObject(linker);
+    doAnswer(
+            invocation -> {
+              if (started.incrementAndGet() == 1) {
+                throw new QueryTimeoutException("시험용 저장 실패");
+              }
+              TransactionSynchronizationManager.registerSynchronization(
+                  new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                      throw new DataAccessResourceFailureException("시험용 응답 유실");
+                    }
+                  });
+              return invocation.callRealMethod();
+            })
+        .when(target)
+        .requireUnchanged(anyLong(), any());
+    executeBatch(cookie, batch);
+    assertThat(rowResults(batch)).containsExactly("FAILED");
+
+    mockMvc
+        .perform(jsonPostAs("/api/import-batches/" + batch + "/retry-failed", "", cookie))
+        .andExpect(status().isOk());
+
+    assertThat(started).hasValue(2);
+    assertThat(count("property")).isEqualTo(1);
+    assertThat(rowResults(batch)).containsExactly("SUCCEEDED");
+    assertThat(detail(cookie, batch).get("counts").get("failed").asInt()).isZero();
+  }
+
+  private List<String> rowResults(long batch) {
+    return jdbcTemplate.queryForList(
+        "SELECT concat_ws(' ', result, skip_reason) FROM import_row_result WHERE batch_id = ?"
+            + " ORDER BY source_row_number",
+        String.class,
+        batch);
+  }
+
+  @Test
+  void 실행_중인_묶음의_원본_대조도_이미_실패한_줄을_0건으로_보이지_않는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long batch = readyCustomerBatch(cookie, "C-1,,,,", "C-2,가람,,,");
+    List<String> seen = new ArrayList<>();
+    PropertyManagerLinker target = AopTestUtils.getUltimateTargetObject(linker);
+    doAnswer(
+            invocation -> {
+              seen.add(
+                  CompletableFuture.supplyAsync(
+                          () -> {
+                            try {
+                              JsonNode report =
+                                  AuthFlowSupport.json(
+                                      mockMvc
+                                          .perform(
+                                              authedGet(
+                                                  "/api/import-batches/"
+                                                      + batch
+                                                      + "/reconciliation",
+                                                  cookie))
+                                          .andExpect(status().isOk())
+                                          .andReturn());
+                              return report.get("executed")
+                                  + " "
+                                  + report.get("matched")
+                                  + " "
+                                  + report.get("rows").get("failed")
+                                  + " "
+                                  + report.get("rows").get("unprocessed");
+                            } catch (Exception exception) {
+                              throw new IllegalStateException(exception);
+                            }
+                          })
+                      .join());
+              return invocation.callRealMethod();
+            })
+        .when(target)
+        .requireUnchanged(anyLong(), any());
+
+    executeBatch(cookie, batch);
+
+    assertThat(seen).containsExactly("false false 1 1");
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {1, 8})
+  void 원본_번호가_없는_같은_고객을_두_묶음이_동시에_가져와도_한_번만_만든다(int rows) throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    String[] lines = new String[rows];
+    for (int index = 0; index < rows; index++) {
+      lines[index] = ",합성고객" + index + ",010-0000-100" + index + ",,";
+    }
+    long first = readyCustomerBatch(cookie, lines);
+    long second = readyCustomerBatch(cookie, lines);
+    AtomicInteger started = new AtomicInteger();
+    PropertyManagerLinker target = AopTestUtils.getUltimateTargetObject(linker);
+    doAnswer(
+            invocation -> {
+              if (started.incrementAndGet() == 1) {
+                CompletableFuture.runAsync(() -> execute(cookie, second)).join();
+              }
+              return invocation.callRealMethod();
+            })
+        .when(target)
+        .requireUnchanged(anyLong(), any());
+
+    executeBatch(cookie, first);
+
+    assertThat(count("customer")).isEqualTo(rows);
+    assertThat(rowResults(second)).hasSize(rows).containsOnly("SUCCEEDED");
+    assertThat(rowResults(first)).hasSize(rows).containsOnly("SKIPPED DUPLICATE_EXISTING");
+  }
+
+  @Test
+  void 중복으로_본_고객이_그_사이_취소로_지워졌으면_건너뛰지_않고_저장한다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long earlier = readyCustomerBatch(cookie, "C-1,가람,,,");
+    executeBatch(cookie, earlier);
+    long batch = readyCustomerBatch(cookie, "C-2,나래,,,", "C-1,가람,,,");
+    AtomicInteger started = new AtomicInteger();
+    PropertyManagerLinker target = AopTestUtils.getUltimateTargetObject(linker);
+    doAnswer(
+            invocation -> {
+              if (started.incrementAndGet() == 1) {
+                CompletableFuture.runAsync(() -> cancel(cookie, earlier)).join();
+              }
+              return invocation.callRealMethod();
+            })
+        .when(target)
+        .requireUnchanged(anyLong(), any());
+
+    executeBatch(cookie, batch);
+
+    assertThat(batchStatus(earlier)).isEqualTo("CANCELLED");
+    assertThat(rowResults(batch)).containsExactly("SUCCEEDED", "SUCCEEDED");
+    assertThat(jdbcTemplate.queryForList("SELECT name FROM customer ORDER BY name", String.class))
+        .containsExactly("가람", "나래");
+  }
+
+  private void cancel(Cookie cookie, long batch) {
+    try {
+      mockMvc
+          .perform(jsonPostAs("/api/import-batches/" + batch + "/cancel", "", cookie))
+          .andExpect(status().isOk());
+    } catch (Exception exception) {
+      throw new IllegalStateException(exception);
+    }
   }
 
   private void execute(Cookie cookie, long batch) {
