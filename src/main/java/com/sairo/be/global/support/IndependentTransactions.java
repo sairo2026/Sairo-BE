@@ -68,6 +68,14 @@ public class IndependentTransactions implements DisposableBean {
     return transactions.execute(status -> work.apply(jdbcClient));
   }
 
+  public <T> T call(Duration lockWait, Function<JdbcClient, T> work) {
+    return call(
+        client -> {
+          AdvisoryLock.limitWait(client, lockWait);
+          return work.apply(client);
+        });
+  }
+
   /** 반환값이 없는 {@link #call}이다. */
   public void run(Consumer<JdbcClient> work) {
     call(

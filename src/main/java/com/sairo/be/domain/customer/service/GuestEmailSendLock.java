@@ -1,7 +1,7 @@
 package com.sairo.be.domain.customer.service;
 
 import com.sairo.be.global.support.AdvisoryLock;
-import java.time.Duration;
+import java.util.function.Supplier;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -9,16 +9,14 @@ import org.springframework.stereotype.Component;
 @Component
 public class GuestEmailSendLock {
 
-  private static final Duration MAX_WAIT = Duration.ofSeconds(1);
-
   private final AdvisoryLock advisoryLock;
 
   public GuestEmailSendLock(AdvisoryLock advisoryLock) {
     this.advisoryLock = advisoryLock;
   }
 
-  public void limitWait() {
-    advisoryLock.limitWaitForTransaction(MAX_WAIT);
+  public <T> T withShortWait(Supplier<T> work, Supplier<? extends RuntimeException> waitedTooLong) {
+    return advisoryLock.withShortWait(work, waitedTooLong);
   }
 
   public boolean tryHoldToStartSending(Long officeId) {
