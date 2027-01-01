@@ -14,6 +14,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Collectors;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -87,17 +88,10 @@ class HomeVisitPageIntegrationTest extends VisitOutcomeTestBase {
 
               for (String sequential : List.of("on", "off")) {
                 jdbcTemplate.execute("SET LOCAL enable_seqscan = " + sequential);
-                boolean indexed = sequential.equals("off");
                 assertThat(explained.scheduledVisits(office, null, from, to, PAGE)).hasSize(PAGE);
-                assertPage(
-                    explaining.plan,
-                    List.of("property", "customer"),
-                    indexed ? List.of("property", "customer") : List.of("customer"));
+                assertPage(explaining.plan, List.of("property", "customer"));
                 assertThat(explained.calendarVisits(office, null, from, to, PAGE, 0)).hasSize(PAGE);
-                assertPage(
-                    explaining.plan,
-                    List.of("property"),
-                    indexed ? List.of("property") : List.of());
+                assertPage(explaining.plan, List.of("property"));
               }
             });
   }
@@ -126,7 +120,7 @@ class HomeVisitPageIntegrationTest extends VisitOutcomeTestBase {
               jdbcTemplate.execute("ANALYZE visit_schedule_item");
               assertThat(explained.scheduledVisits(office, null, from, to, PAGE)).hasSize(PAGE);
               assertThat(scannedVisits(explaining.plan))
-                  .as(explaining.plan)
+                  .as(scans(explaining.plan))
                   .isBetween((double) EXCLUDED, (double) EXCLUDED + 2 * PAGE);
 
               jdbcTemplate.update(
@@ -134,9 +128,25 @@ class HomeVisitPageIntegrationTest extends VisitOutcomeTestBase {
               jdbcTemplate.execute("ANALYZE visit_schedule_item");
               assertThat(explained.calendarVisits(office, null, from, to, PAGE, 0)).hasSize(PAGE);
               assertThat(scannedVisits(explaining.plan))
-                  .as(explaining.plan)
+                  .as(scans(explaining.plan))
                   .isLessThanOrEqualTo(EXCLUDED + 2 * PAGE);
             });
+  }
+
+  private String scans(String json) {
+    return nodes(objectMapper.readTree(json).get(0).get("Plan")).stream()
+        .filter(node -> node.has("Relation Name"))
+        .map(
+            node ->
+                "%s %s %s 읽은 행 %.0f, 반환 %.0f, 반복 %s"
+                    .formatted(
+                        text(node, "Relation Name"),
+                        text(node, "Node Type"),
+                        text(node, "Index Name"),
+                        scanned(node),
+                        rows(node),
+                        node.get("Actual Loops")))
+        .collect(Collectors.joining(" | "));
   }
 
   private double scannedVisits(String json) {
@@ -146,26 +156,26 @@ class HomeVisitPageIntegrationTest extends VisitOutcomeTestBase {
         .sum();
   }
 
-  private void assertPage(String json, List<String> named, List<String> counted) {
+  private void assertPage(String json, List<String> named) {
     JsonNode root = objectMapper.readTree(json).get(0).get("Plan");
     List<JsonNode> limits =
         nodes(root).stream().filter(node -> text(node, "Node Type").equals("Limit")).toList();
-    assertThat(limits).as(json).hasSize(1);
+    assertThat(limits).as(scans(json)).hasSize(1);
     JsonNode limit = limits.getFirst();
     assertThat(rows(limit)).isEqualTo(PAGE);
     List<JsonNode> chosen = nodes(limit);
     assertThat(chosen)
-        .as(json)
+        .as(scans(json))
         .noneMatch(node -> named.contains(text(node, "Relation Name")))
         .anyMatch(node -> text(node, "Relation Name").equals("visit_schedule_item"));
-    for (String table : counted) {
+    for (String table : named) {
       assertThat(nodes(root))
-          .as(json)
+          .as(scans(json))
           .filteredOn(node -> text(node, "Relation Name").equals(table))
           .isNotEmpty()
           .allSatisfy(node -> assertThat(scanned(node)).isLessThanOrEqualTo(PAGE));
     }
-    assertThat(scannedVisits(json)).as(json).isLessThanOrEqualTo(2 * PAGE);
+    assertThat(scannedVisits(json)).as(scans(json)).isLessThanOrEqualTo(2 * PAGE);
   }
 
   private static List<JsonNode> nodes(JsonNode node) {
@@ -229,6 +239,15 @@ class HomeVisitPageIntegrationTest extends VisitOutcomeTestBase {
         VISITS,
         fixture.coordinationId());
     jdbcTemplate.update(
+        "INSERT INTO property (office_id, category_id, name, address, occupancy_status,"
+            + " managing_membership_id, registration_stage) SELECT p.office_id, p.category_id,"
+            + " '계획 ' || g, '계획로 ' || g, p.occupancy_status, p.managing_membership_id,"
+            + " p.registration_stage FROM property p CROSS JOIN generate_series(1, ?) g"
+            + " WHERE p.id = (SELECT min(property_id) FROM visit_candidate_property"
+            + " WHERE coordination_id = ?)",
+        VISITS,
+        fixture.coordinationId());
+    jdbcTemplate.update(
         "INSERT INTO visit_coordination (office_id, customer_id, manager_membership_id, status,"
             + " period_start_date, period_end_date) SELECT vc.office_id, c.id,"
             + " vc.manager_membership_id, 'COORDINATABLE', vc.period_start_date, vc.period_end_date"
@@ -237,11 +256,11 @@ class HomeVisitPageIntegrationTest extends VisitOutcomeTestBase {
         fixture.coordinationId());
     jdbcTemplate.update(
         "INSERT INTO visit_candidate_property (coordination_id, office_id, property_id,"
-            + " property_office_id, sort_order) SELECT vc.id, vc.office_id, first.property_id,"
-            + " first.property_office_id, 1 FROM visit_coordination vc JOIN customer c"
-            + " ON c.id = vc.customer_id AND c.name LIKE '계획 %' CROSS JOIN (SELECT office_id,"
-            + " property_id, property_office_id FROM visit_candidate_property"
-            + " WHERE coordination_id = ? LIMIT 1) first WHERE vc.office_id = first.office_id",
+            + " property_office_id, sort_order) SELECT vc.id, vc.office_id, p.id, p.office_id, 1"
+            + " FROM visit_coordination vc JOIN customer c ON c.id = vc.customer_id"
+            + " AND c.name LIKE '계획 %' JOIN property p ON p.office_id = vc.office_id"
+            + " AND p.name = c.name WHERE vc.office_id = (SELECT office_id"
+            + " FROM visit_coordination WHERE id = ?)",
         fixture.coordinationId());
     jdbcTemplate.update(
         "INSERT INTO visit_schedule_item (coordination_id, office_id, candidate_property_id,"
