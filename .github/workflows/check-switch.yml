@@ -40,6 +40,8 @@ jobs:
       - if: always()
         run: python3 -B deploy/scripts/tests/test_grant_bundle.py
       - if: always()
+        run: python3 -B deploy/scripts/tests/test_image_files.py
+      - if: always()
         run: bash deploy/scripts/tests/test_rebuild_package.sh
   grants:
     runs-on: ubuntu-24.04

@@ -55,6 +55,7 @@ APPROVAL_END = dt.datetime(2027, 1, 3, 7, tzinfo=KST)
 
 
 MAX_ATTEMPTS = 3
+RUNNING = ("in_progress", "queued")
 API_TRIES = 6
 API_WAIT_SECONDS = 5
 
@@ -84,14 +85,15 @@ def current_run(env, api, workflow, pause):
             and int(attempt) <= MAX_ATTEMPTS and repo.lower() == "sairo2026/sairo-be"):
         raise ValueError("unexpected run")
     run = ask(api, f"actions/runs/{run_id}",
-              lambda run: run["status"] == "in_progress" and run["run_attempt"] == int(attempt), pause)
+              lambda run: run["status"] in RUNNING and run["run_attempt"] == int(attempt), pause)
     if not (
         str(run["id"]) == run_id and run["run_attempt"] == int(attempt)
-        and run["status"] == "in_progress" and run["event"] == "push"
+        and run["status"] in RUNNING and run["event"] == "push"
         and run["path"].split("@")[0] == f".github/workflows/{workflow}"
         and run["head_branch"] == env["GITHUB_REF"].removeprefix("refs/heads/")
         and run["head_sha"] == env["GITHUB_SHA"]
         and run["head_repository"]["full_name"].lower() == repo.lower()
+        and (attempt == "1" or run["triggering_actor"]["type"] == "User")
     ):
         raise ValueError("stale or different execution")
     return run

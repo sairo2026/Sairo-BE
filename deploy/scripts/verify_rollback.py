@@ -49,9 +49,13 @@ def lookup(result, revision):
     return verify(result, revision, json.loads(images[0]["imageManifest"])["config"]["digest"])
 
 
-if __name__ == "__main__":
-    if sys.argv[1:2] == ["lookup"]:
-        print(lookup(json.load(sys.stdin), sys.argv[2]))
-        sys.exit()
-    digest = verify(json.load(sys.stdin), *sys.argv[1:3])
+def main(arguments):
+    if arguments[:1] == ["lookup"]:
+        print(lookup(json.load(sys.stdin), arguments[1]))
+        return
+    digest = verify(json.load(sys.stdin), *arguments[:2])
     print(f"Verified rollback image {REVISION} digest {digest}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -1,3 +1,5 @@
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -138,6 +140,51 @@ class CompatRuntimeTests(unittest.TestCase):
         self.assertEqual((self.root / tool.PIN).read_text(encoding="utf-8"), made + "\n")
         with self.assertRaises(tool.Refused):
             tool.pin(self.root, self.server, self.candidate + "~1")
+
+    def test_publication_is_refused_until_the_reviewed_source_is_pinned(self):
+        source = Path(__file__).resolve().parents[3]
+        flow = (source / ".github/workflows/deploy.yml").read_text(encoding="utf-8")
+        package, publish = flow.split("\n  publish:\n")
+        self.assertIn("needs: package\n", publish.split("steps:")[0])
+        self.assertLess(package.index("- name: Pin the reviewed rollback source"),
+                        package.index("bash deploy/scripts/verify-runtime-sources.sh"))
+        self.assertIn('[[ "$(cat deploy/db-runtime/compat-runtime-sha)" == "$ROLLBACK_SHA" ]]', publish)
+        self.assertNotIn("continue-on-error", flow)
+        names = (".github/workflows/deploy.yml", "deploy/scripts/verify_rollback.py",
+                 "deploy/scripts/verify-runtime-sources.sh", "deploy/scripts/compat_runtime.py")
+        self.write({name: (source / name).read_text(encoding="utf-8") for name in names})
+        candidate = self.save()
+        made = tool.prepare(self.root, self.server, candidate, "rollback-source")
+        self.git("checkout", "-q", "-b", "other", self.server)
+        self.write({"src/main/java/App.java": "older\n"})
+        older = self.save()
+        other = tool.prepare(self.root, older, candidate, "other-source")
+        self.git("checkout", "-q", candidate)
+
+        def accepted(runtime, server=self.server):
+            tool.pin(self.root, server, runtime)
+            return self.publication(runtime)
+
+        self.assertTrue(accepted(made))
+        (self.root / tool.PIN).write_text(other + "\n", encoding="utf-8")
+        self.assertFalse(self.publication(other))
+        self.assertTrue(accepted(made))
+        text = (self.root / names[2]).read_text(encoding="utf-8")
+        (self.root / names[2]).write_text(text.replace(self.server, older), encoding="utf-8", newline="\n")
+        self.assertFalse(self.publication(made))
+
+    def publication(self, runtime):
+        flow = (self.root / ".github/workflows/deploy.yml").read_text(encoding="utf-8")
+        step = flow.split("- name: Pin the reviewed rollback source for split deployment")[1].split("\n\n")[0]
+        script = "\n".join(line[10:] for line in step.split("run: |\n")[1].splitlines())
+        shutil.rmtree(self.root / "runtime-app", ignore_errors=True)
+        self.git("worktree", "prune")
+        self.git("worktree", "add", "-q", "--detach", "runtime-app", runtime)
+        self.addCleanup(self.git, "worktree", "prune")
+        done = subprocess.run(
+            [shutil.which("bash"), "-c", script + "\nbash deploy/scripts/verify-runtime-sources.sh"], cwd=self.root,
+            env={**os.environ, "GITHUB_OUTPUT": str(self.root / "output")}, capture_output=True, text=True)
+        return done.returncode == 0
 
 
 if __name__ == "__main__":

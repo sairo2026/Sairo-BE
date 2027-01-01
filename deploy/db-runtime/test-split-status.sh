@@ -325,7 +325,9 @@ psql() {
     case "$statement" in
         *'-- step of added '*)
             statement=${statement#*'-- step of added '}
-            echo "${statement%%$'\n'*}" >> "$mock_steps" ;;
+            echo "${statement%%$'\n'*}" >> "$mock_steps"
+            [[ "$* " == *"SET lock_timeout = '3s' "* ]] || return 3
+            [[ "${statement%%$'\n'*}" != "$mock_failing" ]] || return 3 ;;
         *'-- split-migration: V'*) echo t ;;
         *'max(version::int)'*) echo "$mock_info" ;;
         *"version = '129'"*) echo "$mock_history" ;;
@@ -335,9 +337,39 @@ psql() {
 }
 export -f psql
 export mock_marker=152 mock_history="$base|$v150,$v152" mock_info='152|3|1|1|1|1|1|1|1|1|1'
+export mock_failing='build 152'
+if output=$(bash "$workdir/split-apply.sh" apply 2>&1 </dev/null) || [[ "$output" == *'grants applied'* ]]; then
+    echo "A failed added step was reported as applied: $output" >&2
+    exit 1
+fi
+[[ "$(cat "$mock_steps")" == $'apply 152\nbuild 152' ]]
+: > "$mock_steps"
+export mock_failing=''
 if ! output=$(bash "$workdir/split-apply.sh" apply 2>&1 </dev/null) || [[ "$output" != *'grants applied through V152'* ]]; then
     echo "The added grant scripts were not applied: $output" >&2
     exit 1
 fi
 [[ "$(cat "$mock_steps")" == $'apply 152\nbuild 152' ]]
+rm "$workdir"/*-v150.sql "$workdir"/*-v152.sql "$workdir"/*-v1000.sql
+every='' listed=''
+for number in 150 151 152 153 154 156 157 159 160 162 163 165 166 167; do
+    add_version "$number" 'apply build' yes
+    every+="apply $number"$'\n'"build $number"$'\n'
+    listed+="${listed:+,}$number:V${number}__isolated_case.sql"
+done
+plan ok 167
+plan failed 166
+[[ "$(bash "$workdir/split-apply.sh" plan 167 | grep -c ' apply build$')" == 14 ]]
+export mock_marker=167 mock_history="$base|$listed" mock_info='167|3|1|1|1|1|1|1|1|1|1'
+for failing in 'apply 150' 'build 166' 'apply 167'; do
+    : > "$mock_steps"
+    if mock_failing="$failing" bash "$workdir/split-apply.sh" apply >/dev/null 2>&1 </dev/null; then
+        echo "An interrupted grant step was reported as applied: $failing" >&2
+        exit 1
+    fi
+    [[ "$(tail -n 1 "$mock_steps")" == "$failing" ]]
+    : > "$mock_steps"
+    output=$(bash "$workdir/split-apply.sh" apply 2>&1 </dev/null)
+    [[ "$output" == *'grants applied through V167'* && "$(cat "$mock_steps")" == "${every%$'\n'}" ]]
+done
 echo "SPLIT_PASS migration history and grant verification fail closed ($trials checks)"

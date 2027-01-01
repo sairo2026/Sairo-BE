@@ -10,6 +10,7 @@ recipe="$(git show HEAD:Dockerfile | sed -E 's/^(LABEL agency\.sairo\.runtime-sc
 schema="$(git show HEAD:Dockerfile | sed -nE 's/^LABEL agency\.sairo\.runtime-schema-through="([1-9][0-9]{2})"$/\1/p')"
 latest="$(git ls-tree --name-only HEAD src/main/resources/db/migration/ | sed -nE 's#^.*/V([0-9]+)__.*\.sql$#\1#p' | sort -n | tail -n 1)"
 [[ -n "$schema" && "$schema" == "$latest" ]]
+python3 -B "$(dirname "$0")/check_grant_bundle.py" >&2
 [[ "$(git rev-parse HEAD:.dockerignore)" == 5bf54725aa50f6f78f92ecf32e287c635403c184 ]]
 jdk=eclipse-temurin:21.0.13.1_2-jdk@sha256:cc9c4fb30bc63de16c227ac3c69f237a10537449ed7ab29fae21c6441470f69c
 work="$(mktemp -d)"

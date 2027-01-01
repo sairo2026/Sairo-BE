@@ -80,6 +80,7 @@ class ReleaseWindowTests(unittest.TestCase):
         self.run = dict(id=123, run_attempt=1, status="in_progress", event="push",
                         head_branch="main", head_sha=self.sha,
                         path=".github/workflows/deploy.yml",
+                        triggering_actor=dict(type="User"),
                         head_repository=dict(full_name=self.repo), created_at="2026-12-31T15:00:00Z")
         self.commit = dict(sha=self.sha, parents=[dict(sha=self.base), dict(sha="3" * 40)])
 
@@ -132,10 +133,35 @@ class ReleaseWindowTests(unittest.TestCase):
             self.assertEqual(
                 self.check(env=dict(GITHUB_RUN_ATTEMPT=str(attempt)), run=dict(run_attempt=attempt)), self.created)
 
+    def test_a_run_with_a_waiting_job_is_still_the_current_run(self):
+        self.assertEqual(self.check(run=dict(status="queued")), self.created)
+        self.assertEqual(self.pauses, [])
+        for status in ("completed", "waiting", "requested", None):
+            with self.subTest(status=status), self.assertRaises(ValueError):
+                self.check(run=dict(status=status))
+
+    def test_only_a_person_can_start_a_rerun(self):
+        for attempt in (2, 3):
+            for actor in (dict(type="Bot"), dict(type="Organization")):
+                with self.subTest(attempt=attempt, actor=actor), self.assertRaises(ValueError):
+                    self.check(env=dict(GITHUB_RUN_ATTEMPT=str(attempt)),
+                               run=dict(run_attempt=attempt, triggering_actor=actor))
+        root = Path(__file__).resolve().parents[3]
+        automation = [*(root / ".github").rglob("*.yml"), *(root / "deploy").rglob("*.sh"),
+                      *(path for path in (root / "deploy").rglob("*.py") if path != Path(__file__).resolve())]
+        self.assertTrue(any(path.name == "deploy.yml" for path in automation))
+        for path in automation:
+            with self.subTest(path=path.name):
+                text = path.read_text(encoding="utf8")
+                self.assertNotRegex(text, r"run\s+rerun|/rerun|rerun-failed-jobs|actions:\s*write|write-all")
+        workflow = (root / ".github/workflows/deploy.yml").read_text(encoding="utf8")
+        triggers = workflow[workflow.index("\non:"):workflow.index("\npermissions:")]
+        self.assertEqual(triggers.split(), ["on:", "push:", "branches:", "-", "main"])
+
     def test_late_answers_from_github_do_not_refuse_a_normal_merge(self):
         self.assertEqual(self.check(listed=()), self.created)
         self.assertEqual(self.check(replies=dict(
-            run=[OSError("503"), dict(status="queued"), {}],
+            run=[OSError("503"), dict(status="completed"), {}],
             main=[dict(sha=self.base, parents=[]), OSError("timeout"), {}])), self.created)
         self.assertEqual(self.pauses, [5, 5, 5, 5])
         self.assertEqual(self.asked.count("actions/runs/123"), 3)

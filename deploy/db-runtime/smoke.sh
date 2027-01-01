@@ -956,10 +956,40 @@ added_rollback() {
 run_added_steps() {
     local step
     for step in ${added_steps[$1]}; do
-        [[ "$step" == none ]] || migrator < "$workdir/$step-v$1.sql"
+        [[ "$step" == none ]] || migrator < "$workdir/$step-v$1.sql" || return 1
     done
 }
+database_state() {
+    "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db pg_dump \
+        -h 127.0.0.1 -U boundary_admin -d boundary_test \
+        --exclude-table-data=public.shedlock --exclude-table-data=public.system_job_run |
+        grep -vE '^\\(un)?restrict ' | LC_ALL=C sort | sha256sum
+}
+same_when_repeated() {
+    local before after attempt
+    for ((attempt = 0; attempt < 3; attempt++)); do
+        before=$(database_state) || return 1
+        "$@" || return 1
+        after=$(database_state) || return 1
+        [[ "$before" != "$after" ]] || return 0
+    done
+    return 1
+}
+if [[ -n "$added_versions" ]]; then
+    migrator -c 'CREATE TABLE public.boundary_repeat_probe (id int)'
+    same_when_repeated migrator -c 'DELETE FROM public.boundary_repeat_probe WHERE id = 1'
+    if same_when_repeated migrator -c 'INSERT INTO public.boundary_repeat_probe VALUES (1)'; then
+        echo "A step that changes the result when repeated was not noticed" >&2
+        exit 1
+    fi
+    migrator -c 'DROP TABLE public.boundary_repeat_probe'
+fi
 for version in $added_versions; do
+    expect_sql t migrator < "$workdir/verify-v$version.sql"
+    if ! same_when_repeated run_added_steps "$version"; then
+        echo "The steps of V$version do not give the same result when repeated" >&2
+        exit 1
+    fi
     expect_sql t migrator < "$workdir/verify-v$version.sql"
 done
 import_bundle_items=8
@@ -1825,6 +1855,9 @@ for version in $(tr ' ' '\n' <<<"$added_versions" | sort -rn); do
         expect_sql f migrator < "$workdir/verify-v$version.sql"
     fi
 done
+if [[ -n "$added_versions" && "$import_tail" == *145 ]]; then
+    expect_sql t migrator < "$workdir/verify-v145.sql"
+fi
 for version in $(tr ' ' '\n' <<<"$import_tail" | sort -rn); do
     if [[ "$version" != 143 ]]; then
         expect_tail_refusal "$version" "${import_guard[$version]}" < <(import_probe "$version")
@@ -2149,6 +2182,11 @@ for version in $added_versions; do
     expect_sql t migrator < "$workdir/verify-v$version.sql"
     echo "ROLLBACK_PASS V$version isolated reversal and reapplication"
 done
+if [[ -n "$added_versions" && "$import_tail" == *145 ]]; then
+    expect_sql t migrator < "$workdir/verify-v145.sql"
+    expect_import_bundle
+    echo "ROLLBACK_PASS V145 matches again after every later version returned"
+fi
 
 restore_sql() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db psql \

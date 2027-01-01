@@ -23,8 +23,8 @@ mainSteps:
         - clock_local="$(date -u +%s)"
         - clock_skew=$((clock_remote - clock_local))
         - test "${clock_skew#-}" -le 60 || { echo "[ssm] refusing, the production change window clocks disagree" >&2; exit 1; }
-        - change_need=5400; last_verified=no; if [ "$(cat "${install_dir}/last-good-tag" 2>/dev/null)" = '{{ imageTag }}' ] && [ "$(cat "${install_dir}/last-good-verified" 2>/dev/null)" = '{{ imageTag }}' ]; then change_need=4200; last_verified=yes; fi
-        - for clock in "${clock_remote}" "${clock_local}"; do { test "$clock" -lt 1798927200 || test "$last_verified" = yes; } && test $((25200 - (clock + 32400) % 86400)) -ge "$change_need" || { echo "[ssm] refusing, production changes need $((change_need / 60)) minutes left between 00:00 and 07:00 KST and a release that has not expired" >&2; exit 1; }; done
+        - change_need=5400
+        - for clock in "${clock_remote}" "${clock_local}"; do test "$clock" -lt 1798927200 && test $((25200 - (clock + 32400) % 86400)) -ge "$change_need" || { echo "[ssm] refusing, production changes need $((change_need / 60)) minutes left between 00:00 and 07:00 KST and a release that has not expired" >&2; exit 1; }; done
         - deploy_temp="$(mktemp "${install_dir}/deploy.sh.XXXXXX")"
         - compose_temp="$(mktemp "${install_dir}/docker-compose.prod.yml.XXXXXX")"
         - cleanup() { rm -f "${deploy_temp}" "${compose_temp}"; }
@@ -47,8 +47,8 @@ mainSteps:
         - clock_local="$(date -u +%s)"
         - clock_skew=$((clock_remote - clock_local))
         - test "${clock_skew#-}" -le 60 || { echo "[ssm] refusing, the production change window clocks disagree" >&2; exit 1; }
-        - change_need=5400; last_verified=no; if [ "$(cat "${install_dir}/last-good-tag" 2>/dev/null)" = '{{ imageTag }}' ] && [ "$(cat "${install_dir}/last-good-verified" 2>/dev/null)" = '{{ imageTag }}' ]; then change_need=4200; last_verified=yes; fi
-        - for clock in "${clock_remote}" "${clock_local}"; do { test "$clock" -lt 1798927200 || test "$last_verified" = yes; } && test $((25200 - (clock + 32400) % 86400)) -ge "$change_need" || { echo "[ssm] refusing, production changes need $((change_need / 60)) minutes left between 00:00 and 07:00 KST and a release that has not expired" >&2; exit 1; }; done
+        - change_need=5400
+        - for clock in "${clock_remote}" "${clock_local}"; do test "$clock" -lt 1798927200 && test $((25200 - (clock + 32400) % 86400)) -ge "$change_need" || { echo "[ssm] refusing, production changes need $((change_need / 60)) minutes left between 00:00 and 07:00 KST and a release that has not expired" >&2; exit 1; }; done
         - mv -f "${deploy_temp}" "${install_dir}/deploy.sh"
         - mv -f "${compose_temp}" "${install_dir}/docker-compose.prod.yml"
         - trap - EXIT

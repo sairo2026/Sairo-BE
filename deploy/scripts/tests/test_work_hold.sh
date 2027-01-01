@@ -76,6 +76,20 @@ stop_service() {
 [[ $(running_work "'hold-host'") == "$IDLE_WORK" ]]
 stop_without_new_jobs held-service "'hold-host'"
 [[ $stops == 1 && $blocked == 5 ]]
+fixed=$(declare -f stop_without_new_jobs)
+mutated=${fixed/"NOT IN (session_user, 'rdsadmin')"/"NOT IN (current_user, 'rdsadmin')"}
+[[ $mutated != "$fixed" ]]
+eval "$mutated"
+for attempt in 1 2; do
+    outcome=0
+    stop_without_new_jobs own-session "'hold-host'" || outcome=$?
+    [[ $outcome == 1 && $stops == 1 ]]
+done
+eval "$fixed"
+stop_without_new_jobs held-again "'hold-host'"
+[[ $stops == 2 && $blocked == 10 ]]
+stops=1
+echo "STOP_REPRODUCED the former comparison counts its own session and never stops an instance"
 as_role sairo_operator_runtime isolated-operator -c "$start_job"
 outcome=0
 stop_without_new_jobs busy-service "'hold-host'" || outcome=$?
@@ -181,4 +195,25 @@ for statement in "SELECT 1" "LOCK TABLE public.refund_request IN ROW EXCLUSIVE M
     [[ $stops == 1 && $blocked == 5 ]]
     as_role boundary_migrator isolated-migrator -c "DELETE FROM public.shedlock WHERE name = 'hold-probe'"
 done
+definition=$(sed -n "/^psql_as() {\$/,/^}\$/p" "$root/deploy/db-runtime/split-apply.sh")
+[[ -n $definition ]]
+eval "$definition"
+psql() {
+    "${compose[@]}" exec -T -e PGPASSWORD="$PGPASSWORD" db psql -h 127.0.0.1 -d boundary_test -U "$PGUSER" "$@"
+}
+export SAIRO_PSQL=local
+as_role boundary_migrator isolated-migrator \
+    -c "BEGIN" -c "LOCK TABLE public.refund_request IN ACCESS SHARE MODE" -c "SELECT pg_sleep(15)" -c "COMMIT" >/dev/null &
+reader=$!
+sleep 4
+started=$SECONDS
+if answer=$(psql_as boundary_migrator isolated-migrator 2>&1 <<<"GRANT SELECT ON public.refund_request TO sairo_member_runtime; ALTER TABLE public.refund_request ADD COLUMN probe int;"); then
+    echo "a grant step waited behind a reader" >&2
+    exit 1
+fi
+[[ $answer == *"lock timeout"* ]]
+(( SECONDS - started < 9 ))
+wait "$reader"
+[[ $(psql_as boundary_migrator isolated-migrator <<<"SHOW lock_timeout") == 3s ]]
+[[ $(psql_as boundary_migrator isolated-migrator -v covered=149 <<<"SELECT :covered") == 149 ]]
 echo "JOB_HOLD_PASS no job, import, charge or refund can start while an instance is being stopped"

@@ -110,12 +110,12 @@ psql_as() {
   local user="$1" password="$2"
   shift 2
   if [ "${SAIRO_PSQL:-docker}" = "local" ]; then
-    PGUSER="${user}" PGPASSWORD="${password}" psql -X -qAt -v ON_ERROR_STOP=1 "$@" -f -
+    PGUSER="${user}" PGPASSWORD="${password}" psql -X -qAt -v ON_ERROR_STOP=1 -c "SET lock_timeout = '3s'" "$@" -f -
   else
     PGUSER="${user}" PGPASSWORD="${password}" docker run --rm -i \
       -e PGHOST -e PGPORT -e PGDATABASE -e PGUSER -e PGPASSWORD -e PGSSLMODE -e PGCONNECT_TIMEOUT \
       -e SAIRO_MEMBER_VERIFIER -e SAIRO_OPERATOR_VERIFIER \
-      "${DB_CHECK_IMAGE}" psql -X -qAt -v ON_ERROR_STOP=1 "$@" -f -
+      "${DB_CHECK_IMAGE}" psql -X -qAt -v ON_ERROR_STOP=1 -c "SET lock_timeout = '3s'" "$@" -f -
   fi
 }
 
