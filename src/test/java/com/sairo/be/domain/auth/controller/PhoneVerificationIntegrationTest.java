@@ -58,6 +58,8 @@ class PhoneVerificationIntegrationTest extends AuthIntegrationTestBase {
         .andExpect(jsonPath("$.maskedEmail").doesNotExist());
 
     assertThat(flow.lastSmsCode(PHONE)).matches("\\d{6}");
+    assertThat(smsSender.sent().getLast().body())
+        .containsPattern("입니다\\. \\d{2}:\\d{2}까지 입력해 주세요\\.$");
   }
 
   @Test

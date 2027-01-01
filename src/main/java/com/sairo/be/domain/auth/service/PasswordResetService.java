@@ -67,15 +67,18 @@ public class PasswordResetService {
 
   public PasswordResetLinkResponse requestReset(String rawEmail, String clientIp) {
     String email = EmailVerificationService.normalizeEmail(rawEmail);
-    rateLimiter.hit(AuthRateLimits.PASSWORD_RESET_IP, clientIp);
-    rateLimiter.hit(AuthRateLimits.PASSWORD_RESET_INTERVAL, email);
-    rateLimiter.hit(AuthRateLimits.PASSWORD_RESET_HOURLY, email);
-    backgroundTasks.run("password-reset-link", () -> sendResetLink(email));
-    return new PasswordResetLinkResponse(true);
+    try (AuthBackgroundTasks.Slot slot = backgroundTasks.reserve()) {
+      rateLimiter.hit(AuthRateLimits.PASSWORD_RESET_IP, clientIp);
+      rateLimiter.hit(AuthRateLimits.PASSWORD_RESET_INTERVAL, email);
+      rateLimiter.hit(AuthRateLimits.PASSWORD_RESET_HOURLY, email);
+      long latestId = tokenRepository.latestId();
+      slot.run("password-reset-link", () -> sendResetLink(email, latestId));
+      return new PasswordResetLinkResponse(true);
+    }
   }
 
-  private void sendResetLink(String email) {
-    Optional<String> token = tokenIssuer.issueToken(email);
+  private void sendResetLink(String email, long latestIdWhenRequested) {
+    Optional<String> token = tokenIssuer.issueToken(email, latestIdWhenRequested);
     if (token.isEmpty()) {
       return;
     }

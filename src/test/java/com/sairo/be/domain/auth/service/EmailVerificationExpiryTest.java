@@ -44,14 +44,19 @@ class EmailVerificationExpiryTest {
     requestLinkReadAfter(Duration.ofSeconds(2));
 
     verify(tokens).findByTokenHash(HmacSupport.sha256Hex(TOKEN));
-    verify(mail, never()).sendVerificationLink(anyString(), any(), anyString());
+    verify(mail, never()).sendVerificationLink(anyString(), any(), anyString(), any());
   }
 
   @Test
   void 조회한_뒤에도_남은_인증_링크는_보낸다() {
     requestLinkReadAfter(Duration.ZERO);
 
-    verify(mail).sendVerificationLink(EMAIL, EmailVerificationPurpose.SIGNUP, TOKEN);
+    verify(mail)
+        .sendVerificationLink(
+            EMAIL,
+            EmailVerificationPurpose.SIGNUP,
+            TOKEN,
+            ISSUED_AT.plus(EmailVerificationToken.VALIDITY));
   }
 
   private void requestLinkReadAfter(Duration delay) {
@@ -87,7 +92,7 @@ class EmailVerificationExpiryTest {
                 clock,
                 launch,
                 new AuthBackgroundTasks("sync"))
-            .send(null, EmailVerificationPurpose.SIGNUP, EMAIL);
+            .sendSignup(EMAIL, "127.0.0.1");
 
     assertThat(response.accepted()).isTrue();
   }

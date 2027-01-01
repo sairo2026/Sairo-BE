@@ -67,14 +67,31 @@ public final class RuntimeRoles {
   }
 
   public boolean verified(int version) throws Exception {
+    return verifiedAfter(version, "SELECT 1");
+  }
+
+  public boolean verifiedAfter(int version, String change) throws Exception {
     String[] steps =
         Files.readString(DEPLOYED.resolve("verify-v" + version + ".sql")).split(";\\s*\\n", 2);
     try (Connection connection = connect();
         var statement = connection.createStatement()) {
-      statement.execute(steps[0]);
-      try (var result = statement.executeQuery(steps[1])) {
-        return result.next() && result.getBoolean(1);
+      connection.setAutoCommit(false);
+      try {
+        statement.execute(change);
+        statement.execute(steps[0]);
+        try (var result = statement.executeQuery(steps[1])) {
+          return result.next() && result.getBoolean(1);
+        }
+      } finally {
+        connection.rollback();
       }
+    }
+  }
+
+  public void assertVerifyRejects(int version, List<String> changes) throws Exception {
+    assertThat(verified(version)).as("V%d", version).isTrue();
+    for (String change : changes) {
+      assertThat(verifiedAfter(version, change)).as(change).isFalse();
     }
   }
 

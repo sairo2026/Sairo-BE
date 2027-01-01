@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import com.sairo.be.domain.auth.service.AuthRateLimits;
@@ -46,7 +47,21 @@ class AccountDisclosureOpenSignupIntegrationTest extends AccountDisclosureTestBa
 
     assertSameWhileSendingIsBlocked(
         release, PHONE_VERIFICATION, phoneBody(REGISTERED_PHONE), phoneBody(UNKNOWN_PHONE), 202);
-    verify(sms, timeout(10_000).times(2)).send(any());
+    awaitQueuedTasks();
+    verify(sms, times(2)).send(any());
+  }
+
+  @Test
+  void 가입을_연_동안_보낼_자리가_없으면_같은_거절을_주고_자리가_나면_바로_다시_받는다() throws Exception {
+    saveEmailUser(REGISTERED, REGISTERED_PHONE);
+
+    assertRefusedAlikeUntilSlotsReturn(
+        EMAIL_VERIFICATION, emailBody(REGISTERED), emailBody(UNKNOWN), 202);
+    assertRefusedAlikeUntilSlotsReturn(
+        PHONE_VERIFICATION, phoneBody(REGISTERED_PHONE), phoneBody(UNKNOWN_PHONE), 202);
+
+    verify(mail, times(2)).send(any());
+    verify(sms, times(2)).send(any());
   }
 
   @Test

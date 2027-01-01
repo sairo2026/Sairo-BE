@@ -12,6 +12,8 @@ import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.RuntimeRoles;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,6 +26,7 @@ class LoginLinkRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
 
   private static final int MIGRATION = 157;
   private static final String TRIGGER = "clear_stale_login_link_time";
+  private static final String FUNCTION = "public.sairo_clear_stale_login_link_time()";
 
   @Autowired private PostgreSQLContainer postgres;
   @Autowired private DataSource dataSource;
@@ -41,19 +44,62 @@ class LoginLinkRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
-  void 검증_SQL은_열과_방아쇠와_권한이_맞을_때만_통과한다() throws Exception {
-    assertThat(roles.verified(MIGRATION)).isTrue();
-
-    roles.admin("ALTER TABLE public.app_user DISABLE TRIGGER " + TRIGGER);
-    try {
-      assertThat(roles.verified(MIGRATION)).isFalse();
-    } finally {
-      roles.admin("ALTER TABLE public.app_user ENABLE TRIGGER " + TRIGGER);
+  void 검증_SQL은_열과_제약과_방아쇠와_함수와_권한이_하나라도_다르면_거절한다() throws Exception {
+    List<String> changes = new ArrayList<>();
+    for (String role : List.of(RuntimeRoles.MEMBER, RuntimeRoles.OPERATOR)) {
+      for (String needed : List.of("SELECT", "INSERT", "UPDATE", "DELETE")) {
+        changes.add("REVOKE " + needed + " ON public.app_user FROM " + role);
+      }
+      for (String extra : List.of("TRUNCATE", "REFERENCES", "TRIGGER", "MAINTAIN")) {
+        changes.add("GRANT " + extra + " ON public.app_user TO " + role);
+      }
+      changes.add("GRANT SELECT ON public.app_user TO " + role + " WITH GRANT OPTION");
+      changes.add("GRANT UPDATE (email_linked_at) ON public.app_user TO " + role);
+      changes.add("GRANT EXECUTE ON FUNCTION " + FUNCTION + " TO " + role);
     }
-    assertThat(roles.verified(MIGRATION)).isTrue();
+    changes.add("GRANT SELECT ON public.app_user TO PUBLIC");
+    changes.add("GRANT EXECUTE ON FUNCTION " + FUNCTION + " TO PUBLIC");
 
-    roles.admin("REVOKE UPDATE ON public.app_user FROM " + RuntimeRoles.MEMBER);
-    assertThat(roles.verified(MIGRATION)).isFalse();
+    changes.add("ALTER TABLE public.app_user ALTER signup_privacy_version TYPE varchar(30)");
+    changes.add("ALTER TABLE public.app_user ALTER email_linked_at SET DEFAULT now()");
+    changes.add("ALTER TABLE public.app_user ALTER kakao_linked_at SET NOT NULL");
+    changes.add("ALTER TABLE public.app_user ADD CHECK (signup_privacy_version <> '') NOT VALID");
+
+    changes.add("ALTER FUNCTION " + FUNCTION + " SECURITY DEFINER");
+    changes.add("ALTER FUNCTION " + FUNCTION + " RESET search_path");
+    changes.add(
+        "CREATE OR REPLACE FUNCTION "
+            + FUNCTION
+            + " RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp"
+            + " AS 'BEGIN RETURN NEW; END;'");
+
+    changes.add("ALTER TABLE public.app_user DISABLE TRIGGER " + TRIGGER);
+    changes.add("ALTER TABLE public.app_user ENABLE REPLICA TRIGGER " + TRIGGER);
+    String when = "WHEN (OLD.email_linked_at IS NOT NULL OR OLD.kakao_linked_at IS NOT NULL)";
+    String columns = "UPDATE OF email, password_hash, kakao_provider_key, kakao_unlinked_at";
+    changes.add(retrigger("AFTER " + columns, when));
+    changes.add(retrigger("BEFORE UPDATE OF email, password_hash", when));
+    changes.add(retrigger("BEFORE " + columns, ""));
+    changes.add(retrigger("BEFORE " + columns, "WHEN (OLD.email_linked_at IS NOT NULL)"));
+    changes.add(
+        "CREATE TRIGGER again BEFORE UPDATE ON public.app_user FOR EACH ROW EXECUTE FUNCTION "
+            + FUNCTION);
+
+    roles.assertVerifyRejects(MIGRATION, changes);
+    assertThat(roles.verifiedAfter(MIGRATION, retrigger("BEFORE " + columns, when))).isTrue();
+  }
+
+  private static String retrigger(String event, String when) {
+    return "DROP TRIGGER "
+        + TRIGGER
+        + " ON public.app_user; CREATE TRIGGER "
+        + TRIGGER
+        + " "
+        + event
+        + " ON public.app_user FOR EACH ROW "
+        + when
+        + " EXECUTE FUNCTION "
+        + FUNCTION;
   }
 
   @Test

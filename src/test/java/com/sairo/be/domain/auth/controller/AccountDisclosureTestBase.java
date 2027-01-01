@@ -4,16 +4,19 @@ import static com.sairo.be.support.AuthFlowSupport.jsonPost;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 
 import com.sairo.be.domain.auth.service.AuthBackgroundTasks;
+import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.port.stub.StubMailSender;
 import com.sairo.be.global.port.stub.StubSmsSender;
 import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import jakarta.servlet.http.Cookie;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -41,15 +44,17 @@ abstract class AccountDisclosureTestBase extends AuthIntegrationTestBase {
   protected void awaitQueuedTasks() throws Exception {
     CyclicBarrier finished = new CyclicBarrier(SENDERS + 1);
     for (int i = 0; i < SENDERS; i++) {
-      backgroundTasks.run(
-          "drain",
-          () -> {
-            try {
-              finished.await(30, TimeUnit.SECONDS);
-            } catch (Exception e) {
-              throw new IllegalStateException(e);
-            }
-          });
+      try (AuthBackgroundTasks.Slot slot = backgroundTasks.reserve()) {
+        slot.run(
+            "drain",
+            () -> {
+              try {
+                finished.await(30, TimeUnit.SECONDS);
+              } catch (Exception e) {
+                throw new IllegalStateException(e);
+              }
+            });
+      }
     }
     finished.await(30, TimeUnit.SECONDS);
   }
@@ -61,7 +66,39 @@ abstract class AccountDisclosureTestBase extends AuthIntegrationTestBase {
     doAnswer(blockedUntil(release)).when(mail).send(any());
 
     assertSameWhileSendingIsBlocked(release, url, registeredBody, unknownBody, expectedStatus);
-    verify(mail, timeout(10_000).times(sent)).send(any());
+    awaitQueuedTasks();
+    verify(mail, times(sent)).send(any());
+  }
+
+  protected List<AuthBackgroundTasks.Slot> reserveEverySlot() {
+    List<AuthBackgroundTasks.Slot> slots = new ArrayList<>();
+    while (true) {
+      try {
+        slots.add(backgroundTasks.reserve());
+      } catch (BusinessException full) {
+        return slots;
+      }
+    }
+  }
+
+  protected void assertRefusedAlikeUntilSlotsReturn(
+      String url, String registeredBody, String unknownBody, int acceptedStatus) throws Exception {
+    List<AuthBackgroundTasks.Slot> slots = reserveEverySlot();
+    try {
+      MockHttpServletResponse registered = perform(url, registeredBody);
+      MockHttpServletResponse unknown = perform(url, unknownBody);
+      for (MockHttpServletResponse refused : List.of(registered, unknown)) {
+        assertThat(refused.getStatus()).isEqualTo(429);
+        assertThat(refused.getHeader("Retry-After")).isEqualTo("30");
+        assertThat(refused.getContentAsString()).contains("\"code\":\"RATE_LIMITED\"");
+      }
+      assertThat(comparable(unknown)).isEqualTo(comparable(registered));
+    } finally {
+      slots.forEach(AuthBackgroundTasks.Slot::close);
+    }
+    assertThat(perform(url, registeredBody).getStatus()).isEqualTo(acceptedStatus);
+    assertThat(perform(url, unknownBody).getStatus()).isEqualTo(acceptedStatus);
+    awaitQueuedTasks();
   }
 
   protected void assertSameWhileSendingIsBlocked(
