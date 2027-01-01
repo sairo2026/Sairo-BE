@@ -23,6 +23,7 @@ jobs:
         include:
           - group: 1
             tests: |
+              com.sairo.be.domain.contract.controller.ContractChecklistDisabledIntegrationTest
               com.sairo.be.demo.service.DemoLoginTokensTest
               com.sairo.be.domain.contract.controller.ContractAccessRevocationIntegrationTest
               com.sairo.be.domain.contract.controller.ContractMaturityBatchIntegrationTest
@@ -59,6 +60,7 @@ jobs:
               com.sairo.be.schema.RollbackV126ScriptTest
           - group: 2
             tests: |
+              com.sairo.be.domain.contract.controller.ContractChecklistIntegrationTest
               com.sairo.be.domain.billing.controller.FlatRateQuoteIntegrationTest
               com.sairo.be.domain.billing.controller.LaunchPaidPromotionIntegrationTest
               com.sairo.be.domain.contract.controller.ContractDocumentUploadIntegrationTest
@@ -94,6 +96,7 @@ jobs:
               com.sairo.be.schema.V62RepresentativeUpgradeTest
           - group: 3
             tests: |
+              com.sairo.be.domain.contract.controller.ContractChecklistRuntimeRoleIntegrationTest
               com.sairo.be.architecture.ArchitectureConventionTest
               com.sairo.be.demo.DemoProfileIsolationTest
               com.sairo.be.domain.auth.service.WithdrawalLockOrderTest
@@ -136,6 +139,7 @@ jobs:
               com.sairo.be.schema.V9UpgradeTest
           - group: 4
             tests: |
+              com.sairo.be.domain.contract.controller.ContractSliceIntegrationTest
               com.sairo.be.architecture.ApiAccessDeclarationTest
               com.sairo.be.demo.DemoEnvironmentIntegrationTest
               com.sairo.be.demo.service.DemoIdentitySeederDatabaseGuardTest
