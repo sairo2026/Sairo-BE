@@ -15,13 +15,16 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.springframework.transaction.PlatformTransactionManager;
 
 class HomeSummaryServiceTest {
 
   @Test
   void partialCalendarPagePreservesExactTotalBeyondIntegerRange() {
     var repository = mock(HomeSummaryRepository.class);
-    var service = new HomeSummaryService(repository, Clock.systemUTC());
+    var service =
+        new HomeSummaryService(
+            repository, new HomeReads(mock(PlatformTransactionManager.class)), Clock.systemUTC());
     var principal = new StaffPrincipal(1L, 2L, 3L, "대표", StaffRole.OWNER);
     var date = LocalDate.of(2026, 12, 18);
     var from = TimeRules.startOfDisplayDay(date);
