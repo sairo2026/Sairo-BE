@@ -371,7 +371,11 @@ public class CustomerCommandService {
   }
 
   private static String phoneText(JsonNode body, String key) {
-    String value = CustomerInput.optionalText(body, key, PHONE_MAX, true);
+    boolean missingZero =
+        !CustomerInput.isNull(body, key)
+            && body.get(key).isString()
+            && PhoneNumbers.isMobileWithoutLeadingZero(body.get(key).asString());
+    String value = CustomerInput.optionalText(body, key, PHONE_MAX, !missingZero);
     if (value == null) {
       return null;
     }
@@ -381,6 +385,10 @@ public class CustomerCommandService {
   private static void requireContactFormat(String field, String value) {
     if (value != null && !PhoneNumbers.isContactNumber(value)) {
       throw CustomerInput.invalid(field, FieldErrorCode.INVALID_FORMAT, "연락처 형식이 올바르지 않습니다.");
+    }
+    if (PhoneNumbers.isMobileWithoutLeadingZero(value)) {
+      throw CustomerInput.invalid(
+          field, FieldErrorCode.INVALID_FORMAT, "휴대전화 번호 앞의 0이 빠진 것 같습니다. 번호를 확인해 주세요.");
     }
   }
 

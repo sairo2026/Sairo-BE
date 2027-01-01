@@ -394,9 +394,16 @@ class DemoEnvironmentIntegrationTest {
             + " VALUES (?, ?, 'calendar', '{}', now())",
         gaonBefore,
         member);
+    jdbcTemplate.update(
+        "INSERT INTO office_customer_intake_default (office_id, data_source, processing_basis,"
+            + " data_purpose, retention_months, updated_by_membership_id, updated_at) VALUES (?,"
+            + " '전화', 'CONSENT', '상담', 12, ?, now())",
+        gaonBefore,
+        member);
 
     assertThat(seedService.run(true)).isEqualTo(DemoSeedService.Outcome.RESET_AND_SEEDED);
-    for (String table : List.of("recent_record", "view_preference")) {
+    for (String table :
+        List.of("recent_record", "view_preference", "office_customer_intake_default")) {
       assertThat(
               jdbcTemplate.queryForObject(
                   "SELECT count(*) FROM " + table + " WHERE office_id = ?", Long.class, gaonBefore))

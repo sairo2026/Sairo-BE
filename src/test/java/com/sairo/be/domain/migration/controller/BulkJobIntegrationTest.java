@@ -697,8 +697,12 @@ class BulkJobIntegrationTest extends ImportIntegrationTestBase {
   void 미리보기의_사유는_실제_실행_결과와_같다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
-    importDrafts(cookie, 5);
+    importDrafts(cookie, 6);
     jdbcTemplate.update("UPDATE property SET address = '시험로 ' || id WHERE name <> '합성초안2'");
+    jdbcTemplate.update(
+        "WITH added AS (INSERT INTO property_category (office_id, code, name, is_system, active)"
+            + " VALUES (NULL, 'UNCLASSIFIED', '미분류', true, false) RETURNING id) UPDATE property"
+            + " SET category_id = added.id FROM added WHERE name = '합성초안6'");
     List<VersionedId> drafts = drafts(owner.office().getId());
     archive(drafts.get(2).id());
     jdbcTemplate.update(
@@ -714,6 +718,8 @@ class BulkJobIntegrationTest extends ImportIntegrationTestBase {
             + item(drafts.get(3).id(), propertyVersion(drafts.get(3).id()))
             + ","
             + item(drafts.get(4).id(), drafts.get(4).version() + 7)
+            + ","
+            + item(drafts.get(5).id(), drafts.get(5).version())
             + ","
             + item(987_654_321L, 1)
             + "]}}";
@@ -741,6 +747,7 @@ class BulkJobIntegrationTest extends ImportIntegrationTestBase {
         .containsOnlyKeys(
             "READY",
             "ADDRESS_REQUIRED",
+            "CATEGORY_REQUIRED",
             "PROPERTY_ARCHIVED",
             "ALREADY_ACTIVE",
             "VERSION_CONFLICT",

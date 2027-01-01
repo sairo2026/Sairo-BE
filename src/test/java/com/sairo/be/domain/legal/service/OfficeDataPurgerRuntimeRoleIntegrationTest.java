@@ -20,7 +20,15 @@ import org.springframework.transaction.support.TransactionTemplate;
 @IntegrationTest
 class OfficeDataPurgerRuntimeRoleIntegrationTest extends VisitOutcomeTestBase {
 
-  private static final List<String> ADDED = List.of("recent_record", "view_preference");
+  private static final List<String> ADDED =
+      List.of(
+          "customer_inquiry_event",
+          "customer_inquiry",
+          "customer_contact_hours",
+          "quick_record",
+          "recent_record",
+          "view_preference",
+          "office_customer_intake_default");
 
   @Autowired private OfficeDataPurger purger;
   @Autowired private PlatformTransactionManager transactions;
@@ -37,6 +45,32 @@ class OfficeDataPurgerRuntimeRoleIntegrationTest extends VisitOutcomeTestBase {
     long member = owner.membership().getId();
     long agent = staffIn(owner.office(), OfficeMembershipRole.AGENT).membership().getId();
     long customer = visit.base().customer();
+    long property = visit.base().propertyId();
+    long inquiry =
+        id(
+            "INSERT INTO customer_inquiry (office_id, customer_id, role, property_id, status,"
+                + " status_changed_at, created_by_membership_id, created_at, updated_at) VALUES (?,"
+                + " ?, 'OWNER', ?, 'INQUIRY', now(), ?, now(), now()) RETURNING id",
+            office,
+            customer,
+            property,
+            member);
+    jdbcTemplate.update(
+        "INSERT INTO customer_inquiry_event (inquiry_id, from_status, to_status,"
+            + " actor_membership_id, created_at) VALUES (?, 'INQUIRY', 'CONTACTED', ?, now())",
+        inquiry,
+        member);
+    jdbcTemplate.update(
+        "INSERT INTO customer_contact_hours (customer_id, office_id, windows, updated_at) VALUES"
+            + " (?, ?, '[]', now())",
+        customer,
+        office);
+    jdbcTemplate.update(
+        "INSERT INTO quick_record (office_id, customer_id, created_by_membership_id, created_at)"
+            + " VALUES (?, ?, ?, now())",
+        office,
+        customer,
+        member);
     jdbcTemplate.update(
         "INSERT INTO recent_record (membership_id, office_id, target_type, target_id, viewed_at)"
             + " VALUES (?, ?, 'CUSTOMER', ?, now())",
@@ -46,6 +80,12 @@ class OfficeDataPurgerRuntimeRoleIntegrationTest extends VisitOutcomeTestBase {
     jdbcTemplate.update(
         "INSERT INTO view_preference (office_id, membership_id, view_key, value, updated_at)"
             + " VALUES (?, ?, 'menu', '{}', now())",
+        office,
+        member);
+    jdbcTemplate.update(
+        "INSERT INTO office_customer_intake_default (office_id, data_source, processing_basis,"
+            + " data_purpose, retention_months, updated_by_membership_id, updated_at) VALUES (?,"
+            + " '방문', 'CONSENT', '상담', 12, ?, now())",
         office,
         member);
     jdbcTemplate.update(
@@ -66,7 +106,11 @@ class OfficeDataPurgerRuntimeRoleIntegrationTest extends VisitOutcomeTestBase {
   private Map<String, Long> remaining() {
     Map<String, Long> counts = new LinkedHashMap<>();
     for (String table : ADDED) {
-      counts.put(table, id("SELECT count(*) FROM " + table + " WHERE office_id = ?", office));
+      String where =
+          "customer_inquiry_event".equals(table)
+              ? "inquiry_id IN (SELECT id FROM customer_inquiry WHERE office_id = ?)"
+              : "office_id = ?";
+      counts.put(table, id("SELECT count(*) FROM " + table + " WHERE " + where, office));
     }
     for (String table : List.of("work_share", "customer", "property")) {
       counts.put(table, id("SELECT count(*) FROM " + table + " WHERE office_id = ?", office));

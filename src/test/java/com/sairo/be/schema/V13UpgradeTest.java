@@ -134,7 +134,7 @@ class V13UpgradeTest {
 
     try (Connection conn = connect()) {
       TreeSet<String> tables = publicTables(conn);
-      assertThat(tables).hasSize(218);
+      assertThat(tables).hasSize(223);
       assertThat(tables)
           .contains(
               "visit_request",
@@ -183,6 +183,11 @@ class V13UpgradeTest {
               "import_permission_event",
               "work_edit_event",
               "recent_record",
+              "office_customer_intake_default",
+              "quick_record",
+              "customer_inquiry",
+              "customer_inquiry_event",
+              "customer_contact_hours",
               "view_preference",
               "bulk_job",
               "bulk_job_item",
@@ -193,7 +198,7 @@ class V13UpgradeTest {
               "billing_legal_withdrawal_evidence")
           .doesNotContain("coordination", "property_contract", "spring_session", "expiry_task");
 
-      assertThat(count(conn, columns)).isEqualTo(beforeApprovalPeriod + 1 + 12);
+      assertThat(count(conn, columns)).isEqualTo(beforeApprovalPeriod + 1 + 12 + 43);
       assertThat(
               count(
                   conn,
@@ -208,8 +213,8 @@ class V13UpgradeTest {
                       + " AND table_name='import_batch' AND column_name='run_generation'"
                       + " AND data_type='timestamp with time zone'"))
           .isOne();
-      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(217);
-      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(529);
+      assertThat(count(conn, constraintCountSql("p"))).isEqualTo(222);
+      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(545);
       assertThat(
               count(
                   conn,
@@ -432,7 +437,7 @@ class V13UpgradeTest {
     flyway("latest").migrate();
 
     try (Connection conn = connect()) {
-      assertThat(publicTables(conn)).hasSize(218);
+      assertThat(publicTables(conn)).hasSize(223);
 
       assertThat(count(conn, "SELECT count(*) FROM terms_agreement")).isEqualTo(1);
       assertThat(text(conn, "SELECT consent_path FROM terms_agreement")).isEqualTo("UNKNOWN");

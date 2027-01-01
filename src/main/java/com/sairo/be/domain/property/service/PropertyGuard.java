@@ -66,6 +66,35 @@ public class PropertyGuard {
     return category;
   }
 
+  public PropertyCategory unclassifiedCategory() {
+    return categoryRepository
+        .findByOfficeIdIsNullAndCode(PropertyCategory.UNCLASSIFIED_CODE)
+        .or(
+            () -> {
+              categoryRepository.addUnclassified();
+              return categoryRepository.findByOfficeIdIsNullAndCode(
+                  PropertyCategory.UNCLASSIFIED_CODE);
+            })
+        .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+  }
+
+  public boolean isUnclassified(Property property) {
+    return categoryRepository
+        .findById(property.getCategoryId())
+        .filter(PropertyCategory::isUnclassified)
+        .isPresent();
+  }
+
+  public void requireClassified(Property property) {
+    if (isUnclassified(property)) {
+      throw BusinessException.withFieldErrors(
+          ErrorCode.INVALID_REQUEST,
+          List.of(
+              new FieldErrorItem(
+                  "categoryId", FieldErrorCode.REQUIRED, "카테고리를 고른 뒤 활성으로 바꿀 수 있습니다.")));
+    }
+  }
+
   public void validateManagingMember(Long officeId, Long membershipId) {
     if (membershipId == null) {
       return;

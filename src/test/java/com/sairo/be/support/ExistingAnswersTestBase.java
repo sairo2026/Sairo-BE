@@ -52,11 +52,17 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
       List.of(
           "route GET /api/calendar/days",
           "route GET /api/calendar/items",
+          "route GET /api/customers/{customerId}/contact-hours",
+          "route GET /api/customers/{customerId}/inquiries",
+          "route GET /api/customers/{customerId}/inquiries/{inquiryId}/history",
           "route GET /api/customers/{customerId}/timeline",
           "route GET /api/home/overview",
+          "route GET /api/quick-records",
+          "route GET /api/quick-records/customer-defaults",
           "route GET /api/tasks/{taskId}",
           "route GET /api/view-preferences",
           "route GET /api/view-preferences/{key}",
+          "route GET /api/work/features",
           "route POST /api/customers/filter",
           "route POST /api/tasks/slice");
   private static final long NONE = 999_999_999L;

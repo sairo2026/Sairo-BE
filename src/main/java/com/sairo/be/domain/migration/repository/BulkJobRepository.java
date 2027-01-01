@@ -433,6 +433,10 @@ public class BulkJobRepository {
                              WHERE m.office_id = :office AND m.status = 'APPROVED'
                                AND m.role IN ('OWNER', 'AGENT') AND u.account_status = 'ACTIVE')
                          THEN 'MANAGER_UNAVAILABLE'
+                       WHEN EXISTS (SELECT FROM property_category c
+                             WHERE c.id = p.category_id AND c.office_id IS NULL
+                               AND c.code = 'UNCLASSIFIED')
+                         THEN 'CATEGORY_REQUIRED'
                        ELSE 'READY' END AS reason
                 FROM unnest(CAST(:ids AS bigint[]), CAST(:versions AS bigint[]))
                      AS target(id, version)

@@ -92,13 +92,42 @@ public class PropertyCommandService {
     return register(principal, body, LifecycleCreationSource.IMPORT);
   }
 
+  @Transactional
+  public PropertyCreateResponse createQuick(
+      StaffPrincipal principal, String name, Long categoryId, String memo) {
+    PropertyCategory category =
+        categoryId == null
+            ? guard.unclassifiedCategory()
+            : guard.requireUsableCategory(principal.officeId(), categoryId);
+    var body =
+        JsonNodeFactory.instance
+            .objectNode()
+            .put("name", name)
+            .put("categoryId", category.getId())
+            .put("managingMembershipId", principal.membershipId());
+    if (memo != null) {
+      body.put("memo", memo);
+    }
+    return register(principal, body, LifecycleCreationSource.MANUAL, category);
+  }
+
   private PropertyCreateResponse register(
       StaffPrincipal principal, JsonNode body, LifecycleCreationSource creationSource) {
+    return register(principal, body, creationSource, null);
+  }
+
+  private PropertyCreateResponse register(
+      StaffPrincipal principal,
+      JsonNode body,
+      LifecycleCreationSource creationSource,
+      PropertyCategory resolvedCategory) {
     PropertyInputParser.Parsed parsed = PropertyInputParser.parseCreate(body);
     PropertyAttributes attributes = PropertyInputParser.initial(parsed.values());
     PropertyInputParser.validateCombination(attributes);
     PropertyCategory category =
-        guard.requireUsableCategory(principal.officeId(), parsed.categoryId());
+        resolvedCategory != null
+            ? resolvedCategory
+            : guard.requireUsableCategory(principal.officeId(), parsed.categoryId());
     boolean importing = creationSource == LifecycleCreationSource.IMPORT;
     if (importing || attributes.managingMembershipId() != null) {
       officeLock.lockShared(principal.officeId());
@@ -184,6 +213,9 @@ public class PropertyCommandService {
     boolean becomesActive = parsed.activate() || property.isActive();
     if (becomesActive && !activationComplete(merged)) {
       throw new BusinessException(ErrorCode.INCOMPLETE_FOR_ACTIVATION);
+    }
+    if (parsed.activate() && !property.isActive()) {
+      guard.requireClassified(property);
     }
     boolean wasActive = property.isActive();
     if (managerChanged || parsed.activate()) {
@@ -332,6 +364,9 @@ public class PropertyCommandService {
     }
     if (!guard.canManage(officeId, attributes.managingMembershipId())) {
       return new Activation("MANAGER_UNAVAILABLE", version);
+    }
+    if (guard.isUnclassified(property)) {
+      return new Activation("CATEGORY_REQUIRED", version);
     }
     if (patch.has("address")) {
       requireDuplicateReason(officeId, attributes, propertyId);

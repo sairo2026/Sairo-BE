@@ -31,6 +31,9 @@ import org.springframework.test.context.TestPropertySource;
       "sairo.migration.new-fields-enabled=true",
       "sairo.migration.sessions-enabled=true",
       "sairo.support.scan-dispatch=manual",
-      "sairo.count-job.office-interval-seconds=0"
+      "sairo.count-job.office-interval-seconds=0",
+      "sairo.customer.inquiry-enabled=true",
+      "sairo.quick-record.enabled=true",
+      "sairo.quick-record.unclassified-property-enabled=true"
     })
 public @interface IntegrationTest {}

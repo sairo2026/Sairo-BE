@@ -11,6 +11,8 @@ public final class PhoneNumbers {
 
   private static final Pattern MOBILE_WITHOUT_ZERO_CHARACTERS = Pattern.compile("^[0-9()\\- ]+$");
   private static final Pattern MOBILE_WITHOUT_ZERO_DIGITS = Pattern.compile("^1[016789]\\d{7,8}$");
+  private static final Pattern MOBILE_SHAPE_WITHOUT_ZERO =
+      Pattern.compile("^\\(?1[016789]\\)?[- ]*\\d{3,4}[- ]*\\d{4}$");
   private static final Pattern LANDLINE_WITHOUT_ZERO =
       Pattern.compile("^(?:2\\d{7,8}|[3-6][1-5]\\d{7,8})$");
 
@@ -74,6 +76,10 @@ public final class PhoneNumbers {
       }
     }
     return Optional.empty();
+  }
+
+  public static boolean isMobileWithoutLeadingZero(String raw) {
+    return raw != null && MOBILE_SHAPE_WITHOUT_ZERO.matcher(raw.strip()).matches();
   }
 
   public static boolean suspectsLandlineLeadingZero(String raw) {
