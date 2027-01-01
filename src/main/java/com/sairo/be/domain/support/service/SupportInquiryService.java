@@ -16,6 +16,7 @@ import com.sairo.be.domain.support.repository.SupportInquiryRepository;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.AccountLock;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import java.time.Clock;
@@ -41,6 +42,7 @@ public class SupportInquiryService {
   private final SupportInquiryMessageRepository messageRepository;
   private final SupportInquiryAttachmentRepository attachmentRepository;
   private final SupportDirectoryRepository directoryRepository;
+  private final AccountLock accountLock;
   private final Clock clock;
 
   public SupportInquiryService(
@@ -48,17 +50,20 @@ public class SupportInquiryService {
       SupportInquiryMessageRepository messageRepository,
       SupportInquiryAttachmentRepository attachmentRepository,
       SupportDirectoryRepository directoryRepository,
+      AccountLock accountLock,
       Clock clock) {
     this.inquiryRepository = inquiryRepository;
     this.messageRepository = messageRepository;
     this.attachmentRepository = attachmentRepository;
     this.directoryRepository = directoryRepository;
+    this.accountLock = accountLock;
     this.clock = clock;
   }
 
   @Transactional
   public SupportInquiryCreateResponse create(StaffPrincipal principal, JsonNode body) {
     SupportRequestParser.InquiryInput input = SupportRequestParser.inquiry(body);
+    accountLock.requireActive(principal.userId());
     Instant now = clock.instant();
     SupportInquiry inquiry =
         inquiryRepository.saveAndFlush(
@@ -76,6 +81,7 @@ public class SupportInquiryService {
   @Transactional
   public Long openForPrivacyRequest(
       Long userId, Long officeId, String content, String requestScope, Instant legalDueAt) {
+    accountLock.requireActive(userId);
     Instant now = clock.instant();
     SupportInquiry inquiry =
         inquiryRepository.saveAndFlush(

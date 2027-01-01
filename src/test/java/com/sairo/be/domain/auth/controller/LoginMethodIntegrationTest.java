@@ -19,6 +19,7 @@ import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.AppUserBuilder;
 import jakarta.servlet.http.Cookie;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.MvcResult;
@@ -450,6 +451,60 @@ class LoginMethodIntegrationTest extends AuthIntegrationTestBase {
                 "{\"code\":\"8002002\",\"state\":\"" + start.state() + "\"}",
                 session)),
         ErrorCode.KAKAO_ALREADY_LINKED);
+  }
+
+  @Test
+  void 합치기가_꺼져_있으면_동의를_보내도_이미_연결된_계정이라고만_답한다() throws Exception {
+    AppUser unused = kakaoUser("8002009");
+    saveEmailUser("agent@example.com", null);
+    Cookie session = login("agent@example.com", PASSWORD);
+    grantStepUp(session);
+    KakaoStart start = flow.startKakao("/api/me/login-methods/kakao/start", session);
+
+    assertError(
+            mockMvc.perform(
+                jsonPost(
+                    "/api/me/login-methods/kakao",
+                    "{\"code\":\"8002009\",\"state\":\"" + start.state() + "\"}",
+                    session)),
+            ErrorCode.KAKAO_ALREADY_LINKED)
+        .andExpect(jsonPath("$.fieldErrors").doesNotExist())
+        .andExpect(jsonPath("$.reason").doesNotExist())
+        .andExpect(jsonPath("$.mergeTicket").doesNotExist());
+    assertError(
+        mockMvc.perform(
+            jsonPost(
+                "/api/me/login-methods/kakao",
+                "{\"mergeTicket\":\"any\",\"mergeUnusedAccount\":true}",
+                session)),
+        ErrorCode.KAKAO_ALREADY_LINKED);
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT account_status FROM app_user WHERE id = ?", String.class, unused.getId()))
+        .isEqualTo("ACTIVE");
+  }
+
+  @Test
+  void 내_계정에_이미_카카오가_있으면_본인_쪽_사유를_먼저_알린다() throws Exception {
+    kakaoUser("8002011");
+    AppUser user = saveEmailUser("agent@example.com", null);
+    Cookie session = login("agent@example.com", PASSWORD);
+    grantStepUp(session);
+    KakaoStart start = flow.startKakao("/api/me/login-methods/kakao/start", session);
+    jdbcTemplate.update(
+        "UPDATE app_user SET kakao_provider_key = '8002012' WHERE id = ?", user.getId());
+
+    for (String body :
+        List.of(
+            "{\"code\":\"8002011\",\"state\":\"" + start.state() + "\"}",
+            "{\"mergeTicket\":\"any\",\"mergeUnusedAccount\":true}")) {
+      assertError(
+              mockMvc.perform(jsonPost("/api/me/login-methods/kakao", body, session)),
+              ErrorCode.KAKAO_ALREADY_LINKED)
+          .andExpect(jsonPath("$.reason").value("OWN_KAKAO_LINKED"))
+          .andExpect(jsonPath("$.fieldErrors").doesNotExist());
+    }
   }
 
   @Test
