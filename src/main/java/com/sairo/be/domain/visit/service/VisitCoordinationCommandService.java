@@ -124,6 +124,7 @@ public class VisitCoordinationCommandService {
     }
     Long finalCustomerId = resolveCustomer(principal, customerId);
     requireAssignableManager(principal.officeId(), managerId);
+    candidateAdmission.requireInScope(principal, propertyIds);
     locks.candidates(propertyIds);
     List<PropertySummary> properties = new ArrayList<>();
     for (Long propertyId : propertyIds) {
@@ -193,10 +194,16 @@ public class VisitCoordinationCommandService {
     requireAssignableManager(principal.officeId(), managerId);
     List<VisitCandidateProperty> cancelled =
         candidateRepository.findByCoordinationIdOrderBySortOrderAscIdAsc(coordinationId);
-    locks.candidates(cancelled.stream().map(VisitCandidateProperty::getPropertyId).toList());
+    Set<Long> inScope =
+        candidateAdmission.inScope(
+            principal, cancelled.stream().map(VisitCandidateProperty::getPropertyId).toList());
+    locks.candidates(inScope);
     List<VisitCandidateProperty> sourceCandidates = new ArrayList<>();
     List<PropertySummary> properties = new ArrayList<>();
     for (VisitCandidateProperty candidate : cancelled) {
+      if (!inScope.contains(candidate.getPropertyId())) {
+        continue;
+      }
       try {
         properties.add(candidateAdmission.admit(principal, candidate.getPropertyId()));
         sourceCandidates.add(candidate);

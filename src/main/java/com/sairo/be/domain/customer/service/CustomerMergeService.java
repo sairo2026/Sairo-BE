@@ -135,15 +135,21 @@ public class CustomerMergeService {
     advisoryLock.lockAllForTransaction(
         List.of(
             CustomerScheduleLock.key(officeId, primaryId),
-            CustomerScheduleLock.key(officeId, mergedId)));
+            CustomerScheduleLock.key(officeId, mergedId)),
+        waitLimit::applyToTransaction);
     guard.find(officeId, primaryId);
     guard.find(officeId, mergedId);
     if (primaryId < mergedId) {
-      Customer primary = guard.lock(officeId, primaryId);
-      return new Pair(primary, guard.lock(officeId, mergedId));
+      Customer primary = lockOne(officeId, primaryId);
+      return new Pair(primary, lockOne(officeId, mergedId));
     }
-    Customer merged = guard.lock(officeId, mergedId);
-    return new Pair(guard.lock(officeId, primaryId), merged);
+    Customer merged = lockOne(officeId, mergedId);
+    return new Pair(lockOne(officeId, primaryId), merged);
+  }
+
+  private Customer lockOne(Long officeId, Long customerId) {
+    waitLimit.applyToTransaction();
+    return guard.lock(officeId, customerId);
   }
 
   private void reclassifyFirstInquiries(

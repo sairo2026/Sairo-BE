@@ -25,6 +25,7 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
@@ -698,6 +699,88 @@ class ApplyGrantIntegrationTest extends VisitOutcomeTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.items[0].state").value("EXPIRED"))
         .andExpect(jsonPath("$.items[0].revokedAt").doesNotExist());
+  }
+
+  private ResultActions createWith(Grantee grantee, long customer, long propertyId)
+      throws Exception {
+    return mockMvc.perform(
+        jsonPostAs(
+            "/api/visit-coordinations",
+            createBody(customer, null, today(), today().plusDays(10), List.of(propertyId)),
+            grantee.cookie()));
+  }
+
+  @Test
+  void 허용이_없는_다른_사무소의_매물은_잠그지_않고_거절하며_기다리는_사이_회수된_허용도_다시_본다() throws Exception {
+    Granted g = granted();
+    long property = g.owner().propertyId();
+    long customer = insertCustomer(g.grantee().officeId(), g.grantee().membershipId(), "박수요");
+    Grantee stranger = grantee();
+    long strangerCustomer = insertCustomer(stranger.officeId(), stranger.membershipId(), "최수요");
+    LockProbe probe = new LockProbe(jdbcTemplate, transactionManager);
+
+    assertError(
+        probe.holding(
+            () -> probe.lockRow("property", property),
+            () -> createWith(stranger, strangerCustomer, property)),
+        ErrorCode.CANDIDATE_NOT_ALLOWED);
+
+    assertError(
+        probe.waiting(
+            () -> probe.lockRow("property", property),
+            () -> createWith(g.grantee(), customer, property),
+            () ->
+                jdbcTemplate.update(
+                    "UPDATE visit_property_apply_grant SET revoked_at = now(), revoke_source ="
+                        + " 'SYSTEM', revoke_reason = '회수' WHERE id = ?",
+                    g.grantId())),
+        ErrorCode.CANDIDATE_NOT_ALLOWED);
+
+    assertThat(
+            count(
+                "SELECT count(*) FROM visit_coordination WHERE office_id IN (?, ?)",
+                g.grantee().officeId(),
+                stranger.officeId()))
+        .isZero();
+  }
+
+  @Test
+  void 철회는_기다리는_사이_잠그지_않은_사무소의_신청이_생기면_조율을_잡지_않고_충돌로_응답한다() throws Exception {
+    CrossRequest c = crossRequest();
+    RequestFixture owner = c.granted().owner();
+    long version = coordinationVersion(owner.coordinationId());
+    jdbcTemplate.update(
+        "UPDATE visit_request SET status = 'WITHDRAWN', closed_at = now() WHERE id = ?",
+        c.requestId());
+    LockProbe probe = new LockProbe(jdbcTemplate, transactionManager);
+
+    assertError(
+            probe.waiting(
+                () -> probe.lockRow("property_access_approval", owner.approvalId()),
+                () ->
+                    postVersioned(
+                        coordinationUrl(owner.coordinationId()) + "/access-revocations",
+                        "{\"approvalId\":"
+                            + owner.approvalId()
+                            + ",\"revokedAt\":\""
+                            + minutesAgo(1)
+                            + "\",\"revocationReason\":\"점유자 요청\"}",
+                        owner.cookie(),
+                        version),
+                () ->
+                    jdbcTemplate.update(
+                        "UPDATE visit_request SET status = 'PENDING', closed_at = NULL WHERE id ="
+                            + " ?",
+                        c.requestId())),
+            ErrorCode.VERSION_CONFLICT)
+        .andExpect(jsonPath("$.currentVersion").doesNotExist());
+
+    assertThat(requestStatus(c.requestId())).isEqualTo("PENDING");
+    assertThat(
+            count(
+                "SELECT count(*) FROM property_access_approval WHERE id = ? AND revoked_at IS NULL",
+                owner.approvalId()))
+        .isEqualTo(1);
   }
 
   @Test

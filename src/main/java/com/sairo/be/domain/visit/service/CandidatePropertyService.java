@@ -72,6 +72,7 @@ public class CandidatePropertyService {
     if (existing.size() >= VisitCandidateProperty.MAX_PER_COORDINATION) {
       throw new BusinessException(ErrorCode.CANDIDATE_LIMIT_EXCEEDED);
     }
+    candidateAdmission.requireInScope(principal, List.of(propertyId));
     locks.candidates(List.of(propertyId));
     PropertySummary property = candidateAdmission.admit(principal, propertyId);
     assignmentGate.requireAssignedProperties(principal, List.of(propertyId));

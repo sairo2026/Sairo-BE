@@ -266,12 +266,13 @@ public class ApplyGrantService {
             lockRepository.pendingOfGrantedProperty(ownerOfficeId, propertyId), ownerOfficeId);
     List<Long> approvals = lockRepository.grantedApprovals(ownerOfficeId, propertyId);
     if (approvals.isEmpty()) {
+      locks.property(ownerOfficeId, propertyId);
       return Set.of();
     }
     locks.approvals(approvals);
     Set<Long> grantIds = Set.copyOf(grantRepository.activeIdsByProperty(propertyId, now()));
     requireLocked(offices, lockRepository.pendingOfGrantedProperty(ownerOfficeId, propertyId));
-    locks.property(propertyId);
+    locks.property(ownerOfficeId, propertyId);
     return grantIds;
   }
 

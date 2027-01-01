@@ -44,30 +44,48 @@ public class VisitScheduleLocks {
   }
 
   @Transactional(propagation = Propagation.MANDATORY)
+  public void join(LockWaitLimit.Attempts attempts) {
+    waitLimit.join(attempts);
+  }
+
+  @Transactional(propagation = Propagation.MANDATORY)
   public Set<Long> offices(Collection<Long> coordinationIds, Long... officeIds) {
-    waitLimit.applyToTransaction();
     Set<Long> offices = new TreeSet<>(List.of(officeIds));
     repository.heads(coordinationIds).forEach(head -> offices.add(head.officeId()));
-    officeLock.lockSharedAll(offices);
+    for (Long officeId : offices) {
+      waitLimit.applyToTransaction();
+      officeLock.lockShared(officeId);
+    }
+    waitLimit.applyToTransaction();
     return offices;
+  }
+
+  @Transactional(propagation = Propagation.MANDATORY)
+  public void keys(Collection<String> keys) {
+    advisoryLock.lockAllForTransaction(keys, waitLimit::applyToTransaction);
+    waitLimit.applyToTransaction();
   }
 
   @Transactional(propagation = Propagation.MANDATORY)
   public void approvals(Collection<Long> approvalIds) {
     for (Long approvalId : new TreeSet<>(approvalIds)) {
+      waitLimit.applyToTransaction();
       advisoryLock.lockForTransaction(ApprovalAccess.lockKey(approvalId));
+      waitLimit.applyToTransaction();
       repository.lockApproval(approvalId);
     }
+    waitLimit.applyToTransaction();
   }
 
   @Transactional(propagation = Propagation.MANDATORY)
   public void coordination(Long coordinationId) {
     waitLimit.attempts().until(() -> repository.tryLockCoordination(coordinationId));
+    waitLimit.applyToTransaction();
   }
 
   @Transactional(propagation = Propagation.MANDATORY)
-  public void property(Long propertyId) {
-    waitLimit.attempts().until(() -> repository.tryLockProperty(propertyId));
+  public void property(Long officeId, Long propertyId) {
+    waitLimit.attempts().until(() -> repository.tryLockProperty(officeId, propertyId));
   }
 
   @Transactional(propagation = Propagation.MANDATORY)
@@ -76,6 +94,7 @@ public class VisitScheduleLocks {
     for (Long propertyId : new TreeSet<>(propertyIds)) {
       attempts.until(() -> repository.tryShareProperty(propertyId));
     }
+    waitLimit.applyToTransaction();
   }
 
   @Transactional(propagation = Propagation.MANDATORY)
@@ -99,6 +118,7 @@ public class VisitScheduleLocks {
     entityManager.flush();
     entityManager.clear();
     heads.forEach(head -> attempts.until(() -> repository.tryLockCoordination(head.id())));
+    waitLimit.applyToTransaction();
     return keys(repository.heads(coordinationIds), customerCoordinationId).equals(keys);
   }
 

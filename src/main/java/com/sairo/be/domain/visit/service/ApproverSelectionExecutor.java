@@ -38,6 +38,7 @@ import com.sairo.be.global.config.VisitReviewProperties;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.VisitWorkHooks;
+import com.sairo.be.global.support.LockWaitLimit;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Duration;
@@ -172,7 +173,8 @@ public class ApproverSelectionExecutor {
   }
 
   @Transactional
-  public Result execute(Input in) {
+  public Result execute(Input in, LockWaitLimit.Attempts attempts) {
+    locks.join(attempts);
     VisitRequest preview =
         requestRepository
             .findById(in.requestId())

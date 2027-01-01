@@ -8,6 +8,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.LockWaitLimit;
 import jakarta.persistence.EntityManager;
 import java.util.List;
 import java.util.Optional;
@@ -25,6 +26,7 @@ public class ApprovalAccess {
   private final PropertyReferenceService propertyReferences;
   private final PropertyAccessApprovalRepository approvalRepository;
   private final AdvisoryLock advisoryLock;
+  private final LockWaitLimit waitLimit;
   private final DeputyAssignmentGate assignmentGate;
   private final EntityManager entityManager;
 
@@ -32,11 +34,13 @@ public class ApprovalAccess {
       PropertyReferenceService propertyReferences,
       PropertyAccessApprovalRepository approvalRepository,
       AdvisoryLock advisoryLock,
+      LockWaitLimit waitLimit,
       DeputyAssignmentGate assignmentGate,
       EntityManager entityManager) {
     this.propertyReferences = propertyReferences;
     this.approvalRepository = approvalRepository;
     this.advisoryLock = advisoryLock;
+    this.waitLimit = waitLimit;
     this.assignmentGate = assignmentGate;
     this.entityManager = entityManager;
   }
@@ -63,14 +67,20 @@ public class ApprovalAccess {
 
   public PropertyAccessApproval lock(StaffPrincipal principal, Long propertyId, Long approvalId) {
     requireOwnProperty(principal, propertyId);
-    advisoryLock.lockForTransaction(lockKey(approvalId));
+    lockKeyOf(approvalId);
     return latest(approvalRepository.findForUpdate(approvalId, propertyId))
         .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 
   public Optional<PropertyAccessApproval> lockLatest(Long approvalId) {
-    advisoryLock.lockForTransaction(lockKey(approvalId));
+    lockKeyOf(approvalId);
     return latest(approvalRepository.findForUpdateById(approvalId));
+  }
+
+  private void lockKeyOf(Long approvalId) {
+    waitLimit.refresh();
+    advisoryLock.lockForTransaction(lockKey(approvalId));
+    waitLimit.refresh();
   }
 
   private Optional<PropertyAccessApproval> latest(Optional<PropertyAccessApproval> locked) {

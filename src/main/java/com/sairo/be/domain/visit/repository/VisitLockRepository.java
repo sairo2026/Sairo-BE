@@ -3,7 +3,9 @@ package com.sairo.be.domain.visit.repository;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -40,24 +42,38 @@ public class VisitLockRepository {
   }
 
   public boolean tryLockCoordination(Long coordinationId) {
-    return tryLock("visit_coordination", "NO KEY UPDATE", coordinationId);
+    return tryLock("visit_coordination WHERE id = :id", "NO KEY UPDATE", coordinationId, null);
   }
 
-  public boolean tryLockProperty(Long propertyId) {
-    return tryLock("property", "NO KEY UPDATE", propertyId);
+  public boolean tryLockProperty(Long officeId, Long propertyId) {
+    return tryLock(
+        "property WHERE id = :id AND office_id = :office", "NO KEY UPDATE", propertyId, officeId);
   }
 
   public boolean tryShareProperty(Long propertyId) {
-    return tryLock("property", "SHARE", propertyId);
+    return tryLock("property WHERE id = :id", "SHARE", propertyId, null);
   }
 
-  private boolean tryLock(String table, String strength, Long id) {
+  public Map<Long, Long> propertyOffices(Collection<Long> propertyIds) {
+    Map<Long, Long> offices = new HashMap<>();
+    jdbcClient
+        .sql("SELECT id, office_id FROM property WHERE id IN (:ids)")
+        .param("ids", propertyIds)
+        .query(
+            rs -> {
+              offices.put(rs.getLong("id"), rs.getLong("office_id"));
+            });
+    return offices;
+  }
+
+  private boolean tryLock(String target, String strength, Long id, Long officeId) {
     return jdbcClient
         .sql(
-            ("WITH locked AS (SELECT id FROM %1$s WHERE id = :id FOR %2$s SKIP LOCKED) SELECT"
-                 + " EXISTS (SELECT FROM locked) OR NOT EXISTS (SELECT FROM %1$s WHERE id = :id)")
-                .formatted(table, strength))
+            ("WITH locked AS (SELECT id FROM %1$s FOR %2$s SKIP LOCKED) SELECT EXISTS (SELECT"
+                    + " FROM locked) OR NOT EXISTS (SELECT FROM %1$s)")
+                .formatted(target, strength))
         .param("id", id)
+        .param("office", officeId)
         .query(Boolean.class)
         .single();
   }

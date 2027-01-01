@@ -12,6 +12,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.support.IfMatchVersion;
+import com.sairo.be.global.support.LockWaitLimit;
 import com.sairo.be.global.support.RequestRateLimiter;
 import java.util.HashSet;
 import java.util.Set;
@@ -38,6 +39,7 @@ public class ApproverSelectionService {
   private final PropertyAccessApprovalRepository approvalRepository;
   private final ApproverLinkNoticeProvider noticeProvider;
   private final ApproverSelectionExecutor executor;
+  private final LockWaitLimit waitLimit;
   private final RequestRateLimiter rateLimiter;
   private final ApproverPortalAccess portalAccess;
   private final GuestLinkConsentService guestConsent;
@@ -48,6 +50,7 @@ public class ApproverSelectionService {
       PropertyAccessApprovalRepository approvalRepository,
       ApproverLinkNoticeProvider noticeProvider,
       ApproverSelectionExecutor executor,
+      LockWaitLimit waitLimit,
       RequestRateLimiter rateLimiter,
       ApproverPortalAccess portalAccess,
       GuestLinkConsentService guestConsent) {
@@ -56,6 +59,7 @@ public class ApproverSelectionService {
     this.approvalRepository = approvalRepository;
     this.noticeProvider = noticeProvider;
     this.executor = executor;
+    this.waitLimit = waitLimit;
     this.rateLimiter = rateLimiter;
     this.portalAccess = portalAccess;
     this.guestConsent = guestConsent;
@@ -120,8 +124,9 @@ public class ApproverSelectionService {
             parsed.comparedCount(),
             parsed.note(),
             consent);
+    LockWaitLimit.Attempts attempts = waitLimit.start();
     for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-      Result result = executor.execute(input);
+      Result result = executor.execute(input, attempts);
       if (result.retry()) {
         continue;
       }

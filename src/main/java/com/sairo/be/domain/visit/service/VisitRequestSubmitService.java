@@ -31,7 +31,6 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.port.ApplyGrantPort;
 import com.sairo.be.global.security.StaffPrincipal;
-import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.RequestRateLimiter;
 import jakarta.persistence.EntityManager;
 import java.time.Clock;
@@ -85,7 +84,6 @@ public class VisitRequestSubmitService {
   private final ScheduleResultRepository resultRepository;
   private final CoordinationStatusService coordinationStatus;
   private final ApplyGrantPort applyGrants;
-  private final AdvisoryLock advisoryLock;
   private final VisitScheduleLocks locks;
   private final RequestRateLimiter rateLimiter;
   private final EntityManager entityManager;
@@ -105,7 +103,6 @@ public class VisitRequestSubmitService {
       ScheduleResultRepository resultRepository,
       CoordinationStatusService coordinationStatus,
       ApplyGrantPort applyGrants,
-      AdvisoryLock advisoryLock,
       VisitScheduleLocks locks,
       RequestRateLimiter rateLimiter,
       EntityManager entityManager,
@@ -123,7 +120,6 @@ public class VisitRequestSubmitService {
     this.resultRepository = resultRepository;
     this.coordinationStatus = coordinationStatus;
     this.applyGrants = applyGrants;
-    this.advisoryLock = advisoryLock;
     this.locks = locks;
     this.rateLimiter = rateLimiter;
     this.entityManager = entityManager;
@@ -189,7 +185,7 @@ public class VisitRequestSubmitService {
     entityManager.clear();
 
     locks.offices(List.of(), principal.officeId());
-    advisoryLock.lockAllForTransaction(
+    locks.keys(
         List.of(
             memberQuotaLockKey(principal.membershipId()),
             ApprovalAccess.lockKey(approval.getId())));

@@ -253,11 +253,10 @@ public class CoordinationDisruptionService {
     }
     access.view(principal, coordinationId);
     boolean known = ownApproval(principal, coordinationId, approvalId).isPresent();
-    boolean unchanged = !known || lockForRevocation(principal, coordinationId, approvalId);
-    VisitCoordination coordination = locked(principal, coordinationId, expectedVersion);
-    if (!unchanged) {
-      throw BusinessException.versionConflict(coordination.getVersion());
+    if (known && !lockForRevocation(principal, coordinationId, approvalId)) {
+      throw new BusinessException(ErrorCode.VERSION_CONFLICT);
     }
+    VisitCoordination coordination = locked(principal, coordinationId, expectedVersion);
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     PropertyAccessApproval approval =
         ownApproval(principal, coordinationId, approvalId)

@@ -50,7 +50,12 @@ public class AdvisoryLock {
   }
 
   public void lockAllForTransaction(Collection<String> keys) {
+    lockAllForTransaction(keys, () -> {});
+  }
+
+  public void lockAllForTransaction(Collection<String> keys, Runnable beforeEach) {
     for (Long hash : orderedHashes(keys)) {
+      beforeEach.run();
       jdbcClient
           .sql("SELECT pg_advisory_xact_lock(:hash)")
           .param("hash", hash)

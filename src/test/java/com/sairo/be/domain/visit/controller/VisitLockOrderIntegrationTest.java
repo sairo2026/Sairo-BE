@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.visit.service.ScheduleLockKeys;
 import com.sairo.be.domain.visit.service.VisitRequestExpiryProcessor;
+import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.LockConflicts;
@@ -24,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
@@ -275,6 +277,52 @@ class VisitLockOrderIntegrationTest extends VisitOutcomeTestBase {
         ErrorCode.VERSION_CONFLICT);
     assertThat(coordinationStatus(f.coordinationId())).isEqualTo("CONFIRMED");
     revoke(f, version).andExpect(status().isOk());
+  }
+
+  @Test
+  void 여러_잠금을_차례로_기다려도_마감_시각은_하나이고_지난_뒤에는_시도하지_않는다() throws Exception {
+    RequestFixture f = requestFixture();
+    TransactionTemplate tx = new TransactionTemplate(transactionManager);
+    LockWaitLimit.Attempts started = waitLimit.start();
+    Thread.sleep(2_100);
+
+    assertThatThrownBy(
+            () ->
+                tx.executeWithoutResult(
+                    status -> {
+                      waitLimit.join(started);
+                      waitLimit.within(
+                          () -> {
+                            probe.requireFree(COORDINATION, f.coordinationId());
+                            return true;
+                          });
+                    }))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            failed -> assertThat(failed.getErrorCode()).isEqualTo(ErrorCode.VERSION_CONFLICT));
+
+    tx.executeWithoutResult(
+        status -> {
+          LockWaitLimit.Attempts outer = waitLimit.attempts();
+          assertThat(waitLimit.attempts()).isSameAs(outer);
+          TransactionTemplate separate = new TransactionTemplate(transactionManager);
+          separate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+          separate.executeWithoutResult(
+              inner -> assertThat(waitLimit.attempts()).isNotSameAs(outer));
+          assertThat(waitLimit.attempts()).isSameAs(outer);
+        });
+  }
+
+  @Test
+  void 허용이_없는_매물의_보관도_매물을_정한_시간까지만_기다린다() throws Exception {
+    RequestFixture f = requestFixture();
+    long plain = newProperty(f.cookie());
+
+    assertError(
+        probe.holding(() -> probe.lockRow("property", plain), () -> archive(f, plain)),
+        ErrorCode.VERSION_CONFLICT);
+
+    archive(f, plain).andExpect(status().isNoContent());
   }
 
   private void requireOldOrderUnbroken(RequestFixture f, Callable<ResultActions> request)
