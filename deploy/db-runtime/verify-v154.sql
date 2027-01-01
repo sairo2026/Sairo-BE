@@ -40,14 +40,20 @@ AND NOT EXISTS (
         (to_regclass('public.customer_consultation'), 'contact_method'),
         (to_regclass('public.customer_consultation_revision'), 'previous_contact_method'))
       AND c.contype <> 'n'
-      AND c.conname NOT IN ('task_task_kind_check', 'task_importance_check',
-        'customer_consultation_contact_method_check',
-        'customer_consultation_revision_previous_contact_method_check')
+      AND (c.conrelid, c.conname) NOT IN (
+        (to_regclass('public.task'), 'task_task_kind_check'),
+        (to_regclass('public.task'), 'task_importance_check'),
+        (to_regclass('public.customer_consultation'), 'customer_consultation_contact_method_check'),
+        (to_regclass('public.customer_consultation_revision'), 'customer_consultation_revision_previous_contact_method_check'))
 )
 AND NOT EXISTS (
     SELECT FROM pg_index i
-    JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
-    WHERE i.indisunique AND (a.attrelid, a.attname) IN (
+    JOIN pg_attribute a ON a.attrelid = i.indrelid AND (a.attnum = ANY (i.indkey) OR EXISTS (
+        SELECT FROM pg_depend d
+        WHERE d.classid = 'pg_class'::regclass AND d.objid = i.indexrelid
+          AND d.refclassid = 'pg_class'::regclass AND d.refobjid = i.indrelid
+          AND d.refobjsubid = a.attnum))
+    WHERE (i.indisunique OR i.indisexclusion) AND (a.attrelid, a.attname) IN (
         (to_regclass('public.task'), 'task_kind'),
         (to_regclass('public.task'), 'importance'),
         (to_regclass('public.customer_consultation'), 'contact_method'),
@@ -98,6 +104,8 @@ AND NOT EXISTS (
         ('ix_task_office_marked_todo', 'CREATE INDEX ix_task_office_marked_todo ON public.task USING btree (office_id, importance, due_date, due_time, id) WHERE (((status)::text = ''TODO''::text) AND (importance <> 2))'),
         ('ix_task_office_recontact_todo', 'CREATE INDEX ix_task_office_recontact_todo ON public.task USING btree (office_id, due_date, due_time NULLS FIRST, id) WHERE (((task_kind)::text = ''RECONTACT''::text) AND ((status)::text = ''TODO''::text))'),
         ('ix_task_assignee_marked_todo', 'CREATE INDEX ix_task_assignee_marked_todo ON public.task USING btree (assignee_membership_id, due_date, due_time NULLS FIRST, id) WHERE (((status)::text = ''TODO''::text) AND ((importance = 1) OR ((task_kind)::text = ''RECONTACT''::text)))'),
+        ('ix_task_office_high_todo', 'CREATE INDEX ix_task_office_high_todo ON public.task USING btree (office_id, due_date, due_time NULLS FIRST, id) WHERE (((status)::text = ''TODO''::text) AND (importance = 1))'),
+        ('ix_task_assignee_todo', 'CREATE INDEX ix_task_assignee_todo ON public.task USING btree (assignee_membership_id, importance, due_date, due_time, id) WHERE ((status)::text = ''TODO''::text)'),
         ('ix_task_customer_recontact_todo', 'CREATE INDEX ix_task_customer_recontact_todo ON public.task USING btree (related_customer_id, due_date) WHERE (((task_kind)::text = ''RECONTACT''::text) AND ((status)::text = ''TODO''::text))')
     ) AS want(name, definition)
     WHERE NOT EXISTS (
