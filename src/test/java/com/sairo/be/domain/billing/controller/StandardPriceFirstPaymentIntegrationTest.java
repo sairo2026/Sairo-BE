@@ -82,6 +82,10 @@ import com.sairo.be.support.fixture.AppUserBuilder;
 import com.sairo.be.support.fixture.BillingFixtures;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
@@ -1076,6 +1080,156 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_benefit"))
         .isEqualTo(promotion ? 1 : 0);
     assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+  }
+
+  @Test
+  void periodsStoredBeforeTheApprovalPeriodMigrationsNeverChange() throws Exception {
+    publishPrices();
+    pauseGeneralWindow();
+    for (String paidAt :
+        List.of(
+            "2026-12-30T11:00:00+09:00",
+            "2026-12-30T23:59:30+09:00",
+            "2026-12-31T20:00:00+09:00")) {
+      Office office = office();
+      open(office);
+      clock.runFrom(Instant.parse(paidAt));
+      promotions.contract(
+          office.principal(),
+          promotionContract(promotions.status(office.principal(), PlanCode.PERSONAL).offer()),
+          null);
+      registerCard(office);
+      promotions.consent(
+          office.principal(), promotionConsent(promotions.status(office.principal(), null)), null);
+      payPromotion(office.principal());
+    }
+    List<Office> regular = new ArrayList<>();
+    for (String paidAt : List.of("2027-01-01T00:10:00+09:00", "2027-01-01T10:00:00+09:00")) {
+      Office office = office();
+      open(office);
+      clock.runFrom(Instant.parse(paidAt));
+      confirmedWithCard(office);
+      conversions.consent(
+          office.principal(), consent(conversions.status(office.principal())), null);
+      pay(office.principal());
+      regular.add(office);
+    }
+    transactionTemplate.executeWithoutResult(
+        status ->
+            jdbcTemplate.execute(
+                """
+                DROP TRIGGER billing_guard_first_paid_service_period ON billing_invoice;
+                DROP FUNCTION billing_guard_first_paid_service_period();
+                ALTER TABLE billing_invoice DROP COLUMN service_period_end;
+                """));
+    List<String> before = storedRows();
+    try {
+      assertThat(before).hasSize(5 * 6 + 3);
+    } finally {
+      transactionTemplate.executeWithoutResult(
+          status -> {
+            migrate("V147__allow_verified_first_approval_period.sql");
+            migrate("V149__record_first_paid_service_period.sql");
+          });
+    }
+
+    assertThat(storedRows()).isEqualTo(before);
+    List<Map<String, Object>> periods = storedPeriods();
+    assertThat(periods)
+        .hasSize(5)
+        .allSatisfy(
+            stored -> {
+              assertThat(stored.get("service_period_end")).isNull();
+              assertThat(stored.get("current_period_start"))
+                  .isEqualTo(stored.get("billing_period_start"));
+              assertThat(stored.get("cycle_anchor_at"))
+                  .isEqualTo(stored.get("billing_period_start"));
+            });
+    assertThatThrownBy(
+            () ->
+                jdbcTemplate.update(
+                    "UPDATE billing_invoice SET service_period_end ="
+                        + " ((paid_at AT TIME ZONE 'Asia/Seoul') + interval '1 month')"
+                        + " AT TIME ZONE 'Asia/Seoul'"))
+        .hasMessageContaining("invalid first paid service period");
+
+    List<Long> invoices =
+        jdbcTemplate.queryForList("SELECT id FROM billing_invoice ORDER BY id", Long.class);
+    paymentGateway
+        .charges()
+        .forEach(
+            charge ->
+                paymentGateway.resolve(
+                    charge.orderId(), PaymentStatus.SUCCEEDED, clock.instant().plusSeconds(5)));
+    for (Duration later : List.of(Duration.ofMinutes(1), Duration.ofHours(1), Duration.ofDays(1))) {
+      clock.runFrom(clock.instant().plus(later));
+      runScheduledJobs();
+      invoices.forEach(id -> assertThat(chargeService.reconcile(id)).isEmpty());
+      assertThat(storedPeriods()).isEqualTo(periods);
+    }
+    assertThat(paymentGateway.charges()).hasSize(5);
+    regular.forEach(office -> assertRenewalStoppedAlert(office, false));
+
+    clock.runFrom(currentPeriodEnd(regular.getLast()).plusSeconds(30));
+    billingJob.runRenewals(clock.instant());
+
+    assertThat(paymentGateway.charges()).hasSize(7);
+    assertThat(
+            count(
+                """
+                SELECT count(*) FROM billing_invoice renewed
+                  JOIN billing_invoice first ON first.subscription_id = renewed.subscription_id
+                   AND first.id < renewed.id
+                  JOIN subscription s ON s.id = renewed.subscription_id
+                 WHERE renewed.status = 'PAID' AND renewed.service_period_end IS NULL
+                   AND renewed.billing_period_start = first.billing_period_end
+                   AND renewed.billing_period_end = ((first.billing_period_start
+                       AT TIME ZONE 'Asia/Seoul') + interval '2 months') AT TIME ZONE 'Asia/Seoul'
+                   AND s.current_period_end = renewed.billing_period_end
+                   AND s.cycle_anchor_at = first.billing_period_start
+                """))
+        .isEqualTo(2);
+  }
+
+  private void migrate(String file) {
+    try {
+      jdbcTemplate.execute(
+          Files.readString(Path.of("src/main/resources/db/migration").resolve(file)));
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+  }
+
+  private List<String> storedRows() {
+    return jdbcTemplate.queryForList(
+        """
+        SELECT 'invoice ' || (to_jsonb(x) - 'service_period_end')::text FROM billing_invoice x
+        UNION ALL SELECT 'attempt ' || to_jsonb(x)::text FROM billing_charge_attempt x
+        UNION ALL SELECT 'subscription ' || to_jsonb(x)::text FROM subscription x
+        UNION ALL SELECT 'contract ' || to_jsonb(x)::text FROM billing_flat_rate_contract x
+        UNION ALL SELECT 'paid consent ' || to_jsonb(x)::text
+          FROM billing_flat_rate_paid_consent x
+        UNION ALL SELECT 'purchase consent ' || to_jsonb(x)::text
+          FROM subscription_purchase_consent x
+        UNION ALL SELECT 'benefit ' || to_jsonb(x)::text
+          FROM billing_launch_paid_promotion_benefit x
+        ORDER BY 1
+        """,
+        String.class);
+  }
+
+  private List<Map<String, Object>> storedPeriods() {
+    return jdbcTemplate.queryForList(
+        """
+        SELECT i.id, i.billing_period_start, i.billing_period_end, i.service_period_end, i.paid_at,
+               i.status, i.amount, s.status AS subscription_status, s.current_period_start,
+               s.current_period_end, s.cycle_anchor_at, b.paid_period_starts_at,
+               b.paid_period_ends_at, b.free_period_ends_at
+          FROM billing_invoice i
+          JOIN subscription s ON s.id = i.subscription_id
+          LEFT JOIN billing_launch_paid_promotion_benefit b ON b.first_invoice_id = i.id
+         ORDER BY i.id
+        """);
   }
 
   @Test
