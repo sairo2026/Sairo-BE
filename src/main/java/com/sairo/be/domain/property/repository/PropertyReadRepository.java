@@ -1149,29 +1149,38 @@ public class PropertyReadRepository {
     return grouped;
   }
 
-  public Map<Long, List<String>> findCurrentPartyNames(
-      Collection<Long> propertyIds, String role, LocalDate today) {
-    Map<Long, List<String>> grouped = new HashMap<>();
+  public record PartyNames(List<String> owners, List<String> occupants) {
+    public static final PartyNames NONE = new PartyNames(List.of(), List.of());
+  }
+
+  public Map<Long, PartyNames> findCurrentPartyNames(
+      long officeId, Collection<Long> propertyIds, LocalDate today) {
+    Map<Long, PartyNames> grouped = new HashMap<>();
     if (propertyIds.isEmpty()) {
       return grouped;
     }
     jdbcClient
         .sql(
-            "SELECT oo.property_id, cu.name FROM property_owner_occupant oo"
-                + " JOIN customer cu ON cu.id = oo.customer_id AND cu.office_id = oo.office_id"
-                + " WHERE oo.property_id IN (:ids) AND oo.role = :role AND oo.start_date <= :today"
+            "SELECT oo.property_id, oo.role, COALESCE(visible.name, (SELECT cu.name FROM customer cu"
+                + " WHERE cu.id = oo.customer_id AND cu.office_id = oo.office_id))"
+                + " FROM property_owner_occupant oo"
+                + " LEFT JOIN customer visible ON visible.office_id = :officeId"
+                + " AND visible.id = oo.customer_id AND visible.deleted_at IS NULL"
+                + " WHERE oo.office_id = :officeId AND oo.property_id IN (:ids)"
+                + " AND oo.role IN ('OWNER', 'OCCUPANT') AND oo.start_date <= :today"
                 + " AND (oo.end_date IS NULL OR oo.end_date >= :today)"
                 + " ORDER BY oo.start_date DESC, oo.id")
         .param("ids", propertyIds)
-        .param("role", role)
+        .param("officeId", officeId)
         .param("today", today)
-        .query((rs, rowNum) -> Map.entry(rs.getLong(1), rs.getString(2)))
-        .list()
-        .forEach(
-            entry ->
-                grouped
-                    .computeIfAbsent(entry.getKey(), key -> new ArrayList<>())
-                    .add(entry.getValue()));
+        .query(
+            rs -> {
+              PartyNames names =
+                  grouped.computeIfAbsent(
+                      rs.getLong(1), key -> new PartyNames(new ArrayList<>(), new ArrayList<>()));
+              ("OWNER".equals(rs.getString(2)) ? names.owners() : names.occupants())
+                  .add(rs.getString(3));
+            });
     return grouped;
   }
 

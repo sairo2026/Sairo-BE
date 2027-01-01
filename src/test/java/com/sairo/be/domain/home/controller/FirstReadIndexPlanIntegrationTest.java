@@ -48,8 +48,17 @@ class FirstReadIndexPlanIntegrationTest extends VisitIntegrationTestBase {
             + " WHERE property_id IN (1, 2) AND o.status IN ('AVAILABLE','NEGOTIATING')");
     assertPlan(
         "ix_visit_coordination_visit_cover",
-        "SELECT vc.id, vc.customer_id FROM visit_coordination vc WHERE vc.id IN (1, 2)"
-            + " AND vc.office_id = 1 AND vc.status <> 'CANCELLED'");
+        "SELECT vc.id, vc.office_id, vc.status, vc.customer_id FROM visit_coordination vc"
+            + " WHERE vc.id IN (1, 2)");
+    assertPlan(
+        "ix_customer_office_visible_cover",
+        "SELECT oo.property_id, visible.name FROM property_owner_occupant oo"
+            + " LEFT JOIN customer visible ON visible.office_id = 1"
+            + " AND visible.id = oo.customer_id AND visible.deleted_at IS NULL"
+            + " WHERE oo.office_id = 1 AND oo.property_id IN (1, 2)");
+    assertPlan(
+        "ix_task_related_property",
+        "SELECT related_property_id FROM task WHERE related_property_id = 1");
   }
 
   private void assertPlan(String index, String sql) {

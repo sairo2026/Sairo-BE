@@ -9,11 +9,15 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -146,6 +150,50 @@ class SideReadsTest {
       assertThat(reader).isSameAs(request);
     }
     refused.destroy();
+  }
+
+  @Test
+  void 번호를_반으로_나눠_읽어도_빠지거나_겹치지_않는다() {
+    for (int size : List.of(0, 1, SideReads.SPLIT_FROM - 1, SideReads.SPLIT_FROM, 25)) {
+      List<Integer> ids = IntStream.range(0, size).boxed().toList();
+      List<Integer> read = Collections.synchronizedList(new ArrayList<>());
+      var prepared = new AtomicInteger();
+
+      Map<Integer, Integer> squares =
+          reads.run(
+              scope ->
+                  SideReads.inHalves(
+                      scope,
+                      ids,
+                      prepared::incrementAndGet,
+                      part -> {
+                        read.addAll(part);
+                        return part.stream().collect(Collectors.toMap(id -> id, id -> id * id));
+                      }));
+
+      assertThat(squares)
+          .hasSize(size)
+          .allSatisfy((id, square) -> assertThat(square).isEqualTo(id * id));
+      assertThat(read).containsExactlyInAnyOrderElementsOf(ids);
+      assertThat(prepared).hasValue(size < SideReads.SPLIT_FROM ? 0 : 1);
+    }
+  }
+
+  @Test
+  void 차례로_읽을_때는_번호를_나누지_않는다() {
+    var calls = new AtomicInteger();
+    List<Integer> ids = IntStream.range(0, 25).boxed().toList();
+
+    SideReads.inHalves(
+        SideReads.INLINE,
+        ids,
+        () -> {},
+        part -> {
+          calls.incrementAndGet();
+          return Map.of();
+        });
+
+    assertThat(calls).hasValue(1);
   }
 
   @Test

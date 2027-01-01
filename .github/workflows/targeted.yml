@@ -58,6 +58,8 @@ jobs:
             *QueryPlan*
             *PlanPolicy*
             com.sairo.be.domain.property.controller.*
+            com.sairo.be.domain.property.repository.*
+            com.sairo.be.domain.customer.controller.*
             *Flyway*
             *MigrationTest*
             com.sairo.be.global.support.*

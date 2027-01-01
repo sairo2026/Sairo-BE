@@ -3,6 +3,9 @@ package com.sairo.be.global.support;
 import com.zaxxer.hikari.HikariDataSource;
 import com.zaxxer.hikari.HikariPoolMXBean;
 import java.sql.SQLException;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
@@ -29,6 +32,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class SideReads implements DisposableBean {
 
   static final int EXTRA_READERS = 6;
+  static final int SPLIT_FROM = 10;
 
   private static final Logger log = LoggerFactory.getLogger(SideReads.class);
 
@@ -76,6 +80,23 @@ public class SideReads implements DisposableBean {
       return work.apply(INLINE);
     }
     return readOnly.execute(status -> work.apply(besides));
+  }
+
+  public static <K, T> Map<K, T> inHalves(
+      Scope scope, List<K> ids, Runnable prepare, Function<List<K>, Map<K, T>> read) {
+    if (scope == INLINE || ids.size() < SPLIT_FROM) {
+      return read.apply(ids);
+    }
+    int middle = ids.size() / 2;
+    Supplier<Map<K, T>> first =
+        scope.beside(
+            () -> {
+              prepare.run();
+              return read.apply(ids.subList(0, middle));
+            });
+    Map<K, T> all = new HashMap<>(read.apply(ids.subList(middle, ids.size())));
+    all.putAll(first.get());
+    return all;
   }
 
   @Override
