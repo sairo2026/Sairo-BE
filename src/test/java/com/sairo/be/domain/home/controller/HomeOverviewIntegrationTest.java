@@ -549,14 +549,19 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
             status -> {
               status.setRollbackOnly();
               String insert =
-                  "INSERT INTO visit_coordination (office_id, manager_membership_id, status,"
-                      + " period_start_date, period_end_date, created_at) SELECT ?, ?, s,"
-                      + " CURRENT_DATE, CURRENT_DATE, now() - n * interval '1 minute' FROM"
-                      + " generate_series(?, ?) n, unnest(ARRAY['TIME_COLLECTING',"
-                      + " 'FINAL_CONFIRMATION_REQUIRED', 'RESCHEDULE_REQUIRED']) s";
+                  "INSERT INTO visit_coordination (office_id, customer_id, manager_membership_id,"
+                      + " status, period_start_date, period_end_date, created_at,"
+                      + " reschedule_trigger_type, reschedule_raised_at) SELECT ?, ?, ?, s,"
+                      + " CURRENT_DATE, CURRENT_DATE, now() - n * interval '1 minute', CASE WHEN"
+                      + " s = 'RESCHEDULE_REQUIRED' THEN 'SCHEDULE_CHANGED' END, CASE WHEN s ="
+                      + " 'RESCHEDULE_REQUIRED' THEN now() END FROM generate_series(?, ?) n,"
+                      + " unnest(ARRAY['TIME_COLLECTING', 'FINAL_CONFIRMATION_REQUIRED',"
+                      + " 'RESCHEDULE_REQUIRED']) s";
               long office = owner.office().getId();
-              jdbcTemplate.update(insert, office, owner.membership().getId(), 1_000, 6_000);
-              jdbcTemplate.update(insert, office, deputy.membership().getId(), 1, 3);
+              long member = owner.membership().getId();
+              long customer = insertCustomer(office, member, "대기 고객");
+              jdbcTemplate.update(insert, office, customer, member, 1_000, 6_000);
+              jdbcTemplate.update(insert, office, customer, deputy.membership().getId(), 1, 3);
               jdbcTemplate.execute("ANALYZE visit_coordination");
               for (var staff : List.of(deputy, idle)) {
                 int each = staff == deputy ? 3 : 0;
