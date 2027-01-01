@@ -661,6 +661,11 @@ LAUNCH_ENV_LINES=$(jq -er --arg routing "${TOSS_LIVE_ROUTING_ENABLED}" --arg cha
   "SAIRO_MIGRATION_SESSIONS_ENABLED=\(allowed("migrationSessionsEnabled"))",
   "SAIRO_IMPORT_LARGE_UPLOAD_ENABLED=\(allowed("importLargeUploadEnabled"))",
   "SAIRO_MIGRATION_PREVIEW_SLOTS=\(preview_slots)",
+  "SAIRO_OFFICE_CO_OWNER_ENABLED=\(allowed("officeCoOwnerEnabled"))",
+  "SAIRO_AUTH_ACCOUNT_MERGE_ENABLED=\(allowed("authAccountMergeEnabled"))",
+  "SAIRO_MEMBERSHIP_RESULT_NOTICE_ENABLED=\(allowed("membershipResultNoticeEnabled"))",
+  "SAIRO_OFFICE_REGISTRATION_RESULT_NOTICE_ENABLED=\(allowed("officeRegistrationResultNoticeEnabled"))",
+  "SAIRO_OFFICE_PRIVATE_INVITATIONS_ENABLED=\(allowed("officePrivateInvitationsEnabled"))",
   "APP_OPS_TRUSTED_DEVICE_ENABLED=\(allowed("operatorTrustedDeviceEnabled"))",
   "SAIRO_BILLING_FLAT_RATE_QUOTE_ACCEPTANCE_ENABLED=\(allowed("flatRateQuoteAcceptanceEnabled"))",
   "SAIRO_BILLING_FLAT_RATE_CONTRACT_CONFIRMATION_ENABLED=\(allowed("flatRateContractConfirmationEnabled"))",
@@ -895,15 +900,27 @@ umask 077
 } > "${APP_ENV_TARGET}"
 chmod 600 "${APP_ENV_TARGET}"
 
+MEMBER_ONLY_SWITCHES='SAIRO_PROPERTY_PHOTO_PART_UPLOAD_ENABLED|SAIRO_AUTH_ACCOUNT_MERGE_ENABLED|SAIRO_MEMBERSHIP_RESULT_NOTICE_ENABLED|SAIRO_OFFICE_PRIVATE_INVITATIONS_ENABLED'
+OPERATOR_ONLY_SWITCHES='SAIRO_PROPERTY_PHOTO_DELETION_RETRY_ENABLED|SAIRO_OFFICE_REGISTRATION_RESULT_NOTICE_ENABLED'
+
+co_owner_switch_matches() {
+  local member operator
+  member="$(grep '^SAIRO_OFFICE_CO_OWNER_ENABLED=' "$1")" || member="SAIRO_OFFICE_CO_OWNER_ENABLED=false"
+  operator="$(grep '^SAIRO_OFFICE_CO_OWNER_ENABLED=' "$2")" || operator="SAIRO_OFFICE_CO_OWNER_ENABLED=false"
+  [ "${member}" = "${operator}" ]
+}
+
 write_runtime_env() {
   local target="$1" mode="$2" username="$3" password="$4" heap_mb="$5" pool="$6" min_idle="$7"
   local excluded='^(DB_APP_USERNAME|DB_APP_PASSWORD|SAIRO_DB_RUNTIME_MODE|JAVA_TOOL_OPTIONS|SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE|SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE|SAIRO_INDEPENDENT_POOL_MAXIMUM_SIZE)='
+  local other_switches="${MEMBER_ONLY_SWITCHES}"
   if [ "${mode}" = "MEMBER" ]; then
+    other_switches="${OPERATOR_ONLY_SWITCHES}"
     excluded='^(DB_APP_USERNAME|DB_APP_PASSWORD|SAIRO_DB_RUNTIME_MODE|JAVA_TOOL_OPTIONS|SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE|SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE|SAIRO_BATCH_ENABLED|SAIRO_BOOTSTRAP_OPERATOR_ENABLED|SAIRO_BOOTSTRAP_OPERATOR_EMAIL)='
   fi
   umask 077
   {
-    grep -vE "${excluded}" "${LEGACY_ENV_FILE}"
+    grep -vE "${excluded}" "${LEGACY_ENV_FILE}" | grep -vE "^(${other_switches})="
     echo "DB_APP_USERNAME=${username}"
     echo "DB_APP_PASSWORD=${password}"
     echo "SAIRO_DB_RUNTIME_MODE=${mode}"
@@ -923,6 +940,10 @@ write_runtime_env() {
 if [ "${SAIRO_DB_RUNTIME_SPLIT}" = "true" ]; then
   write_runtime_env "${ENV_FILE}.next" MEMBER "${DB_MEMBER_USERNAME}" "${DB_MEMBER_PASSWORD}" "${MEMBER_HEAP_MB}" 10 5
   write_runtime_env "${OPS_ENV_FILE}.next" OPERATOR "${DB_OPERATOR_USERNAME}" "${DB_OPERATOR_PASSWORD}" "${OPERATOR_HEAP_MB}" 5 1
+  if ! co_owner_switch_matches "${ENV_FILE}.next" "${OPS_ENV_FILE}.next"; then
+    echo "[deploy] the co-owner switch differs between the member and operator runtimes" >&2
+    exit 1
+  fi
 fi
 
 umask 077

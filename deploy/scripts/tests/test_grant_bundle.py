@@ -1,5 +1,6 @@
 import os
 import re
+import shutil
 import subprocess
 import unittest
 from pathlib import Path
@@ -39,9 +40,9 @@ class GrantBundleTests(unittest.TestCase):
 
     def test_bundle_is_complete_for_the_latest_migration(self):
         done = subprocess.run(
-            ["bash", str(BUNDLE / "split-apply.sh"), "plan", str(max(self.migrations))],
-            env={"PATH": os.environ["PATH"], "PGHOST": "plan.invalid", "PGDATABASE": "plan"},
-            capture_output=True, text=True)
+            [shutil.which("bash"), (BUNDLE / "split-apply.sh").as_posix(), "plan", str(max(self.migrations))],
+            env={**os.environ, "PGHOST": "plan.invalid", "PGDATABASE": "plan"},
+            capture_output=True, encoding="utf-8", errors="replace")
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_later_grant_files_reach_the_image(self):

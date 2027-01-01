@@ -447,7 +447,7 @@ class DeployScriptTests(unittest.TestCase):
         self.default_clock = f"{epoch if epoch.isdigit() else WINDOW_EPOCH}\n"
         schedule.write_text(self.default_clock, encoding="utf-8")
 
-    def run_deploy(self, tag=NEW_TAG, extra_env=None, *, ssm_lock=False):
+    def run_deploy(self, tag=NEW_TAG, extra_env=None, *, ssm_lock=False, script=DEPLOY_SCRIPT):
         env = dict(os.environ)
         env.update(
             {
@@ -465,7 +465,7 @@ class DeployScriptTests(unittest.TestCase):
         env.update(extra_env or {})
         self.set_clock(env["SAIRO_DEPLOY_NOW_EPOCH"])
         bash = os.environ.get("DEPLOY_TEST_BASH", "bash")
-        command = [bash, DEPLOY_SCRIPT.as_posix(), tag]
+        command = [bash, script.as_posix(), tag]
         if ssm_lock:
             command = [
                 bash, "-ec",
@@ -1353,6 +1353,98 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
                 self.assertNotIn("up -d api", self.docker_log())
+
+    OFFICE_SWITCHES = {
+        "officeCoOwnerEnabled": "SAIRO_OFFICE_CO_OWNER_ENABLED",
+        "authAccountMergeEnabled": "SAIRO_AUTH_ACCOUNT_MERGE_ENABLED",
+        "membershipResultNoticeEnabled": "SAIRO_MEMBERSHIP_RESULT_NOTICE_ENABLED",
+        "officeRegistrationResultNoticeEnabled": "SAIRO_OFFICE_REGISTRATION_RESULT_NOTICE_ENABLED",
+        "officePrivateInvitationsEnabled": "SAIRO_OFFICE_PRIVATE_INVITATIONS_ENABLED",
+    }
+
+    def test_office_controls_default_to_closed(self):
+        self.set_healthy(NEW_TAG)
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.read_env_lines()
+        for name in self.OFFICE_SWITCHES.values():
+            self.assertIn(f"{name}=false", lines)
+
+    def test_office_controls_reject_non_boolean_values(self):
+        for field in self.OFFICE_SWITCHES:
+            with self.subTest(field=field):
+                self.write_secret("sairo_be_app-secrets", {**APP_SECRETS, field: "true"})
+
+                result = self.run_deploy()
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"{field} must be a boolean", result.stderr)
+                self.assertNotIn("up -d api", self.docker_log())
+
+    def test_switches_reach_only_the_runtime_that_uses_them(self):
+        self.prepare_managed_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.mark_verified()
+        self.enable_split(
+            propertyPhotoPartUploadEnabled=True, propertyPhotoDeletionRetryEnabled=True,
+            **{field: True for field in self.OFFICE_SWITCHES},
+        )
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        member = "\n".join(self.env_lines("app.env"))
+        operator = "\n".join(self.env_lines("ops.env"))
+        self.assertIn("SAIRO_OFFICE_CO_OWNER_ENABLED=true", member)
+        self.assertIn("SAIRO_OFFICE_CO_OWNER_ENABLED=true", operator)
+        for name in (
+            "SAIRO_PROPERTY_PHOTO_PART_UPLOAD_ENABLED",
+            "SAIRO_AUTH_ACCOUNT_MERGE_ENABLED",
+            "SAIRO_MEMBERSHIP_RESULT_NOTICE_ENABLED",
+            "SAIRO_OFFICE_PRIVATE_INVITATIONS_ENABLED",
+        ):
+            self.assertIn(f"{name}=true", member)
+            self.assertNotIn(name, operator)
+        for name in (
+            "SAIRO_PROPERTY_PHOTO_DELETION_RETRY_ENABLED",
+            "SAIRO_OFFICE_REGISTRATION_RESULT_NOTICE_ENABLED",
+        ):
+            self.assertIn(f"{name}=true", operator)
+            self.assertNotIn(name, member)
+
+    def test_different_co_owner_values_stop_the_deployment(self):
+        self.prepare_managed_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.mark_verified()
+        self.enable_split(officeCoOwnerEnabled=True)
+        source = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+        body = source[source.index("co_owner_switch_matches() {"):source.index("\nwrite_runtime_env() {")]
+        member, operator = self.stub / "member.env", self.stub / "operator.env"
+        on, off = "SAIRO_OFFICE_CO_OWNER_ENABLED=true\n", "SAIRO_OFFICE_CO_OWNER_ENABLED=false\n"
+        for left, right, same in (
+            (on, on, True), (off, off, True), ("", "", True), ("", off, True),
+            (on, off, False), (off, on, False), (on, "", False), ("", on, False), (on + off, on, False),
+        ):
+            with self.subTest(left=left, right=right):
+                member.write_text(left, encoding="utf-8")
+                operator.write_text(right, encoding="utf-8")
+                done = subprocess.run(
+                    ["bash", "-c", body + '\nco_owner_switch_matches "$1" "$2"', "check", str(member), str(operator)])
+                self.assertEqual(done.returncode == 0, same)
+        broken = self.stub / "deploy-differs.sh"
+        broken.write_text(
+            source.replace("  if ! co_owner_switch_matches ",
+                           "  sed -i '/^SAIRO_OFFICE_CO_OWNER_ENABLED=/d' \"${OPS_ENV_FILE}.next\"\n"
+                           "  if ! co_owner_switch_matches "), encoding="utf-8")
+
+        result = self.run_deploy(script=broken)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("the co-owner switch differs", result.stderr)
+        self.assertNotIn("up -d", self.docker_log())
+        self.assertNotIn("migrate", self.docker_log())
 
     def test_new_billing_launch_controls_default_to_closed(self):
         self.set_healthy(NEW_TAG)
