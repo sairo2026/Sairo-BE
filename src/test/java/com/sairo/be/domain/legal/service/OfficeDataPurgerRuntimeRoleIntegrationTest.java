@@ -125,7 +125,15 @@ class OfficeDataPurgerRuntimeRoleIntegrationTest extends VisitOutcomeTestBase {
               status.setRollbackOnly();
               roles.create();
               roles.applyDeployed(
-                  "apply-v52.sql", "apply-v64.sql", "apply-v120.sql", "apply-v127.sql");
+                  "apply-v52.sql",
+                  "apply-v64.sql",
+                  "apply-v120.sql",
+                  "apply-v127.sql",
+                  "apply-v139.sql",
+                  "apply-v141.sql",
+                  "apply-v142.sql",
+                  "apply-v144.sql",
+                  "apply-v146.sql");
               roles.applyWork();
               if (withheld != null) {
                 jdbcTemplate.execute(
