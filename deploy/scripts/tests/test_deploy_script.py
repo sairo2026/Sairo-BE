@@ -77,6 +77,7 @@ case "$*" in
       *agency.sairo.launch-access-gate*)
         if [ ! -f "${STUB_DIR}/unlabelled-launch-${last##*:}" ]; then echo v1; fi ;;
       *agency.sairo.runtime-schema-through*)
+        if [ -f "${STUB_DIR}/runtime-schema-unreadable" ]; then exit 1; fi
         if [ -f "${STUB_DIR}/runtime-schema-${last##*:}" ]; then cat "${STUB_DIR}/runtime-schema-${last##*:}"; fi ;;
       *agency.sairo.db-runtime-split*)
         if [ ! -f "${STUB_DIR}/unlabelled-split-${last##*:}" ]; then echo v1; fi ;;
@@ -160,7 +161,9 @@ RULE
           done
         fi
       fi
-      cat > /dev/null
+      while IFS= read -r line; do
+        if [ "${line}" = "SELECT 'held';" ] && [ ! -f "${STUB_DIR}/hold-lost" ]; then echo held; fi
+      done
       echo "FENCE released" >> "${STUB_DIR}/docker.log"
       exit 0
     fi
@@ -308,7 +311,7 @@ case "$* " in
     elif [ -f "${STUB_DIR}/probe-fail" ] && [[ "${url}" == *":$(cat "${STUB_DIR}/probe-fail")/"* ]]; then
       printf 500
     elif [[ "${url}" == */actuator/health/readiness ]]; then
-      printf 200
+      if [ -f "${STUB_DIR}/not-ready" ] && [[ "${url}" == *":$(cat "${STUB_DIR}/not-ready")/"* ]]; then printf 503; else printf 200; fi
     else
       printf 401
     fi
@@ -4574,8 +4577,10 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertEqual(result.returncode == 0, allowed, result.stderr)
                 self.assertEqual("run --rm migrate" in self.docker_log(), allowed)
                 if not allowed:
-                    self.assertEqual(self.started(), [])
+                    self.assertEqual((self.started(), self.stopped(), self.reloads()), ([], [], []))
                     self.assertEqual(self.upstream_port(), "8080")
+                    if limits != "35":
+                        self.assertIn("ALTER ROLE sairo_member_runtime CONNECTION LIMIT 35", result.stderr)
 
     def test_switch_waits_for_a_payment_being_sent_and_continues_once_it_ends(self):
         self.split_ready()
@@ -4709,14 +4714,57 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("ACTION REQUIRED: api is left running", result.stderr)
 
     def test_hold_lost_while_stopping_is_reported_as_stopped_without_protection(self):
-        self.split_ready()
-        (self.stub / "break-fence").touch()
+        for lost in ("break-fence", "hold-lost"):
+            with self.subTest(lost=lost):
+                self.reset_run_state()
+                self.split_ready()
+                (self.stub / lost).touch()
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn("api is stopped but was not protected until it ended", result.stderr)
+                self.assertNotIn("ACTION REQUIRED: api is left running", result.stderr)
+
+    def test_hold_lost_before_the_release_keeps_its_exit_code(self):
+        self.cut_after_switch()
+        (self.stub / "hold-lost").touch()
 
         result = self.run_deploy()
 
         self.assertEqual(result.returncode, 3, result.stderr)
         self.assertIn("api is stopped but was not protected until it ended", result.stderr)
-        self.assertNotIn("ACTION REQUIRED: api is left running", result.stderr)
+        self.assertNotIn("run --rm migrate", self.docker_log())
+
+    def test_payment_started_during_the_export_wait_stops_the_schema_change(self):
+        self.split_ready()
+        for service in ("api", "api-alt", "api-ops", "api-ops-alt"):
+            (self.stub / f"terms-guard-stub-{service}").touch()
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("168\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("132\n", encoding="utf-8")
+        (self.stub / "exports").write_text("exports:1:3\nexports:0:0\n", encoding="utf-8")
+        (self.stub / "payment-gate").write_text("payment-gate:idle\npayment-gate:busy\n", encoding="utf-8")
+
+        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("a payment is still being sent", result.stderr)
+        self.assertNotIn("SPRING_FLYWAY_INIT_SQLS", self.docker_log())
+        self.assertFalse((self.deploy_dir / "minimum-runtime-schema").exists())
+        self.assertFalse((self.deploy_dir / "pending-split-schema").exists())
+
+    def test_grants_are_not_applied_again_when_no_migration_was_pending(self):
+        self.split_ready()
+        (self.stub / f"runtime-schema-{NEW_TAG}").write_text("168\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("168\n", encoding="utf-8")
+        (self.stub / "split-verify-fails").touch()
+
+        result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no migration was pending, the grants are not applied again", result.stderr)
+        self.assertNotIn("SPLIT apply", self.docker_log())
+        self.assertEqual((self.started(), self.stopped()), ([], []))
 
     def test_unrestorable_nginx_files_are_kept_and_nothing_is_stopped(self):
         self.split_ready()
@@ -4835,6 +4883,71 @@ class DeployScriptTests(unittest.TestCase):
                     self.stopped(), [["api-ops-alt"]] if member == "8080" else [["api-alt"], ["api-ops-alt"]])
                 self.assertEqual(self.lines("running-api"), [OLD_TAG])
                 self.assertEqual(self.lines("running-api-ops"), [OLD_TAG])
+
+    def test_new_pair_that_is_not_ready_returns_to_the_recorded_pair(self):
+        for port in ("8081", "8083"):
+            with self.subTest(port=port):
+                self.reset_run_state()
+                self.cut_after_switch()
+                (self.stub / "not-ready").write_text(port, encoding="utf-8")
+                (self.stub / "migrate-exit").write_text("1", encoding="utf-8")
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"returning to the recorded {OLD_TAG} on ports 8080 and 8082", result.stderr)
+                self.assertEqual(self.upstream_port(), "8080")
+                self.assertEqual(self.stopped(), [["api-alt"], ["api-ops-alt"]])
+
+    def test_previous_pair_stays_a_way_back_after_the_new_one_is_recorded(self):
+        for verified in (NEW_TAG, OLD_TAG):
+            with self.subTest(verified=verified):
+                self.reset_run_state()
+                self.cut_after_switch()
+                (self.deploy_dir / "earlier-good-tag").write_text(OLD_TAG + "\n", encoding="utf-8")
+                (self.deploy_dir / "last-good-tag").write_text(NEW_TAG + "\n", encoding="utf-8")
+                (self.deploy_dir / "last-good-verified").write_text(verified + "\n", encoding="utf-8")
+                (self.stub / "probe-fail").write_text("8081", encoding="utf-8")
+                (self.stub / "migrate-exit").write_text("1", encoding="utf-8")
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"returning to the recorded {OLD_TAG} on ports 8080 and 8082", result.stderr)
+                self.assertEqual(self.upstream_port(), "8080")
+                self.assertEqual(self.stopped(), [["api-alt"], ["api-ops-alt"]])
+
+    def test_release_records_the_pair_it_replaced(self):
+        self.split_ready()
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read("earlier-good-tag"), OLD_TAG)
+        self.assertEqual(self.read("last-good-tag"), NEW_TAG)
+
+    def test_half_switched_route_returns_to_the_complete_recorded_pair(self):
+        self.cut_after_switch("8080", "8083")
+        (self.stub / "running-api").write_text(OLD_TAG + "\n", encoding="utf-8")
+        (self.stub / "migrate-exit").write_text("1", encoding="utf-8")
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"returning to the recorded {OLD_TAG} on ports 8080 and 8082", result.stderr)
+        self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+        self.assertEqual(self.stopped(), [["api-ops-alt"]])
+
+    def test_unreadable_schema_version_stops_before_anything_changes(self):
+        self.split_ready()
+        (self.stub / "runtime-schema-unreadable").touch()
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"the runtime schema version of {NEW_TAG} could not be read", result.stderr)
+        self.assertNotIn("run --rm migrate", self.docker_log())
+        self.assertEqual((self.reloads(), self.started(), self.stopped()), ([], [], []))
 
     def test_interrupted_switch_continues_to_the_end_after_the_return(self):
         self.cut_after_switch()
@@ -5455,8 +5568,11 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertEqual(self.stopped(), [])
                 self.assertEqual(self.read("last-good-tag"), OLD_TAG)
                 self.assertEqual(self.upstream_port(), "8080")
-                self.assertIn("nginx routes the operator paths back to api-ops", result.stderr)
-                self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text())
+                if late == kst_epoch(2026, 12, 30, 7, 0, 0):
+                    self.assertIn("refusing operator route recovery", result.stderr)
+                    self.assertIn("127.0.0.1:8083 max_fails=0;", self.route_conf().read_text())
+                else:
+                    self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text())
 
     def test_turning_split_off_returns_every_route_to_the_legacy_runtime(self):
         self.prepare_split_nginx(port="8080")

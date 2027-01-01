@@ -959,24 +959,40 @@ run_added_steps() {
         [[ "$step" == none ]] || migrator < "$workdir/$step-v$1.sql" || return 1
     done
 }
+state_files=$(mktemp -d)
 database_state() {
     "${compose[@]}" exec -T -e PGPASSWORD=isolated-admin db pg_dump \
         -h 127.0.0.1 -U boundary_admin -d boundary_test \
         --exclude-table-data=public.shedlock --exclude-table-data=public.system_job_run |
-        grep -vE '^\\(un)?restrict ' | LC_ALL=C sort | sha256sum
+        grep -vE '^\\(un)?restrict ' | LC_ALL=C sort > "$state_files/$1"
 }
 same_when_repeated() {
-    local before after attempt
-    for ((attempt = 0; attempt < 3; attempt++)); do
-        before=$(database_state) || return 1
-        "$@" || return 1
-        after=$(database_state) || return 1
-        [[ "$before" != "$after" ]] || return 0
+    local attempt settled=false
+    for ((attempt = 0; attempt < 5; attempt++)); do
+        database_state earlier && database_state before || return 1
+        if cmp -s "$state_files/earlier" "$state_files/before"; then settled=true; break; fi
     done
+    if [[ $settled != true ]]; then
+        echo "The database keeps changing without any step" >&2
+        return 1
+    fi
+    "$@" || return 1
+    database_state after || return 1
+    cmp -s "$state_files/before" "$state_files/after" && return 0
+    diff "$state_files/before" "$state_files/after" | head -n 20 | cut -c1-200 >&2 || true
     return 1
+}
+run_step() {
+    migrator < "$workdir/$1"
 }
 if [[ -n "$added_versions" ]]; then
     migrator -c 'CREATE TABLE public.boundary_repeat_probe (id int)'
+    migrator -c 'INSERT INTO public.boundary_repeat_probe VALUES (1)'
+    if same_when_repeated migrator -c 'UPDATE public.boundary_repeat_probe SET id = 2'; then
+        echo "A first repetition that changes the result was not noticed" >&2
+        exit 1
+    fi
+    migrator -c 'DELETE FROM public.boundary_repeat_probe'
     same_when_repeated migrator -c 'DELETE FROM public.boundary_repeat_probe WHERE id = 1'
     if same_when_repeated migrator -c 'INSERT INTO public.boundary_repeat_probe VALUES (1)'; then
         echo "A step that changes the result when repeated was not noticed" >&2
@@ -990,6 +1006,13 @@ for version in $added_versions; do
         echo "The steps of V$version do not give the same result when repeated" >&2
         exit 1
     fi
+    for step in ${added_steps[$version]}; do
+        [[ "$step" != none ]] || continue
+        if ! same_when_repeated run_step "$step-v$version.sql"; then
+            echo "The $step step of V$version does not give the same result when repeated alone" >&2
+            exit 1
+        fi
+    done
     expect_sql t migrator < "$workdir/verify-v$version.sql"
 done
 import_bundle_items=8
@@ -2208,7 +2231,11 @@ for version in $added_versions; do
         cat "$added_sql"
         echo 'COMMIT;'
     } | migrator
-    run_added_steps "$version"
+    for step in ${added_steps[$version]}; do
+        [[ "$step" != none ]] || continue
+        run_step "$step-v$version.sql"
+        run_step "$step-v$version.sql"
+    done
     run_added_steps "$version"
     expect_sql t migrator < "$workdir/verify-v$version.sql"
     echo "ROLLBACK_PASS V$version isolated reversal and reapplication"

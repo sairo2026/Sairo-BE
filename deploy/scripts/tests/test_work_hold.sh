@@ -89,6 +89,15 @@ eval "$fixed"
 stop_without_new_jobs held-again "'hold-host'"
 [[ $stops == 2 && $blocked == 10 ]]
 stops=1
+normal=$(declare -f stop_service)
+stop_service() {
+    as_role boundary_admin isolated-admin -c "SELECT pg_terminate_backend(pid) FROM pg_locks
+        WHERE relation = 'public.shedlock'::regclass AND mode = 'ShareRowExclusiveLock' AND granted" >/dev/null
+}
+outcome=0
+stop_without_new_jobs lost-hold "'hold-host'" || outcome=$?
+[[ $outcome == 3 ]]
+eval "$normal"
 echo "STOP_REPRODUCED the former comparison counts its own session and never stops an instance"
 as_role sairo_operator_runtime isolated-operator -c "$start_job"
 outcome=0
@@ -178,6 +187,15 @@ for sample in "10 minutes|20 minutes|billing-cycle:running:1200" "31 minutes|-1 
         VALUES ('billing-cycle', timezone('utc', now()) + interval '$remaining', timezone('utc', now()) - interval '$started', 'old-host')"
     state=$(billing_cycle_state)
     [[ $state == "$expected" || ( $expected == *:running:* && $state =~ ^billing-cycle:running:1[12][0-9][0-9]$ ) ]]
+    locks=1
+    if [[ $expected == *:idle ]]; then locks=0; fi
+    [[ $(running_work "'old-host'") == "imports:0;locks:$locks;charges:0" ]]
+    [[ $(running_work "'hold-host'") == "imports:0;locks:0;charges:0" ]]
+    if [[ $expected == *:overrun ]]; then
+        outcome=0
+        stop_without_new_jobs overrun-billing "'old-host'" || outcome=$?
+        [[ $outcome == 1 && $stops == 1 ]]
+    fi
     as_role boundary_migrator isolated-migrator -c "DELETE FROM public.shedlock WHERE name = 'billing-cycle'"
 done
 for statement in "SELECT 1" "LOCK TABLE public.refund_request IN ROW EXCLUSIVE MODE"; do
