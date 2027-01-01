@@ -19,6 +19,11 @@ AND NOT EXISTS (
           AND NOT a.attisdropped AND format_type(a.atttypid, a.atttypmod) = want.type
           AND a.attnotnull = want.required)
 )
+AND EXISTS (
+    SELECT FROM pg_attrdef d JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum
+    WHERE d.adrelid = to_regclass('public.import_upload') AND a.attname = 'kind'
+      AND pg_get_expr(d.adbin, d.adrelid) = $d$'IMPORT'::character varying$d$
+)
 AND NOT EXISTS (
     SELECT FROM (VALUES
         ('export_job', 'export_job_status_check', $d$CHECK (((status)::text = ANY (ARRAY['PENDING'::character varying, 'COMPLETED'::character varying, 'FAILED'::character varying, 'CANCELLED'::character varying])))$d$),
