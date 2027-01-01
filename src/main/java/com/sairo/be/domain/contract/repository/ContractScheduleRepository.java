@@ -10,6 +10,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
@@ -31,6 +32,8 @@ public class ContractScheduleRepository {
       return paidAmount >= scheduledAmount;
     }
   }
+
+  public record WorkTarget(Long contractId, boolean due) {}
 
   public record WorkTask(String sourceType, Long taskId, String status) {}
 
@@ -104,7 +107,7 @@ public class ContractScheduleRepository {
         .optional();
   }
 
-  public List<Long> workTargets(long after, long last, LocalDate today, boolean dueOnly) {
+  public List<WorkTarget> workTargets(long after, long last, LocalDate today) {
     return jdbcClient
         .sql(
             "SELECT c.id, "
@@ -130,12 +133,19 @@ public class ContractScheduleRepository {
         .query(
             (rs, i) -> {
               Due due = ContractDues.due(rs);
-              boolean target =
-                  rs.getBoolean("settlement_outdated")
-                      || differs(rs, "balance", due.balance(), today, dueOnly)
-                      || differs(rs, "interim", due.interim(), today, dueOnly)
-                      || differs(rs, "move_in", due.moveIn(), today, dueOnly);
-              return Optional.of(rs.getLong("id")).filter(id -> target);
+              List<Step> changed = new ArrayList<>();
+              collect(rs, "balance", due.balance(), changed);
+              collect(rs, "interim", due.interim(), changed);
+              collect(rs, "move_in", due.moveIn(), changed);
+              boolean outdated = rs.getBoolean("settlement_outdated");
+              WorkTarget target =
+                  new WorkTarget(
+                      rs.getLong("id"),
+                      outdated
+                          || changed.stream()
+                              .anyMatch(
+                                  step -> step.date() == null || !step.date().isAfter(today)));
+              return Optional.of(target).filter(row -> outdated || !changed.isEmpty());
             })
         .list()
         .stream()
@@ -143,10 +153,11 @@ public class ContractScheduleRepository {
         .toList();
   }
 
-  private boolean differs(ResultSet rs, String kind, Step step, LocalDate today, boolean dueOnly)
+  private void collect(ResultSet rs, String kind, Step step, List<Step> changed)
       throws SQLException {
-    Action action = step.next(work(rs, kind), null, settings.from());
-    return action != Action.KEEP && !(dueOnly && step.date() != null && step.date().isAfter(today));
+    if (step.next(work(rs, kind), null, settings.from()) != Action.KEEP) {
+      changed.add(step);
+    }
   }
 
   private static Work work(ResultSet rs, String kind) throws SQLException {

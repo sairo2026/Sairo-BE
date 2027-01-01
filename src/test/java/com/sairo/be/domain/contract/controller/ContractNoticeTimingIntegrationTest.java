@@ -332,7 +332,7 @@ class ContractNoticeTimingIntegrationTest extends ContractIntegrationTestBase {
               Map<String, Long> before = rowsRead();
               assertThat(schedules.noticeTargets(ids.get(0) - 1, last, today(), true, 7))
                   .hasSize(9);
-              assertThat(schedules.workTargets(ids.get(0) - 1, last, today(), false)).isEmpty();
+              assertThat(schedules.workTargets(ids.get(0) - 1, last, today())).isEmpty();
               Map<String, Long> after = rowsRead();
               assertThat(after.get("contract") - before.get("contract")).isBetween(3L, 6L);
               assertThat(

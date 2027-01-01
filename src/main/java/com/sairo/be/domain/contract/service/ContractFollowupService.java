@@ -7,6 +7,7 @@ import com.sairo.be.domain.contract.repository.ContractFollowupRepository;
 import com.sairo.be.domain.contract.repository.ContractFollowupRepository.FollowupRow;
 import com.sairo.be.domain.contract.repository.ContractRepository;
 import com.sairo.be.domain.contract.repository.ContractScheduleRepository;
+import com.sairo.be.domain.contract.repository.ContractScheduleRepository.WorkTarget;
 import com.sairo.be.domain.customer.service.CustomerInput;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
@@ -139,31 +140,33 @@ public class ContractFollowupService {
       return 0;
     }
     Instant now = support.now();
-    List<Long> skipped = new ArrayList<>();
-    int done = createPages(true, pageSize, now, skipped);
-    skipped.clear();
-    done += createPages(false, pageSize, now, skipped);
-    for (Long id : skipped) {
-      done += createExtended(id, now) ? 1 : 0;
-    }
-    return done;
-  }
-
-  private int createPages(boolean dueOnly, int pageSize, Instant now, List<Long> skipped) {
     LocalDate today = ContractSupport.today(now);
+    List<Long> later = new ArrayList<>();
+    List<Long> skipped = new ArrayList<>();
     int done = 0;
     long after = 0;
     Optional<Long> last = schedules.pageEnd(after, pageSize);
     while (last.isPresent()) {
-      for (Long id : schedules.workTargets(after, last.get(), today, dueOnly)) {
-        if (createExtended(id, now)) {
-          done++;
-        } else {
-          skipped.add(id);
-        }
+      List<Long> due = new ArrayList<>();
+      for (WorkTarget target : schedules.workTargets(after, last.get(), today)) {
+        (target.due() ? due : later).add(target.contractId());
       }
+      done += createExtended(due, now, skipped);
       after = last.get();
       last = schedules.pageEnd(after, pageSize);
+    }
+    done += createExtended(later, now, skipped);
+    return done + createExtended(List.copyOf(skipped), now, new ArrayList<>());
+  }
+
+  private int createExtended(List<Long> contractIds, Instant now, List<Long> skipped) {
+    int done = 0;
+    for (Long id : contractIds) {
+      if (createExtended(id, now)) {
+        done++;
+      } else {
+        skipped.add(id);
+      }
     }
     return done;
   }
