@@ -1,7 +1,6 @@
 package com.sairo.be.domain.customer.service;
 
 import com.sairo.be.domain.customer.entity.Customer;
-import com.sairo.be.domain.customer.repository.CustomerReadRepository;
 import com.sairo.be.domain.customer.repository.CustomerRepository;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -19,22 +18,16 @@ public class CustomerReferenceService {
   public record CustomerSummary(Long customerId, String name, boolean archived) {}
 
   private final CustomerGuard guard;
-  private final CustomerReadRepository readRepository;
   private final CustomerRepository customerRepository;
 
-  public CustomerReferenceService(
-      CustomerGuard guard,
-      CustomerReadRepository readRepository,
-      CustomerRepository customerRepository) {
+  public CustomerReferenceService(CustomerGuard guard, CustomerRepository customerRepository) {
     this.guard = guard;
-    this.readRepository = readRepository;
     this.customerRepository = customerRepository;
   }
 
   public CustomerSummary resolveFinal(Long officeId, Long customerId) {
     guard.find(officeId, customerId);
-    Customer finalCustomer =
-        guard.find(officeId, readRepository.finalCustomerId(officeId, customerId));
+    Customer finalCustomer = guard.find(officeId, guard.finalId(officeId, customerId));
     return new CustomerSummary(
         finalCustomer.getId(), finalCustomer.getName(), finalCustomer.isArchived());
   }

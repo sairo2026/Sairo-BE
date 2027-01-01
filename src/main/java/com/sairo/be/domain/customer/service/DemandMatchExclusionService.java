@@ -183,7 +183,8 @@ public class DemandMatchExclusionService {
     if (!exclusionRepository.lockProperty(officeId, propertyId)) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
-    Customer customer = guard.lockFinal(officeId, requireCondition(conditionId).customerId());
+    Customer customer =
+        guard.lock(officeId, guard.finalId(officeId, requireCondition(conditionId).customerId()));
     if (guard.finalId(officeId, requireCondition(conditionId).customerId()) != customer.getId()) {
       return false;
     }

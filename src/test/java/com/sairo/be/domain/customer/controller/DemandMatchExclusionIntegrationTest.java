@@ -27,6 +27,8 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.web.servlet.ResultActions;
 import tools.jackson.databind.JsonNode;
@@ -440,6 +442,56 @@ class DemandMatchExclusionIntegrationTest extends CustomerIntegrationTestBase {
       }
     }
     assertThat(rows("SELECT count(*) FROM demand_match_exclusion")).isEqualTo(1);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void 잠금을_기다리는_사이에_고객이_처음_병합돼도_빼고_되돌릴_수_있다(boolean restoring) throws Exception {
+    long property = listedProperty(owner, "매물");
+    long merged = customer(owner, "합쳐질 고객");
+    long primary = customer(owner, "대표 고객");
+    long wanted = condition(merged);
+    if (restoring) {
+      exclude(wanted, property, "{}", cookie).andExpect(status().isOk());
+    }
+    try (var worker = Executors.newSingleThreadExecutor();
+        var merging = jdbcTemplate.getDataSource().getConnection()) {
+      merging.setAutoCommit(false);
+      try (var merge = merging.createStatement()) {
+        merge.executeUpdate(
+            "UPDATE customer SET version = version + 1, updated_at = now() WHERE id IN ("
+                + merged
+                + ", "
+                + primary
+                + ")");
+        var changing =
+            worker.submit(
+                () ->
+                    restoring
+                        ? restore(wanted, property, cookie)
+                        : exclude(wanted, property, "{}", cookie));
+        assertThat(blocks(merge, changing)).isTrue();
+        merge.executeUpdate(
+            "INSERT INTO customer_merge_log (primary_customer_id, merged_customer_id,"
+                + " executed_by_membership_id) VALUES ("
+                + primary
+                + ", "
+                + merged
+                + ", "
+                + owner.membership().getId()
+                + ")");
+        merging.commit();
+        changing
+            .get(20, TimeUnit.SECONDS)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.excluded").value(!restoring));
+      } finally {
+        merging.rollback();
+        merging.setAutoCommit(true);
+      }
+    }
+    assertThat(rows("SELECT count(*) FROM demand_match_exclusion WHERE restored_at IS NULL"))
+        .isEqualTo(restoring ? 0 : 1);
   }
 
   @Test
