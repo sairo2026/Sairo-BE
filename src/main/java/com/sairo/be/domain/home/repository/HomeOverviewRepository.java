@@ -89,7 +89,10 @@ public class HomeOverviewRepository {
     String manager = assignee == null ? "" : " AND vc.manager_membership_id = :assignee";
     String taskScope =
         (assignee == null ? "" : " AND t.assignee_membership_id = :assignee")
-            + (deputy ? " AND t.source_type NOT IN ('CONTRACT_BALANCE','CONTRACT_MATURITY')" : "")
+            + (deputy
+                ? " AND t.source_type NOT IN ('CONTRACT_BALANCE','CONTRACT_MATURITY',"
+                    + "'CONTRACT_INTERIM','CONTRACT_MOVE_IN')"
+                : "")
             + SharedTaskScope.condition(sharedViewer);
     String title = "t.title";
     String source = deputy ? ownVisit("si.id") : "t.source_id";
