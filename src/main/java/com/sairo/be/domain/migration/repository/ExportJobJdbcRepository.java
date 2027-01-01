@@ -40,6 +40,9 @@ public class ExportJobJdbcRepository {
       "id, office_id, created_by_membership_id, scope, table_codes::text, status,"
           + " file_object_key, file_expires_at, failure_reason, created_at, archive_grant_id";
 
+  private static final String CLAIMABLE =
+      "status = 'PENDING' AND recheck_permission IS NOT TRUE AND scheduled_for IS NULL";
+
   private static final RowMapper<Row> ROW_MAPPER = ExportJobJdbcRepository::mapRow;
 
   private final JdbcClient jdbcClient;
@@ -103,7 +106,9 @@ public class ExportJobJdbcRepository {
         .sql(
             "SELECT "
                 + COLUMNS
-                + " FROM export_job WHERE id = :id AND status = 'PENDING' FOR UPDATE SKIP LOCKED")
+                + " FROM export_job WHERE id = :id AND "
+                + CLAIMABLE
+                + " FOR UPDATE SKIP LOCKED")
         .param("id", id)
         .query(ROW_MAPPER)
         .optional();
@@ -111,7 +116,7 @@ public class ExportJobJdbcRepository {
 
   public List<Long> findPendingIds(int limit) {
     return jdbcClient
-        .sql("SELECT id FROM export_job WHERE status = 'PENDING' ORDER BY id LIMIT :limit")
+        .sql("SELECT id FROM export_job WHERE " + CLAIMABLE + " ORDER BY id LIMIT :limit")
         .param("limit", limit)
         .query(Long.class)
         .list();

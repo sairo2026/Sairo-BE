@@ -308,6 +308,54 @@ class ImportCancelIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 추천에서_뺀_기록이_있는_매물은_되돌린_기록이어도_남기고_나머지만_취소한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long batchId =
+        readyPropertyBatch(cookie, "P1,제외,서울 1,,,,,", "P2,되돌림,서울 2,,,,,", "P3,그대로,서울 3,,,,,");
+    executeBatch(cookie, batchId);
+    long excluded = customerBySource("P1");
+    long restored = customerBySource("P2");
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    long customer = insertCustomer(office, member, "고객");
+    long condition =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO customer_demand_condition (customer_id, deal_type) VALUES (?, 'SALE')"
+                + " RETURNING id",
+            Long.class,
+            customer);
+    for (long property : new long[] {excluded, restored}) {
+      jdbcTemplate.update(
+          "INSERT INTO demand_match_exclusion (office_id, demand_condition_id, property_id,"
+              + " excluded_at, excluded_by_membership_id) VALUES (?, ?, ?, now(), ?)",
+          office,
+          condition,
+          property,
+          member);
+    }
+    jdbcTemplate.update(
+        "UPDATE demand_match_exclusion SET restored_at = now(), restored_by_membership_id = ?"
+            + " WHERE property_id = ?",
+        member,
+        restored);
+
+    JsonNode body = cancel(cookie, batchId);
+
+    Map<Long, String> reasons = new java.util.HashMap<>();
+    body.get("notCancelled")
+        .forEach(
+            item -> reasons.put(item.get("entityId").longValue(), item.get("reason").asString()));
+    assertThat(reasons)
+        .containsExactlyInAnyOrderEntriesOf(
+            Map.of(excluded, "FOLLOW_UP_EDIT", restored, "FOLLOW_UP_EDIT"));
+    assertThat(body.get("cancelledCount").asInt()).isEqualTo(1);
+    assertThat(jdbcTemplate.queryForList("SELECT id FROM property ORDER BY id", Long.class))
+        .containsExactlyInAnyOrder(excluded, restored);
+    assertThat(count("demand_match_exclusion")).isEqualTo(2);
+  }
+
+  @Test
   void 같은_사무소의_두_매물_반입을_취소하는_중에도_다른_사무소의_매물_등록과_건수가_유지된다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var other = newStaff(OfficeMembershipRole.OWNER);
