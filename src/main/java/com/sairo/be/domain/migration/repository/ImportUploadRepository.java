@@ -10,6 +10,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -56,6 +57,10 @@ public class ImportUploadRepository {
 
     public boolean sheetRequired() {
       return "FAILED".equals(status) && SHEET_REQUIRED.equals(failureCode);
+    }
+
+    public String newObjectKey() {
+      return "import-batches/" + officeId + "/uploads/" + id + "/" + UUID.randomUUID();
     }
 
     public int sizeOf(int partNo) {

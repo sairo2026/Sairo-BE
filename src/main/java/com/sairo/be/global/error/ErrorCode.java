@@ -154,7 +154,7 @@ public enum ErrorCode {
   APPLY_GRANT_DUPLICATE_ACTIVE(HttpStatus.CONFLICT, "같은 출입승인·같은 허용 대상의 활성 허용이 이미 있음"),
   PRIMARY_APPROVER_EXISTS(HttpStatus.CONFLICT, "같은 기간 유효한 대표 승인자 출입승인이 이미 있음"),
   APPROVER_APPROVAL_ALREADY_LINKED(HttpStatus.CONFLICT, "출입승인이 이미 다른 승인자 프로필에 연결됨"),
-  FILE_TOO_LARGE(HttpStatus.CONTENT_TOO_LARGE, "이전 파일이 20MB를 넘음"),
+  FILE_TOO_LARGE(HttpStatus.CONTENT_TOO_LARGE, "이전 파일이 올릴 수 있는 크기를 넘음"),
   GOOGLE_SHEET_TOO_LARGE(
       HttpStatus.CONTENT_TOO_LARGE, "구글 시트가 커서 바로 가져올 수 없습니다. XLSX로 내려받아 파일로 올려 주세요."),
   GOOGLE_SHEET_AUTH_EXPIRED(HttpStatus.UNPROCESSABLE_CONTENT, "구글 연결이 끝났습니다. 다시 연결하거나 파일로 올려 주세요."),

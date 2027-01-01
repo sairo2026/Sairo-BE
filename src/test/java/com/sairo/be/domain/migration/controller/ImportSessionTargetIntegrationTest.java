@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -591,7 +592,13 @@ class ImportSessionTargetIntegrationTest extends ImportIntegrationTestBase {
     jdbcTemplate.update(
         "UPDATE import_session SET run_requested_at = now() - interval '11 seconds' WHERE id = ?",
         id);
-    run(cookie, id, "stop", "").andExpect(status().isOk());
+    mockMvc
+        .perform(
+            post(SESSIONS + "/" + id + "/stop")
+                .cookie(cookie)
+                .cookie(new Cookie("XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE))
+                .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE))
+        .andExpect(status().isOk());
     assertThat(view(cookie, id).get("status").asString()).isEqualTo("IDLE");
   }
 

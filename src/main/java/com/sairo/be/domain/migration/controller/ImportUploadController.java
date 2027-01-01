@@ -52,8 +52,9 @@ public class ImportUploadController {
   @Operation(
       summary = "큰 이전 파일 올리기 시작",
       description =
-          "CSV·XLSX, 최대 200MB·100만 줄. 같은 직원이 같은 내용으로 다시 부르면 진행 중인 올리기를 돌려준다. 다 받은 뒤 1만 줄 이하"
-              + " 파일로 나눠 묶음에 넣는다.")
+          "CSV·XLSX, 기본 최대 50MB·100만 줄. 지금 한도는 이력의 largeUpload.maxBytes로 알린다. 압축을 푼 시트가"
+              + " 64MB를 넘는 XLSX는 XLSX_TOO_LARGE로 끝나므로 CSV로 저장해 올린다. 같은 직원이 같은 내용으로 다시"
+              + " 부르면 진행 중인 올리기를 돌려준다. 다 받은 뒤 1만 줄 이하 파일로 나눠 묶음에 넣는다.")
   @PostMapping
   @ResponseStatus(HttpStatus.CREATED)
   @RequiresLaunchFeature(Feature.CUSTOMER_INTAKE)
