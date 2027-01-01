@@ -227,6 +227,8 @@ public class CustomerImportRepository {
                 + " OR EXISTS (SELECT 1 FROM customer_merge_log WHERE primary_customer_id = c.id"
                 + " OR merged_customer_id = c.id)"
                 + " OR EXISTS (SELECT 1 FROM task WHERE related_customer_id = c.id)"
+                + " OR EXISTS (SELECT 1 FROM work_share WHERE target_type = 'CUSTOMER'"
+                + " AND target_id = c.id)"
                 + " FROM customer c WHERE c.id = :id AND c.office_id = :officeId")
         .param("id", customerId)
         .param("officeId", officeId)

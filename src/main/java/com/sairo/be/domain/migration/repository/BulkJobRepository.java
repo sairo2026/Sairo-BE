@@ -11,6 +11,7 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 import org.springframework.context.annotation.Profile;
@@ -64,7 +65,16 @@ public class BulkJobRepository {
       long membershipId,
       String role) {}
 
-  public record Item(int itemNo, long targetId, long targetVersion) {}
+  public record Item(int itemNo, long targetId, long targetVersion, Long importBatchId) {
+
+    public Item(int itemNo, long targetId, long targetVersion) {
+      this(itemNo, targetId, targetVersion, null);
+    }
+
+    public Item importedBy(Long batchId) {
+      return new Item(itemNo, targetId, targetVersion, batchId);
+    }
+  }
 
   public record ItemView(
       int itemNo, long targetId, String name, String result, String reason, long version) {}
@@ -271,6 +281,42 @@ public class BulkJobRepository {
         .param("limit", limit)
         .query((rs, n) -> new Item(rs.getInt(1), rs.getLong(2), rs.getLong(3)))
         .list();
+  }
+
+  public Map<Long, Long> importBatches(long officeId, long jobId) {
+    return jdbc
+        .sql(
+            """
+            SELECT l.target_entity_id, l.batch_id
+              FROM bulk_job_item i
+              JOIN import_record_link l ON l.target_entity_id = i.target_id
+             WHERE i.job_id = :job AND i.result = 'PENDING' AND l.office_id = :office
+               AND l.source_type = 'PROPERTY' AND l.target_entity_type = 'PROPERTY'
+            """)
+        .param("job", jobId)
+        .param("office", officeId)
+        .query((rs, n) -> Map.entry(rs.getLong(1), rs.getLong(2)))
+        .list()
+        .stream()
+        .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue, (first, next) -> first));
+  }
+
+  public void lockImportBatch(long officeId, long batchId) {
+    jdbc.sql("SELECT id FROM import_batch WHERE id = :batch AND office_id = :office FOR SHARE")
+        .param("batch", batchId)
+        .param("office", officeId)
+        .query(Long.class)
+        .optional();
+  }
+
+  public boolean importCancelled(long officeId, long batchId) {
+    return jdbc.sql(
+            "SELECT EXISTS (SELECT FROM import_batch WHERE id = :batch AND office_id = :office"
+                + " AND status = 'CANCELLED')")
+        .param("batch", batchId)
+        .param("office", officeId)
+        .query(Boolean.class)
+        .single();
   }
 
   public void record(

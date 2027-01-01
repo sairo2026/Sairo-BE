@@ -375,6 +375,7 @@ class ImportRunRecoveryIntegrationTest extends ImportIntegrationTestBase {
                 transactions.recordSkipped(
                     owner.principal(),
                     batch,
+                    null,
                     4,
                     ImportSkipReason.DUPLICATE_IN_FILE,
                     null,

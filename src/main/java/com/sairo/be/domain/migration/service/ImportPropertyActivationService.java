@@ -22,6 +22,7 @@ import com.sairo.be.global.support.PageQuery;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -100,6 +101,8 @@ public class ImportPropertyActivationService {
     List<Row> rows = repository.list(office, principal.membershipId(), batchId, page);
     Set<Long> inUse =
         imported.referenced(rows.stream().filter(Row::undoable).map(Row::propertyId).toList());
+    boolean undoBlocked =
+        writeRestriction.businessDataWriteBlocked(office) || guard.managedBySupport(batchId);
     return new Page(
         properties.approvedOwner(office),
         counts.active(),
@@ -109,7 +112,7 @@ public class ImportPropertyActivationService {
         total,
         ((long) page.page() + 1) * page.size() < total,
         rows.stream()
-            .map(row -> inUse.contains(row.propertyId()) ? row.notUndoable() : row)
+            .map(row -> undoBlocked || inUse.contains(row.propertyId()) ? row.notUndoable() : row)
             .toList());
   }
 
@@ -177,11 +180,12 @@ public class ImportPropertyActivationService {
             transactions.execute(
                 tx -> {
                   long office = principal.officeId();
-                  guard.requirePermission(principal, batchId);
-                  ImportBatch batch = guard.lock(office, batchId);
+                  Optional<ImportBatch> batch = guard.lockIfPresent(office, batchId);
                   officeLock.lockShared(office);
                   guard.requirePermission(principal, batchId);
-                  requireFinished(batch, !activating);
+                  requireFinished(
+                      batch.orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND)),
+                      !activating);
                   guard.requireNotManagedBySupport(batchId);
                   if (writeRestriction.businessDataWriteBlocked(office)) {
                     throw new BusinessException(ErrorCode.OFFICE_WRITE_RESTRICTED);

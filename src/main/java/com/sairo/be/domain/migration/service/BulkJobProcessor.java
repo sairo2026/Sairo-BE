@@ -36,6 +36,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class BulkJobProcessor {
 
   static final String PERMISSION_REVOKED = "PERMISSION_REVOKED";
+  static final String IMPORT_CANCELLED = "IMPORT_CANCELLED";
   static final String INTERNAL_ERROR = "INTERNAL_ERROR";
 
   private static final class Stopped extends RuntimeException {
@@ -174,6 +175,9 @@ public class BulkJobProcessor {
     return Boolean.TRUE.equals(
         transactions.execute(
             tx -> {
+              if (job.sourceBatchId() != null) {
+                repository.lockImportBatch(job.officeId(), job.sourceBatchId());
+              }
               officeLock.lockShared(job.officeId());
               Optional<Job> current = repository.lock(job.id());
               if (current.isEmpty()
@@ -197,6 +201,10 @@ public class BulkJobProcessor {
     } catch (BusinessException exception) {
       throw new Stopped(PERMISSION_REVOKED);
     }
+    if (job.sourceBatchId() != null
+        && repository.importCancelled(job.officeId(), job.sourceBatchId())) {
+      throw new Stopped(IMPORT_CANCELLED);
+    }
     try {
       gate.requireOfficeWritable(job.officeId());
     } catch (BusinessException exception) {
@@ -214,10 +222,12 @@ public class BulkJobProcessor {
                 item.targetVersion(),
                 job.managingMembershipId(),
                 job.sourceBatchId() != null);
-        if (job.sourceBatchId() != null && "ACTIVATED".equals(activation.status())) {
+        Long importBatchId =
+            job.sourceBatchId() != null ? job.sourceBatchId() : item.importBatchId();
+        if (importBatchId != null && "ACTIVATED".equals(activation.status())) {
           activations.recordActivation(
               job.officeId(),
-              job.sourceBatchId(),
+              importBatchId,
               item.targetId(),
               activation.version(),
               activation.filled(),
