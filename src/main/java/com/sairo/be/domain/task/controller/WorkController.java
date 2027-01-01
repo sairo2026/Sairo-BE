@@ -101,7 +101,9 @@ public class WorkController {
 
   @Operation(
       summary = "배정자·원본 소유자·공동 담당 조회",
-      description = "targetType과 쉼표로 구분한 ids(최대 100개)의 담당자, 배정자, 일괄 인계 전 원래 소유자, 공동 담당 대상을 돌려준다.")
+      description =
+          "targetType과 쉼표로 구분한 ids(최대 100개)의 담당자, 배정자, 일괄 인계 전 원래 소유자, 공동 담당 대상을 돌려준다."
+              + " 없거나 볼 수 없는 대상은 결과에서 빠진다.")
   @GetMapping("/work/lookup")
   public LookupResult lookup(
       @RequestParam String targetType,

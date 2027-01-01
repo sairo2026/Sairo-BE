@@ -11,9 +11,12 @@ import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.PropertyIntegrationTestBase;
 import jakarta.servlet.http.Cookie;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.LocalDate;
+import java.util.Arrays;
 import java.util.List;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.web.servlet.ResultActions;
@@ -264,6 +267,49 @@ class SharedTaskScopeIntegrationTest extends PropertyIntegrationTestBase {
     assertThat(titlesInCustomer(helper, customer)).containsExactly("일반 업무");
     ok(shares(boss, id, Long.toString(authorId), ""));
     assertThat(titlesInCustomer(outside, customer)).containsExactly("합성제목", "일반 업무");
+  }
+
+  private String lookup(Cookie viewer, Object... ids) throws Exception {
+    String joined = Arrays.stream(ids).map(String::valueOf).collect(Collectors.joining(","));
+    return mockMvc
+        .perform(authedGet("/api/work/lookup?targetType=TASK&ids=" + joined, viewer))
+        .andExpect(status().isOk())
+        .andReturn()
+        .getResponse()
+        .getContentAsString(StandardCharsets.UTF_8);
+  }
+
+  @Test
+  void 번호로_찾아도_볼_수_없는_공유_업무는_없는_업무와_응답이_같다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var participant = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var outsider = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie boss = cookieOf(owner);
+    Cookie helper = cookieOf(participant);
+    Cookie outside = cookieOf(outsider);
+    long ownerId = owner.membership().getId();
+    long helperId = participant.membership().getId();
+    long customer = insertCustomer(owner.office().getId(), ownerId, "합성고객");
+    long shared = createShared(boss, customer, helperId).get("taskId").longValue();
+    long plain =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO task (office_id, title, assignee_membership_id, due_date) VALUES"
+                + " (?, '일반 업무', ?, ?) RETURNING id",
+            Long.class,
+            owner.office().getId(),
+            ownerId,
+            day());
+    long missing = 999_999_999L;
+
+    assertThat(lookup(outside, shared)).isEqualTo(lookup(outside, missing));
+    assertThat(lookup(outside, shared, plain)).isEqualTo(lookup(outside, missing, plain));
+    assertThat(lookup(outside, plain)).contains("\"targetId\":" + plain);
+    for (Cookie viewer : List.of(boss, helper)) {
+      assertThat(lookup(viewer, shared)).contains("\"targetId\":" + shared, "\"shared\":true");
+    }
+
+    ok(shares(boss, shared, ownerId + "," + helperId, ""));
+    assertThat(lookup(outside, shared)).contains("\"targetId\":" + shared);
   }
 
   private void assertCalendarCounts(Cookie viewer, int expected) throws Exception {

@@ -245,7 +245,8 @@ public class WorkRepository {
         .update();
   }
 
-  public Map<Long, Long> assignees(long officeId, String type, Collection<Long> ids) {
+  public Map<Long, Long> assignees(
+      long officeId, String type, Collection<Long> ids, Long sharedViewer) {
     String table;
     String column;
     switch (type) {
@@ -266,14 +267,20 @@ public class WorkRepository {
     if (ids.isEmpty()) {
       return found;
     }
+    boolean limited = "task".equals(table) && sharedViewer != null;
+    Map<String, Object> params = new HashMap<>(Map.of("office", officeId, "ids", ids));
+    if (limited) {
+      params.put("taskViewer", sharedViewer);
+    }
     jdbcClient
         .sql(
-            "SELECT id, "
+            "SELECT t.id, t."
                 + column
                 + " AS assignee FROM "
                 + table
-                + " WHERE office_id = :office AND id IN (:ids)")
-        .param("office", officeId)
+                + " t WHERE t.office_id = :office AND t.id IN (:ids)"
+                + (limited ? SharedTaskScope.condition(sharedViewer) : ""))
+        .params(params)
         .param("ids", ids)
         .query(
             (rs, rowNum) -> {
