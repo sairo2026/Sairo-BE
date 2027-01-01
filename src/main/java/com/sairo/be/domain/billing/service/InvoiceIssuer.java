@@ -108,12 +108,26 @@ public class InvoiceIssuer {
     return consentChecker.chargeRefusal(subscription, invoice).isPresent();
   }
 
-  public boolean retryRefused(Subscription subscription, Instant now) {
+  public record RetryPeriod(Instant startsAt, Instant endsAt) {}
+
+  public RetryPeriod retryPeriod(Subscription subscription, Instant now) {
+    return newestUnpaid(subscription)
+        .map(
+            invoice ->
+                new RetryPeriod(invoice.getBillingPeriodStart(), invoice.getBillingPeriodEnd()))
+        .orElseGet(() -> new RetryPeriod(now, BillingPeriods.boundary(now, 1)));
+  }
+
+  private Optional<BillingInvoice> newestUnpaid(Subscription subscription) {
     return invoiceRepository
         .findBySubscriptionIdAndStatusIn(
             subscription.getId(), List.of(InvoiceStatus.UNBILLED, InvoiceStatus.FAILED))
         .stream()
-        .max(Comparator.comparing(BillingInvoice::getBillingPeriodEnd))
+        .max(Comparator.comparing(BillingInvoice::getBillingPeriodEnd));
+  }
+
+  public boolean retryRefused(Subscription subscription, Instant now) {
+    return newestUnpaid(subscription)
         .map(invoice -> chargeRefused(subscription, invoice))
         .orElseGet(
             () ->

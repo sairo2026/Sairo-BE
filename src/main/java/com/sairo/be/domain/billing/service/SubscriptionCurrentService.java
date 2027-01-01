@@ -210,8 +210,14 @@ public class SubscriptionCurrentService {
     boolean validConsent =
         hasPrice
             && hasValidConsent(subscription, consentAmount)
+            && !queryRepository.repaymentNeedsNewConsent(subscription.getId(), now)
             && !needsConsentForThisCard(subscription, contract);
     boolean usableCard = customer.filter(context::cardUsable).isPresent();
+    boolean canRetryPayment =
+        retryTarget
+            && !refundClosed
+            && onHold.isEmpty()
+            && !queryRepository.hasInProgressInvoice(officeId);
     ErrorCode blockedReason = billingKeyService.registrationBlockedReason(officeId);
 
     return new SubscriptionCurrentResponse(
@@ -240,10 +246,7 @@ public class SubscriptionCurrentService {
             : null,
         toDisplayOffset(cancellation.orElse(null)),
         queryRepository.outstandingAmount(officeId),
-        retryTarget
-            && !refundClosed
-            && onHold.isEmpty()
-            && !queryRepository.hasInProgressInvoice(officeId),
+        canRetryPayment,
         latestInvoice(latest, onHold),
         paymentMethod,
         new SubscriptionCurrentResponse.Readiness(
@@ -266,7 +269,17 @@ public class SubscriptionCurrentService {
         PriceCalculator.displaysStoredPlan(status, subscription.getPlan())
             ? SubscriptionCurrentResponse.PlanBasis.STORED
             : SubscriptionCurrentResponse.PlanBasis.MEMBER_COUNT,
-        contract.map(FlatRateTerms::planCode).orElse(null));
+        contract.map(FlatRateTerms::planCode).orElse(null),
+        canRetryPayment ? retryPeriod(subscription, now) : null);
+  }
+
+  private SubscriptionCurrentResponse.RetryPeriod retryPeriod(
+      Subscription subscription, Instant now) {
+    InvoiceIssuer.RetryPeriod period = invoiceIssuer.retryPeriod(subscription, now);
+    return new SubscriptionCurrentResponse.RetryPeriod(
+        toDisplayOffset(period.startsAt()),
+        toDisplayOffset(period.endsAt()),
+        toDisplayOffset(period.endsAt()));
   }
 
   private static SubscriptionCurrentResponse.LatestInvoice latestInvoice(

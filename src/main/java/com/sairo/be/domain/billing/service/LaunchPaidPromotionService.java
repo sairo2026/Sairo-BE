@@ -755,6 +755,7 @@ public class LaunchPaidPromotionService {
     }
     Optional<PaidConsent> existing = latestConsent(contract.contractId());
     if (existing.isPresent()
+        && !BillingQueryRepository.repaymentNeedsNewConsent(jdbc, subscription.getId(), now)
         && current(subscription, existing.get(), contract.confirmedAt())
         && (existing.get().termsVersion().equals(request.termsVersion())
             || (!renewalConsentWindow
@@ -882,6 +883,8 @@ public class LaunchPaidPromotionService {
     if (renewalConsentWindow) {
       consentCurrent &= renewalConsentRecorded;
     }
+    consentCurrent &=
+        !BillingQueryRepository.repaymentNeedsNewConsent(jdbc, subscription.getId(), now);
     String termsVersion =
         terms
             .findInForceByCode(PurchaseConsentService.PURCHASE_TERMS_CODE)

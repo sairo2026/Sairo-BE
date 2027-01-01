@@ -16,7 +16,10 @@ public class SubscriptionTransitions {
     Instant end = invoice.paidPeriodEnd();
     switch (subscription.getStatus()) {
       case PRE_PAYMENT, TRIAL, ENDED -> subscription.activate(start, end, start);
-      case PAST_DUE_GRACE, PAST_DUE_RESTRICTED, ACTIVE -> subscription.activate(start, end, null);
+      case PAST_DUE_GRACE, PAST_DUE_RESTRICTED ->
+          subscription.activate(
+              start, end, start.isAfter(subscription.getCurrentPeriodEnd()) ? start : null);
+      case ACTIVE -> subscription.activate(start, end, null);
       case SUSPENDED -> {}
     }
   }

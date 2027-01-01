@@ -756,6 +756,45 @@ public class BillingQueryRepository {
         .single();
   }
 
+  public static boolean repaymentNeedsNewConsent(
+      JdbcClient jdbc, long subscriptionId, Instant now) {
+    return Boolean.TRUE.equals(
+        jdbc.sql(
+                """
+                SELECT EXISTS (
+                    SELECT FROM subscription s
+                    JOIN billing_launch_paid_promotion_benefit b ON b.subscription_id = s.id
+                    JOIN billing_flat_rate_paid_consent c ON c.contract_id = b.contract_id
+                     WHERE s.id = :subscription
+                       AND s.status IN ('PAST_DUE_GRACE', 'PAST_DUE_RESTRICTED')
+                       AND s.current_period_end < :now
+                       AND c.purchase_consent_id = (
+                           SELECT max(x.id) FROM subscription_purchase_consent x
+                            WHERE x.subscription_id = s.id)
+                       AND c.statement_version = 'LAUNCH_RENEWAL_CONSENT_V2'
+                       AND extract(day FROM b.paid_period_starts_at AT TIME ZONE 'Asia/Seoul')
+                           <> extract(day FROM CAST(:now AS timestamptz) AT TIME ZONE 'Asia/Seoul')
+                       AND NOT EXISTS (
+                           SELECT FROM billing_invoice i
+                            WHERE i.subscription_id = s.id
+                              AND i.status IN ('UNBILLED', 'PROCESSING', 'VERIFYING', 'FAILED'))
+                       AND EXISTS (
+                           SELECT FROM billing_invoice i
+                            WHERE i.subscription_id = s.id
+                              AND i.invoice_kind = 'SUBSCRIPTION'
+                              AND i.billing_period_start >= b.free_period_ends_at
+                              AND i.status IN ('PAID', 'PARTIALLY_REFUNDED', 'FULLY_REFUNDED')))
+                """)
+            .param("subscription", subscriptionId)
+            .param("now", java.sql.Timestamp.from(now))
+            .query(Boolean.class)
+            .single());
+  }
+
+  public boolean repaymentNeedsNewConsent(long subscriptionId, Instant now) {
+    return repaymentNeedsNewConsent(jdbcClient, subscriptionId, now);
+  }
+
   public boolean launchRenewalInvoiceProofMissing(
       long officeId, Instant periodStart, Long purchaseConsentId, Instant issuedAt) {
     return findUnsettledLaunchRenewal(officeId, periodStart)

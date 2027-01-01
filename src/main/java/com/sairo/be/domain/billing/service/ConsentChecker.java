@@ -4,7 +4,6 @@ import com.sairo.be.domain.auth.repository.TermsAgreementRepository;
 import com.sairo.be.domain.billing.entity.BillingInvoice;
 import com.sairo.be.domain.billing.entity.Subscription;
 import com.sairo.be.domain.billing.entity.SubscriptionPurchaseConsent;
-import com.sairo.be.domain.billing.entity.SubscriptionStatus;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionPurchaseConsentRepository;
 import com.sairo.be.domain.legal.service.TermsCatalogService;
@@ -70,7 +69,14 @@ public class ConsentChecker {
 
   boolean changesAgreedBillingDay(
       Subscription subscription, Long purchaseConsentId, Instant periodStart) {
-    return subscription.getStatus() == SubscriptionStatus.ENDED
+    boolean startsNewCycle =
+        switch (subscription.getStatus()) {
+          case ENDED -> true;
+          case PAST_DUE_GRACE, PAST_DUE_RESTRICTED ->
+              periodStart.isAfter(subscription.getCurrentPeriodEnd());
+          default -> false;
+        };
+    return startsNewCycle
         && purchaseConsentId != null
         && queryRepository.consentNamesAnotherBillingDay(purchaseConsentId, periodStart);
   }

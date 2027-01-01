@@ -43,7 +43,14 @@ public record SubscriptionCurrentResponse(
     @Schema(description = "plan 값의 근거. MEMBER_COUNT는 현재 이용 인원으로 계산한 값이고, STORED는 구독에 저장된 값이다")
         PlanBasis planBasis,
     @Schema(description = "정액제 계약으로 확정한 요금제 코드. 정액제 계약이 없으면 null", nullable = true)
-        String contractPlan) {
+        String contractPlan,
+    @Schema(
+            description = "지금 재결제하면 이용하게 될 기간과 그다음 결제 예정 시각. canRetryPayment가 false면 null",
+            nullable = true)
+        RetryPeriod retryPeriod) {
+
+  public record RetryPeriod(
+      OffsetDateTime startsAt, OffsetDateTime endsAt, OffsetDateTime nextChargeAt) {}
 
   public enum PlanBasis {
     MEMBER_COUNT,
