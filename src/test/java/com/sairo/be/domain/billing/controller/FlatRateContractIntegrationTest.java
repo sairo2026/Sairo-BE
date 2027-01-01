@@ -296,8 +296,7 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
         .isEqualTo(extended);
     assertThat(
             count(
-                "SELECT count(*) FROM billing_flat_rate_contract WHERE first_charge_eligible_at ="
-                    + " ?",
+                "SELECT count(*) FROM billing_flat_rate_contract WHERE first_charge_eligible_at = ?",
                 Timestamp.from(trial.endsAt())))
         .isEqualTo(1);
   }
@@ -726,8 +725,7 @@ class FlatRateContractIntegrationTest extends OpsConsoleTestBase {
     assertThat(count("SELECT count(*) FROM billing_invoice WHERE amount = 39000")).isEqualTo(2);
     assertThat(
             count(
-                "SELECT count(*) FROM billing_invoice WHERE status = 'PAID' AND"
-                    + " billing_period_start = ?",
+                "SELECT count(*) FROM billing_invoice WHERE status = 'PAID' AND billing_period_start = ?",
                 Timestamp.from(periodEnd)))
         .isEqualTo(1);
     assertThat(
