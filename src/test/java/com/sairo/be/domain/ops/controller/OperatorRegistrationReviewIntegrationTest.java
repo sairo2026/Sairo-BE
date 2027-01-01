@@ -474,6 +474,31 @@ class OperatorRegistrationReviewIntegrationTest extends OpsIntegrationTestBase {
                 Long.class,
                 reviewer.id()))
         .isEqualTo(1L);
+    assertThat(reviewNotices(id))
+        .singleElement()
+        .satisfies(
+            notice ->
+                assertThat(notice)
+                    .containsEntry("recipient_user_id", user.getId())
+                    .containsEntry("office_id", null)
+                    .containsEntry("event_code", "OFFICE_REGISTRATION_APPROVED"));
+    long noticeId =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM notification WHERE notification_type = 'OFFICE_REVIEW' AND target_id ="
+                + " ?",
+            Long.class,
+            id);
+    mockMvc
+        .perform(get("/api/me/notifications").cookie(applicantSession))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(1))
+        .andExpect(jsonPath("$.items[0].type").value("OFFICE_REVIEW"));
+    post("/api/me/notifications/" + noticeId + "/read", "", applicantSession)
+        .andExpect(status().isNoContent());
+    mockMvc
+        .perform(get("/api/me/notifications").param("unreadOnly", "true").cookie(applicantSession))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(0));
     mockMvc
         .perform(get("/api/offices/current").cookie(applicantSession))
         .andExpect(status().isOk())

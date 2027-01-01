@@ -3,8 +3,11 @@ package com.sairo.be.domain.property.repository;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.sairo.be.support.IntegrationTest;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -29,5 +32,30 @@ class PropertyDraftReferenceIntegrationTest {
 
     assertThat(referencing).isNotEmpty();
     assertThat(handled).containsAll(referencing);
+  }
+
+  @Test
+  void 온라인_색인_작업은_마이그레이션과_같은_색인을_만든다() throws Exception {
+    String build = Files.readString(Path.of("deploy/db-runtime/build-v161.sql"));
+    List<Map<String, Object>> indexes =
+        jdbcTemplate.queryForList(
+            "SELECT c.relname AS name, pg_get_indexdef(i.indexrelid) AS definition,"
+                + " obj_description(i.indexrelid, 'pg_class') AS note FROM pg_index i JOIN pg_class"
+                + " c ON c.oid = i.indexrelid WHERE c.relname IN ('ix_task_related_property',"
+                + " 'ix_visit_contact_record_office_property')");
+    assertThat(indexes).hasSize(2);
+    for (Map<String, Object> index : indexes) {
+      String definition = (String) index.get("definition");
+      assertThat(build)
+          .contains("'" + definition + "'")
+          .contains(
+              definition
+                      .replace("CREATE INDEX ", "CREATE INDEX CONCURRENTLY IF NOT EXISTS ")
+                      .replace("USING btree ", "")
+                      .replaceFirst("WHERE \\((.*)\\)$", "WHERE $1")
+                  + ";")
+          .contains(
+              "COMMENT ON INDEX public." + index.get("name") + " IS '" + index.get("note") + "';");
+    }
   }
 }

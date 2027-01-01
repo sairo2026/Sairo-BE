@@ -8,6 +8,7 @@ import com.sairo.be.domain.property.service.PropertyOfferService;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
+import com.sairo.be.global.support.DeletionOutcome;
 import com.sairo.be.global.support.IfMatchVersion;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -22,6 +23,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.databind.JsonNode;
@@ -88,16 +90,23 @@ public class PropertyLifecycleController {
 
   @Operation(
       summary = "매물 보관 또는 삭제",
-      description = "참조 없는 임시저장은 물리 삭제하고 그 밖에는 보관한다. If-Match는 보내면 검사한다.")
+      description =
+          "참조 없는 임시저장은 물리 삭제하고 그 밖에는 보관한다. If-Match는 보내면 검사한다. "
+              + "expectedEffect에 삭제 안내의 effect(DELETE 또는 ARCHIVE)를 보내면 지금의 결과와 비교해, 다르면"
+              + " 아무것도 바꾸지 않고 409(VERSION_CONFLICT)와 currentEffect를 돌려준다.")
   @DeleteMapping("/{propertyId}")
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   @ResponseStatus(HttpStatus.NO_CONTENT)
   public void delete(
       @PathVariable Long propertyId,
       @RequestHeader(value = "If-Match", required = false) String ifMatch,
+      @RequestParam(required = false) DeletionOutcome expectedEffect,
       @AuthenticationPrincipal StaffPrincipal principal) {
     lifecycleService.delete(
-        principal, propertyId, ifMatch == null ? null : IfMatchVersion.parse(ifMatch));
+        principal,
+        propertyId,
+        ifMatch == null ? null : IfMatchVersion.parse(ifMatch),
+        expectedEffect);
   }
 
   @Operation(summary = "보관된 매물 복원", description = "If-Match는 보내면 검사한다.")

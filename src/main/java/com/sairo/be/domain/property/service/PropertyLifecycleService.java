@@ -20,6 +20,7 @@ import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.port.ApplyGrantPort;
 import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.DeletionOutcome;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import java.time.Clock;
 import java.time.Instant;
@@ -79,7 +80,11 @@ public class PropertyLifecycleService {
   }
 
   @Transactional
-  public void delete(StaffPrincipal principal, Long propertyId, Long expectedVersion) {
+  public void delete(
+      StaffPrincipal principal,
+      Long propertyId,
+      Long expectedVersion,
+      DeletionOutcome expectedOutcome) {
     officeLock.lockShared(principal.officeId());
     Property property = guard.lockProperty(principal.officeId(), propertyId);
     edits.requireEditor(
@@ -94,8 +99,13 @@ public class PropertyLifecycleService {
     if (archiveRepository.hasSignedContract(principal.officeId(), propertyId)) {
       throw new BusinessException(ErrorCode.PROPERTY_HAS_ACTIVE_CONTRACT);
     }
-    if (property.getRegistrationStage() == RegistrationStage.DRAFT
-        && !archiveRepository.hasReferences(principal.officeId(), propertyId)) {
+    DeletionOutcome outcome =
+        property.getRegistrationStage() == RegistrationStage.DRAFT
+                && !archiveRepository.hasReferences(principal.officeId(), propertyId)
+            ? DeletionOutcome.DELETE
+            : DeletionOutcome.ARCHIVE;
+    outcome.requireExpected(expectedOutcome);
+    if (outcome == DeletionOutcome.DELETE) {
       List<String> keys =
           photoRepository.findByPropertyIdOrderBySortOrderAscIdAsc(propertyId).stream()
               .map(PropertyPhoto::getObjectKey)

@@ -333,7 +333,6 @@ class PublicCustomerVisitLinkIntegrationTest extends VisitIntegrationTestBase {
     Fixture f = fixture();
     jdbcTemplate.update(
         "UPDATE property SET address = '서울시 강남구 역삼동 123-4', address_detail = '101동 202호'");
-    jdbcTemplate.update("UPDATE office SET business_contact_phone = '02-000-0000'");
 
     String json =
         mockMvc
@@ -344,7 +343,8 @@ class PublicCustomerVisitLinkIntegrationTest extends VisitIntegrationTestBase {
             .andExpect(jsonPath("$.role").value("CUSTOMER"))
             .andExpect(jsonPath("$.managerLegalRole").value("REPRESENTATIVE_AGENT"))
             .andExpect(jsonPath("$.officeName").value(f.owner().office().getName()))
-            .andExpect(jsonPath("$.officeContactPhone").value("02-000-0000"))
+            .andExpect(
+                jsonPath("$.officeContactPhone").value(f.owner().office().getRepresentativePhone()))
             .andExpect(jsonPath("$.linkExpiresAt").exists())
             .andExpect(jsonPath("$.candidateWindow.startDate").value(f.start().toString()))
             .andExpect(jsonPath("$.candidateProperties.length()").value(2))
@@ -359,6 +359,12 @@ class PublicCustomerVisitLinkIntegrationTest extends VisitIntegrationTestBase {
             .getResponse()
             .getContentAsString();
     assertThat(json).doesNotContain("101동", "역삼동", "customerName", "이수요");
+
+    jdbcTemplate.update("UPDATE office SET business_contact_phone = '02-000-0000'");
+    mockMvc
+        .perform(authedGet(view(f.token()), null))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.officeContactPhone").value("02-000-0000"));
   }
 
   private String managerLegalRoleJson(TestData.Staff owner, long managerMembershipId)

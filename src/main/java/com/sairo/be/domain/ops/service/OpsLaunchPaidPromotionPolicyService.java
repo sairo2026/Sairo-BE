@@ -300,10 +300,14 @@ public class OpsLaunchPaidPromotionPolicyService {
                         rs.getString("plan_code"), rs.getLong("claimed"), rs.getLong("first_paid")))
             .list();
     Integer capacity = currentCapacity(program);
-    long issued = policies.issued(program);
     return jdbc.sql(
             """
             SELECT count(*) FILTER (WHERE w.contract_id IS NULL) AS claimed,
+                   (SELECT count(*)
+                      FROM billing_launch_paid_promotion_claim held
+                      LEFT JOIN billing_launch_paid_promotion_withdrawal gone
+                        ON gone.contract_id = held.contract_id
+                     WHERE held.program_code = :program AND gone.contract_id IS NULL) AS issued,
                    count(w.contract_id) AS withdrawn,
                    count(b.contract_id) AS first_paid,
                    count(*) FILTER (
@@ -344,6 +348,7 @@ public class OpsLaunchPaidPromotionPolicyService {
         .query(
             (rs, row) -> {
               long claimed = rs.getLong("claimed");
+              long issued = rs.getLong("issued");
               return new Issuance(
                   id,
                   program,
@@ -358,7 +363,7 @@ public class OpsLaunchPaidPromotionPolicyService {
                   rs.getLong("normal_renewal_revenue"),
                   rs.getLong("withdrawn"),
                   rs.getLong("unresolved_benefit_failures"),
-                  Math.max(0, issued - claimed),
+                  issued - claimed,
                   plans);
             })
         .single();

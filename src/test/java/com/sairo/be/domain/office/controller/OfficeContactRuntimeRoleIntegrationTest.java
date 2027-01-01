@@ -83,7 +83,16 @@ class OfficeContactRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
             "CREATE INDEX extra ON public.office (business_contact_phone)",
             "CREATE INDEX extra ON public.office (lower(business_contact_phone))",
             "CREATE INDEX extra ON public.office (id) WHERE business_contact_phone IS NULL",
-            "ALTER TABLE public.notification DROP CONSTRAINT notification_notification_type_check"));
+            "ALTER TABLE public.notification DROP CONSTRAINT notification_notification_type_check",
+            "DROP INDEX public.ix_task_related_property",
+            "DROP INDEX public.ix_visit_contact_record_office_property",
+            "DROP INDEX public.ix_task_related_property; CREATE INDEX ix_task_related_property ON"
+                + " public.task (related_property_id)",
+            "DROP INDEX public.ix_visit_contact_record_office_property; CREATE INDEX"
+                + " ix_visit_contact_record_office_property ON public.visit_contact_record"
+                + " (property_id) WHERE property_id IS NOT NULL",
+            "UPDATE pg_index SET indisvalid = false WHERE indexrelid ="
+                + " 'public.ix_task_related_property'::regclass"));
     roles.assertVerifyRejects(MIGRATION, changes);
   }
 

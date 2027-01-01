@@ -27,10 +27,9 @@ public class OfficeRegistrationNotices {
     this.enabled = enabled;
   }
 
-  public void approved(long applicantUserId, long officeId, long registrationId) {
+  public void approved(long applicantUserId, long registrationId) {
     publish(
         applicantUserId,
-        officeId,
         registrationId,
         "사무소 등록 신청이 승인되었습니다. 로그인한 뒤 다음 단계를 확인해 주세요.",
         "OFFICE_REGISTRATION_APPROVED",
@@ -40,7 +39,6 @@ public class OfficeRegistrationNotices {
   public void supplementRequested(long applicantUserId, long registrationId, Instant dueAt) {
     publish(
         applicantUserId,
-        null,
         registrationId,
         "사무소 등록 신청에 보완이 필요합니다. "
             + TimeRules.toDisplayOffset(dueAt).format(DUE_FORMAT)
@@ -52,7 +50,6 @@ public class OfficeRegistrationNotices {
   public void rejected(long applicantUserId, long registrationId) {
     publish(
         applicantUserId,
-        null,
         registrationId,
         "사무소 등록 신청이 반려되었습니다. 심사 상태 화면에서 사유를 확인해 주세요.",
         "OFFICE_REGISTRATION_REJECTED",
@@ -61,7 +58,6 @@ public class OfficeRegistrationNotices {
 
   private void publish(
       long applicantUserId,
-      Long officeId,
       long registrationId,
       String message,
       String eventCode,
@@ -71,7 +67,7 @@ public class OfficeRegistrationNotices {
     }
     publisher.publishWithoutFailingCaller(
         new Notice(
-            officeId,
+            null,
             applicantUserId,
             "OFFICE_REVIEW",
             message,

@@ -16,5 +16,7 @@ BEGIN
     END IF;
 END $$;
 
+DROP INDEX IF EXISTS public.ix_task_related_property;
+DROP INDEX IF EXISTS public.ix_visit_contact_record_office_property;
 ALTER TABLE public.office DROP COLUMN business_contact_phone;
 COMMIT;

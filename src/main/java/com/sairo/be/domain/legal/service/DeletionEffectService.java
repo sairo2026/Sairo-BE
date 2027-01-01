@@ -10,6 +10,7 @@ import com.sairo.be.domain.property.repository.PropertyArchiveRepository;
 import com.sairo.be.domain.property.service.WorkEditService;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import java.util.ArrayList;
 import java.util.List;
@@ -134,20 +135,24 @@ public class DeletionEffectService {
   private final PropertyArchiveRepository propertyArchive;
   private final CustomerReadRepository customers;
   private final WorkEditService edits;
+  private final OfficeWriteRestriction writeRestriction;
 
   public DeletionEffectService(
       DeletionEffectRepository repository,
       PropertyArchiveRepository propertyArchive,
       CustomerReadRepository customers,
-      WorkEditService edits) {
+      WorkEditService edits,
+      OfficeWriteRestriction writeRestriction) {
     this.repository = repository;
     this.propertyArchive = propertyArchive;
     this.customers = customers;
     this.edits = edits;
+    this.writeRestriction = writeRestriction;
   }
 
   public DeletionEffectResponse property(StaffPrincipal principal, long propertyId) {
     long officeId = principal.officeId();
+    requireWritable(officeId);
     Target target =
         repository
             .findProperty(officeId, propertyId)
@@ -185,6 +190,7 @@ public class DeletionEffectService {
 
   public DeletionEffectResponse customer(StaffPrincipal principal, long customerId) {
     long officeId = principal.officeId();
+    requireWritable(officeId);
     Target target =
         repository
             .findCustomer(officeId, customerId)
@@ -209,6 +215,12 @@ public class DeletionEffectService {
     }
     return new DeletionEffectResponse(
         Effect.ARCHIVE, target.version(), true, CUSTOMER_ARCHIVE_MESSAGE, List.of(), links);
+  }
+
+  private void requireWritable(long officeId) {
+    if (writeRestriction.businessDataWriteBlocked(officeId)) {
+      throw new BusinessException(ErrorCode.OFFICE_WRITE_RESTRICTED);
+    }
   }
 
   private List<Link> links(List<Source> sources, Map<String, ?> params) {

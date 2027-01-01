@@ -146,6 +146,106 @@ class DeletionEffectIntegrationTest extends CustomerIntegrationTestBase {
         .isEqualTo(1);
   }
 
+  private long manualTask(
+      com.sairo.be.support.fixture.TestData.Staff owner, String column, long id) {
+    return jdbcTemplate.queryForObject(
+        "INSERT INTO task (office_id, title, assignee_membership_id, due_date, "
+            + column
+            + ") VALUES (?, '전화', ?, current_date, ?) RETURNING id",
+        Long.class,
+        owner.office().getId(),
+        owner.membership().getId(),
+        id);
+  }
+
+  @Test
+  void 안내받은_결과와_지금의_결과가_다르면_매물과_고객을_바꾸지_않고_409로_지금의_결과를_알린다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long draft = createProperty(cookie, "임시", categoryIdOf("OFFICETEL"));
+    long person = createCustomer(cookie, "고객", null, owner.membership().getId());
+
+    for (var target :
+        Map.of(
+                "/api/properties/" + draft,
+                "related_property_id",
+                "/api/customers/" + person,
+                "related_customer_id")
+            .entrySet()) {
+      String url = target.getKey();
+      boolean property = url.contains("properties");
+      long id = property ? draft : person;
+      String table = property ? "property" : "customer";
+      long task = manualTask(owner, target.getValue(), id);
+      (property ? property(cookie, id) : customer(cookie, id))
+          .andExpect(jsonPath("$.effect").value("ARCHIVE"));
+      assertError(
+              mockMvc.perform(deleteAs(url + "?expectedEffect=DELETE", cookie)),
+              ErrorCode.VERSION_CONFLICT)
+          .andExpect(jsonPath("$.currentEffect").value("ARCHIVE"));
+
+      jdbcTemplate.update("DELETE FROM task WHERE id = ?", task);
+      assertError(
+              mockMvc.perform(deleteAs(url + "?expectedEffect=ARCHIVE", cookie)),
+              ErrorCode.VERSION_CONFLICT)
+          .andExpect(jsonPath("$.currentEffect").value("DELETE"));
+      assertError(
+          mockMvc.perform(deleteAs(url + "?expectedEffect=BLOCKED", cookie)),
+          ErrorCode.INVALID_REQUEST);
+      assertThat(
+              jdbcTemplate.queryForObject(
+                  "SELECT deleted_at IS NULL FROM " + table + " WHERE id = ?", Boolean.class, id))
+          .isTrue();
+
+      (property ? property(cookie, id) : customer(cookie, id))
+          .andExpect(jsonPath("$.effect").value("DELETE"));
+      mockMvc
+          .perform(deleteAs(url + "?expectedEffect=DELETE", cookie))
+          .andExpect(status().isNoContent());
+      assertThat(rows(table, id)).isZero();
+    }
+  }
+
+  @Test
+  void 안내받은_대로_보관이면_매물과_고객을_보관한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long draft = createProperty(cookie, "임시", categoryIdOf("OFFICETEL"));
+    long person = createCustomer(cookie, "고객", null, owner.membership().getId());
+    manualTask(owner, "related_property_id", draft);
+    manualTask(owner, "related_customer_id", person);
+
+    mockMvc
+        .perform(deleteAs("/api/properties/" + draft + "?expectedEffect=ARCHIVE", cookie))
+        .andExpect(status().isNoContent());
+    mockMvc
+        .perform(deleteAs("/api/customers/" + person + "?expectedEffect=ARCHIVE", cookie))
+        .andExpect(status().isNoContent());
+    property(cookie, draft).andExpect(jsonPath("$.effect").value("ALREADY_ARCHIVED"));
+    customer(cookie, person).andExpect(jsonPath("$.effect").value("ALREADY_ARCHIVED"));
+  }
+
+  @Test
+  void 쓰기가_제한된_사무소에는_미리보기도_실제_삭제와_같은_이유로_거절한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long draft = createProperty(cookie, "제한", categoryIdOf("OFFICETEL"));
+    long person = createCustomer(cookie, "제한", null, owner.membership().getId());
+    jdbcTemplate.update(
+        "INSERT INTO subscription (office_id, plan, status, past_due_since) VALUES (?, 'SOLO',"
+            + " 'PAST_DUE_RESTRICTED', now() - interval '9 days')",
+        owner.office().getId());
+
+    assertError(property(cookie, draft), ErrorCode.OFFICE_WRITE_RESTRICTED);
+    assertError(customer(cookie, person), ErrorCode.OFFICE_WRITE_RESTRICTED);
+    assertError(
+        mockMvc.perform(deleteAs("/api/properties/" + draft, cookie)),
+        ErrorCode.OFFICE_WRITE_RESTRICTED);
+    assertError(
+        mockMvc.perform(deleteAs("/api/customers/" + person, cookie)),
+        ErrorCode.OFFICE_WRITE_RESTRICTED);
+  }
+
   @Test
   void 체결된_계약이_있는_매물과_합쳐진_고객은_막는_이유를_답하고_실제로도_막힌다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);

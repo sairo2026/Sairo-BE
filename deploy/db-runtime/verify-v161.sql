@@ -1,5 +1,5 @@
 -- split-migration: V161__add_office_business_contact_phone.sql
--- split-steps: none
+-- split-steps: build
 -- split-rollback: yes
 SET search_path = pg_catalog, public;
 
@@ -13,6 +13,18 @@ AND EXISTS (
       AND NOT attisdropped AND NOT attnotnull AND NOT atthasdef
       AND attidentity = '' AND attgenerated = '' AND attacl IS NULL
       AND format_type(atttypid, atttypmod) = 'character varying(30)'
+)
+AND NOT EXISTS (
+    SELECT FROM (VALUES
+            ('ix_task_related_property', 'public.task', 'CREATE INDEX ix_task_related_property ON public.task USING btree (related_property_id) WHERE (related_property_id IS NOT NULL)'),
+            ('ix_visit_contact_record_office_property', 'public.visit_contact_record', 'CREATE INDEX ix_visit_contact_record_office_property ON public.visit_contact_record USING btree (office_id, property_id) WHERE (property_id IS NOT NULL)')
+    ) AS want(name, relation, definition)
+    WHERE NOT EXISTS (
+        SELECT FROM pg_index i
+        WHERE i.indexrelid = to_regclass('public.' || want.name)
+          AND i.indrelid = to_regclass(want.relation)
+          AND i.indisvalid AND i.indisready AND i.indislive
+          AND pg_get_indexdef(i.indexrelid) = want.definition)
 )
 AND NOT EXISTS (
     SELECT FROM pg_constraint c

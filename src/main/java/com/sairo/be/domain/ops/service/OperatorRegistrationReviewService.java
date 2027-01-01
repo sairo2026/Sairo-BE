@@ -283,7 +283,7 @@ public class OperatorRegistrationReviewService {
         new VerificationFacts(
             office.getId(), now, now, firstApplicationAt(registration.getApplicantUserId(), now)));
     sessionRefreshService.refreshAfterCommit(registration.getApplicantUserId());
-    registrationNotices.approved(registration.getApplicantUserId(), office.getId(), registrationId);
+    registrationNotices.approved(registration.getApplicantUserId(), registrationId);
     return OpsReviewMapper.toRegistrationResponse(registration);
   }
 
