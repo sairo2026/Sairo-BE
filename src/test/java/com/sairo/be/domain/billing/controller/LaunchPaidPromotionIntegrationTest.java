@@ -2851,6 +2851,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
 
     offsetClock.advanceTo(deadline.plusSeconds(1));
     passDeadlineInDatabase(policyId, late);
+    var afterDeadline =
+        jdbcTemplate.queryForList("SELECT * FROM billing_flat_rate_contract ORDER BY id");
     PromotionStatus expired = v2.status(late.principal(), null);
     assertThat(expired.unavailableReason()).isEqualTo("FIRST_PAYMENT_CLOSED");
     assertThatThrownBy(() -> firstPayment(late.principal())).isInstanceOf(BusinessException.class);
@@ -2861,6 +2863,8 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
                 "SELECT count(*) FROM billing_invoice WHERE subscription_id = ?",
                 late.subscriptionId()))
         .isZero();
+    assertThat(jdbcTemplate.queryForList("SELECT * FROM billing_flat_rate_contract ORDER BY id"))
+        .isEqualTo(afterDeadline);
   }
 
   private void passDeadlineInDatabase(long policyId, Owner office) {

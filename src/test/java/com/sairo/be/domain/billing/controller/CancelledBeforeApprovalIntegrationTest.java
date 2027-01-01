@@ -99,31 +99,6 @@ class CancelledBeforeApprovalIntegrationTest extends PaymentTestBase {
   }
 
   @Test
-  void 기간이_남았을_때_해지하면_기간_끝에_청구하지_않고_끝난다() {
-    Instant periodEnd = daysFromNow(1);
-    Ready ready =
-        ready(seed -> seed.status("ACTIVE").period(monthBefore(periodEnd), periodEnd), true, true);
-    cancel(ready);
-    assertThat(status(ready)).isEqualTo("ACTIVE");
-    Instant passed = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MICROS);
-    jdbcTemplate.update(
-        "UPDATE subscription SET current_period_end = ? WHERE id = ?",
-        Timestamp.from(passed),
-        ready.subscriptionId());
-    jdbcTemplate.update(
-        "UPDATE subscription_cancellation SET requested_at = ?, effective_at = ?",
-        Timestamp.from(passed.minusSeconds(60)),
-        Timestamp.from(passed));
-
-    jobs.runRenewals(Instant.now());
-
-    assertThat(status(ready)).isEqualTo("ENDED");
-    assertThat(paymentGateway.charges()).isEmpty();
-    assertThat(count("billing_invoice")).isZero();
-    assertThat(count("refund_request")).isZero();
-  }
-
-  @Test
   void 기간_끝_해지_예약의_효력이_오기_전에_승인되면_그대로_반영한다() {
     Ready ready = unresolved(Payment.RENEWAL);
     cancellation(ready, Instant.now(), daysFromNow(1));

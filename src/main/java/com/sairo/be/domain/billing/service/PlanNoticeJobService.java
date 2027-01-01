@@ -288,9 +288,7 @@ public class PlanNoticeJobService {
     long subscriptionId = subscription.getId();
     if (subscription.getStatus() != SubscriptionStatus.ACTIVE
         || !chargeAt.equals(subscription.getCurrentPeriodEnd())
-        || cancellationRepository
-            .findFirstBySubscriptionIdAndRevokedAtIsNullOrderByIdDesc(subscriptionId)
-            .isPresent()
+        || cancellationRepository.findStanding(subscriptionId).isPresent()
         || endsWithoutConsent(subscriptionId, chargeAt)
         || invoiceIssuer.renewalStoppedByLateFirstPayment(subscriptionId)) {
       return UpcomingPlan.NONE;

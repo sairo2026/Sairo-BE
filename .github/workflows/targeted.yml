@@ -74,6 +74,15 @@ jobs:
             --tests '*InternalTestClassificationChargeRaceIntegrationTest' \
             --tests '*BillingReconciliationServiceIntegrationTest' \
             --tests '*.CancelledBeforeApprovalIntegrationTest' \
+            --tests '*.ResubscribedAfterCancellationIntegrationTest' \
+            --tests '*.PaymentUpcomingNotice*' \
+            --tests '*.BillingNotice*' \
+            --tests '*.NotificationDeliveryServiceTest' \
+            --tests '*.NotificationEmail*' \
+            --tests '*.ChargeJobRoutingFailureTest' \
+            --tests '*.LaunchConversionNoticeGuardTest' \
+            --tests '*.BlockedChargingTest' \
+            --tests 'com.sairo.be.architecture.*' \
             --tests '*.CancellationIntegrationTest' \
             --tests '*.DirectPaymentIntegrationTest' \
             --tests '*.UndeterminedChargeIntegrationTest' \

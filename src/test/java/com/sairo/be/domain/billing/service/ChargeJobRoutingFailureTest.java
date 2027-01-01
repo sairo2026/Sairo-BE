@@ -82,8 +82,7 @@ class ChargeJobRoutingFailureTest {
             SubscriptionStatus.ACTIVE, NOW))
         .thenReturn(List.of(subscription));
     when(subscriptionRepository.findById(1L)).thenReturn(Optional.of(subscription));
-    when(cancellationRepository.findFirstBySubscriptionIdAndRevokedAtIsNullOrderByIdDesc(1L))
-        .thenReturn(Optional.empty());
+    when(cancellationRepository.findStanding(1L)).thenReturn(Optional.empty());
     when(invoiceRepository.findBySubscriptionIdAndBillingPeriodStart(1L, PERIOD_END))
         .thenReturn(Optional.empty());
     when(noticeRepository.findBySubscriptionIdAndAppliesFromPeriodStart(1L, PERIOD_END))
