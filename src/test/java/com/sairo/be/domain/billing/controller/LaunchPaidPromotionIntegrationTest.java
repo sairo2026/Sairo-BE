@@ -378,6 +378,20 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(paymentGateway.charges()).isEmpty();
 
     firstPayment(principal);
+    Cookie activeSession =
+        sessions.cookie(
+            sessions.createMemberSession(principal, offsetClock.instant(), offsetClock.instant()));
+    mockMvc
+        .perform(get("/api/subscriptions/seat-capacity").cookie(activeSession))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.contractStatus").value("ACTIVE"))
+        .andExpect(jsonPath("$.planCode").value(plan.name()))
+        .andExpect(jsonPath("$.occupiedSeats").value(1))
+        .andExpect(jsonPath("$.memberLimit").value(offer.memberLimit()))
+        .andExpect(jsonPath("$.remainingSeats").value(offer.memberLimit() - 1))
+        .andExpect(jsonPath("$.monthlyAmountWon").value((int) monthly))
+        .andExpect(jsonPath("$.activatedAt").isNotEmpty())
+        .andExpect(jsonPath("$.expiresAt").isEmpty());
     assertThat(paymentGateway.charges()).hasSize(1);
     assertThat(paymentGateway.charges().getFirst().amount()).isEqualTo(first);
     assertThat(
@@ -714,7 +728,51 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void aV2ContractIsRefusedUpFrontForAPolicyWithoutThreeFreeMonths() {
+  void oneFreeMonthSurvivesV2RestartAndCannotBeConfirmedWithDifferentTerms() {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS),
+        Instant.parse("2029-01-01T00:00:00Z"),
+        null,
+        null,
+        1);
+    publishPrices();
+    LaunchPaidPromotionService v2 = serviceWithStatementVersion("V2");
+    Owner office = office();
+    StaffPrincipal principal = office.principal();
+    Offer offer = v2.status(principal, PlanCode.PRO).offer();
+    assertThat(v2.supportsPolicyFreeMonths(1)).isTrue();
+    assertThat(v2.supportsPolicyFreeMonths(3)).isTrue();
+    assertThat(v2.supportsPolicyFreeMonths(0)).isFalse();
+    assertThat(v2.supportsPolicyFreeMonths(2)).isFalse();
+    assertThat(offer.freeMonths()).isOne();
+    assertThat(offer.statement()).contains("이어지는 1개월은").doesNotContain("3개월");
+    assertBusiness(
+        () -> txContract(v2, principal, contractRequest(offer), "one-no-ack"),
+        ErrorCode.INVALID_REQUEST);
+    PromotionStatus confirmed =
+        txContract(v2, principal, contractRequest(offer, true), "one-confirm");
+    assertThat(confirmed.contract().freeMonths()).isOne();
+    LaunchPaidPromotionService restored = serviceWithStatementVersion("V2");
+    PromotionStatus ready = restored.status(principal, null);
+    assertThat(ready.contract().contractId()).isEqualTo(confirmed.contract().contractId());
+    assertThat(ready.consent().statementVersion()).isEqualTo("LAUNCH_PAID_PROMOTION_CONSENT_V2");
+    assertThat(ready.consent().statement()).contains("이어지는 1개월은").doesNotContain("3개월");
+    assertBusiness(
+        () -> txConsent(restored, principal, consentRequest(ready, false), "one-no-consent"),
+        ErrorCode.INVALID_REQUEST);
+    assertThat(txConsent(restored, principal, consentRequest(ready, true), "one-ok").state())
+        .isEqualTo(State.READY_FOR_FIRST_PAYMENT);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_flat_rate_paid_consent WHERE office_id = ? AND"
+                    + " statement_hash = ?",
+                office.officeId(),
+                ready.consent().statementHash()))
+        .isOne();
+  }
+
+  @Test
+  void aV2ContractIsRefusedUpFrontForAPolicyWithoutFreeMonths() {
     seedPolicy(
         databaseNow().minus(1, ChronoUnit.DAYS),
         Instant.parse("2029-01-01T00:00:00Z"),
@@ -738,7 +796,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void aV1ContractWithoutThreeFreeMonthsNeverGetsAV2FirstPurchaseStatementAfterTheSwitch() {
+  void aV1ContractWithoutFreeMonthsNeverGetsAV2FirstPurchaseStatementAfterTheSwitch() {
     seedPolicy(
         databaseNow().minus(1, ChronoUnit.DAYS),
         Instant.parse("2029-01-01T00:00:00Z"),
@@ -1026,7 +1084,105 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void aWithdrawnRenewalOnAReplacementCardDoesNotSuppressNoticesOrStartPastDue() throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    Owner office = office();
+    StaffPrincipal principal = office.principal();
+    contractAndConsent(office, PlanCode.PERSONAL);
+    firstPayment(principal);
+    Instant freeEnd = currentPeriodEnd(office.subscriptionId());
+
+    offsetClock.advanceTo(freeEnd.minus(30, ChronoUnit.DAYS));
+    ConsentRequest original = consentRequest(promotions.status(principal, null));
+    promotions.consent(principal, original, "lpp-original-card");
+    assertThat(subscriptionCurrent.current(principal).nextChargeAt().toInstant())
+        .isEqualTo(freeEnd);
+
+    offsetClock.advanceTo(freeEnd.minus(14, ChronoUnit.DAYS));
+    jdbcTemplate.update(
+        "UPDATE billing_customer SET billing_key_registered_at = ?, billing_key_encrypted = ?"
+            + " WHERE office_id = ?",
+        Timestamp.from(offsetClock.instant()),
+        billingKeyCipher.encrypt("synthetic-replacement-key"),
+        principal.officeId());
+    PromotionStatus replaced = promotions.status(principal, null);
+    assertThat(replaced.reconsentRequired()).isTrue();
+    assertThat(replaced.schedule().renewalConsentRecorded()).isFalse();
+    assertBusiness(
+        () -> promotions.consent(principal, original, "lpp-stale-card"),
+        ErrorCode.CONSENT_TERMS_MISMATCH);
+    PromotionStatus renewed =
+        promotions.consent(principal, consentRequest(replaced), "lpp-replacement-card");
+    assertThat(renewed.schedule().renewalConsentRecorded()).isTrue();
+
+    offsetClock.advanceTo(freeEnd.minus(7, ChronoUnit.DAYS));
+    transactionTemplate.executeWithoutResult(
+        tx ->
+            consentWithdrawals.record(
+                subscriptionRepository.findById(office.subscriptionId()).orElseThrow(),
+                offsetClock.instant()));
+    PromotionStatus withdrawn = promotions.status(principal, null);
+    assertThat(withdrawn.reconsentRequired()).isTrue();
+    assertThat(withdrawn.schedule().renewalConsentRecorded()).isFalse();
+    assertThat(subscriptionCurrent.current(principal).nextChargeAt()).isNull();
+    billingJob.runLaunchRenewalNotices(offsetClock.instant());
+    billingJob.runLaunchRenewalNotices(offsetClock.instant());
+    assertThat(
+            count(
+                "SELECT count(*) FROM system_job_run WHERE office_id = ?"
+                    + " AND job_name = 'billing-launch-renewal-consent-notice'",
+                principal.officeId()))
+        .isEqualTo(1);
+
+    offsetClock.advanceTo(freeEnd.plusSeconds(30));
+    billingJob.runRenewals(offsetClock.instant());
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
+    assertThat(paymentGateway.charges()).hasSize(1);
+  }
+
+  @Test
+  void cancellationAtTheFirstNormalRenewalWithdrawsConsentAndRemovesTheRetry() throws Exception {
+    seedPolicy(
+        databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
+    publishPrices();
+    Owner office = office();
+    StaffPrincipal principal = office.principal();
+    contractAndConsent(office, PlanCode.PERSONAL);
+    firstPayment(principal);
+    Instant freeEnd = currentPeriodEnd(office.subscriptionId());
+    offsetClock.advanceTo(freeEnd.minus(7, ChronoUnit.DAYS));
+    PromotionStatus renewal = promotions.status(principal, null);
+    promotions.consent(principal, consentRequest(renewal), "lpp-renew-then-cancel");
+
+    MockHttpSession session = new MockHttpSession();
+    stepUpState.grant(session);
+    cancellationService.cancel(principal, session);
+    offsetClock.advanceTo(freeEnd.plusSeconds(30));
+    billingJob.runRenewals(offsetClock.instant());
+
+    var ended = subscriptionCurrent.current(principal);
+    assertThat(ended.status()).isEqualTo("ENDED");
+    assertThat(ended.readiness().hasValidConsent()).isFalse();
+    assertThat(ended.canRetryPayment()).isFalse();
+    assertBusiness(() -> directPayment.retryPayment(principal), ErrorCode.PAYMENT_METHOD_REQUIRED);
+    assertThat(count("SELECT count(*) FROM billing_invoice")).isEqualTo(1);
+    assertThat(paymentGateway.charges()).hasSize(1);
+  }
+
+  @Test
   void anAuthorizedNormalInvoiceCanBeRetriedWithAReplacementCard() throws Exception {
+    retryAfterCardReplacement(false);
+  }
+
+  @Test
+  void confirmedRetryMatchesTheIssuedInvoiceAndRejectsReplay() throws Exception {
+    retryAfterCardReplacement(true);
+  }
+
+  private void retryAfterCardReplacement(boolean throughApi) throws Exception {
     seedPolicy(
         databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
     publishPrices();
@@ -1065,10 +1221,33 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         "UPDATE office_membership SET role = 'OWNER' WHERE id = ?", principal.membershipId());
 
     paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
-    chargeService.charge(invoiceId);
+    if (throughApi) {
+      Cookie activeSession =
+          sessions.cookie(
+              sessions.createMemberSession(
+                  principal, offsetClock.instant(), offsetClock.instant()));
+      var current = subscriptionCurrent.current(principal);
+      assertThat(current.canRetryPayment()).isTrue();
+      assertThat(current.latestInvoice().invoiceId()).isEqualTo(invoiceId);
+      assertThat(current.latestInvoice().status()).isEqualTo("FAILED");
+      assertThat(current.outstandingAmount()).isEqualTo(39000);
+      String endpoint = "/api/subscriptions/retry-payment/confirmed";
+      String body = "{\"invoiceId\":%d,\"amount\":%d}";
+      post(endpoint, body.formatted(invoiceId, 39001), activeSession)
+          .andExpect(status().isConflict());
+      assertThat(paymentGateway.charges()).hasSize(2);
+      post(endpoint, body.formatted(invoiceId, 39000), activeSession).andExpect(status().isOk());
+      assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isFalse();
+      post(endpoint, body.formatted(invoiceId, 39000), activeSession)
+          .andExpect(status().isConflict());
+    } else {
+      chargeService.charge(invoiceId);
+    }
 
     assertThat(paymentGateway.charges()).hasSize(3);
     assertThat(paymentGateway.charges().getLast().amount()).isEqualTo(39000);
+    assertThat(paymentGateway.charges().getLast().billingKey())
+        .isEqualTo("synthetic-replacement-key");
     assertThat(
             count(
                 "SELECT count(*) FROM billing_invoice WHERE id = ? AND status = 'PAID'", invoiceId))
@@ -1255,6 +1434,52 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
         () -> jdbcTemplate.update("DELETE FROM billing_launch_paid_promotion_claim"),
         "55000",
         "claim is durable");
+  }
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(ints = {1, 3})
+  void confirmationBlockedByPolicyWriterMustRespectTheExclusiveDeadline(int freeMonths)
+      throws Exception {
+    Instant start = databaseNow().minus(1, ChronoUnit.DAYS);
+    Instant end = start.plus(2, ChronoUnit.DAYS);
+    seedPolicy(start, end, null, null, freeMonths);
+    publishPrices();
+    var service = serviceWithStatementVersion("V2");
+    var principal = office().principal();
+    var request = contractRequest(service.status(principal, PlanCode.PRO).offer(), true);
+    try (ExecutorService worker = Executors.newSingleThreadExecutor()) {
+      Future<?> confirmation =
+          transactionTemplate.execute(
+              tx -> {
+                advisoryLock.lockForTransaction(
+                    "billing:launch-paid-promotion:" + policies.program());
+                var pending =
+                    worker.submit(
+                        () ->
+                            assertBusiness(
+                                () -> txContract(service, principal, request, "window-crossing"),
+                                ErrorCode.INVALID_TRANSITION));
+                long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (!Boolean.TRUE.equals(
+                    jdbcTemplate.queryForObject(
+                        "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT"
+                            + " granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+                        Boolean.class))) {
+                  if (pending.isDone() || System.nanoTime() >= until) {
+                    throw new AssertionError("confirmation did not queue behind the program lock");
+                  }
+                  java.util.concurrent.locks.LockSupport.parkNanos(
+                      TimeUnit.MILLISECONDS.toNanos(20));
+                }
+                offsetClock.advanceTo(end);
+                return pending;
+              });
+      confirmation.get(30, TimeUnit.SECONDS);
+    }
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_quote")).isZero();
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isZero();
+    assertThat(count("SELECT count(*) FROM billing_launch_paid_promotion_claim")).isZero();
+    assertThat(paymentGateway.charges()).isEmpty();
   }
 
   @Test
@@ -1598,6 +1823,146 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
+  void scheduleOneMonthAfterThePreviousDeadlineWithoutAlteringExistingClaims() throws Exception {
+    Instant start = databaseNow().minus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+    Instant boundary = start.plus(3, ChronoUnit.DAYS);
+    seedPolicy(start, boundary, null);
+    publishPrices();
+    Owner existing = office();
+    LaunchPaidPromotionService v2 = serviceWithStatementVersion("V2");
+    StaffPrincipal principal = existing.principal();
+    Offer offer = v2.status(principal, PlanCode.PRO).offer();
+    PromotionStatus saved = txContract(v2, principal, contractRequest(offer, true), "old-contract");
+    var proposer = operator("Policy proposer", OperatorRole.OPS, OperatorRole.BILLING);
+    var approver = operator("Policy approver", OperatorRole.BILLING);
+    Cookie p = sessionOf(proposer);
+    Cookie a = sessionOf(approver);
+    stepUp(p);
+    stepUp(a);
+    Instant end = boundary.plus(31, ChronoUnit.DAYS);
+    String body =
+        policyBody("SCHEDULE", boundary, boundary, end, "POLICY-NEW-1")
+            .replace("\"freeMonthsAfterFirstPayment\":3", "\"freeMonthsAfterFirstPayment\":1");
+    long id =
+        json(post(OPS_POLICIES, body, p).andExpect(status().isCreated()).andReturn())
+            .get("id")
+            .asLong();
+    assertThat(policies.snapshot(boundary).status())
+        .isEqualTo(LaunchPaidPromotionPolicyService.Status.CLOSED);
+    post(OPS_POLICIES + "/" + id + "/approve", body, a).andExpect(status().isOk());
+    assertThat(policies.snapshot(boundary.minusNanos(1000)).revision().freeMonths()).isEqualTo(3);
+    assertThat(policies.snapshot(boundary).revision().freeMonths()).isOne();
+    assertThat(policies.snapshot(end).status())
+        .isEqualTo(LaunchPaidPromotionPolicyService.Status.CLOSED);
+    assertThat(v2.status(principal, null).contract()).isEqualTo(saved.contract());
+    assertThat(v2.status(principal, null).consent().statement()).contains("이어지는 3개월은");
+  }
+
+  @ParameterizedTest
+  @MethodSource("plansAndFirstPaymentTimes")
+  void pausingApplicationsPreservesBothV2ContractsAndAnUnresolvedCharge(
+      PlanCode plan, long monthly, long first, String unusedPaymentTime) throws Exception {
+    Instant start = databaseNow().minus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+    Instant boundary = start.plus(2, ChronoUnit.DAYS);
+    Instant end = boundary.plus(31, ChronoUnit.DAYS);
+    Instant pause = boundary.plus(1, ChronoUnit.HOURS);
+    seedPolicy(start, boundary, null);
+    publishPrices();
+    Owner prior = office();
+    Owner recent = office();
+    Owner pending = office();
+    LaunchPaidPromotionService v2 = serviceWithStatementVersion("V2");
+    Offer earlier = v2.status(prior.principal(), plan).offer();
+    PromotionStatus old =
+        txContract(v2, prior.principal(), contractRequest(earlier, true), "three-month");
+    assertThat(old.contract().freeMonths()).isEqualTo(3);
+    Offer stale = v2.status(pending.principal(), plan).offer();
+
+    Cookie proposer =
+        sessionOf(operator("Schedule proposer", OperatorRole.OPS, OperatorRole.BILLING));
+    Cookie approver = sessionOf(operator("Schedule approver", OperatorRole.BILLING));
+    stepUp(proposer);
+    stepUp(approver);
+    for (String action : List.of("SCHEDULE", "PAUSE")) {
+      String body =
+          policyBody(
+                  action,
+                  action.equals("SCHEDULE") ? boundary : pause,
+                  boundary,
+                  end,
+                  "TEST-REVISION-" + action)
+              .replace("\"freeMonthsAfterFirstPayment\":3", "\"freeMonthsAfterFirstPayment\":1");
+      long id =
+          json(post(OPS_POLICIES, body, proposer).andExpect(status().isCreated()).andReturn())
+              .get("id")
+              .asLong();
+      post(OPS_POLICIES + "/" + id + "/approve", body, approver).andExpect(status().isOk());
+    }
+    offsetClock.advanceTo(boundary.plusSeconds(5));
+    assertBusiness(
+        () -> txContract(v2, pending.principal(), contractRequest(stale, true), "stale-quote"),
+        ErrorCode.INVALID_TRANSITION);
+    Offer one = v2.status(recent.principal(), plan).offer();
+    assertThat(one.freeMonths()).isOne();
+    assertThat(one.freeBenefitAmountWon()).isEqualTo(monthly);
+    assertThat(one.firstPaymentBreakdown().totalAmount()).isEqualTo(first);
+    PromotionStatus current =
+        txContract(v2, recent.principal(), contractRequest(one, true), "one-month");
+    txConsent(v2, recent.principal(), consentRequest(current, true), "first-consent");
+    paymentGateway.respondWith(PaymentStatus.VERIFYING);
+    firstPayment(recent.principal());
+    String order = paymentGateway.charges().getLast().orderId();
+    long invoice =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM billing_invoice WHERE subscription_id = ?",
+            Long.class,
+            recent.subscriptionId());
+    Offer beforePause = v2.status(pending.principal(), plan).offer();
+
+    offsetClock.advanceTo(pause.plusSeconds(5));
+    LaunchPaidPromotionService restored = serviceWithStatementVersion("V2");
+    assertThat(restored.status(pending.principal(), plan).unavailableReason()).isEqualTo("PAUSED");
+    assertBusiness(
+        () -> txContract(restored, pending.principal(), contractRequest(beforePause, true), "late"),
+        ErrorCode.INVALID_TRANSITION);
+    assertThat(restored.status(recent.principal(), null).state())
+        .isEqualTo(State.PAYMENT_VERIFYING);
+    assertBusiness(() -> firstPayment(recent.principal()), ErrorCode.PAYMENT_VERIFYING);
+    assertThat(paymentGateway.charges()).hasSize(1);
+    paymentGateway.resolve(order, PaymentStatus.SUCCEEDED);
+    assertThat(chargeService.reconcile(invoice)).isPresent();
+    assertThat(restored.status(recent.principal(), null).contract()).isEqualTo(current.contract());
+    assertThat(restored.status(recent.principal(), null).state()).isEqualTo(State.PAID_PERIOD);
+    PromotionStatus preserved = restored.status(prior.principal(), null);
+    assertThat(preserved.contract()).isEqualTo(old.contract());
+    txConsent(restored, prior.principal(), consentRequest(preserved, true), "earlier-consent");
+    paymentGateway.respondWith(PaymentStatus.SUCCEEDED);
+    firstPayment(prior.principal());
+    assertThat(paymentGateway.charges()).hasSize(2).allMatch(c -> c.amount() == first);
+    assertThat(count("SELECT count(*) FROM billing_flat_rate_contract")).isEqualTo(2);
+    for (Owner o : List.of(prior, recent)) {
+      int months = o == prior ? 3 : 1;
+      assertThat(
+              count(
+                  "SELECT count(*) FROM billing_launch_paid_promotion_benefit WHERE office_id = ?"
+                      + " AND first_payment_amount_won = ? AND free_benefit_amount_won = ?",
+                  o.officeId(),
+                  first,
+                  monthly * months))
+          .isOne();
+      Instant paidStart =
+          jdbcTemplate
+              .queryForObject(
+                  "SELECT billing_period_start FROM billing_invoice WHERE subscription_id = ?",
+                  Timestamp.class,
+                  o.subscriptionId())
+              .toInstant();
+      assertThat(currentPeriodEnd(o.subscriptionId()))
+          .isEqualTo(LaunchPaidPromotionSchedule.schedule(paidStart, months).freePeriodEndsAt());
+    }
+  }
+
+  @Test
   void operatorsReviseThePolicyOnlyThroughAnIndependentApproval() throws Exception {
     Instant start = databaseNow().minus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
     Instant end = start.plus(25, ChronoUnit.DAYS);
@@ -1812,6 +2177,17 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     contractAndConsent(first, PlanCode.PRO);
     UUID contractId = promotions.status(first.principal(), null).contract().contractId();
     Owner waiting = office();
+    String capacity = "/api/subscriptions/seat-capacity";
+    mockMvc
+        .perform(get(capacity).cookie(first.session()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.contractStatus").value("ACTIVE"))
+        .andExpect(jsonPath("$.remainingSeats").value(2));
+    mockMvc
+        .perform(get(capacity).cookie(waiting.session()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.contractStatus").value("LEGACY"))
+        .andExpect(jsonPath("$.monthlyAmountWon").isEmpty());
     assertThat(promotions.status(waiting.principal(), PlanCode.PRO).unavailableReason())
         .isEqualTo("CAPACITY_REACHED");
 
@@ -1829,6 +2205,11 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(withdrawn.state()).isEqualTo(State.NOT_AVAILABLE);
     assertThat(withdrawn.unavailableReason()).isEqualTo("WITHDRAWN");
     assertThat(withdrawn.contract().withdrawnAt()).isNotNull();
+    mockMvc
+        .perform(get(capacity).cookie(first.session()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.contractStatus").value("LEGACY"))
+        .andExpect(jsonPath("$.planCode").isEmpty());
     assertThat(
             promotions
                 .withdraw(first.principal(), new WithdrawRequest(contractId, true), "lpp-wd")

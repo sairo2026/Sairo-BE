@@ -61,7 +61,23 @@ public class SeatPlanQuery {
                         WHEN term.expires_at <= statement_timestamp() THEN 'EXPIRED' ELSE 'ACTIVE' END AS state
             FROM (SELECT billing_count_office_seats(:office) AS occupied) usage
             LEFT JOIN LATERAL (
-                SELECT * FROM billing_office_seat_term WHERE office_id = :office ORDER BY revision DESC LIMIT 1
+                -- Match billing_validate_office_seats. An explicit seat term, even an expired
+                -- one, takes precedence. A paid contract reserves seats from confirmation.
+                (SELECT office_id, plan_code, member_limit, monthly_amount_won, activated_at,
+                        expires_at, 0 AS precedence
+                   FROM billing_office_seat_term
+                  WHERE office_id = :office ORDER BY revision DESC LIMIT 1)
+                UNION ALL
+                (SELECT c.office_id, c.plan_code, c.member_limit, c.monthly_amount_won,
+                        c.confirmed_at, CASE WHEN s.status = 'ENDED' THEN s.ended_at END, 1
+                   FROM billing_flat_rate_contract c
+                   JOIN subscription s ON s.office_id = c.office_id
+                  WHERE c.office_id = :office
+                    AND c.kind IN ('GENERAL_FIRST_PAID', 'LAUNCH_PAID_PROMOTION')
+                    AND NOT billing_launch_paid_promotion_withdrawn(c.id)
+                    AND NOT billing_launch_paid_promotion_refund_closed(c.id)
+                  ORDER BY c.member_limit, c.id LIMIT 1)
+                ORDER BY precedence LIMIT 1
             ) term ON true
             """)
         .param("office", officeId)

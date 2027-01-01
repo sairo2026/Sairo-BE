@@ -273,6 +273,15 @@ class GeneralFirstPaidAndRequoteIntegrationTest extends OpsConsoleTestBase {
     assertError(post("/api/tasks", taskBody, office.session()), ErrorCode.OFFICE_WRITE_RESTRICTED);
 
     firstPayment(principal);
+    mockMvc
+        .perform(get("/api/subscriptions/seat-capacity").cookie(office.session()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.contractStatus").value("ACTIVE"))
+        .andExpect(jsonPath("$.planCode").value("PERSONAL"))
+        .andExpect(jsonPath("$.occupiedSeats").value(1))
+        .andExpect(jsonPath("$.memberLimit").value(1))
+        .andExpect(jsonPath("$.remainingSeats").value(0))
+        .andExpect(jsonPath("$.monthlyAmountWon").value(39000));
     assertThat(paymentGateway.charges()).hasSize(1);
     assertThat(
             count(

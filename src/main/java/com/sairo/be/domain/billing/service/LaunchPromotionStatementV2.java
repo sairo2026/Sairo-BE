@@ -111,7 +111,9 @@ final class LaunchPromotionStatementV2 {
           + RENEWAL_CONVERSION_CONSENT_V2_INSERT
           + " 구독 구매 약관 {약관 버전}에 동의합니다.";
 
-  static final int FIRST_PURCHASE_V2_FREE_MONTHS = 3;
+  static boolean supportsFirstPurchase(int freeMonths) {
+    return freeMonths == 1 || freeMonths == 3;
+  }
 
   private static final Pattern PLACEHOLDER = Pattern.compile("\\{([^{}]+)\\}");
 

@@ -47,7 +47,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
@@ -60,7 +59,6 @@ import tools.jackson.databind.ObjectMapper;
  * 출시 유료 프로모션 신청·동의 흐름이다. 금액과 일정은 모두 서버가 정한다. 첫 할인 결제는 대표가 기존 첫 결제 요청 API로 직접 승인하고, 결제 성공과 혜택 기록은 결제
  * 반영 트랜잭션에서 함께 일어난다({@link LaunchPaidPromotionBenefits}).
  */
-@Slf4j
 @Profile("!migrate")
 @Service
 public class LaunchPaidPromotionService {
@@ -404,7 +402,7 @@ public class LaunchPaidPromotionService {
   }
 
   private static boolean firstPurchaseFreeMonthsSupported(StoredContract contract) {
-    return contract.freeMonths() == LaunchPromotionStatementV2.FIRST_PURCHASE_V2_FREE_MONTHS;
+    return LaunchPromotionStatementV2.supportsFirstPurchase(contract.freeMonths());
   }
 
   private static Instant previewFirstNormalChargeAt(Instant now, int freeMonths) {
@@ -439,6 +437,9 @@ public class LaunchPaidPromotionService {
       return status(owner, null);
     }
     VerifiedEmailRequirement.require(jdbc, owner.userId());
+    // Match the policy approval and contract trigger lock. A queued confirmation
+    // must use the time and terms in force after the preceding writer finishes.
+    locks.lockForTransaction("billing:launch-paid-promotion:" + policies.program());
     Instant now = now();
     Snapshot snapshot = policies.snapshot(now);
     Revision revision = snapshot.revision();
@@ -990,15 +991,16 @@ public class LaunchPaidPromotionService {
         true);
   }
 
+  /** 새 접수에만 적용한다. 기존 계약은 확정 시 저장한 조건으로 동의와 갱신을 진행한다. */
+  public boolean supportsPolicyFreeMonths(int freeMonths) {
+    return statementV2
+        ? LaunchPromotionStatementV2.supportsFirstPurchase(freeMonths)
+        : freeMonths >= 0 && freeMonths <= 12;
+  }
+
   private Offer draft(StaffPrincipal owner, PlanCode plan, Revision revision, Instant now) {
     long officeId = owner.officeId();
-    if (statementV2
-        && revision.freeMonths() != LaunchPromotionStatementV2.FIRST_PURCHASE_V2_FREE_MONTHS) {
-      log.warn(
-          "V2 문구는 무료 개월이 {}개월인 정책에서만 계약을 확정할 수 있습니다. revisionId={} freeMonths={}",
-          LaunchPromotionStatementV2.FIRST_PURCHASE_V2_FREE_MONTHS,
-          revision.id(),
-          revision.freeMonths());
+    if (!supportsPolicyFreeMonths(revision.freeMonths())) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
     }
     String currentTerms =
@@ -1246,10 +1248,10 @@ public class LaunchPaidPromotionService {
     return new HeldChargeOrders(jdbc).onSubscription(subscriptionId)
         || jdbc.sql(
                 """
-            SELECT EXISTS (SELECT FROM billing_invoice
-                            WHERE subscription_id = :subscription
-                              AND status IN ('PROCESSING', 'VERIFYING'))
-            """)
+                SELECT EXISTS (SELECT FROM billing_invoice
+                                WHERE subscription_id = :subscription
+                                  AND status IN ('PROCESSING', 'VERIFYING'))
+                """)
             .param("subscription", subscriptionId)
             .query(Boolean.class)
             .single();
@@ -1389,7 +1391,7 @@ public class LaunchPaidPromotionService {
       String cardLast4,
       Instant firstNormalChargeAt) {
     if (!firstPurchaseFreeMonthsSupported(contract)) {
-      throw new IllegalStateException("first purchase consent V2 requires 3 free months");
+      throw new IllegalStateException("unsupported free period for first purchase consent V2");
     }
     String lastFour = BillingCustomer.fullLastFour(cardLast4);
     return LaunchPromotionStatementV2.render(
