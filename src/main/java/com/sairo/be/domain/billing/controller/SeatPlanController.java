@@ -33,8 +33,10 @@ public class SeatPlanController {
   @Operation(
       summary = "현재 사무소의 사용자 정원과 사용 현황 조회",
       description =
-          "좌석 약정이 우선이며, 없으면 철회·환불 종료되지 않은 첫 유료 계약의 확정 시점부터 정원을 표시한다."
-              + " ACTIVE는 좌석 기준이며 결제 승인 여부는 구독 상태에서 확인한다. 월 요금은 할인 전 계약 금액이다.")
+          "좌석 약정이 우선이며, 없으면 철회하지 않은 유료 계약 가운데 가장 작은 정원을 확정 시점부터 표시한다."
+              + " 환불로 닫힌 계약의 정원도 계속 적용된다. ACTIVE는 좌석 기준이며 결제 승인 여부는 구독 상태에서 확인한다."
+              + " 약정이 만료된 EXPIRED는 남은 좌석이 0이고, 구독이 끝난 계약의 EXPIRED는 정원까지 남은 좌석을 표시한다."
+              + " 월 요금은 할인 전 계약 금액이다.")
   @GetMapping("/api/subscriptions/seat-capacity")
   public Capacity capacity(@AuthenticationPrincipal StaffPrincipal owner) {
     return query.capacity(owner.officeId());

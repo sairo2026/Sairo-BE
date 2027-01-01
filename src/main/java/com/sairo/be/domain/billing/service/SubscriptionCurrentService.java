@@ -188,7 +188,9 @@ public class SubscriptionCurrentService {
         status == SubscriptionStatus.ENDED
             && BillingPeriods.isInReturnPeriod(subscription.getEndedAt(), now);
     boolean retryTarget =
-        pastDue || (inReturnPeriod && !queryRepository.launchRenewalConsentMissing(officeId, now));
+        pastDue
+            ? !queryRepository.launchRenewalPaymentRefused(officeId, now)
+            : inReturnPeriod && !queryRepository.launchRenewalConsentMissing(officeId, now);
 
     Optional<BillingCustomer> customer = customerRepository.findByOfficeId(officeId);
     boolean hasBillingKey = customer.map(BillingCustomer::hasBillingKey).orElse(false);
