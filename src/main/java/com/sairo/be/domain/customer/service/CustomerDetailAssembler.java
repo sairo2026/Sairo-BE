@@ -33,8 +33,12 @@ public class CustomerDetailAssembler {
 
   public CustomerDetailResponse assemble(Customer customer) {
     long id = customer.getId();
-    boolean merged = readRepository.isMerged(id);
-    Long mergedInto = merged ? readRepository.finalCustomerId(customer.getOfficeId(), id) : null;
+    long finalId =
+        readRepository.isMerged(id)
+            ? readRepository.finalCustomerId(customer.getOfficeId(), id)
+            : id;
+    boolean merged = finalId != id;
+    Long mergedInto = merged ? finalId : null;
     List<Long> ids = merged ? List.of() : readRepository.mergedSet(customer.getOfficeId(), id);
     LocalDate today = TimeRules.displayDate(clock.instant());
     List<String> roles = merged ? List.of() : roles(customer);

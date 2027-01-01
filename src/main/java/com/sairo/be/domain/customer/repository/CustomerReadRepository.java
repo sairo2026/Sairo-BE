@@ -338,7 +338,10 @@ public class CustomerReadRepository {
             )
             SELECT id FROM chain
             WHERE NOT EXISTS (
-                SELECT 1 FROM customer_merge_log edge WHERE edge.merged_customer_id = chain.id)
+                SELECT 1 FROM customer_merge_log edge
+                JOIN customer target ON target.id = edge.primary_customer_id
+                    AND target.office_id = :officeId
+                WHERE edge.merged_customer_id = chain.id)
             """)
         .param("officeId", officeId)
         .param("id", customerId)

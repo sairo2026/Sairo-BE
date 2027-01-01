@@ -167,6 +167,18 @@ class CustomerTimelineIntegrationTest extends CustomerIntegrationTestBase {
             });
     assertThat(merged).containsExactlyInAnyOrder(middle, first);
     assertThat(result.toString()).contains("같은 사무소 상담").doesNotContain("다른 사무소");
+
+    JsonNode reverse = timeline(foreign, "", cookieOf(other));
+    assertThat(reverse.get("customerId").longValue()).isEqualTo(foreign);
+    assertThat(kinds(reverse)).containsExactlyInAnyOrder("CONSULTATION", "CUSTOMER_CREATED");
+    assertThat(reverse.toString()).contains("다른 사무소 상담").doesNotContain("같은 사무소", "남는 고객", "합친 고객");
+    JsonNode detail =
+        AuthFlowSupport.json(
+            mockMvc
+                .perform(authedGet("/api/customers/" + foreign, cookieOf(other)))
+                .andExpect(status().isOk())
+                .andReturn());
+    assertThat(detail.get("mergedIntoCustomerId").isNull()).isTrue();
   }
 
   @Test
