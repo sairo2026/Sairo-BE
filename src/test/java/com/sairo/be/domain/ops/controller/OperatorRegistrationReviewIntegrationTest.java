@@ -32,11 +32,13 @@ import java.util.concurrent.Executors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 @IntegrationTest
+@TestPropertySource(properties = "sairo.office.registration-result-notice.enabled=true")
 class OperatorRegistrationReviewIntegrationTest extends OpsIntegrationTestBase {
 
   private static final String[] ITEMS = {

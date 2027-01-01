@@ -23,10 +23,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @IntegrationTest
+@TestPropertySource(properties = "sairo.office.registration-result-notice.enabled=true")
 class OfficeContactRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
 
   private static final int MIGRATION = 161;

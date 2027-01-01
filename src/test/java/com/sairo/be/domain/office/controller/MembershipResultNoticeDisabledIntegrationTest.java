@@ -33,6 +33,9 @@ class MembershipResultNoticeDisabledIntegrationTest extends AuthIntegrationTestB
     post(pending(owner, 2), "reject", "{\"reason\":\"사유\"}", cookie);
     assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM notification", Long.class))
         .isZero();
+    assertThat(
+            jdbcTemplate.queryForObject("SELECT count(*) FROM notification_delivery", Long.class))
+        .isZero();
   }
 
   private long pending(TestData.Staff owner, int sequence) {
