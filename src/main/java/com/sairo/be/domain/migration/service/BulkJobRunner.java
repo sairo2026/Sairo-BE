@@ -2,6 +2,7 @@ package com.sairo.be.domain.migration.service;
 
 import com.sairo.be.domain.migration.entity.BulkJobKind;
 import com.sairo.be.domain.migration.repository.BulkJobRepository;
+import com.sairo.be.domain.migration.repository.BulkJobRepository.ImportLink;
 import com.sairo.be.domain.migration.repository.BulkJobRepository.Item;
 import com.sairo.be.domain.migration.repository.BulkJobRepository.Job;
 import com.sairo.be.global.security.StaffPrincipal;
@@ -44,7 +45,7 @@ public class BulkJobRunner implements DisposableBean {
   private final class Run implements BooleanSupplier {
     private final long jobId;
     private Integer token;
-    private Map<Long, Long> importBatches;
+    private Map<Long, ImportLink> importLinks;
 
     private Run(long jobId) {
       this.jobId = jobId;
@@ -59,14 +60,17 @@ public class BulkJobRunner implements DisposableBean {
       return token != null && runChunk(jobId, token, this);
     }
 
-    private Item withImportBatch(Job job, Item item) {
-      if (job.kind() != BulkJobKind.PROPERTY_ACTIVATE || job.sourceBatchId() != null) {
+    private Item withImportLink(Job job, Item item) {
+      if (job.kind() != BulkJobKind.PROPERTY_ACTIVATE) {
         return item;
       }
-      if (importBatches == null) {
-        importBatches = repository.importBatches(job.officeId(), jobId);
+      if (importLinks == null) {
+        importLinks =
+            job.sourceBatchId() == null
+                ? repository.importLinks(job.officeId(), jobId)
+                : repository.importLinksOfBatch(job.officeId(), job.sourceBatchId());
       }
-      return item.importedBy(importBatches.get(item.targetId()));
+      return item.importedBy(importLinks.get(item.targetId()));
     }
   }
 
@@ -88,7 +92,7 @@ public class BulkJobRunner implements DisposableBean {
     List<Item> items = repository.pendingItems(jobId, CHUNK);
     try {
       for (Item item : items) {
-        if (!processor.processItem(job, actor.get(), token, run.withImportBatch(job, item))) {
+        if (!processor.processItem(job, actor.get(), token, run.withImportLink(job, item))) {
           return false;
         }
       }

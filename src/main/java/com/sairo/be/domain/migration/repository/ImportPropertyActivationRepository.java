@@ -126,6 +126,27 @@ public class ImportPropertyActivationRepository {
       long version,
       List<String> fields,
       String previousAddress) {
+    saveActivation("batch_id", batch, office, property, version, fields, previousAddress);
+  }
+
+  public void recordLinkedActivation(
+      long office,
+      long link,
+      long property,
+      long version,
+      List<String> fields,
+      String previousAddress) {
+    saveActivation("id", link, office, property, version, fields, previousAddress);
+  }
+
+  private void saveActivation(
+      String column,
+      long value,
+      long office,
+      long property,
+      long version,
+      List<String> fields,
+      String previousAddress) {
     jdbc.sql(
             """
             UPDATE import_record_link
@@ -134,15 +155,17 @@ public class ImportPropertyActivationRepository {
                        'version', CAST(:version AS bigint),
                        'fields', to_jsonb(string_to_array(:fields, ',')),
                        'address', CAST(:address AS text))))
-             WHERE office_id = :office AND batch_id = :batch AND source_type = 'PROPERTY'
+             WHERE office_id = :office AND source_type = 'PROPERTY'
                AND target_entity_type = 'PROPERTY' AND target_entity_id = :property
-            """)
+               AND\s"""
+                + column
+                + " = :value")
         .param("version", version)
         .param("fields", String.join(",", fields))
         .param("address", previousAddress)
         .param("office", office)
-        .param("batch", batch)
         .param("property", property)
+        .param("value", value)
         .update();
   }
 
