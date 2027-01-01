@@ -37,7 +37,7 @@ public class EmailVerificationTokenIssuer {
     this.clock = clock;
   }
 
-  @Transactional
+  @Transactional(timeout = LIMIT_SECONDS)
   public IssuedLink issue(Long userId, String email, EmailVerificationPurpose purpose) {
     advisoryLock.lockForTransaction("email-verification:" + email);
     return replace(userId, email, purpose);

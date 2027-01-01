@@ -3,7 +3,10 @@ package com.sairo.be.domain.auth.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 
+import com.sairo.be.domain.auth.entity.EmailVerificationToken;
+import com.sairo.be.domain.auth.entity.PasswordResetToken;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import java.time.Duration;
@@ -135,93 +138,78 @@ class AuthBackgroundTasksTest {
   }
 
   @Test
-  void 오래_멈춘_발송은_끊어서_자리를_돌려받고_오류를_남긴다(CapturedOutput output) throws Exception {
-    var tasks =
-        new AuthBackgroundTasks(
-            "async", Duration.ofSeconds(5), Duration.ofMillis(300), Duration.ofMillis(100));
-    CountDownLatch never = new CountDownLatch(1);
-    for (int i = 0; i < 4; i++) {
-      run(
-          tasks,
-          () -> {
-            try {
-              never.await();
-            } catch (InterruptedException e) {
-              throw new IllegalStateException(e);
-            }
-          });
-    }
-    CountDownLatch later = new CountDownLatch(1);
-    run(tasks, later::countDown);
-
-    assertThat(later.await(10, TimeUnit.SECONDS)).isTrue();
-    tasks.stop();
-    assertThat(output)
-        .contains("AUTH_BACKGROUND_STUCK task=test", "AUTH_BACKGROUND_FAILED task=test")
-        .doesNotContain("AUTH_BACKGROUND_DROPPED");
-  }
-
-  @Test
-  void 끊을_수_없이_멈춘_발송이_있어도_다른_발송은_계속된다() throws Exception {
-    var tasks =
-        new AuthBackgroundTasks(
-            "async", Duration.ofSeconds(5), Duration.ofMillis(300), Duration.ofMillis(100));
+  void 앞서_멈춘_작업이_끝나지_않았으면_작업자를_새로_만들지_않고_끝난_뒤에_다시_시작한다() {
+    var tasks = new AuthBackgroundTasks("async", Duration.ofMillis(300), LONG);
     AtomicBoolean release = new AtomicBoolean();
-    for (int i = 0; i < 4; i++) {
-      run(
-          tasks,
-          () -> {
-            while (!release.get()) {
-              LockSupport.parkNanos(1_000_000);
-            }
-          });
-    }
-    CountDownLatch later = new CountDownLatch(20);
-    for (int i = 0; i < 20; i++) {
-      run(tasks, later::countDown);
-    }
-
-    assertThat(later.await(10, TimeUnit.SECONDS)).isTrue();
-    release.set(true);
+    run(
+        tasks,
+        () -> {
+          while (!release.get()) {
+            LockSupport.parkNanos(1_000_000);
+          }
+        });
     tasks.stop();
+
+    assertThatThrownBy(tasks::start).isInstanceOf(IllegalStateException.class);
     assertThat(tasks.isRunning()).isFalse();
-  }
+    assertRateLimited(tasks::reserve);
 
-  @Test
-  void 발송이_밀리면_작업자를_늘려_뒤의_요청을_처리한다() throws Exception {
-    var tasks =
-        new AuthBackgroundTasks("async", Duration.ofSeconds(5), LONG, Duration.ofMillis(100));
-    CountDownLatch release = new CountDownLatch(1);
-    for (int i = 0; i < 2; i++) {
-      run(tasks, () -> awaitQuietly(release));
-    }
-    CountDownLatch later = new CountDownLatch(1);
-    run(tasks, later::countDown);
-
-    assertThat(later.await(10, TimeUnit.SECONDS)).isTrue();
-    release.countDown();
+    release.set(true);
+    await().atMost(Duration.ofSeconds(10)).ignoreExceptions().until(() -> restarted(tasks));
+    assertThat(takeEverySlot(tasks)).hasSize(AuthBackgroundTasks.CAPACITY);
     tasks.stop();
   }
 
-  @Test
-  void 자리가_계속_비지_않으면_오류를_남긴다(CapturedOutput output) throws Exception {
-    var tasks =
-        new AuthBackgroundTasks("async", Duration.ofSeconds(5), LONG, Duration.ofMillis(100));
-    List<AuthBackgroundTasks.Slot> slots = new ArrayList<>();
-    for (int i = 0; i < AuthBackgroundTasks.CAPACITY; i++) {
-      slots.add(tasks.reserve());
-    }
-    for (int i = 0; i < 100 && !output.getOut().contains("AUTH_BACKGROUND_EXHAUSTED"); i++) {
-      TimeUnit.MILLISECONDS.sleep(50);
-    }
-    slots.forEach(AuthBackgroundTasks.Slot::close);
-    slots.forEach(AuthBackgroundTasks.Slot::close);
+  private static boolean restarted(AuthBackgroundTasks tasks) {
+    tasks.start();
+    return tasks.isRunning();
+  }
 
-    assertThat(output).contains("AUTH_BACKGROUND_EXHAUSTED");
-    for (int i = 0; i < AuthBackgroundTasks.CAPACITY; i++) {
-      tasks.reserve();
+  @Test
+  void 모든_자리가_제한시간을_다_써도_문자_보관과_메일_유효시간_안에_끝난다() {
+    Duration database = Duration.ofSeconds(20);
+    Duration delivery = Duration.ofSeconds(15);
+    int rounds = Math.ceilDiv(AuthBackgroundTasks.CAPACITY, AuthBackgroundTasks.THREADS);
+
+    assertThat(database.plus(delivery).multipliedBy(rounds))
+        .isLessThan(PasswordResetToken.VALIDITY)
+        .isLessThan(EmailVerificationToken.VALIDITY)
+        .isLessThan(PhoneVerificationService.RETENTION_WHILE_WAITING);
+  }
+
+  @Test
+  void 자리가_계속_비지_않으면_오류를_남기고_넉넉히_비면_처음부터_다시_센다(CapturedOutput output) throws Exception {
+    var tasks = new AuthBackgroundTasks("async", Duration.ofSeconds(5), Duration.ofSeconds(1));
+    List<AuthBackgroundTasks.Slot> slots = takeEverySlot(tasks);
+    try {
+      TimeUnit.MILLISECONDS.sleep(1_100);
+      slots.removeLast().close();
+      slots.add(tasks.reserve());
+      assertThat(output).doesNotContain("AUTH_BACKGROUND_EXHAUSTED");
+      assertRateLimited(tasks::reserve);
+      assertThat(output).contains("AUTH_BACKGROUND_EXHAUSTED");
+
+      slots.forEach(AuthBackgroundTasks.Slot::close);
+      slots.forEach(AuthBackgroundTasks.Slot::close);
+      slots = takeEverySlot(tasks);
+      assertThat(slots).hasSize(AuthBackgroundTasks.CAPACITY);
+      assertRateLimited(tasks::reserve);
+      assertThat(output.getOut().split("AUTH_BACKGROUND_EXHAUSTED", -1)).hasSize(2);
+    } finally {
+      slots.forEach(AuthBackgroundTasks.Slot::close);
+      tasks.stop();
     }
-    assertRateLimited(tasks::reserve);
+  }
+
+  private static List<AuthBackgroundTasks.Slot> takeEverySlot(AuthBackgroundTasks tasks) {
+    List<AuthBackgroundTasks.Slot> slots = new ArrayList<>();
+    while (true) {
+      try {
+        slots.add(tasks.reserve());
+      } catch (BusinessException full) {
+        return slots;
+      }
+    }
   }
 
   @Test
@@ -243,12 +231,12 @@ class AuthBackgroundTasksTest {
 
   @Test
   void 종료_제한시간이_지나면_하던_작업을_멈추고_버린_건수를_남기며_그_뒤_일은_접수하지_않는다(CapturedOutput output) throws Exception {
-    var tasks = new AuthBackgroundTasks("async", Duration.ofSeconds(1), LONG, LONG);
+    var tasks = new AuthBackgroundTasks("async", Duration.ofSeconds(1), LONG);
     CountDownLatch release = new CountDownLatch(1);
-    CountDownLatch stopped = new CountDownLatch(8);
+    CountDownLatch stopped = new CountDownLatch(5);
     AtomicInteger done = new AtomicInteger();
     AuthBackgroundTasks.Slot reserved = tasks.reserve();
-    for (int i = 0; i < 11; i++) {
+    for (int i = 0; i < 8; i++) {
       run(
           tasks,
           () -> {
@@ -267,7 +255,7 @@ class AuthBackgroundTasksTest {
     TimeUnit.MILLISECONDS.sleep(500);
 
     assertThat(done).hasValue(0);
-    assertThat(output).contains("AUTH_BACKGROUND_DROPPED waiting=3 running=8");
+    assertThat(output).contains("AUTH_BACKGROUND_DROPPED waiting=3 running=5");
     assertRateLimited(() -> reserved.run("late", done::incrementAndGet));
   }
 

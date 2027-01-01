@@ -55,6 +55,7 @@ jobs:
             *domain.auth.*
             *global.web.*
             *global.error.*
+            *global.port.*
             *RedisAuthenticated*
             *V13UpgradeTest
             *TermsCatalog*

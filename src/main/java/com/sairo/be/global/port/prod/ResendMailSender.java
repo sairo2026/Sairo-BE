@@ -6,7 +6,6 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -68,10 +67,9 @@ class ResendMailSender implements MailSender {
       request.header("Idempotency-Key", message.idempotencyKey());
     }
     try {
-      HttpResponse<Void> response =
-          client.send(request.build(), HttpResponse.BodyHandlers.discarding());
-      if (response.statusCode() / 100 != 2) {
-        throw classify(response.statusCode());
+      int status = DeliveryHttp.status(client, request.build());
+      if (status / 100 != 2) {
+        throw classify(status);
       }
     } catch (IOException e) {
       throw new MailDeliveryException(
