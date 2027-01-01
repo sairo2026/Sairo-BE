@@ -10,6 +10,7 @@ import java.lang.management.ManagementFactory;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.zip.CRC32;
@@ -21,6 +22,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 public class PhotoOrientationTest {
 
   private static final String SECRET = "SECRET-GPS-37.5665N-126.9780E";
+  private static final byte[] LOSSY_FRAME = {0x30, 1, 0, (byte) 0x9D, 1, 0x2A, 40, 0, 20, 0};
 
   private static byte[] ascii(String text) {
     return text.getBytes(StandardCharsets.US_ASCII);
@@ -129,7 +131,7 @@ public class PhotoOrientationTest {
         webp(
             webpChunk("VP8X", vp8x),
             webpChunk("ICCP", ascii("profile")),
-            webpChunk("VP8 ", new byte[] {1, 2, 3}),
+            webpChunk("VP8 ", LOSSY_FRAME),
             webpChunk("EXIF", tiff),
             webpChunk("XMP ", secret),
             webpChunk("C2PA", secret)));
@@ -220,14 +222,14 @@ public class PhotoOrientationTest {
   @Test
   void 화소가_아주_많고_용량이_상한인_사진도_풀지_않아_파일_크기의_세_배_안에서_처리한다() {
     byte[] tiff = cameraTiff(6, ByteOrder.LITTLE_ENDIAN);
-    byte[] frame = {8, (byte) 0xEA, 0x60, (byte) 0xEA, 0x60, 1, 1, 0x11, 0};
+    byte[] frame = {8, 0x13, (byte) 0x88, (byte) 0xEA, 0x60, 1, 1, 0x11, 0};
     byte[] header =
         ByteBuffer.allocate(13)
             .putInt(60_000)
-            .putInt(60_000)
+            .putInt(5_000)
             .put(new byte[] {8, 2, 0, 0, 0})
             .array();
-    byte[] canvas = {0x08, 0, 0, 0, 0x5F, (byte) 0xEA, 0, 0x5F, (byte) 0xEA, 0};
+    byte[] canvas = {0x08, 0, 0, 0, 0x5F, (byte) 0xEA, 0, (byte) 0x87, 0x13, 0};
     int body = (int) PhotoSanitizer.MAX_BYTES - 1_000;
     Map<String, byte[]> files =
         Map.of(
@@ -249,7 +251,7 @@ public class PhotoOrientationTest {
             "webp",
             webp(
                 webpChunk("VP8X", canvas),
-                webpChunk("VP8 ", new byte[body]),
+                webpChunk("VP8 ", Arrays.copyOf(LOSSY_FRAME, body)),
                 webpChunk("EXIF", tiff)));
     var threads = (com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean();
     long self = Thread.currentThread().threadId();
