@@ -1609,7 +1609,10 @@ SELECT 'imports:' || (SELECT count(*) FROM public.import_batch b
              OR EXISTS (SELECT 1 FROM public.import_row_result r
                          WHERE r.batch_id = b.id AND r.updated_at >= now() - interval '60 minutes'))) ||
        ';locks:' || (SELECT count(*) FROM public.shedlock l
-         WHERE l.locked_by IN ($1) AND l.lock_until > timezone('utc', now())) ||
+         WHERE l.locked_by IN ($1)
+           AND (l.lock_until > timezone('utc', now())
+             OR (l.name = 'billing-cycle' AND l.lock_until - l.locked_at >= interval '29 minutes'
+               AND l.lock_until > timezone('utc', now()) - interval '60 minutes'))) ||
        ';charges:' || $(sending_payments);
 SQL
 }
@@ -1958,8 +1961,8 @@ route_serves_without() {
     return 1
   fi
   while :; do
-    if { [ -z "${member}" ] || probe_slot "${member}" /api/me 401; } \
-      && { [ -z "${operator}" ] || probe_slot "${operator}" /api/ops/me 401; }; then
+    if { [ -z "${member}" ] || { probe_slot "${member}" /actuator/health/readiness 200 && probe_slot "${member}" /api/me 401; }; } \
+      && { [ -z "${operator}" ] || { probe_slot "${operator}" /actuator/health/readiness 200 && probe_slot "${operator}" /api/ops/me 401; }; }; then
       return 0
     fi
     attempts=$((attempts - 1))
