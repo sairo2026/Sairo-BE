@@ -83,6 +83,14 @@ jobs:
               cases = suite.findall("testcase")
               if int(suite.get("tests", "-1")) != len(cases):
                   raise SystemExit("Incomplete per-method results.")
+              failing = [c for c in cases if c.find("failure") is not None or c.find("error") is not None]
+              if failing:
+                  lines = (suite.findtext("system-out") or "").splitlines()
+                  shown = 0
+                  for i, line in enumerate(lines):
+                      if shown < 10 and "ERROR" in line and "TaskUtils" not in line:
+                          shown += 1
+                          print("LOG", p.stem, "\n".join(text[:300] for text in lines[i:i + 12]))
               for c in cases:
                   if c.find("skipped") is not None:
                       skipped += 1
