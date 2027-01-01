@@ -1,6 +1,6 @@
 package com.sairo.be.domain.customer.repository;
 
-import com.sairo.be.domain.home.repository.SharedTaskScope;
+import com.sairo.be.global.support.SharedTaskVisibility;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Collection;
@@ -280,6 +280,6 @@ public class CustomerTimelineRepository {
         "t.assignee_membership_id",
         "task t WHERE t.related_customer_id IN (:ids) AND t.office_id = :office AND "
             + condition
-            + SharedTaskScope.condition(sharedViewer));
+            + SharedTaskVisibility.condition(sharedViewer));
   }
 }
