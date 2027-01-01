@@ -205,8 +205,9 @@ def settled_limits(db):
     try:
         db.query(f'BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY; SELECT pg_advisory_xact_lock_shared({ROLE_KEY})')
         return db.numbers(LIMITS)
-    except Refused as error:
-        raise Unsettled(f'다른 변경이 끝난 것을 확인하지 못함({error})') from None
+    except BaseException as error:
+        reason = error if isinstance(error, Refused) else type(error).__name__
+        raise Unsettled(f'다른 변경이 끝난 것을 확인하지 못함({reason})') from None
 
 
 def change(db, start, want, checked, sent, keep):
@@ -292,28 +293,31 @@ def run(argv, problems, sent):
         say(f'다시 읽은 한도: 회원 {now[0]}, 운영 {now[1]}')
 
 
-def main(argv, sent):
+def main(argv):
     for name in [name for name in os.environ if name.upper().startswith('PG')]:
         del os.environ[name]
-    problems, code = [], 0
+    problems, sent, code = [], [], 4
     try:
         run(argv, problems, sent)
         say('완료')
+        code = 0
     except BaseException as error:
-        code = 4 if sent or argv == ['check'] or isinstance(error, Unsettled) else 20
-        reason = error if isinstance(error, (Refused, SystemExit)) else type(error).__name__
-        say(f'결과 미확정: {reason}. check로 다시 읽기 전에는 이어 가지 않는다' if code == 4 else f'멈춤: {reason}. 바꾼 것 없음')
+        refused = isinstance(error, (Refused, SystemExit))
+        if refused and not isinstance(error, Unsettled) and not sent and argv != ['check']:
+            code = 20
+        reason = error if refused else type(error).__name__
+        say(f'멈춤: {reason}. 바꾼 것 없음' if code == 20 else f'결과 미확정: {reason}. check로 다시 읽기 전에는 이어 가지 않는다')
     for problem in problems:
         say(f'터널 종료 미확인: {problem}')
     return code or (5 if problems else 0)
 
 
 def finish(argv):
-    sent, code = [], None
+    code = 4
     try:
-        code = main(argv, sent)
+        code = main(argv)
     finally:
-        os._exit(code if code is not None else 4 if sent or argv == ['check'] else 20)
+        os._exit(code)
 
 
 if __name__ == '__main__':

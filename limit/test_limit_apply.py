@@ -98,7 +98,7 @@ class LimitTest(unittest.TestCase):
     def go(self, *argv, code, left, says=''):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            got = tool.main(list(argv), [])
+            got = tool.main(list(argv))
         text = out.getvalue()
         self.assertEqual((got, self.now()), (code, left), text)
         self.assertIn(says, text)
@@ -354,7 +354,7 @@ class LimitTest(unittest.TestCase):
             tool.Database.query = query
             tool.finish(given['argv'])
         ''')
-        for at, raises, code, left in (('COMMIT', False, 0, '35/25'), ('COMMIT', True, 4, '35/25'), ('SELECT current_database()', False, 20, '25/10')):
+        for at, raises, code, left in (('COMMIT', False, 0, '35/25'), ('COMMIT', True, 4, '35/25'), ('SELECT current_database()', False, 4, '25/10')):
             with self.subTest(at=at, raises=raises):
                 self.limits(25, 10)
                 given = {'here': str(here), 'aws': tool.AWS, 'gate': tool.GATE, 'sha': tool.CA_SHA256, 'ca': str(tool.CA_FILE),
@@ -362,12 +362,41 @@ class LimitTest(unittest.TestCase):
                 done = subprocess.run([sys.executable, '-c', runner, json.dumps(given)], stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
                 self.assertEqual((done.returncode, self.now()), (code, left), done.stderr)
 
-    def test_unexpected_end_after_the_commit_is_still_unknown(self):
+    def test_end_without_an_answer_from_main_is_unknown(self):
         runner = ('import sys; sys.path.insert(0, sys.argv[1]); import limit_apply as tool\n'
-                  'def broken(argv, sent):\n    sent.extend(argv)\n    raise MemoryError\n'
-                  'tool.main = broken; tool.finish(sys.argv[2:])')
-        for argv, code in (([], 20), (['x'], 4), (['check'], 4)):
-            self.assertEqual(subprocess.run([sys.executable, '-c', runner, str(here), *argv], capture_output=True, timeout=60).returncode, code)
+                  'def broken(*a):\n    raise MemoryError\n'
+                  'def cut(text):\n    raise KeyboardInterrupt\n'
+                  'setattr(tool, sys.argv[2], broken if sys.argv[2] == "main" else cut)\n'
+                  'tool.finish(["wrong"])')
+        for name in ('main', 'say'):
+            self.assertEqual(subprocess.run([sys.executable, '-c', runner, str(here), name], capture_output=True, timeout=60).returncode, 4)
+
+    def test_unexpected_failure_while_reading_or_changing_is_unknown(self):
+        real = self.query
+        for error in (OSError, KeyboardInterrupt):
+            for argv, at in ((('check',), 'SELECT max(rolconnlimit)'), (('forward', *CHANGE), 'SELECT max(rolconnlimit)'),
+                             (('rehearse', *CHANGE), 'BEGIN ISOLATION'), (('forward', *CHANGE), 'ALTER')):
+                def broken(db, text, *a):
+                    if text.startswith(at):
+                        raise error('must not be shown')
+                    return real(db, text, *a)
+                tool.Database.query = broken
+                text = self.go(*argv, code=4, left='25/10', says=error.__name__)
+                self.assertNotIn('must not be shown', text)
+                self.assertNotIn('바꾼 것 없음', text)
+
+    def test_interrupt_while_the_result_is_printed_is_unknown(self):
+        real = tool.say
+        self.addCleanup(setattr, tool, 'say', real)
+        def cut(start):
+            def say(text):
+                if text.startswith(start):
+                    raise KeyboardInterrupt
+                real(text)
+            return say
+        for start, mode, left in (('다시 읽은 한도', 'rehearse', '25/10'), ('다시 읽은 한도', 'forward', '35/25'), ('완료', 'back', '25/10')):
+            tool.say = cut(start)
+            self.go(mode, *CHANGE, code=4, left=left, says='결과 미확정: KeyboardInterrupt')
 
     def test_lost_commit_answer_is_reported_as_unknown_and_never_retried(self):
         real = self.query
