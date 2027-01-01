@@ -108,7 +108,8 @@ public class TaskController {
       summary = "전체 건수를 세지 않는 업무 목록",
       description =
           "criteria는 업무 목록과 같은 조건에 dueFrom, dueTo(양 끝 포함)를 더한다. sort는 dueDate,asc(기본),"
-              + " dueDate,desc, importance,desc(중요한 것부터, 같으면 이른 예정일부터)다. nextCursor로 이어 읽는다.")
+              + " dueDate,desc, importance,desc(중요한 것부터, 같으면 이른 예정일부터)다. importance,desc는"
+              + " status가 TODO일 때만 쓴다. nextCursor로 이어 읽는다.")
   @PostMapping("/slice")
   public ResponseEntity<TaskSliceResponse> slice(
       @Valid @RequestBody TaskSliceRequest request,
