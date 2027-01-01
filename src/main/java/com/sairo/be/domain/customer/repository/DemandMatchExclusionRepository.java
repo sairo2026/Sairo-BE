@@ -88,7 +88,7 @@ public class DemandMatchExclusionRepository {
         .list();
   }
 
-  public void insert(
+  public void insertIfAbsent(
       long officeId,
       long conditionId,
       long propertyId,
@@ -99,7 +99,8 @@ public class DemandMatchExclusionRepository {
         .sql(
             "INSERT INTO demand_match_exclusion (office_id, demand_condition_id, property_id,"
                 + " reason, excluded_at, excluded_by_membership_id) VALUES (:office, :condition,"
-                + " :property, :reason, :now, :member)")
+                + " :property, :reason, :now, :member) ON CONFLICT (demand_condition_id,"
+                + " property_id) WHERE restored_at IS NULL DO NOTHING")
         .param("office", officeId)
         .param("condition", conditionId)
         .param("property", propertyId)

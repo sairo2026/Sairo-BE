@@ -27,13 +27,17 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 
 @Profile("!migrate")
@@ -49,6 +53,7 @@ public class DemandMatchExclusionService {
   }
 
   private static final Set<String> KEYS = Set.of("reason");
+  private static final int MAX_ATTEMPTS = 3;
   private static final ListSort HISTORY_ORDER = new ListSort("x.id", true);
 
   private final DemandMatchExclusionRepository exclusionRepository;
@@ -56,38 +61,77 @@ public class DemandMatchExclusionService {
   private final CustomerGuard guard;
   private final MemberDisplayNames memberNames;
   private final Clock clock;
+  private final TransactionTemplate writes;
 
   public DemandMatchExclusionService(
       DemandMatchExclusionRepository exclusionRepository,
       CustomerReadRepository customerReadRepository,
       CustomerGuard guard,
       MemberDisplayNames memberNames,
-      Clock clock) {
+      Clock clock,
+      PlatformTransactionManager transactions) {
     this.exclusionRepository = exclusionRepository;
     this.customerReadRepository = customerReadRepository;
     this.guard = guard;
     this.memberNames = memberNames;
     this.clock = clock;
+    this.writes = new TransactionTemplate(transactions);
   }
 
-  @Transactional
   public State exclude(StaffPrincipal principal, Long conditionId, Long propertyId, JsonNode body) {
     String reason = reason(body);
-    lockWritablePair(principal, conditionId, propertyId);
-    if (exclusionRepository.findActive(conditionId, propertyId).isEmpty()) {
-      exclusionRepository.insert(
-          principal.officeId(), conditionId, propertyId, reason, principal.membershipId(), now());
-    }
-    ExclusionRow row = exclusionRepository.findActive(conditionId, propertyId).orElseThrow();
-    return new State(
-        conditionId, propertyId, true, exclusion(row, names(principal.officeId(), List.of(row))));
+    return changePair(
+        principal,
+        conditionId,
+        propertyId,
+        () -> {
+          exclusionRepository.insertIfAbsent(
+              principal.officeId(),
+              conditionId,
+              propertyId,
+              reason,
+              principal.membershipId(),
+              now());
+          return exclusionRepository
+              .findActive(conditionId, propertyId)
+              .map(
+                  row ->
+                      new State(
+                          conditionId,
+                          propertyId,
+                          true,
+                          exclusion(row, names(principal.officeId(), List.of(row)))));
+        });
   }
 
-  @Transactional
   public State restore(StaffPrincipal principal, Long conditionId, Long propertyId) {
-    lockWritablePair(principal, conditionId, propertyId);
-    exclusionRepository.restore(conditionId, propertyId, principal.membershipId(), now());
-    return new State(conditionId, propertyId, false, null);
+    return changePair(
+        principal,
+        conditionId,
+        propertyId,
+        () -> {
+          exclusionRepository.restore(conditionId, propertyId, principal.membershipId(), now());
+          return Optional.of(new State(conditionId, propertyId, false, null));
+        });
+  }
+
+  private State changePair(
+      StaffPrincipal principal,
+      Long conditionId,
+      Long propertyId,
+      Supplier<Optional<State>> change) {
+    for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      Optional<State> changed =
+          writes.execute(
+              status ->
+                  lockWritablePair(principal, conditionId, propertyId)
+                      ? change.get()
+                      : Optional.empty());
+      if (changed.isPresent()) {
+        return changed.get();
+      }
+    }
+    throw new BusinessException(ErrorCode.VERSION_CONFLICT);
   }
 
   @Transactional(readOnly = true)
@@ -134,15 +178,18 @@ public class DemandMatchExclusionService {
     return rows.stream().collect(Collectors.toMap(key, row -> exclusion(row, names)));
   }
 
-  private void lockWritablePair(StaffPrincipal principal, Long conditionId, Long propertyId) {
-    if (!exclusionRepository.lockProperty(principal.officeId(), propertyId)) {
+  private boolean lockWritablePair(StaffPrincipal principal, Long conditionId, Long propertyId) {
+    Long officeId = principal.officeId();
+    if (!exclusionRepository.lockProperty(officeId, propertyId)) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
-    Customer customer =
-        guard.lockFinal(principal.officeId(), requireCondition(conditionId).customerId());
+    Customer customer = guard.lockFinal(officeId, requireCondition(conditionId).customerId());
+    if (guard.finalId(officeId, requireCondition(conditionId).customerId()) != customer.getId()) {
+      return false;
+    }
     requireVisible(principal, customer);
-    requireCondition(conditionId);
     guard.requireNotArchived(customer);
+    return true;
   }
 
   private ConditionRow requireCondition(Long conditionId) {
@@ -162,9 +209,7 @@ public class DemandMatchExclusionService {
     ConditionRow condition = requireCondition(conditionId);
     guard.find(officeId, condition.customerId());
     requireVisible(
-        principal,
-        guard.find(
-            officeId, customerReadRepository.finalCustomerId(officeId, condition.customerId())));
+        principal, guard.find(officeId, guard.finalId(officeId, condition.customerId())));
   }
 
   private Map<Long, String> names(Long officeId, List<ExclusionRow> rows) {

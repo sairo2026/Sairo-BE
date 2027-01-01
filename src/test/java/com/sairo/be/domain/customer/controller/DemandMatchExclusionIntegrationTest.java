@@ -16,12 +16,14 @@ import com.sairo.be.support.HeldTable;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
+import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -306,17 +308,23 @@ class DemandMatchExclusionIntegrationTest extends CustomerIntegrationTestBase {
   void 이력은_보는_사이에_새로_빼도_다음_쪽에서_겹치거나_빠지지_않는다() throws Exception {
     long wanted = condition(customer(owner, "고객"));
     List<Long> expected = new ArrayList<>();
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 60; i++) {
       long property = listedProperty(owner, "매물 " + i);
-      exclude(wanted, property, "{}", cookie).andExpect(status().isOk());
+      jdbcTemplate.update(
+          "INSERT INTO demand_match_exclusion (office_id, demand_condition_id, property_id,"
+              + " excluded_at, excluded_by_membership_id) VALUES (?, ?, ?, now(), ?)",
+          owner.office().getId(),
+          wanted,
+          property,
+          owner.membership().getId());
       expected.addFirst(property);
     }
 
-    JsonNode page = read(exclusions(wanted) + "?size=2");
+    JsonNode page = read(exclusions(wanted) + "?size=25");
     List<Long> seen = new ArrayList<>(ids(page, "propertyId"));
     exclude(wanted, listedProperty(owner, "새로 뺀 매물"), "{}", cookie).andExpect(status().isOk());
     while (page.get("hasNext").asBoolean()) {
-      page = read(exclusions(wanted) + "?size=2&cursor=" + page.get("nextCursor").asString());
+      page = read(exclusions(wanted) + "?size=25&cursor=" + page.get("nextCursor").asString());
       seen.addAll(ids(page, "propertyId"));
     }
 
@@ -339,17 +347,7 @@ class DemandMatchExclusionIntegrationTest extends CustomerIntegrationTestBase {
       try (var statement = remover.createStatement()) {
         statement.executeUpdate("DELETE FROM property WHERE id = " + property);
         var excluding = worker.submit(() -> exclude(wanted, property, "{}", cookie));
-        boolean waiting = false;
-        for (int i = 0; i < 400 && !waiting && !excluding.isDone(); i++) {
-          try (var blocked =
-              statement.executeQuery(
-                  "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted"
-                      + " AND pg_backend_pid() = ANY (pg_blocking_pids(pid)))")) {
-            waiting = blocked.next() && blocked.getBoolean(1);
-          }
-          Thread.sleep(25);
-        }
-        assertThat(waiting).isTrue();
+        assertThat(blocks(statement, excluding)).isTrue();
         remover.commit();
         assertError(excluding.get(20, TimeUnit.SECONDS), ErrorCode.RESOURCE_NOT_FOUND);
       } finally {
@@ -358,6 +356,125 @@ class DemandMatchExclusionIntegrationTest extends CustomerIntegrationTestBase {
       }
     }
     assertThat(rows("SELECT count(*) FROM demand_match_exclusion")).isZero();
+  }
+
+  private static boolean blocks(Statement holder, Future<?> waiter) throws Exception {
+    for (int i = 0; i < 400 && !waiter.isDone(); i++) {
+      try (var blocked =
+          holder.executeQuery(
+              "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted"
+                  + " AND pg_backend_pid() = ANY (pg_blocking_pids(pid)))")) {
+        if (blocked.next() && blocked.getBoolean(1)) {
+          return true;
+        }
+      }
+      Thread.sleep(25);
+    }
+    return false;
+  }
+
+  @Test
+  void 삭제되는_고객의_조건에서_동시에_빼면_오류_대신_없는_조건으로_답한다() throws Exception {
+    long property = listedProperty(owner, "매물");
+    long customer = customer(owner, "고객");
+    long wanted = condition(customer);
+    try (var worker = Executors.newSingleThreadExecutor();
+        var remover = jdbcTemplate.getDataSource().getConnection()) {
+      remover.setAutoCommit(false);
+      try (var statement = remover.createStatement()) {
+        statement.execute("SELECT id FROM customer WHERE id = " + customer + " FOR UPDATE");
+        var excluding = worker.submit(() -> exclude(wanted, property, "{}", cookie));
+        assertThat(blocks(statement, excluding)).isTrue();
+        statement.executeUpdate("DELETE FROM customer_demand_condition WHERE id = " + wanted);
+        statement.executeUpdate("DELETE FROM customer WHERE id = " + customer);
+        remover.commit();
+        assertError(excluding.get(20, TimeUnit.SECONDS), ErrorCode.RESOURCE_NOT_FOUND);
+      } finally {
+        remover.rollback();
+        remover.setAutoCommit(true);
+      }
+    }
+    assertThat(rows("SELECT count(*) FROM demand_match_exclusion")).isZero();
+  }
+
+  @Test
+  void 잠금을_기다리는_사이에_고객이_다시_병합되면_새_최종_고객을_잠근_뒤에_뺀다() throws Exception {
+    long property = listedProperty(owner, "매물");
+    long merged = customer(owner, "합쳐진 고객");
+    long middle = customer(owner, "중간 고객");
+    long last = customer(owner, "마지막 고객");
+    long wanted = condition(merged);
+    mergeRow(middle, merged, owner.membership().getId());
+    try (var worker = Executors.newSingleThreadExecutor();
+        var merging = jdbcTemplate.getDataSource().getConnection();
+        var editing = jdbcTemplate.getDataSource().getConnection()) {
+      merging.setAutoCommit(false);
+      editing.setAutoCommit(false);
+      try (var merge = merging.createStatement();
+          var edit = editing.createStatement()) {
+        merge.execute("SELECT id FROM customer WHERE id = " + middle + " FOR NO KEY UPDATE");
+        edit.execute("SELECT id FROM customer WHERE id = " + last + " FOR NO KEY UPDATE");
+        var excluding = worker.submit(() -> exclude(wanted, property, "{}", cookie));
+        assertThat(blocks(merge, excluding)).isTrue();
+        merge.executeUpdate(
+            "INSERT INTO customer_merge_log (primary_customer_id, merged_customer_id,"
+                + " executed_by_membership_id) VALUES ("
+                + last
+                + ", "
+                + middle
+                + ", "
+                + owner.membership().getId()
+                + ")");
+        merging.commit();
+        assertThat(blocks(edit, excluding)).isTrue();
+        editing.commit();
+        excluding
+            .get(20, TimeUnit.SECONDS)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.excluded").value(true));
+      } finally {
+        merging.rollback();
+        merging.setAutoCommit(true);
+        editing.rollback();
+        editing.setAutoCommit(true);
+      }
+    }
+    assertThat(rows("SELECT count(*) FROM demand_match_exclusion")).isEqualTo(1);
+  }
+
+  @Test
+  void 다른_요청이_먼저_뺀_짝이면_오류_대신_먼저_뺀_기록으로_답한다() throws Exception {
+    long property = listedProperty(owner, "매물");
+    long wanted = condition(customer(owner, "고객"));
+    try (var worker = Executors.newSingleThreadExecutor();
+        var other = jdbcTemplate.getDataSource().getConnection()) {
+      other.setAutoCommit(false);
+      try (var statement = other.createStatement()) {
+        statement.executeUpdate(
+            "INSERT INTO demand_match_exclusion (office_id, demand_condition_id, property_id,"
+                + " reason, excluded_at, excluded_by_membership_id) VALUES ("
+                + owner.office().getId()
+                + ", "
+                + wanted
+                + ", "
+                + property
+                + ", 'DUPLICATE', now(), "
+                + owner.membership().getId()
+                + ")");
+        var excluding =
+            worker.submit(() -> exclude(wanted, property, "{\"reason\":\"OTHER\"}", cookie));
+        assertThat(blocks(statement, excluding)).isTrue();
+        other.commit();
+        excluding
+            .get(20, TimeUnit.SECONDS)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.exclusion.reason").value("DUPLICATE"));
+      } finally {
+        other.rollback();
+        other.setAutoCommit(true);
+      }
+    }
+    assertThat(rows("SELECT count(*) FROM demand_match_exclusion")).isEqualTo(1);
   }
 
   @Test
@@ -390,6 +507,31 @@ class DemandMatchExclusionIntegrationTest extends CustomerIntegrationTestBase {
     for (String option : List.of("", "?includeExcluded=true")) {
       assertThat(read(propertiesOf(wanted) + option).get("items").size()).isZero();
       assertThat(read(customersOf(property) + option).get("items").size()).isZero();
+    }
+  }
+
+  @Test
+  void 보관한_고객의_후보_매물은_병합된_조건까지_비어_있고_복원하면_다시_나온다() throws Exception {
+    long property = listedProperty(owner, "매물");
+    long primary = customer(owner, "대표 고객");
+    long merged = customer(owner, "합쳐진 고객");
+    List<Long> conditions = List.of(condition(primary), condition(merged));
+    mergeRow(primary, merged, owner.membership().getId());
+    String archive = "UPDATE customer SET deleted_at = %s WHERE id = ?";
+
+    jdbcTemplate.update(archive.formatted("now()"), primary);
+    for (long wanted : conditions) {
+      assertThat(
+              read("/api/demand-conditions/" + wanted + "/candidate-properties")
+                  .get("items")
+                  .size())
+          .isZero();
+    }
+    jdbcTemplate.update(archive.formatted("NULL"), primary);
+    for (long wanted : conditions) {
+      assertThat(
+              ids(read("/api/demand-conditions/" + wanted + "/candidate-properties"), "propertyId"))
+          .containsExactly(property);
     }
   }
 

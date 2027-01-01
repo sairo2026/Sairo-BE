@@ -94,8 +94,7 @@ public class DemandMatchService {
             .findCondition(conditionId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     guard.find(officeId, condition.customerId());
-    long finalCustomerId = customerReadRepository.finalCustomerId(officeId, condition.customerId());
-    Customer customer = guard.find(officeId, finalCustomerId);
+    Customer customer = guard.find(officeId, guard.finalId(officeId, condition.customerId()));
     if (!DemandMatchRules.seesDemand(principal, customer.getManagingMembershipId())) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }

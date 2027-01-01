@@ -347,6 +347,24 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 추천_제외_검증은_기본값과_번호_매기기와_기본_키가_다르면_거부한다() throws Exception {
+    String table = "ALTER TABLE public.demand_match_exclusion ";
+    String withoutKey = table + "DROP CONSTRAINT demand_match_exclusion_pkey";
+    for (String change :
+        List.of(
+            table + "ALTER COLUMN restored_at SET DEFAULT now()",
+            table + "ALTER COLUMN excluded_at SET DEFAULT now()",
+            table + "ALTER COLUMN reason SET DEFAULT 'OTHER'",
+            table + "ALTER COLUMN id SET GENERATED ALWAYS",
+            table + "ALTER COLUMN id DROP IDENTITY",
+            withoutKey,
+            withoutKey
+                + ", ADD CONSTRAINT demand_match_exclusion_pkey PRIMARY KEY (id, office_id)")) {
+      assertThat(verifiedAfter(167, change)).as(change).isFalse();
+    }
+  }
+
+  @Test
   void 나눠_올리기_종류의_검증은_사진을_더하기_전과_뒤에_모두_통과하고_기본값이_없으면_모두_거부한다() throws Exception {
     String withoutFunction = "DROP FUNCTION public.sairo_stored_file_in_use(text);";
     String before =
