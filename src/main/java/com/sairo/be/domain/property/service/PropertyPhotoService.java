@@ -157,6 +157,7 @@ public class PropertyPhotoService {
     pendingFiles.reserve(pending.file);
     try {
       objectStorage.put(key, sanitized.content(), sanitized.contentType());
+      pending.stored = true;
       return writes.execute(
           status -> {
             pending.trackCompletion();
@@ -235,6 +236,7 @@ public class PropertyPhotoService {
   // 같은 요청을 두 서버가 처리해도 사진 행을 등록한 서버의 객체만 남긴다.
   private final class PendingUpload implements TransactionSynchronization {
     private final PendingFile file;
+    private boolean stored;
     private boolean committing;
     private Integer completion = STATUS_ROLLED_BACK;
     private boolean released;
@@ -271,7 +273,7 @@ public class PropertyPhotoService {
 
     private void settle(int status) {
       if (photo == null || (status == STATUS_ROLLED_BACK && !committing)) {
-        cleaner.discard(file);
+        cleaner.discard(file, stored);
       } else if (status != STATUS_COMMITTED) {
         log.warn("매물 사진 등록 커밋 여부를 확인할 수 없어 저장소 객체를 유지합니다.");
       }

@@ -47,12 +47,22 @@ class DeletionObjectCleanup {
         .list();
   }
 
+  private boolean sharedCopy(String targetType, String key) {
+    return RetentionGroupPurger.PROVIDER_CONTRACT_COPY.equals(targetType)
+        && jdbc.sql("SELECT public.sairo_stored_file_in_use(:key)")
+            .param("key", key)
+            .query(Boolean.class)
+            .single();
+  }
+
   /** 업무 행과 삭제 목록의 커밋 뒤 호출한다. 실패한 항목은 다음 실행 대상으로 남긴다. */
   boolean deletePending(String targetType, long targetId) {
     boolean success = true;
     for (String key : pending(targetType, targetId)) {
       try {
-        storage.delete(key);
+        if (!sharedCopy(targetType, key)) {
+          storage.delete(key);
+        }
       } catch (RuntimeException e) {
         log.warn(
             "파기 대상 파일 삭제 실패 targetType={} targetId={} reason={}",

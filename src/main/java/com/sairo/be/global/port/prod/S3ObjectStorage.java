@@ -30,6 +30,7 @@ import software.amazon.awssdk.services.s3.presigner.model.PresignedGetObjectRequ
 @Profile("prod")
 class S3ObjectStorage implements ObjectStorage {
   static final String NO_STORE = "private, no-store";
+  static final Duration PUT_TIMEOUT = Duration.ofMinutes(10);
 
   private final S3Client client;
   private final S3Presigner presigner;
@@ -47,7 +48,12 @@ class S3ObjectStorage implements ObjectStorage {
   @Override
   public void put(String key, byte[] content, String contentType) {
     client.putObject(
-        PutObjectRequest.builder().bucket(bucket).key(key).contentType(contentType).build(),
+        PutObjectRequest.builder()
+            .bucket(bucket)
+            .key(key)
+            .contentType(contentType)
+            .overrideConfiguration(config -> config.apiCallTimeout(PUT_TIMEOUT))
+            .build(),
         RequestBody.fromBytes(content));
   }
 

@@ -4,6 +4,7 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.regex.Pattern;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -17,7 +18,6 @@ public class PendingFiles {
 
   public static final int MAX_ATTEMPTS = 10;
   private static final Duration RESERVATION = Duration.ofHours(1);
-  private static final Duration REGISTRATION_MARGIN = Duration.ofMinutes(5);
   private static final int MAX_DELAY_HOURS = 24;
   private static final String UUID = "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 
@@ -79,13 +79,7 @@ public class PendingFiles {
   @Transactional(propagation = Propagation.MANDATORY)
   public void register(PendingFile file) {
     int reserved =
-        with(
-                file,
-                "DELETE FROM deletion_pending_object"
-                    + ONE
-                    + " AND next_attempt_at > now() + :seconds * interval '1 second'")
-            .param("seconds", REGISTRATION_MARGIN.toSeconds())
-            .update();
+        with(file, "DELETE FROM deletion_pending_object" + ONE + " AND attempt_count = 0").update();
     if (reserved != 1) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
@@ -118,7 +112,7 @@ public class PendingFiles {
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
-  public boolean postpone(PendingFile file) {
+  public Optional<Integer> claim(PendingFile file, boolean dueOnly) {
     CleanupTimeLimit.apply(jdbc);
     return with(
             file,
@@ -126,12 +120,13 @@ public class PendingFiles {
                 + " next_attempt_at = now()"
                 + " + least(power(2, attempt_count), :hours) * interval '1 hour'"
                 + ONE
+                + " AND attempt_count < :max AND (NOT :due OR next_attempt_at <= now())"
                 + " RETURNING attempt_count")
         .param("hours", MAX_DELAY_HOURS)
+        .param("max", MAX_ATTEMPTS)
+        .param("due", dueOnly)
         .query(Integer.class)
-        .optional()
-        .filter(attempts -> attempts >= MAX_ATTEMPTS)
-        .isPresent();
+        .optional();
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -145,7 +140,12 @@ public class PendingFiles {
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public void expedite(PendingFile file) {
     CleanupTimeLimit.apply(jdbc);
-    with(file, "UPDATE deletion_pending_object SET next_attempt_at = now()" + ONE).update();
+    with(
+            file,
+            "INSERT INTO deletion_pending_object (target_type, target_id, object_key)"
+                + " VALUES (:type, :target, :key) ON CONFLICT (target_type, target_id, object_key)"
+                + " DO UPDATE SET next_attempt_at = now()")
+        .update();
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)

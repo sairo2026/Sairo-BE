@@ -11,7 +11,7 @@ ALTER TABLE public.deletion_pending_object
     ADD COLUMN attempt_count integer NOT NULL DEFAULT 0;
 
 COMMENT ON COLUMN public.deletion_pending_object.next_attempt_at IS '파일 삭제를 다시 시도할 수 있는 시각';
-COMMENT ON COLUMN public.deletion_pending_object.attempt_count IS '파일 삭제에 실패한 횟수. 10이면 자동으로 다시 하지 않고 사람이 확인한다';
+COMMENT ON COLUMN public.deletion_pending_object.attempt_count IS '파일 삭제를 시작한 횟수. 0이면 아직 시작하지 않아 등록할 수 있고, 10이면 자동으로 다시 하지 않고 사람이 확인한다';
 
 CREATE FUNCTION public.sairo_stored_file_in_use(p_key text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER
@@ -19,7 +19,9 @@ SET search_path = pg_catalog, pg_temp
 AS $$
     SELECT EXISTS (SELECT FROM public.property_photo WHERE object_key = p_key)
         OR EXISTS (SELECT FROM public.legal_provider_contract_copy
-                    WHERE strpos(lower(storage_key), lower(substring(p_key FROM '[^/]*$'))) > 0)
+                    WHERE storage_key = p_key
+                       OR (substring(p_key FROM '[^/]*$') ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+                           AND strpos(lower(storage_key), lower(substring(p_key FROM '[^/]*$'))) > 0))
         OR EXISTS (SELECT FROM public.contract_document WHERE object_key = p_key)
         OR EXISTS (SELECT FROM public.office_registration_evidence WHERE object_key = p_key)
         OR EXISTS (SELECT FROM public.support_inquiry_attachment WHERE object_key = p_key)

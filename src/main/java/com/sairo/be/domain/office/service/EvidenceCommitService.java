@@ -16,6 +16,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.EnumMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -45,7 +46,8 @@ public class EvidenceCommitService {
       Long userId,
       Long registrationId,
       Map<EvidenceType, String> uploaded,
-      LegalNotice legalNotice) {
+      LegalNotice legalNotice,
+      AtomicBoolean committing) {
     OfficeRegistration registration =
         registrationRepository
             .findByIdForUpdate(registrationId)
@@ -87,6 +89,9 @@ public class EvidenceCommitService {
         null,
         null,
         now);
-    return OfficeRegistrationMapper.toEvidenceResponse(registration);
+    OfficeRegistrationEvidenceResponse response =
+        OfficeRegistrationMapper.toEvidenceResponse(registration);
+    committing.set(true);
+    return response;
   }
 }
