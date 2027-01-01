@@ -30,7 +30,7 @@ public final class SharedTaskScope {
       """
           .formatted(WorkAssignmentEvents.ASSIGNMENT_ACTIONS);
 
-  static String condition(Long viewer) {
+  public static String condition(Long viewer) {
     return viewer == null ? "" : VISIBLE;
   }
 

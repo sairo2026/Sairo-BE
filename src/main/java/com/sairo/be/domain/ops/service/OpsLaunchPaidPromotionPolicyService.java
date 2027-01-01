@@ -29,6 +29,7 @@ import java.util.regex.Pattern;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -274,7 +275,7 @@ public class OpsLaunchPaidPromotionPolicyService {
   }
 
   /** 프로그램의 신청(확정 계약)·첫 결제·혜택 금액 현황이다. 매출(실제 결제액), 할인액, 무료 개월 정상가 합계를 따로 보여 준다. */
-  @Transactional(readOnly = true)
+  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public Issuance issuance(long actor, long id) {
     PolicyView policy = read(actor, id);
     if (policy.status() != Status.APPROVED) {

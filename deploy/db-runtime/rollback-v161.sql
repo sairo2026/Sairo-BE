@@ -18,5 +18,9 @@ END $$;
 
 DROP INDEX IF EXISTS public.ix_task_related_property;
 DROP INDEX IF EXISTS public.ix_visit_contact_record_office_property;
+DROP INDEX IF EXISTS public.ix_contract_property;
+DROP INDEX IF EXISTS public.ix_customer_property_interest_property;
+DROP INDEX IF EXISTS public.ix_property_access_approval_property;
+DROP INDEX IF EXISTS public.ix_visit_property_apply_grant_property;
 ALTER TABLE public.office DROP COLUMN business_contact_phone;
 COMMIT;

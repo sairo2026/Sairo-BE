@@ -93,6 +93,14 @@ class OfficeContactRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
                 + " (property_id) WHERE property_id IS NOT NULL",
             "UPDATE pg_index SET indisvalid = false WHERE indexrelid ="
                 + " 'public.ix_task_related_property'::regclass"));
+    for (String table :
+        List.of(
+            "contract",
+            "customer_property_interest",
+            "property_access_approval",
+            "visit_property_apply_grant")) {
+      changes.add("DROP INDEX public.ix_" + table + "_property");
+    }
     roles.assertVerifyRejects(MIGRATION, changes);
   }
 

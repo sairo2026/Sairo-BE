@@ -2,6 +2,10 @@ package com.sairo.be.domain.legal.controller;
 
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.startsWith;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -156,6 +160,57 @@ class DeletionEffectIntegrationTest extends CustomerIntegrationTestBase {
         owner.office().getId(),
         owner.membership().getId(),
         id);
+  }
+
+  @Test
+  void 볼_수_없는_공유_업무는_건수에서_빼고_다른_연결이_있다고만_알리며_보관으로_판정한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var manager = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var other = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie ownerCookie = cookieOf(owner);
+    Cookie managerCookie = cookieOf(manager);
+    long draft = createProperty(managerCookie, "임시", categoryIdOf("OFFICETEL"));
+    long person = createCustomer(managerCookie, "고객", null, manager.membership().getId());
+    for (var target :
+        Map.of("related_property_id", draft, "related_customer_id", person).entrySet()) {
+      boolean property = target.getKey().equals("related_property_id");
+      long id = target.getValue();
+      long task = manualTask(owner, target.getKey(), id);
+      (property ? property(managerCookie, id) : customer(managerCookie, id))
+          .andExpect(jsonPath("$.links[0].type").value("TASK"))
+          .andExpect(jsonPath("$.message").value(startsWith("보관됩니다.")));
+
+      jdbcTemplate.update(
+          "INSERT INTO work_share (office_id, target_type, target_id, membership_id,"
+              + " shared_by_membership_id, created_at) VALUES (?, 'TASK', ?, ?, ?, now())",
+          owner.office().getId(),
+          task,
+          other.membership().getId(),
+          owner.membership().getId());
+      (property ? property(managerCookie, id) : customer(managerCookie, id))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.effect").value("ARCHIVE"))
+          .andExpect(jsonPath("$.links.length()").value(0))
+          .andExpect(jsonPath("$.message").value(startsWith("다른 연결된 기록이 있어 보관됩니다.")))
+          .andExpect(content().string(not(containsString("전화"))))
+          .andExpect(content().string(not(containsString("할 일"))));
+      (property ? property(ownerCookie, id) : customer(ownerCookie, id))
+          .andExpect(jsonPath("$.effect").value("ARCHIVE"))
+          .andExpect(jsonPath("$.links[0].type").value("TASK"))
+          .andExpect(jsonPath("$.links[0].count").value(1));
+
+      mockMvc
+          .perform(
+              deleteAs(
+                  (property ? "/api/properties/" : "/api/customers/")
+                      + id
+                      + "?expectedEffect=ARCHIVE",
+                  managerCookie))
+          .andExpect(status().isNoContent());
+      (property ? property(managerCookie, id) : customer(managerCookie, id))
+          .andExpect(jsonPath("$.effect").value("ALREADY_ARCHIVED"))
+          .andExpect(jsonPath("$.links.length()").value(0));
+    }
   }
 
   @Test

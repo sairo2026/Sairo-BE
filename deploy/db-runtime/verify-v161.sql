@@ -17,7 +17,11 @@ AND EXISTS (
 AND NOT EXISTS (
     SELECT FROM (VALUES
             ('ix_task_related_property', 'public.task', 'CREATE INDEX ix_task_related_property ON public.task USING btree (related_property_id) WHERE (related_property_id IS NOT NULL)'),
-            ('ix_visit_contact_record_office_property', 'public.visit_contact_record', 'CREATE INDEX ix_visit_contact_record_office_property ON public.visit_contact_record USING btree (office_id, property_id) WHERE (property_id IS NOT NULL)')
+            ('ix_visit_contact_record_office_property', 'public.visit_contact_record', 'CREATE INDEX ix_visit_contact_record_office_property ON public.visit_contact_record USING btree (office_id, property_id) WHERE (property_id IS NOT NULL)'),
+            ('ix_contract_property', 'public.contract', 'CREATE INDEX ix_contract_property ON public.contract USING btree (property_id)'),
+            ('ix_customer_property_interest_property', 'public.customer_property_interest', 'CREATE INDEX ix_customer_property_interest_property ON public.customer_property_interest USING btree (property_id)'),
+            ('ix_property_access_approval_property', 'public.property_access_approval', 'CREATE INDEX ix_property_access_approval_property ON public.property_access_approval USING btree (property_id)'),
+            ('ix_visit_property_apply_grant_property', 'public.visit_property_apply_grant', 'CREATE INDEX ix_visit_property_apply_grant_property ON public.visit_property_apply_grant USING btree (property_id)')
     ) AS want(name, relation, definition)
     WHERE NOT EXISTS (
         SELECT FROM pg_index i

@@ -1,6 +1,7 @@
 package com.sairo.be.domain.legal.service;
 
 import com.sairo.be.domain.customer.repository.CustomerReadRepository;
+import com.sairo.be.domain.home.repository.SharedTaskScope;
 import com.sairo.be.domain.legal.dto.response.DeletionEffectResponse;
 import com.sairo.be.domain.legal.dto.response.DeletionEffectResponse.Effect;
 import com.sairo.be.domain.legal.dto.response.DeletionEffectResponse.Link;
@@ -12,16 +13,19 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StaffRole;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Profile("!migrate")
 @Service
-@Transactional(readOnly = true)
+@Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
 public class DeletionEffectService {
 
   private static final int COUNT_CAP = 100;
@@ -32,6 +36,7 @@ public class DeletionEffectService {
       "보관됩니다. 목록에서 빠지고 연결된 기록은 그대로 남습니다. 보관 목록에서 복원할 수 있습니다.";
   private static final String PROPERTY_ARCHIVE_MESSAGE =
       "보관됩니다. 목록에서 빠지고 연결된 기록은 그대로 남습니다. 보관 목록에서 복원할 수 있지만, 다른 사무소에 준 방문 신청 허용은 다시 주어야 합니다.";
+  private static final String OTHER_LINKS_MESSAGE = "다른 연결된 기록이 있어 ";
   private static final String PENDING_REQUEST_MESSAGE =
       " 다른 사무소가 보낸 대기 중인 방문 신청은 만료되며 복원해도 되살아나지 않습니다.";
   private static final String PENDING_REQUEST_ROWS =
@@ -95,7 +100,7 @@ public class DeletionEffectService {
           new Source(
               "TASK",
               "할 일",
-              "SELECT 1 FROM task WHERE office_id = :officeId AND related_property_id = :id"),
+              "SELECT 1 FROM task t WHERE t.office_id = :officeId AND t.related_property_id = :id"),
           new Source(
               "CONTACT_RECORD",
               "방문 연락 기록",
@@ -125,7 +130,10 @@ public class DeletionEffectService {
               "CONSULTATION",
               "상담 기록",
               "SELECT 1 FROM customer_consultation WHERE customer_id IN (:ids)"),
-          new Source("TASK", "할 일", "SELECT 1 FROM task WHERE related_customer_id IN (:ids)"),
+          new Source(
+              "TASK",
+              "할 일",
+              "SELECT 1 FROM task t WHERE t.office_id = :officeId AND t.related_customer_id IN (:ids)"),
           new Source(
               "MERGED_CUSTOMER",
               "합쳐진 고객",
@@ -159,7 +167,7 @@ public class DeletionEffectService {
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
     edits.requireEditor(principal, "PROPERTY", propertyId, target.managerId(), true);
     Map<String, Object> params = Map.of("id", propertyId, "officeId", officeId);
-    List<Link> links = links(PROPERTY_LINKS, params);
+    List<Link> links = links(PROPERTY_LINKS, params, principal);
     if (target.archived()) {
       return archived(target, links);
     }
@@ -170,7 +178,7 @@ public class DeletionEffectService {
           target.version(),
           false,
           PROPERTY_BLOCKED_MESSAGE,
-          links(PROPERTY_BLOCKERS, params),
+          links(PROPERTY_BLOCKERS, params, principal),
           links);
     }
     if (target.draft() && !propertyArchive.hasReferences(officeId, propertyId)) {
@@ -181,9 +189,9 @@ public class DeletionEffectService {
         Effect.ARCHIVE,
         target.version(),
         true,
-        pendingRequests
-            ? PROPERTY_ARCHIVE_MESSAGE + PENDING_REQUEST_MESSAGE
-            : PROPERTY_ARCHIVE_MESSAGE,
+        (target.draft() && links.isEmpty() ? OTHER_LINKS_MESSAGE : "")
+            + PROPERTY_ARCHIVE_MESSAGE
+            + (pendingRequests ? PENDING_REQUEST_MESSAGE : ""),
         List.of(),
         links);
   }
@@ -206,7 +214,8 @@ public class DeletionEffectService {
           List.of());
     }
     List<Long> members = customers.mergedSet(officeId, customerId);
-    List<Link> links = links(CUSTOMER_LINKS, Map.of("ids", members));
+    List<Link> links =
+        links(CUSTOMER_LINKS, Map.of("ids", members, "officeId", officeId), principal);
     if (target.archived()) {
       return archived(target, links);
     }
@@ -214,7 +223,12 @@ public class DeletionEffectService {
       return deleted(target);
     }
     return new DeletionEffectResponse(
-        Effect.ARCHIVE, target.version(), true, CUSTOMER_ARCHIVE_MESSAGE, List.of(), links);
+        Effect.ARCHIVE,
+        target.version(),
+        true,
+        (links.isEmpty() ? OTHER_LINKS_MESSAGE : "") + CUSTOMER_ARCHIVE_MESSAGE,
+        List.of(),
+        links);
   }
 
   private void requireWritable(long officeId) {
@@ -223,10 +237,17 @@ public class DeletionEffectService {
     }
   }
 
-  private List<Link> links(List<Source> sources, Map<String, ?> params) {
+  private List<Link> links(List<Source> sources, Map<String, ?> targets, StaffPrincipal principal) {
+    Long taskViewer = principal.role() == StaffRole.OWNER ? null : principal.membershipId();
+    Map<String, Object> params = new HashMap<>(targets);
+    params.put("taskViewer", taskViewer);
     List<Link> found = new ArrayList<>();
     for (Source source : sources) {
-      int count = repository.count(source.rows(), params, COUNT_CAP + 1);
+      String rows =
+          "TASK".equals(source.type())
+              ? source.rows() + SharedTaskScope.condition(taskViewer)
+              : source.rows();
+      int count = repository.count(rows, params, COUNT_CAP + 1);
       if (count > 0) {
         found.add(
             new Link(source.type(), source.label(), Math.min(count, COUNT_CAP), count > COUNT_CAP));
