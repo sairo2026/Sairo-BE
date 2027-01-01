@@ -95,7 +95,7 @@ public class PropertyLifecycleService {
       throw new BusinessException(ErrorCode.PROPERTY_HAS_ACTIVE_CONTRACT);
     }
     if (property.getRegistrationStage() == RegistrationStage.DRAFT
-        && !archiveRepository.hasReferences(propertyId)) {
+        && !archiveRepository.hasReferences(principal.officeId(), propertyId)) {
       List<String> keys =
           photoRepository.findByPropertyIdOrderBySortOrderAscIdAsc(propertyId).stream()
               .map(PropertyPhoto::getObjectKey)
