@@ -1,11 +1,13 @@
 """Fail closed unless a trial was measured to the end, whether or not it met its limits."""
+import math
 import re
 import sys
-from collections import Counter
 from pathlib import Path
 
-from check_overlap_scope import rows
+from check_overlap_scope import IMPORT_STEPS, PREVIEWS, rows
 from overlap_compare import load_trial, missing_samples, required_kinds
+
+STAGES = {"upload", "mapping-suggestion", "confirm-mapping", "preview-page0", "preview-last", "execute"}
 
 
 def verify(path):
@@ -24,6 +26,10 @@ def verify(path):
     trial = load_trial(path)
     if len(trial[2]) != 5800:
         raise ValueError(f"Expected 5800 mixed requests, found {len(trial[2])}")
+    if set(trial[1]) != STAGES or any(
+        not all(map(math.isfinite, stage)) or not 0 <= stage[0] <= stage[1] for stage in trial[1].values()
+    ):
+        raise ValueError("Missing or invalid import stages")
     gaps = list(missing_samples(trial, required_kinds()))
     if gaps:
         raise ValueError(f"Missing samples: {', '.join(gaps)}")
@@ -36,11 +42,9 @@ def verify(path):
     for name in ("first-requests", "sweep-timeline"):
         if not rows(path, name):
             raise ValueError(f"Empty {name}")
-    expected = {"large-import", "large-import-last", *(f"mid-{i}" for i in range(4))}
-    if set(row["who"] for row in rows(path, "preview-attempts")) != expected:
+    if {row["who"] for row in rows(path, "preview-attempts")} != set(PREVIEWS):
         raise ValueError("Missing preview attempts")
-    steps = Counter(row["step"] for row in rows(path, "import-steps"))
-    if steps["mapping-suggestion"] < 1 or steps["confirm-mapping"] < 5 or steps["preview"] < 6:
+    if {(row["who"], row["step"]) for row in rows(path, "import-steps")} != IMPORT_STEPS:
         raise ValueError("Missing import steps")
 
 

@@ -1854,7 +1854,8 @@ class ScalePerformanceTest {
                   200,
                   i -> as("/api/properties", ownerLarge)));
           if (!passed) {
-            throw new AssertionError("혼합 부하 SLO 미충족");
+            failures++;
+            PerfReport.line("- 혼합 부하 SLO 미충족");
           }
         });
   }

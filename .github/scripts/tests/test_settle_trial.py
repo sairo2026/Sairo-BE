@@ -19,7 +19,9 @@ while (( $# )); do
   control=false
   if release_control "${1##*-}" "$enforce" "$base" "$head"; then control=true; fi
   echo "$1 control=$control"
-  settle_trial "$1" aaaa "$control" "$2" "$3" || status=1
+  sha=bbbb
+  if [[ "${1##*-}" == s ]]; then sha=aaaa; fi
+  settle_trial "$1" "$sha" "$control" "$2" "$3" || status=1
   shift 3
 done
 exit "$status"
@@ -43,7 +45,7 @@ class SettleTrialTest(unittest.TestCase):
         self.assertEqual((0, ["미달", "통과"]), (code, verdicts))
         self.assertIn("::warning title=비교 대상 미달::1-s", output)
         self.assertIn("1-s 비교 대상 aaaa: 미달", report)
-        self.assertIn("2-t 후보 aaaa: 통과", report)
+        self.assertIn("2-t 후보 bbbb: 통과", report)
 
     def test_incomplete_control_fails_the_run(self):
         for failed in (0, 1):
@@ -52,8 +54,11 @@ class SettleTrialTest(unittest.TestCase):
             self.assertNotIn("::warning", output)
 
     def test_any_failed_or_incomplete_candidate_fails_the_run(self):
-        self.assertEqual(1, self.settle(("1-t", "true", 1), ("2-s", "true", 0), ("3-t", "true", 0))[0])
-        self.assertEqual(1, self.settle(("1-t", "false", 0), ("2-s", "true", 0))[0])
+        code, _, verdicts, report = self.settle(("1-t", "true", 1), ("2-s", "true", 0), ("3-t", "true", 0))
+        self.assertEqual((1, ["미달", "통과", "통과"]), (code, verdicts))
+        self.assertIn("1-t 후보 bbbb: 미달", report)
+        code, _, verdicts, _ = self.settle(("1-t", "false", 0), ("2-s", "true", 0))
+        self.assertEqual((1, ["미완결", "통과"]), (code, verdicts))
 
     def test_same_source_and_diagnostics_get_no_exception(self):
         for change in ({"head": "tree-a"}, {"base": ""}, {"enforce": "false"}):
@@ -72,7 +77,18 @@ class SettleTrialTest(unittest.TestCase):
         self.assertEqual(1, script.count("release_control"))
         self.assertEqual(1, script.count("export PERF_IMPORT_WAIT_SECONDS"))
         self.assertIn('settle_trial "$index-$variant" "$sha" "$control" "$complete" "$trial_status" || status=1', trial)
-        self.assertEqual(1, trial.count("|| status=1\n"))
+        self.assertNotRegex(trial.replace("|| status=1\ndone", ""), r"(?<!trial_)status=1")
+
+    def test_an_existing_trial_directory_is_rejected(self):
+        script = (SCRIPTS / "overlap_trials.sh").read_text(encoding="utf-8")
+        start = script.index('  result="$PUBLISH/${index}-${variant}"')
+        create = script[start:script.index("  unset PERF_EXPECTED_INDEXES", start)]
+        with tempfile.TemporaryDirectory() as work:
+            command = f"PUBLISH=. index=2 variant=t sha=$1\n{create}"
+            for sha, code in (("aaaa", 0), ("bbbb", 1)):
+                done = subprocess.run([BASH, "-c", command, "bash", sha], cwd=work, capture_output=True)
+                self.assertEqual(code, done.returncode)
+            self.assertEqual("aaaa\n", (Path(work) / "2-t/sha.txt").read_text(encoding="utf-8"))
 
 
 @unittest.skipUnless(BASH, "bash 필요")

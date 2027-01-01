@@ -7,6 +7,14 @@ from pathlib import Path
 from overlap_compare import load_trial, ok
 
 
+PREVIEWS = ("large-import", "large-import-last", *(f"mid-{i}" for i in range(4)))
+IMPORT_STEPS = {
+    ("large-import", "mapping-suggestion"),
+    *((who, "confirm-mapping") for who in PREVIEWS if who != "large-import-last"),
+    *((who, "preview") for who in PREVIEWS),
+}
+
+
 def rows(path, name):
     with (path / f"mixed-{name}.csv").open(encoding="utf-8", newline="") as handle:
         return list(csv.DictReader(handle))
@@ -23,18 +31,14 @@ def verify(path):
     summary = (path / "summary.md").read_text(encoding="utf-8").splitlines()
     if summary.count("> `mixed-customer-csv` 실행 결과: 상태 COMPLETED, 성공 10000, 실패 0, 제외 0") != 1:
         raise ValueError("Missing or inconsistent 10000-row import outcome")
-    expected = {"large-import", "large-import-last", *(f"mid-{i}" for i in range(4))}
     attempts = rows(path, "preview-attempts")
-    if Counter(row["who"] for row in attempts) != Counter(expected) or any(
+    if Counter(row["who"] for row in attempts) != Counter(PREVIEWS) or any(
         row["status"] != "200" or row["attempt"] != "1" or not 0 <= int(row["elapsed_ms"]) <= 15000
         for row in attempts
     ):
         raise ValueError("Expected six successful first preview attempts within 15 seconds")
     steps = rows(path, "import-steps")
-    controls = {("large-import", "mapping-suggestion")}
-    controls.update((who, "confirm-mapping") for who in expected if who != "large-import-last")
-    controls.update((who, "preview") for who in expected)
-    if Counter((row["who"], row["step"]) for row in steps) != Counter(controls) or any(
+    if Counter((row["who"], row["step"]) for row in steps) != Counter(IMPORT_STEPS) or any(
         row["status"] != "200" or not 0 <= int(row["total_ms"]) <= 15000 for row in steps
     ):
         raise ValueError("Missing, invalid or slow mapping/preview step")

@@ -139,7 +139,13 @@ def main():
     if os.path.isfile(manifest):
         with open(manifest, encoding="utf-8") as handle:
             profile26 = profile26 or any(r and r[0] == "GENERAL" for r in csv.reader(handle))
-    order = os.getenv("TRIAL_ORDER")
+    plan = {}
+    plan_file = os.path.join(root, "trial-plan.txt")
+    if os.path.isfile(plan_file):
+        with open(plan_file, encoding="utf-8") as handle:
+            plan = dict(line.strip().split("=", 1) for line in handle if "=" in line)
+    enforced = "true" in (os.getenv("PERF_ENFORCE"), plan.get("enforce"))
+    order = os.getenv("TRIAL_ORDER") or plan.get("order")
     names = (
         [f"{i}-{variant}" for i, variant in enumerate(order.split(","), 1)]
         if order
@@ -151,8 +157,9 @@ def main():
         path = os.path.join(root, name)
         variant = name.split("-", 1)[1]
         try:
-            if os.getenv("PERF_ENFORCE") == "true":
-                with open(os.path.join(path, "verdict.txt"), encoding="utf-8") as handle:
+            verdict = os.path.join(path, "verdict.txt")
+            if enforced or os.path.isfile(verdict):
+                with open(verdict, encoding="utf-8") as handle:
                     if handle.read().strip() not in ("통과", "미달"):
                         raise ValueError("미완결")
             trial = load_trial(path)

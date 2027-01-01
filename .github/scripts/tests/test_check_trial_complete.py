@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 import test_check_overlap_scope as scope
-from check_trial_complete import verify
+from check_trial_complete import STAGES, verify
 from overlap_compare import required_kinds
 
 
@@ -23,6 +23,9 @@ class TrialCompleteTest(unittest.TestCase):
             for start in (1, 3, 5) for size in ("대형", "중형", "소형") for kind in required_kinds()
         ]
         rows += [rows[0]] * (5800 - len(rows))
+        self.write(
+            "mixed-import-stages.csv", "began_epoch_ms,1", "stage,start_ms,finish_ms", "import,2,4",
+            *(f"{stage},2,4" for stage in sorted(STAGES)))
         self.write("mixed-http-timeline.csv", "kind,segment,status,start_ms,latency_ms,route,failure", *rows)
         self.write("mixed-office-exposure.csv", "responses,checked_numbers,other_office,unknown,control_detected", "9,9,0,0,9")
         self.write("mixed-first-requests.csv", "target,route,first_ms", "홈 대형,/api/home,1")
@@ -43,6 +46,18 @@ class TrialCompleteTest(unittest.TestCase):
         verify(self.root)
         with self.assertRaises(ValueError):
             scope.verify(self.root)
+
+    def test_missed_mixed_limits_differ_from_a_stopped_section(self):
+        self.result("- 실패 구간 1개, 위 본문 참고", 1, "- 혼합 부하 SLO 미충족")
+        verify(self.root)
+        self.result(
+            "- 실패 구간 1개, 위 본문 참고", 1, "구간 `mixedActiveUsers` 실패: AssertionError 수정 성공 응답 불일치")
+        with self.assertRaisesRegex(ValueError, "stopped early"):
+            verify(self.root)
+        source = Path(__file__).resolve().parents[3] / "src/test/java/com/sairo/be/perf/ScalePerformanceTest.java"
+        self.assertRegex(
+            source.read_text(encoding="utf-8"),
+            r'if \(!passed\) \{\s+failures\+\+;\s+PerfReport\.line\("- 혼합 부하 SLO 미충족"\);\s+\}\s+\}\);')
 
     def test_stopped_or_contradictory_trial_is_incomplete(self):
         for footer, code, body in (
@@ -81,6 +96,10 @@ class TrialCompleteTest(unittest.TestCase):
             ("mixed-http-timeline.csv", "방문,고객 소형,200,5", "홈,고객 소형,200,5"),
             ("mixed-preview-attempts.csv", "mid-3", "mid-2"),
             ("mixed-import-steps.csv", "large-import-last,preview,200,15000\n", ""),
+            ("mixed-import-steps.csv", "large-import-last,preview", "large-import,preview"),
+            ("mixed-import-steps.csv", "mid-3,confirm-mapping", "mid-2,confirm-mapping"),
+            *(("mixed-import-stages.csv", f"{stage},2,4\n", "") for stage in sorted(STAGES)),
+            ("mixed-import-stages.csv", "execute,2,4", "execute,2,nan"),
             ("mixed-office-exposure.csv", "9,9,0,0,9\n", ""),
             ("mixed-first-requests.csv", "홈 대형,/api/home,1\n", ""),
         ):

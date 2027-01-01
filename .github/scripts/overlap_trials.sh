@@ -533,6 +533,7 @@ if (( cpu_cap > 0 )); then
   fi
 fi
 source "$HEAD_DIR/.github/scripts/settle_trial.sh"
+printf 'enforce=%s\norder=%s\n' "$PERF_ENFORCE" "$TRIAL_ORDER" > "$PUBLISH/trial-plan.txt" || exit 1
 status=0
 probe_new_migrations || status=1
 index=0
@@ -567,7 +568,7 @@ for variant in "${ORDER[@]}"; do
     export PERF_IMPORT_RECORDER=true
   fi
   result="$PUBLISH/${index}-${variant}"
-  mkdir -p "$result"
+  mkdir "$result" || exit 1
   printf '%s\n' "$sha" > "$result/sha.txt"
   unset PERF_EXPECTED_INDEXES
   if [[ "$variant" =~ ^[st]$ ]]; then
