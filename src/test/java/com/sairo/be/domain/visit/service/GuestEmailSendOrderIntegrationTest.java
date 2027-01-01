@@ -3,9 +3,15 @@ package com.sairo.be.domain.visit.service;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.reset;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sairo.be.domain.legal.service.OfficeSubprocessingGate;
+import com.sairo.be.domain.legal.service.SubprocessingConsentCopy;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.visit.service.GuestEmailFeedbackStore.Outcome;
 import com.sairo.be.global.error.ErrorCode;
@@ -15,8 +21,9 @@ import com.sairo.be.global.port.stub.StubMailSender;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.VisitIntegrationTestBase;
 import com.sairo.be.support.fixture.TestData;
+import com.zaxxer.hikari.HikariDataSource;
 import jakarta.servlet.http.Cookie;
-import java.sql.Connection;
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -31,11 +38,16 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @IntegrationTest
 @TestPropertySource(
@@ -44,7 +56,8 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
       "sairo.privacy.guest-consent.enabled=true",
       "sairo.privacy.guest-consent.customer-email-gate=true",
       "sairo.privacy.guest-consent.subject-hmac-secret=guest-consent-test-subject-secret-0123456789",
-      "sairo.privacy.subprocessing-consent.enabled=true"
+      "sairo.privacy.subprocessing-consent.enabled=true",
+      "sairo.privacy.subprocessing-consent.customer-email-gate=true"
     })
 class GuestEmailSendOrderIntegrationTest extends VisitIntegrationTestBase {
 
@@ -52,10 +65,28 @@ class GuestEmailSendOrderIntegrationTest extends VisitIntegrationTestBase {
   private static final String OTHER_ADDRESS = "send-order-other@example.invalid";
   private static final String PURPOSE = "CUSTOMER_EMAIL_VERIFICATION";
   private static final Pattern CODE = Pattern.compile("인증번호 ([0-9]{6})");
-  private static final long HOLD = 7_340_021L;
+  private static final String OFFICE_CONSENT = "/api/offices/current/subprocessing-consent";
+
+  private enum Refusal {
+    고객_철회(
+        "SELECT max(recorded_at) FROM guest_privacy_consent_event WHERE event_type = 'WITHDRAWAL'"),
+    사무소_철회(
+        "SELECT max(recorded_at) FROM office_subprocessing_consent_event"
+            + " WHERE event_type = 'WITHDRAWAL'"),
+    신고("SELECT max(recorded_at) FROM guest_email_suppression"),
+    신고한_고객_병합("SELECT max(executed_at) FROM customer_merge_log");
+
+    private final String savedAt;
+
+    Refusal(String savedAt) {
+      this.savedAt = savedAt;
+    }
+  }
 
   @MockitoSpyBean private GuestEmailFeedbackStore store;
   @MockitoSpyBean private StubMailSender stubMail;
+  @MockitoSpyBean private OfficeSubprocessingGate officeGate;
+  @Autowired private DataSource dataSource;
 
   private final ExecutorService pool = Executors.newFixedThreadPool(2);
 
@@ -90,6 +121,17 @@ class GuestEmailSendOrderIntegrationTest extends VisitIntegrationTestBase {
 
   private Subject subject(TestData.Staff staff, String address) throws Exception {
     Cookie cookie = cookieOf(staff);
+    mockMvc
+        .perform(
+            jsonPostAs(
+                OFFICE_CONSENT,
+                "{\"noticeVersion\":\"2.0\",\"providerListVersion\":\"2.0\",\"copyVersion\":\""
+                    + SubprocessingConsentCopy.VERSION
+                    + "\",\"purposeCodes\":[\"SERVICE_INFRA\",\""
+                    + PURPOSE
+                    + "\"]}",
+                cookie))
+        .andExpect(status().isOk());
     long customer = createCustomer(cookie, "발송 순서 고객", null, staff.membership().getId());
     jdbcTemplate.update("UPDATE customer SET email = ? WHERE id = ?", address, customer);
     var start = today().plusDays(10);
@@ -98,6 +140,11 @@ class GuestEmailSendOrderIntegrationTest extends VisitIntegrationTestBase {
             .get("coordinationId")
             .longValue();
     Subject subject = new Subject(staff, cookie, customer, issueToken(cookie, coordination));
+    consent(subject);
+    return subject;
+  }
+
+  private void consent(Subject subject) throws Exception {
     mockMvc
         .perform(
             jsonPostAs(
@@ -111,7 +158,6 @@ class GuestEmailSendOrderIntegrationTest extends VisitIntegrationTestBase {
                     + "\"]}",
                 null))
         .andExpect(status().isOk());
-    return subject;
   }
 
   private static String link(Subject subject) {
@@ -179,65 +225,226 @@ class GuestEmailSendOrderIntegrationTest extends VisitIntegrationTestBase {
         });
   }
 
-  private void recordSends(List<String> order) {
+  private UUID sentMail(Subject subject) throws Exception {
+    assertThat(request(subject)).isEqualTo(200);
+    return jdbcTemplate.queryForObject(
+        "SELECT id FROM guest_email_delivery_feedback WHERE customer_id = ?",
+        UUID.class,
+        subject.customer());
+  }
+
+  private int merge(Subject kept, Subject merged) throws Exception {
+    return mockMvc
+        .perform(
+            jsonPostAs(
+                    "/api/customers/merge",
+                    "{\"primaryCustomerId\":"
+                        + kept.customer()
+                        + ",\"mergedCustomerId\":"
+                        + merged.customer()
+                        + ",\"conflictResolutionNote\":\"같은 사람 중복 등록\","
+                        + "\"mergedCustomerVersion\":"
+                        + customerVersion(merged.customer())
+                        + "}",
+                    kept.cookie())
+                .header("If-Match", String.valueOf(customerVersion(kept.customer()))))
+        .andReturn()
+        .getResponse()
+        .getStatus();
+  }
+
+  private Callable<Integer> refusal(Refusal kind, Subject kept, Subject other) throws Exception {
+    return switch (kind) {
+      case 고객_철회 -> () -> withdraw(kept);
+      case 사무소_철회 ->
+          () ->
+              mockMvc
+                  .perform(
+                      jsonPostAs(
+                          OFFICE_CONSENT + "/withdrawals",
+                          "{\"purposeCodes\":[\"" + PURPOSE + "\"]}",
+                          kept.cookie()))
+                  .andReturn()
+                  .getResponse()
+                  .getStatus();
+      case 신고 -> {
+        UUID earlier = sentMail(other);
+        assertThat(merge(kept, other)).isEqualTo(200);
+        yield () -> {
+          store.record(earlier, "send-order", OTHER_ADDRESS, Outcome.COMPLAINT);
+          return 200;
+        };
+      }
+      case 신고한_고객_병합 -> {
+        store.record(sentMail(other), "send-order", OTHER_ADDRESS, Outcome.COMPLAINT);
+        yield () -> merge(kept, other);
+      }
+    };
+  }
+
+  private List<Timestamp> startedAt(Subject subject) {
+    return jdbcTemplate.queryForList(
+        "SELECT created_at FROM guest_email_delivery_feedback WHERE customer_id = ?"
+            + " ORDER BY created_at",
+        Timestamp.class,
+        subject.customer());
+  }
+
+  private long mailsTo(String address) {
+    return stubMail.sent().stream().filter(message -> address.equals(message.to())).count();
+  }
+
+  private void assertNothingStartsNow(Subject subject, int started) throws Exception {
+    jdbcTemplate.update("DELETE FROM rate_limit_counter");
+    jdbcTemplate.update("UPDATE guest_email_delivery_feedback SET outcome = 5");
+    long sent = mailsTo(ADDRESS);
+    assertThat(request(subject)).isEqualTo(403);
+    assertThat(startedAt(subject)).hasSize(started);
+    assertThat(mailsTo(ADDRESS)).isEqualTo(sent);
+  }
+
+  @ParameterizedTest
+  @EnumSource(Refusal.class)
+  void 전송을_시작하는_중에_온_거부는_시작_기록보다_늦게_저장되고_그_뒤로는_시작하지_않는다(Refusal kind) throws Exception {
+    var staff = newStaff(OfficeMembershipRole.OWNER);
+    Subject kept = subject(staff, ADDRESS);
+    Callable<Integer> refuse = refusal(kind, kept, subject(staff, OTHER_ADDRESS));
+    var refused = new AtomicReference<Future<Integer>>();
     doAnswer(
             invocation -> {
-              order.add("발송");
+              Object started = invocation.callRealMethod();
+              refused.set(pool.submit(refuse));
+              awaitAdvisoryWaiterOr(refused.get());
+              assertThat(refused.get().isDone()).isFalse();
+              return started;
+            })
+        .when(store)
+        .startSending(any(), eq(kept.customer()), any(), any(), any());
+
+    assertThat(request(kept)).isEqualTo(200);
+
+    assertThat(refused.get().get(20, TimeUnit.SECONDS)).isEqualTo(200);
+    Timestamp saved = jdbcTemplate.queryForObject(kind.savedAt, Timestamp.class);
+    assertThat(startedAt(kept)).singleElement().matches(started -> !started.after(saved));
+    assertThat(mailsTo(ADDRESS)).isEqualTo(1);
+    reset(store);
+    assertNothingStartsNow(kept, 1);
+  }
+
+  @ParameterizedTest
+  @EnumSource(Refusal.class)
+  void 거부가_먼저_저장되면_기다리던_요청은_전송을_시작하지_않는다(Refusal kind) throws Exception {
+    var staff = newStaff(OfficeMembershipRole.OWNER);
+    Subject kept = subject(staff, ADDRESS);
+    Callable<Integer> refuse = refusal(kind, kept, subject(staff, OTHER_ADDRESS));
+    doAnswer(
+            invocation -> {
+              assertThat(pool.submit(refuse).get(20, TimeUnit.SECONDS)).isEqualTo(200);
+              return invocation.callRealMethod();
+            })
+        .when(officeGate)
+        .holdConsent(any());
+
+    assertThat(request(kept)).isEqualTo(403);
+
+    assertThat(startedAt(kept)).isEmpty();
+    assertThat(mailsTo(ADDRESS)).isZero();
+  }
+
+  @ParameterizedTest
+  @EnumSource(Refusal.class)
+  void 메일_서버를_기다리는_동안에는_연결과_잠금을_쥐지_않아_거부가_바로_저장된다(Refusal kind) throws Exception {
+    var staff = newStaff(OfficeMembershipRole.OWNER);
+    Subject kept = subject(staff, ADDRESS);
+    Callable<Integer> refuse = refusal(kind, kept, subject(staff, OTHER_ADDRESS));
+    var connections = dataSource.unwrap(HikariDataSource.class).getHikariPoolMXBean();
+    var observed = new AtomicReference<String>();
+    doAnswer(
+            invocation -> {
+              int busy = connections.getActiveConnections();
+              long locks =
+                  jdbcTemplate.queryForObject(
+                      "SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory'", Long.class);
+              int started = startedAt(kept).size();
+              int saved = pool.submit(refuse).get(20, TimeUnit.SECONDS);
+              observed.set(
+                  TransactionSynchronizationManager.isActualTransactionActive()
+                      + " "
+                      + busy
+                      + " "
+                      + locks
+                      + " "
+                      + started
+                      + " "
+                      + saved);
               return invocation.callRealMethod();
             })
         .when(stubMail)
-        .send(any());
+        .send(argThat(message -> message != null && ADDRESS.equals(message.to())));
+
+    assertThat(request(kept)).isEqualTo(200);
+
+    assertThat(observed).hasValue("false 0 0 1 200");
+    assertNothingStartsNow(kept, 1);
   }
 
   @Test
-  void 마지막_확인_중에_철회하면_발송이_끝난_뒤에_철회되고_번호도_지워진다() throws Exception {
+  void 전송을_시작하는_중에_철회하면_보낸_번호도_쓸_수_없다() throws Exception {
     Subject subject = subject(newStaff(OfficeMembershipRole.OWNER), ADDRESS);
-    var order = new CopyOnWriteArrayList<String>();
     var withdrawal = new AtomicReference<Future<Integer>>();
-    recordSends(order);
     doAnswer(
             invocation -> {
-              withdrawal.set(recorded(order, "철회", () -> withdraw(subject)));
+              Object started = invocation.callRealMethod();
+              withdrawal.set(pool.submit(() -> withdraw(subject)));
               awaitAdvisoryWaiterOr(withdrawal.get());
-              return invocation.callRealMethod();
+              return started;
             })
         .when(store)
-        .requireNotRefused(any(), any());
+        .startSending(any(), any(), any(), any(), any());
 
     assertThat(request(subject)).isEqualTo(200);
 
     assertThat(withdrawal.get().get(20, TimeUnit.SECONDS)).isEqualTo(200);
-    assertThat(order).containsExactly("발송", "철회");
     assertThat(verify(subject, codeSentTo(ADDRESS))).isEqualTo(422);
     jdbcTemplate.update("DELETE FROM rate_limit_counter");
     assertError(
         mockMvc.perform(jsonPostAs(link(subject) + "/portal/otp", "{}", null)),
         ErrorCode.GUEST_CONSENT_REQUIRED);
-    assertThat(order).containsExactly("발송", "철회");
   }
 
   @Test
-  void 철회가_먼저_끝나면_기다리던_요청은_보내지_않는다() throws Exception {
-    Subject subject = subject(newStaff(OfficeMembershipRole.OWNER), ADDRESS);
-    var order = new CopyOnWriteArrayList<String>();
-    recordSends(order);
-    doAnswer(
-            invocation -> {
-              Object audience = invocation.callRealMethod();
-              assertThat(recorded(order, "철회", () -> withdraw(subject)).get(20, TimeUnit.SECONDS))
-                  .isEqualTo(200);
-              return audience;
-            })
-        .when(store)
-        .audience(any(), any(), any());
+  void 합쳐진_고객이_직접_철회했으면_남은_고객에게도_보내지_않고_다시_동의해야_보낸다() throws Exception {
+    var staff = newStaff(OfficeMembershipRole.OWNER);
+    Subject kept = subject(staff, ADDRESS);
+    Subject merged = subject(staff, OTHER_ADDRESS);
+    assertThat(withdraw(merged)).isEqualTo(200);
+    assertThat(merge(kept, merged)).isEqualTo(200);
 
-    assertThat(request(subject)).isEqualTo(403);
+    assertError(
+        mockMvc.perform(jsonPostAs(link(kept) + "/portal/otp", "{}", null)),
+        ErrorCode.GUEST_CONSENT_REQUIRED);
+    mockMvc
+        .perform(authedGet(link(kept) + "/consents", null))
+        .andExpect(status().isOk())
+        .andExpect(
+            jsonPath("$.purposes[?(@.purposeCode == '" + PURPOSE + "')].state").value("WITHDRAWN"));
+    assertThat(startedAt(kept)).isEmpty();
 
-    assertThat(order).containsExactly("철회");
-    assertThat(
-            jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM guest_email_delivery_feedback", Long.class))
-        .isZero();
+    consent(kept);
+
+    assertThat(request(kept)).isEqualTo(200);
+    assertThat(mailsTo(ADDRESS)).isEqualTo(1);
+  }
+
+  @Test
+  void 합치기_전에_철회한_뒤_남은_고객이_새로_동의했으면_보낸다() throws Exception {
+    var staff = newStaff(OfficeMembershipRole.OWNER);
+    Subject merged = subject(staff, OTHER_ADDRESS);
+    assertThat(withdraw(merged)).isEqualTo(200);
+    Subject kept = subject(staff, ADDRESS);
+    assertThat(merge(kept, merged)).isEqualTo(200);
+
+    assertThat(request(kept)).isEqualTo(200);
   }
 
   @Test
@@ -271,55 +478,8 @@ class GuestEmailSendOrderIntegrationTest extends VisitIntegrationTestBase {
     assertThat(request(subject)).isGreaterThanOrEqualTo(400);
 
     assertThat(second.get().get(20, TimeUnit.SECONDS)).isEqualTo(200);
-    assertThat(order).containsExactly("첫 번째 실패", "두 번째");
+    assertThat(order).containsExactly("두 번째", "첫 번째 실패");
     assertThat(stubMail.sent()).noneMatch(message -> ADDRESS.equals(message.to()));
     assertThat(verify(subject, codeSentTo(OTHER_ADDRESS))).isEqualTo(200);
-  }
-
-  @Test
-  void 예약_판정이_끝난_뒤_거부한_고객이_합쳐지면_보내기_직전에_막는다() throws Exception {
-    var staff = newStaff(OfficeMembershipRole.OWNER);
-    Subject kept = subject(staff, ADDRESS);
-    Subject refused = subject(staff, OTHER_ADDRESS);
-    assertThat(request(refused)).isEqualTo(200);
-    var send =
-        jdbcTemplate.queryForObject(
-            "SELECT id FROM guest_email_delivery_feedback WHERE customer_id = ?",
-            UUID.class,
-            refused.customer());
-    store.record(send, "send-order", OTHER_ADDRESS, Outcome.COMPLAINT);
-    jdbcTemplate.execute(
-        "CREATE FUNCTION hold_reservation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN"
-            + " PERFORM pg_advisory_xact_lock("
-            + HOLD
-            + "); RETURN NEW; END $$");
-    jdbcTemplate.execute(
-        "CREATE TRIGGER hold_reservation BEFORE INSERT ON guest_email_delivery_feedback FOR EACH"
-            + " ROW EXECUTE FUNCTION hold_reservation()");
-    try (Connection holder = jdbcTemplate.getDataSource().getConnection();
-        var statement = holder.createStatement()) {
-      statement.execute("SELECT pg_advisory_lock(" + HOLD + ")");
-      try {
-        Future<Integer> request = pool.submit(() -> request(kept));
-        awaitAdvisoryWaiterOr(request);
-        assertThat(request.isDone()).isFalse();
-        mergeRow(kept.customer(), refused.customer(), staff.membership().getId());
-        statement.execute("SELECT pg_advisory_unlock(" + HOLD + ")");
-        assertThat(request.get(20, TimeUnit.SECONDS)).isEqualTo(403);
-      } finally {
-        statement.execute("SELECT pg_advisory_unlock_all()");
-      }
-    } finally {
-      jdbcTemplate.execute("DROP TRIGGER hold_reservation ON guest_email_delivery_feedback");
-      jdbcTemplate.execute("DROP FUNCTION hold_reservation()");
-    }
-
-    assertThat(stubMail.sent()).noneMatch(message -> ADDRESS.equals(message.to()));
-    assertThat(
-            jdbcTemplate.queryForObject(
-                "SELECT outcome FROM guest_email_delivery_feedback WHERE customer_id = ?",
-                Integer.class,
-                kept.customer()))
-        .isEqualTo(1);
   }
 }

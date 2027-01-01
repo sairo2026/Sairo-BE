@@ -1,19 +1,18 @@
 package com.sairo.be.domain.visit.service;
 
+import com.sairo.be.domain.customer.service.GuestEmailSendLock;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.SecurityProperties;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.TimeRules;
-import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
@@ -53,77 +52,40 @@ public class GuestEmailFeedbackStore {
 
   private static final Duration RETENTION = Duration.ofDays(90);
   private static final Duration UNCONFIRMED_RETRY_INTERVAL = Duration.ofMinutes(5);
-  private static final int GROUP_ATTEMPTS = 4;
-
-  private static final String GROUP =
-      """
-      WITH RECURSIVE same_person(id) AS (
-        SELECT CAST(:customer AS bigint)
-        UNION
-        SELECT linked.id FROM same_person p JOIN (
-          SELECT m.primary_customer_id AS near, m.merged_customer_id AS id
-          FROM customer_merge_log m
-          WHERE m.office_id = :office AND m.merged_office_id = :office
-          UNION ALL
-          SELECT m.merged_customer_id, m.primary_customer_id FROM customer_merge_log m
-          WHERE m.office_id = :office AND m.merged_office_id = :office
-        ) linked ON linked.near = p.id
-      ), member AS (
-        SELECT ARRAY(SELECT id FROM same_person ORDER BY id) AS people
-      )
-      """;
-
-  private static final String JUDGE =
-      GROUP
-          + """
-      , address AS (
-        SELECT a.person, a.hash
-        FROM unnest(CAST(:people AS bigint[]), CAST(:hashes AS bpchar[])) AS a(person, hash)
-      ), judgement AS (
-        SELECT m.people, m.people = CAST(:people AS bigint[]) AS same_group,
-               EXISTS (
-                 SELECT 1 FROM same_person p
-                 JOIN guest_email_suppression s ON s.office_id = :office AND s.customer_id = p.id
-                 LEFT JOIN address a ON a.person = p.id
-                 WHERE s.recipient_hash = a.hash
-                    OR (s.cause = :complaint AND cardinality(m.people) > 1)
-               ) AS refused
-        FROM member m
-      )
-      """;
-
-  private static final String CHECK =
-      "SELECT j.people, j.same_group, j.refused, false AS reserved FROM judgement j";
 
   private static final String RESERVE =
       """
-      , reservation AS (
-        INSERT INTO guest_email_delivery_feedback
-            (id, office_id, customer_id, link_id, recipient_hash, created_at, updated_at)
-        SELECT :id, c.office_id, c.id, l.id, :recipient, :now, :now
-        FROM judgement j CROSS JOIN customer c JOIN office o ON o.id = c.office_id
-        JOIN visit_coordination vc ON vc.office_id = c.office_id AND vc.customer_id = c.id
-        JOIN visit_customer_link l ON l.coordination_id = vc.id AND l.id = :link
-        WHERE j.same_group AND NOT j.refused
-          AND c.id = :customer AND c.office_id = :office AND c.deleted_at IS NULL
-          AND o.closed_at IS NULL AND c.retention_until >= :today
-          AND lower(btrim(c.email)) = :currentEmail
-          AND l.revoked_at IS NULL AND l.expires_at > :now
-          AND NOT EXISTS (
-              SELECT 1 FROM guest_email_delivery_feedback d
-              WHERE d.office_id = c.office_id AND d.customer_id = c.id
-                AND d.recipient_hash = :recipient AND d.created_at > :retryCutoff
-                AND d.outcome IN (:requested, :unknown)
-            )
-        RETURNING id
+      WITH address AS (
+        SELECT a.person, a.hash
+        FROM unnest(CAST(:people AS bigint[]), CAST(:hashes AS bpchar[])) AS a(person, hash)
       )
-      SELECT j.people, j.same_group, j.refused, EXISTS (SELECT 1 FROM reservation) AS reserved
-      FROM judgement j
+      INSERT INTO guest_email_delivery_feedback
+          (id, office_id, customer_id, link_id, recipient_hash, created_at, updated_at)
+      SELECT :id, c.office_id, c.id, l.id, :recipient, :now, :now
+      FROM customer c JOIN office o ON o.id = c.office_id
+      JOIN visit_coordination vc ON vc.office_id = c.office_id AND vc.customer_id = c.id
+      JOIN visit_customer_link l ON l.coordination_id = vc.id AND l.id = :link
+      WHERE c.id = :customer AND c.office_id = :office AND c.deleted_at IS NULL
+        AND o.closed_at IS NULL AND c.retention_until >= :today
+        AND lower(btrim(c.email)) = :currentEmail
+        AND l.revoked_at IS NULL AND l.expires_at > :now
+        AND NOT EXISTS (
+            SELECT 1 FROM address a
+            JOIN guest_email_suppression s ON s.office_id = :office AND s.customer_id = a.person
+            WHERE s.cause = :complaint OR s.recipient_hash = a.hash
+          )
+        AND NOT EXISTS (
+            SELECT 1 FROM guest_email_delivery_feedback d
+            WHERE d.office_id = c.office_id AND d.customer_id = c.id
+              AND d.recipient_hash = :recipient AND d.created_at > :retryCutoff
+              AND d.outcome IN (:requested, :unknown)
+          )
       """;
 
   private final JdbcClient jdbc;
   private final SecurityProperties security;
   private final Clock clock;
+  private final GuestEmailSendLock sendLock;
   private final boolean required;
   private final boolean enabled;
   private final TransactionTemplate completion;
@@ -132,105 +94,56 @@ public class GuestEmailFeedbackStore {
       JdbcClient jdbc,
       SecurityProperties security,
       Clock clock,
+      GuestEmailSendLock sendLock,
       PlatformTransactionManager transactions,
       @Value("${sairo.delivery.mail.feedback.required:false}") boolean required,
       @Value("${sairo.delivery.mail.feedback.enabled:false}") boolean enabled) {
     this.jdbc = jdbc;
     this.security = security;
     this.clock = clock;
+    this.sendLock = sendLock;
     this.required = required;
     this.enabled = enabled;
     this.completion = new TransactionTemplate(transactions);
     this.completion.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
   }
 
-  public Optional<Audience> audience(Long office, Long customer, String recipient) {
+  @Transactional(propagation = Propagation.MANDATORY)
+  public Optional<UUID> startSending(
+      Long office, Long customer, Long link, String recipient, List<Long> people) {
     if (!enabled) {
       if (required) {
         throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
       }
       return Optional.empty();
     }
-    return Optional.of(
-        jdbc.sql(GROUP + "SELECT people FROM member")
-            .param("office", office)
-            .param("customer", customer)
-            .query((rs, row) -> audience(office, customer, recipient, people(rs)))
-            .single());
-  }
-
-  @Transactional(propagation = Propagation.REQUIRES_NEW)
-  public UUID reserve(Audience audience, Long link) {
     UUID id = UUID.randomUUID();
     Instant now = clock.instant();
-    Judgement judgement =
-        judge(
-            audience,
-            RESERVE,
-            Map.of(
-                "id", id,
-                "link", link,
-                "recipient",
-                    recipientHash(audience.office(), audience.customer(), audience.recipient()),
-                "currentEmail", audience.recipient().strip().toLowerCase(Locale.ROOT),
-                "today", TimeRules.displayDate(now),
-                "now", Timestamp.from(now),
-                "retryCutoff", Timestamp.from(now.minus(UNCONFIRMED_RETRY_INTERVAL)),
-                "requested", Outcome.REQUESTED.rank,
-                "unknown", Outcome.UNKNOWN.rank));
-    if (!judgement.reserved()) {
+    int started =
+        jdbc.sql(RESERVE)
+            .param("id", id)
+            .param("office", office)
+            .param("customer", customer)
+            .param("link", link)
+            .param("people", people.toArray(Long[]::new))
+            .param(
+                "hashes",
+                people.stream()
+                    .map(person -> recipientHash(office, person, recipient))
+                    .toArray(String[]::new))
+            .param("recipient", recipientHash(office, customer, recipient))
+            .param("currentEmail", recipient.strip().toLowerCase(Locale.ROOT))
+            .param("today", TimeRules.displayDate(now))
+            .param("now", Timestamp.from(now))
+            .param("retryCutoff", Timestamp.from(now.minus(UNCONFIRMED_RETRY_INTERVAL)))
+            .param("complaint", Outcome.COMPLAINT.rank)
+            .param("requested", Outcome.REQUESTED.rank)
+            .param("unknown", Outcome.UNKNOWN.rank)
+            .update();
+    if (started != 1) {
       throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
     }
-    return id;
-  }
-
-  public void requireNotRefused(UUID id, Audience audience) {
-    if (judge(audience, CHECK, Map.of()).refused()) {
-      log.info("고객 이메일 발송 중단 사유=REFUSED_AFTER_RESERVATION 발송기록={}", id);
-      throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
-    }
-  }
-
-  private Judgement judge(Audience expected, String conclusion, Map<String, ?> params) {
-    Audience audience = expected;
-    for (int attempt = 0; attempt < GROUP_ATTEMPTS; attempt++) {
-      Judgement judgement =
-          jdbc.sql(JUDGE + conclusion)
-              .params(params)
-              .param("office", audience.office())
-              .param("customer", audience.customer())
-              .param("complaint", Outcome.COMPLAINT.rank)
-              .param("people", audience.people())
-              .param("hashes", audience.hashes())
-              .query(
-                  (rs, row) ->
-                      new Judgement(
-                          people(rs),
-                          rs.getBoolean("same_group"),
-                          rs.getBoolean("refused"),
-                          rs.getBoolean("reserved")))
-              .single();
-      if (judgement.sameGroup()) {
-        return judgement;
-      }
-      audience =
-          audience(
-              audience.office(), audience.customer(), audience.recipient(), judgement.people());
-    }
-    log.warn("고객 이메일 발송 중단 사유=MERGE_GROUP_UNSETTLED");
-    throw new BusinessException(ErrorCode.FEATURE_NOT_OPEN);
-  }
-
-  private Audience audience(Long office, Long customer, String recipient, Long[] people) {
-    String[] hashes = new String[people.length];
-    for (int i = 0; i < people.length; i++) {
-      hashes[i] = recipientHash(office, people[i], recipient);
-    }
-    return new Audience(office, customer, recipient, people, hashes);
-  }
-
-  private static Long[] people(ResultSet rs) throws SQLException {
-    return (Long[]) rs.getArray("people").getArray();
+    return Optional.of(id);
   }
 
   void completeSafely(UUID id, String messageId, Outcome outcome) {
@@ -272,29 +185,11 @@ public class GuestEmailFeedbackStore {
         id == null
             ? "d.message_hash = :messageHash"
             : "d.id = :id AND (d.message_hash IS NULL OR d.message_hash = :messageHash)";
-    var query =
-        jdbc.sql(
-            """
-            SELECT d.id, d.office_id, d.customer_id, d.recipient_hash FROM guest_email_delivery_feedback d
-            JOIN customer c ON c.id = d.customer_id AND c.office_id = d.office_id
-            JOIN office o ON o.id = d.office_id
-            WHERE o.closed_at IS NULL AND
-            """
-                + match
-                + " FOR UPDATE OF c");
-    query.param("messageHash", providerHash);
-    if (id != null) {
-      query.param("id", id);
+    if (outcome.rank >= Outcome.PERMANENT_BOUNCE.rank) {
+      target(match, "", id, providerHash)
+          .ifPresent(target -> sendLock.holdToChangeRefusal(target.office()));
     }
-    query
-        .query(
-            (rs, row) ->
-                new Target(
-                    rs.getObject("id", UUID.class),
-                    rs.getLong("office_id"),
-                    rs.getLong("customer_id"),
-                    rs.getString("recipient_hash")))
-        .optional()
+    target(match, " FOR UPDATE OF c", id, providerHash)
         .filter(
             target ->
                 HmacSupport.constantTimeEquals(
@@ -307,6 +202,32 @@ public class GuestEmailFeedbackStore {
                 suppress(target, outcome);
               }
             });
+  }
+
+  private Optional<Target> target(String match, String lock, UUID id, String messageHash) {
+    var query =
+        jdbc.sql(
+            """
+            SELECT d.id, d.office_id, d.customer_id, d.recipient_hash FROM guest_email_delivery_feedback d
+            JOIN customer c ON c.id = d.customer_id AND c.office_id = d.office_id
+            JOIN office o ON o.id = d.office_id
+            WHERE o.closed_at IS NULL AND
+            """
+                + match
+                + lock);
+    query.param("messageHash", messageHash);
+    if (id != null) {
+      query.param("id", id);
+    }
+    return query
+        .query(
+            (rs, row) ->
+                new Target(
+                    rs.getObject("id", UUID.class),
+                    rs.getLong("office_id"),
+                    rs.getLong("customer_id"),
+                    rs.getString("recipient_hash")))
+        .optional();
   }
 
   private void suppress(Target target, Outcome outcome) {
@@ -363,10 +284,6 @@ public class GuestEmailFeedbackStore {
             + "|"
             + email.strip().toLowerCase(Locale.ROOT));
   }
-
-  record Audience(Long office, Long customer, String recipient, Long[] people, String[] hashes) {}
-
-  private record Judgement(Long[] people, boolean sameGroup, boolean refused, boolean reserved) {}
 
   private record Target(UUID id, long office, long customer, String recipientHash) {}
 }

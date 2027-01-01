@@ -2,44 +2,27 @@ package com.sairo.be.domain.visit.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.domain.visit.repository.GuestRecipientGroupRepository;
 import com.sairo.be.domain.visit.service.GuestEmailFeedbackStore.Outcome;
 import com.sairo.be.global.error.BusinessException;
-import com.sairo.be.global.error.ErrorCode;
-import com.sairo.be.global.port.stub.StubMailSender;
-import com.sairo.be.global.security.SecurityProperties;
-import com.sairo.be.global.support.TokenGenerator;
-import com.sairo.be.support.ErrorResponseAssertions;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.VisitIntegrationTestBase;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
-import java.lang.reflect.Proxy;
-import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.Callable;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
@@ -48,11 +31,7 @@ class GuestEmailFeedbackStoreIntegrationTest extends VisitIntegrationTestBase {
   private static final String OTHER_ADDRESS = "second@example.invalid";
   @Autowired private GuestEmailFeedbackStore store;
   @Autowired private PlatformTransactionManager transactions;
-  @Autowired private JdbcClient jdbcClient;
-  @Autowired private SecurityProperties security;
-  @Autowired private Clock clock;
-  @MockitoSpyBean private TokenGenerator tokenGenerator;
-  @MockitoSpyBean private StubMailSender stubMail;
+  @Autowired private GuestRecipientGroupRepository recipientGroup;
 
   @DynamicPropertySource
   static void enableTracking(DynamicPropertyRegistry registry) {
@@ -308,126 +287,8 @@ class GuestEmailFeedbackStoreIntegrationTest extends VisitIntegrationTestBase {
     assertThat(reserve(changed.office(), changed.customer(), changed.link(), ADDRESS)).isPresent();
   }
 
-  private boolean reserveWhileChanging(Subject subject, Callable<?> change) throws Exception {
-    var audience = store.audience(subject.office(), subject.customer(), ADDRESS).orElseThrow();
-    change.call();
-    try {
-      return store.reserve(audience, subject.link()) != null;
-    } catch (BusinessException e) {
-      return false;
-    }
-  }
-
-  private void anotherMerged(TestData.Staff owner, Subject kept) throws Exception {
-    long customer =
-        jdbcTemplate.queryForObject(
-            "INSERT INTO customer (office_id, name, managing_membership_id, data_source,"
-                + " data_purpose, retention_until) VALUES (?, '더 합친 고객', ?, 'test', 'test',"
-                + " current_date + 30) RETURNING id",
-            Long.class,
-            kept.office(),
-            owner.membership().getId());
-    merge(kept, new Subject(kept.office(), customer, 0, null, null));
-  }
-
-  private Callable<?> merging(TestData.Staff owner, Subject kept) {
-    return () -> {
-      anotherMerged(owner, kept);
-      return null;
-    };
-  }
-
-  private GuestEmailFeedbackStore storeChangingBeforeEachJudgement(
-      int changes, Callable<?> change, AtomicInteger judged) {
-    JdbcClient watched =
-        (JdbcClient)
-            Proxy.newProxyInstance(
-                JdbcClient.class.getClassLoader(),
-                new Class<?>[] {JdbcClient.class},
-                (proxy, method, arguments) -> {
-                  if (method.getName().equals("sql")
-                      && ((String) arguments[0]).contains("judgement AS")
-                      && judged.incrementAndGet() <= changes) {
-                    change.call();
-                  }
-                  return method.invoke(jdbcClient, arguments);
-                });
-    return new GuestEmailFeedbackStore(watched, security, clock, transactions, false, true);
-  }
-
   @Test
-  void 판정할_때마다_병합이_바뀌면_네_번_만에_그만두고_보내지_않는다() throws Exception {
-    var owner = newStaff(OfficeMembershipRole.OWNER);
-    Subject kept = subject(owner, ADDRESS);
-    var judged = new AtomicInteger();
-    var changing = storeChangingBeforeEachJudgement(4, merging(owner, kept), judged);
-    var audience = changing.audience(kept.office(), kept.customer(), ADDRESS).orElseThrow();
-
-    assertThatThrownBy(() -> changing.reserve(audience, kept.link()))
-        .isInstanceOf(BusinessException.class);
-
-    assertThat(judged).hasValue(4);
-    assertThat(
-            jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM guest_email_delivery_feedback", Long.class))
-        .isZero();
-  }
-
-  @Test
-  void 세_번_바뀐_뒤_병합이_멈추면_마지막_구성원으로_판정한다() throws Exception {
-    var owner = newStaff(OfficeMembershipRole.OWNER);
-    Subject kept = subject(owner, ADDRESS);
-    Subject refused = subject(owner, ADDRESS);
-    feedback(refused, ADDRESS, Outcome.PERMANENT_BOUNCE);
-    var judged = new AtomicInteger();
-    var changing = storeChangingBeforeEachJudgement(3, merging(owner, kept), judged);
-
-    var first = changing.audience(kept.office(), kept.customer(), ADDRESS).orElseThrow();
-    UUID send = changing.reserve(first, kept.link());
-    assertThat(judged).hasValue(4);
-    assertThat(sends(send)).isEqualTo(1);
-    store.completeSafely(send, "settled", Outcome.ACCEPTED);
-
-    judged.set(0);
-    var step = new AtomicInteger();
-    var joining =
-        storeChangingBeforeEachJudgement(
-            3,
-            () -> {
-              if (step.incrementAndGet() == 3) {
-                merge(kept, refused);
-              } else {
-                anotherMerged(owner, kept);
-              }
-              return null;
-            },
-            judged);
-    var second = joining.audience(kept.office(), kept.customer(), ADDRESS).orElseThrow();
-    assertThatThrownBy(() -> joining.reserve(second, kept.link()))
-        .isInstanceOf(BusinessException.class);
-    assertThat(judged).hasValue(4);
-  }
-
-  @Test
-  void 예약을_확인하는_사이에_거부한_고객이_합쳐지면_보내지_않는다() throws Exception {
-    var owner = newStaff(OfficeMembershipRole.OWNER);
-    Subject kept = subject(owner, ADDRESS);
-    Subject merged = subject(owner, OTHER_ADDRESS);
-    feedback(merged, OTHER_ADDRESS, Outcome.COMPLAINT);
-
-    boolean reserved =
-        reserveWhileChanging(
-            kept,
-            () -> {
-              merge(kept, merged);
-              return null;
-            });
-
-    assertThat(reserved).isFalse();
-  }
-
-  @Test
-  void 예약을_확인하는_사이에_병합이_취소되면_남의_거부로_막지_않는다() throws Exception {
+  void 병합_기록이_사라지면_남의_거부로_막지_않는다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Subject kept = subject(owner, ADDRESS);
     Subject merged = subject(owner, OTHER_ADDRESS);
@@ -435,16 +296,30 @@ class GuestEmailFeedbackStoreIntegrationTest extends VisitIntegrationTestBase {
     merge(kept, merged);
     assertRefused(kept, ADDRESS);
 
-    boolean reserved =
-        reserveWhileChanging(
-            kept,
-            () ->
-                jdbcTemplate.update(
-                    "DELETE FROM customer_merge_log WHERE merged_customer_id = ?",
-                    merged.customer()));
+    jdbcTemplate.update(
+        "DELETE FROM customer_merge_log WHERE merged_customer_id = ?", merged.customer());
 
-    assertThat(reserved).isTrue();
+    assertThat(reserve(kept.office(), kept.customer(), kept.link(), ADDRESS)).isPresent();
     assertRefused(merged, OTHER_ADDRESS);
+  }
+
+  private void changeEmail(Subject subject, String address) {
+    jdbcTemplate.update("UPDATE customer SET email = ? WHERE id = ?", address, subject.customer());
+  }
+
+  @Test
+  void 신고한_고객은_주소를_바꿔도_보내지_않고_반송된_고객은_새_주소로_보낸다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Subject complained = subject(owner, ADDRESS);
+    Subject bounced = subject(owner, ADDRESS);
+    feedback(complained, ADDRESS, Outcome.COMPLAINT);
+    feedback(bounced, ADDRESS, Outcome.PERMANENT_BOUNCE);
+    changeEmail(complained, OTHER_ADDRESS);
+    changeEmail(bounced, OTHER_ADDRESS);
+
+    assertRefused(complained, OTHER_ADDRESS);
+    assertThat(reserve(bounced.office(), bounced.customer(), bounced.link(), OTHER_ADDRESS))
+        .isPresent();
   }
 
   private void mergeAcrossOffices(Subject primary, Subject merged, TestData.Staff staff) {
@@ -465,9 +340,8 @@ class GuestEmailFeedbackStoreIntegrationTest extends VisitIntegrationTestBase {
     Subject foreignMerged = subject(stranger, ADDRESS);
     Subject foreignPrimary = subject(stranger, ADDRESS);
     for (Subject subject : List.of(primary, merged)) {
-      feedback(subject, OTHER_ADDRESS, Outcome.COMPLAINT);
-      jdbcTemplate.update(
-          "UPDATE customer SET email = ? WHERE id = ?", ADDRESS, subject.customer());
+      feedback(subject, OTHER_ADDRESS, Outcome.PERMANENT_BOUNCE);
+      changeEmail(subject, ADDRESS);
     }
     feedback(foreignMerged, ADDRESS, Outcome.COMPLAINT);
     feedback(foreignPrimary, ADDRESS, Outcome.COMPLAINT);
@@ -512,91 +386,12 @@ class GuestEmailFeedbackStoreIntegrationTest extends VisitIntegrationTestBase {
     assertRefused(kept, ADDRESS);
   }
 
-  private void whileSending(Callable<?> change) {
-    doAnswer(
-            invocation -> {
-              Object code = invocation.callRealMethod();
-              try (var pool = Executors.newSingleThreadExecutor()) {
-                pool.submit(change).get(20, TimeUnit.SECONDS);
-              }
-              return code;
-            })
-        .when(tokenGenerator)
-        .numericCode(anyInt());
-  }
-
-  private void assertNotSent(Subject subject) throws Exception {
-    ErrorResponseAssertions.assertError(
-        mockMvc.perform(
-            jsonPostAs(
-                "/api/public/customer-visit-links/" + subject.token() + "/portal/otp", "{}", null)),
-        ErrorCode.FEATURE_NOT_OPEN);
-    assertThat(stubMail.sent()).noneMatch(message -> ADDRESS.equals(message.to()));
-    assertThat(
-            jdbcTemplate.queryForObject(
-                "SELECT outcome FROM guest_email_delivery_feedback WHERE customer_id = ?"
-                    + " ORDER BY created_at DESC LIMIT 1",
-                Integer.class,
-                subject.customer()))
-        .isEqualTo(1);
-    assertThat(redisTemplate.keys("sairo:customer-portal-otp:*"))
-        .allMatch(key -> key.contains(":customer:"));
-  }
-
-  @Test
-  void 예약한_뒤_수신_거부가_도착하면_보내지_않고_실패로_남긴다() throws Exception {
-    Subject subject = subject();
-    UUID earlier =
-        reserve(subject.office(), subject.customer(), subject.link(), ADDRESS).orElseThrow();
-    store.completeSafely(earlier, "earlier-send", Outcome.ACCEPTED);
-    whileSending(
-        () -> {
-          store.record(null, "earlier-send", ADDRESS, Outcome.COMPLAINT);
-          return null;
-        });
-
-    assertNotSent(subject);
-  }
-
-  @Test
-  void 예약한_뒤_거부한_고객이_합쳐지면_보내지_않는다() throws Exception {
-    var owner = newStaff(OfficeMembershipRole.OWNER);
-    Subject kept = subject(owner, ADDRESS);
-    Subject merged = subject(owner, OTHER_ADDRESS);
-    feedback(merged, OTHER_ADDRESS, Outcome.COMPLAINT);
-    whileSending(
-        () -> {
-          merge(kept, merged);
-          return null;
-        });
-
-    assertNotSent(kept);
-  }
-
-  @Test
-  void 메일을_보내는_동안에는_동의_잠금이_풀리지_않게_트랜잭션을_유지한다() throws Exception {
-    Subject subject = subject();
-    var held = new CopyOnWriteArrayList<Boolean>();
-    doAnswer(
-            invocation -> {
-              held.add(TransactionSynchronizationManager.isActualTransactionActive());
-              return invocation.callRealMethod();
-            })
-        .when(stubMail)
-        .send(any());
-
-    mockMvc
-        .perform(
-            jsonPostAs(
-                "/api/public/customer-visit-links/" + subject.token() + "/portal/otp", "{}", null))
-        .andExpect(status().isOk());
-
-    assertThat(held).containsExactly(true);
-    assertThat(stubMail.sent()).anyMatch(message -> ADDRESS.equals(message.to()));
-  }
-
   private Optional<UUID> reserve(long office, long customer, long link, String address) {
-    return store.audience(office, customer, address).map(people -> store.reserve(people, link));
+    return new TransactionTemplate(transactions)
+        .execute(
+            status ->
+                store.startSending(
+                    office, customer, link, address, recipientGroup.people(office, customer)));
   }
 
   private Long sends(UUID id) {
