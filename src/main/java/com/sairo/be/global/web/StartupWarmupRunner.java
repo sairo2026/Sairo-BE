@@ -112,12 +112,22 @@ public class StartupWarmupRunner implements ApplicationRunner {
               "POST",
               "/api/properties/count",
               "{\"criteria\":{\"keyword\":\"예열\"},\"limit\":1000}"),
-          new Call("POST", "/api/customers", "{}"),
+          new Call("GET", "/api/property-categories", null),
+          new Call("GET", "/api/terms", null),
+          new Call(
+              "POST",
+              "/api/customers",
+              "{\"isCorporation\":false,\"name\":\"예열\",\"managingMembershipId\":-1,"
+                  + "\"dataSource\":\"예열\",\"processingBasis\":\"CONSENT\","
+                  + "\"dataPurpose\":\"예열\",\"retentionUntil\":\""
+                  + TODAY_PLACEHOLDER
+                  + "\"}"),
           new Call("PATCH", "/api/customers/0", "{\"memo\":\"예열\"}"));
 
   private final ApplicationContext context;
   private final SessionRepository sessions;
   private final Clock clock;
+  private final ResultReadWarmup resultReads;
   private final String runtimeMode;
   private final int rounds;
   private final Duration budget;
@@ -127,12 +137,14 @@ public class StartupWarmupRunner implements ApplicationRunner {
       ApplicationContext context,
       SessionRepository sessions,
       Clock clock,
+      ResultReadWarmup resultReads,
       @Value("${sairo.db.runtime-mode:LEGACY}") String runtimeMode,
       @Value("${sairo.warmup.rounds:200}") int rounds,
-      @Value("${sairo.warmup.budget:PT45S}") Duration budget) {
+      @Value("${sairo.warmup.budget:PT44S}") Duration budget) {
     this.context = context;
     this.sessions = sessions;
     this.clock = clock;
+    this.resultReads = resultReads;
     this.runtimeMode = runtimeMode;
     this.rounds = rounds;
     this.budget = budget;
@@ -207,6 +219,8 @@ public class StartupWarmupRunner implements ApplicationRunner {
     try {
       for (; round < rounds && System.nanoTime() < deadline; round++) {
         List<Future<?>> pending = new ArrayList<>();
+        int current = round;
+        pending.add(workers.submit(() -> resultReads.round(current, secondsBefore(deadline))));
         for (int index = 0; index < CALLS.size(); index++) {
           int slot = index;
           pending.add(
@@ -287,17 +301,18 @@ public class StartupWarmupRunner implements ApplicationRunner {
     return left < REQUEST_TIMEOUT.toNanos() ? Duration.ofNanos(left) : REQUEST_TIMEOUT;
   }
 
+  private static int secondsBefore(long deadline) {
+    return (int) timeoutBefore(deadline).plusSeconds(1).toSeconds();
+  }
+
+  private String dated(String text) {
+    return text.replace(TODAY_PLACEHOLDER, LocalDate.now(clock.withZone(SEOUL)).toString());
+  }
+
   private int call(
       HttpClient client, int port, String cookie, String csrf, Call call, Duration timeout) {
     HttpRequest.Builder request =
-        HttpRequest.newBuilder(
-                URI.create(
-                    "http://127.0.0.1:"
-                        + port
-                        + call.path()
-                            .replace(
-                                TODAY_PLACEHOLDER,
-                                LocalDate.now(clock.withZone(SEOUL)).toString())))
+        HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + dated(call.path())))
             .timeout(timeout)
             .header("Cookie", cookie)
             .header(ClientBuildMetricsFilter.HEADER, ClientBuildMetricsFilter.WARMUP_LABEL)
@@ -309,7 +324,7 @@ public class StartupWarmupRunner implements ApplicationRunner {
       request
           .header("Content-Type", "application/json")
           .header("If-Match", "1")
-          .method(call.method(), HttpRequest.BodyPublishers.ofString(call.body()));
+          .method(call.method(), HttpRequest.BodyPublishers.ofString(dated(call.body())));
     }
     try {
       return client.send(request.build(), HttpResponse.BodyHandlers.discarding()).statusCode();
