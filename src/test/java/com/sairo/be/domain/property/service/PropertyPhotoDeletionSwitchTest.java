@@ -3,8 +3,8 @@ package com.sairo.be.domain.property.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 
-import com.sairo.be.domain.property.repository.PropertyPhotoDeletionRepository;
 import com.sairo.be.global.port.ObjectStorage;
+import com.sairo.be.global.support.PendingFiles;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
@@ -14,9 +14,7 @@ class PropertyPhotoDeletionSwitchTest {
 
   private final ApplicationContextRunner runner =
       new ApplicationContextRunner()
-          .withBean(
-              PropertyPhotoDeletionRepository.class,
-              () -> mock(PropertyPhotoDeletionRepository.class))
+          .withBean(PendingFiles.class, () -> mock(PendingFiles.class))
           .withBean(ObjectStorage.class, () -> mock(ObjectStorage.class))
           .withUserConfiguration(PropertyPhotoDeletionScheduler.class);
 

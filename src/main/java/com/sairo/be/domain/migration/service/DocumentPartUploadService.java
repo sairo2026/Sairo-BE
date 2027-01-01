@@ -11,6 +11,8 @@ import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.port.PartUploads;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.HmacSupport;
+import com.sairo.be.global.support.PendingFileCleaner;
+import com.sairo.be.global.support.PendingFiles;
 import com.sairo.be.global.support.RateLimitRule;
 import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.global.support.TimeRules;
@@ -22,6 +24,7 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -47,6 +50,7 @@ public class DocumentPartUploadService implements PartUploads {
   private final ImportUploadRepository uploads;
   private final ImportUploadSplitter splitter;
   private final ObjectStorage storage;
+  private final PendingFileCleaner cleaner;
   private final AdvisoryLock advisoryLock;
   private final RequestRateLimiter limits;
   private final TransactionTemplate transaction;
@@ -60,6 +64,7 @@ public class DocumentPartUploadService implements PartUploads {
       ImportUploadRepository uploads,
       ImportUploadSplitter splitter,
       ObjectStorage storage,
+      PendingFiles pendingFiles,
       AdvisoryLock advisoryLock,
       RequestRateLimiter limits,
       TransactionTemplate transaction,
@@ -71,6 +76,7 @@ public class DocumentPartUploadService implements PartUploads {
     this.uploads = uploads;
     this.splitter = splitter;
     this.storage = storage;
+    this.cleaner = new PendingFileCleaner(pendingFiles, storage);
     this.advisoryLock = advisoryLock;
     this.limits = limits;
     this.transaction = transaction;
@@ -118,11 +124,12 @@ public class DocumentPartUploadService implements PartUploads {
           "sha256", FieldErrorCode.INVALID_FORMAT, "소문자 64자리 16진수여야 합니다.");
     }
     advisoryLock.lockForTransaction("document-upload:" + target.userId());
-    Optional<DocumentUpload> resumable = documents.findResumable(target, size, sha256);
+    Instant aliveSince = aliveSince(target);
+    Optional<DocumentUpload> resumable = documents.findResumable(target, size, sha256, aliveSince);
     if (resumable.isPresent()) {
       return view(target, resumable.get());
     }
-    if (documents.countOpen(target.kind(), target.userId()) >= MAX_OPEN_PER_USER) {
+    if (documents.countOpen(target.kind(), target.userId(), aliveSince) >= MAX_OPEN_PER_USER) {
       throw new BusinessException(ErrorCode.RATE_LIMITED);
     }
     int partBytes = ImportLargeUploadPolicy.PART_BYTES;
@@ -177,25 +184,19 @@ public class DocumentPartUploadService implements PartUploads {
             + uploadId
             + "/"
             + UUID.randomUUID();
-    boolean stored = false;
-    try {
-      storage.put(key, content, "application/octet-stream");
-      stored =
-          Boolean.TRUE.equals(
-              transaction.execute(
-                  status -> {
-                    uploading(target, uploadId, true);
-                    if (alreadyReceived(uploadId, index, sha256)) {
-                      return false;
-                    }
-                    uploads.insertPart(uploadId, new Part(index, key, sha256), clock.instant());
-                    return true;
-                  }));
-    } finally {
-      if (!stored) {
-        storage.delete(key);
-      }
-    }
+    cleaner.storeUploadPart(
+        uploadId,
+        key,
+        content,
+        transaction,
+        () -> {
+          uploading(target, uploadId, true);
+          if (alreadyReceived(uploadId, index, sha256)) {
+            return false;
+          }
+          uploads.insertPart(uploadId, new Part(index, key, sha256), clock.instant());
+          return true;
+        });
   }
 
   @Override
@@ -259,10 +260,18 @@ public class DocumentPartUploadService implements PartUploads {
 
   private DocumentUpload uploading(Target target, long uploadId, boolean lock) {
     DocumentUpload upload = own(target, uploadId, lock);
-    if (!upload.uploading()) {
+    if (!alive(target, upload)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     return upload;
+  }
+
+  private Instant aliveSince(Target target) {
+    return clock.instant().minus(target.kind().idleLimit());
+  }
+
+  private boolean alive(Target target, DocumentUpload upload) {
+    return upload.uploading() && !upload.updatedAt().isBefore(aliveSince(target));
   }
 
   private boolean alreadyReceived(long uploadId, int index, String sha256) {
@@ -270,14 +279,15 @@ public class DocumentPartUploadService implements PartUploads {
   }
 
   private Progress view(Target target, DocumentUpload upload) {
+    boolean alive = alive(target, upload);
     return new Progress(
         upload.id(),
-        upload.status(),
+        upload.uploading() && !alive ? "CANCELLED" : upload.status(),
         upload.size(),
         upload.partBytes(),
         upload.partCount(),
         uploads.parts(upload.id()).stream().map(Part::partNo).toList(),
-        upload.uploading()
+        alive
             ? TimeRules.toDisplayOffset(upload.updatedAt().plus(target.kind().idleLimit()))
             : null);
   }

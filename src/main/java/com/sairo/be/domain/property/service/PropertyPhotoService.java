@@ -5,8 +5,6 @@ import com.sairo.be.domain.property.dto.response.PropertyPhotoResponse;
 import com.sairo.be.domain.property.entity.Property;
 import com.sairo.be.domain.property.entity.PropertyPhoto;
 import com.sairo.be.domain.property.mapper.PropertyMapper;
-import com.sairo.be.domain.property.repository.PropertyPhotoDeletionRepository;
-import com.sairo.be.domain.property.repository.PropertyPhotoDeletionRepository.PendingPhoto;
 import com.sairo.be.domain.property.repository.PropertyPhotoRepository;
 import com.sairo.be.domain.property.repository.PropertyRepository;
 import com.sairo.be.global.error.BusinessException;
@@ -18,6 +16,9 @@ import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.OfficeMembershipLock;
+import com.sairo.be.global.support.PendingFileCleaner;
+import com.sairo.be.global.support.PendingFiles;
+import com.sairo.be.global.support.PendingFiles.PendingFile;
 import java.io.IOException;
 import java.time.Clock;
 import java.time.Instant;
@@ -48,7 +49,8 @@ public class PropertyPhotoService {
 
   private final PropertyRepository propertyRepository;
   private final PropertyPhotoRepository photoRepository;
-  private final PropertyPhotoFiles files;
+  private final PendingFiles pendingFiles;
+  private final PendingFileCleaner cleaner;
   private final PropertyGuard guard;
   private final PropertyViewAssembler assembler;
   private final ObjectStorage objectStorage;
@@ -60,7 +62,7 @@ public class PropertyPhotoService {
   public PropertyPhotoService(
       PropertyRepository propertyRepository,
       PropertyPhotoRepository photoRepository,
-      PropertyPhotoDeletionRepository deletions,
+      PendingFiles pendingFiles,
       PropertyGuard guard,
       PropertyViewAssembler assembler,
       ObjectStorage objectStorage,
@@ -70,7 +72,8 @@ public class PropertyPhotoService {
       OfficeWriteRestriction writeRestriction) {
     this.propertyRepository = propertyRepository;
     this.photoRepository = photoRepository;
-    this.files = new PropertyPhotoFiles(deletions, objectStorage);
+    this.pendingFiles = pendingFiles;
+    this.cleaner = new PendingFileCleaner(pendingFiles, objectStorage);
     this.guard = guard;
     this.assembler = assembler;
     this.objectStorage = objectStorage;
@@ -151,6 +154,7 @@ public class PropertyPhotoService {
     // 저장소 전송 중에는 매물 행을 잠그지 않는다. 등록 직전에 잠금을 잡고 상태와 개수를 다시 검사한다.
     String key = "properties/" + propertyId + "/" + UUID.randomUUID() + "." + sanitized.extension();
     PendingUpload pending = new PendingUpload(key);
+    pendingFiles.reserve(pending.file);
     try {
       objectStorage.put(key, sanitized.content(), sanitized.contentType());
       return writes.execute(
@@ -166,6 +170,7 @@ public class PropertyPhotoService {
                       pending.photo =
                           photoRepository.saveAndFlush(
                               PropertyPhoto.of(propertyId, key, description, sortOrder));
+                      pendingFiles.register(pending.file);
                       property.touch();
                       propertyRepository.saveAndFlush(property);
                       return pending.photo.getId();
@@ -229,13 +234,14 @@ public class PropertyPhotoService {
 
   // 같은 요청을 두 서버가 처리해도 사진 행을 등록한 서버의 객체만 남긴다.
   private final class PendingUpload implements TransactionSynchronization {
-    private final String key;
+    private final PendingFile file;
+    private boolean committing;
     private Integer completion = STATUS_ROLLED_BACK;
     private boolean released;
     private PropertyPhoto photo;
 
     private PendingUpload(String key) {
-      this.key = key;
+      this.file = new PendingFile(PendingFiles.Kind.PROPERTY_PHOTO, 0, key);
     }
 
     private void trackCompletion() {
@@ -251,6 +257,11 @@ public class PropertyPhotoService {
     }
 
     @Override
+    public void beforeCommit(boolean readOnly) {
+      committing = true;
+    }
+
+    @Override
     public void afterCompletion(int status) {
       completion = status;
       if (released) {
@@ -259,9 +270,9 @@ public class PropertyPhotoService {
     }
 
     private void settle(int status) {
-      if (status == STATUS_ROLLED_BACK || (status == STATUS_COMMITTED && photo == null)) {
-        files.discard(key);
-      } else if (status == STATUS_UNKNOWN) {
+      if (photo == null || (status == STATUS_ROLLED_BACK && !committing)) {
+        cleaner.discard(file);
+      } else if (status != STATUS_COMMITTED) {
         log.warn("매물 사진 등록 커밋 여부를 확인할 수 없어 저장소 객체를 유지합니다.");
       }
     }
@@ -351,11 +362,11 @@ public class PropertyPhotoService {
   }
 
   public void delete(StaffPrincipal principal, Long propertyId, Long photoId) {
-    PendingPhoto deleted = writes.execute(status -> remove(principal, propertyId, photoId));
-    files.deleteEnqueued(List.of(deleted));
+    PendingFile deleted = writes.execute(status -> remove(principal, propertyId, photoId));
+    cleaner.deleteAfterCommit(List.of(deleted));
   }
 
-  private PendingPhoto remove(StaffPrincipal principal, Long propertyId, Long photoId) {
+  private PendingFile remove(StaffPrincipal principal, Long propertyId, Long photoId) {
     Property property = guard.lockProperty(principal.officeId(), propertyId);
     guard.requireNotArchived(property);
     PropertyPhoto photo =
@@ -365,8 +376,9 @@ public class PropertyPhotoService {
     photoRepository.delete(photo);
     property.touch();
     propertyRepository.saveAndFlush(property);
-    PendingPhoto pending = new PendingPhoto(photoId, photo.getObjectKey());
-    files.enqueue(List.of(pending));
+    PendingFile pending =
+        new PendingFile(PendingFiles.Kind.PROPERTY_PHOTO, photoId, photo.getObjectKey());
+    pendingFiles.enqueue(pending);
     return pending;
   }
 

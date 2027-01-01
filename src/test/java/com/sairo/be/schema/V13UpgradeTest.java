@@ -191,7 +191,7 @@ class V13UpgradeTest {
               "billing_legal_withdrawal_evidence")
           .doesNotContain("coordination", "property_contract", "spring_session", "expiry_task");
 
-      assertThat(count(conn, columns)).isEqualTo(beforeApprovalPeriod + 1 + 1);
+      assertThat(count(conn, columns)).isEqualTo(beforeApprovalPeriod + 1 + 2);
       assertThat(
               count(
                   conn,

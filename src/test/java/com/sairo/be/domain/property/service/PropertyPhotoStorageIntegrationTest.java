@@ -5,7 +5,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.property.entity.PropertyPhoto;
-import com.sairo.be.domain.property.repository.PropertyPhotoDeletionRepository;
 import com.sairo.be.domain.property.repository.PropertyPhotoRepository;
 import com.sairo.be.domain.property.repository.PropertyRepository;
 import com.sairo.be.global.error.BusinessException;
@@ -14,8 +13,10 @@ import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.port.stub.InMemoryObjectStorage;
 import com.sairo.be.global.support.OfficeMembershipLock;
+import com.sairo.be.global.support.PendingFiles;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.PropertyIntegrationTestBase;
+import jakarta.persistence.EntityManagerFactory;
 import java.time.Clock;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -27,9 +28,14 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.orm.jpa.JpaTransactionManager;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.DefaultTransactionStatus;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -37,11 +43,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 class PropertyPhotoStorageIntegrationTest extends PropertyIntegrationTestBase {
   @Autowired PropertyRepository properties;
   @Autowired PropertyPhotoRepository photos;
-  @Autowired PropertyPhotoDeletionRepository deletions;
+  @Autowired PendingFiles deletions;
   @Autowired PropertyGuard guard;
   @Autowired PropertyViewAssembler assembler;
   @Autowired Clock clock;
   @Autowired PlatformTransactionManager transactions;
+  @Autowired EntityManagerFactory entityManagers;
   @Autowired PropertyPhotoService service;
   @Autowired OfficeMembershipLock officeLock;
   @Autowired OfficeWriteRestriction writeRestriction;
@@ -64,6 +71,11 @@ class PropertyPhotoStorageIntegrationTest extends PropertyIntegrationTestBase {
   }
 
   private PropertyPhotoService serviceWith(ObjectStorage storage) {
+    return serviceWith(storage, transactions);
+  }
+
+  private PropertyPhotoService serviceWith(
+      ObjectStorage storage, PlatformTransactionManager transactions) {
     return new PropertyPhotoService(
         properties,
         photos,
@@ -390,5 +402,77 @@ class PropertyPhotoStorageIntegrationTest extends PropertyIntegrationTestBase {
     assertThat(photos.findByPropertyIdOrderBySortOrderAscIdAsc(id))
         .extracting(PropertyPhoto::getId)
         .containsExactly(first.photoId(), second.photoId(), third.photoId());
+  }
+
+  private JpaTransactionManager losingCommitResponse(boolean applied) {
+    return new JpaTransactionManager(entityManagers) {
+      @Override
+      protected void doCommit(DefaultTransactionStatus status) {
+        if (applied) {
+          super.doCommit(status);
+        } else {
+          super.doRollback(status);
+        }
+        throw new DataAccessResourceFailureException("COMMIT response lost");
+      }
+    };
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void 커밋_응답이_끊기면_파일을_지우지_않고_등록되지_않은_것만_나중에_지운다(boolean applied) throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long id = createProperty(cookieOf(owner), "커밋 응답 유실", categoryIdOf("OFFICETEL"));
+    var key = new AtomicReference<String>();
+    var storage =
+        new InMemoryObjectStorage() {
+          @Override
+          public void put(String stored, byte[] content, String contentType) {
+            objectStorage.put(stored, content, contentType);
+            key.set(stored);
+          }
+
+          @Override
+          public void delete(String stored) {
+            objectStorage.delete(stored);
+          }
+        };
+    var interrupted = serviceWith(storage, losingCommitResponse(applied));
+
+    assertThatThrownBy(() -> interrupted.upload(owner.principal(), id, png(), null, null))
+        .isInstanceOf(DataAccessResourceFailureException.class);
+
+    assertThat(photos.countByPropertyId(id)).isEqualTo(applied ? 1 : 0);
+    assertThat(objectStorage.find(key.get())).isPresent();
+    assertThat(pendingDeletions(key.get())).isEqualTo(applied ? 0 : 1);
+    new PropertyPhotoDeletionScheduler(deletions, objectStorage).deletePending();
+    assertThat(objectStorage.find(key.get())).isPresent();
+
+    jdbcTemplate.update("UPDATE deletion_pending_object SET next_attempt_at = now()");
+    new PropertyPhotoDeletionScheduler(deletions, objectStorage).deletePending();
+    assertThat(objectStorage.find(key.get()).isPresent()).isEqualTo(applied);
+    assertThat(pendingDeletions(key.get())).isZero();
+  }
+
+  @Test
+  void 전송이_길어져_정리할_때가_된_사진은_등록하지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long id = createProperty(cookieOf(owner), "늦은 등록", categoryIdOf("OFFICETEL"));
+    var key = new AtomicReference<String>();
+    var slow =
+        whenStored(
+            stored -> {
+              key.set(stored);
+              jdbcTemplate.update("UPDATE deletion_pending_object SET next_attempt_at = now()");
+            });
+
+    assertThatThrownBy(() -> slow.upload(owner.principal(), id, png(), null, null))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.INVALID_TRANSITION));
+
+    assertThat(photos.countByPropertyId(id)).isZero();
+    assertThat(objectStorage.find(key.get())).isEmpty();
+    assertThat(pendingDeletions(key.get())).isZero();
   }
 }
