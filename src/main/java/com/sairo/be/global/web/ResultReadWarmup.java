@@ -1,6 +1,5 @@
 package com.sairo.be.global.web;
 
-import com.sairo.be.global.support.IndependentTransactions;
 import java.io.OutputStream;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
@@ -68,20 +67,14 @@ public class ResultReadWarmup {
   record Page(List<Item> content, int page, int size, boolean hasNext, String nextCursor) {}
 
   private final JdbcClient jdbcClient;
-  private final IndependentTransactions independent;
   private final ObjectMapper objectMapper;
 
-  public ResultReadWarmup(
-      JdbcClient jdbcClient, IndependentTransactions independent, ObjectMapper objectMapper) {
+  public ResultReadWarmup(JdbcClient jdbcClient, ObjectMapper objectMapper) {
     this.jdbcClient = jdbcClient;
-    this.independent = independent;
     this.objectMapper = objectMapper;
   }
 
   void round(int round, int timeoutSeconds) {
-    if (round == 0) {
-      independent.call(client -> client.sql("SELECT 1").query(Integer.class).single());
-    }
     long from = 1L + (long) round * ROWS;
     int rows = round % 3 == 0 ? ROWS : round % 3 == 1 ? 25 : 1;
     write(read(freshSql(from), from, rows, timeoutSeconds), round);
