@@ -596,12 +596,19 @@ for file in upstream route; do
     [ "$(new_files)" = "$LEFT" ] && [ "$(cat "$B/nginx/conf.d/$LEFT")" = x ] || bad "$(ls "$B"/nginx/conf.d)"; loads 0
   fi
 done
-if case_ 'a file of a killed run would hold up the search for the sites'; then
-  LEFT=sairo-api-route.conf.new-AbCd12; echo 'proxy_pass http://$sairo_upstream;' > "$B/nginx/conf.d/$LEFT"; mkdir "$B/bin"
-  printf '#!/bin/bash\nif [ "$1" = -rlE ] && %s "$@" | %s -q "[.]new-"; then exit 124; fi\nexec %s "$@"\n' "$(type -P grep)" "$(type -P grep)" "$(type -P grep)" > "$B/bin/grep"; chmod +x "$B/bin/grep"
+for name in sairo-api-route.conf.new-AbCd12 .sairo-api-route.conf.AbCd12; do
+if case_ "a file of a killed run would hold up the search for the sites, $name"; then
+  case $name in .*) LEFT="" ;; *) LEFT=$name ;; esac
+  echo 'proxy_pass http://$sairo_upstream;' > "$B/nginx/conf.d/$name"; mkdir "$B/bin"
+  printf '#!/bin/bash\nif [ "$1" = -rlE ] && %s "$@" | %s -q "AbCd12"; then exit 124; fi\nexec %s "$@"\n' "$(type -P grep)" "$(type -P grep)" "$(type -P grep)" > "$B/bin/grep"; chmod +x "$B/bin/grep"
   stopped; restore_old; expect 0 "$OLDR" serving; logged 'start sairo-api-alt-1'; loads 1
   rm "$B/nginx/sites/api.conf"; later 121; run restore 8080 8082 $N $LOCK_END $N $O; expect 1 "$OLDR" 'no site uses the managed route'; loads 1
 fi
+done
+for line in '# proxy_pass http://$sairo_upstream;' 'proxy_pass http://127.0.0.1:8080; # proxy_pass http://$sairo_upstream;' 'proxy_pass http://$sairo_upstream_old;'; do
+  if case_ "a site that does not use the managed route, $line"; then echo "$line" > "$B/nginx/sites/api.conf"; stopped; restore_old; expect 1 "$NEWR" 'no site uses the managed route'; unlogged '^start'; loads 0; fi
+done
+if case_ 'a site with more spaces in front of the managed route'; then printf 'location / {\n\t proxy_pass \t http://$sairo_upstream ;\n}\n' > "$B/nginx/sites/api.conf"; restore_old; expect 0 "$OLDR" serving; loads 1; fi
 if case_ 'the closing braces cannot be counted in time during check'; then
   echo '0 grep -c' > "$B/slow"; run check; [ "$rc" = 0 ] && [ "$(grep -c 'closing braces unreadable, ports 80' "$B/out")" = 2 ] || bad "shown as known"
   rm "$B/slow"; : > "$B/nginx/conf.d/sairo-api-route.conf"; run check; grep -q 'sairo-api-route.conf: 0 bytes, closing braces 0, ports' "$B/out" || bad "no count"; loads 0
