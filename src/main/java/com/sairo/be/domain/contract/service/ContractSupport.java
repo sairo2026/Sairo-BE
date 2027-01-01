@@ -34,6 +34,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
@@ -114,8 +115,8 @@ class ContractSupport {
     return settings.extended();
   }
 
-  LocalDate extendedFrom() {
-    return settings.from();
+  Optional<LocalDate> extendedFrom() {
+    return settings.extended() ? Optional.of(settings.from()) : Optional.empty();
   }
 
   Due schedule(Long contractId, Instant now) {
@@ -128,8 +129,12 @@ class ContractSupport {
 
   void lockOffice(Long officeId) {
     if (settings.extended()) {
-      officeLock.lockShared(officeId);
+      lockMembers(officeId);
     }
+  }
+
+  void lockMembers(Long officeId) {
+    officeLock.lockShared(officeId);
   }
 
   void lockManager(StaffPrincipal principal) {

@@ -120,18 +120,19 @@ public class ContractFollowupRepository {
   }
 
   /** D-90 배치 대상이다. 체결된 전세·월세 가운데 중복 제외되지 않았고 만기가 기준일(오늘+90일) 이하인데 후속업무나 만기 업무가 아직 없는 계약 ID다. */
-  public List<Long> d90Targets(LocalDate limit, LocalDate from) {
+  public List<Long> d90Targets(LocalDate limit, Optional<LocalDate> from) {
     return jdbcClient
         .sql(
             "SELECT c.id FROM contract c WHERE c.contract_status = 'SIGNED' AND c.deal_type IN"
                 + " ('JEONSE','MONTHLY') AND c.duplicate_excluded_at IS NULL AND"
                 + " c.lease_end_date <= :limit AND (NOT EXISTS (SELECT 1 FROM"
                 + " contract_followup_task f WHERE f.contract_id = c.id AND f.task_type ="
-                + " 'D90_FOLLOWUP') OR (c.lease_end_date >= :from AND NOT EXISTS (SELECT 1 FROM"
-                + " task t WHERE t.source_type = 'CONTRACT_MATURITY' AND t.source_id = c.id)))"
-                + " ORDER BY c.id")
+                + " 'D90_FOLLOWUP') OR ("
+                + (from.isPresent() ? "c.lease_end_date >= :from AND " : "")
+                + "NOT EXISTS (SELECT 1 FROM task t WHERE t.source_type = 'CONTRACT_MATURITY'"
+                + " AND t.source_id = c.id))) ORDER BY c.id")
         .param("limit", limit)
-        .param("from", from)
+        .param("from", from.orElse(null))
         .query(Long.class)
         .list();
   }

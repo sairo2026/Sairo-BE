@@ -162,7 +162,7 @@ public class ContractFollowupService {
   private int createExtended(List<Long> contractIds, Instant now, List<Long> skipped) {
     int done = 0;
     for (Long id : contractIds) {
-      if (createExtended(id, now)) {
+      if (createIsolated(id, now)) {
         done++;
       } else {
         skipped.add(id);
@@ -171,11 +171,11 @@ public class ContractFollowupService {
     return done;
   }
 
-  private boolean createExtended(Long contractId, Instant now) {
+  private boolean createIsolated(Long contractId, Instant now) {
     try {
       return create(contractId, now);
     } catch (RuntimeException e) {
-      log.warn("계약 일정 업무를 맞추지 못했습니다. contractId={}", contractId, e);
+      log.warn("계약 후속업무를 맞추지 못했습니다. contractId={}", contractId, e);
       return false;
     }
   }
@@ -183,7 +183,7 @@ public class ContractFollowupService {
   private int createEach(List<Long> contractIds, Instant now) {
     int done = 0;
     for (Long id : contractIds) {
-      if (create(id, now)) {
+      if (createIsolated(id, now)) {
         done++;
       }
     }
@@ -194,9 +194,7 @@ public class ContractFollowupService {
     return Boolean.TRUE.equals(
         transactionTemplate.execute(
             status -> {
-              if (support.extendedFollowups()) {
-                schedules.officeOf(contractId).ifPresent(support::lockOffice);
-              }
+              schedules.officeOf(contractId).ifPresent(support::lockMembers);
               Optional<ContractRow> locked = contracts.lockById(contractId);
               if (locked.isEmpty()
                   || (!support.extendedFollowups()

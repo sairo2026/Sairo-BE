@@ -10,6 +10,7 @@ import com.sairo.be.domain.home.entity.NotificationTargetType;
 import com.sairo.be.domain.home.entity.NotificationType;
 import com.sairo.be.global.port.NotificationPublisher;
 import com.sairo.be.global.port.NotificationPublisher.Notice;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
@@ -38,6 +39,8 @@ public class ContractExpiryNoticeService {
   /** 사무소가 정할 수 있는 가장 긴 단계다. 알림 대상 계약을 읽는 기준일이다. */
   static final int MAX_STAGE = 365;
 
+  private static final Duration STALE_JOB_AFTER = ContractScheduleNoticeService.STALE_JOB_AFTER;
+
   private final ContractExpiryNoticeRepository repository;
   private final NotificationPublisher publisher;
   private final SystemJobRunService jobRunService;
@@ -65,6 +68,7 @@ public class ContractExpiryNoticeService {
   /** 이번 실행에서 새로 발행을 마친 계약 수를 돌려준다. 실패한 계약은 다음 실행이 다시 시도한다. */
   public int publishDue() {
     Instant now = support.now();
+    jobRunService.reclaimStale(List.of(JOB_NAME), now.minus(STALE_JOB_AFTER));
     LocalDate today = ContractSupport.today(now);
     List<Due> candidates = new ArrayList<>();
     for (Target target : repository.targets(today, today.plusDays(MAX_STAGE))) {
@@ -75,11 +79,20 @@ public class ContractExpiryNoticeService {
       }
       candidates.add(new Due(target, daysLeft, stageOf(stages, daysLeft)));
     }
-    int done = 0;
     Set<Long> offices =
         candidates.stream().map(due -> due.target().officeId()).collect(Collectors.toSet());
-    for (Due due :
-        timings.plan(offices).withoutPassed(candidates, ContractExpiryNoticeService::stage)) {
+    List<Due> locked = new ArrayList<>();
+    int done =
+        publish(
+            timings.plan(offices).withoutPassed(candidates, ContractExpiryNoticeService::stage),
+            now,
+            locked);
+    return done + publish(List.copyOf(locked), now, new ArrayList<>());
+  }
+
+  private int publish(List<Due> dues, Instant now, List<Due> locked) {
+    int done = 0;
+    for (Due due : dues) {
       Target target = due.target();
       boolean started =
           jobRunService.runOnceAtomically(
@@ -89,8 +102,17 @@ public class ContractExpiryNoticeService {
               now,
               transactionTemplate,
               () -> {
+                support.lockMembers(target.officeId());
+                if (!repository.tryLock(target.contractId())) {
+                  locked.add(due);
+                  throw new SystemJobFailure("TARGET_LOCKED");
+                }
                 requireCurrentStage(due);
-                notify(target, due.daysLeft());
+                notify(
+                    repository
+                        .find(target.contractId(), target.leaseEndDate())
+                        .orElseThrow(() -> new SystemJobFailure("TARGET_CHANGED")),
+                    due.daysLeft());
               });
       if (started) {
         done++;
