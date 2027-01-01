@@ -1071,9 +1071,10 @@ public class BillingQueryRepository {
   public Optional<Instant> findActiveCancellationEffectiveAt(long subscriptionId) {
     return jdbcClient
         .sql(
-            "SELECT effective_at FROM subscription_cancellation WHERE subscription_id ="
-                + " :subscriptionId AND revoked_at IS NULL AND effective_at > now()"
-                + " ORDER BY id DESC LIMIT 1")
+            "SELECT c.effective_at FROM subscription_cancellation c WHERE c.subscription_id ="
+                + " :subscriptionId AND c.effective_at > now() AND "
+                + StandingCancellations.STANDING
+                + " ORDER BY c.id DESC LIMIT 1")
         .param("subscriptionId", subscriptionId)
         .query((rs, n) -> rs.getTimestamp(1).toInstant())
         .optional();

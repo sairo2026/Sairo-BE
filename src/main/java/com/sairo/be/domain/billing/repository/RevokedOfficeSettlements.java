@@ -21,7 +21,11 @@ public class RevokedOfficeSettlements {
                       WHERE i.subscription_id = s.id
                         AND i.status IN ('PROCESSING', 'VERIFYING')) AS in_progress,
              EXISTS (SELECT 1 FROM subscription_cancellation c
-                      WHERE c.subscription_id = s.id AND c.revoked_at IS NULL) AS cancelling,
+                      WHERE c.subscription_id = s.id AND\s\
+      """
+          + StandingCancellations.STANDING
+          + """
+             ) AS cancelling,
              EXISTS (SELECT 1 FROM billing_invoice i
                       WHERE i.subscription_id = s.id AND i.invoice_kind = 'SUBSCRIPTION'
                         AND i.paid_at IS NOT NULL

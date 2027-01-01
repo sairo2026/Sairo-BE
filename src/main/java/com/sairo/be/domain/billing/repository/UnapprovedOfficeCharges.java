@@ -92,9 +92,12 @@ public class UnapprovedOfficeCharges {
   private static final String CANCELLED =
       """
       COALESCE((SELECT c.effective_at <= :now FROM subscription_cancellation c
-                 WHERE c.subscription_id = s.id AND c.revoked_at IS NULL
+                 WHERE c.subscription_id = s.id AND\s\
+      """
+          + StandingCancellations.STANDING
+          + """
                  ORDER BY c.id DESC LIMIT 1), FALSE)
-      """;
+          """;
 
   private final JdbcClient jdbcClient;
 

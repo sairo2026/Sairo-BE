@@ -13,6 +13,14 @@ public interface SubscriptionCancellationRepository
       Long subscriptionId);
 
   @Query(
+      value =
+          "SELECT c.* FROM subscription_cancellation c WHERE c.subscription_id = :subscription AND "
+              + StandingCancellations.STANDING
+              + " ORDER BY c.id DESC LIMIT 1",
+      nativeQuery = true)
+  Optional<SubscriptionCancellation> findStanding(@Param("subscription") Long subscriptionId);
+
+  @Query(
       value = "SELECT id FROM office_membership WHERE id = :id FOR KEY SHARE",
       nativeQuery = true)
   Optional<Long> lockRequester(@Param("id") Long membershipId);

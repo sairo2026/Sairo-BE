@@ -1072,7 +1072,7 @@ public class BillingJobService {
   private Optional<SubscriptionCancellation> effectiveCancellation(
       Subscription subscription, Instant now) {
     return cancellationRepository
-        .findFirstBySubscriptionIdAndRevokedAtIsNullOrderByIdDesc(subscription.getId())
+        .findStanding(subscription.getId())
         .filter(cancellation -> cancellation.isEffective(now));
   }
 

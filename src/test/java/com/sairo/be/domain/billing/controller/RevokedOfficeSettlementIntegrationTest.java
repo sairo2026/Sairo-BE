@@ -142,6 +142,34 @@ class RevokedOfficeSettlementIntegrationTest extends PaymentTestBase {
   }
 
   @Test
+  void 해지한_뒤_다시_결제한_사무소는_옛_해지를_예약으로_보지_않고_정지하고_남은_기간을_접수한다() {
+    Ready ready = active();
+    long paid = paidInvoice(ready);
+    jdbcTemplate.update(
+        "INSERT INTO subscription_cancellation (subscription_id, requested_at, effective_at,"
+            + " cancelled_by_membership_id) VALUES (?, ?, ?, ?)",
+        ready.subscriptionId(),
+        Timestamp.from(daysFromNow(-12)),
+        Timestamp.from(daysFromNow(-12)),
+        ready.owner().membership().getId());
+    jdbcTemplate.update(
+        "INSERT INTO billing_charge_attempt (pg_environment, pg_merchant_id, pg_credential_ref,"
+            + " invoice_id, attempt_no, pg_order_id, idempotency_key, result, attempted_at,"
+            + " resolved_at) VALUES ('TEST', 'sairo-stub', 'sairo-stub-credential', ?, 1, ?,"
+            + " CAST(gen_random_uuid() AS text), 'SUCCESS', ?, ?)",
+        paid,
+        "AGAIN-" + paid,
+        Timestamp.from(daysFromNow(-10)),
+        Timestamp.from(daysFromNow(-10)));
+
+    revoke(ready);
+
+    assertThat(status(ready)).isEqualTo("SUSPENDED");
+    assertReceivedAsOf(paid, revokedAt(ready));
+    assertThat(refunds(ready)).isEqualTo(1);
+  }
+
+  @Test
   void 해지를_예약한_사무소는_정지도_접수도_하지_않고_경보로_두며_재승인하면_구독이_그대로다() {
     Ready ready = active();
     paidInvoice(ready);

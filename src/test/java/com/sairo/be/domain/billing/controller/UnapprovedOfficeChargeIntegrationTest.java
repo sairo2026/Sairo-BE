@@ -674,6 +674,41 @@ class UnapprovedOfficeChargeIntegrationTest extends PaymentTestBase {
   }
 
   @Test
+  void 해지한_뒤_다시_결제한_사무소는_인증이_취소되면_옛_해지로_끝내지도_청구하지도_않는다() {
+    Ready ready = renewalDue(-1);
+    long paid =
+        fixtures
+            .invoice(officeId(ready), ready.subscriptionId(), ready.consentId())
+            .period(daysFromNow(-31), daysFromNow(-1))
+            .insert();
+    jdbcTemplate.update(
+        "INSERT INTO subscription_cancellation (subscription_id, requested_at, effective_at,"
+            + " cancelled_by_membership_id) VALUES (?, ?, ?, ?)",
+        ready.subscriptionId(),
+        Timestamp.from(daysFromNow(-40)),
+        Timestamp.from(daysFromNow(-40)),
+        ready.owner().membership().getId());
+    jdbcTemplate.update(
+        "INSERT INTO billing_charge_attempt (pg_environment, pg_merchant_id, pg_credential_ref,"
+            + " invoice_id, attempt_no, pg_order_id, idempotency_key, result, attempted_at,"
+            + " resolved_at) VALUES ('TEST', 'sairo-stub', 'sairo-stub-credential', ?, 1, ?,"
+            + " CAST(gen_random_uuid() AS text), 'SUCCESS', ?, ?)",
+        paid,
+        "AGAIN-" + paid,
+        Timestamp.from(daysFromNow(-31)),
+        Timestamp.from(daysFromNow(-31)));
+    revoke(ready);
+
+    jobs.runRenewals(Instant.now());
+
+    assertThat(status(ready)).isEqualTo("ACTIVE");
+    assertThat(attempts(ready)).isEqualTo(1);
+    assertThat(invoices(ready)).isEqualTo(1);
+    assertThat(jobRuns("renewal:" + ready.subscriptionId())).isZero();
+    assertThat(paymentGateway.charges()).isEmpty();
+  }
+
+  @Test
   void 신청_기록이_없는_사무소는_그대로_청구하고_내부_시험_사무소는_이_경보의_대상이_아니다() {
     Ready unregistered = activeDue(-1);
     open(unregistered);
