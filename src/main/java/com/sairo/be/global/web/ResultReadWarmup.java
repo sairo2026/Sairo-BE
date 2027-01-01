@@ -11,6 +11,7 @@ import java.time.OffsetDateTime;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -23,6 +24,7 @@ import tools.jackson.databind.ObjectMapper;
 public class ResultReadWarmup {
 
   static final int ROWS = 100;
+  private static final int MAX_QUERY_SECONDS = 10;
   private static final String SELECT =
       """
       SELECT g AS id, '예열 고객 ' || g AS name, 'warmup-' || g AS code,
@@ -74,11 +76,17 @@ public class ResultReadWarmup {
     this.objectMapper = objectMapper;
   }
 
-  void round(int round, int timeoutSeconds) {
+  void round(int round, long deadline) {
     long from = 1L + (long) round * ROWS;
     int rows = round % 3 == 0 ? ROWS : round % 3 == 1 ? 25 : 1;
-    write(read(freshSql(from), from, rows, timeoutSeconds), round);
-    write(read(REPEATED_SQL, from, rows, timeoutSeconds), round);
+    for (String sql : List.of(freshSql(from), REPEATED_SQL)) {
+      long left = deadline - System.nanoTime();
+      if (left <= 0 || Thread.currentThread().isInterrupted()) {
+        return;
+      }
+      int seconds = (int) Math.min(MAX_QUERY_SECONDS, TimeUnit.NANOSECONDS.toSeconds(left) + 1);
+      write(read(sql, from, rows, seconds), round);
+    }
   }
 
   List<Item> read(String sql, long from, int rows, int timeoutSeconds) {
