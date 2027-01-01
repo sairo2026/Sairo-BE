@@ -12,6 +12,8 @@ public interface BillingChargeAttemptRepository extends JpaRepository<BillingCha
 
   Optional<BillingChargeAttempt> findFirstByInvoiceIdOrderByAttemptNoDesc(Long invoiceId);
 
+  int countByInvoiceIdAndFailureReason(Long invoiceId, String failureReason);
+
   Optional<BillingChargeAttempt> findFirstByInvoiceIdAndResultOrderByAttemptNoDesc(
       Long invoiceId, AttemptResult result);
 

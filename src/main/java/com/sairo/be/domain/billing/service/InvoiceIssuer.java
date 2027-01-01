@@ -2,6 +2,7 @@ package com.sairo.be.domain.billing.service;
 
 import com.sairo.be.domain.billing.entity.BillingInvoice;
 import com.sairo.be.domain.billing.entity.BillingInvoice.IssueCommand;
+import com.sairo.be.domain.billing.entity.InvoiceStatus;
 import com.sairo.be.domain.billing.entity.Subscription;
 import com.sairo.be.domain.billing.entity.SubscriptionPurchaseConsent;
 import com.sairo.be.domain.billing.repository.BillingInvoiceRepository;
@@ -14,8 +15,10 @@ import com.sairo.be.domain.billing.repository.UnapprovedOfficeCharges.StoppedSub
 import com.sairo.be.domain.billing.service.PriceScheduleSelector.PriceSelection;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
@@ -32,6 +35,7 @@ public class InvoiceIssuer {
   private final BillingInvoiceRepository invoiceRepository;
   private final BillingQueryRepository queryRepository;
   private final PromotionRepository promotionRepository;
+  private final Clock clock;
 
   public InvoiceIssuer(
       PriceScheduleSelector priceSelector,
@@ -40,7 +44,8 @@ public class InvoiceIssuer {
       ConsentChecker consentChecker,
       BillingInvoiceRepository invoiceRepository,
       BillingQueryRepository queryRepository,
-      PromotionRepository promotionRepository) {
+      PromotionRepository promotionRepository,
+      Clock clock) {
     this.priceSelector = priceSelector;
     this.context = context;
     this.vatCalculator = vatCalculator;
@@ -48,6 +53,7 @@ public class InvoiceIssuer {
     this.invoiceRepository = invoiceRepository;
     this.queryRepository = queryRepository;
     this.promotionRepository = promotionRepository;
+    this.clock = clock;
   }
 
   public boolean flatRateConsentMissing(Subscription subscription) {
@@ -92,7 +98,27 @@ public class InvoiceIssuer {
 
   public boolean launchRenewalInvoiceProofMissing(BillingInvoice invoice) {
     return queryRepository.launchRenewalInvoiceProofMissing(
-        invoice.getOfficeId(), invoice.getBillingPeriodStart(), invoice.getPurchaseConsentId());
+        invoice.getOfficeId(),
+        invoice.getBillingPeriodStart(),
+        invoice.getPurchaseConsentId(),
+        invoice.getCreatedAt());
+  }
+
+  public boolean chargeRefused(Subscription subscription, BillingInvoice invoice) {
+    return consentChecker.chargeRefusal(subscription, invoice).isPresent();
+  }
+
+  public boolean retryRefused(Subscription subscription, Instant now) {
+    return invoiceRepository
+        .findBySubscriptionIdAndStatusIn(
+            subscription.getId(), List.of(InvoiceStatus.UNBILLED, InvoiceStatus.FAILED))
+        .stream()
+        .max(Comparator.comparing(BillingInvoice::getBillingPeriodEnd))
+        .map(invoice -> chargeRefused(subscription, invoice))
+        .orElseGet(
+            () ->
+                queryRepository.hasFlatRateContract(subscription.getOfficeId())
+                    && check(subscription, now).gate() != IssueGate.READY);
   }
 
   boolean subscriptionChargeRouteExists(Subscription subscription) {
@@ -183,7 +209,8 @@ public class InvoiceIssuer {
             amount - vat,
             vat,
             vatCalculator.rateBp(),
-            queryRepository.findPublishedSupplierVersion().orElse(null)));
+            queryRepository.findPublishedSupplierVersion().orElse(null),
+            clock.instant()));
   }
 
   static String flatRatePriceVersion(
@@ -240,7 +267,8 @@ public class InvoiceIssuer {
     }
     if (!queryRepository.flatRatePaidConsentChargeable(consent.get().getId())
         || queryRepository.launchRenewalInvoiceProofMissing(
-            officeId, periodStart, consent.get().getId())
+            officeId, periodStart, consent.get().getId(), null)
+        || consentChecker.changesAgreedBillingDay(subscription, consent.get().getId(), periodStart)
         || promotionRepository
             .conversionBoundary(subscription.getId())
             .filter(boundary -> !consent.get().getRecordedAt().isAfter(boundary))
@@ -264,6 +292,7 @@ public class InvoiceIssuer {
             amount - vat,
             vat,
             terms.vatRateBp(),
-            queryRepository.findPublishedSupplierVersion().orElse(null)));
+            queryRepository.findPublishedSupplierVersion().orElse(null),
+            clock.instant()));
   }
 }

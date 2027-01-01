@@ -693,7 +693,9 @@ public class BillingJobService {
                   invoiceRepository.findBySubscriptionIdAndBillingPeriodStart(
                       subscriptionId, scheduled);
               if (issued.isPresent()
-                  && !(newPaymentMethod && issued.get().getStatus() == InvoiceStatus.UNBILLED)) {
+                  && !(issued.get().getStatus() == InvoiceStatus.UNBILLED
+                      && (newPaymentMethod
+                          || invoiceIssuer.chargeRefused(subscription, issued.get())))) {
                 return ChargeStart.of(resumableInvoiceId(issued.get()));
               }
               Optional<BillingInvoice> invoice =
@@ -731,25 +733,32 @@ public class BillingJobService {
         throw e;
       }
       log.warn("첫 청구를 건너뜁니다. subscriptionId={} reason={}", subscriptionId, e.getErrorCode());
-      if (e.getErrorCode() != ErrorCode.PAYMENT_METHOD_REQUIRED) {
+      if (!chargeRefusedByConsentOrCard(e)) {
         return ChargeRun.NOT_CHARGED;
       }
-      return Boolean.TRUE.equals(
-              transactionTemplate.execute(
-                  status -> {
-                    Subscription subscription = lockedSubscription(subscriptionId);
-                    invoiceIssuer.requireOfficeApprovedForCharge(subscriptionId);
-                    if (subscription.getStatus() != SubscriptionStatus.TRIAL
-                        || !chargeService.requiresNewPaymentMethod(subscription.getOfficeId())) {
-                      return false;
-                    }
-                    logInvoiceNotIssued("첫 청구", subscription);
-                    startPrePayment(subscription, now);
-                    return true;
-                  }))
-          ? ChargeRun.PAYMENT_METHOD_REQUIRED
-          : ChargeRun.NOT_CHARGED;
+      return transactionTemplate.execute(
+          status -> {
+            Subscription subscription = lockedSubscription(subscriptionId);
+            invoiceIssuer.requireOfficeApprovedForCharge(subscriptionId);
+            BillingInvoice invoice = invoiceRepository.findById(start.invoiceId()).orElseThrow();
+            boolean newPaymentMethod =
+                chargeService.requiresNewPaymentMethod(subscription.getOfficeId());
+            if (subscription.getStatus() != SubscriptionStatus.TRIAL
+                || !(newPaymentMethod
+                    || !hasBillingKey(subscription)
+                    || invoiceIssuer.chargeRefused(subscription, invoice))) {
+              return ChargeRun.NOT_CHARGED;
+            }
+            logInvoiceNotIssued("첫 청구", subscription);
+            startPrePayment(subscription, now);
+            return newPaymentMethod ? ChargeRun.PAYMENT_METHOD_REQUIRED : ChargeRun.NOT_CHARGED;
+          });
     }
+  }
+
+  private static boolean chargeRefusedByConsentOrCard(BusinessException e) {
+    return e.getErrorCode() == ErrorCode.PAYMENT_METHOD_REQUIRED
+        || e.getErrorCode() == ErrorCode.CONSENT_TERMS_MISMATCH;
   }
 
   private void startPrePayment(Subscription subscription, Instant now) {
@@ -814,7 +823,8 @@ public class BillingJobService {
                   return ChargeStart.NOT_CHARGED;
                 }
                 if (issued.get().getStatus() == InvoiceStatus.UNBILLED
-                    && invoiceIssuer.flatRateConsentMissing(subscription)) {
+                    && (invoiceIssuer.flatRateConsentMissing(subscription)
+                        || invoiceIssuer.chargeRefused(subscription, issued.get()))) {
                   pastDueWithoutConsent(subscription, periodStart);
                   return ChargeStart.NOT_CHARGED;
                 }
@@ -865,26 +875,35 @@ public class BillingJobService {
         throw e;
       }
       log.warn("갱신 청구를 건너뜁니다. subscriptionId={} reason={}", subscriptionId, e.getErrorCode());
-      if (e.getErrorCode() != ErrorCode.PAYMENT_METHOD_REQUIRED) {
+      if (!chargeRefusedByConsentOrCard(e)) {
         return ChargeRun.NOT_CHARGED;
       }
       return transactionTemplate.execute(
           status -> {
             Subscription subscription = lockedSubscription(subscriptionId);
             invoiceIssuer.requireOfficeApprovedForCharge(subscriptionId);
+            BillingInvoice invoice = invoiceRepository.findById(start.invoiceId()).orElseThrow();
             if (subscription.getStatus() != SubscriptionStatus.ACTIVE
                 || subscription.getCurrentPeriodEnd().isAfter(now)) {
               return ChargeRun.NOT_CHARGED;
             }
-            if (invoiceIssuer.flatRateConsentMissing(subscription)) {
+            if (invoice.isUnpaid() && invoiceIssuer.launchRenewalInvoiceProofMissing(invoice)) {
+              endWithoutRenewalConsent(subscription, subscription.getCurrentPeriodEnd());
+              noticeDispatcher.launchRenewalEnded(subscription.getOfficeId());
+              return ChargeRun.NOT_CHARGED;
+            }
+            if (invoiceIssuer.flatRateConsentMissing(subscription)
+                || invoiceIssuer.chargeRefused(subscription, invoice)) {
               pastDueWithoutConsent(subscription, subscription.getCurrentPeriodEnd());
               return ChargeRun.NOT_CHARGED;
             }
             if (!chargeService.requiresNewPaymentMethod(subscription.getOfficeId())) {
+              if (!hasBillingKey(subscription)) {
+                pastDueWithoutConsent(subscription, subscription.getCurrentPeriodEnd());
+              }
               return ChargeRun.NOT_CHARGED;
             }
-            pastDueForNewPaymentMethod(
-                subscription, invoiceRepository.findById(start.invoiceId()).orElseThrow(), now);
+            pastDueForNewPaymentMethod(subscription, invoice, now);
             return ChargeRun.PAYMENT_METHOD_REQUIRED;
           });
     }
