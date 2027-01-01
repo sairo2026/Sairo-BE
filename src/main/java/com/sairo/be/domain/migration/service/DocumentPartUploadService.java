@@ -144,24 +144,18 @@ public class DocumentPartUploadService implements PartUploads {
             + uploadId
             + "/"
             + UUID.randomUUID();
-    boolean stored = false;
-    try {
+    try (var file = new PendingImportFile(() -> storage.delete(key))) {
       storage.put(key, content, "application/octet-stream");
-      stored =
-          Boolean.TRUE.equals(
-              transaction.execute(
-                  status -> {
-                    uploading(target, uploadId, true);
-                    if (alreadyReceived(uploadId, index, sha256)) {
-                      return false;
-                    }
-                    uploads.insertPart(uploadId, new Part(index, key, sha256), clock.instant());
-                    return true;
-                  }));
-    } finally {
-      if (!stored) {
-        storage.delete(key);
-      }
+      transaction.executeWithoutResult(
+          status -> {
+            file.bind();
+            uploading(target, uploadId, true);
+            if (alreadyReceived(uploadId, index, sha256)) {
+              file.discard();
+              return;
+            }
+            uploads.insertPart(uploadId, new Part(index, key, sha256), clock.instant());
+          });
     }
   }
 

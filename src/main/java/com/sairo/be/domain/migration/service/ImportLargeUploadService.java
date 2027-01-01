@@ -229,29 +229,23 @@ public class ImportLargeUploadService {
     }
     String key =
         "import-batches/" + upload.officeId() + "/uploads/" + uploadId + "/" + UUID.randomUUID();
-    boolean stored = false;
-    try {
+    try (var file = new PendingImportFile(() -> objectStorage.delete(key))) {
       objectStorage.put(key, content, "application/octet-stream");
-      stored =
-          Boolean.TRUE.equals(
-              transaction.execute(
-                  status -> {
-                    gate.require(principal, null);
-                    Upload locked = own(principal, uploadId, true);
-                    requireUploadType(principal, locked);
-                    if (!locked.uploading()) {
-                      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
-                    }
-                    if (alreadyReceived(locked, index, sha256)) {
-                      return false;
-                    }
-                    uploads.insertPart(uploadId, new Part(index, key, sha256), clock.instant());
-                    return true;
-                  }));
-    } finally {
-      if (!stored) {
-        objectStorage.delete(key);
-      }
+      transaction.executeWithoutResult(
+          status -> {
+            file.bind();
+            gate.require(principal, null);
+            Upload locked = own(principal, uploadId, true);
+            requireUploadType(principal, locked);
+            if (!locked.uploading()) {
+              throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+            }
+            if (alreadyReceived(locked, index, sha256)) {
+              file.discard();
+              return;
+            }
+            uploads.insertPart(uploadId, new Part(index, key, sha256), clock.instant());
+          });
     }
   }
 
