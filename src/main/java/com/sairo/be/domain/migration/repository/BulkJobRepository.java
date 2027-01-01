@@ -65,14 +65,16 @@ public class BulkJobRepository {
       long membershipId,
       String role) {}
 
-  public record Item(int itemNo, long targetId, long targetVersion, Long importBatchId) {
+  public record ImportLink(long id, long batchId) {}
+
+  public record Item(int itemNo, long targetId, long targetVersion, ImportLink importLink) {
 
     public Item(int itemNo, long targetId, long targetVersion) {
       this(itemNo, targetId, targetVersion, null);
     }
 
-    public Item importedBy(Long batchId) {
-      return new Item(itemNo, targetId, targetVersion, batchId);
+    public Item importedBy(ImportLink link) {
+      return new Item(itemNo, targetId, targetVersion, link);
     }
   }
 
@@ -286,19 +288,36 @@ public class BulkJobRepository {
         .list();
   }
 
-  public Map<Long, Long> importBatches(long officeId, long jobId) {
-    return jdbc
-        .sql(
-            """
-            SELECT l.target_entity_id, l.batch_id
-              FROM bulk_job_item i
-              JOIN import_record_link l ON l.target_entity_id = i.target_id
-             WHERE i.job_id = :job AND i.result = 'PENDING' AND l.office_id = :office
-               AND l.source_type = 'PROPERTY' AND l.target_entity_type = 'PROPERTY'
-            """)
-        .param("job", jobId)
-        .param("office", officeId)
-        .query((rs, n) -> Map.entry(rs.getLong(1), rs.getLong(2)))
+  public Map<Long, ImportLink> importLinksOfBatch(long officeId, long batchId) {
+    return links(
+        jdbc.sql(
+                """
+                SELECT target_entity_id, id, batch_id
+                  FROM import_record_link
+                 WHERE batch_id = :batch AND office_id = :office
+                   AND source_type = 'PROPERTY' AND target_entity_type = 'PROPERTY'
+                """)
+            .param("batch", batchId)
+            .param("office", officeId));
+  }
+
+  public Map<Long, ImportLink> importLinks(long officeId, long jobId) {
+    return links(
+        jdbc.sql(
+                """
+                SELECT l.target_entity_id, l.id, l.batch_id
+                  FROM bulk_job_item i
+                  JOIN import_record_link l ON l.target_entity_id = i.target_id
+                 WHERE i.job_id = :job AND i.result = 'PENDING' AND l.office_id = :office
+                   AND l.source_type = 'PROPERTY' AND l.target_entity_type = 'PROPERTY'
+                """)
+            .param("job", jobId)
+            .param("office", officeId));
+  }
+
+  private static Map<Long, ImportLink> links(JdbcClient.StatementSpec statement) {
+    return statement
+        .query((rs, n) -> Map.entry(rs.getLong(1), new ImportLink(rs.getLong(2), rs.getLong(3))))
         .list()
         .stream()
         .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue, (first, next) -> first));

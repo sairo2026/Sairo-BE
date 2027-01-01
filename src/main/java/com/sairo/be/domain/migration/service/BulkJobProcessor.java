@@ -97,7 +97,7 @@ public class BulkJobProcessor {
       return owned(
           job,
           token,
-          item.importBatchId(),
+          item,
           () -> {
             requireStillAllowed(job, actor);
             Outcome outcome =
@@ -157,7 +157,7 @@ public class BulkJobProcessor {
       return owned(
           job,
           token,
-          item.importBatchId(),
+          item,
           () -> {
             requireStillAllowed(job, actor);
             repository.record(
@@ -175,8 +175,15 @@ public class BulkJobProcessor {
     }
   }
 
-  private boolean owned(Job job, int token, Long itemBatchId, Runnable action) {
-    Long batchId = job.sourceBatchId() != null ? job.sourceBatchId() : itemBatchId;
+  private static Long importBatchId(Job job, Item item) {
+    if (job.sourceBatchId() != null) {
+      return job.sourceBatchId();
+    }
+    return item == null || item.importLink() == null ? null : item.importLink().batchId();
+  }
+
+  private boolean owned(Job job, int token, Item item, Runnable action) {
+    Long batchId = importBatchId(job, item);
     return Boolean.TRUE.equals(
         transactions.execute(
             tx -> {
@@ -218,8 +225,10 @@ public class BulkJobProcessor {
   }
 
   private boolean cancelledWhileWaiting(Job job, Item item) {
-    return item.importBatchId() != null
-        && repository.importCancelledSince(job.officeId(), item.importBatchId(), job.createdAt());
+    return job.sourceBatchId() == null
+        && item.importLink() != null
+        && repository.importCancelledSince(
+            job.officeId(), item.importLink().batchId(), job.createdAt());
   }
 
   private Outcome perform(Job job, StaffPrincipal actor, Item item) {
@@ -232,12 +241,10 @@ public class BulkJobProcessor {
                 item.targetVersion(),
                 job.managingMembershipId(),
                 job.sourceBatchId() != null);
-        Long importBatchId =
-            job.sourceBatchId() != null ? job.sourceBatchId() : item.importBatchId();
-        if (importBatchId != null && "ACTIVATED".equals(activation.status())) {
-          activations.recordActivation(
+        if (item.importLink() != null && "ACTIVATED".equals(activation.status())) {
+          activations.recordLinkedActivation(
               job.officeId(),
-              importBatchId,
+              item.importLink().id(),
               item.targetId(),
               activation.version(),
               activation.filled(),
