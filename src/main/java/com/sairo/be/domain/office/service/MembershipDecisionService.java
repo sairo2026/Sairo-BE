@@ -18,6 +18,8 @@ import com.sairo.be.domain.office.repository.OfficeMembershipHistoryRepository;
 import com.sairo.be.domain.office.repository.OfficeMembershipHistoryRepository.Actor;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.error.FieldErrorCode;
+import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.port.ContractAssignments;
 import com.sairo.be.global.port.MailSender;
 import com.sairo.be.global.port.MailSender.MailMessage;
@@ -34,6 +36,7 @@ import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.WithdrawnMemberDisplay;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 import java.util.function.UnaryOperator;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
@@ -224,11 +227,11 @@ public class MembershipDecisionService {
             .param("email", request.email().strip())
             .query(Long.class)
             .optional()
-            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+            .orElseThrow(MembershipDecisionService::inviteeNotFound);
     if (internalTestOffice(owner.officeId())
         && (!MembershipRules.isGenericStaff(request.role())
             || !designatedInternalTestStaff(owner.officeId(), targetUserId))) {
-      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+      throw inviteeNotFound();
     }
     advisoryLock.lockForTransaction("membership:user:" + targetUserId);
     Long open =
@@ -267,6 +270,17 @@ public class MembershipDecisionService {
     sendInvitationMail(request.email().strip(), owner.officeId());
     publishInvitation(id, owner.officeId(), targetUserId, role);
     return MembershipMapper.toInvitation(repository.find(id).orElseThrow());
+  }
+
+  private static BusinessException inviteeNotFound() {
+    return BusinessException.withFieldErrors(
+        ErrorCode.RESOURCE_NOT_FOUND,
+        List.of(
+            new FieldErrorItem(
+                "email",
+                FieldErrorCode.INVALID_VALUE,
+                "이 주소로는 초대할 수 없습니다. 상대방이 가입할 때 인증한 이메일인지 확인하거나, "
+                    + "상대방에게 사무소를 검색해 참여를 요청해 달라고 알려 주세요.")));
   }
 
   private boolean internalTestOffice(long officeId) {
