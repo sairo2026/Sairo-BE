@@ -329,8 +329,9 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
 
   @Test
   void 나눠_올리기_종류의_검증은_사진을_더하기_전과_뒤에_모두_통과하고_기본값이_없으면_모두_거부한다() throws Exception {
+    String withoutFunction = "DROP FUNCTION public.sairo_stored_file_in_use(text);";
     String before =
-        "DELETE FROM public.flyway_schema_history WHERE version = '166';"
+        withoutFunction
             + " ALTER TABLE public.import_upload DROP CONSTRAINT import_upload_kind_check,"
             + " ADD CONSTRAINT import_upload_kind_check CHECK"
             + " (kind IN ('IMPORT', 'CONTRACT_DOCUMENT', 'REGISTRATION_EVIDENCE'));";
@@ -340,9 +341,7 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     assertThat(verifiedAfter(145, "SELECT 1")).as("V166 뒤").isTrue();
     assertThat(verifiedAfter(145, before + withoutDefault)).as("V166 전 기본값 없음").isFalse();
     assertThat(verifiedAfter(145, withoutDefault)).as("V166 뒤 기본값 없음").isFalse();
-    assertThat(verifiedAfter(145, "DELETE FROM public.flyway_schema_history WHERE version = '166'"))
-        .as("V166 전인데 사진 종류가 있음")
-        .isFalse();
+    assertThat(verifiedAfter(145, withoutFunction)).as("V166을 되돌렸는데 사진 종류가 남음").isFalse();
   }
 
   private boolean verifiedAfter(int version, String change) throws Exception {
