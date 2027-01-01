@@ -1699,6 +1699,18 @@ public class CustomerReadRepository {
     return roles;
   }
 
+  public RoleFlags findRoles(Collection<Long> memberIds) {
+    return jdbcClient
+        .sql(
+            "SELECT EXISTS (SELECT 1 FROM customer_demand_condition WHERE customer_id IN (:ids) AND"
+                + " deleted_at IS NULL), EXISTS (SELECT 1 FROM property_owner_occupant WHERE"
+                + " customer_id IN (:ids) AND role = 'OWNER'), EXISTS (SELECT 1 FROM"
+                + " property_owner_occupant WHERE customer_id IN (:ids) AND role = 'OCCUPANT')")
+        .param("ids", memberIds)
+        .query((rs, rowNum) -> new RoleFlags(rs.getBoolean(1), rs.getBoolean(2), rs.getBoolean(3)))
+        .single();
+  }
+
   public List<RelatedProperty> findRelatedProperties(Collection<Long> customerIds) {
     List<RelatedProperty> rows = new ArrayList<>();
     rows.addAll(

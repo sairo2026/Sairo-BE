@@ -96,6 +96,44 @@ class CustomerMergeIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
+  void 다른_사무소_고객에_합쳐진_고객의_상세는_제_희망_조건으로_역할을_정하고_그_사무소_상담을_섞지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    long member = owner.membership().getId();
+    long root = createCustomer(cookieOf(owner), "대표 고객", null, member);
+    long foreign = createCustomer(cookieOf(other), "별도 사무소 고객", null, other.membership().getId());
+    consult(root, member, "FIRST_INQUIRY");
+    long own = consult(foreign, other.membership().getId(), "FIRST_INQUIRY");
+    jdbcTemplate.update(
+        "INSERT INTO customer_demand_condition (customer_id, deal_type) VALUES (?, 'JEONSE')",
+        foreign);
+    jdbcTemplate.update(
+        "INSERT INTO customer_merge_log (primary_customer_id, merged_customer_id,"
+            + " executed_by_membership_id) VALUES (?, ?, ?)",
+        root,
+        foreign,
+        member);
+
+    mockMvc
+        .perform(authedGet("/api/customers/" + foreign, cookieOf(other)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.demandConditions.length()").value(1))
+        .andExpect(jsonPath("$.roles.length()").value(1))
+        .andExpect(jsonPath("$.roles[0]").value("DEMAND"))
+        .andExpect(jsonPath("$.consultations.length()").value(1))
+        .andExpect(jsonPath("$.consultations[0].consultationId").value(own));
+    mockMvc
+        .perform(authedGet("/api/customers/" + foreign + "/consultations", cookieOf(other)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(1))
+        .andExpect(jsonPath("$.items[0].consultationId").value(own));
+    mockMvc
+        .perform(authedGet("/api/customers/" + root, cookieOf(owner)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.roles[0]").value("OTHER"));
+  }
+
+  @Test
   void 합쳐진_이름의_목록을_같은_순서와_정확한_건수로_다른_사무소와_분리한다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);

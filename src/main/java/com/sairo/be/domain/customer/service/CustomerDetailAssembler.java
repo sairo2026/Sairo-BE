@@ -43,7 +43,7 @@ public class CustomerDetailAssembler {
     Long mergedInto = merged ? finalId : null;
     List<Long> ids = merged ? List.of() : readRepository.mergedSet(customer.getOfficeId(), id);
     LocalDate today = TimeRules.displayDate(clock.instant());
-    List<String> roles = merged ? List.of() : roles(customer);
+    List<String> roles = merged ? List.of() : rolesOf(readRepository.findRoles(ids));
     boolean deletable = !merged && readRepository.isDeletable(ids);
     List<DemandConditionResponse> conditions = merged ? List.of() : conditions(customer, ids);
     List<CustomerReadRepository.RelatedProperty> related =
@@ -139,14 +139,6 @@ public class CustomerDetailAssembler {
         tasks,
         customer.getOfficeId(),
         customer.getVersion());
-  }
-
-  public List<String> roles(Customer customer) {
-    CustomerReadRepository.RoleFlags flags =
-        readRepository
-            .findRoles(customer.getOfficeId(), List.of(customer.getId()))
-            .get(customer.getId());
-    return rolesOf(flags);
   }
 
   public static List<String> rolesOf(CustomerReadRepository.RoleFlags flags) {
