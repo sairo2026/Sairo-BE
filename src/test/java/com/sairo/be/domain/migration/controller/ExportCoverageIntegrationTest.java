@@ -111,6 +111,7 @@ class ExportCoverageIntegrationTest extends ExportIntegrationTestBase {
           "bulk_job",
           "bulk_job_item",
           "consent_notice_delivery",
+          "contract_checklist_setting",
           "contract_fee_revision",
           "contract_notice_timing",
           "contract_revision",
@@ -261,6 +262,45 @@ class ExportCoverageIntegrationTest extends ExportIntegrationTestBase {
           .hasSize(2)
           .noneMatch(
               line -> line.startsWith(deleted + ",") || line.contains("\"" + deleted + "\""));
+    }
+  }
+
+  @Test
+  void 계약의_퇴거_공과금_신고_확인_기록을_계약과_함께_내보낸다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    for (var staff : List.of(owner, other)) {
+      long office = staff.office().getId();
+      long member = staff.membership().getId();
+      Long property =
+          jdbcTemplate.queryForObject(
+              "INSERT INTO property (office_id, category_id, name) SELECT ?, id, '합성계약매물' FROM"
+                  + " property_category WHERE code = 'APARTMENT' AND office_id IS NULL RETURNING"
+                  + " id",
+              Long.class,
+              office);
+      jdbcTemplate.update(
+          "WITH c AS (INSERT INTO contract (office_id, property_id, deal_type,"
+              + " managing_membership_id, contract_status) VALUES (?, ?, 'SALE', ?, 'DRAFT')"
+              + " RETURNING id, office_id) INSERT INTO contract_checklist_record (contract_id,"
+              + " item_kind, version, office_id, status, recorded_at, recorded_by_membership_id)"
+              + " SELECT c.id, 'MOVE_OUT', v, c.office_id, 'DONE', now(), ? FROM c,"
+              + " generate_series(2, 3) v",
+          office,
+          property,
+          member,
+          member);
+    }
+    grantStepUp(cookie);
+
+    for (String body : List.of(tablesBody("CONTRACT"), "{\"scope\":\"FULL\"}")) {
+      assertThat(
+              csv(unzipExport(createExport(cookie, body)), "contract_checklist_record")
+                  .lines()
+                  .filter(line -> line.contains("MOVE_OUT")))
+          .hasSize(2)
+          .allMatch(line -> line.contains(String.valueOf(owner.membership().getId())));
     }
   }
 
