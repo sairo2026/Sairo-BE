@@ -137,7 +137,8 @@ public class ImportCancelService {
     linkRepository.deleteAll(orphaned);
     linkRepository.flush();
     entityManager.flush();
-    jdbcRepository.markCancelled(batchId, now, removable.size(), notCancelled);
+    jdbcRepository.markCancelled(
+        batchId, clock.instant().truncatedTo(ChronoUnit.MICROS), removable.size(), notCancelled);
     entityManager.refresh(batch);
     return ImportBatchMapper.toCancel(batch, removable.size(), notCancelled);
   }

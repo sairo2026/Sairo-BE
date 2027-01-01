@@ -58,7 +58,8 @@ public class ImportPropertyActivationController {
   @Operation(
       summary = "가져온 매물 1~100건의 보완과 활성화 되돌리기",
       description =
-          "confirm=false로 미리 보고 true로 확정한다. 이 묶음에서 활성화한 뒤 고치거나 쓰지 않은 매물만" + " 채운 값을 비우고 초안으로 돌린다.")
+          "confirm=false로 미리 보고 true로 확정한다. 이 묶음에서 활성화한 뒤 고치거나 쓰지 않은 매물만"
+              + " 채운 값을 비우고 초안으로 돌린다. 설정이 꺼져 있으면 404로 거절한다.")
   @PostMapping("/undo")
   @RequiresAccess(AccessPermission.STAFF)
   public Result undo(

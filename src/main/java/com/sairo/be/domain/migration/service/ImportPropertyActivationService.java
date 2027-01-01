@@ -24,6 +24,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -63,6 +64,7 @@ public class ImportPropertyActivationService {
   private final OfficeConsentRestriction consent;
   private final OfficeWriteRestriction writeRestriction;
   private final TransactionTemplate transactions;
+  private final boolean undoEnabled;
 
   public ImportPropertyActivationService(
       ImportGuard guard,
@@ -73,7 +75,8 @@ public class ImportPropertyActivationService {
       OfficeMembershipLock officeLock,
       OfficeConsentRestriction consent,
       OfficeWriteRestriction writeRestriction,
-      PlatformTransactionManager manager) {
+      PlatformTransactionManager manager,
+      @Value("${sairo.import.activation-undo-enabled:false}") boolean undoEnabled) {
     this.guard = guard;
     this.properties = properties;
     this.commands = commands;
@@ -82,6 +85,7 @@ public class ImportPropertyActivationService {
     this.officeLock = officeLock;
     this.consent = consent;
     this.writeRestriction = writeRestriction;
+    this.undoEnabled = undoEnabled;
     this.transactions = new TransactionTemplate(manager);
     this.transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
   }
@@ -99,11 +103,15 @@ public class ImportPropertyActivationService {
     var counts = repository.counts(office, batchId);
     long total = counts.active() + counts.drafts();
     List<Row> rows = repository.list(office, principal.membershipId(), batchId, page);
-    Set<Long> inUse =
-        imported.referenced(
-            office, rows.stream().filter(Row::undoable).map(Row::propertyId).toList());
     boolean undoBlocked =
-        writeRestriction.businessDataWriteBlocked(office) || guard.managedBySupport(batchId);
+        !undoEnabled
+            || writeRestriction.businessDataWriteBlocked(office)
+            || guard.managedBySupport(batchId);
+    Set<Long> inUse =
+        undoBlocked
+            ? Set.of()
+            : imported.referenced(
+                office, rows.stream().filter(Row::undoable).map(Row::propertyId).toList());
     return new Page(
         properties.approvedOwner(office),
         counts.active(),
@@ -143,6 +151,9 @@ public class ImportPropertyActivationService {
   }
 
   public Result undo(StaffPrincipal principal, long batchId, JsonNode body) {
+    if (!undoEnabled) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
+    }
     validate(body, UNDO_FIELDS);
     long office = principal.officeId();
     guard.requirePermission(principal, batchId);
