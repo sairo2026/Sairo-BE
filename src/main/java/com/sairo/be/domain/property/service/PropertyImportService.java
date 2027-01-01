@@ -1,6 +1,7 @@
 package com.sairo.be.domain.property.service;
 
 import com.sairo.be.domain.property.entity.DealType;
+import com.sairo.be.domain.property.entity.Property;
 import com.sairo.be.domain.property.repository.PropertyArchiveRepository;
 import com.sairo.be.domain.property.repository.PropertyImportRepository;
 import com.sairo.be.global.error.BusinessException;
@@ -113,6 +114,35 @@ public class PropertyImportService {
   @Transactional
   public ImportedRecordState inspect(long officeId, long propertyId, Long importedOfferId) {
     return importRepository.inspect(officeId, propertyId, importedOfferId);
+  }
+
+  @Transactional
+  public PropertyCommandService.Activation undoActivation(
+      StaffPrincipal principal,
+      long propertyId,
+      long version,
+      Long activatedVersion,
+      List<String> filled,
+      boolean confirm) {
+    Property property = guard.lockProperty(principal.officeId(), propertyId);
+    guard.requireNotArchived(property);
+    Long current = property.getVersion();
+    String blocked = null;
+    if (!property.isActive()) {
+      blocked = "ALREADY_DRAFT";
+    } else if (activatedVersion == null) {
+      blocked = "NOT_ACTIVATED_HERE";
+    } else if (current != version) {
+      blocked = "VERSION_CONFLICT";
+    } else if (!current.equals(activatedVersion)) {
+      blocked = "FOLLOW_UP_EDIT";
+    } else if (archiveRepository.hasReferences(propertyId)) {
+      blocked = "IN_USE";
+    }
+    if (blocked != null || !confirm) {
+      return new PropertyCommandService.Activation(blocked == null ? "READY" : blocked, current);
+    }
+    return commandService.undoImportedActivation(principal, property, filled);
   }
 
   @Transactional

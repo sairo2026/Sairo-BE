@@ -17,6 +17,8 @@ import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -272,7 +274,7 @@ class ImportPropertyActivationIntegrationTest extends ImportIntegrationTestBase 
     long batch = readyPropertyBatch(cookie, rows);
     executeBatch(cookie, batch);
     String url = activationUrl(batch);
-    var selected = new java.util.ArrayList<String>();
+    var selected = new ArrayList<String>();
     for (int page = 0; page < 2; page++) {
       JsonNode list =
           AuthFlowSupport.json(
@@ -341,6 +343,224 @@ class ImportPropertyActivationIntegrationTest extends ImportIntegrationTestBase 
                 cookie))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.totalElements").value(50));
+
+    assertThat(editedFields(owner.office().getId()))
+        .hasSize(50)
+        .containsOnly("address,registrationStage");
+    var activated = new ArrayList<String>();
+    for (int page = 0; page < 2; page++) {
+      for (JsonNode item : activationPage(cookie, batch, page).get("items")) {
+        assertThat(item.get("undoable").booleanValue()).isTrue();
+        activated.add(
+            undoItem(item.get("propertyId").longValue(), item.get("version").longValue()));
+      }
+    }
+    assertThat(statuses(undo(cookie, batch, false, activated))).hasSize(50).containsOnly("READY");
+    assertThat(activationPage(cookie, batch, 0).get("activeCount").asInt()).isEqualTo(50);
+    assertThat(statuses(undo(cookie, batch, true, activated))).hasSize(50).containsOnly("RESTORED");
+    assertThat(statuses(undo(cookie, batch, true, activated)))
+        .hasSize(50)
+        .containsOnly("ALREADY_DRAFT");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM property WHERE office_id=? AND address IS NULL AND"
+                    + " registration_stage='DRAFT' AND managing_membership_id=?",
+                Long.class,
+                owner.office().getId(),
+                owner.membership().getId()))
+        .isEqualTo(50L);
+    assertThat(editedFields(owner.office().getId())).hasSize(100);
+  }
+
+  @Test
+  void 되돌리기는_채운_뒤_고치거나_연결한_매물을_건드리지_않고_다시_채울_수_있다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long batch =
+        readyPropertyBatch(
+            cookie, "U-1,되돌림,,,,,,", "U-2,고친매물,,,,,,", "U-3,연결매물,,,,,,", "U-4,원래주소,가상로 400,,,,,");
+    executeBatch(cookie, batch);
+    JsonNode items = activationPage(cookie, batch, 0).get("items");
+    List<String> fills = new ArrayList<>();
+    List<Long> ids = new ArrayList<>();
+    for (JsonNode item : items) {
+      long id = item.get("propertyId").longValue();
+      ids.add(id);
+      if (item.get("registrationStage").asString().equals("DRAFT")) {
+        fills.add(fillItem(id, item.get("version").longValue(), "가상로 " + id, null));
+      } else {
+        assertThat(item.get("undoable").booleanValue()).isFalse();
+      }
+    }
+    assertThat(statuses(activate(cookie, batch, true, fills))).hasSize(3).containsOnly("ACTIVATED");
+    long edited = ids.get(1);
+    mockMvc
+        .perform(
+            jsonPatchAs(
+                "/api/properties/" + edited,
+                "{\"memo\":\"합성 메모\"}",
+                cookie,
+                propertyVersion(edited)))
+        .andExpect(status().isOk());
+    long customer = createCustomer(cookie, "합성관심", null, owner.membership().getId());
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/customers/" + customer + "/property-interests",
+                "{\"propertyId\":" + ids.get(2) + ",\"startDate\":\"2026-09-05\"}",
+                cookie))
+        .andExpect(status().isCreated());
+    List<String> undo = ids.stream().map(id -> undoItem(id, propertyVersion(id))).toList();
+
+    for (boolean confirm : new boolean[] {false, true}) {
+      assertThat(statuses(undo(cookie, batch, confirm, undo)))
+          .containsExactly(
+              confirm ? "RESTORED" : "READY", "FOLLOW_UP_EDIT", "IN_USE", "NOT_ACTIVATED_HERE");
+    }
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT registration_stage || ':' || (address IS NULL) FROM property"
+                    + " WHERE office_id = ? ORDER BY id",
+                String.class,
+                owner.office().getId()))
+        .containsExactly("DRAFT:true", "ACTIVE:false", "ACTIVE:false", "ACTIVE:false");
+
+    long restored = ids.getFirst();
+    long stale = propertyVersion(restored);
+    String refill = fillItem(restored, stale, "가상로 다시", null);
+    assertThat(statuses(activate(cookie, batch, true, List.of(refill))))
+        .containsExactly("ACTIVATED");
+    assertThat(statuses(undo(cookie, batch, true, List.of(undoItem(restored, stale)))))
+        .containsExactly("VERSION_CONFLICT");
+    assertThat(
+            statuses(
+                undo(cookie, batch, true, List.of(undoItem(restored, propertyVersion(restored))))))
+        .containsExactly("RESTORED");
+  }
+
+  @Test
+  void 고른_매물끼리_주소가_같으면_미리보기에서_알리고_사유를_보내면_채우고_되돌린다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long batch =
+        readyPropertyBatch(cookie, "D-1,가,,101호,,,,", "D-2,나,,101호,,,,", "D-3,다,,102호,,,,");
+    executeBatch(cookie, batch);
+    List<String> same = new ArrayList<>();
+    List<String> explained = new ArrayList<>();
+    for (JsonNode item : activationPage(cookie, batch, 0).get("items")) {
+      long id = item.get("propertyId").longValue();
+      long version = item.get("version").longValue();
+      same.add(fillItem(id, version, "가상로 7", null));
+      explained.add(fillItem(id, version, "가상로  7", "같은 호실 별도 접수"));
+    }
+
+    JsonNode preview = activate(cookie, batch, false, same);
+    assertThat(statuses(preview)).containsExactly("READY", "INVALID_REQUEST", "READY");
+    assertThat(preview.get("items").get(1).get("reason").asString()).isEqualTo("DUPLICATE_ADDRESS");
+    assertThat(statuses(activate(cookie, batch, false, explained))).containsOnly("READY");
+    assertThat(statuses(activate(cookie, batch, true, explained))).containsOnly("ACTIVATED");
+    List<String> undo = new ArrayList<>();
+    for (JsonNode item : activationPage(cookie, batch, 0).get("items")) {
+      undo.add(undoItem(item.get("propertyId").longValue(), item.get("version").longValue()));
+    }
+    assertThat(statuses(undo(cookie, batch, true, undo))).containsOnly("RESTORED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM property WHERE office_id = ? AND address IS NULL"
+                    + " AND address_detail IS NOT NULL AND duplicate_override_reason IS NULL",
+                Long.class,
+                owner.office().getId()))
+        .isEqualTo(3L);
+  }
+
+  @Test
+  void 되돌리기도_다른_사무소와_권한을_잃은_직원에게는_열리지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie boss = cookieOf(owner);
+    Cookie member = cookieOf(agent);
+    long batch = readyPropertyBatch(member, "O-1,권한확인,,,,,,");
+    executeBatch(member, batch);
+    JsonNode item = activationPage(member, batch, 0).get("items").get(0);
+    long id = item.get("propertyId").longValue();
+    activate(
+        member, batch, true, List.of(fillItem(id, item.get("version").longValue(), "가상로 9", null)));
+    String body = body(true, List.of(undoItem(id, propertyVersion(id))));
+    String url = activationUrl(batch) + "/undo";
+
+    assertError(
+        mockMvc.perform(jsonPostAs(url, body, cookieOf(newStaff(OfficeMembershipRole.OWNER)))),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(
+        mockMvc.perform(jsonPostAs(url, body.replace("}]}", ",\"address\":\"가\"}]}"), member)),
+        ErrorCode.INVALID_REQUEST);
+    mockMvc
+        .perform(
+            jsonPutAs(
+                "/api/import-permissions/" + agent.membership().getId(),
+                "{\"allowed\":false}",
+                boss,
+                null))
+        .andExpect(status().isOk());
+    assertError(mockMvc.perform(jsonPostAs(url, body, member)), ErrorCode.FORBIDDEN);
+    assertThat(activationPage(boss, batch, 0).get("activeCount").asInt()).isEqualTo(1);
+  }
+
+  private static String undoItem(long id, long version) {
+    return "{\"propertyId\":" + id + ",\"version\":" + version + "}";
+  }
+
+  private static String fillItem(long id, long version, String address, String reason) {
+    return "{\"propertyId\":"
+        + id
+        + ",\"version\":"
+        + version
+        + ",\"address\":\""
+        + address
+        + "\""
+        + (reason == null ? "" : ",\"duplicateOverrideReason\":\"" + reason + "\"")
+        + "}";
+  }
+
+  private static String body(boolean confirm, List<String> items) {
+    return "{\"confirm\":" + confirm + ",\"items\":[" + String.join(",", items) + "]}";
+  }
+
+  private JsonNode activate(Cookie cookie, long batch, boolean confirm, List<String> items)
+      throws Exception {
+    return send(activationUrl(batch), cookie, body(confirm, items));
+  }
+
+  private JsonNode undo(Cookie cookie, long batch, boolean confirm, List<String> items)
+      throws Exception {
+    return send(activationUrl(batch) + "/undo", cookie, body(confirm, items));
+  }
+
+  private JsonNode send(String url, Cookie cookie, String body) throws Exception {
+    return AuthFlowSupport.json(
+        mockMvc.perform(jsonPostAs(url, body, cookie)).andExpect(status().isOk()).andReturn());
+  }
+
+  private JsonNode activationPage(Cookie cookie, long batch, int page) throws Exception {
+    return AuthFlowSupport.json(
+        mockMvc
+            .perform(authedGet(activationUrl(batch) + "?page=" + page, cookie))
+            .andExpect(status().isOk())
+            .andReturn());
+  }
+
+  private static List<String> statuses(JsonNode result) {
+    List<String> statuses = new ArrayList<>();
+    result.get("items").forEach(item -> statuses.add(item.get("status").asString()));
+    return statuses;
+  }
+
+  private List<String> editedFields(long office) {
+    return jdbcTemplate.queryForList(
+        "SELECT array_to_string(changed_fields, ',') FROM work_edit_event"
+            + " WHERE office_id = ? AND target_type = 'PROPERTY' ORDER BY id",
+        String.class,
+        office);
   }
 
   @Test

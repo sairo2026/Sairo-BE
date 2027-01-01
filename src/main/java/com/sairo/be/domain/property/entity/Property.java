@@ -204,6 +204,10 @@ public class Property {
     this.registrationStage = RegistrationStage.ACTIVE;
   }
 
+  public void returnToDraft() {
+    this.registrationStage = RegistrationStage.DRAFT;
+  }
+
   public void archive(Instant at) {
     this.deletedAt = at;
   }
