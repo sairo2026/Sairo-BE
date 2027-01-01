@@ -211,7 +211,7 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
 
   @Test
   void 배포_검증은_이름이_같아도_내용이_다른_제약과_트리거를_거부한다() throws Exception {
-    for (int version : List.of(145, 146, 147, 149, 166)) {
+    for (int version : List.of(145, 146, 147, 149, 166, 167)) {
       assertThat(verifiedAfter(version, "SELECT 1")).as("V" + version).isTrue();
     }
     for (var target :
@@ -238,7 +238,9 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
             List.of("146", "work_edit_event", "work_edit_event_target_type_check", "true"),
             List.of("146", "work_edit_event", "work_edit_event_target_id_check", "true"),
             List.of("146", "work_edit_event", "work_edit_event_version_check", "true"),
-            List.of("146", "work_edit_event", "ck_work_edit_fields", "true"))) {
+            List.of("146", "work_edit_event", "ck_work_edit_fields", "true"),
+            List.of("167", "demand_match_exclusion", "demand_match_exclusion_reason_check", "true"),
+            List.of("167", "demand_match_exclusion", "demand_match_exclusion_check", "true"))) {
       int version = Integer.parseInt(target.get(0));
       String name = target.get(2);
       String replace =

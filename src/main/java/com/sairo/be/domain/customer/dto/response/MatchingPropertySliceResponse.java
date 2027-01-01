@@ -25,5 +25,7 @@ public record MatchingPropertySliceResponse(
       @Schema(nullable = true) LocalDate moveInDate,
       boolean moveInNegotiable,
       @Schema(nullable = true) PropertyListItemResponse.CoverPhoto coverPhoto,
-      List<DemandMatchReason> reasons) {}
+      List<DemandMatchReason> reasons,
+      boolean excluded,
+      @Schema(nullable = true) DemandMatchExclusionResponses.Exclusion exclusion) {}
 }
