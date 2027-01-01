@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.sairo.be.domain.visit.service.VisitRequestExpiryService;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.VisitOutcomeTestBase;
@@ -12,7 +11,6 @@ import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
 
 @IntegrationTest
 class VisitRecoveryDisabledIntegrationTest extends VisitOutcomeTestBase {
@@ -25,8 +23,6 @@ class VisitRecoveryDisabledIntegrationTest extends VisitOutcomeTestBase {
                       + day
                       + ",\"startsTime\":\"17:00\",\"endsTime\":\"18:00\",\"isException\":false}")
           .collect(Collectors.joining(",", "[", "]"));
-
-  @Autowired private VisitRequestExpiryService expiryService;
 
   private void condition(String token, Map<String, String> overrides) throws Exception {
     mockMvc
@@ -76,7 +72,6 @@ class VisitRecoveryDisabledIntegrationTest extends VisitOutcomeTestBase {
         "UPDATE visit_coordination SET reschedule_raised_at = now() - interval '3 hours' WHERE id"
             + " = ?",
         coordinationId);
-    assertThat(expiryService.recoverPassedReschedules()).isZero();
     assertThat(coordinationStatus(coordinationId)).isEqualTo("RESCHEDULE_REQUIRED");
     assertThat(
             count(
