@@ -317,7 +317,9 @@ public class BillingController {
   @Operation(
       summary = "확인한 미납 청구서 재결제",
       description =
-          "대표가 확인한 미납 청구서 한 건과 부가세 포함 금액(원)이 일치할 때만 결제한다. 대상이 달라지면 409를 반환하고 새 청구서를 만들지 않는다.")
+          "대표가 확인한 미납 청구서 한 건과 부가세 포함 금액(원), 이용 시작일이 일치할 때만 결제한다. 청구서를 새로 발행해야 하면 시작일(startsOn)이"
+              + " 꼭 있어야 하고 새 금액과 시작일이 같을 때만 발행해 결제한다. 금액이나 시작일이 다르면 아무것도 바꾸지 않고 409 QUOTE_SUPERSEDED,"
+              + " 대상이 달라지면 409 INVALID_TRANSITION을 반환한다.")
   @PostMapping("/subscriptions/retry-payment/confirmed")
   @RequiresAccess(AccessPermission.OWNER)
   public SubscriptionStateResponse confirmedRetry(

@@ -113,30 +113,38 @@ public class InvoiceIssuer {
     return consentChecker.chargeRefusal(subscription, invoice).isPresent();
   }
 
-  public record RetryPeriod(Instant startsAt, Instant endsAt) {}
+  public record RetryPeriod(Instant startsAt, Instant endsAt, long amount) {}
 
-  public RetryPeriod retryPeriod(Subscription subscription, Instant now) {
+  public Optional<RetryPeriod> retryPeriod(Subscription subscription, Instant now) {
     return newestUnpaid(subscription, now)
         .map(
             invoice ->
-                new RetryPeriod(invoice.getBillingPeriodStart(), invoice.getBillingPeriodEnd()))
-        .orElseGet(
-            () -> {
-              Instant endsAt = BillingPeriods.boundary(now, 1);
-              return new RetryPeriod(
-                  now,
-                  consentChecker
-                      .latest(subscription.getId())
-                      .map(
-                          consent ->
-                              consentChecker.periodEnd(subscription, consent.getId(), now, endsAt))
-                      .orElse(endsAt));
-            });
+                new RetryPeriod(
+                    invoice.getBillingPeriodStart(),
+                    invoice.getBillingPeriodEnd(),
+                    invoice.getAmount()))
+        .or(
+            () ->
+                Optional.ofNullable(
+                        check(subscription, now, BillingPeriods.boundary(now, 1)).command())
+                    .map(
+                        command ->
+                            new RetryPeriod(
+                                command.periodStart(), command.periodEnd(), command.amount())));
   }
 
   boolean isReplaced(Subscription subscription, BillingInvoice invoice, Instant now) {
     return isExpiredFirstAfterTrial(subscription, invoice, now)
         || consentChecker.replacedOnTheAgreedBillingDay(subscription, invoice, now);
+  }
+
+  public boolean hasUnpaidInvoice(Subscription subscription) {
+    return !unpaid(subscription).isEmpty();
+  }
+
+  public boolean hasReplacedInvoice(Subscription subscription, Instant now) {
+    return unpaid(subscription).stream()
+        .anyMatch(invoice -> isReplaced(subscription, invoice, now));
   }
 
   private static boolean isExpiredFirstAfterTrial(
@@ -148,12 +156,14 @@ public class InvoiceIssuer {
   }
 
   private Optional<BillingInvoice> newestUnpaid(Subscription subscription, Instant now) {
-    return invoiceRepository
-        .findBySubscriptionIdAndStatusIn(
-            subscription.getId(), List.of(InvoiceStatus.UNBILLED, InvoiceStatus.FAILED))
-        .stream()
+    return unpaid(subscription).stream()
         .filter(invoice -> !isReplaced(subscription, invoice, now))
         .max(Comparator.comparing(BillingInvoice::getBillingPeriodEnd));
+  }
+
+  private List<BillingInvoice> unpaid(Subscription subscription) {
+    return invoiceRepository.findBySubscriptionIdAndStatusIn(
+        subscription.getId(), List.of(InvoiceStatus.UNBILLED, InvoiceStatus.FAILED));
   }
 
   public boolean retryRefused(Subscription subscription, Instant now) {
@@ -270,8 +280,12 @@ public class InvoiceIssuer {
 
   /** 청구서를 만들 때와 같은 판정을 부작용 없이 돌린다. 사전 안내가 실제 청구 가능 여부를 같은 기준으로 가른다. */
   public IssueCheck check(Subscription subscription, Instant periodStart) {
+    return check(subscription, periodStart, periodStart);
+  }
+
+  private IssueCheck check(Subscription subscription, Instant periodStart, Instant periodEnd) {
     try {
-      return prepare(subscription, periodStart, periodStart, periodStart);
+      return prepare(subscription, periodStart, periodEnd, periodStart);
     } catch (BusinessException e) {
       return IssueCheck.blocked();
     }

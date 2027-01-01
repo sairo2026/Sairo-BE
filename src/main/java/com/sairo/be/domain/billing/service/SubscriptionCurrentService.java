@@ -211,7 +211,9 @@ public class SubscriptionCurrentService {
     Optional<LatestInvoiceRow> latest = queryRepository.findLatestInvoice(officeId);
     List<Long> onHold =
         heldOrders.invoicesBlockingPayment(
-            subscription.getId(), !pastDue && status != SubscriptionStatus.ACTIVE);
+            subscription.getId(),
+            (!pastDue && status != SubscriptionStatus.ACTIVE)
+                || invoiceIssuer.hasReplacedInvoice(subscription, now));
     boolean validConsent =
         hasPrice
             && hasValidConsent(subscription, consentAmount)
@@ -221,6 +223,7 @@ public class SubscriptionCurrentService {
     boolean canRetryPayment =
         retryTarget
             && !refundClosed
+            && invoiceIssuer.hasUnpaidInvoice(subscription)
             && onHold.isEmpty()
             && !queryRepository.hasInProgressInvoice(officeId);
     ErrorCode blockedReason = billingKeyService.registrationBlockedReason(officeId);
@@ -281,11 +284,16 @@ public class SubscriptionCurrentService {
 
   private SubscriptionCurrentResponse.RetryPeriod retryPeriod(
       Subscription subscription, Instant now) {
-    InvoiceIssuer.RetryPeriod period = invoiceIssuer.retryPeriod(subscription, now);
-    return new SubscriptionCurrentResponse.RetryPeriod(
-        toDisplayOffset(period.startsAt()),
-        toDisplayOffset(period.endsAt()),
-        toDisplayOffset(period.endsAt()));
+    return invoiceIssuer
+        .retryPeriod(subscription, now)
+        .map(
+            period ->
+                new SubscriptionCurrentResponse.RetryPeriod(
+                    toDisplayOffset(period.startsAt()),
+                    toDisplayOffset(period.endsAt()),
+                    toDisplayOffset(period.endsAt()),
+                    period.amount()))
+        .orElse(null);
   }
 
   private static SubscriptionCurrentResponse.LatestInvoice latestInvoice(

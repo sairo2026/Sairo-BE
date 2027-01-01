@@ -20,6 +20,7 @@ import com.sairo.be.domain.auth.service.AccessContextService;
 import com.sairo.be.domain.auth.service.AccessJudgement;
 import com.sairo.be.domain.billing.dto.WithdrawalOriginals.RetentionClass;
 import com.sairo.be.domain.billing.dto.WithdrawalOriginals.Source;
+import com.sairo.be.domain.billing.dto.request.ConfirmedRetryRequest;
 import com.sairo.be.domain.billing.dto.request.FirstPaymentRequest;
 import com.sairo.be.domain.billing.dto.request.RefundRequestCreateRequest;
 import com.sairo.be.domain.billing.dto.request.SubscriptionPurchaseConsentRequest;
@@ -103,6 +104,7 @@ import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
@@ -1808,7 +1810,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
 
     Instant restartedAt = Instant.parse(lastDay + "T00:10:00+09:00");
     offsetClock.advanceTo(restartedAt);
-    assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isTrue();
+    assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isFalse();
     directPayment.retryPayment(principal);
 
     assertThat(paymentGateway.charges()).hasSize(2);
@@ -1862,6 +1864,12 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
 
       assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isFalse();
       assertBusiness(() -> directPayment.retryPayment(principal), ErrorCode.PAYMENT_VERIFYING);
+      assertBusiness(
+          () ->
+              directPayment.confirmedRetry(
+                  principal,
+                  new ConfirmedRetryRequest(expired, 39_000, LocalDate.parse("2029-03-28"))),
+          ErrorCode.PAYMENT_VERIFYING);
 
       assertThat(count("SELECT max(id) FROM billing_invoice")).isEqualTo(expired);
       assertThat(paymentGateway.charges()).hasSize(charged);
@@ -1924,12 +1932,27 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     restoreCard(office, card, declinedAt);
     long agreed = latestPurchaseConsent(office);
     long invoice =
-        new BillingFixtures(jdbcTemplate)
-            .invoice(office.officeId(), office.subscriptionId(), agreed)
-            .amount(paymentGateway.charges().getLast().amount())
-            .status("FAILED")
-            .period(declinedAt, BillingPeriods.boundary(declinedAt, 1))
-            .insert();
+        jdbcTemplate.queryForObject(
+            """
+            INSERT INTO billing_invoice
+                (office_id, invoice_kind, subscription_id, billing_period_start, billing_period_end,
+                 amount, member_count_snapshot, unit_price_snapshot, vat_included_amount,
+                 price_version, consent_version, consent_amount_limit, consented_at,
+                 purchase_consent_id, status, due_at, supply_amount, vat_amount,
+                 vat_rate_bp_snapshot, supplier_info_version)
+            SELECT office_id, invoice_kind, subscription_id, ?, ?, amount, member_count_snapshot,
+                   unit_price_snapshot, vat_included_amount, price_version, consent_version,
+                   consent_amount_limit, consented_at, purchase_consent_id, 'FAILED', ?,
+                   supply_amount, vat_amount, vat_rate_bp_snapshot, supplier_info_version
+              FROM billing_invoice
+             WHERE purchase_consent_id = ? AND status = 'PAID'
+            RETURNING id
+            """,
+            Long.class,
+            Timestamp.from(declinedAt),
+            Timestamp.from(BillingPeriods.boundary(declinedAt, 1)),
+            Timestamp.from(declinedAt),
+            agreed);
     jdbcTemplate.update(
         "INSERT INTO billing_charge_attempt (pg_environment, pg_merchant_id, pg_credential_ref,"
             + " invoice_id, attempt_no, idempotency_key, pg_order_id, attempted_at, result,"
@@ -1966,8 +1989,13 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     billingJob.runRetries(offsetClock.instant());
     assertThat(paymentGateway.charges()).hasSize(charged);
 
-    assertThat(subscriptionCurrent.current(principal).canRetryPayment()).isTrue();
-    directPayment.retryPayment(principal);
+    var shown = subscriptionCurrent.current(principal);
+    assertThat(shown.canRetryPayment()).isTrue();
+    assertThat(shown.latestInvoice().invoiceId()).isEqualTo(invoice);
+    directPayment.confirmedRetry(
+        principal,
+        new ConfirmedRetryRequest(
+            invoice, shown.retryPeriod().amount(), shown.retryPeriod().startsAt().toLocalDate()));
 
     assertThat(paymentGateway.charges()).hasSize(charged + 1);
     assertThat(
@@ -2290,7 +2318,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
   }
 
   @Test
-  void payingWithoutAnInvoiceOnAnotherDayAsksForANewConsentAndKeepsTheShownPeriod()
+  void payingWithoutAnInvoiceOnAnotherDayAsksForANewConsentAndIsNotOfferedOnTheScreen()
       throws Exception {
     seedPolicy(
         databaseNow().minus(1, ChronoUnit.DAYS), Instant.parse("2029-01-01T00:00:00Z"), null);
@@ -2329,15 +2357,16 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
     assertThat(latestPurchaseConsent(office)).isGreaterThan(agreed);
 
     var shown = subscriptionCurrent.current(principal);
-    assertThat(shown.canRetryPayment()).isTrue();
+    assertThat(shown.canRetryPayment()).isFalse();
+    assertThat(shown.retryPeriod()).isNull();
     assertThat(shown.readiness().retryBlockedReason()).isNull();
+    Instant paidAt = offsetClock.instant();
     directPayment.retryPayment(principal);
     assertThat(paymentGateway.charges()).hasSize(3);
     Instant paidThrough = currentPeriodEnd(office.subscriptionId());
     ZoneId seoul = ZoneId.of("Asia/Seoul");
-    assertThat(shown.retryPeriod().endsAt().toInstant().atZone(seoul).toLocalDate())
-        .isEqualTo(paidThrough.atZone(seoul).toLocalDate());
-    assertThat(shown.retryPeriod().nextChargeAt()).isEqualTo(shown.retryPeriod().endsAt());
+    assertThat(paidThrough.atZone(seoul).toLocalDate())
+        .isEqualTo(BillingPeriods.boundary(paidAt, 1).atZone(seoul).toLocalDate());
     offsetClock.advanceTo(paidThrough.plusSeconds(30));
     billingJob.runRenewals(offsetClock.instant());
     assertThat(paymentGateway.charges()).hasSize(4);
@@ -2371,7 +2400,7 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
 
     offsetClock.advanceTo(freeEnd.plusSeconds(60));
     var sameDay = subscriptionCurrent.current(principal);
-    assertThat(sameDay.canRetryPayment()).isTrue();
+    assertThat(sameDay.canRetryPayment()).isFalse();
     assertThat(sameDay.readiness().retryBlockedReason()).isNull();
 
     offsetClock.advanceTo(freeEnd.plus(1, ChronoUnit.DAYS));

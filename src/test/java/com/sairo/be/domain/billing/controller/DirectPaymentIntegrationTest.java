@@ -13,10 +13,12 @@ import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.PaymentGateway.ChargeCommand;
 import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
+import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -137,6 +139,7 @@ class DirectPaymentIntegrationTest extends PaymentTestBase {
     long expired =
         fixtures
             .invoice(ready.owner().office().getId(), ready.subscriptionId(), ready.consentId())
+            .amount(35_000)
             .status("FAILED")
             .period(trialEnd, daysFromNow(-1))
             .insert();
@@ -144,6 +147,8 @@ class DirectPaymentIntegrationTest extends PaymentTestBase {
     mockMvc
         .perform(getRequest(CURRENT).apply(cookieOf(ready.owner())))
         .andExpect(jsonPath("$.canRetryPayment").value(true))
+        .andExpect(jsonPath("$.outstandingAmount").value(35_000))
+        .andExpect(jsonPath("$.retryPeriod.amount").value(39_900))
         .andExpect(jsonPath("$.retryPeriod.endsAt").value(greaterThan(daysFromNow(20).toString())));
     mockMvc
         .perform(postRequest(RETRY, "").apply(cookieOf(ready.owner())))
@@ -359,7 +364,9 @@ class DirectPaymentIntegrationTest extends PaymentTestBase {
     for (String json :
         List.of(
             "{\"invoiceId\":" + id + ".9,\"amount\":39900}",
-            "{\"invoiceId\":" + id + ",\"amount\":39900.5}")) {
+            "{\"invoiceId\":" + id + ",\"amount\":39900.5}",
+            "{\"invoiceId\":" + id + ",\"amount\":39900,\"startsOn\":\"2027-02-30\"}",
+            "{\"invoiceId\":" + id + ",\"amount\":39900,\"startsOn\":20270228}")) {
       mockMvc
           .perform(postRequest(RETRY + "/confirmed", json).apply(cookieOf(ready.owner())))
           .andExpect(status().isBadRequest());
@@ -475,10 +482,18 @@ class DirectPaymentIntegrationTest extends PaymentTestBase {
     assertError(
         mockMvc.perform(
             postRequest(path, body.formatted(id, 39000)).apply(cookieOf(ready.owner()))),
-        ErrorCode.INVALID_TRANSITION);
+        ErrorCode.QUOTE_SUPERSEDED);
+    String dated = "{\"invoiceId\":%d,\"amount\":39900,\"startsOn\":\"%s\"}";
+    LocalDate startsOn = TimeRules.displayDate(latestInvoiceTime(ready, "billing_period_start"));
+    assertError(
+        mockMvc.perform(
+            postRequest(path, dated.formatted(id, startsOn.plusDays(1)))
+                .apply(cookieOf(ready.owner()))),
+        ErrorCode.QUOTE_SUPERSEDED);
     assertThat(paymentGateway.charges()).isEmpty();
+    assertThat(count("billing_charge_attempt")).isZero();
     mockMvc
-        .perform(postRequest(path, body.formatted(id, 39900)).apply(cookieOf(ready.owner())))
+        .perform(postRequest(path, dated.formatted(id, startsOn)).apply(cookieOf(ready.owner())))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.invoiceId").value(id));
     assertError(
@@ -502,10 +517,8 @@ class DirectPaymentIntegrationTest extends PaymentTestBase {
     mockMvc
         .perform(getRequest("/api/subscriptions/current").apply(cookieOf(ready.owner())))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.canRetryPayment").value(true))
-        .andExpect(jsonPath("$.retryPeriod.startsAt").exists())
-        .andExpect(jsonPath("$.retryPeriod.endsAt").exists())
-        .andExpect(jsonPath("$.retryPeriod.nextChargeAt").exists());
+        .andExpect(jsonPath("$.canRetryPayment").value(false))
+        .andExpect(jsonPath("$.retryPeriod").value(nullValue()));
 
     mockMvc
         .perform(postRequest(RETRY, "").apply(cookieOf(ready.owner())))

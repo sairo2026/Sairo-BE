@@ -1408,13 +1408,17 @@ public class BillingChargeService {
     Long officeId = subscription.getOfficeId();
     try {
       liveChargingGuard.requireChargeAllowed(officeId);
+      context.requireOfficeNotRevoked(officeId);
       context.requirePaidRouteAvailable(subscription);
     } catch (BusinessException e) {
       return false;
     }
+    if (refusedByUnapprovedOffice(subscription.getId(), false)) {
+      return false;
+    }
     return customerRepository
         .findByOfficeId(officeId)
-        .filter(BillingCustomer::hasBillingKey)
+        .filter(context::cardUsable)
         .map(
             customer ->
                 paymentGatewayRouter

@@ -18,6 +18,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.sairo.be.domain.auth.entity.AccessCondition;
 import com.sairo.be.domain.auth.service.AccessContextService;
 import com.sairo.be.domain.auth.service.OfficeWriteRestrictionJudge;
+import com.sairo.be.domain.billing.dto.request.ConfirmedRetryRequest;
 import com.sairo.be.domain.billing.dto.request.FirstPaymentRequest;
 import com.sairo.be.domain.billing.dto.response.SubscriptionCurrentResponse.ReapprovalRestart;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
@@ -96,6 +97,7 @@ import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
@@ -2601,6 +2603,81 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
         "UPDATE subscription SET status = 'ENDED', ended_at = ? WHERE id = ?",
         Timestamp.from(clock.instant()),
         office.subscriptionId());
+  }
+
+  @Test
+  void aReissuedPaymentIsSentOnceOnlyForTheAmountAndStartDateOnTheScreen() throws Exception {
+    Office office = readyToPay();
+    StaffPrincipal principal = office.principal();
+    Instant trialEnd = Instant.parse("2027-03-03T09:00:00+09:00");
+    clock.pin(trialEnd);
+    decline(() -> pay(principal), "REJECT_CARD_COMPANY");
+    jdbcTemplate.update(
+        "UPDATE subscription SET status = 'ENDED', ended_at = ?, trial_started_at = ?,"
+            + " trial_ends_at = ? WHERE id = ?",
+        Timestamp.from(trialEnd.plus(Duration.ofDays(8))),
+        Timestamp.from(trialEnd.minus(Duration.ofDays(30))),
+        Timestamp.from(trialEnd),
+        office.subscriptionId());
+    long shownInvoice = onlyInvoice();
+    clock.pin(Instant.parse("2027-04-05T23:59:50+09:00"));
+    var shown = subscriptionCurrent.current(principal);
+    assertThat(shown.canRetryPayment()).isTrue();
+    assertThat(shown.latestInvoice().invoiceId()).isEqualTo(shownInvoice);
+    assertThat(shown.retryPeriod().amount()).isEqualTo(39_000);
+    LocalDate day = shown.retryPeriod().startsAt().toLocalDate();
+    assertThat(day).isEqualTo("2027-04-05");
+    List<Object> before = billingRows();
+
+    for (ConfirmedRetryRequest request :
+        List.of(
+            new ConfirmedRetryRequest(shownInvoice, 39_000, null),
+            new ConfirmedRetryRequest(shownInvoice, 39_001, day),
+            new ConfirmedRetryRequest(shownInvoice, 39_000, day.plusDays(1)))) {
+      assertBusiness(
+          () -> directPayment.confirmedRetry(principal, request), ErrorCode.QUOTE_SUPERSEDED);
+      assertThat(billingRows()).isEqualTo(before);
+    }
+    clock.pin(Instant.parse("2027-04-06T00:00:10+09:00"));
+    assertBusiness(
+        () ->
+            directPayment.confirmedRetry(
+                principal, new ConfirmedRetryRequest(shownInvoice, 39_000, day)),
+        ErrorCode.QUOTE_SUPERSEDED);
+    assertThat(billingRows()).isEqualTo(before);
+    assertThat(paymentGateway.charges()).hasSize(1);
+
+    var again = subscriptionCurrent.current(principal);
+    assertThat(again.latestInvoice().invoiceId()).isEqualTo(shownInvoice);
+    ConfirmedRetryRequest confirmed =
+        new ConfirmedRetryRequest(
+            shownInvoice,
+            again.retryPeriod().amount(),
+            again.retryPeriod().startsAt().toLocalDate());
+    assertThat(confirmed.startsOn()).isEqualTo("2027-04-06");
+    Callable<?> press = () -> directPayment.confirmedRetry(principal, confirmed);
+    assertThat(race(press, press)).isEqualTo(1);
+
+    assertThat(subscriptionStatus(office)).isEqualTo("ACTIVE");
+    assertThat(paymentGateway.charges()).hasSize(2);
+    assertThat(paymentGateway.charges().getLast().amount()).isEqualTo(confirmed.amount());
+    assertThat(currentPeriodEnd(office)).isEqualTo(again.retryPeriod().endsAt().toInstant());
+    List<Object> paid = billingRows();
+    assertBusiness(
+        () -> directPayment.confirmedRetry(principal, confirmed), ErrorCode.INVALID_TRANSITION);
+    assertThat(billingRows()).isEqualTo(paid);
+    assertThat(paymentGateway.charges()).hasSize(2);
+    assertThat(
+            count(
+                "SELECT count(*) FROM billing_charge_attempt WHERE invoice_id <> ?", shownInvoice))
+        .isEqualTo(1);
+  }
+
+  private List<Object> billingRows() {
+    return List.of(
+        jdbcTemplate.queryForList("SELECT * FROM billing_invoice ORDER BY id"),
+        jdbcTemplate.queryForList("SELECT * FROM billing_charge_attempt ORDER BY id"),
+        jdbcTemplate.queryForList("SELECT * FROM subscription ORDER BY id"));
   }
 
   private ReconciliationAlertService alertsMailing(MailSender sender) {

@@ -20,8 +20,10 @@ import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
@@ -110,14 +112,39 @@ public class DirectPaymentService {
       StaffPrincipal principal, ConfirmedRetryRequest request) {
     Long officeId = principal.officeId();
     liveChargingGuard.requireChargeAllowed(officeId);
+    Long invoiceId = transactionTemplate.execute(status -> confirmRetry(officeId, request));
     return respond(
         officeId,
         chargeService.chargeConfirmedRetry(
-            request.invoiceId(), () -> verifyConfirmedRetry(officeId, request)));
+            invoiceId,
+            () -> {
+              Subscription subscription = retryableSubscription(officeId);
+              BillingInvoice invoice = onlyUnpaidInvoice(subscription, invoiceId);
+              if (invoiceIssuer.isReplaced(subscription, invoice, clock.instant())) {
+                throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+              }
+              requireConsent(subscription, invoice);
+            }));
   }
 
-  private void verifyConfirmedRetry(Long officeId, ConfirmedRetryRequest request) {
+  private Long confirmRetry(Long officeId, ConfirmedRetryRequest request) {
     Subscription subscription = retryableSubscription(officeId);
+    BillingInvoice shown = onlyUnpaidInvoice(subscription, request.invoiceId());
+    boolean reissued = invoiceIssuer.isReplaced(subscription, shown, clock.instant());
+    BillingInvoice invoice = reissued ? prepareInvoice(subscription, false, null) : shown;
+    LocalDate startsOn = TimeRules.displayDate(invoice.getBillingPeriodStart());
+    if (invoice.getAmount() != request.amount()
+        || (request.startsOn() == null ? reissued : !request.startsOn().equals(startsOn))) {
+      throw new BusinessException(
+          heldOrders.onSubscription(subscription.getId())
+              ? ErrorCode.PAYMENT_VERIFYING
+              : ErrorCode.QUOTE_SUPERSEDED);
+    }
+    requireConsent(subscription, invoice);
+    return invoice.getId();
+  }
+
+  private BillingInvoice onlyUnpaidInvoice(Subscription subscription, long invoiceId) {
     context.requirePaidRouteAvailable(subscription);
     if (!invoiceRepository
         .findBySubscriptionIdAndStatusIn(subscription.getId(), IN_PROGRESS)
@@ -130,13 +157,15 @@ public class DirectPaymentService {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
     BillingInvoice invoice = unpaid.get(0);
-    if (!officeId.equals(invoice.getOfficeId())
+    if (!subscription.getOfficeId().equals(invoice.getOfficeId())
         || !"SUBSCRIPTION".equals(invoice.getInvoiceKind())
-        || invoiceIssuer.isReplaced(subscription, invoice, clock.instant())
-        || invoice.getId() != request.invoiceId()
-        || invoice.getAmount() != request.amount()) {
+        || invoice.getId() != invoiceId) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
+    return invoice;
+  }
+
+  private void requireConsent(Subscription subscription, BillingInvoice invoice) {
     if (consentChecker.findValid(subscription.getId(), invoice.getAmount()).isEmpty()) {
       throw new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED);
     }

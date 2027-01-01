@@ -1,13 +1,37 @@
 package com.sairo.be.domain.billing.dto.request;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
+import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.Positive;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import tools.jackson.databind.JsonNode;
 
-public record ConfirmedRetryRequest(@Positive long invoiceId, @Positive long amount) {
+public record ConfirmedRetryRequest(
+    @Positive long invoiceId,
+    @Positive long amount,
+    @Schema(
+            description = "화면에 보여 준 retryPeriod.startsAt의 한국 날짜. 청구서를 새로 발행해야 하는 재결제에는 꼭 보낸다",
+            nullable = true)
+        LocalDate startsOn) {
   @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
   public static ConfirmedRetryRequest parse(JsonNode body) {
-    return new ConfirmedRetryRequest(integer(body.path("invoiceId")), integer(body.path("amount")));
+    return new ConfirmedRetryRequest(
+        integer(body.path("invoiceId")), integer(body.path("amount")), date(body.path("startsOn")));
+  }
+
+  private static LocalDate date(JsonNode value) {
+    if (value.isMissingNode() || value.isNull()) {
+      return null;
+    }
+    if (!value.isString()) {
+      throw new IllegalArgumentException("Expected a date");
+    }
+    try {
+      return LocalDate.parse(value.stringValue());
+    } catch (DateTimeParseException e) {
+      throw new IllegalArgumentException("Expected a date", e);
+    }
   }
 
   private static long integer(JsonNode value) {
