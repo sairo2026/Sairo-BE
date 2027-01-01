@@ -99,7 +99,6 @@ public class ExportGenerationService {
   private final ExportJobJdbcRepository jobRepository;
   private final JdbcClient jdbcClient;
   private final ObjectStorage objectStorage;
-  private final ImportStoredFiles storedFiles;
   private final OfficeWriteRestriction writeRestriction;
   private final ExportScheduleNotices notices;
   private final TransactionTemplate writes;
@@ -115,7 +114,6 @@ public class ExportGenerationService {
       AdvisoryLock advisoryLock,
       JdbcClient jdbcClient,
       ObjectStorage objectStorage,
-      ImportStoredFiles storedFiles,
       OfficeWriteRestriction writeRestriction,
       ExportScheduleNotices notices,
       PlatformTransactionManager transactionManager,
@@ -132,7 +130,6 @@ public class ExportGenerationService {
     this.jobRepository = jobRepository;
     this.jdbcClient = jdbcClient;
     this.objectStorage = objectStorage;
-    this.storedFiles = storedFiles;
     this.writeRestriction = writeRestriction;
     this.notices = notices;
     this.writes = new TransactionTemplate(transactionManager);
@@ -235,37 +232,37 @@ public class ExportGenerationService {
   private void store(Row job, int token, Path file, boolean everyTask) {
     String key = "exports/" + job.officeId() + "/" + job.id() + "-" + UUID.randomUUID() + ".zip";
     objectStorage.putFile(key, file, "application/zip");
-    try (var stored = storedFiles.pending(key)) {
-      writes.executeWithoutResult(
-          status -> {
-            stored.bind();
-            if (!complete(job, token, key, everyTask)) {
-              stored.discard();
-            }
-          });
+    boolean completed = false;
+    try {
+      completed =
+          Boolean.TRUE.equals(
+              writes.execute(
+                  status -> {
+                    // 파일을 쓰는 동안 소속이나 허용 표가 바뀔 수 있다. 잠금은 최종 확정 때만 잡는다.
+                    if (!stillAllowed(job, everyTask, true)) {
+                      failInTransaction(job, token, REVOKED_REASON, "PERMISSION_REVOKED");
+                      return false;
+                    }
+                    Instant completedAt = now();
+                    if ((job.recheckPermission() || job.scheduled())
+                        && !completedAt.isBefore(job.fileExpiresAt())) {
+                      failInTransaction(job, token, FAILURE_REASON, "FAILED");
+                      return false;
+                    }
+                    if (!jobRepository.complete(job.id(), token, key, completedAt)) {
+                      return false;
+                    }
+                    jobRepository.recordEvent(job.officeId(), job.id(), null, "COMPLETED", now());
+                    if (job.scheduled()) {
+                      notices.ready(job);
+                    }
+                    return true;
+                  }));
+    } finally {
+      if (!completed) {
+        objectStorage.delete(key);
+      }
     }
-  }
-
-  private boolean complete(Row job, int token, String key, boolean everyTask) {
-    // 파일을 쓰는 동안 소속이나 허용 표가 바뀔 수 있다. 잠금은 최종 확정 때만 잡는다.
-    if (!stillAllowed(job, everyTask, true)) {
-      failInTransaction(job, token, REVOKED_REASON, "PERMISSION_REVOKED");
-      return false;
-    }
-    Instant completedAt = now();
-    if ((job.recheckPermission() || job.scheduled())
-        && !completedAt.isBefore(job.fileExpiresAt())) {
-      failInTransaction(job, token, FAILURE_REASON, "FAILED");
-      return false;
-    }
-    if (!jobRepository.complete(job.id(), token, key, completedAt)) {
-      return false;
-    }
-    jobRepository.recordEvent(job.officeId(), job.id(), null, "COMPLETED", now());
-    if (job.scheduled()) {
-      notices.ready(job);
-    }
-    return true;
   }
 
   private void finishFailed(Row job, int token, String reason, String action) {

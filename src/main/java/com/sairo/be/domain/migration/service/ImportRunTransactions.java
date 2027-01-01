@@ -164,7 +164,6 @@ public class ImportRunTransactions {
         linkRepository.findByOfficeIdAndSourceSystemAndSourceTypeAndSourceId(
             batch.getOfficeId(), sourceSystem, type, sourceId);
     if (existing.isPresent() && !targetExists(batch, existing.get().getTargetEntityId())) {
-      linkRepository.deleteWithoutTarget(existing.get().getId());
       existing =
           linkRepository.findByOfficeIdAndSourceSystemAndSourceTypeAndSourceId(
               batch.getOfficeId(), sourceSystem, type, sourceId);

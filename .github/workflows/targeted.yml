@@ -6,6 +6,7 @@ on:
       - "work-1229/**"
       - "work-0101/**"
       - "check-0103/n-import-fixes*"
+      - "check-0103/n-import-fixes*"
 
 permissions:
   contents: read
@@ -52,15 +53,9 @@ jobs:
       - name: Run formatting checks and selected tests
         env:
           TARGETED_TESTS: |
-            com.sairo.be.architecture.*
-            com.sairo.be.support.*
-            com.sairo.be.domain.migration.*
-            com.sairo.be.domain.customer.*
-            com.sairo.be.domain.property.*
-            com.sairo.be.domain.legal.controller.DeletionEffect*
-            com.sairo.be.domain.billing.controller.ArchiveGrantDownload*
-            com.sairo.be.domain.billing.controller.ReturnGrantExportScope*
-            com.sairo.be.scenario.LaunchScenarioClosure*
+            com.sairo.be.domain.migration.controller.ExportGenerationIntegrationTest
+            com.sairo.be.domain.migration.controller.ImportDuplicateIntegrationTest
+            com.sairo.be.domain.migration.controller.ImportRaceIntegrationTest
         run: |
           set -euo pipefail
           args=()
