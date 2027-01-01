@@ -221,8 +221,15 @@ public class CalendarRepository {
         + source.where()
         + seek
         + " ORDER BY "
-        + (visit ? "si.scheduled_start_at, si.id" : "4, 5, 2")
+        + (visit ? visitOrder(filter) : "4, 5, 2")
         + " LIMIT :limit)";
+  }
+
+  // 완료 포함 조회가 id까지 담은 전체 색인을 고르면 취소한 방문을 모두 지나가므로 취소를 뺀 색인을 고르게 한다.
+  private static String visitOrder(Filter filter) {
+    return filter.includeDone() && filter.memberId() == null
+        ? "si.scheduled_start_at, si.id + 0"
+        : "si.scheduled_start_at, si.id";
   }
 
   private record Source(
