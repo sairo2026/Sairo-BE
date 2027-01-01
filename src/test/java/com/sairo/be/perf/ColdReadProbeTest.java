@@ -1,0 +1,475 @@
+package com.sairo.be.perf;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+
+import com.sairo.be.domain.home.repository.HomeSummaryRepository;
+import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StaffRole;
+import com.sairo.be.support.AuthFlowSupport;
+import com.sairo.be.support.SessionTestSupport;
+import jakarta.servlet.http.Cookie;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.YearMonth;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.Semaphore;
+import java.util.stream.Collectors;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationContext;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.session.SessionRepository;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+
+@PerfTest
+@SuppressWarnings({"rawtypes", "unchecked"})
+class ColdReadProbeTest {
+
+  private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
+  private static final List<String> TABLES =
+      List.of(
+          "visit_schedule_item",
+          "property_owner_occupant",
+          "property_offer",
+          "customer",
+          "property",
+          "visit_coordination");
+  private static final Map<String, String> SHIPPED =
+      new TreeMap<>(
+          Map.of(
+              "ix_visit_schedule_item_office_start_active",
+              "visit_schedule_item (office_id, scheduled_start_at) WHERE result <> 'CANCELLED'",
+              "ix_property_owner_occupant_current_cover",
+              "property_owner_occupant (property_id, role, start_date)"
+                  + " INCLUDE (id, office_id, customer_id, end_date)",
+              "ix_property_offer_active_cover",
+              "property_offer (property_id) INCLUDE (id, deal_type, status, sale_price,"
+                  + " deposit_amount, monthly_rent_amount, premium_amount)"
+                  + " WHERE status IN ('AVAILABLE','NEGOTIATING')"));
+  private static final Map<String, String> EXTRA =
+      new TreeMap<>(
+          Map.of(
+              "probe_customer_name",
+              "customer (id, office_id) INCLUDE (name)",
+              "probe_property_name",
+              "property (id) INCLUDE (office_id, name, address)",
+              "probe_visit_customer",
+              "visit_coordination (id) INCLUDE (office_id, status, customer_id)"));
+
+  @Autowired MockMvc mockMvc;
+  @Autowired JdbcTemplate jdbc;
+  @Autowired JdbcClient client;
+  @Autowired ApplicationContext context;
+  @Autowired SessionRepository sessionRepository;
+
+  private final StringBuilder requests =
+      new StringBuilder("target,variant,round,latency_ms,pages_read,read_ms,queries\n");
+  private final StringBuilder statements =
+      new StringBuilder("target,variant,round,total_ms,pages_read,pages_hit,read_ms,calls,query\n");
+  private Cookie large;
+  private Cookie mid;
+  private long office;
+  private long firstMember;
+
+  @Test
+  void probe() throws Exception {
+    Map<String, Object> seed =
+        jdbc.queryForMap(
+            "SELECT office_id, first_member_id FROM perf_seed_office WHERE kind = 'LARGE'");
+    office = ((Number) seed.get("office_id")).longValue();
+    firstMember = ((Number) seed.get("first_member_id")).longValue();
+    Map<String, Object> other =
+        jdbc.queryForMap(
+            "SELECT office_id, first_member_id FROM perf_seed_office WHERE kind = 'MID'"
+                + " ORDER BY office_id LIMIT 1");
+    large = owner(office, firstMember);
+    mid =
+        owner(
+            ((Number) other.get("office_id")).longValue(),
+            ((Number) other.get("first_member_id")).longValue());
+    jdbc.execute("CREATE EXTENSION IF NOT EXISTS pg_buffercache");
+
+    buildIndexes();
+    requests();
+    sharedTasks();
+    precomputed();
+    writes();
+  }
+
+  private Cookie owner(long officeId, long member) {
+    long user =
+        jdbc.queryForObject(
+            "SELECT user_id FROM office_membership WHERE id = ?", Long.class, member);
+    var sessions = new SessionTestSupport(sessionRepository);
+    var principal = new StaffPrincipal(user, member, officeId, "시험회원", StaffRole.OWNER);
+    return sessions.cookie(sessions.createMemberSession(principal, Instant.now(), Instant.now()));
+  }
+
+  private void buildIndexes() {
+    StringBuilder rows = new StringBuilder("index,build_ms,fresh_bytes,existing_bytes\n");
+    var all = new TreeMap<>(SHIPPED);
+    all.putAll(EXTRA);
+    for (var entry : all.entrySet()) {
+      boolean shipped = SHIPPED.containsKey(entry.getKey());
+      String name = shipped ? "build_" + entry.getKey() : entry.getKey();
+      cold();
+      long start = System.nanoTime();
+      unlimited(
+          "CREATE INDEX CONCURRENTLY "
+              + name.substring(0, Math.min(63, name.length()))
+              + " ON "
+              + entry.getValue());
+      double elapsed = (System.nanoTime() - start) / 1e6;
+      rows.append(entry.getKey())
+          .append(String.format(",%.0f,%d,", elapsed, size(name)))
+          .append(shipped ? size(entry.getKey()) : 0)
+          .append('\n');
+      if (shipped) {
+        unlimited("DROP INDEX CONCURRENTLY " + name);
+      }
+    }
+    PerfReport.write("probe-builds.csv", rows.toString());
+    unlimited("VACUUM (ANALYZE) " + String.join(", ", TABLES));
+  }
+
+  private void unlimited(String sql) {
+    jdbc.execute(
+        (java.sql.Connection connection) -> {
+          try (var statement = connection.createStatement()) {
+            statement.execute("SET statement_timeout = 0");
+            try {
+              statement.execute(sql);
+            } finally {
+              statement.execute("RESET statement_timeout");
+            }
+          }
+          return null;
+        });
+  }
+
+  private long size(String index) {
+    return jdbc.queryForObject(
+        "SELECT pg_relation_size(to_regclass('public.' || ?))", Long.class, index);
+  }
+
+  private void requests() throws Exception {
+    List<String> variants =
+        new ArrayList<>(List.of("none", "index", "index+extra", "beside", "index+beside", "all"));
+    String today = LocalDate.now(SEOUL).toString();
+    for (String target : List.of("home", "calendar", "property-last")) {
+      for (int i = 0; i < 300; i++) {
+        send(target, today, i % 2 == 0 ? large : mid);
+      }
+    }
+    for (int round = 1; round <= 7; round++) {
+      Collections.rotate(variants, 1);
+      for (String variant : variants) {
+        boolean extra = variant.contains("extra") || variant.equals("all");
+        boolean index = variant.contains("index") || variant.equals("all");
+        enable(SHIPPED.keySet(), index);
+        enable(EXTRA.keySet(), extra);
+        for (String target : List.of("home", "calendar", "property-last")) {
+          boolean beside = variant.contains("beside") || variant.equals("all");
+          if (beside && target.equals("property-last")) {
+            continue;
+          }
+          Semaphore readers =
+              (Semaphore)
+                  ReflectionTestUtils.getField(context.getBean("homeReads"), "extraReaders");
+          int drained = beside ? 0 : readers.drainPermits();
+          try {
+            cold();
+            send(target, today, mid);
+            jdbc.execute("SELECT pg_stat_statements_reset()");
+            long start = System.nanoTime();
+            send(target, today, large);
+            record(target, variant, round, (System.nanoTime() - start) / 1e6);
+          } finally {
+            readers.release(drained);
+          }
+        }
+      }
+    }
+    enable(SHIPPED.keySet(), true);
+    enable(EXTRA.keySet(), false);
+  }
+
+  private void send(String target, String today, Cookie cookie) throws Exception {
+    MockHttpServletRequestBuilder request =
+        switch (target) {
+          case "home" -> get("/api/home?todayVisitLimit=20").cookie(cookie);
+          case "calendar" ->
+              get("/api/home/calendar?date=" + today + "&visitLimit=20").cookie(cookie);
+          default ->
+              post("/api/properties/slice")
+                  .cookie(cookie, new Cookie("XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE))
+                  .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE)
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content("{\"criteria\":{},\"edge\":\"LAST\",\"size\":25}");
+        };
+    assertThat(mockMvc.perform(request).andReturn().getResponse().getStatus()).isEqualTo(200);
+  }
+
+  private void record(String target, String variant, int round, double latency) {
+    long pages = 0;
+    double wait = 0;
+    int queries = 0;
+    for (var row :
+        jdbc.queryForList(
+            "SELECT query, calls, total_exec_time AS ms, shared_blks_read AS pages,"
+                + " shared_blks_hit AS hits, shared_blk_read_time AS wait FROM pg_stat_statements"
+                + " WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())"
+                + " AND query NOT LIKE '%pg_stat_statements%' ORDER BY total_exec_time DESC")) {
+      long read = ((Number) row.get("pages")).longValue();
+      double waited = ((Number) row.get("wait")).doubleValue();
+      pages += read;
+      wait += waited;
+      queries += ((Number) row.get("calls")).intValue();
+      statements.append(
+          String.format(
+              "%s,%s,%d,%.2f,%d,%s,%.2f,%s,\"%s\"%n",
+              target,
+              variant,
+              round,
+              ((Number) row.get("ms")).doubleValue(),
+              read,
+              row.get("hits"),
+              waited,
+              row.get("calls"),
+              row.get("query").toString().replaceAll("\\s+", " ").replace("\"", "'")));
+    }
+    requests.append(
+        String.format(
+            "%s,%s,%d,%.1f,%d,%.1f,%d%n", target, variant, round, latency, pages, wait, queries));
+    PerfReport.write("probe-requests.csv", requests.toString());
+    PerfReport.write("probe-statements.csv", statements.toString());
+  }
+
+  private void enable(java.util.Collection<String> indexes, boolean on) {
+    for (String index : indexes) {
+      jdbc.update(
+          "UPDATE pg_catalog.pg_index SET indisvalid = ? WHERE indexrelid = to_regclass(?)",
+          on,
+          "public." + index);
+    }
+    for (String table : TABLES) {
+      jdbc.execute("ALTER TABLE " + table + " SET (autovacuum_enabled = false)");
+    }
+  }
+
+  private void cold() {
+    jdbc.execute("CHECKPOINT");
+    jdbc.queryForObject(
+        "SELECT count(*) FILTER (WHERE pg_buffercache_evict(b.bufferid)) FROM pg_buffercache b"
+            + " JOIN pg_class c ON b.relfilenode = pg_relation_filenode(c.oid)"
+            + " WHERE b.reldatabase = (SELECT oid FROM pg_database"
+            + " WHERE datname = current_database()) AND c.relnamespace = 'public'::regnamespace",
+        Long.class);
+    try {
+      int code =
+          new ProcessBuilder("sudo", "sh", "-c", "sync; echo 3 > /proc/sys/vm/drop_caches")
+              .inheritIO()
+              .start()
+              .waitFor();
+      assertThat(code).isZero();
+      Thread.sleep(200);
+    } catch (java.io.IOException e) {
+      throw new java.io.UncheckedIOException(e);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException(e);
+    }
+  }
+
+  private void sharedTasks() throws Exception {
+    long viewer = firstMember + 1;
+    String before =
+        new org.springframework.core.io.ClassPathResource("perf/calendar-task-counts-before.sql")
+            .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+    String after =
+        ReflectionTestUtils.invokeMethod(
+            HomeSummaryRepository.class, "calendarTaskCounts", null, false, viewer);
+    StringBuilder rows = new StringBuilder("shared_tasks,form,round,ms,rows\n");
+    for (int shared : List.of(0, 1, 200)) {
+      jdbc.update("DELETE FROM work_share WHERE office_id = ? AND target_type = 'TASK'", office);
+      jdbc.update(
+          "INSERT INTO work_share (office_id, target_type, target_id, membership_id,"
+              + " shared_by_membership_id, created_at)"
+              + " SELECT ?, 'TASK', t.id, ?, t.assignee_membership_id, now() FROM task t"
+              + " WHERE t.office_id = ? AND t.status = 'TODO' AND t.assignee_membership_id <> ?"
+              + " AND t.due_date BETWEEN ? AND ? ORDER BY t.id LIMIT ?",
+          office,
+          firstMember + 2,
+          office,
+          viewer,
+          YearMonth.now(SEOUL).atDay(1),
+          YearMonth.now(SEOUL).atEndOfMonth(),
+          shared);
+      jdbc.execute("ANALYZE work_share");
+      for (int round = 1; round <= 5; round++) {
+        List<Object> first = null;
+        for (String form : List.of("before", "after")) {
+          cold();
+          long start = System.nanoTime();
+          List<Object> result = counts(form.equals("before") ? before : after, viewer);
+          rows.append(
+              String.format(
+                  "%d,%s,%d,%.1f,%d%n",
+                  shared, form, round, (System.nanoTime() - start) / 1e6, result.size()));
+          if (first == null) {
+            first = result;
+          } else {
+            assertThat(result).isEqualTo(first);
+          }
+        }
+      }
+      for (String form : List.of("before", "after")) {
+        cold();
+        PerfReport.write(
+            "plans/shared-" + shared + "-" + form + ".txt",
+            String.join(
+                "\n",
+                bind(
+                        "EXPLAIN (ANALYZE, BUFFERS) " + (form.equals("before") ? before : after),
+                        viewer)
+                    .query(String.class)
+                    .list()));
+      }
+      PerfReport.write("probe-shared-tasks.csv", rows.toString());
+    }
+  }
+
+  private JdbcClient.StatementSpec bind(String sql, long viewer) {
+    return client
+        .sql(sql)
+        .param("office", office)
+        .param("taskViewer", viewer)
+        .param("tasksFrom", YearMonth.now(SEOUL).atDay(1))
+        .param("tasksTo", YearMonth.now(SEOUL).atEndOfMonth());
+  }
+
+  private List<Object> counts(String sql, long viewer) {
+    return bind(sql, viewer)
+        .query((rs, row) -> (Object) (rs.getObject("day") + "=" + rs.getLong("task_count")))
+        .list()
+        .stream()
+        .sorted(java.util.Comparator.comparing(Object::toString))
+        .collect(Collectors.toList());
+  }
+
+  private void precomputed() {
+    unlimited(
+        "CREATE TABLE probe_day_count AS SELECT office_id, day, sum(v) AS visits, sum(t) AS tasks"
+            + " FROM (SELECT office_id, (scheduled_start_at AT TIME ZONE 'Asia/Seoul')::date AS day,"
+            + " 1 AS v, 0 AS t FROM visit_schedule_item WHERE result <> 'CANCELLED' UNION ALL"
+            + " SELECT office_id, due_date, 0, 1 FROM task WHERE status = 'TODO') s"
+            + " GROUP BY office_id, day");
+    unlimited("ALTER TABLE probe_day_count ADD PRIMARY KEY (office_id, day)");
+    unlimited(
+        "CREATE TABLE probe_visit_card AS SELECT si.office_id, si.scheduled_start_at, si.id,"
+            + " si.coordination_id, p.address, p.name AS property_name, c.name AS customer_name"
+            + " FROM visit_schedule_item si JOIN visit_coordination vc ON vc.id = si.coordination_id"
+            + " JOIN visit_candidate_property vcp ON vcp.id = si.candidate_property_id"
+            + " LEFT JOIN property p ON p.id = vcp.property_id JOIN customer c"
+            + " ON c.id = vc.customer_id WHERE si.result = 'SCHEDULED' AND vc.status <> 'CANCELLED'");
+    unlimited("CREATE INDEX ON probe_visit_card (office_id, scheduled_start_at, id)");
+    unlimited("VACUUM (ANALYZE) probe_day_count, probe_visit_card");
+    StringBuilder rows = new StringBuilder("read,round,ms\n");
+    LocalDate today = LocalDate.now(SEOUL);
+    for (int round = 1; round <= 5; round++) {
+      cold();
+      long start = System.nanoTime();
+      jdbc.queryForList(
+          "SELECT day, visits, tasks FROM probe_day_count WHERE office_id = ?"
+              + " AND day BETWEEN ? AND ?",
+          office,
+          YearMonth.from(today).atDay(1),
+          YearMonth.from(today).atEndOfMonth());
+      rows.append(String.format("day-count,%d,%.1f%n", round, (System.nanoTime() - start) / 1e6));
+      cold();
+      start = System.nanoTime();
+      jdbc.queryForList(
+          "SELECT * FROM probe_visit_card WHERE office_id = ? AND scheduled_start_at >= ?"
+              + " ORDER BY scheduled_start_at, id LIMIT 20",
+          office,
+          java.sql.Timestamp.from(today.atStartOfDay(SEOUL).toInstant()));
+      rows.append(String.format("visit-card,%d,%.1f%n", round, (System.nanoTime() - start) / 1e6));
+    }
+    PerfReport.write("probe-precomputed.csv", rows.toString());
+  }
+
+  private void writes() {
+    Map<String, String> updates =
+        Map.of(
+            "visit_schedule_item",
+            "UPDATE visit_schedule_item SET scheduled_start_at = scheduled_start_at + interval '1"
+                + " minute', scheduled_end_at = scheduled_end_at + interval '1 minute'"
+                + " WHERE id = ?",
+            "property_offer",
+            "UPDATE property_offer SET sale_price = coalesce(sale_price, 0) + 1 WHERE id = ?",
+            "property_owner_occupant",
+            "UPDATE property_owner_occupant SET end_date = coalesce(end_date, current_date + 365)"
+                + " + 1 WHERE id = ?");
+    StringBuilder rows = new StringBuilder("table,indexes,block,rows,avg_ms,p95_ms,wal_bytes\n");
+    for (int block = 1; block <= 6; block++) {
+      boolean on = block % 2 == 1;
+      for (String index : SHIPPED.keySet()) {
+        jdbc.update(
+            "UPDATE pg_catalog.pg_index SET indisvalid = ?, indisready = ?"
+                + " WHERE indexrelid = to_regclass(?)",
+            on,
+            on,
+            "public." + index);
+      }
+      for (String table : TABLES) {
+        jdbc.execute("ALTER TABLE " + table + " SET (autovacuum_enabled = false)");
+      }
+      for (var update : new TreeMap<>(updates).entrySet()) {
+        List<Long> ids =
+            jdbc.queryForList(
+                "SELECT id FROM (SELECT id FROM "
+                    + update.getKey()
+                    + " WHERE id % 6 = ? LIMIT 60000) s ORDER BY hashint8(id)"
+                    + " LIMIT 400",
+                Long.class,
+                block - 1);
+        jdbc.execute("CHECKPOINT");
+        long wal = wal();
+        List<Double> times = new ArrayList<>();
+        for (Long id : ids) {
+          long start = System.nanoTime();
+          jdbc.update(update.getValue(), id);
+          times.add((System.nanoTime() - start) / 1e6);
+        }
+        Collections.sort(times);
+        rows.append(
+            String.format(
+                "%s,%s,%d,%d,%.2f,%.2f,%d%n",
+                update.getKey(),
+                on ? "with" : "without",
+                block,
+                times.size(),
+                times.stream().mapToDouble(d -> d).average().orElse(0),
+                times.isEmpty() ? 0 : times.get((int) (times.size() * 0.95)),
+                wal() - wal));
+        PerfReport.write("probe-writes.csv", rows.toString());
+      }
+    }
+  }
+
+  private long wal() {
+    return jdbc.queryForObject(
+        "SELECT (pg_current_wal_insert_lsn() - '0/0'::pg_lsn)::bigint", Long.class);
+  }
+}

@@ -524,6 +524,26 @@ if (( cpu_cap > 0 )); then
     } >> "$PUBLISH/environment.txt"
   fi
 fi
+if [[ "$native_diagnostic" == true ]]; then
+  result="$PUBLISH/cold-reads"
+  mkdir -p "$result"
+  psql -X -v ON_ERROR_STOP=1 -v isolated_perf=1 -d sairo_trial_1 \
+    -f "$HEAD_DIR/tools/perf/prepare-v128-list-index-fixture.sql" \
+    -f "$HEAD_DIR/deploy/db-runtime/apply-v128.sql" > "$result/runtime-grants.txt" || exit 1
+  psql -X -v ON_ERROR_STOP=1 -d sairo_trial_1 \
+    -f "$HEAD_DIR/src/test/resources/perf/launch-guard.sql" > /dev/null || exit 1
+  psql -X -v ON_ERROR_STOP=1 -d sairo_trial_1 -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements' > /dev/null
+  export PERF_RESULT_DIR="$result" PERF_MAX_HEAP=640m PERF_PRODUCTION_RUNTIME=true
+  export PERF_JVM_ARGS="-XX:+ExitOnOutOfMemoryError"
+  export SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5432/sairo_trial_1?options=-c%20statement_timeout=20000&sslmode=require'
+  export SPRING_APPLICATION_JSON='{"sairo":{"launch":{"customer-intake":true},"privacy":{"subprocessing-consent":{"enabled":true,"customer-email-gate":true,"launch-guard":true,"post-grace-policy":"RESTRICT_NEW_CUSTOMER_DATA_WRITES","grace-ends-on":"2026-01-01","effective-on":"2026-01-01"}}},"spring":{"data":{"redis":{"database":1}}}}'
+  started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  code=0
+  (cd "$HEAD_DIR" && ./gradlew perfTest --no-daemon --tests '*ColdReadProbeTest') || code=$?
+  docker logs --since "$started" pgcontainer > "$result/postgres.log" 2>&1
+  set_disk 0 0 "rbps=max wbps=max riops=max wiops=max"
+  exit "$code"
+fi
 status=0
 probe_new_migrations || status=1
 index=0
