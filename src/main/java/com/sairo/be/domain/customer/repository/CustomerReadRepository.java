@@ -2026,6 +2026,10 @@ public class CustomerReadRepository {
       }
       sql.append(")");
     }
+    params.put("conditionId", condition.conditionId());
+    sql.append(
+        " AND NOT EXISTS (SELECT FROM demand_match_exclusion x WHERE x.demand_condition_id ="
+            + " :conditionId AND x.property_id = p.id AND x.restored_at IS NULL)");
     sql.append(" ORDER BY p.updated_at DESC, p.id DESC LIMIT 200");
     return jdbcClient
         .sql(sql.toString())

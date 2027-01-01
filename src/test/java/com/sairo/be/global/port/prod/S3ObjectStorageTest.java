@@ -26,15 +26,18 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.ResponseInputStream;
+import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.http.AbortableInputStream;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
+import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignRequest;
 import software.amazon.awssdk.services.s3.presigner.model.PresignedGetObjectRequest;
@@ -69,6 +72,18 @@ class S3ObjectStorageTest {
                   throw new AssertionError();
                 }))
         .isFalse();
+  }
+
+  @Test
+  void 파일_저장은_정리_예약_시간보다_짧게_끝낸다() {
+    S3Client client = mock(S3Client.class);
+    new S3ObjectStorage(client, mock(S3Presigner.class), "synthetic")
+        .put("a", new byte[] {1}, "image/png");
+
+    var request = ArgumentCaptor.forClass(PutObjectRequest.class);
+    verify(client).putObject(request.capture(), any(RequestBody.class));
+    assertThat(request.getValue().overrideConfiguration().orElseThrow().apiCallTimeout())
+        .hasValue(Duration.ofMinutes(10));
   }
 
   @Test

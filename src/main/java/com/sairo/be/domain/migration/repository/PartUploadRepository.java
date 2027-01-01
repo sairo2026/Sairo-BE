@@ -1,5 +1,6 @@
 package com.sairo.be.domain.migration.repository;
 
+import com.sairo.be.global.port.PartUploads.Kind;
 import com.sairo.be.global.port.PartUploads.Target;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -87,23 +88,28 @@ public class PartUploadRepository {
         .optional();
   }
 
-  public Optional<DocumentUpload> findResumable(Target target, long size, String sha256) {
+  public Optional<DocumentUpload> findResumable(
+      Target target, long size, String sha256, Instant aliveSince) {
     return with(
             target,
             SELECT
                 + " AND status = 'UPLOADING' AND file_size = :size AND file_sha256 = :sha"
-                + " ORDER BY id DESC LIMIT 1")
+                + " AND updated_at >= :alive ORDER BY id DESC LIMIT 1")
         .param("size", size)
         .param("sha", sha256)
+        .param("alive", Timestamp.from(aliveSince))
         .query(PartUploadRepository::map)
         .optional();
   }
 
-  public int countOpen(long userId) {
+  public int countOpen(Kind kind, long userId, Instant aliveSince) {
     return jdbc.sql(
             "SELECT count(*) FROM import_upload WHERE user_id = :user AND kind <> 'IMPORT'"
-                + " AND status = 'UPLOADING'")
+                + " AND (kind = 'PROPERTY_PHOTO') = :photo AND status = 'UPLOADING'"
+                + " AND updated_at >= :alive")
+        .param("photo", kind == Kind.PROPERTY_PHOTO)
         .param("user", userId)
+        .param("alive", Timestamp.from(aliveSince))
         .query(Integer.class)
         .single();
   }

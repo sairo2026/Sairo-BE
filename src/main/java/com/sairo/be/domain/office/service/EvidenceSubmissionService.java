@@ -22,6 +22,7 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -69,6 +70,10 @@ public class EvidenceSubmissionService {
       String noticeItemCode,
       String noticeVersion,
       String noticeContentHash) {
+    boolean parted = uploadIds != null && !uploadIds.isEmpty();
+    if (parted) {
+      partUploads.requireAssembling(PartUploads.Kind.REGISTRATION_EVIDENCE);
+    }
     OfficeRegistration registration = accepting(userId, registrationId);
     LegalNotice legalNotice = null;
     if (registration.getStatus() == RegistrationStatus.DRAFT
@@ -78,7 +83,6 @@ public class EvidenceSubmissionService {
               userId, registrationId, noticeItemCode, noticeVersion, noticeContentHash);
     }
 
-    boolean parted = uploadIds != null && !uploadIds.isEmpty();
     if (parted && submittedFiles != null && !submittedFiles.isEmpty()) {
       throw invalid("uploadId", FieldErrorCode.NOT_ALLOWED, "file과 uploadId 중 하나만 보내야 합니다.");
     }
@@ -99,6 +103,7 @@ public class EvidenceSubmissionService {
     }
 
     Map<EvidenceType, String> uploaded = new EnumMap<>(EvidenceType.class);
+    AtomicBoolean committing = new AtomicBoolean();
     OfficeRegistrationEvidenceResponse response;
     try {
       validated.forEach(
@@ -109,9 +114,16 @@ public class EvidenceSubmissionService {
             objectStorage.put(key, file.content(), file.contentType());
             uploaded.put(type, key);
           });
-      response = commitService.commit(userId, registrationId, uploaded, legalNotice);
+      response = commitService.commit(userId, registrationId, uploaded, legalNotice, committing);
     } catch (RuntimeException e) {
-      uploaded.values().forEach(objectStorage::delete);
+      if (committing.get()) {
+        log.error(
+            "증빙 제출의 커밋 여부를 확인할 수 없어 파일을 남깁니다. registrationId={} failureType={}",
+            registrationId,
+            e.getClass().getSimpleName());
+      } else {
+        uploaded.values().forEach(objectStorage::delete);
+      }
       throw e;
     }
     if (parted) {
@@ -123,6 +135,7 @@ public class EvidenceSubmissionService {
   private void finish(PartUploads.Target target, long uploadId) {
     try {
       partUploads.finish(target, uploadId);
+      partUploads.clearParts(uploadId);
     } catch (RuntimeException e) {
       log.warn(
           "제출한 증빙의 조각을 정리하지 못했습니다. uploadId={} failureType={}",
@@ -133,6 +146,7 @@ public class EvidenceSubmissionService {
 
   public PartUploads.Progress startUpload(
       Long userId, Long registrationId, PartUploads.Start request) {
+    partUploads.requireReceiving(PartUploads.Kind.REGISTRATION_EVIDENCE);
     accepting(userId, registrationId);
     return partUploads.start(target(userId, registrationId), request);
   }
@@ -143,6 +157,7 @@ public class EvidenceSubmissionService {
 
   public void uploadPart(
       Long userId, Long registrationId, Long uploadId, int index, InputStream body, long length) {
+    partUploads.requireReceiving(PartUploads.Kind.REGISTRATION_EVIDENCE);
     accepting(userId, registrationId);
     partUploads.receive(target(userId, registrationId), uploadId, index, body, length);
   }

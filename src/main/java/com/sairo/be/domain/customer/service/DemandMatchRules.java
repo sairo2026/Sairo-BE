@@ -5,12 +5,18 @@ import com.sairo.be.domain.customer.dto.response.DemandMatchReason.Criterion;
 import com.sairo.be.domain.customer.dto.response.DemandMatchReason.Result;
 import com.sairo.be.domain.customer.repository.CustomerReadRepository.ConditionRow;
 import com.sairo.be.domain.customer.repository.DemandMatchRepository.PropertyRow;
+import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StaffRole;
 import java.util.ArrayList;
 import java.util.List;
 
 final class DemandMatchRules {
 
   private DemandMatchRules() {}
+
+  static boolean seesDemand(StaffPrincipal principal, long managingMembershipId) {
+    return principal.role() == StaffRole.OWNER || principal.membershipId() == managingMembershipId;
+  }
 
   static List<DemandMatchReason> reasons(
       ConditionRow condition, boolean hasRegions, PropertyRow property) {

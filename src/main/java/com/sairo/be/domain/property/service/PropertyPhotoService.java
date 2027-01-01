@@ -16,6 +16,9 @@ import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.OfficeMembershipLock;
+import com.sairo.be.global.support.PendingFileCleaner;
+import com.sairo.be.global.support.PendingFiles;
+import com.sairo.be.global.support.PendingFiles.PendingFile;
 import java.io.IOException;
 import java.time.Clock;
 import java.time.Instant;
@@ -46,6 +49,8 @@ public class PropertyPhotoService {
 
   private final PropertyRepository propertyRepository;
   private final PropertyPhotoRepository photoRepository;
+  private final PendingFiles pendingFiles;
+  private final PendingFileCleaner cleaner;
   private final PropertyGuard guard;
   private final PropertyViewAssembler assembler;
   private final ObjectStorage objectStorage;
@@ -57,6 +62,7 @@ public class PropertyPhotoService {
   public PropertyPhotoService(
       PropertyRepository propertyRepository,
       PropertyPhotoRepository photoRepository,
+      PendingFiles pendingFiles,
       PropertyGuard guard,
       PropertyViewAssembler assembler,
       ObjectStorage objectStorage,
@@ -66,6 +72,8 @@ public class PropertyPhotoService {
       OfficeWriteRestriction writeRestriction) {
     this.propertyRepository = propertyRepository;
     this.photoRepository = photoRepository;
+    this.pendingFiles = pendingFiles;
+    this.cleaner = new PendingFileCleaner(pendingFiles, objectStorage);
     this.guard = guard;
     this.assembler = assembler;
     this.objectStorage = objectStorage;
@@ -96,11 +104,13 @@ public class PropertyPhotoService {
   }
 
   private void requireTarget(StaffPrincipal principal, Long propertyId) {
-    Property target =
-        propertyRepository
-            .findByIdAndOfficeId(propertyId, principal.officeId())
-            .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    requireCapacity(target);
+    requireCapacity(find(principal, propertyId));
+  }
+
+  private Property find(StaffPrincipal principal, Long propertyId) {
+    return propertyRepository
+        .findByIdAndOfficeId(propertyId, principal.officeId())
+        .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
   }
 
   PropertyPhotoResponse finishUpload(
@@ -124,7 +134,11 @@ public class PropertyPhotoService {
             return currentPhoto(property, id);
           });
     }
-    checkPartAccess(principal, propertyId);
+    writes.executeWithoutResult(
+        status -> {
+          lockUploader(principal);
+          requireTarget(principal, propertyId);
+        });
     PhotoSanitizer.Sanitized sanitized = PhotoSanitizer.sanitize(original);
     java.util.Arrays.fill(original, (byte) 0);
     return store(principal, propertyId, sanitized, description, sortOrder, once);
@@ -140,8 +154,10 @@ public class PropertyPhotoService {
     // 저장소 전송 중에는 매물 행을 잠그지 않는다. 등록 직전에 잠금을 잡고 상태와 개수를 다시 검사한다.
     String key = "properties/" + propertyId + "/" + UUID.randomUUID() + "." + sanitized.extension();
     PendingUpload pending = new PendingUpload(key);
+    pendingFiles.reserve(pending.file);
     try {
       objectStorage.put(key, sanitized.content(), sanitized.contentType());
+      pending.stored = true;
       return writes.execute(
           status -> {
             pending.trackCompletion();
@@ -155,6 +171,7 @@ public class PropertyPhotoService {
                       pending.photo =
                           photoRepository.saveAndFlush(
                               PropertyPhoto.of(propertyId, key, description, sortOrder));
+                      pendingFiles.register(pending.file);
                       property.touch();
                       propertyRepository.saveAndFlush(property);
                       return pending.photo.getId();
@@ -163,12 +180,9 @@ public class PropertyPhotoService {
                 ? currentPhoto(property, id)
                 : toResponse(pending.photo, property);
           });
-    } catch (RuntimeException | Error failure) {
+    } finally {
       // PUT 응답 유실과 트랜잭션 시작 실패에도 같은 키를 정리한다.
-      if (!pending.tracked) {
-        pending.discard();
-      }
-      throw failure;
+      pending.release();
     }
   }
 
@@ -221,33 +235,47 @@ public class PropertyPhotoService {
 
   // 같은 요청을 두 서버가 처리해도 사진 행을 등록한 서버의 객체만 남긴다.
   private final class PendingUpload implements TransactionSynchronization {
-    private final String key;
-    private boolean tracked;
+    private final PendingFile file;
+    private boolean stored;
+    private boolean committing;
+    private Integer completion = STATUS_ROLLED_BACK;
+    private boolean released;
     private PropertyPhoto photo;
 
     private PendingUpload(String key) {
-      this.key = key;
+      this.file = new PendingFile(PendingFiles.Kind.PROPERTY_PHOTO, 0, key);
     }
 
     private void trackCompletion() {
       TransactionSynchronizationManager.registerSynchronization(this);
-      tracked = true;
+      completion = null;
+    }
+
+    private void release() {
+      released = true;
+      if (completion != null) {
+        settle(completion);
+      }
+    }
+
+    @Override
+    public void beforeCommit(boolean readOnly) {
+      committing = true;
     }
 
     @Override
     public void afterCompletion(int status) {
-      if (status == STATUS_ROLLED_BACK || (status == STATUS_COMMITTED && photo == null)) {
-        discard();
-      } else if (status == STATUS_UNKNOWN) {
-        log.warn("매물 사진 등록 커밋 여부를 확인할 수 없어 저장소 객체를 유지합니다.");
+      completion = status;
+      if (released) {
+        settle(status);
       }
     }
 
-    private void discard() {
-      try {
-        objectStorage.delete(key);
-      } catch (RuntimeException cleanupFailure) {
-        log.warn("등록하지 못한 매물 사진 정리 실패 reason={}", cleanupFailure.getClass().getSimpleName());
+    private void settle(int status) {
+      if (photo == null || (status == STATUS_ROLLED_BACK && !committing)) {
+        cleaner.discard(file, stored);
+      } else if (status != STATUS_COMMITTED) {
+        log.warn("매물 사진 등록 커밋 여부를 확인할 수 없어 저장소 객체를 유지합니다.");
       }
     }
   }
@@ -335,25 +363,25 @@ public class PropertyPhotoService {
         property.getVersion());
   }
 
-  @Transactional
   public void delete(StaffPrincipal principal, Long propertyId, Long photoId) {
+    PendingFile deleted = writes.execute(status -> remove(principal, propertyId, photoId));
+    cleaner.deleteAfterCommit(List.of(deleted));
+  }
+
+  private PendingFile remove(StaffPrincipal principal, Long propertyId, Long photoId) {
     Property property = guard.lockProperty(principal.officeId(), propertyId);
     guard.requireNotArchived(property);
     PropertyPhoto photo =
         photoRepository
             .findByIdAndPropertyId(photoId, propertyId)
             .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
-    String key = photo.getObjectKey();
     photoRepository.delete(photo);
     property.touch();
     propertyRepository.saveAndFlush(property);
-    TransactionSynchronizationManager.registerSynchronization(
-        new TransactionSynchronization() {
-          @Override
-          public void afterCommit() {
-            objectStorage.delete(key);
-          }
-        });
+    PendingFile pending =
+        new PendingFile(PendingFiles.Kind.PROPERTY_PHOTO, photoId, photo.getObjectKey());
+    pendingFiles.enqueue(pending);
+    return pending;
   }
 
   private PropertyPhotoResponse toResponse(PropertyPhoto photo, Property property) {

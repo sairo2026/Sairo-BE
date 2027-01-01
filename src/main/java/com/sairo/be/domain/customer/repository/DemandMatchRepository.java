@@ -158,7 +158,12 @@ public class DemandMatchRepository {
   }
 
   public List<PropertyRow> findProperties(
-      long officeId, ConditionRow condition, PropertyKey after, PropertyKey through, int limit) {
+      long officeId,
+      ConditionRow condition,
+      PropertyKey after,
+      PropertyKey through,
+      int limit,
+      boolean includeExcluded) {
     Map<String, Object> params = new HashMap<>();
     params.put("officeId", officeId);
     params.put("dealType", condition.dealType());
@@ -191,6 +196,9 @@ public class DemandMatchRepository {
     }
     params.put("conditionId", condition.conditionId());
     where.append(" AND ").append(REGION_MATCHES.formatted(":conditionId"));
+    if (!includeExcluded) {
+      where.append(DemandMatchExclusionRepository.NOT_EXCLUDED.formatted(":conditionId", "p.id"));
+    }
     return jdbcClient
         .sql(
             "SELECT p.id, p.name, p.address, p.address_detail, p.category_id,"
@@ -274,7 +282,13 @@ public class DemandMatchRepository {
   }
 
   public List<DemandRow> findConditions(
-      long officeId, long propertyId, Long after, Long through, int limit, boolean withoutOffice) {
+      long officeId,
+      long propertyId,
+      Long after,
+      Long through,
+      int limit,
+      boolean withoutOffice,
+      boolean includeExcluded) {
     // 희망 분류는 미지정이거나 매물과 같은 번호일 때만 매칭된다. 미지정이면 이름도 비워 둔다.
     return jdbcClient
         .sql(
@@ -295,7 +309,14 @@ public class DemandMatchRepository {
             ORDER BY d.id DESC LIMIT :limit
             """
                 .formatted(
-                    MATCHED_PROPERTY, conditions(withoutOffice), ADDRESS_WORDS, CONDITION_MATCHES))
+                    MATCHED_PROPERTY,
+                    conditions(withoutOffice),
+                    ADDRESS_WORDS,
+                    includeExcluded
+                        ? CONDITION_MATCHES
+                        : CONDITION_MATCHES
+                            + DemandMatchExclusionRepository.NOT_EXCLUDED.formatted(
+                                "d.id", "p.id")))
         .param("officeId", officeId)
         .param("propertyId", propertyId)
         .param("after", after == null ? Long.MAX_VALUE : after)

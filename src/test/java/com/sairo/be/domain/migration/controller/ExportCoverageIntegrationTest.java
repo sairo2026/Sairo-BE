@@ -122,6 +122,7 @@ class ExportCoverageIntegrationTest extends ExportIntegrationTestBase {
           "customer_summary_delta",
           "customer_visit_preference",
           "deletion_queue",
+          "demand_match_exclusion",
           "employment_roster",
           "enterprise_lead_status_history",
           "enterprise_quote",

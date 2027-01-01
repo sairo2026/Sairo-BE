@@ -3,12 +3,44 @@ SET lock_timeout = '3s';
 SET statement_timeout = '10min';
 SELECT pg_advisory_lock(hashtextextended('sairo.import_links_and_contracts.v143', 0));
 
-SELECT 'DROP INDEX CONCURRENTLY public.' || c.relname
-FROM pg_index i
-JOIN pg_class c ON c.oid = i.indexrelid
-WHERE c.relnamespace = 'public'::regnamespace
-  AND c.relname IN ('ix_import_record_link_batch', 'ix_import_batch_executing', 'ix_import_batch_session', 'ix_contract_previous', 'ix_contract_duplicate_of', 'ix_contract_followup_task_contract', 'ix_contract_fee_contract')
-  AND NOT i.indisvalid
+DO $$
+DECLARE
+    misplaced text;
+BEGIN
+    SELECT string_agg(expected.name, ', ') INTO misplaced
+    FROM (VALUES
+            ('ix_import_record_link_batch', 'public.import_record_link'),
+            ('ix_import_batch_executing', 'public.import_batch'),
+            ('ix_import_batch_session', 'public.import_batch'),
+            ('ix_contract_previous', 'public.contract'),
+            ('ix_contract_duplicate_of', 'public.contract'),
+            ('ix_contract_followup_task_contract', 'public.contract_followup_task'),
+            ('ix_contract_fee_contract', 'public.contract_fee')
+         ) expected(name, relation)
+    WHERE to_regclass('public.' || expected.name) IS NOT NULL
+      AND NOT EXISTS (
+          SELECT FROM pg_index i
+          WHERE i.indexrelid = to_regclass('public.' || expected.name)
+            AND i.indrelid = to_regclass(expected.relation));
+    IF misplaced IS NOT NULL THEN
+        RAISE EXCEPTION 'V143 index name belongs to another table: %', misplaced;
+    END IF;
+END;
+$$;
+
+SELECT 'DROP INDEX CONCURRENTLY public.' || expected.name
+FROM (VALUES
+            ('ix_import_record_link_batch', 'public.import_record_link'),
+            ('ix_import_batch_executing', 'public.import_batch'),
+            ('ix_import_batch_session', 'public.import_batch'),
+            ('ix_contract_previous', 'public.contract'),
+            ('ix_contract_duplicate_of', 'public.contract'),
+            ('ix_contract_followup_task_contract', 'public.contract_followup_task'),
+            ('ix_contract_fee_contract', 'public.contract_fee')
+     ) expected(name, relation)
+JOIN pg_index i ON i.indexrelid = to_regclass('public.' || expected.name)
+               AND i.indrelid = to_regclass(expected.relation)
+WHERE NOT i.indisvalid
 \gexec
 
 CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_import_record_link_batch ON public.import_record_link (batch_id, id);
