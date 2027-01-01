@@ -128,7 +128,8 @@ public enum ExportTables {
       office(
           "task",
           "id, title, assignee_membership_id, due_date, due_time, related_customer_id,"
-              + " related_property_id, memo, status, completed_at, created_at, updated_at"),
+              + " related_property_id, memo, status, completed_at, created_at, updated_at,"
+              + " auto_completed_at"),
       ofContract(
           "contract_followup_task",
           "id, contract_id, task_type, report_target, report_basis, report_deadline, submitted,"
