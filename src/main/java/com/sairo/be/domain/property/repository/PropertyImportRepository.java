@@ -107,7 +107,11 @@ public class PropertyImportRepository {
                 + " FROM property_field_value WHERE property_id = p.id) OR EXISTS (SELECT 1 FROM"
                 + " property_photo WHERE property_id = p.id) OR EXISTS (SELECT 1 FROM task WHERE"
                 + " related_property_id = p.id) OR EXISTS (SELECT 1 FROM work_share WHERE"
-                + " target_type = 'PROPERTY' AND target_id = p.id) FROM property p WHERE p.id = :id"
+                + " target_type = 'PROPERTY' AND target_id = p.id) OR EXISTS (SELECT 1 FROM"
+                + " work_assignment_event WHERE target_type = 'PROPERTY' AND target_id = p.id AND"
+                + " action IN ('SHARE', 'UNSHARE')) OR EXISTS (SELECT 1 FROM entity_lifecycle_event"
+                + " WHERE property_id = p.id AND supersedes_event_id IS NOT NULL)"
+                + " FROM property p WHERE p.id = :id"
                 + " AND p.office_id ="
                 + " :officeId FOR UPDATE OF p")
         .param("id", propertyId)
