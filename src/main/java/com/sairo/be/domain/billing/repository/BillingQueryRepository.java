@@ -1009,7 +1009,7 @@ public class BillingQueryRepository {
         .sql(OVERDUE_STATE)
         .param("officeId", officeId)
         .param("now", Timestamp.from(now))
-        .param("closed", FailureCategories.confirmedDeclineCodes())
+        .param("closed", FailureCategories.closedUnpaidCodes())
         .query(String.class)
         .optional()
         .orElse("UNDETERMINED");

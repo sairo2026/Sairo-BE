@@ -338,7 +338,7 @@ class AccessOverdueReasonIntegrationTest extends PaymentTestBase {
                           + BillingQueryRepository.OVERDUE_STATE)
                   .param("officeId", ready.owner().office().getId())
                   .param("now", Timestamp.from(Instant.now()))
-                  .param("closed", FailureCategories.confirmedDeclineCodes())
+                  .param("closed", FailureCategories.closedUnpaidCodes())
                   .query((row, n) -> row.getString(1))
                   .single();
           return new ObjectMapper().readTree(json).get(0);

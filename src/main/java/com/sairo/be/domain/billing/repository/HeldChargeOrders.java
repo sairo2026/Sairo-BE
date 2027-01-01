@@ -100,7 +100,7 @@ public class HeldChargeOrders {
   public Optional<Order> byOrder(String orderId) {
     return jdbcClient
         .sql(ORDER_COLUMNS + HELD + " AND a.pg_order_id = :order")
-        .param("closed", FailureCategories.confirmedDeclineCodes())
+        .param("closed", FailureCategories.closedUnpaidCodes())
         .param("order", orderId)
         .query(HeldChargeOrders::map)
         .optional();
@@ -120,7 +120,7 @@ public class HeldChargeOrders {
     }
     return jdbcClient
         .sql(ORDER_COLUMNS + HELD + " AND i.id IN (:ids) ORDER BY a.id")
-        .param("closed", FailureCategories.confirmedDeclineCodes())
+        .param("closed", FailureCategories.closedUnpaidCodes())
         .param("ids", invoiceIds)
         .query(HeldChargeOrders::map)
         .list();
@@ -152,7 +152,7 @@ public class HeldChargeOrders {
   private List<Order> held(String scope, long id) {
     return jdbcClient
         .sql(ORDER_COLUMNS + HELD + scope + " ORDER BY a.id")
-        .param("closed", FailureCategories.confirmedDeclineCodes())
+        .param("closed", FailureCategories.closedUnpaidCodes())
         .param("id", id)
         .query(HeldChargeOrders::map)
         .list();

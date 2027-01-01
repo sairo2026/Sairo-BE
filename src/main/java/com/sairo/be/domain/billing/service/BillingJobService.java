@@ -795,7 +795,10 @@ public class BillingJobService {
    * 같은 청구기간의 청구서가 이미 있으면 새로 만들지 않는다. 아직 청구하지 않은 청구서만 이어서 청구하고, 처리 중·확인 중·실패·완료는 각자의 확인·재시도 경로가 맡으므로
    * 청구하지 않는다.
    */
-  private static Long resumableInvoiceId(BillingInvoice invoice) {
+  private Long resumableInvoiceId(BillingInvoice invoice) {
+    if (chargeService.awaitsUnsentRecovery(invoice.getId())) {
+      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+    }
     return invoice.getStatus() == InvoiceStatus.UNBILLED ? invoice.getId() : null;
   }
 
