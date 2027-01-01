@@ -53,6 +53,7 @@ jobs:
           TARGETED_TESTS: |
             com.sairo.be.architecture.*
             com.sairo.be.schema.DatabaseRuntimePolicyTest
+            com.sairo.be.global.config.MigrateProfile*
             com.sairo.be.domain.visit.service.*Guest*
             com.sairo.be.domain.visit.controller.CustomerVisitPortal*
             com.sairo.be.domain.visit.controller.*Consent*

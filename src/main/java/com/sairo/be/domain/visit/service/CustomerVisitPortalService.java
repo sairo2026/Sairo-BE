@@ -55,6 +55,8 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 
@@ -250,8 +252,7 @@ public class CustomerVisitPortalService {
               ? GuestEmailFeedbackStore.Outcome.UNKNOWN
               : GuestEmailFeedbackStore.Outcome.FAILED);
       if (!unknown) {
-        redis.execute(
-            DISCARD_OWN_CODE, List.of(otpKey(linkToken)), codeHash(linkToken, started.code()));
+        discardOwnCode(linkToken, started.code());
       }
       throw e;
     }
@@ -274,6 +275,7 @@ public class CustomerVisitPortalService {
         || !tryLockEmailConsent(scope)) {
       throw BusinessException.rateLimited(GuestEmailFeedbackStore.BUSY_RETRY_SECONDS);
     }
+    emailFeedback.holdCustomer(scope.officeId(), scope.customerId());
     rateLimiter.hit(SEND_IP, clientIp);
     String recipientKey = scope.officeId() + ":" + scope.customerId();
     rateLimiter.hit(SEND_INTERVAL, recipientKey);
@@ -286,6 +288,15 @@ public class CustomerVisitPortalService {
         emailFeedback.startSending(
             scope.officeId(), scope.customerId(), scope.linkId(), scope.email(), people);
     String code = tokens.numericCode(6);
+    TransactionSynchronizationManager.registerSynchronization(
+        new TransactionSynchronization() {
+          @Override
+          public void afterCompletion(int status) {
+            if (status != STATUS_COMMITTED) {
+              discardOwnCode(linkToken, code);
+            }
+          }
+        });
     storeCode(linkToken, scope, code);
     int at = scope.email().indexOf('@');
     String masked = scope.email().substring(0, 1) + "***" + scope.email().substring(at);
@@ -303,6 +314,10 @@ public class CustomerVisitPortalService {
             null,
             feedback.orElse(null)),
         new SendResult(true, masked, (int) CODE_TTL.toSeconds(), resendIn, remaining));
+  }
+
+  private void discardOwnCode(String linkToken, String code) {
+    redis.execute(DISCARD_OWN_CODE, List.of(otpKey(linkToken)), codeHash(linkToken, code));
   }
 
   private void storeCode(String linkToken, Scope scope, String code) {
