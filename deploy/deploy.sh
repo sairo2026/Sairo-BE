@@ -1628,8 +1628,8 @@ drain_connections() {
 }
 
 port_can_stop() {
-  [ "$(established_connections "$1")" = "0" ] && [ "$(old_nginx_workers)" = "0" ] \
-    && route_serves_without "$1" 1
+  route_serves_without "$1" 1 && [ "$(old_nginx_workers)" = "0" ] \
+    && [ "$(established_connections "$1")" = "0" ]
 }
 
 sending_payments() {
