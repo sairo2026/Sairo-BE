@@ -13,6 +13,7 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.error.FieldErrorItem;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.MemberDisplayNames;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
@@ -47,7 +48,8 @@ public class WorkQueryService {
     String type = WorkInput.type(rawType);
     List<Long> ids = parseIds(rawIds);
     long officeId = principal.officeId();
-    Map<Long, Long> assignees = repository.assignees(officeId, type, ids);
+    Long sharedViewer = principal.role() == StaffRole.OWNER ? null : principal.membershipId();
+    Map<Long, Long> assignees = repository.assignees(officeId, type, ids, sharedViewer);
     Map<Long, Attribution> latest =
         repository.latestAssignments(officeId, type, assignees.keySet());
     Map<Long, List<Long>> shares = repository.sharesOf(officeId, type, assignees.keySet());
@@ -136,7 +138,7 @@ public class WorkQueryService {
         .member(office, principal.membershipId())
         .filter(member -> member.approved() && "OWNER".equals(member.role()))
         .orElseThrow(() -> new BusinessException(ErrorCode.FORBIDDEN));
-    if (!repository.assignees(office, type, List.of(id)).containsKey(id)) {
+    if (!repository.assignees(office, type, List.of(id), null).containsKey(id)) {
       throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND);
     }
     long total = repository.countEdits(office, type, id);
