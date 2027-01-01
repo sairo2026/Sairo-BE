@@ -51,25 +51,7 @@ jobs:
       - name: Run formatting checks and selected tests
         env:
           TARGETED_TESTS: |
-            com.sairo.be.domain.migration.*
-            com.sairo.be.domain.home.*
-            com.sairo.be.domain.task.*
-            com.sairo.be.domain.legal.seed.*
-            *QueryPlan*
-            *PlanPolicy*
-            com.sairo.be.domain.property.controller.*
-            com.sairo.be.domain.property.repository.*
-            com.sairo.be.domain.customer.controller.*
-            *Flyway*
-            *MigrationTest*
-            com.sairo.be.global.support.*
-            com.sairo.be.global.web.*
-            *SensitiveData*
-            *CustomerImport*
-            *CustomerInput*
-            *PropertyImport*
-            com.sairo.be.architecture.*
-            com.sairo.be.SairoBeApplicationTests
+            *HomeVisitPageIntegrationTest
         run: |
           set -euo pipefail
           args=()

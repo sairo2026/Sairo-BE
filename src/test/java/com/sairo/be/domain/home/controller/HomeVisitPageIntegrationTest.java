@@ -133,6 +133,94 @@ class HomeVisitPageIntegrationTest extends VisitOutcomeTestBase {
             });
   }
 
+  @Test
+  void 실행계획_기록() throws Exception {
+    List<String> lines = new ArrayList<>();
+    for (boolean one : List.of(true, false)) {
+      SelectionFixture fixture = confirmed();
+      long office = fixture.base().owner().office().getId();
+      Instant from = at(today(), "00:00");
+      Instant to = at(today().plusDays(1), "00:00");
+      var explaining = new ExplainingJdbcTemplate(dataSource);
+      var explained = new HomeSummaryRepository(JdbcClient.create(explaining));
+      new TransactionTemplate(transactions)
+          .executeWithoutResult(
+              status -> {
+                status.setRollbackOnly();
+                if (one) {
+                  insertVisitsOfOneProperty(fixture);
+                } else {
+                  insertVisits(fixture);
+                }
+                for (String sequential : List.of("on", "off")) {
+                  jdbcTemplate.execute("SET LOCAL enable_seqscan = " + sequential);
+                  explained.scheduledVisits(office, null, from, to, PAGE);
+                  lines.add(one + " " + sequential + " 홈 " + scans(explaining.plan));
+                  explained.calendarVisits(office, null, from, to, PAGE, 0);
+                  lines.add(one + " " + sequential + " 달력 " + scans(explaining.plan));
+                }
+                jdbcTemplate.execute("SET LOCAL enable_seqscan = on");
+                for (String result : List.of("NO_SHOW", "CANCELLED")) {
+                  jdbcTemplate.update(
+                      "UPDATE visit_schedule_item SET result = ? WHERE id IN (SELECT id FROM"
+                          + " visit_schedule_item WHERE office_id = ? AND scheduled_start_at >= ?"
+                          + " ORDER BY scheduled_start_at, id LIMIT ?)",
+                      result,
+                      office,
+                      Timestamp.from(at(today(), "00:10")),
+                      EXCLUDED);
+                  jdbcTemplate.execute("ANALYZE visit_schedule_item");
+                  explained.scheduledVisits(office, null, from, to, PAGE);
+                  lines.add(one + " " + result + " 홈 " + scans(explaining.plan));
+                  explained.calendarVisits(office, null, from, to, PAGE, 0);
+                  lines.add(one + " " + result + " 달력 " + scans(explaining.plan));
+                }
+              });
+    }
+    throw new AssertionError(String.join("\n", lines));
+  }
+
+  private void insertVisitsOfOneProperty(SelectionFixture fixture) {
+    jdbcTemplate.update(
+        "INSERT INTO customer (office_id, name, managing_membership_id, data_source, data_purpose,"
+            + " retention_until) SELECT vc.office_id, '계획 ' || g, vc.manager_membership_id,"
+            + " '직접 입력', '상담', now() + interval '1 year' FROM visit_coordination vc"
+            + " CROSS JOIN generate_series(1, ?) g WHERE vc.id = ?",
+        VISITS,
+        fixture.coordinationId());
+    jdbcTemplate.update(
+        "INSERT INTO visit_coordination (office_id, customer_id, manager_membership_id, status,"
+            + " period_start_date, period_end_date) SELECT vc.office_id, c.id,"
+            + " vc.manager_membership_id, 'COORDINATABLE', vc.period_start_date, vc.period_end_date"
+            + " FROM visit_coordination vc JOIN customer c ON c.office_id = vc.office_id"
+            + " AND c.name LIKE '계획 %' WHERE vc.id = ?",
+        fixture.coordinationId());
+    jdbcTemplate.update(
+        "INSERT INTO visit_candidate_property (coordination_id, office_id, property_id,"
+            + " property_office_id, sort_order) SELECT vc.id, vc.office_id, first.property_id,"
+            + " first.property_office_id, 1 FROM visit_coordination vc JOIN customer c"
+            + " ON c.id = vc.customer_id AND c.name LIKE '계획 %' CROSS JOIN (SELECT office_id,"
+            + " property_id, property_office_id FROM visit_candidate_property"
+            + " WHERE coordination_id = ? LIMIT 1) first WHERE vc.office_id = first.office_id",
+        fixture.coordinationId());
+    jdbcTemplate.update(
+        "INSERT INTO visit_schedule_item (coordination_id, office_id, candidate_property_id,"
+            + " scheduled_start_at, scheduled_end_at, sort_order) SELECT vcp.coordination_id,"
+            + " vcp.office_id, vcp.id, ?::timestamptz + (row_number() OVER (ORDER BY vcp.id))"
+            + " * interval '30 seconds', ?::timestamptz + (row_number() OVER (ORDER BY vcp.id))"
+            + " * interval '30 seconds' + interval '20 minutes', 1"
+            + " FROM visit_candidate_property vcp JOIN visit_coordination vc"
+            + " ON vc.id = vcp.coordination_id JOIN customer c ON c.id = vc.customer_id"
+            + " AND c.name LIKE '계획 %' WHERE vcp.office_id = (SELECT office_id"
+            + " FROM visit_coordination WHERE id = ?)",
+        Timestamp.from(at(today(), "00:10")),
+        Timestamp.from(at(today(), "00:10")),
+        fixture.coordinationId());
+    jdbcTemplate.execute(
+        "ANALYZE customer, property, visit_coordination, visit_candidate_property,"
+            + " visit_schedule_item");
+  }
+
   private String scans(String json) {
     return nodes(objectMapper.readTree(json).get(0).get("Plan")).stream()
         .filter(node -> node.has("Relation Name"))
