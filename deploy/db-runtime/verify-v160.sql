@@ -11,5 +11,6 @@ AND EXISTS (
     SELECT FROM pg_constraint
     WHERE conrelid = to_regclass('public.office_subprocessing_consent_event') AND contype = 'c'
       AND conname = 'office_subprocessing_consent_event_recorded_role_check' AND convalidated
-      AND position('CO_OWNER' in pg_get_constraintdef(oid)) > 0
+      AND pg_get_constraintdef(oid)
+          = 'CHECK (((recorded_role)::text = ANY ((ARRAY[''OWNER''::character varying, ''CO_OWNER''::character varying])::text[])))'
 );

@@ -12,6 +12,8 @@ import com.sairo.be.support.RuntimeRoles;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -80,14 +82,68 @@ class CoOwnerRuntimeRoleIntegrationTest extends PropertyIntegrationTestBase {
   }
 
   @Test
-  void 검증_SQL은_표와_함수와_권한이_맞을_때만_통과하고_되돌려_볼_수_있다() throws Exception {
-    assertThat(roles.verified(TABLE_MIGRATION)).isTrue();
-    assertThat(roles.verified(CHECK_MIGRATION)).isTrue();
+  void 검증_SQL은_표와_함수와_방아쇠와_권한이_하나라도_다르면_거절하고_되돌려_볼_수_있다() throws Exception {
     roles.rehearseRollback(TABLE_MIGRATION);
-    assertThat(roles.verified(TABLE_MIGRATION)).isTrue();
 
-    roles.admin("GRANT DELETE ON public.office_co_owner TO " + RuntimeRoles.MEMBER);
-    assertThat(roles.verified(TABLE_MIGRATION)).isFalse();
+    String table = "public.office_co_owner";
+    List<String> changes =
+        new ArrayList<>(
+            RuntimeRoles.privilegeDrift(
+                table, List.of("SELECT", "INSERT", "UPDATE"), List.of("SELECT", "DELETE")));
+    changes.addAll(RuntimeRoles.sequenceDrift(table + "_id_seq"));
+    String alter = "ALTER TABLE " + table + " ";
+    String check = "public.office_co_owner_uninterrupted(bigint, timestamptz)";
+    String guard = "public." + CONSENT + "_guard()";
+    String consent = "ALTER TABLE public." + CONSENT + " ";
+    String trigger = "trg_" + CONSENT + "_guard";
+    changes.addAll(
+        List.of(
+            alter + "ADD note text",
+            alter + "ALTER version DROP DEFAULT",
+            alter + "ALTER granted_at DROP NOT NULL",
+            alter + "DROP CONSTRAINT office_co_owner_status_check",
+            alter + "DROP CONSTRAINT office_co_owner_granted_by_membership_id_fkey",
+            alter + "ADD CHECK (version < 9)",
+            "DROP INDEX public.uq_office_co_owner_live",
+            "DROP INDEX public.uq_office_co_owner_live; CREATE INDEX uq_office_co_owner_live ON "
+                + table
+                + " (membership_id) WHERE status <> 'ENDED'",
+            "DROP INDEX public.ix_office_membership_status_history_membership",
+            "ALTER FUNCTION " + check + " VOLATILE",
+            "ALTER FUNCTION " + check + " SECURITY DEFINER",
+            "REVOKE EXECUTE ON FUNCTION " + check + " FROM " + RuntimeRoles.MEMBER,
+            "REVOKE EXECUTE ON FUNCTION " + check + " FROM " + RuntimeRoles.OPERATOR,
+            "GRANT EXECUTE ON FUNCTION " + check + " TO PUBLIC",
+            "CREATE OR REPLACE FUNCTION public.office_co_owner_uninterrupted(member_id bigint,"
+                + " since timestamptz) RETURNS boolean LANGUAGE sql STABLE AS 'SELECT true'",
+            "ALTER FUNCTION " + guard + " SECURITY DEFINER",
+            "CREATE OR REPLACE FUNCTION "
+                + guard
+                + " RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END;'"));
+    changes.addAll(
+        List.of(
+            consent + "DISABLE TRIGGER " + trigger,
+            "DROP TRIGGER "
+                + trigger
+                + " ON public."
+                + CONSENT
+                + "; CREATE TRIGGER "
+                + trigger
+                + " BEFORE INSERT ON public."
+                + CONSENT
+                + " FOR EACH ROW EXECUTE FUNCTION "
+                + guard,
+            consent + "DROP CONSTRAINT " + ROLE_CHECK));
+    roles.assertVerifyRejects(TABLE_MIGRATION, changes);
+    roles.assertVerifyRejects(
+        CHECK_MIGRATION,
+        List.of(
+            consent
+                + "DROP CONSTRAINT "
+                + ROLE_CHECK
+                + ", ADD CONSTRAINT "
+                + ROLE_CHECK
+                + " CHECK (recorded_role IN ('OWNER', 'CO_OWNER', 'AGENT'))"));
   }
 
   @Test
