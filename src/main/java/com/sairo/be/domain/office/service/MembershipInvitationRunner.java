@@ -47,11 +47,13 @@ public class MembershipInvitationRunner {
       mailSender.send(prepared.mail());
     } catch (MailDeliveryException e) {
       log.warn(
-          "직원 초대 메일 발송 실패 invitationId={} permanent={} code={}",
+          "직원 초대 메일 발송 실패 invitationId={} permanent={} outcomeUnknown={} code={}",
           invitationId,
           e.isPermanent(),
+          e.outcomeUnknown(),
           e.code());
-      if (!e.isPermanent()) {
+      boolean mayDuplicate = e.outcomeUnknown() && !mailSender.supportsIdempotency();
+      if (!e.isPermanent() && !mayDuplicate) {
         return;
       }
     } catch (RuntimeException e) {

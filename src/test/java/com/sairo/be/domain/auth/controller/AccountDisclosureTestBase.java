@@ -2,6 +2,7 @@ package com.sairo.be.domain.auth.controller;
 
 import static com.sairo.be.support.AuthFlowSupport.jsonPost;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.times;
@@ -15,10 +16,10 @@ import com.sairo.be.global.port.stub.StubSmsSender;
 import com.sairo.be.global.support.RequestRateLimiter;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import jakarta.servlet.http.Cookie;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -34,29 +35,21 @@ abstract class AccountDisclosureTestBase extends AuthIntegrationTestBase {
   protected static final String UNKNOWN = "agent@example.org";
   protected static final String REGISTERED_PHONE = "010-1234-5678";
   protected static final String UNKNOWN_PHONE = "010-8765-4321";
-  private static final int SENDERS = 2;
 
   @MockitoSpyBean protected StubMailSender mail;
   @MockitoSpyBean protected StubSmsSender sms;
   @Autowired protected RequestRateLimiter rateLimiter;
   @Autowired private AuthBackgroundTasks backgroundTasks;
 
-  protected void awaitQueuedTasks() throws Exception {
-    CyclicBarrier finished = new CyclicBarrier(SENDERS + 1);
-    for (int i = 0; i < SENDERS; i++) {
-      try (AuthBackgroundTasks.Slot slot = backgroundTasks.reserve()) {
-        slot.run(
-            "drain",
+  protected void awaitQueuedTasks() {
+    await()
+        .atMost(Duration.ofSeconds(30))
+        .until(
             () -> {
-              try {
-                finished.await(30, TimeUnit.SECONDS);
-              } catch (Exception e) {
-                throw new IllegalStateException(e);
-              }
+              List<AuthBackgroundTasks.Slot> free = reserveEverySlot();
+              free.forEach(AuthBackgroundTasks.Slot::close);
+              return free.size() == AuthBackgroundTasks.CAPACITY;
             });
-      }
-    }
-    finished.await(30, TimeUnit.SECONDS);
   }
 
   protected void assertSameWithoutWaitingForMail(

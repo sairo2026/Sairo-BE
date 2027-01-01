@@ -38,7 +38,6 @@ AND (SELECT array_agg(pg_get_constraintdef(oid) ORDER BY pg_get_constraintdef(oi
                    'CHECK (((role)::text = ANY ((ARRAY[''AGENT''::character varying, ''DEPUTY''::character varying])::text[])))',
                    'FOREIGN KEY (invited_by_membership_id, office_id) REFERENCES office_membership(id, office_id)',
                    'FOREIGN KEY (membership_id, office_id) REFERENCES office_membership(id, office_id)',
-                   'FOREIGN KEY (office_id) REFERENCES office(id)',
                    'PRIMARY KEY (id)',
                    'UNIQUE (office_id, email)']
      FROM pg_constraint

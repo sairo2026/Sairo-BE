@@ -1,7 +1,6 @@
 package com.sairo.be.domain.auth.service;
 
 import com.sairo.be.domain.auth.entity.EmailVerificationPurpose;
-import com.sairo.be.domain.auth.entity.PasswordResetToken;
 import com.sairo.be.global.port.MailSender;
 import com.sairo.be.global.port.MailSender.MailMessage;
 import com.sairo.be.global.support.TimeRules;
@@ -53,15 +52,15 @@ public class AuthMailComposer {
             null));
   }
 
-  public void sendPasswordResetLink(String email, String token) {
+  public void sendPasswordResetLink(String email, String token, Instant expiresAt) {
     String link = frontendBaseUrl + "/password/reset?token=" + token;
     mailSender.send(
         new MailMessage(
             email,
             "[사이로] 비밀번호 재설정 링크",
             "아래 링크로 비밀번호를 다시 설정해 주세요. 링크는 "
-                + PasswordResetToken.VALIDITY.toMinutes()
-                + "분 동안 한 번만 사용할 수 있습니다.\n"
+                + EXPIRY.format(TimeRules.toDisplay(expiresAt))
+                + "까지 한 번만 사용할 수 있습니다.\n"
                 + link,
             null,
             null,
