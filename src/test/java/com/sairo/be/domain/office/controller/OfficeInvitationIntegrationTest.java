@@ -484,10 +484,29 @@ class OfficeInvitationIntegrationTest extends AuthIntegrationTestBase {
     list(ownerCookie).andExpect(jsonPath("$.items[0].status").value("SENT"));
   }
 
+  @Test
+  void 나갔는지_모르는_메일은_중복을_막을_수_있는_발송처일_때만_다시_보낸다() throws Exception {
+    failMail(new MailDeliveryException(false, false, "synthetic"));
+    invite(free.getEmail()).andExpect(status().isCreated());
+    makeDue();
+    runner.runDue();
+    verify(stubMail, times(1)).send(any(MailMessage.class));
+    assertThat(processor.due()).isEmpty();
+
+    doReturn(true).when(stubMail).supportsIdempotency();
+    AppUser another = saveEmailUser("later@example.com", "010-7100-0009");
+    invite(another.getEmail()).andExpect(status().isCreated());
+    makeDue();
+    runner.runDue();
+    verify(stubMail, times(3)).send(any(MailMessage.class));
+  }
+
   private void failMail() {
-    doThrow(new MailDeliveryException(false, false, "synthetic"))
-        .when(stubMail)
-        .send(any(MailMessage.class));
+    failMail(new MailDeliveryException(false, true, "synthetic"));
+  }
+
+  private void failMail(MailDeliveryException failure) {
+    doThrow(failure).when(stubMail).send(any(MailMessage.class));
   }
 
   private void makeDue() {

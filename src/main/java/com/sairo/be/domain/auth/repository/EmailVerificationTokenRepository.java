@@ -13,11 +13,6 @@ public interface EmailVerificationTokenRepository
 
   Optional<EmailVerificationToken> findByTokenHash(String tokenHash);
 
-  @Query("select coalesce(max(t.id), 0) from EmailVerificationToken t")
-  long latestId();
-
-  boolean existsByEmailAndIdGreaterThan(String email, Long id);
-
   @Modifying(flushAutomatically = true, clearAutomatically = true)
   @Query(
       """

@@ -30,13 +30,13 @@ import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Profile;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
-@Slf4j
 @Profile("!migrate")
 @Service
 public class PhoneVerificationService {
@@ -50,6 +50,7 @@ public class PhoneVerificationService {
   private static final String FIELD_ATTEMPTS = "attempts";
   private static final String FIELD_ISSUED_AT = "issuedAt";
   private static final String FIELD_USER_ID = "userId";
+  private static final String FIELD_UNSENT = "unsent";
   private static final DateTimeFormatter EXPIRY = DateTimeFormatter.ofPattern("HH:mm");
 
   private final StringRedisTemplate redis;
@@ -63,6 +64,7 @@ public class PhoneVerificationService {
   private final LaunchAccess launchAccess;
   private final AppUserRepository appUserRepository;
   private final AuthBackgroundTasks backgroundTasks;
+  private final TransactionTemplate lookup;
 
   public PhoneVerificationService(
       StringRedisTemplate redis,
@@ -75,7 +77,8 @@ public class PhoneVerificationService {
       Clock clock,
       LaunchAccess launchAccess,
       AppUserRepository appUserRepository,
-      AuthBackgroundTasks backgroundTasks) {
+      AuthBackgroundTasks backgroundTasks,
+      PlatformTransactionManager transactions) {
     this.redis = redis;
     this.smsSender = smsSender;
     this.requirement = requirement;
@@ -87,6 +90,9 @@ public class PhoneVerificationService {
     this.launchAccess = launchAccess;
     this.appUserRepository = appUserRepository;
     this.backgroundTasks = backgroundTasks;
+    this.lookup = new TransactionTemplate(transactions);
+    this.lookup.setReadOnly(true);
+    this.lookup.setTimeout(AuthBackgroundTasks.DATABASE_LIMIT_SECONDS);
   }
 
   public VerificationSendResponse send(
@@ -95,14 +101,16 @@ public class PhoneVerificationService {
     String phone = requirePhone(rawPhone);
     requireLoginForChange(currentUserId, purpose);
     if (purpose != PhoneVerificationPurpose.SIGNUP) {
-      Code code = prepareCode(currentUserId, phone, purpose, clientIp);
-      sendCode(phone, code);
+      limitSending(phone, clientIp);
+      sendNewCode(currentUserId, phone, purpose, true);
       return accepted();
     }
     try (AuthBackgroundTasks.Slot slot = backgroundTasks.reserve()) {
-      Code code = prepareCode(null, phone, purpose, clientIp);
+      limitSending(phone, clientIp);
       boolean membersOnly = !launchAccess.availability().memberSignup();
-      slot.run("signup-phone-code", () -> sendSignupCode(phone, code, membersOnly));
+      slot.run(
+          "signup-phone-code",
+          () -> sendNewCode(null, phone, purpose, !membersOnly || isMemberPhone(phone)));
       return accepted();
     }
   }
@@ -111,14 +119,27 @@ public class PhoneVerificationService {
     return new VerificationSendResponse(true, (int) AuthRateLimits.RESEND_INTERVAL.toSeconds());
   }
 
-  private Code prepareCode(
-      Long currentUserId, String phone, PhoneVerificationPurpose purpose, String clientIp) {
+  private void limitSending(String phone, String clientIp) {
     rateLimiter.hit(AuthRateLimits.PHONE_SEND_IP_HOURLY, clientIp);
     rateLimiter.hit(AuthRateLimits.PHONE_SEND_INTERVAL, phone);
     rateLimiter.hit(AuthRateLimits.PHONE_SEND_HOURLY, phone);
+  }
 
-    String code = tokenGenerator.numericCode(6);
+  private boolean isMemberPhone(String phone) {
+    return Boolean.TRUE.equals(
+        lookup.execute(
+            status ->
+                appUserRepository.existsByPhoneAndPhoneVerifiedAtIsNotNullAndAccountStatus(
+                    phone, AccountStatus.ACTIVE)));
+  }
+
+  private void sendNewCode(
+      Long currentUserId, String phone, PhoneVerificationPurpose purpose, boolean deliver) {
     String key = key(phone, purpose);
+    if (!deliver && holdsSentCode(key)) {
+      return;
+    }
+    String code = tokenGenerator.numericCode(6);
     redis.delete(key);
     Map<String, String> state = new HashMap<>();
     state.put(FIELD_CODE_HASH, codeHash(phone, code));
@@ -128,32 +149,20 @@ public class PhoneVerificationService {
     if (purpose == PhoneVerificationPurpose.CHANGE) {
       state.put(FIELD_USER_ID, String.valueOf(currentUserId));
     }
+    if (!deliver) {
+      state.put(FIELD_UNSENT, "1");
+    }
     redis.opsForHash().putAll(key, state);
     redis.expire(key, RETENTION);
-    return new Code(key, code, issuedAt.plus(CODE_VALIDITY));
+    if (deliver) {
+      sendCode(phone, code, issuedAt);
+    }
   }
 
-  private record Code(String key, String value, Instant expiresAt) {}
-
-  private void sendSignupCode(String phone, Code code, boolean membersOnly) {
-    if (membersOnly
-        && !appUserRepository.existsByPhoneAndPhoneVerifiedAtIsNotNullAndAccountStatus(
-            phone, AccountStatus.ACTIVE)) {
-      return;
-    }
-    if (!isCurrent(code.key(), phone, code.value())) {
-      log.info("AUTH_BACKGROUND_STALE task=signup-phone-code");
-      return;
-    }
-    sendCode(phone, code);
-  }
-
-  private boolean isCurrent(String key, String phone, String code) {
-    List<Object> state =
-        redis.opsForHash().multiGet(key, List.of(FIELD_CODE_HASH, FIELD_ISSUED_AT));
-    return codeHash(phone, code).equals(state.get(0))
-        && state.get(1) instanceof String issuedAt
-        && !isExpired(issuedAt);
+  private boolean holdsSentCode(String key) {
+    Map<Object, Object> state = redis.opsForHash().entries(key);
+    String issuedAt = (String) state.get(FIELD_ISSUED_AT);
+    return issuedAt != null && !state.containsKey(FIELD_UNSENT) && !isExpired(issuedAt);
   }
 
   private boolean isExpired(String issuedAt) {
@@ -162,16 +171,16 @@ public class PhoneVerificationService {
         .isAfter(clock.instant());
   }
 
-  private void sendCode(String phone, Code code) {
+  private void sendCode(String phone, String code, Instant issuedAt) {
     smsSender
         .getObject()
         .send(
             new SmsMessage(
                 phone,
                 "[사이로] 인증번호는 "
-                    + code.value()
+                    + code
                     + "입니다. "
-                    + EXPIRY.format(TimeRules.toDisplay(code.expiresAt()))
+                    + EXPIRY.format(TimeRules.toDisplay(issuedAt.plus(CODE_VALIDITY)))
                     + "까지 입력해 주세요."));
   }
 

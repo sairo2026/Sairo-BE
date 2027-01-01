@@ -5,7 +5,7 @@ ALTER TABLE public.app_user
     ADD COLUMN kakao_linked_at timestamptz,
     ADD COLUMN signup_privacy_version varchar(20);
 
-COMMENT ON COLUMN public.app_user.signup_privacy_version IS '가입한 순간 약관 목록에 게시된 개인정보처리방침 판이다. 동의가 아니라 안내 기록이며 이전 가입자는 비어 있다';
+COMMENT ON COLUMN public.app_user.signup_privacy_version IS '가입이 저장된 시점에 게시 중인 개인정보처리방침 버전이다. 가입자가 화면에서 본 버전이라는 뜻이 아니며 동의 기록도 아니다. 이 열이 생기기 전에 가입한 계정은 비어 있다';
 
 COMMENT ON COLUMN public.app_user.email_linked_at IS '이메일 로그인을 연결한 시각이다. 이 열이 생기기 전에 연결한 계정은 시각을 알 수 없어 비어 있다';
 

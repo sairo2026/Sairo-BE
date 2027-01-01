@@ -7,9 +7,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.auth.entity.AppUser;
+import com.sairo.be.global.support.IndependentTransactions;
 import com.sairo.be.support.AuthIntegrationTestBase;
+import com.sairo.be.support.DeployedRoles;
 import com.sairo.be.support.IntegrationTest;
-import com.sairo.be.support.RuntimeRoles;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -30,11 +31,12 @@ class LoginLinkRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
 
   @Autowired private PostgreSQLContainer postgres;
   @Autowired private DataSource dataSource;
-  private RuntimeRoles roles;
+  @Autowired private IndependentTransactions independent;
+  private DeployedRoles roles;
 
   @BeforeEach
   void applyRoles() throws Exception {
-    roles = new RuntimeRoles(postgres, dataSource);
+    roles = new DeployedRoles(postgres, dataSource, independent);
     roles.apply();
   }
 
@@ -46,7 +48,7 @@ class LoginLinkRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
   @Test
   void 검증_SQL은_열과_제약과_방아쇠와_함수와_권한이_하나라도_다르면_거절한다() throws Exception {
     List<String> changes = new ArrayList<>();
-    for (String role : List.of(RuntimeRoles.MEMBER, RuntimeRoles.OPERATOR)) {
+    for (String role : List.of(DeployedRoles.MEMBER, DeployedRoles.OPERATOR)) {
       for (String needed : List.of("SELECT", "INSERT", "UPDATE", "DELETE")) {
         changes.add("REVOKE " + needed + " ON public.app_user FROM " + role);
       }
@@ -73,7 +75,15 @@ class LoginLinkRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
             + " RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp"
             + " AS 'BEGIN RETURN NEW; END;'");
 
+    changes.add("CREATE UNIQUE INDEX extra ON public.app_user (signup_privacy_version)");
+    changes.add("CREATE UNIQUE INDEX extra ON public.app_user (lower(signup_privacy_version))");
+    changes.add(
+        "CREATE UNIQUE INDEX extra ON public.app_user (account_status) WHERE kakao_linked_at IS NOT"
+            + " NULL");
+    changes.add("CREATE INDEX extra ON public.app_user (email_linked_at)");
+
     changes.add("ALTER TABLE public.app_user DISABLE TRIGGER " + TRIGGER);
+    changes.add("ALTER TABLE public.app_user ENABLE ALWAYS TRIGGER " + TRIGGER);
     changes.add("ALTER TABLE public.app_user ENABLE REPLICA TRIGGER " + TRIGGER);
     String when = "WHEN (OLD.email_linked_at IS NOT NULL OR OLD.kakao_linked_at IS NOT NULL)";
     String columns = "UPDATE OF email, password_hash, kakao_provider_key, kakao_unlinked_at";
@@ -118,7 +128,7 @@ class LoginLinkRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
   void 두_서버의_권한으로_연결_시각을_읽고_연결을_풀면_시각도_비운다() throws Exception {
     AppUser user = saveEmailUser("linked@example.com", "010-7400-0001");
     Instant linkedAt = Instant.parse("2026-12-30T01:00:00Z");
-    for (String role : new String[] {RuntimeRoles.MEMBER, RuntimeRoles.OPERATOR}) {
+    for (String role : new String[] {DeployedRoles.MEMBER, DeployedRoles.OPERATOR}) {
       roles.as(
           role,
           () -> {

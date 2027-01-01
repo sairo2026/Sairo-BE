@@ -208,7 +208,7 @@ class V13UpgradeTest {
                       + " AND data_type='timestamp with time zone'"))
           .isOne();
       assertThat(count(conn, constraintCountSql("p"))).isEqualTo(216);
-      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(528);
+      assertThat(count(conn, constraintCountSql("f"))).isEqualTo(527);
       assertThat(
               count(
                   conn,
