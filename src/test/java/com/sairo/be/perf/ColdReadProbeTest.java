@@ -19,7 +19,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
-import java.util.concurrent.Semaphore;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -72,7 +71,7 @@ class ColdReadProbeTest {
   @Autowired SessionRepository sessionRepository;
 
   private final StringBuilder requests =
-      new StringBuilder("target,variant,round,latency_ms,pages_read,read_ms,queries\n");
+      new StringBuilder("target,variant,round,latency_ms,pages_read,read_ms,queries,at\n");
   private final StringBuilder statements =
       new StringBuilder("target,variant,round,total_ms,pages_read,pages_hit,read_ms,calls,query\n");
   private Cookie large;
@@ -98,10 +97,145 @@ class ColdReadProbeTest {
             ((Number) other.get("first_member_id")).longValue());
     jdbc.execute("CREATE EXTENSION IF NOT EXISTS pg_buffercache");
 
-    requests();
-    visits();
-    roles();
-    contractSlices();
+    Thread disks = Thread.ofPlatform().daemon().start(this::watchDisks);
+    try {
+      requests();
+      bundles();
+    } finally {
+      disks.interrupt();
+      disks.join();
+    }
+  }
+
+  private void watchDisks() {
+    StringBuilder rows =
+        new StringBuilder("at,device,reads,ms_per_read,writes,ms_per_write,steal_ticks\n");
+    Map<String, long[]> before = new TreeMap<>();
+    long stolen = 0;
+    try {
+      while (!Thread.currentThread().isInterrupted()) {
+        Instant at = Instant.now();
+        long steal =
+            Long.parseLong(
+                java.nio.file.Files.readAllLines(java.nio.file.Path.of("/proc/stat"))
+                    .getFirst()
+                    .trim()
+                    .split("\\s+")[8]);
+        for (String line :
+            java.nio.file.Files.readAllLines(java.nio.file.Path.of("/proc/diskstats"))) {
+          String[] field = line.trim().split("\\s+");
+          long[] now = new long[4];
+          for (int i = 0; i < 4; i++) {
+            now[i] = Long.parseLong(field[List.of(3, 6, 7, 10).get(i)]);
+          }
+          long[] last = before.put(field[2], now);
+          if (last == null || (now[0] == last[0] && now[2] == last[2])) {
+            continue;
+          }
+          long reads = now[0] - last[0];
+          long writes = now[2] - last[2];
+          rows.append(
+              String.format(
+                  "%s,%s,%d,%.2f,%d,%.2f,%d%n",
+                  at,
+                  field[2],
+                  reads,
+                  reads == 0 ? 0 : (now[1] - last[1]) / (double) reads,
+                  writes,
+                  writes == 0 ? 0 : (now[3] - last[3]) / (double) writes,
+                  steal - stolen));
+        }
+        stolen = steal;
+        Thread.sleep(250);
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    } catch (java.io.IOException e) {
+      rows.append("failed,").append(e.getClass().getSimpleName()).append('\n');
+    }
+    PerfReport.write("probe-disks.csv", rows.toString());
+  }
+
+  private void bundles() throws Exception {
+    var home = context.getBean(HomeSummaryRepository.class);
+    var properties =
+        context.getBean(com.sairo.be.domain.property.repository.PropertyReadRepository.class);
+    LocalDate today = LocalDate.now(SEOUL);
+    Instant from = today.atStartOfDay(SEOUL).toInstant();
+    Instant to = today.plusDays(1).atStartOfDay(SEOUL).toInstant();
+    LocalDate first = YearMonth.from(today).atDay(1);
+    LocalDate last = YearMonth.from(today).atEndOfMonth();
+    List<Long> ids =
+        jdbc.queryForList(
+            "SELECT id FROM property WHERE office_id = ? AND deleted_at IS NULL"
+                + " ORDER BY updated_at, id LIMIT 25",
+            Long.class,
+            office);
+    Map<String, Reading> bundles = new TreeMap<>();
+    bundles.put("names", () -> properties.findCurrentPartyNames(office, ids, today).size());
+    bundles.put("offers", () -> properties.findActiveOffers(ids).size());
+    bundles.put("lease-ends", () -> properties.findContractLeaseEnds(ids).size());
+    bundles.put("home-visits", () -> home.scheduledVisits(office, null, from, to, 20).size());
+    bundles.put("day-visits", () -> home.calendarVisits(office, null, from, to, 20, 0).size());
+    bundles.put("day-tasks", () -> home.calendarTasks(office, null, today, false, null).size());
+    bundles.put(
+        "visit-days",
+        () ->
+            home.calendarVisitDays(
+                    office,
+                    null,
+                    first.atStartOfDay(SEOUL).toInstant(),
+                    last.plusDays(1).atStartOfDay(SEOUL).toInstant())
+                .size());
+    bundles.put(
+        "task-days", () -> home.calendarTaskDays(office, null, first, last, false, null).size());
+    for (var bundle : bundles.entrySet()) {
+      Map<String, Reading> forms = new TreeMap<>();
+      forms.put("now", setting(bundle.getValue(), 1, false, false));
+      forms.put("ahead", setting(bundle.getValue(), 32, false, false));
+      forms.put("ahead-bitmap", setting(bundle.getValue(), 32, true, false));
+      compare("probe-bundle-" + bundle.getKey() + ".csv", forms);
+      for (boolean bitmap : List.of(false, true)) {
+        cold();
+        setting(bundle.getValue(), 32, bitmap, true).read();
+      }
+    }
+  }
+
+  private Reading setting(Reading reading, int ahead, boolean bitmap, boolean explained) {
+    var transaction =
+        new org.springframework.transaction.support.TransactionTemplate(
+            context.getBean(org.springframework.transaction.PlatformTransactionManager.class));
+    transaction.setReadOnly(true);
+    String scan = bitmap ? "off" : "on";
+    return () ->
+        transaction.execute(
+            status -> {
+              jdbc.queryForList(
+                  "SELECT set_config('plan_cache_mode', 'force_custom_plan', true),"
+                      + " set_config('effective_io_concurrency', ?, true),"
+                      + " set_config('enable_indexscan', ?, true),"
+                      + " set_config('enable_indexonlyscan', ?, true)",
+                  String.valueOf(ahead),
+                  scan,
+                  scan);
+              if (explained) {
+                jdbc.execute("SET LOCAL auto_explain.log_min_duration = 0");
+              }
+              try {
+                return reading.read();
+              } catch (Exception e) {
+                throw new IllegalStateException(e);
+              }
+            });
+  }
+
+  private void ahead(int pages) throws InterruptedException {
+    unlimited("ALTER SYSTEM SET effective_io_concurrency = " + pages);
+    jdbc.queryForObject("SELECT pg_reload_conf()", Boolean.class);
+    Thread.sleep(300);
+    assertThat(jdbc.queryForObject("SHOW effective_io_concurrency", String.class))
+        .isEqualTo(String.valueOf(pages));
   }
 
   private interface Reading {
@@ -109,7 +243,7 @@ class ColdReadProbeTest {
   }
 
   private void compare(String file, Map<String, Reading> forms) throws Exception {
-    StringBuilder rows = new StringBuilder("form,round,ms,pages_read,rows\n");
+    StringBuilder rows = new StringBuilder("form,round,ms,pages_read,rows,at\n");
     List<String> order = new ArrayList<>(forms.keySet());
     for (Reading form : forms.values()) {
       for (int i = 0; i < 50; i++) {
@@ -122,16 +256,18 @@ class ColdReadProbeTest {
         cold();
         jdbc.queryForObject("SELECT count(*) FROM office WHERE id = ?", Long.class, office);
         jdbc.execute("SELECT pg_stat_statements_reset()");
+        Instant at = Instant.now();
         long start = System.nanoTime();
         int found = forms.get(form).read();
         double elapsed = (System.nanoTime() - start) / 1e6;
         long pages =
             jdbc.queryForObject(
                 "SELECT coalesce(sum(shared_blks_read), 0)::bigint FROM pg_stat_statements"
-                    + " WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())"
+                    + " WHERE dbid = (SELECT oid FROM pg_database"
+                    + " WHERE datname = current_database())"
                     + " AND query NOT LIKE '%pg_stat_statements%'",
                 Long.class);
-        rows.append(String.format("%s,%d,%.1f,%d,%d%n", form, round, elapsed, pages, found));
+        rows.append(String.format("%s,%d,%.1f,%d,%d,%s%n", form, round, elapsed, pages, found, at));
       }
     }
     PerfReport.write(file, rows.toString());
@@ -446,40 +582,31 @@ class ColdReadProbeTest {
   }
 
   private void requests() throws Exception {
-    List<String> variants = new ArrayList<>(List.of("beside+index", "inline+index"));
+    List<String> variants = new ArrayList<>(List.of("now", "ahead"));
+    List<String> targets = List.of("home", "calendar", "property-last");
     String today = LocalDate.now(SEOUL).toString();
-    for (String target : List.of("home", "calendar", "property-last", "customer-last")) {
+    for (String target : targets) {
       for (int i = 0; i < 300; i++) {
         send(target, today, i % 2 == 0 ? large : mid);
       }
     }
+    enable(SHIPPED.keySet(), true);
     for (int round = 1; round <= 7; round++) {
       Collections.rotate(variants, 1);
       for (String variant : variants) {
-        boolean index = variant.contains("index") || variant.equals("all");
-        enable(SHIPPED.keySet(), index);
-        enable(EXTRA.keySet(), variant.equals("all"));
-        for (String target : List.of("home", "calendar", "property-last", "customer-last")) {
-          boolean beside = variant.contains("beside") || variant.equals("all");
-          Semaphore readers =
-              (Semaphore)
-                  ReflectionTestUtils.getField(context.getBean("sideReads"), "extraReaders");
-          int drained = beside ? 0 : readers.drainPermits();
-          try {
-            cold();
-            send(target, today, mid);
-            jdbc.execute("SELECT pg_stat_statements_reset()");
-            long start = System.nanoTime();
-            send(target, today, large);
-            record(target, variant, round, (System.nanoTime() - start) / 1e6);
-          } finally {
-            readers.release(drained);
-          }
+        ahead(variant.equals("ahead") ? 32 : 1);
+        for (String target : targets) {
+          cold();
+          send(target, today, mid);
+          jdbc.execute("SELECT pg_stat_statements_reset()");
+          Instant at = Instant.now();
+          long start = System.nanoTime();
+          send(target, today, large);
+          record(target, variant, round, (System.nanoTime() - start) / 1e6, at);
         }
       }
     }
-    enable(SHIPPED.keySet(), true);
-    enable(EXTRA.keySet(), false);
+    ahead(1);
   }
 
   private void send(String target, String today, Cookie cookie) throws Exception {
@@ -796,6 +923,10 @@ class ColdReadProbeTest {
   }
 
   private void record(String target, String variant, int round, double latency) {
+    record(target, variant, round, latency, Instant.now());
+  }
+
+  private void record(String target, String variant, int round, double latency, Instant at) {
     long pages = 0;
     double wait = 0;
     int queries = 0;
@@ -825,7 +956,8 @@ class ColdReadProbeTest {
     }
     requests.append(
         String.format(
-            "%s,%s,%d,%.1f,%d,%.1f,%d%n", target, variant, round, latency, pages, wait, queries));
+            "%s,%s,%d,%.1f,%d,%.1f,%d,%s%n",
+            target, variant, round, latency, pages, wait, queries, at));
     PerfReport.write("probe-requests.csv", requests.toString());
     PerfReport.write("probe-statements.csv", statements.toString());
   }
