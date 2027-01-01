@@ -9,6 +9,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.spy;
 
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.HeldChargeOrders;
@@ -81,6 +82,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
 class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegrationTestBase {
+
+  private static final int LOOKUPS_BEFORE_ASKING_AGAIN = 3;
 
   private static final long WAIT_SECONDS = 20;
 
@@ -2260,21 +2263,25 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     jobService.runReconciliation();
     assertClosedByInquiry(due, invoiceId);
     gateway.recordApproval(order, "late-payment-key", 39_900);
-    gateway.recordListedTransaction(order, "DONE", 39_900, Instant.now());
+    Instant attemptedAt = attemptedAt();
+    gateway.recordListedTransaction(order, "DONE", 39_900, attemptedAt);
     AtomicInteger lookups = new AtomicInteger();
     doAnswer(
             invocation -> {
               if (lookups.incrementAndGet() == 1) {
                 return invocation.callRealMethod();
               }
-              forgetInquiries();
+              if (lookups.get() <= LOOKUPS_BEFORE_ASKING_AGAIN) {
+                forgetInquiries();
+              }
               return new TransactionSnapshot(PaymentStatus.VERIFYING, null, null);
             })
         .when(gateway)
         .lookup(any());
 
-    dailyReconciliation.run(TimeRules.displayDate(Instant.now()));
+    assertThat(dailyReconciliation.run(TimeRules.displayDate(attemptedAt))).isTrue();
 
+    assertThat(lookups).hasValue(LOOKUPS_BEFORE_ASKING_AGAIN + 1);
     assertThat(openApprovalAmounts()).containsExactly(39_900L);
     assertThat(errorOf(() -> chargeService.charge(invoiceId))).isNotNull();
     assertThat(gateway.charges()).isEmpty();
@@ -2323,12 +2330,14 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     jobService.runReconciliation();
     assertClosedByInquiry(due, invoiceId);
     gateway.recordApproval(order, "late-payment-key", 39_900);
-    gateway.recordListedTransaction(order, "PARTIAL_CANCELED", 39_900, Instant.now());
+    Instant attemptedAt = attemptedAt();
+    gateway.recordListedTransaction(order, "PARTIAL_CANCELED", 39_900, attemptedAt);
     Thread reconciling = Thread.currentThread();
     AtomicInteger lookups = new AtomicInteger();
     doAnswer(
             invocation -> {
-              if (Thread.currentThread() != reconciling || lookups.incrementAndGet() > 2) {
+              if (Thread.currentThread() != reconciling
+                  || lookups.incrementAndGet() > LOOKUPS_BEFORE_ASKING_AGAIN) {
                 return invocation.callRealMethod();
               }
               if (lookups.get() == 2) {
@@ -2343,12 +2352,75 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
         .when(gateway)
         .lookup(any());
 
-    assertThat(dailyReconciliation.run(TimeRules.displayDate(Instant.now()))).isTrue();
+    assertThat(dailyReconciliation.run(TimeRules.displayDate(attemptedAt))).isTrue();
 
-    assertThat(lookups).hasValueGreaterThan(2);
+    assertThat(lookups).hasValue(LOOKUPS_BEFORE_ASKING_AGAIN + 1);
     assertThat(openApprovals()).isZero();
     assertThat(unfinishedInquiries()).isZero();
     assertClosedByInquiry(due, invoiceId);
+  }
+
+  @Test
+  void 대사가_기록하기_직전에_전액_취소되고_새로_결제된_주문은_그_회차를_실패시키고_다음_주기에_다시_본다() {
+    Due due = renewalDue();
+    long invoiceId = heldAfterCrash(due);
+    String order = orderOf(invoiceId);
+    jobService.runReconciliation();
+    assertClosedByInquiry(due, invoiceId);
+    Instant attemptedAt = attemptedAt();
+    gateway.recordApproval(order, "late-payment-key", 39_900);
+    gateway.recordListedTransaction(order, "PARTIAL_CANCELED", 39_900, attemptedAt);
+    AtomicBoolean cancelled = new AtomicBoolean();
+    AtomicInteger lookups = new AtomicInteger();
+    doAnswer(
+            invocation -> {
+              if (cancelled.get()) {
+                return invocation.callRealMethod();
+              }
+              lookups.incrementAndGet();
+              return new TransactionSnapshot(PaymentStatus.SUCCEEDED, 39_900L, 10_000L);
+            })
+        .when(gateway)
+        .lookup(any());
+    AdvisoryLock locks =
+        (AdvisoryLock) ReflectionTestUtils.getField(dailyReconciliation, "advisoryLock");
+    AdvisoryLock watched = spy(locks);
+    doAnswer(
+            invocation -> {
+              if (lookups.get() == LOOKUPS_BEFORE_ASKING_AGAIN
+                  && cancelled.compareAndSet(false, true)) {
+                inAnotherWorker(
+                    () -> {
+                      gateway.recordCanceledApproval(order, 39_900);
+                      chargeService.reconcileHeldOrders();
+                      assertPaidByANewOrder(due, invoiceId);
+                    });
+              }
+              return invocation.callRealMethod();
+            })
+        .when(watched)
+        .lockForTransaction(any());
+    LocalDate date = TimeRules.displayDate(attemptedAt);
+
+    ReflectionTestUtils.setField(dailyReconciliation, "advisoryLock", watched);
+    try {
+      assertThat(dailyReconciliation.run(date)).isFalse();
+    } finally {
+      ReflectionTestUtils.setField(dailyReconciliation, "advisoryLock", locks);
+    }
+
+    assertThat(cancelled).isTrue();
+    assertThat(openApprovals()).isZero();
+    assertThat(dailyReconciliation.run(date)).isTrue();
+    assertThat(openApprovals()).isZero();
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("PAID");
+    assertThat(subscriptionStatus(due)).isEqualTo("ACTIVE");
+  }
+
+  private Instant attemptedAt() {
+    return jdbcTemplate
+        .queryForObject("SELECT max(attempted_at) FROM billing_charge_attempt", Timestamp.class)
+        .toInstant();
   }
 
   @Test
