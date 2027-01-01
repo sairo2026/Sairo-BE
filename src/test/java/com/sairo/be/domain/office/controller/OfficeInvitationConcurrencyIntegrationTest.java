@@ -15,6 +15,7 @@ import com.sairo.be.domain.office.service.MembershipInvitationRunner;
 import com.sairo.be.domain.office.service.OfficeWithdrawalService;
 import com.sairo.be.global.port.MailSender.MailMessage;
 import com.sairo.be.global.port.stub.StubMailSender;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.TestData;
@@ -48,6 +49,7 @@ class OfficeInvitationConcurrencyIntegrationTest extends AuthIntegrationTestBase
   @Autowired private MembershipInvitationRunner runner;
   @Autowired private OfficeWithdrawalService withdrawalService;
   @Autowired private PlatformTransactionManager transactions;
+  @Autowired private OfficeMembershipLock officeLock;
   @MockitoSpyBean private StubMailSender stubMail;
 
   private TestData.Staff owner;
@@ -194,6 +196,52 @@ class OfficeInvitationConcurrencyIntegrationTest extends AuthIntegrationTestBase
         assertThat(membershipState(user)).isEqualTo("CANCELLED/false");
       }
     }
+  }
+
+  @Test
+  void 대표가_아니게_되는_변경이_끝나기를_기다린_초대와_취소는_거절한다() throws Exception {
+    AppUser invited = invitee(1);
+    processedInvitation(invited);
+    String cancel = cancelUrl(invited);
+    AppUser late = invitee(2);
+
+    assertThat(whileOwnerStepsDown(() -> invite(late.getEmail()))).isEqualTo(403);
+    assertThat(whileOwnerStepsDown(() -> status(cancel, null, ownerCookie))).isEqualTo(403);
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM office_membership_invitation WHERE email = ?",
+                Integer.class,
+                late.getEmail()))
+        .isZero();
+    assertThat(membershipState(invited)).isEqualTo("PENDING/false");
+  }
+
+  private int whileOwnerStepsDown(Callable<Integer> request) throws Exception {
+    long office = owner.office().getId();
+    long membership = owner.membership().getId();
+    jdbcTemplate.update("UPDATE office_membership SET role = 'OWNER' WHERE id = ?", membership);
+    try (var pool = Executors.newSingleThreadExecutor()) {
+      var waiting =
+          new TransactionTemplate(transactions)
+              .execute(
+                  status -> {
+                    officeLock.lockExclusive(office);
+                    var submitted = pool.submit(request);
+                    await().atMost(WAIT).until(this::someoneWaitsForAdvisoryLock);
+                    jdbcTemplate.update(
+                        "UPDATE office_membership SET role = 'AGENT' WHERE id = ?", membership);
+                    return submitted;
+                  });
+      return waiting.get(WAIT.toSeconds(), TimeUnit.SECONDS);
+    }
+  }
+
+  private boolean someoneWaitsForAdvisoryLock() {
+    return jdbcTemplate.queryForObject(
+        "SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_database d ON d.oid = l.database WHERE"
+            + " d.datname = current_database() AND l.locktype = 'advisory' AND NOT l.granted)",
+        Boolean.class);
   }
 
   @Test

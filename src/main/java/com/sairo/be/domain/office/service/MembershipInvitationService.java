@@ -90,7 +90,7 @@ public class MembershipInvitationService {
     String email = request.email().strip().toLowerCase(Locale.ROOT);
     rateLimiter.hit(OfficeRateLimits.INVITE_OFFICE, String.valueOf(inviter.officeId()));
     rateLimiter.hit(OfficeRateLimits.INVITE_ADDRESS, inviter.officeId() + ":" + email);
-    officeLock.lockExclusive(inviter.officeId());
+    lockForOwner(inviter);
     Instant now = clock.instant().truncatedTo(ChronoUnit.MILLIS);
     Instant expiresAt = now.plus(MembershipRules.INVITATION_VALIDITY);
     Ref ref =
@@ -138,7 +138,7 @@ public class MembershipInvitationService {
   @Transactional
   public OfficeInvitationItem cancel(StaffPrincipal principal, long invitationId) {
     invitationPrivacy.requireEnabled();
-    officeLock.lockExclusive(principal.officeId());
+    lockForOwner(principal);
     Row row = lockInOffice(principal, invitationId);
     Instant now = clock.instant();
     Status status = statusOf(row, now);
@@ -155,6 +155,12 @@ public class MembershipInvitationService {
         .filter(MembershipRules::awaitsAcceptance)
         .ifPresent(membership -> decisionService.cancelInvitation(principal, membership, now));
     return toItem(lockInOffice(principal, invitationId), now);
+  }
+
+  private void lockForOwner(StaffPrincipal principal) {
+    officeLock.lockExclusive(principal.officeId());
+    MembershipRules.requireApprovedOwner(
+        principal, membershipRepository.find(principal.membershipId()).orElse(null));
   }
 
   private Row lockInOffice(StaffPrincipal principal, long invitationId) {
