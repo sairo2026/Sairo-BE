@@ -2,6 +2,7 @@ package com.sairo.be.global.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -14,6 +15,7 @@ import static org.mockito.Mockito.when;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.web.server.WebServer;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
@@ -73,32 +75,65 @@ class StartupWarmupRunnerTest {
             webContext(), sessions, Clock.systemUTC(), stuck, "MEMBER", 40, Duration.ofSeconds(2));
     long started = System.nanoTime();
     runner.run(null);
-    assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(4));
+    assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(3));
     assertThat(runner.lastResult().failed()).isPositive();
     verify(stuck).round(eq(0), intThat(seconds -> seconds > 0 && seconds <= 3));
     verify(sessions).deleteById(anyString());
   }
 
   @Test
-  void 고객_생성_예열은_필수값이_없어_검증에서_끝나는_본문만_보낸다() {
+  void 저장_경로_예열은_검증에서_끝나는_빈_본문만_보낸다() {
     assertThat(StartupWarmupRunner.CALLS)
-        .filteredOn(call -> "POST".equals(call.method()) && call.path().equals("/api/customers"))
-        .singleElement()
-        .satisfies(call -> assertThat(call.body()).isEqualTo("{}"));
+        .filteredOn(
+            call ->
+                call.body() != null
+                    && !call.path().endsWith("/slice")
+                    && !call.path().endsWith("/count"))
+        .hasSize(2)
+        .allSatisfy(call -> assertThat(call.body()).isEqualTo("{}"));
   }
 
   @Test
-  void 예산이_이미_지났으면_요청을_보내지_않고_임시_세션을_지운다() {
+  void 세션_저장이나_삭제가_멈춰도_예산이_지나면_기동을_이어_간다() {
+    for (boolean saving : List.of(true, false)) {
+      SessionRepository sessions = mock(SessionRepository.class);
+      Session session = mock(Session.class);
+      when(session.getId()).thenReturn("임시");
+      when(sessions.createSession()).thenReturn(session);
+      if (saving) {
+        doAnswer(call -> sleepLong()).when(sessions).save(any());
+      } else {
+        doAnswer(call -> sleepLong()).when(sessions).deleteById(anyString());
+      }
+      var runner =
+          new StartupWarmupRunner(
+              webContext(),
+              sessions,
+              Clock.systemUTC(),
+              mock(ResultReadWarmup.class),
+              "MEMBER",
+              1,
+              Duration.ofSeconds(2));
+      long started = System.nanoTime();
+      runner.run(null);
+      assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(3));
+      assertThat(runner.lastResult() == null).isEqualTo(saving);
+    }
+  }
+
+  private static Object sleepLong() throws InterruptedException {
+    Thread.sleep(Duration.ofSeconds(20));
+    return null;
+  }
+
+  @Test
+  void 예산이_이미_지났으면_임시_세션도_만들지_않고_요청도_보내지_않는다() {
     SessionRepository sessions = mock(SessionRepository.class);
-    Session session = mock(Session.class);
-    when(session.getId()).thenReturn("임시");
-    when(sessions.createSession()).thenReturn(session);
     var runner =
         new StartupWarmupRunner(
             webContext(), sessions, Clock.systemUTC(), null, "LEGACY", 40, Duration.ZERO);
     runner.run(null);
-    assertThat(runner.lastResult().rounds()).isZero();
-    assertThat(runner.lastResult().ok()).isZero();
-    verify(sessions).deleteById(anyString());
+    assertThat(runner.lastResult()).isNull();
+    verify(sessions, never()).createSession();
   }
 }

@@ -64,7 +64,7 @@ public class StartupWarmupRunner implements ApplicationRunner {
   private static final int WORKERS = 2;
   private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(10);
   private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(2);
-  private static final String NEVER_MATCHING_VERSION = String.valueOf(Long.MAX_VALUE);
+  private static final Duration CLEANUP_RESERVE = Duration.ofSeconds(1);
 
   record Call(String method, String path, String body) {}
 
@@ -117,7 +117,7 @@ public class StartupWarmupRunner implements ApplicationRunner {
           new Call("GET", "/api/property-categories", null),
           new Call("GET", "/api/terms", null),
           new Call("POST", "/api/customers", "{}"),
-          new Call("PATCH", "/api/customers/0", "{\"memo\":\"예열\"}"));
+          new Call("PATCH", "/api/customers/0", "{}"));
 
   private final ApplicationContext context;
   private final SessionRepository sessions;
@@ -168,8 +168,17 @@ public class StartupWarmupRunner implements ApplicationRunner {
   }
 
   private void warm(int port) throws InterruptedException {
+    long started = System.nanoTime();
+    long end = started + budget.toNanos();
+    long deadline = end - Math.min(CLEANUP_RESERVE.toNanos(), budget.toNanos() / 4);
+    if (started >= deadline) {
+      return;
+    }
     Session session = sessions.createSession();
     String sessionId = session.getId();
+    ExecutorService storage =
+        Executors.newSingleThreadExecutor(
+            Thread.ofPlatform().daemon().name("startup-warmup-session").factory());
     try {
       session.setMaxInactiveInterval(budget.plusMinutes(1));
       session.setAttribute(AbsoluteSessionTimeoutFilter.KIND_ATTRIBUTE, SessionKind.MEMBER);
@@ -180,7 +189,10 @@ public class StartupWarmupRunner implements ApplicationRunner {
               new StaffPrincipal(ABSENT_ID, ABSENT_ID, ABSENT_ID, "기동 예열", StaffRole.OWNER)));
       session.setAttribute(
           HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY, security);
-      sessions.save(session);
+      if (!finished(storage.submit(() -> sessions.save(session)), deadline)) {
+        log.warn("기동 예열 세션을 정한 시간 안에 저장하지 못해 예열을 건너뜁니다.");
+        return;
+      }
       String csrf = UUID.randomUUID().toString();
       String cookie =
           SessionCookieConfig.MEMBER_COOKIE_NAME
@@ -190,15 +202,32 @@ public class StartupWarmupRunner implements ApplicationRunner {
               + CSRF_COOKIE
               + "="
               + csrf;
-      send(port, cookie, csrf);
+      send(port, cookie, csrf, started, deadline);
     } finally {
-      sessions.deleteById(sessionId);
+      Future<?> deleted = storage.submit(() -> sessions.deleteById(sessionId));
+      storage.shutdown();
+      if (!finished(deleted, end)) {
+        log.warn("기동 예열 세션 삭제가 늦어 뒤에서 마칩니다.");
+      }
     }
   }
 
-  private void send(int port, String cookie, String csrf) throws InterruptedException {
-    long started = System.nanoTime();
-    long deadline = started + budget.toNanos();
+  private static boolean finished(Future<?> work, long deadline) throws InterruptedException {
+    try {
+      work.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+      return true;
+    } catch (TimeoutException e) {
+      return false;
+    } catch (ExecutionException e) {
+      if (e.getCause() instanceof RuntimeException cause) {
+        throw cause;
+      }
+      throw new IllegalStateException(e.getCause());
+    }
+  }
+
+  private void send(int port, String cookie, String csrf, long started, long deadline)
+      throws InterruptedException {
     AtomicIntegerArray outcomes = new AtomicIntegerArray(4);
     AtomicIntegerArray statuses = new AtomicIntegerArray(CALLS.size());
     HttpClient client =
@@ -276,7 +305,10 @@ public class StartupWarmupRunner implements ApplicationRunner {
   }
 
   private static int probe(HttpClient client, int port, String path, long deadline) {
-    Duration left = timeoutBefore(deadline);
+    Duration left = Duration.ofNanos(deadline - System.nanoTime());
+    if (!left.isPositive()) {
+      return 0;
+    }
     try {
       return client
           .send(
@@ -324,7 +356,7 @@ public class StartupWarmupRunner implements ApplicationRunner {
     } else {
       request
           .header("Content-Type", "application/json")
-          .header("If-Match", NEVER_MATCHING_VERSION)
+          .header("If-Match", "1")
           .method(call.method(), HttpRequest.BodyPublishers.ofString(call.body()));
     }
     try {
