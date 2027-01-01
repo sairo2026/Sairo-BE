@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+trap 'echo "Smoke stopped at line $LINENO with exit $?" >&2' ERR
 
 workdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 project="sairo-db-smoke-$(date +%s)-$$"
