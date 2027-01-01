@@ -1,5 +1,5 @@
 -- split-migration: V166__allow_property_photo_part_upload.sql
--- split-steps: apply
+-- split-steps: apply build
 -- split-rollback: yes
 
 SET search_path = pg_catalog, public;
@@ -19,6 +19,13 @@ AND NOT EXISTS (
           AND NOT a.attisdropped AND a.attnotnull
           AND format_type(a.atttypid, a.atttypmod) = want.type
           AND pg_get_expr(d.adbin, d.adrelid) = want.fallback)
+)
+AND EXISTS (
+    SELECT FROM pg_index i
+    WHERE i.indexrelid = to_regclass('public.ix_property_photo_object_key')
+      AND i.indrelid = to_regclass('public.property_photo')
+      AND i.indisvalid AND i.indisready AND i.indislive
+      AND pg_get_indexdef(i.indexrelid) = 'CREATE INDEX ix_property_photo_object_key ON public.property_photo USING btree (object_key)'
 )
 AND EXISTS (
     SELECT FROM pg_constraint c

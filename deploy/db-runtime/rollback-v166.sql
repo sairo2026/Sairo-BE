@@ -22,6 +22,7 @@ ALTER TABLE public.import_upload
     ADD CONSTRAINT import_upload_kind_check CHECK (
         kind IN ('IMPORT', 'CONTRACT_DOCUMENT', 'REGISTRATION_EVIDENCE'));
 DROP FUNCTION public.sairo_stored_file_in_use(text);
+DROP INDEX IF EXISTS public.ix_property_photo_object_key;
 ALTER TABLE public.deletion_pending_object
     DROP COLUMN next_attempt_at,
     DROP COLUMN attempt_count;
