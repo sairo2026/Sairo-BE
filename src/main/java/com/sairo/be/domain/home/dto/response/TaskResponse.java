@@ -16,7 +16,15 @@ public record TaskResponse(
     @Schema(nullable = true) Long relatedPropertyId,
     @Schema(nullable = true) String memo,
     @Schema(allowableValues = {"TODO", "DONE", "CANCELLED"}) String status,
-    @Schema(allowableValues = {"MANUAL", "VISIT", "CONTRACT_BALANCE", "CONTRACT_MATURITY"})
+    @Schema(
+            allowableValues = {
+              "MANUAL",
+              "VISIT",
+              "CONTRACT_BALANCE",
+              "CONTRACT_MATURITY",
+              "CONTRACT_INTERIM",
+              "CONTRACT_MOVE_IN"
+            })
         String sourceType,
     @Schema(nullable = true) Long sourceId,
     @Schema(nullable = true) OffsetDateTime completedAt,

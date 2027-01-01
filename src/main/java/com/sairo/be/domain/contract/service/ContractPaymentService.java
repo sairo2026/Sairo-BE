@@ -5,15 +5,20 @@ import com.sairo.be.domain.contract.dto.response.ContractPaymentScheduleResponse
 import com.sairo.be.domain.contract.dto.response.ContractPaymentScheduleResponse.PaymentTransactionItem;
 import com.sairo.be.domain.contract.entity.ContractRow;
 import com.sairo.be.domain.contract.entity.DealType;
+import com.sairo.be.domain.contract.entity.SettlementStatus;
+import com.sairo.be.domain.contract.repository.ContractHistoryRepository;
 import com.sairo.be.domain.contract.repository.ContractPaymentRepository;
 import com.sairo.be.domain.contract.repository.ContractPaymentRepository.PaymentRow;
 import com.sairo.be.domain.contract.repository.ContractPaymentRepository.ScheduleRow;
 import com.sairo.be.domain.contract.repository.ContractRepository;
+import com.sairo.be.domain.contract.repository.ContractScheduleRepository;
+import com.sairo.be.domain.contract.repository.ContractScheduleRepository.Installment;
 import com.sairo.be.domain.customer.service.CustomerInput;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.error.FieldErrorCode;
 import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.support.ContractDues.Due;
 import com.sairo.be.global.support.IdempotentRequests;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Instant;
@@ -35,6 +40,7 @@ import tools.jackson.databind.JsonNode;
 public class ContractPaymentService {
 
   static final String AMOUNT_MISMATCH = "AMOUNT_MISMATCH";
+  static final String AUTO_SETTLEMENT_REASON = "잔금 지급 기록에 따라 변경";
   private static final int TEXT_MAX = 2_000;
   private static final Set<String> SCHEDULE_KEYS =
       Set.of(
@@ -55,18 +61,23 @@ public class ContractPaymentService {
   private final ContractRepository contracts;
   private final ContractPaymentRepository payments;
   private final ContractSupport support;
-
+  private final ContractScheduleRepository installments;
+  private final ContractHistoryRepository histories;
   private final IdempotentRequests idempotentRequests;
 
   public ContractPaymentService(
       ContractRepository contracts,
       ContractPaymentRepository payments,
       ContractSupport support,
+      ContractScheduleRepository installments,
+      ContractHistoryRepository histories,
       IdempotentRequests idempotentRequests) {
     this.idempotentRequests = idempotentRequests;
     this.contracts = contracts;
     this.payments = payments;
     this.support = support;
+    this.installments = installments;
+    this.histories = histories;
   }
 
   @Transactional
@@ -105,6 +116,7 @@ public class ContractPaymentService {
     if (payments.scheduleExists(contractId, type.name(), (int) sequenceNo)) {
       throw new BusinessException(ErrorCode.CONTRACT_ACTION_NOT_ALLOWED);
     }
+    Due before = support.schedule(contractId, now);
     Long scheduleId =
         payments.insertSchedule(
             contractId, type.name(), (int) sequenceNo, scheduledDate, amount, now);
@@ -118,6 +130,12 @@ public class ContractPaymentService {
       contracts.updatePaymentMismatchReason(contractId, reason);
     }
     contracts.bumpVersion(contractId, now);
+    if (support.extendedFollowups()) {
+      if (type == InstallmentType.BALANCE) {
+        applySettlement(principal, contractId, false, true, now);
+      }
+      support.paymentChanged(contractId, before);
+    }
     ContractRow updated = reload(principal, contractId);
     return new ContractPaymentScheduleResponse(
         scheduleId,
@@ -151,6 +169,7 @@ public class ContractPaymentService {
   private ContractPaymentScheduleResponse.PaymentResult payOnce(
       StaffPrincipal principal, Long scheduleId, JsonNode body) {
     Instant now = support.now();
+    support.lockOffice(principal.officeId());
     Long contractId =
         payments
             .lockScheduleContract(principal.officeId(), scheduleId)
@@ -184,10 +203,19 @@ public class ContractPaymentService {
       throw CustomerInput.invalid(
           "correctionReason", FieldErrorCode.NOT_ALLOWED, "정정 거래에만 사유를 받습니다.");
     }
+    Due before = support.schedule(contractId, now);
     Long id =
         payments.insertPayment(
             scheduleId, amount, actualDate, supersedes, principal.membershipId(), reason, now);
     contracts.bumpVersion(contractId, now);
+    if (before != null) {
+      if (InstallmentType.BALANCE
+          .name()
+          .equals(schedule(contractId, scheduleId).installmentType())) {
+        applySettlement(principal, contractId, true, supersedes != null, now);
+      }
+      support.paymentChanged(contractId, before);
+    }
     ContractRow row = reload(principal, contractId);
     return new ContractPaymentScheduleResponse.PaymentResult(
         id,
@@ -197,6 +225,61 @@ public class ContractPaymentService {
         TimeRules.toDisplayOffset(now),
         row.officeId(),
         row.version());
+  }
+
+  private ScheduleRow schedule(Long contractId, Long scheduleId) {
+    return payments.schedules(contractId).stream()
+        .filter(row -> row.id().equals(scheduleId))
+        .findFirst()
+        .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND));
+  }
+
+  private void applySettlement(
+      StaffPrincipal principal,
+      Long contractId,
+      boolean raiseAllowed,
+      boolean lowerAllowed,
+      Instant now) {
+    List<Installment> balances =
+        installments.installments(contractId).stream()
+            .filter(i -> InstallmentType.BALANCE.name().equals(i.installmentType()))
+            .toList();
+    if (balances.isEmpty()) {
+      return;
+    }
+    ContractRow row = reload(principal, contractId);
+    SettlementStatus current = row.settlementStatus();
+    SettlementStatus derived = derive(balances);
+    boolean raise =
+        raiseAllowed
+            && current != SettlementStatus.NONE
+            && derived != SettlementStatus.SCHEDULED
+            && derived.ordinal() > current.ordinal();
+    boolean lower =
+        lowerAllowed
+            && current != SettlementStatus.NONE
+            && derived.ordinal() < current.ordinal()
+            && histories.settlementChangedAutomatically(contractId);
+    if (!raise && !lower) {
+      return;
+    }
+    histories.insertAutomaticSettlement(
+        contractId,
+        current.name(),
+        derived.name(),
+        AUTO_SETTLEMENT_REASON,
+        principal.membershipId(),
+        now);
+    contracts.updateStatus(contractId, row.contractStatus(), row.leasePeriodStatus(), derived, now);
+  }
+
+  static SettlementStatus derive(List<Installment> balances) {
+    if (balances.stream().allMatch(Installment::paid)) {
+      return SettlementStatus.COMPLETE;
+    }
+    return balances.stream().anyMatch(i -> i.paidAmount() > 0)
+        ? SettlementStatus.PARTIAL
+        : SettlementStatus.SCHEDULED;
   }
 
   @Transactional(readOnly = true)

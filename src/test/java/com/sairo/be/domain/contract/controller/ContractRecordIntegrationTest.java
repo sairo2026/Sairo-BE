@@ -191,6 +191,7 @@ class ContractRecordIntegrationTest extends ContractIntegrationTestBase {
         "POST payment transactions",
         c -> jsonPostAs("/api/payment-schedules/" + scheduleId + "/transactions", "{}", c));
     map.put("GET followup-tasks", c -> authedGet(base + "/followup-tasks", c));
+    map.put("GET followup-plan", c -> authedGet(base + "/followup-plan", c));
     map.put(
         "PATCH followup",
         c -> jsonPatchAs("/api/contract-followup-tasks/" + taskId, "{\"submitted\":true}", c, 1));
@@ -264,7 +265,7 @@ class ContractRecordIntegrationTest extends ContractIntegrationTestBase {
     long taskId =
         longValue("SELECT id FROM contract_followup_task WHERE contract_id = ?", contractId);
     var map = endpoints(contractId, documentId, feeId, scheduleId, taskId);
-    assertThat(map).hasSize(13);
+    assertThat(map).hasSize(14);
 
     Cookie plain = kakaoSessionFor(saveEmailUser("record-plain@example.com", "010-4545-3434"));
     Cookie deputy = cookieOf(staffIn(owner.office(), OfficeMembershipRole.DEPUTY));
@@ -290,17 +291,16 @@ class ContractRecordIntegrationTest extends ContractIntegrationTestBase {
   void 계약_등록과_중개보수_청구와_대금_예정은_같은_멱등_키로_다시_보내면_새로_만들지_않는다() throws Exception {
     String contractBody = sale(ownerMembership, today().minusDays(3), "");
     String contractsUrl = "/api/properties/" + property + "/contracts";
-    long id = keyedPost(contractsUrl, contractBody, "contract-key-1").get("contractId").longValue();
-    assertThat(
-            keyedPost(contractsUrl, contractBody, "contract-key-1").get("contractId").longValue())
-        .isEqualTo(id);
+    JsonNode contract = keyedPost(contractsUrl, contractBody, "contract-key-1");
+    long id = contract.get("contractId").longValue();
+    assertThat(keyedPost(contractsUrl, contractBody, "contract-key-1")).isEqualTo(contract);
     assertThat(longValue("SELECT count(*) FROM contract WHERE id = ?", id)).isEqualTo(1);
 
     long seller = partyId(id, "sellerLandlordParties", 0);
     String feesUrl = "/api/contracts/" + id + "/fees";
     String feeBody = feeBody("SELLER_LANDLORD", seller, 1_000_000, 100_000);
-    long feeId = keyedPost(feesUrl, feeBody, "fee-key-1").get("feeId").longValue();
-    assertThat(keyedPost(feesUrl, feeBody, "fee-key-1").get("feeId").longValue()).isEqualTo(feeId);
+    JsonNode fee = keyedPost(feesUrl, feeBody, "fee-key-1");
+    assertThat(keyedPost(feesUrl, feeBody, "fee-key-1")).isEqualTo(fee);
     assertThat(longValue("SELECT count(*) FROM contract_fee")).isEqualTo(1);
     mockMvc
         .perform(
@@ -314,11 +314,17 @@ class ContractRecordIntegrationTest extends ContractIntegrationTestBase {
         "{\"installmentType\":\"DEPOSIT\",\"sequenceNo\":1,\"scheduledDate\":\""
             + today()
             + "\",\"scheduledAmount\":30000000}";
-    long scheduleId =
-        keyedPost(scheduleUrl, scheduleBody, "schedule-key-1").get("scheduleId").longValue();
-    assertThat(keyedPost(scheduleUrl, scheduleBody, "schedule-key-1").get("scheduleId").longValue())
-        .isEqualTo(scheduleId);
+    JsonNode schedule = keyedPost(scheduleUrl, scheduleBody, "schedule-key-1");
+    assertThat(keyedPost(scheduleUrl, scheduleBody, "schedule-key-1")).isEqualTo(schedule);
     assertThat(longValue("SELECT count(*) FROM contract_payment_schedule")).isEqualTo(1);
+
+    String payUrl =
+        "/api/payment-schedules/" + schedule.get("scheduleId").longValue() + "/transactions";
+    String payBody = "{\"actualAmount\":30000000,\"actualDate\":\"" + today() + "\"}";
+    JsonNode payment = keyedPost(payUrl, payBody, "payment-key-1");
+    assertThat(payment.get("confirmedAt").asString()).endsWith("+09:00");
+    assertThat(keyedPost(payUrl, payBody, "payment-key-1")).isEqualTo(payment);
+    assertThat(longValue("SELECT count(*) FROM contract_payment_transaction")).isEqualTo(1);
   }
 
   @Test
@@ -887,5 +893,45 @@ class ContractRecordIntegrationTest extends ContractIntegrationTestBase {
     mockMvc
         .perform(authedGet(url, ownerCookie))
         .andExpect(jsonPath("$.items[0].paymentStatus").value("PAID"));
+  }
+
+  private JsonNode replayed(String url, String body) throws Exception {
+    JsonNode first = keyedPost(url, body, "replay-1");
+    assertThat(keyedPost(url, body, "replay-1")).as(url).isEqualTo(first);
+    return first;
+  }
+
+  @Test
+  void 계약과_중개보수와_대금의_재전송은_첫_응답을_그대로_돌려준다() throws Exception {
+    replayed(
+        "/api/properties/" + property + "/contracts/drafts",
+        "{\"dealType\":\"SALE\",\"managingMembershipId\":" + ownerMembership + "}");
+    long id =
+        replayed(
+                "/api/properties/" + property + "/contracts",
+                sale(ownerMembership, today().minusDays(3), ""))
+            .get("contractId")
+            .longValue();
+    long feeId =
+        replayed(
+                "/api/contracts/" + id + "/fees",
+                feeBody(
+                    "SELLER_LANDLORD", partyId(id, "sellerLandlordParties", 0), 1_000_000, 100_000))
+            .get("feeId")
+            .longValue();
+    replayed("/api/contract-fees/" + feeId + "/transactions", txBody("RECEIPT", 500_000, ""));
+    long scheduleId =
+        replayed(
+                "/api/contracts/" + id + "/payment-schedules",
+                "{\"installmentType\":\"DEPOSIT\",\"sequenceNo\":1,\"scheduledDate\":\""
+                    + today()
+                    + "\",\"scheduledAmount\":30000000}")
+            .get("scheduleId")
+            .longValue();
+    replayed(
+        "/api/payment-schedules/" + scheduleId + "/transactions",
+        "{\"actualAmount\":30000000,\"actualDate\":\"" + today() + "\"}");
+    assertThat(longValue("SELECT count(*) FROM contract_payment_transaction")).isEqualTo(1);
+    assertThat(longValue("SELECT count(*) FROM contract_fee_transaction")).isEqualTo(1);
   }
 }

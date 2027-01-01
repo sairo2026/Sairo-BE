@@ -19,7 +19,15 @@ public record TaskListItem(
     @Schema(nullable = true) String memo,
     @Schema(nullable = true) OffsetDateTime completedAt,
     @Schema(allowableValues = {"TODO", "DONE", "CANCELLED"}) String status,
-    @Schema(allowableValues = {"MANUAL", "VISIT", "CONTRACT_BALANCE", "CONTRACT_MATURITY"})
+    @Schema(
+            allowableValues = {
+              "MANUAL",
+              "VISIT",
+              "CONTRACT_BALANCE",
+              "CONTRACT_MATURITY",
+              "CONTRACT_INTERIM",
+              "CONTRACT_MOVE_IN"
+            })
         String sourceType,
     @Schema(nullable = true, description = "sourceType이 MANUAL이 아닐 때 원천 데이터 번호") Long sourceId,
     Long officeId,
