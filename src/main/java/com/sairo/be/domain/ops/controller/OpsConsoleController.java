@@ -9,6 +9,7 @@ import com.sairo.be.domain.ops.dto.response.OpsConsoleResponses.OperatorOfficeIt
 import com.sairo.be.domain.ops.dto.response.OpsConsoleResponses.OpsHomeResponse;
 import com.sairo.be.domain.ops.service.OpsHomeService;
 import com.sairo.be.domain.ops.service.OpsMemberService;
+import com.sairo.be.domain.ops.service.OpsRetryBlockedReasonService;
 import com.sairo.be.global.security.OperatorPrincipal;
 import com.sairo.be.global.security.OperatorRole;
 import com.sairo.be.global.security.OperatorStepUpState;
@@ -40,12 +41,17 @@ public class OpsConsoleController {
 
   private final OpsHomeService homeService;
   private final OpsMemberService memberService;
+  private final OpsRetryBlockedReasonService retryBlockedReasons;
   private final OperatorStepUpState stepUp;
 
   public OpsConsoleController(
-      OpsHomeService homeService, OpsMemberService memberService, OperatorStepUpState stepUp) {
+      OpsHomeService homeService,
+      OpsMemberService memberService,
+      OpsRetryBlockedReasonService retryBlockedReasons,
+      OperatorStepUpState stepUp) {
     this.homeService = homeService;
     this.memberService = memberService;
+    this.retryBlockedReasons = retryBlockedReasons;
     this.stepUp = stepUp;
   }
 
@@ -81,7 +87,7 @@ public class OpsConsoleController {
     OperatorRole.OPS
   })
   public OperatorOfficeDetailResponse office(@PathVariable Long officeId) {
-    return homeService.office(officeId);
+    return homeService.office(officeId, retryBlockedReasons.find(officeId));
   }
 
   @Operation(

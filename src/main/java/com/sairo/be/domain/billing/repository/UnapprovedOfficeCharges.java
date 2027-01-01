@@ -87,10 +87,7 @@ public class UnapprovedOfficeCharges {
 
   private static final Map<String, Object> REVOKED_PARAMS =
       Map.of(
-          "closed",
-          FailureCategories.confirmedDeclineCodes(),
-          "notSent",
-          FailureCategories.NOT_SENT);
+          "closed", FailureCategories.closedUnpaidCodes(), "notSent", FailureCategories.NOT_SENT);
 
   private static final String CANCELLED =
       """

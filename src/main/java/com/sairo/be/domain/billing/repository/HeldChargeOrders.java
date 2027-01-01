@@ -2,6 +2,8 @@ package com.sairo.be.domain.billing.repository;
 
 import com.sairo.be.domain.billing.service.FailureCategories;
 import com.sairo.be.domain.billing.service.ReconciliationAlertService;
+import com.sairo.be.global.port.PaymentGateway.PaymentResult;
+import com.sairo.be.global.port.PaymentGateway.PaymentStatus;
 import com.sairo.be.global.port.PgEnvironment;
 import com.sairo.be.global.port.PgProvenance;
 import com.sairo.be.global.support.TimeRules;
@@ -14,11 +16,15 @@ import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
+@Slf4j
 @Profile("!migrate")
 @RequiredArgsConstructor
 @Repository
@@ -56,8 +62,14 @@ public class HeldChargeOrders {
 
   static final String HELD_SUBSCRIPTIONS =
       "SELECT held.subscription_id FROM (" + ORDER_COLUMNS + HELD + ") held";
+  private static final String RECONCILIATION_PAGE = " 이동 /ops/billing/reconciliation?businessDate=";
+  private static final String INQUIRY_JOB = "billing-charge-inquiry";
+  private static final String INQUIRY_KEY = "charge-inquiry:";
+  private static final Set<String> SETTLED_AT_PG = Set.of("CANCELED", "ABORTED", "EXPIRED");
 
   private final JdbcClient jdbcClient;
+
+  public record Inquiry(long id, String orderId) {}
 
   public record Order(
       long attemptId,
@@ -91,7 +103,7 @@ public class HeldChargeOrders {
   public Optional<Order> byOrder(String orderId) {
     return jdbcClient
         .sql(ORDER_COLUMNS + HELD + " AND a.pg_order_id = :order")
-        .param("closed", FailureCategories.confirmedDeclineCodes())
+        .param("closed", FailureCategories.closedUnpaidCodes())
         .param("order", orderId)
         .query(HeldChargeOrders::map)
         .optional();
@@ -111,7 +123,7 @@ public class HeldChargeOrders {
     }
     return jdbcClient
         .sql(ORDER_COLUMNS + HELD + " AND i.id IN (:ids) ORDER BY a.id")
-        .param("closed", FailureCategories.confirmedDeclineCodes())
+        .param("closed", FailureCategories.closedUnpaidCodes())
         .param("ids", invoiceIds)
         .query(HeldChargeOrders::map)
         .list();
@@ -126,6 +138,16 @@ public class HeldChargeOrders {
     return held(scope, subscriptionId).stream().map(Order::invoiceId).distinct().toList();
   }
 
+  public boolean automaticChargeMayFollow(long subscriptionId) {
+    return jdbcClient
+        .sql(
+            "SELECT EXISTS (SELECT 1 FROM subscription WHERE id = :id"
+                + " AND status NOT IN ('PRE_PAYMENT', 'ENDED'))")
+        .param("id", subscriptionId)
+        .query(Boolean.class)
+        .single();
+  }
+
   public boolean onOffice(long officeId) {
     return !held(" AND i.office_id = :id", officeId).isEmpty();
   }
@@ -133,7 +155,7 @@ public class HeldChargeOrders {
   private List<Order> held(String scope, long id) {
     return jdbcClient
         .sql(ORDER_COLUMNS + HELD + scope + " ORDER BY a.id")
-        .param("closed", FailureCategories.confirmedDeclineCodes())
+        .param("closed", FailureCategories.closedUnpaidCodes())
         .param("id", id)
         .query(HeldChargeOrders::map)
         .list();
@@ -159,22 +181,154 @@ public class HeldChargeOrders {
     return jdbcClient
         .sql(
             ORDER_COLUMNS
-                + " WHERE a.result = 'FAILED' AND a.failure_reason = :released"
+                + " WHERE a.result = 'FAILED' AND a.failure_reason IN (:released)"
                 + scope
                 + " ORDER BY a.id")
-        .param("released", FailureCategories.RELEASED_BY_OPERATOR)
+        .param("released", FailureCategories.recheckedAfterClosing())
         .param("id", id)
         .query(HeldChargeOrders::map)
         .list();
   }
 
   public boolean isReleased(String orderId) {
+    return isClosedAs(FailureCategories.recheckedAfterClosing(), orderId);
+  }
+
+  public boolean isClosedUnsent(String orderId) {
+    return isClosedAs(Set.of(FailureCategories.NOT_SENT), orderId);
+  }
+
+  private boolean isClosedAs(Set<String> reasons, String orderId) {
     return jdbcClient
         .sql(
             "SELECT EXISTS (SELECT 1 FROM billing_charge_attempt WHERE pg_order_id = :order"
-                + " AND result = 'FAILED' AND failure_reason = :released)")
+                + " AND result = 'FAILED' AND failure_reason IN (:reasons))")
         .param("order", orderId)
-        .param("released", FailureCategories.RELEASED_BY_OPERATOR)
+        .param("reasons", reasons)
+        .query(Boolean.class)
+        .single();
+  }
+
+  public Inquiry inquiryStarted(String orderId) {
+    List<Instant> repeated =
+        jdbcClient
+            .sql(
+                """
+                DELETE FROM system_job_run r
+                 WHERE r.job_name = :job AND starts_with(r.idempotency_key, :order)
+                   AND r.started_at < now() - interval '1 hour'
+                   AND EXISTS (SELECT 1 FROM system_job_run first
+                                WHERE first.job_name = :job AND first.id < r.id
+                                  AND starts_with(first.idempotency_key, :order))
+                RETURNING r.started_at
+                """)
+            .param("job", INQUIRY_JOB)
+            .param("order", INQUIRY_KEY + orderId + ":")
+            .query((row, n) -> row.getTimestamp("started_at").toInstant())
+            .list();
+    if (!repeated.isEmpty()) {
+      log.warn("결과를 남기지 않은 조회 기록이 거듭 쌓여 가장 처음 것만 남깁니다. orderId={} startedAt={}", orderId, repeated);
+    }
+    return jdbcClient
+        .sql(
+            """
+            INSERT INTO system_job_run (job_name, idempotency_key, status)
+            VALUES (:job, :key, 'RUNNING') RETURNING id
+            """)
+        .param("job", INQUIRY_JOB)
+        .param("key", INQUIRY_KEY + orderId + ":" + UUID.randomUUID())
+        .query((row, n) -> new Inquiry(row.getLong("id"), orderId))
+        .single();
+  }
+
+  public void inquiryFinished(Inquiry inquiry) {
+    jdbcClient
+        .sql("DELETE FROM system_job_run WHERE id = :id AND job_name = :job")
+        .param("id", inquiry.id())
+        .param("job", INQUIRY_JOB)
+        .update();
+  }
+
+  public void inquiryFinished(Inquiry inquiry, PaymentResult found) {
+    if (found.status() == PaymentStatus.SUCCEEDED
+        || (found.status() == PaymentStatus.FAILED
+            && found.failureCode() != null
+            && SETTLED_AT_PG.contains(found.failureCode()))) {
+      inquiryFinished(inquiry);
+      logForgotten(
+          inquiry,
+          jdbcClient
+              .sql(
+                  """
+                  DELETE FROM system_job_run
+                   WHERE job_name = :job AND id < :id AND starts_with(idempotency_key, :order)
+                  RETURNING started_at
+                  """)
+              .param("job", INQUIRY_JOB)
+              .param("id", inquiry.id())
+              .param("order", INQUIRY_KEY + inquiry.orderId() + ":")
+              .query((row, n) -> row.getTimestamp("started_at").toInstant())
+              .list());
+      return;
+    }
+    inquiryFinished(inquiry);
+  }
+
+  public List<Instant> forgetStoppedInquiries(Inquiry later) {
+    List<Instant> forgotten =
+        jdbcClient
+            .sql(
+                """
+                DELETE FROM system_job_run
+                 WHERE job_name = :job AND id < :id AND starts_with(idempotency_key, :order)
+                   AND started_at < now() - interval '1 hour'
+                   AND NOT EXISTS (SELECT 1 FROM system_job_run daily
+                                    WHERE daily.job_name = 'billing-reconciliation'
+                                      AND daily.status = 'RUNNING')
+                RETURNING started_at
+                """)
+            .param("job", INQUIRY_JOB)
+            .param("id", later.id())
+            .param("order", INQUIRY_KEY + later.orderId() + ":")
+            .query((row, n) -> row.getTimestamp("started_at").toInstant())
+            .list();
+    logForgotten(later, forgotten);
+    return forgotten;
+  }
+
+  private static void logForgotten(Inquiry later, List<Instant> startedAt) {
+    if (!startedAt.isEmpty()) {
+      log.warn(
+          "결과를 남기지 않은 조회 기록을 그 뒤의 확정된 조회로 지웁니다. orderId={} startedAt={}",
+          later.orderId(),
+          startedAt);
+    }
+  }
+
+  public boolean hasUnfinishedInquiry(String orderId) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM system_job_run
+                 WHERE job_name = :job AND starts_with(idempotency_key, :order))
+            """)
+        .param("job", INQUIRY_JOB)
+        .param("order", INQUIRY_KEY + orderId + ":")
+        .query(Boolean.class)
+        .single();
+  }
+
+  public boolean hasUnfinishedReconciliation() {
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM system_job_run
+                 WHERE job_name = 'billing-reconciliation'
+                   AND (status = 'RUNNING'
+                        OR (status = 'FAILED' AND error_code = 'STALE_RUNNING')))
+            """)
         .query(Boolean.class)
         .single();
   }
@@ -189,7 +343,44 @@ public class HeldChargeOrders {
     if (isSettledAsPaid(orderId)) {
       return;
     }
+    if (approvedAmount != null && openApprovalShowsAnotherAmount(orderId, approvedAmount)) {
+      insert("PG_ONLY", orderId, invoiceId, officeId, null, approvedAmount, date);
+      recordIncident(
+          invoiceId,
+          "승인액에서 취소액을 뺀 금액이 "
+              + approvedAmount
+              + "원으로 달라짐. 새 결제를 계속 보류함. 주문 "
+              + orderId
+              + RECONCILIATION_PAGE
+              + date);
+      return;
+    }
     insertUnlessOpen("PG_ONLY", orderId, invoiceId, officeId, null, approvedAmount, date);
+  }
+
+  public void approvalListed(
+      String orderId, long invoiceId, long officeId, Long listedAmount, LocalDate date) {
+    if (!isSettledAsPaid(orderId)) {
+      insertUnlessOpen("PG_ONLY", orderId, invoiceId, officeId, null, listedAmount, date);
+    }
+  }
+
+  private boolean openApprovalShowsAnotherAmount(String orderId, long amount) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM (
+                    SELECT pg_amount FROM billing_reconciliation_entry
+                     WHERE pg_order_id = :order AND refund_request_id IS NULL
+                       AND status = 'PG_ONLY' AND resolved_at IS NULL
+                     ORDER BY id DESC LIMIT 1) latest
+                 WHERE latest.pg_amount IS DISTINCT FROM :amount)
+            """)
+        .param("order", orderId)
+        .param("amount", amount)
+        .query(Boolean.class)
+        .single();
   }
 
   public boolean hasOpenApproval(String orderId) {
@@ -240,6 +431,25 @@ public class HeldChargeOrders {
     if (open) {
       return;
     }
+    insert(status, orderId, invoiceId, officeId, internalAmount, approvedAmount, date);
+    recordIncident(
+        invoiceId,
+        ("PG_ONLY".equals(status) ? "승인이 확인됐지만 성공으로 처리하지 않은 결제가 있음." : "결과를 모르는 결제가 있음.")
+            + (anotherSucceeded(orderId) ? " " + REFUND_NOT_RECEIVED : "")
+            + " 새 결제를 보류함. 주문 "
+            + orderId
+            + RECONCILIATION_PAGE
+            + date);
+  }
+
+  private void insert(
+      String status,
+      String orderId,
+      long invoiceId,
+      long officeId,
+      Long internalAmount,
+      Long approvedAmount,
+      LocalDate date) {
     int inserted =
         jdbcClient
             .sql(
@@ -259,14 +469,6 @@ public class HeldChargeOrders {
     if (inserted != 1) {
       throw new IllegalStateException("charge order hold was not recorded");
     }
-    recordIncident(
-        invoiceId,
-        ("PG_ONLY".equals(status) ? "승인이 확인됐지만 성공으로 처리하지 않은 결제가 있음." : "결과를 모르는 결제가 있음.")
-            + (anotherSucceeded(orderId) ? " " + REFUND_NOT_RECEIVED : "")
-            + " 새 결제를 보류함. 주문 "
-            + orderId
-            + " 이동 /ops/billing/reconciliation?businessDate="
-            + date);
   }
 
   private boolean anotherSucceeded(String orderId) {

@@ -6,6 +6,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 public final class FailureCategories {
 
@@ -34,10 +36,16 @@ public final class FailureCategories {
 
   public static final String NOT_SENT = "NOT_SENT_BY_FINAL_CHECK";
 
+  public static final String CLOSED_BY_INQUIRY = "CLOSED_BY_ORDER_INQUIRY";
+
+  private static final Set<String> RECHECKED_AFTER_CLOSING =
+      Set.of(RELEASED_BY_OPERATOR, CLOSED_BY_INQUIRY);
+
+  private static final Set<String> INTERNAL_CLOSING_CODES =
+      Set.of(RELEASED_BY_OPERATOR, NOT_SENT, CLOSED_BY_INQUIRY);
+
   private static final Set<String> CONFIRMED_DECLINE_CODES =
       Set.of(
-          RELEASED_BY_OPERATOR,
-          NOT_SENT,
           "INVALID_STOPPED_CARD",
           "INVALID_REJECT_CARD",
           "INVALID_CARD",
@@ -80,6 +88,10 @@ public final class FailureCategories {
           "KYC_BLOCKED",
           "STUB_DECLINED");
 
+  private static final Set<String> CLOSED_UNPAID_CODES =
+      Stream.concat(CONFIRMED_DECLINE_CODES.stream(), INTERNAL_CLOSING_CODES.stream())
+          .collect(Collectors.toUnmodifiableSet());
+
   private static final List<Duration> RETRY_OFFSETS =
       List.of(Duration.ofHours(1), Duration.ofDays(3), Duration.ofDays(7));
 
@@ -92,8 +104,12 @@ public final class FailureCategories {
     return failureCode != null && CONFIRMED_DECLINE_CODES.contains(failureCode);
   }
 
-  public static Set<String> confirmedDeclineCodes() {
-    return CONFIRMED_DECLINE_CODES;
+  public static Set<String> recheckedAfterClosing() {
+    return RECHECKED_AFTER_CLOSING;
+  }
+
+  public static Set<String> closedUnpaidCodes() {
+    return CLOSED_UNPAID_CODES;
   }
 
   public static FailureCategory from(String failureCode) {

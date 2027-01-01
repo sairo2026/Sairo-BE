@@ -8,6 +8,8 @@ public interface PaymentGateway {
   /** 주문 조회에서 결제대행사가 그 주문을 모른다고 답할 때의 실패 코드다. */
   String ORDER_NOT_FOUND = "NOT_FOUND";
 
+  String PARTIAL_CANCELED = "PARTIAL_CANCELED";
+
   default PgProvenance provenance() {
     return PgProvenance.UNKNOWN;
   }
@@ -15,6 +17,11 @@ public interface PaymentGateway {
   BillingKeyResult issueBillingKey(String authKey, String customerKey);
 
   PaymentResult charge(ChargeCommand command);
+
+  default PaymentResult charge(ChargeCommand command, Runnable beforeSending) {
+    beforeSending.run();
+    return charge(command);
+  }
 
   PaymentResult confirm(ConfirmCommand command);
 

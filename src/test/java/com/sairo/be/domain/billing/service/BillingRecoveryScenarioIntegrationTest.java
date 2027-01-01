@@ -335,7 +335,7 @@ class BillingRecoveryScenarioIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
-  void 동시_결과_확인에서_거절이_나와도_청구서를_보류하고_실패_안내를_보내지_않는다() throws Exception {
+  void 동시_결과_확인이_거절로_확정돼도_결제_실패_안내는_한_번만_나간다() throws Exception {
     Due due = activeDue();
     long invoiceId = verifyingFailure(due);
     int before = paymentNotices(due);
@@ -354,8 +354,8 @@ class BillingRecoveryScenarioIntegrationTest extends AuthIntegrationTestBase {
     assertThat(
             jdbcTemplate.queryForObject(
                 "SELECT status FROM billing_invoice WHERE id = ?", String.class, invoiceId))
-        .isEqualTo("VERIFYING");
-    assertThat(paymentNotices(due)).isEqualTo(before);
+        .isEqualTo("FAILED");
+    assertThat(paymentNotices(due)).isEqualTo(before + 1);
   }
 
   @Test

@@ -1,10 +1,17 @@
 package com.sairo.be.domain.billing.service;
 
 import com.sairo.be.domain.auth.repository.TermsAgreementRepository;
+import com.sairo.be.domain.billing.entity.BillingInvoice;
+import com.sairo.be.domain.billing.entity.Subscription;
 import com.sairo.be.domain.billing.entity.SubscriptionPurchaseConsent;
+import com.sairo.be.domain.billing.entity.SubscriptionStatus;
 import com.sairo.be.domain.billing.repository.BillingQueryRepository;
 import com.sairo.be.domain.billing.repository.SubscriptionPurchaseConsentRepository;
 import com.sairo.be.domain.legal.service.TermsCatalogService;
+import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.support.TimeRules;
+import java.time.Clock;
+import java.time.Instant;
 import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
@@ -17,16 +24,19 @@ public class ConsentChecker {
   private final TermsAgreementRepository termsAgreementRepository;
   private final TermsCatalogService termsCatalogService;
   private final BillingQueryRepository queryRepository;
+  private final Clock clock;
 
   public ConsentChecker(
       SubscriptionPurchaseConsentRepository consentRepository,
       TermsAgreementRepository termsAgreementRepository,
       TermsCatalogService termsCatalogService,
-      BillingQueryRepository queryRepository) {
+      BillingQueryRepository queryRepository,
+      Clock clock) {
     this.consentRepository = consentRepository;
     this.termsAgreementRepository = termsAgreementRepository;
     this.termsCatalogService = termsCatalogService;
     this.queryRepository = queryRepository;
+    this.clock = clock;
   }
 
   public Optional<SubscriptionPurchaseConsent> latest(Long subscriptionId) {
@@ -39,6 +49,84 @@ public class ConsentChecker {
         .filter(consent -> amount <= consent.getAmountLimit())
         .filter(consent -> !queryRepository.isConsentOfWithdrawnContract(consent.getId()))
         .filter(this::matchesCurrentTerms);
+  }
+
+  public Optional<ErrorCode> chargeRefusal(Subscription subscription, BillingInvoice invoice) {
+    if (!"SUBSCRIPTION".equals(invoice.getInvoiceKind())) {
+      return Optional.empty();
+    }
+    Long officeId = invoice.getOfficeId();
+    if (findValid(subscription.getId(), invoice.getAmount()).isEmpty()
+        || (queryRepository.hasFlatRateContract(officeId)
+            && !queryRepository.latestConsentIsFlatRatePaid(subscription.getId()))) {
+      return Optional.of(ErrorCode.PAYMENT_METHOD_REQUIRED);
+    }
+    Long consentId = invoice.getPurchaseConsentId();
+    Instant periodStart = invoice.getBillingPeriodStart();
+    if (queryRepository.launchRenewalInvoiceProofMissing(
+            officeId, periodStart, consentId, invoice.getCreatedAt())
+        || (queryRepository.launchRenewalUnsettled(officeId, periodStart)
+            && !matchesCurrentTerms(consentId))
+        || needsAnotherInvoice(subscription, invoice)
+        || changesAgreedBillingDay(subscription, consentId, periodStart)) {
+      return Optional.of(ErrorCode.CONSENT_TERMS_MISMATCH);
+    }
+    return Optional.empty();
+  }
+
+  boolean matchesCurrentTerms(Long purchaseConsentId) {
+    return consentRepository
+        .findById(purchaseConsentId)
+        .filter(this::matchesCurrentTerms)
+        .isPresent();
+  }
+
+  boolean changesAgreedBillingDay(
+      Subscription subscription, Long purchaseConsentId, Instant periodStart) {
+    if (subscription.getStatus() != SubscriptionStatus.ENDED || purchaseConsentId == null) {
+      return false;
+    }
+    Instant now = clock.instant();
+    return queryRepository.consentNamesAnotherBillingDay(purchaseConsentId, periodStart)
+        || queryRepository.consentNamesAnotherBillingDay(purchaseConsentId, now)
+        || (!TimeRules.displayDate(periodStart).equals(TimeRules.displayDate(now))
+            && queryRepository.agreedBillingDay(purchaseConsentId).isPresent());
+  }
+
+  boolean needsAnotherInvoice(Subscription subscription, BillingInvoice invoice) {
+    return switch (subscription.getStatus()) {
+      case ENDED -> !invoice.getBillingPeriodEnd().isAfter(clock.instant());
+      case PAST_DUE_GRACE, PAST_DUE_RESTRICTED ->
+          TimeRules.displayDate(invoice.getBillingPeriodStart())
+              .isAfter(TimeRules.displayDate(subscription.getCurrentPeriodEnd()));
+      default -> false;
+    };
+  }
+
+  Optional<Instant> restartDayEndsAt(Subscription subscription, BillingInvoice invoice) {
+    return subscription.getStatus() == SubscriptionStatus.ENDED
+            && "SUBSCRIPTION".equals(invoice.getInvoiceKind())
+            && invoice.getPurchaseConsentId() != null
+            && queryRepository.agreedBillingDay(invoice.getPurchaseConsentId()).isPresent()
+        ? Optional.of(
+            TimeRules.endOfDisplayDayExclusive(
+                TimeRules.displayDate(invoice.getBillingPeriodStart())))
+        : Optional.empty();
+  }
+
+  static boolean startsNewCycle(Subscription subscription, Instant periodStart) {
+    return switch (subscription.getStatus()) {
+      case ENDED -> true;
+      case PAST_DUE_GRACE, PAST_DUE_RESTRICTED ->
+          periodStart.isAfter(subscription.getCurrentPeriodEnd());
+      default -> false;
+    };
+  }
+
+  Optional<Instant> nextReconsentRequiredAt(BillingInvoice invoice) {
+    return "SUBSCRIPTION".equals(invoice.getInvoiceKind())
+        ? termsCatalogService.nextReconsentRequiredAt(PurchaseConsentService.PURCHASE_TERMS_CODE)
+        : Optional.empty();
   }
 
   /**

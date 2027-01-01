@@ -1,6 +1,7 @@
 package com.sairo.be.domain.billing.dto.response;
 
 import com.sairo.be.domain.billing.service.AmountBreakdown;
+import com.sairo.be.domain.billing.service.InvoiceIssuer;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.OffsetDateTime;
 
@@ -43,7 +44,14 @@ public record SubscriptionCurrentResponse(
     @Schema(description = "plan 값의 근거. MEMBER_COUNT는 현재 이용 인원으로 계산한 값이고, STORED는 구독에 저장된 값이다")
         PlanBasis planBasis,
     @Schema(description = "정액제 계약으로 확정한 요금제 코드. 정액제 계약이 없으면 null", nullable = true)
-        String contractPlan) {
+        String contractPlan,
+    @Schema(
+            description = "지금 재결제하면 이용하게 될 기간과 그다음 결제 예정 시각. canRetryPayment가 false면 null",
+            nullable = true)
+        RetryPeriod retryPeriod) {
+
+  public record RetryPeriod(
+      OffsetDateTime startsAt, OffsetDateTime endsAt, OffsetDateTime nextChargeAt) {}
 
   public enum PlanBasis {
     MEMBER_COUNT,
@@ -76,7 +84,15 @@ public record SubscriptionCurrentResponse(
                   "인증 취소 뒤 재승인된 사무소가 결제 전에 다시 해야 할 일. CARD_AND_CONSENT면 카드를 먼저 등록하고 동의한다."
                       + " 해당하지 않거나 모두 마쳤으면 null",
               nullable = true)
-          ReapprovalRestart reapprovalRestart) {}
+          ReapprovalRestart reapprovalRestart,
+      @Schema(
+              description =
+                  "미납이거나 반환 기간인 구독을 지금 다시 결제할 수 없는 까닭. NEW_CONSENT_REQUIRED면 새로 동의한 뒤 결제할 수 있다."
+                      + " BILLING_DAY_CHANGED는 오늘이 동의한 결제일이 아니고 지금은 새로 동의받을 수 없는 경우,"
+                      + " CONSENT_NOT_RENEWABLE은 유효한 동의가 없고 지금은 새로 동의받을 수 없는 경우라 고객센터로 안내한다."
+                      + " SEAT_LIMIT_EXCEEDED는 이용 인원이 계약 정원을 넘은 경우다. 카드가 없거나 결제를 확인하는 중인 것은 여기에 넣지 않는다",
+              nullable = true)
+          InvoiceIssuer.RetryBlockedReason retryBlockedReason) {}
 
   public enum ReapprovalRestart {
     CARD_AND_CONSENT,

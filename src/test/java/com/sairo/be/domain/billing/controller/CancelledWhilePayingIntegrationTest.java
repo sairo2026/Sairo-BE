@@ -182,6 +182,47 @@ class CancelledWhilePayingIntegrationTest extends PaymentTestBase {
   }
 
   @Test
+  void 대표_소속_행을_먼저_잡은_동의와_겹친_해지는_구독을_잠그기_전에_기다려_교착하지_않는다() {
+    Ready ready = pastDue();
+    CompletableFuture<Void> cancelling =
+        transactionTemplate.execute(
+            tx -> {
+              jdbcTemplate.queryForObject(
+                  "SELECT id FROM office_membership WHERE id = ? FOR UPDATE",
+                  Long.class,
+                  ready.owner().membership().getId());
+              CompletableFuture<Void> waiting = CompletableFuture.runAsync(() -> cancel(ready));
+              awaitRowLockWaiter(waiting);
+              assertThat(
+                      locks.tryLockForTransaction("billing:subscription:" + ready.subscriptionId()))
+                  .isTrue();
+              return waiting;
+            });
+
+    cancelling.join();
+
+    assertThat(status(ready)).isEqualTo("ENDED");
+  }
+
+  private void awaitRowLockWaiter(CompletableFuture<?> waiting) {
+    long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+    while (jdbcTemplate.queryForObject(
+            "SELECT count(*) FROM pg_locks WHERE locktype IN ('transactionid', 'tuple')"
+                + " AND NOT granted",
+            Long.class)
+        == 0) {
+      assertThat(waiting).isNotDone();
+      assertThat(System.nanoTime()).isLessThan(deadline);
+      try {
+        Thread.sleep(20);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new IllegalStateException(e);
+      }
+    }
+  }
+
+  @Test
   void 해지한_뒤_반환_기간에_다시_결제하면_그대로_구독을_시작한다() {
     Ready ready = pastDue();
     cancel(ready);

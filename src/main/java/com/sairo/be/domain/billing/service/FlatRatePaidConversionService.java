@@ -180,6 +180,16 @@ public class FlatRatePaidConversionService {
     } else {
       state = State.READY_FOR_CONSENT;
     }
+    if (general && state == State.CONSENTED) {
+      Optional<GeneralFlatRateEvidence.Agreed> agreed =
+          consent.flatMap(c -> generalEvidence.agreed(c.purchaseConsentId()));
+      if (agreed.isPresent()) {
+        generalStatement = agreed.get().statement();
+        statement = generalStatement.text();
+        termsVersion = agreed.get().termsVersion();
+        termsContentHash = agreed.get().termsHash();
+      }
+    }
     return new Conversion(
         true,
         state,
@@ -322,6 +332,14 @@ public class FlatRatePaidConversionService {
         terms
             .findInForceByCode(PurchaseConsentService.PURCHASE_TERMS_CODE)
             .orElseThrow(() -> new BusinessException(ErrorCode.FEATURE_NOT_OPEN));
+    if (general
+        && existing
+            .filter(c -> current(subscription, c, chargeNotBefore, true))
+            .flatMap(c -> generalEvidence.agreed(c.purchaseConsentId()))
+            .filter(agreed -> repeats(agreed, contract, officeId, request))
+            .isPresent()) {
+      return status(owner);
+    }
     if (!inForce.version().equals(request.termsVersion())
         || !termsCoverContract(inForce.version(), contract.termsVersion())) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
@@ -364,16 +382,6 @@ public class FlatRatePaidConversionService {
         || request.memberLimit() != contract.memberLimit()
         || !FlatRateContractService.sha256(statement).equals(request.statementHash())) {
       throw new BusinessException(ErrorCode.CONSENT_TERMS_MISMATCH);
-    }
-    if (general
-        && existing
-            .filter(
-                c ->
-                    current(subscription, c, chargeNotBefore, true)
-                        && c.termsVersion().equals(request.termsVersion())
-                        && c.statementHash().equals(request.statementHash()))
-            .isPresent()) {
-      return status(owner);
     }
     int members = context.billableMembers(officeId);
     if (members > contract.memberLimit()) {
@@ -506,6 +514,31 @@ public class FlatRatePaidConversionService {
         .orElse(null);
   }
 
+  private boolean repeats(
+      GeneralFlatRateEvidence.Agreed agreed,
+      FlatRateTerms contract,
+      long officeId,
+      ConsentRequest request) {
+    return agreed.termsVersion().equals(request.termsVersion())
+        && agreed.termsHash().equals(request.termsContentHash())
+        && agreed.statement().hash().equals(request.statementHash())
+        && agreed.statement().checkItems().stream()
+            .map(item -> new Acknowledgement(item.code(), item.sha256()))
+            .toList()
+            .equals(request.acknowledgedCheckItems())
+        && request.monthlyAmountWon() == contract.monthlyAmountWon()
+        && request.vatAmountWon() == contract.vatAmountWon()
+        && request.memberLimit() == contract.memberLimit()
+        && request.expectedCardRegisteredAt() != null
+        && customers
+            .findByOfficeId(officeId)
+            .filter(context::cardUsable)
+            .filter(this::chargeable)
+            .map(BillingCustomer::getBillingKeyRegisteredAt)
+            .filter(request.expectedCardRegisteredAt().toInstant()::equals)
+            .isPresent();
+  }
+
   private boolean current(
       Subscription subscription, PaidConsent paid, Instant chargeNotBefore, boolean general) {
     return chargeNotBefore != null
@@ -522,7 +555,7 @@ public class FlatRatePaidConversionService {
   private Optional<PaidConsent> latestConsent(UUID contractId) {
     return jdbc.sql(
             """
-            SELECT pc.purchase_consent_id, pc.recorded_at, pc.statement_hash, ta.terms_version
+            SELECT pc.purchase_consent_id, pc.recorded_at, ta.terms_version
               FROM billing_flat_rate_paid_consent pc
               JOIN terms_agreement ta ON ta.id = pc.terms_agreement_id
              WHERE pc.contract_id = :contract
@@ -534,8 +567,7 @@ public class FlatRatePaidConversionService {
                 new PaidConsent(
                     rs.getLong("purchase_consent_id"),
                     rs.getTimestamp("recorded_at").toInstant(),
-                    rs.getString("terms_version"),
-                    rs.getString("statement_hash").trim()))
+                    rs.getString("terms_version")))
         .optional();
   }
 
@@ -636,8 +668,7 @@ public class FlatRatePaidConversionService {
     PAID
   }
 
-  private record PaidConsent(
-      long purchaseConsentId, Instant recordedAt, String termsVersion, String statementHash) {}
+  private record PaidConsent(long purchaseConsentId, Instant recordedAt, String termsVersion) {}
 
   public record ConsentRequest(
       UUID contractId,

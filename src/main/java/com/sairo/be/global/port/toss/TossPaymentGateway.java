@@ -189,6 +189,11 @@ public class TossPaymentGateway implements PaymentGateway {
 
   @Override
   public PaymentResult charge(ChargeCommand command) {
+    return charge(command, () -> {});
+  }
+
+  @Override
+  public PaymentResult charge(ChargeCommand command, Runnable beforeSending) {
     Map<String, Object> body = new LinkedHashMap<>();
     body.put("amount", command.amount());
     body.put("customerKey", command.customerKey());
@@ -199,7 +204,8 @@ public class TossPaymentGateway implements PaymentGateway {
             "/v1/billing/" + encode(command.billingKey()),
             body,
             command.idempotencyKey(),
-            approvalTimeout);
+            approvalTimeout,
+            beforeSending);
     if (reply.status() == 200) {
       String paymentKey = reply.body().path("paymentKey").asString(null);
       if ("DONE".equals(reply.body().path("status").asString(""))) {
@@ -337,7 +343,12 @@ public class TossPaymentGateway implements PaymentGateway {
     if (FAILED_PAYMENT_STATUSES.contains(status)) {
       return new PaymentResult(PaymentStatus.FAILED, paymentKey, status, null, merchantId);
     }
-    return new PaymentResult(PaymentStatus.VERIFYING, paymentKey, null, null, merchantId);
+    return new PaymentResult(
+        PaymentStatus.VERIFYING,
+        paymentKey,
+        PARTIAL_CANCELED.equals(status) ? status : null,
+        null,
+        merchantId);
   }
 
   @Override
@@ -496,6 +507,11 @@ public class TossPaymentGateway implements PaymentGateway {
   }
 
   private Reply post(String path, Object body, String idempotencyKey, Duration timeout) {
+    return post(path, body, idempotencyKey, timeout, () -> {});
+  }
+
+  private Reply post(
+      String path, Object body, String idempotencyKey, Duration timeout, Runnable beforeSending) {
     String json = objectMapper.writeValueAsString(body);
     HttpRequest.Builder builder =
         newRequest(path, timeout)
@@ -504,7 +520,7 @@ public class TossPaymentGateway implements PaymentGateway {
     if (idempotencyKey != null && !idempotencyKey.isBlank()) {
       builder.header("Idempotency-Key", idempotencyKey);
     }
-    return send(builder);
+    return send(builder, beforeSending);
   }
 
   private HttpRequest.Builder newRequest(String path, Duration timeout) {
@@ -520,8 +536,13 @@ public class TossPaymentGateway implements PaymentGateway {
    * 묶인다.
    */
   private Reply send(HttpRequest.Builder builder) {
+    return send(builder, () -> {});
+  }
+
+  private Reply send(HttpRequest.Builder builder, Runnable beforeSending) {
     HttpRequest request = builder.build();
     Duration total = connectTimeout.plus(request.timeout().orElse(requestTimeout));
+    beforeSending.run();
     CompletableFuture<HttpResponse<String>> pending =
         httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString());
     try {
