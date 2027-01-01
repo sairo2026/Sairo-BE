@@ -432,7 +432,7 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
                     List.of(
                         pool.submit(() -> execute(cookie, first)),
                         pool.submit(() -> execute(cookie, second)));
-                awaitWaiting("%pg_advisory_xact_lock%", 2);
+                awaitWaiting(backend(), "%pg_advisory_xact_lock%", 2);
                 return started;
               });
       for (Future<?> each : running) {
@@ -450,20 +450,34 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
         .hasSize(rows);
   }
 
-  private void awaitWaiting(String query, int sessions) {
+  private int backend() {
+    return jdbcTemplate.queryForObject("SELECT pg_backend_pid()", Integer.class);
+  }
+
+  private long waitingOn(int blocker, String query) {
+    return CompletableFuture.supplyAsync(
+            () ->
+                jdbcTemplate.queryForObject(
+                    """
+                    WITH RECURSIVE waiting(pid) AS (
+                      SELECT a.pid FROM pg_stat_activity a
+                       WHERE ? = ANY(pg_blocking_pids(a.pid))
+                      UNION
+                      SELECT a.pid FROM waiting w
+                        JOIN pg_stat_activity a ON w.pid = ANY(pg_blocking_pids(a.pid)))
+                    SELECT count(*) FROM waiting JOIN pg_stat_activity a USING (pid)
+                     WHERE a.query ILIKE ?
+                    """,
+                    Long.class,
+                    blocker,
+                    query))
+        .join();
+  }
+
+  private void awaitWaiting(int blocker, String query, int sessions) {
     Awaitility.await()
         .atMost(Duration.ofSeconds(20))
-        .until(
-            () ->
-                CompletableFuture.supplyAsync(
-                            () ->
-                                jdbcTemplate.queryForObject(
-                                    "SELECT count(*) FROM pg_stat_activity"
-                                        + " WHERE wait_event_type = 'Lock' AND query ILIKE ?",
-                                    Long.class,
-                                    query))
-                        .join()
-                    >= sessions);
+        .until(() -> waitingOn(blocker, query) >= sessions);
   }
 
   @Test
@@ -481,8 +495,10 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
                 if (call == 1) {
                   pool.submit(() -> execute(cookie, earlier)).get(60, TimeUnit.SECONDS);
                 } else if (call == 3) {
-                  others.add(pool.submit(() -> cancelWhileImportWaits(cookie, earlier, pool)));
-                  awaitWaiting("%FROM customer%FOR UPDATE%", 1);
+                  CompletableFuture<Integer> blocker = new CompletableFuture<>();
+                  others.add(
+                      pool.submit(() -> cancelWhileImportWaits(cookie, earlier, pool, blocker)));
+                  awaitWaiting(blocker.get(20, TimeUnit.SECONDS), "%FROM customer%FOR UPDATE%", 1);
                 }
                 return invocation.callRealMethod();
               })
@@ -502,13 +518,15 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
         .containsExactly("가람", "나래");
   }
 
-  private void cancelWhileImportWaits(Cookie cookie, long batch, ExecutorService pool) {
+  private void cancelWhileImportWaits(
+      Cookie cookie, long batch, ExecutorService pool, CompletableFuture<Integer> blocker) {
     Future<?> cancelled =
         transactions.execute(
             tx -> {
               jdbcTemplate.queryForList("SELECT id FROM customer WHERE name = '가람' FOR UPDATE");
+              blocker.complete(backend());
               Future<?> started = pool.submit(() -> cancel(cookie, batch));
-              awaitWaiting("%FROM customer%FOR UPDATE%", 2);
+              awaitWaiting(backend(), "%FROM customer%FOR UPDATE%", 2);
               return started;
             });
     try {
@@ -516,6 +534,119 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
     } catch (Exception exception) {
       throw new IllegalStateException(exception);
     }
+  }
+
+  @Test
+  void 중복_고객을_기다리는_사이_병합되고_그_묶음이_취소돼도_서로_기다리지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long earlier =
+        readyCustomerBatch(
+            cookie, ",가람,010-0000-2000,,", ",나래,010-0000-2001,,", ",다온,010-0000-2002,,");
+    long batch = readyCustomerBatch(cookie, ",나래,010-0000-2001,,");
+    AtomicInteger started = new AtomicInteger();
+    List<Future<?>> others = new ArrayList<>();
+    try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+      PropertyManagerLinker target = AopTestUtils.getUltimateTargetObject(linker);
+      doAnswer(
+              invocation -> {
+                if (started.incrementAndGet() == 1) {
+                  pool.submit(() -> execute(cookie, earlier)).get(60, TimeUnit.SECONDS);
+                  CompletableFuture<Integer> locked = new CompletableFuture<>();
+                  others.add(
+                      pool.submit(
+                          () ->
+                              mergeWhileBothWait(
+                                  cookie, earlier, owner.membership().getId(), pool, locked)));
+                  locked.get(20, TimeUnit.SECONDS);
+                }
+                return invocation.callRealMethod();
+              })
+          .when(target)
+          .requireUnchanged(anyLong(), any());
+
+      executeBatch(cookie, batch);
+      for (Future<?> other : others) {
+        other.get(60, TimeUnit.SECONDS);
+      }
+    }
+
+    assertThat(others).hasSize(1);
+    assertThat(batchStatus(earlier)).isEqualTo("CANCELLED");
+    assertThat(rowResults(batch)).containsExactly("SKIPPED DUPLICATE_EXISTING");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT c.name FROM import_row_result r JOIN customer c ON c.id ="
+                    + " r.matched_entity_id WHERE r.batch_id = ?",
+                String.class,
+                batch))
+        .isEqualTo("가람");
+    assertThat(jdbcTemplate.queryForList("SELECT name FROM customer ORDER BY name", String.class))
+        .containsExactly("가람", "나래");
+  }
+
+  private void mergeWhileBothWait(
+      Cookie cookie,
+      long batch,
+      long member,
+      ExecutorService pool,
+      CompletableFuture<Integer> locked) {
+    Future<?> cancelled =
+        transactions.execute(
+            tx -> {
+              List<Long> ids =
+                  jdbcTemplate.queryForList(
+                      "SELECT id FROM customer WHERE name IN ('가람', '나래') ORDER BY name FOR UPDATE",
+                      Long.class);
+              locked.complete(backend());
+              Future<?> started = pool.submit(() -> cancel(cookie, batch));
+              awaitWaiting(backend(), "%FROM customer%FOR UPDATE%", 2);
+              jdbcTemplate.update(
+                  "INSERT INTO customer_merge_log (primary_customer_id, merged_customer_id,"
+                      + " executed_by_membership_id) VALUES (?, ?, ?)",
+                  ids.get(0),
+                  ids.get(1),
+                  member);
+              jdbcTemplate.update(
+                  "UPDATE customer SET version = version + 1 WHERE name IN ('가람', '나래')");
+              return started;
+            });
+    try {
+      cancelled.get(60, TimeUnit.SECONDS);
+    } catch (Exception exception) {
+      throw new IllegalStateException(exception);
+    }
+  }
+
+  @Test
+  void 실패와_건너뛴_줄도_사무소를_먼저_잠그고_직원을_확인한다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    executeBatch(cookie, readyCustomerBatch(cookie, "C-1,가람,,,"));
+    long batch = readyCustomerBatch(cookie, "C-0,,,,", "C-1,가람,,,", "C-2,나래,,,");
+    List<String> seen = new ArrayList<>();
+    ImportWriteGate target = AopTestUtils.getUltimateTargetObject(gate);
+    doAnswer(
+            invocation -> {
+              String name = TransactionSynchronizationManager.getCurrentTransactionName();
+              if (name != null && name.contains("ImportRunTransactions")) {
+                seen.add(
+                    name.substring(name.lastIndexOf('.') + 1)
+                        + " "
+                        + jdbcTemplate.queryForObject(
+                            "SELECT count(*) > 0 FROM pg_locks WHERE locktype = 'advisory'"
+                                + " AND granted AND pid = pg_backend_pid()",
+                            Boolean.class));
+              }
+              return invocation.callRealMethod();
+            })
+        .when(target)
+        .require(any(), any());
+
+    executeBatch(cookie, batch);
+
+    assertThat(rowResults(batch))
+        .containsExactly("FAILED", "SKIPPED ALREADY_IMPORTED", "SUCCEEDED");
+    assertThat(seen).containsExactly("recordFailure true", "recordSkipped true", "writeRow true");
   }
 
   @Test
@@ -547,12 +678,14 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void 저장이나_건너뜀이_끝난_뒤_응답만_실패하면_묶음을_실패로_남기지_않는다(boolean skipped) throws Exception {
+  @ValueSource(strings = {"SAVED", "SKIPPED", "FAILED"})
+  void 줄의_결과를_남긴_뒤_응답만_실패하면_묶음을_실패로_남기지_않는다(String first) throws Exception {
+    boolean skipped = "SKIPPED".equals(first);
+    boolean failed = "FAILED".equals(first);
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
-    String[] lines = new String[skipped ? 1 : 8];
+    String[] lines = new String[skipped ? 1 : failed ? 2 : 8];
     for (int index = 0; index < lines.length; index++) {
-      lines[index] = "C-" + index + ",합성고객" + index + ",,,";
+      lines[index] = "C-" + index + (failed && index == 0 ? ",,,," : ",합성고객" + index + ",,,");
     }
     if (skipped) {
       executeBatch(cookie, readyCustomerBatch(cookie, lines));
@@ -583,10 +716,14 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
 
     assertThat(lost.get()).isPositive();
     assertThat(batchStatus(batch)).isEqualTo("COMPLETED");
-    assertThat(rowResults(batch))
-        .hasSize(lines.length)
-        .containsOnly(skipped ? "SKIPPED ALREADY_IMPORTED" : "SUCCEEDED");
-    assertThat(count("customer")).isEqualTo(lines.length);
+    if (failed) {
+      assertThat(rowResults(batch)).containsExactly("FAILED", "SUCCEEDED");
+    } else {
+      assertThat(rowResults(batch))
+          .hasSize(lines.length)
+          .containsOnly(skipped ? "SKIPPED ALREADY_IMPORTED" : "SUCCEEDED");
+    }
+    assertThat(count("customer")).isEqualTo(failed ? 1 : lines.length);
   }
 
   @ParameterizedTest
@@ -614,9 +751,10 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
                     pool.submit(
                         () ->
                             mockMvc.perform(jsonPostAs(undo ? url + "/undo" : url, body, member)));
+                int blocker = backend();
                 Awaitility.await()
                     .atMost(Duration.ofSeconds(20))
-                    .until(() -> started.isDone() || waitingForLock("%advisory%"));
+                    .until(() -> started.isDone() || waitingForLock(blocker, "%advisory%"));
                 assertThat(started.isDone()).isFalse();
                 jdbcTemplate.update(
                     "UPDATE office_membership SET role = role WHERE id = ?",
@@ -663,8 +801,20 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
         ErrorCode.OFFICE_WRITE_RESTRICTED);
   }
 
-  @Test
-  void 가져오기를_취소하면_기다리던_일괄_활성화는_남은_초안을_바꾸지_않고_멈춘다() throws Exception {
+  private String draftItems() {
+    return jdbcTemplate.queryForObject(
+        "SELECT string_agg(json_build_object('id', id, 'version', version)::text, ',')"
+            + " FROM property",
+        String.class);
+  }
+
+  private String activation(String selection) {
+    return "{\"kind\":\"PROPERTY_ACTIVATE\",\"selection\":{\"type\":\"" + selection + "\",";
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"IMPORT_BATCH", "ITEMS", "FILTER"})
+  void 가져오기를_취소하면_기다리던_일괄_활성화는_남은_초안을_바꾸지_않고_다시_시도할_수도_없다(String selection) throws Exception {
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
     long batch = readyPropertyBatch(cookie, "P-1,고친초안,,,,,,", "P-2,그대로,,,,,,");
     executeBatch(cookie, batch);
@@ -677,9 +827,12 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
                     .perform(
                         jsonPostAs(
                             "/api/bulk-jobs",
-                            "{\"kind\":\"PROPERTY_ACTIVATE\",\"selection\":"
-                                + "{\"type\":\"IMPORT_BATCH\",\"batchId\":"
-                                + batch
+                            activation(selection)
+                                + switch (selection) {
+                                  case "IMPORT_BATCH" -> "\"batchId\":" + batch;
+                                  case "FILTER" -> "\"property\":{\"registrationStage\":\"DRAFT\"}";
+                                  default -> "\"items\":[" + draftItems() + "]";
+                                }
                                 + "}}",
                             cookie))
                     .andExpect(status().isCreated())
@@ -691,11 +844,36 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
 
     runner.dispatch(job);
 
-    assertThat(jobState(job)).isEqualTo("FAILED IMPORT_CANCELLED 0 0 0");
+    boolean whole = "IMPORT_BATCH".equals(selection);
+    assertThat(jobState(job))
+        .isEqualTo(whole ? "FAILED IMPORT_CANCELLED 0 0 0" : "COMPLETED 0 2 2");
+    mockMvc
+        .perform(authedGet("/api/bulk-jobs/" + job, cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.retryable").value(false));
+    assertError(
+        mockMvc.perform(jsonPostAs("/api/bulk-jobs/" + job + "/retry", "", cookie)),
+        ErrorCode.INVALID_TRANSITION);
     assertThat(
             jdbcTemplate.queryForList(
                 "SELECT name || ':' || registration_stage FROM property", String.class))
         .containsExactly("고친초안:DRAFT");
+    if (whole) {
+      return;
+    }
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT reason FROM bulk_job_item ORDER BY reason", String.class))
+        .containsExactly("IMPORT_CANCELLED", "RESOURCE_NOT_FOUND");
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/bulk-jobs",
+                activation("FILTER") + "\"property\":{\"registrationStage\":\"DRAFT\"}}}",
+                cookie))
+        .andExpect(status().isCreated());
+    assertThat(jdbcTemplate.queryForObject("SELECT registration_stage FROM property", String.class))
+        .isEqualTo("ACTIVE");
   }
 
   @Test
@@ -769,9 +947,10 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
                 if (started.incrementAndGet() == 1) {
                   Future<?> running = pool.submit(() -> execute(cookie, second));
                   other.add(running);
+                  int blocker = backend();
                   Awaitility.await()
                       .atMost(Duration.ofSeconds(20))
-                      .until(() -> running.isDone() || waitingForLock("%"));
+                      .until(() -> running.isDone() || waitingForLock(blocker, "%"));
                 }
                 return totals;
               })
@@ -828,9 +1007,10 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
                                 .andExpect(jsonPath("$.cancelledCount").value(1))
                                 .andExpect(
                                     jsonPath("$.notCancelled[0].reason").value("FOLLOW_UP_EDIT")));
+                int blocker = backend();
                 Awaitility.await()
                     .atMost(Duration.ofSeconds(20))
-                    .until(() -> running.isDone() || waitingForLock("%"));
+                    .until(() -> running.isDone() || waitingForLock(blocker, "%"));
                 assertThat(running.isDone()).isFalse();
                 return running;
               });
@@ -974,9 +1154,10 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
               tx -> {
                 jdbcTemplate.queryForList(lock);
                 Future<?> started = pool.submit(work);
+                int blocker = backend();
                 Awaitility.await()
                     .atMost(Duration.ofSeconds(20))
-                    .until(() -> started.isDone() || waitingForLock(waiting));
+                    .until(() -> started.isDone() || waitingForLock(blocker, waiting));
                 assertThat(started.isDone()).isFalse();
                 CompletableFuture.runAsync(() -> suspend(staff)).join();
                 return started;
@@ -985,16 +1166,8 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
     }
   }
 
-  private boolean waitingForLock(String query) {
-    return CompletableFuture.supplyAsync(
-            () ->
-                Boolean.TRUE.equals(
-                    jdbcTemplate.queryForObject(
-                        "SELECT EXISTS (SELECT FROM pg_stat_activity"
-                            + " WHERE wait_event_type = 'Lock' AND query ILIKE ?)",
-                        Boolean.class,
-                        query)))
-        .join();
+  private boolean waitingForLock(int blocker, String query) {
+    return waitingOn(blocker, query) > 0;
   }
 
   @Test
@@ -1062,9 +1235,10 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
               tx -> {
                 officeLock.lockExclusive(owner.office().getId());
                 Future<?> started = pool.submit(() -> executeBatch(member, batch));
+                int blocker = backend();
                 Awaitility.await()
                     .atMost(Duration.ofSeconds(20))
-                    .until(() -> started.isDone() || waitingForLock("%"));
+                    .until(() -> started.isDone() || waitingForLock(blocker, "%"));
                 assertThat(started.isDone()).isFalse();
                 jdbcTemplate.update(
                     "UPDATE office_membership SET role = role WHERE id = ?",
@@ -1206,9 +1380,10 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
                     property);
                 Future<ResultActions> started =
                     pool.submit(() -> mockMvc.perform(jsonPostAs(url + "/undo", undo, cookie)));
+                int blocker = backend();
                 Awaitility.await()
                     .atMost(Duration.ofSeconds(20))
-                    .until(() -> started.isDone() || waitingForLock("%property%"));
+                    .until(() -> started.isDone() || waitingForLock(blocker, "%property%"));
                 assertThat(started.isDone()).isFalse();
                 return started;
               });
