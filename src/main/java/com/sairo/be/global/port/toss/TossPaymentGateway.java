@@ -368,9 +368,13 @@ public class TossPaymentGateway implements PaymentGateway {
     String status = reply.body().path("status").asString("");
     if (APPROVED_STATUSES.contains(status)) {
       long total = reply.body().path("totalAmount").asLong(0);
-      long balance = reply.body().path("balanceAmount").asLong(total);
+      JsonNode balance = reply.body().path("balanceAmount");
+      Long cancelled =
+          balance.isNumber()
+              ? Long.valueOf(total - balance.asLong())
+              : "DONE".equals(status) ? Long.valueOf(0) : null;
       return new TransactionSnapshot(
-          PaymentStatus.SUCCEEDED, total, total - balance, cancels(reply.body()));
+          PaymentStatus.SUCCEEDED, total, cancelled, cancels(reply.body()));
     }
     if (FAILED_PAYMENT_STATUSES.contains(status)) {
       return new TransactionSnapshot(PaymentStatus.FAILED, null, null);

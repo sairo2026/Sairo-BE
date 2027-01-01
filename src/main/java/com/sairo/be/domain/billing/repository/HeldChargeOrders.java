@@ -11,6 +11,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.sql.Types;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Collection;
@@ -67,12 +68,20 @@ public class HeldChargeOrders {
   private static final String INQUIRY_JOB = "billing-charge-inquiry";
   private static final String INQUIRY_KEY = "charge-inquiry:";
   private static final Set<String> SETTLED_AT_PG = Set.of("ABORTED", "EXPIRED");
+  private static final Duration INQUIRY_ENDS_WITHIN = Duration.ofMinutes(10);
 
   private final JdbcClient jdbcClient;
 
   public record Inquiry(long id, String orderId) {}
 
   public record OpenApproval(long id, Long amount) {}
+
+  public static final class InquirySuperseded extends RuntimeException {
+
+    private InquirySuperseded(Inquiry inquiry) {
+      super("inquiry superseded: " + inquiry.orderId());
+    }
+  }
 
   public record Order(
       long attemptId,
@@ -244,6 +253,29 @@ public class HeldChargeOrders {
         .single();
   }
 
+  public void stillInquiring(Inquiry inquiry) {
+    jdbcClient
+        .sql("UPDATE system_job_run SET started_at = now() WHERE id = :id AND job_name = :job")
+        .param("id", inquiry.id())
+        .param("job", INQUIRY_JOB)
+        .update();
+  }
+
+  public boolean isUnfinished(Inquiry inquiry) {
+    return jdbcClient
+        .sql("SELECT EXISTS (SELECT 1 FROM system_job_run WHERE id = :id AND job_name = :job)")
+        .param("id", inquiry.id())
+        .param("job", INQUIRY_JOB)
+        .query(Boolean.class)
+        .single();
+  }
+
+  public void requireUnfinished(Inquiry inquiry) {
+    if (!isUnfinished(inquiry)) {
+      throw new InquirySuperseded(inquiry);
+    }
+  }
+
   public void inquiryFinished(Inquiry inquiry) {
     jdbcClient
         .sql("DELETE FROM system_job_run WHERE id = :id AND job_name = :job")
@@ -338,15 +370,13 @@ public class HeldChargeOrders {
                    AND starts_with(r.idempotency_key, :prefix || a.pg_order_id || ':')
                  WHERE i.subscription_id = :subscription AND a.pg_order_id <> :sending
                    AND a.result <> 'SUCCESS'
-                   AND (r.started_at >= now() - interval '1 hour'
-                        OR EXISTS (SELECT 1 FROM system_job_run daily
-                                    WHERE daily.job_name = 'billing-reconciliation'
-                                      AND daily.status = 'RUNNING')))
+                   AND r.started_at >= now() - make_interval(secs => :endsWithin))
             """)
         .param("job", INQUIRY_JOB)
         .param("prefix", INQUIRY_KEY)
         .param("subscription", subscriptionId)
         .param("sending", sendingOrderId)
+        .param("endsWithin", INQUIRY_ENDS_WITHIN.toSeconds())
         .query(Boolean.class)
         .single();
   }
@@ -449,7 +479,7 @@ public class HeldChargeOrders {
         .single();
   }
 
-  private boolean isSettledAsPaid(String orderId) {
+  public boolean isSettledAsPaid(String orderId) {
     return jdbcClient
         .sql(
             "SELECT EXISTS (SELECT 1 FROM billing_charge_attempt WHERE pg_order_id = :order"

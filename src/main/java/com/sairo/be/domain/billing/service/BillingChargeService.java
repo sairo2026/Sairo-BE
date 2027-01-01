@@ -613,6 +613,8 @@ public class BillingChargeService {
       Long invoiceId, PaymentResult result, Supplier<ChargeOutcome> applying) {
     try {
       return applying.get();
+    } catch (HeldChargeOrders.InquirySuperseded e) {
+      throw e;
     } catch (RuntimeException e) {
       if (result.status() == PaymentStatus.SUCCEEDED) {
         launchPaidPromotionBenefits.recordFailureIfPromotion(invoiceId, e);
@@ -774,7 +776,25 @@ public class BillingChargeService {
     }
   }
 
+  private static <T> T askingAgainIfSuperseded(Supplier<T> asking) {
+    try {
+      return asking.get();
+    } catch (HeldChargeOrders.InquirySuperseded e) {
+      log.warn("조회하는 사이 다른 조회가 그 주문을 확정해 다시 조회합니다. reason={}", e.getMessage());
+    }
+    try {
+      return asking.get();
+    } catch (HeldChargeOrders.InquirySuperseded e) {
+      log.error("다시 조회하는 사이에도 다른 조회가 그 주문을 확정해 이번에는 반영하지 않습니다. reason={}", e.getMessage());
+      throw new BusinessException(ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
+    }
+  }
+
   private Optional<ChargeOutcome> reconcile(Long invoiceId, InFlight order) {
+    return askingAgainIfSuperseded(() -> askAndReconcile(invoiceId, order));
+  }
+
+  private Optional<ChargeOutcome> askAndReconcile(Long invoiceId, InFlight order) {
     Instant askedAt = clock.instant();
     boolean sendingDone =
         Boolean.TRUE.equals(transactionTemplate.execute(status -> senderFinished(invoiceId)));
@@ -819,6 +839,8 @@ public class BillingChargeService {
             () ->
                 transactionTemplate.execute(
                     status -> {
+                      lockSubscriptionOf(invoiceId);
+                      heldOrders.requireUnfinished(inquiry);
                       ChargeOutcome outcome = applyInquired(invoiceId, order.attemptId(), result);
                       heldOrders.inquiryFinished(inquiry, result);
                       return outcome;
@@ -836,6 +858,9 @@ public class BillingChargeService {
   }
 
   private void finishCancelled(HeldChargeOrders.Inquiry inquiry, Cancellation cancellation) {
+    if (cancellation.amountLeft() > 0) {
+      heldOrders.requireUnfinished(inquiry);
+    }
     if (cancellation.inFull()) {
       heldOrders.inquiryFinishedWithEarlier(inquiry);
     } else {
@@ -891,6 +916,8 @@ public class BillingChargeService {
     Optional<HeldChargeOrders.OpenApproval> kept =
         transactionTemplate.execute(
             status -> {
+              lockSubscriptionOf(invoiceId);
+              heldOrders.requireUnfinished(inquiry);
               keepForApprovalLeft(invoiceId, order.attemptId(), null);
               heldOrders.inquiryFinished(inquiry, found);
               return heldOrders.latestOpenApproval(order.orderId());
@@ -1164,6 +1191,10 @@ public class BillingChargeService {
 
   private PaymentStatus recordApprovalOfReleased(
       HeldChargeOrders.Order order, Long heldForSending) {
+    return askingAgainIfSuperseded(() -> askAndRecordReleased(order, heldForSending));
+  }
+
+  private PaymentStatus askAndRecordReleased(HeldChargeOrders.Order order, Long heldForSending) {
     Instant askedAt = clock.instant();
     boolean sendingDone =
         Boolean.TRUE.equals(
@@ -1229,6 +1260,7 @@ public class BillingChargeService {
     transactionTemplate.executeWithoutResult(
         status -> {
           advisoryLock.lockForTransaction("billing:subscription:" + order.subscriptionId());
+          heldOrders.requireUnfinished(inquiry);
           heldOrders.approvalFound(
               order.orderId(),
               order.invoiceId(),
@@ -1254,6 +1286,14 @@ public class BillingChargeService {
     if (!isFromCurrentSource(paymentGatewayRouter, order.provenance())) {
       throw notReleasable("SOURCE_CHANGED", "결제를 보낸 상점이나 자격 증명이 지금 설정과 다릅니다. 보낸 상점에서 확인해야 합니다.");
     }
+    PaymentResult found = askingAgainIfSuperseded(() -> askBeforeRelease(order));
+    if (found.status() == PaymentStatus.VERIFYING
+        || (order.approvalRecorded() && !"CANCELED".equals(found.failureCode()))) {
+      throw notReleasable("LOOKUP_UNDETERMINED", "결제대행사 조회 결과를 확인하지 못했습니다.");
+    }
+  }
+
+  private PaymentResult askBeforeRelease(HeldChargeOrders.Order order) {
     HeldChargeOrders.Inquiry inquiry = startInquiry(order.invoiceId(), order.orderId());
     PaymentResult found = inquire(order.orderId(), order.provenance(), order.amount());
     if (found.status() == PaymentStatus.SUCCEEDED) {
@@ -1269,10 +1309,7 @@ public class BillingChargeService {
     } else {
       heldOrders.inquiryFinished(inquiry, found);
     }
-    if (found.status() == PaymentStatus.VERIFYING
-        || (order.approvalRecorded() && !"CANCELED".equals(found.failureCode()))) {
-      throw notReleasable("LOOKUP_UNDETERMINED", "결제대행사 조회 결과를 확인하지 못했습니다.");
-    }
+    return found;
   }
 
   static boolean isFromCurrentSource(PaymentGatewayRouter router, PgProvenance provenance) {
