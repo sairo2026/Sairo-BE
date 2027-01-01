@@ -1,4 +1,4 @@
-import contextlib, hashlib, io, json, os, pathlib, secrets, shutil, signal, socket, subprocess, sys, tempfile, unittest
+import contextlib, hashlib, io, textwrap, time, json, os, pathlib, secrets, shutil, signal, socket, subprocess, sys, tempfile, unittest
 here = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(here))
 import kst_window, limit_apply as tool
@@ -54,7 +54,7 @@ def setUpModule():
     tool.GATE = [sys.executable, str(here / 'fake_gate.py')]
     tool.CA_FILE = work / 'ca.pem'
     tool.CA_SHA256 = hashlib.sha256((work / 'ca.pem').read_bytes()).hexdigest()
-    originals = {name: getattr(tool, name) for name in ('CA_FILE', 'CA_SHA256', 'USAGE', 'DB_NAME')}
+    originals = {name: getattr(tool, name) for name in ('CA_FILE', 'CA_SHA256', 'USAGE', 'DB_NAME', 'FRESH_SECONDS')}
 
 
 def tearDownModule():
@@ -68,7 +68,7 @@ def admin(sql, db='sairo', quiet=False):
 
 class LimitTest(unittest.TestCase):
     def setUp(self):
-        for name in ('children.log', 'terminated', 'gate', 'tunnel.pid'):
+        for name in ('children.log', 'terminated', 'gate', 'tunnel.pid', 'stall'):
             (here / name).unlink(missing_ok=True)
         for name, value in originals.items():
             setattr(tool, name, value)
@@ -76,6 +76,7 @@ class LimitTest(unittest.TestCase):
         kst_window.calls.clear()
         self.query = tool.Database.query
         self.addCleanup(setattr, tool.Database, 'query', self.query)
+        self.addCleanup(signal.signal, signal.SIGINT, signal.getsignal(signal.SIGINT))
         self.limits(25, 10)
         self.state()
 
@@ -96,7 +97,7 @@ class LimitTest(unittest.TestCase):
     def go(self, *argv, code, left, says=''):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            got = tool.main(list(argv))
+            got = tool.main(list(argv), [])
         text = out.getvalue()
         self.assertEqual((got, self.now()), (code, left), text)
         self.assertIn(says, text)
@@ -113,7 +114,7 @@ class LimitTest(unittest.TestCase):
         self.go('check', code=0, left='35/25')
         for pair in ((35, 10), (25, 25), (-1, 10), (0, 0)):
             self.limits(*pair)
-            self.go('check', code=1, left='%d/%d' % pair, says='아는 값이 아님')
+            self.go('check', code=3, left='%d/%d' % pair, says='아는 값이 아님')
         self.assertFalse((here / 'gate').exists())
         self.assertEqual(set(kst_window.calls), {5})
 
@@ -124,58 +125,184 @@ class LimitTest(unittest.TestCase):
         text = self.go('forward', *CHANGE, code=0, left='35/25', says='다시 읽은 한도: 회원 35, 운영 25')
         self.assertIn('연결: 전체', text)
         self.assertEqual((here / 'terminated').read_text(), 'tester-0abc')
-        self.go('forward', *CHANGE, code=1, left='35/25', says='시작값이 다름')
+        self.go('forward', *CHANGE, code=3, left='35/25', says='시작값이 다름')
         self.go('back', *CHANGE, code=0, left='25/10')
-        self.go('back', *CHANGE, code=1, left='25/10', says='시작값이 다름')
+        self.go('back', *CHANGE, code=3, left='25/10', says='시작값이 다름')
         self.assertEqual(admin("SELECT md5(string_agg(r::text, ',' ORDER BY rolname)) FROM pg_roles r"), before)
 
     def test_wrong_usage_is_refused_before_anything_runs(self):
         for argv in ((), ('now',), ('forward',), ('forward', '--run-id', 'x', '--sha', 'abc'), ('check', 'x')):
-            self.go(*argv, code=1, left='25/10', says='사용법')
+            self.go(*argv, code=3, left='25/10', says='사용법')
             self.assertFalse((here / 'children.log').exists())
 
     def test_other_account_database_or_name_is_refused(self):
         for change in ({'account': '999999999999'}, {'db': {'DbiResourceId': 'db-X'}}, {'db': {'DBName': 'other'}},
                        {'db': {'DBInstanceArn': 'arn:aws:rds:us-east-1:1:db:sairo-db'}}):
             self.state(**change)
-            self.go('forward', *CHANGE, code=1, left='25/10', says='다름')
+            self.go('forward', *CHANGE, code=3, left='25/10', says='다름')
             self.assertFalse((here / 'tunnel.pid').exists())
         self.state()
         real = tool.Database.query
         tool.Database.query = lambda db, text, *a: (['other'], '') if 'current_database' in text else real(db, text, *a)
-        self.go('forward', *CHANGE, code=1, left='25/10', says='DB 이름이 다름')
+        self.go('forward', *CHANGE, code=3, left='25/10', says='DB 이름이 다름')
 
     def test_server_certificate_is_verified(self):
         tool.CA_SHA256 = '0' * 64
-        self.go('check', code=1, left='25/10', says='인증서 묶음 파일이 다름')
+        self.go('check', code=3, left='25/10', says='인증서 묶음 파일이 다름')
         tool.CA_FILE = work / 'otherca.pem'
         tool.CA_SHA256 = hashlib.sha256(tool.CA_FILE.read_bytes()).hexdigest()
-        self.go('forward', *CHANGE, code=1, left='25/10', says='서버 인증서가 맞지 않음')
+        self.go('forward', *CHANGE, code=3, left='25/10', says='서버 인증서가 맞지 않음')
         tool.CA_FILE, tool.CA_SHA256 = originals['CA_FILE'], originals['CA_SHA256']
         self.state(db={'Endpoint': {'Address': 'elsewhere.limit.test', 'Port': 5432}})
-        self.go('forward', *CHANGE, code=1, left='25/10', says='서버 인증서가 맞지 않음')
+        self.go('forward', *CHANGE, code=3, left='25/10', says='서버 인증서가 맞지 않음')
 
     def test_window_and_lock_are_checked_again_right_before_the_change(self):
-        for left in (0, 1, 2, 3):
+        for left in range(6):
             kst_window.left = left
-            self.go('forward', *CHANGE, code=1, left='25/10', says='window is closed')
+            self.go('forward', *CHANGE, code=3, left='25/10', says='window is closed')
         kst_window.left = 99
         kst_window.calls.clear()
+        kst_window.left = 6
+        self.go('forward', *CHANGE, code=0, left='35/25')
+        self.limits(25, 10)
+        kst_window.left = 99
         for passes in (0, 1):
             (here / 'gate').write_text(str(passes))
-            self.go('forward', *CHANGE, code=1, left='25/10', says='공동 잠금 확인')
+            self.go('forward', *CHANGE, code=3, left='25/10', says='공동 잠금 확인')
         kst_window.left = 0
-        self.go('check', code=1, left='25/10', says='window is closed')
+        self.go('check', code=3, left='25/10', says='window is closed')
 
     def test_capacity_and_current_connections_stop_the_change(self):
         for usage, ok in (('SELECT 70, 3, 0, 0, 7', True), ('SELECT 70, 3, 0, 0, 8', False)):
             tool.USAGE = usage
-            self.go('forward', *CHANGE, code=0 if ok else 1, left='35/25' if ok else '25/10', says='' if ok else '여유가 없음')
+            self.go('forward', *CHANGE, code=0 if ok else 3, left='35/25' if ok else '25/10', says='' if ok else '여유가 없음')
             self.limits(25, 10)
         self.limits(35, 25)
         for usage in ('SELECT 200, 3, 26, 0, 1', 'SELECT 200, 3, 0, 11, 1'):
             tool.USAGE = usage
-            self.go('back', *CHANGE, code=1, left='35/25', says='되돌릴 한도보다 많음')
+            self.go('back', *CHANGE, code=3, left='35/25', says='되돌릴 한도보다 많음')
+
+    def after(self, start, action):
+        real = self.query
+        def wrapped(db, text, *a):
+            answer = real(db, text, *a)
+            if text.startswith(start):
+                action()
+            return answer
+        tool.Database.query = wrapped
+
+    def test_connections_are_counted_after_the_lock_is_held(self):
+        for mode, pair, full, says in (('forward', (25, 10), 'SELECT 70, 3, 0, 0, 8', '여유가 없음'),
+                                       ('back', (35, 25), 'SELECT 200, 3, 0, 11, 1', '되돌릴 한도보다 많음')):
+            self.limits(*pair)
+            tool.USAGE = 'SELECT 200, 3, 0, 0, 1'
+            self.after('BEGIN', lambda: setattr(tool, 'USAGE', full))
+            self.go(mode, *CHANGE, code=3, left='%d/%d' % pair, says=says)
+
+    def test_write_connection_opens_after_the_long_lock_check(self):
+        order, command, init = [], tool.command, tool.Database.__init__
+        self.addCleanup(setattr, tool, 'command', command)
+        self.addCleanup(setattr, tool.Database, '__init__', init)
+        tool.command = lambda args, seconds, what: (command(args, seconds, what), order.append(what))[0]
+        tool.Database.__init__ = lambda db, *a: (order.append('write' if a[-1] else 'read'), init(db, *a))[1]
+        self.go('forward', *CHANGE, code=0, left='35/25')
+        self.assertEqual([x for x in order if not x.startswith('aws')], ['공동 잠금 확인', 'read', '공동 잠금 확인', 'write', 'read'])
+
+    def test_old_lock_check_is_refused_before_the_change_and_before_the_commit(self):
+        real, late = time.monotonic, []
+        self.addCleanup(setattr, time, 'monotonic', real)
+        time.monotonic = lambda: real() + sum(late)
+        for start in ('BEGIN', 'ALTER'):
+            late.clear()
+            self.after(start, lambda: late.append(61))
+            self.go('forward', *CHANGE, code=3, left='25/10', says='잠금을 확인한 지 60초가 넘음')
+
+    def test_server_drops_a_transaction_whose_client_was_paused(self):
+        tool.FRESH_SECONDS = 5
+        real = self.query
+        for start in ('ALTER', 'COMMIT'):
+            def paused(db, text, *a):
+                if text.startswith(start):
+                    time.sleep(8)
+                return real(db, text, *a)
+            tool.Database.query = paused
+            self.go('forward', *CHANGE, code=3 if start == 'ALTER' else 4, left='25/10')
+        self.assertIn('idle-in-transaction timeout', (work / 'server.log').read_text(encoding='utf-8', errors='replace'))
+
+    def test_sending_has_the_same_limit(self):
+        real, took = self.query, []
+        def stalled(db, text, *a):
+            if not text.startswith('BEGIN'):
+                return real(db, text, *a)
+            (here / 'stall').touch()
+            began = time.monotonic()
+            try:
+                return real(db, 'SELECT 1' + ' ' * 80_000_000, 3)
+            finally:
+                took.append(time.monotonic() - began)
+        tool.Database.query = stalled
+        self.go('forward', *CHANGE, code=3, left='25/10', says='3초 안에 답하지 않음')
+        self.assertLess(took[0], 10)
+
+    def test_connection_is_closed_when_the_name_cannot_be_read(self):
+        closed, close = [], tool.Database.close
+        self.addCleanup(setattr, tool.Database, 'close', close)
+        tool.Database.close = lambda db: (closed.append(bool(db.conn)), close(db))[1]
+        real = self.query
+        tool.Database.query = lambda db, text, *a: real(db, 'SELECT 1/0' if 'current_database' in text else text, *a)
+        self.go('check', code=3, left='25/10', says='SQLSTATE 22012')
+        self.assertEqual(closed, [True])
+
+    def test_secret_is_not_read_when_the_cli_keeps_history(self):
+        for history in ({'out': 'enabled', 'code': 0}, {'out': 'Enabled', 'code': 0}, {'out': '', 'code': 255}, {'out': 'other', 'code': 0}):
+            (here / 'children.log').unlink(missing_ok=True)
+            self.state(history=history)
+            self.go('forward', *CHANGE, code=3, left='25/10', says='aws 이력 기록')
+            self.assertNotIn('get-secret-value', (here / 'children.log').read_text())
+        self.state(history={'out': 'disabled', 'code': 0})
+        self.go('check', code=0, left='25/10')
+
+    def test_only_a_refused_connection_means_the_port_is_closed(self):
+        self.addCleanup(lambda: delattr(socket.socket, 'connect_ex'))
+        for answer in (0, 10035, 11, 110):
+            socket.socket.connect_ex = lambda s, a: answer
+            self.go('check', code=5, left='25/10', says='터널 종료 미확인: 터널 포트가 닫힌 것을 확인하지 못함')
+
+    def test_broken_output_never_hides_a_sent_commit(self):
+        runner = textwrap.dedent('''
+            import json, os, pathlib, signal, sys
+            given = json.loads(sys.argv[1])
+            sys.path.insert(0, given['here'])
+            import limit_apply as tool
+            tool.AWS, tool.GATE, tool.CA_SHA256 = given['aws'], given['gate'], given['sha']
+            tool.CA_FILE = pathlib.Path(given['ca'])
+            real = tool.Database.query
+            def query(db, text, *a):
+                answer = real(db, text, *a)
+                if text == given['at']:
+                    r, w = os.pipe()
+                    os.close(r)
+                    os.dup2(w, 1)
+                    if given['raises']:
+                        raise KeyboardInterrupt
+                return answer
+            tool.Database.query = query
+            tool.finish(given['argv'])
+        ''')
+        for at, raises, code, left in (('COMMIT', False, 0, '35/25'), ('COMMIT', True, 4, '35/25'), ('SELECT current_database()', False, 3, '25/10')):
+            with self.subTest(at=at, raises=raises):
+                self.limits(25, 10)
+                given = {'here': str(here), 'aws': tool.AWS, 'gate': tool.GATE, 'sha': tool.CA_SHA256, 'ca': str(tool.CA_FILE),
+                         'at': at, 'raises': raises, 'argv': ['forward', *CHANGE]}
+                done = subprocess.run([sys.executable, '-c', runner, json.dumps(given)], stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+                self.assertEqual((done.returncode, self.now()), (code, left), done.stderr)
+
+    def test_unexpected_end_after_the_commit_is_still_unknown(self):
+        runner = ('import sys; sys.path.insert(0, sys.argv[1]); import limit_apply as tool\n'
+                  'def broken(argv, sent):\n    sent.extend(argv)\n    raise MemoryError\n'
+                  'tool.main = broken; tool.finish(sys.argv[2:])')
+        for argv, code in (([], 3), (['x'], 4)):
+            self.assertEqual(subprocess.run([sys.executable, '-c', runner, str(here), *argv], capture_output=True, timeout=60).returncode, code)
 
     def test_lost_commit_answer_is_reported_as_unknown_and_never_retried(self):
         real = self.query
@@ -211,7 +338,7 @@ class LimitTest(unittest.TestCase):
         def broken(db, text, *a):
             return real(db, text.replace('sairo_operator_runtime CONNECTION', 'missing_role CONNECTION'), *a)
         tool.Database.query = broken
-        self.go('forward', *CHANGE, code=1, left='25/10', says='SQLSTATE 42704')
+        self.go('forward', *CHANGE, code=3, left='25/10', says='SQLSTATE 42704')
 
     def test_start_value_is_read_again_inside_the_transaction(self):
         real = self.query
@@ -220,21 +347,21 @@ class LimitTest(unittest.TestCase):
                 self.limits(30, 10)
             return real(db, text, *a)
         tool.Database.query = moved
-        self.go('forward', *CHANGE, code=1, left='30/10', says='시작값이 다름')
+        self.go('forward', *CHANGE, code=3, left='30/10', says='시작값이 다름')
 
     def test_waiting_has_a_limit(self):
         real = self.query
         def slow(db, text, *a):
             return real(db, 'SELECT pg_sleep(6)', 1) if text.startswith('BEGIN') else real(db, text, *a)
         tool.Database.query = slow
-        self.go('forward', *CHANGE, code=1, left='25/10', says='1초 안에 답하지 않음')
+        self.go('forward', *CHANGE, code=3, left='25/10', says='1초 안에 답하지 않음')
 
     def test_errors_show_only_allowed_information(self):
         self.state(password='wrong-' + PASSWORD[3:])
-        self.go('check', code=1, left='25/10', says='인증 거절')
+        self.go('check', code=3, left='25/10', says='인증 거절')
         for what in ('sts get-caller-identity', 'rds describe-db-instances', 'secretsmanager get-secret-value'):
             self.state(fail=what)
-            text = self.go('check', code=1, left='25/10', says=f'aws {what}: 실패(종료 코드 3)')
+            text = self.go('check', code=3, left='25/10', says=f'aws {what}: 실패(종료 코드 3)')
             self.assertNotIn('secret-looking', text)
 
     def test_tunnel_end_is_confirmed(self):
@@ -246,7 +373,7 @@ class LimitTest(unittest.TestCase):
         self.state(fail='ssm terminate-session')
         self.go('check', code=5, left='35/25', says='터널 종료 미확인: aws ssm terminate-session')
         self.state(fail='ssm start-session')
-        self.go('check', code=1, left='35/25', says='터널이 열리지 않음')
+        self.go('check', code=3, left='35/25', says='터널이 열리지 않음')
 
     def test_owner_without_superuser_can_change_only_what_it_manages(self):
         admin(f"CREATE ROLE owner LOGIN CREATEROLE PASSWORD '{PASSWORD}'", quiet=True)
@@ -254,7 +381,7 @@ class LimitTest(unittest.TestCase):
         admin('GRANT pg_monitor TO owner')
         self.state(username='owner')
         for mode in ('rehearse', 'forward'):
-            self.go(mode, *CHANGE, code=1, left='25/10', says='SQLSTATE 42501')
+            self.go(mode, *CHANGE, code=3, left='25/10', says='SQLSTATE 42501')
         admin('GRANT sairo_member_runtime, sairo_operator_runtime TO owner WITH ADMIN OPTION')
         self.addCleanup(admin, 'REVOKE sairo_member_runtime, sairo_operator_runtime FROM owner')
         self.go('forward', *CHANGE, code=0, left='35/25')
@@ -271,14 +398,14 @@ class LimitTest(unittest.TestCase):
         tool.Database.query = real
         self.assertEqual(admin("SELECT md5(string_agg(r::text, ',' ORDER BY rolname)) FROM pg_roles r"), before)
         (here / 'gate').write_text('1')
-        self.go('rehearse', *CHANGE, code=1, left='25/10', says='공동 잠금 확인')
+        self.go('rehearse', *CHANGE, code=3, left='25/10', says='공동 잠금 확인')
         (here / 'gate').unlink()
         self.limits(35, 25)
-        self.go('rehearse', *CHANGE, code=1, left='35/25', says='시작값이 다름')
+        self.go('rehearse', *CHANGE, code=3, left='35/25', says='시작값이 다름')
 
     def test_tunnel_that_never_opens_is_given_up(self):
         self.state(tunnel='silent')
-        self.go('check', code=1, left='25/10', says='터널 종료 미확인: 세션 ID를 받지 못함')
+        self.go('check', code=3, left='25/10', says='터널 종료 미확인: 세션 ID를 받지 못함')
 
     def test_password_is_not_in_the_database_log_or_the_work_files(self):
         self.go('forward', *CHANGE, code=0, left='35/25')

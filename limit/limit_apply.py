@@ -1,4 +1,4 @@
-import contextlib, ctypes, ctypes.util, hashlib, json, os, pathlib, re, select, socket, subprocess, sys, threading, time
+import contextlib, ctypes, ctypes.util, errno, hashlib, json, os, pathlib, re, select, signal, socket, subprocess, sys, threading, time
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import kst_window
@@ -11,6 +11,7 @@ AWS = ['aws']
 GATE = [sys.executable, '-X', 'utf8', os.path.join(os.environ.get('TEMP', ''), 'gate', 'release_gate.py')]
 LIBPQ = r'C:\Program Files\PostgreSQL\17\bin\libpq.dll'
 OLD, NEW = (25, 10), (35, 25)
+FRESH_SECONDS = 60
 STEPS = {'rehearse': (OLD, NEW), 'forward': (OLD, NEW), 'back': (NEW, OLD)}
 LIMITS = ("SELECT max(rolconnlimit) FILTER (WHERE rolname = 'sairo_member_runtime'),"
           " max(rolconnlimit) FILTER (WHERE rolname = 'sairo_operator_runtime') FROM pg_roles")
@@ -28,6 +29,13 @@ class Refused(Exception):
     pass
 
 
+def say(text):
+    try:
+        print(text, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
 def command(args, seconds, what):
     try:
         done = subprocess.run(args, capture_output=True, stdin=subprocess.DEVNULL, timeout=seconds)
@@ -43,6 +51,16 @@ def aws(*args):
     return json.loads(text) if text.strip() else {}
 
 
+def refuse_cli_history():
+    try:
+        done = subprocess.run([*AWS, 'configure', 'get', 'cli_history'], capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+    except subprocess.TimeoutExpired:
+        raise Refused('aws 이력 기록 설정을 읽지 못함') from None
+    value = done.stdout.strip().lower()
+    if (done.returncode, value, done.stderr.strip()) != (1, b'', b'') and (done.returncode, value) != (0, b'disabled'):
+        raise Refused('aws 이력 기록이 켜져 있거나 설정을 읽지 못함')
+
+
 class Database:
     def __init__(self, host, port, user, password, write):
         if os.name == 'nt':
@@ -53,6 +71,7 @@ class Database:
         for name in ('PQresultErrorField', 'PQgetvalue', 'PQcmdStatus', 'PQerrorMessage'):
             getattr(pq, name).restype = ctypes.c_char_p
         options = '-c statement_timeout=10000 -c lock_timeout=3000 -c client_min_messages=error'
+        options += f' -c idle_in_transaction_session_timeout={FRESH_SECONDS * 1000}'
         settings = {'host': host, 'hostaddr': '127.0.0.1', 'port': str(port), 'dbname': DB_NAME, 'user': user,
                     'password': password, 'sslmode': 'verify-full', 'sslrootcert': str(CA_FILE), 'gssencmode': 'disable',
                     'connect_timeout': '10', 'application_name': 'limit_apply',
@@ -65,9 +84,14 @@ class Database:
             self.close()
             raise Refused('DB 접속 실패: ' + ('서버 인증서가 맞지 않음' if b'certificate' in text else
                                           '인증 거절' if b'authentication' in text else '연결되지 않음'))
-        if self.query('SELECT current_database()')[0] != [DB_NAME]:
+        try:
+            if pq.PQsetnonblocking(self.conn, 1) != 0:
+                raise Refused('DB 연결을 설정하지 못함')
+            if self.query('SELECT current_database()')[0] != [DB_NAME]:
+                raise Refused('DB 이름이 다름')
+        except BaseException:
             self.close()
-            raise Refused('DB 이름이 다름')
+            raise
 
     def close(self):
         if self.conn:
@@ -76,15 +100,23 @@ class Database:
 
     def query(self, text, seconds=20):
         pq, until, row, tag, state = self.pq, time.monotonic() + seconds, None, '', None
+
+        def wait(sending):
+            left, sock = until - time.monotonic(), [pq.PQsocket(self.conn)]
+            if left <= 0:
+                raise Refused(f'DB가 {seconds}초 안에 답하지 않음')
+            if select.select(sock, sock if sending else [], [], left)[0] and not pq.PQconsumeInput(self.conn):
+                raise Refused('DB 연결이 끊김')
+
         if not pq.PQsendQuery(self.conn, text.encode()):
+            raise Refused('DB 연결이 끊김')
+        while (unsent := pq.PQflush(self.conn)) == 1:
+            wait(True)
+        if unsent:
             raise Refused('DB 연결이 끊김')
         while True:
             while pq.PQisBusy(self.conn):
-                left = until - time.monotonic()
-                if left <= 0:
-                    raise Refused(f'DB가 {seconds}초 안에 답하지 않음')
-                if select.select([pq.PQsocket(self.conn)], [], [], left)[0] and not pq.PQconsumeInput(self.conn):
-                    raise Refused('DB 연결이 끊김')
+                wait(False)
             result = pq.PQgetResult(self.conn)
             if not result:
                 break
@@ -123,7 +155,7 @@ def tunnel(host, port, problems):
             found = re.search(rb'SessionId: ([A-Za-z0-9_.@=,+-]+)', line)
             if found:
                 seen.append(found.group(1).decode())
-                print('터널 세션', seen[0], flush=True)
+                say(f'터널 세션 {seen[0]}')
             if b'Port %d opened' % local in line:
                 opened.set()
 
@@ -157,24 +189,24 @@ def tunnel(host, port, problems):
                 process.kill()
             process.wait(30)
             with socket.socket() as probe:
-                probe.settimeout(5)
-                if probe.connect_ex(('127.0.0.1', local)) == 0:
-                    problems.append('터널 포트가 아직 열려 있음')
+                probe.settimeout(10)
+                if probe.connect_ex(('127.0.0.1', local)) != errno.ECONNREFUSED:
+                    problems.append('터널 포트가 닫힌 것을 확인하지 못함')
         except BaseException as error:
             problems.append(type(error).__name__)
 
 
-def change(db, start, want, guard, sent, keep):
+def change(db, start, want, fresh, sent, keep):
+    db.query("BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('sairo.role_connection_limits', 0))")
+    fresh()
+    if db.numbers(LIMITS) != start:
+        raise Refused('시작값이 다름')
     limit, reserved, member, operator, others = db.numbers(USAGE)
-    print(f'연결: 전체 {limit}, 예약 {reserved}, 회원 {member}, 운영 {operator}, 그 밖 {others}', flush=True)
+    say(f'연결: 전체 {limit}, 예약 {reserved}, 회원 {member}, 운영 {operator}, 그 밖 {others}')
     if want == NEW and sum(want) + reserved + others > limit:
         raise Refused('DB 전체 연결 한도에 여유가 없음')
     if want == OLD and (member > want[0] or operator > want[1]):
         raise Refused('지금 연결 수가 되돌릴 한도보다 많음')
-    guard()
-    db.query("BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('sairo.role_connection_limits', 0))")
-    if db.numbers(LIMITS) != start:
-        raise Refused('시작값이 다름')
     db.query(f'ALTER ROLE sairo_member_runtime CONNECTION LIMIT {want[0]};'
              f' ALTER ROLE sairo_operator_runtime CONNECTION LIMIT {want[1]}')
     if db.numbers(LIMITS) != want:
@@ -182,15 +214,17 @@ def change(db, start, want, guard, sent, keep):
     if not keep:
         if db.query('ROLLBACK')[1] != 'ROLLBACK' or db.numbers(LIMITS) != start:
             raise Refused('되돌린 것을 확인하지 못함')
-        print('예행: 두 역할을 바꿀 수 있음, ROLLBACK 함', flush=True)
+        say('예행: 두 역할을 바꿀 수 있음, ROLLBACK 함')
         return
+    fresh()
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
     sent.append(True)
     if db.query('COMMIT')[1] != 'COMMIT':
         raise Refused('커밋되지 않음')
 
 
 def run(argv, problems, sent):
-    mode = argv[0] if argv else ''
+    mode, checked = argv[0] if argv else '', []
     if mode == 'check' and len(argv) == 1:
         guard = lambda: kst_window.require(5)
     elif mode in STEPS and len(argv) == 5 and argv[1] == '--run-id' and argv[3] == '--sha' \
@@ -199,7 +233,13 @@ def run(argv, problems, sent):
             kst_window.require(40)
             command([*GATE, 'verify', '--target', 'be', '--run-id', argv[2], '--sha', argv[4], '--need-minutes', '40'],
                     450, '공동 잠금 확인')
+            checked[:] = [time.monotonic()]
             kst_window.require(40)
+
+        def fresh():
+            kst_window.require(40)
+            if time.monotonic() - checked[0] > FRESH_SECONDS:
+                raise Refused(f'잠금을 확인한 지 {FRESH_SECONDS}초가 넘음')
     else:
         raise Refused('사용법: check | rehearse, forward, back 중 하나와 --run-id ID --sha SHA40')
     guard()
@@ -212,6 +252,7 @@ def run(argv, problems, sent):
             DB_RESOURCE, DB_NAME, f'arn:aws:rds:{REGION}:{ACCOUNT}:db:{DB_ID}'):
         raise Refused('DB가 다름')
     host, port = found[0]['Endpoint']['Address'], found[0]['Endpoint']['Port']
+    refuse_cli_history()
     secret = json.loads(aws('secretsmanager', 'get-secret-value', '--secret-id',
                             found[0]['MasterUserSecret']['SecretArn'])['SecretString'])
     with tunnel(host, port, problems) as (local, process):
@@ -221,7 +262,7 @@ def run(argv, problems, sent):
             return contextlib.closing(Database(host, local, secret['username'], secret['password'], write))
         with connect() as db:
             now = db.numbers(LIMITS)
-        print(f'지금 한도: 회원 {now[0]}, 운영 {now[1]}', flush=True)
+        say(f'지금 한도: 회원 {now[0]}, 운영 {now[1]}')
         if now not in (OLD, NEW):
             raise Refused('아는 값이 아님')
         if mode == 'check':
@@ -229,30 +270,39 @@ def run(argv, problems, sent):
         start, want = STEPS[mode]
         if now != start:
             raise Refused('시작값이 다름')
+        guard()
         with connect(write=True) as db:
-            change(db, start, want, guard, sent, mode != 'rehearse')
+            change(db, start, want, fresh, sent, mode != 'rehearse')
         with connect() as db:
             now = db.numbers(LIMITS)
         if now != (start if mode == 'rehearse' else want):
             raise Refused('다시 읽은 값이 다름')
-        print(f'다시 읽은 한도: 회원 {now[0]}, 운영 {now[1]}', flush=True)
+        say(f'다시 읽은 한도: 회원 {now[0]}, 운영 {now[1]}')
 
 
-def main(argv):
+def main(argv, sent):
     for name in [name for name in os.environ if name.upper().startswith('PG')]:
         del os.environ[name]
-    problems, sent, code = [], [], 0
+    problems, code = [], 0
     try:
         run(argv, problems, sent)
-        print('완료')
+        say('완료')
     except BaseException as error:
-        code = 4 if sent else 1
+        code = 4 if sent else 3
         reason = error if isinstance(error, (Refused, SystemExit)) else type(error).__name__
-        print(f'결과 미확정: {reason}. check로 다시 읽기 전에는 이어 가지 않는다' if sent else f'멈춤: {reason}. 바꾼 것 없음')
+        say(f'결과 미확정: {reason}. check로 다시 읽기 전에는 이어 가지 않는다' if sent else f'멈춤: {reason}. 바꾼 것 없음')
     for problem in problems:
-        print(f'터널 종료 미확인: {problem}')
+        say(f'터널 종료 미확인: {problem}')
     return code or (5 if problems else 0)
 
 
+def finish(argv):
+    sent, code = [], None
+    try:
+        code = main(argv, sent)
+    finally:
+        os._exit(code if code is not None else 4 if sent else 3)
+
+
 if __name__ == '__main__':
-    sys.exit(main(sys.argv[1:]))
+    finish(sys.argv[1:])

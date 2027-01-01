@@ -13,6 +13,10 @@ elif what == 'rds describe-db-instances':
     print(json.dumps({'DBInstances': [state['db']]}))
 elif what == 'secretsmanager get-secret-value':
     print(json.dumps({'SecretString': json.dumps({'username': state.get('username', 'boss'), 'password': state['password']})}))
+elif what == 'configure get':
+    history = state.get('history', {'out': '', 'code': 1})
+    print(history['out'], end='')
+    sys.exit(history['code'])
 elif what == 'ssm terminate-session':
     (here / 'terminated').write_text(sys.argv[sys.argv.index('--session-id') + 1])
 elif what == 'ssm describe-sessions':
@@ -32,6 +36,8 @@ elif what == 'ssm start-session':
         try:
             while True:
                 for s in select.select([a, b], [], [])[0]:
+                    while (here / 'stall').exists():
+                        time.sleep(0.1)
                     data = s.recv(65536)
                     if not data:
                         return
