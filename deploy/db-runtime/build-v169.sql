@@ -21,7 +21,8 @@ BEGIN
         ) AS want(name, relation, definition)
         JOIN pg_index i ON i.indexrelid = to_regclass('public.' || want.name)
         WHERE i.indrelid <> want.relation::regclass
-           OR pg_get_indexdef(i.indexrelid) <> want.definition) THEN
+           OR regexp_replace(regexp_replace(pg_get_indexdef(i.indexrelid), '\((''[^'']*''::character varying)\)::text', '\1', 'g'),
+    'ANY \(ARRAY\[([^]]*)\]\)', 'ANY ((ARRAY[\1])::text[])', 'g') <> want.definition) THEN
         RAISE EXCEPTION 'V169 index has an unexpected definition';
     END IF;
 END $$;
