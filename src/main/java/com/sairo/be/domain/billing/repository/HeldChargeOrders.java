@@ -253,10 +253,18 @@ public class HeldChargeOrders {
         .single();
   }
 
-  public void stillInquiring(Inquiry inquiry) {
+  public void stillInquiring(Collection<Inquiry> inquiries) {
+    if (inquiries.isEmpty()) {
+      return;
+    }
     jdbcClient
-        .sql("UPDATE system_job_run SET started_at = now() WHERE id = :id AND job_name = :job")
-        .param("id", inquiry.id())
+        .sql(
+            """
+            UPDATE system_job_run SET started_at = now()
+             WHERE id IN (SELECT id FROM system_job_run WHERE id IN (:ids) AND job_name = :job
+                             FOR UPDATE SKIP LOCKED)
+            """)
+        .param("ids", inquiries.stream().map(Inquiry::id).toList())
         .param("job", INQUIRY_JOB)
         .update();
   }
@@ -320,12 +328,10 @@ public class HeldChargeOrders {
                 """
                 DELETE FROM system_job_run
                  WHERE job_name = :job AND id < :id AND starts_with(idempotency_key, :order)
-                   AND started_at < now() - interval '1 hour'
-                   AND NOT EXISTS (SELECT 1 FROM system_job_run daily
-                                    WHERE daily.job_name = 'billing-reconciliation'
-                                      AND daily.status = 'RUNNING')
+                   AND started_at < now() - make_interval(secs => :endsWithin)
                 RETURNING started_at
                 """)
+            .param("endsWithin", INQUIRY_ENDS_WITHIN.toSeconds())
             .param("job", INQUIRY_JOB)
             .param("id", later.id())
             .param("order", INQUIRY_KEY + later.orderId() + ":")
@@ -350,8 +356,10 @@ public class HeldChargeOrders {
             """
             SELECT EXISTS (
                 SELECT 1 FROM system_job_run
-                 WHERE job_name = :job AND starts_with(idempotency_key, :order))
+                 WHERE job_name = :job AND starts_with(idempotency_key, :order)
+                   AND started_at >= now() - make_interval(secs => :endsWithin))
             """)
+        .param("endsWithin", INQUIRY_ENDS_WITHIN.toSeconds())
         .param("job", INQUIRY_JOB)
         .param("order", INQUIRY_KEY + orderId + ":")
         .query(Boolean.class)

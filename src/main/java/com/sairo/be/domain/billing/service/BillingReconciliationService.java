@@ -10,12 +10,13 @@ import com.sairo.be.global.port.PgProvenance;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.TimeRules;
 import java.sql.Timestamp;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
@@ -41,6 +42,8 @@ public class BillingReconciliationService {
 
   static final int RETRY_FAILED_DAYS_MAX = 5;
 
+  private static final Duration INQUIRIES_REFRESHED_EVERY = Duration.ofMinutes(1);
+
   /** 조회 실패로 확인 중이 된 지난 대사 항목을 한 번에 다시 조회하는 상한이다. */
   static final int RECHECK_VERIFYING_MAX = 50;
 
@@ -50,6 +53,7 @@ public class BillingReconciliationService {
   private final TransactionTemplate transactionTemplate;
   private final AdvisoryLock advisoryLock;
   private final HeldChargeOrders heldOrders;
+  private final Clock clock;
 
   public BillingReconciliationService(
       JdbcClient jdbcClient,
@@ -57,13 +61,15 @@ public class BillingReconciliationService {
       SystemJobRunService jobRunService,
       TransactionTemplate transactionTemplate,
       AdvisoryLock advisoryLock,
-      HeldChargeOrders heldOrders) {
+      HeldChargeOrders heldOrders,
+      Clock clock) {
     this.jdbcClient = jdbcClient;
     this.paymentGatewayRouter = paymentGatewayRouter;
     this.jobRunService = jobRunService;
     this.transactionTemplate = transactionTemplate;
     this.advisoryLock = advisoryLock;
     this.heldOrders = heldOrders;
+    this.clock = clock;
   }
 
   /** 지금 시각 기준 KST 전일을 대사한다. 이미 끝난 영업일이면 아무것도 하지 않는다. */
@@ -146,7 +152,8 @@ public class BillingReconciliationService {
               new Seen(
                   new java.util.ArrayList<>(),
                   new java.util.HashSet<>(),
-                  new java.util.HashSet<>());
+                  new java.util.HashSet<>(),
+                  new AtomicReference<>(clock.instant()));
           List<Entry> entries = collectEntries(businessDate, seen);
           return () -> {
             recordEntries(businessDate, entries, seen);
@@ -158,7 +165,8 @@ public class BillingReconciliationService {
   private record Seen(
       List<HeldChargeOrders.Inquiry> inquiries,
       Set<String> fullyCancelled,
-      Set<Entry> listedOnly) {}
+      Set<Entry> listedOnly,
+      AtomicReference<Instant> refreshedAt) {}
 
   private void recordEntries(LocalDate businessDate, List<Entry> entries, Seen seen) {
     lockSubscriptions(
@@ -173,7 +181,7 @@ public class BillingReconciliationService {
             && heldOrders.isReleased(entry.orderId())) {
           continue;
         }
-        if (isSuperseded(entry, seen)) {
+        if (isSettledOrHeld(entry.orderId()) && isInquiryGone(entry, seen)) {
           continue;
         }
         if (seen.listedOnly().contains(entry)) {
@@ -189,21 +197,39 @@ public class BillingReconciliationService {
     }
   }
 
-  private boolean isSuperseded(Entry entry, Seen seen) {
-    Optional<HeldChargeOrders.Inquiry> superseded =
-        seen.inquiries().stream()
-            .filter(inquiry -> inquiry.orderId().equals(entry.orderId()))
-            .filter(inquiry -> !heldOrders.isUnfinished(inquiry))
-            .findFirst();
-    if (superseded.isEmpty()) {
-      return false;
+  private boolean isInquiryGone(Entry entry, Seen seen) {
+    return seen.inquiries().stream()
+        .filter(inquiry -> inquiry.orderId().equals(entry.orderId()))
+        .anyMatch(inquiry -> !heldOrders.isUnfinished(inquiry));
+  }
+
+  private boolean isSettledOrHeld(String orderId) {
+    return heldOrders.isSettledAsPaid(orderId) || heldOrders.hasOpenApproval(orderId);
+  }
+
+  private List<Entry> askedAgainWhereInquiryGone(List<Entry> entries, Seen seen) {
+    List<Entry> confirmed = new java.util.ArrayList<>();
+    for (Entry entry : entries) {
+      if (!isApprovalOfFailedCharge(entry)
+          || !isInquiryGone(entry, seen)
+          || isSettledOrHeld(entry.orderId())) {
+        confirmed.add(entry);
+        continue;
+      }
+      log.warn("대사하는 사이 조회 기록이 지워져 전액 취소됐는지 다시 확인합니다. orderId={}", entry.orderId());
+      ChargeRow charge = chargeByOrder(entry.orderId());
+      if (charge == null) {
+        confirmed.add(entry);
+        continue;
+      }
+      TransactionSnapshot snapshot = lookup(charge, seen, true);
+      boolean approved = snapshot.status() == PaymentStatus.SUCCEEDED;
+      if (!approved || !cancelledInFull(charge, snapshot)) {
+        confirmed.add(
+            approved && pgBalance(snapshot) != null ? chargeEntry(charge, snapshot) : entry);
+      }
     }
-    if (!heldOrders.isSettledAsPaid(entry.orderId())
-        && !heldOrders.hasOpenApproval(entry.orderId())) {
-      log.warn("대사하는 사이 다른 조회가 그 주문을 확정해 대사를 다시 합니다. orderId={}", entry.orderId());
-      heldOrders.requireUnfinished(superseded.get());
-    }
-    return true;
+    return confirmed;
   }
 
   private void lockSubscriptions(List<Long> invoiceIds) {
@@ -294,7 +320,7 @@ public class BillingReconciliationService {
               : lookup(refund.orderId(), refund.provenance(), seen);
       entries.add(refundEntry(refund, snapshot));
     }
-    return withoutClosingApproved(distinct(entries));
+    return askedAgainWhereInquiryGone(withoutClosingApproved(distinct(entries)), seen);
   }
 
   /** 한 대사 안에서 같은 주문·환불·상태·금액의 항목은 한 번만 남긴다. 31일 재조회와 확인 중 재조회가 같은 차이를 함께 찾을 수 있다. */
@@ -662,7 +688,11 @@ public class BillingReconciliationService {
   }
 
   private TransactionSnapshot lookup(String orderId, PgProvenance provenance, Seen seen) {
-    seen.inquiries().forEach(heldOrders::stillInquiring);
+    Instant now = clock.instant();
+    if (!now.isBefore(seen.refreshedAt().get().plus(INQUIRIES_REFRESHED_EVERY))) {
+      heldOrders.stillInquiring(seen.inquiries());
+      seen.refreshedAt().set(now);
+    }
     try {
       return paymentGatewayRouter.lookup(orderId, provenance);
     } catch (RuntimeException e) {

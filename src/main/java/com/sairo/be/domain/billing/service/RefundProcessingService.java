@@ -467,7 +467,7 @@ public class RefundProcessingService {
     if (refund.getStatus() != RefundStatus.VERIFYING) {
       return refund;
     }
-    if (snapshot.status() != PaymentStatus.SUCCEEDED || snapshot.cancelledAmount() == null) {
+    if (snapshot.status() != PaymentStatus.SUCCEEDED) {
       log.warn(
           "확인 중 환불의 결제 조회 결과가 확정되지 않았습니다. refundId={} reason=pg_lookup_{}",
           refundId,
@@ -493,6 +493,10 @@ public class RefundProcessingService {
                 + " reason=pg_cancel_amount_mismatch",
             pending.getId());
       }
+    }
+    if (snapshot.cancelledAmount() == null) {
+      log.warn("확인 중 환불의 결제 조회에 취소 누계가 없습니다. refundId={} unmatched={}", refundId, unmatched.size());
+      return refundRepository.findById(refundId).orElseThrow();
     }
     long uncovered = snapshot.cancelledAmount() - refundRepository.sumCompleted(invoiceId);
     boolean pgReturnsReasons =
