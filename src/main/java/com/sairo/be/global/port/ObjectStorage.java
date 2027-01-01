@@ -13,7 +13,13 @@ import java.util.Optional;
 
 public interface ObjectStorage {
 
+  Duration PUT_LIMIT = Duration.ofSeconds(60);
+
   void put(String key, byte[] content, String contentType);
+
+  default void put(String key, byte[] content, String contentType, Duration limit) {
+    put(key, content, contentType);
+  }
 
   default void putFile(String key, Path file, String contentType) {
     try {

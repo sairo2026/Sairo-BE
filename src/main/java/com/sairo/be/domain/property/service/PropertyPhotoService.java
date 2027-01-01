@@ -156,7 +156,7 @@ public class PropertyPhotoService {
     PendingUpload pending = new PendingUpload(key);
     pendingFiles.reserve(pending.file);
     try {
-      objectStorage.put(key, sanitized.content(), sanitized.contentType());
+      objectStorage.put(key, sanitized.content(), sanitized.contentType(), ObjectStorage.PUT_LIMIT);
       pending.stored = true;
       return writes.execute(
           status -> {

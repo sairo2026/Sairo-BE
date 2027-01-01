@@ -5,6 +5,7 @@ import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.atMost;
 import static org.mockito.Mockito.doAnswer;
@@ -20,6 +21,7 @@ import com.sairo.be.domain.migration.repository.ImportUploadRepository;
 import com.sairo.be.domain.migration.service.ImportUploadScheduler;
 import com.sairo.be.domain.migration.service.ImportUploadSplitter;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.port.stub.InMemoryObjectStorage;
 import com.sairo.be.global.support.PendingFiles;
 import com.sairo.be.support.IntegrationTest;
@@ -117,6 +119,7 @@ class PropertyPhotoDeletionIntegrationTest extends PropertyIntegrationTestBase {
     upload();
     upload();
     String shared = photoKeys().getFirst();
+    verify(storage).put(eq(shared), any(), anyString(), eq(ObjectStorage.PUT_LIMIT));
     jdbcTemplate.update("UPDATE property_photo SET object_key = ?", shared);
     List<Long> photos = photoIds();
 

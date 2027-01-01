@@ -8,9 +8,11 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.sairo.be.global.port.ObjectStorage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -75,15 +77,21 @@ class S3ObjectStorageTest {
   }
 
   @Test
-  void 파일_저장은_잠금을_오래_잡지_않게_60초에서_끊는다() {
+  void 제한을_정한_저장만_그_시간에_끊고_나머지는_제한하지_않는다() {
     S3Client client = mock(S3Client.class);
-    new S3ObjectStorage(client, mock(S3Presigner.class), "synthetic")
-        .put("a", new byte[] {1}, "image/png");
+    var storage = new S3ObjectStorage(client, mock(S3Presigner.class), "synthetic");
+    storage.put("limited", new byte[] {1}, "image/png", ObjectStorage.PUT_LIMIT);
+    storage.put("open", new byte[] {1}, "image/png");
 
-    var request = ArgumentCaptor.forClass(PutObjectRequest.class);
-    verify(client).putObject(request.capture(), any(RequestBody.class));
-    assertThat(request.getValue().overrideConfiguration().orElseThrow().apiCallTimeout())
+    var requests = ArgumentCaptor.forClass(PutObjectRequest.class);
+    verify(client, times(2)).putObject(requests.capture(), any(RequestBody.class));
+    var limited = requests.getAllValues().getFirst();
+    assertThat(limited.key()).isEqualTo("limited");
+    assertThat(limited.overrideConfiguration().orElseThrow().apiCallTimeout())
         .hasValue(Duration.ofSeconds(60));
+    var open = requests.getAllValues().getLast();
+    assertThat(open.key()).isEqualTo("open");
+    assertThat(open.overrideConfiguration()).isEmpty();
   }
 
   @Test

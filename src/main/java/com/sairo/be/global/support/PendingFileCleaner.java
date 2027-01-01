@@ -36,7 +36,7 @@ public final class PendingFileCleaner {
     boolean stored = false;
     files.reserve(file);
     try {
-      storage.put(objectKey, content, "application/octet-stream");
+      storage.put(objectKey, content, "application/octet-stream", ObjectStorage.PUT_LIMIT);
       stored = true;
       transaction.executeWithoutResult(
           status -> {
