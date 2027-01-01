@@ -21,7 +21,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
-public final class RuntimeRoles {
+public final class DeployedRoles {
 
   public static final String MEMBER = "sairo_member_runtime";
   public static final String OPERATOR = "sairo_operator_runtime";
@@ -41,7 +41,7 @@ public final class RuntimeRoles {
   private final DataSource dataSource;
   private final HikariDataSource independent;
 
-  public RuntimeRoles(
+  public DeployedRoles(
       PostgreSQLContainer postgres, DataSource dataSource, IndependentTransactions independent) {
     this.postgres = postgres;
     this.dataSource = dataSource;
@@ -176,7 +176,7 @@ public final class RuntimeRoles {
     try (var deployed = Files.list(DEPLOYED)) {
       return deployed
           .filter(path -> version(path) > 0)
-          .sorted(Comparator.comparingInt(RuntimeRoles::version))
+          .sorted(Comparator.comparingInt(DeployedRoles::version))
           .toList();
     }
   }

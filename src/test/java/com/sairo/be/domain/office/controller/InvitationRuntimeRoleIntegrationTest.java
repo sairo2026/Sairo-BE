@@ -17,8 +17,8 @@ import com.sairo.be.domain.office.service.MembershipInvitationRunner;
 import com.sairo.be.domain.office.service.OfficeWithdrawalService;
 import com.sairo.be.global.support.IndependentTransactions;
 import com.sairo.be.support.AuthIntegrationTestBase;
+import com.sairo.be.support.DeployedRoles;
 import com.sairo.be.support.IntegrationTest;
-import com.sairo.be.support.RuntimeRoles;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.time.Instant;
@@ -31,6 +31,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.test.context.TestPropertySource;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
@@ -57,14 +58,14 @@ class InvitationRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
   @Autowired private MembershipInvitationRunner runner;
   @Autowired private OfficeWithdrawalService withdrawalService;
 
-  private RuntimeRoles roles;
+  private DeployedRoles roles;
   private TestData.Staff owner;
   private Cookie ownerCookie;
   private AppUser invited;
 
   @BeforeEach
   void applyRoles() throws Exception {
-    roles = new RuntimeRoles(postgres, dataSource, independent);
+    roles = new DeployedRoles(postgres, dataSource, independent);
     roles.apply();
     owner =
         new TestData(appUserRepository, officeRepository, officeMembershipRepository)
@@ -112,11 +113,11 @@ class InvitationRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
 
     List<String> changes =
         new ArrayList<>(
-            RuntimeRoles.privilegeDrift(
+            DeployedRoles.privilegeDrift(
                 TABLE,
                 List.of("SELECT", "INSERT", "UPDATE", "DELETE"),
                 List.of("SELECT", "UPDATE", "DELETE")));
-    changes.addAll(RuntimeRoles.sequenceDrift(TABLE + "_id_seq"));
+    changes.addAll(DeployedRoles.sequenceDrift(TABLE + "_id_seq"));
     String alter = "ALTER TABLE " + TABLE + " ";
     changes.addAll(
         List.of(
@@ -145,9 +146,36 @@ class InvitationRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
+  void 다른_사무소의_소속이나_없는_사무소를_가리키는_초대는_저장되지_않는다() {
+    TestData.Staff other =
+        new TestData(appUserRepository, officeRepository, officeMembershipRepository)
+            .approvedStaff(OfficeMembershipRole.OWNER);
+    waiting(invited.getEmail(), Instant.now());
+    long office = owner.office().getId();
+    long mine = owner.membership().getId();
+    long theirs = other.membership().getId();
+    long missing = Math.max(office, other.office().getId()) + 1000;
+
+    for (String change :
+        List.of(
+            "invited_by_membership_id = " + theirs,
+            "membership_id = " + theirs,
+            "office_id = " + other.office().getId(),
+            "office_id = " + missing,
+            "office_id = " + missing + ", membership_id = " + mine)) {
+      assertThatThrownBy(
+              () -> jdbcTemplate.update("UPDATE office_membership_invitation SET " + change))
+          .as(change)
+          .isInstanceOf(DataIntegrityViolationException.class);
+    }
+    assertThat(count("office_id = " + office + " AND invited_by_membership_id = " + mine))
+        .isEqualTo(1);
+  }
+
+  @Test
   void 회원_서버_권한으로_초대하고_보고_취소하고_탈퇴_때_지운다() throws Exception {
     roles.as(
-        RuntimeRoles.MEMBER,
+        DeployedRoles.MEMBER,
         () -> {
           invite("unknown@example.com");
           invite(invited.getEmail());
@@ -188,7 +216,7 @@ class InvitationRuntimeRoleIntegrationTest extends AuthIntegrationTestBase {
         MembershipInvitationRepository.MAX_ATTEMPTS);
 
     roles.as(
-        RuntimeRoles.OPERATOR,
+        DeployedRoles.OPERATOR,
         () -> {
           runner.runDue();
           assertThat(count("processed_at IS NOT NULL")).isEqualTo(3);
