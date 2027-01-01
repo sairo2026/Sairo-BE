@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.contract.service.ContractImportService;
 import com.sairo.be.domain.customer.service.CustomerImportService;
+import com.sairo.be.domain.home.repository.HomeOverviewRepository;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.property.service.PropertyImportService;
 import com.sairo.be.global.error.ErrorCode;
@@ -15,6 +16,7 @@ import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.TableReads;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.sql.Timestamp;
@@ -22,6 +24,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -41,6 +44,7 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
   @Autowired private CustomerImportService customerImports;
   @Autowired private PropertyImportService propertyImports;
   @Autowired private PlatformTransactionManager transactions;
+  @Autowired private HomeOverviewRepository overviews;
 
   private void task(TestData.Staff staff, String title, LocalDate due) {
     jdbcTemplate.update(
@@ -398,7 +402,7 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
               .execute(
                   status -> {
                     jdbcTemplate.queryForList(
-                        "SELECT id FROM customer WHERE id IN (?, ?) ORDER BY id FOR UPDATE",
+                        "SELECT id FROM customer WHERE id IN (?, ?) ORDER BY id FOR NO KEY UPDATE",
                         kept,
                         merged);
                     jdbcTemplate.update(
@@ -423,6 +427,112 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
       opened.get(20, TimeUnit.SECONDS);
     }
     assertThat(recentOf("CUSTOMER", merged)).isZero();
+  }
+
+  @Test
+  void 고객을_여는_중에_시작한_합치기는_기다렸다가_그_최근_기록까지_지운다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    long kept = insertCustomer(office, member, "남은 고객");
+    long merged = insertCustomer(office, member, "합쳐지는 고객");
+    Cookie cookie = cookieOf(owner);
+    try (var executor = Executors.newSingleThreadExecutor()) {
+      Future<?> merging =
+          new TransactionTemplate(transactions)
+              .execute(
+                  status -> {
+                    assertThat(overviews.lockTarget(office, "CUSTOMER", merged, null)).isTrue();
+                    Future<?> waiting =
+                        executor.submit(
+                            () ->
+                                mockMvc
+                                    .perform(
+                                        jsonPostAs(
+                                                "/api/customers/merge",
+                                                mergeBody(kept, merged),
+                                                cookie)
+                                            .header("If-Match", "1"))
+                                    .andExpect(status().isOk()));
+                    await()
+                        .atMost(Duration.ofSeconds(20))
+                        .until(
+                            () ->
+                                Boolean.TRUE.equals(
+                                    jdbcTemplate.queryForObject(
+                                        "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted)",
+                                        Boolean.class)));
+                    overviews.opened(office, member, "CUSTOMER", merged, Instant.now(), 50);
+                    return waiting;
+                  });
+      merging.get(20, TimeUnit.SECONDS);
+    }
+    assertThat(recentOf("CUSTOMER", merged)).isZero();
+  }
+
+  @Test
+  void 대기_중인_방문_신청이_많아도_오래된_몇_건만_읽는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    long visit = coordination(owner, insertCustomer(office, member, "신청 고객"), "CONFIRMED");
+    Instant start = TimeRules.startOfDisplayDay(today);
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              jdbcTemplate.execute("SET LOCAL session_replication_role = replica");
+              jdbcTemplate.update(
+                  "INSERT INTO visit_request (condition_id, approval_id, property_id,"
+                      + " applicant_office_id, applicant_membership_id, coordination_id,"
+                      + " candidate_property_id, requested_start_at, requested_end_at,"
+                      + " expected_duration_minutes, submitted_at, property_office_id) SELECT 1, 1,"
+                      + " 1, ?, ?, ?, n, now(), now() + interval '30 minutes', 30, now() - n *"
+                      + " interval '1 minute', ? FROM generate_series(1, 5000) n",
+                  office,
+                  member,
+                  visit,
+                  office);
+              jdbcTemplate.execute("SET LOCAL session_replication_role = origin");
+              jdbcTemplate.execute("ANALYZE visit_request");
+              jdbcTemplate.execute("ANALYZE visit_coordination");
+              List<Long> oldest =
+                  jdbcTemplate.queryForList(
+                      "SELECT id FROM visit_request ORDER BY candidate_property_id DESC LIMIT 11",
+                      Long.class);
+              for (Long assignee : Arrays.asList(null, member)) {
+                var reads =
+                    TableReads.of(
+                        jdbcTemplate,
+                        () ->
+                            assertThat(waiting(office, member, assignee, start)).isEqualTo(oldest));
+                assertThat(reads.scans().get("visit_request")).as("%s", reads).isZero();
+                assertThat(reads.rows().get("visit_request"))
+                    .as("%s", reads)
+                    .isLessThanOrEqualTo(50);
+              }
+              jdbcTemplate.execute("DROP INDEX ix_visit_request_office_pending");
+              assertThat(waiting(office, member, null, start)).isEqualTo(oldest);
+            });
+  }
+
+  private List<Long> waiting(long office, long member, Long assignee, Instant start) {
+    return overviews
+        .rows(
+            office,
+            member,
+            assignee,
+            false,
+            null,
+            today,
+            start,
+            TimeRules.endOfDisplayDayExclusive(today),
+            Instant.now(),
+            new HomeOverviewRepository.Limits(21, 11, 11, 11))
+        .stream()
+        .filter(row -> "VISIT_REQUEST".equals(row.kind()))
+        .map(HomeOverviewRepository.Row::id)
+        .toList();
   }
 
   private long recentOf(String type, long id) {

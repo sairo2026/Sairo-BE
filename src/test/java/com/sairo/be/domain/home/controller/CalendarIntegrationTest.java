@@ -581,6 +581,78 @@ class CalendarIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
+  void 끝난_방문이_앞에_많아도_예정_방문만_읽는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    long property = createProperty(cookie, "끝난 방문 매물", categoryIdOf("APARTMENT"));
+    long customer = insertCustomer(office, member, "끝난 방문 고객");
+    long finished = visit(owner, customer, property, "2027-01-01T00:00:00Z");
+    jdbcTemplate.update("UPDATE visit_schedule_item SET result = 'NO_SHOW' WHERE id = ?", finished);
+    jdbcTemplate.update(
+        "INSERT INTO visit_schedule_item (coordination_id, office_id, candidate_property_id,"
+            + " scheduled_start_at, scheduled_end_at, sort_order, result) SELECT"
+            + " si.coordination_id, si.office_id, si.candidate_property_id, si.scheduled_start_at +"
+            + " n * interval '5 minutes', si.scheduled_end_at + n * interval '5 minutes', 1,"
+            + " 'NO_SHOW' FROM visit_schedule_item si, generate_series(1, 5000) n WHERE si.id = ?",
+        finished);
+    for (int i = 10; i < 40; i++) {
+      visit(owner, customer, property, "2027-01-25T01:" + i + ":00Z");
+    }
+    List<Long> scheduled =
+        jdbcTemplate.queryForList(
+            "SELECT id FROM visit_schedule_item WHERE result = 'SCHEDULED' ORDER BY"
+                + " scheduled_start_at, id",
+            Long.class);
+    assertThat(scheduled).hasSize(30);
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              jdbcTemplate.execute("ANALYZE visit_schedule_item");
+              jdbcTemplate.execute("ANALYZE visit_coordination");
+              jdbcTemplate.execute("ANALYZE visit_candidate_property");
+              for (Long assignee : Arrays.asList(null, member)) {
+                var filter =
+                    new CalendarRepository.Filter(
+                        office,
+                        assignee,
+                        LocalDate.parse("2027-01-01"),
+                        LocalDate.parse("2027-01-31"),
+                        Set.of(CalendarRepository.Kind.VISIT),
+                        false,
+                        LocalDate.parse("2027-01-01"),
+                        null);
+                var reads =
+                    TableReads.of(
+                        jdbcTemplate,
+                        () -> assertThat(visitIds(filter)).isEqualTo(scheduled.subList(0, 26)));
+                assertThat(reads.scans().get("visit_schedule_item")).as("%s", reads).isZero();
+                assertThat(reads.rows().get("visit_schedule_item"))
+                    .as("%s", reads)
+                    .isLessThanOrEqualTo(50);
+              }
+              jdbcTemplate.execute("DROP INDEX ix_visit_schedule_item_office_start_scheduled");
+              var filter =
+                  new CalendarRepository.Filter(
+                      office,
+                      null,
+                      LocalDate.parse("2027-01-01"),
+                      LocalDate.parse("2027-01-31"),
+                      Set.of(CalendarRepository.Kind.VISIT),
+                      false,
+                      LocalDate.parse("2027-01-01"),
+                      null);
+              assertThat(visitIds(filter)).isEqualTo(scheduled.subList(0, 26));
+            });
+  }
+
+  private List<Long> visitIds(CalendarRepository.Filter filter) {
+    return calendar.items(filter, null, 26).stream().map(CalendarRepository.ItemRow::id).toList();
+  }
+
+  @Test
   void 중개보조원은_본인이_맡은_방문만_본다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);

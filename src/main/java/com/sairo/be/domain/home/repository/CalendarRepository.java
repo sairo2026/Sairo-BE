@@ -303,7 +303,8 @@ public class CalendarRepository {
                 + " JOIN visit_candidate_property vcp ON vcp.id = si.candidate_property_id AND"
                 + " vcp.coordination_id = vc.id"
                 + " LEFT JOIN property p ON p.id = vcp.property_id AND p.office_id = si.office_id",
-            " WHERE si.office_id = :office AND si.result <> 'CANCELLED'"
+            " WHERE si.office_id = :office"
+                + (filter.includeDone() ? " AND si.result <> 'CANCELLED'" : "")
                 + " AND si.scheduled_start_at >= :start AND si.scheduled_start_at < :end"
                 + (member ? " AND vc.manager_membership_id = :member" : ""),
             "si.result <> 'SCHEDULED'");
