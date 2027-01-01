@@ -88,6 +88,10 @@ class KakaoSignupIntegrationTest extends AuthIntegrationTestBase {
     assertThat(
             jdbcTemplate.queryForObject("SELECT consent_path FROM terms_agreement", String.class))
         .isEqualTo("SIGNUP_KAKAO");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT signup_privacy_version FROM app_user", String.class))
+        .isEqualTo("2026-09-01");
     Cookie renewed = AuthFlowSupport.sessionCookie(result);
     assertThat(renewed).isNotNull();
     mockMvc

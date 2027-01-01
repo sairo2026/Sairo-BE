@@ -18,6 +18,7 @@ import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.fixture.AppUserBuilder;
 import jakarta.servlet.http.Cookie;
+import java.time.Instant;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.MvcResult;
@@ -131,17 +132,184 @@ class LoginMethodIntegrationTest extends AuthIntegrationTestBase {
   }
 
   @Test
-  void 이미_가입된_이메일은_인증_링크_발송이_409다() throws Exception {
-    saveEmailUser("taken@example.com", null);
+  void 이미_가입된_이메일도_인증_링크_발송은_같은_응답이고_연결할_때_409다() throws Exception {
+    AppUser taken = saveEmailUser("taken@example.com", null);
+    jdbcTemplate.update(
+        "INSERT INTO support_inquiry (requester_user_id, category, status, content,"
+            + " response_due_at) VALUES (?, 'AUTH', 'OPEN', '내용', now())",
+        taken.getId());
     Cookie session = kakaoSessionFor(kakaoUser("8001005"));
 
+    String unknown = sendLinkResponse(session, "talks@example.com");
+    String registered = sendLinkResponse(session, "taken@example.com");
+
+    assertThat(registered).isEqualTo(unknown).contains("\"maskedEmail\":\"ta***@example.com\"");
+    String ticket = verifyLink(session, "taken@example.com");
+    grantStepUp(session);
     assertError(
-        mockMvc.perform(
+            mockMvc.perform(
+                jsonPost("/api/me/login-methods/email", linkBody(ticket, PASSWORD), session)),
+            ErrorCode.EMAIL_ALREADY_REGISTERED)
+        .andExpect(jsonPath("$.fieldErrors").doesNotExist());
+  }
+
+  private String sendLinkResponse(Cookie session, String email) throws Exception {
+    return mockMvc
+        .perform(
             jsonPost(
                 "/api/me/login-methods/email/verification",
-                "{\"email\":\"taken@example.com\"}",
-                session)),
-        ErrorCode.EMAIL_ALREADY_REGISTERED);
+                "{\"email\":\"" + email + "\"}",
+                session))
+        .andExpect(status().isAccepted())
+        .andReturn()
+        .getResponse()
+        .getContentAsString()
+        .replaceFirst("\"statusTicket\":\"[^\"]+\"", "\"statusTicket\":\"\"");
+  }
+
+  private String verifyLink(Cookie session, String email) throws Exception {
+    String body = "{\"token\":\"" + flow.lastMailToken(email) + "\"}";
+    MvcResult verified =
+        mockMvc
+            .perform(jsonPost("/api/me/login-methods/email/verify", body, session))
+            .andExpect(status().isOk())
+            .andReturn();
+    return AuthFlowSupport.json(verified).get("verifiedEmailTicket").asString();
+  }
+
+  @Test
+  void 로그인수단을_연결한_시각을_내_정보에_주고_해제하면_비운다() throws Exception {
+    AppUser user = kakaoUser("8001020");
+    Cookie session = kakaoSessionFor(user);
+    mockMvc
+        .perform(get("/api/me").cookie(session))
+        .andExpect(jsonPath("$.kakaoLinked").value(true))
+        .andExpect(jsonPath("$.kakaoLinkedAt").isNotEmpty())
+        .andExpect(jsonPath("$.emailLinked").value(false))
+        .andExpect(jsonPath("$.emailLinkedAt").isEmpty());
+
+    String ticket = emailTicketFor(session, "link@example.com");
+    grantStepUp(session);
+    mockMvc
+        .perform(jsonPost("/api/me/login-methods/email", linkBody(ticket, PASSWORD), session))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(get("/api/me").cookie(session))
+        .andExpect(jsonPath("$.emailLinked").value(true))
+        .andExpect(jsonPath("$.emailLinkedAt").isNotEmpty())
+        .andExpect(jsonPath("$.kakaoLinkedAt").isNotEmpty());
+
+    grantStepUp(session);
+    unlink("email", session).andExpect(status().is2xxSuccessful());
+    mockMvc
+        .perform(get("/api/me").cookie(session))
+        .andExpect(jsonPath("$.emailLinked").value(false))
+        .andExpect(jsonPath("$.emailLinkedAt").isEmpty())
+        .andExpect(jsonPath("$.kakaoLinkedAt").isNotEmpty());
+  }
+
+  @Test
+  void 연결_시각을_기록하기_전에_만든_계정은_연결_여부만_알리고_시각은_비운다() throws Exception {
+    AppUser user = saveEmailUser("agent@example.com", null);
+    jdbcTemplate.update("UPDATE app_user SET email_linked_at = NULL WHERE id = ?", user.getId());
+
+    mockMvc
+        .perform(get("/api/me").cookie(login("agent@example.com", PASSWORD)))
+        .andExpect(jsonPath("$.emailLinked").value(true))
+        .andExpect(jsonPath("$.emailLinkedAt").isEmpty());
+  }
+
+  @Test
+  void 예전_서버가_연결을_풀거나_다시_맺으면_지난_연결_시각을_보이지_않는다() throws Exception {
+    long id = bothLogins("8001030", "old@example.com");
+    Map<String, Object> before = links(id);
+    Object verifiedAt = before.get("email_verified_at");
+    Object hash = before.get("password_hash");
+
+    String email = "update app_user set email=?,email_verified_at=?,password_hash=? where id=?";
+    jdbcTemplate.update(email, null, null, null, id);
+    assertThat(links(id)).containsEntry("email_linked_at", null);
+    assertThat(links(id)).containsEntry("kakao_linked_at", before.get("kakao_linked_at"));
+    jdbcTemplate.update(email, "old@example.com", verifiedAt, hash, id);
+    mockMvc
+        .perform(get("/api/me").cookie(login("old@example.com", PASSWORD)))
+        .andExpect(jsonPath("$.emailLinked").value(true))
+        .andExpect(jsonPath("$.emailLinkedAt").isEmpty())
+        .andExpect(jsonPath("$.kakaoLinkedAt").isNotEmpty());
+
+    jdbcTemplate.update("update app_user set kakao_unlinked_at=? where id=?", verifiedAt, id);
+    assertThat(links(id)).containsEntry("kakao_linked_at", null);
+    jdbcTemplate.update("update app_user set kakao_unlinked_at=? where id=?", null, id);
+    mockMvc
+        .perform(get("/api/me").cookie(login("old@example.com", PASSWORD)))
+        .andExpect(jsonPath("$.kakaoLinked").value(true))
+        .andExpect(jsonPath("$.kakaoLinkedAt").isEmpty());
+
+    long other = bothLogins("8001031", "other@example.com");
+    jdbcTemplate.update("update app_user set kakao_provider_key=? where id=?", null, other);
+    assertThat(links(other)).containsEntry("kakao_linked_at", null);
+    jdbcTemplate.update("update app_user set kakao_provider_key=? where id=?", "8001031", other);
+    assertThat(links(other)).containsEntry("kakao_linked_at", null);
+  }
+
+  @Test
+  void 예전_서버가_탈퇴한_회원을_파기해도_연결_시각이_남지_않는다() {
+    long id = bothLogins("8001032", "gone@example.com");
+    jdbcTemplate.update(
+        "UPDATE app_user SET account_status = 'WITHDRAWN', withdrawn_at = now() WHERE id = ?", id);
+    int updated =
+        jdbcTemplate.update(
+            "UPDATE app_user SET email = NULL, password_hash = NULL, email_verified_at ="
+                + " NULL, kakao_reference_email = NULL, phone = NULL, phone_verified_at ="
+                + " NULL, kakao_provider_key = 'deleted-' || id, name = '탈퇴한 구성원',"
+                + " failed_login_locked_until = NULL WHERE id = ? AND account_status ="
+                + " 'WITHDRAWN'",
+            id);
+    assertThat(updated).isEqualTo(1);
+    assertThat(links(id))
+        .containsEntry("email_linked_at", null)
+        .containsEntry("kakao_linked_at", null);
+  }
+
+  @Test
+  void 연결을_바꾸지_않은_변경과_새_서버의_연결은_시각을_그대로_둔다() {
+    long id = bothLogins("8001033", "keep@example.com");
+    Map<String, Object> before = links(id);
+    jdbcTemplate.update(
+        "update app_user set failed_login_count=?,password_hash=? where id=?", 3, "$2a$x", id);
+    jdbcTemplate.update(
+        "update app_user set email=?,email_verified_at=now() where id=?", "moved@example.com", id);
+    assertThat(links(id))
+        .containsEntry("email_linked_at", before.get("email_linked_at"))
+        .containsEntry("kakao_linked_at", before.get("kakao_linked_at"));
+
+    Instant relinked = Instant.parse("2026-12-30T01:02:03Z");
+    AppUser user = appUserRepository.findById(id).orElseThrow();
+    user.unlinkEmail();
+    user = appUserRepository.saveAndFlush(user);
+    user.linkEmail("again@example.com", "$2a$y", relinked);
+    user = appUserRepository.saveAndFlush(user);
+    user.applyKakaoUnlinkedByProvider(relinked.minusSeconds(60));
+    user = appUserRepository.saveAndFlush(user);
+    assertThat(links(id)).containsEntry("kakao_linked_at", null);
+    user.linkKakao("8001034", relinked);
+    appUserRepository.saveAndFlush(user);
+    assertThat(appUserRepository.findById(id).orElseThrow())
+        .returns(relinked, AppUser::getEmailLinkedAt)
+        .returns(relinked, AppUser::getKakaoLinkedAt);
+  }
+
+  private long bothLogins(String kakaoKey, String email) {
+    AppUser user = AppUserBuilder.anAppUser().emailLogin(email, PASSWORD).build();
+    user.linkKakao(kakaoKey, Instant.now());
+    return appUserRepository.saveAndFlush(user).getId();
+  }
+
+  private Map<String, Object> links(long id) {
+    return jdbcTemplate.queryForMap(
+        "SELECT email_verified_at, password_hash, email_linked_at, kakao_linked_at FROM app_user"
+            + " WHERE id = ?",
+        id);
   }
 
   @Test
@@ -168,6 +336,56 @@ class LoginMethodIntegrationTest extends AuthIntegrationTestBase {
     assertError(
         mockMvc.perform(jsonPost("/api/me/login-methods/email", linkBody(ticket, PASSWORD), other)),
         ErrorCode.TOKEN_INVALID);
+  }
+
+  @Test
+  void 이미_쓴_연결_링크의_사유는_링크를_받은_본인에게만_보인다() throws Exception {
+    Cookie owner = kakaoSessionFor(kakaoUser("8001016"));
+    Cookie other = kakaoSessionFor(kakaoUser("8001017"));
+    emailTicketFor(owner, "link@example.com");
+    String body = "{\"token\":\"" + flow.lastMailToken("link@example.com") + "\"}";
+
+    assertError(
+            mockMvc.perform(jsonPost("/api/me/login-methods/email/verify", body, owner)),
+            ErrorCode.TOKEN_INVALID)
+        .andExpect(jsonPath("$.reason").value("ALREADY_USED"));
+    assertError(
+            mockMvc.perform(jsonPost("/api/me/login-methods/email/verify", body, other)),
+            ErrorCode.TOKEN_INVALID)
+        .andExpect(jsonPath("$.reason").doesNotExist());
+  }
+
+  @Test
+  void 연결_링크의_상태는_링크를_받은_본인에게만_답한다() throws Exception {
+    Cookie owner = kakaoSessionFor(kakaoUser("8001018"));
+    Cookie other = kakaoSessionFor(kakaoUser("8001019"));
+    MvcResult sent =
+        mockMvc
+            .perform(
+                jsonPost(
+                    "/api/me/login-methods/email/verification",
+                    "{\"email\":\"link@example.com\"}",
+                    owner))
+            .andExpect(status().isAccepted())
+            .andReturn();
+    String ticket = AuthFlowSupport.json(sent).get("statusTicket").asString();
+
+    for (String body :
+        new String[] {
+          "{\"token\":\"" + flow.lastMailToken("link@example.com") + "\"}",
+          "{\"statusTicket\":\"" + ticket + "\"}"
+        }) {
+      assertError(
+          mockMvc.perform(jsonPost("/api/auth/email-verification/status", body)),
+          ErrorCode.TOKEN_INVALID);
+      assertError(
+          mockMvc.perform(jsonPost("/api/auth/email-verification/status", body, other)),
+          ErrorCode.TOKEN_INVALID);
+      mockMvc
+          .perform(jsonPost("/api/auth/email-verification/status", body, owner))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.state").value("PENDING"));
+    }
   }
 
   @Test
