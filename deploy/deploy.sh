@@ -1047,9 +1047,14 @@ if [ -f "${LAST_GOOD_FILE}" ]; then
   PREVIOUS_TAG=$(cat "${LAST_GOOD_FILE}")
 fi
 ROLLBACK_TAG=""
-if [ -n "${PREVIOUS_TAG}" ] && [ -f "${VERIFIED_GOOD_FILE}" ] \
-  && [ "$(cat "${VERIFIED_GOOD_FILE}")" = "${PREVIOUS_TAG}" ]; then
-  ROLLBACK_TAG="${PREVIOUS_TAG}"
+if [ -n "${PREVIOUS_TAG}" ] && [ -f "${VERIFIED_GOOD_FILE}" ]; then
+  if ! ROLLBACK_TAG="$(cat "${VERIFIED_GOOD_FILE}")"; then
+    echo "[deploy] ${VERIFIED_GOOD_FILE} could not be read, current containers untouched" >&2
+    exit 1
+  fi
+  if [ "${ROLLBACK_TAG}" != "${PREVIOUS_TAG}" ]; then
+    ROLLBACK_TAG=""
+  fi
 fi
 
 pull_migrate_image() {
@@ -1491,7 +1496,7 @@ deploy_tag() {
   IMAGE_TAG="${tag}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
     timeout -k 5 "${START_COMMAND_SECONDS}" docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" up -d "${service}" \
     || status=$?
-  if { [ "${status}" -eq 124 ] || [ "${status}" -eq 137 ]; } && split_overlap_requested; then
+  if { [ "${status}" -eq 124 ] || [ "${status}" -eq 137 ]; } && [ "${SPLIT_FLOW}" = "split" ]; then
     PAIR_UNREAD=true
     echo "[deploy] ACTION REQUIRED: the start of ${service} was not confirmed in ${START_COMMAND_SECONDS}s and may still finish, no instance is stopped" >&2
   fi
@@ -1500,26 +1505,28 @@ deploy_tag() {
 
 SPLIT_RELEASE_DIGEST=""
 VERIFIED_RUNTIME_DIGEST=""
+RUNTIME_UNREAD=false
+PAIR_UNREAD=false
 
 report_runtime() {
   VERIFIED_RUNTIME_DIGEST=""
-  local container_id image_id expected_id actual_image expected_image image_digest java_release
+  RUNTIME_UNREAD=false
+  local container_id image_id expected_id actual_image expected_image image_digest java_release status=0
   expected_image="${ECR_REPOSITORY_URI}:${IMAGE_TAG}"
   container_id="$(
     IMAGE_TAG="${IMAGE_TAG}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
-      timeout -k 5s 15s docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" ps -q "$1" 2>/dev/null || true
-  )"
+      timeout -k 5s 15s docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" ps -q "$1" 2>/dev/null
+  )" || { RUNTIME_UNREAD=true; container_id=""; }
   if [ -z "${container_id}" ]; then
     echo "[deploy] runtime identity unavailable: no container ID for $1"
     return
   fi
-  actual_image="$(timeout -k 5s 15s docker inspect --format '{{.Config.Image}}' "${container_id}" 2>/dev/null || true)"
-  image_id="$(timeout -k 5s 15s docker inspect --format '{{.Image}}' "${container_id}" 2>/dev/null || true)"
-  expected_id="$(timeout -k 5s 15s docker image inspect --format '{{.Id}}' "${expected_image}" 2>/dev/null || true)"
-  image_digest="$(
-    timeout -k 5s 15s docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "${expected_image}" 2>/dev/null \
-      | awk -v prefix="${ECR_REPOSITORY_URI}@sha256:" 'index($0, prefix) == 1 { print; exit }' || true
-  )"
+  actual_image="$(timeout -k 5s 15s docker inspect --format '{{.Config.Image}}' "${container_id}" 2>/dev/null)" || { RUNTIME_UNREAD=true; actual_image=""; }
+  image_id="$(timeout -k 5s 15s docker inspect --format '{{.Image}}' "${container_id}" 2>/dev/null)" || { RUNTIME_UNREAD=true; image_id=""; }
+  expected_id="$(timeout -k 5s 15s docker image inspect --format '{{.Id}}' "${expected_image}" 2>/dev/null)" || { RUNTIME_UNREAD=true; expected_id=""; }
+  image_digest="$(timeout -k 5s 15s docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "${expected_image}" 2>/dev/null)" \
+    || { RUNTIME_UNREAD=true; image_digest=""; }
+  image_digest="$(awk -v prefix="${ECR_REPOSITORY_URI}@sha256:" 'index($0, prefix) == 1 { print; exit }' <<<"${image_digest}")"
   if [ "${actual_image}" != "${expected_image}" ] || [ -z "${image_id}" ] \
     || [ "${image_id}" != "${expected_id}" ]; then
     echo "[deploy] runtime identity UNVERIFIED: container image differs from requested tag"
@@ -1527,10 +1534,12 @@ report_runtime() {
   fi
   echo "[deploy] runtime image ID: ${image_id}"
   echo "[deploy] runtime image digest: ${image_digest:-unavailable}"
-  java_release="$(
-    timeout -k 5s 15s docker exec "${container_id}" cat /opt/java/openjdk/release 2>/dev/null \
-      | grep -E '^(IMPLEMENTOR|JAVA_RUNTIME_VERSION|JAVA_VERSION)=' || true
-  )"
+  java_release="$(timeout -k 5s 15s docker exec "${container_id}" cat /opt/java/openjdk/release 2>/dev/null)" \
+    || { status=$?; java_release=""; }
+  if [ "${status}" -eq 124 ] || [ "${status}" -eq 137 ]; then
+    RUNTIME_UNREAD=true
+  fi
+  java_release="$(grep -E '^(IMPLEMENTOR|JAVA_RUNTIME_VERSION|JAVA_VERSION)=' <<<"${java_release}" || true)"
   if [ -z "${java_release}" ]; then
     echo "[deploy] runtime JVM release metadata unavailable"
     return
@@ -1551,6 +1560,11 @@ report_runtime() {
 verify_split_slot() {
   local service="$1" phase="$2"
   report_runtime "${service}" || return 1
+  if [ "${RUNTIME_UNREAD}" = "true" ]; then
+    PAIR_UNREAD=true
+    echo "[deploy] ACTION REQUIRED: ${service} could not be read for ${phase}, no instance is stopped" >&2
+    return 2
+  fi
   if [[ ! "${VERIFIED_RUNTIME_DIGEST}" =~ ^sha256:[a-f0-9]{64}$ ]] \
     || { [ -n "${SPLIT_RELEASE_DIGEST}" ] && [ "${VERIFIED_RUNTIME_DIGEST}" != "${SPLIT_RELEASE_DIGEST}" ]; }; then
     echo "[deploy] refusing ${phase}: ${service} runtime identity missing or inconsistent" >&2
@@ -1920,7 +1934,6 @@ drain_work_and_stop() {
 }
 
 STOPPED_UNPROTECTED=false
-PAIR_UNREAD=false
 retire_service() {
   local port="$1" service="$2" purpose="${3:-release}" containers outcome
   if [ "${NGINX_UNCERTAIN}" != "true" ] && [ "${PAIR_UNREAD}" != "true" ] \
@@ -2643,11 +2656,16 @@ split_preflight() {
       if [ -n "${ROLLBACK_TAG}" ]; then
         status=0
         recorded="$(timeout -k 2 10 docker image inspect --format '{{.Id}}' "${ECR_REPOSITORY_URI}:${ROLLBACK_TAG}" 2>/dev/null)" || status=$?
-        if [ "${status}" -eq 124 ] || [ "${status}" -eq 137 ]; then
+        if [ "${status}" -ne 0 ]; then
+          recorded="$(timeout -k 2 10 docker image ls -q --no-trunc "${ECR_REPOSITORY_URI}:${ROLLBACK_TAG}" 2>/dev/null)" \
+            && [ -z "${recorded}" ] && status=0
+        elif [ -z "${recorded}" ]; then
+          status=1
+        fi
+        if [ "${status}" -ne 0 ]; then
           echo "[deploy] the identity of ${ROLLBACK_TAG} could not be read, no waiting instance is stopped" >&2
           return 1
         fi
-        [ "${status}" -eq 0 ] || recorded=""
         recorded="${recorded:+${ECR_REPOSITORY_URI}:${ROLLBACK_TAG} ${recorded}}"
       fi
       if [ -f "${EARLIER_PAIR_FILE}" ]; then

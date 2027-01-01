@@ -5283,7 +5283,7 @@ class DeployScriptTests(unittest.TestCase):
                 elif name == "other image id":
                     (self.stub / "image-id-stub-api-ops-alt").write_text("sha256:another-build\n", encoding="utf-8")
                 else:
-                    (self.stub / "image-id-unreadable").touch()
+                    self.hook(f'[ "$*" = "image inspect --format {{{{.Id}}}} {REPO}:{NEW_TAG}" ]', "exit 1")
 
                 result = self.run_deploy()
 
@@ -5532,7 +5532,9 @@ class DeployScriptTests(unittest.TestCase):
 
     def test_recorded_pair_that_cannot_be_read_is_not_replaced_by_an_older_one(self):
         for name, chosen in (("both answer", "8081 and 8083"), ("last good is gone", "8080 and 8082"),
-                             ("identity of the release", None), ("instance", None)):
+                             ("last good image is gone", "8080 and 8082"), ("identity of the release", None),
+                             ("identity fails at once", None), ("identity and list fail", None), ("identity is empty", None),
+                             ("instance", None)):
             with self.subTest(name=name):
                 self.reset_run_state()
                 self.two_recorded_pairs()
@@ -5545,6 +5547,18 @@ class DeployScriptTests(unittest.TestCase):
                         '[ "$*" = "inspect --format {{.Config.Image}} {{.Image}} stub-api-alt" ] && [ -f "${STUB_DIR}/fails-once" ]',
                         'rm "${STUB_DIR}/fails-once"; exit 1')
                     message = "the recorded instances could not be read"
+                elif name == "last good image is gone":
+                    (self.stub / "image-id-changes").write_text("exit 1\n", encoding="utf-8", newline="\n")
+                elif name.startswith("identity ") and name != "identity of the release":
+                    message = f"the identity of {OLD_TAG} could not be read"
+                    if name == "identity is empty":
+                        (self.stub / "image-id-unreadable").touch()
+                    else:
+                        (self.stub / "image-id-changes").write_text("exit 1\n", encoding="utf-8", newline="\n")
+                    if name == "identity fails at once":
+                        (self.stub / "images").write_text("sha256:stub-image\n", encoding="utf-8")
+                    elif name == "identity and list fail":
+                        self.hook('[[ "$*" == "image ls -q "* ]]', "exit 1")
                 elif name == "identity of the release":
                     (self.stub / "image-id-changes").write_text(
                         'rm "${STUB_DIR}/image-id-changes"; exec /bin/sleep 60\n', encoding="utf-8", newline="\n")
@@ -5563,6 +5577,52 @@ class DeployScriptTests(unittest.TestCase):
                     self.assertEqual((self.reloads(), self.started(), self.stopped()), ([], [], []))
                     self.assertEqual(self.upstream_port(), "8081")
                     self.assertFalse((self.stub / "migrated").exists())
+
+    def test_new_instance_that_cannot_be_read_before_the_switch_is_left_running(self):
+        digests = '[[ "$*" == "image inspect --format {{range .RepoDigests}}"* ]]'
+        for service, phase, condition, action, reloads in (
+            ("api-ops-alt", "operator-ready", '[[ "$*" == *" ps -q api-ops-alt" ]]', "exit 1", [1, 0]),
+            ("api-alt", "member-ready", '[[ "$*" == *" ps -q api-alt" ]]', "exit 1", [1, 1, 1]),
+            ("api-alt", "member-ready", '[[ "$*" == *" ps -q api-alt" ]]', "exec /bin/sleep 60", [1, 1, 1]),
+            ("api-alt", "member-ready", '[[ "$*" == "inspect --format {{.Image}} stub-container-api-alt" ]]', "exit 1", [1, 1, 1]),
+            ("api-alt", "member-ready", digests + ' && [ -f "${STUB_DIR}/running-api-alt" ]', "exit 1", [1, 1, 1]),
+            ("api-ops-alt", "operator-live", '[[ "$*" == *" ps -q api-ops-alt" ]] && [ -f "${STUB_DIR}/running-api-alt" ]',
+             "exit 1", [1, 1, 1]),
+        ):
+            with self.subTest(phase=phase, condition=condition, action=action):
+                self.reset_run_state()
+                self.split_ready()
+                self.hook(condition, action)
+                started = time.monotonic()
+
+                result = self.run_deploy()
+
+                self.assert_quick(started)
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn(f"{service} could not be read for {phase}, no instance is stopped", result.stderr)
+                self.assertEqual(self.stopped(), [])
+                self.assertEqual(self.reloads_around_starts(), reloads)
+                self.assertEqual(self.upstream_port(), "8080")
+                self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+                self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+
+    def test_first_split_start_that_never_ends_stops_nothing(self):
+        self.prepare_managed_nginx(port="8080")
+        self.set_healthy(NEW_TAG, OLD_TAG)
+        self.mark_verified()
+        self.enable_split()
+        self.hook('[[ "$*" == *" up -d api-alt" ]]', "exec /bin/sleep 60")
+        started = time.monotonic()
+
+        result = self.run_deploy(extra_env={"START_COMMAND_SECONDS": "5"})
+
+        self.assert_quick(started)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("the start of api-alt was not confirmed in 5s", result.stderr)
+        self.assertEqual(self.stopped(), [])
+        self.assertFalse(self.route_conf().exists())
+        self.assertEqual(self.upstream_port(), "8080")
+        self.assertIn("DB_APP_USERNAME=user", self.env_lines("app.env"))
 
     def test_start_that_never_ends_returns_the_route_and_stops_nothing(self):
         for service, reloads in (("api-ops-alt", 1), ("api-alt", 3)):
