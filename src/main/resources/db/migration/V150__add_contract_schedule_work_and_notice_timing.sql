@@ -2,6 +2,7 @@ SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '30s';
 
 ALTER TABLE public.task
+    ADD COLUMN auto_completed_at TIMESTAMPTZ,
     DROP CONSTRAINT task_source_type_check,
     ADD CONSTRAINT task_source_type_check CHECK (
         source_type IN ('MANUAL', 'VISIT', 'CONTRACT_BALANCE', 'CONTRACT_MATURITY',

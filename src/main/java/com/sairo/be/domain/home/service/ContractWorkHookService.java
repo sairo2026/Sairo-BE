@@ -14,6 +14,7 @@ import com.sairo.be.global.support.ContractDues.Action;
 import com.sairo.be.global.support.ContractDues.Due;
 import com.sairo.be.global.support.ContractDues.State;
 import com.sairo.be.global.support.ContractDues.Step;
+import com.sairo.be.global.support.ContractDues.Work;
 import com.sairo.be.global.support.TimeRules;
 import java.time.Clock;
 import java.time.Instant;
@@ -144,17 +145,13 @@ public class ContractWorkHookService implements ContractWorkHooks {
     Optional<TaskRow> existing =
         taskRepository.lockBySource(source.officeId(), type.name(), source.contractId());
     String title = title(prefix, source.propertyName());
-    Action action =
-        step.next(
-            existing.map(TaskRow::status).orElse(null),
-            existing.map(TaskRow::dueDate).orElse(null),
-            step.reopenedSince(before),
-            settings.from());
+    Action action = step.next(existing.map(this::work).orElse(null), before, settings.from());
     switch (action) {
       case CREATE -> insert(source, type, title, step.date(), now);
       case OPEN -> update(source, existing.get(), title, step.date(), TaskStatus.TODO.name(), now);
       case FINISH ->
-          taskRepository.update(existing.get().id(), completed(existing.get(), now), now);
+          taskRepository.completeAutomatically(
+              existing.get().id(), completed(existing.get(), now), now);
       case CANCEL -> taskRepository.update(existing.get().id(), cancelled(existing.get()), now);
       case KEEP -> {
         if (step.state() == State.OPEN || step.state() == State.SKIPPED) {
@@ -164,6 +161,14 @@ public class ContractWorkHookService implements ContractWorkHooks {
         }
       }
     }
+  }
+
+  private Work work(TaskRow row) {
+    return new Work(
+        row.status(),
+        row.dueDate(),
+        row.completedAt(),
+        taskRepository.completedAutomatically(row.id()));
   }
 
   static String interimPrefix(Integer sequence) {

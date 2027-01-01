@@ -5,9 +5,9 @@ import com.sairo.be.global.support.ContractDues;
 import com.sairo.be.global.support.ContractDues.Action;
 import com.sairo.be.global.support.ContractDues.Due;
 import com.sairo.be.global.support.ContractDues.Step;
+import com.sairo.be.global.support.ContractDues.Work;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
@@ -107,9 +107,10 @@ public class ContractScheduleRepository {
   public List<Long> workTargets(long after, long last, LocalDate today, boolean dueOnly) {
     return jdbcClient
         .sql(
-            "SELECT c.id, b.status AS balance_task, b.due_date AS balance_task_date, i.status AS"
-                + " interim_task, i.due_date AS interim_task_date, m.status AS move_in_task,"
-                + " m.due_date AS move_in_task_date, "
+            "SELECT c.id, "
+                + taskColumns("b", "balance")
+                + taskColumns("i", "interim")
+                + taskColumns("m", "move_in")
                 + ContractDues.COLUMNS
                 + " FROM contract c"
                 + ContractDues.LATERAL
@@ -140,13 +141,26 @@ public class ContractScheduleRepository {
 
   private boolean differs(ResultSet rs, String kind, Step step, LocalDate today, boolean dueOnly)
       throws SQLException {
-    Action action =
-        step.next(
-            rs.getString(kind + "_task"),
-            rs.getObject(kind + "_task_date", LocalDate.class),
-            false,
-            settings.from());
+    Action action = step.next(work(rs, kind), null, settings.from());
     return action != Action.KEEP && !(dueOnly && step.date() != null && step.date().isAfter(today));
+  }
+
+  private static Work work(ResultSet rs, String kind) throws SQLException {
+    String status = rs.getString(kind + "_task");
+    return status == null
+        ? null
+        : new Work(
+            status,
+            rs.getObject(kind + "_task_date", LocalDate.class),
+            ContractDues.instant(rs, kind + "_task_completed_at"),
+            rs.getBoolean(kind + "_task_automatic"));
+  }
+
+  private static String taskColumns(String alias, String kind) {
+    return "%1$s.status AS %2$s_task, %1$s.due_date AS %2$s_task_date, %1$s.completed_at AS"
+        .concat(" %2$s_task_completed_at, COALESCE(%1$s.completed_at = %1$s.auto_completed_at,")
+        .concat(" false) AS %2$s_task_automatic, ")
+        .formatted(alias, kind);
   }
 
   private static String task(String alias, String sourceType) {
@@ -210,11 +224,7 @@ public class ContractScheduleRepository {
                     rs.getString("kind"),
                     rs.getInt("sequence_no"),
                     rs.getObject("due_date", LocalDate.class),
-                    instant(rs.getTimestamp("schedule_created_at"))))
+                    ContractDues.instant(rs, "schedule_created_at")))
         .list();
-  }
-
-  private static Instant instant(Timestamp value) {
-    return value == null ? null : value.toInstant();
   }
 }

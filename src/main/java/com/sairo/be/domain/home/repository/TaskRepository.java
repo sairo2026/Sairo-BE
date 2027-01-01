@@ -230,6 +230,24 @@ public class TaskRepository {
         .update();
   }
 
+  public void completeAutomatically(Long taskId, TaskValues values, Instant now) {
+    update(taskId, values, now);
+    jdbcClient
+        .sql("UPDATE task SET auto_completed_at = completed_at WHERE id = :id")
+        .param("id", taskId)
+        .update();
+  }
+
+  public boolean completedAutomatically(Long taskId) {
+    return jdbcClient
+        .sql(
+            "SELECT status = 'DONE' AND COALESCE(completed_at = auto_completed_at, false) FROM task"
+                + " WHERE id = :id")
+        .param("id", taskId)
+        .query(Boolean.class)
+        .single();
+  }
+
   public void delete(Long taskId) {
     jdbcClient.sql("DELETE FROM task WHERE id = :id").param("id", taskId).update();
   }

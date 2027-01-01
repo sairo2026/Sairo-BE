@@ -815,12 +815,27 @@ class ContractScheduleFollowupIntegrationTest extends ContractIntegrationTestBas
     finishTasks(id);
     long full = correct(interim, 50_000_000, part);
     assertThat(task("CONTRACT_INTERIM", id)).containsEntry("status", "DONE");
-    correct(interim, 10_000_000, full);
+    long undone = correct(interim, 10_000_000, full);
+    assertThat(task("CONTRACT_INTERIM", id)).containsEntry("status", "DONE");
+    assertThat(task("CONTRACT_BALANCE", id)).containsEntry("status", "DONE");
+
+    jdbcTemplate.update(
+        "UPDATE task SET status = 'TODO', completed_at = NULL WHERE source_id = ? AND source_type"
+            + " = 'CONTRACT_INTERIM'",
+        id);
+    long again = correct(interim, 50_000_000, undone);
+    assertThat(task("CONTRACT_INTERIM", id)).containsEntry("status", "DONE");
+    correct(interim, 10_000_000, again);
     assertThat(task("CONTRACT_INTERIM", id)).containsEntry("status", "TODO");
     assertThat(task("CONTRACT_BALANCE", id)).containsEntry("status", "DONE");
 
     finishTasks(id);
+    jdbcTemplate.update(
+        "UPDATE task SET status = 'TODO', completed_at = NULL WHERE source_id = ? AND source_type"
+            + " = 'CONTRACT_BALANCE'",
+        id);
     long balancePaid = pay(balance, 60_000_000, "");
+    assertThat(task("CONTRACT_BALANCE", id)).containsEntry("status", "DONE");
     correct(balance, 10_000_000, balancePaid);
     assertThat(task("CONTRACT_BALANCE", id)).containsEntry("status", "TODO");
     assertThat(task("CONTRACT_INTERIM", id)).containsEntry("status", "DONE");

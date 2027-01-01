@@ -360,13 +360,6 @@ class ContractScheduleConsistencyIntegrationTest extends ContractIntegrationTest
             lease(10),
             correct(20, 21)),
         after(
-            "손으로 끝낸 뒤 날짜를 정정하면 새 날짜로 다시 열린다",
-            "BALANCE=TODO+20 MOVE_IN=TODO+21",
-            lease(10),
-            finishedByHand("BALANCE"),
-            finishedByHand("MOVE_IN"),
-            correct(20, 21)),
-        after(
             "잔금일을 미정으로 바꾸면 취소된다",
             "BALANCE=CANCELLED MOVE_IN=TODO+10",
             lease(10),
@@ -490,6 +483,78 @@ class ContractScheduleConsistencyIntegrationTest extends ContractIntegrationTest
                     + " 'CONTRACT_SCHEDULE_DUE' AND target_id = ?",
                 contractId))
         .isEqualTo(due);
+  }
+
+  private void completeByHand(String type) throws Exception {
+    Map<String, Object> task =
+        jdbcTemplate.queryForMap(
+            "SELECT id, version FROM task WHERE source_type = ? AND source_id = ?",
+            "CONTRACT_" + type,
+            contractId);
+    mockMvc
+        .perform(
+            jsonPatchAs(
+                "/api/tasks/" + task.get("id"),
+                "{\"status\":\"DONE\"}",
+                ownerCookie,
+                ((Number) task.get("version")).longValue()))
+        .andExpect(status().isOk());
+  }
+
+  private String completedAt(String type) {
+    return text(
+        "SELECT completed_at::text FROM task WHERE source_type = ? AND source_id = ?",
+        "CONTRACT_" + type,
+        contractId);
+  }
+
+  @Test
+  void 사람이_끝낸_업무는_날짜를_정정해도_완료와_완료_시각을_그대로_둔다() throws Exception {
+    lease(10).run(this);
+    completeByHand("BALANCE");
+    completeByHand("MOVE_IN");
+    String balance = completedAt("BALANCE");
+    String moveIn = completedAt("MOVE_IN");
+
+    correct(20, 21).run(this);
+    assertThat(followupService.createExtendedDue()).isZero();
+
+    assertThat(tasks()).isEqualTo("BALANCE=DONE MOVE_IN=DONE");
+    assertThat(completedAt("BALANCE")).isNotNull().isEqualTo(balance);
+    assertThat(completedAt("MOVE_IN")).isNotNull().isEqualTo(moveIn);
+  }
+
+  @Test
+  void 자동으로_끝난_업무를_사람이_다시_끝내면_사람이_끝낸_업무로_본다() throws Exception {
+    lease(30).run(this);
+    round("BALANCE", 1, 7).run(this);
+    pay("BALANCE1", 50_000_000).run(this);
+    assertThat(tasks()).isEqualTo("BALANCE=DONE MOVE_IN=TODO+30");
+    fix("BALANCE1", 10_000_000).run(this);
+    assertThat(tasks()).isEqualTo("BALANCE=TODO+7 MOVE_IN=TODO+30");
+    completeByHand("BALANCE");
+    String completed = completedAt("BALANCE");
+
+    fix("BALANCE1", 50_000_000).run(this);
+    fix("BALANCE1", 20_000_000).run(this);
+    assertThat(followupService.createExtendedDue()).isZero();
+
+    assertThat(tasks()).isEqualTo("BALANCE=DONE MOVE_IN=TODO+30");
+    assertThat(completedAt("BALANCE")).isEqualTo(completed);
+  }
+
+  @Test
+  void 켜기_전에_사람이_끝낸_업무는_그때_있던_회차가_남아_있어도_다시_열지_않는다() throws Exception {
+    lease(30).run(this);
+    withoutTasks().run(this);
+    stored("BALANCE", 1, 7, 0).run(this);
+    balanceTask("DONE", 30).run(this);
+    String completed = completedAt("BALANCE");
+
+    followupService.createExtendedDue();
+
+    assertThat(tasks()).isEqualTo("BALANCE=DONE MOVE_IN=TODO+30");
+    assertThat(completedAt("BALANCE")).isEqualTo(completed);
   }
 
   private String tasks() {

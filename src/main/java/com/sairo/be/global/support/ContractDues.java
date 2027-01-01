@@ -3,8 +3,9 @@ package com.sairo.be.global.support;
 import com.sairo.be.global.config.ContractFollowupSettings;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.time.LocalDate;
-import java.util.Objects;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
@@ -28,33 +29,43 @@ public class ContractDues {
     CANCEL
   }
 
-  public record Step(State state, LocalDate date, Integer sequence, boolean creatable) {
+  public record Work(
+      String status, LocalDate dueDate, Instant completedAt, boolean completedAutomatically) {}
 
-    public Action next(String taskStatus, LocalDate taskDate, boolean reopened, LocalDate from) {
-      if (taskStatus == null) {
+  public record Step(
+      State state, LocalDate date, Integer sequence, Instant registeredAt, boolean creatable) {
+
+    public Action next(Work work, Step before, LocalDate from) {
+      if (work == null) {
         return state == State.OPEN && creatable ? Action.CREATE : Action.KEEP;
       }
-      boolean todo = "TODO".equals(taskStatus);
+      boolean todo = "TODO".equals(work.status());
       return switch (state) {
-        case OPEN ->
-            date.equals(taskDate) && (todo || ("DONE".equals(taskStatus) && !reopened))
-                ? Action.KEEP
-                : Action.OPEN;
+        case OPEN -> followed(work, before) ? Action.KEEP : Action.OPEN;
         case DONE -> todo ? Action.FINISH : Action.KEEP;
         case NONE -> todo ? Action.CANCEL : Action.KEEP;
         case SKIPPED ->
-            !todo || date.equals(taskDate)
+            !todo || date.equals(work.dueDate())
                 ? Action.KEEP
-                : taskDate.isBefore(from) ? Action.OPEN : Action.CANCEL;
+                : work.dueDate().isBefore(from) ? Action.OPEN : Action.CANCEL;
       };
     }
 
-    public boolean reopenedSince(Step before) {
-      return state == State.OPEN
-          && before != null
-          && (before.state != State.OPEN
-              || !date.equals(before.date)
-              || !Objects.equals(sequence, before.sequence));
+    private boolean followed(Work work, Step before) {
+      return switch (work.status()) {
+        case "TODO" -> date.equals(work.dueDate());
+        case "DONE" -> !work.completedAutomatically() && !anotherInstallment(work, before);
+        default -> false;
+      };
+    }
+
+    private boolean anotherInstallment(Work work, Step before) {
+      if (sequence == null) {
+        return false;
+      }
+      boolean moved =
+          before != null && before.sequence != null && !before.sequence.equals(sequence);
+      return moved || (work.completedAt() != null && registeredAt.isAfter(work.completedAt()));
     }
   }
 
@@ -175,8 +186,9 @@ public class ContractDues {
 
   public static final String COLUMNS =
       "step.balance_open, step.shown_balance_date, step.balance_state, step.balance_date,"
-          + " step.balance_creatable, pay.balance_sequence, step.interim_state, step.interim_date,"
-          + " step.interim_sequence, step.move_in_state, step.move_in_date, step.move_in_creatable";
+          + " step.balance_creatable, pay.balance_sequence, pay.balance_created_at,"
+          + " step.interim_state, step.interim_date, step.interim_sequence, pay.interim_created_at,"
+          + " step.move_in_state, step.move_in_date, step.move_in_creatable";
 
   private final JdbcClient jdbcClient;
   private final ContractFollowupSettings settings;
@@ -204,17 +216,30 @@ public class ContractDues {
             rs,
             "balance",
             rs.getObject("balance_sequence", Integer.class),
+            instant(rs, "balance_created_at"),
             rs.getBoolean("balance_creatable")),
-        step(rs, "interim", rs.getObject("interim_sequence", Integer.class), true),
-        step(rs, "move_in", null, rs.getBoolean("move_in_creatable")));
+        step(
+            rs,
+            "interim",
+            rs.getObject("interim_sequence", Integer.class),
+            instant(rs, "interim_created_at"),
+            true),
+        step(rs, "move_in", null, null, rs.getBoolean("move_in_creatable")));
   }
 
-  private static Step step(ResultSet rs, String kind, Integer sequence, boolean creatable)
+  private static Step step(
+      ResultSet rs, String kind, Integer sequence, Instant registeredAt, boolean creatable)
       throws SQLException {
     return new Step(
         State.valueOf(rs.getString(kind + "_state")),
         rs.getObject(kind + "_date", LocalDate.class),
         sequence,
+        registeredAt,
         creatable);
+  }
+
+  public static Instant instant(ResultSet rs, String column) throws SQLException {
+    Timestamp value = rs.getTimestamp(column);
+    return value == null ? null : value.toInstant();
   }
 }
