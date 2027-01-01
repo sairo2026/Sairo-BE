@@ -749,6 +749,76 @@ class BulkJobIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 가져온_묶음을_일괄_활성화한_매물도_되돌릴_수_있다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long batch = importDrafts(cookie, 2);
+    jdbcTemplate.update(
+        "UPDATE property SET address = '시험로 ' || id, managing_membership_id = NULL");
+    assertCounts(
+        job(cookie, create(cookie, batchBody(batch)).get("jobId").longValue()),
+        "COMPLETED",
+        2,
+        0,
+        0,
+        0);
+    List<Long> ids = jdbcTemplate.queryForList("SELECT id FROM property ORDER BY id", Long.class);
+
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/import-batches/" + batch + "/property-activation/undo",
+                "{\"confirm\":true,\"items\":[" + undo(ids.get(0)) + "," + undo(ids.get(1)) + "]}",
+                cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].status").value("RESTORED"))
+        .andExpect(jsonPath("$.items[1].status").value("RESTORED"));
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM property WHERE registration_stage = 'DRAFT'"
+                    + " AND managing_membership_id IS NULL AND address = '시험로 ' || id",
+                Long.class))
+        .isEqualTo(2);
+  }
+
+  private String undo(long property) {
+    return "{\"propertyId\":" + property + ",\"version\":" + propertyVersion(property) + "}";
+  }
+
+  @Test
+  void 일괄_활성화도_다른_직원이_담당하는_매물은_바꾸지_않고_미리보기도_같게_센다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var uploader = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var manager = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie member = cookieOf(uploader);
+    long batch = importDrafts(member, 2);
+    jdbcTemplate.update("UPDATE property SET address = '시험로 ' || id");
+    jdbcTemplate.update(
+        "UPDATE property SET managing_membership_id = ? WHERE name = '합성초안1'",
+        manager.membership().getId());
+
+    mockMvc
+        .perform(jsonPostAs(JOBS + "/preview", batchBody(batch), member))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.breakdown[0].reason").value("MANAGER_UNAVAILABLE"))
+        .andExpect(jsonPath("$.breakdown[0].count").value(1))
+        .andExpect(jsonPath("$.breakdown[1].reason").value("READY"))
+        .andExpect(jsonPath("$.breakdown[1].count").value(1));
+    long id = create(member, batchBody(batch)).get("jobId").longValue();
+
+    assertCounts(job(member, id), "COMPLETED", 1, 0, 1, 0);
+    mockMvc
+        .perform(authedGet(JOBS + "/" + id + "/items?result=FAILED", member))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].name").value("합성초안1"))
+        .andExpect(jsonPath("$.items[0].reason").value("MANAGER_UNAVAILABLE"));
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT name FROM property WHERE registration_stage = 'DRAFT'", String.class))
+        .containsExactly("합성초안1");
+  }
+
+  @Test
   void 정리하는_동안_다시_연_작업은_지우지_않는다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);

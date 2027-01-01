@@ -575,6 +575,161 @@ class ImportPropertyActivationIntegrationTest extends ImportIntegrationTestBase 
     assertThat(activationPage(boss, batch, 0).get("activeCount").asInt()).isEqualTo(1);
   }
 
+  @Test
+  void 다른_직원이_담당하는_매물은_공유받기_전에는_올린_직원도_활성화하거나_되돌리지_못한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var uploader = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var manager = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie boss = cookieOf(owner);
+    Cookie member = cookieOf(uploader);
+    long batch = readyPropertyBatch(member, "G-1,담당다름,,,,,,", "G-2,공유받음,,,,,,");
+    executeBatch(member, batch);
+    jdbcTemplate.update(
+        "UPDATE property SET managing_membership_id = ? WHERE office_id = ?",
+        manager.membership().getId(),
+        owner.office().getId());
+    JsonNode items = activationPage(member, batch, 0).get("items");
+    assertThat(items.get(0).get("reason").asString()).isEqualTo("MANAGER_UNAVAILABLE");
+    long other = items.get(0).get("propertyId").longValue();
+    long shared = items.get(1).get("propertyId").longValue();
+    List<String> fill = List.of(fillItem(other, propertyVersion(other), "가상로 1", null));
+
+    for (boolean confirm : new boolean[] {false, true}) {
+      JsonNode denied = activate(member, batch, confirm, fill);
+      assertThat(statuses(denied)).containsExactly("MANAGER_UNAVAILABLE");
+      assertThat(denied.get("items").get(0).get("reason").asString()).isEqualTo("EDIT_NOT_ALLOWED");
+    }
+    assertThat(statuses(activate(boss, batch, true, fill))).containsExactly("ACTIVATED");
+    List<String> back = List.of(undoItem(other, propertyVersion(other)));
+    assertThat(activationPage(member, batch, 0).get("items").get(0).get("undoable").booleanValue())
+        .isFalse();
+    assertThat(activationPage(boss, batch, 0).get("items").get(0).get("undoable").booleanValue())
+        .isTrue();
+    assertThat(statuses(undo(member, batch, true, back))).containsExactly("EDIT_NOT_ALLOWED");
+    assertThat(statuses(undo(boss, batch, true, back))).containsExactly("RESTORED");
+
+    jdbcTemplate.update(
+        "INSERT INTO work_share (office_id, target_type, target_id, membership_id,"
+            + " shared_by_membership_id, created_at) VALUES (?, 'PROPERTY', ?, ?, ?, now())",
+        owner.office().getId(),
+        shared,
+        uploader.membership().getId(),
+        manager.membership().getId());
+    assertThat(
+            statuses(
+                activate(
+                    member,
+                    batch,
+                    true,
+                    List.of(fillItem(shared, propertyVersion(shared), "가상로 2", null)))))
+        .containsExactly("ACTIVATED");
+    assertThat(
+            statuses(undo(member, batch, true, List.of(undoItem(shared, propertyVersion(shared))))))
+        .containsExactly("RESTORED");
+  }
+
+  @Test
+  void 일부만_활성화하고_가져오기를_취소해도_남은_매물은_되돌릴_수_있다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long batch = readyPropertyBatch(cookie, "N-1,남을매물,,,,,,", "N-2,지울매물,,,,,,");
+    executeBatch(cookie, batch);
+    JsonNode item = activationPage(cookie, batch, 0).get("items").get(0);
+    long id = item.get("propertyId").longValue();
+    String fill = fillItem(id, item.get("version").longValue(), "가상로 3", null);
+    activate(cookie, batch, true, List.of(fill));
+    mockMvc
+        .perform(jsonPostAs("/api/import-batches/" + batch + "/cancel", "", cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.cancelledCount").value(1));
+    assertThat(batchStatus(batch)).isEqualTo("CANCELLED");
+
+    JsonNode left = activationPage(cookie, batch, 0);
+    assertThat(left.get("items")).hasSize(1);
+    assertThat(left.get("items").get(0).get("undoable").booleanValue()).isTrue();
+    assertThat(statuses(undo(cookie, batch, true, List.of(undoItem(id, propertyVersion(id))))))
+        .containsExactly("RESTORED");
+    assertError(
+        mockMvc.perform(
+            jsonPostAs(
+                activationUrl(batch),
+                body(true, List.of(fillItem(id, propertyVersion(id), "가상로 4", null))),
+                cookie)),
+        ErrorCode.INVALID_TRANSITION);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT registration_stage || ':' || (address IS NULL) FROM property",
+                String.class))
+        .isEqualTo("DRAFT:true");
+  }
+
+  @Test
+  void 권한이_없는_직원에게는_묶음이_있는지와_끝났는지를_구분해_알려_주지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var uploader = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var colleague = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie member = cookieOf(uploader);
+    long unfinished = readyPropertyBatch(member, "W-1,끝나지않음,,,,,,");
+    long missing = unfinished + 1_000;
+    String body = body(false, List.of(fillItem(1, 1, "가상로 5", null)));
+
+    for (long batch : new long[] {unfinished, missing}) {
+      assertThat(statuses(send(activationUrl(batch), cookieOf(colleague), body)))
+          .containsExactly("RESOURCE_NOT_FOUND");
+    }
+    assertError(
+        mockMvc.perform(jsonPostAs(activationUrl(unfinished), body, member)),
+        ErrorCode.INVALID_TRANSITION);
+    mockMvc
+        .perform(
+            jsonPutAs(
+                "/api/import-permissions/" + uploader.membership().getId(),
+                "{\"allowed\":false}",
+                cookieOf(owner),
+                null))
+        .andExpect(status().isOk());
+    for (long batch : new long[] {unfinished, missing}) {
+      assertError(
+          mockMvc.perform(jsonPostAs(activationUrl(batch), body, member)), ErrorCode.FORBIDDEN);
+    }
+  }
+
+  @Test
+  void 목록의_되돌리기_표시는_연결된_매물을_빼고_빈칸_주소는_원래_값으로_되돌린다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long batch = readyPropertyBatch(cookie, "B-1,빈칸주소,,,,,,", "B-2,관심연결,,,,,,");
+    executeBatch(cookie, batch);
+    jdbcTemplate.update("UPDATE property SET address = '  ' WHERE name = '빈칸주소'");
+    List<String> fills = new ArrayList<>();
+    List<Long> ids = new ArrayList<>();
+    for (JsonNode item : activationPage(cookie, batch, 0).get("items")) {
+      long id = item.get("propertyId").longValue();
+      ids.add(id);
+      fills.add(fillItem(id, item.get("version").longValue(), "가상로 " + id, null));
+    }
+    assertThat(statuses(activate(cookie, batch, true, fills))).containsOnly("ACTIVATED");
+    long customer = createCustomer(cookie, "합성관심", null, owner.membership().getId());
+    mockMvc
+        .perform(
+            jsonPostAs(
+                "/api/customers/" + customer + "/property-interests",
+                "{\"propertyId\":" + ids.get(1) + ",\"startDate\":\"2026-09-05\"}",
+                cookie))
+        .andExpect(status().isCreated());
+
+    JsonNode items = activationPage(cookie, batch, 0).get("items");
+    assertThat(items.get(0).get("undoable").booleanValue()).isTrue();
+    assertThat(items.get(1).get("undoable").booleanValue()).isFalse();
+    long blank = ids.getFirst();
+    assertThat(
+            statuses(undo(cookie, batch, true, List.of(undoItem(blank, propertyVersion(blank))))))
+        .containsExactly("RESTORED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT address FROM property WHERE id = ?", String.class, blank))
+        .isEqualTo("  ");
+  }
+
   private static String undoItem(long id, long version) {
     return "{\"propertyId\":" + id + ",\"version\":" + version + "}";
   }
