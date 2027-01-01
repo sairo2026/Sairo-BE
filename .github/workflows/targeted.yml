@@ -59,9 +59,9 @@ jobs:
             com.sairo.be.domain.customer.*
             com.sairo.be.domain.task.*
             com.sairo.be.domain.property.controller.*Categor*
-            com.sairo.be.domain.property.controller.*Archive*
-            com.sairo.be.domain.property.controller.*Delete*
-            com.sairo.be.domain.property.controller.PropertyController*
+            com.sairo.be.domain.property.controller.PropertyLifecycle*
+            com.sairo.be.domain.property.controller.PropertyRegistration*
+            com.sairo.be.domain.property.controller.PropertyQuery*
             com.sairo.be.domain.property.entity.*
             com.sairo.be.domain.property.service.*
             com.sairo.be.domain.legal.service.*
