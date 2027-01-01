@@ -49,6 +49,7 @@ import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -93,6 +94,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
   @Autowired private BillingReconciliationService dailyReconciliation;
   @Autowired private HeldChargeOrders heldChargeOrders;
   @Autowired private PaymentSendLock paymentSendLock;
+  @Autowired private HeldChargeOrders heldOrders;
   @Autowired private ReconciliationAlertService alerts;
   @Autowired private RefundProcessingService refunds;
   @Autowired private OpsInternalTestService internalTests;
@@ -2263,8 +2265,8 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     jobService.runReconciliation();
     assertClosedByInquiry(due, invoiceId);
     gateway.recordApproval(order, "late-payment-key", 39_900);
-    Instant attemptedAt = attemptedAt();
-    gateway.recordListedTransaction(order, "DONE", 39_900, attemptedAt);
+    Instant closedAt = closedAt();
+    gateway.recordListedTransaction(order, "DONE", 39_900, closedAt);
     AtomicInteger lookups = new AtomicInteger();
     doAnswer(
             invocation -> {
@@ -2279,7 +2281,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
         .when(gateway)
         .lookup(any());
 
-    assertThat(dailyReconciliation.run(TimeRules.displayDate(attemptedAt))).isTrue();
+    assertThat(dailyReconciliation.run(TimeRules.displayDate(closedAt))).isTrue();
 
     assertThat(lookups).hasValue(LOOKUPS_BEFORE_ASKING_AGAIN + 1);
     assertThat(openApprovalAmounts()).containsExactly(39_900L);
@@ -2330,8 +2332,8 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     jobService.runReconciliation();
     assertClosedByInquiry(due, invoiceId);
     gateway.recordApproval(order, "late-payment-key", 39_900);
-    Instant attemptedAt = attemptedAt();
-    gateway.recordListedTransaction(order, "PARTIAL_CANCELED", 39_900, attemptedAt);
+    Instant closedAt = closedAt();
+    gateway.recordListedTransaction(order, "PARTIAL_CANCELED", 39_900, closedAt);
     Thread reconciling = Thread.currentThread();
     AtomicInteger lookups = new AtomicInteger();
     doAnswer(
@@ -2352,7 +2354,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
         .when(gateway)
         .lookup(any());
 
-    assertThat(dailyReconciliation.run(TimeRules.displayDate(attemptedAt))).isTrue();
+    assertThat(dailyReconciliation.run(TimeRules.displayDate(closedAt))).isTrue();
 
     assertThat(lookups).hasValue(LOOKUPS_BEFORE_ASKING_AGAIN + 1);
     assertThat(openApprovals()).isZero();
@@ -2361,55 +2363,28 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
   }
 
   @Test
-  void 대사가_기록하기_직전에_전액_취소되고_새로_결제된_주문은_그_회차를_실패시키고_다음_주기에_다시_본다() {
+  void 대사가_기록하기_직전에_전액_취소되고_새로_결제된_주문은_빼고_실패로_끝내_다음_주기에_다시_본다() {
     Due due = renewalDue();
     long invoiceId = heldAfterCrash(due);
     String order = orderOf(invoiceId);
     jobService.runReconciliation();
     assertClosedByInquiry(due, invoiceId);
-    Instant attemptedAt = attemptedAt();
+    Instant closedAt = closedAt();
     gateway.recordApproval(order, "late-payment-key", 39_900);
-    gateway.recordListedTransaction(order, "PARTIAL_CANCELED", 39_900, attemptedAt);
-    AtomicBoolean cancelled = new AtomicBoolean();
-    AtomicInteger lookups = new AtomicInteger();
-    doAnswer(
-            invocation -> {
-              if (cancelled.get()) {
-                return invocation.callRealMethod();
-              }
-              lookups.incrementAndGet();
-              return new TransactionSnapshot(PaymentStatus.SUCCEEDED, 39_900L, 10_000L);
-            })
-        .when(gateway)
-        .lookup(any());
-    AdvisoryLock locks =
-        (AdvisoryLock) ReflectionTestUtils.getField(dailyReconciliation, "advisoryLock");
-    AdvisoryLock watched = spy(locks);
-    doAnswer(
-            invocation -> {
-              if (lookups.get() == LOOKUPS_BEFORE_ASKING_AGAIN
-                  && cancelled.compareAndSet(false, true)) {
-                inAnotherWorker(
-                    () -> {
-                      gateway.recordCanceledApproval(order, 39_900);
-                      chargeService.reconcileHeldOrders();
-                      assertPaidByANewOrder(due, invoiceId);
-                    });
-              }
-              return invocation.callRealMethod();
-            })
-        .when(watched)
-        .lockForTransaction(any());
-    LocalDate date = TimeRules.displayDate(attemptedAt);
+    gateway.recordListedTransaction(order, "PARTIAL_CANCELED", 39_900, closedAt);
+    Runnable cancelInFull = partlyCancelledUntilCancelledInFull(order);
+    LocalDate date = TimeRules.displayDate(closedAt);
 
-    ReflectionTestUtils.setField(dailyReconciliation, "advisoryLock", watched);
-    try {
-      assertThat(dailyReconciliation.run(date)).isFalse();
-    } finally {
-      ReflectionTestUtils.setField(dailyReconciliation, "advisoryLock", locks);
-    }
+    assertThat(
+            runReconciliationAfterAsking(
+                date,
+                LOOKUPS_BEFORE_ASKING_AGAIN,
+                () -> {
+                  cancelInFull.run();
+                  assertPaidByANewOrder(due, invoiceId);
+                }))
+        .isFalse();
 
-    assertThat(cancelled).isTrue();
     assertThat(openApprovals()).isZero();
     assertThat(dailyReconciliation.run(date)).isTrue();
     assertThat(openApprovals()).isZero();
@@ -2417,9 +2392,158 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     assertThat(subscriptionStatus(due)).isEqualTo("ACTIVE");
   }
 
-  private Instant attemptedAt() {
+  @Test
+  void 한_주문의_조회_기록이_지워져도_다른_주문에서_찾은_승인은_남기고_다시_돈_대사가_두_번_만들지_않는다() {
+    chargeService.chargeScheduledRenewal(invoice(renewalDue(), "UNBILLED"));
+    long found = heldAfterCrash(renewalDue());
+    jobService.runReconciliation();
+    long cancelled = heldAfterCrash(renewalDue());
+    jobService.runReconciliation();
+    assertThat(invoiceStatus(found)).isEqualTo("FAILED");
+    assertThat(invoiceStatus(cancelled)).isEqualTo("FAILED");
+    int sent = gateway.charges().size();
+    Instant closedAt = closedAt();
+    LocalDate date = TimeRules.displayDate(closedAt);
+    String foundOrder = orderOf(found);
+    String cancelledOrder = orderOf(cancelled);
+    gateway.recordApproval(foundOrder, "late-payment-key", 39_900);
+    gateway.recordApproval(cancelledOrder, "another-payment-key", 39_900);
+    gateway.recordListedTransaction(cancelledOrder, "PARTIAL_CANCELED", 39_900, closedAt);
+    Runnable cancelInFull = partlyCancelledUntilCancelledInFull(cancelledOrder);
+
+    assertThat(
+            runReconciliationAfterAsking(
+                date,
+                LOOKUPS_BEFORE_ASKING_AGAIN + 2,
+                () -> {
+                  cancelInFull.run();
+                  chargeService.charge(cancelled);
+                }))
+        .isFalse();
+
+    assertThat(reconciliationOf(date)).isEqualTo("FAILED INQUIRY_SUPERSEDED");
+    assertThat(openApprovalAmounts()).containsExactly(39_900L);
+    assertThat(heldOrders.openEntryIds(foundOrder)).hasSize(1);
+    assertThat(unfinishedInquiries()).isZero();
+    assertThat(reconciledAsPaid()).isZero();
+    gateway.forgetOrder(foundOrder);
+    assertThat(errorOf(() -> chargeService.charge(found))).isEqualTo(ErrorCode.PAYMENT_VERIFYING);
+    List<Map<String, Object>> incidents = incidents();
+
+    assertThat(dailyReconciliation.run(date)).isTrue();
+
+    assertThat(reconciliationOf(date)).isEqualTo("SUCCESS");
+    assertThat(openApprovalAmounts()).containsExactly(39_900L);
+    assertThat(heldOrders.openEntryIds(foundOrder)).hasSize(1);
+    assertThat(reconciledAsPaid()).isEqualTo(2);
+    assertThat(incidents()).isEqualTo(incidents);
+    assertThat(unfinishedInquiries()).isZero();
+    assertThat(errorOf(() -> chargeService.charge(found))).isEqualTo(ErrorCode.PAYMENT_VERIFYING);
+    assertThat(gateway.charges()).hasSize(sent + 1);
+  }
+
+  @Test
+  void 대사가_다시_물은_주문은_앞선_조회_기록이_지워져도_새_조회_기록만_보고_보류를_남긴다() {
+    Due due = renewalDue();
+    long invoiceId = heldAfterCrash(due);
+    String order = orderOf(invoiceId);
+    jobService.runReconciliation();
+    assertClosedByInquiry(due, invoiceId);
+    Instant closedAt = closedAt();
+    gateway.recordApproval(order, "late-payment-key", 39_900);
+    gateway.recordListedTransaction(order, "PARTIAL_CANCELED", 39_900, closedAt);
+    AtomicInteger lookups = new AtomicInteger();
+    doAnswer(
+            invocation -> {
+              int asked = lookups.incrementAndGet();
+              if (asked == LOOKUPS_BEFORE_ASKING_AGAIN) {
+                assertThat(forgetInquiries("min")).isEqualTo(1);
+              }
+              if (asked > LOOKUPS_BEFORE_ASKING_AGAIN) {
+                assertThat(forgetInquiries("max")).isEqualTo(2);
+                return new TransactionSnapshot(PaymentStatus.VERIFYING, null, null);
+              }
+              return new TransactionSnapshot(PaymentStatus.SUCCEEDED, 39_900L, 10_000L);
+            })
+        .when(gateway)
+        .lookup(any());
+
+    assertThat(dailyReconciliation.run(TimeRules.displayDate(closedAt))).isTrue();
+
+    assertThat(lookups).hasValue(LOOKUPS_BEFORE_ASKING_AGAIN + 1);
+    assertThat(openApprovalAmounts()).containsExactly(29_900L);
+    assertThat(unfinishedInquiries()).isZero();
+  }
+
+  private int forgetInquiries(String edge) {
+    return jdbcTemplate.update(
+        "DELETE FROM system_job_run WHERE job_name = 'billing-charge-inquiry' AND id "
+            + ("min".equals(edge) ? "=" : "<")
+            + " (SELECT "
+            + edge
+            + "(id) FROM system_job_run WHERE job_name = 'billing-charge-inquiry')");
+  }
+
+  private Runnable partlyCancelledUntilCancelledInFull(String order) {
+    AtomicBoolean cancelled = new AtomicBoolean();
+    doAnswer(
+            invocation ->
+                cancelled.get() || !order.equals(invocation.getArgument(0))
+                    ? invocation.callRealMethod()
+                    : new TransactionSnapshot(PaymentStatus.SUCCEEDED, 39_900L, 10_000L))
+        .when(gateway)
+        .lookup(any());
+    return () -> {
+      cancelled.set(true);
+      gateway.recordCanceledApproval(order, 39_900);
+    };
+  }
+
+  private boolean runReconciliationAfterAsking(LocalDate date, int inquiries, Runnable meanwhile) {
+    AdvisoryLock locks =
+        (AdvisoryLock) ReflectionTestUtils.getField(dailyReconciliation, "advisoryLock");
+    AdvisoryLock watched = spy(locks);
+    AtomicBoolean once = new AtomicBoolean();
+    doAnswer(
+            invocation -> {
+              if (unfinishedInquiries() == inquiries && once.compareAndSet(false, true)) {
+                inAnotherWorker(meanwhile);
+              }
+              return invocation.callRealMethod();
+            })
+        .when(watched)
+        .lockForTransaction(any());
+    ReflectionTestUtils.setField(dailyReconciliation, "advisoryLock", watched);
+    try {
+      boolean completed = dailyReconciliation.run(date);
+      assertThat(once).isTrue();
+      return completed;
+    } finally {
+      ReflectionTestUtils.setField(dailyReconciliation, "advisoryLock", locks);
+    }
+  }
+
+  private String reconciliationOf(LocalDate date) {
+    return text(
+        "SELECT concat_ws(' ', status, error_code) FROM system_job_run WHERE idempotency_key ="
+            + " 'billing-reconciliation:"
+            + date
+            + "'");
+  }
+
+  private long reconciledAsPaid() {
+    return count(
+        "SELECT count(*) FROM billing_reconciliation_entry WHERE status = 'MATCHED'"
+            + " AND internal_amount IS NOT NULL");
+  }
+
+  private List<Map<String, Object>> incidents() {
+    return jdbcTemplate.queryForList("SELECT id, status, summary FROM incident_log ORDER BY id");
+  }
+
+  private Instant closedAt() {
     return jdbcTemplate
-        .queryForObject("SELECT max(attempted_at) FROM billing_charge_attempt", Timestamp.class)
+        .queryForObject("SELECT max(resolved_at) FROM billing_charge_attempt", Timestamp.class)
         .toInstant();
   }
 

@@ -378,11 +378,11 @@ class CancelledWhilePayingIntegrationTest extends PaymentTestBase {
             e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_VERIFYING));
 
     assertOnlyHeld(ready, 39_900);
-    assertThat(paymentGateway.charges()).hasSize(1);
+    assertNewInvoiceNotSent();
     jobs.runReconciliation();
     jobs.runReconciliation();
     assertEndedWithFullRefundReceived(ready);
-    assertThat(paymentGateway.charges()).hasSize(1);
+    assertNewInvoiceNotSent();
   }
 
   @Test
@@ -406,7 +406,7 @@ class CancelledWhilePayingIntegrationTest extends PaymentTestBase {
 
   private void assertOnlyHeld(Ready ready, long amount) {
     assertThat(count("refund_request")).isZero();
-    assertThat(invoice(ready)).containsEntry("status", "CANCELLED");
+    assertThat(firstOrderInvoiceStatus()).isEqualTo("CANCELLED");
     assertThat(status(ready)).isEqualTo("ENDED");
     assertThat(heldOrders.all()).singleElement().matches(HeldChargeOrders.Order::approvalRecorded);
     assertThat(
@@ -417,8 +417,26 @@ class CancelledWhilePayingIntegrationTest extends PaymentTestBase {
   private void assertClosedWithoutRefund(Ready ready) {
     assertThat(count("refund_request")).isZero();
     assertThat(heldOrders.all()).isEmpty();
-    assertThat(invoice(ready)).containsEntry("status", "CANCELLED");
+    assertThat(firstOrderInvoiceStatus()).isEqualTo("CANCELLED");
     assertThat(status(ready)).isEqualTo("ENDED");
+  }
+
+  private String firstOrderInvoiceStatus() {
+    return jdbcTemplate.queryForObject(
+        "SELECT i.status FROM billing_invoice i"
+            + " JOIN billing_charge_attempt a ON a.invoice_id = i.id WHERE a.pg_order_id = ?",
+        String.class,
+        firstOrder());
+  }
+
+  private void assertNewInvoiceNotSent() {
+    assertThat(paymentGateway.charges()).hasSize(1);
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT i.status FROM billing_invoice i WHERE NOT EXISTS (SELECT 1 FROM"
+                    + " billing_charge_attempt a WHERE a.invoice_id = i.id)",
+                String.class))
+        .containsExactly("UNBILLED");
   }
 
   @Test
@@ -783,7 +801,7 @@ class CancelledWhilePayingIntegrationTest extends PaymentTestBase {
         .containsEntry("status", "RECEIVED")
         .containsEntry("reason_code", "LATE_APPROVAL")
         .containsEntry("refund_amount", 39_900L);
-    assertThat(invoice(ready)).containsEntry("status", "PAID");
+    assertThat(firstOrderInvoiceStatus()).isEqualTo("PAID");
     assertThat(paymentGateway.cancels()).isEmpty();
     assertThat(
             jdbcTemplate.queryForObject(

@@ -142,22 +142,25 @@ public class SystemJobRunService {
       String key,
       Instant scheduledAt,
       TransactionTemplate transaction,
-      Supplier<Runnable> prepare) {
+      Supplier<Supplier<String>> prepare) {
     Optional<Integer> started = tryStart(jobName, null, key, scheduledAt);
     if (started.isEmpty()) {
       return false;
     }
     int attempt = started.get();
     try {
-      Runnable storeResult = prepare.get();
+      Supplier<String> storeResult = prepare.get();
       return Boolean.TRUE.equals(
           transaction.execute(
               status -> {
                 if (!finishAttempt(key, attempt, "SUCCESS", null)) {
                   return false;
                 }
-                storeResult.run();
-                return true;
+                String failure = storeResult.get();
+                if (failure != null) {
+                  finish(key, "FAILED", failure);
+                }
+                return failure == null;
               }));
     } catch (RuntimeException e) {
       log.warn("배치 작업이 실패했습니다. job={} key={}", jobName, key, e);

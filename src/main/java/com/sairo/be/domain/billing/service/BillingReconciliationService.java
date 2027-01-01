@@ -42,6 +42,8 @@ public class BillingReconciliationService {
 
   static final int RETRY_FAILED_DAYS_MAX = 5;
 
+  private static final String INQUIRY_SUPERSEDED = "INQUIRY_SUPERSEDED";
+
   private static final Duration INQUIRIES_REFRESHED_EVERY = Duration.ofMinutes(1);
 
   /** 조회 실패로 확인 중이 된 지난 대사 항목을 한 번에 다시 조회하는 상한이다. */
@@ -151,59 +153,69 @@ public class BillingReconciliationService {
           Seen seen =
               new Seen(
                   new java.util.ArrayList<>(),
+                  new java.util.ArrayList<>(),
                   new java.util.HashSet<>(),
                   new java.util.HashSet<>(),
                   new AtomicReference<>(clock.instant()));
           List<Entry> entries = collectEntries(businessDate, seen);
-          return () -> {
-            recordEntries(businessDate, entries, seen);
-            seen.inquiries().forEach(heldOrders::inquiryFinished);
-          };
+          return () -> recordEntries(businessDate, entries, seen) ? null : INQUIRY_SUPERSEDED;
         });
   }
 
   private record Seen(
       List<HeldChargeOrders.Inquiry> inquiries,
+      List<HeldChargeOrders.Inquiry> latest,
       Set<String> fullyCancelled,
       Set<Entry> listedOnly,
       AtomicReference<Instant> refreshedAt) {}
 
-  private void recordEntries(LocalDate businessDate, List<Entry> entries, Seen seen) {
+  private boolean recordEntries(LocalDate businessDate, List<Entry> entries, Seen seen) {
     lockSubscriptions(
         entries.stream()
             .filter(entry -> isApprovalOfFailedCharge(entry) || closesFailedCharge(entry))
             .map(Entry::invoiceId)
             .distinct()
             .toList());
+    Set<String> superseded = new java.util.HashSet<>();
     for (Entry entry : entries) {
-      if (isApprovalOfFailedCharge(entry)) {
-        if (seen.fullyCancelled().contains(entry.orderId())
-            && heldOrders.isReleased(entry.orderId())) {
-          continue;
+      if (!isApprovalOfFailedCharge(entry)
+          || (seen.fullyCancelled().contains(entry.orderId())
+              && heldOrders.isReleased(entry.orderId()))) {
+        continue;
+      }
+      if (isInquiryGone(entry.orderId(), seen)) {
+        if (!isSettledOrHeld(entry.orderId())) {
+          superseded.add(entry.orderId());
         }
-        if (isSettledOrHeld(entry.orderId()) && isInquiryGone(entry.orderId(), seen)) {
-          continue;
-        }
-        inquiriesOf(entry.orderId(), seen).forEach(heldOrders::requireUnfinished);
-        if (seen.listedOnly().contains(entry)) {
-          heldOrders.approvalListed(
-              entry.orderId(), entry.invoiceId(), entry.officeId(), entry.pgAmount(), businessDate);
-        } else {
-          heldOrders.approvalFound(
-              entry.orderId(), entry.invoiceId(), entry.officeId(), entry.pgAmount(), businessDate);
-        }
-      } else if (!closesFailedCharge(entry) || !heldOrders.hasOpenApproval(entry.orderId())) {
+        continue;
+      }
+      if (seen.listedOnly().contains(entry)) {
+        heldOrders.approvalListed(
+            entry.orderId(), entry.invoiceId(), entry.officeId(), entry.pgAmount(), businessDate);
+      } else {
+        heldOrders.approvalFound(
+            entry.orderId(), entry.invoiceId(), entry.officeId(), entry.pgAmount(), businessDate);
+      }
+    }
+    seen.inquiries().stream()
+        .filter(inquiry -> !superseded.contains(inquiry.orderId()))
+        .forEach(heldOrders::inquiryFinished);
+    if (!superseded.isEmpty()) {
+      log.warn("대사하는 사이 조회 기록이 지워진 주문이 있어 찾은 승인만 남기고 대사를 다시 합니다. orderIds={}", superseded);
+      return false;
+    }
+    for (Entry entry : entries) {
+      if (!isApprovalOfFailedCharge(entry)
+          && (!closesFailedCharge(entry) || !heldOrders.hasOpenApproval(entry.orderId()))) {
         insert(businessDate, entry);
       }
     }
-  }
-
-  private static List<HeldChargeOrders.Inquiry> inquiriesOf(String orderId, Seen seen) {
-    return seen.inquiries().stream().filter(inquiry -> inquiry.orderId().equals(orderId)).toList();
+    return true;
   }
 
   private boolean isInquiryGone(String orderId, Seen seen) {
-    return inquiriesOf(orderId, seen).stream()
+    return seen.latest().stream()
+        .filter(inquiry -> inquiry.orderId().equals(orderId))
         .anyMatch(inquiry -> !heldOrders.isUnfinished(inquiry));
   }
 
@@ -228,9 +240,7 @@ public class BillingReconciliationService {
       return;
     }
     log.warn("대사하는 사이 조회 기록이 지워져 전액 취소됐는지 다시 확인합니다. orderId={}", orderId);
-    seen.inquiries()
-        .removeIf(
-            inquiry -> inquiry.orderId().equals(orderId) && !heldOrders.isUnfinished(inquiry));
+    seen.latest().removeIf(inquiry -> inquiry.orderId().equals(orderId));
     TransactionSnapshot snapshot = lookup(charge, seen, true);
     if (snapshot.status() != PaymentStatus.SUCCEEDED || pgBalance(snapshot) == null) {
       return;
@@ -687,6 +697,7 @@ public class BillingReconciliationService {
     boolean approved = snapshot.status() == PaymentStatus.SUCCEEDED;
     if (approved || approvalListed) {
       seen.inquiries().add(inquiry);
+      seen.latest().add(inquiry);
     } else {
       heldOrders.inquiryFinished(inquiry);
     }
