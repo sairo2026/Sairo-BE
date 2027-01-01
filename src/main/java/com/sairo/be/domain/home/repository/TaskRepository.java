@@ -397,6 +397,27 @@ public class TaskRepository {
     return rows(filter, params, where, DUE_ORDER, 1, 0).stream().findFirst();
   }
 
+  public static String variant = "current";
+  public static StringBuilder plans;
+
+  private static String variantOf(String where, ListFilter filter) {
+    String visible = SharedTaskScope.condition(filter.sharedViewer());
+    if (visible.isEmpty() || !where.contains(visible)) {
+      return where;
+    }
+    return switch (variant) {
+      case "guard" ->
+          where.replace(
+              visible,
+              " AND ((SELECT NOT EXISTS (SELECT FROM work_share g WHERE g.office_id = :office AND"
+                  + " g.target_type = 'TASK')) OR (true "
+                  + visible
+                  + "))");
+      case "after" -> "@" + where.replace(visible, "") + " OFFSET 0) t WHERE true " + visible;
+      default -> where;
+    };
+  }
+
   private List<TaskListRow> rows(
       ListFilter filter,
       Map<String, Object> params,
@@ -407,26 +428,41 @@ public class TaskRepository {
     if (filter.assistantMembershipId() != null) {
       params.put("assistant", filter.assistantMembershipId());
     }
+    String condition = variantOf(where, filter);
+    String sql =
+        "SELECT "
+            + COLUMNS
+            + ", u.name AS assignee_name, (u.account_status = 'WITHDRAWN') AS withdrawn,"
+            + " m.withdrawn_alias_no, "
+            + customerName(filter)
+            + " AS customer_name, "
+            + propertyName(filter)
+            + " AS property_name FROM"
+            + (condition.startsWith("@")
+                ? " (SELECT t.id FROM (SELECT t.* FROM task t" + condition.substring(1)
+                : " (SELECT t.id FROM task t" + condition)
+            + " ORDER BY "
+            + order
+            + " LIMIT :limit OFFSET :offset)"
+            + " page JOIN task t ON t.id = page.id JOIN office_membership m ON m.id ="
+            + " t.assignee_membership_id JOIN app_user u ON u.id = m.user_id LEFT JOIN"
+            + " customer c ON c.id = t.related_customer_id LEFT JOIN property p ON p.id ="
+            + " t.related_property_id ORDER BY "
+            + order;
+    if (plans != null) {
+      jdbcClient
+          .sql("EXPLAIN (ANALYZE, TIMING OFF, BUFFERS OFF, COSTS OFF) " + sql)
+          .params(params)
+          .param("limit", limit)
+          .param("offset", offset)
+          .query(String.class)
+          .list()
+          .stream()
+          .filter(line -> !line.contains("Memory Usage"))
+          .forEach(line -> plans.append("PLAN ").append(line).append('\n'));
+    }
     return jdbcClient
-        .sql(
-            "SELECT "
-                + COLUMNS
-                + ", u.name AS assignee_name, (u.account_status = 'WITHDRAWN') AS withdrawn,"
-                + " m.withdrawn_alias_no, "
-                + customerName(filter)
-                + " AS customer_name, "
-                + propertyName(filter)
-                + " AS property_name FROM"
-                + " (SELECT t.id FROM task t"
-                + where
-                + " ORDER BY "
-                + order
-                + " LIMIT :limit OFFSET :offset)"
-                + " page JOIN task t ON t.id = page.id JOIN office_membership m ON m.id ="
-                + " t.assignee_membership_id JOIN app_user u ON u.id = m.user_id LEFT JOIN"
-                + " customer c ON c.id = t.related_customer_id LEFT JOIN property p ON p.id ="
-                + " t.related_property_id ORDER BY "
-                + order)
+        .sql(sql)
         .params(params)
         .param("limit", limit)
         .param("offset", offset)
