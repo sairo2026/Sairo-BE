@@ -12,12 +12,25 @@ AND EXISTS (
     SELECT FROM pg_attribute
     WHERE attrelid = to_regclass('public.office') AND attname = 'business_contact_phone'
       AND NOT attisdropped AND NOT attnotnull AND NOT atthasdef
+      AND attidentity = '' AND attgenerated = '' AND attacl IS NULL
       AND format_type(atttypid, atttypmod) = 'character varying(30)'
 )
-AND has_column_privilege('sairo_member_runtime', 'public.office', 'business_contact_phone', 'SELECT')
-AND has_column_privilege('sairo_member_runtime', 'public.office', 'business_contact_phone', 'UPDATE')
-AND has_column_privilege('sairo_operator_runtime', 'public.office', 'business_contact_phone', 'SELECT')
-AND NOT has_column_privilege('public', 'public.office', 'business_contact_phone', 'SELECT,UPDATE')
+AND NOT EXISTS (
+    SELECT FROM pg_constraint c
+    JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)
+    WHERE c.conrelid = to_regclass('public.office') AND a.attname = 'business_contact_phone'
+)
+AND NOT EXISTS (
+    SELECT FROM (VALUES ('sairo_member_runtime'), ('sairo_operator_runtime')) AS runtime(role_name)
+    CROSS JOIN unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER','MAINTAIN']) AS privilege
+    WHERE has_table_privilege(runtime.role_name, to_regclass('public.office'), privilege)
+              IS DISTINCT FROM (privilege IN ('SELECT','INSERT','UPDATE','DELETE'))
+       OR has_table_privilege(runtime.role_name, to_regclass('public.office'), privilege || ' WITH GRANT OPTION')
+)
+AND NOT EXISTS (
+    SELECT FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) AS acl
+    WHERE c.oid = to_regclass('public.office') AND acl.grantee = 0
+)
 AND EXISTS (
     SELECT FROM pg_constraint
     WHERE conrelid = to_regclass('public.notification') AND contype = 'c'

@@ -25,6 +25,8 @@ import com.sairo.be.global.support.TokenGenerator;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -48,6 +50,7 @@ public class PhoneVerificationService {
   private static final String FIELD_ATTEMPTS = "attempts";
   private static final String FIELD_ISSUED_AT = "issuedAt";
   private static final String FIELD_USER_ID = "userId";
+  private static final DateTimeFormatter EXPIRY = DateTimeFormatter.ofPattern("HH:mm");
 
   private final StringRedisTemplate redis;
   private final ObjectProvider<SmsSender> smsSender;
@@ -91,6 +94,25 @@ public class PhoneVerificationService {
     requirement.requireSmsAvailable();
     String phone = requirePhone(rawPhone);
     requireLoginForChange(currentUserId, purpose);
+    if (purpose != PhoneVerificationPurpose.SIGNUP) {
+      Code code = prepareCode(currentUserId, phone, purpose, clientIp);
+      sendCode(phone, code);
+      return accepted();
+    }
+    try (AuthBackgroundTasks.Slot slot = backgroundTasks.reserve()) {
+      Code code = prepareCode(null, phone, purpose, clientIp);
+      boolean membersOnly = !launchAccess.availability().memberSignup();
+      slot.run("signup-phone-code", () -> sendSignupCode(phone, code, membersOnly));
+      return accepted();
+    }
+  }
+
+  private static VerificationSendResponse accepted() {
+    return new VerificationSendResponse(true, (int) AuthRateLimits.RESEND_INTERVAL.toSeconds());
+  }
+
+  private Code prepareCode(
+      Long currentUserId, String phone, PhoneVerificationPurpose purpose, String clientIp) {
     rateLimiter.hit(AuthRateLimits.PHONE_SEND_IP_HOURLY, clientIp);
     rateLimiter.hit(AuthRateLimits.PHONE_SEND_INTERVAL, phone);
     rateLimiter.hit(AuthRateLimits.PHONE_SEND_HOURLY, phone);
@@ -101,28 +123,25 @@ public class PhoneVerificationService {
     Map<String, String> state = new HashMap<>();
     state.put(FIELD_CODE_HASH, codeHash(phone, code));
     state.put(FIELD_ATTEMPTS, "0");
-    state.put(FIELD_ISSUED_AT, String.valueOf(clock.instant().getEpochSecond()));
+    Instant issuedAt = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+    state.put(FIELD_ISSUED_AT, String.valueOf(issuedAt.getEpochSecond()));
     if (purpose == PhoneVerificationPurpose.CHANGE) {
       state.put(FIELD_USER_ID, String.valueOf(currentUserId));
     }
     redis.opsForHash().putAll(key, state);
     redis.expire(key, RETENTION);
-    if (purpose == PhoneVerificationPurpose.SIGNUP) {
-      boolean membersOnly = !launchAccess.availability().memberSignup();
-      backgroundTasks.run("signup-phone-code", () -> sendSignupCode(key, phone, code, membersOnly));
-    } else {
-      sendCode(phone, code);
-    }
-    return new VerificationSendResponse(true, (int) AuthRateLimits.RESEND_INTERVAL.toSeconds());
+    return new Code(key, code, issuedAt.plus(CODE_VALIDITY));
   }
 
-  private void sendSignupCode(String key, String phone, String code, boolean membersOnly) {
+  private record Code(String key, String value, Instant expiresAt) {}
+
+  private void sendSignupCode(String phone, Code code, boolean membersOnly) {
     if (membersOnly
         && !appUserRepository.existsByPhoneAndPhoneVerifiedAtIsNotNullAndAccountStatus(
             phone, AccountStatus.ACTIVE)) {
       return;
     }
-    if (!isCurrent(key, phone, code)) {
+    if (!isCurrent(code.key(), phone, code.value())) {
       log.info("AUTH_BACKGROUND_STALE task=signup-phone-code");
       return;
     }
@@ -143,10 +162,17 @@ public class PhoneVerificationService {
         .isAfter(clock.instant());
   }
 
-  private void sendCode(String phone, String code) {
+  private void sendCode(String phone, Code code) {
     smsSender
         .getObject()
-        .send(new SmsMessage(phone, "[사이로] 인증번호는 " + code + "입니다. 5분 안에 입력해 주세요."));
+        .send(
+            new SmsMessage(
+                phone,
+                "[사이로] 인증번호는 "
+                    + code.value()
+                    + "입니다. "
+                    + EXPIRY.format(TimeRules.toDisplay(code.expiresAt()))
+                    + "까지 입력해 주세요."));
   }
 
   public PhoneVerifyResponse verify(

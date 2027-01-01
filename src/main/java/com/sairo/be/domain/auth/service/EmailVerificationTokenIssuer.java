@@ -8,10 +8,13 @@ import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.TokenGenerator;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.Optional;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
+@Slf4j
 @Profile("!migrate")
 @Component
 public class EmailVerificationTokenIssuer {
@@ -35,6 +38,20 @@ public class EmailVerificationTokenIssuer {
   @Transactional
   public String issue(Long userId, String email, EmailVerificationPurpose purpose) {
     advisoryLock.lockForTransaction("email-verification:" + email);
+    return replace(userId, email, purpose);
+  }
+
+  @Transactional
+  public Optional<String> issueRecovery(String email, long latestIdWhenRequested) {
+    advisoryLock.lockForTransaction("email-verification:" + email);
+    if (tokenRepository.existsByEmailAndIdGreaterThan(email, latestIdWhenRequested)) {
+      log.info("AUTH_BACKGROUND_STALE task=signup-email-recovery");
+      return Optional.empty();
+    }
+    return Optional.of(replace(null, email, EmailVerificationPurpose.SIGNUP));
+  }
+
+  private String replace(Long userId, String email, EmailVerificationPurpose purpose) {
     Instant now = clock.instant();
     tokenRepository.supersedeActive(email, now);
     String token = tokenGenerator.randomToken();
