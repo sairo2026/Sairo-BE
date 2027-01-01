@@ -1,0 +1,110 @@
+name: Rollback rehearsal
+
+on:
+  push:
+    branches:
+      - "work-0101/rollback-rehearsal"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rollback-rehearsal
+  cancel-in-progress: true
+
+env:
+  PREVIOUS_SERVER: 768e0ef4b91165cc3cd9b6c213d86236c8bd1d79
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.PREVIOUS_SERVER }}
+          path: runtime-app
+          persist-credentials: false
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: "21.0.13.1+2"
+          cache: gradle
+      - name: Build the next server image
+        run: |
+          set -euo pipefail
+          bash deploy/scripts/run-ci-gradle.sh bootJar --no-daemon
+          mkdir -p build/image-context/app/build/libs
+          cp build/libs/*.jar build/image-context/app/build/libs/
+          docker build --pull --build-context build=./build/image-context -t sairo-be:ci .
+      - name: Build the previous server image
+        working-directory: runtime-app
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$PREVIOUS_SERVER" ]]
+          bash deploy/scripts/run-ci-gradle.sh bootJar --no-daemon
+          mkdir -p build/image-context/app/build/libs
+          cp build/libs/*.jar build/image-context/app/build/libs/
+          docker build --pull --build-context build=./build/image-context -t sairo-be:runtime .
+      - name: Run the previous server on the next schema
+        env:
+          SAIRO_DB_SMOKE_RUNTIME_IMAGE: sairo-be:runtime
+        run: bash deploy/db-runtime/smoke.sh
+
+  suite:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: next
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.PREVIOUS_SERVER }}
+          path: previous
+          persist-credentials: false
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: "21.0.13.1+2"
+          cache: gradle
+      - name: Put the next schema under the previous server
+        run: |
+          set -euo pipefail
+          [[ "$(git -C previous rev-parse HEAD)" == "$PREVIOUS_SERVER" ]]
+          m=src/main/resources/db/migration
+          while IFS= read -r f; do cmp "previous/$m/$f" "next/$m/$f"; done < <(ls "previous/$m")
+          cp next/$m/* previous/$m/
+          cp next/deploy/db-runtime/* previous/deploy/db-runtime/
+          git -C previous status --short | grep -v '^??' || true
+          [[ -z "$(git -C previous status --porcelain -- src/main/java src/test)" ]]
+      - name: Run the previous server tests on the next schema
+        working-directory: previous
+        run: bash deploy/scripts/run-ci-gradle.sh test --no-daemon --continue -PtestMaxHeapSize=2g
+      - name: Show failures
+        if: always()
+        working-directory: previous
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as et
+          total = bad = skipped = 0
+          for p in sorted(Path("build/test-results/test").glob("TEST-*.xml")):
+              for c in et.parse(p).getroot().findall("testcase"):
+                  if c.find("skipped") is not None:
+                      skipped += 1
+                      continue
+                  total += 1
+                  for tag in ("failure", "error"):
+                      n = c.find(tag)
+                      if n is not None:
+                          bad += 1
+                          print("FAILED", c.get("classname"), c.get("name"))
+                          print("\n".join((n.text or "").splitlines()[:12]))
+          print("executed", total, "failed", bad, "skipped", skipped)
+          raise SystemExit(1 if bad or not total else 0)
+          PY
