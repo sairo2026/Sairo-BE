@@ -180,7 +180,7 @@ public class StartupWarmupRunner implements ApplicationRunner {
         Executors.newSingleThreadExecutor(
             Thread.ofPlatform().daemon().name("startup-warmup-session").factory());
     try {
-      if (!finished(storage.submit(() -> openSession(sessionId)), deadline)) {
+      if (!finished(storage.submit(() -> openSession(sessionId, deadline)), deadline)) {
         log.warn("기동 예열 세션을 정한 시간 안에 만들지 못해 예열을 건너뜁니다.");
         return;
       }
@@ -209,19 +209,32 @@ public class StartupWarmupRunner implements ApplicationRunner {
     }
   }
 
-  private void openSession(AtomicReference<String> sessionId) {
+  private void openSession(AtomicReference<String> sessionId, long deadline) {
     Session session = sessions.createSession();
     sessionId.set(session.getId());
-    session.setMaxInactiveInterval(budget.plusMinutes(1));
-    session.setAttribute(AbsoluteSessionTimeoutFilter.KIND_ATTRIBUTE, SessionKind.MEMBER);
-    session.setAttribute(AbsoluteSessionTimeoutFilter.ISSUED_AT_ATTRIBUTE, clock.instant());
     SecurityContext security = SecurityContextHolder.createEmptyContext();
     security.setAuthentication(
         new StaffAuthentication(
             new StaffPrincipal(ABSENT_ID, ABSENT_ID, ABSENT_ID, "기동 예열", StaffRole.OWNER)));
-    session.setAttribute(
-        HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY, security);
-    sessions.save(session);
+    List<Runnable> steps =
+        List.of(
+            () -> session.setMaxInactiveInterval(budget.plusMinutes(1)),
+            () ->
+                session.setAttribute(
+                    AbsoluteSessionTimeoutFilter.KIND_ATTRIBUTE, SessionKind.MEMBER),
+            () ->
+                session.setAttribute(
+                    AbsoluteSessionTimeoutFilter.ISSUED_AT_ATTRIBUTE, clock.instant()),
+            () ->
+                session.setAttribute(
+                    HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY, security),
+            () -> sessions.save(session));
+    for (Runnable step : steps) {
+      if (System.nanoTime() - deadline >= 0) {
+        return;
+      }
+      step.run();
+    }
   }
 
   private static boolean finished(Future<?> work, long deadline) throws InterruptedException {
@@ -321,20 +334,24 @@ public class StartupWarmupRunner implements ApplicationRunner {
     if (!left.isPositive()) {
       return 0;
     }
+    return status(
+        client,
+        HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).GET(),
+        left.compareTo(PROBE_TIMEOUT) < 0 ? left : PROBE_TIMEOUT);
+  }
+
+  private static int status(HttpClient client, HttpRequest.Builder request, Duration timeout) {
+    Future<HttpResponse<Void>> response =
+        client.sendAsync(request.timeout(timeout).build(), HttpResponse.BodyHandlers.discarding());
     try {
-      return client
-          .send(
-              HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
-                  .timeout(left.compareTo(PROBE_TIMEOUT) < 0 ? left : PROBE_TIMEOUT)
-                  .GET()
-                  .build(),
-              HttpResponse.BodyHandlers.discarding())
-          .statusCode();
+      return response.get(timeout.toNanos(), TimeUnit.NANOSECONDS).statusCode();
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       return 0;
-    } catch (java.io.IOException e) {
+    } catch (ExecutionException | TimeoutException e) {
       return 0;
+    } finally {
+      response.cancel(true);
     }
   }
 
@@ -358,7 +375,6 @@ public class StartupWarmupRunner implements ApplicationRunner {
                             .replace(
                                 TODAY_PLACEHOLDER,
                                 LocalDate.now(clock.withZone(SEOUL)).toString())))
-            .timeout(timeout)
             .header("Cookie", cookie)
             .header(ClientBuildMetricsFilter.HEADER, ClientBuildMetricsFilter.WARMUP_LABEL)
             .header(WarmupRequestToken.HEADER, WarmupRequestToken.value())
@@ -371,13 +387,6 @@ public class StartupWarmupRunner implements ApplicationRunner {
           .header("If-Match", "1")
           .method(call.method(), HttpRequest.BodyPublishers.ofString(call.body()));
     }
-    try {
-      return client.send(request.build(), HttpResponse.BodyHandlers.discarding()).statusCode();
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      return 0;
-    } catch (java.io.IOException e) {
-      return 0;
-    }
+    return status(client, request, timeout);
   }
 }

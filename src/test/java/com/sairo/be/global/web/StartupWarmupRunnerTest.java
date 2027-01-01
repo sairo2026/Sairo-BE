@@ -11,12 +11,18 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -31,9 +37,13 @@ import org.springframework.session.SessionRepository;
 class StartupWarmupRunnerTest {
 
   private static WebServerApplicationContext webContext() {
+    return webContext(1);
+  }
+
+  private static WebServerApplicationContext webContext(int port) {
     WebServerApplicationContext context = mock(WebServerApplicationContext.class);
     WebServer server = mock(WebServer.class);
-    when(server.getPort()).thenReturn(1);
+    when(server.getPort()).thenReturn(port);
     when(context.getWebServer()).thenReturn(server);
     return context;
   }
@@ -133,6 +143,77 @@ class StartupWarmupRunnerTest {
       released.countDown();
     }
     verify(sessions, timeout(5_000)).deleteById("임시");
+    boolean reached = stuck.equals("저장") || stuck.equals("삭제");
+    verify(sessions, times(reached ? 1 : 0)).save(any());
+    verify(session, times(reached ? 3 : stuck.equals("속성") ? 1 : 0))
+        .setAttribute(anyString(), any());
+    verify(session, times(stuck.equals("생성") ? 0 : 1)).setMaxInactiveInterval(any());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"/actuator/health", "/api/home"})
+  void 헤더만_보내고_본문이_멈춘_응답도_정한_시간까지만_기다린다(String stuck) throws Exception {
+    SessionRepository sessions = mock(SessionRepository.class);
+    Session session = mock(Session.class);
+    when(session.getId()).thenReturn("임시");
+    when(sessions.createSession()).thenReturn(session);
+    var released = new CountDownLatch(1);
+    var reached = new CountDownLatch(1);
+    HttpServer server =
+        HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+    ExecutorService handlers = Executors.newVirtualThreadPerTaskExecutor();
+    server.setExecutor(handlers);
+    server.createContext(
+        "/",
+        exchange -> {
+          boolean stopped = exchange.getRequestURI().getPath().equals(stuck);
+          exchange.getRequestBody().readAllBytes();
+          exchange.sendResponseHeaders(200, stopped ? 10 : -1);
+          if (stopped) {
+            exchange.getResponseBody().write(1);
+            exchange.getResponseBody().flush();
+            reached.countDown();
+            waiting(released);
+          }
+          exchange.close();
+        });
+    server.start();
+    boolean health = stuck.startsWith("/actuator");
+    var runner =
+        new StartupWarmupRunner(
+            webContext(server.getAddress().getPort()),
+            sessions,
+            Clock.systemUTC(),
+            mock(ResultReadWarmup.class),
+            "MEMBER",
+            1,
+            Duration.ofSeconds(health ? 20 : 3));
+    try {
+      long started = System.nanoTime();
+      runner.run(null);
+      assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(4));
+      assertThat(reached.getCount()).isZero();
+      if (health) {
+        assertThat(runner.lastResult().healthWhileWarming()).isZero();
+        assertThat(runner.lastResult().readinessWhileWarming()).isEqualTo(200);
+        assertThat(runner.lastResult().ok()).isEqualTo(StartupWarmupRunner.CALLS.size());
+      } else {
+        assertThat(runner.lastResult().failed()).isPositive();
+      }
+    } finally {
+      released.countDown();
+      server.stop(0);
+      handlers.shutdownNow();
+    }
+    verify(sessions).deleteById("임시");
+  }
+
+  private static void waiting(CountDownLatch released) {
+    try {
+      released.await(30, TimeUnit.SECONDS);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
   }
 
   private static Object waiting(CountDownLatch released, Object result)

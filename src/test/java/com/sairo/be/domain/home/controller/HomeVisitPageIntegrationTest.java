@@ -32,6 +32,7 @@ class HomeVisitPageIntegrationTest extends VisitOutcomeTestBase {
 
   private static final int VISITS = 2_000;
   private static final int PAGE = 20;
+  private static final int EXCLUDED = 200;
 
   @Autowired private DataSource dataSource;
   @Autowired private PlatformTransactionManager transactions;
@@ -101,6 +102,50 @@ class HomeVisitPageIntegrationTest extends VisitOutcomeTestBase {
             });
   }
 
+  @Test
+  void 홈과_달력에서_빠질_방문이_앞에_있으면_그_방문까지만_더_읽는다() throws Exception {
+    SelectionFixture fixture = confirmed();
+    long office = fixture.base().owner().office().getId();
+    Instant from = at(today(), "00:00");
+    Instant to = at(today().plusDays(1), "00:00");
+    var explaining = new ExplainingJdbcTemplate(dataSource);
+    var explained = new HomeSummaryRepository(JdbcClient.create(explaining));
+
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              insertVisits(fixture);
+              String leading =
+                  " WHERE id IN (SELECT id FROM visit_schedule_item WHERE office_id = ?"
+                      + " AND scheduled_start_at >= ? ORDER BY scheduled_start_at, id LIMIT ?)";
+              Object[] chosen = {office, Timestamp.from(at(today(), "00:10")), EXCLUDED};
+
+              jdbcTemplate.update(
+                  "UPDATE visit_schedule_item SET result = 'NO_SHOW'" + leading, chosen);
+              jdbcTemplate.execute("ANALYZE visit_schedule_item");
+              assertThat(explained.scheduledVisits(office, null, from, to, PAGE)).hasSize(PAGE);
+              assertThat(scannedVisits(explaining.plan))
+                  .as(explaining.plan)
+                  .isBetween((double) EXCLUDED, (double) EXCLUDED + 2 * PAGE);
+
+              jdbcTemplate.update(
+                  "UPDATE visit_schedule_item SET result = 'CANCELLED'" + leading, chosen);
+              jdbcTemplate.execute("ANALYZE visit_schedule_item");
+              assertThat(explained.calendarVisits(office, null, from, to, PAGE, 0)).hasSize(PAGE);
+              assertThat(scannedVisits(explaining.plan))
+                  .as(explaining.plan)
+                  .isLessThanOrEqualTo(EXCLUDED + 2 * PAGE);
+            });
+  }
+
+  private double scannedVisits(String json) {
+    return nodes(objectMapper.readTree(json).get(0).get("Plan")).stream()
+        .filter(node -> text(node, "Relation Name").equals("visit_schedule_item"))
+        .mapToDouble(HomeVisitPageIntegrationTest::scanned)
+        .sum();
+  }
+
   private void assertPage(String json, List<String> named, List<String> counted) {
     JsonNode root = objectMapper.readTree(json).get(0).get("Plan");
     List<JsonNode> limits =
@@ -118,12 +163,9 @@ class HomeVisitPageIntegrationTest extends VisitOutcomeTestBase {
           .as(json)
           .filteredOn(node -> text(node, "Relation Name").equals(table))
           .isNotEmpty()
-          .allSatisfy(node -> assertThat(rows(node)).isLessThanOrEqualTo(PAGE));
+          .allSatisfy(node -> assertThat(scanned(node)).isLessThanOrEqualTo(PAGE));
     }
-    assertThat(chosen)
-        .as(json)
-        .filteredOn(node -> text(node, "Relation Name").equals("visit_schedule_item"))
-        .allSatisfy(node -> assertThat(rows(node)).isLessThanOrEqualTo(2 * PAGE));
+    assertThat(scannedVisits(json)).as(json).isLessThanOrEqualTo(2 * PAGE);
   }
 
   private static List<JsonNode> nodes(JsonNode node) {
@@ -140,6 +182,14 @@ class HomeVisitPageIntegrationTest extends VisitOutcomeTestBase {
 
   private static double rows(JsonNode node) {
     return node.get("Actual Rows").doubleValue() * node.get("Actual Loops").doubleValue();
+  }
+
+  private static double scanned(JsonNode node) {
+    double removed = 0;
+    for (String reason : List.of("Rows Removed by Filter", "Rows Removed by Index Recheck")) {
+      removed += node.has(reason) ? node.get(reason).doubleValue() : 0;
+    }
+    return rows(node) + removed * node.get("Actual Loops").doubleValue();
   }
 
   private long insertUndecided(SelectionFixture fixture, Instant start) {
