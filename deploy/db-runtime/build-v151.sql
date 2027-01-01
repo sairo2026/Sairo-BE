@@ -7,7 +7,7 @@ SELECT 'DROP INDEX CONCURRENTLY public.' || c.relname
 FROM pg_index i
 JOIN pg_class c ON c.oid = i.indexrelid
 WHERE c.relnamespace = 'public'::regnamespace
-  AND c.relname IN ('ix_contract_office_signed_date', 'ix_contract_office_balance_due', 'ix_contract_office_lease_start', 'ix_contract_office_lease_end', 'ix_contract_payment_schedule_date', 'ix_contract_fee_due', 'ix_contract_fee_transaction_fee', 'ix_contract_payment_transaction_schedule', 'ix_visit_schedule_item_coordination', 'ix_customer_office_manager_updated', 'ix_customer_office_manager_archived')
+  AND c.relname IN ('ix_contract_office_signed_date', 'ix_contract_office_balance_due', 'ix_contract_office_lease_start', 'ix_contract_office_lease_end', 'ix_contract_payment_schedule_date', 'ix_contract_fee_due', 'ix_contract_fee_transaction_fee', 'ix_contract_payment_transaction_schedule', 'ix_visit_schedule_item_coordination', 'ix_customer_office_manager_updated', 'ix_customer_office_manager_archived', 'ix_customer_office_manager_created', 'ix_customer_office_manager_created_archived')
   AND NOT i.indisvalid
 \gexec
 
@@ -22,5 +22,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_contract_payment_transaction_schedule
 CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_visit_schedule_item_coordination ON public.visit_schedule_item (coordination_id, id);
 CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_customer_office_manager_updated ON public.customer (office_id, managing_membership_id, updated_at DESC, id DESC) WHERE deleted_at IS NULL;
 CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_customer_office_manager_archived ON public.customer (office_id, managing_membership_id, updated_at DESC, id DESC) WHERE deleted_at IS NOT NULL;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_customer_office_manager_created ON public.customer (office_id, managing_membership_id, created_at DESC, id DESC) WHERE deleted_at IS NULL;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_customer_office_manager_created_archived ON public.customer (office_id, managing_membership_id, created_at DESC, id DESC) WHERE deleted_at IS NOT NULL;
 
 SELECT pg_advisory_unlock(hashtextextended('sairo.work_calendar_and_customer_manager.v151', 0));

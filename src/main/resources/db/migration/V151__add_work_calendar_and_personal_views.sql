@@ -1,5 +1,25 @@
 SET LOCAL lock_timeout = '3s';
 
+DO $$
+DECLARE
+    attempt integer := 0;
+BEGIN
+    LOOP
+        BEGIN
+            LOCK TABLE office, office_membership, customer, property, contract, visit_coordination
+                IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+            EXIT;
+        EXCEPTION WHEN lock_not_available THEN
+            attempt := attempt + 1;
+            IF attempt >= 100 THEN
+                RAISE;
+            END IF;
+            PERFORM pg_sleep(0.1);
+        END;
+    END LOOP;
+END;
+$$;
+
 CREATE TABLE recent_record (
     membership_id bigint NOT NULL,
     office_id bigint NOT NULL REFERENCES office(id) ON DELETE CASCADE,
@@ -11,6 +31,7 @@ CREATE TABLE recent_record (
 );
 
 CREATE INDEX ix_recent_record_member_viewed ON recent_record (membership_id, viewed_at DESC);
+CREATE INDEX ix_recent_record_target ON recent_record (target_type, target_id);
 
 CREATE TABLE view_preference (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -23,6 +44,40 @@ CREATE TABLE view_preference (
     UNIQUE (membership_id, view_key),
     FOREIGN KEY (membership_id, office_id) REFERENCES office_membership (id, office_id)
 );
+
+CREATE FUNCTION public.sairo_recent_record_cleanup() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    DELETE FROM public.recent_record r
+    USING old_rows o
+    WHERE r.target_type = TG_ARGV[0] AND r.target_id = o.id AND r.office_id = o.office_id;
+    RETURN NULL;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.sairo_recent_record_cleanup() FROM PUBLIC;
+
+CREATE TRIGGER customer_recent_record_cleanup
+    AFTER DELETE ON public.customer
+    REFERENCING OLD TABLE AS old_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION public.sairo_recent_record_cleanup('CUSTOMER');
+
+CREATE TRIGGER property_recent_record_cleanup
+    AFTER DELETE ON public.property
+    REFERENCING OLD TABLE AS old_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION public.sairo_recent_record_cleanup('PROPERTY');
+
+CREATE TRIGGER contract_recent_record_cleanup
+    AFTER DELETE ON public.contract
+    REFERENCING OLD TABLE AS old_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION public.sairo_recent_record_cleanup('CONTRACT');
+
+CREATE TRIGGER visit_coordination_recent_record_cleanup
+    AFTER DELETE ON public.visit_coordination
+    REFERENCING OLD TABLE AS old_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION public.sairo_recent_record_cleanup('VISIT');
 
 DO $$
 BEGIN
@@ -144,6 +199,28 @@ BEGIN
               AND indisvalid
         ) THEN
             RAISE EXCEPTION 'ix_customer_office_manager_archived index is not valid';
+        END IF;
+        IF to_regclass('public.ix_customer_office_manager_created') IS NULL THEN
+            CREATE INDEX ix_customer_office_manager_created ON customer (office_id, managing_membership_id, created_at DESC, id DESC)
+                WHERE deleted_at IS NULL;
+        ELSIF NOT EXISTS (
+            SELECT 1 FROM pg_index
+            WHERE indexrelid = 'public.ix_customer_office_manager_created'::regclass
+              AND indrelid = 'public.customer'::regclass
+              AND indisvalid
+        ) THEN
+            RAISE EXCEPTION 'ix_customer_office_manager_created index is not valid';
+        END IF;
+        IF to_regclass('public.ix_customer_office_manager_created_archived') IS NULL THEN
+            CREATE INDEX ix_customer_office_manager_created_archived ON customer (office_id, managing_membership_id, created_at DESC, id DESC)
+                WHERE deleted_at IS NOT NULL;
+        ELSIF NOT EXISTS (
+            SELECT 1 FROM pg_index
+            WHERE indexrelid = 'public.ix_customer_office_manager_created_archived'::regclass
+              AND indrelid = 'public.customer'::regclass
+              AND indisvalid
+        ) THEN
+            RAISE EXCEPTION 'ix_customer_office_manager_created_archived index is not valid';
         END IF;
     END IF;
 END;
