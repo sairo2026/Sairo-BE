@@ -152,9 +152,9 @@ RULE
       echo "opened:'7/42'"
       if IFS= read -r line; then
         [[ "${line}" == *"virtualtransaction IN ('7/42');" ]] || exit 1
+        if [ -f "${STUB_DIR}/late-connection" ]; then echo 1 > "${STUB_DIR}/open-connections"; fi
         echo "remaining:$(head -n 1 "${STUB_DIR}/open-transactions" 2>/dev/null || echo 0)"
         if [ -s "${STUB_DIR}/open-transactions" ]; then sed -i 1d "${STUB_DIR}/open-transactions"; fi
-        if [ -f "${STUB_DIR}/late-connection" ]; then echo 1 > "${STUB_DIR}/open-connections"; fi
         if [ -f "${STUB_DIR}/break-fence" ]; then
           IFS= read -r line
           echo held
@@ -297,6 +297,9 @@ case "${url}" in
     LC_ALL=C date -u -d "@${remote}" '+Date: %a, %d %b %Y %H:%M:%S GMT'
     exit 0 ;;
   *:8099/route)
+    if [ -f "${STUB_DIR}/late-connection-at-route" ] && [ "$(grep '^FENCE ' "${STUB_DIR}/docker.log" | tail -n 1)" = "FENCE held" ]; then
+      echo 1 > "${STUB_DIR}/open-connections"
+    fi
     if [ -f "${STUB_DIR}/stale-route" ] && grep -qF "$(cat "${STUB_DIR}/stale-route")" "${SAIRO_NGINX_DIR}/conf.d/"*; then
       echo stale
     else
@@ -2578,11 +2581,12 @@ class DeployScriptTests(unittest.TestCase):
     def reloads(self):
         return [line for line in self.docker_lines() if line == "NGINX reload"]
 
-    def assert_waited(self, message, seconds, output):
+    def assert_waited(self, message, seconds, output, times=1):
         waited = re.findall(re.escape(message) + r" ([0-9]+)s\b", output)
-        self.assertEqual(len(waited), 1, output)
-        self.assertGreaterEqual(int(waited[0]), seconds, output)
-        self.assertLess(int(waited[0]), seconds + 5, output)
+        self.assertEqual(len(waited), times, output)
+        for value in waited:
+            self.assertGreaterEqual(int(value), seconds, output)
+            self.assertLess(int(value), seconds + 5, output)
 
     def reloads_around_starts(self):
         counts = [0]
@@ -4785,19 +4789,22 @@ class DeployScriptTests(unittest.TestCase):
         result = self.run_deploy()
 
         self.assertEqual(result.returncode, 3, result.stderr)
-        self.assert_waited("1 nginx workers of an earlier route remain after", 240, result.stderr)
+        self.assert_waited("1 nginx workers of an earlier route remain after", 240, result.stderr, times=2)
         self.assertEqual(self.stopped(), [])
         self.assertEqual(self.upstream_port(), "8081")
 
     def test_connection_opened_during_the_hold_keeps_the_instance(self):
-        self.split_ready()
-        (self.stub / "late-connection").touch()
+        for moment in ("late-connection", "late-connection-at-route"):
+            with self.subTest(moment=moment):
+                self.reset_run_state()
+                self.split_ready()
+                (self.stub / moment).touch()
 
-        result = self.run_deploy(extra_env={"WORK_DRAIN_SECONDS": "10"})
+                result = self.run_deploy(extra_env={"WORK_DRAIN_SECONDS": "10"})
 
-        self.assertEqual(result.returncode, 3, result.stderr)
-        self.assertEqual(self.stopped(), [])
-        self.assertIn("ACTION REQUIRED: api is left running", result.stderr)
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertEqual(self.stopped(), [])
+                self.assertIn("ACTION REQUIRED: api is left running", result.stderr)
 
     def test_hold_lost_while_stopping_is_reported_as_stopped_without_protection(self):
         for lost in ("break-fence", "hold-lost"):
