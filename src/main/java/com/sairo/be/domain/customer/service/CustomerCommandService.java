@@ -297,7 +297,7 @@ public class CustomerCommandService {
     if (saved.getVersion() != expectedVersion) {
       edits.record(principal, "CUSTOMER", customerId, saved.getVersion(), changes);
     }
-    return assembler.assemble(saved);
+    return assembler.assemble(principal, saved);
   }
 
   private static boolean addsValue(String current, String next) {
@@ -346,7 +346,7 @@ public class CustomerCommandService {
     lifecycleEventRepository.save(
         EntityLifecycleEvent.customerRestored(
             principal.officeId(), customerId, clock.instant(), principal.membershipId()));
-    return assembler.assemble(customerRepository.saveAndFlush(customer));
+    return assembler.assemble(principal, customerRepository.saveAndFlush(customer));
   }
 
   private static ProcessingBasis basis(JsonNode body, boolean required) {

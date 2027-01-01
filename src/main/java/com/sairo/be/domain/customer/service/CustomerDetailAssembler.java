@@ -4,6 +4,8 @@ import com.sairo.be.domain.customer.dto.response.CustomerDetailResponse;
 import com.sairo.be.domain.customer.dto.response.DemandConditionResponse;
 import com.sairo.be.domain.customer.entity.Customer;
 import com.sairo.be.domain.customer.repository.CustomerReadRepository;
+import com.sairo.be.global.security.StaffPrincipal;
+import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.WithdrawnMemberDisplay;
 import java.time.Clock;
@@ -31,7 +33,7 @@ public class CustomerDetailAssembler {
     this.endPolicy = endPolicy;
   }
 
-  public CustomerDetailResponse assemble(Customer customer) {
+  public CustomerDetailResponse assemble(StaffPrincipal principal, Customer customer) {
     long id = customer.getId();
     long finalId =
         readRepository.isMerged(id)
@@ -96,10 +98,11 @@ public class CustomerDetailAssembler {
                             row.periodEndDate(),
                             row.candidatePropertyCount()))
                 .toList();
+    Long sharedViewer = principal.role() == StaffRole.OWNER ? null : principal.membershipId();
     List<CustomerDetailResponse.TaskItem> tasks =
         merged
             ? List.of()
-            : readRepository.findTasks(customer.getOfficeId(), ids).stream()
+            : readRepository.findTasks(customer.getOfficeId(), ids, sharedViewer).stream()
                 .map(
                     row ->
                         new CustomerDetailResponse.TaskItem(
