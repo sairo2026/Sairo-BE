@@ -48,6 +48,9 @@ jobs:
       - name: Test performance CPU sampler
         run: python3 -B .github/scripts/tests/test_cpu_sampler.py -v
 
+      - name: Test failed test error summary
+        run: python3 -B .github/scripts/tests/test_failed_test_errors.py -v
+
       - name: Test V128 list index recovery on synthetic PostgreSQL
         run: |
           python3 -B .github/scripts/tests/test_trial_server_address.py
@@ -147,6 +150,11 @@ jobs:
           ):
               raise SystemExit("Failed Gradle tests.")
           PY
+
+      - name: Show error types of failed test classes
+        if: failure()
+        continue-on-error: true
+        run: python3 -B .github/scripts/failed_test_errors.py
 
       - name: Upload per-method test results
         if: always()
