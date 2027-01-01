@@ -51,97 +51,45 @@ jobs:
       - name: Run formatting checks and selected tests
         env:
           TARGETED_TESTS: |
-            *OpsConsentIntegrationTest
-            *OpsConsoleIntegrationTest
-            *OfficeSubprocessing*
-            *domain.auth.*
-            *ResponseCacheControlIntegrationTest
-            *OpenApiDocumentationTest
-            *SecurityHeadersTest
-            *ArchitectureConventionTest
-            *global.security.*
-            *LaunchScenarioSignupIntegrationTest
-            *LegalNotice*
-            *PolicyDocument*
-            *PublicPricing*
-            *PublicCompanyInfo*
-            *ExportColumnsIntegrationTest
-            *ExportGenerationIntegrationTest
-            *ExportIntegrationTest
-            *domain.property.*
-            *OfficeDataPurger*
-            *OpsPrivacyRecordIntegrationTest
-            *S3ObjectStorageTest
-            *ListSortTest
-            *DemandMatch*
-            *MatchScanTest
-            *V13UpgradeTest
-            *LateMigrationNumberTest
-            *OfficeWriteRestriction*
-            *RestrictedOfficeQueryIntegrationTest
-            *OfficeSubprocessingRestrictionIntegrationTest
-            *OperatorIndependentPoolIntegrationTest
-            *TermsNoticeGuardCoverageTest
-            *FieldSearch*
-            *PropertyBuildingUnits*
-            *UnitAddressTest
-            *CustomerRelationIntegrationTest
-            *CustomerAccessMatrixIntegrationTest
-            *ApiAccessDeclarationTest
+            *ImportRuntimeRoleIntegrationTest
+            *CustomerRoleRelationIntegrationTest
             *DatabaseRuntimePolicyTest
-            *SairoBeApplicationTests
-            *LaunchScenarioPropertyCustomerIntegrationTest
-            *ImportExecuteIntegrationTest
-            *ImportRowNormalizerTest
-            *JdbcPlanPolicyIntegrationTest
-            *CountJobConditionKeyTest
-            *MigrateProfileContextTest
-            *ImportPropertyActivationIntegrationTest
-            *OfficeDataPurger*IntegrationTest
-            *RetentionGroupPurgerIntegrationTest
-            *LegalRetentionBatchIntegrationTest
-            *StoredFileRetentionIntegrationTest
-            *OpsDeletionQueueIntegrationTest
-            *OfficeCloseIntegrationTest
-            *RequestRateLimiter*
-            *IndependentTransactions*
-            *DatabaseCleanerRedisIntegrationTest
-            *Redis*
-            *RateLimit*
-            *Session*
-            *.domain.auth.*
-            *GoogleSheet*
-            *GoogleDriveClientTest
-            com.sairo.be.architecture.*
-            com.sairo.be.SairoBeApplicationTests
-            com.sairo.be.domain.migration.*
-            com.sairo.be.schema.*
-            com.sairo.be.domain.property.controller.*
-            com.sairo.be.domain.task.*
-            com.sairo.be.domain.legal.*
-            com.sairo.be.global.security.access.*
-            *CustomerQuery*
-            com.sairo.be.domain.contract.*
-            com.sairo.be.domain.home.*
-            com.sairo.be.domain.settlement.*
-            *ArchiveGrant*
-            *ReturnGrant*
-            *OpsDeletionQueue*
-            *ObjectStorage*
-            *LogMasking*
-            *CustomerList*
-            *StaffOwnerOnlyBoundary*
-            *OfficeRegistrationIntegrationTest
-            *OfficeEvidenceUploadIntegrationTest
-            *ErrorCodeTest
+            *V62RepresentativeUpgradeTest
+            *StaffWorkOverlapIntegrationTest
+            *ImportRunRecoveryIntegrationTest
+            *BulkActivationReadIntegrationTest
         run: |
           set -euo pipefail
           args=()
           while IFS= read -r name; do
-            [[ -z "$name" || "$name" == \#* ]] || args+=(--tests "$name")
+            [[ -z "$name" ]] || args+=(--tests "$name")
           done <<<"$TARGETED_TESTS"
-          [[ "${#args[@]}" -gt 0 ]]
-          bash deploy/scripts/run-ci-gradle.sh spotlessCheck test "${args[@]}" --no-daemon --continue -PtestMaxHeapSize=2g
+          bash deploy/scripts/run-ci-gradle.sh spotlessCheck test --tests '*RoleLeakProbeIntegrationTest' --no-daemon -PtestMaxHeapSize=2g
+          cat build/leak.txt
+          for seed in default 1 2 3 4 5; do
+            rm -f src/test/resources/junit-platform.properties
+            if [[ "$seed" != default ]]; then
+              printf '%s\n' \
+                'junit.jupiter.testmethod.order.default=org.junit.jupiter.api.MethodOrderer$Random' \
+                'junit.jupiter.testclass.order.default=org.junit.jupiter.api.ClassOrderer$Random' \
+                "junit.jupiter.execution.order.random.seed=$seed" \
+                > src/test/resources/junit-platform.properties
+            fi
+            bash deploy/scripts/run-ci-gradle.sh cleanTest test "${args[@]}" --no-daemon -PtestMaxHeapSize=2g
+            python3 - "$seed" <<'PY'
+          import sys
+          from pathlib import Path
+          import xml.etree.ElementTree as et
+          done = skipped = 0
+          for p in Path("build/test-results/test").glob("TEST-*.xml"):
+              cases = et.parse(p).getroot().findall("testcase")
+              skipped += sum(c.find("skipped") is not None for c in cases)
+              done += len(cases)
+              if p.name.endswith("ImportRuntimeRoleIntegrationTest.xml"):
+                  print("ORDER", sys.argv[1], [c.get("name")[:14] for c in cases])
+          print("SEED", sys.argv[1], "cases", done, "skipped", skipped)
+          PY
+          done
 
       - name: Show failures
         if: always()
