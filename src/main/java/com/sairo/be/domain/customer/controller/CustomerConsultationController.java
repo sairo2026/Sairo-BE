@@ -6,7 +6,6 @@ import com.sairo.be.domain.customer.dto.response.CustomerConsultationRevisionLis
 import com.sairo.be.domain.customer.dto.response.CustomerMergeResponse;
 import com.sairo.be.domain.customer.service.CustomerConsultationService;
 import com.sairo.be.domain.customer.service.CustomerMergeService;
-import com.sairo.be.global.error.VisitLockConflict;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.LaunchAccess.Feature;
@@ -46,7 +45,6 @@ public class CustomerConsultationController {
 
   @Operation(summary = "고객 병합", description = "대표만 실행한다. If-Match에 남는 고객 version을 보낸다.")
   @PostMapping("/customers/merge")
-  @VisitLockConflict
   @RequiresAccess(AccessPermission.OWNER)
   public CustomerMergeResponse merge(
       @RequestHeader(value = "If-Match", required = false) String ifMatch,

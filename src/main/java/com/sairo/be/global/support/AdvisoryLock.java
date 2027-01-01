@@ -50,6 +50,28 @@ public class AdvisoryLock {
   }
 
   public void lockAllForTransaction(Collection<String> keys) {
+    for (Long hash : orderedHashes(keys)) {
+      jdbcClient
+          .sql("SELECT pg_advisory_xact_lock(:hash)")
+          .param("hash", hash)
+          .query()
+          .listOfRows();
+    }
+  }
+
+  public void lockAllForTransaction(Collection<String> keys, LockWaitLimit.Attempts attempts) {
+    for (Long hash : orderedHashes(keys)) {
+      attempts.until(
+          () ->
+              jdbcClient
+                  .sql("SELECT pg_try_advisory_xact_lock(:hash)")
+                  .param("hash", hash)
+                  .query(Boolean.class)
+                  .single());
+    }
+  }
+
+  private List<Long> orderedHashes(Collection<String> keys) {
     List<Long> hashes = new ArrayList<>();
     for (String key : keys) {
       Long hash =
@@ -63,12 +85,6 @@ public class AdvisoryLock {
       }
     }
     hashes.sort(Long::compare);
-    for (Long hash : hashes) {
-      jdbcClient
-          .sql("SELECT pg_advisory_xact_lock(:hash)")
-          .param("hash", hash)
-          .query()
-          .listOfRows();
-    }
+    return hashes;
   }
 }

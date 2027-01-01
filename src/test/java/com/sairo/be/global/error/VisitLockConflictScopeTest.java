@@ -32,8 +32,8 @@ class VisitLockConflictScopeTest {
         Arguments.of(VisitScheduleItemController.class, null, "40P01", 409),
         Arguments.of(VisitScheduleItemController.class, null, "55P03", 409),
         Arguments.of(VisitScheduleItemController.class, null, "40001", 500),
-        Arguments.of(CustomerConsultationController.class, "merge", "55P03", 409),
-        Arguments.of(PropertyLifecycleController.class, "delete", "55P03", 409),
+        Arguments.of(CustomerConsultationController.class, "merge", "55P03", 500),
+        Arguments.of(PropertyLifecycleController.class, "delete", "55P03", 500),
         Arguments.of(PropertyLifecycleController.class, "restore", "55P03", 500),
         Arguments.of(BillingController.class, null, "40P01", 500),
         Arguments.of(BillingController.class, null, "55P03", 500));

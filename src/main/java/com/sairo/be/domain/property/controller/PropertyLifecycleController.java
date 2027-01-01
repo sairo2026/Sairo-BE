@@ -5,7 +5,6 @@ import com.sairo.be.domain.property.dto.response.PropertyOfferResponse;
 import com.sairo.be.domain.property.dto.response.PropertyUpdateResponse;
 import com.sairo.be.domain.property.service.PropertyLifecycleService;
 import com.sairo.be.domain.property.service.PropertyOfferService;
-import com.sairo.be.global.error.VisitLockConflict;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.access.AccessPermission;
 import com.sairo.be.global.security.access.RequiresAccess;
@@ -91,7 +90,6 @@ public class PropertyLifecycleController {
       summary = "매물 보관 또는 삭제",
       description = "참조 없는 임시저장은 물리 삭제하고 그 밖에는 보관한다. If-Match는 보내면 검사한다.")
   @DeleteMapping("/{propertyId}")
-  @VisitLockConflict
   @RequiresAccess(AccessPermission.AGENT_OR_OWNER)
   @ResponseStatus(HttpStatus.NO_CONTENT)
   public void delete(

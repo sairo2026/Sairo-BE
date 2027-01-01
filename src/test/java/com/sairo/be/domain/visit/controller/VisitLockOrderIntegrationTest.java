@@ -9,15 +9,18 @@ import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.visit.service.ScheduleLockKeys;
 import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.LockWaitLimit;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.LockProbe;
 import com.sairo.be.support.VisitOutcomeTestBase;
+import java.util.concurrent.Callable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
 class VisitLockOrderIntegrationTest extends VisitOutcomeTestBase {
@@ -28,6 +31,7 @@ class VisitLockOrderIntegrationTest extends VisitOutcomeTestBase {
   @Autowired private PlatformTransactionManager transactionManager;
   @Autowired private AdvisoryLock advisoryLock;
   @Autowired private OfficeMembershipLock officeLock;
+  @Autowired private LockWaitLimit waitLimit;
 
   private LockProbe probe;
 
@@ -237,6 +241,61 @@ class VisitLockOrderIntegrationTest extends VisitOutcomeTestBase {
         ErrorCode.VERSION_CONFLICT);
     assertThat(coordinationStatus(f.coordinationId())).isEqualTo("CONFIRMED");
     revoke(f, version).andExpect(status().isOk());
+  }
+
+  private void requireOldOrderUnbroken(RequestFixture f, Callable<ResultActions> request)
+      throws Exception {
+    assertError(
+        probe.waiting(
+            () -> {
+              jdbcTemplate.execute("SET LOCAL deadlock_timeout = '100ms'");
+              probe.lockRow(COORDINATION, f.coordinationId());
+            },
+            request,
+            () -> probe.lockRow(APPROVAL, f.approvalId())),
+        ErrorCode.VERSION_CONFLICT);
+  }
+
+  @Test
+  void 조율을_먼저_잡고_승인을_기다리는_옛_서버와_교착되지_않고_충돌로_응답한다() throws Exception {
+    SelectionFixture visited = confirmed();
+    RequestFixture f = visited.base();
+    long version = coordinationVersion(f.coordinationId());
+    requireOldOrderUnbroken(f, () -> revoke(f, version));
+    requireOldOrderUnbroken(
+        f,
+        () ->
+            mockMvc.perform(
+                jsonPutAs(conditionsUrl(visited.token()), conditionJson(false), null, null)));
+    assertThat(coordinationStatus(f.coordinationId())).isEqualTo("CONFIRMED");
+
+    RequestFixture g = requestFixture();
+    requireOldOrderUnbroken(
+        g,
+        () ->
+            mockMvc.perform(jsonPostAs(requestUrl(g.coordinationId()), validBody(g), g.cookie())));
+    long request = submit(g);
+    String token = issueApproverToken(g.cookie(), g.propertyId(), g.approvalId());
+    requireOldOrderUnbroken(g, () -> selectNow(token, request));
+    assertThat(requestStatus(request)).isEqualTo("PENDING");
+  }
+
+  @Test
+  void 잠금을_얻은_뒤에는_대기_상한을_원래_값으로_돌린다() {
+    String after =
+        new TransactionTemplate(transactionManager)
+            .execute(
+                tx -> {
+                  jdbcTemplate.execute("SET LOCAL lock_timeout = '17s'");
+                  String inside = waitLimit.within(this::lockTimeout);
+                  assertThat(inside).isNotEqualTo("17s");
+                  return lockTimeout();
+                });
+    assertThat(after).isEqualTo("17s");
+  }
+
+  private String lockTimeout() {
+    return jdbcTemplate.queryForObject("SELECT current_setting('lock_timeout')", String.class);
   }
 
   @Test

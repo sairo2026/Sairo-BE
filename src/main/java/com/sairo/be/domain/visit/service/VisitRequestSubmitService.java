@@ -195,6 +195,7 @@ public class VisitRequestSubmitService {
             ApprovalAccess.lockKey(approval.getId())));
     Optional<PropertyAccessApproval> latest =
         approvalRepository.findForUpdateById(approval.getId());
+    locks.coordination(coordinationId);
     VisitCoordination coordination = access.lock(principal, coordinationId);
     Instant now = clock.instant();
     PropertyAccessApproval lockedApproval =

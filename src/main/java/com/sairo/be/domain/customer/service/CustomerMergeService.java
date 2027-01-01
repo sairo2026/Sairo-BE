@@ -94,23 +94,9 @@ public class CustomerMergeService {
     if (primaryId.equals(mergedId)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
-    waitLimit.applyToTransaction();
-    officeLock.lockShared(principal.officeId());
-    advisoryLock.lockAllForTransaction(
-        List.of(
-            CustomerScheduleLock.key(principal.officeId(), primaryId),
-            CustomerScheduleLock.key(principal.officeId(), mergedId)));
-    guard.find(principal.officeId(), primaryId);
-    guard.find(principal.officeId(), mergedId);
-    Customer primary;
-    Customer merged;
-    if (primaryId < mergedId) {
-      primary = guard.lock(principal.officeId(), primaryId);
-      merged = guard.lock(principal.officeId(), mergedId);
-    } else {
-      merged = guard.lock(principal.officeId(), mergedId);
-      primary = guard.lock(principal.officeId(), primaryId);
-    }
+    Pair locked = waitLimit.within(() -> lockPair(principal.officeId(), primaryId, mergedId));
+    Customer primary = locked.primary();
+    Customer merged = locked.merged();
     if (readRepository.isMerged(primaryId) || readRepository.isMerged(mergedId)) {
       throw new BusinessException(ErrorCode.INVALID_TRANSITION);
     }
@@ -140,6 +126,24 @@ public class CustomerMergeService {
         mergedId,
         TimeRules.toDisplayOffset(log.getExecutedAt()),
         savedPrimary.getVersion());
+  }
+
+  private record Pair(Customer primary, Customer merged) {}
+
+  private Pair lockPair(Long officeId, Long primaryId, Long mergedId) {
+    officeLock.lockShared(officeId);
+    advisoryLock.lockAllForTransaction(
+        List.of(
+            CustomerScheduleLock.key(officeId, primaryId),
+            CustomerScheduleLock.key(officeId, mergedId)));
+    guard.find(officeId, primaryId);
+    guard.find(officeId, mergedId);
+    if (primaryId < mergedId) {
+      Customer primary = guard.lock(officeId, primaryId);
+      return new Pair(primary, guard.lock(officeId, mergedId));
+    }
+    Customer merged = guard.lock(officeId, mergedId);
+    return new Pair(guard.lock(officeId, primaryId), merged);
   }
 
   private void reclassifyFirstInquiries(

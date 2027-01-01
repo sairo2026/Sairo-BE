@@ -724,6 +724,28 @@ class ApplyGrantIntegrationTest extends VisitOutcomeTestBase {
   }
 
   @Test
+  void 매물을_먼저_잡고_허용을_기다리는_옛_서버의_보관과_교착되지_않고_충돌로_응답한다() throws Exception {
+    CrossRequest c = crossRequest();
+    RequestFixture owner = c.granted().owner();
+    cancel(owner.cookie(), owner.coordinationId(), "{\"reason\":\"매물 거래 종료\"}")
+        .andExpect(status().isOk());
+    LockProbe probe = new LockProbe(jdbcTemplate, transactionManager);
+
+    assertError(
+        probe.waiting(
+            () -> {
+              jdbcTemplate.execute("SET LOCAL deadlock_timeout = '100ms'");
+              probe.lockRow("property", owner.propertyId());
+            },
+            () ->
+                mockMvc.perform(deleteAs("/api/properties/" + owner.propertyId(), owner.cookie())),
+            () -> probe.lockRow("visit_property_apply_grant", c.granted().grantId())),
+        ErrorCode.VERSION_CONFLICT);
+
+    assertThat(requestStatus(c.requestId())).isEqualTo("PENDING");
+  }
+
+  @Test
   void 철회는_신청_허용을_기다리는_동안_다른_사무소의_조율을_잡지_않는다() throws Exception {
     CrossRequest c = crossRequest();
     RequestFixture owner = c.granted().owner();

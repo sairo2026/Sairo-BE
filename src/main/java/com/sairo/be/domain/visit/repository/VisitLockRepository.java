@@ -39,12 +39,23 @@ public class VisitLockRepository {
         .list();
   }
 
-  public void lockCoordinations(Collection<Long> coordinationIds) {
-    jdbcClient
-        .sql("SELECT id FROM visit_coordination WHERE id IN (:ids) ORDER BY id FOR NO KEY UPDATE")
-        .param("ids", coordinationIds)
-        .query(Long.class)
-        .list();
+  public boolean tryLockCoordination(Long coordinationId) {
+    return tryLock("visit_coordination", "NO KEY UPDATE", coordinationId);
+  }
+
+  public boolean tryLockProperty(Long propertyId) {
+    return tryLock("property", "NO KEY UPDATE", propertyId);
+  }
+
+  private boolean tryLock(String table, String strength, Long id) {
+    return jdbcClient
+        .sql(
+            ("WITH locked AS (SELECT id FROM %1$s WHERE id = :id FOR %2$s SKIP LOCKED) SELECT"
+                 + " EXISTS (SELECT FROM locked) OR NOT EXISTS (SELECT FROM %1$s WHERE id = :id)")
+                .formatted(table, strength))
+        .param("id", id)
+        .query(Boolean.class)
+        .single();
   }
 
   public void lockApproval(Long approvalId) {

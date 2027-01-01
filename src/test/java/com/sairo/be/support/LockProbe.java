@@ -91,6 +91,7 @@ public final class LockProbe {
 
   private boolean waitsForUs(Future<?> other) {
     boolean waiting = false;
+    int retries = 0;
     for (int i = 0; i < 100 && !waiting && !other.isDone(); i++) {
       jdbcTemplate.queryForList("SELECT pg_sleep(0.1)::text", String.class);
       waiting =
@@ -99,7 +100,19 @@ public final class LockProbe {
                   "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() ="
                       + " ANY (pg_blocking_pids(pid)))",
                   Boolean.class));
+      retries = retrying() ? retries + 1 : 0;
+      waiting = waiting || retries >= 3;
     }
     return waiting;
+  }
+
+  private boolean retrying() {
+    jdbcTemplate.queryForList("SELECT pg_stat_clear_snapshot()::text", String.class);
+    return Boolean.TRUE.equals(
+        jdbcTemplate.queryForObject(
+            "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname"
+                + " = current_database() AND xact_start IS NOT NULL AND (query LIKE 'SELECT"
+                + " pg_try_advisory_xact_lock(%' OR query LIKE 'WITH locked AS (%SKIP LOCKED)%'))",
+            Boolean.class));
   }
 }

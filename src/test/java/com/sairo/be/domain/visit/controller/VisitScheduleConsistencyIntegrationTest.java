@@ -11,15 +11,13 @@ import com.sairo.be.perf.SqlRecorder;
 import com.sairo.be.perf.SqlRecordingConfiguration;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.LockProbe;
 import com.sairo.be.support.VisitOutcomeTestBase;
 import jakarta.servlet.http.Cookie;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
@@ -28,7 +26,6 @@ import org.springframework.context.annotation.Import;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
 @Import(SqlRecordingConfiguration.class)
@@ -344,35 +341,7 @@ class VisitScheduleConsistencyIntegrationTest extends VisitOutcomeTestBase {
         1);
   }
 
-  private <R> R waiting(Runnable hold, Callable<R> other) throws Exception {
-    var pool = Executors.newSingleThreadExecutor();
-    try {
-      Future<R> running =
-          new TransactionTemplate(transactionManager)
-              .execute(
-                  tx -> {
-                    hold.run();
-                    Future<R> submitted = pool.submit(other);
-                    assertThat(waitsForUs(submitted)).isTrue();
-                    return submitted;
-                  });
-      return running.get(60, TimeUnit.SECONDS);
-    } finally {
-      pool.shutdownNow();
-    }
-  }
-
-  private boolean waitsForUs(Future<?> other) {
-    boolean waiting = false;
-    for (int i = 0; i < 100 && !waiting && !other.isDone(); i++) {
-      jdbcTemplate.queryForList("SELECT pg_sleep(0.1)::text", String.class);
-      waiting =
-          Boolean.TRUE.equals(
-              jdbcTemplate.queryForObject(
-                  "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() ="
-                      + " ANY (pg_blocking_pids(pid)))",
-                  Boolean.class));
-    }
-    return waiting;
+  private <R> R waiting(LockProbe.Step hold, Callable<R> other) throws Exception {
+    return new LockProbe(jdbcTemplate, transactionManager).waiting(hold, other, () -> {});
   }
 }

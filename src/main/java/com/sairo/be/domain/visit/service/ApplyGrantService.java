@@ -29,6 +29,7 @@ import com.sairo.be.global.port.OfficeDirectory;
 import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.AdvisoryLock;
+import com.sairo.be.global.support.LockWaitLimit;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageResponse;
 import com.sairo.be.global.support.RateLimitRule;
@@ -83,6 +84,7 @@ public class ApplyGrantService {
   private final RequestRateLimiter rateLimiter;
   private final AdvisoryLock advisoryLock;
   private final VisitScheduleLocks locks;
+  private final LockWaitLimit waitLimit;
   private final VisitLockRepository lockRepository;
   private final Clock clock;
 
@@ -99,6 +101,7 @@ public class ApplyGrantService {
       RequestRateLimiter rateLimiter,
       AdvisoryLock advisoryLock,
       VisitScheduleLocks locks,
+      LockWaitLimit waitLimit,
       VisitLockRepository lockRepository,
       Clock clock) {
     this.access = access;
@@ -113,6 +116,7 @@ public class ApplyGrantService {
     this.rateLimiter = rateLimiter;
     this.advisoryLock = advisoryLock;
     this.locks = locks;
+    this.waitLimit = waitLimit;
     this.lockRepository = lockRepository;
     this.clock = clock;
   }
@@ -253,6 +257,10 @@ public class ApplyGrantService {
 
   @Transactional(propagation = Propagation.MANDATORY)
   public Set<Long> lockForArchive(Long ownerOfficeId, Long propertyId) {
+    return waitLimit.within(() -> lockArchived(ownerOfficeId, propertyId));
+  }
+
+  private Set<Long> lockArchived(Long ownerOfficeId, Long propertyId) {
     Set<Long> offices =
         locks.offices(
             lockRepository.pendingOfGrantedProperty(ownerOfficeId, propertyId), ownerOfficeId);
@@ -263,6 +271,7 @@ public class ApplyGrantService {
     locks.approvals(approvals);
     Set<Long> grantIds = Set.copyOf(grantRepository.activeIdsByProperty(propertyId, now()));
     requireLocked(offices, lockRepository.pendingOfGrantedProperty(ownerOfficeId, propertyId));
+    locks.property(propertyId);
     return grantIds;
   }
 

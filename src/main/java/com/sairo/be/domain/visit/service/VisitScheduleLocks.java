@@ -61,6 +61,16 @@ public class VisitScheduleLocks {
   }
 
   @Transactional(propagation = Propagation.MANDATORY)
+  public void coordination(Long coordinationId) {
+    waitLimit.attempts().until(() -> repository.tryLockCoordination(coordinationId));
+  }
+
+  @Transactional(propagation = Propagation.MANDATORY)
+  public void property(Long propertyId) {
+    waitLimit.attempts().until(() -> repository.tryLockProperty(propertyId));
+  }
+
+  @Transactional(propagation = Propagation.MANDATORY)
   public boolean coordinations(
       Set<Long> offices,
       Collection<Long> coordinationIds,
@@ -76,10 +86,11 @@ public class VisitScheduleLocks {
     Set<String> keys = keys(heads, customerCoordinationId);
     Set<String> all = new LinkedHashSet<>(keys);
     all.addAll(List.of(extraKeys));
-    advisoryLock.lockAllForTransaction(all);
+    LockWaitLimit.Attempts attempts = waitLimit.attempts();
+    advisoryLock.lockAllForTransaction(all, attempts);
     entityManager.flush();
     entityManager.clear();
-    repository.lockCoordinations(coordinationIds);
+    heads.forEach(head -> attempts.until(() -> repository.tryLockCoordination(head.id())));
     return keys(repository.heads(coordinationIds), customerCoordinationId).equals(keys);
   }
 

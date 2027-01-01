@@ -173,8 +173,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             instanceof org.springframework.web.context.request.ServletRequestAttributes attributes
         && attributes.getRequest().getAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE)
             instanceof HandlerMethod handler
-        && (handler.hasMethodAnnotation(VisitLockConflict.class)
-            || handler.getBeanType().getPackageName().equals(VISIT_CONTROLLERS));
+        && handler.getBeanType().getPackageName().equals(VISIT_CONTROLLERS);
   }
 
   private static boolean isOneTimePath() {
