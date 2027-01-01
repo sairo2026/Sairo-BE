@@ -24,7 +24,11 @@ BEGIN
             ('ix_visit_coordination_visit_cover', 'public.visit_coordination',
              'CREATE INDEX ix_visit_coordination_visit_cover ON public.visit_coordination USING btree (id) INCLUDE (office_id, status, customer_id)',
              'CREATE INDEX ix_visit_coordination_visit_cover ON public.visit_coordination (id) INCLUDE (office_id, status, customer_id)',
-             '방문 목록이 조율의 상태와 고객을 표를 읽지 않고 찾는 색인이다')
+             '방문 목록이 조율의 상태와 고객을 표를 읽지 않고 찾는 색인이다'),
+            ('ix_task_related_property', 'public.task',
+             'CREATE INDEX ix_task_related_property ON public.task USING btree (related_property_id) WHERE (related_property_id IS NOT NULL)',
+             'CREATE INDEX ix_task_related_property ON public.task (related_property_id) WHERE related_property_id IS NOT NULL',
+             '매물에 걸린 업무를 찾는 색인이다')
         ) AS v(name, relation, definition, statement, note)
     LOOP
         IF to_regclass('public.' || want.name) IS NULL THEN
