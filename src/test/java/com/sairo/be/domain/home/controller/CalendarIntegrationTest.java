@@ -594,4 +594,51 @@ class CalendarIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(items.get(0).get("id").longValue()).isEqualTo(own);
     assertThat(get("/api/calendar/days?" + RANGE, cookieOf(deputy)).get("days")).hasSize(1);
   }
+
+  @Test
+  void 달력의_업무에_재연락과_임장을_구분해_담고_다른_일정은_비운다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long property = createProperty(cookie, "임장 매물", categoryIdOf("APARTMENT"));
+    String task =
+        "{\"title\":\"%s\",\"assigneeMembershipId\":"
+            + owner.membership().getId()
+            + ",\"dueDate\":\"2027-01-05\",\"relatedPropertyId\":"
+            + property
+            + "%s}";
+    for (String[] row :
+        new String[][] {
+          {"재연락", ",\"taskKind\":\"RECONTACT\""},
+          {"임장", ",\"taskKind\":\"SITE_VISIT\""},
+          {"일반", ""}
+        }) {
+      mockMvc
+          .perform(jsonPostAs("/api/tasks", task.formatted(row[0], row[1]), cookie))
+          .andExpect(status().isCreated());
+    }
+    long customer = insertCustomer(owner.office().getId(), owner.membership().getId(), "달력 고객");
+    visit(owner, customer, property, "2027-01-05T01:00:00Z");
+
+    JsonNode items =
+        AuthFlowSupport.json(
+                mockMvc
+                    .perform(authedGet("/api/calendar/items?" + RANGE, cookie))
+                    .andExpect(status().isOk())
+                    .andReturn())
+            .get("items");
+
+    assertThat(items).hasSize(4);
+    for (JsonNode item : items) {
+      String expected =
+          switch (item.get("title").asString()) {
+            case "재연락" -> "RECONTACT";
+            case "임장" -> "SITE_VISIT";
+            default -> null;
+          };
+      assertThat(item.get("taskKind").isNull()).isEqualTo(expected == null);
+      if (expected != null) {
+        assertThat(item.get("taskKind").asString()).isEqualTo(expected);
+      }
+    }
+  }
 }

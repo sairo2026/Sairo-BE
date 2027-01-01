@@ -21,6 +21,7 @@ import com.sairo.be.global.support.InputRules;
 import com.sairo.be.global.support.ListSort;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.PageTotals;
+import com.sairo.be.global.support.SharedTaskVisibility;
 import com.sairo.be.global.support.SliceNavigation;
 import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.VersionedId;
@@ -86,7 +87,7 @@ public class CustomerQueryService {
     }
     var totals = PageTotals.resolve(result.total(), result.rows().size(), page.size(), offset);
     var rows = result.rows().subList(0, Math.min(result.rows().size(), page.size()));
-    return CappedPageResponse.of(listItems(officeId, rows), page.page(), page.size(), totals);
+    return CappedPageResponse.of(listItems(principal, rows), page.page(), page.size(), totals);
   }
 
   public CustomerListSliceResponse slice(
@@ -136,7 +137,7 @@ public class CustomerQueryService {
             CustomerReadRepository.ListRow::customerId,
             page.page());
     return new CustomerListSliceResponse(
-        listItems(officeId, result.rows()),
+        listItems(principal, result.rows()),
         page.page(),
         page.size(),
         result.hasNext(),
@@ -198,10 +199,12 @@ public class CustomerQueryService {
   }
 
   private List<CustomerListItemResponse> listItems(
-      long officeId, List<CustomerReadRepository.ListRow> rows) {
-    Map<Long, CustomerReadRepository.RoleFlags> roles =
-        readRepository.findRoles(
-            officeId, rows.stream().map(CustomerReadRepository.ListRow::customerId).toList());
+      StaffPrincipal principal, List<CustomerReadRepository.ListRow> rows) {
+    long officeId = principal.officeId();
+    List<Long> ids = rows.stream().map(CustomerReadRepository.ListRow::customerId).toList();
+    Map<Long, CustomerReadRepository.RoleFlags> roles = readRepository.findRoles(officeId, ids);
+    Map<Long, CustomerReadRepository.ContactDates> contacts =
+        readRepository.findContactDates(officeId, ids, SharedTaskVisibility.viewer(principal));
     return rows.stream()
         .map(
             row ->
@@ -215,7 +218,9 @@ public class CustomerQueryService {
                     TimeRules.toDisplayOffset(row.updatedAt()),
                     row.officeId(),
                     TimeRules.toDisplayOffset(row.createdAt()),
-                    row.version()))
+                    row.version(),
+                    TimeRules.toDisplayOffset(contacts.get(row.customerId()).lastContactAt()),
+                    contacts.get(row.customerId()).nextContactOn()))
         .toList();
   }
 

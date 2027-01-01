@@ -101,6 +101,8 @@ public class CustomerDetailAssembler {
                         new CustomerDetailResponse.TaskItem(
                             row.taskId(), row.title(), row.dueDate(), row.status()))
                 .toList();
+    CustomerReadRepository.ContactDates contact =
+        readRepository.findContactDates(customer.getOfficeId(), List.of(id), sharedViewer).get(id);
     String status = merged ? "MERGED" : customer.isArchived() ? "ARCHIVED" : "ACTIVE";
     return new CustomerDetailResponse(
         id,
@@ -131,7 +133,9 @@ public class CustomerDetailAssembler {
         visits,
         tasks,
         customer.getOfficeId(),
-        customer.getVersion());
+        customer.getVersion(),
+        TimeRules.toDisplayOffset(contact.lastContactAt()),
+        contact.nextContactOn());
   }
 
   public List<String> roles(Customer customer) {

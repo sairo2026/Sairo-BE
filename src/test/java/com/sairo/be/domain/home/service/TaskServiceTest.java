@@ -28,6 +28,7 @@ import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.MemberDisplayNames;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.PageQuery;
+import com.sairo.be.global.support.TaskKinds;
 import com.sairo.be.global.support.WorkAssignmentEvents;
 import java.time.Clock;
 import java.time.Instant;
@@ -63,6 +64,7 @@ class TaskServiceTest {
           officeLock,
           mock(WorkAssignmentEvents.class),
           mock(MemberDisplayNames.class),
+          new TaskKinds(false),
           Clock.fixed(NOW, ZoneOffset.UTC));
   private final StaffPrincipal deputy =
       new StaffPrincipal(1L, DEPUTY_MEMBER, OFFICE, "보조원", StaffRole.DEPUTY);
@@ -96,7 +98,9 @@ class TaskServiceTest {
         null,
         NOW,
         NOW,
-        1L);
+        1L,
+        null,
+        2);
   }
 
   private static JsonNode body(long assignee, String extra) {
