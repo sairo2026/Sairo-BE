@@ -877,6 +877,82 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 취소가_기다리는_동안_만든_일괄_활성화도_남은_초안을_바꾸지_않는다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    long batch = readyPropertyBatch(cookie, "P-1,고친초안,,,,,,", "P-2,그대로,,,,,,");
+    executeBatch(cookie, batch);
+    jdbcTemplate.update("UPDATE property SET address = '시험로 ' || id");
+    jdbcTemplate.update("UPDATE property SET version = version + 1 WHERE name = '고친초안'");
+    String body = activation("ITEMS") + "\"items\":[" + draftItems() + "]}}";
+    doNothing().when(runner).dispatch(anyLong());
+    try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+      Future<?> cancelled =
+          transactions.execute(
+              tx -> {
+                jdbcTemplate.queryForList("SELECT id FROM property ORDER BY id FOR UPDATE");
+                Future<?> started = pool.submit(() -> cancel(cookie, batch));
+                awaitWaiting(backend(), "%FROM property%FOR UPDATE%", 1);
+                try {
+                  pool.submit(
+                          () ->
+                              mockMvc
+                                  .perform(jsonPostAs("/api/bulk-jobs", body, cookie))
+                                  .andExpect(status().isCreated()))
+                      .get(20, TimeUnit.SECONDS);
+                } catch (Exception exception) {
+                  throw new IllegalStateException(exception);
+                }
+                return started;
+              });
+      cancelled.get(60, TimeUnit.SECONDS);
+    }
+    doCallRealMethod().when(runner).dispatch(anyLong());
+    long job = jdbcTemplate.queryForObject("SELECT id FROM bulk_job", Long.class);
+
+    runner.dispatch(job);
+
+    assertThat(jobState(job)).isEqualTo("COMPLETED 0 2 2");
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT name || ':' || registration_stage FROM property", String.class))
+        .containsExactly("고친초안:DRAFT");
+  }
+
+  @Test
+  void 대표가_직원을_바꾸는_동안_그_직원의_일괄_작업_재시도와_서로_기다리지_않는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie member = cookieOf(agent);
+    long job = queuedAssignment(member, agent.membership().getId(), properties(member, 1), 0);
+    jdbcTemplate.update(
+        "UPDATE bulk_job SET status = 'FAILED', failure_reason = 'INTERNAL_ERROR',"
+            + " finished_at = now() WHERE id = ?",
+        job);
+    try (ExecutorService pool = Executors.newSingleThreadExecutor()) {
+      Future<ResultActions> running =
+          transactions.execute(
+              tx -> {
+                officeLock.lockExclusive(owner.office().getId());
+                Future<ResultActions> started =
+                    pool.submit(
+                        () ->
+                            mockMvc.perform(
+                                jsonPostAs("/api/bulk-jobs/" + job + "/retry", "", member)));
+                int blocker = backend();
+                Awaitility.await()
+                    .atMost(Duration.ofSeconds(20))
+                    .until(() -> started.isDone() || waitingForLock(blocker, "%advisory%"));
+                assertThat(started.isDone()).isFalse();
+                jdbcTemplate.update(
+                    "UPDATE office_membership SET role = role WHERE id = ?",
+                    agent.membership().getId());
+                return started;
+              });
+      running.get(60, TimeUnit.SECONDS).andExpect(status().isOk());
+    }
+  }
+
+  @Test
   void 중복으로_본_고객이_그_사이_취소로_지워졌으면_건너뛰지_않고_저장한다() throws Exception {
     Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
     long earlier = readyCustomerBatch(cookie, "C-1,가람,,,");

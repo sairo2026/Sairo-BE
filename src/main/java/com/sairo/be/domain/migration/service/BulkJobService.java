@@ -31,6 +31,7 @@ import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.AfterCommit;
 import com.sairo.be.global.support.IdempotentRequests;
+import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.PageQuery;
 import com.sairo.be.global.support.VersionedId;
 import java.time.Clock;
@@ -65,6 +66,7 @@ public class BulkJobService {
   private final OfficeConsentRestriction consent;
   private final IdempotentRequests idempotentRequests;
   private final AdvisoryLock advisoryLock;
+  private final OfficeMembershipLock officeLock;
   private final ObjectMapper objectMapper;
   private final Clock clock;
   private final int maxItems;
@@ -81,6 +83,7 @@ public class BulkJobService {
       OfficeConsentRestriction consent,
       IdempotentRequests idempotentRequests,
       AdvisoryLock advisoryLock,
+      OfficeMembershipLock officeLock,
       ObjectMapper objectMapper,
       Clock clock,
       @Value("${sairo.bulk-job.max-items:50000}") int maxItems) {
@@ -95,6 +98,7 @@ public class BulkJobService {
     this.consent = consent;
     this.idempotentRequests = idempotentRequests;
     this.advisoryLock = advisoryLock;
+    this.officeLock = officeLock;
     this.objectMapper = objectMapper;
     this.clock = clock;
     this.maxItems = maxItems;
@@ -212,6 +216,7 @@ public class BulkJobService {
   @Transactional
   public BulkJobResponse retry(StaffPrincipal principal, long jobId) {
     long officeId = principal.officeId();
+    officeLock.lockShared(officeId);
     visible(principal, jobId);
     consent.requireWriteAllowed(officeId, CUSTOMER_DATA_SAVE);
     requireSlot(officeId);
