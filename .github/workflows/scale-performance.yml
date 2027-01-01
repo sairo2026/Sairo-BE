@@ -290,6 +290,20 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Stop a diagnostic early on a CPU that is not requested
+        if: ${{ !inputs.enforce_overlap_slo }}
+        env:
+          WANTED_CPUS: "8370C|9V74"
+        run: |
+          model="$(lscpu | sed -n 's/^Model name: *//p')"
+          mkdir -p publish
+          printf 'Model name: %s\n측정 대상 CPU %s\n' "$model" "$WANTED_CPUS" | tee publish/cpu-check.txt "$GITHUB_STEP_SUMMARY"
+          if ! grep -qE "$WANTED_CPUS" <<<"$model"; then
+            echo '측정하지 않음' | tee -a publish/cpu-check.txt "$GITHUB_STEP_SUMMARY"
+            echo "::error title=CPU 종류로 일찍 끝냄::측정하지 않음, $model"
+            exit 1
+          fi
+
       - name: Set up JDK 21
         uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
         with:
