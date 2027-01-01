@@ -2062,8 +2062,8 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
   }
 
   @ParameterizedTest
-  @CsvSource({"false,APPROVED", "false,PARTLY_CANCELLED", "true,PARTLY_CANCELLED"})
-  void 기록이_지워진_조회가_남은_승인을_알려_주면_버리지_않고_다시_조회해_보류한다(boolean held, LateAnswer late) {
+  @CsvSource({"false,APPROVED", "false,PARTLY_CANCELLED", "true,APPROVED", "true,PARTLY_CANCELLED"})
+  void 기록이_지워진_조회가_남은_승인을_알려_주면_다시_물은_결과를_몰라도_버리지_않고_보류한다(boolean held, LateAnswer late) {
     Due due = renewalDue();
     long invoiceId = heldAfterCrash(due);
     if (!held) {
@@ -2073,19 +2073,22 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     AtomicInteger inquiries = new AtomicInteger();
     doAnswer(
             invocation -> {
-              if (inquiries.incrementAndGet() == 1) {
-                jdbcTemplate.update(
-                    "DELETE FROM system_job_run WHERE job_name = 'billing-charge-inquiry'");
+              if (inquiries.incrementAndGet() > 1) {
+                return new PaymentResult(PaymentStatus.VERIFYING, null, null);
               }
+              forgetInquiries();
               return late.result;
             })
         .when(gateway)
         .inquire(any(), anyLong());
+    doReturn(new TransactionSnapshot(PaymentStatus.VERIFYING, null, null))
+        .when(gateway)
+        .lookup(any());
 
     chargeService.reconcileHeldOrders();
 
-    assertThat(inquiries).hasValue(2);
-    assertThat(openApprovals()).isEqualTo(1);
+    assertThat(openApprovalAmounts())
+        .containsExactly(late == LateAnswer.APPROVED ? Long.valueOf(39_900) : null);
     assertThat(unfinishedInquiries()).isZero();
     assertThat(errorOf(() -> chargeService.charge(invoiceId))).isNotNull();
     assertThat(gateway.charges()).isEmpty();
@@ -2123,7 +2126,94 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
   }
 
   @Test
-  void 오래_도는_일일_대사가_찾은_승인은_기록할_때까지_새_결제를_막는다() {
+  void 대사가_멈춘_지_십_분이_지나면_예정된_재시도가_미납_종료보다_먼저_결제한다() {
+    Due due = renewalDue();
+    long invoiceId = heldAfterCrash(due);
+    jobService.runReconciliation();
+    assertClosedByInquiry(due, invoiceId);
+    doThrow(new AssertionError("프로세스 중단")).doCallRealMethod().when(gateway).lookup(any());
+    LocalDate today = TimeRules.displayDate(Instant.now());
+    assertThatThrownBy(() -> dailyReconciliation.run(today)).isInstanceOf(AssertionError.class);
+    assertThat(unfinishedInquiries()).isEqualTo(1);
+    ageInquiries(Duration.ofMinutes(11));
+    makeRetryDue();
+
+    jobService.runRetries(Instant.now());
+    jobService.runDelinquency(daysFromNow(31));
+
+    assertThat(gateway.charges()).hasSize(1);
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("PAID");
+    assertThat(subscriptionStatus(due)).isEqualTo("ACTIVE");
+    assertThat(unfinishedInquiries()).isZero();
+  }
+
+  private void forgetInquiries() {
+    jdbcTemplate.update("DELETE FROM system_job_run WHERE job_name = 'billing-charge-inquiry'");
+  }
+
+  private void setReconciliationClock(Clock clock) {
+    ReflectionTestUtils.setField(dailyReconciliation, "clock", clock);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void 오래_도는_일일_대사가_찾은_승인은_기록할_때까지_다른_조회가_지우지_않고_새_결제를_막는다(boolean held) {
+    if (held) {
+      chargeService.chargeScheduledRenewal(invoice(renewalDue(), "UNBILLED"));
+    }
+    int sent = gateway.charges().size();
+    Due due = renewalDue();
+    long invoiceId = heldAfterCrash(due);
+    String order = orderOf(invoiceId);
+    if (!held) {
+      jobService.runReconciliation();
+      assertClosedByInquiry(due, invoiceId);
+    }
+    gateway.recordApproval(order, "late-payment-key", 39_900);
+    gateway.recordListedTransaction(order, "DONE", 39_900, Instant.now());
+    doReturn(LateAnswer.NOT_FOUND.result).when(gateway).inquire(any(), anyLong());
+    AtomicInteger lookups = new AtomicInteger();
+    AtomicReference<Long> expired = new AtomicReference<>();
+    AtomicReference<ErrorCode> refused = new AtomicReference<>();
+    doAnswer(
+            invocation -> {
+              if (lookups.incrementAndGet() == 1) {
+                ageInquiries(Duration.ofMinutes(11));
+                setReconciliationClock(Clock.offset(Clock.systemUTC(), Duration.ofMinutes(2)));
+              } else if (expired.get() == null) {
+                expired.set(
+                    count(
+                        "SELECT count(*) FROM system_job_run WHERE job_name ="
+                            + " 'billing-charge-inquiry'"
+                            + " AND started_at < now() - interval '10 minutes'"));
+                inAnotherWorker(
+                    () -> {
+                      chargeService.reconcileHeldOrders();
+                      refused.set(errorOf(() -> chargeService.charge(invoiceId)));
+                    });
+              }
+              return invocation.callRealMethod();
+            })
+        .when(gateway)
+        .lookup(any());
+
+    try {
+      assertThat(dailyReconciliation.run(TimeRules.displayDate(Instant.now()))).isTrue();
+    } finally {
+      setReconciliationClock(Clock.systemUTC());
+    }
+
+    assertThat(expired).hasValue(0L);
+    assertThat(refused)
+        .hasValue(held ? ErrorCode.PAYMENT_VERIFYING : ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
+    assertThat(gateway.charges()).hasSize(sent);
+    assertThat(invoiceStatus(invoiceId)).isEqualTo(held ? "VERIFYING" : "FAILED");
+    assertThat(openApprovalAmounts()).containsExactly(39_900L);
+    assertThat(unfinishedInquiries()).isZero();
+  }
+
+  @Test
+  void 일일_대사는_찾은_승인들의_조회_시각을_일_분에_한_번만_한꺼번에_새로_적는다() {
     Due due = renewalDue();
     long invoiceId = heldAfterCrash(due);
     String order = orderOf(invoiceId);
@@ -2132,32 +2222,101 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     gateway.recordApproval(order, "late-payment-key", 39_900);
     gateway.recordListedTransaction(order, "DONE", 39_900, Instant.now());
     AtomicInteger lookups = new AtomicInteger();
-    AtomicReference<Long> expired = new AtomicReference<>();
+    List<Long> aged = new CopyOnWriteArrayList<>();
     doAnswer(
             invocation -> {
-              if (lookups.incrementAndGet() == 1) {
-                ageInquiries(Duration.ofMinutes(11));
-              } else if (expired.get() == null) {
-                expired.set(
+              if (lookups.incrementAndGet() > 1) {
+                aged.add(
                     count(
                         "SELECT count(*) FROM system_job_run WHERE job_name ="
                             + " 'billing-charge-inquiry'"
-                            + " AND started_at < now() - interval '10 minutes'"));
+                            + " AND started_at < now() - interval '4 minutes'"));
+              }
+              ageInquiries(Duration.ofMinutes(5));
+              if (lookups.get() == 2) {
+                setReconciliationClock(Clock.offset(Clock.systemUTC(), Duration.ofMinutes(2)));
               }
               return invocation.callRealMethod();
             })
         .when(gateway)
         .lookup(any());
 
-    assertThat(dailyReconciliation.run(TimeRules.displayDate(Instant.now()))).isTrue();
+    try {
+      assertThat(dailyReconciliation.run(TimeRules.displayDate(Instant.now()))).isTrue();
+    } finally {
+      setReconciliationClock(Clock.systemUTC());
+    }
 
-    assertThat(expired).hasValue(0L);
+    assertThat(aged).containsExactly(1L, 0L);
     assertThat(openApprovalAmounts()).containsExactly(39_900L);
     assertThat(unfinishedInquiries()).isZero();
   }
 
   @Test
-  void 대사하는_사이_전액_취소로_닫힌_주문의_앞선_금액은_기록하지_않고_다음_대사에서_다시_조회한다() {
+  void 대사하는_사이_조회_기록이_지워지고_다시_물은_결과를_몰라도_처음_찾은_승인을_보류로_남긴다() {
+    Due due = renewalDue();
+    long invoiceId = heldAfterCrash(due);
+    String order = orderOf(invoiceId);
+    jobService.runReconciliation();
+    assertClosedByInquiry(due, invoiceId);
+    gateway.recordApproval(order, "late-payment-key", 39_900);
+    gateway.recordListedTransaction(order, "DONE", 39_900, Instant.now());
+    AtomicInteger lookups = new AtomicInteger();
+    doAnswer(
+            invocation -> {
+              if (lookups.incrementAndGet() == 1) {
+                return invocation.callRealMethod();
+              }
+              forgetInquiries();
+              return new TransactionSnapshot(PaymentStatus.VERIFYING, null, null);
+            })
+        .when(gateway)
+        .lookup(any());
+
+    dailyReconciliation.run(TimeRules.displayDate(Instant.now()));
+
+    assertThat(openApprovalAmounts()).containsExactly(39_900L);
+    assertThat(errorOf(() -> chargeService.charge(invoiceId))).isNotNull();
+    assertThat(gateway.charges()).isEmpty();
+  }
+
+  @ParameterizedTest
+  @CsvSource({"true,COMPLETED", "false,VERIFYING"})
+  void 취소_누계를_몰라도_본인_참조와_금액이_맞는_취소는_환불을_완료하고_아니면_확인_중으로_둔다(boolean ownReference, String expected) {
+    Due due = renewalDue();
+    jobService.runRenewals(Instant.now());
+    long invoiceId = onlyInvoice();
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("PAID");
+    String key = UUID.randomUUID().toString();
+    jdbcTemplate.update(
+        "INSERT INTO refund_request (office_id, invoice_id, reason_code, reason_event_type,"
+            + " reason_event_id, status, refund_amount, pg_idempotency_key, pg_requested_at)"
+            + " VALUES (?, ?, 'SERVICE_FAILURE', 'SERVICE_INCIDENT', 1, 'VERIFYING', 10000, ?, ?)",
+        due.officeId(),
+        invoiceId,
+        key,
+        Timestamp.from(Instant.now().minus(Duration.ofHours(2))));
+    long refundId = count("SELECT id FROM refund_request");
+    String reason =
+        RefundProcessingService.cancelReason(ownReference ? refundId : refundId + 1, key);
+    doReturn(
+            new TransactionSnapshot(
+                PaymentStatus.SUCCEEDED,
+                39_900L,
+                null,
+                List.of(new PaymentGateway.CancelRecord(10_000L, "cancel-1", reason))))
+        .when(gateway)
+        .lookup(any());
+
+    refunds.confirmVerifying(refundId);
+
+    assertThat(text("SELECT status FROM refund_request")).isEqualTo(expected);
+    assertThat(invoiceStatus(invoiceId)).isEqualTo(ownReference ? "PARTIALLY_REFUNDED" : "PAID");
+    assertThat(gateway.cancels()).isEmpty();
+  }
+
+  @Test
+  void 대사하는_사이_전액_취소로_닫힌_주문은_다시_물어_확인하고_앞선_금액을_기록하지_않는다() {
     Due due = renewalDue();
     long invoiceId = heldAfterCrash(due);
     String order = orderOf(invoiceId);
@@ -2167,13 +2326,12 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     gateway.recordListedTransaction(order, "PARTIAL_CANCELED", 39_900, Instant.now());
     Thread reconciling = Thread.currentThread();
     AtomicInteger lookups = new AtomicInteger();
-    AtomicBoolean partlyCancelled = new AtomicBoolean(true);
     doAnswer(
             invocation -> {
-              if (Thread.currentThread() != reconciling || !partlyCancelled.get()) {
+              if (Thread.currentThread() != reconciling || lookups.incrementAndGet() > 2) {
                 return invocation.callRealMethod();
               }
-              if (lookups.incrementAndGet() == 2) {
+              if (lookups.get() == 2) {
                 inAnotherWorker(
                     () -> {
                       gateway.recordCanceledApproval(order, 39_900);
@@ -2184,14 +2342,12 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
             })
         .when(gateway)
         .lookup(any());
-    LocalDate today = TimeRules.displayDate(Instant.now());
 
-    assertThat(dailyReconciliation.run(today)).isFalse();
-    assertThat(openApprovals()).isZero();
-    partlyCancelled.set(false);
-    assertThat(dailyReconciliation.run(today)).isTrue();
+    assertThat(dailyReconciliation.run(TimeRules.displayDate(Instant.now()))).isTrue();
 
+    assertThat(lookups).hasValueGreaterThan(2);
     assertThat(openApprovals()).isZero();
+    assertThat(unfinishedInquiries()).isZero();
     assertClosedByInquiry(due, invoiceId);
   }
 
@@ -2819,7 +2975,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
   }
 
   @Test
-  void 조회하다_꺼진_기록이_남으면_한_시간_안의_없음_응답으로는_닫지_않고_전액_취소가_확인되면_닫는다() {
+  void 조회하다_꺼진_기록이_남으면_십_분_안의_없음_응답으로는_닫지_않고_전액_취소가_확인되면_닫는다() {
     Due due = renewalDue();
     long invoiceId = heldAfterCrash(due);
     String order = orderOf(invoiceId);
@@ -2908,9 +3064,8 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     assertThat(gateway.charges()).isEmpty();
   }
 
-  @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void 승인_기록이_있거나_매일_대사가_진행_중이면_오래된_미완료_조회를_지우지_않는다(boolean approved) {
+  @Test
+  void 승인_기록이_있으면_오래된_미완료_조회를_지우지_않는다() {
     Due due = renewalDue();
     long invoiceId = heldAfterCrash(due);
     stopDuringNextInquiry();
@@ -2918,13 +3073,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     jdbcTemplate.update(
         "UPDATE system_job_run SET started_at = now() - interval '2 hours'"
             + " WHERE job_name = 'billing-charge-inquiry'");
-    if (approved) {
-      recordEntry(due, invoiceId, "PG_ONLY", 39_900L);
-    } else {
-      jdbcTemplate.update(
-          "INSERT INTO system_job_run (job_name, idempotency_key, status)"
-              + " VALUES ('billing-reconciliation', 'billing-reconciliation:running', 'RUNNING')");
-    }
+    recordEntry(due, invoiceId, "PG_ONLY", 39_900L);
 
     chargeService.reconcile(invoiceId);
 
@@ -2935,7 +3084,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
   }
 
   @Test
-  void 조회로_닫은_주문을_다시_조회하다_꺼져도_한_시간_뒤에는_새_결제를_보낼_수_있다() {
+  void 조회로_닫은_주문을_다시_조회하다_꺼져도_십_분_뒤에는_새_결제를_보낼_수_있다() {
     Due due = renewalDue();
     long invoiceId = heldAfterCrash(due);
     jobService.runReconciliation();
@@ -2946,7 +3095,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
         .isEqualTo(ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
 
     jdbcTemplate.update(
-        "UPDATE system_job_run SET started_at = now() - interval '2 hours'"
+        "UPDATE system_job_run SET started_at = now() - interval '11 minutes'"
             + " WHERE job_name = 'billing-charge-inquiry'");
     assertPaidByANewOrder(due, invoiceId);
   }

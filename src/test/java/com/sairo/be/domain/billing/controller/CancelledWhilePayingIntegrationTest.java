@@ -266,6 +266,35 @@ class CancelledWhilePayingIntegrationTest extends PaymentTestBase {
   }
 
   @Test
+  void 해지_뒤_찾은_승인을_반영하기_전에_다른_작업이_전액_취소로_닫으면_환불을_접수하지_않는다() {
+    Ready ready = releasedAfterCancellation();
+    String order = firstOrder();
+    paymentGateway.resolve(order, PaymentStatus.SUCCEEDED);
+    Thread finding = Thread.currentThread();
+    AtomicBoolean closed = new AtomicBoolean();
+    doAnswer(
+            call -> {
+              if (Thread.currentThread() == finding
+                  && !heldOrders.openEntryIds(order).isEmpty()
+                  && closed.compareAndSet(false, true)) {
+                paymentGateway.recordCanceledApproval(order, 39_900);
+                CompletableFuture.runAsync(charges::reconcileHeldOrders).join();
+              }
+              return call.callRealMethod();
+            })
+        .when(locks)
+        .lockForTransaction("billing:subscription:" + ready.subscriptionId());
+
+    charges.reconcileHeldOrders();
+
+    assertThat(closed).isTrue();
+    assertThat(heldOrders.all()).isEmpty();
+    assertThat(invoice(ready)).containsEntry("status", "CANCELLED");
+    assertThat(status(ready)).isEqualTo("ENDED");
+    assertThat(count("refund_request")).isZero();
+  }
+
+  @Test
   void 환불_접수를_저장하지_못하면_승인을_보류로_남기고_다음_점검에서_한_번만_접수한다() {
     Ready ready = releasedAfterCancellation();
     paymentGateway.resolve(firstOrder(), PaymentStatus.SUCCEEDED);
