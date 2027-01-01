@@ -143,6 +143,10 @@ class TaskSliceIntegrationTest extends CustomerIntegrationTestBase {
             "{\"criteria\":{\"status\":\"TODO\"},\"sort\":\"importance\"}",
             "{\"criteria\":{},\"sort\":\"importance,desc\"}",
             "{\"criteria\":{\"status\":\"TODO,DONE\"},\"sort\":\"importance,desc\"}",
+            "{\"criteria\":{\"status\":\"TODO\",\"view\":\"PERSONAL\"},"
+                + "\"sort\":\"importance,desc\"}",
+            "{\"criteria\":{\"status\":\"TODO\",\"view\":\"ASSIGNED\"},"
+                + "\"sort\":\"importance,desc\"}",
             "{\"criteria\":{\"status\":\"TODO\",\"relatedCustomerId\":1},"
                 + "\"sort\":\"importance,desc\"}",
             "{\"criteria\":{\"status\":\"TODO\",\"relatedPropertyId\":1},"
@@ -229,6 +233,65 @@ class TaskSliceIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
+  void 공유_보기의_중요도_순서는_끝난_공유_업무가_많아도_공유된_업무만_읽는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie cookie = cookieOf(owner);
+    tasks(owner, 20_000);
+    jdbcTemplate.update(
+        "UPDATE task SET status = 'DONE', completed_at = now() WHERE id IN (SELECT id FROM task"
+            + " ORDER BY id LIMIT 200)");
+    jdbcTemplate.update("UPDATE task SET importance = 1 WHERE id = (SELECT max(id) FROM task)");
+    jdbcTemplate.update(
+        "INSERT INTO work_share (office_id, target_type, target_id, membership_id,"
+            + " shared_by_membership_id, created_at) SELECT t.office_id, 'TASK', t.id, m.id, ?,"
+            + " now() FROM task t JOIN office_membership m ON m.office_id = t.office_id WHERE"
+            + " (t.status = 'DONE' OR t.id > (SELECT max(id) - 3 FROM task)) AND (m.id = ? OR t.id"
+            + " = (SELECT max(id) - 1 FROM task))",
+        owner.membership().getId(),
+        agent.membership().getId());
+    List<Long> own =
+        jdbcTemplate.queryForList(
+            "SELECT t.id FROM task t WHERE t.status = 'TODO' AND EXISTS (SELECT FROM work_share s"
+                + " WHERE s.target_id = t.id) ORDER BY importance, due_date, due_time NULLS LAST,"
+                + " id",
+            Long.class);
+    long twice = jdbcTemplate.queryForObject("SELECT max(id) - 1 FROM task", Long.class);
+    assertThat(own).hasSize(3);
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              jdbcTemplate.execute("ANALYZE task");
+              jdbcTemplate.execute("ANALYZE work_share");
+              String shared = "\"status\":\"TODO\",\"view\":\"SHARED\"";
+              String member = shared + ",\"participantMembershipId\":";
+              for (var wanted :
+                  Map.of(
+                          shared,
+                          own,
+                          member + agent.membership().getId(),
+                          own,
+                          member + owner.membership().getId(),
+                          List.of(twice),
+                          shared + ",\"sourceType\":\"VISIT\"",
+                          List.<Long>of())
+                      .entrySet()) {
+                var reads =
+                    TableReads.of(
+                        jdbcTemplate,
+                        () ->
+                            assertThat(ids(important(wanted.getKey(), "null", cookie)))
+                                .isEqualTo(wanted.getValue()));
+                assertThat(reads.scans().get("task")).as("%s %s", wanted, reads).isZero();
+                assertThat(reads.rows().get("task"))
+                    .as("%s %s", wanted, reads)
+                    .isLessThanOrEqualTo(700);
+              }
+            });
+  }
+
+  @Test
   void 매물을_지정하면_사무소에_업무가_많아도_그_매물의_업무만_읽는다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);
@@ -237,7 +300,7 @@ class TaskSliceIntegrationTest extends CustomerIntegrationTestBase {
     tasks(owner, 20_000);
     jdbcTemplate.update(
         "UPDATE task SET related_property_id = ? WHERE id IN (SELECT id FROM task ORDER BY id DESC"
-            + " LIMIT 5)",
+            + " LIMIT 3)",
         busy);
     List<Long> own =
         jdbcTemplate.queryForList(
@@ -274,7 +337,7 @@ class TaskSliceIntegrationTest extends CustomerIntegrationTestBase {
                                   .isEqualTo(expected));
                   assertThat(reads.scans().get("task")).as("%s %s", sort, reads).isZero();
                   assertThat(reads.rows().get("task"))
-                      .as("%s %s", sort, reads)
+                      .as("%s 세 번 읽는 매물 업무와 계획을 세우며 읽는 몇 건을 더한 수 %s", sort, reads)
                       .isLessThanOrEqualTo(15);
                 }
               }

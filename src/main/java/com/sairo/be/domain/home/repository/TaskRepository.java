@@ -301,9 +301,10 @@ public class TaskRepository {
   public List<TaskListRow> slice(
       ListFilter filter, DueRange due, SliceOrder order, DuePosition after, int limit) {
     if (order != SliceOrder.IMPORTANCE) {
-      return dueSlice(filter, due, order == SliceOrder.DUE_DESC, after, "", limit);
+      return dueSlice(filter, due, order == SliceOrder.DUE_DESC, after, where(filter), limit);
     }
     String open = filter.statuses().equals(Set.of("TODO")) ? " AND t.status = 'TODO'" : "";
+    String where = where(filter, "SHARED".equals(filter.view()) ? sharedFirst(filter) : null);
     List<TaskListRow> found = new ArrayList<>();
     int first = after == null ? MOST_IMPORTANT : after.importance();
     for (int level = first; level <= LEAST_IMPORTANT && found.size() < limit; level++) {
@@ -313,7 +314,7 @@ public class TaskRepository {
               due,
               false,
               after != null && level == first ? after : null,
-              open + " AND t.importance = " + level,
+              where + open + " AND t.importance = " + level,
               limit - found.size()));
     }
     return found;
@@ -327,20 +328,20 @@ public class TaskRepository {
       String condition,
       int limit) {
     Map<String, Object> params = filterParams(filter);
-    StringBuilder extra = new StringBuilder(condition);
+    StringBuilder where = new StringBuilder(condition);
     if (due.from() != null) {
       params.put("dueFrom", due.from());
-      extra.append(" AND t.due_date >= :dueFrom");
+      where.append(" AND t.due_date >= :dueFrom");
     }
     if (due.to() != null) {
       params.put("dueTo", due.to());
-      extra.append(" AND t.due_date <= :dueTo");
+      where.append(" AND t.due_date <= :dueTo");
     }
     if (after != null) {
       params.put("afterDate", after.dueDate());
       params.put("afterSecond", after.second());
       params.put("afterId", after.id());
-      extra
+      where
           .append(" AND t.due_date ")
           .append(descending ? "<=" : ">=")
           .append(" :afterDate AND (t.due_date, coalesce(extract(epoch FROM t.due_time), ")
@@ -350,7 +351,7 @@ public class TaskRepository {
           .append(" (CAST(:afterDate AS date), :afterSecond, :afterId)");
     }
     return rows(
-        filter, params, where(filter) + extra, descending ? DUE_ORDER_DESC : DUE_ORDER, limit, 0);
+        filter, params, where.toString(), descending ? DUE_ORDER_DESC : DUE_ORDER, limit, 0);
   }
 
   public List<TaskListRow> list(ListFilter filter, int limit, long offset) {
@@ -508,6 +509,10 @@ public class TaskRepository {
   }
 
   private static String where(ListFilter filter) {
+    return where(filter, null);
+  }
+
+  private static String where(ListFilter filter, String view) {
     StringBuilder where = new StringBuilder(" WHERE t.office_id = :office");
     if (filter.assigneeMembershipId() != null) {
       where.append(" AND t.assignee_membership_id = :assignee");
@@ -533,7 +538,7 @@ public class TaskRepository {
               + " :keyword ESCAPE '\\')");
     }
     where.append(SharedTaskScope.condition(filter.sharedViewer()));
-    where.append(viewCondition(filter));
+    where.append(view == null ? viewCondition(filter) : view);
     return where.toString();
   }
 
@@ -546,6 +551,13 @@ public class TaskRepository {
           + " t.office_id AND x.target_type = 'TASK' AND x.target_id = t.id AND x.action IN "
           + WorkAssignmentEvents.ASSIGNMENT_ACTIONS
           + " ORDER BY x.id DESC LIMIT 1) IS TRUE";
+
+  private static String sharedFirst(ListFilter filter) {
+    return " AND t.id = ANY (ARRAY(SELECT s.target_id FROM work_share s WHERE s.office_id ="
+        + " :office AND s.target_type = 'TASK'"
+        + (filter.participantMembershipId() == null ? "" : " AND s.membership_id = :participant")
+        + "))";
+  }
 
   private static String viewCondition(ListFilter filter) {
     if (filter.view() == null) {
