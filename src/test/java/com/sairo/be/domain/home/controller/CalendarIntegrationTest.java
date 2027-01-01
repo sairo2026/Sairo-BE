@@ -718,12 +718,12 @@ class CalendarIntegrationTest extends CustomerIntegrationTestBase {
           .isEmpty();
     }
     JsonNode first =
-        get("/api/calendar/items?" + RANGE + "&includeDone=true&size=26", cookieOf(deputy));
+        get("/api/calendar/items?" + RANGE + "&includeDone=true&size=25", cookieOf(deputy));
     JsonNode second =
         get(
             "/api/calendar/items?"
                 + RANGE
-                + "&includeDone=true&size=26&cursor="
+                + "&includeDone=true&size=25&cursor="
                 + first.get("nextCursor").asString(),
             cookieOf(deputy));
     List<Long> seen = new ArrayList<>();

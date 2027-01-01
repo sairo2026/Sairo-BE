@@ -12,6 +12,7 @@ import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.CustomerIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
@@ -46,7 +47,7 @@ class CustomerMergeIntegrationTest extends CustomerIntegrationTestBase {
     long otherMembership = other.membership().getId();
     long foreign = createCustomer(cookieOf(other), "별도 사무소 고객", null, otherMembership);
     long localConsultation = consult(local, membership, "FIRST_INQUIRY");
-    consult(foreign, otherMembership, "FIRST_INQUIRY");
+    long foreignConsultation = consult(foreign, otherMembership, "FIRST_INQUIRY");
     mockMvc
         .perform(jsonPostAs(URL, mergeBody(root, local, 1, ""), cookie).header("If-Match", "1"))
         .andExpect(status().isOk());
@@ -67,10 +68,31 @@ class CustomerMergeIntegrationTest extends CustomerIntegrationTestBase {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.items.length()").value(1))
         .andExpect(jsonPath("$.items[0].consultationId").value(localConsultation));
+    String detail =
+        mockMvc
+            .perform(authedGet("/api/customers/" + foreign, cookieOf(other)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.customerId").value(foreign))
+            .andExpect(jsonPath("$.officeId").value(other.office().getId()))
+            .andExpect(jsonPath("$.status").value("ACTIVE"))
+            .andExpect(jsonPath("$.mergedIntoCustomerId").isEmpty())
+            .andExpect(jsonPath("$.deletable").value(false))
+            .andExpect(jsonPath("$.consultations.length()").value(1))
+            .andExpect(jsonPath("$.consultations[0].consultationId").value(foreignConsultation))
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    assertThat(detail).contains("별도 사무소 고객").doesNotContain("대표 고객", "같은 사무소 고객");
     mockMvc
-        .perform(authedGet("/api/customers/" + foreign, cookieOf(other)))
-        .andExpect(status().isInternalServerError())
-        .andExpect(jsonPath("$.mergedIntoCustomerId").doesNotExist());
+        .perform(authedGet("/api/customers/" + foreign + "/consultations", cookieOf(other)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(1))
+        .andExpect(jsonPath("$.items[0].consultationId").value(foreignConsultation));
+    for (long hidden : List.of(root, local)) {
+      mockMvc
+          .perform(authedGet("/api/customers/" + hidden, cookieOf(other)))
+          .andExpect(status().isNotFound());
+    }
   }
 
   @Test
