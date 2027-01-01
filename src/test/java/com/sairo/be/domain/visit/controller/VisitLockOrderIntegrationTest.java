@@ -299,6 +299,34 @@ class VisitLockOrderIntegrationTest extends VisitOutcomeTestBase {
   }
 
   @Test
+  void 고객_응답도_조율을_정한_시간_안에_얻지_못하면_아무것도_바꾸지_않고_충돌로_응답한다() throws Exception {
+    RequestFixture f = requestFixture();
+    String token = reissueCustomerToken(f.cookie(), f.coordinationId());
+    long slots = count("SELECT count(*) FROM visit_customer_time_slot");
+
+    assertError(
+        probe.holding(
+            () -> probe.lockRow(COORDINATION, f.coordinationId()),
+            () ->
+                mockMvc.perform(
+                    jsonPostAs(
+                        "/api/public/customer-visit-links/" + token + "/available-times",
+                        "{\"timeSlots\":[{\"startsAt\":\""
+                            + visitDay()
+                            + "T11:00:00+09:00\",\"endsAt\":\""
+                            + visitDay()
+                            + "T12:00:00+09:00\"}],\"acknowledgedNoticeVersion\":\""
+                            + NOTICE_VERSION
+                            + "\","
+                            + CONSENT_FIELD
+                            + "}",
+                        null))),
+        ErrorCode.VERSION_CONFLICT);
+
+    assertThat(count("SELECT count(*) FROM visit_customer_time_slot")).isEqualTo(slots);
+  }
+
+  @Test
   void 병합과_매물_보관도_잠금을_정한_시간_안에_얻지_못하면_충돌로_응답한다() throws Exception {
     RequestFixture f = requestFixture();
     long office = f.owner().office().getId();

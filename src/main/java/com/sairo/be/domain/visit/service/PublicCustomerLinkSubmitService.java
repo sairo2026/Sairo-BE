@@ -23,6 +23,7 @@ import java.time.OffsetDateTime;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -46,6 +47,7 @@ public class PublicCustomerLinkSubmitService {
 
   private final PublicLinkResolver resolver;
   private final VisitCoordinationRepository coordinationRepository;
+  private final VisitScheduleLocks locks;
   private final VisitCustomerLinkRepository linkRepository;
   private final VisitCustomerTimeSlotRepository slotRepository;
   private final CoordinationStatusService statusService;
@@ -57,6 +59,7 @@ public class PublicCustomerLinkSubmitService {
   public PublicCustomerLinkSubmitService(
       PublicLinkResolver resolver,
       VisitCoordinationRepository coordinationRepository,
+      VisitScheduleLocks locks,
       VisitCustomerLinkRepository linkRepository,
       VisitCustomerTimeSlotRepository slotRepository,
       CoordinationStatusService statusService,
@@ -66,6 +69,7 @@ public class PublicCustomerLinkSubmitService {
       EntityManager entityManager) {
     this.resolver = resolver;
     this.coordinationRepository = coordinationRepository;
+    this.locks = locks;
     this.linkRepository = linkRepository;
     this.slotRepository = slotRepository;
     this.statusService = statusService;
@@ -100,6 +104,7 @@ public class PublicCustomerLinkSubmitService {
         linkRepository
             .findCoordinationIdByLinkId(linkId)
             .orElseThrow(() -> new BusinessException(ErrorCode.PUBLIC_LINK_NOT_FOUND));
+    locks.offices(List.of(coordinationId));
     VisitCoordination coordination =
         coordinationRepository
             .findForUpdateById(coordinationId)
