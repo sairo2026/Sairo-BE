@@ -1,12 +1,16 @@
 package com.sairo.be.domain.property.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.atMost;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -15,8 +19,8 @@ import com.sairo.be.domain.migration.repository.ImportUploadRepository;
 import com.sairo.be.domain.migration.service.ImportUploadScheduler;
 import com.sairo.be.domain.migration.service.ImportUploadSplitter;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
-import com.sairo.be.domain.property.repository.PropertyPhotoDeletionRepository;
 import com.sairo.be.global.port.stub.InMemoryObjectStorage;
+import com.sairo.be.global.support.PendingFiles;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.PropertyIntegrationTestBase;
 import com.sairo.be.support.fixture.TestData;
@@ -32,6 +36,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 @IntegrationTest
@@ -40,7 +45,7 @@ class PropertyPhotoDeletionIntegrationTest extends PropertyIntegrationTestBase {
   private static final byte[] FILE = {1};
 
   @MockitoSpyBean private InMemoryObjectStorage storage;
-  @Autowired private PropertyPhotoDeletionRepository deletions;
+  @Autowired private PendingFiles deletions;
   @Autowired private ImportUploadRepository uploads;
   @Autowired private ImportUploadSplitter splitter;
 
@@ -174,6 +179,59 @@ class PropertyPhotoDeletionIntegrationTest extends PropertyIntegrationTestBase {
     assertThat(storage.find(key(1, 1))).isPresent();
     assertThat(storage.find(key(1, 2))).isEmpty();
     assertThat(pending()).isZero();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"%s", "s3://private-bucket/%s", "/%S"})
+  void 사진을_지울_때도_계약서_사본이_쓰는_파일은_지우지_않는다(String form) throws Exception {
+    upload();
+    upload();
+    List<String> keys = photoKeys();
+    contractCopy(form.formatted(keys.getFirst()));
+
+    for (long photo : photoIds()) {
+      deletePhoto(photo);
+    }
+
+    assertThat(photoIds()).isEmpty();
+    assertThat(storage.find(keys.get(0))).isPresent();
+    assertThat(storage.find(keys.get(1))).isEmpty();
+    assertThat(pending()).isZero();
+  }
+
+  @Test
+  void 계속_지우지_못하는_파일은_간격을_늘려_열_번까지만_시도하고_사람이_보게_남긴다() {
+    doThrow(new IllegalStateException("DELETE failed")).when(storage).delete(anyString());
+    enqueue(1, key(1, 1));
+    runBatch();
+    assertThat(attempts()).isOne();
+    assertThat(delayed("50 minutes", "70 minutes")).isTrue();
+
+    for (int attempt = 2; attempt <= 12; attempt++) {
+      jdbcTemplate.update("UPDATE deletion_pending_object SET next_attempt_at = now()");
+      runBatch();
+      if (attempt == 9) {
+        assertThat(delayed("23 hours", "25 hours")).isTrue();
+      }
+    }
+
+    verify(storage, times(PendingFiles.MAX_ATTEMPTS)).delete(key(1, 1));
+    assertThat(attempts()).isEqualTo(PendingFiles.MAX_ATTEMPTS);
+    assertThat(pending()).isOne();
+  }
+
+  private int attempts() {
+    return jdbcTemplate.queryForObject(
+        "SELECT attempt_count FROM deletion_pending_object", Integer.class);
+  }
+
+  private boolean delayed(String least, String most) {
+    return jdbcTemplate.queryForObject(
+        "SELECT next_attempt_at BETWEEN now() + ?::interval AND now() + ?::interval"
+            + " FROM deletion_pending_object",
+        Boolean.class,
+        least,
+        most);
   }
 
   @Test
@@ -349,5 +407,60 @@ class PropertyPhotoDeletionIntegrationTest extends PropertyIntegrationTestBase {
     assertThat(
             jdbcTemplate.queryForObject("SELECT count(*) FROM import_upload_part", Integer.class))
         .isEqualTo(20);
+  }
+
+  private long cancelledUpload(String... keys) {
+    long upload =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO import_upload (kind, subject_id, user_id, file_name, file_size,"
+                + " file_sha256, part_bytes, part_count, status, created_at, updated_at) VALUES"
+                + " ('PROPERTY_PHOTO', ?, ?, 'file.jpg', ?, ?, 1, ?, 'CANCELLED', now(), now()"
+                + " - interval '1 hour') RETURNING id",
+            Long.class,
+            propertyId,
+            owner.principal().userId(),
+            keys.length,
+            "a".repeat(64),
+            keys.length);
+    for (int part = 0; part < keys.length; part++) {
+      storage.put(keys[part], FILE, "application/octet-stream");
+      jdbcTemplate.update(
+          "INSERT INTO import_upload_part (upload_id, part_no, object_key, part_sha256, created_at)"
+              + " VALUES (?, ?, ?, ?, now())",
+          upload,
+          part,
+          keys[part],
+          "a".repeat(64));
+    }
+    return upload;
+  }
+
+  @Test
+  void 첫_조각을_계속_지우지_못해도_같은_올리기의_뒤_조각은_지운다() {
+    doThrow(new IllegalStateException("DELETE failed")).when(storage).delete("broken/0");
+    cancelledUpload("broken/0", "kept/1", "kept/2");
+
+    new ImportUploadScheduler(uploads, splitter, Clock.systemUTC()).purge();
+
+    assertThat(storage.find("kept/1")).isEmpty();
+    assertThat(storage.find("kept/2")).isEmpty();
+    assertThat(jdbcTemplate.queryForList("SELECT object_key FROM import_upload_part", String.class))
+        .containsExactly("broken/0");
+  }
+
+  @Test
+  void 정리를_미루는_기록까지_실패해도_다음_올리기의_조각을_지운다() {
+    doThrow(new IllegalStateException("DELETE failed")).when(storage).delete("broken/0");
+    cancelledUpload("broken/0");
+    cancelledUpload("kept/0");
+    ImportUploadRepository locked = mock(ImportUploadRepository.class, delegatesTo(uploads));
+    doThrow(new CannotAcquireLockException("lock timeout"))
+        .when(locked)
+        .postponeCleanup(anyLong(), any());
+
+    new ImportUploadScheduler(locked, splitter, Clock.systemUTC()).purge();
+
+    verify(locked).postponeCleanup(anyLong(), any());
+    assertThat(storage.find("kept/0")).isEmpty();
   }
 }

@@ -15,10 +15,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sairo.be.domain.migration.repository.ImportUploadRepository;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
-import com.sairo.be.domain.property.repository.PropertyPhotoDeletionRepository;
 import com.sairo.be.domain.property.service.PropertyPhotoDeletionScheduler;
 import com.sairo.be.global.security.StepUpState;
 import com.sairo.be.global.support.HmacSupport;
+import com.sairo.be.global.support.PendingFileCleaner;
+import com.sairo.be.global.support.PendingFiles;
+import com.sairo.be.global.support.PendingFiles.PendingFile;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
@@ -83,7 +85,7 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
   @Autowired private ImportUploadRepository uploads;
   @Autowired private ImportUploadSplitter splitter;
   @Autowired private BulkJobPurger purger;
-  @Autowired private PropertyPhotoDeletionRepository photos;
+  @Autowired private PendingFiles photos;
   @Autowired private ExportGenerationService exports;
   @Autowired private ExportScheduleRunner scheduleRunner;
 
@@ -236,6 +238,8 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
             List.of("145", "import_upload", "import_upload_kind_check", "kind <> 'OTHER'"),
             List.of("145", "import_upload", "ck_import_upload_owner", "kind <> 'OTHER'"),
             List.of("146", "work_edit_event", "work_edit_event_target_type_check", "true"),
+            List.of(
+                "166", "import_upload", "import_upload_kind_check", "kind IN ('PROPERTY_PHOTO')"),
             List.of("146", "work_edit_event", "work_edit_event_target_id_check", "true"),
             List.of("146", "work_edit_event", "work_edit_event_version_check", "true"),
             List.of("146", "work_edit_event", "ck_work_edit_fields", "true"),
@@ -306,6 +310,41 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
           .as(name)
           .isFalse();
     }
+  }
+
+  @Test
+  void 사진_나눠_올리기_검증은_기본값과_확인_함수의_내용과_권한이_다르면_거부한다() throws Exception {
+    String used = "public.sairo_stored_file_in_use(text)";
+    for (String change :
+        List.of(
+            "ALTER TABLE public.import_upload ALTER COLUMN kind DROP DEFAULT",
+            "ALTER TABLE public.deletion_pending_object ALTER COLUMN attempt_count SET DEFAULT 1",
+            "GRANT EXECUTE ON FUNCTION " + used + " TO PUBLIC",
+            "REVOKE EXECUTE ON FUNCTION " + used + " FROM " + MEMBER,
+            "ALTER FUNCTION " + used + " SECURITY INVOKER",
+            "CREATE OR REPLACE FUNCTION public.sairo_stored_file_in_use(p_key text)"
+                + " RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER"
+                + " SET search_path = pg_catalog, pg_temp AS $$ SELECT false $$")) {
+      assertThat(verifiedAfter(166, change)).as(change).isFalse();
+    }
+  }
+
+  @Test
+  void 나눠_올리기_종류의_검증은_사진을_더하기_전과_뒤에_모두_통과하고_기본값이_없으면_모두_거부한다() throws Exception {
+    String before =
+        "DELETE FROM public.flyway_schema_history WHERE version = '166';"
+            + " ALTER TABLE public.import_upload DROP CONSTRAINT import_upload_kind_check,"
+            + " ADD CONSTRAINT import_upload_kind_check CHECK"
+            + " (kind IN ('IMPORT', 'CONTRACT_DOCUMENT', 'REGISTRATION_EVIDENCE'));";
+    String withoutDefault = "ALTER TABLE public.import_upload ALTER COLUMN kind DROP DEFAULT";
+
+    assertThat(verifiedAfter(145, before)).as("V166 전").isTrue();
+    assertThat(verifiedAfter(145, "SELECT 1")).as("V166 뒤").isTrue();
+    assertThat(verifiedAfter(145, before + withoutDefault)).as("V166 전 기본값 없음").isFalse();
+    assertThat(verifiedAfter(145, withoutDefault)).as("V166 뒤 기본값 없음").isFalse();
+    assertThat(verifiedAfter(145, "DELETE FROM public.flyway_schema_history WHERE version = '166'"))
+        .as("V166 전인데 사진 종류가 있음")
+        .isFalse();
   }
 
   private boolean verifiedAfter(int version, String change) throws Exception {
@@ -770,6 +809,41 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     as(OPERATOR, () -> new PropertyPhotoDeletionScheduler(photos, objectStorage).deletePending());
 
     assertThat(objectStorage.find(key)).isEmpty();
+    assertThat(count("deletion_pending_object WHERE target_type = 'PROPERTY_PHOTO'")).isZero();
+  }
+
+  @Test
+  void 회원_서버_권한으로_사진을_지워도_읽을_수_없는_계약서_사본의_파일은_남긴다() throws Exception {
+    String shared = "properties/1/00000000-0000-0000-0000-000000000001.jpg";
+    String unused = "properties/1/00000000-0000-0000-0000-000000000002.jpg";
+    jdbcTemplate.update(
+        "WITH integration AS (INSERT INTO integration_config (environment, provider, function_code,"
+            + " secret_reference_id, masked_connection, retention_policy, contract_status,"
+            + " consent_status) VALUES ('TEST', 'mail-provider', 'MAIL', 'secret-ref', 'm***',"
+            + " '30일', 'PENDING', 'NOT_REQUIRED') RETURNING id), uploader AS (INSERT INTO"
+            + " operator_account (kakao_provider_key, name, status, mfa_enabled,"
+            + " totp_secret_encrypted) VALUES ('photo-op', '운영자', 'ACTIVE', true, 'x')"
+            + " RETURNING id) INSERT INTO legal_provider_contract_copy (integration_id,"
+            + " document_kind, version_label, storage_key, content_sha256, uploaded_by_operator_id)"
+            + " SELECT integration.id, 'SERVICE_CONTRACT', 'v1', ?, ?, uploader.id"
+            + " FROM integration, uploader",
+        shared,
+        "a".repeat(64));
+    List<PendingFile> deleted = new ArrayList<>();
+    for (String key : List.of(shared, unused)) {
+      objectStorage.put(key, new byte[] {1}, "image/jpeg");
+      deleted.add(new PendingFile(PendingFiles.Kind.PROPERTY_PHOTO, 1, key));
+    }
+
+    as(
+        MEMBER,
+        () -> {
+          deleted.forEach(photos::enqueue);
+          new PendingFileCleaner(photos, objectStorage).deleteAfterCommit(deleted);
+        });
+
+    assertThat(objectStorage.find(shared)).isPresent();
+    assertThat(objectStorage.find(unused)).isEmpty();
     assertThat(count("deletion_pending_object WHERE target_type = 'PROPERTY_PHOTO'")).isZero();
   }
 

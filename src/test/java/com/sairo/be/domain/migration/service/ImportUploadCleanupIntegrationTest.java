@@ -5,6 +5,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.sairo.be.domain.migration.repository.ImportUploadRepository;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
+import com.sairo.be.global.port.stub.InMemoryObjectStorage;
+import com.sairo.be.global.support.PendingFileCleaner;
+import com.sairo.be.global.support.PendingFiles;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.PropertyIntegrationTestBase;
 import java.time.Clock;
@@ -17,12 +20,15 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
 class ImportUploadCleanupIntegrationTest extends PropertyIntegrationTestBase {
 
   @Autowired private ImportUploadRepository uploads;
   @Autowired private ImportUploadSplitter splitter;
+  @Autowired private PendingFiles pendingFiles;
+  @Autowired private TransactionTemplate transaction;
 
   private List<Integer> leftover() {
     return jdbcTemplate.queryForList(
@@ -127,5 +133,34 @@ class ImportUploadCleanupIntegrationTest extends PropertyIntegrationTestBase {
     new ImportUploadScheduler(uploads, splitter, Clock.systemUTC()).purge();
     assertThat(leftover()).isEmpty();
     assertThat(objectStorage.find("cleanup/2")).isEmpty();
+  }
+
+  @Test
+  void 등록에서_밀린_조각을_지우지_못해도_기록이_남아_정리_작업이_지운다() {
+    String key = "properties/1/uploads/1/00000000-0000-0000-0000-000000000001";
+    var broken =
+        new InMemoryObjectStorage() {
+          @Override
+          public void put(String stored, byte[] content, String contentType) {
+            objectStorage.put(stored, content, contentType);
+          }
+
+          @Override
+          public void delete(String stored) {
+            throw new IllegalStateException("DELETE failed");
+          }
+        };
+
+    new PendingFileCleaner(pendingFiles, broken)
+        .storeUploadPart(1, key, new byte[] {1}, transaction, () -> false);
+
+    assertThat(objectStorage.find(key)).isPresent();
+    new ImportUploadScheduler(uploads, splitter, Clock.systemUTC()).purge();
+    assertThat(objectStorage.find(key)).isEmpty();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM deletion_pending_object WHERE target_type = 'UPLOAD_PART'",
+                Integer.class))
+        .isZero();
   }
 }

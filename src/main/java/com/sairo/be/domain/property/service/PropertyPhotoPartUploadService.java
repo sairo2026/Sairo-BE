@@ -10,7 +10,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.util.Set;
-import java.util.concurrent.Semaphore;
 import java.util.function.Supplier;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -25,24 +24,24 @@ public class PropertyPhotoPartUploadService {
   private static final String COMPLETED = "COMPLETED";
   private static final Set<ErrorCode> SETTLED =
       Set.of(ErrorCode.INVALID_TRANSITION, ErrorCode.INVALID_REQUEST);
-  private static final int MAX_ASSEMBLING = 2;
-  private static final int RETRY_SECONDS = 2;
 
   private final PartUploads uploads;
   private final PropertyPhotoService photos;
   private final IdempotentRequests idempotency;
   private final ObjectMapper mapper;
-  private final Semaphore assembling = new Semaphore(MAX_ASSEMBLING);
+  private final PhotoCompletionSlots completions;
 
   public PropertyPhotoPartUploadService(
       PartUploads uploads,
       PropertyPhotoService photos,
       IdempotentRequests idempotency,
-      ObjectMapper mapper) {
+      ObjectMapper mapper,
+      PhotoCompletionSlots completions) {
     this.uploads = uploads;
     this.photos = photos;
     this.idempotency = idempotency;
     this.mapper = mapper;
+    this.completions = completions;
   }
 
   public PartUploads.Progress start(
@@ -83,9 +82,7 @@ public class PropertyPhotoPartUploadService {
     if (completed(target, uploadId)) {
       return save(principal, target, uploadId, null, description, sortOrder);
     }
-    if (!assembling.tryAcquire()) {
-      throw BusinessException.rateLimited(RETRY_SECONDS);
-    }
+    completions.acquire();
     try {
       byte[] original = uploads.read(target, uploadId).getBytes();
       return save(principal, target, uploadId, original, description, sortOrder);
@@ -97,7 +94,7 @@ public class PropertyPhotoPartUploadService {
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     } finally {
-      assembling.release();
+      completions.release();
     }
   }
 

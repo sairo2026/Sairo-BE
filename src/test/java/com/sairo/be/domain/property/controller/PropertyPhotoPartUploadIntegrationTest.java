@@ -10,6 +10,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -19,6 +20,7 @@ import com.sairo.be.domain.migration.service.ImportUploadScheduler;
 import com.sairo.be.domain.migration.service.ImportUploadSplitter;
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.property.dto.response.PropertyPhotoResponse;
+import com.sairo.be.domain.property.service.PhotoCompletionSlots;
 import com.sairo.be.domain.property.service.PhotoSanitizerTest;
 import com.sairo.be.domain.property.service.PropertyPhotoPartUploadService;
 import com.sairo.be.domain.property.service.PropertyPhotoService;
@@ -27,6 +29,8 @@ import com.sairo.be.global.error.ErrorCode;
 import com.sairo.be.global.port.PartUploads;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.IdempotentRequests;
+import com.sairo.be.global.support.PendingFileCleaner;
+import com.sairo.be.global.support.PendingFiles;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
 import com.sairo.be.support.PropertyIntegrationTestBase;
@@ -39,6 +43,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.Arrays;
+import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -47,9 +52,13 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -72,6 +81,9 @@ class PropertyPhotoPartUploadIntegrationTest extends PropertyIntegrationTestBase
   @Autowired private PropertyPhotoService photos;
   @Autowired private IdempotentRequests idempotency;
   @Autowired private ObjectMapper mapper;
+  @Autowired private PhotoCompletionSlots completions;
+  @Autowired private PendingFiles pendingFiles;
+  @Autowired private PlatformTransactionManager transactions;
 
   private TestData.Staff owner;
   private Cookie cookie;
@@ -257,7 +269,8 @@ class PropertyPhotoPartUploadIntegrationTest extends PropertyIntegrationTestBase
             })
         .when(interrupted)
         .read(any(), anyLong());
-    return new PropertyPhotoPartUploadService(interrupted, photos, idempotency, mapper);
+    return new PropertyPhotoPartUploadService(
+        interrupted, photos, idempotency, mapper, completions);
   }
 
   private PropertyPhotoResponse complete(PropertyPhotoPartUploadService service, long uploadId) {
@@ -453,5 +466,76 @@ class PropertyPhotoPartUploadIntegrationTest extends PropertyIntegrationTestBase
     assertThat(parts.progress(photoTarget, photo).receivedParts()).containsExactly(0);
     parts.receive(documentTarget, document, 0, unread, content.length);
     assertThat(parts.progress(documentTarget, document).receivedParts()).containsExactly(0);
+  }
+
+  @Test
+  void 정리_작업이_돌기_전이라도_한_시간이_지난_올리기는_이어_받지_않는다() throws Exception {
+    byte[] content = jpeg(5_000);
+    long id = started(content).get("uploadId").longValue();
+    part(cookie, id, 0, content).andExpect(status().isNoContent());
+    jdbcTemplate.update("UPDATE import_upload SET updated_at = now() - interval '61 minutes'");
+
+    assertError(part(cookie, id, 0, content), ErrorCode.INVALID_TRANSITION);
+    assertError(complete(cookie, id), ErrorCode.INVALID_TRANSITION);
+    mockMvc
+        .perform(authedGet(url + "/" + id, cookie))
+        .andExpect(jsonPath("$.status").value("CANCELLED"))
+        .andExpect(jsonPath("$.expiresAt").isEmpty());
+    assertThat(started(content).get("uploadId").longValue()).isNotEqualTo(id);
+    assertThat(count("property_photo")).isZero();
+  }
+
+  @Test
+  void 완료_자리가_모두_쓰이면_잠시_뒤에_다시_완료하게_한다() throws Exception {
+    long id = uploaded(0);
+    completions.acquire();
+    completions.acquire();
+    try {
+      assertError(complete(cookie, id), ErrorCode.RATE_LIMITED)
+          .andExpect(header().string("Retry-After", "2"));
+    } finally {
+      completions.release();
+      completions.release();
+    }
+    complete(cookie, id).andExpect(status().isCreated());
+  }
+
+  @Test
+  void 조각을_저장한_뒤_커밋_응답이_끊겨도_파일을_남겨_다시_보내면_완료된다() throws Exception {
+    byte[] content = jpeg(5_000);
+    long id = started(content).get("uploadId").longValue();
+    String key = "properties/" + propertyId + "/uploads/" + id + "/" + UUID.randomUUID();
+    TransactionTemplate interrupted =
+        new TransactionTemplate(transactions) {
+          @Override
+          public <T> T execute(TransactionCallback<T> action) {
+            super.execute(action);
+            throw new DataAccessResourceFailureException("COMMIT response lost");
+          }
+        };
+
+    assertThatThrownBy(
+            () ->
+                new PendingFileCleaner(pendingFiles, objectStorage)
+                    .storeUploadPart(
+                        id,
+                        key,
+                        content,
+                        interrupted,
+                        () ->
+                            jdbcTemplate.update(
+                                    "INSERT INTO import_upload_part (upload_id, part_no,"
+                                        + " object_key, part_sha256, created_at)"
+                                        + " VALUES (?, 0, ?, ?, now())",
+                                    id,
+                                    key,
+                                    HmacSupport.sha256Hex(content))
+                                == 1))
+        .isInstanceOf(DataAccessResourceFailureException.class);
+
+    assertThat(objectStorage.find(key)).isPresent();
+    part(cookie, id, 0, content).andExpect(status().isNoContent());
+    complete(cookie, id).andExpect(status().isCreated());
+    assertThat(count("deletion_pending_object WHERE target_type = 'UPLOAD_PART'")).isZero();
   }
 }

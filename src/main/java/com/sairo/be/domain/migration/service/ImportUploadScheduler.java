@@ -46,7 +46,6 @@ public class ImportUploadScheduler {
   @Scheduled(initialDelayString = "PT10M", fixedDelayString = "PT30M")
   @SchedulerLock(name = "import-upload-purge", lockAtMostFor = "PT10M", lockAtLeastFor = "PT30S")
   public void purge() {
-    long started = System.nanoTime();
     Instant now = clock.instant();
     Instant idle = now.minus(ImportLargeUploadPolicy.IDLE_LIMIT);
     int cancelled = step(() -> uploads.cancelIdle(idle, now));
@@ -54,11 +53,21 @@ public class ImportUploadScheduler {
       cancelled += step(() -> uploads.cancelIdle(kind, now.minus(kind.idleLimit()), now));
     }
     step(() -> uploads.expireFailed(idle, now));
-    step(() -> deleteLeftoverParts(() -> System.nanoTime() - started > budget.toNanos()));
+    step(() -> deleteLeftoverParts(limit()));
+    step(
+        () -> {
+          splitter.deleteUnregisteredParts(limit());
+          return 0;
+        });
     step(() -> uploads.deleteFinishedDocuments(idle));
     if (cancelled > 0) {
       log.info("이어지지 않은 큰 파일 올리기를 취소했습니다. count={}", cancelled);
     }
+  }
+
+  private BooleanSupplier limit() {
+    long started = System.nanoTime();
+    return () -> System.nanoTime() - started > budget.toNanos();
   }
 
   private static int step(IntSupplier cleanup) {
@@ -84,7 +93,11 @@ public class ImportUploadScheduler {
             "큰 파일 조각을 지우지 못했습니다. uploadId={} failureType={}",
             uploadId,
             exception.getClass().getSimpleName());
-        uploads.postponeCleanup(uploadId, clock.instant());
+        step(
+            () -> {
+              uploads.postponeCleanup(uploadId, clock.instant());
+              return 0;
+            });
       }
     }
     return cleaned;

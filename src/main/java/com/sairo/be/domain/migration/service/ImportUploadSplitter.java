@@ -14,6 +14,8 @@ import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.AfterCommit;
 import com.sairo.be.global.support.LogMasking;
 import com.sairo.be.global.support.OfficeMembershipLock;
+import com.sairo.be.global.support.PendingFileCleaner;
+import com.sairo.be.global.support.PendingFiles;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
@@ -95,6 +97,7 @@ public class ImportUploadSplitter implements DisposableBean {
   private final OfficeMembershipLock officeLock;
   private final ImportUploadService uploadService;
   private final ObjectStorage objectStorage;
+  private final PendingFileCleaner cleaner;
   private final TransactionTemplate transaction;
   private final Clock clock;
   private final StaffWorkQueue queue;
@@ -109,6 +112,7 @@ public class ImportUploadSplitter implements DisposableBean {
       OfficeMembershipLock officeLock,
       ImportUploadService uploadService,
       ObjectStorage objectStorage,
+      PendingFiles pendingFiles,
       PlatformTransactionManager transactionManager,
       Clock clock,
       ImportJobExecutor importExecutor) {
@@ -121,6 +125,7 @@ public class ImportUploadSplitter implements DisposableBean {
     this.officeLock = officeLock;
     this.uploadService = uploadService;
     this.objectStorage = objectStorage;
+    this.cleaner = new PendingFileCleaner(pendingFiles, objectStorage);
     this.transaction = new TransactionTemplate(transactionManager);
     this.transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     this.clock = clock;
@@ -137,7 +142,8 @@ public class ImportUploadSplitter implements DisposableBean {
   }
 
   public void deleteParts(long uploadId) {
-    deleteParts(uploadId, () -> false);
+    long started = System.nanoTime();
+    deleteParts(uploadId, () -> System.nanoTime() - started > DELETE_TIMEOUT.toNanos());
   }
 
   void clearParts(long uploadId) {
@@ -156,18 +162,29 @@ public class ImportUploadSplitter implements DisposableBean {
 
   boolean deleteParts(long uploadId, BooleanSupplier expired) {
     List<Integer> deleted = new ArrayList<>();
-    try {
-      for (Part part : uploads.leftoverParts(uploadId)) {
-        if (expired.getAsBoolean()) {
-          return false;
-        }
+    RuntimeException failure = null;
+    boolean finished = true;
+    for (Part part : uploads.leftoverParts(uploadId)) {
+      if (expired.getAsBoolean()) {
+        finished = false;
+        break;
+      }
+      try {
         objectStorage.delete(part.objectKey(), DELETE_TIMEOUT);
         deleted.add(part.partNo());
+      } catch (RuntimeException exception) {
+        failure = exception;
       }
-      return true;
-    } finally {
-      uploads.deletePartRows(uploadId, deleted);
     }
+    uploads.deletePartRows(uploadId, deleted);
+    if (failure != null) {
+      throw failure;
+    }
+    return finished;
+  }
+
+  void deleteUnregisteredParts(BooleanSupplier expired) {
+    cleaner.deleteDue(PendingFiles.Kind.UPLOAD_PART, expired);
   }
 
   private void split(long uploadId) {

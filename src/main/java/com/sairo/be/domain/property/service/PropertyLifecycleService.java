@@ -10,8 +10,6 @@ import com.sairo.be.domain.property.mapper.PropertyMapper;
 import com.sairo.be.domain.property.repository.EntityLifecycleEventRepository;
 import com.sairo.be.domain.property.repository.PropertyArchiveRepository;
 import com.sairo.be.domain.property.repository.PropertyFieldValueRepository;
-import com.sairo.be.domain.property.repository.PropertyPhotoDeletionRepository;
-import com.sairo.be.domain.property.repository.PropertyPhotoDeletionRepository.PendingPhoto;
 import com.sairo.be.domain.property.repository.PropertyPhotoRepository;
 import com.sairo.be.domain.property.repository.PropertyRepository;
 import com.sairo.be.global.error.BusinessException;
@@ -22,6 +20,9 @@ import com.sairo.be.global.port.ApplyGrantPort;
 import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.support.OfficeMembershipLock;
+import com.sairo.be.global.support.PendingFileCleaner;
+import com.sairo.be.global.support.PendingFiles;
+import com.sairo.be.global.support.PendingFiles.PendingFile;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
@@ -43,7 +44,8 @@ public class PropertyLifecycleService {
   private final PropertyGuard guard;
   private final PropertyViewAssembler assembler;
   private final ManagingMemberDirectory managingMemberDirectory;
-  private final PropertyPhotoFiles photoFiles;
+  private final PendingFiles pendingFiles;
+  private final PendingFileCleaner cleaner;
   private final TransactionTemplate transaction;
   private final ApplyGrantPort applyGrants;
   private final OfficeMembershipLock officeLock;
@@ -59,7 +61,7 @@ public class PropertyLifecycleService {
       PropertyGuard guard,
       PropertyViewAssembler assembler,
       ManagingMemberDirectory managingMemberDirectory,
-      PropertyPhotoDeletionRepository photoDeletions,
+      PendingFiles pendingFiles,
       ObjectStorage objectStorage,
       TransactionTemplate transaction,
       ApplyGrantPort applyGrants,
@@ -74,7 +76,8 @@ public class PropertyLifecycleService {
     this.guard = guard;
     this.assembler = assembler;
     this.managingMemberDirectory = managingMemberDirectory;
-    this.photoFiles = new PropertyPhotoFiles(photoDeletions, objectStorage);
+    this.pendingFiles = pendingFiles;
+    this.cleaner = new PendingFileCleaner(pendingFiles, objectStorage);
     this.transaction = transaction;
     this.applyGrants = applyGrants;
     this.officeLock = officeLock;
@@ -83,11 +86,11 @@ public class PropertyLifecycleService {
   }
 
   public void delete(StaffPrincipal principal, Long propertyId, Long expectedVersion) {
-    photoFiles.deleteEnqueued(
+    cleaner.deleteAfterCommit(
         transaction.execute(status -> deleteOrArchive(principal, propertyId, expectedVersion)));
   }
 
-  private List<PendingPhoto> deleteOrArchive(
+  private List<PendingFile> deleteOrArchive(
       StaffPrincipal principal, Long propertyId, Long expectedVersion) {
     officeLock.lockShared(principal.officeId());
     Property property = guard.lockProperty(principal.officeId(), propertyId);
@@ -105,12 +108,15 @@ public class PropertyLifecycleService {
     }
     if (property.getRegistrationStage() == RegistrationStage.DRAFT
         && !archiveRepository.hasReferences(propertyId)) {
-      List<PendingPhoto> photos =
+      List<PendingFile> photos =
           photoRepository.findByPropertyIdOrderBySortOrderAscIdAsc(propertyId).stream()
-              .map(photo -> new PendingPhoto(photo.getId(), photo.getObjectKey()))
+              .map(
+                  photo ->
+                      new PendingFile(
+                          PendingFiles.Kind.PROPERTY_PHOTO, photo.getId(), photo.getObjectKey()))
               .toList();
       archiveRepository.deleteDraftRows(propertyId);
-      photoFiles.enqueue(photos);
+      photos.forEach(pendingFiles::enqueue);
       return photos;
     }
     Instant now = clock.instant();

@@ -18,6 +18,8 @@ import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.AfterCommit;
 import com.sairo.be.global.support.HmacSupport;
 import com.sairo.be.global.support.IdempotentRequests;
+import com.sairo.be.global.support.PendingFileCleaner;
+import com.sairo.be.global.support.PendingFiles;
 import com.sairo.be.global.support.RateLimitRule;
 import com.sairo.be.global.support.RequestRateLimiter;
 import java.io.IOException;
@@ -53,7 +55,7 @@ public class ImportLargeUploadService {
   private final ImportSessionService sessionService;
   private final ImportUploadSplitter splitter;
   private final ImportWriteGate gate;
-  private final ObjectStorage objectStorage;
+  private final PendingFileCleaner cleaner;
   private final AdvisoryLock advisoryLock;
   private final IdempotentRequests idempotentRequests;
   private final RequestRateLimiter limits;
@@ -70,6 +72,7 @@ public class ImportLargeUploadService {
       ImportUploadSplitter splitter,
       ImportWriteGate gate,
       ObjectStorage objectStorage,
+      PendingFiles pendingFiles,
       AdvisoryLock advisoryLock,
       IdempotentRequests idempotentRequests,
       RequestRateLimiter limits,
@@ -84,7 +87,7 @@ public class ImportLargeUploadService {
     this.sessionService = sessionService;
     this.splitter = splitter;
     this.gate = gate;
-    this.objectStorage = objectStorage;
+    this.cleaner = new PendingFileCleaner(pendingFiles, objectStorage);
     this.advisoryLock = advisoryLock;
     this.idempotentRequests = idempotentRequests;
     this.limits = limits;
@@ -229,30 +232,24 @@ public class ImportLargeUploadService {
     }
     String key =
         "import-batches/" + upload.officeId() + "/uploads/" + uploadId + "/" + UUID.randomUUID();
-    boolean stored = false;
-    try {
-      objectStorage.put(key, content, "application/octet-stream");
-      stored =
-          Boolean.TRUE.equals(
-              transaction.execute(
-                  status -> {
-                    gate.require(principal, null);
-                    Upload locked = own(principal, uploadId, true);
-                    requireUploadType(principal, locked);
-                    if (!locked.uploading()) {
-                      throw new BusinessException(ErrorCode.INVALID_TRANSITION);
-                    }
-                    if (alreadyReceived(locked, index, sha256)) {
-                      return false;
-                    }
-                    uploads.insertPart(uploadId, new Part(index, key, sha256), clock.instant());
-                    return true;
-                  }));
-    } finally {
-      if (!stored) {
-        objectStorage.delete(key);
-      }
-    }
+    cleaner.storeUploadPart(
+        uploadId,
+        key,
+        content,
+        transaction,
+        () -> {
+          gate.require(principal, null);
+          Upload locked = own(principal, uploadId, true);
+          requireUploadType(principal, locked);
+          if (!locked.uploading()) {
+            throw new BusinessException(ErrorCode.INVALID_TRANSITION);
+          }
+          if (alreadyReceived(locked, index, sha256)) {
+            return false;
+          }
+          uploads.insertPart(uploadId, new Part(index, key, sha256), clock.instant());
+          return true;
+        });
   }
 
   // 권한의 공유 잠금을 상태와 시트 이름을 모두 읽을 때까지 유지한다.
