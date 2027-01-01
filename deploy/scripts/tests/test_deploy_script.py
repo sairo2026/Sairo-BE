@@ -55,7 +55,14 @@ case "$*" in
     if [ ! -f "${STUB_DIR}/no-runtime-container" ]; then echo "stub-container-${*: -1}"; fi ;;
   "inspect --format {{.Config.Image}} {{.Image}} "*)
     last="${*: -1}"
-    echo "632154834220.dkr.ecr.ap-northeast-2.amazonaws.com/sairo-be:$(cat "${STUB_DIR}/running-${last#stub-}") sha256:stub-image" ;;
+    if [ -f "${STUB_DIR}/inspect-hangs" ]; then exec /bin/sleep 60; fi
+    counter="${STUB_DIR}/inspect-answers-${last}"
+    if [ -f "${counter}" ]; then
+      left="$(cat "${counter}")"
+      [ "${left}" -gt 0 ] || exit 1
+      echo $((left - 1)) > "${counter}"
+    fi
+    echo "632154834220.dkr.ecr.ap-northeast-2.amazonaws.com/sairo-be:$(cat "${STUB_DIR}/running-${last#stub-}") $(cat "${STUB_DIR}/image-id-${last}" 2>/dev/null || echo sha256:stub-image)" ;;
   "inspect --format {{.Config.Image}} "*)
     if [ -f "${STUB_DIR}/wrong-member-only" ] && [ "${*: -1}" = stub-container-api-alt ]; then
       echo example.invalid/other:tag
@@ -89,7 +96,9 @@ case "$*" in
       *)
         if [ ! -f "${STUB_DIR}/unlabelled-${last##*:}" ]; then echo reconsent-aware; fi ;;
     esac ;;
-  "image inspect --format {{.Id}} "*) echo sha256:stub-image ;;
+  "image inspect --format {{.Id}} "*)
+    if [ -f "${STUB_DIR}/image-id-changes" ]; then . "${STUB_DIR}/image-id-changes"; fi
+    if [ ! -f "${STUB_DIR}/image-id-unreadable" ]; then echo sha256:stub-image; fi ;;
   "image inspect --format {{range .RepoDigests}}{{println .}}{{end}} "*)
     echo 'example.invalid/other@sha256:foreign-digest'
     if [ ! -f "${STUB_DIR}/no-ecr-digest" ]; then
@@ -300,8 +309,13 @@ case "${url}" in
       down)
         if [ -f "${STUB_DIR}/uptime-when-down" ]; then cp "${STUB_DIR}/uptime-when-down" "${SAIRO_PROC_DIR}/uptime"; fi
         exit 28 ;;
-      skewed)
-        LC_ALL=C date -u -d "@$(( $(cat "${STUB_DIR}/clock-epoch") + 61 ))" '+Date: %a, %d %b %Y %H:%M:%S GMT'
+      skewed | garbled | undated)
+        case "$(head -n 1 "${schedule}")" in
+          skewed) LC_ALL=C date -u -d "@$(( $(cat "${STUB_DIR}/clock-epoch") + 61 ))" '+Date: %a, %d %b %Y %H:%M:%S GMT' ;;
+          garbled) echo "Date: not a time" ;;
+          undated) echo "HTTP/1.1 200 OK" ;;
+        esac
+        if [ "$(wc -l < "${schedule}")" -gt 1 ]; then sed -i 1d "${schedule}"; fi
         exit 0 ;;
     esac
     head -n 1 "${schedule}" > "${STUB_DIR}/clock-epoch"
@@ -5075,6 +5089,59 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertEqual(self.upstream_port(), "8080")
                 self.assertEqual(self.stopped(), [["api-alt"], ["api-ops-alt"]])
 
+    def first_step_cut_with_the_oldest_pair_running(self):
+        oldest, step = "c" * 40, OLD_TAG
+        self.prepare_split_nginx(port="8081", ops_port="8083", running=step)
+        self.set_healthy(oldest, step, NEW_TAG)
+        self.mark_verified(step)
+        self.enable_split()
+        for service in ("api", "api-ops"):
+            (self.stub / f"running-{service}").write_text(oldest + "\n", encoding="utf-8")
+            (self.stub / f"image-id-stub-{service}").write_text("sha256:oldest-build\n", encoding="utf-8")
+        for service in ("api", "api-alt", "api-ops", "api-ops-alt"):
+            (self.stub / f"terms-guard-stub-{service}").touch()
+        (self.deploy_dir / "earlier-good-pair").write_text("stub-api stub-api-ops\n", encoding="utf-8")
+        (self.deploy_dir / "minimum-runtime-schema").write_text("168\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("168\n", encoding="utf-8")
+        for image, through in (("oldest-build", "132"), ("stub-image", "168"), (step, "168"), (NEW_TAG, "168")):
+            (self.stub / f"runtime-schema-{image}").write_text(through + "\n", encoding="utf-8")
+        (self.stub / "running-api-alt").unlink()
+        return step
+
+    def test_next_release_never_returns_to_a_pair_older_than_the_database(self):
+        for name in ("older", "label unreadable", "last good missing", "last good empty"):
+            with self.subTest(name=name):
+                self.reset_run_state()
+                self.first_step_cut_with_the_oldest_pair_running()
+                if name == "label unreadable":
+                    (self.stub / "runtime-schema-oldest-build").unlink()
+                elif name == "last good missing":
+                    (self.deploy_dir / "last-good-tag").unlink()
+                elif name == "last good empty":
+                    (self.deploy_dir / "last-good-tag").write_text("", encoding="utf-8")
+
+                result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("is not confirmed to support the current database and is not used", result.stderr)
+                self.assertIn("the live route is ambiguous", result.stderr)
+                self.assertEqual((self.reloads(), self.started(), self.stopped()), ([], [], []))
+                self.assertNotIn("run --rm migrate", self.docker_log())
+                self.assertEqual(self.upstream_port(), "8081")
+                self.assertIn("127.0.0.1:8083 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+
+    def test_same_release_returns_to_the_oldest_pair_and_finishes(self):
+        step = self.first_step_cut_with_the_oldest_pair_running()
+
+        result = self.run_deploy(tag=step, extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
+
+        self.assertIn("returning to the recorded pair on ports 8080 and 8082", result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.stopped(), [["api-ops-alt"], ["api"], ["api-ops"]])
+        self.assertEqual(self.upstream_port(), "8081")
+        self.assertIn("127.0.0.1:8083 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+        self.assertEqual(self.read("last-good-tag"), step)
+
     def test_release_records_the_pair_it_replaced(self):
         self.split_ready()
 
@@ -5198,6 +5265,32 @@ class DeployScriptTests(unittest.TestCase):
 
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("the live route is ambiguous", result.stderr)
+                self.assertEqual((self.reloads(), self.started(), self.stopped()), ([], [], []))
+                self.assertNotIn("run --rm migrate", self.docker_log())
+
+    def test_repair_stops_nothing_when_an_instance_or_its_image_cannot_be_read(self):
+        for name in ("later read fails", "other image id", "release id unreadable"):
+            with self.subTest(name=name):
+                self.reset_run_state()
+                self.interrupted_repair("api-ops-alt")
+                if name == "later read fails":
+                    (self.stub / "running-api-alt").write_text(NEW_TAG + "\n", encoding="utf-8")
+                    (self.stub / "image-id-changes").write_text(
+                        'case "${last:-$*}" in *' + NEW_TAG + ') echo 1 > "${STUB_DIR}/inspect-answers-stub-api-ops-alt" ;; esac\n',
+                        encoding="utf-8", newline="\n")
+                elif name == "other image id":
+                    (self.stub / "image-id-stub-api-ops-alt").write_text("sha256:another-build\n", encoding="utf-8")
+                else:
+                    (self.stub / "image-id-unreadable").touch()
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("the live route is ambiguous", result.stderr)
+                if name == "later read fails":
+                    self.assertIn("could not be read, no waiting instance is stopped", result.stderr)
+                elif name == "release id unreadable":
+                    self.assertIn(f"the identity of {NEW_TAG} could not be read", result.stderr)
                 self.assertEqual((self.reloads(), self.started(), self.stopped()), ([], [], []))
                 self.assertNotIn("run --rm migrate", self.docker_log())
 
@@ -5388,6 +5481,7 @@ class DeployScriptTests(unittest.TestCase):
             "operator health down": 'echo 8083 > "${STUB_DIR}/health-down"',
             "operator gone": 'rm -f "${STUB_DIR}/running-api-ops-alt"',
             "other image": 'echo ' + "c" * 40 + ' > "${STUB_DIR}/running-api-alt"',
+            "identity never answers": 'touch "${STUB_DIR}/inspect-hangs"',
         }
         for name, change in changes.items():
             with self.subTest(name=name):
@@ -5449,7 +5543,9 @@ class DeployScriptTests(unittest.TestCase):
     def test_operator_route_returns_without_the_clock_service_only_inside_the_window(self):
         opened = kst_epoch(2026, 12, 30, 5, 10, 0)
         for clock, before, later, back in (("down", 1000, 1000, True), ("down", 1000, 7300, True), ("down", 1000, 7380, False),
-                                           ("down", 1000, 900, False), ("down", None, 1000, False), ("skewed", 1000, 1000, False)):
+                                           ("down", 1000, 900, False), ("down", None, 1000, False), ("skewed", 1000, 1000, False),
+                                           ("skewed\ndown", 1000, 1000, False), ("garbled\ndown", 1000, 1000, False),
+                                           ("undated\ndown", 1000, 1000, False)):
             with self.subTest(clock=clock, before=before, later=later):
                 self.reset_run_state()
                 self.split_ready()
@@ -5789,6 +5885,12 @@ class DeployScriptTests(unittest.TestCase):
         self.assertLess(phase, grace)
         self.assertLess(grace, idle)
         self.assertLess(answers + grace, hold)
+        confirm = seconds(r"STOP_CONFIRM_SECONDS=(\d+)", script)
+        last_state = 3 + 12
+        route = 33
+        self.assertLess(seconds(r"STOP_COMMAND_SECONDS:-(\d+)", script) + 5, confirm)
+        self.assertLess(confirm + last_state, idle)
+        self.assertLess(answers + route + 15 + confirm + last_state + 15, hold)
         self.assertLessEqual(answers + grace, stopping)
         drain = 5 + 120 + seconds(r"REQUEST_SETTLE_SECONDS=(\d+)", script)
         work = seconds(r"WORK_DRAIN_SECONDS:-(\d+)", script)
