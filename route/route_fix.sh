@@ -134,6 +134,17 @@ whole() {
     is_rendered "$1" upstream "${@:3}" && is_rendered "$2" route "${@:3}"
 } 2>/dev/null
 disk_matches() { whole "$UPSTREAM" "$ROUTE" "$1"; }
+changed_at() {
+    local text status=0
+    text=$(LC_ALL=C quick stat -L -c '%Y %Z' "$1" 2>&1) || status=$?
+    if [ "$status" = 0 ] && [[ "$text" =~ ^([0-9]{1,10})\ ([0-9]{1,10})$ ]]; then
+        echo $((BASH_REMATCH[1] > BASH_REMATCH[2] ? BASH_REMATCH[1] : BASH_REMATCH[2]))
+    elif [ "$status" = 1 ] && { [ "$text" = "stat: cannot statx '$1': No such file or directory" ] || [ "$text" = "stat: cannot stat '$1': No such file or directory" ]; }; then
+        return 1
+    else
+        return 2
+    fi
+}
 import render_upstream_conf render_route_conf && value MAINTENANCE_PORT || say "the files on disk cannot be compared"
 if [ "$MODE" = check ]; then
     seen=$(marker)
@@ -159,10 +170,14 @@ if [ "$MODE" = check ]; then
         *) say "files on disk: REJECTED by nginx -t" ;;
     esac
     for file in "$UPSTREAM" "$ROUTE"; do
-        if [ -f "$file" ]; then
+        status=0
+        changed_at "$file" >/dev/null || status=$?
+        if [ "$status" = 0 ]; then
             say "$(basename "$file"): $(quick wc -c < "$file" || echo unreadable) bytes, closing braces $(quick grep -c '^}' "$file" || true), ports $(ports "$file")"
-        else
+        elif [ "$status" = 1 ]; then
             say "$(basename "$file"): MISSING"
+        else
+            say "$(basename "$file"): could not be read"
         fi
     done
     if disk_matches "$(named "$UPSTREAM")"; then say "files on disk are a complete pair: yes"; else say "files on disk are a complete pair: NO"; fi
@@ -191,17 +206,6 @@ write_pair() {
     rendered upstream "${@:2}" > "$1/upstream" && rendered route "${@:2}" > "$1/route" \
         && whole "$1/upstream" "$1/route" "route-${2:0:12}-$3-$4-$5"
 }
-changed_at() {
-    local text status=0
-    text=$(LC_ALL=C quick stat -L -c '%Y %Z' "$1" 2>&1) || status=$?
-    if [ "$status" = 0 ] && [[ "$text" =~ ^([0-9]{1,10})\ ([0-9]{1,10})$ ]]; then
-        echo $((BASH_REMATCH[1] > BASH_REMATCH[2] ? BASH_REMATCH[1] : BASH_REMATCH[2]))
-    elif [ "$status" = 1 ] && { [ "$text" = "stat: cannot statx '$1': No such file or directory" ] || [ "$text" = "stat: cannot stat '$1': No such file or directory" ]; }; then
-        return 1
-    else
-        return 2
-    fi
-}
 too_recent() { route_recent=true; echo "[route] $1" >&2; return 1; }
 quiet_disk() {
     local file at now status rest=0
@@ -223,26 +227,20 @@ quiet_disk() {
 same_pair() { quick bash -c 'cmp -s "$1/upstream" "$2" && cmp -s "$1/route" "$3"' compare "$@"; }
 on_disk() { same_pair "$1" "$UPSTREAM" "$ROUTE"; }
 install_pair() {
-    local seen file status
-    if [ "$route_exit_code" = 1 ]; then
-        for file in "$UPSTREAM.new" "$ROUTE.new"; do
-            status=0
-            changed_at "$file" >/dev/null || status=$?
-            case "$status" in 0) ;; 1) route_new+=("$file") ;; *) return 1 ;; esac
-        done
-    fi
-    timeout -k 1 5 bash -c 'cp "$1/upstream" "$2" && cp "$1/route" "$3" && chmod 644 "$2" "$3"' copy "$1" "$UPSTREAM.new" "$ROUTE.new" \
-        && timeout -k 1 10 sync "$UPSTREAM.new" "$ROUTE.new" && same_pair "$1" "$UPSTREAM.new" "$ROUTE.new" || return 1
+    local seen upstream=$UPSTREAM.new-${route_saved##*.} route=$ROUTE.new-${route_saved##*.}
+    route_new=("$upstream" "$route")
+    timeout -k 1 5 bash -c 'cp "$1/upstream" "$2" && cp "$1/route" "$3" && chmod 644 "$2" "$3"' copy "$1" "$upstream" "$route" \
+        && timeout -k 1 10 sync "$upstream" "$route" && same_pair "$1" "$upstream" "$route" || return 1
     if [ "$route_open" = true ]; then seen=$(steady_marker); else seen=$(marker); fi
     [ "$seen" = "$route_running" ] || { echo "[route] the running route is no longer $route_running or cannot be read, the files were not replaced" >&2; return 2; }
     if [ "$route_exit_code" = 1 ]; then
         quiet_disk || return 1
         left 620 || { echo "[route] less than 620s left, the files were not replaced" >&2; return 1; }
         trap '' INT TERM HUP
-        route_exit_code=2 route_new=("$UPSTREAM.new" "$ROUTE.new")
+        route_exit_code=2
     fi
     route_open=true
-    quick mv -f "$UPSTREAM.new" "$UPSTREAM" && quick mv -f "$ROUTE.new" "$ROUTE" && on_disk "$1" || return 1
+    quick mv -f "$upstream" "$UPSTREAM" && quick mv -f "$route" "$ROUTE" && on_disk "$1" || return 1
 }
 put_back() {
     local tries=0 status
@@ -340,6 +338,11 @@ same_build() {
     built=$(timeout -k 1 10 docker inspect -f '{{.Image}}' "$1") && kept=$(timeout -k 1 10 docker image inspect -f '{{.Id}}' "$ECR_REPOSITORY_URI:$2") \
         && [[ "$built" =~ ^sha256:[0-9a-f]{64}$ ]] && [ "$built" = "$kept" ]
 }
+runtime_schema_allows() {
+    local through
+    through=$(runtime_schema_through "$1") && [ "$through" -ge "$route_floor" ] \
+        || { echo "[route] $1 is not confirmed to serve a database of schema $route_floor" >&2; return 1; }
+}
 may_return() {
     local container image tag
     for container in "$(container_of "$route_before_member")" "$(container_of "$route_before_ops")"; do
@@ -407,7 +410,7 @@ trap close INT TERM HUP
 exec 9<"$LOCK" || refuse "the deployment lock cannot be opened"
 flock -n 9 || refuse "a deployment is running"
 read_clocks && left 720 || refuse "less than 720s left in the change window or the shared lock"
-import split_rollback_allows runtime_schema_allows runtime_schema_through consent_rule_allows image_has_consent_rule \
+import split_rollback_allows runtime_schema_through consent_rule_allows image_has_consent_rule \
     launch_gate_allows db_split_allows wait_for_healthy check_slot_health probe_slot member_slot_ready operator_slot_ready \
     db_split_query longer_wait billing_cycle_state wait_for_billing_cycle \
     && word ECR_REGISTRY CONSENT_RULE_LABEL CONSENT_RULE_VALUE LAUNCH_GATE_LABEL LAUNCH_GATE_VALUE DB_SPLIT_LABEL DB_SPLIT_VALUE DB_CHECK_IMAGE \
@@ -417,7 +420,7 @@ HEALTH_WAIT_SECONDS=180
 HEALTH_ATTEMPTS=60
 CONSENT_RULE_MARKER=$DIR/consent-rule-required
 DEPLOY_NOW_EPOCH=$(date -u +%s) ALLOW_PRE_CONSENT_RULE_IMAGE=false SPLIT_FLOW=split FIRST_SPLIT=false
-ECR_REPOSITORY_URI=$ECR_REGISTRY/sairo-be IMAGE_TAG="" TARGET_SCHEMA=""
+ECR_REPOSITORY_URI=$ECR_REGISTRY/sairo-be IMAGE_TAG=""
 route_member=$(container_of "$MEMBER") route_ops=$(container_of "$OPS")
 route_to_start=""
 for container in "$route_ops" "$route_member"; do
@@ -433,8 +436,6 @@ for container in "$route_ops" "$route_member"; do
 done
 route_floor=$(floor_of "$DIR/minimum-runtime-schema") || refuse "the schema this database needs is not recorded or cannot be read"
 route_saved=$(quick mktemp -d "$DIR/route-fix.XXXXXX") && quick mkdir "$route_saved/next" "$route_saved/earlier" "$route_saved/return" || refuse "no place for the earlier files"
-RUNTIME_SCHEMA_FLOOR_FILE=$route_saved/floor
-printf '%s\n' "$route_floor" > "$RUNTIME_SCHEMA_FLOOR_FILE" && [ "$(floor_of "$RUNTIME_SCHEMA_FLOOR_FILE")" = "$route_floor" ] || refuse "the schema this database needs could not be kept for this run"
 split_rollback_allows "$TAG" || refuse "the image $TAG is not allowed on this database"
 route_sites=$(timeout -k 1 10 grep -rlE 'proxy_pass[[:space:]]+http://[$]sairo_upstream' "${CONF%/conf.d}" | grep -vxF -e "$UPSTREAM" -e "$ROUTE" || true)
 [ -n "$route_sites" ] || refuse "no site uses the managed route"

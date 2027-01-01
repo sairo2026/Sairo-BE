@@ -40,7 +40,7 @@ stat() {
   at=$(($(<"$B/now") - 1000)); [ ! -f "$B/changed-$name" ] || at=$(<"$B/changed-$name")
   if [ -f $B/only-renamed ]; then echo "$((at - 5000)) $at"; else echo "$at $((at - 5000))"; fi
 }
-rm() { local file; for file in "$@"; do if [[ "$file" == $B/nginx/conf.d/*.new && -e "$file" ]]; then echo "$(<"$B/now")" > $B/changed-conf.d; fi; done; command rm "$@"; }
+rm() { local file; for file in "$@"; do if [[ "$file" == $B/nginx/conf.d/*.new* && -e "$file" ]]; then echo "$(<"$B/now")" > $B/changed-conf.d; fi; done; command rm "$@"; }
 bash() { local n s; if [ -f $B/pass-at-group ] && read -r n s < $B/pass-at-group; then if [ $n -le 1 ]; then rm $B/pass-at-group; SECONDS=$((SECONDS + s)); else echo "$((n - 1)) $s" > $B/pass-at-group; fi; fi; command bash "$@"; }
 load() {
   local f line
@@ -220,7 +220,9 @@ conf() {
     IMAGE_TAG=$1 MAINTENANCE_PORT=8099 OPS_ROUTE_PORT=$3 NGINX_REVISION=4
     render_upstream_conf "$2" > "$B/nginx/conf.d/sairo-api-upstream.conf"; render_route_conf > "$B/nginx/conf.d/sairo-api-route.conf" )
 }
+new_files() { ( cd "$B/nginx/conf.d" && ls | grep -F .new || true ); }
 fresh() {
+  LEFT=""
   rm -rf "$B"; mkdir -p "$B/sairo" "$B/nginx/conf.d" "$B/nginx/sites"
   sed -e "s/WORK_DRAIN_SECONDS:-390/WORK_DRAIN_SECONDS:-10/" -e 's/^ECR_REGISTRY=.*/ECR_REGISTRY="r.x"/' "$DEPLOY" > "$B/sairo/deploy.sh"; : > "$B/sairo/.sairo-deploy.lock"; : > "$B/locks"; : > "$B/log"
   echo "$N" | tee "$B/sairo/last-good-tag" > "$B/sairo/last-good-verified"
@@ -242,7 +244,7 @@ expect() {
   route $2 || bad "route $(cat "$B/marker")"
   same_disk || bad "disk and running route differ"
   grep -q -- "$3" "$B/out" || bad "no message '$3'"
-  ls "$B"/nginx/conf.d/*.new >/dev/null 2>&1 && bad "left a new file"
+  [ "$(new_files)" = "$LEFT" ] || bad "new files: $(new_files)"
   return 0
 }
 case_() { title=$1; [ -z "$ONLY" ] || [[ "$title" == *"$ONLY"* ]] || return 1; index=$((index + 1)); [ -z "${PART:-}" ] || [ $((index % ${PART#*/})) = "${PART%/*}" ] || return 1; fresh; }
@@ -261,7 +263,7 @@ disk_now() { sha256sum "$B"/nginx/conf.d/*.conf; }
 later() { echo $(($(<"$B/now") + $1)) > "$B/now"; }
 refused_early() {
   [ "$rc" = 1 ] || bad "exit $rc"; grep -q -- "$1" "$B/out" || bad "no message '$1'"; grep -q 'ended with 1' "$B/out" && grep -q 'do not reload or restart nginx' "$B/out" || bad "no warning"
-  [ "$before" = "$(disk_now)" ] || bad "files changed"; ! ls "$B"/nginx/conf.d/*.new >/dev/null 2>&1 || bad "left a new file"
+  [ "$before" = "$(disk_now)" ] || bad "files changed"; [ "$(new_files)" = "$LEFT" ] || bad "new files: $(new_files)"
 }
 calm() {
   expect 1 "$1" "Wait $2s, then run check first"; ! grep -q 'do not reload or restart nginx' "$B/out" || bad "warned"
@@ -368,11 +370,12 @@ if case_ 'killed between the two files'; then
   echo 'KILL sairo-api-route.conf' > "$B/mv-signal"; restore_old
   [ "$rc" = 137 ] || bad "exit $rc"; route $NEWR || bad "the running route moved"; loads 0
   run check; grep -q 'running route: NO' "$B/out" && grep -q 'accepted by nginx -t' "$B/out" || bad "mixed files not shown"
-  before=$(disk_now; sha256sum "$B"/nginx/conf.d/*.new); restore_old; [ "$rc" = 1 ] && grep -q 'Wait 121s, then run check first' "$B/out" && grep -q 'do not reload or restart nginx' "$B/out" || bad "did not wait"
-  [ "$before" = "$(disk_now; sha256sum "$B"/nginx/conf.d/*.new)" ] && [ "$(ls "$B"/nginx/conf.d/*.new)" = "$B/nginx/conf.d/sairo-api-route.conf.new" ] || bad "files changed"
-  later 121; restore_old; expect 0 "$OLDR" serving; untouched
+  LEFT=$(new_files); [[ "$LEFT" =~ ^sairo-api-route\.conf\.new-[A-Za-z0-9]{6}$ ]] || bad "left $LEFT"
+  before=$(disk_now; sha256sum "$B"/nginx/conf.d/*.new-*); restore_old; [ "$rc" = 1 ] && grep -q 'Wait 121s, then run check first' "$B/out" && grep -q 'do not reload or restart nginx' "$B/out" || bad "did not wait"
+  [ "$before" = "$(disk_now; sha256sum "$B"/nginx/conf.d/*.new-*)" ] && [ "$(new_files)" = "$LEFT" ] || bad "files changed"
+  before=$(sha256sum "$B"/nginx/conf.d/*.new-*); later 121; restore_old; expect 0 "$OLDR" serving; [ "$before" = "$(sha256sum "$B"/nginx/conf.d/*.new-*)" ] || bad "the file of the killed run changed"; untouched
 fi
-if case_ 'killed between the two files, same route again'; then echo 'KILL sairo-api-route.conf' > "$B/mv-signal"; restore_old; later 121; run restore 8080 8082 $N $LOCK_END $N none; expect 0 "$NEWR" serving; whole_disk; fi
+if case_ 'killed between the two files, same route again'; then echo 'KILL sairo-api-route.conf' > "$B/mv-signal"; restore_old; LEFT=$(new_files); later 121; run restore 8080 8082 $N $LOCK_END $N none; expect 0 "$NEWR" serving; whole_disk; fi
 for reads in 10 11; do
   if case_ "new marker comes with read $reads"; then
     echo $reads > "$B/reload-slow"; restore_old; untouched
@@ -461,7 +464,7 @@ for file in upstream route; do
   if case_ "a late reload ends after replacing the $file file fails"; then
     late_reload 3; before=$(disk_now); echo "sairo-api-$file.conf" > "$B/mv-fails"; restore_old; unseen 0; route $OLDR || bad route
     grep -q 'the running route is no longer route-1' "$B/out" || bad "no reason"; ! grep -q "route-${N:0:12}" "$B/nginx/conf.d/sairo-api-upstream.conf" || bad "the former files were written"
-    [ $file = route ] || [ "$before" = "$(disk_now)" ] || bad "files changed"; ! ls "$B"/nginx/conf.d/*.new >/dev/null 2>&1 || bad "left a new file"
+    [ $file = route ] || [ "$before" = "$(disk_now)" ] || bad "files changed"; [ "$(new_files)" = "$LEFT" ] || bad "new files: $(new_files)"
   fi
 done
 if case_ 'marker is silent once just before the files are replaced'; then echo '1 none once' > "$B/marker-turn"; before=$(disk_now); restore_old; expect 1 "$NEWR" 'cannot be read, the files were not replaced'; [ "$before" = "$(disk_now)" ] || bad "files changed"; loads 0; fi
@@ -529,7 +532,7 @@ for way in there back; do
         else
           [ "$rc" = 2 ] || bad "exit $rc"; route $now || bad route
           grep -q 'what nginx has read cannot be confirmed, do not reload or restart nginx' "$B/out" || bad "no warning"
-          ! ls "$B"/nginx/conf.d/*.new >/dev/null 2>&1 || bad "left a new file"
+          [ "$(new_files)" = "$LEFT" ] || bad "new files: $(new_files)"
           case "$fault" in *always) run check; grep -q 'name the running route: NO' "$B/out" || bad "the other files were not there" ;; esac
         fi
       fi
@@ -574,22 +577,29 @@ for file in upstream route; do
       [ "$before" = "$(disk_now)" ] || bad "files changed"; grep -q 'could not be replaced' "$B/out" || bad "not reached"; loads 0
     fi
     if case_ "looking at the new $file file of a killed run ends with $fault"; then
-      echo x > "$path.new"; echo "0 ${says//.conf/.conf.new}" > "$B/stat-says-sairo-api-$file.conf.new"; before=$(disk_now); restore_old
-      [ "$rc" = 1 ] && grep -q 'could not be replaced' "$B/out" || bad "exit $rc"; [ "$before" = "$(disk_now)" ] || bad "files changed"
-      [ "$(cat "$path.new")" = x ] && [ "$(ls "$B"/nginx/conf.d/*.new)" = "$path.new" ] || bad "the file of the killed run was touched"; loads 0
+      echo x > "$path.new"; echo "0 ${says//.conf/.conf.new}" > "$B/stat-says-sairo-api-$file.conf.new"; LEFT=sairo-api-$file.conf.new; stopped; restore_old
+      expect 0 "$OLDR" serving; logged 'start sairo-api-ops-alt-1'; logged 'start sairo-api-alt-1'; whole_disk; loads 1
+      [ "$(cat "$path.new")" = x ] || bad "the file of the killed run was touched"
+    fi
+    if case_ "check looks at the $file file and it ends with $fault"; then
+      echo "0 $says" > "$B/stat-says-sairo-api-$file.conf"; run check; [ "$rc" = 0 ] && grep -q "sairo-api-$file.conf: could not be read" "$B/out" && ! grep -q MISSING "$B/out" || bad "shown as known"; loads 0
     fi
   done
   if case_ "a run was killed before the missing $file file was written"; then
     rm "$B/nginx/conf.d/sairo-api-$file.conf"; echo 'KILL sairo-api-upstream.conf' > "$B/mv-signal"; restore_old; [ "$rc" = 137 ] || bad "exit $rc"
     cat "$B/now" > "$B/changed-conf.d"; later 120; restore_old; [ "$rc" = 1 ] && grep -q 'Wait 1s, then' "$B/out" || bad "did not wait"
-    [ "$(ls "$B"/nginx/conf.d/*.new | wc -l)" = 2 ] || bad "the files of the killed run were removed"; loads 0
+    LEFT=$(new_files); [ "$(wc -l <<<"$LEFT")" = 2 ] || bad "the files of the killed run were removed"; loads 0
     later 1; restore_old; expect 0 "$OLDR" serving; whole_disk; loads 1
   fi
   if case_ "only the new files of this run are removed, $file was there"; then
-    echo x > "$B/nginx/conf.d/sairo-api-$file.conf.new"; echo 400 > "$B/pass-at-sync"; restore_old $((START + 1019)); [ "$rc" = 1 ] && grep -q 'less than 620s' "$B/out" || bad "exit $rc"
-    [ "$(ls "$B"/nginx/conf.d/*.new)" = "$B/nginx/conf.d/sairo-api-$file.conf.new" ] || bad "$(ls "$B"/nginx/conf.d)"; loads 0
+    LEFT=sairo-api-$file.conf.new; echo x > "$B/nginx/conf.d/$LEFT"; echo 400 > "$B/pass-at-sync"; restore_old $((START + 1019)); [ "$rc" = 1 ] && grep -q 'less than 620s' "$B/out" || bad "exit $rc"
+    [ "$(new_files)" = "$LEFT" ] && [ "$(cat "$B/nginx/conf.d/$LEFT")" = x ] || bad "$(ls "$B"/nginx/conf.d)"; loads 0
   fi
 done
+if case_ 'a missing file is shown as missing by check'; then rm "$B/nginx/conf.d/sairo-api-route.conf"; run check; [ "$rc" = 0 ] && grep -q 'sairo-api-route.conf: MISSING' "$B/out" && ! grep -q 'conf: could not be read' "$B/out" || bad "not seen"; loads 0; fi
+open_schema() { sed -i 's/^runtime_schema_allows() {$/&\n  return 0/' "$B/sairo/deploy.sh"; [ "$(grep -A1 '^runtime_schema_allows() {$' "$B/sairo/deploy.sh" | tail -n 1)" = '  return 0' ] || bad "not prepared"; }
+if case_ 'the schema is compared by this tool, for the chosen image'; then open_schema; stopped; echo 132 v1 > "$B/labels-old"; restore_old; expect 1 "$NEWR" 'is not confirmed to serve a database of schema 169'; unlogged '^start'; loads 0; fi
+if case_ 'the schema is compared by this tool, for the way back'; then open_schema; echo 168 v1 > "$B/labels-new"; echo 8081 > "$B/dies"; restore_old; expect 2 "$OLDR" 'the earlier servers are not put back'; loads 1; fi
 if case_ 'interrupted while the last change of an old cut file is read'; then cut_file; touch "$B/term-at-stat"; restore_old; [ ! -f "$B/term-at-stat" ] || bad "not reached"; unchanged; fi
 if case_ 'the folder of a missing file cannot be read'; then
   rm "$B/nginx/conf.d/sairo-api-route.conf"; echo "0 1 stat: cannot statx '$B/nginx/conf.d': No such file or directory" > "$B/stat-says-conf.d"; before=$(disk_now); restore_old; refused_early "nginx/conf.d or the time of its last change cannot be read"; loads 0
