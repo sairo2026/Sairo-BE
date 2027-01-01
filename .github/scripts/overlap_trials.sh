@@ -6,6 +6,9 @@ BASE_DIR="$RUNNER_TEMP/base-source"
 PUBLISH="$GITHUB_WORKSPACE/publish"
 mkdir -p "$PUBLISH"
 
+if [[ "${ENFORCE_OVERLAP_SLO:-false}" == true ]]; then
+  MODE="${PERF_MODE:-}" bash "$HEAD_DIR/.github/scripts/check_release_inputs.sh" || exit 1
+fi
 # The control and the candidate must run the same application for an index-only comparison.
 contract_only="${PERF_CONTRACT_ONLY:-false}"
 fixture=false
@@ -217,6 +220,12 @@ export SPRING_APPLICATION_JSON='{"sairo":{"launch":{"customer-intake":true}}}'
 git fetch --no-tags --depth=1 origin "$BASE_SHA" || exit 1
 git worktree add --detach "$BASE_DIR" HEAD || exit 1
 HEAD_SHA="$(git -C "$HEAD_DIR" rev-parse HEAD)"
+base_tree="$(git -C "$HEAD_DIR" rev-parse --verify "$BASE_SHA:src/main")" || exit 1
+head_tree="$(git -C "$HEAD_DIR" rev-parse --verify "$HEAD_SHA:src/main")" || exit 1
+if [[ "$PERF_ENFORCE" == true && "$base_tree" == "$head_tree" ]]; then
+  echo '정식 판정의 비교 대상은 후보와 src/main이 달라야 한다.' >&2
+  exit 1
+fi
 (cd "$BASE_DIR" && git rm -rq src/main src/test && git checkout "$BASE_SHA" -- src/main src/test \
   && git checkout "$HEAD_SHA" -- src/test/java/com/sairo/be/perf src/test/resources/perf \
   && rm -f src/test/java/com/sairo/be/perf/AssistedImportScaleIntegrationTest.java) || exit 1
@@ -537,8 +546,10 @@ for variant in "${ORDER[@]}"; do
     g) tweak="gin_pending_list_limit = 64" ;;
   esac
   export PERF_IMPORT_DELAY_MS=3000
+  control=false
   unset PERF_IMPORT_WAIT_SECONDS
-  if [[ "$variant" == "s" ]]; then
+  if release_control "$variant" "$PERF_ENFORCE" "$base_tree" "$head_tree"; then
+    control=true
     export PERF_IMPORT_WAIT_SECONDS=600
   fi
   if [[ "$variant" == "w" || "$variant" == "x" ]]; then
@@ -793,7 +804,11 @@ SQL
   if (( code != 0 )) || [[ ! -s "$result/mixed-http-timeline.csv" ]]; then
     trial_status=1
   fi
-  settle_trial "$index-$variant" "$sha" "$trial_status" || status=1
+  complete=true
+  if [[ "$PERF_ENFORCE" == true ]]; then
+    python3 "$HEAD_DIR/.github/scripts/check_trial_complete.py" "$result" || complete=false
+  fi
+  settle_trial "$index-$variant" "$sha" "$control" "$complete" "$trial_status" || status=1
 done
 
 set_disk 0 0 "rbps=max wbps=max riops=max wiops=max" || status=1

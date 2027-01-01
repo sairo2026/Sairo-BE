@@ -151,6 +151,10 @@ def main():
         path = os.path.join(root, name)
         variant = name.split("-", 1)[1]
         try:
+            if os.getenv("PERF_ENFORCE") == "true":
+                with open(os.path.join(path, "verdict.txt"), encoding="utf-8") as handle:
+                    if handle.read().strip() not in ("통과", "미달"):
+                        raise ValueError("미완결")
             trial = load_trial(path)
             with open(os.path.join(path, "sha.txt"), encoding="utf-8") as handle:
                 sha = handle.read().strip()
