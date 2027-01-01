@@ -174,6 +174,37 @@ class PurchaseTermsRevisionIntegrationTest extends PaymentTestBase {
 
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
+  void 카드가_없거나_보낼_상점이_다르면_미납_재결제를_할_수_없다고_알린다(boolean otherMerchant) throws Exception {
+    Ready ready =
+        ready(
+            seed ->
+                seed.status("PAST_DUE_GRACE")
+                    .period(NOW.minus(Duration.ofDays(31)), NOW.minus(Duration.ofDays(1)))
+                    .pastDueSince(NOW.minus(Duration.ofDays(1))),
+            true,
+            otherMerchant,
+            CONSENT_AT);
+    if (otherMerchant) {
+      jdbcTemplate.update(
+          "UPDATE billing_customer SET billing_key_encrypted = 'enc-other',"
+              + " billing_key_pg_merchant_id = 'other-merchant',"
+              + " billing_key_pg_credential_ref = 'other-credential' WHERE office_id = ?",
+          ready.owner().office().getId());
+    }
+
+    mockMvc
+        .perform(getRequest(CURRENT).apply(cookieAtClock(ready)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.readiness.hasValidConsent").value(true))
+        .andExpect(jsonPath("$.canRetryPayment").value(false));
+    mockMvc
+        .perform(postRequest(RETRY, "").apply(cookieAtClock(ready)))
+        .andExpect(status().isPaymentRequired());
+    assertThat(paymentGateway.charges()).isEmpty();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
   void 개정_뒤_읽은_구매_동의_미리보기는_보인_그대로_동의할_수_있다(boolean reconsentRequired) throws Exception {
     fixtures.purchaseTermsRevision("1.1", REVISION_EFFECTIVE_AT, reconsentRequired);
     Ready ready =

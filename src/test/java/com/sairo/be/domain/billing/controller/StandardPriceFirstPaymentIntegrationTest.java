@@ -693,13 +693,19 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
   private void assertInvoicedWithoutAnyCharge(Office office) {
     assertThat(count("SELECT count(*) FROM billing_invoice WHERE status = 'UNBILLED'"))
         .isEqualTo(1);
+    assertNeverCharged(office);
+  }
+
+  private void assertNeverCharged(Office office) {
     assertThat(count("SELECT count(*) FROM billing_charge_attempt")).isZero();
     assertThat(paymentGateway.charges()).isEmpty();
     assertThat(subscriptionStatus(office)).isEqualTo("PRE_PAYMENT");
   }
 
-  @Test
-  void aCardRegisteredDuringTheFirstChargeIsNeverChargedWithTheEarlierConsent() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aCardRegisteredDuringTheFirstChargeIsNeverChargedWithTheEarlierConsent(boolean invoiced)
+      throws Exception {
     publishPrices();
     pauseGeneralWindow();
     Office office = office();
@@ -708,10 +714,23 @@ class StandardPriceFirstPaymentIntegrationTest extends OpsConsoleTestBase {
     confirmedWithCard(office);
     conversions.consent(principal, consent(conversions.status(principal)), null);
 
-    assertBusiness(
-        () -> whileReplacingTheCard(office, () -> paid(principal)),
-        ErrorCode.PAYMENT_METHOD_REQUIRED);
-    assertInvoicedWithoutAnyCharge(office);
+    if (invoiced) {
+      assertBusiness(
+          () ->
+              whileHolding(
+                  openingLock(office),
+                  () -> hold(openingLock(office)),
+                  () -> paid(principal),
+                  () -> replaceCard(office)),
+          ErrorCode.PAYMENT_METHOD_REQUIRED);
+      assertInvoicedWithoutAnyCharge(office);
+    } else {
+      assertBusiness(
+          () -> whileReplacingTheCard(office, () -> paid(principal)),
+          ErrorCode.PAYMENT_METHOD_REQUIRED);
+      assertThat(count("SELECT count(*) FROM billing_invoice")).isZero();
+      assertNeverCharged(office);
+    }
 
     assertOverview(overview(principal), true, Reason.CONSENT_REQUIRED);
     conversions.consent(principal, consent(conversions.status(principal)), null);

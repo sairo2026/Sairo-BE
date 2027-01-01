@@ -38,6 +38,7 @@ import com.sairo.be.support.fixture.BillingFixtures;
 import com.sairo.be.support.fixture.BillingFixtures.SubscriptionSeed;
 import com.sairo.be.support.fixture.TestData;
 import java.sql.Timestamp;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -583,7 +584,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
   }
 
   @Test
-  void 시도를_저장하고_오래_멈춘_요청은_회수된_뒤_다시_깨어나도_보내지_않는다() {
+  void 시도를_저장하고_오래_멈춘_요청은_회수_작업이_지나간_뒤_깨어나면_보내지_않고_시도를_닫는다() {
     Due due = renewalDue();
     long invoiceId = invoice(due, "UNBILLED");
     AtomicBoolean once = new AtomicBoolean();
@@ -604,12 +605,26 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
         .uuid();
 
     ErrorCode stopped = errorOf(() -> chargeService.chargeScheduledRenewal(invoiceId));
-    jobService.recoverInterruptedCharges(Instant.now());
 
+    assertThat(stopped).isEqualTo(ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
+    assertClosedUnsentAndChargedOnceLater(invoiceId);
+  }
+
+  private void assertClosedUnsentAndChargedOnceLater(long invoiceId) {
     assertThat(gateway.charges()).isEmpty();
-    assertThat(stopped).isEqualTo(ErrorCode.PAYMENT_VERIFYING);
-    assertThat(invoiceStatus(invoiceId)).isEqualTo("VERIFYING");
-    assertThat(errorOf(() -> classify(due))).isEqualTo(ErrorCode.PAYMENT_VERIFYING);
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("UNBILLED");
+    assertThat(text("SELECT result || ' ' || failure_reason FROM billing_charge_attempt"))
+        .isEqualTo("FAILED " + FailureCategories.NOT_SENT);
+    jobService.recoverInterruptedCharges(Instant.now().plus(Duration.ofHours(1)));
+    jobService.runReconciliation();
+    assertThat(unresolvedEntries()).isEmpty();
+    assertThat(ordersOnHold()).isEmpty();
+
+    chargeService.chargeScheduledRenewal(invoiceId);
+
+    assertThat(gateway.charges()).hasSize(1);
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("PAID");
+    assertThat(count("SELECT count(*) FROM billing_charge_attempt")).isEqualTo(2);
   }
 
   private void recoverInAnotherWorker() {
@@ -750,12 +765,15 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
   void 전송_직전에_잠금_접속이_끊긴_요청은_회수와_재결제가_끝난_뒤_깨어나도_보내지_않는다() {
     Due due = renewalDue();
     long invoiceId = invoice(due, "UNBILLED");
+    Clock clock = (Clock) ReflectionTestUtils.getField(chargeService, "clock");
     AtomicInteger reads = new AtomicInteger();
     doAnswer(
             invocation -> {
               if (reads.incrementAndGet() == 3) {
                 afterCommitOfCurrentTransaction(
                     () -> {
+                      ReflectionTestUtils.setField(
+                          chargeService, "clock", Clock.offset(clock, Duration.ofMinutes(20)));
                       loseLockAndHoldTheOrder(invoiceId);
                       releaseOrder();
                       makeRetryDue();
@@ -767,7 +785,12 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
         .when(billingQueries)
         .findInvoiceSubscriptionId(anyLong());
 
-    ErrorCode stopped = errorOf(() -> chargeService.chargeScheduledRenewal(invoiceId));
+    ErrorCode stopped;
+    try {
+      stopped = errorOf(() -> chargeService.chargeScheduledRenewal(invoiceId));
+    } finally {
+      ReflectionTestUtils.setField(chargeService, "clock", clock);
+    }
 
     assertThat(gateway.charges()).hasSize(1);
     assertThat(stopped).isEqualTo(ErrorCode.PAYMENT_VERIFYING);
@@ -778,7 +801,7 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
   }
 
   @Test
-  void 시도를_저장한_뒤_잠금_접속이_끊기면_회수_전이라도_보내지_않는다() {
+  void 시도를_저장한_뒤_잠금_접속이_끊기면_보내지_않고_시도를_닫아_다음에_한_번만_결제한다() {
     Due due = renewalDue();
     long invoiceId = invoice(due, "UNBILLED");
     AtomicBoolean once = new AtomicBoolean();
@@ -794,13 +817,12 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
 
     ErrorCode stopped = errorOf(() -> chargeService.chargeScheduledRenewal(invoiceId));
 
-    assertThat(gateway.charges()).isEmpty();
-    assertThat(stopped).isEqualTo(ErrorCode.PAYMENT_VERIFYING);
-    assertThat(invoiceStatus(invoiceId)).isEqualTo("PROCESSING");
+    assertThat(stopped).isEqualTo(ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
+    assertClosedUnsentAndChargedOnceLater(invoiceId);
   }
 
   @Test
-  void 회수_기준보다_짧아도_시도를_저장하고_오래_지나면_보내지_않는다() {
+  void 회수_기준보다_짧아도_시도를_저장하고_오래_지나면_보내지_않고_시도를_닫아_다음에_한_번만_결제한다() {
     Due due = renewalDue();
     long invoiceId = invoice(due, "UNBILLED");
     AtomicBoolean once = new AtomicBoolean();
@@ -816,9 +838,84 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
 
     ErrorCode stopped = errorOf(() -> chargeService.chargeScheduledRenewal(invoiceId));
 
+    assertThat(stopped).isEqualTo(ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
+    assertClosedUnsentAndChargedOnceLater(invoiceId);
+  }
+
+  @Test
+  void 마지막_확인이_오류로_끝나면_보내지_않고_시도를_닫아_다음에_한_번만_결제한다() {
+    Due due = renewalDue();
+    long invoiceId = invoice(due, "UNBILLED");
+    AtomicInteger reads = new AtomicInteger();
+    doAnswer(
+            invocation -> {
+              if (reads.incrementAndGet() == 3) {
+                throw new IllegalStateException("마지막 확인 오류");
+              }
+              return invocation.callRealMethod();
+            })
+        .when(billingQueries)
+        .findInvoiceSubscriptionId(anyLong());
+
+    assertThatThrownBy(() -> chargeService.chargeScheduledRenewal(invoiceId))
+        .isInstanceOf(IllegalStateException.class);
+
+    assertClosedUnsentAndChargedOnceLater(invoiceId);
+  }
+
+  @Test
+  void 잠금_접속이_끊겨_보내지_않은_시도를_닫지_못하면_처리_중으로_남겨_회수에_맡긴다() {
+    Due due = renewalDue();
+    long invoiceId = invoice(due, "UNBILLED");
+    AtomicInteger reads = new AtomicInteger();
+    doAnswer(
+            invocation -> {
+              int read = reads.incrementAndGet();
+              if (read == 2) {
+                afterCommitOfCurrentTransaction(() -> loseSendLock(invoiceId));
+              }
+              if (read == 3) {
+                throw new IllegalStateException("닫는 기록 실패");
+              }
+              return invocation.callRealMethod();
+            })
+        .when(billingQueries)
+        .findInvoiceSubscriptionId(anyLong());
+
+    ErrorCode stopped = errorOf(() -> chargeService.chargeScheduledRenewal(invoiceId));
+
     assertThat(gateway.charges()).isEmpty();
     assertThat(stopped).isEqualTo(ErrorCode.PAYMENT_VERIFYING);
     assertThat(invoiceStatus(invoiceId)).isEqualTo("PROCESSING");
+    jobService.recoverInterruptedCharges(Instant.now().plus(Duration.ofMinutes(20)));
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("VERIFYING");
+  }
+
+  @Test
+  void 재시도가_거절됐어도_그_예정일에_아직_낼_청구서면_작업을_실패로_남기고_다음_주기에_한_번만_결제한다() {
+    Due due = pastDue(1);
+    long invoiceId = invoice(due, "FAILED");
+    makeRetryDue();
+    doThrow(new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED))
+        .doCallRealMethod()
+        .when(chargeService)
+        .chargeScheduledRetry(anyLong(), any());
+
+    jobService.runRetries(Instant.now());
+    assertThat(gateway.charges()).isEmpty();
+    assertThat(retryJob()).isEqualTo("FAILED PAYMENT_METHOD_REQUIRED");
+
+    jobService.runRetries(Instant.now());
+    jobService.runRetries(Instant.now());
+    assertThat(gateway.charges()).hasSize(1);
+    assertThat(invoiceStatus(invoiceId)).isEqualTo("PAID");
+    assertThat(retryJob()).isEqualTo("SUCCESS");
+  }
+
+  private String retryJob() {
+    return text(
+        "SELECT concat_ws(' ', status, error_code) FROM system_job_run"
+            + " WHERE job_name = 'billing-retry'");
   }
 
   private void loseLockAndHoldTheOrder(long invoiceId) {

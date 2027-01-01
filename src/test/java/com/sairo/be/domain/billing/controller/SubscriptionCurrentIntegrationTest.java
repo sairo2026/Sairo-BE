@@ -263,6 +263,7 @@ class SubscriptionCurrentIntegrationTest extends BillingIntegrationTestBase {
             .period(daysFromNow(-39), pastDue)
             .pastDueSince(pastDue)
             .insert();
+    fixtures.billingCustomer(owner.office().getId(), "customer-" + owner.office().getId(), true);
     long consent =
         fixtures.consent(
             subscriptionId, owner.user().getId(), owner.office().getId(), 39_900, 3_627, 39_900);
@@ -464,6 +465,7 @@ class SubscriptionCurrentIntegrationTest extends BillingIntegrationTestBase {
   }
 
   private long pastDueSubscription(TestData.Staff owner) {
+    fixtures.billingCustomer(owner.office().getId(), "customer-" + owner.office().getId(), true);
     return fixtures
         .subscription(owner.office().getId())
         .status("PAST_DUE_GRACE")
