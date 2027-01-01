@@ -333,23 +333,26 @@ public class HomeSummaryRepository {
     if (sharedViewer == null) {
       return tasks + " GROUP BY t.due_date";
     }
-    // 공통 공유 조건이 읽는 work_share를 이 사무소로 한정하되, 전체 공유 목록을 임시 저장하지 않는다.
-    // 같은 스냅샷에서 색인 순으로 업무 공유 한 건만 찾아 없으면 기한 색인으로 바로 집계한다.
     return """
-    (WITH work_share AS NOT MATERIALIZED (
-       SELECT office_id, target_type, target_id, membership_id, shared_by_membership_id
-       FROM work_share WHERE office_id = :office
-     ), task_sharing AS MATERIALIZED (
-       SELECT FROM work_share WHERE target_type = 'TASK'
-       ORDER BY membership_id LIMIT 1
-     )
-     %1$s AND NOT EXISTS (SELECT FROM task_sharing)
-     GROUP BY t.due_date
-     UNION ALL
-     %1$s AND EXISTS (SELECT FROM task_sharing) %2$s
-     GROUP BY t.due_date)
+    (SELECT counted.day, 0::bigint AS visit_count, sum(counted.task_count)::bigint AS task_count
+     FROM (
+       %1$s GROUP BY t.due_date
+       UNION ALL
+       SELECT t.due_date, 0::bigint, -count(*)
+       FROM (SELECT DISTINCT target_id FROM work_share
+             WHERE office_id = :office AND target_type = 'TASK') shared
+       JOIN task t ON t.id = shared.target_id
+       WHERE t.office_id = :office AND t.status = 'TODO'
+         AND t.due_date BETWEEN :tasksFrom AND :tasksTo
+         %2$s AND (TRUE %3$s) IS NOT TRUE
+       GROUP BY t.due_date
+     ) counted
+     GROUP BY counted.day HAVING sum(counted.task_count) > 0)
     """
-        .formatted(tasks, SharedTaskScope.condition(sharedViewer));
+        .formatted(
+            tasks,
+            taskScope(member, excludeContract, null),
+            SharedTaskScope.condition(sharedViewer));
   }
 
   public record SummaryCounts(
