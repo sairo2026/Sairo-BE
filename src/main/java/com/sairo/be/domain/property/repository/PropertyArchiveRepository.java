@@ -39,7 +39,8 @@ public class PropertyArchiveRepository {
             + " ON vc.id = cp.coordination_id WHERE cp.property_id = :propertyId AND vc.office_id"
             + " = :officeId AND vc.status NOT IN ('VISIT_COMPLETED','VISIT_INCOMPLETE','CANCELLED'))"
             + " OR EXISTS (SELECT 1 FROM visit_schedule_item s JOIN visit_candidate_property cp"
-            + " ON cp.id = s.candidate_property_id WHERE cp.property_id = :propertyId AND"
+            + " ON cp.id = s.candidate_property_id AND cp.coordination_id ="
+            + " s.coordination_id WHERE cp.property_id = :propertyId AND"
             + " s.result = 'SCHEDULED')",
         officeId,
         propertyId);

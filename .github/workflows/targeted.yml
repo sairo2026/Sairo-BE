@@ -71,6 +71,7 @@ jobs:
             *RuntimeSchema*
             *Migration*Test
             *DeletionEffect*
+            *OfficeSubprocessingRestriction*
             *PropertyDraftReference*
             *PropertyIntegrationTest
             *PropertyArchive*

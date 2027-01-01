@@ -11,7 +11,12 @@ import org.springframework.stereotype.Repository;
 public class DeletionEffectRepository {
 
   public record Target(
-      long version, Long managerId, boolean archived, boolean draft, boolean merged) {}
+      long version,
+      Long managerId,
+      boolean archived,
+      boolean draft,
+      boolean merged,
+      boolean mergedInOffice) {}
 
   private final JdbcClient jdbcClient;
 
@@ -22,7 +27,8 @@ public class DeletionEffectRepository {
   public Optional<Target> findProperty(long officeId, long propertyId) {
     return find(
         "SELECT version, managing_membership_id, deleted_at IS NOT NULL AS archived, registration_stage = 'DRAFT' AS draft,"
-            + " false AS merged FROM property WHERE id = :id AND office_id = :officeId",
+            + " false AS merged, false AS merged_in_office FROM property WHERE id = :id"
+            + " AND office_id = :officeId",
         officeId,
         propertyId);
   }
@@ -30,7 +36,9 @@ public class DeletionEffectRepository {
   public Optional<Target> findCustomer(long officeId, long customerId) {
     return find(
         "SELECT c.version, c.managing_membership_id, c.deleted_at IS NOT NULL AS archived, false AS draft, EXISTS (SELECT 1"
-            + " FROM customer_merge_log l WHERE l.merged_customer_id = c.id) AS merged FROM"
+            + " FROM customer_merge_log l WHERE l.merged_customer_id = c.id) AS merged, EXISTS"
+            + " (SELECT 1 FROM customer_merge_log l WHERE l.merged_customer_id = c.id AND"
+            + " l.office_id = :officeId AND l.merged_office_id = :officeId) AS merged_in_office FROM"
             + " customer c WHERE c.id = :id AND c.office_id = :officeId",
         officeId,
         customerId);
@@ -56,7 +64,8 @@ public class DeletionEffectRepository {
                     rs.getObject("managing_membership_id", Long.class),
                     rs.getBoolean("archived"),
                     rs.getBoolean("draft"),
-                    rs.getBoolean("merged")))
+                    rs.getBoolean("merged"),
+                    rs.getBoolean("merged_in_office")))
         .optional();
   }
 }

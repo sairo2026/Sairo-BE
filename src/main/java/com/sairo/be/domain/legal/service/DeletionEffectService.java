@@ -11,6 +11,7 @@ import com.sairo.be.domain.property.repository.PropertyArchiveRepository;
 import com.sairo.be.domain.property.service.WorkEditService;
 import com.sairo.be.global.error.BusinessException;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.OfficeConsentRestriction;
 import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.security.StaffPrincipal;
 import com.sairo.be.global.security.StaffRole;
@@ -48,6 +49,18 @@ public class DeletionEffectService {
       "진행 중인 방문이나 체결된 계약이 있어 삭제하거나 보관할 수 없습니다. 먼저 정리해 주세요.";
   private static final String CUSTOMER_MERGED_MESSAGE = "다른 고객으로 합쳐진 기록이라 따로 삭제하거나 보관할 수 없습니다.";
 
+  private static final String OTHER_LINKS_BLOCKED_MESSAGE = "다른 연결된 기록이 있어 삭제하거나 보관할 수 없습니다.";
+  private static final String CUSTOMER_ARCHIVE_WITHOUT_RESTORE_MESSAGE =
+      "보관됩니다. 목록에서 빠지고 연결된 기록은 그대로 남습니다. 지금은 고객 정보 저장이 제한되어 보관한 뒤 복원할 수 없습니다. 사무소의 재위탁 동의 상태를 확인해 주세요.";
+  private static final String ARCHIVED_WITHOUT_RESTORE_MESSAGE =
+      "이미 보관된 기록입니다. 지금은 고객 정보 저장이 제한되어 복원할 수 없습니다. 사무소의 재위탁 동의 상태를 확인해 주세요.";
+
+  private static final String INCOMING_REQUEST =
+      "EXISTS (SELECT 1 FROM visit_request vr WHERE vr.property_id = :id AND"
+          + " vr.candidate_property_id = cp.id AND vr.status <> 'SELECTED')";
+  private static final String PROPERTY_TASK_ROWS =
+      "SELECT 1 FROM task t WHERE t.office_id = :officeId AND t.related_property_id = :id";
+
   private record Source(String type, String label, String rows) {}
 
   private static final List<Source> PROPERTY_BLOCKERS =
@@ -61,7 +74,9 @@ public class DeletionEffectService {
                   + "'CANCELLED') UNION SELECT cp.coordination_id FROM visit_candidate_property cp"
                   + " JOIN visit_schedule_item s ON s.coordination_id = cp.coordination_id AND"
                   + " s.candidate_property_id = cp.id WHERE cp.property_id = :id AND s.result ="
-                  + " 'SCHEDULED'"),
+                  + " 'SCHEDULED' AND (cp.office_id = :officeId OR "
+                  + INCOMING_REQUEST
+                  + ")"),
           new Source(
               "SIGNED_CONTRACT",
               "체결된 계약",
@@ -75,8 +90,9 @@ public class DeletionEffectService {
               "방문",
               "SELECT 1 FROM visit_candidate_property cp JOIN visit_coordination vc ON vc.id ="
                   + " cp.coordination_id WHERE cp.property_id = :id AND (vc.office_id = :officeId"
-                  + " OR EXISTS (SELECT 1 FROM visit_request vr WHERE vr.property_id = :id AND"
-                  + " vr.candidate_property_id = cp.id AND vr.status <> 'SELECTED'))"),
+                  + " OR "
+                  + INCOMING_REQUEST
+                  + ")"),
           new Source(
               "CONTRACT",
               "계약",
@@ -97,10 +113,7 @@ public class DeletionEffectService {
               "VISIT_GRANT",
               "방문 신청 허용",
               "SELECT 1 FROM visit_property_apply_grant WHERE property_id = :id"),
-          new Source(
-              "TASK",
-              "할 일",
-              "SELECT 1 FROM task t WHERE t.office_id = :officeId AND t.related_property_id = :id"),
+          new Source("TASK", "할 일", PROPERTY_TASK_ROWS),
           new Source(
               "CONTACT_RECORD",
               "방문 연락 기록",
@@ -113,7 +126,8 @@ public class DeletionEffectService {
           new Source(
               "CONTRACT",
               "계약",
-              "SELECT DISTINCT contract_id FROM contract_party WHERE customer_id IN (:ids)"),
+              "SELECT DISTINCT cp.contract_id FROM contract_party cp JOIN contract c ON c.id ="
+                  + " cp.contract_id AND c.office_id = :officeId WHERE cp.customer_id IN (:ids)"),
           new Source(
               "OWNER_OCCUPANT",
               "소유·점유 매물",
@@ -137,25 +151,29 @@ public class DeletionEffectService {
           new Source(
               "MERGED_CUSTOMER",
               "합쳐진 고객",
-              "SELECT 1 FROM customer_merge_log WHERE primary_customer_id IN (:ids)"));
+              "SELECT 1 FROM customer_merge_log WHERE office_id = :officeId AND merged_office_id ="
+                  + " :officeId AND primary_customer_id IN (:ids)"));
 
   private final DeletionEffectRepository repository;
   private final PropertyArchiveRepository propertyArchive;
   private final CustomerReadRepository customers;
   private final WorkEditService edits;
   private final OfficeWriteRestriction writeRestriction;
+  private final OfficeConsentRestriction consentRestriction;
 
   public DeletionEffectService(
       DeletionEffectRepository repository,
       PropertyArchiveRepository propertyArchive,
       CustomerReadRepository customers,
       WorkEditService edits,
-      OfficeWriteRestriction writeRestriction) {
+      OfficeWriteRestriction writeRestriction,
+      OfficeConsentRestriction consentRestriction) {
     this.repository = repository;
     this.propertyArchive = propertyArchive;
     this.customers = customers;
     this.edits = edits;
     this.writeRestriction = writeRestriction;
+    this.consentRestriction = consentRestriction;
   }
 
   public DeletionEffectResponse property(StaffPrincipal principal, long propertyId) {
@@ -169,27 +187,30 @@ public class DeletionEffectService {
     Map<String, Object> params = Map.of("id", propertyId, "officeId", officeId);
     List<Link> links = links(PROPERTY_LINKS, params, principal);
     if (target.archived()) {
-      return archived(target, links);
+      return archived(target, links, true);
     }
     if (propertyArchive.hasActiveCoordination(officeId, propertyId)
         || propertyArchive.hasSignedContract(officeId, propertyId)) {
+      List<Link> blockers = links(PROPERTY_BLOCKERS, params, principal);
       return new DeletionEffectResponse(
           Effect.BLOCKED,
           target.version(),
           false,
-          PROPERTY_BLOCKED_MESSAGE,
-          links(PROPERTY_BLOCKERS, params, principal),
+          blockers.isEmpty() ? OTHER_LINKS_BLOCKED_MESSAGE : PROPERTY_BLOCKED_MESSAGE,
+          blockers,
           links);
     }
     if (target.draft() && !propertyArchive.hasReferences(officeId, propertyId)) {
       return deleted(target);
     }
+    boolean hiddenLinks =
+        links.isEmpty() && (target.draft() || repository.count(PROPERTY_TASK_ROWS, params, 1) > 0);
     boolean pendingRequests = repository.count(PENDING_REQUEST_ROWS, params, 1) > 0;
     return new DeletionEffectResponse(
         Effect.ARCHIVE,
         target.version(),
         true,
-        (target.draft() && links.isEmpty() ? OTHER_LINKS_MESSAGE : "")
+        (hiddenLinks ? OTHER_LINKS_MESSAGE : "")
             + PROPERTY_ARCHIVE_MESSAGE
             + (pendingRequests ? PENDING_REQUEST_MESSAGE : ""),
         List.of(),
@@ -209,15 +230,18 @@ public class DeletionEffectService {
           Effect.BLOCKED,
           target.version(),
           false,
-          CUSTOMER_MERGED_MESSAGE,
-          List.of(new Link("MERGED_INTO_OTHER", "합쳐진 고객", 1, false)),
+          target.mergedInOffice() ? CUSTOMER_MERGED_MESSAGE : OTHER_LINKS_BLOCKED_MESSAGE,
+          target.mergedInOffice()
+              ? List.of(new Link("MERGED_INTO_OTHER", "합쳐진 고객", 1, false))
+              : List.of(),
           List.of());
     }
     List<Long> members = customers.mergedSet(officeId, customerId);
     List<Link> links =
         links(CUSTOMER_LINKS, Map.of("ids", members, "officeId", officeId), principal);
+    boolean restorable = !consentRestriction.customerDataWriteBlocked(officeId);
     if (target.archived()) {
-      return archived(target, links);
+      return archived(target, links, restorable);
     }
     if (customers.isDeletable(members)) {
       return deleted(target);
@@ -225,8 +249,9 @@ public class DeletionEffectService {
     return new DeletionEffectResponse(
         Effect.ARCHIVE,
         target.version(),
-        true,
-        (links.isEmpty() ? OTHER_LINKS_MESSAGE : "") + CUSTOMER_ARCHIVE_MESSAGE,
+        restorable,
+        (links.isEmpty() ? OTHER_LINKS_MESSAGE : "")
+            + (restorable ? CUSTOMER_ARCHIVE_MESSAGE : CUSTOMER_ARCHIVE_WITHOUT_RESTORE_MESSAGE),
         List.of(),
         links);
   }
@@ -256,9 +281,15 @@ public class DeletionEffectService {
     return List.copyOf(found);
   }
 
-  private static DeletionEffectResponse archived(Target target, List<Link> links) {
+  private static DeletionEffectResponse archived(
+      Target target, List<Link> links, boolean restorable) {
     return new DeletionEffectResponse(
-        Effect.ALREADY_ARCHIVED, target.version(), true, ARCHIVED_MESSAGE, List.of(), links);
+        Effect.ALREADY_ARCHIVED,
+        target.version(),
+        restorable,
+        restorable ? ARCHIVED_MESSAGE : ARCHIVED_WITHOUT_RESTORE_MESSAGE,
+        List.of(),
+        links);
   }
 
   private static DeletionEffectResponse deleted(Target target) {

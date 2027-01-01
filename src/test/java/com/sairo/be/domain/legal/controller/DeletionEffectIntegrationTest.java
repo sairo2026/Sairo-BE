@@ -214,6 +214,88 @@ class DeletionEffectIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
+  void 정식_등록한_매물도_볼_수_없는_업무만_있으면_다른_연결이_있다고만_알린다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var manager = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    var other = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie cookie = cookieOf(manager);
+    long active = createProperty(cookie, "정식", categoryIdOf("OFFICETEL"));
+    jdbcTemplate.update("UPDATE property SET registration_stage = 'ACTIVE' WHERE id = ?", active);
+    property(cookie, active)
+        .andExpect(jsonPath("$.effect").value("ARCHIVE"))
+        .andExpect(jsonPath("$.message").value(startsWith("보관됩니다.")));
+
+    long task = manualTask(owner, "related_property_id", active);
+    jdbcTemplate.update(
+        "INSERT INTO work_share (office_id, target_type, target_id, membership_id,"
+            + " shared_by_membership_id, created_at) VALUES (?, 'TASK', ?, ?, ?, now())",
+        owner.office().getId(),
+        task,
+        other.membership().getId(),
+        owner.membership().getId());
+    property(cookie, active)
+        .andExpect(jsonPath("$.effect").value("ARCHIVE"))
+        .andExpect(jsonPath("$.links.length()").value(0))
+        .andExpect(jsonPath("$.message").value(startsWith("다른 연결된 기록이 있어 보관됩니다.")));
+    property(cookieOf(owner), active)
+        .andExpect(jsonPath("$.links[0].type").value("TASK"))
+        .andExpect(jsonPath("$.message").value(startsWith("보관됩니다.")));
+  }
+
+  @Test
+  void 다른_사무소와_얽힌_병합과_계약은_알리지_않고_판정에만_쓴다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var foreign = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    long foreignMember = foreign.membership().getId();
+    long primary = insertCustomer(office, member, "대표");
+    long absorbed = insertCustomer(office, member, "거꾸로");
+    long party = insertCustomer(office, member, "당사자");
+    mergeRow(primary, insertCustomer(foreign.office().getId(), foreignMember, "남의 고객"), member);
+    mergeRow(insertCustomer(foreign.office().getId(), foreignMember, "남의 대표"), absorbed, member);
+    long foreignProperty = createProperty(cookieOf(foreign), "남의 매물", categoryIdOf("APARTMENT"));
+    Long contract =
+        jdbcTemplate.queryForObject(
+            "INSERT INTO contract (office_id, property_id, deal_type, managing_membership_id)"
+                + " VALUES (?, ?, 'SALE', ?) RETURNING id",
+            Long.class,
+            foreign.office().getId(),
+            foreignProperty,
+            foreignMember);
+    jdbcTemplate.update(
+        "INSERT INTO contract_party (contract_id, side, sequence_no, name, customer_id) VALUES"
+            + " (?, 'BUYER_TENANT', 1, '당사자', ?)",
+        contract,
+        party);
+
+    for (long id : new long[] {primary, party}) {
+      customer(cookie, id)
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.effect").value("ARCHIVE"))
+          .andExpect(jsonPath("$.links.length()").value(0))
+          .andExpect(jsonPath("$.message").value(startsWith("다른 연결된 기록이 있어 보관됩니다.")))
+          .andExpect(content().string(not(containsString("합쳐진"))))
+          .andExpect(content().string(not(containsString("계약"))));
+      mockMvc
+          .perform(deleteAs("/api/customers/" + id + "?expectedEffect=ARCHIVE", cookie))
+          .andExpect(status().isNoContent());
+      assertThat(rows("customer", id)).isOne();
+    }
+    customer(cookie, absorbed)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.effect").value("BLOCKED"))
+        .andExpect(jsonPath("$.blockedBy.length()").value(0))
+        .andExpect(jsonPath("$.links.length()").value(0))
+        .andExpect(jsonPath("$.message").value("다른 연결된 기록이 있어 삭제하거나 보관할 수 없습니다."))
+        .andExpect(content().string(not(containsString("합쳐진"))));
+    assertError(
+        mockMvc.perform(deleteAs("/api/customers/" + absorbed, cookie)),
+        ErrorCode.INVALID_TRANSITION);
+  }
+
+  @Test
   void 안내받은_결과와_지금의_결과가_다르면_매물과_고객을_바꾸지_않고_409로_지금의_결과를_알린다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     Cookie cookie = cookieOf(owner);

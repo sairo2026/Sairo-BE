@@ -7,7 +7,7 @@ import java.util.List;
 public record DeletionEffectResponse(
     @Schema(description = "DELETE, ARCHIVE, BLOCKED, ALREADY_ARCHIVED 중 하나") Effect effect,
     long version,
-    @Schema(description = "보관 목록에서 복원할 수 있으면 true") boolean restorable,
+    @Schema(description = "보관 목록에서 지금 복원할 수 있으면 true") boolean restorable,
     String message,
     @Schema(description = "먼저 정리해야 하는 연결") List<Link> blockedBy,
     @Schema(description = "남아 있는 연결") List<Link> links) {
