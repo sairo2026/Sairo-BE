@@ -118,9 +118,11 @@ public class ContractScheduleRepository {
                 + task("b", "CONTRACT_BALANCE")
                 + task("i", "CONTRACT_INTERIM")
                 + task("m", "CONTRACT_MOVE_IN")
-                + " WHERE c.id > :after AND c.id <= :last AND"
+                + " WHERE c.id > :after AND c.id <= :last AND ("
                 + ContractDues.ACTIVE
-                + " ORDER BY c.id")
+                + " OR EXISTS (SELECT 1 FROM task o WHERE o.source_id = c.id AND o.source_type IN"
+                + " ('CONTRACT_INTERIM','CONTRACT_MOVE_IN') AND o.office_id = c.office_id AND"
+                + " o.status = 'TODO')) ORDER BY c.id")
         .param("after", after)
         .param("last", last)
         .param("from", settings.from())

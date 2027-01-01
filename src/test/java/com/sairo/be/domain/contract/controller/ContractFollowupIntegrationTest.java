@@ -361,4 +361,36 @@ class ContractFollowupIntegrationTest extends ContractIntegrationTestBase {
     assertThat(((Number) row.get("outstanding_amount")).longValue()).isEqualTo(outstanding);
     assertThat(((Number) row.get("version")).longValue()).isEqualTo(version);
   }
+
+  @Test
+  void 확장_후속업무를_꺼_두어도_계약을_취소하면_남은_중도금과_입주_업무를_취소한다() throws Exception {
+    long id = createJeonse(property, today().plusDays(5), today().plusYears(2));
+    for (String type : new String[] {"CONTRACT_INTERIM", "CONTRACT_MOVE_IN"}) {
+      jdbcTemplate.update(
+          "INSERT INTO task (office_id, title, assignee_membership_id, due_date, status,"
+              + " source_type, source_id, completed_at) VALUES (?, '계약 일정', ?, ?, ?, ?, ?,"
+              + " CASE WHEN ? = 'CONTRACT_INTERIM' THEN now() END)",
+          officeId,
+          ownerMembership,
+          Date.valueOf(today().plusDays(3)),
+          type.equals("CONTRACT_INTERIM") ? "DONE" : "TODO",
+          type,
+          id,
+          type);
+    }
+
+    mockMvc
+        .perform(
+            jsonPatchAs(
+                "/api/contracts/" + id + "/status",
+                "{\"toStatus\":\"CANCELLED\",\"reason\":\"계약 취소\",\"effectiveAt\":\""
+                    + Instant.now().minus(1, ChronoUnit.MINUTES).atZone(KST).toOffsetDateTime()
+                    + "\"}",
+                ownerCookie,
+                contractVersion(id)))
+        .andExpect(status().isOk());
+
+    assertThat(taskStatus("CONTRACT_INTERIM", id)).isEqualTo("DONE");
+    assertThat(taskStatus("CONTRACT_MOVE_IN", id)).isEqualTo("CANCELLED");
+  }
 }

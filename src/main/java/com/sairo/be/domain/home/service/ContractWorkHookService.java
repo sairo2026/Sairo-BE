@@ -107,6 +107,10 @@ public class ContractWorkHookService implements ContractWorkHooks {
           BALANCE_PREFIX,
           settledBeforeImport ? null : balance,
           now);
+      if (!active) {
+        cancel(source, TaskSourceType.CONTRACT_INTERIM, now);
+        cancel(source, TaskSourceType.CONTRACT_MOVE_IN, now);
+      }
     }
     sync(source, TaskSourceType.CONTRACT_MATURITY, MATURITY_PREFIX, maturity, now);
   }
@@ -180,9 +184,7 @@ public class ContractWorkHookService implements ContractWorkHooks {
     Optional<TaskRow> existing =
         taskRepository.lockBySource(source.officeId(), type.name(), source.contractId());
     if (due == null) {
-      existing
-          .filter(row -> TaskStatus.TODO.name().equals(row.status()))
-          .ifPresent(row -> taskRepository.update(row.id(), cancelled(row), now));
+      cancel(existing, now);
       return;
     }
     String title = title(prefix, source.propertyName());
@@ -194,6 +196,16 @@ public class ContractWorkHookService implements ContractWorkHooks {
     String status =
         TaskStatus.CANCELLED.name().equals(row.status()) ? TaskStatus.TODO.name() : row.status();
     update(source, row, title, due, status, now);
+  }
+
+  private void cancel(ContractSource source, TaskSourceType type, Instant now) {
+    cancel(taskRepository.lockBySource(source.officeId(), type.name(), source.contractId()), now);
+  }
+
+  private void cancel(Optional<TaskRow> existing, Instant now) {
+    existing
+        .filter(row -> TaskStatus.TODO.name().equals(row.status()))
+        .ifPresent(row -> taskRepository.update(row.id(), cancelled(row), now));
   }
 
   private void insert(

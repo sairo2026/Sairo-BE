@@ -190,10 +190,13 @@ public class ContractFollowupService {
                 schedules.officeOf(contractId).ifPresent(support::lockOffice);
               }
               Optional<ContractRow> locked = contracts.lockById(contractId);
-              if (locked.isEmpty() || locked.get().contractStatus() != ContractStatus.SIGNED) {
+              if (locked.isEmpty()
+                  || (!support.extendedFollowups()
+                      && locked.get().contractStatus() != ContractStatus.SIGNED)) {
                 return false;
               }
-              if (support.extendedFollowups()) {
+              if (support.extendedFollowups()
+                  && locked.get().contractStatus() == ContractStatus.SIGNED) {
                 settlements.follow(locked.get(), false, true, null, now);
               }
               support.syncFollowups(locked.get().officeId(), contractId, now);

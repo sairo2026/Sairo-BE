@@ -589,6 +589,19 @@ class ContractScheduleConsistencyIntegrationTest extends ContractIntegrationTest
   }
 
   @Test
+  void 꺼진_동안_끝난_계약에_남은_업무는_배치가_취소한다() throws Exception {
+    lease(10).run(this);
+    round("INTERIM", 1, 3).run(this);
+    jdbcTemplate.update(
+        "UPDATE contract SET contract_status = 'CANCELLED' WHERE id = ?", contractId);
+
+    assertThat(followupService.createExtendedDue()).isEqualTo(1);
+
+    assertThat(tasks()).isEqualTo("BALANCE=CANCELLED INTERIM=CANCELLED MOVE_IN=CANCELLED");
+    assertThat(followupService.createExtendedDue()).isZero();
+  }
+
+  @Test
   void 켜기_전에_사람이_끝낸_업무는_그때_있던_회차가_남아_있어도_다시_열지_않는다() throws Exception {
     lease(30).run(this);
     withoutTasks().run(this);
