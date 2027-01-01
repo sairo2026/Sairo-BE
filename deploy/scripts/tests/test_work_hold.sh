@@ -89,6 +89,15 @@ eval "$fixed"
 stop_without_new_jobs held-again "'hold-host'"
 [[ $stops == 2 && $blocked == 10 ]]
 stops=1
+normal=$(declare -f stop_service)
+stop_service() {
+    as_role boundary_admin isolated-admin -c "SELECT pg_terminate_backend(pid) FROM pg_locks
+        WHERE relation = 'public.shedlock'::regclass AND mode = 'ShareRowExclusiveLock' AND granted" >/dev/null
+}
+outcome=0
+stop_without_new_jobs lost-hold "'hold-host'" || outcome=$?
+[[ $outcome == 3 ]]
+eval "$normal"
 echo "STOP_REPRODUCED the former comparison counts its own session and never stops an instance"
 as_role sairo_operator_runtime isolated-operator -c "$start_job"
 outcome=0
