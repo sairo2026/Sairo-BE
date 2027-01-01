@@ -1,4 +1,3 @@
--- Isolated reversal drill only. Flyway history and the coverage marker are left intact.
 BEGIN;
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '30s';
@@ -40,4 +39,5 @@ DROP INDEX public.ix_customer_office_manager_created;
 DROP INDEX public.ix_customer_office_manager_created_archived;
 DROP INDEX public.ix_visit_schedule_item_office_start_scheduled;
 DROP INDEX public.ix_visit_request_office_pending;
+DROP INDEX public.ix_visit_coordination_manager_status;
 COMMIT;

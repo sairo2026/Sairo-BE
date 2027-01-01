@@ -538,6 +538,43 @@ class HomeOverviewIntegrationTest extends CustomerIntegrationTestBase {
     assertThat(assigned(idle, start, HomeOverviewRepository.Section.WAITING)).isEmpty();
   }
 
+  @Test
+  void 다른_직원의_대기_중인_조율이_쌓여도_담당자의_조율만_읽는다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    var idle = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    Instant start = TimeRules.startOfDisplayDay(today);
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              status.setRollbackOnly();
+              String insert =
+                  "INSERT INTO visit_coordination (office_id, manager_membership_id, status,"
+                      + " period_start_date, period_end_date, created_at) SELECT ?, ?, s,"
+                      + " CURRENT_DATE, CURRENT_DATE, now() - n * interval '1 minute' FROM"
+                      + " generate_series(?, ?) n, unnest(ARRAY['TIME_COLLECTING',"
+                      + " 'FINAL_CONFIRMATION_REQUIRED', 'RESCHEDULE_REQUIRED']) s";
+              long office = owner.office().getId();
+              jdbcTemplate.update(insert, office, owner.membership().getId(), 1_000, 6_000);
+              jdbcTemplate.update(insert, office, deputy.membership().getId(), 1, 3);
+              jdbcTemplate.execute("ANALYZE visit_coordination");
+              for (var staff : List.of(deputy, idle)) {
+                int each = staff == deputy ? 3 : 0;
+                var reads =
+                    TableReads.of(
+                        jdbcTemplate,
+                        () ->
+                            assertThat(
+                                    assigned(staff, start, HomeOverviewRepository.Section.WAITING))
+                                .hasSize(2 * each));
+                assertThat(reads.scans().get("visit_coordination")).as("%s", reads).isZero();
+                assertThat(reads.rows().get("visit_coordination"))
+                    .as("%s", reads)
+                    .isLessThanOrEqualTo(30);
+              }
+            });
+  }
+
   private List<Long> assigned(
       TestData.Staff staff, Instant start, HomeOverviewRepository.Section section) {
     long member = staff.membership().getId();

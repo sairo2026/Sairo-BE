@@ -274,6 +274,17 @@ BEGIN
         ) THEN
             RAISE EXCEPTION 'ix_visit_request_office_pending index is not valid';
         END IF;
+        IF to_regclass('public.ix_visit_coordination_manager_status') IS NULL THEN
+            CREATE INDEX ix_visit_coordination_manager_status ON visit_coordination
+                (office_id, manager_membership_id, status, created_at, id);
+        ELSIF NOT EXISTS (
+            SELECT 1 FROM pg_index
+            WHERE indexrelid = 'public.ix_visit_coordination_manager_status'::regclass
+              AND indrelid = 'public.visit_coordination'::regclass
+              AND indisvalid
+        ) THEN
+            RAISE EXCEPTION 'ix_visit_coordination_manager_status index is not valid';
+        END IF;
     END IF;
 END;
 $$;

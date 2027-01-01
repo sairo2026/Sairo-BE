@@ -71,12 +71,28 @@ class DeployedVerificationIntegrationTest extends CustomerIntegrationTestBase {
           "CREATE TRIGGER extra_merge_cleanup AFTER INSERT ON customer_merge_log REFERENCING NEW"
               + " TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION"
               + " sairo_recent_record_merge_cleanup()",
+          "CREATE ROLE cleanup_owner NOLOGIN; GRANT SELECT ON recent_record TO cleanup_owner;"
+              + " ALTER FUNCTION sairo_recent_record_cleanup() OWNER TO cleanup_owner",
+          "CREATE ROLE cleanup_owner NOLOGIN; GRANT DELETE ON recent_record TO cleanup_owner;"
+              + " ALTER FUNCTION sairo_recent_record_cleanup() OWNER TO cleanup_owner",
+          "CREATE ROLE cleanup_owner NOLOGIN; GRANT SELECT ON recent_record TO cleanup_owner;"
+              + " ALTER FUNCTION sairo_recent_record_merge_cleanup() OWNER TO cleanup_owner",
+          "CREATE ROLE cleanup_owner NOLOGIN; GRANT DELETE ON recent_record TO cleanup_owner;"
+              + " ALTER FUNCTION sairo_recent_record_merge_cleanup() OWNER TO cleanup_owner",
+          "GRANT EXECUTE ON FUNCTION sairo_recent_record_cleanup() TO sairo_member_runtime",
+          "GRANT EXECUTE ON FUNCTION sairo_recent_record_merge_cleanup() TO"
+              + " sairo_operator_runtime",
+          "ALTER SEQUENCE view_preference_id_seq MAXVALUE 2",
+          "ALTER SEQUENCE view_preference_id_seq INCREMENT BY 2",
+          "ALTER SEQUENCE view_preference_id_seq START WITH 5",
+          "ALTER SEQUENCE view_preference_id_seq CYCLE",
           narrowed("sairo_recent_record_cleanup"),
           narrowed("sairo_recent_record_merge_cleanup"),
           "CREATE UNIQUE INDEX one_preference_per_member ON view_preference (membership_id)",
           "CREATE INDEX extra_recent_record ON recent_record (office_id)",
           "DROP INDEX ix_visit_schedule_item_office_start_scheduled",
           "DROP INDEX ix_visit_request_office_pending",
+          "DROP INDEX ix_visit_coordination_manager_status",
           "DROP INDEX ix_recent_record_target",
           "DROP INDEX ix_customer_office_manager_created_archived");
 
@@ -120,6 +136,21 @@ class DeployedVerificationIntegrationTest extends CustomerIntegrationTestBase {
               roles.applyWork();
               work.run();
             });
+  }
+
+  @Test
+  void 정리_함수_소유자가_조회와_삭제_권한을_가지면_다른_역할이어도_V151_확인이_통과한다() {
+    inDeployedSchema(
+        () -> {
+          jdbcTemplate.execute(
+              "CREATE ROLE cleanup_owner NOLOGIN; GRANT SELECT, DELETE ON recent_record TO"
+                  + " cleanup_owner; GRANT USAGE ON SCHEMA public TO cleanup_owner");
+          for (String function :
+              List.of("sairo_recent_record_cleanup", "sairo_recent_record_merge_cleanup")) {
+            jdbcTemplate.execute("ALTER FUNCTION " + function + "() OWNER TO cleanup_owner");
+          }
+          assertThat(failing()).as("%s", actual()).isEmpty();
+        });
   }
 
   private List<String> actual() {

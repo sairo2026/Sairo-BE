@@ -70,6 +70,12 @@ AND NOT EXISTS (
     SELECT FROM pg_attribute a CROSS JOIN LATERAL aclexplode(a.attacl) AS acl
     WHERE (acl.grantee = 0 OR acl.is_grantable) AND a.attrelid IN (to_regclass('public.recent_record'), to_regclass('public.view_preference'))
 )
+AND EXISTS (
+    SELECT FROM pg_sequence s
+    WHERE s.seqrelid = to_regclass('public.view_preference_id_seq') AND s.seqtypid = 'bigint'::regtype
+      AND s.seqstart = 1 AND s.seqincrement = 1 AND s.seqmin = 1 AND s.seqmax = 9223372036854775807
+      AND NOT s.seqcycle
+)
 AND has_sequence_privilege('sairo_member_runtime', to_regclass('public.view_preference_id_seq'), 'USAGE')
 AND NOT has_sequence_privilege('sairo_member_runtime', to_regclass('public.view_preference_id_seq'), 'SELECT,UPDATE')
 AND NOT has_sequence_privilege('sairo_operator_runtime', to_regclass('public.view_preference_id_seq'), 'SELECT,UPDATE,USAGE')
@@ -83,7 +89,12 @@ AND NOT EXISTS (
         WHERE p.oid = to_regprocedure(want.name) AND p.prosecdef AND p.provolatile = 'v' AND p.proacl IS NOT NULL
           AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp']
           AND btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g')) = want.body
-          AND NOT EXISTS (SELECT FROM aclexplode(p.proacl) AS acl WHERE acl.grantee = 0))
+          AND NOT EXISTS (SELECT FROM aclexplode(p.proacl) AS acl WHERE acl.grantee = 0)
+          AND NOT has_function_privilege('sairo_member_runtime', p.oid, 'EXECUTE')
+          AND NOT has_function_privilege('sairo_operator_runtime', p.oid, 'EXECUTE')
+          AND has_schema_privilege(p.proowner, 'public', 'USAGE')
+          AND has_table_privilege(p.proowner, to_regclass('public.recent_record'), 'SELECT')
+          AND has_table_privilege(p.proowner, to_regclass('public.recent_record'), 'DELETE'))
 )
 AND NOT EXISTS (
     SELECT FROM (VALUES
@@ -116,6 +127,7 @@ AND NOT EXISTS (
         ('ix_customer_office_manager_created_archived', 'CREATE INDEX ix_customer_office_manager_created_archived ON public.customer USING btree (office_id, managing_membership_id, created_at DESC, id DESC) WHERE (deleted_at IS NOT NULL)'),
         ('ix_visit_schedule_item_office_start_scheduled', 'CREATE INDEX ix_visit_schedule_item_office_start_scheduled ON public.visit_schedule_item USING btree (office_id, scheduled_start_at, id) INCLUDE (coordination_id) WHERE ((result)::text = ''SCHEDULED''::text)'),
         ('ix_visit_request_office_pending', 'CREATE INDEX ix_visit_request_office_pending ON public.visit_request USING btree (applicant_office_id, submitted_at, id) WHERE ((status)::text = ''PENDING''::text)'),
+        ('ix_visit_coordination_manager_status', 'CREATE INDEX ix_visit_coordination_manager_status ON public.visit_coordination USING btree (office_id, manager_membership_id, status, created_at, id)'),
         ('ix_recent_record_target', 'CREATE INDEX ix_recent_record_target ON public.recent_record USING btree (target_type, target_id)'),
         ('ix_recent_record_member_viewed', 'CREATE INDEX ix_recent_record_member_viewed ON public.recent_record USING btree (membership_id, viewed_at DESC)')
     ) AS want(name, definition)
