@@ -2660,7 +2660,7 @@ split_preflight() {
       if [ -n "${ROLLBACK_TAG}" ]; then
         status=0
         recorded="$(timeout -k 2 10 docker image inspect --format '{{.Id}}' "${ECR_REPOSITORY_URI}:${ROLLBACK_TAG}" 2>/dev/null)" || status=$?
-        if [ "${status}" -ne 0 ]; then
+        if [ "${status}" -ne 0 ] && [ "${status}" -ne 124 ] && [ "${status}" -ne 137 ]; then
           recorded="$(timeout -k 2 10 docker image ls -q --no-trunc "${ECR_REPOSITORY_URI}:${ROLLBACK_TAG}" 2>/dev/null)" \
             && [ -z "${recorded}" ] && status=0
         elif [ -z "${recorded}" ]; then
