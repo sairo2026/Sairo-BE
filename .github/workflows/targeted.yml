@@ -81,6 +81,14 @@ jobs:
             *OpsLaunch*
             *ExportPermission*
             *global.security.access.*
+            *domain.home.*
+            *domain.office.*
+            *OperatorRegistrationReview*
+            *RegistrationReview*
+            *PublicCustomerVisitLink*
+            *Approver*
+            *OfficeDirectory*
+            *Notification*
         run: |
           set -euo pipefail
           args=()

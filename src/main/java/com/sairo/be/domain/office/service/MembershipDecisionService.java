@@ -34,6 +34,7 @@ import com.sairo.be.global.support.TimeRules;
 import com.sairo.be.global.support.WithdrawnMemberDisplay;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.function.UnaryOperator;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -60,6 +61,7 @@ public class MembershipDecisionService {
   private final OfficeWriteRestriction writeRestriction;
   private final Clock clock;
   private final String frontendBaseUrl;
+  private final boolean resultNoticeEnabled;
 
   public MembershipDecisionService(
       MembershipRecordRepository repository,
@@ -76,7 +78,9 @@ public class MembershipDecisionService {
       ContractAssignments contractAssignments,
       MemberWorkHandoverService workHandoverService,
       OfficeWriteRestriction writeRestriction,
-      @Value("${app.frontend-base-url:http://localhost:3000}") String frontendBaseUrl) {
+      @Value("${app.frontend-base-url:http://localhost:3000}") String frontendBaseUrl,
+      @Value("${sairo.membership.result-notice.enabled:false}") boolean resultNoticeEnabled) {
+    this.resultNoticeEnabled = resultNoticeEnabled;
     this.repository = repository;
     this.historyRepository = historyRepository;
     this.quotaService = quotaService;
@@ -172,6 +176,12 @@ public class MembershipDecisionService {
         now);
     legalNoticeService.record(owner.userId(), legalNotice, owner.officeId());
     sessionRefreshService.refreshAfterCommit(row.userId());
+    publishResult(
+        row.userId(),
+        owner.officeId(),
+        MembershipNotices::approved,
+        "MEMBERSHIP_APPROVED",
+        "[사이로] 사무소 참여가 승인되었습니다");
     return MembershipMapper.toResult(repository.find(membershipId).orElseThrow());
   }
 
@@ -190,6 +200,12 @@ public class MembershipDecisionService {
         owner.membershipId(),
         reason.strip(),
         now);
+    publishResult(
+        row.userId(),
+        owner.officeId(),
+        MembershipNotices::rejected,
+        "MEMBERSHIP_REJECTED",
+        "[사이로] 사무소 참여 요청이 거절되었습니다");
     return MembershipMapper.toResult(repository.find(membershipId).orElseThrow());
   }
 
@@ -400,13 +416,38 @@ public class MembershipDecisionService {
             membershipId));
   }
 
+  private void publishResult(
+      long userId,
+      long officeId,
+      UnaryOperator<String> message,
+      String eventCode,
+      String emailSubject) {
+    if (!resultNoticeEnabled) {
+      return;
+    }
+    notificationPublisher.publishWithoutFailingCaller(
+        new Notice(
+            null,
+            userId,
+            "MEMBERSHIP_RESULT",
+            message.apply(officeName(officeId)),
+            "NONE",
+            null,
+            eventCode,
+            emailSubject,
+            null));
+  }
+
+  private String officeName(long officeId) {
+    return jdbcClient
+        .sql("SELECT name FROM office WHERE id = :id")
+        .param("id", officeId)
+        .query(String.class)
+        .single();
+  }
+
   private void sendInvitationMail(String email, Long officeId) {
-    String officeName =
-        jdbcClient
-            .sql("SELECT name FROM office WHERE id = :id")
-            .param("id", officeId)
-            .query(String.class)
-            .single();
+    String officeName = officeName(officeId);
     MailMessage message =
         new MailMessage(
                 email,
