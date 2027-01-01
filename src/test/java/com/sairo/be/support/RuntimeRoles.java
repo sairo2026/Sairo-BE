@@ -9,8 +9,10 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.sql.DataSource;
@@ -22,6 +24,9 @@ public final class RuntimeRoles {
   public static final String MEMBER = "sairo_member_runtime";
   public static final String OPERATOR = "sairo_operator_runtime";
 
+  private static final List<String> TABLE_PRIVILEGES =
+      List.of(
+          "SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "MAINTAIN");
   private static final Path DEPLOYED = Path.of("deploy/db-runtime");
   private static final Pattern VERSION = Pattern.compile("^apply-v(\\d+)");
 
@@ -93,6 +98,36 @@ public final class RuntimeRoles {
     for (String change : changes) {
       assertThat(verifiedAfter(version, change)).as(change).isFalse();
     }
+  }
+
+  public static List<String> privilegeDrift(
+      String table, List<String> member, List<String> operator) {
+    List<String> changes = new ArrayList<>();
+    Map<String, List<String>> allowed = Map.of(MEMBER, member, OPERATOR, operator);
+    allowed.forEach(
+        (role, privileges) -> {
+          for (String privilege : TABLE_PRIVILEGES) {
+            changes.add(
+                privileges.contains(privilege)
+                    ? "REVOKE " + privilege + " ON " + table + " FROM " + role
+                    : "GRANT " + privilege + " ON " + table + " TO " + role);
+          }
+          changes.add("GRANT SELECT ON " + table + " TO " + role + " WITH GRANT OPTION");
+          changes.add("GRANT UPDATE (id) ON " + table + " TO " + role);
+        });
+    changes.add("GRANT SELECT ON " + table + " TO PUBLIC");
+    return changes;
+  }
+
+  public static List<String> sequenceDrift(String sequence) {
+    return List.of(
+        "REVOKE USAGE ON SEQUENCE " + sequence + " FROM " + MEMBER,
+        "GRANT USAGE ON SEQUENCE " + sequence + " TO " + MEMBER + " WITH GRANT OPTION",
+        "GRANT SELECT ON SEQUENCE " + sequence + " TO " + MEMBER,
+        "GRANT UPDATE ON SEQUENCE " + sequence + " TO " + MEMBER,
+        "GRANT USAGE ON SEQUENCE " + sequence + " TO " + OPERATOR,
+        "GRANT SELECT ON SEQUENCE " + sequence + " TO " + OPERATOR,
+        "GRANT USAGE ON SEQUENCE " + sequence + " TO PUBLIC");
   }
 
   public void rehearseRollback(int version) throws Exception {
