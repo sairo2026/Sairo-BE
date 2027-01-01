@@ -834,6 +834,10 @@ if [[ "$edit_version" == 146 ]]; then
     migrator < "$workdir/apply-v146.sql"
     expect_sql t migrator < "$workdir/verify-v146.sql"
 fi
+period_version=$(migrator -c "SELECT version FROM public.flyway_schema_history WHERE success AND version = '147'")
+if [[ "$period_version" == 147 ]]; then
+    expect_sql t migrator < "$workdir/verify-v147.sql"
+fi
 count_version=$(migrator -c "SELECT version FROM public.flyway_schema_history WHERE success AND version = '148'")
 if [[ "$count_version" == 148 ]]; then
     count_sql="$workdir/../../src/main/resources/db/migration/V148__index_active_contract_count.sql"
@@ -2231,7 +2235,7 @@ fi
 if [[ "$v132_installed" == 1 ]]; then
     expect_sql t restore_sql < "$workdir/verify-v132.sql"
 fi
-for version in $property_tail $import_tail $edit_version $count_version $service_version $added_versions; do
+for version in $property_tail $import_tail $edit_version $period_version $count_version $service_version $added_versions; do
     expect_sql t restore_sql < "$workdir/verify-v$version.sql"
 done
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"
