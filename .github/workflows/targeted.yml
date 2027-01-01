@@ -3,8 +3,7 @@ name: Targeted tests
 on:
   push:
     branches:
-      - "work-1229/**"
-      - "work-0101/**"
+      - "check-0103/n-resubscribe"
 
 permissions:
   contents: read
@@ -16,7 +15,7 @@ concurrency:
 jobs:
   targeted:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 110
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -52,25 +51,29 @@ jobs:
         env:
           TARGETED_TESTS: |
             com.sairo.be.architecture.*
-            com.sairo.be.schema.*
-            com.sairo.be.support.*
-            com.sairo.be.demo.*
-            com.sairo.be.domain.home.*
-            com.sairo.be.domain.customer.*
-            com.sairo.be.domain.task.*
-            com.sairo.be.domain.legal.service.*
-            com.sairo.be.domain.legal.seed.TermsNoticeGuard*
-            com.sairo.be.domain.contract.repository.*
-            com.sairo.be.domain.contract.controller.*Draft*
-            com.sairo.be.domain.property.controller.*Archive*
-            com.sairo.be.domain.property.controller.*Delete*
-            com.sairo.be.domain.migration.*Export*
-            com.sairo.be.domain.migration.service.ImportRuntimeRole*
-            com.sairo.be.domain.migration.*Revert*
-            com.sairo.be.domain.migration.*Rollback*
-            com.sairo.be.global.config.OpenApi*
-            com.sairo.be.global.config.MigrateProfile*
-            com.sairo.be.global.security.access.*
+            com.sairo.be.domain.billing.*ResubscribedAfterCancellation*
+            com.sairo.be.domain.billing.*CancelledWhilePaying*
+            com.sairo.be.domain.billing.*SubscriptionCurrentIntegration*
+            com.sairo.be.domain.billing.*CancellationIntegration*
+            com.sairo.be.domain.billing.*DirectPaymentIntegration*
+            com.sairo.be.domain.billing.*RevokedOfficeSettlement*
+            com.sairo.be.domain.billing.*UnapprovedOfficeCharge*
+            com.sairo.be.domain.billing.*UndeterminedCharge*
+            com.sairo.be.domain.billing.*BillingJobIntegration*
+            com.sairo.be.domain.billing.*BillingCrashScenario*
+            com.sairo.be.domain.billing.*BillingRecoveryScenario*
+            com.sairo.be.domain.billing.*PaymentUpcomingNotice*
+            com.sairo.be.domain.billing.*RenewalConsentSafeguard*
+            com.sairo.be.domain.billing.*ScheduledChargeOfficeOpening*
+            com.sairo.be.domain.billing.*ChargeJobRoutingFailure*
+            com.sairo.be.domain.billing.*LaunchConversionNoticeGuard*
+            com.sairo.be.domain.billing.*BlockedCharging*
+            com.sairo.be.domain.billing.*BillingNotice*
+            com.sairo.be.domain.billing.*ReconciliationAlert*
+            com.sairo.be.domain.billing.*StandardPriceFirstPayment*
+            com.sairo.be.domain.billing.*LaunchPaidPromotionIntegration*
+            com.sairo.be.domain.home.service.Notification*
+            com.sairo.be.scenario.LaunchScenarioBilling*
         run: |
           set -euo pipefail
           args=()
