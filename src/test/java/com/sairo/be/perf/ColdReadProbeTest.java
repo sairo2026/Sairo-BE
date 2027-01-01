@@ -179,16 +179,18 @@ class ColdReadProbeTest {
     bundles.put("day-visits", () -> home.calendarVisits(office, null, from, to, 20, 0).size());
     bundles.put("day-tasks", () -> home.calendarTasks(office, null, today, false, null).size());
     bundles.put(
-        "visit-days",
+        "month-days",
         () ->
-            home.calendarVisitDays(
+            home.calendarDays(
                     office,
                     null,
                     first.atStartOfDay(SEOUL).toInstant(),
-                    last.plusDays(1).atStartOfDay(SEOUL).toInstant())
+                    last.plusDays(1).atStartOfDay(SEOUL).toInstant(),
+                    first,
+                    last,
+                    false,
+                    null)
                 .size());
-    bundles.put(
-        "task-days", () -> home.calendarTaskDays(office, null, first, last, false, null).size());
     for (var bundle : bundles.entrySet()) {
       Map<String, Reading> forms = new TreeMap<>();
       forms.put("now", setting(bundle.getValue(), 1, false, false));
