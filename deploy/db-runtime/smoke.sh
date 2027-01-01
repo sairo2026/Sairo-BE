@@ -834,6 +834,10 @@ if [[ "$edit_version" == 146 ]]; then
     migrator < "$workdir/apply-v146.sql"
     expect_sql t migrator < "$workdir/verify-v146.sql"
 fi
+period_version=$(migrator -c "SELECT version FROM public.flyway_schema_history WHERE success AND version = '147'")
+if [[ "$period_version" == 147 ]]; then
+    expect_sql t migrator < "$workdir/verify-v147.sql"
+fi
 count_version=$(migrator -c "SELECT version FROM public.flyway_schema_history WHERE success AND version = '148'")
 if [[ "$count_version" == 148 ]]; then
     count_sql="$workdir/../../src/main/resources/db/migration/V148__index_active_contract_count.sql"
@@ -953,6 +957,15 @@ broken_import_grant() {
     expect_sql t migrator < "$workdir/verify-v$version.sql"
     expect_import_bundle
 }
+reject_bundle_change() {
+    local version=$1
+    {
+        echo "BEGIN; SET LOCAL lock_timeout = '3s';"
+        printf '%s;\n' "$2"
+        cat "$workdir/verify-v$version.sql"
+        echo 'ROLLBACK;'
+    } | expect_sql f migrator
+}
 if [[ "$import_tail" == *145 ]]; then
     v143_sql="$workdir/../../src/main/resources/db/migration/V143__index_import_links_and_contracts.sql"
     expect_import_bundle
@@ -978,6 +991,28 @@ if [[ "$import_tail" == *145 ]]; then
     expect_sql t migrator < "$workdir/verify-v143.sql"
     expect_import_bundle '색인 23개 유효'
     migrator < "$workdir/build-v145.sql"
+    expect_sql t migrator < "$workdir/verify-v145.sql"
+    expect_import_bundle
+    for target in '143 ix_contract_fee_contract' '145 uq_export_job_retry'; do
+        read -r version index <<<"$target"
+        migrator -c "DROP INDEX public.$index"
+        migrator -c "CREATE INDEX $index ON public.office USING btree (id)"
+        sql boundary_admin isolated-admin -c "UPDATE pg_catalog.pg_index SET indisvalid = false
+            WHERE indexrelid = 'public.$index'::regclass"
+        if result=$(migrator < "$workdir/build-v$version.sql" 2>&1); then
+            echo "V$version build accepted an index on another table" >&2
+            exit 1
+        fi
+        [[ "$result" == *"V$version index name belongs to another table: $index"* ]]
+        expect_sql t migrator -c "SELECT indrelid = 'public.office'::regclass FROM pg_index
+            WHERE indexrelid = 'public.$index'::regclass"
+        migrator -c "DROP INDEX public.$index"
+        migrator < "$workdir/build-v$version.sql"
+        expect_sql t migrator < "$workdir/verify-v$version.sql"
+    done
+    reject_bundle_change 145 'ALTER TABLE public.import_upload DROP CONSTRAINT ck_import_upload_owner'
+    reject_bundle_change 145 "ALTER TABLE public.export_job DROP CONSTRAINT export_job_status_check,
+        ADD CONSTRAINT export_job_status_check CHECK (status <> 'CANCELLED')"
     expect_sql t migrator < "$workdir/verify-v145.sql"
     expect_import_bundle
     echo "SQL_PASS V139-V145 objects and the post-deploy read check detect each broken state"
@@ -2176,7 +2211,7 @@ fi
 if [[ "$v132_installed" == 1 ]]; then
     expect_sql t restore_sql < "$workdir/verify-v132.sql"
 fi
-for version in $property_tail $import_tail $edit_version $count_version $service_version; do
+for version in $property_tail $import_tail $edit_version $period_version $count_version $service_version; do
     expect_sql t restore_sql < "$workdir/verify-v$version.sql"
 done
 echo "RESTORE_PASS isolated backup restores migration history, billing state and separated runtime privileges"

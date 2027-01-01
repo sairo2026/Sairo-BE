@@ -209,6 +209,123 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
+  void 배포_검증은_이름이_같아도_내용이_다른_제약과_트리거를_거부한다() throws Exception {
+    for (int version : List.of(145, 146, 147, 149)) {
+      assertThat(verifiedAfter(version, "SELECT 1")).as("V" + version).isTrue();
+    }
+    for (var target :
+        List.of(
+            List.of("145", "export_job", "export_job_status_check", "status <> 'CANCELLED'"),
+            List.of("145", "export_job", "ck_export_job_period", "period_to IS NOT NULL OR true"),
+            List.of(
+                "145",
+                "notification",
+                "notification_notification_type_check",
+                "notification_type <> 'EXPORT_SCHEDULE'"),
+            List.of(
+                "145",
+                "export_audit_event",
+                "export_audit_event_action_check",
+                "action <> 'SCHEDULE_STOPPED'"),
+            List.of(
+                "145",
+                "export_audit_event",
+                "ck_export_audit_event_job",
+                "action <> 'SCHEDULE_STOPPED'"),
+            List.of("145", "import_upload", "import_upload_kind_check", "kind <> 'OTHER'"),
+            List.of("145", "import_upload", "ck_import_upload_owner", "kind <> 'OTHER'"),
+            List.of("146", "work_edit_event", "work_edit_event_target_type_check", "true"),
+            List.of("146", "work_edit_event", "work_edit_event_target_id_check", "true"),
+            List.of("146", "work_edit_event", "work_edit_event_version_check", "true"),
+            List.of("146", "work_edit_event", "ck_work_edit_fields", "true"))) {
+      int version = Integer.parseInt(target.get(0));
+      String name = target.get(2);
+      String replace =
+          "ALTER TABLE public."
+              + target.get(1)
+              + " DROP CONSTRAINT "
+              + name
+              + ", ADD CONSTRAINT "
+              + name
+              + " ";
+      String definition =
+          jdbcTemplate.queryForObject(
+              "SELECT pg_get_constraintdef(oid) FROM pg_constraint"
+                  + " WHERE conrelid = to_regclass('public.' || ?) AND conname = ?",
+              String.class,
+              target.get(1),
+              name);
+      assertThat(verifiedAfter(version, replace + definition)).as(definition).isTrue();
+      assertThat(verifiedAfter(version, replace + "CHECK (" + target.get(3) + ")"))
+          .as(name)
+          .isFalse();
+    }
+    for (var guard :
+        List.of(
+            List.of(
+                "147",
+                "billing_guard_launch_paid_promotion_benefit",
+                "billing_launch_paid_promotion_benefit",
+                "i.paid_at = NEW.paid_period_starts_at"
+                    + " i.billing_period_end = NEW.paid_period_ends_at"
+                    + " i.paid_at <= NEW.recorded_at"),
+            List.of(
+                "149",
+                "billing_guard_first_paid_service_period",
+                "billing_invoice",
+                "service_period_end paid_at Asia/Seoul"))) {
+      int version = Integer.parseInt(guard.get(0));
+      String name = guard.get(1);
+      assertThat(
+              verifiedAfter(
+                  version,
+                  "CREATE OR REPLACE FUNCTION public."
+                      + name
+                      + "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN /* "
+                      + guard.get(3)
+                      + " */ RETURN NEW; END; $$"))
+          .as(name)
+          .isFalse();
+      assertThat(
+              verifiedAfter(
+                  version,
+                  "DROP TRIGGER "
+                      + name
+                      + " ON public."
+                      + guard.get(2)
+                      + "; CREATE TRIGGER "
+                      + name
+                      + " AFTER INSERT ON public."
+                      + guard.get(2)
+                      + " FOR EACH ROW EXECUTE FUNCTION public."
+                      + name
+                      + "()"))
+          .as(name)
+          .isFalse();
+    }
+  }
+
+  private boolean verifiedAfter(int version, String change) throws Exception {
+    try (Connection connection =
+            DriverManager.getConnection(
+                postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        var statement = connection.createStatement()) {
+      connection.setAutoCommit(false);
+      statement.execute("SET LOCAL ROLE NONE");
+      statement.execute("SET LOCAL lock_timeout = '3s'");
+      statement.execute(change);
+      String[] steps =
+          Files.readString(DEPLOYED.resolve("verify-v" + version + ".sql")).split(";\\s*\\n", 2);
+      statement.execute(steps[0]);
+      try (var result = statement.executeQuery(steps[1])) {
+        return result.next() && result.getBoolean(1);
+      } finally {
+        connection.rollback();
+      }
+    }
+  }
+
+  @Test
   void 검사_조건을_더하는_이전과_확인하는_이전은_나뉘어_있다() throws IOException {
     Pattern validated = Pattern.compile("VALIDATE CONSTRAINT (\\w+)");
     try (var migrations = Files.list(Path.of("src/main/resources/db/migration"))) {

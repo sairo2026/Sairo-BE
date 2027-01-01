@@ -2938,7 +2938,7 @@ class DeployScriptTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         log = self.docker_log()
-        migration = "SPRING_FLYWAY_INIT_SQLS=SET statement_timeout = '900s'; SET sairo.defer_customer_phone_pair_backfill = 'on'"
+        migration = "SPRING_FLYWAY_INIT_SQLS=SET lock_timeout = '3s'; SET statement_timeout = '900s'; SET sairo.defer_customer_phone_pair_backfill = 'on'"
         self.assertLess(log.index(migration), log.index("cp sairo-runtime-grant-fixture:"))
         self.assertLess(log.index("cp sairo-runtime-grant-fixture:"), log.index("up -d api-ops"))
         self.assertTrue((self.stub / "reviewed-grants-applied").is_file())
