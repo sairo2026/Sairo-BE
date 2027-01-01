@@ -311,12 +311,15 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
   }
 
   @Test
-  void 사진_나눠_올리기_검증은_기본값과_확인_함수의_내용과_권한이_다르면_거부한다() throws Exception {
+  void 사진_나눠_올리기_검증은_기본값과_색인과_확인_함수의_내용과_권한이_다르면_거부한다() throws Exception {
     String used = "public.sairo_stored_file_in_use(text)";
     for (String change :
         List.of(
             "ALTER TABLE public.import_upload ALTER COLUMN kind DROP DEFAULT",
             "ALTER TABLE public.deletion_pending_object ALTER COLUMN attempt_count SET DEFAULT 1",
+            "DROP INDEX public.ix_property_photo_object_key",
+            "DROP INDEX public.ix_property_photo_object_key; CREATE INDEX"
+                + " ix_property_photo_object_key ON public.property_photo (object_key, id)",
             "GRANT EXECUTE ON FUNCTION " + used + " TO PUBLIC",
             "REVOKE EXECUTE ON FUNCTION " + used + " FROM " + MEMBER,
             "ALTER FUNCTION " + used + " SECURITY INVOKER",
@@ -440,6 +443,7 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
   void 배포하는_색인_SQL은_없는_색인을_모두_다시_만든다() throws Exception {
     rebuild("build-v143.sql", 7, "verify-v143-index.sql");
     rebuild("build-v145.sql", 2, "verify-v145.sql");
+    rebuild("build-v166.sql", 1, "verify-v166.sql");
   }
 
   private void rebuild(String script, int expected, String verification) throws Exception {

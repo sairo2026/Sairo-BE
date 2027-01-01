@@ -32,3 +32,24 @@ AS $$
 $$;
 
 REVOKE ALL ON FUNCTION public.sairo_stored_file_in_use(text) FROM PUBLIC;
+
+DO $$
+DECLARE
+    deferred boolean := current_setting('sairo.defer_customer_phone_pair_backfill', true)
+                        IS NOT DISTINCT FROM 'on';
+    existing oid := to_regclass('public.ix_property_photo_object_key');
+BEGIN
+    IF existing IS NULL THEN
+        IF NOT deferred THEN
+            CREATE INDEX ix_property_photo_object_key ON public.property_photo (object_key);
+            COMMENT ON INDEX public.ix_property_photo_object_key IS '지운 사진의 파일을 다른 사진이 쓰는지 표를 모두 읽지 않고 찾는 색인이다';
+        END IF;
+    ELSIF NOT EXISTS (
+        SELECT FROM pg_catalog.pg_index i
+        WHERE i.indexrelid = existing AND i.indrelid = 'public.property_photo'::regclass
+          AND pg_get_indexdef(i.indexrelid) = 'CREATE INDEX ix_property_photo_object_key ON public.property_photo USING btree (object_key)'
+          AND i.indislive AND ((i.indisvalid AND i.indisready) OR deferred)
+    ) THEN
+        RAISE EXCEPTION 'V166 ix_property_photo_object_key is invalid or has an unexpected definition';
+    END IF;
+END $$;
