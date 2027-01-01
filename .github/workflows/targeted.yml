@@ -15,8 +15,110 @@ concurrency:
 
 jobs:
   targeted:
+    name: targeted (${{ matrix.name }})
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: property
+            tests: |
+              *domain.property.*
+              *OpsPrivacyRecordIntegrationTest
+              *S3ObjectStorageTest
+              *ListSortTest
+              *DemandMatch*
+              *MatchScanTest
+              *FieldSearch*
+              *PropertyBuildingUnits*
+              *UnitAddressTest
+              *LaunchScenarioPropertyCustomerIntegrationTest
+              com.sairo.be.domain.property.controller.*
+              *ObjectStorage*
+          - name: migration
+            tests: |
+              *ExportColumnsIntegrationTest
+              *ExportGenerationIntegrationTest
+              *ExportIntegrationTest
+              *ImportExecuteIntegrationTest
+              *ImportRowNormalizerTest
+              *CountJobConditionKeyTest
+              *ImportPropertyActivationIntegrationTest
+              *GoogleSheet*
+              *GoogleDriveClientTest
+              com.sairo.be.domain.migration.*
+          - name: work
+            tests: |
+              *OfficeSubprocessing*
+              *OfficeDataPurger*
+              *OfficeWriteRestriction*
+              *RestrictedOfficeQueryIntegrationTest
+              *OfficeSubprocessingRestrictionIntegrationTest
+              *CustomerRelationIntegrationTest
+              *CustomerAccessMatrixIntegrationTest
+              *OfficeDataPurger*IntegrationTest
+              *OfficeCloseIntegrationTest
+              com.sairo.be.domain.task.*
+              *CustomerQuery*
+              com.sairo.be.domain.contract.*
+              com.sairo.be.domain.home.*
+              com.sairo.be.domain.settlement.*
+              *CustomerList*
+              com.sairo.be.domain.customer.*
+              *OfficeRegistrationIntegrationTest
+              *OfficeEvidenceUploadIntegrationTest
+              com.sairo.be.domain.office.*
+              com.sairo.be.domain.visit.*
+          - name: common
+            tests: |
+              *OpsConsentIntegrationTest
+              *OpsConsoleIntegrationTest
+              *domain.auth.*
+              *ResponseCacheControlIntegrationTest
+              *OpenApiDocumentationTest
+              *SecurityHeadersTest
+              *ArchitectureConventionTest
+              *global.security.*
+              *LaunchScenarioSignupIntegrationTest
+              *LegalNotice*
+              *PolicyDocument*
+              *PublicPricing*
+              *PublicCompanyInfo*
+              *V13UpgradeTest
+              *LateMigrationNumberTest
+              *OperatorIndependentPoolIntegrationTest
+              *TermsNoticeGuardCoverageTest
+              *ApiAccessDeclarationTest
+              *DatabaseRuntimePolicyTest
+              *SairoBeApplicationTests
+              *JdbcPlanPolicyIntegrationTest
+              *MigrateProfileContextTest
+              *RetentionGroupPurgerIntegrationTest
+              *LegalRetentionBatchIntegrationTest
+              *StoredFileRetentionIntegrationTest
+              *OpsDeletionQueueIntegrationTest
+              *RequestRateLimiter*
+              *IndependentTransactions*
+              *DatabaseCleanerRedisIntegrationTest
+              *Redis*
+              *RateLimit*
+              *Session*
+              *.domain.auth.*
+              com.sairo.be.architecture.*
+              com.sairo.be.support.*
+              com.sairo.be.demo.*
+              com.sairo.be.global.config.*
+              com.sairo.be.SairoBeApplicationTests
+              com.sairo.be.schema.*
+              com.sairo.be.domain.legal.*
+              com.sairo.be.global.security.access.*
+              *ArchiveGrant*
+              *ReturnGrant*
+              *OpsDeletionQueue*
+              *LogMasking*
+              *StaffOwnerOnlyBoundary*
+              *ErrorCodeTest
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -50,27 +152,7 @@ jobs:
 
       - name: Run formatting checks and selected tests
         env:
-          TARGETED_TESTS: |
-            com.sairo.be.architecture.*
-            com.sairo.be.schema.*
-            com.sairo.be.support.*
-            com.sairo.be.demo.*
-            com.sairo.be.domain.home.*
-            com.sairo.be.domain.customer.*
-            com.sairo.be.domain.task.*
-            com.sairo.be.domain.legal.service.*
-            com.sairo.be.domain.legal.seed.TermsNoticeGuard*
-            com.sairo.be.domain.contract.repository.*
-            com.sairo.be.domain.contract.controller.*Draft*
-            com.sairo.be.domain.property.controller.*Archive*
-            com.sairo.be.domain.property.controller.*Delete*
-            com.sairo.be.domain.migration.*Export*
-            com.sairo.be.domain.migration.service.ImportRuntimeRole*
-            com.sairo.be.domain.migration.*Revert*
-            com.sairo.be.domain.migration.*Rollback*
-            com.sairo.be.global.config.OpenApi*
-            com.sairo.be.global.config.MigrateProfile*
-            com.sairo.be.global.security.access.*
+          TARGETED_TESTS: ${{ matrix.tests }}
         run: |
           set -euo pipefail
           args=()
