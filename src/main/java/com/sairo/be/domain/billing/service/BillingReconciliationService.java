@@ -181,9 +181,10 @@ public class BillingReconciliationService {
             && heldOrders.isReleased(entry.orderId())) {
           continue;
         }
-        if (isSettledOrHeld(entry.orderId()) && isInquiryGone(entry, seen)) {
+        if (isSettledOrHeld(entry.orderId()) && isInquiryGone(entry.orderId(), seen)) {
           continue;
         }
+        inquiriesOf(entry.orderId(), seen).forEach(heldOrders::requireUnfinished);
         if (seen.listedOnly().contains(entry)) {
           heldOrders.approvalListed(
               entry.orderId(), entry.invoiceId(), entry.officeId(), entry.pgAmount(), businessDate);
@@ -197,9 +198,12 @@ public class BillingReconciliationService {
     }
   }
 
-  private boolean isInquiryGone(Entry entry, Seen seen) {
-    return seen.inquiries().stream()
-        .filter(inquiry -> inquiry.orderId().equals(entry.orderId()))
+  private static List<HeldChargeOrders.Inquiry> inquiriesOf(String orderId, Seen seen) {
+    return seen.inquiries().stream().filter(inquiry -> inquiry.orderId().equals(orderId)).toList();
+  }
+
+  private boolean isInquiryGone(String orderId, Seen seen) {
+    return inquiriesOf(orderId, seen).stream()
         .anyMatch(inquiry -> !heldOrders.isUnfinished(inquiry));
   }
 
@@ -208,28 +212,33 @@ public class BillingReconciliationService {
   }
 
   private List<Entry> askedAgainWhereInquiryGone(List<Entry> entries, Seen seen) {
-    List<Entry> confirmed = new java.util.ArrayList<>();
-    for (Entry entry : entries) {
-      if (!isApprovalOfFailedCharge(entry)
-          || !isInquiryGone(entry, seen)
-          || isSettledOrHeld(entry.orderId())) {
-        confirmed.add(entry);
-        continue;
-      }
-      log.warn("대사하는 사이 조회 기록이 지워져 전액 취소됐는지 다시 확인합니다. orderId={}", entry.orderId());
-      ChargeRow charge = chargeByOrder(entry.orderId());
-      if (charge == null) {
-        confirmed.add(entry);
-        continue;
-      }
-      TransactionSnapshot snapshot = lookup(charge, seen, true);
-      boolean approved = snapshot.status() == PaymentStatus.SUCCEEDED;
-      if (!approved || !cancelledInFull(charge, snapshot)) {
-        confirmed.add(
-            approved && pgBalance(snapshot) != null ? chargeEntry(charge, snapshot) : entry);
-      }
-    }
+    List<Entry> confirmed = new java.util.ArrayList<>(entries);
+    entries.stream()
+        .filter(BillingReconciliationService::isApprovalOfFailedCharge)
+        .map(Entry::orderId)
+        .distinct()
+        .filter(orderId -> isInquiryGone(orderId, seen) && !isSettledOrHeld(orderId))
+        .forEach(orderId -> askAgain(orderId, confirmed, seen));
     return confirmed;
+  }
+
+  private void askAgain(String orderId, List<Entry> entries, Seen seen) {
+    ChargeRow charge = chargeByOrder(orderId);
+    if (charge == null || "SUCCESS".equals(charge.result())) {
+      return;
+    }
+    log.warn("대사하는 사이 조회 기록이 지워져 전액 취소됐는지 다시 확인합니다. orderId={}", orderId);
+    seen.inquiries()
+        .removeIf(
+            inquiry -> inquiry.orderId().equals(orderId) && !heldOrders.isUnfinished(inquiry));
+    TransactionSnapshot snapshot = lookup(charge, seen, true);
+    if (snapshot.status() != PaymentStatus.SUCCEEDED || pgBalance(snapshot) == null) {
+      return;
+    }
+    entries.removeIf(entry -> isApprovalOfFailedCharge(entry) && entry.orderId().equals(orderId));
+    if (!cancelledInFull(charge, snapshot)) {
+      entries.add(chargeEntry(charge, snapshot));
+    }
   }
 
   private void lockSubscriptions(List<Long> invoiceIds) {

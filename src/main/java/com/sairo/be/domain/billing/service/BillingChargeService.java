@@ -1242,18 +1242,7 @@ public class BillingChargeService {
     PaymentResult found = inquire(order.orderId(), order.provenance(), order.amount());
     if (found.status() == PaymentStatus.SUCCEEDED) {
       log.error("승인 없이 닫은 주문의 승인을 찾아 새 결제를 막습니다. invoiceId={}", order.invoiceId());
-      Optional<HeldChargeOrders.OpenApproval> kept = recordApproval(order, inquiry, found);
-      try {
-        transactionTemplate.executeWithoutResult(
-            status -> {
-              lockSubscriptionOf(order.invoiceId());
-              if (kept.isPresent() && heldOrders.latestOpenApproval(order.orderId()).equals(kept)) {
-                apply(order.invoiceId(), order.attemptId(), found);
-              }
-            });
-      } catch (RuntimeException e) {
-        log.error("해지 뒤 승인된 주문의 환불을 접수하지 못해 보류로 둡니다. invoiceId={}", order.invoiceId(), e);
-      }
+      recordApproval(order, inquiry, found);
     } else if (PaymentGateway.PARTIAL_CANCELED.equals(found.failureCode())) {
       log.error("승인 없이 닫은 주문이 일부만 취소돼 새 결제를 막습니다. invoiceId={}", order.invoiceId());
       holdPartlyCancelled(order, inquiry, found);
@@ -1299,9 +1288,9 @@ public class BillingChargeService {
     lateApprovalRefunds.requestIfMissing(invoice, attempt.getId(), now);
   }
 
-  private Optional<HeldChargeOrders.OpenApproval> recordApproval(
+  private void recordApproval(
       HeldChargeOrders.Order order, HeldChargeOrders.Inquiry inquiry, PaymentResult found) {
-    return recordingUnlessSuperseded(
+    recordingUnlessSuperseded(
         order.invoiceId(),
         inFlight(order),
         order.amount(),
@@ -1317,7 +1306,7 @@ public class BillingChargeService {
                       order.amount(),
                       TimeRules.displayDate(clock.instant()));
                   heldOrders.inquiryFinished(inquiry, found);
-                  return heldOrders.latestOpenApproval(order.orderId()).orElse(null);
+                  return null;
                 }));
   }
 
