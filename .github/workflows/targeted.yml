@@ -3,7 +3,7 @@ name: Targeted tests
 on:
   push:
     branches:
-      - "work-0103/m-evidence"
+      - "check-0103/m2"
 
 permissions:
   contents: read
@@ -15,7 +15,7 @@ concurrency:
 jobs:
   targeted:
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 110
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -57,7 +57,7 @@ jobs:
           docker pull -q postgres:17-alpine
           docker pull -q redis:7.4.12-alpine
           docker pull -q redis:7.4-alpine
-          ./gradlew --console=plain test --tests "$WARM_UP" --no-daemon
+          ./gradlew --console=plain spotlessCheck test --tests "$WARM_UP" --no-daemon
           rm -rf build/test-results/test
           shift_seconds=0
           if [[ "$SEOUL" != now ]]; then
@@ -73,6 +73,23 @@ jobs:
             --tests '*StandardPriceFirstPaymentIntegrationTest' \
             --tests '*InternalTestClassificationChargeRaceIntegrationTest' \
             --tests '*BillingReconciliationServiceIntegrationTest' \
+            --tests '*.CancelledBeforeApprovalIntegrationTest' \
+            --tests '*.CancellationIntegrationTest' \
+            --tests '*.DirectPaymentIntegrationTest' \
+            --tests '*.UndeterminedChargeIntegrationTest' \
+            --tests '*.BillingWarningLogIntegrationTest' \
+            --tests '*.BillingCrashScenarioIntegrationTest' \
+            --tests '*.BillingJobIntegrationTest' \
+            --tests '*.BillingRecoveryScenarioIntegrationTest' \
+            --tests '*.LaunchScenarioBillingIntegrationTest' \
+            --tests '*.LaunchScenarioClosureIntegrationTest' \
+            --tests '*.ExportGenerationIntegrationTest' \
+            --tests '*.ExportIntegrationTest' \
+            --tests '*.ArchiveGrantExportIntegrationTest' \
+            --tests '*.ImportCancelIntegrationTest' \
+            --tests '*.MemberPersonalRecordPurgeIntegrationTest' \
+            --tests '*.OpsDeletionQueueIntegrationTest' \
+            --tests '*.OpsBillingIntegrationTest' \
             --no-daemon --continue -PtestMaxHeapSize=2g
           TZ=Asia/Seoul date
 
