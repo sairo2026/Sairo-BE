@@ -8,7 +8,7 @@ import com.sairo.be.domain.contract.service.ContractFollowupService;
 import com.sairo.be.domain.contract.service.ContractScheduleNoticeService;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.IntegrationTest;
-import com.zaxxer.hikari.HikariDataSource;
+import com.sairo.be.support.RuntimeRoleDataSource;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -28,10 +28,12 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.context.TestPropertySource;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @IntegrationTest
+@Import(RuntimeRoleDataSource.Config.class)
 @TestPropertySource(
     properties = {
       "sairo.contract.notice-timing-enabled=true",
@@ -45,11 +47,6 @@ class ContractScheduleRuntimeRoleIntegrationTest extends ContractIntegrationTest
   private static final Path DEPLOYED = Path.of("deploy/db-runtime");
   private static final Path VERIFY = DEPLOYED.resolve("verify-v150.sql");
   private static final Pattern VERSION = Pattern.compile("^apply-v(\\d+)");
-
-  @FunctionalInterface
-  private interface Work {
-    void run() throws Exception;
-  }
 
   @Autowired private PostgreSQLContainer postgres;
   @Autowired private DataSource dataSource;
@@ -125,20 +122,8 @@ class ContractScheduleRuntimeRoleIntegrationTest extends ContractIntegrationTest
     }
   }
 
-  private void as(String role, Work work) throws Exception {
-    admin("ALTER ROLE " + postgres.getUsername() + " SET role = '" + role + "'");
-    reconnect();
-    try {
-      assertThat(jdbcTemplate.queryForObject("SELECT current_user", String.class)).isEqualTo(role);
-      work.run();
-    } finally {
-      admin("ALTER ROLE " + postgres.getUsername() + " RESET role");
-      reconnect();
-    }
-  }
-
-  private void reconnect() throws SQLException {
-    dataSource.unwrap(HikariDataSource.class).getHikariPoolMXBean().softEvictConnections();
+  private void as(String role, RuntimeRoleDataSource.Work work) throws Exception {
+    RuntimeRoleDataSource.as(dataSource, role, work);
   }
 
   @Test
