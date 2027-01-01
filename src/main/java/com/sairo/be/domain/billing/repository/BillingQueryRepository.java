@@ -38,6 +38,24 @@ public class BillingQueryRepository {
     new LateFirstPayments(jdbcClient).recordIncident(subscriptionId, now);
   }
 
+  public boolean cancelledSince(long subscriptionId, Instant attemptedAt, Instant now) {
+    return jdbcClient
+        .sql(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM subscription_cancellation c
+                 WHERE c.subscription_id = :subscription
+                   AND c.effective_at <= :now
+                   AND GREATEST(c.requested_at, c.effective_at) > :attempted
+                   AND (c.revoked_at IS NULL OR c.revoked_at >= c.effective_at))
+            """)
+        .param("subscription", subscriptionId)
+        .param("now", Timestamp.from(now))
+        .param("attempted", Timestamp.from(attemptedAt))
+        .query(Boolean.class)
+        .single();
+  }
+
   public boolean isOfficeClosed(long officeId) {
     return jdbcClient
         .sql("SELECT closed_at IS NOT NULL FROM office WHERE id = :officeId")
