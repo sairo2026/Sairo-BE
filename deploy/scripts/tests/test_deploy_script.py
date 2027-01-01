@@ -5431,11 +5431,15 @@ class DeployScriptTests(unittest.TestCase):
                     if not member_runs:
                         (self.stub / "running-api").unlink()
                     if name == "first read":
-                        self.hook('[ -f "${STUB_DIR}/running-api-alt" ]', self.HANGING_IDENTITY)
+                        begins = ('case "$*" in "inspect --format {{.Config.Image}} {{.Image}} "*) '
+                                  '[ ! -f "${STUB_DIR}/running-api-alt" ] || touch "${STUB_DIR}/docker-stuck" ;; esac\n')
                     else:
+                        begins = ""
                         (self.stub / "payment-changes").write_text(
-                            'if [ -f "${STUB_DIR}/running-api-alt" ]; then touch "${STUB_DIR}/inspect-hangs"; fi\n',
+                            'if [ -f "${STUB_DIR}/running-api-alt" ]; then touch "${STUB_DIR}/docker-stuck"; fi\n',
                             encoding="utf-8", newline="\n")
+                    (self.stub / "docker-hook").write_text(
+                        begins + 'if [ -f "${STUB_DIR}/docker-stuck" ]; then exec /bin/sleep 60; fi\n', encoding="utf-8", newline="\n")
                     started = time.monotonic()
 
                     result = self.run_deploy()
@@ -5509,28 +5513,139 @@ class DeployScriptTests(unittest.TestCase):
                 self.assertEqual((len(self.reloads()), self.started(), self.stopped()), (1, [], []))
                 self.assertFalse((self.stub / "migrated").exists())
 
+    def two_recorded_pairs(self):
+        oldest = "c" * 40
+        self.prepare_split_nginx(port="8081", ops_port="8082", running=OLD_TAG)
+        self.set_healthy(oldest, OLD_TAG, NEW_TAG)
+        self.mark_verified()
+        self.enable_split()
+        (self.stub / "running-api-ops-alt").write_text(OLD_TAG + "\n", encoding="utf-8")
+        for service in ("api", "api-ops"):
+            (self.stub / f"running-{service}").write_text(oldest + "\n", encoding="utf-8")
+            (self.stub / f"image-id-stub-{service}").write_text("sha256:oldest-build\n", encoding="utf-8")
+        for image in ("oldest-build", "stub-image", OLD_TAG, NEW_TAG):
+            (self.stub / f"runtime-schema-{image}").write_text("132\n", encoding="utf-8")
+        (self.deploy_dir / "earlier-good-pair").write_text("stub-api stub-api-ops\n", encoding="utf-8")
+        (self.deploy_dir / "minimum-runtime-schema").write_text("132\n", encoding="utf-8")
+        (self.stub / "flyway-version").write_text("132\n", encoding="utf-8")
+        (self.stub / "migrate-exit").write_text("1", encoding="utf-8")
+
     def test_recorded_pair_that_cannot_be_read_is_not_replaced_by_an_older_one(self):
-        for name in ("identity of the release", "instance"):
+        for name, chosen in (("both answer", "8081 and 8083"), ("last good is gone", "8080 and 8082"),
+                             ("identity of the release", None), ("instance", None)):
             with self.subTest(name=name):
                 self.reset_run_state()
-                self.cut_after_switch()
-                (self.stub / "probe-fail").write_text("8081", encoding="utf-8")
-                (self.deploy_dir / "earlier-good-pair").write_text("stub-api stub-api-ops\n", encoding="utf-8")
-                if name == "instance":
-                    (self.stub / "image-id-changes").write_text(
-                        'echo 0 > "${STUB_DIR}/inspect-answers-stub-api"\n', encoding="utf-8", newline="\n")
+                self.two_recorded_pairs()
+                message = f"returning to the recorded pair on ports {chosen}"
+                if name == "last good is gone":
+                    (self.stub / "running-api-ops-alt").unlink()
+                elif name == "instance":
+                    (self.stub / "image-id-changes").write_text('touch "${STUB_DIR}/fails-once"\n', encoding="utf-8", newline="\n")
+                    self.hook(
+                        '[ "$*" = "inspect --format {{.Config.Image}} {{.Image}} stub-api-alt" ] && [ -f "${STUB_DIR}/fails-once" ]',
+                        'rm "${STUB_DIR}/fails-once"; exit 1')
                     message = "the recorded instances could not be read"
-                else:
-                    (self.stub / "image-id-changes").write_text("exec /bin/sleep 60\n", encoding="utf-8", newline="\n")
+                elif name == "identity of the release":
+                    (self.stub / "image-id-changes").write_text(
+                        'rm "${STUB_DIR}/image-id-changes"; exec /bin/sleep 60\n', encoding="utf-8", newline="\n")
                     message = f"the identity of {OLD_TAG} could not be read"
                 started = time.monotonic()
 
-                result = self.run_deploy(tag=NEW_TAG)
+                result = self.run_deploy(extra_env={"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"})
 
                 self.assert_quick(started)
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn(message, result.stderr)
-                self.assertEqual((self.reloads(), self.started(), self.stopped()), ([], [], []))
+                if chosen:
+                    self.assertEqual(self.upstream_port(), chosen[:4])
+                    self.assertIn(f"127.0.0.1:{chosen[-4:]} max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+                else:
+                    self.assertEqual((self.reloads(), self.started(), self.stopped()), ([], [], []))
+                    self.assertEqual(self.upstream_port(), "8081")
+                    self.assertFalse((self.stub / "migrated").exists())
+
+    def test_start_that_never_ends_returns_the_route_and_stops_nothing(self):
+        for service, reloads in (("api-ops-alt", 1), ("api-alt", 3)):
+            with self.subTest(service=service):
+                self.reset_run_state()
+                self.split_ready()
+                self.hook(f'[[ "$*" == *" up -d {service}" ]]', "exec /bin/sleep 60")
+                started = time.monotonic()
+
+                result = self.run_deploy(extra_env={"START_COMMAND_SECONDS": "5"})
+
+                self.assert_quick(started)
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn(f"the start of {service} was not confirmed in 5s and may still finish", result.stderr)
+                self.assertEqual((len(self.reloads()), self.stopped()), (reloads, []))
+                self.assertEqual(self.upstream_port(), "8080")
+                self.assertIn("127.0.0.1:8082 max_fails=0;", self.route_conf().read_text(encoding="utf-8"))
+                self.assertEqual(self.read("last-good-tag"), OLD_TAG)
+
+    def test_pair_that_answers_again_is_handled_as_complete(self):
+        for name in ("before the migration", "after the operator start"):
+            with self.subTest(name=name):
+                self.reset_run_state()
+                self.split_ready()
+                env = {"SAIRO_SSM_RUNTIME_SCHEMA_GUARD": "1"}
+                if name == "before the migration":
+                    (self.stub / "probe-fail-once").write_text("8080", encoding="utf-8")
+                    for service in ("api", "api-alt", "api-ops", "api-ops-alt"):
+                        (self.stub / f"terms-guard-stub-{service}").touch()
+                    (self.stub / f"runtime-schema-{NEW_TAG}").write_text("168\n", encoding="utf-8")
+                    (self.stub / "flyway-version").write_text("132\n", encoding="utf-8")
+                    (self.stub / "migrate-exit").write_text("1", encoding="utf-8")
+
+                    result = self.run_deploy(extra_env=env)
+
+                    self.assertFalse((self.stub / "probe-fail-once").exists())
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn("the routed pair is complete again", result.stdout)
+                    self.assertIn("migration failed for", result.stderr)
+                    self.assertTrue((self.stub / "migrated").exists())
+                    continue
+                (self.stub / "not-ready").write_text("8080", encoding="utf-8")
+                self.hook('[[ "$*" == *" up -d api-ops-alt" ]]', 'rm -f "${STUB_DIR}/not-ready"')
+
+                result = self.run_deploy()
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("both are switched together", result.stdout)
+                self.assertEqual(self.reloads_around_starts(), [1, 1, 1])
+                self.assertEqual(self.read("earlier-good-pair"), "stub-api stub-api-ops")
+                self.assertEqual(self.stopped(), [["api"], ["api-ops"]])
+                self.assertEqual(self.read("last-good-tag"), NEW_TAG)
+
+    def test_waiting_instance_with_a_broken_health_answer_is_not_a_complete_pair(self):
+        self.interrupted_repair("api-ops-alt")
+        (self.stub / "running-api-alt").write_text(NEW_TAG + "\n", encoding="utf-8")
+        (self.stub / "invalid-url").write_text(":8081/actuator/health", encoding="utf-8")
+        (self.stub / "health-reply").write_text("not json\n200", encoding="utf-8")
+        self.hook('[[ "$*" == *" up -d api-ops-alt" ]]', 'rm -f "${STUB_DIR}/invalid-url"')
+
+        result = self.run_deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("no complete pair runs and only", result.stderr)
+        self.assertEqual(self.stopped(), [["api-alt"], ["api-ops-alt"], ["api-ops"]])
+        self.assertEqual(self.read("last-good-tag"), NEW_TAG)
+
+    def test_only_steps_before_any_new_instance_call_docker_without_a_limit(self):
+        script = re.sub(r"\\\n\s*", " ", DEPLOY_SCRIPT.read_text(encoding="utf-8"))
+        unlimited = []
+        for line in script.splitlines():
+            if line.lstrip().startswith("#"):
+                continue
+            for call in re.finditer(r"(?<![\w./-])docker (?:ps|rmi?|image|info|login|create|cp|inspect|run|stop|start|compose|pull|exec|logs)\b", line):
+                before = re.split(r"\$\(|<\(|;|&&|\|\|?|\bthen\b", line[:call.start()])[-1]
+                if "timeout " not in before:
+                    unlimited.append(" ".join(line[call.start():].split()[:3]))
+        self.assertEqual(sorted(unlimited), sorted([
+            "docker info --format", "docker login --username",
+            'docker rm "${container}"', "docker create --network",
+            'docker rm "${image_container}"', "docker create --network", 'docker cp "${image_container}:/app/runtime-grants/."',
+            "docker ps -q", "docker stop -t",
+        ]))
 
     def test_name_lookup_that_never_answers_stops_no_instance(self):
         self.split_ready()
