@@ -97,11 +97,7 @@ class ColdReadProbeTest {
             ((Number) other.get("first_member_id")).longValue());
     jdbc.execute("CREATE EXTENSION IF NOT EXISTS pg_buffercache");
 
-    unlimited("VACUUM (ANALYZE) " + String.join(", ", TABLES));
-    requests();
-    partyNames();
-    dayCounts();
-    buildIndexes();
+    taskWrites();
   }
 
   private Cookie owner(long officeId, long member) {
@@ -211,6 +207,170 @@ class ColdReadProbeTest {
                   .content("{\"criteria\":{},\"edge\":\"LAST\",\"size\":25}");
         };
     assertThat(mockMvc.perform(request).andReturn().getResponse().getStatus()).isEqualTo(200);
+  }
+
+  private void taskWrites() {
+    unlimited(
+        "ALTER TABLE task ADD COLUMN task_kind varchar(20),"
+            + " ADD COLUMN importance smallint NOT NULL DEFAULT 2");
+    unlimited("UPDATE task SET importance = 1 WHERE id % 20 = 0");
+    unlimited("UPDATE task SET task_kind = 'RECONTACT' WHERE id % 7 = 0");
+    unlimited("VACUUM (ANALYZE) task");
+    for (String always :
+        List.of(
+            "ix_task_office_marked_todo ON task (office_id, importance, due_date, due_time, id)"
+                + " WHERE status = 'TODO' AND importance <> 2",
+            "ix_task_office_recontact_todo ON task (office_id, due_date, due_time NULLS FIRST, id)"
+                + " WHERE task_kind = 'RECONTACT' AND status = 'TODO'",
+            "ix_task_assignee_marked_todo ON task (assignee_membership_id, due_date,"
+                + " due_time NULLS FIRST, id) WHERE status = 'TODO'"
+                + " AND (importance = 1 OR task_kind = 'RECONTACT')",
+            "ix_task_customer_recontact_todo ON task (related_customer_id, due_date)"
+                + " WHERE task_kind = 'RECONTACT' AND status = 'TODO'")) {
+      unlimited("CREATE INDEX " + always);
+    }
+    Map<String, String> added =
+        new TreeMap<>(
+            Map.of(
+                "ix_task_assignee_todo",
+                "task (assignee_membership_id, importance, due_date, due_time, id)"
+                    + " WHERE status = 'TODO'",
+                "ix_task_office_high_todo",
+                "task (office_id, due_date, due_time NULLS FIRST, id)"
+                    + " WHERE status = 'TODO' AND importance = 1"));
+    StringBuilder builds = new StringBuilder("index,build_ms,bytes\n");
+    for (var entry : added.entrySet()) {
+      cold();
+      long start = System.nanoTime();
+      unlimited("CREATE INDEX CONCURRENTLY " + entry.getKey() + " ON " + entry.getValue());
+      builds.append(
+          String.format(
+              "%s,%.0f,%d%n",
+              entry.getKey(), (System.nanoTime() - start) / 1e6, size(entry.getKey())));
+    }
+    PerfReport.write("probe-task-builds.csv", builds.toString());
+
+    List<String> all =
+        List.of("ix_task_assignee_todo", "ix_task_office_high_todo", "ix_task_related_property");
+    Map<String, List<String>> variants = new java.util.LinkedHashMap<>();
+    variants.put("none", List.of());
+    all.forEach(index -> variants.put(index, List.of(index)));
+    variants.put("all", all);
+    List<String> order = new ArrayList<>(variants.keySet());
+    Long[] properties =
+        jdbc.queryForList(
+                "SELECT id FROM property WHERE office_id = ? ORDER BY hashint8(id) LIMIT 200",
+                Long.class,
+                office)
+            .toArray(Long[]::new);
+    StringBuilder rows =
+        new StringBuilder("operation,variant,block,rows,avg_ms,p50_ms,p95_ms,wal_bytes\n");
+    String insert =
+        "INSERT INTO task (office_id, title, assignee_membership_id, due_date,"
+            + " related_property_id, status, importance, created_at, updated_at)"
+            + " VALUES (?, ?, ?, current_date + ?::int, ?, 'TODO', ?, now(), now()) RETURNING id";
+    for (int block = 1; block <= 10; block++) {
+      if (block == 6) {
+        Collections.reverse(order);
+      }
+      Collections.rotate(order, 1);
+      for (String variant : order) {
+        for (String index : all) {
+          boolean on = variants.get(variant).contains(index);
+          jdbc.update(
+              "UPDATE pg_catalog.pg_index SET indisvalid = ?, indisready = ?"
+                  + " WHERE indexrelid = to_regclass(?)",
+              on,
+              on,
+              "public." + index);
+        }
+        jdbc.execute("ALTER TABLE task SET (autovacuum_enabled = false)");
+        jdbc.execute("CHECKPOINT");
+        List<Long> plain = new ArrayList<>();
+        List<Long> linked = new ArrayList<>();
+        timed(rows, "insert", variant, block, i -> plain.add(addTask(insert, i, null, 2)));
+        timed(rows, "insert-high", variant, block, i -> addTask(insert, i, null, 1));
+        timed(
+            rows,
+            "insert-property",
+            variant,
+            block,
+            i -> linked.add(addTask(insert, i, properties[i % properties.length], 2)));
+        String edit =
+            "UPDATE task SET due_date = due_date + 1, updated_at = now(), version = version + 1"
+                + " WHERE id = ?";
+        String done =
+            "UPDATE task SET status = 'DONE', completed_at = now(), updated_at = now(),"
+                + " version = version + 1 WHERE id = ?";
+        timed(rows, "edit", variant, block, i -> jdbc.update(edit, plain.get(i)));
+        timed(rows, "edit-property", variant, block, i -> jdbc.update(edit, linked.get(i)));
+        timed(rows, "complete", variant, block, i -> jdbc.update(done, plain.get(i)));
+        timed(rows, "complete-property", variant, block, i -> jdbc.update(done, linked.get(i)));
+        timed(
+            rows,
+            "insert-100-rows",
+            variant,
+            block,
+            20,
+            i ->
+                jdbc.update(
+                    "INSERT INTO task (office_id, title, assignee_membership_id, due_date,"
+                        + " status, importance, created_at, updated_at) SELECT ?, '묶음 ' || g,"
+                        + " ? + g % 6, current_date + g % 60, 'TODO', 2, now(), now()"
+                        + " FROM generate_series(1, 100) g",
+                    office, firstMember));
+        PerfReport.write("probe-task-writes.csv", rows.toString());
+      }
+    }
+  }
+
+  private long addTask(String insert, int i, Long property, int importance) {
+    return jdbc.queryForObject(
+        insert,
+        Long.class,
+        office,
+        "쓰기 측정 " + i,
+        firstMember + i % 6,
+        i % 60,
+        property,
+        importance);
+  }
+
+  private void timed(
+      StringBuilder rows,
+      String operation,
+      String variant,
+      int block,
+      java.util.function.IntConsumer work) {
+    timed(rows, operation, variant, block, 100, work);
+  }
+
+  private void timed(
+      StringBuilder rows,
+      String operation,
+      String variant,
+      int block,
+      int count,
+      java.util.function.IntConsumer work) {
+    long wal = wal();
+    List<Double> times = new ArrayList<>();
+    for (int i = 0; i < count; i++) {
+      long start = System.nanoTime();
+      work.accept(i);
+      times.add((System.nanoTime() - start) / 1e6);
+    }
+    Collections.sort(times);
+    rows.append(
+        String.format(
+            "%s,%s,%d,%d,%.2f,%.2f,%.2f,%d%n",
+            operation,
+            variant,
+            block,
+            count,
+            times.stream().mapToDouble(d -> d).average().orElse(0),
+            times.get(count / 2),
+            times.get((int) (count * 0.95)),
+            wal() - wal));
   }
 
   private void dayCounts() {
