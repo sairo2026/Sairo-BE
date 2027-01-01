@@ -68,8 +68,16 @@ class FirstReadIndexPlanIntegrationTest extends VisitIntegrationTestBase {
                 status -> {
                   jdbcTemplate.execute("SET LOCAL enable_seqscan = off");
                   jdbcTemplate.execute("SET LOCAL enable_bitmapscan = off");
+                  status.setRollbackOnly();
+                  jdbcTemplate.update(
+                      "UPDATE pg_catalog.pg_index SET indisvalid = false WHERE indrelid ="
+                          + " (SELECT indrelid FROM pg_catalog.pg_index"
+                          + " WHERE indexrelid = to_regclass(?)) AND indexrelid <> to_regclass(?)",
+                      "public." + index,
+                      "public." + index);
                   return jdbcTemplate.queryForList("EXPLAIN " + sql, String.class);
                 });
-    assertThat(String.join("\n", plan)).contains("Index Only Scan using " + index);
+    assertThat(String.join("\n", plan))
+        .containsPattern("Index Only Scan using " + index + " on [^\\n]*\\n\\s+Index Cond: ");
   }
 }
