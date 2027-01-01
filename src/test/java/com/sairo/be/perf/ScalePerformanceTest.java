@@ -21,6 +21,8 @@ import com.sairo.be.support.SessionTestSupport;
 import com.sairo.be.support.SpreadsheetFixtures;
 import com.zaxxer.hikari.HikariDataSource;
 import jakarta.servlet.http.Cookie;
+import java.io.ByteArrayOutputStream;
+import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -37,6 +39,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -62,6 +65,9 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
+import org.springframework.util.ReflectionUtils;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 @PerfTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -72,6 +78,8 @@ class ScalePerformanceTest {
       Boolean.parseBoolean(env("PERF_26_OFFICES", "false"));
   private static final int ITERATIONS = intEnv("PERF_ITERATIONS", 30);
   private static final int BUDGET_SECONDS = intEnv("PERF_BUDGET_SECONDS", 45);
+  private static final boolean MIXED_HTTP = Boolean.parseBoolean(env("PERF_MIXED_HTTP", "false"));
+  private static final JsonMapper JSON = JsonMapper.builder().build();
   private static final int IMPORT_ROWS = intEnv("PERF_IMPORT_ROWS", 10_000);
   private static final double LIST_P95_LIMIT_MS = 300;
   private static final double SEARCH_P95_LIMIT_MS = 500;
@@ -87,6 +95,7 @@ class ScalePerformanceTest {
           "date",
           "unreadOnly");
   private static final double AGGREGATE_P95_LIMIT_MS = 1000;
+  private static final double FIRST_LIMIT_MS = 1000;
   private static final long IMPORT_EXPORT_LIMIT_SECONDS = 300;
   private static final long HEAP_LIMIT_BYTES = 1024L * 1024 * 1024;
 
@@ -129,6 +138,38 @@ class ScalePerformanceTest {
       new java.util.concurrent.ConcurrentLinkedQueue<>();
   private static final long IMPORT_STEP_LIMIT_MS = 15_000;
   private static volatile long mixedBegan;
+
+  // Never feed partial observations to the completed-trial comparison.
+  private final StringBuilder progress = new StringBuilder();
+  private final java.util.concurrent.atomic.AtomicBoolean firstWait =
+      new java.util.concurrent.atomic.AtomicBoolean();
+  private final java.util.concurrent.atomic.AtomicBoolean firstTimeout =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
+  private synchronized void recordImportProgress(String stage, String event) {
+    if (!Boolean.parseBoolean(env("PERF_PGSS", "false"))) {
+      return;
+    }
+    long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - mixedBegan);
+    long gc =
+        ManagementFactory.getGarbageCollectorMXBeans().stream()
+            .mapToLong(bean -> Math.max(0L, bean.getCollectionTime()))
+            .sum();
+    progress
+        .append(System.currentTimeMillis())
+        .append(',')
+        .append(elapsed)
+        .append(',')
+        .append(stage)
+        .append(',')
+        .append(event)
+        .append(',')
+        .append(gc)
+        .append('\n');
+    PerfReport.write(
+        "mixed-import-progress.csv", "epoch_ms,elapsed_ms,stage,event,gc_ms\n" + progress);
+  }
+
   private static Cookie deputyLarge;
   private static Cookie ownerMid;
   private static Cookie agentMid;
@@ -157,6 +198,69 @@ class ScalePerformanceTest {
           "\n구간 `" + phase + "` 실패: " + e.getClass().getSimpleName() + " " + e.getMessage());
       e.printStackTrace();
     }
+  }
+
+  private void verifyIndexes() throws java.io.IOException {
+    List<String> actual =
+        jdbc.queryForList(
+            new org.springframework.core.io.ClassPathResource("perf/index-definitions.sql")
+                .getContentAsString(java.nio.charset.StandardCharsets.UTF_8),
+            String.class);
+    PerfReport.write("indexes.txt", String.join("\n", actual) + "\n");
+    String expected = env("PERF_EXPECTED_INDEXES", "");
+    if (!expected.isEmpty()
+        && !actual.equals(java.nio.file.Files.readAllLines(java.nio.file.Path.of(expected)))) {
+      throw new IllegalStateException("측정 DB의 색인이 마이그레이션 결과와 다릅니다.");
+    }
+  }
+
+  private void verifyRuntime() throws Exception {
+    var context = mockMvc.getDispatcherServlet().getWebApplicationContext();
+    long heapMb = Runtime.getRuntime().maxMemory() / (1024 * 1024);
+    int pool = dataSource.unwrap(HikariDataSource.class).getMaximumPoolSize();
+    boolean async =
+        context.containsBean("asyncImportJobExecutor")
+            && !context.containsBean("synchronousImportJobExecutor");
+    boolean tls =
+        Boolean.TRUE.equals(
+            jdbc.queryForObject(
+                "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()", Boolean.class));
+    boolean guarded =
+        context
+            .getEnvironment()
+            .getProperty("sairo.privacy.subprocessing-consent.launch-guard", Boolean.class, false);
+    String runtime =
+        "힙 %dMB, 연결 풀 %d개, 가져오기 실행 %s, DB TLS %s, 동의 보호 %s, CPU %d개, GC %s"
+            .formatted(
+                heapMb,
+                pool,
+                async ? "비동기" : "동기",
+                tls ? "사용" : "미사용",
+                guarded ? "사용" : "미사용",
+                Runtime.getRuntime().availableProcessors(),
+                ManagementFactory.getGarbageCollectorMXBeans().stream()
+                    .map(GarbageCollectorMXBean::getName)
+                    .toList());
+    PerfReport.line("- 실행 조건: " + runtime);
+    PerfReport.write("runtime.txt", runtime + "\n");
+    if (Boolean.parseBoolean(env("PERF_PRODUCTION_RUNTIME", "false"))
+        && !(heapMb == 640 && pool == 10 && async && tls && guarded)) {
+      throw new IllegalStateException("운영과 같은 실행 조건이 아닙니다: " + runtime);
+    }
+  }
+
+  private String warmupResult(String beanName) {
+    var context = mockMvc.getDispatcherServlet().getWebApplicationContext();
+    if (!context.containsBean(beanName)) {
+      return beanName + " 없음";
+    }
+    Object warmup = context.getBean(beanName);
+    var method = ReflectionUtils.findMethod(warmup.getClass(), "lastResult");
+    if (method == null) {
+      return beanName + " 결과 기록 없음";
+    }
+    ReflectionUtils.makeAccessible(method);
+    return beanName + " " + ReflectionUtils.invokeMethod(method, warmup);
   }
 
   private interface ThrowingRunnable {
@@ -725,7 +829,24 @@ class ScalePerformanceTest {
             && !path.contains("/duplicate-check")
             && !path.contains("/conflicts")
             && LIST_PARAMS.containsAll(built.getParameterMap().keySet());
-    return list ? LIST_P95_LIMIT_MS : SEARCH_P95_LIMIT_MS;
+    return list || isUnfilteredSlice(built) ? LIST_P95_LIMIT_MS : SEARCH_P95_LIMIT_MS;
+  }
+
+  private static double firstLimit(MockHttpServletRequestBuilder request) {
+    var built = request.buildRequest(new org.springframework.mock.web.MockServletContext());
+    return isUnfilteredSlice(built) ? SEARCH_P95_LIMIT_MS : requestLimit(request);
+  }
+
+  private static boolean isUnfilteredSlice(org.springframework.mock.web.MockHttpServletRequest r) {
+    byte[] content = r.getContentAsByteArray();
+    if (!r.getRequestURI().endsWith("/slice") || content == null) {
+      return false;
+    }
+    java.util.regex.Matcher criteria =
+        java.util.regex.Pattern.compile("\"criteria\"\\s*:\\s*\\{([^{}]*)\\}")
+            .matcher(new String(content, StandardCharsets.UTF_8));
+    return criteria.find()
+        && criteria.group(1).replaceAll("\"sort\"\\s*:\\s*\"[^\"]*\"", "").isBlank();
   }
 
   private void measureFirst(String name, MockHttpServletRequestBuilder request) throws Exception {
@@ -733,14 +854,21 @@ class ScalePerformanceTest {
     MvcResult result = mockMvc.perform(request).andReturn();
     double elapsed = (System.nanoTime() - start) / 1_000_000.0;
     int errors = result.getResponse().getStatus() == 200 ? 0 : 1;
-    double limit = requestLimit(request);
+    double limit = firstLimit(request);
+    double goal = requestLimit(request);
     if (errors > 0 || elapsed > limit) {
       failures++;
     }
     PerfReport.line(
         String.format(
-            "| %s | 1 | %.1f | 첫 요청, 오류 %d, 기준 %.0f, %s |",
-            name, elapsed, errors, limit, errors == 0 && elapsed <= limit ? "통과" : "미달"));
+            "| %s | 1 | %.1f | 첫 요청, 오류 %d, 기준 %.0f, %s, 목표 %.0f %s |",
+            name,
+            elapsed,
+            errors,
+            limit,
+            errors == 0 && elapsed <= limit ? "통과" : "미달",
+            goal,
+            elapsed <= goal ? "안" : "넘음"));
     PerfReport.csv(
         String.format("%s,1,%.1f,%.1f,%.1f,0.0,%d", name, elapsed, elapsed, elapsed, errors));
   }
@@ -800,7 +928,8 @@ class ScalePerformanceTest {
                       connection.prepareStatement("SELECT pg_current_wal_insert_lsn()::text");
                   var diff =
                       connection.prepareStatement(
-                          "SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), ?::pg_lsn)::bigint")) {
+                          "SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(),"
+                              + " ?::pg_lsn)::bigint")) {
                 for (Long id : ids) {
                   String before;
                   try (var rs = lsn.executeQuery()) {
@@ -1039,7 +1168,9 @@ class ScalePerformanceTest {
     };
   }
 
-  private record MixedResult(int status, String traceId) {}
+  private record MixedResult(int status, String traceId, byte[] body) {}
+
+  private final MixedOfficeExposure exposure = new MixedOfficeExposure();
 
   private record MixedImportTiming(
       long startedNanos, long finishedNanos, Map<String, long[]> stages) {}
@@ -1054,6 +1185,14 @@ class ScalePerformanceTest {
     guard(
         "mixedActiveUsers",
         () -> {
+          verifyIndexes();
+          verifyRuntime();
+          PerfReport.write(
+              "warmup.txt",
+              warmupResult("startupWarmupRunner")
+                  + "\n"
+                  + warmupResult("importPreviewWarmup")
+                  + "\n");
           int actions = Math.max(10, ITERATIONS);
           boolean businessMix = Boolean.parseBoolean(env("PERF_BUSINESS_MIX", "false"));
           var offices =
@@ -1183,6 +1322,10 @@ class ScalePerformanceTest {
           long beganEpochMillis = System.currentTimeMillis();
           long began = System.nanoTime();
           mixedBegan = began;
+          progress.setLength(0);
+          firstWait.set(false);
+          firstTimeout.set(false);
+          if (withImport) recordImportProgress("mixed", "BEGIN");
           long requestNanos;
           List<MixedSample> samples = new ArrayList<>();
           List<MixedSample> sweepSamples = Collections.synchronizedList(new ArrayList<>());
@@ -1306,7 +1449,18 @@ class ScalePerformanceTest {
                         for (int n = 0; n < totalActions; n++) {
                           if (n == actions && importResult != null) {
                             int batches = Math.ceilDiv(IMPORT_ROWS, SpreadsheetParser.MAX_ROWS);
-                            importResult.get(3L * batches, TimeUnit.MINUTES);
+                            boolean firstWaitingUser = firstWait.compareAndSet(false, true);
+                            if (firstWaitingUser)
+                              recordImportProgress("first_post_import_wait", "BEGIN");
+                            try {
+                              importResult.get(3L * batches, TimeUnit.MINUTES);
+                              if (firstWaitingUser)
+                                recordImportProgress("first_post_import_wait", "COMPLETE");
+                            } catch (java.util.concurrent.TimeoutException timeout) {
+                              if (firstTimeout.compareAndSet(false, true))
+                                recordImportProgress("first_post_import_wait", "TIMEOUT");
+                              throw timeout;
+                            }
                             Thread.sleep(user * 30L);
                           }
                           MixedSample sample =
@@ -1356,12 +1510,21 @@ class ScalePerformanceTest {
                       IMPORT_ROWS, batches, importSeconds, intEnv("PERF_IMPORT_DELAY_MS", 3000)));
             }
           } finally {
-            workers.shutdownNow();
-            sampler.shutdownNow();
+            try {
+              if (withImport)
+                recordImportProgress(
+                    "mixed", importTiming == null ? "INCOMPLETE" : "IMPORT_RETURNED");
+            } finally {
+              workers.shutdownNow();
+              sampler.shutdownNow();
+            }
           }
 
           writeMixedTimeline(samples, began, beganEpochMillis, importTiming);
           if (!judgeSweep(sweepSamples, began, importTiming)) {
+            failures++;
+          }
+          if (!judgeFirstRequests(samples, sweepSamples)) {
             failures++;
           }
           if (!PREVIEW_ATTEMPTS.isEmpty()) {
@@ -1433,6 +1596,7 @@ class ScalePerformanceTest {
           boolean passed =
               samples.size() == users * totalActions
                   && (samples.size() - success) < samples.size() * 0.001;
+          passed &= exposure.verify(jdbc).passed();
           var dbAfter = databaseLoad();
           PerfReport.line(
               String.format(
@@ -1836,7 +2000,7 @@ class ScalePerformanceTest {
                 && p95 <= mixedP95Limit(part[0])
                 && p99 <= 1000
                 && mixedSucceeded(firstSample)
-                && firstSample.milliseconds() <= 1000;
+                && firstSample.milliseconds() <= FIRST_LIMIT_MS;
         passed &= within;
         PerfReport.line(
             String.format(
@@ -1856,6 +2020,59 @@ class ScalePerformanceTest {
       }
     }
     return passed;
+  }
+
+  private static boolean judgeFirstRequests(
+      java.util.Collection<MixedSample> samples, java.util.Collection<MixedSample> sweep) {
+    var firsts = new java.util.TreeMap<String, MixedSample>();
+    java.util.stream.Stream.concat(samples.stream(), sweep.stream())
+        .forEach(
+            s ->
+                firsts.merge(
+                    s.segment() + " | " + s.kind() + " | " + s.route(),
+                    s,
+                    (a, b) -> a.startedNanos() <= b.startedNanos() ? a : b));
+    PerfReport.section("경로별 첫 요청 (사용자 표본과 순회 표본 합산)");
+    PerfReport.line(
+        "| 대상 | 종류 | 경로 | 첫 요청(ms) | 목표(ms) | 목표 | 합격 기준(ms) | 판정 |\n"
+            + "|---|---|---|---|---|---|---|---|");
+    var rows = new StringBuilder("target,kind,route,first_ms,goal_ms,over_goal,limit_ms,passed\n");
+    List<String> overGoal = new ArrayList<>();
+    long missed = 0;
+    for (var entry : firsts.entrySet()) {
+      MixedSample first = entry.getValue();
+      double goal = mixedP95Limit(first.kind());
+      boolean over = !mixedSucceeded(first) || first.milliseconds() > goal;
+      boolean within = mixedSucceeded(first) && first.milliseconds() <= FIRST_LIMIT_MS;
+      missed += within ? 0 : 1;
+      if (over) {
+        overGoal.add(
+            String.format("%s %.1fms(목표 %.0f)", entry.getKey(), first.milliseconds(), goal));
+      }
+      PerfReport.line(
+          String.format(
+              "| %s | %.1f | %.0f | %s | %.0f | %s |",
+              entry.getKey(),
+              first.milliseconds(),
+              goal,
+              over ? "넘음" : "안",
+              FIRST_LIMIT_MS,
+              within ? "통과" : "미달"));
+      rows.append(
+          String.format(
+              "%s,%.1f,%.0f,%s,%.0f,%s%n",
+              entry.getKey().replace(" | ", ","),
+              first.milliseconds(),
+              goal,
+              over,
+              FIRST_LIMIT_MS,
+              within));
+    }
+    PerfReport.write("mixed-first-requests.csv", rows.toString());
+    PerfReport.line(
+        "- 첫 요청 " + firsts.size() + "종 중 미달 " + missed + "종, 목표 넘음 " + overGoal.size() + "종");
+    overGoal.forEach(item -> PerfReport.line("- 첫 요청 목표 넘음: " + item));
+    return !firsts.isEmpty() && missed == 0;
   }
 
   private static void writeMixedTimeline(
@@ -2211,14 +2428,20 @@ class ScalePerformanceTest {
                 .getResponse();
         result =
             new MixedResult(
-                response.getStatus(), response.getHeader(TraceIdFilter.RESPONSE_HEADER));
+                response.getStatus(),
+                response.getHeader(TraceIdFilter.RESPONSE_HEADER),
+                response.getContentAsByteArray());
+      }
+      double elapsed = (System.nanoTime() - started) / 1_000_000.0;
+      if (result.status() < 300) {
+        exposure.read(memberId, route, result.body());
       }
       return new MixedSample(
           kind,
           segment,
           result.status(),
           started,
-          (System.nanoTime() - started) / 1_000_000.0,
+          elapsed,
           route,
           result.status() >= 500 ? failures.describe(result.traceId()) : "");
     } catch (Exception e) {
@@ -2386,7 +2609,48 @@ class ScalePerformanceTest {
     return new Cookie("XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE);
   }
 
+  private record ApiReply(int status, String retryAfter, byte[] body) {
+
+    static ApiReply of(MvcResult result) {
+      var response = result.getResponse();
+      return new ApiReply(
+          response.getStatus(),
+          response.getHeader("Retry-After"),
+          response.getContentAsByteArray());
+    }
+
+    static ApiReply of(HttpResponse<byte[]> response) {
+      return new ApiReply(
+          response.statusCode(),
+          response.headers().firstValue("Retry-After").orElse(null),
+          response.body());
+    }
+
+    JsonNode json() {
+      return JSON.readTree(body);
+    }
+  }
+
+  private ApiReply importCall(MockHttpServletRequestBuilder builder) throws Exception {
+    if (!MIXED_HTTP) {
+      return ApiReply.of(mockMvc.perform(builder).andReturn());
+    }
+    return ApiReply.of(
+        http.send(
+            httpRequest(builder, Duration.ofMinutes(2)), HttpResponse.BodyHandlers.ofByteArray()));
+  }
+
   private MixedResult mixedHttp(MockHttpServletRequestBuilder builder) throws Exception {
+    var response =
+        http.send(
+            httpRequest(builder, Duration.ofSeconds(25)), HttpResponse.BodyHandlers.ofByteArray());
+    return new MixedResult(
+        response.statusCode(),
+        response.headers().firstValue(TraceIdFilter.RESPONSE_HEADER).orElse(null),
+        response.body());
+  }
+
+  private HttpRequest httpRequest(MockHttpServletRequestBuilder builder, Duration timeout) {
     var source = builder.buildRequest(mockMvc.getDispatcherServlet().getServletContext());
     var uri =
         new StringBuilder("http://127.0.0.1:").append(httpPort).append(source.getRequestURI());
@@ -2406,9 +2670,9 @@ class ScalePerformanceTest {
     }
     var request =
         HttpRequest.newBuilder(URI.create(uri.toString()))
-            .timeout(Duration.ofSeconds(25))
+            .timeout(timeout)
             .header("Cookie", cookieHeader.toString());
-    if ("POST".equals(source.getMethod()) || "PATCH".equals(source.getMethod())) {
+    if (List.of("POST", "PATCH", "PUT").contains(source.getMethod())) {
       request
           .header("Content-Type", source.getContentType())
           .header("X-XSRF-TOKEN", source.getHeader("X-XSRF-TOKEN"))
@@ -2419,22 +2683,70 @@ class ScalePerformanceTest {
         request.header("If-Match", source.getHeader("If-Match"));
       }
     }
-    var response = http.send(request.build(), HttpResponse.BodyHandlers.discarding());
-    return new MixedResult(
-        response.statusCode(),
-        response.headers().firstValue(TraceIdFilter.RESPONSE_HEADER).orElse(null));
+    return request.build();
   }
 
-  private MvcResult upload(Cookie cookie, String fileName, byte[] content, String targetType)
+  private ApiReply upload(Cookie cookie, String fileName, byte[] content, String targetType)
       throws Exception {
-    return mockMvc
-        .perform(
-            multipart("/api/import-batches")
-                .file(new MockMultipartFile("file", fileName, "application/octet-stream", content))
-                .param("targetType", targetType)
-                .cookie(cookie, xsrf())
-                .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE))
-        .andReturn();
+    if (!MIXED_HTTP) {
+      return ApiReply.of(
+          mockMvc
+              .perform(
+                  multipart("/api/import-batches")
+                      .file(
+                          new MockMultipartFile(
+                              "file", fileName, "application/octet-stream", content))
+                      .param("targetType", targetType)
+                      .cookie(cookie, xsrf())
+                      .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE))
+              .andReturn());
+    }
+    String boundary = "perf-" + UUID.randomUUID();
+    String head =
+        """
+        --%1$s
+        Content-Disposition: form-data; name="targetType"
+
+        %2$s
+        --%1$s
+        Content-Disposition: form-data; name="file"; filename="%3$s"
+        Content-Type: application/octet-stream
+
+        """
+            .formatted(boundary, targetType, fileName)
+            .replace("\n", "\r\n");
+    var body = new ByteArrayOutputStream(content.length + 1024);
+    body.writeBytes(head.getBytes(StandardCharsets.UTF_8));
+    body.writeBytes(content);
+    body.writeBytes(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+    String cookies =
+        cookie.getName() + "=" + cookie.getValue() + "; XSRF-TOKEN=" + AuthFlowSupport.CSRF_VALUE;
+    return ApiReply.of(
+        http.send(
+            HttpRequest.newBuilder(
+                    URI.create("http://127.0.0.1:" + httpPort + "/api/import-batches"))
+                .timeout(Duration.ofMinutes(2))
+                .header("Content-Type", "multipart/form-data; boundary=" + boundary)
+                .header("Cookie", cookies)
+                .header("X-XSRF-TOKEN", AuthFlowSupport.CSRF_VALUE)
+                .POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray()))
+                .build(),
+            HttpResponse.BodyHandlers.ofByteArray()));
+  }
+
+  private void awaitImport(Cookie cookie, long batchId) throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(IMPORT_EXPORT_LIMIT_SECONDS);
+    while (true) {
+      ApiReply reply = importCall(as("/api/import-batches/" + batchId, cookie));
+      require(reply, 200);
+      if (!"EXECUTING".equals(reply.json().get("status").asString())) {
+        return;
+      }
+      if (System.nanoTime() >= deadline) {
+        throw new IllegalStateException("가져오기 실행이 제한 시간 안에 끝나지 않았습니다.");
+      }
+      Thread.sleep(1_000);
+    }
   }
 
   private long version(long batchId) {
@@ -2639,9 +2951,9 @@ class ScalePerformanceTest {
         name + ".upload",
         "파일 " + content.length / 1024 + "KB",
         () -> {
-          MvcResult result = upload(cookie, fileName, content, type);
+          ApiReply result = upload(cookie, fileName, content, type);
           require(result, 200);
-          batch[0] = AuthFlowSupport.json(result).get("batchId").longValue();
+          batch[0] = result.json().get("batchId").longValue();
         });
     stage(
         stages,
@@ -2649,9 +2961,7 @@ class ScalePerformanceTest {
         "",
         () ->
             require(
-                mockMvc
-                    .perform(as("/api/import-batches/" + batch[0] + "/mapping-suggestion", cookie))
-                    .andReturn(),
+                importCall(as("/api/import-batches/" + batch[0] + "/mapping-suggestion", cookie)),
                 200));
     stage(
         stages,
@@ -2659,15 +2969,13 @@ class ScalePerformanceTest {
         "",
         () ->
             require(
-                mockMvc
-                    .perform(
-                        AuthFlowSupport.withCsrf(
-                            put("/api/import-batches/" + batch[0] + "/mapping")
-                                .contentType(MediaType.APPLICATION_JSON)
-                                .content(mapping)
-                                .header("If-Match", String.valueOf(version(batch[0])))
-                                .cookie(cookie)))
-                    .andReturn(),
+                importCall(
+                    AuthFlowSupport.withCsrf(
+                        put("/api/import-batches/" + batch[0] + "/mapping")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(mapping)
+                            .header("If-Match", String.valueOf(version(batch[0])))
+                            .cookie(cookie))),
                 200));
     stage(
         stages,
@@ -2707,15 +3015,14 @@ class ScalePerformanceTest {
         "",
         () -> {
           require(
-              mockMvc
-                  .perform(
-                      AuthFlowSupport.withCsrf(
-                          post("/api/import-batches/" + batch[0] + "/execute")
-                              .contentType(MediaType.APPLICATION_JSON)
-                              .content("")
-                              .cookie(cookie)))
-                  .andReturn(),
+              importCall(
+                  AuthFlowSupport.withCsrf(
+                      post("/api/import-batches/" + batch[0] + "/execute")
+                          .contentType(MediaType.APPLICATION_JSON)
+                          .content("")
+                          .cookie(cookie))),
               200);
+          awaitImport(cookie, batch[0]);
           Map<String, Object> row =
               jdbc.queryForMap(
                   "SELECT status, succeeded_count, failed_count FROM import_batch WHERE id = ?",
@@ -2749,26 +3056,24 @@ class ScalePerformanceTest {
   private void runPreviewOnly(Cookie cookie, long officeId, int slot, long began) throws Exception {
     int rows = Math.min(SpreadsheetParser.MAX_ROWS, IMPORT_ROWS);
     var sourceRows = customerRows("BURST-" + slot + "-", 0, rows);
-    MvcResult uploaded = upload(cookie, "동시미리보기" + slot + ".csv", csv(sourceRows), "CUSTOMER");
+    ApiReply uploaded = upload(cookie, "동시미리보기" + slot + ".csv", csv(sourceRows), "CUSTOMER");
     require(uploaded, 200);
-    long batchId = AuthFlowSupport.json(uploaded).get("batchId").longValue();
+    long batchId = uploaded.json().get("batchId").longValue();
     long mappingStart = System.nanoTime();
-    MvcResult mapped =
-        mockMvc
-            .perform(
-                AuthFlowSupport.withCsrf(
-                    put("/api/import-batches/" + batchId + "/mapping")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(customerMapping())
-                        .header("If-Match", String.valueOf(version(batchId)))
-                        .cookie(cookie)))
-            .andReturn();
+    ApiReply mapped =
+        importCall(
+            AuthFlowSupport.withCsrf(
+                put("/api/import-batches/" + batchId + "/mapping")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(customerMapping())
+                    .header("If-Match", String.valueOf(version(batchId)))
+                    .cookie(cookie)));
     IMPORT_STEPS.add(
         String.join(
             ",",
             "mid-" + slot,
             "confirm-mapping",
-            String.valueOf(mapped.getResponse().getStatus()),
+            String.valueOf(mapped.status()),
             String.valueOf((System.nanoTime() - mappingStart) / 1_000_000)));
     require(mapped, 200);
     previewUntilServed(
@@ -3008,9 +3313,9 @@ class ScalePerformanceTest {
     long firstStart = System.nanoTime();
     for (int attempt = 1; attempt <= 6; attempt++) {
       long start = System.nanoTime();
-      MvcResult result = mockMvc.perform(as(url, cookie)).andReturn();
-      int status = result.getResponse().getStatus();
-      String retryAfter = result.getResponse().getHeader("Retry-After");
+      ApiReply result = importCall(as(url, cookie));
+      int status = result.status();
+      String retryAfter = result.retryAfter();
       PREVIEW_ATTEMPTS.add(
           String.join(
               ",",
@@ -3029,7 +3334,7 @@ class ScalePerformanceTest {
                 String.valueOf(status),
                 String.valueOf((System.nanoTime() - firstStart) / 1_000_000)));
         require(result, 200);
-        verifyPreview(who, AuthFlowSupport.json(result), expected);
+        verifyPreview(who, result.json(), expected);
         return;
       }
       Thread.sleep(TimeUnit.SECONDS.toMillis(retryAfter == null ? 10 : Long.parseLong(retryAfter)));
@@ -3037,13 +3342,13 @@ class ScalePerformanceTest {
     throw new IllegalStateException(who + " 미리보기가 6번 연속 429로 끝났습니다.");
   }
 
-  private static void require(MvcResult result, int status) throws Exception {
-    if (result.getResponse().getStatus() != status) {
+  private static void require(ApiReply reply, int status) {
+    if (reply.status() != status) {
       throw new IllegalStateException(
           "응답 상태 "
-              + result.getResponse().getStatus()
+              + reply.status()
               + ": "
-              + abbreviate(result.getResponse().getContentAsString()));
+              + abbreviate(new String(reply.body(), StandardCharsets.UTF_8)));
     }
   }
 
@@ -3082,6 +3387,20 @@ class ScalePerformanceTest {
       timedStage(name, note, body);
       return;
     }
+    recordImportProgress(name, "BEGIN");
+    boolean complete = false;
+    try {
+      measureImportStage(stages, name, note, body);
+      complete = true;
+    } finally {
+      if (!Thread.currentThread().isInterrupted())
+        recordImportProgress(name, complete ? "COMPLETE" : "ABORTED");
+    }
+  }
+
+  private void measureImportStage(
+      Map<String, long[]> stages, String name, String note, ThrowingRunnable body)
+      throws Exception {
     String label =
         IMPORT_ROWS > SpreadsheetParser.MAX_ROWS ? name : name.substring(name.indexOf('.') + 1);
     long start = System.nanoTime();
@@ -3253,6 +3572,11 @@ class ScalePerformanceTest {
         });
   }
 
+  private Map<String, Object> exportJob(long exportId) {
+    return jdbc.queryForMap(
+        "SELECT status, file_object_key FROM export_job WHERE id = ?", exportId);
+  }
+
   private void exportOnce(String name, Cookie cookie, String body, long officeId) throws Exception {
     long[] id = new long[1];
     timedStage(
@@ -3268,11 +3592,15 @@ class ScalePerformanceTest {
                               .content(body)
                               .cookie(cookie)))
                   .andReturn();
-          require(result, 201);
+          require(ApiReply.of(result), 201);
           id[0] = AuthFlowSupport.json(result).get("exportId").longValue();
+          long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(IMPORT_EXPORT_LIMIT_SECONDS);
+          while (!List.of("COMPLETED", "FAILED").contains(exportJob(id[0]).get("status"))
+              && System.nanoTime() < deadline) {
+            Thread.sleep(100);
+          }
         });
-    Map<String, Object> job =
-        jdbc.queryForMap("SELECT status, file_object_key FROM export_job WHERE id = ?", id[0]);
+    Map<String, Object> job = exportJob(id[0]);
     String key = (String) job.get("file_object_key");
     long size =
         key == null ? -1 : objectStorage.find(key).map(bytes -> (long) bytes.length).orElse(-1L);
