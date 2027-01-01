@@ -16,6 +16,7 @@ import com.sairo.be.global.security.StaffRole;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.ImportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
+import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.util.ArrayList;
 import java.util.List;
@@ -626,6 +627,81 @@ class ImportPropertyActivationIntegrationTest extends ImportIntegrationTestBase 
     assertThat(
             statuses(undo(member, batch, true, List.of(undoItem(shared, propertyVersion(shared))))))
         .containsExactly("RESTORED");
+  }
+
+  @Test
+  void 중개보조원은_본인이_올렸고_담당자가_없는_초안만_활성화한다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie boss = cookieOf(owner);
+    var agent = staffIn(owner.office(), OfficeMembershipRole.AGENT);
+    Cookie deputy = importingDeputy(owner);
+    Cookie colleague = importingDeputy(owner);
+    long mine = readyPropertyBatch(deputy, "D-1,담당없음,,,,,,", "D-2,담당있음,,,,,,");
+    executeBatch(deputy, mine);
+    long ranByOwner = readyPropertyBatch(deputy, "D-3,대표가저장,,,,,,");
+    executeBatch(boss, ranByOwner);
+    long others = readyPropertyBatch(colleague, "D-4,동료가올림,,,,,,");
+    executeBatch(colleague, others);
+    jdbcTemplate.update(
+        "UPDATE property SET managing_membership_id = NULL WHERE office_id = ?",
+        owner.office().getId());
+    jdbcTemplate.update(
+        "UPDATE property SET managing_membership_id = ? WHERE name = '담당있음'",
+        agent.membership().getId());
+    long open = propertyNamed("담당없음");
+    long assigned = propertyNamed("담당있음");
+    long saved = propertyNamed("대표가저장");
+    long foreign = propertyNamed("동료가올림");
+
+    for (boolean confirm : new boolean[] {false, true}) {
+      for (long[] denied : new long[][] {{mine, assigned}, {ranByOwner, saved}}) {
+        JsonNode result = activate(deputy, denied[0], confirm, List.of(fill(denied[1])));
+        assertThat(statuses(result)).containsExactly("MANAGER_UNAVAILABLE");
+        assertThat(result.get("items").get(0).get("reason").asString())
+            .isEqualTo("EDIT_NOT_ALLOWED");
+      }
+      assertThat(statuses(activate(deputy, others, confirm, List.of(fill(foreign)))))
+          .containsExactly("RESOURCE_NOT_FOUND");
+      assertThat(statuses(activate(deputy, mine, confirm, List.of(fill(foreign)))))
+          .containsExactly("RESOURCE_NOT_FOUND");
+    }
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM property WHERE registration_stage = 'DRAFT'"
+                    + " AND address IS NULL",
+                Long.class))
+        .isEqualTo(4);
+
+    assertThat(statuses(activate(deputy, mine, true, List.of(fill(open)))))
+        .containsExactly("ACTIVATED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT managing_membership_id FROM property WHERE id = ?", Long.class, open))
+        .isEqualTo(owner.membership().getId());
+    List<String> back = List.of(undoItem(open, propertyVersion(open)));
+    assertThat(statuses(undo(deputy, mine, true, back))).containsExactly("EDIT_NOT_ALLOWED");
+    assertThat(statuses(undo(boss, mine, true, back))).containsExactly("RESTORED");
+  }
+
+  private String fill(long property) {
+    return fillItem(property, propertyVersion(property), "가상로 " + property, null);
+  }
+
+  private long propertyNamed(String name) {
+    return jdbcTemplate.queryForObject("SELECT id FROM property WHERE name = ?", Long.class, name);
+  }
+
+  private Cookie importingDeputy(TestData.Staff owner) throws Exception {
+    var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
+    mockMvc
+        .perform(
+            jsonPutAs(
+                "/api/import-permissions/" + deputy.membership().getId(),
+                "{\"allowed\":true}",
+                cookieOf(owner),
+                null))
+        .andExpect(status().isOk());
+    return cookieOf(deputy);
   }
 
   @Test
