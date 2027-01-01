@@ -700,6 +700,59 @@ class CalendarIntegrationTest extends CustomerIntegrationTestBase {
   }
 
   @Test
+  void 완료_포함_방문은_시각이_같고_취소가_섞여도_시각과_번호_순서로_쪽을_넘긴다() throws Exception {
+    var owner = newStaff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    long office = owner.office().getId();
+    long member = owner.membership().getId();
+    long property = createProperty(cookie, "순서 매물", categoryIdOf("APARTMENT"));
+    long customer = insertCustomer(office, member, "순서 고객");
+    for (int i = 0; i < 90; i++) {
+      long item = visit(owner, customer, property, "2027-01-0" + (9 - i / 30) + "T01:00:00Z");
+      String result = List.of("SCHEDULED", "COMPLETED", "NO_SHOW", "CANCELLED").get(i % 4);
+      jdbcTemplate.update(
+          "UPDATE visit_schedule_item SET result = ?, actual_visited_at = CASE WHEN ? ="
+              + " 'COMPLETED' THEN scheduled_start_at END WHERE id = ?",
+          result,
+          result,
+          item);
+    }
+    List<Long> expected =
+        jdbcTemplate.queryForList(
+            "SELECT id FROM visit_schedule_item WHERE office_id = ? AND result <> 'CANCELLED'"
+                + " ORDER BY scheduled_start_at, id",
+            Long.class,
+            office);
+    assertThat(expected).hasSize(68);
+    String url = "/api/calendar/items?" + RANGE + "&includeDone=true&size=25";
+    for (String scope : List.of(url, url + "&memberId=" + member)) {
+      assertThat(pages(scope, cookie)).isEqualTo(expected);
+    }
+    jdbcTemplate.execute(
+        "CREATE INDEX temporary_visit_active ON visit_schedule_item (office_id, scheduled_start_at)"
+            + " WHERE result <> 'CANCELLED'");
+    try {
+      assertThat(pages(url, cookie)).isEqualTo(expected);
+    } finally {
+      jdbcTemplate.execute("DROP INDEX temporary_visit_active");
+    }
+  }
+
+  private List<Long> pages(String url, Cookie cookie) throws Exception {
+    List<Long> seen = new ArrayList<>();
+    String cursor = "";
+    for (int page = 0; page < 10; page++) {
+      JsonNode body = get(url + cursor, cookie);
+      body.get("items").forEach(item -> seen.add(item.get("id").longValue()));
+      if (!body.get("hasNext").booleanValue()) {
+        return seen;
+      }
+      cursor = "&cursor=" + body.get("nextCursor").asString();
+    }
+    throw new IllegalStateException("쪽이 끝나지 않는다");
+  }
+
+  @Test
   void 다른_직원의_방문이_앞에_많아도_담당한_방문만_빠짐없이_보인다() throws Exception {
     var owner = newStaff(OfficeMembershipRole.OWNER);
     var deputy = staffIn(owner.office(), OfficeMembershipRole.DEPUTY);
