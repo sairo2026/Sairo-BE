@@ -52,8 +52,7 @@ class OfficeDataPurgerRuntimeRoleIntegrationTest extends VisitOutcomeTestBase {
     jdbcTemplate.update(
         "INSERT INTO contract_notice_timing (office_id, notice_kind, lead_days, changed_at,"
             + " changed_by_membership_id) VALUES (?, 'BALANCE', '{7}', now(), ?)",
-        office,
-        member);
+        office, member);
     jdbcTemplate.update(
         "INSERT INTO work_share (office_id, target_type, target_id, membership_id,"
             + " shared_by_membership_id, created_at) VALUES (?, 'CUSTOMER', ?, ?, ?, now())",
