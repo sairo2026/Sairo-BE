@@ -4,8 +4,11 @@ import static com.sairo.be.support.AuthFlowSupport.json;
 import static com.sairo.be.support.ErrorResponseAssertions.assertError;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -125,6 +128,7 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -3226,6 +3230,73 @@ class LaunchPaidPromotionIntegrationTest extends OpsConsoleTestBase {
                     + " 'billing-refund-subscription-end' AND status = 'SUCCESS'"))
         .isEqualTo(1L);
     assertThat(endNotices(office)).isEqualTo(1L);
+  }
+
+  @Test
+  void theEndingRunsOnlyAfterTheRefundTransactionHasGivenItsConnectionBack() throws Exception {
+    List<Boolean> inTransaction = new java.util.ArrayList<>();
+    doAnswer(
+            invocation -> {
+              inTransaction.add(TransactionSynchronizationManager.isActualTransactionActive());
+              return invocation.callRealMethod();
+            })
+        .when(subscriptionEnds)
+        .endForInvoice(anyLong(), anyBoolean());
+    Owner office = paidOffice();
+    refundFirstPaymentInFull(office);
+
+    assertThat(inTransaction).containsExactly(false);
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
+    assertThat(closures(office)).isEqualTo(1L);
+  }
+
+  @Test
+  void anEndingThatFailsRightAfterTheRefundIsClosedByTheSweep() throws Exception {
+    doThrow(new IllegalStateException("connection"))
+        .doCallRealMethod()
+        .when(subscriptionEnds)
+        .endForInvoice(anyLong(), anyBoolean());
+    Owner office = paidOffice();
+    long refundId = refundFirstPaymentInFull(office);
+    assertThat(refundStatus(refundId)).isEqualTo("COMPLETED");
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ACTIVE");
+
+    assertThat(subscriptionEnds.sweep()).isEqualTo(1);
+
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
+    assertThat(closures(office)).isEqualTo(1L);
+    assertThat(endNotices(office)).isEqualTo(1L);
+  }
+
+  @Test
+  void aSweepInterruptedByAStoppedServerIsRunAgainOnceItIsStale() throws Exception {
+    doNothing().when(subscriptionEnds).afterRefundCompleted(anyLong());
+    Owner office = paidOffice();
+    refundFirstPaymentInFull(office);
+    jdbcTemplate.update(
+        "INSERT INTO system_job_run (job_name, office_id, idempotency_key, status, started_at)"
+            + " SELECT 'billing-refund-subscription-end', office_id,"
+            + " 'refund-subscription-end:' || contract_id, 'RUNNING', now()"
+            + " FROM billing_launch_paid_promotion_benefit WHERE subscription_id = ?",
+        office.subscriptionId());
+
+    assertThat(subscriptionEnds.sweep()).isZero();
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ACTIVE");
+    jdbcTemplate.update(
+        "UPDATE system_job_run SET started_at = started_at - interval '400 days'"
+            + " WHERE job_name = 'billing-refund-subscription-end'");
+
+    assertThat(subscriptionEnds.sweep()).isEqualTo(1);
+    assertThat(subscriptionStatus(office.subscriptionId())).isEqualTo("ENDED");
+    assertThat(closures(office)).isEqualTo(1L);
+  }
+
+  private long refundFirstPaymentInFull(Owner office) throws Exception {
+    long refundId =
+        requestRefund(office, firstInvoiceId(office), RefundReasonCode.WITHDRAWAL_REQUEST);
+    approveRefund(refundId, null, null);
+    executeRefund(refundId);
+    return refundId;
   }
 
   @Test
