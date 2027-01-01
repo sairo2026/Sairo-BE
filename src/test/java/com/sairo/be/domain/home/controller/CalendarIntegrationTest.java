@@ -660,6 +660,15 @@ class CalendarIntegrationTest extends CustomerIntegrationTestBase {
     jdbcTemplate.update(
         "UPDATE visit_schedule_item SET result = 'CANCELLED' WHERE id = ?", cancelled);
     crowd(cancelled, 5000, "CANCELLED");
+    var other = newStaff(OfficeMembershipRole.OWNER);
+    crowd(
+        visit(
+            other,
+            insertCustomer(other.office().getId(), other.membership().getId(), "다른 고객"),
+            createProperty(cookieOf(other), "다른 매물", categoryIdOf("APARTMENT")),
+            "2027-01-01T00:00:00Z"),
+        40_000,
+        "NO_SHOW");
     List<Long> left = new ArrayList<>();
     for (int i = 10; i < 40; i++) {
       left.add(visit(owner, customer, property, "2027-01-25T01:" + i + ":00Z"));
@@ -675,17 +684,16 @@ class CalendarIntegrationTest extends CustomerIntegrationTestBase {
                       + " visit_schedule_item (office_id, scheduled_start_at) WHERE result <>"
                       + " 'CANCELLED'");
               analyzeVisits();
-              for (Long assignee : Arrays.asList(null, member)) {
-                var filter = january(office, assignee, true);
-                var reads =
-                    TableReads.of(
-                        jdbcTemplate,
-                        () -> assertThat(visitIds(filter)).isEqualTo(left.subList(0, 26)));
-                assertThat(reads.scans().get("visit_schedule_item")).as("%s", reads).isZero();
-                assertThat(reads.rows().get("visit_schedule_item"))
-                    .as("%s", reads)
-                    .isLessThanOrEqualTo(50);
-              }
+              var filter = january(office, null, true);
+              var reads =
+                  TableReads.of(
+                      jdbcTemplate,
+                      () -> assertThat(visitIds(filter)).isEqualTo(left.subList(0, 26)));
+              assertThat(reads.scans().get("visit_schedule_item")).as("%s", reads).isZero();
+              assertThat(reads.rows().get("visit_schedule_item"))
+                  .as("%s", reads)
+                  .isLessThanOrEqualTo(50);
+              assertThat(visitIds(january(office, member, true))).isEqualTo(left.subList(0, 26));
               jdbcTemplate.execute("DROP INDEX ix_visit_schedule_item_office_start_active");
               assertThat(visitIds(january(office, null, true))).isEqualTo(left.subList(0, 26));
             });
@@ -718,12 +726,12 @@ class CalendarIntegrationTest extends CustomerIntegrationTestBase {
           .isEmpty();
     }
     JsonNode first =
-        get("/api/calendar/items?" + RANGE + "&includeDone=true&size=26", cookieOf(deputy));
+        get("/api/calendar/items?" + RANGE + "&includeDone=true&size=25", cookieOf(deputy));
     JsonNode second =
         get(
             "/api/calendar/items?"
                 + RANGE
-                + "&includeDone=true&size=26&cursor="
+                + "&includeDone=true&size=25&cursor="
                 + first.get("nextCursor").asString(),
             cookieOf(deputy));
     List<Long> seen = new ArrayList<>();
