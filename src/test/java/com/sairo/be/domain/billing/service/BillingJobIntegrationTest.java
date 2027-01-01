@@ -654,7 +654,7 @@ class BillingJobIntegrationTest extends AuthIntegrationTestBase {
 
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
-  void 동의나_카드가_없는_동안의_재시도는_작업을_남기지_않아_다시_갖추면_같은_예정일로_한_번만_결제한다(boolean cardMissing) {
+  void 재시도_예정일에_동의나_카드가_없었으면_다시_갖춰도_자동으로_결제하지_않고_대표가_누를_때_한_번만_결제한다(boolean cardMissing) {
     Instant periodEnd = daysFromNow(-1);
     Ready ready = activeDue(periodEnd.minus(30, ChronoUnit.DAYS), periodEnd);
     gateway.respondWith(PaymentStatus.FAILED);
@@ -680,8 +680,6 @@ class BillingJobIntegrationTest extends AuthIntegrationTestBase {
     jobService.runRetries(Instant.now());
 
     assertThat(gateway.charges()).hasSize(1);
-    assertThat(count("SELECT count(*) FROM system_job_run WHERE job_name = 'billing-retry'"))
-        .isZero();
 
     if (cardMissing) {
       fixtures.billingCustomerWithKey(
@@ -693,12 +691,14 @@ class BillingJobIntegrationTest extends AuthIntegrationTestBase {
     jobService.runRetries(Instant.now());
     jobService.runRetries(Instant.now());
 
+    assertThat(gateway.charges()).hasSize(1);
+    assertThat(subscription(ready).get("status")).isEqualTo("PAST_DUE_GRACE");
+
+    directPaymentService.retryPayment(ready.owner().principal());
+    jobService.runRetries(Instant.now());
+
     assertThat(gateway.charges()).hasSize(2);
     assertThat(subscription(ready).get("status")).isEqualTo("ACTIVE");
-    assertThat(
-            jdbcTemplate.queryForObject(
-                "SELECT status FROM system_job_run WHERE job_name = 'billing-retry'", String.class))
-        .isEqualTo("SUCCESS");
   }
 
   @Test
