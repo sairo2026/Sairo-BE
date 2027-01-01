@@ -2,16 +2,103 @@
 set -euo pipefail
 
 workdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-COVERED_THROUGH=132
+COVERED_THROUGH=149
 DB_CHECK_IMAGE="postgres:17.10-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193"
 
 usage() {
-  echo "usage: $0 check|revoke-public|create-roles|apply|verify|rollback|disable-roles" >&2
+  echo "usage: $0 check|plan|revoke-public|create-roles|apply|verify|rollback|disable-roles" >&2
   exit 2
 }
 
 step="${1:-}"
 [ -n "${step}" ] || usage
+
+declare -a ADDED_VERSIONS=()
+declare -A ADDED_MIGRATION=() ADDED_STEPS=()
+
+reject_bundle() {
+  echo "[split] reviewed grant scripts are incomplete: $1" >&2
+  return 1
+}
+
+load_added_versions() {
+  local file name kind number rest line steps rollback word listed
+  local -a header=() numbers=()
+  for file in "${workdir}"/*-v*.sql; do
+    name="${file##*/}"
+    [[ "${name}" =~ ^([a-z]+)-v([0-9]+)(.*)\.sql$ ]] || continue
+    kind="${BASH_REMATCH[1]}" number="${BASH_REMATCH[2]}" rest="${BASH_REMATCH[3]}"
+    (( 10#${number} > COVERED_THROUGH )) || continue
+    [[ "${number}" =~ ^[1-9][0-9]{2,3}$ && -z "${rest}" ]] || { reject_bundle "${name} has an unsupported name"; return 1; }
+    case "${number}" in 155 | 164) reject_bundle "V${number} is not used"; return 1 ;; esac
+    case "${kind}" in
+      verify) numbers+=("${number}") ;;
+      apply | backfill | build | reconcile | rollback)
+        [ -f "${workdir}/verify-v${number}.sql" ] || { reject_bundle "${name} has no verify-v${number}.sql"; return 1; }
+        ;;
+      *) reject_bundle "${name} has an unsupported name"; return 1 ;;
+    esac
+  done
+  [ "${#numbers[@]}" -gt 0 ] || return 0
+  while IFS= read -r number; do
+    file="${workdir}/verify-v${number}.sql"
+    mapfile -t -n 3 header < "${file}"
+    line="${header[0]:-}"
+    [[ "${line}" =~ ^--\ split-migration:\ (V${number}__[A-Za-z0-9_]+\.sql)$ ]] \
+      || { reject_bundle "verify-v${number}.sql does not name its migration"; return 1; }
+    ADDED_MIGRATION[${number}]="${BASH_REMATCH[1]}"
+    line="${header[1]:-}"
+    [[ "${line}" =~ ^--\ split-steps:\ ([a-z]+(\ [a-z]+)*)$ ]] \
+      || { reject_bundle "verify-v${number}.sql does not list its steps"; return 1; }
+    steps="${BASH_REMATCH[1]}"
+    line="${header[2]:-}"
+    [[ "${line}" =~ ^--\ split-rollback:\ (yes|none)$ ]] \
+      || { reject_bundle "verify-v${number}.sql does not state its rollback"; return 1; }
+    rollback="${BASH_REMATCH[1]}"
+    [ "${steps}" != none ] || steps=""
+    listed=" "
+    for word in ${steps}; do
+      case "${word}" in
+        apply | backfill | build | reconcile) ;;
+        *) reject_bundle "V${number} lists the unknown step ${word}"; return 1 ;;
+      esac
+      [[ "${listed}" != *" ${word} "* ]] || { reject_bundle "V${number} lists ${word} twice"; return 1; }
+      [ -s "${workdir}/${word}-v${number}.sql" ] || { reject_bundle "${word}-v${number}.sql is missing"; return 1; }
+      listed+="${word} "
+    done
+    for word in apply backfill build reconcile; do
+      if [ -e "${workdir}/${word}-v${number}.sql" ] && [[ "${listed}" != *" ${word} "* ]]; then
+        reject_bundle "${word}-v${number}.sql is not listed in verify-v${number}.sql"
+        return 1
+      fi
+    done
+    if [ "${rollback}" = none ] && [ -e "${workdir}/rollback-v${number}.sql" ]; then
+      reject_bundle "rollback-v${number}.sql is not stated in verify-v${number}.sql"
+      return 1
+    fi
+    ADDED_STEPS[${number}]="${steps}"
+    ADDED_VERSIONS+=("${number}")
+  done < <(printf '%s\n' "${numbers[@]}" | sort -n)
+}
+
+load_added_versions || exit 1
+REVIEWED_THROUGH="${COVERED_THROUGH}"
+if [ "${#ADDED_VERSIONS[@]}" -gt 0 ]; then
+  REVIEWED_THROUGH="${ADDED_VERSIONS[${#ADDED_VERSIONS[@]}-1]}"
+fi
+
+if [ "${step}" = plan ]; then
+  if [ "${2:-}" != "${REVIEWED_THROUGH}" ]; then
+    echo "[split] the reviewed grant scripts end at V${REVIEWED_THROUGH}, the image expects V${2:-}" >&2
+    exit 1
+  fi
+  for number in ${ADDED_VERSIONS[@]+"${ADDED_VERSIONS[@]}"}; do
+    echo "[split] plan ${number} ${ADDED_MIGRATION[${number}]} ${ADDED_STEPS[${number}]:-none}"
+  done
+  echo "[split] reviewed through V${REVIEWED_THROUGH}"
+  exit 0
+fi
+
 : "${PGHOST:?PGHOST is required}"
 : "${PGDATABASE:?PGDATABASE is required}"
 export PGHOST PGDATABASE
@@ -45,22 +132,67 @@ migrator() {
 # One snapshot. V129 has no authorization. A gap, duplicate, failed migration,
 # unknown version or partial stdout from a failed client must stop the transition.
 reviewed_schema() {
-  local counts version
+  local counts version added expected="" number
   counts=$(migrator <<'SQL'
 SELECT count(*) FILTER (WHERE version = '129'),
        count(*) FILTER (WHERE version = '130'),
        count(*) FILTER (WHERE version = '131'),
        count(*) FILTER (WHERE version = '132'),
-       count(*) FILTER (WHERE success IS NOT TRUE),
-       coalesce(max(version::integer) FILTER (WHERE version ~ '^[0-9]+$'), 0)
+       count(*) FILTER (WHERE version = '133'),
+       count(*) FILTER (WHERE version = '134'),
+       count(*) FILTER (WHERE version = '135'),
+       count(*) FILTER (WHERE version = '136'),
+       count(*) FILTER (WHERE version = '137'),
+       count(*) FILTER (WHERE version = '138'),
+       count(*) FILTER (WHERE version = '139'),
+       count(*) FILTER (WHERE version = '140'),
+       count(*) FILTER (WHERE version = '141'),
+       count(*) FILTER (WHERE version = '142'),
+       count(*) FILTER (WHERE version = '143'),
+       count(*) FILTER (WHERE version = '144'),
+       count(*) FILTER (WHERE version = '145'),
+       count(*) FILTER (WHERE version = '146'),
+       count(*) FILTER (WHERE version = '147'),
+       count(*) FILTER (WHERE version = '148'),
+       count(*) FILTER (WHERE version = '149'),
+       count(*) FILTER (WHERE success IS NOT TRUE OR
+           (version = '149' AND (
+               script IS DISTINCT FROM 'V149__record_first_paid_service_period.sql'
+               OR checksum IS NULL
+               OR installed_rank <= (SELECT max(installed_rank) FROM public.flyway_schema_history
+                                      WHERE version = '148')))),
+       coalesce(max(version::integer) FILTER (WHERE version ~ '^[0-9]+$' AND version::integer < 150), 0),
+       coalesce(string_agg(version || ':' || script, ',' ORDER BY installed_rank)
+                  FILTER (WHERE version ~ '^[0-9]+$' AND version::integer >= 150), '')
 FROM public.flyway_schema_history;
 SQL
   ) || return 1
+  added="${counts##*|}"
+  counts="${counts%|*}"
   case "$counts" in
-    '0|1|1|1|0|132'|'0|1|1|0|0|131'|'0|1|0|0|0|130') ;;
-    '0|0|0|0|0|'*)
+    '0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|0|149'|\
+    '0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|0|0|148'|\
+    '0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|0|0|0|147'|\
+    '0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|0|0|0|0|146'|\
+    '0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|0|0|0|0|0|145'|\
+    '0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|1|0|0|0|0|0|0|144'|\
+    '0|1|1|1|1|1|1|1|1|1|1|1|1|1|1|0|0|0|0|0|0|0|143'|\
+    '0|1|1|1|1|1|1|1|1|1|1|1|1|1|0|0|0|0|0|0|0|0|142'|\
+    '0|1|1|1|1|1|1|1|1|1|1|1|1|0|0|0|0|0|0|0|0|0|141'|\
+    '0|1|1|1|1|1|1|1|1|1|1|1|0|0|0|0|0|0|0|0|0|0|140'|\
+    '0|1|1|1|1|1|1|1|1|1|1|0|0|0|0|0|0|0|0|0|0|0|139'|\
+    '0|1|1|1|1|1|1|1|1|1|0|0|0|0|0|0|0|0|0|0|0|0|138'|\
+    '0|1|1|1|1|1|1|1|1|0|0|0|0|0|0|0|0|0|0|0|0|0|137'|\
+    '0|1|1|1|1|1|1|1|0|0|0|0|0|0|0|0|0|0|0|0|0|0|136'|\
+    '0|1|1|1|1|1|1|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|135'|\
+    '0|1|1|1|1|1|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|134'|\
+    '0|1|1|1|1|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|133'|\
+    '0|1|1|1|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|132'|\
+    '0|1|1|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|131'|\
+    '0|1|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|130') ;;
+    '0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|'*)
       version=${counts##*|}
-      if [[ "$counts" != "0|0|0|0|0|$version" || ! "$version" =~ ^([5-9][0-9]|1[0-2][0-9])$ ]] ||
+      if [[ "$counts" != "0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|$version" || ! "$version" =~ ^([5-9][0-9]|1[0-2][0-9])$ ]] ||
          (( version < 52 || version > 128 )); then
         echo "[split] invalid or unsupported Flyway history" >&2
         return 1
@@ -68,7 +200,23 @@ SQL
       ;;
     *) echo "[split] invalid Flyway result or unreviewed V129 migration" >&2; return 1 ;;
   esac
-  echo "${counts##*|}"
+  version="${counts##*|}"
+  if [[ -n "$added" ]]; then
+    if [[ "$version" != "$COVERED_THROUGH" ]]; then
+      echo "[split] migrations after V$COVERED_THROUGH were applied before it" >&2
+      return 1
+    fi
+    for number in ${ADDED_VERSIONS[@]+"${ADDED_VERSIONS[@]}"}; do
+      expected+="${expected:+,}$number:${ADDED_MIGRATION[$number]}"
+      if [[ "$added" == "$expected" ]]; then
+        echo "$number"
+        return 0
+      fi
+    done
+    echo "[split] applied migrations after V$COVERED_THROUGH differ from the reviewed grant scripts" >&2
+    return 1
+  fi
+  echo "$version"
 }
 
 require_verified() {
@@ -88,7 +236,12 @@ verify() {
     return 1
   fi
   require_verified split || return 1
-  for version in 130 131 132; do
+  for version in 130 131 132 133 134 135 136 137 138 139 140 141 142 143 144 145 146 147 148 149; do
+    if (( reviewed >= version )); then
+      require_verified "v$version" || return 1
+    fi
+  done
+  for version in ${ADDED_VERSIONS[@]+"${ADDED_VERSIONS[@]}"}; do
     if (( reviewed >= version )); then
       require_verified "v$version" || return 1
     fi
@@ -140,7 +293,7 @@ SQL
       echo "[split] inconsistent Flyway version, verify the migration history" >&2
       exit 1
     fi
-    if (( max_version > COVERED_THROUGH )); then
+    if (( max_version > REVIEWED_THROUGH )); then
       echo "[split] target exceeds the reviewed grant scripts" >&2
       exit 1
     fi
@@ -463,6 +616,24 @@ SQL
     if (( max_version >= 132 )); then
       migrator < "$workdir/apply-v132.sql"
     fi
+    for version in 133 134 136 137 138; do
+      if (( max_version >= version )); then
+        migrator < "$workdir/build-v$version.sql"
+      fi
+    done
+    # V140 adds nullable columns only. V143, V145 and V148 leave their indexes to the online builds.
+    for script in apply-v139 apply-v141 apply-v142 build-v143 apply-v144 build-v145 apply-v146 build-v148; do
+      if (( max_version >= ${script##*-v} )); then
+        migrator < "$workdir/$script.sql"
+      fi
+    done
+    # V149 uses the existing V52 billing_invoice table grants for both runtimes.
+    for version in ${ADDED_VERSIONS[@]+"${ADDED_VERSIONS[@]}"}; do
+      (( max_version >= version )) || break
+      for script in ${ADDED_STEPS[$version]}; do
+        migrator < "$workdir/$script-v$version.sql"
+      done
+    done
     verify "$max_version"
     migrator -v covered="$max_version" < "$workdir/mark-split.sql"
     marker=$(migrator -c "SELECT obj_description('public.flyway_schema_history'::regclass, 'pg_class')")
