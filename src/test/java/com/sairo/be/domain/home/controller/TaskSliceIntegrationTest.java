@@ -142,7 +142,13 @@ class TaskSliceIntegrationTest extends CustomerIntegrationTestBase {
             "{\"criteria\":{\"status\":\"TODO\"},\"sort\":\"importance,asc\"}",
             "{\"criteria\":{\"status\":\"TODO\"},\"sort\":\"importance\"}",
             "{\"criteria\":{},\"sort\":\"importance,desc\"}",
-            "{\"criteria\":{\"status\":\"TODO,DONE\"},\"sort\":\"importance,desc\"}")) {
+            "{\"criteria\":{\"status\":\"TODO,DONE\"},\"sort\":\"importance,desc\"}",
+            "{\"criteria\":{\"status\":\"TODO\",\"relatedCustomerId\":1},"
+                + "\"sort\":\"importance,desc\"}",
+            "{\"criteria\":{\"status\":\"TODO\",\"relatedPropertyId\":1},"
+                + "\"sort\":\"importance,desc\"}",
+            "{\"criteria\":{\"status\":\"TODO\",\"sourceType\":\"MANUAL,VISIT\"},"
+                + "\"sort\":\"importance,desc\"}")) {
       assertFieldError(mockMvc.perform(jsonPostAs(URL, body, cookie)), "sort", "NOT_ALLOWED");
     }
     for (String cursor : List.of("A.2027-01-01.0.1", "I4.2027-01-01.0.1", "I.2027-01-01.0.1")) {
@@ -247,7 +253,7 @@ class TaskSliceIntegrationTest extends CustomerIntegrationTestBase {
                   "CREATE INDEX IF NOT EXISTS ix_task_related_property ON task"
                       + " (related_property_id) WHERE related_property_id IS NOT NULL");
               jdbcTemplate.execute("ANALYZE task");
-              for (String sort : List.of("importance,desc", "dueDate,asc", "dueDate,desc")) {
+              for (String sort : List.of("dueDate,asc", "dueDate,desc")) {
                 for (long property : List.of(busy, quiet)) {
                   List<Long> expected =
                       property == quiet

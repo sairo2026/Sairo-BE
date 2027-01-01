@@ -226,6 +226,13 @@ public class TaskService {
       throw CustomerInput.invalid(
           "sort", FieldErrorCode.NOT_ALLOWED, "중요도 정렬은 상태를 TODO로 정했을 때만 쓸 수 있습니다.");
     }
+    if (order == SliceOrder.IMPORTANCE
+        && (filter.relatedCustomerId() != null
+            || filter.relatedPropertyId() != null
+            || (filter.sourceTypes() != null && filter.sourceTypes().size() > 1))) {
+      throw CustomerInput.invalid(
+          "sort", FieldErrorCode.NOT_ALLOWED, "중요도 정렬은 고객이나 매물을 정했거나 구분을 여러 개 골랐을 때 쓸 수 없습니다.");
+    }
     List<TaskListRow> rows =
         repository.slice(
             filter,
