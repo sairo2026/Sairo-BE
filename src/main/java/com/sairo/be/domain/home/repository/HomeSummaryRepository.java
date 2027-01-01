@@ -39,6 +39,8 @@ public class HomeSummaryRepository {
       String sourceType,
       Long sourceId) {}
 
+  public record DayCount(LocalDate date, long visitCount, long taskCount) {}
+
   public record CalendarVisitRow(
       Long itemId,
       Long coordinationId,
@@ -76,7 +78,8 @@ public class HomeSummaryRepository {
             JOIN customer c ON c.id = v.customer_id AND c.office_id = v.office_id
             ORDER BY v.scheduled_start_at, v.id
             """,
-            " AND si.result = 'SCHEDULED' AND vc.status <> 'CANCELLED'",
+            " AND si.result = 'SCHEDULED' AND vc.status <> 'CANCELLED'"
+                + " AND vc.customer_id IS NOT NULL",
             officeId,
             manager,
             from,
@@ -296,57 +299,50 @@ public class HomeSummaryRepository {
         .list();
   }
 
-  public Map<LocalDate, Long> calendarVisitDays(
-      Long officeId, Long member, Instant from, Instant to) {
+  /** 취소되지 않은 방문과 미완료 업무를 각각 날짜별로 집계해 한 번에 읽는다. */
+  public List<DayCount> calendarDays(
+      Long officeId,
+      Long member,
+      Instant visitsFrom,
+      Instant visitsTo,
+      LocalDate tasksFrom,
+      LocalDate tasksTo,
+      boolean excludeContract,
+      Long sharedViewer) {
     String managerJoin =
         member == null
             ? ""
             : " JOIN visit_coordination vc ON vc.id = si.coordination_id AND vc.office_id ="
                 + " si.office_id";
-    return days(
-        jdbcClient
-            .sql(
-                "SELECT (si.scheduled_start_at AT TIME ZONE 'Asia/Seoul')::date AS day, count(*)"
-                    + " AS day_count FROM visit_schedule_item si"
-                    + managerJoin
-                    + " WHERE si.office_id = :office AND si.result <> 'CANCELLED'"
-                    + " AND si.scheduled_start_at >= :from AND si.scheduled_start_at < :to"
-                    + managerClause(member)
-                    + " GROUP BY day")
-            .params(scope(officeId, member))
-            .param("from", Timestamp.from(from))
-            .param("to", Timestamp.from(to)));
-  }
-
-  public Map<LocalDate, Long> calendarTaskDays(
-      Long officeId,
-      Long member,
-      LocalDate from,
-      LocalDate to,
-      boolean excludeContract,
-      Long sharedViewer) {
-    return days(
-        jdbcClient
-            .sql(calendarTaskCounts(member, excludeContract, sharedViewer))
-            .params(taskParams(officeId, member, sharedViewer))
-            .param("tasksFrom", from)
-            .param("tasksTo", to));
-  }
-
-  private static Map<LocalDate, Long> days(JdbcClient.StatementSpec statement) {
-    Map<LocalDate, Long> counts = new HashMap<>();
-    statement
+    return jdbcClient
+        .sql(
+            "SELECT (si.scheduled_start_at AT TIME ZONE 'Asia/Seoul')::date AS day, count(*) AS"
+                + " visit_count, 0::bigint AS task_count FROM visit_schedule_item si"
+                + managerJoin
+                + " WHERE si.office_id = :office AND si.result <> 'CANCELLED'"
+                + " AND si.scheduled_start_at >= :visitsFrom AND si.scheduled_start_at < :visitsTo"
+                + managerClause(member)
+                + " GROUP BY day UNION ALL "
+                + calendarTaskCounts(member, excludeContract, sharedViewer))
+        .params(scope(officeId, member))
+        .params(taskParams(officeId, member, sharedViewer))
+        .param("visitsFrom", Timestamp.from(visitsFrom))
+        .param("visitsTo", Timestamp.from(visitsTo))
+        .param("tasksFrom", tasksFrom)
+        .param("tasksTo", tasksTo)
         .query(
             (rs, rowNum) ->
-                counts.put(rs.getObject("day", LocalDate.class), rs.getLong("day_count")))
+                new DayCount(
+                    rs.getObject("day", LocalDate.class),
+                    rs.getLong("visit_count"),
+                    rs.getLong("task_count")))
         .list();
-    return counts;
   }
 
   private static String calendarTaskCounts(
       Long member, boolean excludeContract, Long sharedViewer) {
     String tasks =
-        "SELECT t.due_date AS day, count(*) AS day_count"
+        "SELECT t.due_date AS day, 0::bigint AS visit_count, count(*) AS task_count"
             + " FROM task t WHERE t.office_id = :office AND t.status = 'TODO'"
             + " AND t.due_date BETWEEN :tasksFrom AND :tasksTo"
             + taskScope(member, excludeContract, null);
@@ -354,11 +350,11 @@ public class HomeSummaryRepository {
       return tasks + " GROUP BY t.due_date";
     }
     return """
-    SELECT counted.day, sum(counted.day_count)::bigint AS day_count
+    SELECT counted.day, 0::bigint AS visit_count, sum(counted.task_count)::bigint AS task_count
     FROM (
       %1$s GROUP BY t.due_date
       UNION ALL
-      SELECT hidden.due_date, -count(*)
+      SELECT hidden.due_date, 0::bigint, -count(*)
       FROM (SELECT DISTINCT target_id FROM work_share
             WHERE office_id = :office AND target_type = 'TASK') shared
       CROSS JOIN LATERAL (
@@ -370,7 +366,7 @@ public class HomeSummaryRepository {
       ) hidden
       GROUP BY hidden.due_date
     ) counted
-    GROUP BY counted.day HAVING sum(counted.day_count) > 0
+    GROUP BY counted.day HAVING sum(counted.task_count) > 0
     """
         .formatted(
             tasks,
