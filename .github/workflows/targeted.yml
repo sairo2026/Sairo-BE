@@ -68,6 +68,7 @@ jobs:
             com.sairo.be.domain.migration.*Revert*
             com.sairo.be.domain.migration.*Rollback*
             com.sairo.be.global.config.OpenApi*
+            com.sairo.be.global.config.MigrateProfile*
             com.sairo.be.global.security.access.*
         run: |
           set -euo pipefail
