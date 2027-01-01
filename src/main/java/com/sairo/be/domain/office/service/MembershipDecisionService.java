@@ -68,6 +68,7 @@ public class MembershipDecisionService {
   private final InternalTestOfficeMembers internalTestOffices;
   private final InvitationPrivacy invitationPrivacy;
   private final CoOwnerAccess coOwners;
+  private final boolean resultNoticeEnabled;
 
   public MembershipDecisionService(
       MembershipRecordRepository repository,
@@ -88,7 +89,9 @@ public class MembershipDecisionService {
       InternalTestOfficeMembers internalTestOffices,
       InvitationPrivacy invitationPrivacy,
       CoOwnerAccess coOwners,
-      @Value("${app.frontend-base-url:http://localhost:3000}") String frontendBaseUrl) {
+      @Value("${app.frontend-base-url:http://localhost:3000}") String frontendBaseUrl,
+      @Value("${sairo.membership.result-notice.enabled:false}") boolean resultNoticeEnabled) {
+    this.resultNoticeEnabled = resultNoticeEnabled;
     this.invitationPrivacy = invitationPrivacy;
     this.repository = repository;
     this.historyRepository = historyRepository;
@@ -188,6 +191,11 @@ public class MembershipDecisionService {
         now);
     legalNoticeService.record(owner.userId(), legalNotice, owner.officeId());
     sessionRefreshService.refreshAfterCommit(row.userId());
+    publishResult(
+        row.userId(),
+        MembershipNotices.approved(officeName(owner.officeId())),
+        "MEMBERSHIP_APPROVED",
+        "[사이로] 사무소 참여가 승인되었습니다");
     return MembershipMapper.toResult(repository.find(membershipId).orElseThrow());
   }
 
@@ -206,6 +214,11 @@ public class MembershipDecisionService {
         owner.membershipId(),
         reason.strip(),
         now);
+    publishResult(
+        row.userId(),
+        MembershipNotices.rejected(officeName(owner.officeId())),
+        "MEMBERSHIP_REJECTED",
+        "[사이로] 사무소 참여 요청이 거절되었습니다");
     return MembershipMapper.toResult(repository.find(membershipId).orElseThrow());
   }
 
@@ -413,6 +426,23 @@ public class MembershipDecisionService {
             MembershipNotices.invitation(officeName, role),
             "MEMBERSHIP",
             membershipId));
+  }
+
+  private void publishResult(long userId, String message, String eventCode, String emailSubject) {
+    if (!resultNoticeEnabled) {
+      return;
+    }
+    notificationPublisher.publishWithoutFailingCaller(
+        new Notice(
+            null,
+            userId,
+            "MEMBERSHIP_RESULT",
+            message,
+            "NONE",
+            null,
+            eventCode,
+            emailSubject,
+            null));
   }
 
   private String officeName(long officeId) {

@@ -198,7 +198,8 @@ class OfficeMembershipLockOrderTest {
             mock(InternalTestOfficeMembers.class),
             new InvitationPrivacy(false),
             new CoOwnerAccess(mock(OfficeCoOwnerRepository.class), false),
-            "http://localhost");
+            "http://localhost",
+            false);
     when(repository.lock(TARGET)).thenReturn(Optional.empty());
     catchThrowable(() -> service.approve(owner, TARGET));
     InOrder order = inOrder(officeLock, advisoryLock, repository);
@@ -298,7 +299,8 @@ class OfficeMembershipLockOrderTest {
             mock(InternalTestOfficeMembers.class),
             new InvitationPrivacy(false),
             new CoOwnerAccess(mock(OfficeCoOwnerRepository.class), false),
-            "http://localhost");
+            "http://localhost",
+            false);
     catchThrowable(
         () ->
             service.invite(

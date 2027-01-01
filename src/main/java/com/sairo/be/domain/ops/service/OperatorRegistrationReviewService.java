@@ -21,6 +21,7 @@ import com.sairo.be.domain.office.repository.OfficeRegistrationRecordRepository;
 import com.sairo.be.domain.office.repository.OfficeRegistrationRepository;
 import com.sairo.be.domain.office.repository.OfficeRepository;
 import com.sairo.be.domain.office.service.MemberSessionRefreshService;
+import com.sairo.be.domain.office.service.OfficeRegistrationNotices;
 import com.sairo.be.domain.ops.dto.request.OfficeRegistrationReviewChecklistRequest;
 import com.sairo.be.domain.ops.dto.request.OpsOfficeRevokeRequest;
 import com.sairo.be.domain.ops.dto.request.OpsRegistrationRejectRequest;
@@ -90,6 +91,7 @@ public class OperatorRegistrationReviewService {
   private final BillingQueryRepository billingQueries;
   private final AdvisoryLock advisoryLock;
   private final AuthSuspensionService authSuspensions;
+  private final OfficeRegistrationNotices registrationNotices;
   private final Clock clock;
 
   public OperatorRegistrationReviewService(
@@ -110,6 +112,7 @@ public class OperatorRegistrationReviewService {
       BillingQueryRepository billingQueries,
       AdvisoryLock advisoryLock,
       AuthSuspensionService authSuspensions,
+      OfficeRegistrationNotices registrationNotices,
       Clock clock) {
     this.registrationRepository = registrationRepository;
     this.recordRepository = recordRepository;
@@ -128,6 +131,7 @@ public class OperatorRegistrationReviewService {
     this.billingQueries = billingQueries;
     this.advisoryLock = advisoryLock;
     this.authSuspensions = authSuspensions;
+    this.registrationNotices = registrationNotices;
     this.clock = clock;
   }
 
@@ -279,6 +283,7 @@ public class OperatorRegistrationReviewService {
         new VerificationFacts(
             office.getId(), now, now, firstApplicationAt(registration.getApplicantUserId(), now)));
     sessionRefreshService.refreshAfterCommit(registration.getApplicantUserId());
+    registrationNotices.approved(registration.getApplicantUserId(), office.getId(), registrationId);
     return OpsReviewMapper.toRegistrationResponse(registration);
   }
 
@@ -327,6 +332,8 @@ public class OperatorRegistrationReviewService {
         registrationId,
         null,
         now);
+    registrationNotices.supplementRequested(
+        registration.getApplicantUserId(), registrationId, dueAt);
     return OpsReviewMapper.toRegistrationResponse(registration);
   }
 
@@ -353,6 +360,7 @@ public class OperatorRegistrationReviewService {
         registrationId,
         null,
         now);
+    registrationNotices.rejected(registration.getApplicantUserId(), registrationId);
     return OpsReviewMapper.toRegistrationResponse(registration);
   }
 

@@ -19,12 +19,14 @@ public class JdbcOfficeDirectory implements OfficeDirectory {
   @Override
   public Optional<OfficeSummary> find(Long officeId) {
     return jdbcClient
-        .sql("SELECT id, name, representative_phone FROM office WHERE id = :id")
+        .sql(
+            "SELECT id, name, COALESCE(business_contact_phone, representative_phone) AS"
+                + " contact_phone FROM office WHERE id = :id")
         .param("id", officeId)
         .query(
             (rs, rowNum) ->
                 new OfficeSummary(
-                    rs.getLong("id"), rs.getString("name"), rs.getString("representative_phone")))
+                    rs.getLong("id"), rs.getString("name"), rs.getString("contact_phone")))
         .optional();
   }
 }

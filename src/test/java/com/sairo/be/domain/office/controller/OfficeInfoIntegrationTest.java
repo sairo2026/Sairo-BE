@@ -13,6 +13,7 @@ import com.sairo.be.domain.office.entity.OfficeMembershipRole;
 import com.sairo.be.domain.office.repository.OfficeMembershipRepository;
 import com.sairo.be.domain.office.repository.OfficeRepository;
 import com.sairo.be.global.error.ErrorCode;
+import com.sairo.be.global.port.OfficeDirectory;
 import com.sairo.be.support.AuthFlowSupport;
 import com.sairo.be.support.AuthIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
@@ -28,6 +29,7 @@ class OfficeInfoIntegrationTest extends AuthIntegrationTestBase {
 
   @Autowired private OfficeRepository officeRepository;
   @Autowired private OfficeMembershipRepository officeMembershipRepository;
+  @Autowired private OfficeDirectory officeDirectory;
 
   private TestData.Staff staff(OfficeMembershipRole role) {
     return new TestData(appUserRepository, officeRepository, officeMembershipRepository)
@@ -100,6 +102,82 @@ class OfficeInfoIntegrationTest extends AuthIntegrationTestBase {
                 String.class,
                 owner.office().getId()))
         .isEqualTo("010-9876-5432");
+  }
+
+  @Test
+  void 업무_연락처를_정하면_고객에게_그_번호가_나가고_지우면_대표_번호로_돌아간다() throws Exception {
+    var owner = staff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    Long officeId = owner.office().getId();
+    mockMvc
+        .perform(get("/api/offices/current").cookie(cookie))
+        .andExpect(jsonPath("$.businessContactPhone").doesNotExist())
+        .andExpect(jsonPath("$.customerContactPhone").value("010-0000-0000"))
+        .andExpect(jsonPath("$.customerContactSource").value("REPRESENTATIVE"));
+
+    mockMvc
+        .perform(patchPhone(cookie, "1", "{\"businessContactPhone\":\"02-000-0000\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.representativePhone").value("010-0000-0000"))
+        .andExpect(jsonPath("$.businessContactPhone").value("02-000-0000"))
+        .andExpect(jsonPath("$.customerContactPhone").value("02-000-0000"))
+        .andExpect(jsonPath("$.customerContactSource").value("BUSINESS"))
+        .andExpect(jsonPath("$.contactPhoneWithoutBusiness").value("010-0000-0000"))
+        .andExpect(jsonPath("$.contactSourceWithoutBusiness").value("REPRESENTATIVE"))
+        .andExpect(jsonPath("$.version").value(2));
+    assertThat(officeDirectory.find(officeId).orElseThrow().contactPhone())
+        .isEqualTo("02-000-0000");
+
+    mockMvc
+        .perform(patchPhone(cookie, "2", "{\"representativePhone\":\"010-9876-5432\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.businessContactPhone").value("02-000-0000"))
+        .andExpect(jsonPath("$.customerContactPhone").value("02-000-0000"))
+        .andExpect(jsonPath("$.contactPhoneWithoutBusiness").value("010-9876-5432"));
+
+    mockMvc
+        .perform(patchPhone(cookie, "3", "{\"businessContactPhone\":null}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.businessContactPhone").doesNotExist())
+        .andExpect(jsonPath("$.customerContactPhone").value("010-9876-5432"));
+    assertThat(officeDirectory.find(officeId).orElseThrow().contactPhone())
+        .isEqualTo("010-9876-5432");
+  }
+
+  @Test
+  void 업무_연락처는_형식을_확인하고_중개보조원에게는_대표_번호를_대신_주지_않는다() throws Exception {
+    var owner = staff(OfficeMembershipRole.OWNER);
+    Cookie cookie = cookieOf(owner);
+    for (String body :
+        new String[] {
+          "{}",
+          "{\"businessContactPhone\":\"\"}",
+          "{\"businessContactPhone\":\"abc\"}",
+          "{\"businessContactPhone\":1234567}",
+          "{\"representativePhone\":null}"
+        }) {
+      assertError(mockMvc.perform(patchPhone(cookie, "1", body)), ErrorCode.INVALID_REQUEST);
+    }
+    var deputy =
+        new TestData(appUserRepository, officeRepository, officeMembershipRepository)
+            .approvedStaffIn(
+                owner.office(),
+                appUserRepository.saveAndFlush(
+                    com.sairo.be.support.fixture.AppUserBuilder.anAppUser().build()),
+                OfficeMembershipRole.DEPUTY);
+    mockMvc
+        .perform(get("/api/offices/current").cookie(cookieOf(deputy)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.customerContactPhone").doesNotExist())
+        .andExpect(jsonPath("$.customerContactSource").value("REPRESENTATIVE"));
+    mockMvc
+        .perform(patchPhone(cookie, "1", "{\"businessContactPhone\":\"02-000-0000\"}"))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(get("/api/offices/current").cookie(cookieOf(deputy)))
+        .andExpect(jsonPath("$.customerContactPhone").value("02-000-0000"))
+        .andExpect(jsonPath("$.contactPhoneWithoutBusiness").doesNotExist())
+        .andExpect(jsonPath("$.contactSourceWithoutBusiness").value("REPRESENTATIVE"));
   }
 
   @Test
