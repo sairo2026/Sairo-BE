@@ -114,6 +114,7 @@ public class ApproverSelectionExecutor {
   private final FeasibilityContextFactory contextFactory;
   private final VisitConfirmationCheck confirmationCheck;
   private final VisitWorkHooks workHooks;
+  private final VisitRescheduleRecovery rescheduleRecovery;
   private final VisitScheduleLocks locks;
   private final VisitLockRepository lockRepository;
   private final GuestLinkConsentService guestConsent;
@@ -139,6 +140,7 @@ public class ApproverSelectionExecutor {
       FeasibilityContextFactory contextFactory,
       VisitConfirmationCheck confirmationCheck,
       VisitWorkHooks workHooks,
+      VisitRescheduleRecovery rescheduleRecovery,
       VisitScheduleLocks locks,
       VisitLockRepository lockRepository,
       GuestLinkConsentService guestConsent,
@@ -162,6 +164,7 @@ public class ApproverSelectionExecutor {
     this.contextFactory = contextFactory;
     this.confirmationCheck = confirmationCheck;
     this.workHooks = workHooks;
+    this.rescheduleRecovery = rescheduleRecovery;
     this.locks = locks;
     this.lockRepository = lockRepository;
     this.guestConsent = guestConsent;
@@ -380,8 +383,9 @@ public class ApproverSelectionExecutor {
           coordination, revoked.get(), StatusChangeSource.APPROVER, null, REVOKED_REASON);
       return;
     }
-    if (stateService.breaksCondition(
-        coordination.getId(), doubtful.stream().map(ApprovalInUse::approvalId).toList())) {
+    if (rescheduleRecovery.enabled()
+        && stateService.breaksCondition(
+            coordination.getId(), doubtful.stream().map(ApprovalInUse::approvalId).toList())) {
       coordinationStatusService.raiseReschedule(
           coordination,
           RescheduleTriggerType.SCHEDULE_CHANGED,
