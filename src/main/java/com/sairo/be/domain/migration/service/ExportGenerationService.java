@@ -7,6 +7,8 @@ import com.sairo.be.global.port.ObjectStorage;
 import com.sairo.be.global.port.OfficeWriteRestriction;
 import com.sairo.be.global.support.AdvisoryLock;
 import com.sairo.be.global.support.LogMasking;
+import com.sairo.be.global.support.SharedTaskVisibility;
+import com.sairo.be.global.support.TaskKinds;
 import com.sairo.be.global.support.TimeRules;
 import java.io.BufferedOutputStream;
 import java.io.IOException;
@@ -105,6 +107,7 @@ public class ExportGenerationService {
   private final boolean includeStandardBooks;
   private final ImportNewFields importFields;
   private final ImportRowNormalizer normalizer;
+  private final TaskKinds taskKinds;
 
   public ExportGenerationService(
       ExportJobJdbcRepository jobRepository,
@@ -117,10 +120,12 @@ public class ExportGenerationService {
       Clock clock,
       ImportNewFields importFields,
       ImportRowNormalizer normalizer,
+      TaskKinds taskKinds,
       @Value("${sairo.export.standard-workbooks-enabled:false}") boolean includeStandardBooks) {
     this.includeStandardBooks = includeStandardBooks;
     this.importFields = importFields;
     this.normalizer = normalizer;
+    this.taskKinds = taskKinds;
     this.advisoryLock = advisoryLock;
     this.jobRepository = jobRepository;
     this.jdbcClient = jdbcClient;
@@ -209,12 +214,13 @@ public class ExportGenerationService {
       file = Files.createTempFile(TEMP_PREFIX, ".zip");
       Path target = file;
       Progress progress = new Progress(job.id(), token);
-      snapshot.executeWithoutResult(status -> write(job, target, progress));
-      if (!stillAllowed(job)) {
+      boolean everyTask =
+          Boolean.TRUE.equals(snapshot.execute(status -> write(job, target, progress)));
+      if (!stillAllowed(job, everyTask, false)) {
         finishFailed(job, token, REVOKED_REASON, "PERMISSION_REVOKED");
         return;
       }
-      store(job, token, target);
+      store(job, token, target, everyTask);
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     } finally {
@@ -222,7 +228,7 @@ public class ExportGenerationService {
     }
   }
 
-  private void store(Row job, int token, Path file) {
+  private void store(Row job, int token, Path file, boolean everyTask) {
     String key = "exports/" + job.officeId() + "/" + job.id() + "-" + UUID.randomUUID() + ".zip";
     objectStorage.putFile(key, file, "application/zip");
     boolean completed = false;
@@ -232,7 +238,7 @@ public class ExportGenerationService {
               writes.execute(
                   status -> {
                     // 파일을 쓰는 동안 소속이나 허용 표가 바뀔 수 있다. 잠금은 최종 확정 때만 잡는다.
-                    if (!stillAllowed(job, true)) {
+                    if (!stillAllowed(job, everyTask, true)) {
                       failInTransaction(job, token, REVOKED_REASON, "PERMISSION_REVOKED");
                       return false;
                     }
@@ -272,10 +278,10 @@ public class ExportGenerationService {
   }
 
   private boolean stillAllowed(Row job) {
-    return stillAllowed(job, false);
+    return stillAllowed(job, false, false);
   }
 
-  private boolean stillAllowed(Row job, boolean lock) {
+  private boolean stillAllowed(Row job, boolean everyTask, boolean lock) {
     if (!job.recheckPermission() && !job.scheduled()) {
       return true;
     }
@@ -291,6 +297,9 @@ public class ExportGenerationService {
     }
     if (role.get().equals("OWNER")) {
       return true;
+    }
+    if (everyTask) {
+      return false;
     }
     if (lock) {
       advisoryLock.lockSharedForTransaction("export-policy:" + job.officeId());
@@ -363,16 +372,22 @@ public class ExportGenerationService {
         new BufferedOutputStream(Files.newOutputStream(file)), StandardCharsets.UTF_8);
   }
 
-  private void write(Row job, Path file, Progress progress) {
+  private boolean write(Row job, Path file, Progress progress) {
     if (job.scope().equals("ARCHIVE")) {
       writeArchive(job, file, progress);
-      return;
+      return false;
     }
     boolean full = job.scope().equals("FULL");
     List<ExportTables> tables =
         full
             ? List.of(ExportTables.values())
             : job.tableCodes().stream().map(ExportTables::valueOf).toList();
+    boolean owner =
+        jobRepository
+            .activeRole(job.officeId(), job.createdByMembershipId())
+            .filter("OWNER"::equals)
+            .isPresent();
+    Long taskViewer = owner ? null : job.createdByMembershipId();
     Map<String, Long> rowCounts = new LinkedHashMap<>();
     List<ExportTables.Source> used = new ArrayList<>();
     try (ZipOutputStream zip = open(file)) {
@@ -381,7 +396,11 @@ public class ExportGenerationService {
           zip.putNextEntry(new ZipEntry("data/" + source.fileName()));
           rowCounts.put(
               "data/" + source.fileName(),
-              writeCsvQuery(zip, source.sql(job.from() != null, job.to() != null), job, progress));
+              writeCsvQuery(
+                  zip,
+                  visibleTo(taskViewer, source).sql(job.from() != null, job.to() != null),
+                  job,
+                  progress));
           zip.closeEntry();
           used.add(source);
         }
@@ -392,6 +411,13 @@ public class ExportGenerationService {
     } catch (IOException e) {
       throw new IllegalStateException("내보내기 압축 파일을 만들 수 없습니다.", e);
     }
+    return owner && tables.contains(ExportTables.TASK);
+  }
+
+  private static ExportTables.Source visibleTo(Long taskViewer, ExportTables.Source source) {
+    return source.table().equals("task")
+        ? source.where(SharedTaskVisibility.condition(taskViewer))
+        : source;
   }
 
   private void writeFullExtras(
@@ -547,7 +573,10 @@ public class ExportGenerationService {
   private JdbcClient.StatementSpec exportQuery(String sql, Row job) {
     var statement = jdbcClient.sql(sql).withFetchSize(FETCH_SIZE);
     if (job != null) {
-      statement = statement.param("officeId", job.officeId());
+      statement =
+          statement
+              .param("officeId", job.officeId())
+              .param("taskViewer", job.createdByMembershipId());
       if (job.from() != null) {
         statement =
             statement.param("from", Timestamp.from(TimeRules.startOfDisplayDay(job.from())));
@@ -720,7 +749,7 @@ public class ExportGenerationService {
                       while (rs.next()) {
                         List<Object> values = new ArrayList<>(columns);
                         for (int i = 1; i <= columns; i++) {
-                          values.add(cell(rs.getObject(i)));
+                          values.add(cell(shown(header.get(i - 1), rs.getObject(i))));
                         }
                         printer.printRecord(values);
                         rows++;
@@ -741,6 +770,10 @@ public class ExportGenerationService {
       }
       throw e;
     }
+  }
+
+  private Object shown(String column, Object value) {
+    return column.equals("task_kind") ? taskKinds.shown((String) value) : value;
   }
 
   /** 수식으로 해석될 수 있는 문자열 셀은 작은따옴표를 앞에 붙이고, 숫자와 불리언은 그대로 둔다. */

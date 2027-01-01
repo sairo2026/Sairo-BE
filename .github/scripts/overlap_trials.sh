@@ -218,7 +218,8 @@ git fetch --no-tags --depth=1 origin "$BASE_SHA" || exit 1
 git worktree add --detach "$BASE_DIR" HEAD || exit 1
 HEAD_SHA="$(git -C "$HEAD_DIR" rev-parse HEAD)"
 (cd "$BASE_DIR" && git rm -rq src/main src/test && git checkout "$BASE_SHA" -- src/main src/test \
-  && git checkout "$HEAD_SHA" -- src/test/java/com/sairo/be/perf src/test/resources/perf) || exit 1
+  && git checkout "$HEAD_SHA" -- src/test/java/com/sairo/be/perf src/test/resources/perf \
+  && rm -f src/test/java/com/sairo/be/perf/AssistedImportScaleIntegrationTest.java) || exit 1
 
 if [[ "$native_diagnostic" == true ]]; then
   git -C "$HEAD_DIR" diff --exit-code "$BASE_SHA" "$HEAD_SHA" -- src/main deploy Dockerfile || exit 1

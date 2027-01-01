@@ -63,7 +63,7 @@ AND NOT EXISTS (
 AND NOT EXISTS (
     SELECT FROM (VALUES
         ('contract_notice_timing', 'sairo_member_runtime', ARRAY['SELECT','INSERT','UPDATE']),
-        ('contract_notice_timing', 'sairo_operator_runtime', ARRAY['SELECT']),
+        ('contract_notice_timing', 'sairo_operator_runtime', ARRAY['SELECT','DELETE']),
         ('task', 'sairo_member_runtime', ARRAY['SELECT','INSERT','UPDATE','DELETE']),
         ('task', 'sairo_operator_runtime', ARRAY['SELECT','INSERT','UPDATE','DELETE']),
         ('contract_status_history', 'sairo_member_runtime', ARRAY['SELECT','INSERT','UPDATE','DELETE']),

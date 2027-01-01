@@ -9,16 +9,17 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sairo.be.domain.office.entity.OfficeMembershipRole;
-import com.sairo.be.support.CustomerIntegrationTestBase;
+import com.sairo.be.support.ExportIntegrationTestBase;
 import com.sairo.be.support.IntegrationTest;
 import jakarta.servlet.http.Cookie;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.context.TestPropertySource;
 
 @IntegrationTest
 @TestPropertySource(properties = "sairo.task.site-visit-kind-enabled=false")
-class ClosedTaskKindIntegrationTest extends CustomerIntegrationTestBase {
+class ClosedTaskKindIntegrationTest extends ExportIntegrationTestBase {
 
   @Test
   void 임장이_닫혀_있으면_받지_않고_저장된_값도_어느_응답에도_내지_않는다() throws Exception {
@@ -61,6 +62,10 @@ class ClosedTaskKindIntegrationTest extends CustomerIntegrationTestBase {
         .perform(jsonPatchAs("/api/tasks/" + task, "{\"title\":\"현장\"}", cookie, 1))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.taskKind").doesNotExist());
+    var exported = unzipExport(createExport(cookie, tablesBody("TASK")));
+    assertThat(new String(exported.get("data/task.csv"), StandardCharsets.UTF_8))
+        .contains("task_kind", "현장")
+        .doesNotContain("SITE_VISIT");
     assertThat(
             jdbcTemplate.queryForObject(
                 "SELECT task_kind FROM task WHERE id = ?", String.class, task))
