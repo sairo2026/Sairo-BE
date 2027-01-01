@@ -150,6 +150,78 @@ class SideReadsDeadlineIntegrationTest {
   }
 
   @Test
+  void 추가_조회가_일찍_끝나도_마감_시각이_지나면_결과를_돌려주지_않는다() {
+    SideReads reads = new SideReads(transactions, dataSource, SHORT);
+    for (boolean readAgain : List.of(true, false)) {
+      assertThatThrownBy(
+              () ->
+                  reads.run(
+                      scope -> {
+                        Supplier<Integer> side = scope.beside(() -> 1);
+                        int value = side.get();
+                        pause(SHORT.toMillis() + 50);
+                        return readAgain ? side.get() : value;
+                      }))
+          .isInstanceOfSatisfying(
+              BusinessException.class,
+              e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.SERVICE_UNAVAILABLE));
+    }
+    assertReturned(reads);
+  }
+
+  @Test
+  void 취소_통신이_늦어도_요청은_바로_끝나고_연결은_취소가_끝난_뒤에_돌려준다() {
+    var sending = new CountDownLatch(1);
+    var release = new CountDownLatch(1);
+    try (HikariDataSource pool = twoConnections()) {
+      SideReads reads =
+          new SideReads(
+              new DataSourceTransactionManager(pool),
+              pool,
+              Duration.ofMinutes(1),
+              connection -> {
+                sending.countDown();
+                await(release);
+                connection.cancelQuery();
+              });
+      JdbcTemplate jdbc = new JdbcTemplate(pool);
+      var session = new CompletableFuture<Integer>();
+      var finished = new CountDownLatch(1);
+      long started = System.nanoTime();
+      assertThatThrownBy(
+              () ->
+                  reads.run(
+                      scope -> {
+                        scope.beside(
+                            () -> {
+                              session.complete(backend(jdbc));
+                              jdbc.queryForList("SELECT pg_sleep(0.3)");
+                              finished.countDown();
+                              return 1;
+                            });
+                        session.orTimeout(10, TimeUnit.SECONDS).join();
+                        throw new IllegalStateException("본 조회 실패");
+                      }))
+          .hasMessage("본 조회 실패");
+      assertThat(since(started)).isLessThan(Duration.ofMillis(300));
+      await(sending);
+      await(finished);
+      pause(200);
+      assertThat(pool.getHikariPoolMXBean().getActiveConnections()).isEqualTo(1);
+      assertThat(follow(jdbc)).isNotEqualTo(session.join());
+
+      release.countDown();
+      awaitIdle(pool);
+      assertThat(reads.freeReaders()).isEqualTo(SideReads.EXTRA_READERS);
+      for (int i = 0; i < 20; i++) {
+        follow(jdbc);
+      }
+    } finally {
+      release.countDown();
+    }
+  }
+
+  @Test
   void 취소_신호는_같은_연결을_이어_쓰는_다음_요청을_끊지_않는다() throws Exception {
     var canceled = new AtomicInteger();
     var reused = new AtomicInteger();
@@ -303,9 +375,21 @@ class SideReadsDeadlineIntegrationTest {
     return Duration.ofNanos(System.nanoTime() - started);
   }
 
-  private static void pause() {
+  private static void await(CountDownLatch latch) {
     try {
-      TimeUnit.MILLISECONDS.sleep(10);
+      assertThat(latch.await(10, TimeUnit.SECONDS)).isTrue();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
+  private static void pause() {
+    pause(10);
+  }
+
+  private static void pause(long millis) {
+    try {
+      TimeUnit.MILLISECONDS.sleep(millis);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
     }

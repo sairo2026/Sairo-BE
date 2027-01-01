@@ -200,11 +200,7 @@ public class PropertyQueryService {
                   readRepository.findCoverPhotos(ids));
             });
     Map<Long, PropertyReadRepository.PartyNames> parties =
-        SideReads.inHalves(
-            reading,
-            ids,
-            readRepository::useCustomPlans,
-            part -> readRepository.findCurrentPartyNames(officeId, part, today));
+        readRepository.findCurrentPartyNames(officeId, ids, today);
     Terms terms = termRows.get();
     return rows.stream()
         .map(

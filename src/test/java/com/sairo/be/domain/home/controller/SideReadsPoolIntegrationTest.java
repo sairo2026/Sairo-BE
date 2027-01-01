@@ -104,7 +104,7 @@ class SideReadsPoolIntegrationTest extends VisitOutcomeTestBase {
   }
 
   @Test
-  void 반씩_나눠_읽은_이름은_차례로_읽은_것과_같고_다른_사무소_것이_없다() throws Exception {
+  void 끝_쪽의_이름은_나란히_읽든_차례로_읽든_같고_다른_사무소_것이_없다() throws Exception {
     SelectionFixture mine = visitToday();
     SelectionFixture other = visitToday();
     fill(mine, "가");

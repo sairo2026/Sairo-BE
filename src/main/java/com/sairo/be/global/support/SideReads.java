@@ -7,8 +7,6 @@ import com.zaxxer.hikari.HikariPoolMXBean;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
-import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
@@ -16,6 +14,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -45,7 +44,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class SideReads implements DisposableBean {
 
   static final int EXTRA_READERS = 6;
-  static final int SPLIT_FROM = 10;
   static final Duration LIMIT = Duration.ofSeconds(10);
   private static final long NANOS_PER_SECOND = TimeUnit.SECONDS.toNanos(1);
   private static final String QUERY_CANCELED = "57014";
@@ -62,6 +60,7 @@ public class SideReads implements DisposableBean {
   private final DataSource dataSource;
   private final IntSupplier idleConnections;
   private final Duration limit;
+  private final CancelSignal cancelSignal;
 
   @Autowired
   public SideReads(PlatformTransactionManager transactions, DataSource dataSource) {
@@ -69,22 +68,36 @@ public class SideReads implements DisposableBean {
   }
 
   SideReads(PlatformTransactionManager transactions, DataSource dataSource, Duration limit) {
-    this(transactions, dataSource, () -> idleConnections(dataSource), limit);
+    this(transactions, dataSource, limit, PGConnection::cancelQuery);
+  }
+
+  SideReads(
+      PlatformTransactionManager transactions,
+      DataSource dataSource,
+      Duration limit,
+      CancelSignal cancelSignal) {
+    this(transactions, dataSource, () -> idleConnections(dataSource), limit, cancelSignal);
   }
 
   public SideReads(PlatformTransactionManager transactions, IntSupplier idleConnections) {
-    this(transactions, null, idleConnections, LIMIT);
+    this(transactions, null, idleConnections, LIMIT, PGConnection::cancelQuery);
   }
 
   private SideReads(
       PlatformTransactionManager transactions,
       DataSource dataSource,
       IntSupplier idleConnections,
-      Duration limit) {
+      Duration limit,
+      CancelSignal cancelSignal) {
     this.transactions = transactions;
     this.dataSource = dataSource;
     this.idleConnections = idleConnections;
     this.limit = limit;
+    this.cancelSignal = cancelSignal;
+  }
+
+  interface CancelSignal {
+    void send(PGConnection connection) throws SQLException;
   }
 
   public interface Scope {
@@ -110,15 +123,23 @@ public class SideReads implements DisposableBean {
         return inline(read);
       }
       var side = new SideRead<>(read, deadline);
-      started.add(side);
       connecting.incrementAndGet();
-      readers.execute(() -> readBeside(side));
+      try {
+        readers.execute(() -> readBeside(side));
+      } catch (RejectedExecutionException e) {
+        connecting.decrementAndGet();
+        extraReaders.release();
+        return inline(read);
+      }
+      started.add(side);
       return side;
     }
 
     private <T> T finish(Function<Scope, T> work) {
       try {
-        return work.apply(this);
+        T result = work.apply(this);
+        requireTime(deadline);
+        return result;
       } catch (RuntimeException e) {
         if (System.nanoTime() >= deadline && timedOut(e)) {
           log.warn("나란히 읽는 조회가 마감 시각을 넘겨 멈췄습니다. 원인={}", e.getClass().getSimpleName());
@@ -126,7 +147,7 @@ public class SideReads implements DisposableBean {
         }
         throw e;
       } finally {
-        started.forEach(SideRead::cancel);
+        started.forEach(SideReads.this::abandon);
       }
     }
   }
@@ -138,23 +159,6 @@ public class SideReads implements DisposableBean {
     return readOnly(limit.toNanos()).execute(status -> new Besides().finish(work));
   }
 
-  public static <K, T> Map<K, T> inHalves(
-      Scope scope, List<K> ids, Runnable prepare, Function<List<K>, Map<K, T>> read) {
-    if (scope == INLINE || ids.size() < SPLIT_FROM) {
-      return read.apply(ids);
-    }
-    int middle = ids.size() / 2;
-    Supplier<Map<K, T>> first =
-        scope.beside(
-            () -> {
-              prepare.run();
-              return read.apply(ids.subList(0, middle));
-            });
-    Map<K, T> all = new HashMap<>(read.apply(ids.subList(middle, ids.size())));
-    all.putAll(first.get());
-    return all;
-  }
-
   @Override
   public void destroy() {
     readers.close();
@@ -162,6 +166,28 @@ public class SideReads implements DisposableBean {
 
   int freeReaders() {
     return extraReaders.availablePermits();
+  }
+
+  int connecting() {
+    return connecting.get();
+  }
+
+  private void abandon(SideRead<?> side) {
+    if (!side.abandon()) {
+      return;
+    }
+    try {
+      readers.execute(() -> side.cancel(cancelSignal));
+    } catch (RejectedExecutionException e) {
+      log.debug("종료 중이라 나란히 읽는 조회에 취소를 보내지 않습니다.", e);
+    }
+  }
+
+  private static void requireTime(long deadline) {
+    if (System.nanoTime() >= deadline) {
+      log.warn("나란히 읽는 조회를 마감 시각까지 마치지 못했습니다.");
+      throw unavailable();
+    }
   }
 
   private TransactionTemplate readOnly(long nanos) {
@@ -240,10 +266,10 @@ public class SideReads implements DisposableBean {
       }
     }
 
-    private void cancel() {
+    private void cancel(CancelSignal signal) {
       holder.setTimeoutInMillis(0);
       try {
-        connection.cancelQuery();
+        signal.send(connection);
       } catch (SQLException e) {
         log.debug("나란히 읽는 조회에 취소를 보내지 못했습니다.", e);
       }
@@ -258,7 +284,6 @@ public class SideReads implements DisposableBean {
     private final CompletableFuture<T> result = new CompletableFuture<>();
     private final ReentrantLock lock = new ReentrantLock();
     private Session session;
-    private boolean canceled;
 
     private SideRead(Supplier<T> read, long deadline) {
       this.read = read;
@@ -272,35 +297,32 @@ public class SideReads implements DisposableBean {
       }
       Connection connection = DataSourceUtils.getConnection(dataSource);
       try {
-        if (hold(Session.current(dataSource, connection))) {
-          take();
-        }
+        hold(Session.current(dataSource, connection));
+        take();
       } finally {
         hold(null);
         DataSourceUtils.releaseConnection(connection, dataSource);
       }
     }
 
-    private boolean hold(Session current) {
+    private void hold(Session current) {
       lock.lock();
       try {
         session = current;
-        return !canceled;
       } finally {
         lock.unlock();
       }
     }
 
-    private void cancel() {
-      if (result.isDone()) {
-        return;
-      }
+    private boolean abandon() {
+      return taken.getAndSet(true) && !result.isDone();
+    }
+
+    private void cancel(CancelSignal signal) {
       lock.lock();
       try {
-        canceled = true;
-        taken.set(true);
         if (session != null) {
-          session.cancel();
+          session.cancel(signal);
         }
       } finally {
         lock.unlock();
@@ -324,6 +346,7 @@ public class SideReads implements DisposableBean {
 
     @Override
     public T get() {
+      requireTime(deadline);
       take();
       try {
         return result.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
@@ -336,7 +359,7 @@ public class SideReads implements DisposableBean {
         }
         throw new IllegalStateException(e.getCause());
       } catch (TimeoutException e) {
-        log.warn("나란히 읽는 조회를 마감 시각까지 마치지 못했습니다.");
+        requireTime(deadline);
         throw unavailable();
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
