@@ -2,6 +2,7 @@ package com.sairo.be.domain.billing.service;
 
 import com.sairo.be.domain.billing.entity.BillingCustomer;
 import com.sairo.be.domain.billing.repository.LateFirstPayments;
+import com.sairo.be.domain.billing.repository.StandingCancellations;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Optional;
@@ -86,7 +87,9 @@ public class BillingNoticeFacts {
         Boolean.TRUE.equals(
             jdbc.sql(
                     "SELECT EXISTS (SELECT 1 FROM subscription_cancellation c WHERE"
-                        + " c.subscription_id = :subscription AND c.revoked_at IS NULL)")
+                        + " c.subscription_id = :subscription AND "
+                        + StandingCancellations.STANDING
+                        + ")")
                 .param("subscription", subscriptionId)
                 .query(Boolean.class)
                 .single());
