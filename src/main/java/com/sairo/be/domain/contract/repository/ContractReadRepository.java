@@ -1,11 +1,14 @@
 package com.sairo.be.domain.contract.repository;
 
 import com.sairo.be.domain.contract.entity.ContractRow;
+import com.sairo.be.global.support.KeywordPageProbe;
+import com.sairo.be.global.support.Seek;
 import com.sairo.be.global.support.WithdrawnMemberDisplay;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -33,6 +36,20 @@ public class ContractReadRepository {
           && propertyAddress == null
           && partyName == null
           && leaseEndWithinDays == null;
+    }
+  }
+
+  public record SliceFilter(
+      Long managingMembershipId,
+      LocalDate signedFrom,
+      LocalDate signedTo,
+      LocalDate balanceDueFrom,
+      LocalDate balanceDueTo) {
+
+    boolean requires(String column) {
+      return ContractSliceSort.SIGNED_DATE.equals(column)
+          ? signedFrom != null || signedTo != null
+          : balanceDueFrom != null || balanceDueTo != null;
     }
   }
 
@@ -105,6 +122,77 @@ public class ContractReadRepository {
     String where = where(filter, params);
     params.put("limit", limit);
     params.put("offset", offset);
+    return rows(
+        where + " ORDER BY c.created_at DESC, c.id DESC LIMIT :limit OFFSET :offset", params);
+  }
+
+  public List<ListRow> slice(ListFilter filter, SliceFilter extra, Seek seek, int limit) {
+    KeywordPageProbe.useCustomPlans(jdbcClient);
+    if (!ContractSliceSort.dated(seek.sort())) {
+      return ordered(filter, extra, seek, "", limit);
+    }
+    Seek.Position position = seek.position();
+    boolean fromUndated = position != null && ContractSliceSort.undated(position);
+    Seek dated =
+        new Seek(
+            seek.sort(),
+            seek.reverse(),
+            position == null || fromUndated ? null : ContractSliceSort.datePosition(position));
+    Seek.Position undated = fromUndated ? position : null;
+    List<ListRow> rows = new ArrayList<>();
+    if (seek.reverse()) {
+      if (dated.position() == null) {
+        rows.addAll(undated(filter, extra, seek, undated, limit));
+      }
+      if (rows.size() < limit) {
+        rows.addAll(dated(filter, extra, dated, limit - rows.size()));
+      }
+      return rows;
+    }
+    if (!fromUndated) {
+      rows.addAll(dated(filter, extra, dated, limit));
+    }
+    if (rows.size() < limit) {
+      rows.addAll(undated(filter, extra, seek, undated, limit - rows.size()));
+    }
+    return rows;
+  }
+
+  private List<ListRow> dated(ListFilter filter, SliceFilter extra, Seek seek, int limit) {
+    return ordered(filter, extra, seek, " AND " + seek.sort().column() + " IS NOT NULL", limit);
+  }
+
+  private List<ListRow> undated(
+      ListFilter filter, SliceFilter extra, Seek seek, Seek.Position position, int limit) {
+    String column = seek.sort().column();
+    if (extra.requires(column)) {
+      return List.of();
+    }
+    String direction = seek.reverse() ? " ASC" : " DESC";
+    Map<String, Object> params = new HashMap<>();
+    String where =
+        where(filter, params) + where(extra, params) + ContractSliceSort.undatedCondition(column);
+    if (position != null) {
+      where += seek.reverse() ? " AND c.id > :seekId" : " AND c.id < :seekId";
+      params.put(Seek.ID, position.id());
+    }
+    params.put("limit", limit);
+    return rows(
+        where + " ORDER BY " + column + direction + ", c.id" + direction + " LIMIT :limit", params);
+  }
+
+  private List<ListRow> ordered(
+      ListFilter filter, SliceFilter extra, Seek seek, String condition, int limit) {
+    Map<String, Object> params = new HashMap<>();
+    String where = where(filter, params) + where(extra, params) + condition;
+    seek.bind(params);
+    params.put("limit", limit);
+    return rows(
+        where + seek.predicate("c.id") + " ORDER BY " + seek.orderBy("c.id") + " LIMIT :limit",
+        params);
+  }
+
+  private List<ListRow> rows(String suffix, Map<String, Object> params) {
     return jdbcClient
         .sql(
             "SELECT "
@@ -121,8 +209,7 @@ public class ContractReadRepository {
                 + " d WHERE d.contract_id = c.id AND d.document_type = 'DISCLOSURE_STATEMENT') AS"
                 + " disclosure_attached FROM contract c"
                 + MANAGER_JOIN
-                + where
-                + " ORDER BY c.created_at DESC, c.id DESC LIMIT :limit OFFSET :offset")
+                + suffix)
         .params(params)
         .query(
             (rs, i) ->
@@ -183,6 +270,41 @@ public class ContractReadRepository {
         rs.getBoolean("withdrawn"),
         rs.getString("manager_name"),
         rs.getObject("withdrawn_alias_no", Integer.class));
+  }
+
+  private static String where(SliceFilter filter, Map<String, Object> params) {
+    StringBuilder where = new StringBuilder();
+    if (filter.managingMembershipId() != null) {
+      where.append(" AND c.managing_membership_id = :manager");
+      params.put("manager", filter.managingMembershipId());
+    }
+    bound(where, params, "c.signed_date >= :signedFrom", "signedFrom", filter.signedFrom());
+    bound(where, params, "c.signed_date <= :signedTo", "signedTo", filter.signedTo());
+    bound(
+        where,
+        params,
+        "c.balance_due_date >= :balanceDueFrom",
+        "balanceDueFrom",
+        filter.balanceDueFrom());
+    bound(
+        where,
+        params,
+        "c.balance_due_date <= :balanceDueTo",
+        "balanceDueTo",
+        filter.balanceDueTo());
+    return where.toString();
+  }
+
+  private static void bound(
+      StringBuilder where,
+      Map<String, Object> params,
+      String condition,
+      String name,
+      LocalDate value) {
+    if (value != null) {
+      where.append(" AND ").append(condition);
+      params.put(name, value);
+    }
   }
 
   private static String where(ListFilter filter, Map<String, Object> params) {
