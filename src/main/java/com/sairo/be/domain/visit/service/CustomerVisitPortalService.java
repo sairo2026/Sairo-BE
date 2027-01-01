@@ -214,11 +214,11 @@ public class CustomerVisitPortalService {
     String recipientKey = scope.officeId() + ":" + scope.customerId();
     rateLimiter.hit(SEND_INTERVAL, recipientKey);
     var linkHit = rateLimiter.hitAndCount(SEND_LINK, recipientKey);
+    var audience = emailFeedback.audience(scope.officeId(), scope.customerId(), scope.email());
     lockEmailConsent(scope);
     subprocessingGate.requireCustomerEmail(scope.officeId());
     guestConsentGate.requireCustomerEmail(scope.officeId(), scope.customerId());
-    var feedback =
-        emailFeedback.reserve(scope.officeId(), scope.customerId(), scope.linkId(), scope.email());
+    var feedback = audience.map(people -> emailFeedback.reserve(people, scope.linkId()));
     String code = tokens.numericCode(6);
     String key = otpKey(linkToken);
     redis.delete(key);
@@ -247,6 +247,7 @@ public class CustomerVisitPortalService {
               null,
               feedback.orElse(null));
       if (feedback.isPresent()) {
+        emailFeedback.requireNotRefused(feedback.get(), audience.orElseThrow());
         messageId = mail.sendTracked(message);
       } else {
         mail.send(message);
