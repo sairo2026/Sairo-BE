@@ -14,6 +14,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
@@ -161,7 +162,8 @@ public class BillingReconciliationService {
             .toList());
     for (Entry entry : entries) {
       if (isApprovalOfFailedCharge(entry)) {
-        if (seen.fullyCancelled().contains(entry.orderId()) && cancelledAndReleased(entry)) {
+        if (seen.fullyCancelled().contains(entry.orderId())
+            && heldOrders.isReleased(entry.orderId())) {
           continue;
         }
         heldOrders.approvalFound(
@@ -210,11 +212,21 @@ public class BillingReconciliationService {
         .toList();
   }
 
-  private boolean cancelledAndReleased(Entry entry) {
-    return isApprovalOfFailedCharge(entry)
-        && entry.pgAmount() != null
-        && entry.pgAmount() == 0
-        && heldOrders.isReleased(entry.orderId());
+  private boolean cancelledInFull(ChargeRow charge, TransactionSnapshot snapshot, Entry entry) {
+    if (!isApprovalOfFailedCharge(entry) || entry.pgAmount() == null || entry.pgAmount() != 0) {
+      return false;
+    }
+    if (heldOrders.isReleased(entry.orderId())) {
+      return true;
+    }
+    boolean undecided =
+        Objects.equals(snapshot.approvedAmount(), charge.amount())
+            && (!"FAILED".equals(charge.result())
+                || heldOrders.byOrder(entry.orderId()).isPresent());
+    if (undecided) {
+      log.warn("결과를 모르던 주문이 전액 취소된 것을 확인했습니다. 주문 조회가 닫습니다. orderId={}", entry.orderId());
+    }
+    return undecided;
   }
 
   private boolean unknownButUnsent(Entry entry) {
@@ -228,7 +240,7 @@ public class BillingReconciliationService {
     for (ChargeRow charge : charges(from, to)) {
       TransactionSnapshot snapshot = lookup(charge, seen, false);
       Entry entry = chargeEntry(charge, snapshot);
-      if (entry != null && !cancelledAndReleased(entry) && !unknownButUnsent(entry)) {
+      if (entry != null && !cancelledInFull(charge, snapshot, entry) && !unknownButUnsent(entry)) {
         entries.add(entry);
       }
     }
@@ -337,7 +349,8 @@ public class BillingReconciliationService {
                   null,
                   approvedByOrder.get(charge.orderId()),
                   "PG_ONLY");
-      if (snapshot.status() != PaymentStatus.SUCCEEDED || !cancelledAndReleased(entry)) {
+      if (snapshot.status() != PaymentStatus.SUCCEEDED
+          || !cancelledInFull(charge, snapshot, entry)) {
         entries.add(entry);
       }
     }
@@ -351,9 +364,10 @@ public class BillingReconciliationService {
       if (charge == null) {
         continue;
       }
-      Entry entry = chargeEntry(charge, lookup(charge, seen, false));
+      TransactionSnapshot snapshot = lookup(charge, seen, false);
+      Entry entry = chargeEntry(charge, snapshot);
       if (entry == null
-          || cancelledAndReleased(entry)
+          || cancelledInFull(charge, snapshot, entry)
           || ("VERIFYING".equals(entry.status()) && order.entryId() != null)) {
         continue;
       }
@@ -397,8 +411,9 @@ public class BillingReconciliationService {
       if (charge == null) {
         continue;
       }
-      Entry entry = chargeEntry(charge, lookup(charge, seen, false));
-      boolean nothingLeft = entry == null || cancelledAndReleased(entry);
+      TransactionSnapshot snapshot = lookup(charge, seen, false);
+      Entry entry = chargeEntry(charge, snapshot);
+      boolean nothingLeft = entry == null || cancelledInFull(charge, snapshot, entry);
       if (nothingLeft && heldOrders.byOrder(orderId).isPresent()) {
         continue;
       }

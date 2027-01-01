@@ -19,10 +19,12 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
+@Slf4j
 @Profile("!migrate")
 @RequiredArgsConstructor
 @Repository
@@ -207,21 +209,32 @@ public class HeldChargeOrders {
   }
 
   public Inquiry inquiryStarted(String orderId) {
-    return jdbcClient
-        .sql(
-            """
-            WITH repeated AS (
+    List<Instant> repeated =
+        jdbcClient
+            .sql(
+                """
                 DELETE FROM system_job_run r
                  WHERE r.job_name = :job AND starts_with(r.idempotency_key, :order)
                    AND r.started_at < now() - interval '1 hour'
                    AND EXISTS (SELECT 1 FROM system_job_run first
                                 WHERE first.job_name = :job AND first.id < r.id
-                                  AND starts_with(first.idempotency_key, :order)))
+                                  AND starts_with(first.idempotency_key, :order))
+                RETURNING r.started_at
+                """)
+            .param("job", INQUIRY_JOB)
+            .param("order", INQUIRY_KEY + orderId + ":")
+            .query((row, n) -> row.getTimestamp("started_at").toInstant())
+            .list();
+    if (!repeated.isEmpty()) {
+      log.warn("결과를 남기지 않은 조회 기록이 거듭 쌓여 가장 처음 것만 남깁니다. orderId={} startedAt={}", orderId, repeated);
+    }
+    return jdbcClient
+        .sql(
+            """
             INSERT INTO system_job_run (job_name, idempotency_key, status)
             VALUES (:job, :key, 'RUNNING') RETURNING id
             """)
         .param("job", INQUIRY_JOB)
-        .param("order", INQUIRY_KEY + orderId + ":")
         .param("key", INQUIRY_KEY + orderId + ":" + UUID.randomUUID())
         .query((row, n) -> new Inquiry(row.getLong("id"), orderId))
         .single();
@@ -240,33 +253,55 @@ public class HeldChargeOrders {
         || (found.status() == PaymentStatus.FAILED
             && found.failureCode() != null
             && SETTLED_AT_PG.contains(found.failureCode()))) {
-      jdbcClient
-          .sql(
-              """
-              DELETE FROM system_job_run
-               WHERE job_name = :job AND id <= :id AND starts_with(idempotency_key, :order)
-              """)
-          .param("job", INQUIRY_JOB)
-          .param("id", inquiry.id())
-          .param("order", INQUIRY_KEY + inquiry.orderId() + ":")
-          .update();
+      inquiryFinished(inquiry);
+      logForgotten(
+          inquiry,
+          jdbcClient
+              .sql(
+                  """
+                  DELETE FROM system_job_run
+                   WHERE job_name = :job AND id < :id AND starts_with(idempotency_key, :order)
+                  RETURNING started_at
+                  """)
+              .param("job", INQUIRY_JOB)
+              .param("id", inquiry.id())
+              .param("order", INQUIRY_KEY + inquiry.orderId() + ":")
+              .query((row, n) -> row.getTimestamp("started_at").toInstant())
+              .list());
       return;
     }
     inquiryFinished(inquiry);
   }
 
-  public void forgetStoppedInquiries(Inquiry later) {
-    jdbcClient
-        .sql(
-            """
-            DELETE FROM system_job_run
-             WHERE job_name = :job AND id <= :id AND starts_with(idempotency_key, :order)
-               AND started_at < now() - interval '1 hour'
-            """)
-        .param("job", INQUIRY_JOB)
-        .param("id", later.id())
-        .param("order", INQUIRY_KEY + later.orderId() + ":")
-        .update();
+  public List<Instant> forgetStoppedInquiries(Inquiry later) {
+    List<Instant> forgotten =
+        jdbcClient
+            .sql(
+                """
+                DELETE FROM system_job_run
+                 WHERE job_name = :job AND id < :id AND starts_with(idempotency_key, :order)
+                   AND started_at < now() - interval '1 hour'
+                   AND NOT EXISTS (SELECT 1 FROM system_job_run daily
+                                    WHERE daily.job_name = 'billing-reconciliation'
+                                      AND daily.status = 'RUNNING')
+                RETURNING started_at
+                """)
+            .param("job", INQUIRY_JOB)
+            .param("id", later.id())
+            .param("order", INQUIRY_KEY + later.orderId() + ":")
+            .query((row, n) -> row.getTimestamp("started_at").toInstant())
+            .list();
+    logForgotten(later, forgotten);
+    return forgotten;
+  }
+
+  private static void logForgotten(Inquiry later, List<Instant> startedAt) {
+    if (!startedAt.isEmpty()) {
+      log.warn(
+          "결과를 남기지 않은 조회 기록을 그 뒤의 확정된 조회로 지웁니다. orderId={} startedAt={}",
+          later.orderId(),
+          startedAt);
+    }
   }
 
   public boolean hasUnfinishedInquiry(String orderId) {

@@ -684,7 +684,7 @@ public class BillingChargeService {
     for (HeldChargeOrders.Order order :
         heldOrders.releasedSince(clock.instant().minus(RELEASED_ORDER_RECHECK))) {
       if (!order.approvalRecorded()) {
-        checkingOne(order, () -> recordApprovalOfReleased(order));
+        checkingOne(order, () -> recordApprovalOfReleased(order, null));
       }
     }
   }
@@ -730,15 +730,20 @@ public class BillingChargeService {
                     })));
   }
 
+  private boolean confirmsNoOrder(Instant attemptedAt, PgProvenance provenance, Instant askedAt) {
+    return !askedAt.isBefore(attemptedAt.plus(SEND_WITHIN).plus(ORDER_NOT_FOUND_CONFIRM_AFTER))
+        && isFromCurrentSource(paymentGatewayRouter, provenance);
+  }
+
   private boolean confirmsNoApproval(InFlight order, PaymentResult result, Instant askedAt) {
     String code = result.failureCode();
-    if (result.status() != PaymentStatus.FAILED || code == null) {
+    if (result.status() != PaymentStatus.FAILED
+        || code == null
+        || !isFromCurrentSource(paymentGatewayRouter, order.provenance())) {
       return false;
     }
     if (PaymentGateway.ORDER_NOT_FOUND.equals(code)) {
-      return !askedAt.isBefore(
-              order.attemptedAt().plus(SEND_WITHIN).plus(ORDER_NOT_FOUND_CONFIRM_AFTER))
-          && isFromCurrentSource(paymentGatewayRouter, order.provenance());
+      return confirmsNoOrder(order.attemptedAt(), order.provenance(), askedAt);
     }
     return FAILED_ORDER_STATUSES.contains(code) || FailureCategories.isConfirmedDecline(code);
   }
@@ -755,15 +760,19 @@ public class BillingChargeService {
         || !senderFinished(invoiceId)) {
       return null;
     }
-    if (PaymentGateway.ORDER_NOT_FOUND.equals(code)) {
-      heldOrders.forgetStoppedInquiries(inquiry);
-    }
+    List<Instant> stopped =
+        PaymentGateway.ORDER_NOT_FOUND.equals(code)
+            ? heldOrders.forgetStoppedInquiries(inquiry)
+            : List.of();
     if (heldOrders.hasUnfinishedInquiry(attempt.getPgOrderId())) {
       return null;
     }
     log.warn("주문 조회로 승인이 없음을 확인해 결제를 실패로 닫습니다. invoiceId={} code={}", invoiceId, code);
     heldOrders.closeOpen(
-        attempt.getPgOrderId(), "승인 요청 결과를 바로 알 수 없었음", "주문 조회 결과 " + code, clock.instant());
+        attempt.getPgOrderId(),
+        "승인 요청 결과를 바로 알 수 없었음",
+        "주문 조회 결과 " + code + (stopped.isEmpty() ? "" : ". 결과를 남기지 않은 조회의 시작 시각 " + stopped),
+        clock.instant());
     if (attempt.isInFlight()) {
       return apply(
           invoiceId,
@@ -917,7 +926,7 @@ public class BillingChargeService {
             : heldOrders.releasedOnInvoice(invoiceId);
     boolean approved = false;
     for (HeldChargeOrders.Order order : released) {
-      PaymentStatus found = recordApprovalOfReleased(order);
+      PaymentStatus found = recordApprovalOfReleased(order, invoiceId);
       if (found == PaymentStatus.VERIFYING) {
         log.error("승인 없이 닫은 주문을 다시 확인하지 못해 새 결제를 보내지 않습니다. invoiceId={}", order.invoiceId());
         throw new BusinessException(ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
@@ -934,7 +943,12 @@ public class BillingChargeService {
     }
   }
 
-  private PaymentStatus recordApprovalOfReleased(HeldChargeOrders.Order order) {
+  private PaymentStatus recordApprovalOfReleased(
+      HeldChargeOrders.Order order, Long heldForSending) {
+    Instant askedAt = clock.instant();
+    boolean sendingDone =
+        Boolean.TRUE.equals(
+            transactionTemplate.execute(status -> noOtherSender(order, heldForSending)));
     HeldChargeOrders.Inquiry inquiry = heldOrders.inquiryStarted(order.orderId());
     PaymentResult found = inquire(order.orderId(), order.provenance(), order.amount());
     if (found.status() == PaymentStatus.SUCCEEDED) {
@@ -948,11 +962,24 @@ public class BillingChargeService {
       }
     } else {
       heldOrders.inquiryFinished(inquiry, found);
-      if (PaymentGateway.ORDER_NOT_FOUND.equals(found.failureCode())) {
-        heldOrders.forgetStoppedInquiries(inquiry);
+      if (sendingDone
+          && PaymentGateway.ORDER_NOT_FOUND.equals(found.failureCode())
+          && confirmsNoOrder(order.attemptedAt(), order.provenance(), askedAt)) {
+        transactionTemplate.executeWithoutResult(
+            status -> {
+              advisoryLock.lockForTransaction("billing:subscription:" + order.subscriptionId());
+              if (!heldOrders.hasOpenApproval(order.orderId())
+                  && noOtherSender(order, heldForSending)) {
+                heldOrders.forgetStoppedInquiries(inquiry);
+              }
+            });
       }
     }
     return found.status();
+  }
+
+  private boolean noOtherSender(HeldChargeOrders.Order order, Long heldForSending) {
+    return Objects.equals(order.invoiceId(), heldForSending) || senderFinished(order.invoiceId());
   }
 
   private boolean refundsAfterCancellation(
