@@ -16,7 +16,7 @@
         "buyerTenantPartyCount" : 0,
         "contractId" : 1,
         "contractStatus" : "SIGNED",
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.435+09:00",
         "dealType" : "SALE",
         "excluded" : false,
         "leaseEndDate" : null,
@@ -30,7 +30,7 @@
         "sellerLandlordPartyCount" : 0,
         "settlementStatus" : "UNDECIDED",
         "signedDate" : "D+0",
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.435+09:00",
         "version" : 1
       } ],
       "page" : 0,
@@ -46,7 +46,7 @@
       "buyerTenantParties" : [ ],
       "contractId" : 1,
       "contractStatus" : "SIGNED",
-      "createdAt" : "<now>",
+      "createdAt" : "D+0T00:00:00.435+09:00",
       "currentRevisionId" : null,
       "dealType" : "SALE",
       "depositAmount" : null,
@@ -71,7 +71,7 @@
       "sellerLandlordParties" : [ ],
       "settlementStatus" : "UNDECIDED",
       "signedDate" : "D+0",
-      "updatedAt" : "<now>",
+      "updatedAt" : "D+0T00:00:01.435+09:00",
       "version" : 1
     }
   },
@@ -80,7 +80,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "AGENT GET /api/contracts/{contractId}/fees" : {
@@ -100,7 +101,8 @@
         "message" : "등록한 매물 분류와 전용면적을 확인해 주세요."
       } ],
       "message" : "요청 형식이 올바르지 않습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "AGENT GET /api/contracts/{contractId}/followup-tasks" : {
@@ -172,18 +174,7 @@
       "cappedAt" : 10000,
       "hasNext" : false,
       "items" : [ {
-        "createdAt" : "<now>",
-        "customerId" : 2,
-        "deletedAt" : null,
-        "isCorporation" : false,
-        "name" : "가람 고객",
-        "officeId" : 1,
-        "phone" : "010-3333-3333",
-        "roles" : [ "OTHER" ],
-        "updatedAt" : "<now>",
-        "version" : 1
-      }, {
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.201+09:00",
         "customerId" : 1,
         "deletedAt" : null,
         "isCorporation" : false,
@@ -191,7 +182,18 @@
         "officeId" : 1,
         "phone" : "010-2222-2222",
         "roles" : [ "DEMAND", "OWNER" ],
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.201+09:00",
+        "version" : 1
+      }, {
+        "createdAt" : "D+0T00:00:00.199+09:00",
+        "customerId" : 2,
+        "deletedAt" : null,
+        "isCorporation" : false,
+        "name" : "가람 고객",
+        "officeId" : 1,
+        "phone" : "010-3333-3333",
+        "roles" : [ "OTHER" ],
+        "updatedAt" : "D+0T00:00:01.199+09:00",
         "version" : 1
       } ],
       "page" : 0,
@@ -204,7 +206,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "AGENT GET /api/customers/duplicate-candidates" : {
@@ -230,10 +233,10 @@
         "consultationId" : 1,
         "consultationType" : "FOLLOWUP",
         "content" : "문의",
-        "occurredAt" : "<now>",
+        "occurredAt" : "<recent>",
         "revisionCount" : 0
       } ],
-      "createdAt" : "<now>",
+      "createdAt" : "D+0T00:00:00.201+09:00",
       "currentOwnedOccupied" : [ ],
       "customerId" : 1,
       "dataPurpose" : "매물 상담",
@@ -245,11 +248,14 @@
         "areaMin" : null,
         "categoryId" : null,
         "conditionId" : 1,
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.329+09:00",
         "customerId" : 1,
         "dealType" : "JEONSE",
         "depositMax" : null,
         "depositMin" : null,
+        "endReason" : null,
+        "endSupported" : false,
+        "endedAt" : null,
         "moveInDate" : null,
         "officeId" : 1,
         "priceMax" : null,
@@ -257,7 +263,7 @@
         "regions" : [ ],
         "rentMax" : null,
         "rentMin" : null,
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.201+09:00",
         "version" : 1
       } ],
       "email" : null,
@@ -296,7 +302,7 @@
         "title" : "나루 업무"
       } ],
       "upcomingContracts" : [ ],
-      "updatedAt" : "<now>",
+      "updatedAt" : "D+0T00:00:01.201+09:00",
       "version" : 1,
       "visits" : [ {
         "candidatePropertyCount" : 1,
@@ -324,7 +330,7 @@
         "consultationId" : 1,
         "consultationType" : "FOLLOWUP",
         "content" : "문의",
-        "occurredAt" : "<now>",
+        "occurredAt" : "<recent>",
         "officeId" : 1,
         "revisionCount" : 0,
         "version" : 1
@@ -363,7 +369,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "AGENT GET /api/home" : {
@@ -464,7 +471,16 @@
     "status" : 200,
     "body" : {
       "items" : [ ],
-      "remainingThisMonth" : 20
+      "largeUpload" : {
+        "extensions" : [ "csv", "xlsx" ],
+        "maxBytes" : 209715200,
+        "maxRows" : 1000000,
+        "partBytes" : 3145728
+      },
+      "monthlyLimitUnlimited" : true,
+      "remainingThisMonth" : 1000,
+      "sessions" : true,
+      "targetTypes" : [ "CUSTOMER", "PROPERTY", "CONTRACT" ]
     }
   },
   "AGENT GET /api/import-batches/{batchId}" : {
@@ -472,7 +488,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "AGENT GET /api/import-batches/{batchId}/failed-rows.csv" : {
@@ -480,7 +497,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "AGENT GET /api/import-batches/{batchId}/mapping-suggestion" : {
@@ -488,7 +506,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "AGENT GET /api/import-batches/{batchId}/preservation" : {
@@ -496,7 +515,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "AGENT GET /api/import-batches/{batchId}/preview" : {
@@ -504,7 +524,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "AGENT GET /api/import-batches/{batchId}/rows" : {
@@ -512,7 +533,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "AGENT GET /api/import-permissions/me" : {
@@ -535,7 +557,7 @@
     "body" : {
       "address" : "서울특별시 종로구 테스트로 1",
       "businessRegistrationNumber" : "<business>",
-      "createdAt" : "<now>",
+      "createdAt" : "D+0T00:00:00.365+09:00",
       "entityType" : "INDIVIDUAL",
       "internalTest" : false,
       "name" : "테스트공인중개사사무소",
@@ -544,7 +566,7 @@
       "registrationAuthority" : "서울특별시 종로구",
       "representativeName" : "홍대표",
       "representativePhone" : "010-0000-0000",
-      "updatedAt" : "<now>",
+      "updatedAt" : "D+0T00:00:01.365+09:00",
       "version" : 1
     }
   },
@@ -658,7 +680,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "AGENT GET /api/offices/current/subprocessing-consent" : {
@@ -707,7 +730,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "AGENT GET /api/properties" : {
@@ -720,9 +744,15 @@
         "activeOfferSummary" : [ ],
         "address" : null,
         "addressDetail" : null,
+        "buildingName" : null,
         "categoryId" : 7,
         "categoryName" : "오피스텔",
-        "createdAt" : "<now>",
+        "commonAreaSqm" : null,
+        "coverPhoto" : null,
+        "createdAt" : "D+0T00:00:00.211+09:00",
+        "exclusiveAreaSqm" : null,
+        "grossFloorAreaSqm" : null,
+        "landAreaSqm" : null,
         "leaseEndDate" : null,
         "leaseEndSource" : null,
         "managingMemberName" : "테스트회원",
@@ -735,7 +765,8 @@
         "ownerNames" : [ ],
         "propertyId" : 2,
         "registrationStage" : "DRAFT",
-        "updatedAt" : "<now>",
+        "supplyAreaSqm" : null,
+        "updatedAt" : "D+0T00:00:01.211+09:00",
         "version" : 1
       }, {
         "activeOfferSummary" : [ {
@@ -748,9 +779,15 @@
         } ],
         "address" : "시험로 나루",
         "addressDetail" : null,
+        "buildingName" : null,
         "categoryId" : 6,
         "categoryName" : "아파트",
-        "createdAt" : "<now>",
+        "commonAreaSqm" : null,
+        "coverPhoto" : null,
+        "createdAt" : "D+0T00:00:00.21+09:00",
+        "exclusiveAreaSqm" : null,
+        "grossFloorAreaSqm" : null,
+        "landAreaSqm" : null,
         "leaseEndDate" : null,
         "leaseEndSource" : null,
         "managingMemberName" : "테스트회원",
@@ -763,7 +800,8 @@
         "ownerNames" : [ "나루 고객" ],
         "propertyId" : 1,
         "registrationStage" : "DRAFT",
-        "updatedAt" : "<now>",
+        "supplyAreaSqm" : null,
+        "updatedAt" : "D+0T00:00:01.21+09:00",
         "version" : 1
       } ],
       "page" : 0,
@@ -776,7 +814,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "AGENT GET /api/properties/duplicate-check" : {
@@ -802,6 +841,9 @@
       "address" : "시험로 나루",
       "addressDetail" : null,
       "archivedCustomFields" : [ ],
+      "areaSource" : null,
+      "areaSourceDate" : null,
+      "buildingName" : null,
       "categoryId" : 6,
       "categoryName" : "아파트",
       "commonAreaSqm" : null,
@@ -813,7 +855,7 @@
         "leaseStartDate" : null,
         "signedDate" : "D+0"
       } ],
-      "createdAt" : "<now>",
+      "createdAt" : "D+0T00:00:00.21+09:00",
       "customFields" : [ ],
       "deletedAt" : null,
       "description" : null,
@@ -846,6 +888,7 @@
         "customerName" : "나루 고객",
         "endDate" : null,
         "linkId" : 1,
+        "phone" : "010-2222-2222",
         "role" : "OWNER",
         "startDate" : "D-30"
       } ],
@@ -855,7 +898,7 @@
       "referenceLeaseEndSource" : null,
       "registrationStage" : "DRAFT",
       "supplyAreaSqm" : null,
-      "updatedAt" : "<now>",
+      "updatedAt" : "D+0T00:00:01.21+09:00",
       "version" : 1,
       "visits" : [ ]
     }
@@ -874,7 +917,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "AGENT GET /api/properties/{propertyId}/access-approvals/{approvalId}/approver-conditions" : {
@@ -882,7 +926,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "AGENT GET /api/properties/{propertyId}/access-approvals/{approvalId}/approver-property-link" : {
@@ -890,7 +935,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "AGENT GET /api/properties/{propertyId}/cross-office-requests" : {
@@ -1068,7 +1114,7 @@
       "actualFeeReceivedTotal" : 0,
       "agreedFeeTotal" : 0,
       "agreedFeeUndatedCount" : 0,
-      "asOf" : "<now>",
+      "asOf" : "<clock>",
       "contractSignedCount" : 0,
       "contractSignedPropertyCount" : 0,
       "coordinationEndedCount" : 0,
@@ -1097,12 +1143,12 @@
       "items" : [ {
         "customerId" : 1,
         "customerName" : "나루 고객",
-        "effectiveAt" : "<now>",
+        "effectiveAt" : "<recent>",
         "isMigrated" : false
       }, {
         "customerId" : 2,
         "customerName" : "가람 고객",
-        "effectiveAt" : "<now>",
+        "effectiveAt" : "<recent>",
         "isMigrated" : false
       } ],
       "metric" : "customerCountNew",
@@ -1114,7 +1160,8 @@
   },
   "AGENT GET /api/settlements/{yearMonth}/export" : {
     "status" : 200,
-    "type" : "text/csv;charset=UTF-8"
+    "type" : "text/csv;charset=UTF-8",
+    "text" : "yearMonth,isFinalized,propertyCountTotal,customerCountTotal,propertyCountNew,customerCountNew,firstInquiryCount,visitCompletedCount,visitCompletedPropertyCount,coordinationEndedCount,coordinationVisitCompletedCount,coordinationVisitIncompleteCount,contractSignedCount,contractSignedPropertyCount,leaseMaturityCount,leaseMaturityPropertyCount,agreedFeeTotal,actualFeeReceivedTotal,outstandingAmount,overcollectedAmount,propertyCountNewMigrated,customerCountNewMigrated,agreedFeeUndatedCount,asOf\r\n<month>,false,2,2,2,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,<clock>\r\n"
   },
   "AGENT GET /api/settlements/{yearMonth}/export.xlsx" : {
     "status" : 200,
@@ -1142,7 +1189,7 @@
         "assigneeName" : "테스트회원",
         "claimed" : false,
         "completedAt" : null,
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.147+09:00",
         "dueDate" : "D-2",
         "dueTime" : null,
         "memo" : null,
@@ -1160,7 +1207,7 @@
         "status" : "TODO",
         "taskId" : 2,
         "title" : "지난 업무",
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.147+09:00",
         "version" : 1
       }, {
         "assignedAt" : null,
@@ -1170,7 +1217,7 @@
         "assigneeName" : "테스트회원",
         "claimed" : false,
         "completedAt" : null,
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.148+09:00",
         "dueDate" : "D+0",
         "dueTime" : null,
         "memo" : null,
@@ -1188,7 +1235,7 @@
         "status" : "TODO",
         "taskId" : 3,
         "title" : "오늘 업무",
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.148+09:00",
         "version" : 1
       }, {
         "assignedAt" : null,
@@ -1198,7 +1245,7 @@
         "assigneeName" : "테스트회원",
         "claimed" : false,
         "completedAt" : null,
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.149+09:00",
         "dueDate" : "D+0",
         "dueTime" : null,
         "memo" : null,
@@ -1216,7 +1263,7 @@
         "status" : "TODO",
         "taskId" : 4,
         "title" : "보조원 업무",
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.149+09:00",
         "version" : 1
       }, {
         "assignedAt" : null,
@@ -1226,7 +1273,7 @@
         "assigneeName" : "테스트회원",
         "claimed" : false,
         "completedAt" : null,
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.146+09:00",
         "dueDate" : "D+6",
         "dueTime" : null,
         "memo" : null,
@@ -1244,7 +1291,7 @@
         "status" : "TODO",
         "taskId" : 1,
         "title" : "나루 업무",
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.146+09:00",
         "version" : 1
       } ],
       "page" : 0,
@@ -1264,7 +1311,7 @@
         } ],
         "candidatePropertyCount" : 1,
         "coordinationId" : 2,
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.217+09:00",
         "customerId" : 2,
         "customerName" : "가람 고객",
         "managerMembershipId" : 2,
@@ -1273,7 +1320,7 @@
         "periodEndDate" : "D+10",
         "periodStartDate" : "D+0",
         "status" : "COORDINATABLE",
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.217+09:00",
         "version" : 1
       }, {
         "candidateProperties" : [ {
@@ -1282,7 +1329,7 @@
         } ],
         "candidatePropertyCount" : 1,
         "coordinationId" : 1,
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.216+09:00",
         "customerId" : 1,
         "customerName" : "나루 고객",
         "managerMembershipId" : 3,
@@ -1291,7 +1338,7 @@
         "periodEndDate" : "D+10",
         "periodStartDate" : "D+0",
         "status" : "COORDINATABLE",
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.216+09:00",
         "version" : 1
       } ],
       "page" : 0,
@@ -1337,7 +1384,7 @@
       } ],
       "confirmedScheduleVersion" : null,
       "coordinationId" : 1,
-      "createdAt" : "<now>",
+      "createdAt" : "D+0T00:00:00.216+09:00",
       "customerId" : 1,
       "customerLink" : null,
       "customerName" : "나루 고객",
@@ -1361,7 +1408,7 @@
         "travelFeasibleToNext" : null
       } ],
       "status" : "COORDINATABLE",
-      "updatedAt" : "<now>",
+      "updatedAt" : "D+0T00:00:01.216+09:00",
       "version" : 1
     }
   },
@@ -1376,7 +1423,8 @@
     "body" : {
       "code" : "INVALID_TRANSITION",
       "message" : "현재 상태에서는 처리할 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "AGENT GET /api/visit-coordinations/{coordinationId}/contact-records" : {
@@ -1411,7 +1459,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "AGENT GET /api/visit-reviews/received" : {
@@ -1447,7 +1496,7 @@
   "AGENT GET /api/visit-trust/me" : {
     "status" : 200,
     "body" : {
-      "asOf" : "<now>",
+      "asOf" : "<clock>",
       "completedVisitCount" : 0,
       "distinctApproverCount" : 0,
       "evaluatedVisitCount" : 0,
@@ -1483,14 +1532,14 @@
         "managingMembershipId" : 2,
         "managingName" : "테스트회원",
         "name" : "가람 고객",
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.199+09:00",
         "version" : 1
       }, {
         "customerId" : 1,
         "managingMembershipId" : 3,
         "managingName" : "테스트회원",
         "name" : "나루 고객",
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.201+09:00",
         "version" : 1
       } ],
       "page" : 0,
@@ -1525,7 +1574,7 @@
         "buyerTenantPartyCount" : 0,
         "contractId" : 1,
         "contractStatus" : "SIGNED",
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.435+09:00",
         "dealType" : "SALE",
         "excluded" : false,
         "leaseEndDate" : null,
@@ -1539,7 +1588,7 @@
         "sellerLandlordPartyCount" : 0,
         "settlementStatus" : "UNDECIDED",
         "signedDate" : "D+0",
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.435+09:00",
         "version" : 1
       } ],
       "page" : 0,
@@ -1552,7 +1601,7 @@
     "body" : {
       "capped" : false,
       "cappedAt" : 10000,
-      "countedAt" : "<now>",
+      "countedAt" : "<recent>",
       "totalElements" : 2
     }
   },
@@ -1563,18 +1612,7 @@
       "cappedAt" : 10000,
       "hasNext" : false,
       "items" : [ {
-        "createdAt" : "<now>",
-        "customerId" : 2,
-        "deletedAt" : null,
-        "isCorporation" : false,
-        "name" : "가람 고객",
-        "officeId" : 1,
-        "phone" : "010-3333-3333",
-        "roles" : [ "OTHER" ],
-        "updatedAt" : "<now>",
-        "version" : 1
-      }, {
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.201+09:00",
         "customerId" : 1,
         "deletedAt" : null,
         "isCorporation" : false,
@@ -1582,7 +1620,18 @@
         "officeId" : 1,
         "phone" : "010-2222-2222",
         "roles" : [ "DEMAND", "OWNER" ],
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.201+09:00",
+        "version" : 1
+      }, {
+        "createdAt" : "D+0T00:00:00.199+09:00",
+        "customerId" : 2,
+        "deletedAt" : null,
+        "isCorporation" : false,
+        "name" : "가람 고객",
+        "officeId" : 1,
+        "phone" : "010-3333-3333",
+        "roles" : [ "OTHER" ],
+        "updatedAt" : "D+0T00:00:01.199+09:00",
         "version" : 1
       } ],
       "page" : 0,
@@ -1596,18 +1645,7 @@
       "hasNext" : false,
       "hasPrevious" : false,
       "items" : [ {
-        "createdAt" : "<now>",
-        "customerId" : 2,
-        "deletedAt" : null,
-        "isCorporation" : false,
-        "name" : "가람 고객",
-        "officeId" : 1,
-        "phone" : "010-3333-3333",
-        "roles" : [ "OTHER" ],
-        "updatedAt" : "<now>",
-        "version" : 1
-      }, {
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.201+09:00",
         "customerId" : 1,
         "deletedAt" : null,
         "isCorporation" : false,
@@ -1615,7 +1653,18 @@
         "officeId" : 1,
         "phone" : "010-2222-2222",
         "roles" : [ "DEMAND", "OWNER" ],
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.201+09:00",
+        "version" : 1
+      }, {
+        "createdAt" : "D+0T00:00:00.199+09:00",
+        "customerId" : 2,
+        "deletedAt" : null,
+        "isCorporation" : false,
+        "name" : "가람 고객",
+        "officeId" : 1,
+        "phone" : "010-3333-3333",
+        "roles" : [ "OTHER" ],
+        "updatedAt" : "D+0T00:00:01.199+09:00",
         "version" : 1
       } ],
       "nextCursor" : null,
@@ -1629,7 +1678,7 @@
     "body" : {
       "capped" : false,
       "cappedAt" : 10000,
-      "countedAt" : "<now>",
+      "countedAt" : "<recent>",
       "totalElements" : 2
     }
   },
@@ -1643,9 +1692,15 @@
         "activeOfferSummary" : [ ],
         "address" : null,
         "addressDetail" : null,
+        "buildingName" : null,
         "categoryId" : 7,
         "categoryName" : "오피스텔",
-        "createdAt" : "<now>",
+        "commonAreaSqm" : null,
+        "coverPhoto" : null,
+        "createdAt" : "D+0T00:00:00.211+09:00",
+        "exclusiveAreaSqm" : null,
+        "grossFloorAreaSqm" : null,
+        "landAreaSqm" : null,
         "leaseEndDate" : null,
         "leaseEndSource" : null,
         "managingMemberName" : "테스트회원",
@@ -1658,7 +1713,8 @@
         "ownerNames" : [ ],
         "propertyId" : 2,
         "registrationStage" : "DRAFT",
-        "updatedAt" : "<now>",
+        "supplyAreaSqm" : null,
+        "updatedAt" : "D+0T00:00:01.211+09:00",
         "version" : 1
       }, {
         "activeOfferSummary" : [ {
@@ -1671,9 +1727,15 @@
         } ],
         "address" : "시험로 나루",
         "addressDetail" : null,
+        "buildingName" : null,
         "categoryId" : 6,
         "categoryName" : "아파트",
-        "createdAt" : "<now>",
+        "commonAreaSqm" : null,
+        "coverPhoto" : null,
+        "createdAt" : "D+0T00:00:00.21+09:00",
+        "exclusiveAreaSqm" : null,
+        "grossFloorAreaSqm" : null,
+        "landAreaSqm" : null,
         "leaseEndDate" : null,
         "leaseEndSource" : null,
         "managingMemberName" : "테스트회원",
@@ -1686,7 +1748,8 @@
         "ownerNames" : [ "나루 고객" ],
         "propertyId" : 1,
         "registrationStage" : "DRAFT",
-        "updatedAt" : "<now>",
+        "supplyAreaSqm" : null,
+        "updatedAt" : "D+0T00:00:01.21+09:00",
         "version" : 1
       } ],
       "page" : 0,
@@ -1703,9 +1766,15 @@
         "activeOfferSummary" : [ ],
         "address" : null,
         "addressDetail" : null,
+        "buildingName" : null,
         "categoryId" : 7,
         "categoryName" : "오피스텔",
-        "createdAt" : "<now>",
+        "commonAreaSqm" : null,
+        "coverPhoto" : null,
+        "createdAt" : "D+0T00:00:00.211+09:00",
+        "exclusiveAreaSqm" : null,
+        "grossFloorAreaSqm" : null,
+        "landAreaSqm" : null,
         "leaseEndDate" : null,
         "leaseEndSource" : null,
         "managingMemberName" : "테스트회원",
@@ -1718,7 +1787,8 @@
         "ownerNames" : [ ],
         "propertyId" : 2,
         "registrationStage" : "DRAFT",
-        "updatedAt" : "<now>",
+        "supplyAreaSqm" : null,
+        "updatedAt" : "D+0T00:00:01.211+09:00",
         "version" : 1
       }, {
         "activeOfferSummary" : [ {
@@ -1731,9 +1801,15 @@
         } ],
         "address" : "시험로 나루",
         "addressDetail" : null,
+        "buildingName" : null,
         "categoryId" : 6,
         "categoryName" : "아파트",
-        "createdAt" : "<now>",
+        "commonAreaSqm" : null,
+        "coverPhoto" : null,
+        "createdAt" : "D+0T00:00:00.21+09:00",
+        "exclusiveAreaSqm" : null,
+        "grossFloorAreaSqm" : null,
+        "landAreaSqm" : null,
         "leaseEndDate" : null,
         "leaseEndSource" : null,
         "managingMemberName" : "테스트회원",
@@ -1746,7 +1822,8 @@
         "ownerNames" : [ "나루 고객" ],
         "propertyId" : 1,
         "registrationStage" : "DRAFT",
-        "updatedAt" : "<now>",
+        "supplyAreaSqm" : null,
+        "updatedAt" : "D+0T00:00:01.21+09:00",
         "version" : 1
       } ],
       "nextCursor" : null,
@@ -1760,7 +1837,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/contracts" : {
@@ -1768,7 +1846,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/contracts/{contractId}" : {
@@ -1776,7 +1855,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/contracts/{contractId}/documents/{documentId}" : {
@@ -1784,7 +1864,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/contracts/{contractId}/fees" : {
@@ -1792,7 +1873,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/contracts/{contractId}/fees/preview" : {
@@ -1800,7 +1882,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/contracts/{contractId}/followup-tasks" : {
@@ -1808,7 +1891,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/contracts/{contractId}/payment-schedules" : {
@@ -1816,7 +1900,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/contracts/{contractId}/revisions" : {
@@ -1824,7 +1909,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/contracts/{contractId}/status-history" : {
@@ -1832,7 +1918,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/customer-consultations/{consultationId}/revisions" : {
@@ -1840,7 +1927,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/customers" : {
@@ -1848,7 +1936,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/customers/count-jobs/{jobId}" : {
@@ -1856,7 +1945,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/customers/duplicate-candidates" : {
@@ -1864,7 +1954,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/customers/{customerId}" : {
@@ -1872,7 +1963,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/customers/{customerId}/assistant-view" : {
@@ -1880,7 +1972,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/customers/{customerId}/consultations" : {
@@ -1888,7 +1981,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/demand-conditions/{conditionId}/candidate-properties" : {
@@ -1896,7 +1990,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/devices" : {
@@ -1910,7 +2005,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/exports/allowed-tables" : {
@@ -1918,7 +2014,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/exports/{exportId}" : {
@@ -1926,7 +2023,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/home" : {
@@ -2001,7 +2099,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/import-batches/{batchId}" : {
@@ -2009,7 +2108,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/import-batches/{batchId}/failed-rows.csv" : {
@@ -2017,7 +2117,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/import-batches/{batchId}/mapping-suggestion" : {
@@ -2025,7 +2126,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/import-batches/{batchId}/preservation" : {
@@ -2033,7 +2135,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/import-batches/{batchId}/preview" : {
@@ -2041,7 +2144,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/import-batches/{batchId}/rows" : {
@@ -2049,7 +2153,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/import-permissions/me" : {
@@ -2072,7 +2177,7 @@
     "body" : {
       "address" : "서울특별시 종로구 테스트로 1",
       "businessRegistrationNumber" : null,
-      "createdAt" : "<now>",
+      "createdAt" : "D+0T00:00:00.365+09:00",
       "entityType" : "INDIVIDUAL",
       "internalTest" : false,
       "name" : "테스트공인중개사사무소",
@@ -2081,7 +2186,7 @@
       "registrationAuthority" : "서울특별시 종로구",
       "representativeName" : "홍대표",
       "representativePhone" : null,
-      "updatedAt" : "<now>",
+      "updatedAt" : "D+0T00:00:01.365+09:00",
       "version" : 1
     }
   },
@@ -2090,7 +2195,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/offices/current/memberships" : {
@@ -2195,7 +2301,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/offices/current/subprocessing-consent" : {
@@ -2244,7 +2351,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/properties" : {
@@ -2252,7 +2360,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/properties/count-jobs/{jobId}" : {
@@ -2260,7 +2369,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/properties/duplicate-check" : {
@@ -2268,7 +2378,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/properties/{propertyId}" : {
@@ -2276,7 +2387,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/properties/{propertyId}/access-approvals" : {
@@ -2284,7 +2396,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/properties/{propertyId}/access-approvals/{approvalId}/apply-grants" : {
@@ -2292,7 +2405,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/properties/{propertyId}/access-approvals/{approvalId}/approver-conditions" : {
@@ -2300,7 +2414,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/properties/{propertyId}/access-approvals/{approvalId}/approver-property-link" : {
@@ -2308,7 +2423,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/properties/{propertyId}/cross-office-requests" : {
@@ -2316,7 +2432,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/properties/{propertyId}/cross-office-schedules" : {
@@ -2324,7 +2441,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/properties/{propertyId}/offers" : {
@@ -2332,7 +2450,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/property-categories" : {
@@ -2340,7 +2459,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/property-categories/{categoryId}/fields" : {
@@ -2348,7 +2468,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/settlements" : {
@@ -2356,7 +2477,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/settlements/{yearMonth}" : {
@@ -2364,7 +2486,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/settlements/{yearMonth}/details" : {
@@ -2372,7 +2495,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/settlements/{yearMonth}/export" : {
@@ -2380,7 +2504,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/settlements/{yearMonth}/export.xlsx" : {
@@ -2388,7 +2513,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/settlements/{yearMonth}/memo" : {
@@ -2396,7 +2522,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/tasks" : {
@@ -2410,7 +2537,7 @@
         "assigneeName" : "테스트회원",
         "claimed" : false,
         "completedAt" : null,
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.149+09:00",
         "dueDate" : "D+0",
         "dueTime" : null,
         "memo" : null,
@@ -2428,7 +2555,7 @@
         "status" : "TODO",
         "taskId" : 4,
         "title" : "보조원 업무",
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.149+09:00",
         "version" : 1
       } ],
       "page" : 0,
@@ -2463,7 +2590,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/visit-coordinations/{coordinationId}/confirmation-deliveries" : {
@@ -2471,7 +2599,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/visit-coordinations/{coordinationId}/confirmation-messages" : {
@@ -2479,7 +2608,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/visit-coordinations/{coordinationId}/contact-records" : {
@@ -2487,7 +2617,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/visit-coordinations/{coordinationId}/schedule/conflicts" : {
@@ -2495,7 +2626,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/visit-coordinations/{coordinationId}/visit-requests" : {
@@ -2503,7 +2635,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/visit-request-notices" : {
@@ -2520,7 +2653,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/visit-reviews/received" : {
@@ -2528,7 +2662,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/visit-schedule-items/{itemId}/assistant-notices" : {
@@ -2536,7 +2671,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/visit-schedule-items/{itemId}/result-history" : {
@@ -2544,7 +2680,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/visit-trust/me" : {
@@ -2552,7 +2689,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/work/customers" : {
@@ -2560,7 +2698,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY GET /api/work/lookup" : {
@@ -2568,7 +2707,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY POST /api/contracts/search" : {
@@ -2576,7 +2716,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY POST /api/customers/count" : {
@@ -2584,7 +2725,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY POST /api/customers/search" : {
@@ -2592,7 +2734,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY POST /api/customers/slice" : {
@@ -2600,7 +2743,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY POST /api/properties/count" : {
@@ -2608,7 +2752,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY POST /api/properties/search" : {
@@ -2616,7 +2761,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "DEPUTY POST /api/properties/slice" : {
@@ -2624,7 +2770,8 @@
     "body" : {
       "code" : "FORBIDDEN",
       "message" : "접근 권한이 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "OWNER GET /api/apply-grants/received" : {
@@ -2644,7 +2791,7 @@
         "buyerTenantPartyCount" : 0,
         "contractId" : 1,
         "contractStatus" : "SIGNED",
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.435+09:00",
         "dealType" : "SALE",
         "excluded" : false,
         "leaseEndDate" : null,
@@ -2658,7 +2805,7 @@
         "sellerLandlordPartyCount" : 0,
         "settlementStatus" : "UNDECIDED",
         "signedDate" : "D+0",
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.435+09:00",
         "version" : 1
       } ],
       "page" : 0,
@@ -2674,7 +2821,7 @@
       "buyerTenantParties" : [ ],
       "contractId" : 1,
       "contractStatus" : "SIGNED",
-      "createdAt" : "<now>",
+      "createdAt" : "D+0T00:00:00.435+09:00",
       "currentRevisionId" : null,
       "dealType" : "SALE",
       "depositAmount" : null,
@@ -2699,7 +2846,7 @@
       "sellerLandlordParties" : [ ],
       "settlementStatus" : "UNDECIDED",
       "signedDate" : "D+0",
-      "updatedAt" : "<now>",
+      "updatedAt" : "D+0T00:00:01.435+09:00",
       "version" : 1
     }
   },
@@ -2708,7 +2855,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "OWNER GET /api/contracts/{contractId}/fees" : {
@@ -2728,7 +2876,8 @@
         "message" : "등록한 매물 분류와 전용면적을 확인해 주세요."
       } ],
       "message" : "요청 형식이 올바르지 않습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "OWNER GET /api/contracts/{contractId}/followup-tasks" : {
@@ -2800,18 +2949,7 @@
       "cappedAt" : 10000,
       "hasNext" : false,
       "items" : [ {
-        "createdAt" : "<now>",
-        "customerId" : 2,
-        "deletedAt" : null,
-        "isCorporation" : false,
-        "name" : "가람 고객",
-        "officeId" : 1,
-        "phone" : "010-3333-3333",
-        "roles" : [ "OTHER" ],
-        "updatedAt" : "<now>",
-        "version" : 1
-      }, {
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.201+09:00",
         "customerId" : 1,
         "deletedAt" : null,
         "isCorporation" : false,
@@ -2819,7 +2957,18 @@
         "officeId" : 1,
         "phone" : "010-2222-2222",
         "roles" : [ "DEMAND", "OWNER" ],
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.201+09:00",
+        "version" : 1
+      }, {
+        "createdAt" : "D+0T00:00:00.199+09:00",
+        "customerId" : 2,
+        "deletedAt" : null,
+        "isCorporation" : false,
+        "name" : "가람 고객",
+        "officeId" : 1,
+        "phone" : "010-3333-3333",
+        "roles" : [ "OTHER" ],
+        "updatedAt" : "D+0T00:00:01.199+09:00",
         "version" : 1
       } ],
       "page" : 0,
@@ -2832,7 +2981,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "OWNER GET /api/customers/duplicate-candidates" : {
@@ -2858,10 +3008,10 @@
         "consultationId" : 1,
         "consultationType" : "FOLLOWUP",
         "content" : "문의",
-        "occurredAt" : "<now>",
+        "occurredAt" : "<recent>",
         "revisionCount" : 0
       } ],
-      "createdAt" : "<now>",
+      "createdAt" : "D+0T00:00:00.201+09:00",
       "currentOwnedOccupied" : [ ],
       "customerId" : 1,
       "dataPurpose" : "매물 상담",
@@ -2873,11 +3023,14 @@
         "areaMin" : null,
         "categoryId" : null,
         "conditionId" : 1,
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.329+09:00",
         "customerId" : 1,
         "dealType" : "JEONSE",
         "depositMax" : null,
         "depositMin" : null,
+        "endReason" : null,
+        "endSupported" : false,
+        "endedAt" : null,
         "moveInDate" : null,
         "officeId" : 1,
         "priceMax" : null,
@@ -2885,7 +3038,7 @@
         "regions" : [ ],
         "rentMax" : null,
         "rentMin" : null,
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.201+09:00",
         "version" : 1
       } ],
       "email" : null,
@@ -2924,7 +3077,7 @@
         "title" : "나루 업무"
       } ],
       "upcomingContracts" : [ ],
-      "updatedAt" : "<now>",
+      "updatedAt" : "D+0T00:00:01.201+09:00",
       "version" : 1,
       "visits" : [ {
         "candidatePropertyCount" : 1,
@@ -2952,7 +3105,7 @@
         "consultationId" : 1,
         "consultationType" : "FOLLOWUP",
         "content" : "문의",
-        "occurredAt" : "<now>",
+        "occurredAt" : "<recent>",
         "officeId" : 1,
         "revisionCount" : 0,
         "version" : 1
@@ -3019,7 +3172,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "OWNER GET /api/home" : {
@@ -3120,7 +3274,16 @@
     "status" : 200,
     "body" : {
       "items" : [ ],
-      "remainingThisMonth" : 20
+      "largeUpload" : {
+        "extensions" : [ "csv", "xlsx" ],
+        "maxBytes" : 209715200,
+        "maxRows" : 1000000,
+        "partBytes" : 3145728
+      },
+      "monthlyLimitUnlimited" : true,
+      "remainingThisMonth" : 1000,
+      "sessions" : true,
+      "targetTypes" : [ "CUSTOMER", "PROPERTY", "CONTRACT" ]
     }
   },
   "OWNER GET /api/import-batches/{batchId}" : {
@@ -3128,7 +3291,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "OWNER GET /api/import-batches/{batchId}/failed-rows.csv" : {
@@ -3136,7 +3300,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "OWNER GET /api/import-batches/{batchId}/mapping-suggestion" : {
@@ -3144,7 +3309,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "OWNER GET /api/import-batches/{batchId}/preservation" : {
@@ -3152,7 +3318,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "OWNER GET /api/import-batches/{batchId}/preview" : {
@@ -3160,7 +3327,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "OWNER GET /api/import-batches/{batchId}/rows" : {
@@ -3168,7 +3336,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "OWNER GET /api/import-permissions/me" : {
@@ -3191,7 +3360,7 @@
     "body" : {
       "address" : "서울특별시 종로구 테스트로 1",
       "businessRegistrationNumber" : "<business>",
-      "createdAt" : "<now>",
+      "createdAt" : "D+0T00:00:00.365+09:00",
       "entityType" : "INDIVIDUAL",
       "internalTest" : false,
       "name" : "테스트공인중개사사무소",
@@ -3200,7 +3369,7 @@
       "registrationAuthority" : "서울특별시 종로구",
       "representativeName" : "홍대표",
       "representativePhone" : "010-0000-0000",
-      "updatedAt" : "<now>",
+      "updatedAt" : "D+0T00:00:01.365+09:00",
       "version" : 1
     }
   },
@@ -3216,9 +3385,9 @@
     "status" : 200,
     "body" : {
       "items" : [ {
-        "approvedAt" : "<now>",
+        "approvedAt" : "<recent>",
         "billable" : true,
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.178+09:00",
         "displayName" : "테스트회원",
         "employmentReportConfirmed" : null,
         "expiresAt" : null,
@@ -3234,13 +3403,13 @@
         "roleGroup" : "OWNER",
         "status" : "APPROVED",
         "trainingConfirmed" : null,
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.178+09:00",
         "userId" : 1,
         "version" : 1
       }, {
-        "approvedAt" : "<now>",
+        "approvedAt" : "<recent>",
         "billable" : true,
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.179+09:00",
         "displayName" : "테스트회원",
         "employmentReportConfirmed" : null,
         "expiresAt" : null,
@@ -3256,13 +3425,13 @@
         "roleGroup" : "STAFF",
         "status" : "APPROVED",
         "trainingConfirmed" : null,
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.179+09:00",
         "userId" : 2,
         "version" : 1
       }, {
-        "approvedAt" : "<now>",
+        "approvedAt" : "<recent>",
         "billable" : true,
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.18+09:00",
         "displayName" : "테스트회원",
         "employmentReportConfirmed" : null,
         "expiresAt" : null,
@@ -3278,13 +3447,13 @@
         "roleGroup" : "STAFF",
         "status" : "APPROVED",
         "trainingConfirmed" : null,
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.18+09:00",
         "userId" : 3,
         "version" : 1
       }, {
-        "approvedAt" : "<now>",
+        "approvedAt" : "<recent>",
         "billable" : true,
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.181+09:00",
         "displayName" : "테스트회원",
         "employmentReportConfirmed" : null,
         "expiresAt" : null,
@@ -3300,7 +3469,7 @@
         "roleGroup" : "STAFF",
         "status" : "APPROVED",
         "trainingConfirmed" : null,
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.181+09:00",
         "userId" : 4,
         "version" : 1
       } ],
@@ -3314,7 +3483,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "OWNER GET /api/offices/current/subprocessing-consent" : {
@@ -3363,7 +3533,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "OWNER GET /api/properties" : {
@@ -3376,9 +3547,15 @@
         "activeOfferSummary" : [ ],
         "address" : null,
         "addressDetail" : null,
+        "buildingName" : null,
         "categoryId" : 7,
         "categoryName" : "오피스텔",
-        "createdAt" : "<now>",
+        "commonAreaSqm" : null,
+        "coverPhoto" : null,
+        "createdAt" : "D+0T00:00:00.211+09:00",
+        "exclusiveAreaSqm" : null,
+        "grossFloorAreaSqm" : null,
+        "landAreaSqm" : null,
         "leaseEndDate" : null,
         "leaseEndSource" : null,
         "managingMemberName" : "테스트회원",
@@ -3391,7 +3568,8 @@
         "ownerNames" : [ ],
         "propertyId" : 2,
         "registrationStage" : "DRAFT",
-        "updatedAt" : "<now>",
+        "supplyAreaSqm" : null,
+        "updatedAt" : "D+0T00:00:01.211+09:00",
         "version" : 1
       }, {
         "activeOfferSummary" : [ {
@@ -3404,9 +3582,15 @@
         } ],
         "address" : "시험로 나루",
         "addressDetail" : null,
+        "buildingName" : null,
         "categoryId" : 6,
         "categoryName" : "아파트",
-        "createdAt" : "<now>",
+        "commonAreaSqm" : null,
+        "coverPhoto" : null,
+        "createdAt" : "D+0T00:00:00.21+09:00",
+        "exclusiveAreaSqm" : null,
+        "grossFloorAreaSqm" : null,
+        "landAreaSqm" : null,
         "leaseEndDate" : null,
         "leaseEndSource" : null,
         "managingMemberName" : "테스트회원",
@@ -3419,7 +3603,8 @@
         "ownerNames" : [ "나루 고객" ],
         "propertyId" : 1,
         "registrationStage" : "DRAFT",
-        "updatedAt" : "<now>",
+        "supplyAreaSqm" : null,
+        "updatedAt" : "D+0T00:00:01.21+09:00",
         "version" : 1
       } ],
       "page" : 0,
@@ -3432,7 +3617,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "OWNER GET /api/properties/duplicate-check" : {
@@ -3458,6 +3644,9 @@
       "address" : "시험로 나루",
       "addressDetail" : null,
       "archivedCustomFields" : [ ],
+      "areaSource" : null,
+      "areaSourceDate" : null,
+      "buildingName" : null,
       "categoryId" : 6,
       "categoryName" : "아파트",
       "commonAreaSqm" : null,
@@ -3469,7 +3658,7 @@
         "leaseStartDate" : null,
         "signedDate" : "D+0"
       } ],
-      "createdAt" : "<now>",
+      "createdAt" : "D+0T00:00:00.21+09:00",
       "customFields" : [ ],
       "deletedAt" : null,
       "description" : null,
@@ -3502,6 +3691,7 @@
         "customerName" : "나루 고객",
         "endDate" : null,
         "linkId" : 1,
+        "phone" : "010-2222-2222",
         "role" : "OWNER",
         "startDate" : "D-30"
       } ],
@@ -3511,7 +3701,7 @@
       "referenceLeaseEndSource" : null,
       "registrationStage" : "DRAFT",
       "supplyAreaSqm" : null,
-      "updatedAt" : "<now>",
+      "updatedAt" : "D+0T00:00:01.21+09:00",
       "version" : 1,
       "visits" : [ ]
     }
@@ -3530,7 +3720,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "OWNER GET /api/properties/{propertyId}/access-approvals/{approvalId}/approver-conditions" : {
@@ -3538,7 +3729,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "OWNER GET /api/properties/{propertyId}/access-approvals/{approvalId}/approver-property-link" : {
@@ -3546,7 +3738,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "OWNER GET /api/properties/{propertyId}/cross-office-requests" : {
@@ -3724,7 +3917,7 @@
       "actualFeeReceivedTotal" : 0,
       "agreedFeeTotal" : 0,
       "agreedFeeUndatedCount" : 0,
-      "asOf" : "<now>",
+      "asOf" : "<clock>",
       "contractSignedCount" : 0,
       "contractSignedPropertyCount" : 0,
       "coordinationEndedCount" : 0,
@@ -3753,12 +3946,12 @@
       "items" : [ {
         "customerId" : 1,
         "customerName" : "나루 고객",
-        "effectiveAt" : "<now>",
+        "effectiveAt" : "<recent>",
         "isMigrated" : false
       }, {
         "customerId" : 2,
         "customerName" : "가람 고객",
-        "effectiveAt" : "<now>",
+        "effectiveAt" : "<recent>",
         "isMigrated" : false
       } ],
       "metric" : "customerCountNew",
@@ -3770,7 +3963,8 @@
   },
   "OWNER GET /api/settlements/{yearMonth}/export" : {
     "status" : 200,
-    "type" : "text/csv;charset=UTF-8"
+    "type" : "text/csv;charset=UTF-8",
+    "text" : "yearMonth,isFinalized,propertyCountTotal,customerCountTotal,propertyCountNew,customerCountNew,firstInquiryCount,visitCompletedCount,visitCompletedPropertyCount,coordinationEndedCount,coordinationVisitCompletedCount,coordinationVisitIncompleteCount,contractSignedCount,contractSignedPropertyCount,leaseMaturityCount,leaseMaturityPropertyCount,agreedFeeTotal,actualFeeReceivedTotal,outstandingAmount,overcollectedAmount,propertyCountNewMigrated,customerCountNewMigrated,agreedFeeUndatedCount,asOf\r\n<month>,false,2,2,2,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,<clock>\r\n"
   },
   "OWNER GET /api/settlements/{yearMonth}/export.xlsx" : {
     "status" : 200,
@@ -3798,7 +3992,7 @@
         "assigneeName" : "테스트회원",
         "claimed" : false,
         "completedAt" : null,
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.147+09:00",
         "dueDate" : "D-2",
         "dueTime" : null,
         "memo" : null,
@@ -3816,7 +4010,7 @@
         "status" : "TODO",
         "taskId" : 2,
         "title" : "지난 업무",
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.147+09:00",
         "version" : 1
       }, {
         "assignedAt" : null,
@@ -3826,7 +4020,7 @@
         "assigneeName" : "테스트회원",
         "claimed" : false,
         "completedAt" : null,
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.148+09:00",
         "dueDate" : "D+0",
         "dueTime" : null,
         "memo" : null,
@@ -3844,7 +4038,7 @@
         "status" : "TODO",
         "taskId" : 3,
         "title" : "오늘 업무",
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.148+09:00",
         "version" : 1
       }, {
         "assignedAt" : null,
@@ -3854,7 +4048,7 @@
         "assigneeName" : "테스트회원",
         "claimed" : false,
         "completedAt" : null,
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.149+09:00",
         "dueDate" : "D+0",
         "dueTime" : null,
         "memo" : null,
@@ -3872,7 +4066,7 @@
         "status" : "TODO",
         "taskId" : 4,
         "title" : "보조원 업무",
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.149+09:00",
         "version" : 1
       }, {
         "assignedAt" : null,
@@ -3882,7 +4076,7 @@
         "assigneeName" : "테스트회원",
         "claimed" : false,
         "completedAt" : null,
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.146+09:00",
         "dueDate" : "D+6",
         "dueTime" : null,
         "memo" : null,
@@ -3900,7 +4094,7 @@
         "status" : "TODO",
         "taskId" : 1,
         "title" : "나루 업무",
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.146+09:00",
         "version" : 1
       } ],
       "page" : 0,
@@ -3920,7 +4114,7 @@
         } ],
         "candidatePropertyCount" : 1,
         "coordinationId" : 2,
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.217+09:00",
         "customerId" : 2,
         "customerName" : "가람 고객",
         "managerMembershipId" : 2,
@@ -3929,7 +4123,7 @@
         "periodEndDate" : "D+10",
         "periodStartDate" : "D+0",
         "status" : "COORDINATABLE",
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.217+09:00",
         "version" : 1
       }, {
         "candidateProperties" : [ {
@@ -3938,7 +4132,7 @@
         } ],
         "candidatePropertyCount" : 1,
         "coordinationId" : 1,
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.216+09:00",
         "customerId" : 1,
         "customerName" : "나루 고객",
         "managerMembershipId" : 3,
@@ -3947,7 +4141,7 @@
         "periodEndDate" : "D+10",
         "periodStartDate" : "D+0",
         "status" : "COORDINATABLE",
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.216+09:00",
         "version" : 1
       } ],
       "page" : 0,
@@ -3993,7 +4187,7 @@
       } ],
       "confirmedScheduleVersion" : null,
       "coordinationId" : 1,
-      "createdAt" : "<now>",
+      "createdAt" : "D+0T00:00:00.216+09:00",
       "customerId" : 1,
       "customerLink" : null,
       "customerName" : "나루 고객",
@@ -4017,7 +4211,7 @@
         "travelFeasibleToNext" : null
       } ],
       "status" : "COORDINATABLE",
-      "updatedAt" : "<now>",
+      "updatedAt" : "D+0T00:00:01.216+09:00",
       "version" : 1
     }
   },
@@ -4032,7 +4226,8 @@
     "body" : {
       "code" : "INVALID_TRANSITION",
       "message" : "현재 상태에서는 처리할 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "OWNER GET /api/visit-coordinations/{coordinationId}/contact-records" : {
@@ -4067,7 +4262,8 @@
     "body" : {
       "code" : "RESOURCE_NOT_FOUND",
       "message" : "요청한 리소스를 찾을 수 없습니다.",
-      "retryable" : false
+      "retryable" : false,
+      "traceId" : "<trace>"
     }
   },
   "OWNER GET /api/visit-reviews/received" : {
@@ -4103,7 +4299,7 @@
   "OWNER GET /api/visit-trust/me" : {
     "status" : 200,
     "body" : {
-      "asOf" : "<now>",
+      "asOf" : "<clock>",
       "completedVisitCount" : 0,
       "distinctApproverCount" : 0,
       "evaluatedVisitCount" : 0,
@@ -4139,14 +4335,14 @@
         "managingMembershipId" : 2,
         "managingName" : "테스트회원",
         "name" : "가람 고객",
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.199+09:00",
         "version" : 1
       }, {
         "customerId" : 1,
         "managingMembershipId" : 3,
         "managingName" : "테스트회원",
         "name" : "나루 고객",
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.201+09:00",
         "version" : 1
       } ],
       "page" : 0,
@@ -4181,7 +4377,7 @@
         "buyerTenantPartyCount" : 0,
         "contractId" : 1,
         "contractStatus" : "SIGNED",
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.435+09:00",
         "dealType" : "SALE",
         "excluded" : false,
         "leaseEndDate" : null,
@@ -4195,7 +4391,7 @@
         "sellerLandlordPartyCount" : 0,
         "settlementStatus" : "UNDECIDED",
         "signedDate" : "D+0",
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.435+09:00",
         "version" : 1
       } ],
       "page" : 0,
@@ -4208,7 +4404,7 @@
     "body" : {
       "capped" : false,
       "cappedAt" : 10000,
-      "countedAt" : "<now>",
+      "countedAt" : "<recent>",
       "totalElements" : 2
     }
   },
@@ -4219,18 +4415,7 @@
       "cappedAt" : 10000,
       "hasNext" : false,
       "items" : [ {
-        "createdAt" : "<now>",
-        "customerId" : 2,
-        "deletedAt" : null,
-        "isCorporation" : false,
-        "name" : "가람 고객",
-        "officeId" : 1,
-        "phone" : "010-3333-3333",
-        "roles" : [ "OTHER" ],
-        "updatedAt" : "<now>",
-        "version" : 1
-      }, {
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.201+09:00",
         "customerId" : 1,
         "deletedAt" : null,
         "isCorporation" : false,
@@ -4238,7 +4423,18 @@
         "officeId" : 1,
         "phone" : "010-2222-2222",
         "roles" : [ "DEMAND", "OWNER" ],
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.201+09:00",
+        "version" : 1
+      }, {
+        "createdAt" : "D+0T00:00:00.199+09:00",
+        "customerId" : 2,
+        "deletedAt" : null,
+        "isCorporation" : false,
+        "name" : "가람 고객",
+        "officeId" : 1,
+        "phone" : "010-3333-3333",
+        "roles" : [ "OTHER" ],
+        "updatedAt" : "D+0T00:00:01.199+09:00",
         "version" : 1
       } ],
       "page" : 0,
@@ -4252,18 +4448,7 @@
       "hasNext" : false,
       "hasPrevious" : false,
       "items" : [ {
-        "createdAt" : "<now>",
-        "customerId" : 2,
-        "deletedAt" : null,
-        "isCorporation" : false,
-        "name" : "가람 고객",
-        "officeId" : 1,
-        "phone" : "010-3333-3333",
-        "roles" : [ "OTHER" ],
-        "updatedAt" : "<now>",
-        "version" : 1
-      }, {
-        "createdAt" : "<now>",
+        "createdAt" : "D+0T00:00:00.201+09:00",
         "customerId" : 1,
         "deletedAt" : null,
         "isCorporation" : false,
@@ -4271,7 +4456,18 @@
         "officeId" : 1,
         "phone" : "010-2222-2222",
         "roles" : [ "DEMAND", "OWNER" ],
-        "updatedAt" : "<now>",
+        "updatedAt" : "D+0T00:00:01.201+09:00",
+        "version" : 1
+      }, {
+        "createdAt" : "D+0T00:00:00.199+09:00",
+        "customerId" : 2,
+        "deletedAt" : null,
+        "isCorporation" : false,
+        "name" : "가람 고객",
+        "officeId" : 1,
+        "phone" : "010-3333-3333",
+        "roles" : [ "OTHER" ],
+        "updatedAt" : "D+0T00:00:01.199+09:00",
         "version" : 1
       } ],
       "nextCursor" : null,
@@ -4285,7 +4481,7 @@
     "body" : {
       "capped" : false,
       "cappedAt" : 10000,
-      "countedAt" : "<now>",
+      "countedAt" : "<recent>",
       "totalElements" : 2
     }
   },
@@ -4299,9 +4495,15 @@
         "activeOfferSummary" : [ ],
         "address" : null,
         "addressDetail" : null,
+        "buildingName" : null,
         "categoryId" : 7,
         "categoryName" : "오피스텔",
-        "createdAt" : "<now>",
+        "commonAreaSqm" : null,
+        "coverPhoto" : null,
+        "createdAt" : "D+0T00:00:00.211+09:00",
+        "exclusiveAreaSqm" : null,
+        "grossFloorAreaSqm" : null,
+        "landAreaSqm" : null,
         "leaseEndDate" : null,
         "leaseEndSource" : null,
         "managingMemberName" : "테스트회원",
@@ -4314,7 +4516,8 @@
         "ownerNames" : [ ],
         "propertyId" : 2,
         "registrationStage" : "DRAFT",
-        "updatedAt" : "<now>",
+        "supplyAreaSqm" : null,
+        "updatedAt" : "D+0T00:00:01.211+09:00",
         "version" : 1
       }, {
         "activeOfferSummary" : [ {
@@ -4327,9 +4530,15 @@
         } ],
         "address" : "시험로 나루",
         "addressDetail" : null,
+        "buildingName" : null,
         "categoryId" : 6,
         "categoryName" : "아파트",
-        "createdAt" : "<now>",
+        "commonAreaSqm" : null,
+        "coverPhoto" : null,
+        "createdAt" : "D+0T00:00:00.21+09:00",
+        "exclusiveAreaSqm" : null,
+        "grossFloorAreaSqm" : null,
+        "landAreaSqm" : null,
         "leaseEndDate" : null,
         "leaseEndSource" : null,
         "managingMemberName" : "테스트회원",
@@ -4342,7 +4551,8 @@
         "ownerNames" : [ "나루 고객" ],
         "propertyId" : 1,
         "registrationStage" : "DRAFT",
-        "updatedAt" : "<now>",
+        "supplyAreaSqm" : null,
+        "updatedAt" : "D+0T00:00:01.21+09:00",
         "version" : 1
       } ],
       "page" : 0,
@@ -4359,9 +4569,15 @@
         "activeOfferSummary" : [ ],
         "address" : null,
         "addressDetail" : null,
+        "buildingName" : null,
         "categoryId" : 7,
         "categoryName" : "오피스텔",
-        "createdAt" : "<now>",
+        "commonAreaSqm" : null,
+        "coverPhoto" : null,
+        "createdAt" : "D+0T00:00:00.211+09:00",
+        "exclusiveAreaSqm" : null,
+        "grossFloorAreaSqm" : null,
+        "landAreaSqm" : null,
         "leaseEndDate" : null,
         "leaseEndSource" : null,
         "managingMemberName" : "테스트회원",
@@ -4374,7 +4590,8 @@
         "ownerNames" : [ ],
         "propertyId" : 2,
         "registrationStage" : "DRAFT",
-        "updatedAt" : "<now>",
+        "supplyAreaSqm" : null,
+        "updatedAt" : "D+0T00:00:01.211+09:00",
         "version" : 1
       }, {
         "activeOfferSummary" : [ {
@@ -4387,9 +4604,15 @@
         } ],
         "address" : "시험로 나루",
         "addressDetail" : null,
+        "buildingName" : null,
         "categoryId" : 6,
         "categoryName" : "아파트",
-        "createdAt" : "<now>",
+        "commonAreaSqm" : null,
+        "coverPhoto" : null,
+        "createdAt" : "D+0T00:00:00.21+09:00",
+        "exclusiveAreaSqm" : null,
+        "grossFloorAreaSqm" : null,
+        "landAreaSqm" : null,
         "leaseEndDate" : null,
         "leaseEndSource" : null,
         "managingMemberName" : "테스트회원",
@@ -4402,7 +4625,8 @@
         "ownerNames" : [ "나루 고객" ],
         "propertyId" : 1,
         "registrationStage" : "DRAFT",
-        "updatedAt" : "<now>",
+        "supplyAreaSqm" : null,
+        "updatedAt" : "D+0T00:00:01.21+09:00",
         "version" : 1
       } ],
       "nextCursor" : null,

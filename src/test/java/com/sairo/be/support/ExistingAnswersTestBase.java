@@ -61,6 +61,8 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
           "route POST /api/tasks/slice");
   private static final long NONE = 999_999_999L;
   private static final Set<String> MONTH_DAYS = Set.of("calendarDays", "monthDays");
+  private static final Set<String> RECORDED_DURING_TEST =
+      Set.of("approvedAt", "countedAt", "effectiveAt", "occurredAt");
   private static final Pattern DATE = Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
   private static final Pattern INSTANT =
       Pattern.compile(
@@ -443,9 +445,21 @@ public abstract class ExistingAnswersTestBase extends CustomerIntegrationTestBas
     if (!node.isString()) {
       return node;
     }
+    if (RECORDED_DURING_TEST.contains(name) && recordedDuringTest(node.asString())) {
+      return MAPPER.getNodeFactory().stringNode("<recent>");
+    }
     return MAPPER
         .getNodeFactory()
         .stringNode(name.toLowerCase().endsWith("cursor") ? "<cursor>" : stable(node.asString()));
+  }
+
+  private boolean recordedDuringTest(String value) {
+    if (!INSTANT.matcher(value).matches()) {
+      return false;
+    }
+    Instant recorded = OffsetDateTime.parse(value).toInstant();
+    return recorded.isAfter(clock.instant().minusSeconds(1))
+        && recorded.isBefore(Instant.now().plusSeconds(1));
   }
 
   private String stable(String value) {

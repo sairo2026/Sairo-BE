@@ -1,3 +1,6 @@
+-- split-migration: V151__add_work_calendar_and_personal_views.sql
+-- split-steps: apply build
+-- split-rollback: yes
 SET search_path = pg_catalog, public;
 
 SELECT EXISTS (SELECT FROM public.flyway_schema_history WHERE success AND version = '151')

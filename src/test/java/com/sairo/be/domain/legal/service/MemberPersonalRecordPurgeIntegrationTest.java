@@ -10,6 +10,8 @@ import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
 class MemberPersonalRecordPurgeIntegrationTest extends CustomerIntegrationTestBase {
@@ -17,6 +19,7 @@ class MemberPersonalRecordPurgeIntegrationTest extends CustomerIntegrationTestBa
   private static final List<String> TABLES = List.of("recent_record", "view_preference");
 
   @Autowired private DeletionTargetService deletionTargets;
+  @Autowired private PlatformTransactionManager transactions;
 
   private void personalRecords(TestData.Staff staff) {
     jdbcTemplate.update(
@@ -43,7 +46,10 @@ class MemberPersonalRecordPurgeIntegrationTest extends CustomerIntegrationTestBa
     var plan = deletionTargets.plan(DeletionQueueService.MEMBER_TARGET, user, Instant.now());
     assertThat(plan.holdReasons()).isEmpty();
     assertThat(plan.storageTargets()).hasSize(1);
-    var outcome = deletionTargets.execute(DeletionQueueService.MEMBER_TARGET, user, plan);
+    var outcome =
+        new TransactionTemplate(transactions)
+            .execute(
+                status -> deletionTargets.purge(DeletionQueueService.MEMBER_TARGET, user, plan));
     assertThat(
             deletionTargets
                 .plan(DeletionQueueService.MEMBER_TARGET, user, Instant.now())
