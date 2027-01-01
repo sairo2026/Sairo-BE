@@ -1047,9 +1047,14 @@ if [ -f "${LAST_GOOD_FILE}" ]; then
   PREVIOUS_TAG=$(cat "${LAST_GOOD_FILE}")
 fi
 ROLLBACK_TAG=""
-if [ -n "${PREVIOUS_TAG}" ] && [ -f "${VERIFIED_GOOD_FILE}" ] \
-  && [ "$(cat "${VERIFIED_GOOD_FILE}")" = "${PREVIOUS_TAG}" ]; then
-  ROLLBACK_TAG="${PREVIOUS_TAG}"
+if [ -n "${PREVIOUS_TAG}" ] && [ -f "${VERIFIED_GOOD_FILE}" ]; then
+  if ! ROLLBACK_TAG="$(cat "${VERIFIED_GOOD_FILE}")"; then
+    echo "[deploy] ${VERIFIED_GOOD_FILE} could not be read, current containers untouched" >&2
+    exit 1
+  fi
+  if [ "${ROLLBACK_TAG}" != "${PREVIOUS_TAG}" ]; then
+    ROLLBACK_TAG=""
+  fi
 fi
 
 pull_migrate_image() {
@@ -1491,7 +1496,7 @@ deploy_tag() {
   IMAGE_TAG="${tag}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
     timeout -k 5 "${START_COMMAND_SECONDS}" docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" up -d "${service}" \
     || status=$?
-  if { [ "${status}" -eq 124 ] || [ "${status}" -eq 137 ]; } && split_overlap_requested; then
+  if { [ "${status}" -eq 124 ] || [ "${status}" -eq 137 ]; } && [ "${SPLIT_FLOW}" = "split" ]; then
     PAIR_UNREAD=true
     echo "[deploy] ACTION REQUIRED: the start of ${service} was not confirmed in ${START_COMMAND_SECONDS}s and may still finish, no instance is stopped" >&2
   fi
@@ -1500,26 +1505,28 @@ deploy_tag() {
 
 SPLIT_RELEASE_DIGEST=""
 VERIFIED_RUNTIME_DIGEST=""
+RUNTIME_UNREAD=false
+PAIR_UNREAD=false
 
 report_runtime() {
   VERIFIED_RUNTIME_DIGEST=""
+  RUNTIME_UNREAD=false
   local container_id image_id expected_id actual_image expected_image image_digest java_release
   expected_image="${ECR_REPOSITORY_URI}:${IMAGE_TAG}"
   container_id="$(
     IMAGE_TAG="${IMAGE_TAG}" ECR_REPOSITORY_URI="${ECR_REPOSITORY_URI}" \
-      timeout -k 5s 15s docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" ps -q "$1" 2>/dev/null || true
-  )"
+      timeout -k 5s 15s docker compose -f "${COMPOSE_FILE}" --project-directory "${COMPOSE_DIR}" ps -q "$1" 2>/dev/null
+  )" || { RUNTIME_UNREAD=true; container_id=""; }
   if [ -z "${container_id}" ]; then
     echo "[deploy] runtime identity unavailable: no container ID for $1"
     return
   fi
-  actual_image="$(timeout -k 5s 15s docker inspect --format '{{.Config.Image}}' "${container_id}" 2>/dev/null || true)"
-  image_id="$(timeout -k 5s 15s docker inspect --format '{{.Image}}' "${container_id}" 2>/dev/null || true)"
-  expected_id="$(timeout -k 5s 15s docker image inspect --format '{{.Id}}' "${expected_image}" 2>/dev/null || true)"
-  image_digest="$(
-    timeout -k 5s 15s docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "${expected_image}" 2>/dev/null \
-      | awk -v prefix="${ECR_REPOSITORY_URI}@sha256:" 'index($0, prefix) == 1 { print; exit }' || true
-  )"
+  actual_image="$(timeout -k 5s 15s docker inspect --format '{{.Config.Image}}' "${container_id}" 2>/dev/null)" || { RUNTIME_UNREAD=true; actual_image=""; }
+  image_id="$(timeout -k 5s 15s docker inspect --format '{{.Image}}' "${container_id}" 2>/dev/null)" || { RUNTIME_UNREAD=true; image_id=""; }
+  expected_id="$(timeout -k 5s 15s docker image inspect --format '{{.Id}}' "${expected_image}" 2>/dev/null)" || { RUNTIME_UNREAD=true; expected_id=""; }
+  image_digest="$(timeout -k 5s 15s docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "${expected_image}" 2>/dev/null)" \
+    || { RUNTIME_UNREAD=true; image_digest=""; }
+  image_digest="$(awk -v prefix="${ECR_REPOSITORY_URI}@sha256:" 'index($0, prefix) == 1 { print; exit }' <<<"${image_digest}")"
   if [ "${actual_image}" != "${expected_image}" ] || [ -z "${image_id}" ] \
     || [ "${image_id}" != "${expected_id}" ]; then
     echo "[deploy] runtime identity UNVERIFIED: container image differs from requested tag"
@@ -1527,10 +1534,9 @@ report_runtime() {
   fi
   echo "[deploy] runtime image ID: ${image_id}"
   echo "[deploy] runtime image digest: ${image_digest:-unavailable}"
-  java_release="$(
-    timeout -k 5s 15s docker exec "${container_id}" cat /opt/java/openjdk/release 2>/dev/null \
-      | grep -E '^(IMPLEMENTOR|JAVA_RUNTIME_VERSION|JAVA_VERSION)=' || true
-  )"
+  java_release="$(timeout -k 5s 15s docker exec "${container_id}" cat /opt/java/openjdk/release 2>/dev/null)" \
+    || { RUNTIME_UNREAD=true; java_release=""; }
+  java_release="$(grep -E '^(IMPLEMENTOR|JAVA_RUNTIME_VERSION|JAVA_VERSION)=' <<<"${java_release}" || true)"
   if [ -z "${java_release}" ]; then
     echo "[deploy] runtime JVM release metadata unavailable"
     return
@@ -1551,6 +1557,11 @@ report_runtime() {
 verify_split_slot() {
   local service="$1" phase="$2"
   report_runtime "${service}" || return 1
+  if [ "${RUNTIME_UNREAD}" = "true" ]; then
+    PAIR_UNREAD=true
+    echo "[deploy] ACTION REQUIRED: ${service} could not be read for ${phase}, no instance is stopped" >&2
+    return 2
+  fi
   if [[ ! "${VERIFIED_RUNTIME_DIGEST}" =~ ^sha256:[a-f0-9]{64}$ ]] \
     || { [ -n "${SPLIT_RELEASE_DIGEST}" ] && [ "${VERIFIED_RUNTIME_DIGEST}" != "${SPLIT_RELEASE_DIGEST}" ]; }; then
     echo "[deploy] refusing ${phase}: ${service} runtime identity missing or inconsistent" >&2
@@ -1920,7 +1931,6 @@ drain_work_and_stop() {
 }
 
 STOPPED_UNPROTECTED=false
-PAIR_UNREAD=false
 retire_service() {
   local port="$1" service="$2" purpose="${3:-release}" containers outcome
   if [ "${NGINX_UNCERTAIN}" != "true" ] && [ "${PAIR_UNREAD}" != "true" ] \
@@ -2051,20 +2061,32 @@ nginx_route_marker() {
 }
 
 route_serves_without() {
-  local stopping="$1" attempts="$2" marker member operator=""
+  local stopping="$1" attempts="$2" marker running member operator=""
   marker="$(nginx_route_marker)"
-  if [ -n "${marker}" ] \
-    && [ "$(curl -s --max-time 3 "http://127.0.0.1:${MAINTENANCE_PORT}/route" 2>/dev/null || true)" != "${marker}" ]; then
-    echo "[deploy] the running nginx route differs from its configuration" >&2
-    return 1
+  if [ -n "${marker}" ]; then
+    running="$(curl -s --max-time 3 "http://127.0.0.1:${MAINTENANCE_PORT}/route" 2>/dev/null)" || running=""
+    if [ -z "${running}" ]; then
+      echo "[deploy] the running nginx route could not be read" >&2
+      return 2
+    elif [ "${running}" != "${marker}" ]; then
+      echo "[deploy] the running nginx route differs from its configuration" >&2
+      return 1
+    fi
   fi
   if [ -z "$(nginx_current_port || true)" ]; then
     echo "[deploy] the live member port could not be read from nginx" >&2
-    return 1
+    return 2
   fi
   member="$(nginx_open_port sairo_api "${NGINX_UPSTREAM_CONF}" || true)"
   if [ -f "${NGINX_ROUTE_CONF}" ]; then
     operator="$(nginx_open_port sairo_ops "${NGINX_ROUTE_CONF}" || true)"
+    if [ -z "$(nginx_current_ops_port || true)" ]; then
+      echo "[deploy] the live operator port could not be read from nginx" >&2
+      return 2
+    fi
+  elif [ "${SPLIT_FLOW}" = "split" ] && [ "${FIRST_SPLIT}" != "true" ]; then
+    echo "[deploy] the operator route file is missing" >&2
+    return 2
   fi
   if [ "${member}" = "${stopping}" ] || [ "${operator}" = "${stopping}" ]; then
     echo "[deploy] nginx still routes to port ${stopping}" >&2
@@ -2451,6 +2473,13 @@ fi
 SPLIT_ACTIVE=false
 if [ -f "${NGINX_ROUTE_CONF}" ]; then
   SPLIT_ACTIVE=true
+elif [ -d "${NGINX_DIR}" ]; then
+  status=0
+  grep -rqE 'proxy_pass[[:space:]]+http://[$]sairo_upstream' "${NGINX_DIR}" 2>/dev/null || status=$?
+  if [ "${status}" -ne 1 ]; then
+    echo "[deploy] refusing ${IMAGE_TAG} before migration: nginx sites use the split route or could not be read, and ${NGINX_ROUTE_CONF} is missing without a kept copy" >&2
+    exit 1
+  fi
 fi
 SPLIT_FLOW="none"
 if [ "${SAIRO_DB_RUNTIME_SPLIT}" = "true" ]; then
@@ -2643,11 +2672,16 @@ split_preflight() {
       if [ -n "${ROLLBACK_TAG}" ]; then
         status=0
         recorded="$(timeout -k 2 10 docker image inspect --format '{{.Id}}' "${ECR_REPOSITORY_URI}:${ROLLBACK_TAG}" 2>/dev/null)" || status=$?
-        if [ "${status}" -eq 124 ] || [ "${status}" -eq 137 ]; then
+        if [ "${status}" -ne 0 ] && [ "${status}" -ne 124 ] && [ "${status}" -ne 137 ]; then
+          recorded="$(timeout -k 2 10 docker image ls -q --no-trunc "${ECR_REPOSITORY_URI}:${ROLLBACK_TAG}" 2>/dev/null)" \
+            && [ -z "${recorded}" ] && status=0
+        elif [ -z "${recorded}" ]; then
+          status=1
+        fi
+        if [ "${status}" -ne 0 ]; then
           echo "[deploy] the identity of ${ROLLBACK_TAG} could not be read, no waiting instance is stopped" >&2
           return 1
         fi
-        [ "${status}" -eq 0 ] || recorded=""
         recorded="${recorded:+${ECR_REPOSITORY_URI}:${ROLLBACK_TAG} ${recorded}}"
       fi
       if [ -f "${EARLIER_PAIR_FILE}" ]; then
@@ -2768,14 +2802,17 @@ retire_reverted_operator() {
 }
 
 confirm_live_pair() {
+  local status
   for _ in 1 2 3; do
-    if route_serves_without "${ACTIVE_PORT}" 1 && route_serves_without "${OPS_ACTIVE_PORT}" 1 \
-      && check_slot_health "${TARGET_PORT}" /actuator/health/readiness \
+    status=0
+    { route_serves_without "${ACTIVE_PORT}" 1 && route_serves_without "${OPS_ACTIVE_PORT}" 1; } || status=$?
+    if [ "${status}" -eq 0 ] && check_slot_health "${TARGET_PORT}" /actuator/health/readiness \
       && check_slot_health "${OPS_TARGET_PORT}" /actuator/health/readiness; then
       return 0
     fi
     sleep 5
   done
+  [ "${status}" -ne 2 ] || return 2
   return 1
 }
 
@@ -2968,7 +3005,10 @@ split_flow() {
     echo "[deploy] deploy mode: in-place (requested)"
   else
     AVAILABLE_MB=$(available_memory_mb)
-    if [[ ! "${AVAILABLE_MB}" =~ ^[0-9]+$ ]]; then
+    if [[ ! "${AVAILABLE_MB}" =~ ^[0-9]+$ ]] && [ "${FIRST_SPLIT}" = "true" ]; then
+      echo "[deploy] available memory could not be read, ${ACTIVE_SERVICE} is not replaced in place for the first split" >&2
+      exit 1
+    elif [[ ! "${AVAILABLE_MB}" =~ ^[0-9]+$ ]]; then
       echo "[deploy] deploy mode: in-place (available memory could not be read)"
     elif [ "${AVAILABLE_MB}" -lt "${threshold}" ]; then
       echo "[deploy] deploy mode: in-place (${AVAILABLE_MB}MB available, ${threshold}MB needed to run two member instances)"
@@ -3046,7 +3086,12 @@ split_flow() {
     OPS_SWITCHED=false
     OPERATOR_REVERTED=false
     ROUTE_BROKEN=false
-    if [ "${operator_replaced}" = "true" ] && ! confirm_live_pair; then
+    status=0
+    [ "${operator_replaced}" != "true" ] || confirm_live_pair || status=$?
+    if [ "${status}" -eq 2 ]; then
+      echo "[deploy] ACTION REQUIRED: nginx was switched to ${TARGET_SERVICE} and ${OPS_TARGET_SERVICE} but the route could not be read afterwards, it is not changed again and all instances are left running" >&2
+      exit 3
+    elif [ "${status}" -ne 0 ]; then
       if ! return_to_previous_pair; then
         exit 3
       fi

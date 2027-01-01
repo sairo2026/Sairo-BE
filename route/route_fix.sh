@@ -105,7 +105,7 @@ word() {
 }
 floor_of() {
     local text
-    { text=$(quick env cat "$1"); } 2>/dev/null && [[ "$text" =~ ^[1-9][0-9]{0,3}$ ]] || return 1
+    { text=$(quick env cat "$1"); } 2>/dev/null && [[ "$text" =~ ^(132|169)$ ]] || return 1
     quick cmp -s - "$1" <<<"$text" || printf %s "$text" | quick cmp -s - "$1" || return 1
     echo "$text"
 }
@@ -187,13 +187,28 @@ on_disk() { same_pair "$1" "$UPSTREAM" "$ROUTE"; }
 install_pair() {
     timeout -k 1 5 bash -c 'cp "$1/upstream" "$2" && cp "$1/route" "$3" && chmod 644 "$2" "$3"' copy "$1" "$UPSTREAM.new" "$ROUTE.new" \
         && timeout -k 1 10 sync "$UPSTREAM.new" "$ROUTE.new" && same_pair "$1" "$UPSTREAM.new" "$ROUTE.new" || return 1
-    [ "$(marker)" = "$route_running" ] || { echo "[route] the running route is no longer $route_running or cannot be read, the files were not replaced" >&2; return 1; }
+    local seen
+    seen=$(marker)
+    if [ "$route_partial" = true ]; then
+        for _ in {1..5}; do
+            case "$seen" in none | unreadable) ;; *) break ;; esac
+            sleep 1
+            seen=$(marker)
+        done
+    fi
+    [ "$seen" = "$route_running" ] || { echo "[route] the running route is no longer $route_running or cannot be read, the files were not replaced" >&2; return 1; }
     if [ "$route_exit_code" = 1 ]; then
         left 500 || { echo "[route] less than 500s left, the files were not replaced" >&2; return 1; }
         trap '' INT TERM HUP
         route_exit_code=2
     fi
-    quick mv -f "$UPSTREAM.new" "$UPSTREAM" && quick mv -f "$ROUTE.new" "$ROUTE" && on_disk "$1"
+    if ! quick mv -f "$UPSTREAM.new" "$UPSTREAM"; then
+        quick test -e "$UPSTREAM.new" || route_partial=true
+        return 1
+    fi
+    route_partial=true
+    quick mv -f "$ROUTE.new" "$ROUTE" && on_disk "$1" || return 1
+    route_partial=false
 }
 direct() {
     echo "1 $(answer "$1" /actuator/health)" &
@@ -329,11 +344,11 @@ close() {
             route_exit_code=2
             echo "[route] ACTION REQUIRED: what nginx has read cannot be confirmed, do not reload or restart nginx" >&2
         fi
-        echo "[route] ended with $route_exit_code (1 nothing changed, 3 the earlier state is back, 2 a person is needed)${route_saved:+, earlier files in $route_saved}" >&2
+        echo "[route] ended with $route_exit_code (1 nothing changed, 3 the earlier state is back, 2 a person is needed)${route_kept:+, earlier files in $route_kept}" >&2
     fi
     exit "$route_exit_code"
 }
-route_exit_code=1 route_confirmed=false route_loaded=false route_saved="" route_tried="" route_woken="" route_running="" route_pair=""
+route_exit_code=1 route_confirmed=false route_loaded=false route_partial=false route_saved="" route_kept="" route_tried="" route_woken="" route_running="" route_pair=""
 trap close EXIT
 trap close INT TERM HUP
 [[ "$MEMBER" =~ ^(8080|8081)$ && "$OPS" =~ ^(8082|8083)$ && "$TAG" =~ ^[0-9a-f]{40}$ && "$LOCK_UNTIL" =~ ^[0-9]{10}$ \
@@ -387,6 +402,7 @@ if disk_matches "$route_before"; then
 else
     write_pair "$route_saved/earlier" "$route_before_tag" "$route_before_member" "$route_before_ops" "$route_before_revision" || refuse "the running route cannot be written again"
 fi
+route_kept=$route_saved
 write_pair "$route_saved/return" "$route_before_tag" "$route_before_member" "$route_before_ops" "$((route_revision + 1))" || refuse "the files for the way back are incomplete"
 write_pair "$route_saved/next" "$TAG" "$MEMBER" "$OPS" "$route_revision" || refuse "the new files are incomplete"
 if may_return; then route_can_return=true; else route_can_return=false; fi

@@ -410,9 +410,12 @@ if case_ 'route changes before the first start'; then stopped; echo "1 route-${O
 if case_ 'route changes before the second start'; then stopped; echo "2 route-${O:0:12}-8081-8083-9" > "$B/marker-turn"; restore_old; [ "$rc" = 2 ] || bad "exit $rc"; grep -q 'the running route changed or cannot be read, sairo-api-alt-1 was not started' "$B/out" || bad "no reason"; logged 'start sairo-api-ops-alt-1'; unlogged 'start sairo-api-alt-1'; loads 0; fi
 if case_ 'route cannot be read before the start'; then stopped; echo '1 none' > "$B/marker-turn"; restore_old; [ "$rc" = 2 ] || bad "exit $rc"; grep -q 'the running route changed or cannot be read' "$B/out" || bad "no reason"; unlogged '^start'; loads 0; fi
 if case_ 'unreadable schema floor'; then echo x > "$B/sairo/minimum-runtime-schema"; restore_old; expect 1 "$NEWR" 'is not recorded or cannot be read'; loads 0; fi
-for bytes in '1\0009\n' '169\000\n' '169\n\000' '\000169\n' '169\n\n' '169 \n' '0169\n' '169\r\n' ''; do
+for bytes in '1\0009\n' '169\000\n' '169\n\000' '\000169\n' '169\n\n' '169 \n' '0169\n' '169\r\n' '' '1\n' '16\n' '19\n' '1' '16'; do
   if case_ "damaged schema floor [$bytes]"; then printf "$bytes" > "$B/sairo/minimum-runtime-schema"; echo 132 v1 > "$B/labels-old"; stopped; restore_old; expect 1 "$NEWR" 'is not recorded or cannot be read'; unlogged '^start'; loads 0; fi
 done
+if case_ 'schema floor of the version before the first step'; then echo 132 > "$B/sairo/minimum-runtime-schema"; echo 132 v1 > "$B/labels-old"; restore_old; expect 0 "$OLDR" serving; loads 1; fi
+if case_ 'refused before the earlier files are kept'; then echo 168 v1 > "$B/labels-old"; restore_old; expect 1 "$NEWR" 'is not allowed on this database'; ! grep -q 'earlier files in' "$B/out" || bad "names files that were not kept"; loads 0; fi
+if case_ 'refused after the earlier files are kept'; then touch "$B/warming-8083"; restore_old; expect 1 "$NEWR" 'are not ready'; kept=$(sed -n 's/.*, earlier files in //p' "$B/out"); [ -n "$kept" ] && [ -s "$kept/earlier/upstream" ] && [ -s "$kept/earlier/route" ] || bad "the kept files are not named"; loads 0; fi
 if case_ 'schema floor without its line end'; then printf 169 > "$B/sairo/minimum-runtime-schema"; restore_old; expect 0 "$OLDR" serving; loads 1; fi
 if case_ 'the schema floor that was read first is used for the way back'; then echo 100 > "$B/floor-later"; echo 168 v1 > "$B/labels-new"; echo 8081 > "$B/dies"; restore_old; [ ! -f "$B/floor-later" ] || bad "not reached"; expect 2 "$OLDR" 'the earlier servers are not put back'; loads 1; fi
 late_reload() { conf "$O" 8081 8083; cp -r "$B/nginx/conf.d" "$B/read"; echo $1 > "$B/reads-left"; }
@@ -428,6 +431,15 @@ done
 if case_ 'marker is silent once just before the files are replaced'; then echo '1 none once' > "$B/marker-turn"; before=$(disk_now); restore_old; expect 1 "$NEWR" 'cannot be read, the files were not replaced'; [ "$before" = "$(disk_now)" ] || bad "files changed"; loads 0; fi
 if case_ 'marker stays silent just before the files are replaced'; then echo '1 none' > "$B/marker-turn"; before=$(disk_now); restore_old; expect 2 "$NEWR" 'nothing was changed, but the files'; [ "$before" = "$(disk_now)" ] || bad "files changed"; loads 0; fi
 if case_ 'marker is silent once before the running pair is written again'; then : > "$B/nginx/conf.d/sairo-api-route.conf"; echo '2 none once' > "$B/marker-turn"; echo sairo-api-upstream.conf > "$B/mv-fails"; restore_old; [ "$rc" = 2 ] || bad "exit $rc"; grep -q 'what nginx has read cannot be confirmed, do not reload or restart nginx' "$B/out" || bad "no warning"; [ ! -s "$B/nginx/conf.d/sairo-api-route.conf" ] || bad written; route $NEWR || bad route; loads 0; fi
+mixed() { grep -q "route-${O:0:12}-8081-8083" "$B/nginx/conf.d/sairo-api-upstream.conf" && grep -q '127.0.0.1:8082 ' "$B/nginx/conf.d/sairo-api-route.conf" || bad "the files were replaced again"; }
+half_fails() { echo sairo-api-route.conf > "$B/mv-fails"; echo "$1" > "$B/marker-turn"; restore_old; [ ! -f "$B/mv-fails" ] || bad "not reached"; }
+if case_ 'marker is silent once after only the first file was replaced'; then half_fails '2 none once'; [ ! -f "$B/marker-turn" ] || bad "not silent"; expect 3 "$NEWR" 'in place and serve'; whole_disk; untouched; loads 0; fi
+if case_ 'marker stays silent after only the first file was replaced'; then half_fails '2 none'; unseen 0; route $NEWR || bad route; mixed; fi
+if case_ 'another marker once after only the first file was replaced'; then half_fails '2 route-333333333333-8081-8083-7 once'; unseen 0; route $NEWR || bad route; mixed; fi
+if case_ 'marker is silent once after only the first file was replaced on the way back'; then
+  echo 8081 > "$B/dies"; echo 'sairo-api-route.conf 2' > "$B/mv-fails"; echo '8 none once' > "$B/marker-later"; restore_old
+  [ ! -f "$B/mv-fails" ] && [ ! -f "$B/marker-turn" ] || bad "not reached"; expect 2 "$OLDR" 'is not confirmed to serve'; whole_disk; untouched; loads 1
+fi
 if case_ 'schema floor breaks off while it is read'; then
   mkdir "$B/bin"; printf '#!/bin/bash\ncase "$*" in *minimum-runtime-schema*) echo 16; exit 1 ;; esac; exec %s "$@"\n' "$(command -v cat)" > "$B/bin/cat"; chmod +x "$B/bin/cat"
   echo 168 v1 > "$B/labels-old"; restore_old; expect 1 "$NEWR" 'is not recorded or cannot be read'; loads 0
