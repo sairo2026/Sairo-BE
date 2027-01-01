@@ -56,6 +56,8 @@ jobs:
             com.sairo.be.domain.task.*
             com.sairo.be.domain.legal.seed.*
             *QueryPlan*
+            *PlanPolicy*
+            com.sairo.be.domain.property.controller.*
             *Flyway*
             *MigrationTest*
             com.sairo.be.global.support.*
