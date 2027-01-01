@@ -1678,6 +1678,91 @@ class InternalTestClassificationChargeRaceIntegrationTest extends AuthIntegratio
     assertPaidByANewOrder(due, invoiceId);
   }
 
+  private enum PartlyCancelledSeenBy {
+    RECHECK_OF_CLOSED_ORDER,
+    INQUIRY_OF_HELD_ORDER,
+    OPERATOR_RELEASE
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "RECHECK_OF_CLOSED_ORDER,false",
+    "RECHECK_OF_CLOSED_ORDER,true",
+    "INQUIRY_OF_HELD_ORDER,false",
+    "INQUIRY_OF_HELD_ORDER,true",
+    "OPERATOR_RELEASE,false",
+    "OPERATOR_RELEASE,true"
+  })
+  void 일부_취소를_본_쪽이_잔액을_조회하는_사이_먼저_물은_없음_응답이_늦게_와도_새_결제를_보내지_않는다(
+      PartlyCancelledSeenBy seenBy, boolean amountUnknown) throws Exception {
+    Due due = renewalDue();
+    long invoiceId = heldAfterCrash(due);
+    boolean closed = seenBy == PartlyCancelledSeenBy.RECHECK_OF_CLOSED_ORDER;
+    if (closed) {
+      jobService.runReconciliation();
+      assertClosedByInquiry(due, invoiceId);
+    }
+    CountDownLatch askingAmount = new CountDownLatch(1);
+    CountDownLatch amountAnswered = new CountDownLatch(1);
+    AtomicReference<Future<?>> other = new AtomicReference<>();
+    AtomicInteger inquiries = new AtomicInteger();
+    doAnswer(
+            invocation -> {
+              if (inquiries.incrementAndGet() > 1) {
+                return new PaymentResult(
+                    PaymentStatus.VERIFYING, null, PaymentGateway.PARTIAL_CANCELED);
+              }
+              other.set(
+                  executor.submit(
+                      () -> {
+                        if (seenBy == PartlyCancelledSeenBy.OPERATOR_RELEASE) {
+                          assertReleaseRefused("LOOKUP_UNDETERMINED");
+                        } else {
+                          chargeService.reconcileHeldOrders();
+                        }
+                      }));
+              awaitLatch(askingAmount);
+              return new PaymentResult(PaymentStatus.FAILED, null, PaymentGateway.ORDER_NOT_FOUND);
+            })
+        .when(gateway)
+        .inquire(any(), anyLong());
+    doAnswer(
+            invocation -> {
+              askingAmount.countDown();
+              awaitLatch(amountAnswered);
+              if (amountUnknown) {
+                throw new IllegalStateException("조회 실패");
+              }
+              return new TransactionSnapshot(PaymentStatus.SUCCEEDED, 39_900L, 10_000L);
+            })
+        .when(gateway)
+        .lookup(any());
+
+    try {
+      if (closed) {
+        assertThat(errorOf(() -> chargeService.charge(invoiceId)))
+            .isEqualTo(ErrorCode.PAYMENT_VERIFYING);
+      } else {
+        chargeService.reconcile(invoiceId);
+        assertThat(invoiceStatus(invoiceId)).isEqualTo("VERIFYING");
+      }
+      assertThat(gateway.charges()).isEmpty();
+      assertThat(openApprovals()).isEqualTo(1);
+    } finally {
+      amountAnswered.countDown();
+    }
+    other.get().get(WAIT_SECONDS, TimeUnit.SECONDS);
+
+    assertThat(openApprovals()).isEqualTo(1);
+    assertThat(openApprovalAmounts().getFirst()).isEqualTo(amountUnknown ? null : 29_900L);
+    assertThat(unfinishedInquiries()).isZero();
+    doCallRealMethod().when(gateway).inquire(any(), anyLong());
+    doCallRealMethod().when(gateway).lookup(any());
+    assertThat(errorOf(() -> chargeService.charge(invoiceId)))
+        .isEqualTo(ErrorCode.PAYMENT_VERIFYING);
+    assertThat(gateway.charges()).isEmpty();
+  }
+
   @Test
   void 조회로_확인하지_못한_목록_금액은_이미_있는_승인_기록의_금액을_바꾸지_않는다() {
     Due due = renewalDue();
