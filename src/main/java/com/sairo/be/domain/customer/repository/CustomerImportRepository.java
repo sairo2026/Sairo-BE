@@ -229,6 +229,10 @@ public class CustomerImportRepository {
                 + " OR EXISTS (SELECT 1 FROM task WHERE related_customer_id = c.id)"
                 + " OR EXISTS (SELECT 1 FROM work_share WHERE target_type = 'CUSTOMER'"
                 + " AND target_id = c.id)"
+                + " OR EXISTS (SELECT 1 FROM work_assignment_event WHERE target_type = 'CUSTOMER'"
+                + " AND target_id = c.id AND action IN ('SHARE', 'UNSHARE'))"
+                + " OR EXISTS (SELECT 1 FROM entity_lifecycle_event WHERE customer_id = c.id"
+                + " AND supersedes_event_id IS NOT NULL)"
                 + " FROM customer c WHERE c.id = :id AND c.office_id = :officeId")
         .param("id", customerId)
         .param("officeId", officeId)
