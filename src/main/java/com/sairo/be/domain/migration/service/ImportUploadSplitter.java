@@ -16,6 +16,7 @@ import com.sairo.be.global.support.LogMasking;
 import com.sairo.be.global.support.OfficeMembershipLock;
 import com.sairo.be.global.support.PendingFileCleaner;
 import com.sairo.be.global.support.PendingFiles;
+import com.sairo.be.global.support.PendingFiles.PendingFile;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
@@ -30,6 +31,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.DisposableBean;
@@ -332,22 +334,33 @@ public class ImportUploadSplitter implements DisposableBean {
             content,
             pieceName(upload.fileName(), piece),
             upload.newObjectKey());
-    cleaner.storeUploadPart(
-        upload.id(),
-        prepared.key(),
-        content,
-        transaction,
-        () -> {
-          officeLock.lockShared(upload.officeId());
-          requireAllowed(principal, upload);
-          if (!uploads.advance(
-              upload.id(), token, piece.number(), piece.rowCount(), clock.instant())) {
-            throw new Abandoned();
-          }
-          sessionService.requireRoom(principal, upload.sessionId());
-          uploadService.registerBatch(principal, upload.targetType(), upload.sessionId(), prepared);
-          return true;
-        });
+    AtomicBoolean committing = new AtomicBoolean();
+    try {
+      cleaner.storeUploadPart(
+          upload.id(),
+          prepared.key(),
+          content,
+          transaction,
+          () -> {
+            officeLock.lockShared(upload.officeId());
+            requireAllowed(principal, upload);
+            if (!uploads.advance(
+                upload.id(), token, piece.number(), piece.rowCount(), clock.instant())) {
+              throw new Abandoned();
+            }
+            sessionService.requireRoom(principal, upload.sessionId());
+            uploadService.registerBatch(
+                principal, upload.targetType(), upload.sessionId(), prepared);
+            committing.set(true);
+            return true;
+          });
+    } catch (RuntimeException failure) {
+      if (committing.get()) {
+        cleaner.deleteAfterCommit(
+            List.of(new PendingFile(PendingFiles.Kind.UPLOAD_PART, upload.id(), prepared.key())));
+      }
+      throw failure;
+    }
   }
 
   static String pieceName(String fileName, Piece piece) {

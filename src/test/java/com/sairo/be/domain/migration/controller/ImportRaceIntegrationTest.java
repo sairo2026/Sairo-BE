@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doNothing;
@@ -73,7 +74,7 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
   @MockitoSpyBean private ImportWriteGate gate;
   @Autowired private OfficeMembershipLock officeLock;
   @Autowired private ImportPermissions permissions;
-  @Autowired private InMemoryObjectStorage storage;
+  @MockitoSpyBean private InMemoryObjectStorage storage;
   @Autowired private TransactionTemplate transactions;
 
   private List<Long> properties(Cookie cookie, int count) throws Exception {
@@ -1548,6 +1549,21 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
     String url = startUpload(cookie, content);
     sendPart(cookie, url, content).andExpect(status().isNoContent());
     List<String> staged = new ArrayList<>();
+    List<String> transactionIds = new ArrayList<>();
+    List<String> resultsAtDeletion = new ArrayList<>();
+    doAnswer(
+            invocation -> {
+              if (staged.contains(invocation.getArgument(0, String.class))) {
+                resultsAtDeletion.add(
+                    jdbcTemplate.queryForObject(
+                        "SELECT pg_xact_status(CAST(? AS xid8))",
+                        String.class,
+                        transactionIds.getFirst()));
+              }
+              return invocation.callRealMethod();
+            })
+        .when(storage)
+        .delete(anyString());
     ImportUploadRepository target = AopTestUtils.getUltimateTargetObject(uploadRows);
     doAnswer(
             invocation -> {
@@ -1560,6 +1576,9 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
                         staged.add(
                             jdbcTemplate.queryForObject(
                                 "SELECT file_object_key FROM import_batch", String.class));
+                        transactionIds.add(
+                            jdbcTemplate.queryForObject(
+                                "SELECT CAST(pg_current_xact_id() AS text)", String.class));
                         Integer backend =
                             jdbcTemplate.queryForObject("SELECT pg_backend_pid()", Integer.class);
                         assertThat(
@@ -1587,13 +1606,54 @@ class ImportRaceIntegrationTest extends ImportIntegrationTestBase {
         .andExpect(jsonPath("$.failureCode").value("INTERNAL_ERROR"))
         .andExpect(jsonPath("$.retryable").value(true));
     assertThat(staged).hasSize(1);
-    assertThat(storage.find(staged.getFirst())).isPresent();
     assertThat(count("import_batch")).isZero();
-    Awaitility.await()
-        .atMost(Duration.ofSeconds(60))
-        .untilAsserted(() -> assertThat(storage.find(staged.getFirst())).isEmpty());
+    assertThat(resultsAtDeletion).containsExactly("aborted");
+    assertThat(storage.find(staged.getFirst())).isEmpty();
+    assertThat(count("deletion_pending_object")).isZero();
     mockMvc.perform(jsonPostAs(url + "/complete", "", cookie)).andExpect(status().isOk());
     mockMvc.perform(authedGet(url, cookie)).andExpect(jsonPath("$.status").value("COMPLETED"));
     assertThat(count("import_batch")).isOne();
+  }
+
+  @Test
+  void 나눈_파일을_등록한_뒤_응답만_끊기면_파일을_지우지_않고_다시_시작해도_한_번만_등록한다() throws Exception {
+    Cookie cookie = cookieOf(newStaff(OfficeMembershipRole.OWNER));
+    byte[] content = customerCsv("C-1,가람,,,");
+    String url = startUpload(cookie, content);
+    sendPart(cookie, url, content).andExpect(status().isNoContent());
+    AtomicInteger saved = new AtomicInteger();
+    ImportUploadRepository target = AopTestUtils.getUltimateTargetObject(uploadRows);
+    doAnswer(
+            invocation -> {
+              Object result = invocation.callRealMethod();
+              if (saved.incrementAndGet() == 1) {
+                TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                      @Override
+                      public void afterCommit() {
+                        throw new IllegalStateException("response lost");
+                      }
+                    });
+              }
+              return result;
+            })
+        .when(target)
+        .advance(anyLong(), anyInt(), anyInt(), anyInt(), any());
+
+    mockMvc.perform(jsonPostAs(url + "/complete", "", cookie)).andExpect(status().isOk());
+
+    mockMvc
+        .perform(authedGet(url, cookie))
+        .andExpect(jsonPath("$.failureCode").value("INTERNAL_ERROR"))
+        .andExpect(jsonPath("$.retryable").value(true));
+    String key =
+        jdbcTemplate.queryForObject("SELECT file_object_key FROM import_batch", String.class);
+    assertThat(storage.find(key)).isPresent();
+    assertThat(count("deletion_pending_object")).isZero();
+    mockMvc.perform(jsonPostAs(url + "/complete", "", cookie)).andExpect(status().isOk());
+    mockMvc.perform(authedGet(url, cookie)).andExpect(jsonPath("$.status").value("COMPLETED"));
+    assertThat(count("import_batch")).isOne();
+    assertThat(storage.find(key)).isPresent();
+    assertThat(saved).hasValue(1);
   }
 }
