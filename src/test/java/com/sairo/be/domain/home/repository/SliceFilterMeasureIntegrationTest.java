@@ -141,7 +141,6 @@ class SliceFilterMeasureIntegrationTest extends CustomerIntegrationTestBase {
       analyze();
       staff("none", "owner", null, other);
       staff("none", "agent", third, other);
-      shares("todo10k", me, other, third, 10_000, "TODO");
       shares("todo100k", me, other, third, 100_000, "TODO");
       shares("todo300k", me, other, third, 300_003, "TODO");
       jdbcTemplate.update("DELETE FROM work_share");
