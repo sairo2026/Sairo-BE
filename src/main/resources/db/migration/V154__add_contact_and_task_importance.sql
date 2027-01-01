@@ -66,12 +66,6 @@ CREATE TRIGGER customer_consultation_revision_contact_method
 DO $$
 BEGIN
     IF current_setting('sairo.defer_customer_phone_pair_backfill', true) IS DISTINCT FROM 'on' THEN
-        ALTER TABLE task VALIDATE CONSTRAINT task_importance_check;
-        ALTER TABLE task VALIDATE CONSTRAINT task_task_kind_check;
-        ALTER TABLE customer_consultation
-            VALIDATE CONSTRAINT customer_consultation_contact_method_check;
-        ALTER TABLE customer_consultation_revision
-            VALIDATE CONSTRAINT customer_consultation_revision_previous_contact_method_check;
         IF to_regclass('public.ix_task_office_marked_todo') IS NULL THEN
             CREATE INDEX ix_task_office_marked_todo ON task (office_id, importance, due_date, due_time, id)
                 WHERE status = 'TODO' AND importance <> 2;

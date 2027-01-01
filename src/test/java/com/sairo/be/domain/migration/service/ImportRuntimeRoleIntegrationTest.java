@@ -291,6 +291,13 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
     rebuild("build-v154.sql", 6, "verify-v154.sql");
   }
 
+  private static List<String> validations(String script) throws IOException {
+    return Files.readString(DEPLOYED.resolve(script))
+        .lines()
+        .filter(line -> line.matches("ALTER TABLE public\\.\\w+ VALIDATE CONSTRAINT \\w+;"))
+        .toList();
+  }
+
   private void rebuild(String script, int expected, String verification) throws Exception {
     Pattern create =
         Pattern.compile("^CREATE (?:UNIQUE )?INDEX CONCURRENTLY IF NOT EXISTS (\\w+) .*");
@@ -301,6 +308,9 @@ class ImportRuntimeRoleIntegrationTest extends ImportIntegrationTestBase {
             .filter(Matcher::matches)
             .toList();
     assertThat(builds).hasSize(expected);
+    for (String validation : validations(script)) {
+      admin(validation);
+    }
     for (Matcher build : builds) {
       admin("DROP INDEX public." + build.group(1));
     }

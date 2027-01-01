@@ -217,7 +217,7 @@ class TaskSliceIntegrationTest extends CustomerIntegrationTestBase {
                       () -> {
                         List<Long> found = new ArrayList<>();
                         important(criteria, "null", cookie)
-                            .forEach(item -> found.add(item.get("id").longValue()));
+                            .forEach(item -> found.add(item.get("taskId").longValue()));
                         assertThat(found).isEqualTo(own);
                       });
               assertThat(reads.scans().get("task")).as("%s", reads).isZero();

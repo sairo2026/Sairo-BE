@@ -130,6 +130,8 @@ class DeployedVerificationIntegrationTest extends CustomerIntegrationTestBase {
           "REVOKE DELETE ON customer_consultation FROM sairo_operator_runtime",
           "ALTER TABLE task ADD CHECK (importance <> 2) NOT VALID",
           "ALTER TABLE customer_consultation ADD CHECK (contact_method IS NOT NULL) NOT VALID",
+          "ALTER TABLE task DROP CONSTRAINT task_importance_check, ADD CONSTRAINT"
+              + " task_importance_check CHECK (importance BETWEEN 1 AND 3) NOT VALID",
           "CREATE UNIQUE INDEX one_task_per_kind ON task (office_id, task_kind)",
           "CREATE UNIQUE INDEX one_recontact ON task (related_customer_id) WHERE task_kind ="
               + " 'RECONTACT'",
@@ -181,6 +183,7 @@ class DeployedVerificationIntegrationTest extends CustomerIntegrationTestBase {
               roles.create();
               roles.applyDeployed("apply-v52.sql");
               roles.applyWork();
+              roles.validateChecks("build-v154.sql");
               work.run();
             });
   }
