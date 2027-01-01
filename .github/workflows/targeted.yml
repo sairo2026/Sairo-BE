@@ -69,6 +69,12 @@ jobs:
             com.sairo.be.domain.ops.controller.OpsSystem*
             com.sairo.be.domain.ops.controller.OpsConsent*
             com.sairo.be.global.port.*
+            com.sairo.be.domain.visit.controller.CustomerEmail*
+            com.sairo.be.domain.visit.controller.ExistingVisitLink*
+            com.sairo.be.domain.billing.controller.ConnectionPoolStarvation*
+            com.sairo.be.domain.ops.controller.OperatorIndependentPool*
+            com.sairo.be.global.support.RequestRateLimiter*
+            com.sairo.be.global.support.AdvisoryLock*
             com.sairo.be.demo.*
         run: |
           set -euo pipefail
