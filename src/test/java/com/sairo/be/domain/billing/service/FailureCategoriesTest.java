@@ -137,6 +137,7 @@ class FailureCategoriesTest {
     "EXCEED_UNKNOWN_CASE, false",
     "RELEASED_BY_OPERATOR, false",
     "NOT_SENT_BY_FINAL_CHECK, false",
+    "CLOSED_BY_ORDER_INQUIRY, false",
     "NOT_FOUND, false",
     "UNKNOWN, false",
     "INVALID_REQUEST, false",
@@ -167,6 +168,7 @@ class FailureCategoriesTest {
         .contains(
             FailureCategories.NOT_SENT,
             FailureCategories.RELEASED_BY_OPERATOR,
+            FailureCategories.CLOSED_BY_INQUIRY,
             "REJECT_CARD_COMPANY")
         .doesNotContain("NOT_FOUND", "CANCELED", "UNKNOWN");
   }

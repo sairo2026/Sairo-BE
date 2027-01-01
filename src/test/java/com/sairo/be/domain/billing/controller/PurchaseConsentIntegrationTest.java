@@ -17,6 +17,8 @@ import com.sairo.be.support.fixture.BillingFixtures;
 import com.sairo.be.support.fixture.TestData;
 import jakarta.servlet.http.Cookie;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.Year;
 import java.time.YearMonth;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -175,8 +177,21 @@ class PurchaseConsentIntegrationTest extends BillingIntegrationTestBase {
     while (month.lengthOfMonth() != 31 || month.plusMonths(1).lengthOfMonth() == 31) {
       month = month.plusMonths(1);
     }
-    String start = month.atEndOfMonth() + "T09:00:00+09:00";
-    String end = month.plusMonths(1).atEndOfMonth() + "T09:00:00+09:00";
+    assertMonthEndPeriod(month.atEndOfMonth(), month.plusMonths(1).atEndOfMonth());
+  }
+
+  @Test
+  void 평년의_1월_31일에_시작한_회차는_2월_28일에_끝난다() throws Exception {
+    int year = YearMonth.now(TimeRules.DISPLAY_ZONE).getYear() + 1;
+    while (Year.isLeap(year)) {
+      year++;
+    }
+    assertMonthEndPeriod(LocalDate.of(year, 1, 31), LocalDate.of(year, 2, 28));
+  }
+
+  private void assertMonthEndPeriod(LocalDate from, LocalDate to) throws Exception {
+    String start = from + "T09:00:00+09:00";
+    String end = to + "T09:00:00+09:00";
     TestData.Staff owner = trialOwner(Instant.parse(start));
     mockMvc
         .perform(getRequest(PREVIEW_URL).apply(cookieOf(owner)))

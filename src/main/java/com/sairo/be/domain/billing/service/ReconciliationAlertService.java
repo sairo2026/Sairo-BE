@@ -758,7 +758,7 @@ public class ReconciliationAlertService {
                     Type.CHARGE_ORDER_ON_HOLD,
                     Severity.CRITICAL,
                     "invoice:" + invoiceId,
-                    "승인 여부가 확정되지 않아 새 결제를 보류함. 결제대행사에서 확인하고 대사 항목을 해소해야 다시 결제할 수 있음. "
+                    "승인 여부가 확정되지 않아 새 결제를 보류함. 주문 조회로 승인이 없다고 확인되거나 대사 항목을 해소해야 다시 결제할 수 있음. "
                         + orders.stream().map(this::describe).collect(Collectors.joining(", ")))));
   }
 
@@ -777,7 +777,7 @@ public class ReconciliationAlertService {
         + order.amount()
         + "원"
         + (order.anotherSucceeded() ? " " + HeldChargeOrders.REFUND_NOT_RECEIVED : "")
-        + (BillingChargeService.isFromCurrentSource(paymentGatewayRouter, order)
+        + (BillingChargeService.isFromCurrentSource(paymentGatewayRouter, order.provenance())
             ? ""
             : " (보낸 상점·자격 증명이 지금과 달라 보낸 상점에서 확인해야 하며 해소할 수 없음)");
   }
