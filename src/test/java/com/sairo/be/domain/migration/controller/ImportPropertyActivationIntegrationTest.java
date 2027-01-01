@@ -557,6 +557,10 @@ class ImportPropertyActivationIntegrationTest extends ImportIntegrationTestBase 
         mockMvc.perform(jsonPostAs(url, body, cookieOf(newStaff(OfficeMembershipRole.OWNER)))),
         ErrorCode.RESOURCE_NOT_FOUND);
     assertError(
+        mockMvc.perform(
+            jsonPostAs(url, body, cookieOf(staffIn(owner.office(), OfficeMembershipRole.AGENT)))),
+        ErrorCode.RESOURCE_NOT_FOUND);
+    assertError(
         mockMvc.perform(jsonPostAs(url, body.replace("}]}", ",\"address\":\"가\"}]}"), member)),
         ErrorCode.INVALID_REQUEST);
     mockMvc

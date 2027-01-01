@@ -135,6 +135,8 @@ public class ImportPropertyActivationService {
   public Result undo(StaffPrincipal principal, long batchId, JsonNode body) {
     validate(body, UNDO_FIELDS);
     long office = principal.officeId();
+    guard.requirePermission(principal, batchId);
+    guard.find(office, batchId);
     return change(
         principal,
         batchId,
