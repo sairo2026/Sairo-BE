@@ -5,6 +5,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -60,6 +61,8 @@ public class ImportSessionRepository {
   }
 
   public record Next(long batchId, long version, ImportTargetType targetType) {}
+
+  public record StoppedFile(long batchId, String failureReason, boolean last) {}
 
   public record Target(long batchId, long version, boolean runnable) {}
 
@@ -313,6 +316,22 @@ public class ImportSessionRepository {
         .query(
             (rs, n) ->
                 new Next(rs.getLong(1), rs.getLong(2), ImportTargetType.valueOf(rs.getString(3))))
+        .optional();
+  }
+
+  public Optional<StoppedFile> stoppedFile(long sessionId, Collection<String> reasons) {
+    return jdbc.sql(
+            """
+            SELECT b.id, b.failure_reason, f.place = s.run_position
+              FROM import_session s
+             CROSS JOIN LATERAL unnest(s.run_batch_ids) WITH ORDINALITY AS f(batch_id, place)
+              JOIN import_batch b ON b.id = f.batch_id
+             WHERE s.id = :id AND b.status = 'FAILED' AND b.failure_reason IN (:reasons)
+             ORDER BY f.place DESC LIMIT 1
+            """)
+        .param("id", sessionId)
+        .param("reasons", reasons)
+        .query((rs, n) -> new StoppedFile(rs.getLong(1), rs.getString(2), rs.getBoolean(3)))
         .optional();
   }
 

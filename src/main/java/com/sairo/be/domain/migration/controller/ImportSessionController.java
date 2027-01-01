@@ -133,11 +133,17 @@ public class ImportSessionController {
         principal, sessionId, request == null ? null : request.files(), idempotencyKey);
   }
 
-  @Operation(summary = "묶음 실행 멈추기", description = "지금 처리하는 파일은 끝까지 간다. 다음 파일로 넘어가지 않는다.")
+  @Operation(
+      summary = "묶음 실행 멈추기",
+      description =
+          "지금 처리하는 파일은 끝까지 간다. 다음 파일로 넘어가지 않는다. runGeneration을 보내면 그 실행만 멈춘다."
+              + " 보내지 않으면 지금 실행을 멈추되 다시 시작한 지 10초가 지나지 않았으면 409로 답한다.")
   @PostMapping("/{sessionId}/stop")
   public ImportSessionResponse stop(
-      @PathVariable Long sessionId, @AuthenticationPrincipal StaffPrincipal principal) {
+      @PathVariable Long sessionId,
+      @RequestBody(required = false) ImportSessionRequests.Stop request,
+      @AuthenticationPrincipal StaffPrincipal principal) {
     permissions.require(principal, null);
-    return service.stop(principal, sessionId);
+    return service.stop(principal, sessionId, request == null ? null : request.runGeneration());
   }
 }

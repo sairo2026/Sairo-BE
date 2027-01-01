@@ -262,8 +262,29 @@ public class ImportUploadService {
   record PreparedBatch(
       String key, String fileName, String selectedSheet, List<ImportSheetInfo> sheets) {}
 
-  PreparedBatch prepareBatch(
+  private PreparedBatch prepareBatch(
       StaffPrincipal principal, ImportTargetType targetType, byte[] content, String fileName) {
+    PreparedBatch prepared =
+        inspectBatch(
+            targetType,
+            content,
+            fileName,
+            "import-batches/"
+                + principal.officeId()
+                + "/"
+                + UUID.randomUUID()
+                + extension(fileName));
+    try {
+      objectStorage.put(prepared.key(), content, contentType(fileName));
+      return prepared;
+    } catch (RuntimeException | Error failure) {
+      objectStorage.delete(prepared.key());
+      throw failure;
+    }
+  }
+
+  PreparedBatch inspectBatch(
+      ImportTargetType targetType, byte[] content, String fileName, String key) {
     ParsedFile parsed = SpreadsheetParser.parse(content, fileName, null);
     String selectedSheet = initialSheet(parsed, targetType);
     List<ImportSheetInfo> sheets =
@@ -276,15 +297,7 @@ public class ImportUploadService {
                         sheet.columnCount(),
                         headerHash(sheet.headers())))
             .toList();
-    String key =
-        "import-batches/" + principal.officeId() + "/" + UUID.randomUUID() + extension(fileName);
-    try {
-      objectStorage.put(key, content, contentType(fileName));
-      return new PreparedBatch(key, fileName, selectedSheet, sheets);
-    } catch (RuntimeException | Error failure) {
-      objectStorage.delete(key);
-      throw failure;
-    }
+    return new PreparedBatch(key, fileName, selectedSheet, sheets);
   }
 
   ImportBatchStatusResponse registerBatch(
