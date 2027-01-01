@@ -61,6 +61,9 @@ public class BillingChargeService {
   /** 토스 승인 요청 제한 시간(65초)을 넘겨도 결과를 반영하지 못한 시도는 프로세스가 중단된 것으로 본다. */
   static final Duration STALE_PROCESSING_AFTER = Duration.ofMinutes(15);
 
+  private static final List<InvoiceStatus> IN_FLIGHT_INVOICE =
+      List.of(InvoiceStatus.PROCESSING, InvoiceStatus.VERIFYING);
+
   static final Duration ORDER_RELEASE_AFTER = Duration.ofHours(1);
 
   static final Duration RELEASED_ORDER_RECHECK = Duration.ofHours(24);
@@ -217,8 +220,8 @@ public class BillingChargeService {
     } catch (BusinessException e) {
       throw e;
     } catch (RuntimeException e) {
-      closeUnsent(invoiceId, prepared);
-      throw e;
+      log.error("최종 확인이 오류로 끝나 승인 요청을 보내지 않습니다. invoiceId={}", invoiceId, e);
+      throw unsent(invoiceId, prepared, ErrorCode.PAYMENT_SYSTEM_UNAVAILABLE);
     }
     if (check.refusal() != null) {
       throw unsent(invoiceId, prepared, check.refusal());
@@ -284,11 +287,11 @@ public class BillingChargeService {
     }
     if (hasHeldOrder(invoiceId, subscriptionId, prepared.wholeSubscription())) {
       log.warn("보류한 결제가 있어 승인 요청을 보내지 않습니다. invoiceId={} reason=held_order", invoiceId);
-      throw new BusinessException(ErrorCode.PAYMENT_VERIFYING);
+      return FinalCheck.refused(ErrorCode.PAYMENT_VERIFYING);
     }
     Subscription subscription = subscriptionRepository.findById(subscriptionId).orElseThrow();
     if (subscription.getStatus() == SubscriptionStatus.SUSPENDED
-        || !Objects.equals(endedAt(subscription), prepared.endedAt())) {
+        || !Objects.equals(endedAt(subscription), prepared.before().endedAt())) {
       log.warn(
           "결제 시도를 만든 뒤 구독이 끝나거나 정지돼 승인 요청을 보내지 않습니다. invoiceId={} status={}",
           invoiceId,
@@ -318,6 +321,7 @@ public class BillingChargeService {
       return FinalCheck.refused(
           prepared.scheduled() ? ErrorCode.PAYMENT_VERIFYING : ErrorCode.PAYMENT_METHOD_REQUIRED);
     }
+    attempt.allowSending();
     return new FinalCheck(attempt.getAttemptedAt(), reconsentRequiredAt, null);
   }
 
@@ -341,16 +345,47 @@ public class BillingChargeService {
     BillingChargeAttempt attempt = attemptRepository.findById(prepared.attemptId()).orElseThrow();
     BillingInvoice invoice = invoiceRepository.findById(invoiceId).orElseThrow();
     if (attempt.getResult() != AttemptResult.PROCESSING
-        || invoice.getStatus() != InvoiceStatus.PROCESSING
-        || !heldOrders.openEntryIds(attempt.getPgOrderId()).isEmpty()) {
+        || invoice.getStatus() != InvoiceStatus.PROCESSING) {
+      return false;
+    }
+    return restoreUnsent(subscriptionId, invoice, attempt, prepared.before());
+  }
+
+  private boolean closeNeverSent(Long invoiceId, Instant threshold) {
+    Optional<Long> subscriptionId = queryRepository.findInvoiceSubscriptionId(invoiceId);
+    if (subscriptionId.isEmpty()) {
+      return false;
+    }
+    advisoryLock.lockForTransaction("billing:subscription:" + subscriptionId.get());
+    BillingInvoice invoice = invoiceRepository.findById(invoiceId).orElseThrow();
+    BillingChargeAttempt attempt =
+        attemptRepository.findFirstByInvoiceIdOrderByAttemptNoDesc(invoiceId).orElse(null);
+    if (attempt == null
+        || !attempt.isInFlight()
+        || !IN_FLIGHT_INVOICE.contains(invoice.getStatus())
+        || attempt.getAttemptedAt().isAfter(threshold)) {
+      return false;
+    }
+    Optional<BeforeSend> before = BeforeSend.read(attempt.getFailureReason());
+    return before.isPresent()
+        && senderFinished(invoiceId)
+        && restoreUnsent(subscriptionId.get(), invoice, attempt, before.get());
+  }
+
+  private boolean restoreUnsent(
+      Long subscriptionId,
+      BillingInvoice invoice,
+      BillingChargeAttempt attempt,
+      BeforeSend before) {
+    if (!heldOrders.openEntryIds(attempt.getPgOrderId()).isEmpty()) {
       return false;
     }
     attempt.markFailed(null, FailureCategories.NOT_SENT, clock.instant());
     Instant endedAt = endedAt(subscriptionRepository.findById(subscriptionId).orElseThrow());
-    if (endedAt != null && !endedAt.equals(prepared.endedAt())) {
+    if (endedAt != null && !endedAt.equals(before.endedAt())) {
       invoice.markCancelled();
     } else {
-      invoice.returnUnsent(prepared.statusBefore(), prepared.retryAtBefore());
+      invoice.returnUnsent(before.invoiceStatus(), before.retryAt());
     }
     return true;
   }
@@ -399,9 +434,18 @@ public class BillingChargeService {
    * 시도를 확인 중으로 바꿔 기존 결제 결과 확인이 토스 조회로 승인·실패를 확정하게 한다. 확정되기 전에는 새 주문을 만들지 않는다.
    */
   public int recoverStaleProcessing(Instant now) {
-    recordMissingHoldEntries();
     Instant threshold = now.minus(STALE_PROCESSING_AFTER);
     int recovered = 0;
+    for (InvoiceStatus status : IN_FLIGHT_INVOICE) {
+      for (BillingInvoice invoice : invoiceRepository.findByStatus(status)) {
+        Long invoiceId = invoice.getId();
+        if (Boolean.TRUE.equals(
+            transactionTemplate.execute(tx -> closeNeverSent(invoiceId, threshold)))) {
+          recovered++;
+        }
+      }
+    }
+    recordMissingHoldEntries();
     for (BillingInvoice invoice : invoiceRepository.findByStatus(InvoiceStatus.PROCESSING)) {
       Long invoiceId = invoice.getId();
       if (Boolean.TRUE.equals(
@@ -846,10 +890,11 @@ public class BillingChargeService {
             .filter(BillingCustomer::hasBillingKey)
             .orElseThrow(() -> new BusinessException(ErrorCode.PAYMENT_METHOD_REQUIRED));
     PgRoute route = chargeRoute(customer.billingKeyProvenance(), invoiceId);
-    BillingChargeAttempt attempt =
-        attemptRepository.saveAndFlush(newOrder(invoiceId, last, route.provenance()));
-    InvoiceStatus statusBefore = invoice.getStatus();
-    Instant retryAtBefore = invoice.getNextRetryAt();
+    BeforeSend before =
+        new BeforeSend(invoice.getStatus(), invoice.getNextRetryAt(), endedAt(subscription));
+    BillingChargeAttempt order = newOrder(invoiceId, last, route.provenance());
+    order.markNotSentYet(before.mark());
+    BillingChargeAttempt attempt = attemptRepository.saveAndFlush(order);
     invoice.markProcessing();
     invoiceRepository.saveAndFlush(invoice);
     return new Prepared(
@@ -864,9 +909,7 @@ public class BillingChargeService {
             attempt.getIdempotencyKey()),
         wholeSubscription,
         mode != ScheduledMode.NONE,
-        endedAt(subscription),
-        statusBefore,
-        retryAtBefore,
+        before,
         customer.getBillingKeyEncrypted());
   }
 
@@ -1070,9 +1113,7 @@ public class BillingChargeService {
       ChargeCommand command,
       boolean wholeSubscription,
       boolean scheduled,
-      Instant endedAt,
-      InvoiceStatus statusBefore,
-      Instant retryAtBefore,
+      BeforeSend before,
       String billingKeyEncrypted) {}
 
   private record InFlight(
