@@ -26,6 +26,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.TestPropertySource;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -106,14 +107,20 @@ class ContractScheduleRuntimeRoleIntegrationTest extends ContractIntegrationTest
     return matcher.find() ? Integer.parseInt(matcher.group(1)) : 0;
   }
 
-  private boolean verified() throws Exception {
+  private boolean verified(String... changes) throws Exception {
     try (Connection connection = connect();
         var statement = connection.createStatement()) {
+      connection.setAutoCommit(false);
       statement.execute("SET ROLE NONE");
+      for (String change : changes) {
+        statement.execute(change);
+      }
       String[] steps = Files.readString(VERIFY).split(";\\s*\\n", 2);
       statement.execute(steps[0]);
       try (var result = statement.executeQuery(steps[1])) {
         return result.next() && result.getBoolean(1);
+      } finally {
+        connection.rollback();
       }
     }
   }
@@ -147,13 +154,18 @@ class ContractScheduleRuntimeRoleIntegrationTest extends ContractIntegrationTest
     assertThat(verified()).isFalse();
   }
 
+  private static final Pattern TEXT_LIST =
+      Pattern.compile("\\((\\w+)\\)::text = ANY \\(\\(ARRAY\\[([^\\]]*)\\]\\)::text\\[\\]\\)");
+
   private record Constraint(String name, String definition) {}
 
   private List<Constraint> constraints(String table) {
     return jdbcTemplate.query(
         "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid ="
             + " CAST(? AS regclass) AND contype <> 'n' ORDER BY conname",
-        (rs, i) -> new Constraint(rs.getString(1), rs.getString(2)),
+        (rs, i) ->
+            new Constraint(
+                rs.getString(1), TEXT_LIST.matcher(rs.getString(2)).replaceAll("$1 IN ($2)")),
         table);
   }
 
@@ -189,61 +201,46 @@ class ContractScheduleRuntimeRoleIntegrationTest extends ContractIntegrationTest
       })
   void 검증_SQL은_제약_정의가_하나라도_다르면_통과하지_않는다(String table, String part, String changed)
       throws Exception {
-    List<Constraint> before = constraints(table);
-    assertThat(verified()).as("%s", before).isTrue();
     List<Constraint> matching =
-        before.stream().filter(constraint -> constraint.definition().contains(part)).toList();
+        constraints(table).stream()
+            .filter(constraint -> constraint.definition().contains(part))
+            .toList();
     assertThat(matching).hasSize(1);
     Constraint original = matching.getFirst();
-    admin(replacing(table, original.name(), original.definition().replace(part, changed)));
-    try {
-      assertThat(verified()).isFalse();
-    } finally {
-      admin(replacing(table, original.name(), original.definition()));
-    }
-    assertThat(constraints(table)).isEqualTo(before);
-    assertThat(verified()).isTrue();
+
+    assertThat(verified(replacing(table, original.name(), original.definition())))
+        .as(original.definition())
+        .isTrue();
+    assertThat(
+            verified(
+                replacing(table, original.name(), original.definition().replace(part, changed))))
+        .isFalse();
   }
 
   @ParameterizedTest
-  @CsvSource(
-      delimiter = '|',
-      quoteCharacter = '"',
-      value = {
-        "ALTER TABLE public.contract_notice_timing ALTER COLUMN changed_at SET DEFAULT now()"
-            + "|ALTER TABLE public.contract_notice_timing ALTER COLUMN changed_at DROP DEFAULT",
-        "ALTER TABLE public.task ALTER COLUMN auto_completed_at SET DEFAULT now()"
-            + "|ALTER TABLE public.task ALTER COLUMN auto_completed_at DROP DEFAULT",
-        "ALTER TABLE public.contract_notice_timing ADD CONSTRAINT extra_check CHECK (office_id > 0)"
-            + "|ALTER TABLE public.contract_notice_timing DROP CONSTRAINT extra_check",
+  @ValueSource(
+      strings = {
+        "ALTER TABLE public.contract_notice_timing ALTER COLUMN changed_at SET DEFAULT now()",
+        "ALTER TABLE public.task ALTER COLUMN auto_completed_at SET DEFAULT now()",
+        "ALTER TABLE public.contract_notice_timing ADD CONSTRAINT extra_check CHECK"
+            + " (office_id > 0)",
         "ALTER TABLE public.task ADD CONSTRAINT extra_check CHECK (source_type <>"
-            + " 'CONTRACT_MATURITY') NOT VALID|ALTER TABLE public.task DROP CONSTRAINT extra_check",
-        "ALTER TABLE public.task ADD CONSTRAINT extra_check CHECK (auto_completed_at IS NULL)"
-            + " NOT VALID|ALTER TABLE public.task DROP CONSTRAINT extra_check",
+            + " 'CONTRACT_MATURITY') NOT VALID",
+        "ALTER TABLE public.task ADD CONSTRAINT extra_check CHECK (auto_completed_at"
+            + " IS NULL) NOT VALID",
         "ALTER TABLE public.contract_status_history ADD CONSTRAINT extra_check CHECK"
-            + " (change_origin IS NULL) NOT VALID|ALTER TABLE public.contract_status_history DROP"
-            + " CONSTRAINT extra_check",
-        "GRANT SELECT (lead_days) ON public.contract_notice_timing TO PUBLIC"
-            + "|REVOKE SELECT (lead_days) ON public.contract_notice_timing FROM PUBLIC",
-        "GRANT SELECT ON public.contract_notice_timing TO sairo_member_runtime WITH GRANT OPTION"
-            + "|REVOKE GRANT OPTION FOR SELECT ON public.contract_notice_timing FROM"
-            + " sairo_member_runtime",
-        "GRANT SELECT ON public.contract_notice_timing TO sairo_operator_runtime WITH GRANT OPTION"
-            + "|REVOKE GRANT OPTION FOR SELECT ON public.contract_notice_timing FROM"
-            + " sairo_operator_runtime",
-        "GRANT UPDATE (lead_days) ON public.contract_notice_timing TO sairo_member_runtime WITH"
-            + " GRANT OPTION|REVOKE UPDATE (lead_days) ON public.contract_notice_timing FROM"
-            + " sairo_member_runtime"
+            + " (change_origin IS NULL) NOT VALID",
+        "GRANT SELECT (lead_days) ON public.contract_notice_timing TO PUBLIC",
+        "GRANT SELECT ON public.contract_notice_timing TO sairo_member_runtime WITH"
+            + " GRANT OPTION",
+        "GRANT SELECT ON public.contract_notice_timing TO sairo_operator_runtime WITH"
+            + " GRANT OPTION",
+        "GRANT UPDATE (lead_days) ON public.contract_notice_timing TO"
+            + " sairo_member_runtime WITH GRANT OPTION"
       })
-  void 검증_SQL은_기본값이나_제약이나_권한이_더해지면_통과하지_않는다(String change, String restore) throws Exception {
+  void 검증_SQL은_기본값이나_제약이나_권한이_더해지면_통과하지_않는다(String change) throws Exception {
     assertThat(verified()).isTrue();
-    admin(change);
-    try {
-      assertThat(verified()).isFalse();
-    } finally {
-      admin(restore);
-    }
-    assertThat(verified()).isTrue();
+    assertThat(verified(change)).isFalse();
   }
 
   @Test
