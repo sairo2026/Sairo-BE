@@ -122,7 +122,7 @@ public class ContractFollowupService {
   public int createDue() {
     Instant now = support.now();
     LocalDate limit = ContractSupport.today(now).plusDays(ContractSupport.D90_WINDOW_DAYS);
-    return createEach(followups.d90Targets(limit), now);
+    return createEach(followups.d90Targets(limit, support.extendedFrom()), now);
   }
 
   public int createExtendedDue() {

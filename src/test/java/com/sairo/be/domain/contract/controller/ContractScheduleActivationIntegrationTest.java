@@ -183,4 +183,44 @@ class ContractScheduleActivationIntegrationTest extends ContractIntegrationTestB
         .isEqualTo(today().plusDays(10).toString());
     assertThat(planned(id, "BALANCE").get("state").asString()).isEqualTo("UPCOMING");
   }
+
+  private void endsOn(long contractId, LocalDate date) {
+    jdbcTemplate.update(
+        "UPDATE contract SET lease_end_date = ? WHERE id = ?", Date.valueOf(date), contractId);
+  }
+
+  @Test
+  void 켜기_전에_만기가_지난_계약에는_만기_업무를_새로_만들지_않는다() throws Exception {
+    long id = createJeonse(property, today().minusDays(400), today().plusYears(2));
+    endsOn(id, today().minusDays(1));
+
+    assertThat(followupService.createDue()).isEqualTo(1);
+    assertThat(task("CONTRACT_MATURITY", id)).isNull();
+    assertThat(followupService.createDue()).isZero();
+
+    endsOn(id, today());
+    assertThat(followupService.createDue()).isEqualTo(1);
+    assertThat(task("CONTRACT_MATURITY", id))
+        .containsEntry("status", "TODO")
+        .containsEntry("due_date", Date.valueOf(today()));
+  }
+
+  @Test
+  void 켜기_전부터_있던_지난_만기_업무는_그대로_둔다() throws Exception {
+    long id = createJeonse(property, today().minusDays(400), today().plusDays(30));
+    assertThat(task("CONTRACT_MATURITY", id)).containsEntry("status", "TODO");
+    LocalDate passed = today().minusDays(1);
+    endsOn(id, passed);
+    jdbcTemplate.update(
+        "UPDATE task SET due_date = ? WHERE source_type = 'CONTRACT_MATURITY' AND source_id = ?",
+        Date.valueOf(passed),
+        id);
+    jdbcTemplate.update("DELETE FROM contract_followup_task WHERE contract_id = ?", id);
+
+    assertThat(followupService.createDue()).isEqualTo(1);
+
+    assertThat(task("CONTRACT_MATURITY", id))
+        .containsEntry("status", "TODO")
+        .containsEntry("due_date", Date.valueOf(passed));
+  }
 }

@@ -113,6 +113,10 @@ class ContractSupport {
     return settings.extended();
   }
 
+  LocalDate extendedFrom() {
+    return settings.from();
+  }
+
   Due schedule(Long contractId, Instant now) {
     return settings.extended() ? dues.find(contractId, today(now)) : null;
   }

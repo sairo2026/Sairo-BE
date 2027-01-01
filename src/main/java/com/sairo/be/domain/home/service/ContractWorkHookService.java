@@ -112,7 +112,19 @@ public class ContractWorkHookService implements ContractWorkHooks {
         cancel(source, TaskSourceType.CONTRACT_MOVE_IN, now);
       }
     }
-    sync(source, TaskSourceType.CONTRACT_MATURITY, MATURITY_PREFIX, maturity, now);
+    boolean expiredBeforeStart =
+        maturity != null
+            && maturity.isBefore(settings.from())
+            && taskRepository
+                .lockBySource(
+                    source.officeId(), TaskSourceType.CONTRACT_MATURITY.name(), contractId)
+                .isEmpty();
+    sync(
+        source,
+        TaskSourceType.CONTRACT_MATURITY,
+        MATURITY_PREFIX,
+        expiredBeforeStart ? null : maturity,
+        now);
   }
 
   private void follow(ContractSource source, Due due, Due before, Instant now) {
