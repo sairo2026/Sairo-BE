@@ -1,13 +1,10 @@
 package com.sairo.be.domain.contract.repository;
 
 import java.sql.Array;
-import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.time.Duration;
 import java.time.LocalDate;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Optional;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -26,12 +23,6 @@ public class ContractExpiryNoticeRepository {
       LocalDate leaseEndDate,
       List<Integer> leadDays) {}
 
-  private static final String TARGETS =
-      "SELECT c.id, c.office_id, p.name, c.managing_membership_id, c.lease_end_date,"
-          + " o.expiry_notice_lead_days FROM contract c JOIN property p ON p.id = c.property_id"
-          + " JOIN office o ON o.id = c.office_id WHERE c.contract_status = 'SIGNED' AND"
-          + " c.deal_type IN ('JEONSE','MONTHLY') AND c.duplicate_excluded_at IS NULL";
-
   private final JdbcClient jdbcClient;
 
   public ContractExpiryNoticeRepository(JdbcClient jdbcClient) {
@@ -41,28 +32,24 @@ public class ContractExpiryNoticeRepository {
   /** 체결된 전세·월세 가운데 중복 제외되지 않았고 만기일이 오늘부터 기준일 사이인 계약이다. 이미 만기가 지난 계약은 빠진다. */
   public List<Target> targets(LocalDate today, LocalDate limit) {
     return jdbcClient
-        .sql(TARGETS + " AND c.lease_end_date BETWEEN :today AND :limit ORDER BY c.id")
+        .sql(
+            "SELECT c.id, c.office_id, p.name, c.managing_membership_id, c.lease_end_date,"
+                + " o.expiry_notice_lead_days FROM contract c JOIN property p ON p.id ="
+                + " c.property_id JOIN office o ON o.id = c.office_id WHERE c.contract_status ="
+                + " 'SIGNED' AND c.deal_type IN ('JEONSE','MONTHLY') AND c.duplicate_excluded_at"
+                + " IS NULL AND c.lease_end_date BETWEEN :today AND :limit ORDER BY c.id")
         .param("today", today)
         .param("limit", limit)
-        .query((rs, rowNum) -> target(rs))
+        .query(
+            (rs, rowNum) ->
+                new Target(
+                    rs.getLong("id"),
+                    rs.getLong("office_id"),
+                    rs.getString("name"),
+                    rs.getLong("managing_membership_id"),
+                    rs.getObject("lease_end_date", LocalDate.class),
+                    toDays(rs.getArray("expiry_notice_lead_days"))))
         .list();
-  }
-
-  public void limitLockWait(Duration limit) {
-    jdbcClient
-        .sql("SELECT set_config('lock_timeout', :limit, true)")
-        .param("limit", limit.toMillis() + "ms")
-        .query(String.class)
-        .single();
-  }
-
-  public Optional<Target> find(Long contractId, LocalDate leaseEndDate) {
-    return jdbcClient
-        .sql(TARGETS + " AND c.id = :contract AND c.lease_end_date = :leaseEnd")
-        .param("contract", contractId)
-        .param("leaseEnd", leaseEndDate)
-        .query((rs, rowNum) -> target(rs))
-        .optional();
   }
 
   /** 사무소가 정한 알림 기간이다. 정하지 않았으면 null이다. */
@@ -93,22 +80,11 @@ public class ContractExpiryNoticeRepository {
     return jdbcClient
         .sql(
             "SELECT DISTINCT user_id FROM office_membership WHERE office_id = :office AND status"
-                + " = 'APPROVED' AND role IN ('OWNER','AGENT') AND (id = :manager OR role ="
-                + " 'OWNER') ORDER BY user_id")
+                + " = 'APPROVED' AND (id = :manager OR role = 'OWNER') ORDER BY user_id")
         .param("office", officeId)
         .param("manager", managingMembershipId)
         .query(Long.class)
         .list();
-  }
-
-  private static Target target(ResultSet rs) throws SQLException {
-    return new Target(
-        rs.getLong("id"),
-        rs.getLong("office_id"),
-        rs.getString("name"),
-        rs.getLong("managing_membership_id"),
-        rs.getObject("lease_end_date", LocalDate.class),
-        toDays(rs.getArray("expiry_notice_lead_days")));
   }
 
   private static List<Integer> toDays(Array array) throws SQLException {

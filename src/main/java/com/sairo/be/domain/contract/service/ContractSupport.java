@@ -131,10 +131,6 @@ class ContractSupport {
     officeLock.lockShared(officeId);
   }
 
-  boolean tryLockOffice(Long officeId) {
-    return officeLock.tryLockShared(officeId);
-  }
-
   void lockManager(StaffPrincipal principal) {
     lockOffice(principal.officeId());
     if (settings.extended()

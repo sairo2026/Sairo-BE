@@ -31,10 +31,6 @@ public class OfficeMembershipLock {
     advisoryLock.lockSharedForTransaction(key(officeId));
   }
 
-  public boolean tryLockShared(Long officeId) {
-    return advisoryLock.tryLockSharedForTransaction(key(officeId));
-  }
-
   static String key(Long officeId) {
     return LOCK_PREFIX + officeId;
   }

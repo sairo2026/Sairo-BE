@@ -237,6 +237,12 @@ class ContractScheduleRuntimeRoleIntegrationTest extends ContractIntegrationTest
         "GRANT INSERT ON public.contract_status_history TO PUBLIC",
         "GRANT SELECT (auto_completed_at) ON public.task TO PUBLIC",
         "GRANT UPDATE (change_origin) ON public.contract_status_history TO PUBLIC",
+        "REVOKE INSERT ON public.task FROM sairo_member_runtime",
+        "REVOKE INSERT ON public.task FROM sairo_operator_runtime",
+        "REVOKE UPDATE ON public.task FROM sairo_operator_runtime",
+        "REVOKE INSERT ON public.contract_status_history FROM sairo_member_runtime",
+        "REVOKE INSERT ON public.contract_status_history FROM sairo_operator_runtime",
+        "GRANT TRUNCATE ON public.task TO sairo_member_runtime",
         "GRANT SELECT ON public.contract_notice_timing TO sairo_member_runtime WITH"
             + " GRANT OPTION",
         "GRANT SELECT ON public.contract_notice_timing TO sairo_operator_runtime WITH"
@@ -244,7 +250,7 @@ class ContractScheduleRuntimeRoleIntegrationTest extends ContractIntegrationTest
         "GRANT UPDATE (lead_days) ON public.contract_notice_timing TO"
             + " sairo_member_runtime WITH GRANT OPTION"
       })
-  void 검증_SQL은_기본값이나_제약이나_권한이_더해지면_통과하지_않는다(String change) throws Exception {
+  void 검증_SQL은_기본값이나_제약이나_권한이_달라지면_통과하지_않는다(String change) throws Exception {
     assertThat(verified()).isTrue();
     assertThat(verified(change)).isFalse();
   }

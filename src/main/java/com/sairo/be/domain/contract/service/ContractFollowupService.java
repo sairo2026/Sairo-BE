@@ -128,7 +128,27 @@ public class ContractFollowupService {
   public int createDue() {
     Instant now = support.now();
     LocalDate limit = ContractSupport.today(now).plusDays(ContractSupport.D90_WINDOW_DAYS);
-    return createEach(followups.d90Targets(limit, support.extendedFrom()), now);
+    List<Long> targets = followups.d90Targets(limit, support.extendedFrom());
+    if (support.extendedFollowups()) {
+      return createEach(targets, now);
+    }
+    int done = 0;
+    for (Long id : targets) {
+      Boolean created =
+          transactionTemplate.execute(
+              status -> {
+                Optional<ContractRow> locked = contracts.lockById(id);
+                if (locked.isEmpty() || locked.get().contractStatus() != ContractStatus.SIGNED) {
+                  return false;
+                }
+                support.syncFollowups(locked.get().officeId(), id, now);
+                return true;
+              });
+      if (Boolean.TRUE.equals(created)) {
+        done++;
+      }
+    }
+    return done;
   }
 
   public int createExtendedDue() {
@@ -196,13 +216,10 @@ public class ContractFollowupService {
             status -> {
               schedules.officeOf(contractId).ifPresent(support::lockOffice);
               Optional<ContractRow> locked = contracts.lockById(contractId);
-              if (locked.isEmpty()
-                  || (!support.extendedFollowups()
-                      && locked.get().contractStatus() != ContractStatus.SIGNED)) {
+              if (locked.isEmpty()) {
                 return false;
               }
-              if (support.extendedFollowups()
-                  && locked.get().contractStatus() == ContractStatus.SIGNED) {
+              if (locked.get().contractStatus() == ContractStatus.SIGNED) {
                 settlements.follow(locked.get(), false, true, null, now);
               }
               support.syncFollowups(locked.get().officeId(), contractId, now);

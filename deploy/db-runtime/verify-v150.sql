@@ -59,19 +59,23 @@ AND NOT EXISTS (
 )
 AND NOT EXISTS (
     SELECT FROM (VALUES
-        ('sairo_member_runtime', ARRAY['SELECT','INSERT','UPDATE']),
-        ('sairo_operator_runtime', ARRAY['SELECT'])
-    ) AS want(role_name, allowed)
+        ('contract_notice_timing', 'sairo_member_runtime', ARRAY['SELECT','INSERT','UPDATE']),
+        ('contract_notice_timing', 'sairo_operator_runtime', ARRAY['SELECT']),
+        ('task', 'sairo_member_runtime', ARRAY['SELECT','INSERT','UPDATE','DELETE']),
+        ('task', 'sairo_operator_runtime', ARRAY['SELECT','INSERT','UPDATE','DELETE']),
+        ('contract_status_history', 'sairo_member_runtime', ARRAY['SELECT','INSERT','UPDATE','DELETE']),
+        ('contract_status_history', 'sairo_operator_runtime', ARRAY['SELECT','INSERT','UPDATE','DELETE'])
+    ) AS want(relation, role_name, allowed)
     CROSS JOIN unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER','MAINTAIN']) AS privilege
-    WHERE has_table_privilege(want.role_name, to_regclass('public.contract_notice_timing'), privilege)
+    WHERE has_table_privilege(want.role_name, to_regclass('public.' || want.relation), privilege)
               IS DISTINCT FROM (privilege = ANY (want.allowed))
        OR CASE WHEN privilege IN ('SELECT','INSERT','UPDATE','REFERENCES') THEN
-              has_any_column_privilege(want.role_name, to_regclass('public.contract_notice_timing'), privilege)
+              has_any_column_privilege(want.role_name, to_regclass('public.' || want.relation), privilege)
               IS DISTINCT FROM (privilege = ANY (want.allowed))
-              OR has_any_column_privilege(want.role_name, to_regclass('public.contract_notice_timing'),
+              OR has_any_column_privilege(want.role_name, to_regclass('public.' || want.relation),
                                           privilege || ' WITH GRANT OPTION') IS DISTINCT FROM false
               ELSE false END
-       OR has_table_privilege(want.role_name, to_regclass('public.contract_notice_timing'),
+       OR has_table_privilege(want.role_name, to_regclass('public.' || want.relation),
                               privilege || ' WITH GRANT OPTION') IS DISTINCT FROM false
 )
 AND NOT EXISTS (
